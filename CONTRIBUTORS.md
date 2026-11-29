@@ -10,6 +10,10 @@ GitHub's Contributors graph counts commits on the default branch; issue reports 
 
 Thanks [@tonbiattack](https://github.com/tonbiattack) for the Japanese wording fixes across the plugin, Android App and Windows client in [#477](https://github.com/saya-ch/dsh-mobile/pull/477) — interface labels, icon names and the wording for clearing data — and for running the in-app update path end to end on two devices in [discussion 474](https://github.com/saya-ch/dsh-mobile/discussions/474), where the ColorOS case that did not resume was also found.
 
+感谢 [@chintoleung](https://github.com/chintoleung) 在 [#476](https://github.com/saya-ch/dsh-mobile/pull/476) 让网关、FRP 与 Funnel 的测试夹具在 macOS 上也成立——不再依赖从回环地址发广播、绑定 `127.0.0.2`，或临时目录的两种写法，断言强度没有降低。
+
+Thanks [@chintoleung](https://github.com/chintoleung) for making the gateway, FRP and Funnel test fixtures hold on macOS in [#476](https://github.com/saya-ch/dsh-mobile/pull/476) — no longer relying on a broadcast from a loopback address, binding `127.0.0.2`, or one particular spelling of the temporary directory, without weakening the assertions.
+
 ## 0.9.2 贡献 / Contributions in 0.9.2
 
 感谢 [@abworks-dev](https://github.com/abworks-dev) 在 [#472](https://github.com/saya-ch/dsh-mobile/pull/472) 把侧边栏底部「移动访问」入口的手机图标墨迹加宽到社区 UI 约定的图标态区间，使它与同排其它入口等宽。
