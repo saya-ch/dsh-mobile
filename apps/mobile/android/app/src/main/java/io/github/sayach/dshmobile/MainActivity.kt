@@ -313,6 +313,11 @@ class MainActivity : Activity() {
             }
             deferredBridgePermission = savedInstanceState?.getIntArray(STATE_DEFERRED_BRIDGE_PERMISSION)
             pendingDownload = PendingDownload.fromBundle(savedInstanceState?.getBundle(STATE_PENDING_DOWNLOAD))
+            pendingUpdateAfterSettings = AppUpdatePolicy.pendingFromState(
+                savedInstanceState?.getString(STATE_PENDING_UPDATE_VERSION),
+                savedInstanceState?.getInt(STATE_PENDING_UPDATE_CODE, -1) ?: -1,
+                savedInstanceState?.getString(STATE_PENDING_UPDATE_TAG),
+            )
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(
@@ -379,6 +384,14 @@ class MainActivity : Activity() {
         }
         deferredBridgePermission?.let { outState.putIntArray(STATE_DEFERRED_BRIDGE_PERMISSION, it) }
         pendingDownload?.let { outState.putBundle(STATE_PENDING_DOWNLOAD, it.toBundle()) }
+        // The unknown-sources trip leaves the app for Settings; ColorOS and MIUI reclaim the
+        // activity there often enough that an in-memory field loses the update the user already
+        // agreed to install. Save it so the resume path can still honour the tap.
+        pendingUpdateAfterSettings?.let { pending ->
+            outState.putString(STATE_PENDING_UPDATE_VERSION, pending.version)
+            outState.putInt(STATE_PENDING_UPDATE_CODE, pending.versionCode)
+            outState.putString(STATE_PENDING_UPDATE_TAG, pending.releaseTag)
+        }
         super.onSaveInstanceState(outState)
     }
 
@@ -438,12 +451,14 @@ class MainActivity : Activity() {
         window.decorView.requestApplyInsets()
         if (deviceListVisible && showingSetup) refreshDeviceStatuses(pairedDeviceStore.load())
         startIrohStatusMonitor()
-        // Back from the unknown-sources Settings screen: if the grant is now in place,
-        // resume the pending in-app download instead of making the user tap through again.
-        // A denial simply clears the pending update; the next manual check starts over.
+        // Back from the unknown-sources Settings screen: resume the pending in-app download once
+        // the grant is actually in place. The pending update is only dropped when it is consumed
+        // or the user cancels — checking first and clearing afterwards is what made ColorOS lose
+        // it, because canRequestPackageInstalls() can still read false on the first resume after
+        // the toggle flips.
         pendingUpdateAfterSettings?.let { pending ->
-            pendingUpdateAfterSettings = null
             if (AppUpdateInstaller.canInstallUnknownApps(this)) {
+                pendingUpdateAfterSettings = null
                 startInAppUpdate(pending)
             }
         }
@@ -5855,6 +5870,9 @@ class MainActivity : Activity() {
         const val STATE_DEFERRED_BRIDGE_DATA = "deferred_bridge_data"
         const val STATE_DEFERRED_BRIDGE_PERMISSION = "deferred_bridge_permission"
         const val STATE_PENDING_DOWNLOAD = "pending_download"
+        const val STATE_PENDING_UPDATE_VERSION = "pending_update_version"
+        const val STATE_PENDING_UPDATE_CODE = "pending_update_code"
+        const val STATE_PENDING_UPDATE_TAG = "pending_update_tag"
         private const val STATE_NEXT_FILE_CHOOSER_CODE = "next_file_chooser_request_code"
         private val webFileChooserRequestCodes = WebFileChooserRequestCodes()
         const val DOWNLOAD_DESTINATION_REQUEST = 4102

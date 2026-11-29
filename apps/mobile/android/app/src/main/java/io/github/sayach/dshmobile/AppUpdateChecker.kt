@@ -32,6 +32,21 @@ internal object AppUpdatePolicy {
     /** A published descriptor only updates the App when its build number is higher. */
     fun isNewer(published: AppUpdateInfo, currentVersionCode: Int): Boolean = published.versionCode > currentVersionCode
 
+    /**
+     * Rebuild a pending update from saved instance state.
+     *
+     * The unknown-sources trip sends the user to Settings, and ColorOS or MIUI can reclaim the
+     * activity while they are there. The pending update is saved before that happens and read back
+     * here, through the same validation as the network path so a corrupted bundle cannot make the
+     * app download an asset it did not verify.
+     */
+    fun pendingFromState(version: String?, versionCode: Int, releaseTag: String?): AppUpdateInfo? {
+        if (version == null || releaseTag == null || versionCode <= 0) return null
+        if (!VERSION.matches(version) || !RELEASE_TAG.matches(releaseTag)) return null
+        if (releaseTag != "android-v$version") return null
+        return AppUpdateInfo(version = version, versionCode = versionCode, releaseTag = releaseTag)
+    }
+
     /** Parse a bounded descriptor, rejecting incomplete, inconsistent or oversized payloads. */
     fun parseDescriptor(bytes: ByteArray): AppUpdateInfo? {
         if (bytes.isEmpty() || bytes.size > MAX_DESCRIPTOR_BYTES) return null
