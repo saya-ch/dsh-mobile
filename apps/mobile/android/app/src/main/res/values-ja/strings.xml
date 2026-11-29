@@ -14,7 +14,7 @@
     <string name="discovery_title">DeepSeek Harness に接続</string>
     <string name="discovery_description">ローカルネットワークをスキャンし、接続するコンピューターを選択してください。</string>
     <string name="scan_prompt">スマートフォンとコンピューターが同じ Wi-Fi またはホットスポットに接続されていることを確認してください。</string>
-    <string name="pairing_title">このスマートフォンをペアリング</string>
+    <string name="pairing_title">このスマートフォンをペアリングする</string>
     <string name="pairing_description">コンピューターの DSH の「モバイルアクセス」に表示される 1 回限りのペアリングキーを入力してください。</string>
     <string name="selected_harness">選択中の DSH</string>
     <string name="back_to_scan">デバイス一覧に戻る</string>
@@ -33,7 +33,7 @@
         <item quantity="other">DSH が %d 件見つかりました。1 つ選択してペアリングします。</item>
     </plurals>
     <string name="pairing_key_label">ペアリングキー</string>
-    <string name="pairing_key_hint">DSH の App ペアリングキーまたはペアリングリンクを貼り付けてください</string>
+    <string name="pairing_key_hint">DSH のペアリングキーまたはペアリングリンクを貼り付けてください</string>
     <string name="invalid_pairing_key">ペアリング情報が無効です\nキーまたはリンクの形式が正しくないか、別のコンピューターのものです。コンピューターで再生成し、全体を貼り付けてください。</string>
     <string name="pairing_in_progress">このスマートフォンをペアリングしています…</string>
     <string name="pairing_failed">ペアリングに失敗しました\nQR コードの有効期限が切れているか、すでに使用済みか、コンピューターに接続できない可能性があります。接続を確認し、新しい QR コードを生成してすぐにお試しください。</string>
@@ -64,7 +64,7 @@
     <string name="page_load_failed">DSH を読み込めませんでした</string>
     <string name="webview_renderer_failed">DSH のページが繰り返し停止しました。Android System WebView を更新してから、このコンピューターに再接続してください。</string>
     <string name="page_load_failed_message">DSH が実行されていないか、ファイアウォールや現在のネットワークが接続をブロックしている可能性があります。スマートフォンのブラウザーでコンピューターのアドレスを確認してください。接続できない場合は、スマートフォンのホットスポットをお試しください。</string>
-    <string name="blocked_navigation">移動をブロックしました\n移動先が HTTPS ではないか、あなたが開いたリンクではありません。信頼できる HTTPS リンクのみを開いてください。</string>
+    <string name="blocked_navigation">移動をブロックしました\n移動先が HTTPS ではないか、この画面から開いたリンクではありません。信頼できる HTTPS リンクのみを開いてください。</string>
     <string name="no_browser">リンクを開けませんでした\n利用できるシステムブラウザーがありません。ブラウザーをインストールするか有効にしてから再試行してください。</string>
     <string name="choose_file">ファイルを選択</string>
     <string name="file_picker_unavailable">ファイル選択を開始できませんでした。App を再起動し、システムのファイルアプリを確認してから再試行してください。</string>
@@ -76,7 +76,7 @@
     <string name="download_failed">ダウンロードに失敗しました\nファイルが利用できなくなったか、ネットワークが切断された可能性があります。接続を確認して再試行してください。</string>
     <string name="restoring_trust">この信頼済み DSH に再接続しています…</string>
     <string name="open_harness_trusted">信頼済みの %1$s に再接続</string>
-    <string name="scanning_lan_limited">制限付きの検出でスキャンしています… 付近のデバイスの権限が拒否されました。UDP と HTTPS による直接のフォールバックは引き続き実行されます。</string>
+    <string name="scanning_lan_limited">制限付きの検出でスキャンしています… 付近のデバイスへのアクセス権限が拒否されました。UDP と HTTPS による直接のフォールバックは引き続き実行されます。</string>
     <string name="pairing_expired">ペアリングリンクの有効期限が切れました\n1 回限りの QR コードの有効期限が切れたか、すでに使用されています。コンピューターで新しい QR コードを生成し、すぐにスキャンしてください。</string>
     <string name="pairing_source_untrusted">スマートフォンのネットワークが信頼されていません\nスマートフォンが、このコンピューターで信頼されていないネットワークに接続されています。双方を同じサブネットに接続するか、デスクトップ DSH のモバイルアクセスパネルで「追加の送信元ネットワーク」にスマートフォンのネットワークを追加し、DSH を再起動してから新しい QR コードをスキャンしてください。</string>
     <string name="pairing_device_limit">デバイスの上限に達しました\nデスクトップ DSH で古いペアリング済みデバイスを削除してから、再試行してください。</string>
@@ -92,7 +92,7 @@
     <string name="connection_version_mismatch_message">App とプラグインの接続プロトコルに互換性がありません。両方を更新してから再試行してください。</string>
     <string name="download_update">更新をダウンロード</string>
     <string name="session_expired">セッションの有効期限が切れました</string>
-    <string name="session_expired_message">App はこの信頼済みデバイスのセッションを更新しています。再接続されない場合は、接続の選択に戻って再度ペアリングしてください。</string>
+    <string name="session_expired_message">App はこの信頼済みデバイスのセッションを更新しています。再接続されない場合は、接続先の選択に戻って再度ペアリングしてください。</string>
     <string name="remote_rate_limited">リモートサービスがリクエストを制限しています</string>
     <string name="remote_rate_limited_message">少し待ってから再試行してください。DSH Mobile はリモートの通信量を抑えるため、古い会話履歴を必要に応じて読み込みます。</string>
     <string name="dsh_unavailable">コンピューター側の DSH を利用できません</string>
@@ -115,7 +115,7 @@
     <string name="task_notifications_enabled">タスク通知を有効にしました。</string>
     <string name="task_notifications_denied">タスク通知は無効のままです。DSH の「一般」設定から再度お試しください。</string>
     <string name="paired_devices_title">ペアリング済みのコンピューター</string>
-    <string name="paired_devices_description">DSH を開くコンピューターを選択してください。状態はバックグラウンドで確認されます。</string>
+    <string name="paired_devices_description">DSH を開くコンピューターを選択してください。状態はバックグラウンドで確認します。</string>
     <string name="paired_devices_empty_title">コンピューターがまだありません</string>
     <string name="paired_devices_empty">コンピューターの DSH で「モバイルアクセス」を開き、ペアリングコードをスキャンするかリンクを貼り付けてください。</string>
     <string name="back">戻る</string>
@@ -175,20 +175,20 @@
     <string name="back_page_unresponsive">ページが応答していません。「戻る」をもう一度お試しください。</string>
     <string name="icon_settings">アプリアイコン</string>
     <string name="icon_settings_saved">アプリアイコンを更新しました。ランチャーによっては反映に時間がかかる場合があります。</string>
-    <string name="icon_choice_whale_girl">クジラ娘 A</string>
-    <string name="icon_choice_mascot_classic">クジラ娘 B</string>
-    <string name="icon_choice_mascot_cheer">クジラ娘 C</string>
-    <string name="icon_choice_mascot_quiet">クジラ娘 D</string>
+    <string name="icon_choice_whale_girl">クジラガール A</string>
+    <string name="icon_choice_mascot_classic">クジラガール B</string>
+    <string name="icon_choice_mascot_cheer">クジラガール C</string>
+    <string name="icon_choice_mascot_quiet">クジラガール D</string>
     <string name="icon_choice_official_whale">DeepSeek クジラ（ブルー）</string>
     <string name="icon_choice_official_whale_dark">DeepSeek クジラ（ネイビー）</string>
     <string name="icon_choice_official_whale_teal">DeepSeek クジラ（ティール）</string>
     <string name="icon_choice_official_whale_mono">DeepSeek クジラ（グレー）</string>
     <string name="icon_choice_official_whale_black">DeepSeek クジラ（ブラック）</string>
     <string name="icon_choice_official_whale_white">DeepSeek クジラ（ホワイト）</string>
-    <string name="icon_short_whale_girl">クジラ娘 A</string>
-    <string name="icon_short_mascot_classic">クジラ娘 B</string>
-    <string name="icon_short_mascot_cheer">クジラ娘 C</string>
-    <string name="icon_short_mascot_quiet">クジラ娘 D</string>
+    <string name="icon_short_whale_girl">クジラガール A</string>
+    <string name="icon_short_mascot_classic">クジラガール B</string>
+    <string name="icon_short_mascot_cheer">クジラガール C</string>
+    <string name="icon_short_mascot_quiet">クジラガール D</string>
     <string name="icon_short_official_whale">クジラ · ブルー</string>
     <string name="icon_short_official_whale_dark">クジラ · ネイビー</string>
     <string name="icon_short_official_whale_teal">クジラ · ティール</string>
@@ -197,7 +197,7 @@
     <string name="icon_short_official_whale_white">クジラ · ホワイト</string>
     <string name="device_list_settings">設定</string>
     <string name="check_for_updates">更新を確認</string>
-    <string name="picture_in_picture_title">ピクチャーインピクチャー</string>
+    <string name="picture_in_picture_title">ピクチャー イン ピクチャー</string>
     <string name="picture_in_picture_on">オン</string>
     <string name="picture_in_picture_off">オフ</string>
     <string name="checking_updates">更新を確認しています…</string>
@@ -216,7 +216,7 @@
     <string name="update_install_blocked">権限が必要です</string>
     <string name="update_install_blocked_message">DeepSeek Harness に「不明なアプリのインストール」を許可してから戻ってください。ダウンロードは自動的に開始されます。</string>
     <string name="update_open_settings">設定を開く</string>
-    <string name="update_installing">ダウンロードが完了しました。インストーラーを開いています…</string>
+    <string name="update_installing">ダウンロードが完了しました。インストーラーを起動しています…</string>
     <string name="update_check_failed">更新の確認に失敗しました</string>
     <string name="update_check_failed_message">GitHub に接続して最新の App バージョンを取得できませんでした。ネットワークを確認して再試行してください。</string>
     <string name="icon_settings_failed">アプリアイコンを変更できませんでした。もう一度お試しください。</string>
