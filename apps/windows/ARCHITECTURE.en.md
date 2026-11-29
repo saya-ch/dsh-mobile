@@ -99,7 +99,7 @@ Notices are shown at most once per category per session, so permission/download 
 ## Known gaps
 
 - **Real-hardware acceptance is incomplete**: the iroh, LAN and remote channels and the five WebView2 policies have not been walked through on the maintainer's Windows machine; this document describes the design and the checks that are in the repository.
-- **The update path is unsigned**: the installer has no code signature, so the first run triggers SmartScreen. It is per-machine (`PrivilegesRequired=admin`) and the client raises it through the shell with `runas`, so an install under a protected directory can be written after the UAC prompt; `UsePreviousAppDir=yes` upgrades an existing per-user install in place. After a silent install the `[Run]` entry relaunches the client with `runasoriginaluser`, so an upgrade no longer needs the user to find the icon again.
+- **The update path is unsigned**: the installer has no code signature, so the first run triggers SmartScreen. It is per-user (`PrivilegesRequired=lowest`, `{autopf}` resolves to `%LocalAppData%\Programs`) and the client raises it through the shell with `runas`, so an install under a protected directory can be written after the UAC prompt; `UsePreviousAppDir=yes` upgrades an existing per-user install in place. After a silent install the `[Run]` entry relaunches the client with `runasoriginaluser`, so an upgrade no longer needs the user to find the icon again.
 
 ## Interface languages
 

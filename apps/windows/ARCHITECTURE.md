@@ -103,7 +103,9 @@
 ## 已知差距
 
 - **真机验收未完成**：iroh / 局域网 / 远程三通道与五类 WebView2 策略尚未在维护者的 Windows 机器上完整走查，本文描述的是设计与已入库的自动检查。
-- **更新流程无签名**：安装包未做代码签名，首次运行会触发 SmartScreen。安装程序是 per-machine（`PrivilegesRequired=admin`），客户端通过 shell 以 `runas` 拉起它以获得 UAC 提权，因此受保护目录也能写入；`UsePreviousAppDir=yes` 让已装在用户目录的旧版原地升级。静默安装结束后 `[Run]` 段以 `runasoriginaluser` 重新打开客户端，升级不再需要用户手动找图标。需要用户重新打开。
+- **更新流程无签名**：安装包未做代码签名，首次运行会触发 SmartScreen。
+- **更新链从未端到端跑通**：下载、`.sha256` 校验、启动安装程序和重新打开这条链路只有单元测试与发布选择逻辑的回放，没有在真实 Windows 上完整跑过一次；更新单测刻意不启动真实安装程序。
+- 安装程序是 **per-user**（`PrivilegesRequired=lowest`，`{autopf}` 解析到 `%LocalAppData%\Programs`），不提权、不弹 UAC、不用 `runas`；`UsePreviousAppDir=yes` 让已装在用户目录的旧版原地升级。数据目录写不进去时由 `AppDataPaths` 回退到 `%LOCALAPPDATA%\DshMobile\data` 并迁移旧数据，不靠提权解决。静默安装结束后 `[Run]` 段重新打开客户端，升级不需要用户手动找图标。
 
 ## 界面语言
 

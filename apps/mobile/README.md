@@ -35,7 +35,7 @@ The **Paired computers** list shows names, connection types, addresses, reachabi
 | DSH page → Settings → General → Mobile page modules → Manage | Choose optional frontend modules for this paired device. This neither uninstalls computer plugins nor revokes their authorization; [module rules](../../docs/CLIENT_MODULES.en.md) describe dependencies and applying changes. |
 | DSH page → Settings → General → Task notifications | Request Android notification access or open the app's system notification settings. See [notification limits](#notifications-and-extensions). |
 
-Page zoom changes the whole page and is separate from per-address text preferences. App-only actions are shown only when the native bridge supports them. Native screens follow the Android system language in the App's interface language, which follows the Android system language until you pick one in Settings (Simplified Chinese, English, Italian, Japanese, Korean, Spanish, French or German); webpage copy follows DSH's selected locale. DSH does not currently expose Italian.
+Page zoom changes the whole page and is separate from per-address text preferences. App-only actions are shown only when the native bridge supports them. Native screens use the App's interface language, which follows the Android system language by default and can also be chosen in Settings (Simplified Chinese, English, Italian, Japanese, Korean, Spanish, French or German); webpage copy follows DSH's selected locale. DSH does not currently expose Italian.
 
 Deleting a local record removes its saved token and pinned CA, not the computer's authorization or every short-lived WebView cookie. Use **Mobile Access** on the computer to revoke access immediately. A full Android clear-app-data reset removes all pairings and web data and is not a normal reconnection step.
 
@@ -55,7 +55,7 @@ Downloads now keep their real filename and extension. DSH serves files from `/ap
 
 ## 0.8.3 update
 
-**Check for updates** can now finish the upgrade inside the App: tapping Update downloads the matching build (full and compatibility builds are picked from what is installed, so they cannot be crossed), and only a build that passes verification is handed to the system installer. Android 8+ asks once for "install unknown apps"; the dialog sends you to Settings and the download resumes when you return. A failed verification deletes the file and offers a retry; a failed download reports why (network / too large / cancelled) and can be retried or replaced by the browser download.
+**Check for updates** can now finish the upgrade inside the App: tapping Update downloads the matching build (full and compatibility builds are picked from what is installed, so they cannot be crossed), and only a build that passes verification is handed to the system installer. Android 8+ asks once for "install unknown apps"; the dialog sends you to Settings and the download resumes when you return — except on some vendor builds such as ColorOS, where it does not (see [acceptance and known limits](#acceptance-and-known-limits)). A failed verification deletes the file and offers a retry; a failed download reports why (network / too large / cancelled) and can be retried or replaced by the browser download.
 
 Tapping the preview header filename now opens a **Copy Path / Share File** menu where the device supports it. **Share File** hands off the current original bytes (Web Share on supported browsers, the `files.share` native bridge in the App); clients without the capability keep one-tap path copy.
 

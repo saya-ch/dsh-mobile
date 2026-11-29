@@ -3,10 +3,11 @@
 Every user-visible string of `DshMobile.Win` lives in [`Strings.resx`](Strings.resx) and is read
 through the hand-written accessor in [`Strings.Designer.cs`](Strings.Designer.cs).
 
-Chinese is the **default** language: the neutral resource set that ships in this folder is the
-exact text the interface had while it was hard-coded, so the UI is unchanged and no translation
-exists yet. A translation is added as a satellite file (`Strings.<culture>.resx`) beside this one;
-the neutral values are never rewritten, so an untranslated build keeps rendering Chinese.
+Chinese is the **default and fallback** language: the neutral resource set in this folder is the
+source text, and `Strings.en/ja/ko/es/fr/de/it.resx` are the seven delivered translations. A new
+key must be added to all seven satellite files — a missing key falls back to Chinese rather than
+failing, so only placeholders and sampled keys are covered by tests. The neutral values are never
+rewritten by a translation.
 
 ## How code reads a string
 
