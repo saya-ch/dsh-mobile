@@ -1,1 +1,18 @@
+# Route the three kinds of report that were arriving as blank issues.
+#
+# About a quarter of the project's historical issues were "I cannot get it to work" rather than a
+# reproducible defect, and they crowded the list that contributors scan for real bugs. A usage
+# question belongs in Q&A where it can be answered, searched and linked; an unconfirmed idea belongs
+# in Ideas; a vulnerability must not be public at all.
 blank_issues_enabled: true
+
+contact_links:
+  - name: 使用问题：装不上、连不上、通道怎么选 / Usage questions
+    url: https://github.com/saya-ch/dsh-mobile/discussions/categories/q-a
+    about: 先在问答区搜索或提问，附上版本、连接方式和脱敏日志。Install, connection, channel choice, logs — search or ask here first, with versions and redacted logs.
+  - name: 还没确认是 bug 的想法 / Ideas not yet confirmed as a bug
+    url: https://github.com/saya-ch/dsh-mobile/discussions/categories/ideas
+    about: 行为不符合预期但还不确定是不是缺陷时，先在这里讨论。Use this when something behaves unexpectedly but you are not sure it is a defect.
+  - name: 安全漏洞 / Security report
+    url: https://github.com/saya-ch/dsh-mobile/security/policy
+    about: 请勿在公开 issue 中报告安全问题。Do not report security issues in a public issue.
