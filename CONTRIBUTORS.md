@@ -6,9 +6,9 @@ GitHub's Contributors graph counts commits on the default branch; issue reports 
 
 ## 未发布 / Unreleased
 
-感谢 [@tonbiattack](https://github.com/tonbiattack) 在 [#477](https://github.com/saya-ch/dsh-mobile/pull/477) 修正插件、Android App 与 Windows 客户端的日语文案——界面标签、图标名与清除操作的用词；也感谢他在 [#474](https://github.com/saya-ch/dsh-mobile/discussions/474) 用两台设备把应用内更新路径完整跑通，并复现了 ColorOS 上更新未自动恢复的问题。
+感谢 [@tonbiattack](https://github.com/tonbiattack) 在 [#477](https://github.com/saya-ch/dsh-mobile/pull/477) 修正插件、Android App 与 Windows 客户端的日语文案——界面标签、图标名与清除操作的用词；也感谢他在 [讨论 474](https://github.com/saya-ch/dsh-mobile/discussions/474) 用两台设备把应用内更新路径完整跑通，并复现了 ColorOS 上更新未自动恢复的问题。
 
-Thanks [@tonbiattack](https://github.com/tonbiattack) for the Japanese wording fixes across the plugin, Android App and Windows client in [#477](https://github.com/saya-ch/dsh-mobile/pull/477) — interface labels, icon names and the wording for clearing data — and for running the in-app update path end to end on two devices in [#474](https://github.com/saya-ch/dsh-mobile/discussions/474), where the ColorOS case that did not resume was also found.
+Thanks [@tonbiattack](https://github.com/tonbiattack) for the Japanese wording fixes across the plugin, Android App and Windows client in [#477](https://github.com/saya-ch/dsh-mobile/pull/477) — interface labels, icon names and the wording for clearing data — and for running the in-app update path end to end on two devices in [discussion 474](https://github.com/saya-ch/dsh-mobile/discussions/474), where the ColorOS case that did not resume was also found.
 
 ## 0.9.2 贡献 / Contributions in 0.9.2
 
