@@ -4,6 +4,12 @@ GitHub 的 [Contributors 图表](https://github.com/saya-ch/dsh-mobile/graphs/co
 
 GitHub's Contributors graph counts commits on the default branch; issue reports and PR proposals cannot be manually added to it. This page credits community members by how they contributed. The repository maintainer and automated dependency updates remain visible in GitHub's history.
 
+## 未发布 / Unreleased
+
+感谢 [@tonbiattack](https://github.com/tonbiattack) 在 [#477](https://github.com/saya-ch/dsh-mobile/pull/477) 修正插件、Android App 与 Windows 客户端的日语文案——界面标签、图标名与清除操作的用词；也感谢他在 [#474](https://github.com/saya-ch/dsh-mobile/discussions/474) 用两台设备把应用内更新路径完整跑通，并复现了 ColorOS 上更新未自动恢复的问题。
+
+Thanks [@tonbiattack](https://github.com/tonbiattack) for the Japanese wording fixes across the plugin, Android App and Windows client in [#477](https://github.com/saya-ch/dsh-mobile/pull/477) — interface labels, icon names and the wording for clearing data — and for running the in-app update path end to end on two devices in [#474](https://github.com/saya-ch/dsh-mobile/discussions/474), where the ColorOS case that did not resume was also found.
+
 ## 0.9.2 贡献 / Contributions in 0.9.2
 
 感谢 [@abworks-dev](https://github.com/abworks-dev) 在 [#472](https://github.com/saya-ch/dsh-mobile/pull/472) 把侧边栏底部「移动访问」入口的手机图标墨迹加宽到社区 UI 约定的图标态区间，使它与同排其它入口等宽。
