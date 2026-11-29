@@ -5,6 +5,17 @@ type Gateway = Pick<MobileAccessGateway, 'start' | 'address' | 'discoveryStatus'
 
 /** Start one real gateway with an independently allocated UDP transport; advertised HTTP fields stay unchanged. */
 export async function startWithMappedUdpDiscovery(gateway: Gateway): Promise<number> {
+  const port = await startWithIsolatedAnnouncements(gateway, true)
+  if (port === undefined) throw new Error('Mapped UDP fixture did not establish a discovery port')
+  return port
+}
+
+/** Isolate announcements without changing the gateway's real UDP bind or its failure path. */
+export async function startWithLoopbackDiscoveryAnnouncements(gateway: Gateway): Promise<void> {
+  await startWithIsolatedAnnouncements(gateway, false)
+}
+
+async function startWithIsolatedAnnouncements(gateway: Gateway, mapBind: boolean): Promise<number | undefined> {
   const original = Object.getOwnPropertyDescriptor(gateway, 'discoverySocket')
   let current: unknown
   let assignments = 0
@@ -26,6 +37,35 @@ export async function startWithMappedUdpDiscovery(gateway: Gateway): Promise<num
   let bindOwner: Socket | undefined
   let originalBind: PropertyDescriptor | undefined
   let mappedBind: ((this: Socket, ...args: unknown[]) => Socket) | undefined
+  let initialSends: Array<Promise<Error | null>> | undefined = []
+  let restoreSend: (() => void) | undefined
+  const isolateSend = (socket: Socket): void => {
+    const send = socket.send
+    const originalSend = Object.getOwnPropertyDescriptor(socket, 'send')
+    const mappedSend = function (this: Socket, ...args: unknown[]): unknown {
+      const [message, port, address, callback] = args
+      if (this !== socket || args.length !== 4 || !Buffer.isBuffer(message) || address !== '255.255.255.255'
+        || typeof callback !== 'function' || port !== gateway.address().port) return Reflect.apply(send, this, args)
+      const endpoint = socket.address()
+      if (endpoint.address !== '127.0.0.1') throw new Error('UDP announcement fixture requires an owned IPv4 loopback bind')
+      const pending = initialSends
+      if (pending === undefined) return Reflect.apply(send, this, [message, endpoint.port, endpoint.address, callback])
+      let settle!: (error: Error | null) => void
+      const sent = new Promise<Error | null>(resolve => { settle = resolve })
+      const result = Reflect.apply(send, this, [message, endpoint.port, endpoint.address, (error: Error | null, bytes: number) => {
+        try { callback(error, bytes) } finally { settle(error) }
+      }])
+      pending.push(sent)
+      return result
+    }
+    Object.defineProperty(socket, 'send', { configurable: true, writable: true, enumerable: originalSend?.enumerable === true, value: mappedSend })
+    restoreSend = () => {
+      if (Object.getOwnPropertyDescriptor(socket, 'send')?.value !== mappedSend) throw new Error('Discovery send descriptor changed')
+      if (originalSend !== undefined) Object.defineProperty(socket, 'send', originalSend)
+      else if (!Reflect.deleteProperty(socket, 'send')) throw new Error('Discovery send descriptor could not be restored')
+      restoreSend = undefined
+    }
+  }
   const get = (): unknown => current
   const set = (value: unknown): void => {
     if (value !== undefined && !(value instanceof Socket)) {
@@ -56,6 +96,8 @@ export async function startWithMappedUdpDiscovery(gateway: Gateway): Promise<num
       captured.push(entry)
     }
     if (assignments !== 1) { violation = new Error('Mapped UDP fixture observed multiple discovery sockets'); return }
+    isolateSend(socket)
+    if (!mapBind) return
     bindOwner = socket
     originalBind = Object.getOwnPropertyDescriptor(socket, 'bind')
     const bind = socket.bind
@@ -115,15 +157,31 @@ export async function startWithMappedUdpDiscovery(gateway: Gateway): Promise<num
     Object.defineProperty(gateway, 'discoverySocket', { configurable: true, enumerable: original.enumerable === true, get, set })
     installed = true
     await gateway.start()
+    const pending = initialSends
+    initialSends = undefined
+    const sendError = (await Promise.all(pending ?? [])).find(error => error !== null)
     if (violation !== undefined) throw violation
-    const socket = captured[0]?.socket
-    if (assignments !== 1 || binds !== 1 || socket === undefined) throw new Error('Mapped UDP fixture did not observe one discovery bind')
+    const entry = captured[0]
+    if (assignments !== 1 || (mapBind && binds !== 1) || entry === undefined) throw new Error('Mapped UDP fixture did not observe one discovery bind')
     const status = gateway.discoveryStatus()
-    if (!status.broadcast || status.errorCode !== undefined) throw new Error(`Mapped UDP discovery failed: ${JSON.stringify(status)}`)
+    if (!mapBind && current === undefined && !status.broadcast && status.errorCode !== undefined && sendError === undefined) {
+      // The native bind (or setBroadcast) may legitimately degrade before any announcement.
+      if (entry.closeRequested) await entry.closed
+      restoreSend?.()
+      restore()
+      detach()
+      return undefined
+    }
+    if (!status.broadcast || status.errorCode !== undefined || sendError !== undefined) {
+      throw new Error(`Mapped UDP discovery failed: ${JSON.stringify(status)}`, { cause: sendError })
+    }
+    const socket = entry.socket
     if (current !== socket) throw new Error('Gateway no longer owns the captured discovery socket')
     const port = socket.address().port
     restore()
     detach()
+    // Unlike bind, outbound announcements recur after startup. Keep only send adapted until close.
+    if (restoreSend !== undefined) socket.once('close', restoreSend)
     return port
   } catch (error) {
     const errors: unknown[] = [error]
@@ -137,6 +195,7 @@ export async function startWithMappedUdpDiscovery(gateway: Gateway): Promise<num
         if (entry.closeRequested) await entry.closed
       }
     }
+    try { restoreSend?.() } catch (restoreError) { errors.push(restoreError) }
     try { restore() } catch (restoreError) { errors.push(restoreError) }
     detach()
     if (errors.length === 1) throw error

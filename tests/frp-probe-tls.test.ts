@@ -77,7 +77,7 @@ interface EntryServer {
  */
 async function startEntryServer(options: {
   readonly chain: TestTlsChain
-  readonly host?: string
+  readonly port?: number
   readonly instanceId?: string
   readonly respond?: boolean
   /** Answer with this status instead of the discovery 200. */
@@ -88,7 +88,7 @@ async function startEntryServer(options: {
   readonly stallAfterHeaders?: boolean
   readonly onPartialResponse?: () => void
 }): Promise<EntryServer> {
-  const host = options.host ?? '127.0.0.1'
+  const host = '127.0.0.1'
   const sockets = new Set<Socket>()
   const server: HttpsServer = createHttpsServer({
     key: options.chain.leafKey,
@@ -118,11 +118,24 @@ async function startEntryServer(options: {
   })
   // A client that rejects the fixture certificate is the case under test.
   server.on('tlsClientError', () => undefined)
-  await new Promise<void>(resolve => { server.listen(0, host, resolve) })
   cleanups.push(async () => {
     for (const socket of sockets) socket.destroy()
     sockets.clear()
-    await new Promise<void>(resolve => { server.close(() => resolve()) })
+    if (server.listening) await new Promise<void>((resolve, reject) => { server.close(error => error ? reject(error) : resolve()) })
+  })
+  await new Promise<void>((resolve, reject) => {
+    const failed = (error: unknown): void => {
+      server.off('error', failed)
+      server.off('listening', listening)
+      reject(error)
+    }
+    const listening = (): void => {
+      server.off('error', failed)
+      resolve()
+    }
+    server.once('error', failed)
+    server.once('listening', listening)
+    try { server.listen(options.port ?? 0, host) } catch (error) { failed(error) }
   })
   const address = server.address()
   if (address === null || typeof address === 'string') throw new Error('fixture entry has no TCP address')
@@ -183,6 +196,12 @@ function controllerOptions(
 }
 
 describe('FRP discovery probe against a real HTTPS entry', () => {
+  it('rejects fixture startup when the loopback port is already occupied', async () => {
+    const chain = createTestTlsChain()
+    const occupied = await startEntryServer({ chain })
+    await expect(startEntryServer({ chain, port: occupied.port })).rejects.toMatchObject({ code: 'EADDRINUSE' })
+  })
+
   it('fails on the system trust store, which is why the self-signed entry never became ready', async () => {
     // Locks defect 1 from the other side: on the default chain the ingress leaf is
     // unverifiable, so the pre-fix probe could only reject, get swallowed, and
@@ -209,10 +228,9 @@ describe('FRP discovery probe against a real HTTPS entry', () => {
   })
 
   it('keeps verification on: an anchored chain for another name still fails', async () => {
-    // Anchoring must never become "skip verification": the leaf names 127.0.0.1,
-    // so dialling 127.0.0.2 with that very anchor must still be rejected.
-    const chain = createTestTlsChain()
-    const entry = await startEntryServer({ chain, host: '127.0.0.2' })
+    // Keep the listener on ordinary loopback; only the certificate names another IP.
+    const chain = createTestTlsChain({ ipv4Address: [127, 0, 0, 2] })
+    const entry = await startEntryServer({ chain })
     await expect(defaultProbeDiscovery(
       { origin: entry.origin, trustAnchorPem: chain.rootCert },
       CA_ADVERTISED_IDENTITY,
