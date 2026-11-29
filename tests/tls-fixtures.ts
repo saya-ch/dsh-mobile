@@ -8,8 +8,9 @@ export interface TestTlsChain {
   readonly leafKey: string
 }
 
-/** Optional extra identities for the leaf; the loopback IP SAN is always present. */
+/** Identities for the leaf; the IPv4 SAN defaults to 127.0.0.1. */
 export interface TestTlsChainOptions {
+  readonly ipv4Address?: readonly [number, number, number, number]
   /** Additional `dNSName` SAN entries, for probing a name instead of an address. */
   readonly dnsNames?: readonly string[]
 }
@@ -174,7 +175,8 @@ export function createTestTlsChain(options: TestTlsChainOptions = {}): TestTlsCh
   const leaf = ecKeyPair()
   const rootName = commonName('DSH Mobile Test Root')
   const intermediateName = commonName('DSH Mobile Test Intermediate')
-  const leafName = commonName('127.0.0.1')
+  const ipv4Address = options.ipv4Address ?? [127, 0, 0, 1]
+  const leafName = commonName(ipv4Address.join('.'))
   const notBefore = new Date(Date.now() - 60_000)
   const notAfter = new Date(Date.now() + 24 * 60 * 60_000)
   const caKeyUsage = extension('2.5.29.15', true, bitString(Buffer.from([0x06]), 1))
@@ -214,7 +216,7 @@ export function createTestTlsChain(options: TestTlsChainOptions = {}): TestTlsCh
       extension('2.5.29.15', true, bitString(Buffer.from([0x80]), 7)),
       extension('2.5.29.37', false, sequence(objectIdentifier('1.3.6.1.5.5.7.3.1'))),
       extension('2.5.29.17', false, sequence(
-        der(0x87, Buffer.from([127, 0, 0, 1])),
+        der(0x87, Buffer.from(ipv4Address)),
         ...(options.dnsNames ?? []).map(name => der(0x82, Buffer.from(name, 'ascii'))),
       )),
     ],

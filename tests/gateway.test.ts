@@ -25,7 +25,7 @@ import { HOST_CSRF_COOKIE, HOST_DEVICE_COOKIE, HOST_SESSION_COOKIE } from '../sr
 import { MemoryDeviceStore } from '../src/storage.js'
 import { DSH_MOBILE_VERSION, MINIMUM_ANDROID_APP_VERSION } from '../src/version.js'
 import { createTestTlsChain } from './tls-fixtures.js'
-import { startWithMappedUdpDiscovery } from './udp-discovery-fixture.js'
+import { startWithLoopbackDiscoveryAnnouncements, startWithMappedUdpDiscovery } from './udp-discovery-fixture.js'
 
 interface HttpResult {
   readonly status: number
@@ -2613,7 +2613,7 @@ describe('HTTP gateway', () => {
     const degraded: string[] = []
     const instance = await gateway(inner.port, {}, undefined, undefined, [], undefined, (source, code) => {
       degraded.push(`${source}:${code}`)
-    })
+    }, startWithLoopbackDiscoveryAnnouncements)
     const bonjour = (instance as unknown as {
       bonjour?: { server: { errorCallback: (error: Error) => void } }
     }).bonjour
@@ -2651,7 +2651,7 @@ describe('HTTP gateway', () => {
 
   it('keeps HTTP and mDNS alive after a running broadcast socket fails', async () => {
     const inner = await upstream()
-    const instance = await gateway(inner.port)
+    const instance = await gateway(inner.port, {}, undefined, undefined, [], undefined, undefined, startWithLoopbackDiscoveryAnnouncements)
     const socket = (instance as unknown as { discoverySocket?: ReturnType<typeof createSocket> }).discoverySocket
     if (socket === undefined) {
       // Some Windows hosts refuse UDP on the port assigned to the TCP listener.

@@ -1,4 +1,5 @@
 import { createSocket, Socket } from 'node:dgram'
+import { once } from 'node:events'
 import { createServer } from 'node:net'
 import { afterEach, expect, it } from 'vitest'
 import { startWithMappedUdpDiscovery } from './udp-discovery-fixture.js'
@@ -23,6 +24,8 @@ class Fixture {
   requestedPort: number | undefined
   bindError = false
   borrowBind = false
+  echo = true
+  prepareSocket?: (socket: Socket) => void
   status: { broadcast: boolean; mdns: boolean; errorCode?: string } = { broadcast: true, mdns: true }
 
   constructor() { fixtures.push(this) }
@@ -41,6 +44,7 @@ class Fixture {
       configurable: true, writable: true,
       value: function (this: Socket) { this.emit('error', Object.assign(new Error('bind denied'), { code: 'EACCES' })); return this },
     })
+    this.prepareSocket?.(socket)
     this.discoverySocket = socket
     if (this.borrowBind) {
       const other = this.socket()
@@ -49,7 +53,7 @@ class Fixture {
         Reflect.apply(socket.bind, other, [0, '127.0.0.1', resolve])
       })
     }
-    socket.on('message', (message, remote) => { socket.send(message, remote.port, remote.address) })
+    if (this.echo) socket.on('message', (message, remote) => { socket.send(message, remote.port, remote.address) })
     await new Promise<void>((resolve, reject) => {
       socket.once('error', reject)
       socket.bind(this.requestedPort ?? this.address().port, '127.0.0.1', resolve)
@@ -83,16 +87,55 @@ it('maps only the owned bind, keeps real UDP and restores the live socket for no
   expect(Object.hasOwn(socket, 'close')).toBe(false)
   expect(Socket.prototype.bind).toBe(originalPrototypeBind)
   const client = fixture.socket()
-  const message = await new Promise<Buffer>((resolve, reject) => {
-    client.once('error', reject)
-    client.once('message', resolve)
-    client.send(Buffer.from('mapped UDP'), port, '127.0.0.1')
-  })
+  const reply = once(client, 'message')
+  client.send(Buffer.from('mapped UDP'), port, '127.0.0.1')
+  const [message, remote] = await reply
   expect(message.toString()).toBe('mapped UDP')
+  expect(remote).toMatchObject({ address: '127.0.0.1', port })
   expect(fixture.starts).toBe(1)
   expect(fixture.closes).toBe(0)
   await fixture.close()
   expect(fixture.discoverySocket).toBeUndefined()
+})
+
+it('routes only the owned all-ones announcements to real loopback for the socket lifetime', async () => {
+  const fixture = new Fixture()
+  fixture.echo = false
+  const originalPrototypeSend = Socket.prototype.send
+  const unavailable = Object.assign(new Error('broadcast unavailable'), { code: 'EADDRNOTAVAIL' })
+  const originalSend = function (this: Socket, ...args: unknown[]): unknown {
+    if (args[2] === '255.255.255.255') {
+      process.nextTick(args[3] as (error: Error) => void, unavailable)
+      return
+    }
+    return Reflect.apply(originalPrototypeSend, this, args)
+  }
+  const originalDescriptor = { configurable: true, writable: true, enumerable: false, value: originalSend }
+  fixture.prepareSocket = socket => Object.defineProperty(socket, 'send', originalDescriptor)
+  const send = (socket: Socket, body: string, port: number, receiver = socket) => new Promise<Error | null>(resolve => {
+    Reflect.apply(socket.send, receiver, [Buffer.from(body), port, '255.255.255.255', resolve])
+  })
+  const start = fixture.start.bind(fixture)
+  let startupSendError: Error | null | undefined
+  let startupPacket: Promise<unknown[]> | undefined
+  fixture.start = async () => {
+    await start()
+    const socket = fixture.discoverySocket!
+    startupPacket = once(socket, 'message')
+    startupSendError = await send(socket, 'startup', fixture.address().port)
+  }
+  const port = await startWithMappedUdpDiscovery(fixture)
+  const socket = fixture.discoverySocket!
+  expect(startupSendError).toBeNull()
+  await expect(startupPacket).resolves.toEqual([Buffer.from('startup'), expect.objectContaining({ address: '127.0.0.1', port })])
+  const laterPacket = once(socket, 'message')
+  expect(await send(socket, 'later', fixture.address().port)).toBeNull()
+  await expect(laterPacket).resolves.toEqual([Buffer.from('later'), expect.objectContaining({ address: '127.0.0.1', port })])
+  expect(await send(socket, 'wrong port', 1)).toBe(unavailable)
+  expect(await send(socket, 'borrowed', fixture.address().port, fixture.socket())).toBe(unavailable)
+  expect(Socket.prototype.send).toBe(originalPrototypeSend)
+  await fixture.close()
+  expect(Object.getOwnPropertyDescriptor(socket, 'send')).toEqual(originalDescriptor)
 })
 
 it('fails before startup if the private socket data field is missing', async () => {
@@ -140,6 +183,7 @@ it('awaits a producer close after post-bind failure clears the field', async () 
   }
   await expect(startWithMappedUdpDiscovery(fixture)).rejects.toThrow('discovery_broadcast_EACCES')
   expect(closed).toBe(true)
+  expect(Object.hasOwn(fixture.sockets[0]!, 'send')).toBe(false)
   expect(fixture.starts).toBe(1)
 })
 

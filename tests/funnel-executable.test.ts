@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -26,11 +26,13 @@ it('resolves the installed platform package rather than the bundled fallback', a
   // matching this machine's os/cpu, so the lookup has to find it through the loader.
   const { root, importMetaUrl } = await fixture()
   const packageDirectory = join(root, 'node_modules', packageName)
+  const binary = join(packageDirectory, fileName)
   await mkdir(packageDirectory, { recursive: true })
   await writeFile(join(packageDirectory, 'package.json'), JSON.stringify({ name: packageName, version: '0.0.0' }))
-  await writeFile(join(packageDirectory, fileName), 'binary')
+  await writeFile(binary, 'binary')
 
-  expect(funnelExecutable(importMetaUrl, {})).toBe(join(packageDirectory, fileName))
+  // Module resolution can canonicalize a temp-directory alias before returning the path.
+  expect(await realpath(funnelExecutable(importMetaUrl, {}))).toBe(await realpath(binary))
 })
 
 it('falls back to the bundled bin/ path when the platform package is missing', async () => {

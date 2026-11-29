@@ -11,7 +11,6 @@ import { MobileAccessGateway } from '../src/gateway.js'
 import { CSRF_HEADER, SESSION_COOKIE } from '../src/http-security.js'
 import { DSH_MOBILE_VERSION } from '../src/version.js'
 import { MemoryDeviceStore } from '../src/storage.js'
-import { startWithMappedUdpDiscovery } from './udp-discovery-fixture.js'
 
 const cleanups: Array<() => Promise<void>> = []
 const TRANSPORT_IDLE_MS = 1000
@@ -106,7 +105,7 @@ function extractBootManifest(html: string): string | undefined {
   return undefined
 }
 
-async function fixture(options: { upstreamApiTimeoutMs?: number; transportIdleMs?: number; sessionTtlMs?: number; maxActiveRequests?: number; maxSessions?: number; excluded?: readonly string[]; modern?: boolean; directStart?: boolean; followerBytes?: number } = {}) {
+async function fixture(options: { upstreamApiTimeoutMs?: number; transportIdleMs?: number; sessionTtlMs?: number; maxActiveRequests?: number; maxSessions?: number; excluded?: readonly string[]; modern?: boolean; followerBytes?: number } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'dsh-mobile-sse-'))
   cleanups.push(async () => {
     const inside = relative(tmpdir(), directory)
@@ -177,13 +176,11 @@ async function fixture(options: { upstreamApiTimeoutMs?: number; transportIdleMs
     upstreamTimeoutMs: options.transportIdleMs ?? TRANSPORT_IDLE_MS, upstreamApiTimeoutMs: options.upstreamApiTimeoutMs ?? 0,
     maxActiveRequests: options.maxActiveRequests ?? 32, maxSessions: options.maxSessions ?? 64,
     mobileLayoutFile, mobileGraphFollowerFile, excludedClientModules: options.excluded ?? [] })
-  const gateway = new MobileAccessGateway(options.sessionTtlMs === undefined ? config
-    : Object.freeze({ ...config, sessionTtlMs: options.sessionTtlMs }), new MemoryDeviceStore())
+  // The HTTP and stream paths do not depend on LAN discovery readiness.
+  const gateway = new MobileAccessGateway(Object.freeze({ ...config, discovery: false,
+    sessionTtlMs: options.sessionTtlMs ?? config.sessionTtlMs }), new MemoryDeviceStore())
   cleanups.push(() => gateway.close())
-  // The document cases below exercise HTTP only; the mapped fixture throws on a
-  // host that has no broadcast address, which says nothing about these paths.
-  if (options.directStart === true) await gateway.start()
-  else await startWithMappedUdpDiscovery(gateway)
+  await gateway.start()
   const address = gateway.address()
   const pair = async () => gateway.access.pair('owned-stream-client', (await gateway.access.openPairing()).token, 'Event stream test')
   const device = await pair()
@@ -264,7 +261,7 @@ describe('dedicated document graph refresh', () => {
   const GRAPH_PATH = '/mobile-access/client-graph'
 
   it('returns the projected graph only to the document’s paired Session', async () => {
-    const test = await fixture({ excluded: ['feature'], directStart: true })
+    const test = await fixture({ excluded: ['feature'] })
     const view = test.initialDocument.viewId!
     // Every pairing creates its own device, so this is another device's Session.
     const other = await test.pair()
@@ -291,7 +288,7 @@ describe('dedicated document graph refresh', () => {
   })
 
   it('serves the Mobile graph follower only as an authenticated script asset', async () => {
-    const test = await fixture({ directStart: true })
+    const test = await fixture()
     const anonymous = test.probe(FOLLOWER_URL, { headers: { ...test.headers(), cookie: '' } })
     expect((await anonymous.response).statusCode).toBe(401)
     await within(anonymous.closed, 'Anonymous follower request did not complete')
@@ -307,7 +304,7 @@ describe('dedicated document graph refresh', () => {
     // The built follower is hundreds of KB, while user CSS/JS assets stop at 256 KiB.
     // The asset route is what an overflow batch or a client retry fetches.
     const size = LEGACY_CUSTOM_ASSET_LIMIT + 64 * 1024
-    const test = await fixture({ directStart: true, followerBytes: size })
+    const test = await fixture({ followerBytes: size })
     const served = test.probe(FOLLOWER_URL, { headers: { ...test.headers(), accept: '*/*' } })
     const response = await served.response
     expect(response.statusCode).toBe(200)
@@ -317,7 +314,7 @@ describe('dedicated document graph refresh', () => {
   })
 
   it('still refuses a follower bundle above the boot entry cap', async () => {
-    const test = await fixture({ directStart: true, followerBytes: 8 * 1024 * 1024 + 1 })
+    const test = await fixture({ followerBytes: 8 * 1024 * 1024 + 1 })
     const served = test.probe(FOLLOWER_URL, { headers: { ...test.headers(), accept: '*/*' } })
     const response = await served.response
     expect(response.statusCode).toBe(413)
@@ -326,7 +323,7 @@ describe('dedicated document graph refresh', () => {
   })
 
   it('binds a modern Remote graph host to the Mobile follower and this document’s view', async () => {
-    const test = await fixture({ modern: true, directStart: true })
+    const test = await fixture({ modern: true })
     const { viewId, html, graph: boot } = test.initialDocument
     expect(viewId).toMatch(/^[a-f0-9]{32}$/u)
     expect(html).toContain(`window.__DSH_MOBILE_GRAPH_VIEW__="${viewId}";`)
@@ -345,7 +342,7 @@ describe('dedicated document graph refresh', () => {
   })
 
   it('keeps a legacy graph host on its event stream without a follower or view binding', async () => {
-    const test = await fixture({ directStart: true })
+    const test = await fixture()
     const { viewId, html, graph: boot } = test.initialDocument
     expect(viewId).toMatch(/^[a-f0-9]{32}$/u)
     expect(html).not.toContain('__DSH_MOBILE_GRAPH_VIEW__')
@@ -353,7 +350,7 @@ describe('dedicated document graph refresh', () => {
   })
 
   it('answers 502 once and stays usable when the upstream index fails', async () => {
-    const test = await fixture({ directStart: true })
+    const test = await fixture()
     const headers = { ...test.headers(), [VIEW_HEADER]: test.initialDocument.viewId! }
     test.failNextIndex(500)
     const failed = test.probe(GRAPH_PATH, { headers })
