@@ -2,6 +2,30 @@
 
 Notable changes are recorded here. GitHub Releases provide the downloadable packages and generated commit notes.
 
+## Unreleased
+
+### Plugin
+
+- Japanese wording pass, contributed by @tonbiattack (#477): the trailing "Advanced" label reads
+  `詳細設定` rather than `詳細`, and the loopback risk note says `OS による分離` instead of spelling
+  out "operating system" in katakana.
+
+### Android
+
+- In-app updates survive the trip to the permission screen. The pending update is written to
+  `savedInstanceState`, so an activity reclaimed while the user is in Settings no longer loses it,
+  and `onResume` checks the permission before clearing it instead of discarding an update whose
+  grant has not propagated yet. Found on ColorOS during an outside contributor's device testing.
+- Japanese wording pass, contributed by @tonbiattack (#477): the widget mascots are `クジラガール A`
+  through `D`, `ピクチャー イン ピクチャー` is spaced, and eight other strings read more naturally
+  (`ペアリングする`, `インストーラーを起動しています`, `接続先の選択`, `この画面から開いたリンク`, and similar).
+
+### Windows client
+
+- Japanese wording pass, contributed by @tonbiattack (#477): clearing data is `消去` throughout
+  instead of `クリア`, matching the App and the plugin, and the "connect once first" dialog states
+  the state before the reason.
+
 ## Android 0.8.5 - 2026-11-28
 
 - **The interface language is a setting.** The App followed the system language and nothing else. It now offers Follow system plus the eight shipped languages in its own settings page, named in each language's own words, following the same save-rebuild-return pattern as the theme picker.
