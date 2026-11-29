@@ -9,7 +9,7 @@ iroh 用加密直连（打不通时走中继）代替公网域名和隧道账号
 
 - Windows x64、Linux x64，或 macOS x64/arm64。
 - Android 10+，安装含 iroh 的完整版 `-iroh.apk`，支持 arm64-v8a 和 x86_64。普通 `.apk` 是无原生库的兼容版，保留原有 HTTPS 连接并供旧版自动更新使用；兼容版 APK 不能使用 iroh，手机浏览器同样不能通过 iroh 接入。两个 APK 使用相同包名和正式签名，只需安装一个。
-- 点 **安装官方组件** 一次下好 sidecar：插件从固定的 `dsh-mobile-iroh 0.1.0-alpha.2` 发行版按平台下载（Windows x64 约 15 MB，Linux x64 约 24 MB，macOS 约 18 MB），校验 SHA-256 后放进插件私有目录；已装配套插件且副本校验通过时会直接复用，不再下载。Rust 源码随主仓在 `native/iroh-host`（公共 core 在 `native/iroh-core`）维护，CI 按平台构建校验。
+- 点 **安装官方组件** 一次下好 sidecar：插件从固定的 `dsh-mobile-iroh 0.1.0-alpha.2` 发行版按平台下载（面板按 MiB 显示：Windows x64 约 14.2 MB、Linux x64 约 23.3 MB、macOS x64 约 17.2 MB、macOS arm64 约 16.8 MB），校验 SHA-256 后放进插件私有目录；已装配套插件且副本校验通过时会直接复用，不再下载。Rust 源码随主仓在 `native/iroh-host`（公共 core 在 `native/iroh-core`）维护，CI 按平台构建校验。
 - DSH Mobile 保持启用；iroh 默认关闭。局域网独立运行，远程通道为单选，切换到 iroh 会停止之前的远程通道。
 
 ## 使用
@@ -27,7 +27,7 @@ iroh 用加密直连（打不通时走中继）代替公网域名和隧道账号
 ## 安全边界
 
 - sidecar 只允许代理到 `127.0.0.1`/`::1` 的回环网关，TLS 仍端到端；命令与事件都是版本化、有界（命令与事件行 16 KiB、peer 行 64 KiB）、未知字段直接拒绝。
-- 换 CA 指纹/换二进制/挪文件都会让校验失败，不会静默跑旧通道：缺少或损坏的组件停在 `unavailable`；CA 证书或指纹不符，或身份文件损坏、不可读时进入 `error`，面板显示远程网关启动失败（`gateway_start_failed`）。直接替换 sidecar 身份文件不会报错，但会生成新身份，旧配对随之失效。
+- 换 CA 指纹/换二进制/挪文件都会让校验失败，不会静默跑旧通道：缺少或损坏的组件停在 `unavailable`；CA 证书或指纹不符、或网关启动失败时进入 `error`，面板显示远程网关启动失败（`gateway_start_failed`）；而身份文件损坏或不可读是另一个错误码（`iroh_identity_invalid` / `iroh_identity_failed`），见下面错误码表。换成另一份**有效**身份不会报错，但会变成新身份，旧配对随之失效。
 - 传输层撤销与设备 Token 撤销是两套授权，统一管理界面是 Phase 2 内容；电脑端撤销仍按现有设备管理生效。
 
 ## 排障
@@ -63,7 +63,7 @@ iroh 直连优先、中继兜底。直连使用 QUIC/UDP，发现和中继还要
 可尝试的排查（自愿进行，以本机安全策略为准）：
 
 1. 在 VPN/代理客户端把 DSH Mobile（包名 `io.github.sayach.dshmobile`）加入分应用绕过/排除列表；调试包与独立实验 App 的包名不同。这指社区 Android App，不是官方 DSH Desktop，请按实际安装的包配置。
-2. 若客户端支持按域名规则，可将发现/中继相关域名设为直连。以 Clash Meta 为例（仅示意，语法以你的客户端为准）：`DOMAIN-SUFFIX,iroh.link,DIRECT`；使用 fake-ip 时可在 `fake-ip-filter` 中加入 `+.iroh.link`。域名规则只能覆盖客户端解析相关的部分，**不能**保证覆盖全部直连 peer IP、中继服务与回环路径，也不能概括为“必须有 UDP 否则一定不可用”。
+2. 若客户端支持按域名规则，可将发现/中继相关域名设为直连。以 Clash Meta 为例（仅示意，语法以你的客户端为准）：`DOMAIN-SUFFIX,iroh.link,DIRECT`、`DOMAIN-SUFFIX,iroh.network,DIRECT`（中继域名是 `relay.iroh.network`，不属于 `iroh.link` 后缀）；使用 fake-ip 时可在 `fake-ip-filter` 中加入 `+.iroh.link` 与 `+.iroh.network`。这些域名的 DNS 与 UDP 都要能直连。域名规则只能覆盖客户端解析相关的部分，**不能**保证覆盖全部直连 peer IP、中继服务与回环路径，也不能概括为“必须有 UDP 否则一定不可用”。
 3. `*.iroh.localhost` 是 App 的本机入口，不应送往远程代理/DNS。
 4. Always-on/锁定类 VPN 策略可能不允许分应用绕过；本插件不会绕过系统安全策略、关闭证书校验或强制切换网络。
 

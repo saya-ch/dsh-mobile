@@ -6,25 +6,34 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
-- Japanese wording pass, contributed by @tonbiattack (#477): the trailing "Advanced" label reads
-  `詳細設定` rather than `詳細`, and the loopback risk note says `OS による分離` instead of spelling
-  out "operating system" in katakana.
+- Japanese wording pass, contributed by @tonbiattack in [#477](https://github.com/saya-ch/dsh-mobile/pull/477):
+  the trailing "Advanced" label reads `詳細設定` rather than `詳細` in all four places it appears, and
+  the loopback risk note says `OS による分離` instead of spelling out "operating system" in katakana.
 
 ### Android
 
 - In-app updates survive the trip to the permission screen. The pending update is written to
   `savedInstanceState`, so an activity reclaimed while the user is in Settings no longer loses it,
   and `onResume` checks the permission before clearing it instead of discarding an update whose
-  grant has not propagated yet. Found on ColorOS during an outside contributor's device testing.
-- Japanese wording pass, contributed by @tonbiattack (#477): the widget mascots are `クジラガール A`
-  through `D`, `ピクチャー イン ピクチャー` is spaced, and eight other strings read more naturally
-  (`ペアリングする`, `インストーラーを起動しています`, `接続先の選択`, `この画面から開いたリンク`, and similar).
+  grant has not propagated yet. Found on ColorOS by @tonbiattack while testing the update path on two
+  devices in [discussion 474](https://github.com/saya-ch/dsh-mobile/discussions/474).
+- Japanese wording pass, contributed by @tonbiattack in [#477](https://github.com/saya-ch/dsh-mobile/pull/477):
+  the launcher-icon labels are `クジラガール A` through `D`, `ピクチャー イン ピクチャー` is spaced, and
+  seven other strings read more naturally (`ペアリングする`, `インストーラーを起動しています`,
+  `接続先の選択`, `この画面から開いたリンク`, and similar).
+
+### Tests
+
+- The gateway, FRP and Funnel fixtures no longer assume a host that can broadcast from loopback, bind
+  `127.0.0.2`, or spell the temporary directory one particular way, so the baseline runs on macOS too.
+  Contributed by @chintoleung in [#476](https://github.com/saya-ch/dsh-mobile/pull/476); the assertions
+  keep their strength, including the pinned CA and the exact `ERR_TLS_CERT_ALTNAME_INVALID` check.
 
 ### Windows client
 
-- Japanese wording pass, contributed by @tonbiattack (#477): clearing data is `消去` throughout
-  instead of `クリア`, matching the App and the plugin, and the "connect once first" dialog states
-  the state before the reason.
+- Japanese wording pass, contributed by @tonbiattack in [#477](https://github.com/saya-ch/dsh-mobile/pull/477):
+  the clearing actions now say `消去` instead of `クリア`, matching the App, and the "connect once first"
+  dialog states the state before the reason.
 
 ## Android 0.8.5 - 2026-11-28
 
@@ -47,6 +56,10 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 - **Filled buttons draw their label in the colour they intend.** An implicit `TextBlock` style set the foreground for every template, and a style setter outranks the inherited value, so the primary button, the segmented choice and the danger menu item all painted near-black text on their own fill. The colour now lives on each window root, where it still inherits everywhere but no longer wins over a template's explicit value.
 
 ## 0.9.3 - 2026-11-28
+
+- **The gateway follows the WebServer origin it is actually bound to.** A managed setup could point at
+  the configured origin rather than the bound one and drop management CIDRs in the process. Fixed by
+  @LzBsA in [#475](https://github.com/saya-ch/dsh-mobile/pull/475).
 
 - **The interface speaks eight languages instead of three.** Italian, English and Simplified Chinese were joined by Japanese, Korean, Spanish, French and German — in the mobile UI, the diagnostic copy, the pairing and reconnect pages and the directory picker. Nothing needed configuring: the page follows the DSH display language it already followed, so a user whose DSH is set to Japanese simply stops seeing English.
 
