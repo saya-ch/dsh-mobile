@@ -32,6 +32,8 @@ This result requires comparison rather than marking public ingress failed or hea
 
 `100.64.0.0/10` is not Fake-IP. Diagnostics distinguish it from the common `198.18.0.0/15` Fake-IP range and do not infer tailnet-only resolution from mixed answers. Real TLS identity failures and HTTP rejection remain failures even when DNS returned a tailnet address.
 
+**Test public ingress separately:** on a device that is not on that tailnet and does not proxy through it, open `https://<Funnel hostname>/mobile-access/health`. Use only the hostname the panel shows — not a pairing link. HTTP 200 with `{"ok":true}` means the public path reached the mobile gateway; test the existing pairing and a session on the same network afterwards. If it also fails there, report the time of the check and whether DNS resolution failed, the connection was refused, TLS failed, or the attempt timed out. Testing `100.x:443` from inside the tailnet does not replace this step.
+
 ## Investigate the failed stage
 
 - **DNS**: compare system resolution and network policy. Public DoH is not silently introduced.
@@ -52,6 +54,8 @@ Before leaving the Mac unattended, start DSH the way you normally run it and ope
 Before leaving, use an already paired device on the intended remote channel, open **the same folder** in the web directory picker, and confirm that it lists the contents. Gateway health and terminal `ls` do not test DSH's access to the folder. If macOS prompts, address it and retry with the existing pairing; do not reset system permissions or reinstall the plugin.
 
 After a remote channel becomes ready, the Mobile Access panel may also offer Full Disk Access. This is optional guidance for unattended access to protected folders; it does not block pairing or remote access. The button only opens System Settings and the plugin never changes permissions itself.
+
+If iroh opens sessions but the mobile customisation fails, also record the App, WebView and plugin versions, the full text of the message and when it appeared. If you can open the network panel, record only which of the manifest, CSS, scripts or update stream failed and whether it received an HTTP status or the connection was cut; there is no need to export the whole request. A `parser` log line on its own is not the same thing as a particular customisation request.
 
 ## Share the report
 
