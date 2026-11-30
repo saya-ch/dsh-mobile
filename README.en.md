@@ -60,6 +60,23 @@ Mobile access uses a dedicated HTTPS origin and device pairing. The Android app 
 
 It also lets you customize the phone from a DSH conversation: `/mobile <what you want>`.
 
+### Sponsors
+
+<table>
+  <tr>
+    <td width="640">
+      <a href="https://www.infistar.cc/register?aff=BU7LK7UG&ref_source=link">
+        <img src="assets/sponsors/infistar-banner-en.jpg" alt="Infistar" width="100%">
+      </a>
+    </td>
+    <td align="center" width="200">
+      <a href="https://www.infistar.cc/register?aff=BU7LK7UG&ref_source=link"><b>Infistar</b></a>
+      <br>
+      <sub>One key, 200+ models across Claude, GPT, Gemini and DeepSeek — up to 99% off official pricing, ¥5 free on sign-up for dsh-mobile users.</sub>
+    </td>
+  </tr>
+</table>
+
 ## What it does
 
 - **Continue DSH work from a phone**: the same sessions, Workspaces, messages, and tools, in real time.
@@ -614,12 +631,27 @@ Use `npm run check:docs` for quick documentation checks. [CONTRIBUTING.md](https
 
 ## Sponsors & Support
 
+<table>
+  <tr>
+    <td width="640">
+      <a href="https://mozhenzhen.com/go/dsh-mobile">
+        <img src="assets/sponsors/mozhenzhen-banner-en.jpg" alt="Mozhenzhen" width="100%">
+      </a>
+    </td>
+    <td align="center" width="200">
+      <a href="https://mozhenzhen.com/go/dsh-mobile"><b>Mozhenzhen</b></a>
+      <br>
+      <sub>Stop overpaying for AI — compare prices and verify models for free at mozhenzhen.com.</sub>
+    </td>
+  </tr>
+</table>
+
 - **Support maintenance**: If you find this project helpful, you can support it via [Afdian](https://afdian.com/a/saya-ch) or [Buy Me a Tokens](https://buymeatokens.com/saya-ch).
 - **Sponsorships & business inquiries**: README sponsor slots and partnerships are welcome at `2065586050@qq.com`.
 - **Custom development & deployment**: Available for private deployment, custom AI Agent workflows, and multi-platform integration.
 - **Recommended API provider**: For reliable access to DeepSeek and other models, you can try [SiliconFlow (free starter credits)](https://cloud.siliconflow.cn/i/qHBsrZ2i).
 
-[![Powered by DartNode](https://img.shields.io/badge/Powered%20by-DartNode-0ea5e9?style=flat-square)](https://dartnode.com "Powered by DartNode - Free VPS for Open Source") [![Tencent EdgeOne](https://img.shields.io/badge/CDN%20%26%20Security-Tencent%20EdgeOne-0052D9?style=flat-square)](https://edgeone.ai/?from=github "Tencent EdgeOne - Free CDN & Security for Open Source")
+[![Powered by DartNode](https://dartnode.com/branding/DN-Open-Source-sm.png)](https://dartnode.com "Powered by DartNode - Free VPS for Open Source") [![Tencent EdgeOne](https://img.shields.io/badge/CDN%20%26%20Security-Tencent%20EdgeOne-0052D9?style=flat-square)](https://edgeone.ai/?from=github "Tencent EdgeOne - Free CDN & Security for Open Source")
 
 CDN acceleration and security protection for this project are sponsored by [Tencent EdgeOne](https://edgeone.ai/?from=github).
 
