@@ -14,6 +14,12 @@ Thanks [@tonbiattack](https://github.com/tonbiattack) for the Japanese wording f
 
 Thanks [@chintoleung](https://github.com/chintoleung) for making the gateway, FRP and Funnel test fixtures hold on macOS in [#476](https://github.com/saya-ch/dsh-mobile/pull/476) — no longer relying on a broadcast from a loopback address, binding `127.0.0.2`, or one particular spelling of the temporary directory, without weakening the assertions.
 
+## 0.9.4 贡献 / Contributions in 0.9.4
+
+感谢 [@abworks-dev](https://github.com/abworks-dev) 在 [#480](https://github.com/saya-ch/dsh-mobile/pull/480) 把「移动访问」控制面板从左下角浮动卡片改为居中模态，与 DSH 宿主设置面板同一种形态；并在窄屏保留原有可用宽度，让配置卡片按容器宽度收敛为一列。
+
+Thanks [@abworks-dev](https://github.com/abworks-dev) for turning the Mobile Access panel from a floating card in the bottom-left corner into a centered modal shaped like the host's own settings dialog in [#480](https://github.com/saya-ch/dsh-mobile/pull/480), keeping the width narrow screens had before by letting the setup card settle into one column by container width.
+
 ## 0.9.2 贡献 / Contributions in 0.9.2
 
 感谢 [@abworks-dev](https://github.com/abworks-dev) 在 [#472](https://github.com/saya-ch/dsh-mobile/pull/472) 把侧边栏底部「移动访问」入口的手机图标墨迹加宽到社区 UI 约定的图标态区间，使它与同排其它入口等宽。

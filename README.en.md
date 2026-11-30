@@ -28,13 +28,13 @@
   <a href="#compatibility">Compatibility</a> ·
   <a href="docs/README.md">Documentation</a> ·
   <a href="#contributors">Contributors</a> ·
-  <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.3">Release notes</a> ·
+  <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.4">Release notes</a> ·
   <a href="README.md">简体中文</a>
 </p>
 
 > DSH Mobile is a DeepSeek Harness community plugin. The native app currently ships for Android; there is also a **Windows client (alpha preview)** for Windows 10 / 11 x64: [download the installer](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.3-alpha/dsh-mobile-windows-v0.1.3-alpha-win-x64-setup.exe) · [guide](apps/windows/README.en.md). **Using an iPhone or iPad?** Use Safari or [add DSH Mobile to your Home Screen as a web app (PWA)](<#iphone-and-ipad-home-screen-web-app-pwa>)—no native iOS download needed.
 >
-> **Current stable release: 0.9.3**. The plugin UI and its diagnostic copy speak eight languages instead of three — Japanese, Korean, Spanish, French and German join Chinese, English and Italian — The number and date formats of Web Push notifications and the diagnostics panel follow the chosen language, and the release gate now checks format placeholders and plural forms and enumerates every Android language from the locale directories. Android app 0.8.5. [Plugin release and downloads](https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.3) · [Full changelog](CHANGELOG.md).
+> **Current stable release: 0.9.4**. The Mobile Access panel now opens as a centered modal shaped like the host's own settings dialog, and narrow screens keep the width they had before. Android app 0.8.5. [Plugin release and downloads](https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.4) · [Full changelog](CHANGELOG.md).
 >
 > **Version policy**: from plugin **0.6.2** the Android app and plugin ship as independent releases (the app was still 0.6.1 then), and the app has used its own version numbers since app **0.6.2**. Their numbers do not need to match, and a plugin update does not imply an app update. The app icon can be switched from the Paired computers settings; it does not affect versions or pairings. [Compatibility notes](#compatibility).
 >

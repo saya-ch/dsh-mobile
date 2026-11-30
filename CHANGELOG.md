@@ -4,12 +4,6 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ## Unreleased
 
-### Plugin
-
-- Japanese wording pass, contributed by @tonbiattack in [#477](https://github.com/saya-ch/dsh-mobile/pull/477):
-  the trailing "Advanced" label reads `詳細設定` rather than `詳細` in all four places it appears, and
-  the loopback risk note says `OS による分離` instead of spelling out "operating system" in katakana.
-
 ### Android
 
 - In-app updates survive the trip to the permission screen. The pending update is written to
@@ -34,6 +28,22 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 - Japanese wording pass, contributed by @tonbiattack in [#477](https://github.com/saya-ch/dsh-mobile/pull/477):
   the clearing actions now say `消去` instead of `クリア`, matching the App, and the "connect once first"
   dialog states the state before the reason.
+
+## 0.9.4 - 2026-11-30
+
+### Plugin
+
+- **The Mobile Access panel opens as a centered modal instead of a floating card.** It was a
+  704px card anchored to the bottom-left corner; it now uses the same shape as the host's own
+  settings dialog — a dimmed backdrop over the page, an 800px panel with the panel radius and
+  prominent elevation, and a header without a divider. The backdrop follows the panel's
+  visibility, and the existing Esc, outside-click and trigger-toggle closes plus the focus trap
+  are unchanged. Contributed by @abworks-dev in [#480](https://github.com/saya-ch/dsh-mobile/pull/480).
+  Narrow screens keep the previous usable width: the setup card switches its form to one column by
+  container width, and the backend status label wraps rather than overflowing.
+- Japanese wording pass, contributed by @tonbiattack in [#477](https://github.com/saya-ch/dsh-mobile/pull/477):
+  the trailing "Advanced" label reads `詳細設定` rather than `詳細` in all four places it appears, and
+  the loopback risk note says `OS による分離` instead of spelling out "operating system" in katakana.
 
 ## Android 0.8.5 - 2026-11-28
 
