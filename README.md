@@ -60,6 +60,23 @@ DSH Mobile 是一个 DeepSeek Harness 插件，让手机浏览器或 Android App
 
 它还能在 DSH 对话里用 `/mobile <需求>` 定制手机端。
 
+### 赞助商 Sponsors
+
+<table>
+  <tr>
+    <td width="640">
+      <a href="https://www.infistar.cc/register?aff=BU7LK7UG&ref_source=link">
+        <img src="assets/sponsors/infistar-banner-zh.jpg" alt="Infistar 无限星河AI" width="100%">
+      </a>
+    </td>
+    <td align="center" width="200">
+      <a href="https://www.infistar.cc/register?aff=BU7LK7UG&ref_source=link"><b>Infistar 无限星河AI</b></a>
+      <br>
+      <sub>一个 Key 调用 Claude、GPT、Gemini、DeepSeek 等 200+ 模型，官方价零头，dsh-mobile 用户注册送 ¥5</sub>
+    </td>
+  </tr>
+</table>
+
 ## 能做什么
 
 - **在手机上继续电脑端的工作**：同一份会话、工作区、消息和工具，实时同步。
@@ -613,6 +630,21 @@ npm run verify
 文档快速检查使用 `npm run check:docs`。按改动选择的浏览器测试、隔离 DSH 打包验收、截图和正式发布流程见 [CONTRIBUTING.md](https://github.com/saya-ch/dsh-mobile/blob/main/CONTRIBUTING.md)；合并权限、版本号、范围判定与三条发布轨道的决策归属见 [GOVERNANCE.md](https://github.com/saya-ch/dsh-mobile/blob/main/GOVERNANCE.md)；Android 构建见 [App 手册](apps/mobile/README.zh-CN.md#构建)。不要用真实用户配置或正式 App 数据替代测试资料。
 
 ## 赞助与支持
+
+<table>
+  <tr>
+    <td width="640">
+      <a href="https://mozhenzhen.com/go/dsh-mobile">
+        <img src="assets/sponsors/mozhenzhen-banner-zh.jpg" alt="模真真" width="100%">
+      </a>
+    </td>
+    <td align="center" width="200">
+      <a href="https://mozhenzhen.com/go/dsh-mobile"><b>模真真</b></a>
+      <br>
+      <sub>买 AI 别花冤枉钱！比价、验真、查降智，免费查 mozhenzhen.com</sub>
+    </td>
+  </tr>
+</table>
 
 - **打赏支持**：如果这个项目对你有帮助，欢迎通过 [爱发电](https://afdian.com/a/saya-ch) 或 [Buy Me a Tokens](https://buymeatokens.com/saya-ch) 支持维护。
 - **商务合作与赞助位**：欢迎云服务、AI API 及开发工具赞助展示，联系邮箱：`2065586050@qq.com`。
