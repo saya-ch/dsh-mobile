@@ -34,9 +34,9 @@
 
 > DSH Mobile is a DeepSeek Harness community plugin. The native app currently ships for Android; there is also a **Windows client (alpha preview)** for Windows 10 / 11 x64: [download the installer](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.3-alpha/dsh-mobile-windows-v0.1.3-alpha-win-x64-setup.exe) · [guide](apps/windows/README.en.md). **Using an iPhone or iPad?** Use Safari or [add DSH Mobile to your Home Screen as a web app (PWA)](<#iphone-and-ipad-home-screen-web-app-pwa>)—no native iOS download needed.
 >
-> **Current stable release: 0.9.4**. The Mobile Access panel now opens as a centered modal shaped like the host's own settings dialog, and narrow screens keep the width they had before. Android app 0.8.5. [Plugin release and downloads](https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.4) · [Full changelog](CHANGELOG.md).
+> **Current stable release: 0.9.4**. The Mobile Access panel now opens as a centered modal shaped like the host's own settings dialog. Closing it works as before — Esc, a click outside, or the trigger again — and narrow screens keep the width they had before. A few Japanese labels were also reworded. Android app 0.8.5. [Plugin release and downloads](https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.4) · [Full changelog](CHANGELOG.md).
 >
-> **Version policy**: from plugin **0.6.2** the Android app and plugin ship as independent releases (the app was still 0.6.1 then), and the app has used its own version numbers since app **0.6.2**. Their numbers do not need to match, and a plugin update does not imply an app update. The app icon can be switched from the Paired computers settings; it does not affect versions or pairings. [Compatibility notes](#compatibility).
+> **Not sure which remote channel to pick?** See the [channel selection guide](https://github.com/saya-ch/dsh-mobile/discussions/479) — from "configure nothing" to "I already have a domain and a reverse proxy", with the recommendation, the cost and the platform limits for each.
 >
 > **Hosted on AtomGit (China)**: [saya-ch/dsh-mobile](https://atomgit.com/saya-ch/dsh-mobile). Code, tags and releases (including the APK downloads) are mirrored from this repository; download from its Releases page.
 
@@ -92,8 +92,6 @@ It also lets you customize the phone from a DSH conversation: `/mobile <what you
 - **Defense in depth**: a private CA pinned for LAN, trusted HTTPS for public remote paths, and a remote CA pinned by the 0.4.6 app for the self-signed FRP entry. Credentials are Keystore-backed, device tokens go only to their exact Origin, and third-party WebSockets are blocked by default.
 
 A paired device can operate DSH on the computer and must be treated as fully trusted. Enable LAN access only on trusted networks, and use a reliable HTTPS channel for remote access. Revoke a lost phone from the computer immediately.
-
-> **Not sure which remote channel to pick?** See the [channel selection guide](https://github.com/saya-ch/dsh-mobile/discussions/479) — from "configure nothing" to "I already have a domain and a reverse proxy", with the recommendation, the cost and the platform limits for each.
 
 ## Quick start
 
@@ -498,6 +496,8 @@ See [SECURITY.md](SECURITY.md).
 - **LAN access stops after switching networks**: if the log reports `saved LAN interface "XXX" is not connected`, the saved adapter is unavailable. DSH keeps running while Mobile Access stays dormant and retries when the adapter returns. If you have moved to a different adapter, configure LAN again or re-run `setup`. If mobile access is not needed, disable `mobile-access` in `cordis.patch.yml`.
 
 ## Compatibility
+
+Since plugin **0.6.2** the Android app and the plugin ship as independent releases: their version numbers do not need to match, and a plugin upgrade does not require an app upgrade. The app icon can be changed in settings without affecting the version or pairings.
 
 The plugin retains DSH host peer declarations without rejecting installation or startup solely by DSH version. If mobile access breaks after a DSH update, update the plugin and check the verified scope below. An installable version does not establish that every feature is compatible. Release history lives in [CHANGELOG.md](CHANGELOG.md).
 
