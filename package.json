@@ -191,8 +191,6 @@
     "verify": "npm run check:version && npm run check:docs && npm run check:readme-links && npm run check:companion-package && npm run check:funnel-licenses && npm run check:notices && npm run check:mobile-release && npm run check:iroh-pins && npm run check:mobile-skill && npm run typecheck && npm run test && npm run build && npm pack --dry-run",
     "smoke:plugin-portal-layers": "node ./scripts/smoke-plugin-portal-layers.mjs",
     "smoke:opaque-chrome": "node ./scripts/smoke-opaque-chrome.mjs",
-    "smoke:model-picker-ime": "node ./scripts/smoke-model-picker-ime.mjs",
-    "measure:issue290-model-selector": "node ./scripts/perf-issue290-model-selector.mjs",
     "smoke:rightbar-fullscreen": "node ./scripts/smoke-rightbar-fullscreen.mjs",
     "smoke:path-copy": "node ./scripts/smoke-path-copy.mjs",
     "smoke:viewer-identity": "node ./scripts/smoke-viewer-identity.mjs",

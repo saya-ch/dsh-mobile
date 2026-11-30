@@ -321,27 +321,6 @@ export function isSessionRowNavigation(target: Element | null): boolean {
 }
 
 /**
- * The model picker's own search field, which DSH focuses on purpose.
- *
- * Above four catalog entries the upstream picker drills into a model pane and
- * calls `searchRef.current?.focus()` so ↑/↓ can cycle results. On a phone that
- * focus raises the soft keyboard the moment the picker opens, which is not what
- * a tap on the model trigger asked for. The element is identified by the
- * documented searchbox role plus the `-models` list it controls, so no hashed
- * class name is involved.
- */
-const MODEL_SEARCH_SELECTOR = 'input[role="searchbox"][aria-controls$="-models"]'
-
-/**
- * Decide whether an autofocus belongs to the model picker's search field.
- * @param target - the element that received focus.
- * @returns whether the element is the picker's search box.
- */
-export function isModelPickerSearchFocus(target: Element | null): boolean {
-  return target !== null && target.matches(MODEL_SEARCH_SELECTOR)
-}
-
-/**
  * Decide how one pointer event changes the composer's soft keyboard.
  *
  * The Add button's own mousedown calls `keepDraftFocus`, which focuses the draft
@@ -1091,35 +1070,11 @@ function MobileAppFrame(props: MobileRootProps & {
   useEffect(() => {
     const elementTarget = (target: EventTarget | null): Element | null =>
       target instanceof Element ? target : null
-    // The model picker's search field is focused by upstream on purpose so ↑/↓
-    // can cycle results. Withholding the IME keeps that focus, the caret and the
-    // keyboard navigation intact while stopping the soft keyboard from covering
-    // the list the user just opened. A later deliberate tap on the field clears
-    // `inputmode`, because `applyComposerImePolicy` treats any composer tap as a
-    // restore request.
-    const withheldSearchFields = new Set<HTMLElement>()
-    const withholdModelSearchIme = (field: HTMLElement): void => {
-      if (field.getAttribute('inputmode') === 'none') return
-      withheldSearchFields.add(field)
-      field.setAttribute('inputmode', 'none')
-    }
-    const releaseWithheldSearchFields = (): void => {
-      for (const field of withheldSearchFields) {
-        if (field.getAttribute('inputmode') === 'none') field.removeAttribute('inputmode')
-      }
-      withheldSearchFields.clear()
-    }
     const suppressAutofocus = (event: FocusEvent): void => {
       const target = elementTarget(event.target)
       if (target === null) return
       const editable = target instanceof HTMLElement && (target.matches('input,textarea') || target.isContentEditable)
       if (!editable) return
-      // The picker's own search focus is a deliberate upstream navigation target,
-      // not a stray autofocus: keep the focus and only withhold the keyboard.
-      if (isModelPickerSearchFocus(target)) {
-        if (window.matchMedia(TOUCH_PRIMARY_QUERY).matches) withholdModelSearchIme(target as HTMLElement)
-        return
-      }
       if (isComposerOwnedFocus(target)) {
         if (performance.now() < suppressComposerUntil.current) target.blur()
         return
@@ -1143,9 +1098,6 @@ function MobileAppFrame(props: MobileRootProps & {
     // any other tap restores the keyboard.
     const applyComposerImePolicy = (event: PointerEvent): void => {
       const target = elementTarget(event.target)
-      // A deliberate tap on the picker's search field is a request to type, so
-      // drop the withheld IME before focus reaches it.
-      if (isModelPickerSearchFocus(target)) releaseWithheldSearchFields()
       // A deliberate tap in the composer ends the navigation-only suppression
       // before focus can reach the editor. The Add trigger then reclaims its
       // existing inputmode="none" policy below.
@@ -1177,9 +1129,6 @@ function MobileAppFrame(props: MobileRootProps & {
       document.removeEventListener('pointerdown', applyComposerImePolicy, true)
       disposeSendKeyboard()
       restoreNavigationIme()
-      // A withheld field outliving the surface would strand a later picker without
-      // a keyboard for the rest of the session.
-      releaseWithheldSearchFields()
       // A withheld editor outliving the surface would strand the composer without
       // a keyboard for the rest of the session.
       for (const editor of document.querySelectorAll<HTMLElement>(`${COMPOSER_CARD_SELECTOR} [inputmode="none"]`)) {

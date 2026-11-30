@@ -14,7 +14,6 @@ import {
   closeDetailsFromScrim,
   isComposerActionTap,
   isComposerOwnedFocus,
-  isModelPickerSearchFocus,
   isMobileScrimOpen,
   isSessionRowNavigation,
   isSidebarRightControl,
@@ -1697,21 +1696,6 @@ describe('composer soft-keyboard policy', () => {
     expect(isComposerOwnedFocus(closestStub(true))).toBe(true)
     expect(isComposerOwnedFocus(closestStub(false))).toBe(false)
     expect(isComposerOwnedFocus(null)).toBe(false)
-  })
-
-  it('recognises the model picker search field by role and controlled list', () => {
-    // Upstream focuses this field on purpose so the arrow keys can cycle
-    // results; the mobile adapter must withhold the IME rather than blur it.
-    const field = { matches: (selector: string) => selector === 'input[role="searchbox"][aria-controls$="-models"]' } as unknown as Element
-    expect(isModelPickerSearchFocus(field)).toBe(true)
-    expect(isModelPickerSearchFocus(null)).toBe(false)
-  })
-
-  it('does not claim the composer draft or an unrelated searchbox', () => {
-    // The composer's own editor must keep its separate suppression path, and a
-    // searchbox that controls something other than a model list is not ours.
-    const draft = { matches: () => false } as unknown as Element
-    expect(isModelPickerSearchFocus(draft)).toBe(false)
   })
 
   it('gates on the no-hover query rather than a viewport width', () => {
