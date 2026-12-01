@@ -25,7 +25,11 @@ import { promisify } from 'node:util'
 import { createGzip, gzip } from 'node:zlib'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import Bonjour from 'bonjour-service'
-import * as QRCode from 'qrcode'
+// A default import, not `import * as`: DSH loads plugins as `vm.SourceTextModule`,
+// where a CommonJS package exposes only its default export. `qrcode` re-exports
+// its implementation (`module.exports = require('./server')`), so the named
+// exports are not visible there and `QRCode.toString` would be undefined.
+import QRCode from 'qrcode'
 import {
   AccessController,
   AccessError,
@@ -4679,11 +4683,15 @@ export class MobileAccessGateway {
             // undefined and no loopback address is ever advertised.
             const loopbackOrigin = this.loopbackOrigin()
             // The QR code is an enhancement; a failed render must not waste an opened window.
+            // The reason is logged, though: an empty string here reaches the panel as
+            // "no QR code", which looks like a rendering defect with no cause.
             let qrSvg = ''
             try {
               qrSvg = await QRCode.toString(appPairUrl, { type: 'svg', margin: 1 })
-            } catch {
-              // keep qrSvg empty
+            } catch (error) {
+              process.emitWarning(`DSH Mobile could not render the pairing QR code: ${String(error)}`, {
+                code: 'DSH_MOBILE_PAIRING_QR_FAILED',
+              })
             }
             sendJson(response, 201, {
               ...opened,

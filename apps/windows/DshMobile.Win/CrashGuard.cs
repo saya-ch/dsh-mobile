@@ -41,17 +41,18 @@ internal static class CrashGuard
         return builder.ToString();
     }
 
-    /// <summary>Log the exception and show one dialog; never throws.</summary>
-    internal static void Report(Exception error, string logPath, Action<string> showDialog)
+    /// <summary>
+    /// Log the exception, report it, and show one dialog; never throws.
+    /// </summary>
+    /// <param name="isFatal">
+    /// Whether the process ends as soon as this returns. Only a fatal path needs
+    /// to wait for delivery; on the dispatcher path the client keeps running and
+    /// the queue drains on its own, so blocking there would freeze the window
+    /// for up to the flush timeout before the dialog even appears.
+    /// </param>
+    internal static void Report(Exception error, string logPath, Action<string> showDialog, bool isFatal = false)
     {
-        try
-        {
-            ClientLog.Write(logPath, "unhandled exception: " + error);
-        }
-        catch
-        {
-            // Logging itself failed; the dialog still helps.
-        }
+        LogAndReport(error, logPath, "unhandled exception", isFatal);
         if (Interlocked.Exchange(ref _showing, 1) == 1) return;
         try
         {
@@ -65,5 +66,33 @@ internal static class CrashGuard
         {
             Interlocked.Exchange(ref _showing, 0);
         }
+    }
+
+    /// <summary>
+    /// Log and report a failure that must not interrupt the user; never throws.
+    /// </summary>
+    /// <remarks>
+    /// An unobserved task fault is a defect worth recording but not a reason to
+    /// put a dialog in front of someone who closed the window it came from.
+    /// </remarks>
+    internal static void ReportQuietly(Exception error, string logPath) =>
+        LogAndReport(error, logPath, "unobserved task exception", isFatal: false);
+
+    /// <summary>Route one failure to the log and to the error reporter.</summary>
+    private static void LogAndReport(Exception error, string logPath, string label, bool isFatal)
+    {
+        try
+        {
+            ClientLog.Write(logPath, label + ": " + error);
+        }
+        catch
+        {
+            // Logging itself failed; reporting and the dialog still help.
+        }
+        // Every unhandled path funnels through this class, so the reporter is
+        // attached here rather than beside each handler. `fatal` keeps a terminal
+        // failure from being recorded as a handled exception.
+        CrashReporting.Capture(error, fatal: isFatal);
+        if (isFatal) CrashReporting.Flush();
     }
 }

@@ -10,7 +10,7 @@ A Windows client for DSH Mobile. It connects through the authenticated HTTPS pag
 
 ## Download
 
-**[Download the installer](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.3-alpha/dsh-mobile-windows-v0.1.3-alpha-win-x64-setup.exe)** (49.2 MB) · [SHA-256 checksum](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.3-alpha/dsh-mobile-windows-v0.1.3-alpha-win-x64-setup.exe.sha256) · [all releases](https://github.com/saya-ch/dsh-mobile/releases)
+**[Download the installer](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.4-alpha/dsh-mobile-windows-v0.1.4-alpha-win-x64-setup.exe)** (49.2 MB) · [SHA-256 checksum](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.4-alpha/dsh-mobile-windows-v0.1.4-alpha-win-x64-setup.exe.sha256) · [all releases](https://github.com/saya-ch/dsh-mobile/releases)
 
 Run it, **choose the install location** in the wizard (the default is `%LocalAppData%\Programs\DshMobile`; no administrator rights needed), then launch from the Start Menu. You can also tick the desktop shortcut.
 
@@ -23,7 +23,7 @@ The device token in `data\devices.json` is sealed with the current Windows accou
 <details>
 <summary>Need the portable build (no registry writes, folder you can carry)?</summary>
 
-[Download the portable zip](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.3-alpha/dsh-mobile-windows-v0.1.3-alpha-win-x64.zip) (65.8 MB, about 149 MB unzipped) · [checksum](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.3-alpha/dsh-mobile-windows-v0.1.3-alpha-win-x64.zip.sha256)
+[Download the portable zip](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.4-alpha/dsh-mobile-windows-v0.1.4-alpha-win-x64.zip) (65.8 MB, about 149 MB unzipped) · [checksum](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.4-alpha/dsh-mobile-windows-v0.1.4-alpha-win-x64.zip.sha256)
 
 Unzip into any writable folder and run `DshMobile.Win.exe`. Nothing is installed and nothing is written to the registry; the whole folder can be carried on a stick, with `data\` sitting beside the program.
 
@@ -33,7 +33,7 @@ Same contents as the installer, just without the Start Menu shortcut and the uni
 
 To verify a download, compare `Get-FileHash <file> -Algorithm SHA256` with the checksum file.
 
-> **Alpha preview**: currently `0.1.3-alpha`. It does not ship with the plugin and is not part of the npm package; the plugin and the Android app remain the stable surfaces. The three transports have not been accepted on real Windows hardware yet, so failures are expected; attach `data\client.log` when reporting one.
+> **Alpha preview**: currently `0.1.4-alpha`. It does not ship with the plugin and is not part of the npm package; the plugin and the Android app remain the stable surfaces. The three transports have not been accepted on real Windows hardware yet, so failures are expected; attach `data\client.log` when reporting one.
 
 ## Requirements
 
@@ -80,6 +80,7 @@ To verify a download, compare `Get-FileHash <file> -Algorithm SHA256` with the c
 - **Encrypted credentials**: the device token is sealed with your Windows account; another machine or user means pairing again.
 - **Downloads and permissions**: downloads from the gateway's own origin go through a save dialog, other origins are blocked; the page may use the microphone (routed to the computer), the camera and every other permission is refused.
 - **No page injection**: the top bar is a native window control; the page DOM is neither injected nor modified.
+- **Crash reporting**: the client reports an error's stack to Sentry anonymously. Only the stack and a few diagnostic fields (version, platform, error type) are sent. Request bodies, cookies, headers, the machine name, account identifiers, device information and the local paths inside a stack are removed before sending; the screen is never captured and your actions are never recorded. Turn it off with `"CrashReportingEnabled": false` in this folder's `data/settings.json`, or with the `DSH_MOBILE_SENTRY_DISABLE=1` environment variable; a change takes effect on the next launch. `THIRD_PARTY_NOTICES.md` in this folder lists the third-party components and their licences.
 
 ## Using it
 
