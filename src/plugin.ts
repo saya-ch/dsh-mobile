@@ -1570,6 +1570,12 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
           sendJson(response, 200, mobileAccess.hostStatus(), false)
           return
         }
+        if (request.method === 'GET' && target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/release/update/progress`) {
+          // The update itself is one blocking request that can run for two
+          // minutes; this is the only way the page can say what it is doing.
+          sendJson(response, 200, releaseManager.updateProgress(), false)
+          return
+        }
         if (request.method === 'POST' && target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/release/update`) {
           await readJsonObject(request, 4096)
           sendJson(response, 200, await releaseManager.update(), false)
@@ -1719,8 +1725,12 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
           const body = await readJsonObject(request, 4096)
           if (body.confirm !== true) throw new HttpError(400, 'bad_request')
           logger.info('cpolar component install started')
+          const tracker = installTracker('cpolar')
           try {
-            await remoteProviders.mutate(async () => cpolarComponent.install())
+            await remoteProviders.mutate(async () => cpolarComponent.install({
+              signal: tracker.begin(),
+              onProgress: (received, total) => { tracker.reportProgress(received, total) },
+            }))
             logger.info('cpolar component install completed')
           } catch (error) {
             const cause = error instanceof Error && error.cause instanceof Error ? error.cause : undefined
@@ -1728,6 +1738,8 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
               error instanceof Error ? error.stack ?? error.message : String(error),
               cause === undefined ? '' : `; cause: ${cause.message}`)
             throw error
+          } finally {
+            tracker.finish()
           }
           sendJson(response, 200, remotePayload(), false)
           return
@@ -1887,12 +1899,18 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
           const body = await readJsonObject(request, 4096)
           if (body.confirm !== true) throw new HttpError(400, 'bad_request')
           logger.info('frpc component install started')
+          const tracker = installTracker('frp')
           try {
-            await remoteProviders.mutate(async () => frpComponent.install())
+            await remoteProviders.mutate(async () => frpComponent.install({
+              signal: tracker.begin(),
+              onProgress: (received, total) => { tracker.reportProgress(received, total) },
+            }))
             logger.info('frpc component install completed')
           } catch (error) {
             logger.error('frpc component install failed: %s', error instanceof Error ? error.stack ?? error.message : String(error))
             throw error
+          } finally {
+            tracker.finish()
           }
           sendJson(response, 200, remotePayload(), false)
           return
@@ -1914,12 +1932,18 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
           const body = await readJsonObject(request, 4096)
           if (body.confirm !== true) throw new HttpError(400, 'bad_request')
           logger.info('iroh component install started')
+          const tracker = installTracker('iroh')
           try {
-            await remoteProviders.mutate(async () => irohComponent.install())
+            await remoteProviders.mutate(async () => irohComponent.install({
+              signal: tracker.begin(),
+              onProgress: (received, total) => { tracker.reportProgress(received, total) },
+            }))
             logger.info('iroh component install completed')
           } catch (error) {
             logger.error('iroh component install failed: %s', error instanceof Error ? error.stack ?? error.message : String(error))
             throw error
+          } finally {
+            tracker.finish()
           }
           sendJson(response, 200, remotePayload(), false)
           return

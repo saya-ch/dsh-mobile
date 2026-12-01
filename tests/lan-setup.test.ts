@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   discardFirewallScratch,
+  isElevationDeclined,
+  elevatedLauncherCommand,
   powerShellFailureDetail,
   prepareManagedLanSetup,
   windowsFirewallSetupScript,
@@ -15,6 +17,54 @@ const directories: string[] = []
 
 afterEach(async () => {
   await Promise.all(directories.splice(0).map(directory => rm(directory, { recursive: true, force: true })))
+})
+
+describe('elevated launcher', () => {
+  it('normalises the console output encoding before running the helper', () => {
+    // PowerShell writes stderr in the system code page; Node decodes UTF-8. On a
+    // Chinese Windows the difference turns every message into replacement
+    // characters, which is unreadable in a report and unmatchable.
+    const command = elevatedLauncherCommand('QUJD')
+    expect(command).toContain('[Console]::OutputEncoding = [System.Text.Encoding]::UTF8')
+    // It runs first: a later assignment could not fix bytes already written.
+    expect(command.indexOf('OutputEncoding')).toBeLessThan(command.indexOf('Start-Process'))
+  })
+
+  it('still carries the encoded script and its exit code', () => {
+    const command = elevatedLauncherCommand('QUJD')
+    expect(command).toContain("-EncodedCommand','QUJD'")
+    expect(command).toContain('exit $process.ExitCode')
+  })
+})
+
+describe('declined elevation', () => {
+  const withCode = (code: number) => Object.assign(new Error('failed'), { code })
+
+  it('recognises the cancellation codes', () => {
+    // -1 as PowerShell reports it, its unsigned form, and the Win32 code.
+    for (const code of [-1, 4294967295, 1223]) {
+      expect(isElevationDeclined(withCode(code)), String(code)).toBe(true)
+    }
+  })
+
+  it('recognises a localised Windows reporting a generic failure', () => {
+    // A Chinese Windows reports the cancelled prompt as exit code 1 with its text
+    // in the system code page, which arrives as replacement characters. The error
+    // id on the last line is the part that survives localisation.
+    const detail = ' (1): Start-Process : ����... + CategoryInfo : InvalidOperation: '
+      + '(:) [Start-Process]�InvalidOperationException + FullyQualifiedErrorId : '
+      + 'InvalidOperationException,Microsoft.PowerShell.Commands.StartProcessCommand'
+    expect(isElevationDeclined(withCode(1), detail)).toBe(true)
+  })
+
+  it('does not treat an unrelated failure as a declined prompt', () => {
+    // Same code, different command failure: this one has to reach the project.
+    expect(isElevationDeclined(withCode(1), ' (1): Something else went wrong')).toBe(false)
+    // A different exit code with the Start-Process id is also not a cancellation.
+    expect(isElevationDeclined(withCode(5), 'FullyQualifiedErrorId : InvalidOperationException,Microsoft.PowerShell.Commands.StartProcessCommand')).toBe(false)
+    // No numeric code at all.
+    expect(isElevationDeclined(new Error('spawn failed'))).toBe(false)
+  })
 })
 
 describe('managed LAN setup', () => {
