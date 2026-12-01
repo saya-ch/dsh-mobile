@@ -4,13 +4,6 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ## Unreleased
 
-### Tests
-
-- The gateway, FRP and Funnel fixtures no longer assume a host that can broadcast from loopback, bind
-  `127.0.0.2`, or spell the temporary directory one particular way, so the baseline runs on macOS too.
-  Contributed by @chintoleung in [#476](https://github.com/saya-ch/dsh-mobile/pull/476); the assertions
-  keep their strength, including the pinned CA and the exact `ERR_TLS_CERT_ALTNAME_INVALID` check.
-
 ## Android 0.8.6 - 2026-12-01
 
 - In-app updates survive the trip to the permission screen. The pending update is written to
@@ -83,6 +76,13 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
   unpacked with a bare `tar.exe`, and a GNU tar earlier on a user's PATH reads the absolute archive
   path as the remote host `C`, failing with `tar: Cannot connect to C: resolve failed`. Both resolve
   the system tar through `SystemRoot`, as the cpolar flow already did.
+
+### Tests
+
+- The gateway, FRP and Funnel fixtures no longer assume a host that can broadcast from loopback, bind
+  `127.0.0.2`, or spell the temporary directory one particular way, so the baseline runs on macOS too.
+  Contributed by @chintoleung in [#476](https://github.com/saya-ch/dsh-mobile/pull/476); the assertions
+  keep their strength, including the pinned CA and the exact `ERR_TLS_CERT_ALTNAME_INVALID` check.
 
 ## 0.9.5 - 2026-12-01
 
