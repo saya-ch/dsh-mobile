@@ -6,6 +6,16 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
+- **The extension-recovery copy has one source again.** It was a second hand-written table of ten
+  keys per language that nothing in the product read — the panel goes through the main dictionary —
+  and eight Japanese and Korean entries had drifted from the text the panel actually shows. A test
+  compared the two in three languages, so the drift in the other five went unseen. The table is now
+  projected from the dictionary, and that check covers all eight.
+- **Removing managed Caddy asks what it will remove.** The button called `t('caddyPurge')`, its own
+  label, as the confirmation text, and the key meant for the question — `caddyPurgeConfirm` — had
+  never existed in any language, so the dialog showed the key name itself. Every other destructive
+  action asks what goes and what stays; this one now does too.
+
 - **An update that installs the wrong version says which one it got.** The version read-back
   mismatch reported a bare `plugin_update_failed` — the exact symptom the update issue was filed
   for. It now names the version the profile reports and the one that was installed. A failure to

@@ -24,9 +24,11 @@ describe('desktop worker recovery response', () => {
     expect(parseUnavailableExtensionHosts({ hosts: [{ ...stopped, name }] })?.[0]?.name).toBe(name)
   })
 
-  it('provides all recovery copy in Chinese, English and Italian', () => {
+  it('provides all recovery copy in every language', () => {
     const keys = Object.keys(EXTENSION_RECOVERY_MESSAGES.en).sort()
-    for (const locale of ['en', 'zh', 'it'] as const) {
+    // Every language, not three: the copy this table held had drifted in
+    // Japanese and Korean, and a three-language check never saw it.
+    for (const locale of Object.keys(MOBILE_CONTROL_MESSAGES) as Array<keyof typeof MOBILE_CONTROL_MESSAGES>) {
       expect(Object.keys(EXTENSION_RECOVERY_MESSAGES[locale]).sort()).toEqual(keys)
       for (const key of keys) expect(Reflect.get(MOBILE_CONTROL_MESSAGES[locale], key)).toEqual(Reflect.get(EXTENSION_RECOVERY_MESSAGES[locale], key))
     }

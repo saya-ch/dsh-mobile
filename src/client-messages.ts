@@ -497,6 +497,7 @@ const messagesEn = {
   caddyListenPort: "Local HTTPS port",
   caddySaveConnect: "Save and start Caddy",
   caddyPurge: "Remove managed Caddy and settings",
+  caddyPurgeConfirm: 'Remove the managed Caddy installation and its settings? The public Origin stops serving, and the certificates this plugin generated for it are deleted. Sites that point here from elsewhere will stop working.',
   caddyReady: "Managed Caddy is running; certificates are issued and renewed automatically.",
   originPurgeConfirm: "Stop this private HTTP backend and delete only its reverse-proxy settings? Paired remote devices, LAN access, and other providers are kept.",
   originPurged: "The backend is stopped and its proxy settings are cleared. Paired devices are kept.",
@@ -659,94 +660,7 @@ export type MessageKey = keyof typeof messagesEn
 export type MessageTable = Record<MessageKey, string>
 
 /** Desktop-only stopped-worker recovery, independent of remote provider state. */
-export const EXTENSION_RECOVERY_MESSAGES = {
-  en: {
-    extensionRecoveryTitle: 'An extension needs a restart', extensionRecoveryHelp: 'Only the stopped extension restarts. Unfinished actions are not retried.',
-    extensionRecoveryRestart: 'Restart', extensionRecoveryRestarting: 'Restarting…', extensionRecoveryRestartAria: 'Restart extension {name}',
-    extensionRecoveryConfirm: 'Restart extension “{name}”? Unfinished actions will not be retried. Previously completed changes will not be undone.',
-    extensionRecoveryRefresh: 'Check again', extensionRecoveryLoadFailed: 'Could not check the extension status. Check again before restarting.',
-    extensionRecoveryFailed: 'The extension did not restart. Check its configuration, then retry.', extensionRecoveryChanged: 'The extension files changed. Review the changes and reload the extension before trying again.',
-  },
-  it: {
-    extensionRecoveryTitle: 'Un’estensione richiede un riavvio', extensionRecoveryHelp: 'Si riavvia solo l’estensione arrestata. Le azioni incompiute non vengono ripetute.',
-    extensionRecoveryRestart: 'Riavvia', extensionRecoveryRestarting: 'Riavvio…', extensionRecoveryRestartAria: 'Riavvia l’estensione {name}',
-    extensionRecoveryConfirm: 'Riavviare l’estensione “{name}”? Le azioni incompiute non verranno ripetute. Le modifiche già completate non saranno annullate.',
-    extensionRecoveryRefresh: 'Controlla di nuovo', extensionRecoveryLoadFailed: 'Impossibile verificare lo stato. Controlla di nuovo prima di riavviare.',
-    extensionRecoveryFailed: 'L’estensione non si è riavviata. Controlla la configurazione e riprova.', extensionRecoveryChanged: 'I file dell’estensione sono cambiati. Verifica le modifiche e ricarica l’estensione prima di riprovare.',
-  },
-  zh: {
-    extensionRecoveryTitle: '扩展需要重启', extensionRecoveryHelp: '仅重启已停止的扩展，不会重新执行未完成的操作。',
-    extensionRecoveryRestart: '重启扩展', extensionRecoveryRestarting: '正在重启…', extensionRecoveryRestartAria: '重启扩展 {name}',
-    extensionRecoveryConfirm: '要重启扩展“{name}”吗？未完成的操作不会重新执行，已经完成的修改也不会撤销。',
-    extensionRecoveryRefresh: '重新检测', extensionRecoveryLoadFailed: '暂时无法检查扩展状态，请重新检测后再操作。',
-    extensionRecoveryFailed: '扩展没有重启成功，请检查配置后重试。', extensionRecoveryChanged: '扩展文件已经变化，请核对修改并重新加载扩展后再操作。',
-  },
 
-  ja: {
-    extensionRecoveryTitle: '拡張機能の再起動が必要です',
-    extensionRecoveryHelp: '停止した拡張機能のみが再起動されます。未完了の操作は再実行されません。',
-    extensionRecoveryRestart: '再起動',
-    extensionRecoveryRestarting: '再起動中…',
-    extensionRecoveryRestartAria: '拡張機能 {name} を再起動',
-    extensionRecoveryConfirm: '拡張機能「{name}」を再起動しますか？未完了の操作は再実行されません。完了済みの変更は元に戻りません。',
-    extensionRecoveryRefresh: '再確認',
-    extensionRecoveryLoadFailed: '拡張機能の状態を確認できませんでした。再確認してから再起動してください。',
-    extensionRecoveryFailed: '拡張機能を再起動できませんでした。設定を確認してから再試行してください。',
-    extensionRecoveryChanged: '拡張機能のファイルが変更されています。変更内容を確認し、拡張機能を再読み込みしてから再試行してください。',
-  },
-
-  ko: {
-    extensionRecoveryTitle: '확장을 다시 시작해야 합니다',
-    extensionRecoveryHelp: '중지된 확장만 다시 시작합니다. 완료되지 않은 작업은 재시도하지 않습니다.',
-    extensionRecoveryRestart: '다시 시작',
-    extensionRecoveryRestarting: '다시 시작하는 중…',
-    extensionRecoveryRestartAria: '확장 {name} 다시 시작',
-    extensionRecoveryConfirm: '“{name}” 확장을 다시 시작하시겠습니까? 완료되지 않은 작업은 재시도되지 않으며, 이미 완료된 변경은 되돌려지지 않습니다.',
-    extensionRecoveryRefresh: '다시 확인',
-    extensionRecoveryLoadFailed: '확장 상태를 확인하지 못했습니다. 다시 확인한 뒤 재시작하십시오.',
-    extensionRecoveryFailed: '확장이 다시 시작되지 않았습니다. 구성을 확인한 뒤 다시 시도하십시오.',
-    extensionRecoveryChanged: '확장 파일이 변경되었습니다. 변경 내용을 확인하고 확장을 다시 로드한 뒤 다시 시도하십시오.',
-  },
-
-  es: {
-    extensionRecoveryTitle: 'Una extensión necesita reiniciarse',
-    extensionRecoveryHelp: 'Solo se reinicia la extensión detenida. Las acciones sin terminar no se reintentan.',
-    extensionRecoveryRestart: 'Reiniciar',
-    extensionRecoveryRestarting: 'Reiniciando…',
-    extensionRecoveryRestartAria: 'Reiniciar la extensión {name}',
-    extensionRecoveryConfirm: '¿Reiniciar la extensión «{name}»? Las acciones sin terminar no se reintentarán. Los cambios ya completados no se revertirán.',
-    extensionRecoveryRefresh: 'Comprobar de nuevo',
-    extensionRecoveryLoadFailed: 'No se pudo comprobar el estado de la extensión. Compruébalo de nuevo antes de reiniciar.',
-    extensionRecoveryFailed: 'La extensión no se reinició. Revisa su configuración y vuelve a intentarlo.',
-    extensionRecoveryChanged: 'Los archivos de la extensión cambiaron. Revisa los cambios y recarga la extensión antes de volver a intentarlo.',
-  },
-
-  fr: {
-    extensionRecoveryTitle: 'Une extension doit être redémarrée',
-    extensionRecoveryHelp: 'Seule l\'extension arrêtée redémarre. Les actions inachevées ne sont pas relancées.',
-    extensionRecoveryRestart: 'Redémarrer',
-    extensionRecoveryRestarting: 'Redémarrage…',
-    extensionRecoveryRestartAria: 'Redémarrer l\'extension {name}',
-    extensionRecoveryConfirm: 'Redémarrer l\'extension « {name} » ? Les actions inachevées ne seront pas relancées. Les modifications déjà effectuées ne seront pas annulées.',
-    extensionRecoveryRefresh: 'Vérifier à nouveau',
-    extensionRecoveryLoadFailed: 'Impossible de vérifier l\'état de l\'extension. Vérifiez à nouveau avant de redémarrer.',
-    extensionRecoveryFailed: 'L\'extension n\'a pas redémarré. Vérifiez sa configuration, puis réessayez.',
-    extensionRecoveryChanged: 'Les fichiers de l\'extension ont changé. Examinez les modifications et rechargez l\'extension avant de réessayer.',
-  },
-
-  de: {
-    extensionRecoveryTitle: 'Eine Erweiterung benötigt einen Neustart',
-    extensionRecoveryHelp: 'Nur die gestoppte Erweiterung wird neu gestartet. Unvollendete Aktionen werden nicht wiederholt.',
-    extensionRecoveryRestart: 'Neu starten',
-    extensionRecoveryRestarting: 'Wird neu gestartet…',
-    extensionRecoveryRestartAria: 'Erweiterung {name} neu starten',
-    extensionRecoveryConfirm: 'Erweiterung „{name}“ neu starten? Unvollendete Aktionen werden nicht wiederholt. Bereits abgeschlossene Änderungen werden nicht rückgängig gemacht.',
-    extensionRecoveryRefresh: 'Erneut prüfen',
-    extensionRecoveryLoadFailed: 'Der Status der Erweiterung konnte nicht geprüft werden. Prüfen Sie ihn erneut, bevor Sie neu starten.',
-    extensionRecoveryFailed: 'Die Erweiterung wurde nicht neu gestartet. Prüfen Sie ihre Konfiguration und versuchen Sie es dann erneut.',
-    extensionRecoveryChanged: 'Die Erweiterungsdateien haben sich geändert. Prüfen Sie die Änderungen und laden Sie die Erweiterung neu, bevor Sie es erneut versuchen.',
-  },
-} satisfies Record<MobileControlLocale, Partial<MessageTable>>
 
 export const MOBILE_CONTROL_MESSAGES = {
   en: messagesEn,
@@ -1242,6 +1156,7 @@ export const MOBILE_CONTROL_MESSAGES = {
     caddyListenPort: "Porta HTTPS locale",
     caddySaveConnect: "Salva e avvia Caddy",
     caddyPurge: "Rimuovi Caddy gestito e impostazioni",
+    caddyPurgeConfirm: 'Rimuovere l\'installazione Caddy gestita e le relative impostazioni? L\'Origin pubblico smetterà di servire e i certificati generati da questo plugin verranno eliminati. I siti che rimandano qui da altrove smetteranno di funzionare.',
     caddyReady: "Caddy gestito in esecuzione; i certificati vengono emessi e rinnovati automaticamente.",
     originPurgeConfirm: "Fermare questo backend HTTP privato ed eliminare solo le sue impostazioni reverse proxy? Dispositivi remoti abbinati, accesso LAN e altri provider vengono conservati.",
     originPurged: "Backend fermato e impostazioni proxy cancellate. I dispositivi abbinati sono conservati.",
@@ -1889,6 +1804,7 @@ export const MOBILE_CONTROL_MESSAGES = {
     caddyListenPort: "本机 HTTPS 端口",
     caddySaveConnect: "保存并启动 Caddy",
     caddyPurge: "移除托管 Caddy 与配置",
+    caddyPurgeConfirm: '移除托管的 Caddy 及其设置？公开 Origin 将停止服务，本插件为它生成的证书也会被删除。从别处指向这里的站点会停止工作。',
     caddyReady: "托管 Caddy 正在运行；证书会自动签发并续期。",
     originPurgeConfirm: "停止此私有 HTTP 后端，并且只删除它的反向代理配置？已配对的远程设备、局域网访问和其他提供方均保留。",
     originPurged: "已停止后端并清除代理配置，已配对设备仍保留。",
@@ -2536,6 +2452,7 @@ export const MOBILE_CONTROL_MESSAGES = {
     caddyListenPort: 'ローカル HTTPS ポート',
     caddySaveConnect: '保存して Caddy を開始',
     caddyPurge: 'マネージド Caddy と設定を削除',
+    caddyPurgeConfirm: '管理された Caddy のインストールと設定を削除しますか？公開 Origin は配信を停止し、このプラグインが生成した証明書も削除されます。他の場所からここを指しているサイトは動作しなくなります。',
     caddyReady: 'マネージド Caddy は実行中です。証明書は自動的に発行・更新されます。',
     originPurgeConfirm: 'このプライベート HTTP バックエンドを停止し、そのリバースプロキシ設定のみを削除しますか？ペアリング済みのリモートデバイス、LAN アクセス、他のプロバイダーは保持されます。',
     originPurged: 'バックエンドを停止し、プロキシ設定を消去しました。ペアリング済みデバイスは保持されます。',
@@ -3183,6 +3100,7 @@ export const MOBILE_CONTROL_MESSAGES = {
     caddyListenPort: '로컬 HTTPS 포트',
     caddySaveConnect: '저장 및 Caddy 시작',
     caddyPurge: '관리형 Caddy 및 설정 제거',
+    caddyPurgeConfirm: '관리되는 Caddy 설치와 설정을 제거하시겠습니까? 공개 Origin은 더 이상 응답하지 않고, 이 플러그인이 생성한 인증서도 삭제됩니다. 다른 곳에서 여기를 가리키는 사이트는 동작하지 않게 됩니다.',
     caddyReady: '관리형 Caddy가 실행 중이며 인증서가 자동으로 발급되고 갱신됩니다.',
     originPurgeConfirm: '이 전용 HTTP 백엔드를 중지하고 해당 리버스 프록시 설정만 삭제하시겠습니까? 페어링된 원격 기기, LAN 액세스 및 다른 공급자는 유지됩니다.',
     originPurged: '백엔드가 중지되고 프록시 설정이 지워졌습니다. 페어링된 기기는 유지됩니다.',
@@ -3830,6 +3748,7 @@ export const MOBILE_CONTROL_MESSAGES = {
     caddyListenPort: 'Puerto HTTPS local',
     caddySaveConnect: 'Guardar e iniciar Caddy',
     caddyPurge: 'Eliminar Caddy gestionado y su configuración',
+    caddyPurgeConfirm: '¿Eliminar la instalación de Caddy gestionada y su configuración? El Origin público dejará de servir y se eliminarán los certificados que este plugin generó para él. Los sitios que apunten aquí desde otro lugar dejarán de funcionar.',
     caddyReady: 'Caddy gestionado está en ejecución; los certificados se emiten y renuevan automáticamente.',
     originPurgeConfirm: '¿Detener este backend HTTP privado y eliminar solo su configuración de proxy inverso? Los dispositivos remotos emparejados, el acceso a la red local y los demás proveedores se conservan.',
     originPurged: 'El backend está detenido y su configuración de proxy está borrada. Los dispositivos emparejados se conservan.',
@@ -4477,6 +4396,7 @@ export const MOBILE_CONTROL_MESSAGES = {
     caddyListenPort: 'Port HTTPS local',
     caddySaveConnect: 'Enregistrer et démarrer Caddy',
     caddyPurge: 'Supprimer Caddy géré et ses paramètres',
+    caddyPurgeConfirm: 'Supprimer l\'installation Caddy gérée et sa configuration ? L\'Origin public cessera de répondre et les certificats générés par ce plugin pour lui seront supprimés. Les sites qui pointent ici depuis ailleurs cesseront de fonctionner.',
     caddyReady: 'Caddy géré est en cours d\'exécution ; les certificats sont émis et renouvelés automatiquement.',
     originPurgeConfirm: 'Arrêter ce backend HTTP privé et supprimer uniquement ses paramètres de proxy inverse ? Les appareils distants appairés, l\'accès au réseau local et les autres fournisseurs sont conservés.',
     originPurged: 'Le backend est arrêté et ses paramètres de proxy sont effacés. Les appareils appairés sont conservés.',
@@ -5124,6 +5044,7 @@ export const MOBILE_CONTROL_MESSAGES = {
     caddyListenPort: 'Lokaler HTTPS-Port',
     caddySaveConnect: 'Speichern und Caddy starten',
     caddyPurge: 'Verwaltetes Caddy und Einstellungen entfernen',
+    caddyPurgeConfirm: 'Die verwaltete Caddy-Installation und ihre Einstellungen entfernen? Der öffentliche Origin antwortet dann nicht mehr, und die von diesem Plugin dafür erzeugten Zertifikate werden gelöscht. Von anderswo hierher verweisende Websites funktionieren dann nicht mehr.',
     caddyReady: 'Verwaltetes Caddy läuft; Zertifikate werden automatisch ausgestellt und erneuert.',
     originPurgeConfirm: 'Dieses private HTTP-Backend stoppen und nur seine Reverse-Proxy-Einstellungen löschen? Gekoppelte Remote-Geräte, LAN-Zugriff und andere Anbieter bleiben erhalten.',
     originPurged: 'Das Backend ist gestoppt und seine Proxy-Einstellungen sind gelöscht. Gekoppelte Geräte bleiben erhalten.',
@@ -5281,6 +5202,37 @@ export const MOBILE_CONTROL_MESSAGES = {
   } satisfies MessageTable,
 } satisfies Record<MobileControlLocale, MessageTable>
 
+/** The keys the extension-recovery panel uses. */
+const EXTENSION_RECOVERY_KEYS = [
+  'extensionRecoveryTitle',
+  'extensionRecoveryHelp',
+  'extensionRecoveryRestart',
+  'extensionRecoveryRestarting',
+  'extensionRecoveryRestartAria',
+  'extensionRecoveryConfirm',
+  'extensionRecoveryRefresh',
+  'extensionRecoveryLoadFailed',
+  'extensionRecoveryFailed',
+  'extensionRecoveryChanged',
+] as const satisfies readonly MessageKey[]
+
+/**
+ * The extension-recovery copy, projected from the dictionary the panel renders.
+ *
+ * It used to be a second hand-written table that nothing in the product read —
+ * and eight Japanese and Korean entries had drifted away from the text the panel
+ * actually shows. Projecting it removes the second source of truth.
+ */
+export const EXTENSION_RECOVERY_MESSAGES = Object.freeze(
+  Object.fromEntries(
+    (Object.keys(MOBILE_CONTROL_MESSAGES) as MobileControlLocale[]).map(locale => [
+      locale,
+      Object.freeze(Object.fromEntries(
+        EXTENSION_RECOVERY_KEYS.map(key => [key, MOBILE_CONTROL_MESSAGES[locale][key]]),
+      )),
+    ]),
+  ) as Record<MobileControlLocale, Record<(typeof EXTENSION_RECOVERY_KEYS)[number], string>>,
+)
 export const LOCALIZED_DIAGNOSTIC_COPY = {
   en: {
     versions: 'Installed plugin, DSH, and minimum Android app versions are shown.',
