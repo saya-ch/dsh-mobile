@@ -172,7 +172,7 @@ describe('iroh component manager', () => {
     const installed = await manager.install()
     expect(installed).toMatchObject({ installed: true, version: artifact.version })
     expect(fetchArtifact).toHaveBeenCalledTimes(1)
-    expect(fetchArtifact).toHaveBeenCalledWith(artifact.downloadUrl, expect.any(AbortSignal))
+    expect(fetchArtifact).toHaveBeenCalledWith(artifact.downloadUrl, expect.any(AbortSignal), undefined)
     expect(manager.executable).toContain(artifact.executableName)
     expect(await readFile(manager.executable!, 'utf8')).toBe(bytes.toString('utf8'))
     // A second install reuses the verified state copy without downloading again.

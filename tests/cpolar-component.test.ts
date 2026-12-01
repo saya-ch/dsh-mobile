@@ -100,6 +100,7 @@ describe('managed cpolar component', () => {
     expect(fetchArtifact).toHaveBeenCalledWith(
       CPOLAR_COMPONENT_RELEASES['linux-x64']?.downloadUrl,
       expect.anything(),
+      undefined,
     )
   })
 

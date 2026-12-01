@@ -1,5 +1,9 @@
 /** Local desktop controls for explicitly restarting an unavailable extension worker. */
 
+// Type-only: the panel receives the translator, so it needs the key union to keep
+// a callback signature honest without depending on the dictionary's values.
+import type { MessageKey } from './client-messages.js'
+
 interface UnavailableExtensionHost {
   readonly id: string
   readonly name: string
@@ -29,7 +33,7 @@ interface ExtensionRecoveryOptions {
   readonly signal: AbortSignal
   readonly request: (path: string, init?: RequestInit) => Promise<unknown>
   readonly confirm: (message: string) => boolean
-  readonly translate: (key: string, values?: Record<string, string | number>) => string
+  readonly translate: (key: MessageKey, values?: Record<string, string | number>) => string
 }
 
 /** One section shared across desktop access views; recovery is never automatic. */
