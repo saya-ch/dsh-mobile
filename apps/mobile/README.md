@@ -4,14 +4,14 @@
 
 DeepSeek Harness is the display name of this community-maintained Android WebView app. It opens the plugin's authenticated HTTPS page rather than bundling another DSH frontend. The app and mobile browsers receive the same DSH features and computer-side mobile customizations.
 
-The current stable app is **0.8.5** (build 98). The plugin and the app update separately, and **a plugin update usually does not require reinstalling the app**. See the [0.8.5 changes](#085-update).
+The current stable app is **0.8.6** (build 99). The plugin and the app update separately, and **a plugin update usually does not require reinstalling the app**. See the [0.8.6 changes](#086-update).
 
 This APK supports Android 10 or later. iPhone and iPad use the [Safari Home Screen web app and optional Web Push](../../docs/WEB_PUSH.en.md), not this Android package; no native iOS app is distributed.
 
 ## Install and pair
 
 1. Install and enable the plugin using the [project quick start](../../README.en.md#quick-start). Complete LAN setup from the command line or the computer's **Mobile Access** panel.
-2. Install from [GitHub Releases](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.5). **The compatibility build is fine for normal use**; you only need the full `-iroh.apk` when the computer side has the experimental iroh channel enabled. Either build installs over the old one and keeps your pairings — **do not uninstall the old app or clear its data**, that loses them.
+2. Install from [GitHub Releases](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.6). **The compatibility build is fine for normal use**; you only need the full `-iroh.apk` when the computer side has the experimental iroh channel enabled. Either build installs over the old one and keeps your pairings — **do not uninstall the old app or clear its data**, that loses them.
 3. On the computer, generate a pairing key/link under **Mobile Access → Local network**, or configure a remote provider and generate a pairing QR code in its panel. In the app, choose the matching connection mode and scan or paste the link.
 4. Name the computer. The app stores each LAN or remote pairing as its own record. The phone does not need a cpolar, Cloudflare or Tailscale app.
 
@@ -38,6 +38,13 @@ The **Paired computers** list shows names, connection types, addresses, reachabi
 Page zoom changes the whole page and is separate from per-address text preferences. App-only actions are shown only when the native bridge supports them. Native screens use the App's interface language, which follows the Android system language by default and can also be chosen in Settings (Simplified Chinese, English, Italian, Japanese, Korean, Spanish, French or German); webpage copy follows DSH's selected locale. DSH does not currently expose Italian.
 
 Deleting a local record removes its saved token and pinned CA, not the computer's authorization or every short-lived WebView cookie. Use **Mobile Access** on the computer to revoke access immediately. A full Android clear-app-data reset removes all pairings and web data and is not a normal reconnection step.
+
+
+## 0.8.6 update
+
+The App reports an anonymous crash to the same Sentry project as the plugin and the Windows client. Only an error's stack leaves the device: screenshots, view hierarchy, interaction recording, the device block, the server name and the installation id are switched off or removed before sending. The paths inside an error are reduced to file names, the debug metadata is cleared so an ANR cannot carry the mapped path of every native frame, and no performance trace is sampled. The release also carries a mapping UUID, so the obfuscated names CI receives can be read back.
+
+Reporting can be turned off by calling `CrashReporting.setEnabled(context, false)`; a change takes effect on the next launch. There is no settings entry for it yet. The full statement is in [SECURITY.md](../../SECURITY.md).
 
 ## 0.8.5 update
 
@@ -252,7 +259,7 @@ Native builds also include the JVM TLS verifier matching `native/Cargo.lock`, fr
 
 Current-source Debug builds use package `io.github.sayach.dshmobile.debug` with a `-debug` version suffix. They install beside the official App with separate storage and pairings. They do not upgrade or migrate an older unsuffixed Debug installation; preserve that app and its data rather than uninstalling or clearing it to switch packages. Release builds keep `io.github.sayach.dshmobile` and the established signer.
 
-The verified stable release is [Android 0.8.5](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.5), build 98. The compatibility and full APKs each have a matching `.sha256` asset. Both public downloads retain the established release signer and package `io.github.sayach.dshmobile`. Earlier release history belongs in [CHANGELOG](../../CHANGELOG.md).
+The verified stable release is [Android 0.8.6](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.6), build 99. The compatibility and full APKs each have a matching `.sha256` asset. Both public downloads retain the established release signer and package `io.github.sayach.dshmobile`. Earlier release history belongs in [CHANGELOG](../../CHANGELOG.md).
 
 ## Acceptance and known limits
 

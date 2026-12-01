@@ -34,19 +34,19 @@
 
 > DSH Mobile is a DeepSeek Harness community plugin. The native app currently ships for Android; there is also a **Windows client (alpha preview)** for Windows 10 / 11 x64: [download the installer](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.4-alpha/dsh-mobile-windows-v0.1.4-alpha-win-x64-setup.exe) · [guide](apps/windows/README.en.md). **Using an iPhone or iPad?** Use Safari or [add DSH Mobile to your Home Screen as a web app (PWA)](<#iphone-and-ipad-home-screen-web-app-pwa>)—no native iOS download needed.
 >
-> **Current stable release: 0.9.6**. The plugin now reports anonymous crashes: only an error's stack is sent, request bodies, cookies, headers and URL credentials are removed before sending, and the machine name and local paths are never reported. No Sentry SDK is added, so the dependency count is unchanged. The pairing QR code that failed to render is also fixed. The matching support in the Android App and the Windows client arrives in their next releases; the app is on 0.8.5 and the client on 0.1.4-alpha today. [Plugin release and downloads](https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.6) · [Full changelog](CHANGELOG.md).
+> **Current stable release: 0.9.6**. The plugin now reports anonymous crashes: only an error's stack is sent, request bodies, cookies, headers and URL credentials are removed before sending, and the machine name and local paths are never reported. No Sentry SDK is added, so the dependency count is unchanged. The pairing QR code that failed to render is also fixed. The matching support in the Android App and the Windows client arrives in their next releases; the app is on 0.8.6 and the client on 0.1.4-alpha today. [Plugin release and downloads](https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.6) · [Full changelog](CHANGELOG.md).
 >
 > **Not sure which remote channel to pick?** See the [channel selection guide](https://github.com/saya-ch/dsh-mobile/discussions/479) — from "configure nothing" to "I already have a domain and a reverse proxy", with the recommendation, the cost and the platform limits for each.
 >
 > **Hosted on AtomGit (China)**: [saya-ch/dsh-mobile](https://atomgit.com/saya-ch/dsh-mobile). Code, tags and releases (including the APK downloads) are mirrored from this repository; download from its Releases page.
 
 <p align="center">
-  <a href="https://github.com/saya-ch/dsh-mobile/releases/download/android-v0.8.5/dsh-mobile-android-v0.8.5.apk"><img src="https://raw.githubusercontent.com/saya-ch/dsh-mobile/main/assets/brand/app-icon-rounded.svg?v=ecdd13c4e227" alt="DSH Mobile Android app icon" width="64" height="64"></a>
+  <a href="https://github.com/saya-ch/dsh-mobile/releases/download/android-v0.8.6/dsh-mobile-android-v0.8.6.apk"><img src="https://raw.githubusercontent.com/saya-ch/dsh-mobile/main/assets/brand/app-icon-rounded.svg?v=ecdd13c4e227" alt="DSH Mobile Android app icon" width="64" height="64"></a>
   <br>
-  <b>Android app 0.8.5</b>
-  &nbsp;<a href="https://github.com/saya-ch/dsh-mobile/releases/download/android-v0.8.5/dsh-mobile-android-v0.8.5.apk">compatibility</a>
-  · <a href="https://github.com/saya-ch/dsh-mobile/releases/download/android-v0.8.5/dsh-mobile-android-v0.8.5-iroh.apk">64-bit full</a>
-  · <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.5">release notes</a>
+  <b>Android app 0.8.6</b>
+  &nbsp;<a href="https://github.com/saya-ch/dsh-mobile/releases/download/android-v0.8.6/dsh-mobile-android-v0.8.6.apk">compatibility</a>
+  · <a href="https://github.com/saya-ch/dsh-mobile/releases/download/android-v0.8.6/dsh-mobile-android-v0.8.6-iroh.apk">64-bit full</a>
+  · <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.6">release notes</a>
   <br>
   <b>Windows client 0.1.4-alpha</b>
   &nbsp;<a href="https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.4-alpha/dsh-mobile-windows-v0.1.4-alpha-win-x64-setup.exe">installer</a>
