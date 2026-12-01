@@ -110,18 +110,23 @@ function basename(path: string): string {
  */
 export function redactLocalPaths(value: string): string {
   return value
-    // A file URL, which is how ESM names a module on disk. Matched first because
-    // its Windows form would otherwise be caught by the drive rule and leave the
-    // `file://` prefix behind.
-    .replace(/file:\/\/\/[^\s'"()[\]]*/gu, match => basename(match))
+    // A file URL, which is how ESM names a module on disk. It allows spaces for
+    // the same reason the home rule does: the path it names may hold a directory
+    // with one, and stopping there would leave the account name behind (the URL
+    // would end mid-directory). Matched first so the drive rule below cannot
+    // claim the `C:` inside it.
+    .replace(/file:\/\/\/[^\r\n'"()[\]]*/giu, match => basename(match))
     // A path under a home directory, where the account name — the part that has
     // to go — may itself contain a space. The general rules below stop at
     // whitespace, so `C:\Users\Alice Smith\…` would keep `Alice Smith\…`. The
     // match is case-insensitive because a Windows path is: `c:\users\…` is the
-    // same account directory.
-    .replace(/(?:[A-Za-z]:[\\/]Users[\\/]|\/home\/|\/Users\/|\/root\/|\/tmp\/|\/var\/folders\/)[^\r\n'"()[\]]*/giu, match => basename(match))
-    // A UNC path: `\\server\share\…`, which names a machine and a share.
-    .replace(/\\\\[^\s'"()[\]]*/gu, match => basename(match))
+    // same account directory. The Android roots are here too: a message that
+    // quotes one — shared storage, or the app sandbox — names a directory the
+    // same way, and the patterns are specific enough not to catch a URL path.
+    .replace(/(?:[A-Za-z]:[\\/]Users[\\/]|\/home\/|\/Users\/|\/root\/|\/tmp\/|\/var\/folders\/|\/data\/data\/|\/storage\/emulated\/|\/sdcard\/)[^\r\n'"()[\]]*/giu, match => basename(match))
+    // A UNC path: `\\server\share\…`, which names a machine and a share. Spaces
+    // are allowed for the same reason as above.
+    .replace(/\\\\[^\r\n'"()[\]]*/gu, match => basename(match))
     // A Windows path. The lookbehind matters: without it the `s:/` inside
     // `https://host` reads as a drive and the URL is mangled into something that
     // still carries its query string.

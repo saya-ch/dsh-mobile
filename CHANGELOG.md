@@ -4,6 +4,30 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ## Unreleased
 
+### Plugin
+
+- **A crash is reported again.** The reporter only installed its own uncaught-exception handler when
+  no other existed, and DSH installs one before any plugin loads, so a plugin crash was never
+  reported. The handler is now always installed — Node calls every listener, so the host's behaviour
+  is unchanged and only the decision to exit stays with it. An unhandled rejection is reported too,
+  with Node's fatal default restored when nothing else would have handled it.
+- **A failure logged as text keeps its real stack.** The reporter wrapped it in `new Error(text)`,
+  which replaced the stack with the reporter's own call chain and left the embedded one to be parsed
+  a second time; the stack lines are now split out of the message. The `%s` placeholder the logger
+  was given is expanded as well, so a title reads `component install failed: …` rather than
+  `failed: %s`, and frames under `node:internal` are no longer marked as application code.
+- **A caught failure is no longer counted as a crash.** A record that reached the logger was handled
+  by the code that survived it; reporting it as unhandled inflated the crash-free rate with failures
+  the App recovered from and hid the ones it did not.
+- An error message no longer carries an account name or a pairing token: paths under a home or shared
+  directory lose everything but the file name — including one whose account name or directory
+  contains a space, a lower-case `users`, a `file://` URL or a UNC share — and a URL quoted in the
+  message loses its query string.
+- **Component installs on Windows no longer fail through a PATH-selected tar.** FRP and cloudflared
+  unpacked with a bare `tar.exe`, and a GNU tar earlier on a user's PATH reads the absolute archive
+  path as the remote host `C`, failing with `tar: Cannot connect to C: resolve failed`. Both resolve
+  the system tar through `SystemRoot`, as the cpolar flow already did.
+
 ### Android
 
 - In-app updates survive the trip to the permission screen. The pending update is written to
@@ -76,6 +100,10 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
   apply the same rules through their platforms' SDKs; the Android App uses `sentry-android-core`
   rather than the aggregate artifact, since that one would add Session Replay. A test run never
   reports. Turn it off with `DSH_MOBILE_SENTRY_DSN=` (empty).
+  - *Corrections to this entry, recorded rather than rewritten because it is published:* the clients'
+    crash reporting named above had not shipped — it arrives with their next releases, and the
+    `Unreleased` sections below carry it — and the handler described above was installed only when no
+    other existed, so a plugin crash was not reported at all; the next plugin release fixes both.
 - **The pairing QR code renders again.** It was built with `import * as QRCode from 'qrcode'`, but
   DSH loads plugins as a `vm.SourceTextModule`, where a CommonJS package exposes only its default
   export — and `qrcode` re-exports its implementation, so the named exports are invisible there.

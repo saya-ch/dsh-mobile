@@ -164,6 +164,17 @@ public sealed class CrashReportingRedactionTests
     }
 
     [Fact]
+    public void ReducesAPathWhoseDirectoryContainsASpace()
+    {
+        // The file rules stop at whitespace like the others, so each used to
+        // leave the account name behind.
+        Assert.Equal("x.js", CrashReporting.RedactLocalPaths("file:///C:/Users/Alice Smith/x.js"));
+        Assert.Equal("x.dll", CrashReporting.RedactLocalPaths(@"\\host\share\Alice Smith\x.dll"));
+        Assert.Equal("photo.jpg", CrashReporting.RedactLocalPaths("/sdcard/DCIM/Alice Smith/photo.jpg"));
+        Assert.Equal("x.json", CrashReporting.RedactLocalPaths("/data/data/pkg/files/Alice Smith/x.json"));
+    }
+
+    [Fact]
     public void MatchesTheAccountDirectoryRegardlessOfCase()
     {
         // A Windows path is not case-sensitive, so a lower-case `users` is the

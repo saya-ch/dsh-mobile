@@ -192,8 +192,8 @@ internal object CrashReporting {
     private val URL =
         Regex("""[A-Za-z][A-Za-z0-9+.\-]*://[^\s'"()\[\]]*""", RegexOption.IGNORE_CASE)
 
-    /** A `file://` URL. */
-    private val FILE_URL = Regex("""file://[^\s'"()\[\]]*""", RegexOption.IGNORE_CASE)
+    /** A `file://` URL. Spaces are allowed because a directory may contain one. */
+    private val FILE_URL = Regex("""file://[^\r\n'"()\[\]]*""", RegexOption.IGNORE_CASE)
 
     /**
      * A path under a home, app or shared-storage directory.
@@ -217,5 +217,5 @@ internal object CrashReporting {
      * still carries its query string.
      */
     private val LOCAL_PATH =
-        Regex("""(?<![A-Za-z0-9])(?:[A-Za-z]:[\\/]|\\\\)[^\s'"()\[\]]*""")
+        Regex("""(?<![A-Za-z0-9])(?:[A-Za-z]:[\\/]|\\\\)[^\r\n'"()\[\]]*""")
 }

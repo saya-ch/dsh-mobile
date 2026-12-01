@@ -47,6 +47,16 @@ class CrashReportingRedactionTest {
     }
 
     @Test
+    fun reducesAPathWhoseDirectoryContainsASpace() {
+        // The rules stop at whitespace unless they are told otherwise, so each
+        // used to leave the account name behind.
+        assertEquals("x.js", CrashReporting.redactLocalPaths("file:///C:/Users/Alice Smith/x.js"))
+        assertEquals("x.dll", CrashReporting.redactLocalPaths("\\\\host\\share\\Alice Smith\\x.dll"))
+        assertEquals("photo.jpg", CrashReporting.redactLocalPaths("/sdcard/DCIM/Alice Smith/photo.jpg"))
+        assertEquals("x.json", CrashReporting.redactLocalPaths("/data/data/pkg/files/Alice Smith/x.json"))
+    }
+
+    @Test
     fun keepsTheTextAroundAPath() {
         assertEquals(
             "Could not open 'x.json'.",

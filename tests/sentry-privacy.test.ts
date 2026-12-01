@@ -107,6 +107,24 @@ describe('local path redaction', () => {
     expect(redactLocalPaths('open failed: content://media/42')).toBe('open failed: content://media/42')
   })
 
+  it('reduces a file URL whose directory contains a space', () => {
+    // The `file://` rule stops at whitespace like the others, so it used to
+    // leave `Alice Smith/x.js` behind — the account name, which is the point.
+    expect(redactLocalPaths(String.raw`file:///C:/Users/Alice Smith/x.js`)).toBe('x.js')
+  })
+
+  it('reduces a UNC path whose share directory contains a space', () => {
+    expect(redactLocalPaths(String.raw`\\host\share\Alice Smith\x.dll`)).toBe('x.dll')
+  })
+
+  it('reduces every root that can name a person', () => {
+    // A message can quote an Android path too, and the pattern is specific
+    // enough not to catch a URL path.
+    expect(redactLocalPaths('/sdcard/DCIM/Alice Smith/photo.jpg')).toBe('photo.jpg')
+    expect(redactLocalPaths('/data/data/io.github.sayach.dshmobile/files/Alice Smith/x.json')).toBe('x.json')
+    expect(redactLocalPaths('/storage/emulated/0/Download/Alice Smith/x.jpg')).toBe('x.jpg')
+  })
+
   it('reduces a UNC path to its file name', () => {
     // A UNC path names a machine and a share, not just a directory.
     expect(redactLocalPaths(String.raw`\\filehost\team\builds\thing.dll`)).toBe('thing.dll')

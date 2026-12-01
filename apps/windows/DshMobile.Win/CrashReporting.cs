@@ -263,7 +263,8 @@ internal static class CrashReporting
         // A file URL first: it names a module by its absolute path, and the drive
         // rule alone would leave the `file://` prefix behind.
         var urls = FileUrl.Replace(value, match => Path.GetFileName(match.Value.TrimEnd('/', '\\')));
-        var home = HomeDirectoryPath.Replace(urls, match => Path.GetFileName(match.Value.TrimEnd('\\', '/')));
+        var shares = UncPath.Replace(urls, match => Path.GetFileName(match.Value.TrimEnd('\\', '/')));
+        var home = HomeDirectoryPath.Replace(shares, match => Path.GetFileName(match.Value.TrimEnd('\\', '/')));
         var result = new System.Text.StringBuilder(home.Length);
         var index = 0;
         while (index < home.Length)
@@ -282,17 +283,29 @@ internal static class CrashReporting
     }
 
     /// <summary>A `file://` URL, which names a module by its absolute path.</summary>
+    /// <remarks>
+    /// Spaces are allowed for the same reason the home rule allows them: a
+    /// directory in the path may hold one, and stopping there would leave the
+    /// account name behind.
+    /// </remarks>
     private static readonly System.Text.RegularExpressions.Regex FileUrl = new(
-        @"file://[^\s'""()\[\]]*",
+        @"file://[^\r\n'""()\[\]]*",
         System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    /// <summary>A UNC path, where a directory may contain a space.</summary>
+    private static readonly System.Text.RegularExpressions.Regex UncPath = new(
+        @"\\\\[^\r\n'""()\[\]]*",
+        System.Text.RegularExpressions.RegexOptions.Compiled);
 
     /// <summary>A path under a home directory, where the account name may contain spaces.</summary>
     /// <remarks>
     /// Matched case-insensitively: a Windows path is not case-sensitive, so
-    /// `c:\users\…` is the same account directory as `C:\Users\…`.
+    /// `c:\users\…` is the same account directory as `C:\Users\…`. The Android
+    /// roots are included because a message can quote one, and the patterns are
+    /// specific enough not to catch a URL path.
     /// </remarks>
     private static readonly System.Text.RegularExpressions.Regex HomeDirectoryPath = new(
-        @"(?:[A-Za-z]:[\\/]Users[\\/]|/home/|/Users/|/root/)[^\r\n'""()\[\]]*",
+        @"(?:[A-Za-z]:[\\/]Users[\\/]|/home/|/Users/|/root/|/data/data/|/storage/emulated/|/sdcard/)[^\r\n'""()\[\]]*",
         System.Text.RegularExpressions.RegexOptions.Compiled
         | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
