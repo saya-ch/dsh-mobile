@@ -7,7 +7,9 @@
  * or gateway token.
  */
 import { createHash, X509Certificate } from 'node:crypto'
-import * as QRCode from 'qrcode'
+// A default import, not `import * as`: DSH loads plugins as `vm.SourceTextModule`,
+// where a CommonJS package exposes only its default export.
+import QRCode from 'qrcode'
 import { DEFAULT_IROH_LOCAL_PORT, irohOrigin } from './iroh-origin.js'
 
 export const PAIRING_DESCRIPTOR_VERSION = 1

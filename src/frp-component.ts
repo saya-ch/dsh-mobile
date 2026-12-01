@@ -13,6 +13,7 @@ import {
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { assertManagedParents, ensureManagedDirectory, removeManagedPaths, removeManagedTree, replaceManagedDirectory } from './managed-files.js'
 import { downloadPinnedArtifact } from './component-download.js'
+import { windowsSystemTool } from './windows-msi-extract.js'
 
 const FRP_VERSION = '0.70.1'
 const MAX_ARCHIVE_ENTRIES = 128
@@ -155,7 +156,10 @@ export function selectFrpExecutableEntry(entries: readonly string[], executableN
 }
 
 async function defaultExtractArtifact(archive: string, destination: string, executableName: string): Promise<void> {
-  const tar = process.platform === 'win32' ? 'tar.exe' : 'tar'
+  // Resolved through SystemRoot rather than by name: a GNU tar earlier on the
+  // PATH reads the absolute archive path as the remote host `C`, and the
+  // extraction fails with `tar: Cannot connect to C: resolve failed`.
+  const tar = process.platform === 'win32' ? windowsSystemTool('tar.exe') : 'tar'
   const listing = await runCapture(tar, ['-tf', archive])
   const entries = listing.split(/\r?\n/u).filter(entry => entry.length > 0)
   const executableEntry = selectFrpExecutableEntry(entries, executableName)

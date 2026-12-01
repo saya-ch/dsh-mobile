@@ -45,13 +45,26 @@ jobs:
           done
           umask 077
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/dsh-mobile-release.jks"
+      - name: Choose the R8 mapping UUID for the full package
+        # A release build is R8 output, so a crash report carries obfuscated
+        # names and only the mapping can turn them back. The mapping lives on
+        # this runner and nowhere else, so it is uploaded with the release.
+        # The SDK matches a crash to its mapping by a UUID: the app carries it
+        # in its manifest and the upload names it, so both have to be the same
+        # one and the build has to happen after this step.
+        #
+        # The two packages are built from different inputs and so produce
+        # different mappings, even though they share an application id. Each
+        # needs its own UUID, or a crash in one would be read with the other's
+        # mapping.
+        run: node scripts/prepare-android-proguard.mjs --write-uuid --variant iroh
       - name: Test and build signed Android package
         env:
           DSH_ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/dsh-mobile-release.jks
           DSH_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           DSH_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           DSH_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: bash ./gradlew --no-daemon lintDebug testDebugUnitTest assembleRelease -PirohNative=true -PirohNdk="$ANDROID_HOME/ndk/25.2.9519653" -x lintAnalyzeDebugUnitTest -x lintAnalyzeDebugAndroidTest
+        run: bash ./gradlew --no-daemon lintDebug testDebugUnitTest assembleRelease -PirohNative=true -PsentryProguardVariant=iroh -PirohNdk="$ANDROID_HOME/ndk/25.2.9519653" -x lintAnalyzeDebugUnitTest -x lintAnalyzeDebugAndroidTest
         working-directory: apps/mobile/android
       - name: Preserve and verify the full APK before rebuilding compatibility
         run: |
@@ -59,19 +72,52 @@ jobs:
           version="${GITHUB_REF_NAME#android-v}"
           cp apps/mobile/android/app/build/outputs/apk/release/app-release.apk "dsh-mobile-android-v${version}-iroh.apk"
           node scripts/build-android-transport.mjs --verify-apk "dsh-mobile-android-v${version}-iroh.apk" --build-tools "$ANDROID_HOME/build-tools/36.0.0"
+          # The compatibility build rewrites the mapping, so this one is kept
+          # under a name of its own before it is overwritten.
+          mkdir -p "$RUNNER_TEMP/dsh-mobile-proguard"
+          cp apps/mobile/android/app/build/outputs/mapping/release/mapping.txt "$RUNNER_TEMP/dsh-mobile-proguard/mapping-iroh.txt"
+      - name: Choose the R8 mapping UUID for the compatibility package
+        run: node scripts/prepare-android-proguard.mjs --write-uuid --variant compat
       - name: Build signed compatibility package
         env:
           DSH_ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/dsh-mobile-release.jks
           DSH_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           DSH_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           DSH_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: bash ./gradlew --no-daemon assembleRelease -PirohNative=false
+        run: bash ./gradlew --no-daemon assembleRelease -PirohNative=false -PsentryProguardVariant=compat
         working-directory: apps/mobile/android
       - name: Preserve and verify the compatibility APK
         run: |
           version="${GITHUB_REF_NAME#android-v}"
           cp apps/mobile/android/app/build/outputs/apk/release/app-release.apk "dsh-mobile-android-v${version}.apk"
           node scripts/build-android-transport.mjs --verify-apk "dsh-mobile-android-v${version}.apk" --variant compatibility --build-tools "$ANDROID_HOME/build-tools/36.0.0"
+          cp apps/mobile/android/app/build/outputs/mapping/release/mapping.txt "$RUNNER_TEMP/dsh-mobile-proguard/mapping-compat.txt"
+      - name: Upload the R8 mappings
+        # Without this a release crash arrives as `a.b.c` and stays that way:
+        # the mapping that could name the classes exists only here, and it is
+        # gone when the runner is. The upload needs an organization token, not
+        # the DSN the app carries.
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+        run: |
+          if [ -z "$SENTRY_AUTH_TOKEN" ]; then
+            # A missing token costs readability, not correctness: the release
+            # itself is fine, its stacks are just obfuscated. Failing here would
+            # block the App from shipping over a diagnostic nicety.
+            echo "::warning::SENTRY_AUTH_TOKEN is unset; R8 mappings were not uploaded, so release stacks will read as obfuscated names"
+            exit 0
+          fi
+          curl -sL https://sentry.io/get-cli/ | sh
+          for variant in iroh compat; do
+            mapping="$RUNNER_TEMP/dsh-mobile-proguard/mapping-$variant.txt"
+            [ -f "$mapping" ] || continue
+            uuid="$(cat "apps/mobile/android/sentry-proguard-uuid-$variant.txt")"
+            sentry-cli upload-proguard \
+              --org dsh-mobile \
+              --project dsh-mobile-plugin \
+              --uuid "$uuid" \
+              "$mapping"
+          done
       - name: Remove signing keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/dsh-mobile-release.jks"

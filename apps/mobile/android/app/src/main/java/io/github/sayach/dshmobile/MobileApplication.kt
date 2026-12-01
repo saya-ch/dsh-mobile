@@ -9,4 +9,11 @@ internal class MobileApplication : Application() {
         write = { _, cookie, done -> CookieManager.getInstance().setCookie(cookie.origin, cookie.value) { done(it) } },
         flush = { CookieManager.getInstance().flush() },
     )
+
+    override fun onCreate() {
+        super.onCreate()
+        // Before any Activity, so a failure while opening the first screen is
+        // still reported.
+        CrashReporting.install(this)
+    }
 }

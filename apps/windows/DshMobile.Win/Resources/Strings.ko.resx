@@ -1191,27 +1191,27 @@ Windows 11에는 보통 기본 포함되어 있으며, Windows 10에서는 Everg
     <comment>Icon choice label: quiet mascot</comment>
   </data>
   <data name="AppIcon_Whale" xml:space="preserve">
-    <value>고래</value>
+    <value>고래 · 블루</value>
     <comment>Icon choice label: whale</comment>
   </data>
   <data name="AppIcon_WhaleBlack" xml:space="preserve">
-    <value>고래 · 검정</value>
+    <value>고래 · 블랙</value>
     <comment>Icon choice label: black whale</comment>
   </data>
   <data name="AppIcon_WhaleDark" xml:space="preserve">
-    <value>고래 · 어두운색</value>
+    <value>고래 · 네이비</value>
     <comment>Icon choice label: dark whale</comment>
   </data>
   <data name="AppIcon_WhaleMono" xml:space="preserve">
-    <value>고래 · 모노</value>
+    <value>고래 · 그레이</value>
     <comment>Icon choice label: mono whale</comment>
   </data>
   <data name="AppIcon_WhaleTeal" xml:space="preserve">
-    <value>고래 · 청록</value>
+    <value>고래 · 틸</value>
     <comment>Icon choice label: teal whale</comment>
   </data>
   <data name="AppIcon_WhaleWhite" xml:space="preserve">
-    <value>고래 · 흰색</value>
+    <value>고래 · 화이트</value>
     <comment>Icon choice label: white whale</comment>
   </data>
   <data name="Settings_InstalledHint" xml:space="preserve">
