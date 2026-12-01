@@ -395,7 +395,7 @@ jobs:
           fi
       - name: Upload coverage to Codecov
         if: steps.codecov.outputs.run == 'true'
-        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5.5.5
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           files: ./coverage/lcov.info
           flags: gateway
@@ -546,7 +546,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: 17
@@ -555,7 +555,7 @@ jobs:
           packages: platform-tools
       - name: Install Android API 36
         run: sdkmanager "platforms;android-36"
-      - uses: gradle/actions/setup-gradle@7ca78c16c887dc6c5f36fd6d0cb0f5c23d940e69 # v6
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
       - name: Test and assemble
         # The toolchain-free lane explicitly opts out of the default native
         # transport; the android-iroh-native lane below owns the Rust build.
@@ -572,7 +572,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: 17
@@ -584,7 +584,7 @@ jobs:
           packages: platform-tools
       - name: Install Android API 36 and NDK
         run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;25.2.9519653"
-      - uses: gradle/actions/setup-gradle@7ca78c16c887dc6c5f36fd6d0cb0f5c23d940e69 # v6
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
       - name: Verify the vendored Rust transport builds for both ABIs
         run: bash ./gradlew --no-daemon :app:buildIrohTransport -PirohNative=true -PirohNdk="$ANDROID_HOME/ndk/25.2.9519653"
         working-directory: apps/mobile/android

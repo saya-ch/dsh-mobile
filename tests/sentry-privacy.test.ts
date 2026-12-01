@@ -384,6 +384,19 @@ describe('text failures logged through the logger', () => {
     }
   })
 
+  it('still reports a transfer that timed out', () => {
+    // `this operation was aborted` is AbortSignal's default reason, so it also
+    // describes a download that hit its own deadline. Filtering on that phrase
+    // alone dropped genuine timeouts from reports; the timeout code must win.
+    const timedOut = 'cpolar component install failed: cpolar_download_timeout: This operation was aborted'
+      + '\n    at install (/plugin/index.mjs:1:1)'
+    expect(reportableFailures({ type: 'error', args: [timedOut] })).toEqual([timedOut])
+    // The same wording without a timeout is the cancellation it looks like.
+    const cancelled = 'cloudflared component install failed: This operation was aborted'
+      + '\n    at install (/plugin/index.mjs:1:1)'
+    expect(reportableFailures({ type: 'error', args: [cancelled] })).toEqual([])
+  })
+
   it('still reports a firewall failure that is not a declined prompt', () => {
     // The exit code is what distinguishes "the user said no" from "the rule
     // could not be created", so a different code has to reach the project.

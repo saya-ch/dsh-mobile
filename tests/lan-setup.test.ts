@@ -5,6 +5,9 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   discardFirewallScratch,
+  isElevationDeclined,
+  mayBeRefusedElevation,
+  elevatedLauncherCommand,
   powerShellFailureDetail,
   prepareManagedLanSetup,
   windowsFirewallSetupScript,
@@ -15,6 +18,59 @@ const directories: string[] = []
 
 afterEach(async () => {
   await Promise.all(directories.splice(0).map(directory => rm(directory, { recursive: true, force: true })))
+})
+
+describe('elevated launcher', () => {
+  it('normalises the console output encoding before running the helper', () => {
+    // PowerShell writes stderr in the system code page; Node decodes UTF-8. On a
+    // Chinese Windows the difference turns every message into replacement
+    // characters, which is unreadable in a report and unmatchable.
+    const command = elevatedLauncherCommand('QUJD')
+    expect(command).toContain('[Console]::OutputEncoding = [System.Text.Encoding]::UTF8')
+    // It runs first: a later assignment could not fix bytes already written.
+    expect(command.indexOf('OutputEncoding')).toBeLessThan(command.indexOf('Start-Process'))
+  })
+
+  it('still carries the encoded script and its exit code', () => {
+    const command = elevatedLauncherCommand('QUJD')
+    expect(command).toContain("-EncodedCommand','QUJD'")
+    expect(command).toContain('exit $process.ExitCode')
+  })
+})
+
+describe('declined elevation', () => {
+  const withCode = (code: number) => Object.assign(new Error('failed'), { code })
+
+  it('recognises the cancellation codes', () => {
+    // -1 as PowerShell reports it, its unsigned form, and the Win32 code.
+    for (const code of [-1, 4294967295, 1223]) {
+      expect(isElevationDeclined(withCode(code)), String(code)).toBe(true)
+    }
+  })
+
+  it('treats an ambiguous Start-Process failure as ambiguous, not as a decision', () => {
+    // A Chinese Windows reports a cancelled prompt as exit code 1, with its text in
+    // the system code page. But Start-Process raises that same error identity for an
+    // elevation refused by policy, a missing executable and a wait timeout, so code 1
+    // must not be read as the person deciding: a firewall left unconfigured would
+    // then vanish from both the log and the report.
+    const detail = ' (1): Start-Process : ????... + CategoryInfo : InvalidOperation: '
+      + '(:) [Start-Process]?InvalidOperationException + FullyQualifiedErrorId : '
+      + 'InvalidOperationException,Microsoft.PowerShell.Commands.StartProcessCommand'
+    expect(isElevationDeclined(withCode(1))).toBe(false)
+    expect(mayBeRefusedElevation(withCode(1), detail)).toBe(true)
+    // The same code without that identity is an ordinary failure.
+    expect(mayBeRefusedElevation(withCode(1), ' (1): Something else went wrong')).toBe(false)
+    // A different code carrying the identity is not this case either.
+    expect(mayBeRefusedElevation(withCode(5), detail)).toBe(false)
+  })
+
+  it('does not treat an unrelated failure as a declined prompt', () => {
+    // Code 1 alone is not a decision.
+    expect(isElevationDeclined(withCode(1))).toBe(false)
+    // No numeric code at all.
+    expect(isElevationDeclined(new Error('spawn failed'))).toBe(false)
+  })
 })
 
 describe('managed LAN setup', () => {

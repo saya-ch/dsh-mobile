@@ -6,6 +6,110 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
+- **An update that installs the wrong version says which one it got.** The version read-back
+  mismatch reported a bare `plugin_update_failed` — the exact symptom the update issue was filed
+  for. It now names the version the profile reports and the one that was installed. A failure to
+  stop the update's process tree no longer discards the pnpm output collected before it.
+- **A long failure detail keeps the part that identifies it.** The detail was truncated from the
+  head to a fixed length, but PowerShell puts its error id on the last line — the one part that
+  survives localisation. A shortened detail now keeps both ends.
+- **Both READMEs state the App version they link to.** They pointed at `android-v0.8.6` and then
+  said, in prose, that the app was on 0.8.5.
+
+- **The App points at the panel label that exists.** The pairing hint for an untrusted phone
+  network told users to add it under "source networks" in all eight languages, while the panel
+  renamed those to "trusted networks" — so at the exact moment the hint matters, it sent people to
+  a label that is no longer there.
+
+- **A refused elevation is no longer mistaken for a declined one.** `Start-Process` reports a
+  declined prompt and an elevation refused by policy with the same error identity
+  (`InvalidOperationException,Microsoft.PowerShell.Commands.StartProcessCommand`), and on a
+  localised Windows both arrive in the system code page. Treating that identity as proof of a
+  user decision hid real failures twice: the message said "declined", which the report filter
+  drops, and the logger recorded only `error.stack`, which never contains `cause`. A cancellation
+  exit code is still reported as nothing; an ambiguous failure now says so and stays visible.
+- **A transfer that timed out is still reported.** `this operation was aborted` is
+  `AbortSignal`'s default reason, so it also describes a download that hit its own deadline —
+  filtering on it alone removed genuine `*_download_timeout` failures from reports. A message
+  that names a timeout is now excluded from the cancellation filter.
+- **A cancelled component install is distinguishable from a timed-out one.** The abort listener
+  was kept in a variable, but `addEventListener` returns `void`, so the removal never ran and each
+  install left a closure on the caller's signal. A signal aborted before the listener was attached
+  also lost the cancellation entirely. All four managers now use a named handler, remove it in
+  `finally`, and check `signal.aborted` before starting. cloudflared additionally gained the
+  cancelled-versus-timeout distinction the other three already had.
+- **A retried download no longer looks like a rewound progress bar.** The transfer retries once
+  and the second attempt counts from zero; the snapshot now carries the attempt number, so a
+  consumer can tell a restarted transfer from lost progress instead of being surprised by the bar
+  jumping back.
+- **An ambiguous elevation refusal and a genuine update failure keep their diagnostics.** The LAN
+  setup failure is logged with its message as well as its stack, and `plugin_update_failed: <reason>`
+  still answers 500 rather than falling into the 409 branch when the message gained a suffix.
+
+- **The neutral channel badge renders on an older WebView too.** Its tint used `color-mix()`, which
+  needs Chrome 111 / Safari 16.2; on an Android 10 device whose WebView has not been updated the whole
+  declaration would be invalid and the badge would lose its background entirely. An `rgba()` fallback
+  with the same tint now precedes it, so both old and new engines show the same neutral.
+
+- **A plugin update says what it is doing, and why it failed.** Applying an update is one request that
+  can run for two minutes; the card said "Updating…" and then nothing, which is indistinguishable from
+  a hang. The backend now reports a stage (`installing`, then `verifying`) and the page polls it,
+  driving an indeterminate bar — pnpm reports no byte counts, so a percentage would be invented.
+- **An update failure keeps its reason.** Every failure was rewritten to the literal text
+  `plugin_update_failed` with the real reason on `cause`, and the page renders `String(error)` — so a
+  user whose update failed saw only that code. pnpm's own message, or the timeout, now follows it. The
+  timeout path had the same problem one level down: it discarded the stderr collected over those two
+  minutes and reported a bare `plugin update timed out`.
+- **The "Advanced" badge is one neutral colour on both rows that use it.** It followed
+  `--dsw-alias-bg-layer-1`, which a real DSH theme resolves to pure white, so FRP and the reverse proxy
+  wore a badge indistinguishable from the panel behind it. It is now a tint of its own label colour,
+  which reads as a badge against either surface.
+
+- **A port that cannot be bound says which address and what to do.** `listen` reports `EADDRINUSE` and
+  `EACCES` as bare errno names, which named neither the address that failed nor the setting that
+  moves it. The gateway now says which address was taken and that the usual cause is a second DSH
+  instance or one that did not exit, and for `EACCES` that a port above 1023 avoids the permission
+  requirement. The errno code stays on the wrapped error, because the reverse proxy reads it to
+  distinguish a taken port from an unreachable address.
+
+- **A localised Windows failure is readable in a report.** PowerShell writes console output in the
+  system code page while Node decodes it as UTF-8, so on a Simplified Chinese Windows an error arrived
+  as `Start-Process : ���ڳ������´����޷��д�����` — unreadable, and impossible to match on. The
+  launcher now sets `[Console]::OutputEncoding` to UTF-8 before it does anything else. On a host
+  already running UTF-8 the assignment changes nothing, and it is guarded so a host without a console
+  cannot fail the command over it.
+
+- **A declined elevation prompt is recognised on a localised Windows too.** The first fix keyed on the
+  cancellation exit code (-1 / 4294967295 / 1223). A second machine reports the same decision as exit
+  code 1, with PowerShell's text in the system code page — it arrives as replacement characters and
+  nothing in it can be matched. What survives localisation is the error id on the last line:
+  `InvalidOperationException,Microsoft.PowerShell.Commands.StartProcessCommand` is what a declined
+  prompt raises, while a genuine failure of that command reports a different exception type. Both
+  shapes are now treated as the user's decision, and a test asserts that code 1 with any other detail
+  still reaches the project.
+
+- **Three dead style rules that were pulling the channel list apart.** The FRP row alone kept a 64px
+  minimum height and a white card via `.provider.is-frp` — two classes beating the single-class base —
+  and that white was then cancelled by a transparency rule, so two rules existed only to fight each
+  other. A `.provider:hover` rule set a border colour that could never paint (the base is `border:0`)
+  and a background that a later rule of equal specificity always overrode. The selected-row left bar
+  was declared twice, identically. All four declarations are gone; the rows now share one base, one
+  hover and one selected treatment.
+- **A channel badge now means the same thing on every row.** Colour was fixed per channel while the
+  text was dynamic: FRP and the reverse proxy both say "Ready" or "Advanced", yet FRP was always grey
+  and the proxy always blue — the same word in two colours. iroh's `is-iroh` class had no rule at all,
+  so "Experimental" looked like an ordinary badge. "Ready" is now one green, "Advanced" one neutral,
+  and "Experimental" carries the warning tone.
+
+- **A misspelled message key is now a build error.** The dictionary proved every locale carried the
+  same 644 keys, but nothing proved a call site named one that exists: `t()` took a plain `string` and
+  fell back to returning the key, so a typo rendered `wsPathsEmpty` in the interface and the build
+  stayed green. The parameter is now the dictionary's own key union, and the three lookup tables that
+  resolve codes to keys (remote errors, diagnostic actions and labels, FRP form fields) carry the same
+  type. Tightening it found one real defect: the managed-Caddy remove button asked
+  `window.confirm(t('caddyPurgeConfirm'))`, and that key has never existed — the dialog showed the key
+  name instead of a sentence. It now uses the action's own wording.
+
 - **A component install shows its progress instead of one frozen word.** Installing cloudflared is a
   single request that can run for five minutes over a thirty-megabyte transfer, and the page showed the
   same `Downloading…` for all of it. People read that as a hang and closed the panel, which aborted the

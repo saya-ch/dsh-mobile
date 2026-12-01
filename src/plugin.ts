@@ -291,7 +291,9 @@ function mapAdminError(error: unknown): HttpError {
   if (error instanceof Error && error.message.startsWith('vps_')) {
     return new HttpError(409, error.message)
   }
-  if (error instanceof Error && error.message === 'plugin_update_failed') {
+  // The code may carry a reason after it (`plugin_update_failed: <detail>`), so
+  // match the code itself rather than an exact line.
+  if (error instanceof Error && (error.message === 'plugin_update_failed' || error.message.startsWith('plugin_update_failed:'))) {
     return new HttpError(500, error.message)
   }
   if (error instanceof Error && error.message.startsWith('plugin_update_')) {
@@ -1570,6 +1572,12 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
           sendJson(response, 200, mobileAccess.hostStatus(), false)
           return
         }
+        if (request.method === 'GET' && target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/release/update/progress`) {
+          // The update itself is one blocking request that can run for two
+          // minutes; this is the only way the page can say what it is doing.
+          sendJson(response, 200, releaseManager.updateProgress(), false)
+          return
+        }
         if (request.method === 'POST' && target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/release/update`) {
           await readJsonObject(request, 4096)
           sendJson(response, 200, await releaseManager.update(), false)
@@ -1609,7 +1617,11 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
               configureFirewall: body.configureFirewall !== false,
             })
           } catch (error) {
-            logger.error('managed LAN setup failed: %s', error instanceof Error ? error.stack ?? error.message : String(error))
+            // `stack` never contains `cause`, and the actionable detail lives on
+            // the message; log both so a failure stays diagnosable.
+            logger.error('managed LAN setup failed: %s', error instanceof Error
+              ? `${error.message}\n${error.stack ?? ''}`
+              : String(error))
             throw new HttpError(409, 'lan_setup_failed')
           }
           sendJson(response, 200, await lanSetupPayload(), false)
@@ -1719,8 +1731,12 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
           const body = await readJsonObject(request, 4096)
           if (body.confirm !== true) throw new HttpError(400, 'bad_request')
           logger.info('cpolar component install started')
+          const tracker = installTracker('cpolar')
           try {
-            await remoteProviders.mutate(async () => cpolarComponent.install())
+            await remoteProviders.mutate(async () => cpolarComponent.install({
+              signal: tracker.begin(),
+              onProgress: (received, total, attempt) => { tracker.reportProgress(received, total, attempt) },
+            }))
             logger.info('cpolar component install completed')
           } catch (error) {
             const cause = error instanceof Error && error.cause instanceof Error ? error.cause : undefined
@@ -1728,6 +1744,8 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
               error instanceof Error ? error.stack ?? error.message : String(error),
               cause === undefined ? '' : `; cause: ${cause.message}`)
             throw error
+          } finally {
+            tracker.finish()
           }
           sendJson(response, 200, remotePayload(), false)
           return
@@ -1780,7 +1798,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
           try {
             await remoteProviders.mutate(async () => cloudflaredComponent.install({
               signal: tracker.begin(),
-              onProgress: (received, total) => { tracker.reportProgress(received, total) },
+              onProgress: (received, total, attempt) => { tracker.reportProgress(received, total, attempt) },
             }))
             tracker.reportPhase('verifying')
             logger.info('cloudflared component install completed')
@@ -1887,12 +1905,18 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
           const body = await readJsonObject(request, 4096)
           if (body.confirm !== true) throw new HttpError(400, 'bad_request')
           logger.info('frpc component install started')
+          const tracker = installTracker('frp')
           try {
-            await remoteProviders.mutate(async () => frpComponent.install())
+            await remoteProviders.mutate(async () => frpComponent.install({
+              signal: tracker.begin(),
+              onProgress: (received, total, attempt) => { tracker.reportProgress(received, total, attempt) },
+            }))
             logger.info('frpc component install completed')
           } catch (error) {
             logger.error('frpc component install failed: %s', error instanceof Error ? error.stack ?? error.message : String(error))
             throw error
+          } finally {
+            tracker.finish()
           }
           sendJson(response, 200, remotePayload(), false)
           return
@@ -1914,12 +1938,18 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
           const body = await readJsonObject(request, 4096)
           if (body.confirm !== true) throw new HttpError(400, 'bad_request')
           logger.info('iroh component install started')
+          const tracker = installTracker('iroh')
           try {
-            await remoteProviders.mutate(async () => irohComponent.install())
+            await remoteProviders.mutate(async () => irohComponent.install({
+              signal: tracker.begin(),
+              onProgress: (received, total, attempt) => { tracker.reportProgress(received, total, attempt) },
+            }))
             logger.info('iroh component install completed')
           } catch (error) {
             logger.error('iroh component install failed: %s', error instanceof Error ? error.stack ?? error.message : String(error))
             throw error
+          } finally {
+            tracker.finish()
           }
           sendJson(response, 200, remotePayload(), false)
           return

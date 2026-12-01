@@ -3,6 +3,7 @@ import {
   validateFrpPublicPort, validateFrpServerAddress, validateFrpServerPort,
   validateFrpToken, validateFrpUser, validateFrpVhostHttpPort,
 } from './frp-config.js'
+import type { MessageKey } from './client-messages.js'
 
 /** Editable FRP values; invalid numeric input remains invalid rather than becoming a default. */
 export interface FrpFormValues {
@@ -21,7 +22,7 @@ export interface FrpFormValues {
 export interface FrpFormIssue {
   readonly field: keyof FrpFormValues
   readonly code: string
-  readonly messageKey: string
+  readonly messageKey: MessageKey
 }
 
 /** Field ownership for errors returned by the Host parser. */
@@ -39,7 +40,7 @@ export const FRP_FORM_ERRORS: Readonly<Record<string, FrpFormIssue>> = {
 /** Collect field errors using the Host validators; token omission is permitted only for saved configuration. */
 export function validateFrpForm(form: FrpFormValues, allowSavedToken = false): readonly FrpFormIssue[] {
   const issues: FrpFormIssue[] = []
-  const check = (field: keyof FrpFormValues, messageKey: string, validate: () => unknown): void => {
+  const check = (field: keyof FrpFormValues, messageKey: MessageKey, validate: () => unknown): void => {
     try { validate() } catch (error) {
       issues.push({ field, messageKey, code: error instanceof Error ? error.message : 'frp_settings_invalid' })
     }

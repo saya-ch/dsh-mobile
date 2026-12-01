@@ -78,7 +78,7 @@
     <string name="open_harness_trusted">신뢰하는 %1$s에 재연결</string>
     <string name="scanning_lan_limited">제한된 검색으로 스캔하는 중… 주변 기기 권한이 거부되었습니다. 직접 UDP 및 HTTPS 대체 연결은 계속 시도됩니다.</string>
     <string name="pairing_expired">페어링 링크가 만료되었습니다\n일회용 QR 코드가 만료되었거나 이미 사용되었습니다. 컴퓨터에서 새 QR 코드를 생성한 후 즉시 스캔하십시오.</string>
-    <string name="pairing_source_untrusted">휴대폰 네트워크가 신뢰되지 않습니다\n휴대폰이 이 컴퓨터가 신뢰하지 않는 네트워크에 있습니다. 휴대폰과 컴퓨터를 같은 서브넷에 연결하거나, 데스크톱 DSH의 모바일 액세스 패널에서 “추가 소스 네트워크”에 휴대폰 네트워크를 추가한 후 DSH를 재시작하고 새 QR 코드를 스캔하십시오.</string>
+    <string name="pairing_source_untrusted">휴대폰 네트워크가 신뢰되지 않습니다\n휴대폰이 이 컴퓨터가 신뢰하지 않는 네트워크에 있습니다. 휴대폰과 컴퓨터를 같은 서브넷에 연결하거나, 데스크톱 DSH의 모바일 액세스 패널에서 “추가 신뢰 네트워크”에 휴대폰 네트워크를 추가한 후 DSH를 재시작하고 새 QR 코드를 스캔하십시오.</string>
     <string name="pairing_device_limit">기기 한도에 도달했습니다\n데스크톱 DSH에서 이전에 페어링한 기기를 제거한 후 다시 시도하십시오.</string>
     <string name="pairing_rate_limited">페어링 시도가 너무 많습니다\n잠시 기다린 후 새 QR 코드를 생성하여 다시 시도하십시오.</string>
     <string name="pairing_timeout">연결 시간이 초과되었습니다\n컴퓨터는 계속 실행 중일 수 있으나 현재 네트워크 또는 원격 터널의 응답이 느립니다. 기기 목록으로 돌아가 다시 시도하거나 컴퓨터의 원격 터널을 확인하십시오.</string>

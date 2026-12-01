@@ -454,7 +454,11 @@ function startUpdateProcess(request: UpdateProcessRequest): ManagedUpdateProcess
 }
 
 function updateFailure(cause?: unknown): Error {
-  return cause === undefined ? new Error('plugin_update_failed') : new Error('plugin_update_failed', { cause })
+  if (cause === undefined) return new Error('plugin_update_failed')
+  const detail = cause instanceof Error ? cause.message : String(cause)
+  // The page shows `String(error)`; a bare code tells the person nothing about
+  // why their update did not happen.
+  return new Error(detail === '' ? 'plugin_update_failed' : `plugin_update_failed: ${detail}`, { cause })
 }
 
 async function runPnpmUpdate(profileDirectory: string, version: string, runtime: PnpmUpdateRuntime = {}): Promise<void> {
@@ -495,11 +499,29 @@ async function runPnpmUpdate(profileDirectory: string, version: string, runtime:
   }
   let terminationError: unknown
   try { await managed.terminateTree() } catch (error) { terminationError = error }
-  if (terminationError !== undefined) throw updateFailure(terminationError)
+  if (terminationError !== undefined) {
+    // The transfer was already failing; do not lose what pnpm said about it.
+    const reached = diagnostics.trim()
+    throw updateFailure(reached === ''
+      ? terminationError
+      : new AggregateError([terminationError, new Error(reached)], 'plugin update failed and its tree could not be stopped'))
+  }
   const stopped = await completion
   if (stopped.kind === 'error') throw updateFailure(stopped.error)
-  throw updateFailure(new Error('plugin update timed out'))
+  // Whatever pnpm managed to say before the deadline is the only evidence of
+  // why two minutes were not enough; discarding it leaves a bare timeout.
+  const reached = diagnostics.trim()
+  throw updateFailure(new Error(reached === '' ? 'plugin update timed out' : `plugin update timed out: ${reached}`))
 }
+
+/**
+ * Where a running update has got to.
+ *
+ * pnpm gives no byte counts for `add`, so progress is a stage rather than a
+ * percentage: resolving and downloading, linking into the profile, then the
+ * version read-back that decides whether it actually took.
+ */
+export type PluginUpdatePhase = 'installing' | 'verifying'
 
 /** Cached npm/GitHub release lookup and guarded profile-local package update. */
 export class PluginReleaseManager {
@@ -511,6 +533,7 @@ export class PluginReleaseManager {
   private readonly now: () => number
   private cache: { readonly expiresAt: number; readonly status: PluginReleaseStatus } | undefined
   private activeUpdate: Promise<PluginUpdateResult> | undefined
+  private phase: PluginUpdatePhase | undefined
   private readonly assetLookupOwner = new AbortController()
   private assetLookup: Promise<void> | undefined
   private assetSizes: { readonly downloadUrl: string; readonly compatBytes?: number; readonly irohBytes?: number } | undefined
@@ -595,10 +618,28 @@ export class PluginReleaseManager {
     const status = await this.status(true)
     if (!status.updateSupported) throw new Error('plugin_update_unsupported')
     if (!status.updateAvailable || status.latestVersion === undefined) throw new Error('plugin_update_unavailable')
-    await this.runner(profileDirectory, status.latestVersion)
-    const installed = await this.installedVersionReader(profileDirectory)
-    if (installed !== status.latestVersion) throw new Error('plugin_update_failed')
-    this.cache = undefined
-    return Object.freeze({ installedVersion: installed, restartRequired: true })
+    this.phase = 'installing'
+    try {
+      await this.runner(profileDirectory, status.latestVersion)
+      this.phase = 'verifying'
+      const installed = await this.installedVersionReader(profileDirectory)
+      // Say what was expected and what is there: a bare code is exactly what made
+      // this failure useless to the person who saw it.
+      if (installed !== status.latestVersion) {
+        throw new Error(
+          `plugin_update_failed: the profile reports ${installed ?? 'no version'} after installing ${status.latestVersion}`,
+        )
+      }
+      this.cache = undefined
+      return Object.freeze({ installedVersion: installed, restartRequired: true })
+    } finally {
+      this.phase = undefined
+    }
+  }
+
+  /** What a running update is doing, for a page that cannot see inside the request. */
+  updateProgress(): { readonly active: boolean, readonly phase?: PluginUpdatePhase } {
+    const phase = this.phase
+    return phase === undefined ? { active: false } : { active: true, phase }
   }
 }

@@ -22,6 +22,15 @@ export interface ComponentInstallSnapshot {
   readonly phase: ComponentInstallPhase
   /** Bytes received so far. Stays 0 while no transfer is in flight. */
   readonly received: number
+  /**
+   * Which attempt the byte count belongs to.
+   *
+   * The transfer is retried once, and the retry counts from zero, so
+   * {@link received} can legitimately go backwards. This says which attempt the
+   * count belongs to, so a consumer can tell a restarted transfer from a
+   * rewound one.
+   */
+  readonly attempt: number
   /** Total bytes expected. A positive number whenever {@link received} is meaningful. */
   readonly total: number
 }
@@ -31,6 +40,7 @@ const IDLE: ComponentInstallSnapshot = Object.freeze({
   phase: 'downloading',
   received: 0,
   total: 0,
+  attempt: 1,
 })
 
 /**
@@ -51,14 +61,14 @@ export class ComponentInstallTracker {
    */
   begin(): AbortSignal {
     this.controller = new AbortController()
-    this.snapshotValue = { active: true, phase: 'downloading', received: 0, total: 0 }
+    this.snapshotValue = { active: true, phase: 'downloading', received: 0, total: 0, attempt: 1 }
     return this.controller.signal
   }
 
   /** Record how much of the artifact has arrived. */
-  reportProgress(received: number, total: number): void {
+  reportProgress(received: number, total: number, attempt = 1): void {
     if (!this.snapshotValue.active) return
-    this.snapshotValue = { ...this.snapshotValue, received, total }
+    this.snapshotValue = { ...this.snapshotValue, received, total, attempt }
   }
 
   /** Record the stage, keeping the transfer numbers for context. */

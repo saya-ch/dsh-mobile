@@ -79,11 +79,23 @@ const STACK_MARKER = /(?:^|\n)\s*at\s+\S/u
  * Reporting any of them puts an error in the project every time somebody
  * changes their mind or their network is slow.
  */
+/**
+ * A failure that names its own timeout is never a user decision.
+ *
+ * The cancellation phrases above also describe an aborted transfer, and a real
+ * timeout aborts the same way; without this, `cpolar_download_timeout` would be
+ * filtered out of reports together with the noise it resembles.
+ */
+const NAMED_TIMEOUT = /_(?:download_)?timeout\b|\btimed out\b|\bTimeoutError\b/iu
+
 const USER_DECLINED = new RegExp(
   [
     String.raw`\bcancell?ed by the user\b`,
     String.raw`\bthe operation was cancell?ed\b`,
     String.raw`\belevation was declined\b`,
+    // `this operation was aborted` is AbortSignal's default reason, so it also
+    // describes a transfer that hit its own deadline. A message that names a
+    // timeout code is a failure, not a decision, and is excluded below.
     String.raw`\bthis operation was aborted\b`,
     String.raw`\bcall was cancell?ed\b`,
     // ERROR_CANCELLED as a PowerShell unsigned exit code or a Win32 code.
@@ -533,8 +545,9 @@ export function reportableFailures(message: {
   if (errors.length > 0) return errors
   const text = formatMessage(message.args).trim()
   if (text === '' || !STACK_MARKER.test(text)) return []
-  // A declined elevation prompt reaches the logger as an error with a stack.
-  if (USER_DECLINED.test(text)) return []
+  // A declined elevation prompt reaches the logger as an error with a stack. A
+  // timeout aborts the same way, so a message that names one is still reported.
+  if (!NAMED_TIMEOUT.test(text) && USER_DECLINED.test(text)) return []
   return [text]
 }
 

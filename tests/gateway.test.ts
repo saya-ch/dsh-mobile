@@ -3674,6 +3674,38 @@ describe('HTTP gateway', () => {
     await instance.close()
   })
 
+  it('names the address and the likely cause when the port is taken', async () => {
+    const inner = await upstream()
+    // Hold a port the way a second DSH instance would.
+    const blocker = createServer(() => {})
+    await new Promise<void>((resolve, reject) => {
+      blocker.once('error', reject)
+      blocker.listen(0, '127.0.0.1', () => { resolve() })
+    })
+    const blockedPort = (blocker.address() as AddressInfo).port
+    try {
+      const resolved = parseGatewayConfig({
+        listenHost: '127.0.0.1',
+        listenPort: blockedPort,
+        upstreamOrigin: `http://127.0.0.1:${String(inner.port)}`,
+        publicAuthorities: ['127.0.0.1'],
+        allowedCidrs: ['127.0.0.0/8'],
+        stateFile: join(tmpdir(), `dsh-mobile-access-${crypto.randomUUID()}.json`),
+        tls: { mode: 'disabled' },
+      })
+      const instance = new MobileAccessGateway(resolved, new MemoryDeviceStore())
+      // The bare errno named neither the address nor the setting that moves it.
+      const failure = await instance.start().catch((error: unknown) => error)
+      expect(failure).toBeInstanceOf(Error)
+      const message = (failure as Error).message
+      expect(message).toContain(`already listening on 127.0.0.1:${String(blockedPort)}`)
+      expect(message).toMatch(/second DSH instance|different listenPort/)
+      await instance.close()
+    } finally {
+      await new Promise<void>(resolve => { blocker.close(() => resolve()) })
+    }
+  })
+
   it('aborts an in-flight proxy request and waits for listener teardown', async () => {
     const inner = await upstream()
     const instance = await gateway(inner.port)

@@ -75,6 +75,14 @@ export interface IrohComponentStatus {
   readonly errorCode?: string
 }
 
+/** What a caller may add to an install. */
+export interface IrohInstallOptions {
+  /** Aborting this stops the install, as closing the panel used to by accident. */
+  readonly signal?: AbortSignal
+  /** Reports bytes received so far, for a progress indicator. */
+  readonly onProgress?: (received: number, total: number, attempt?: number) => void
+}
+
 export interface IrohComponentManagerOptions {
   readonly stateDirectory: string
   readonly platform?: NodeJS.Platform
@@ -83,7 +91,11 @@ export interface IrohComponentManagerOptions {
   readonly locateCompanionRoots?: () => readonly string[]
   /** Instance-local release metadata for tests or a verified immutable release. */
   readonly artifact?: IrohArtifact
-  readonly fetchArtifact?: (url: string, signal: AbortSignal) => Promise<Uint8Array>
+  readonly fetchArtifact?: (
+    url: string,
+    signal: AbortSignal,
+    onProgress?: (received: number, total: number, attempt?: number) => void,
+  ) => Promise<Uint8Array>
   readonly resolveSidecar?: (companionRoot: string, platform: string, arch: string) => Promise<string>
 }
 
@@ -104,7 +116,11 @@ export class IrohComponentManager {
   private readonly locateCompanionRoots: () => readonly string[]
   private readonly resolveSidecar: (companionRoot: string, platform: string, arch: string) => Promise<string>
   private readonly artifact: IrohArtifact | undefined
-  private readonly fetchArtifact: (url: string, signal: AbortSignal) => Promise<Uint8Array>
+  private readonly fetchArtifact: (
+    url: string,
+    signal: AbortSignal,
+    onProgress?: (received: number, total: number, attempt?: number) => void,
+  ) => Promise<Uint8Array>
   private readonly componentRoot: string
   private readonly componentStorage: string
   private readonly executablePath: string
@@ -130,7 +146,15 @@ export class IrohComponentManager {
     this.locateCompanionRoots = options.locateCompanionRoots ?? (() => [])
     this.resolveSidecar = options.resolveSidecar ?? resolveIrohSidecarAt
     this.fetchArtifact = options.fetchArtifact
-      ?? ((url, signal) => downloadPinnedArtifact({ url, signal, expectedBytes: artifact?.downloadBytes ?? 0, errorPrefix: 'iroh', redirectHosts: ['unpkg.com'] }))
+      ?? ((url: string, signal: AbortSignal, onProgress?: (received: number, total: number) => void) =>
+        downloadPinnedArtifact({
+          url,
+          signal,
+          expectedBytes: artifact?.downloadBytes ?? 0,
+          errorPrefix: 'iroh',
+          redirectHosts: ['unpkg.com'],
+          ...(onProgress === undefined ? {} : { onProgress }),
+        }))
     this.componentRoot = join(this.stateDirectory, 'components', 'iroh')
     this.componentStorage = join(this.componentRoot, artifact?.version ?? IROH_VERSION)
     this.executablePath = join(this.componentStorage, artifact?.executableName ?? (this.platform === 'win32' ? 'dsh-mobile-iroh-host-win32-x64.exe' : 'dsh-mobile-iroh-host-linux-x64'))
@@ -177,7 +201,7 @@ export class IrohComponentManager {
    * promoting it. A companion that exists but fails verification is reported
    * instead of being silently replaced by a download.
    */
-  async install(): Promise<IrohComponentStatus> {
+  async install(options: IrohInstallOptions = {}): Promise<IrohComponentStatus> {
     return this.enqueue(async () => {
       const artifact = this.artifact
       if (artifact === undefined) throw new Error('iroh_platform_unsupported')
@@ -199,7 +223,7 @@ export class IrohComponentManager {
       }
       let bytes: Uint8Array
       try {
-        bytes = await this.downloadArtifact(artifact)
+        bytes = await this.downloadArtifact(artifact, options)
       } catch (error) {
         // Transport faults (DNS, reset, proxy) carry no stable code of their
         // own; report them as a download failure instead of a generic 500 so
@@ -283,17 +307,32 @@ export class IrohComponentManager {
     return undefined
   }
 
-  private async downloadArtifact(artifact: IrohArtifact): Promise<Uint8Array> {
+  private async downloadArtifact(artifact: IrohArtifact, options: IrohInstallOptions = {}): Promise<Uint8Array> {
     const controller = new AbortController()
     const timeout = setTimeout(() => { controller.abort(new Error('iroh_download_timeout')) }, 600_000)
     timeout.unref()
+    let stoppedByCaller = false
+    // A named handler: addEventListener returns void, so there is no handle to
+    // keep and the removal below has to name it.
+    const stop = (): void => {
+      stoppedByCaller = true
+      controller.abort()
+    }
+    options.signal?.addEventListener('abort', stop)
+    // A signal aborted before this point never fires a listener added now.
+    if (options.signal?.aborted === true) stop()
     try {
-      const bytes = await this.fetchArtifact(artifact.downloadUrl, controller.signal)
+      const bytes = await this.fetchArtifact(artifact.downloadUrl, controller.signal, options.onProgress)
       if (bytes.byteLength !== artifact.downloadBytes) throw new Error('iroh_download_size_mismatch')
       if (digestBytes(bytes) !== artifact.downloadSha256) throw new Error('iroh_download_hash_mismatch')
       return bytes
+    } catch (error) {
+      // A caller that asked to stop should read as stopped, not as a timeout.
+      if (stoppedByCaller) throw new Error('iroh_download_cancelled', { cause: error })
+      throw error
     } finally {
       clearTimeout(timeout)
+      options.signal?.removeEventListener('abort', stop)
     }
   }
 
