@@ -58,6 +58,7 @@ import { ensureIrohTls, irohGatewayConfig, irohTlsPaths } from './iroh-tls.js'
 import { CpolarController } from './cpolar.js'
 import { CpolarComponentManager, type CpolarComponentStatus } from './cpolar-component.js'
 import { CloudflaredComponentManager, type CloudflaredComponentStatus } from './cloudflared-component.js'
+import { ComponentInstallTracker } from './component-progress.js'
 import { CloudflaredController } from './cloudflared.js'
 import {
   CloudflaredTunnelStore,
@@ -889,6 +890,18 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
   const initialRemoteProvider = (await remoteProviderStore.load()).provider
   const cpolarComponent = new CpolarComponentManager({ stateDirectory })
   await cpolarComponent.initialize()
+  // An install runs for minutes behind a single request, so what it is doing has
+  // to be readable from a second one. Keyed by the component names the page uses.
+  const componentInstallProgress = new Map<string, ComponentInstallTracker>(
+    ['cpolar', 'cloudflared', 'frp', 'iroh'].map(name => [name, new ComponentInstallTracker()]),
+  )
+  const installTracker = (name: string): ComponentInstallTracker => {
+    const existing = componentInstallProgress.get(name)
+    if (existing !== undefined) return existing
+    const created = new ComponentInstallTracker()
+    componentInstallProgress.set(name, created)
+    return created
+  }
   const cloudflaredComponent = new CloudflaredComponentManager({ stateDirectory })
   await cloudflaredComponent.initialize()
   const frpComponent = new FrpComponentManager({ stateDirectory })
@@ -1735,16 +1748,47 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
           sendJson(response, 200, remotePayload(), false)
           return
         }
+        if (request.method === 'GET' && target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/remote/components/progress`) {
+          // Small and polled while an install runs, so it carries only what the
+          // indicator needs rather than the whole remote payload.
+          const progress: Record<string, unknown> = {}
+          for (const [name, tracker] of componentInstallProgress) {
+            const snapshot = tracker.snapshot()
+            progress[name] = {
+              active: snapshot.active,
+              phase: snapshot.phase,
+              received: snapshot.received,
+              total: snapshot.total,
+            }
+          }
+          sendJson(response, 200, { components: progress }, false)
+          return
+        }
+        if (request.method === 'POST' && target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/remote/components/cancel`) {
+          const body = await readJsonObject(request, 4096)
+          const component = body.component
+          if (typeof component !== 'string') throw new HttpError(400, 'bad_request')
+          const cancelled = installTracker(component).cancel()
+          sendJson(response, 200, { cancelled }, false)
+          return
+        }
         if (request.method === 'POST' && target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/remote/cloudflared/component/install`) {
           const body = await readJsonObject(request, 4096)
           if (body.confirm !== true) throw new HttpError(400, 'bad_request')
           logger.info('cloudflared component install started')
+          const tracker = installTracker('cloudflared')
           try {
-            await remoteProviders.mutate(async () => cloudflaredComponent.install())
+            await remoteProviders.mutate(async () => cloudflaredComponent.install({
+              signal: tracker.begin(),
+              onProgress: (received, total) => { tracker.reportProgress(received, total) },
+            }))
+            tracker.reportPhase('verifying')
             logger.info('cloudflared component install completed')
           } catch (error) {
             logger.error('cloudflared component install failed: %s', error instanceof Error ? error.stack ?? error.message : String(error))
             throw error
+          } finally {
+            tracker.finish()
           }
           sendJson(response, 200, remotePayload(), false)
           return

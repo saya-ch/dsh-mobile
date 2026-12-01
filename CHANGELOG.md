@@ -6,6 +6,27 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
+- **A component install shows its progress instead of one frozen word.** Installing cloudflared is a
+  single request that can run for five minutes over a thirty-megabyte transfer, and the page showed the
+  same `Downloading…` for all of it. People read that as a hang and closed the panel, which aborted the
+  install — three such aborts were reported from one afternoon. The download loop already knew how many
+  bytes had arrived, so the page now polls that count and drives a real progress bar. The bar is
+  indeterminate until the first byte count lands, because the request is already running by then.
+- **Every remote channel answers the pointer the same way.** The three channels that carry a modifier
+  class (`is-iroh`, `is-frp`, `is-origin`) and the LAN row were pinned to a transparent background by a
+  rule with three classes — `:not(.is-selected)` counts toward specificity — that also came after the
+  shared `:hover` rule. Hover was therefore computed and then discarded, so those rows did nothing while
+  cpolar, cloudflared and Tailscale lit up. The rule now excludes `:hover`, which restores the same
+  160ms transition the other rows already had.
+
+- **A declined elevation prompt is named, and no longer reported as a crash.** Declining the Windows
+  prompt that enabling the LAN raises produced `Windows firewall operation failed (4294967295)` — the
+  unsigned form of -1, with no text at all, because the elevated process never starts and so writes
+  nothing. The message now says the elevation was declined, and the reporter treats it as the user's
+  decision. An interrupted component download and a cancelled call are excluded for the same reason:
+  they record a closed panel, a slow network, or a caller that went away, not a defect. A firewall
+  failure with any other exit code still reaches the project.
+
 - **The trusted-network setting no longer has two names.** The section heading called it
   `Additional trusted networks` and the field label called it `Additional source networks`, in all eight
   locales, so one setting read as two. The label now uses the heading's name. Japanese also moves from
