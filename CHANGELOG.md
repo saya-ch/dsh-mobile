@@ -6,6 +6,37 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
+- **A declined elevation prompt is recognised on a localised Windows too.** The first fix keyed on the
+  cancellation exit code (-1 / 4294967295 / 1223). A second machine reports the same decision as exit
+  code 1, with PowerShell's text in the system code page — it arrives as replacement characters and
+  nothing in it can be matched. What survives localisation is the error id on the last line:
+  `InvalidOperationException,Microsoft.PowerShell.Commands.StartProcessCommand` is what a declined
+  prompt raises, while a genuine failure of that command reports a different exception type. Both
+  shapes are now treated as the user's decision, and a test asserts that code 1 with any other detail
+  still reaches the project.
+
+- **Three dead style rules that were pulling the channel list apart.** The FRP row alone kept a 64px
+  minimum height and a white card via `.provider.is-frp` — two classes beating the single-class base —
+  and that white was then cancelled by a transparency rule, so two rules existed only to fight each
+  other. A `.provider:hover` rule set a border colour that could never paint (the base is `border:0`)
+  and a background that a later rule of equal specificity always overrode. The selected-row left bar
+  was declared twice, identically. All four declarations are gone; the rows now share one base, one
+  hover and one selected treatment.
+- **A channel badge now means the same thing on every row.** Colour was fixed per channel while the
+  text was dynamic: FRP and the reverse proxy both say "Ready" or "Advanced", yet FRP was always grey
+  and the proxy always blue — the same word in two colours. iroh's `is-iroh` class had no rule at all,
+  so "Experimental" looked like an ordinary badge. "Ready" is now one green, "Advanced" one neutral,
+  and "Experimental" carries the warning tone.
+
+- **A misspelled message key is now a build error.** The dictionary proved every locale carried the
+  same 644 keys, but nothing proved a call site named one that exists: `t()` took a plain `string` and
+  fell back to returning the key, so a typo rendered `wsPathsEmpty` in the interface and the build
+  stayed green. The parameter is now the dictionary's own key union, and the three lookup tables that
+  resolve codes to keys (remote errors, diagnostic actions and labels, FRP form fields) carry the same
+  type. Tightening it found one real defect: the managed-Caddy remove button asked
+  `window.confirm(t('caddyPurgeConfirm'))`, and that key has never existed — the dialog showed the key
+  name instead of a sentence. It now uses the action's own wording.
+
 - **A component install shows its progress instead of one frozen word.** Installing cloudflared is a
   single request that can run for five minutes over a thirty-megabyte transfer, and the page showed the
   same `Downloading…` for all of it. People read that as a hang and closed the panel, which aborted the

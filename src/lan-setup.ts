@@ -76,17 +76,23 @@ export function powerShellFailureDetail(error: unknown, innerError = ''): string
 /**
  * Whether a failure is the person declining the elevation prompt.
  *
- * `Start-Process -Verb RunAs` reports a cancelled prompt as -1, which a
- * PowerShell wrapper passes on as 4294967295 because its exit code is unsigned.
- * 1223 is the same condition arriving as a Win32 error instead.
+ * Two shapes reach here, both from `Start-Process -Verb RunAs`:
+ *
+ * - A cancellation code. -1 is what PowerShell reports, passed on as 4294967295
+ *   because the wrapper's exit code is unsigned; 1223 is the Win32 form.
+ * - Exit code 1 on a localised Windows. The text is in the system code page, so
+ *   it arrives as replacement characters and cannot be matched by wording. The
+ *   stable part is the error id on the last line: an `InvalidOperationException`
+ *   from `StartProcessCommand` is what a declined prompt raises, while a genuine
+ *   failure of that command reports a different exception type.
  */
 const ELEVATION_DECLINED = new Set([-1, 1223, 4294967295])
 
-function isElevationDeclined(error: unknown): boolean {
-  return error instanceof Error
-    && 'code' in error
-    && typeof error.code === 'number'
-    && ELEVATION_DECLINED.has(error.code)
+export function isElevationDeclined(error: unknown, detail = ''): boolean {
+  if (!(error instanceof Error) || !('code' in error) || typeof error.code !== 'number') return false
+  if (ELEVATION_DECLINED.has(error.code)) return true
+  return error.code === 1
+    && /InvalidOperationException,Microsoft\.PowerShell\.Commands\.StartProcessCommand/u.test(detail)
 }
 
 /** Default sink for a scratch directory that could not be removed. */
@@ -151,12 +157,13 @@ async function runElevatedPowerShell(script: string): Promise<void> {
     } catch {
       // The elevated process may not have started or reached its catch block.
     }
-    // Declining the elevation prompt is a decision, not a fault. It also
-    // arrives without a message: the elevated process never starts, so there
-    // is no stderr to quote and the exit code is all that is left.
-    if (isElevationDeclined(error))
+    const detail = powerShellFailureDetail(error, innerError)
+    // Declining the elevation prompt is a decision, not a fault, but Windows
+    // reports it differently by language and by version: a cancellation code
+    // with no text, or a generic failure whose text is unreadable here.
+    if (isElevationDeclined(error, detail))
       throw new Error('Windows firewall elevation was declined', { cause: error })
-    throw new Error(`Windows firewall operation failed${powerShellFailureDetail(error, innerError)}`, { cause: error })
+    throw new Error(`Windows firewall operation failed${detail}`, { cause: error })
   } finally {
     await discardFirewallScratch(temporary)
   }
