@@ -54,6 +54,39 @@ jobs:
           Copy-Item apps/windows/README.en.md "$target/README.en.md"
           Copy-Item apps/windows/ARCHITECTURE.md "$target/ARCHITECTURE.md"
           Copy-Item apps/windows/ARCHITECTURE.en.md "$target/ARCHITECTURE.en.md"
+      - name: Upload the debug symbols
+        # A published stack carries a method name but no file and no line,
+        # because the symbols are not in the package. The PDB is only on this
+        # runner, so without the upload that information is lost for good. The
+        # executable and its PDB go up in one call: the debug identifier is
+        # derived from the pair, and two separate calls would diverge.
+        shell: pwsh
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:SENTRY_AUTH_TOKEN)) {
+            # A missing token costs a line number, not correctness: the release
+            # itself is fine. Failing here would block the client from shipping
+            # over a diagnostic nicety.
+            Write-Warning "SENTRY_AUTH_TOKEN is unset; symbols were not uploaded, so release stacks will carry no file or line"
+            exit 0
+          }
+          $version = "${{ github.ref_name }}".Substring("windows-v".Length)
+          $publish = "apps/windows/DshMobile.Win/bin/Release/net8.0-windows/win-x64"
+          $files = @(
+            (Get-ChildItem $publish -Filter "DshMobile.Win.exe" -ErrorAction SilentlyContinue),
+            (Get-ChildItem $publish -Filter "DshMobile.Win.pdb" -ErrorAction SilentlyContinue)
+          ) | Where-Object { $_ }
+          if ($files.Count -eq 0) {
+            Write-Error "No client executable or symbols found in $publish"
+            exit 1
+          }
+          $paths = ($files | ForEach-Object { $_.FullName }) -join " "
+          npx --yes @sentry/cli@latest debug-files upload `
+            --org dsh-mobile `
+            --project dsh-mobile-plugin `
+            --release "dsh-mobile-windows@$version" `
+            $paths
       - name: Verify the package before publishing it
         shell: pwsh
         run: |

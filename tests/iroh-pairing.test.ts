@@ -3,7 +3,9 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import * as QRCode from 'qrcode'
+// Default import for the same reason the plugin uses one: under DSH's
+// `vm.SourceTextModule` loader a CommonJS package exposes only its default.
+import QRCode from 'qrcode'
 import { ensureIrohTls } from '../src/iroh-tls.js'
 import { irohHostname, irohOrigin } from '../src/iroh-origin.js'
 import {

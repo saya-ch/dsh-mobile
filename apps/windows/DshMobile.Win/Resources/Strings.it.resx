@@ -1191,19 +1191,19 @@ Se il problema si ripete, allega il log alla issue.</value>
     <comment>Icon choice label: quiet mascot</comment>
   </data>
   <data name="AppIcon_Whale" xml:space="preserve">
-    <value>Balena</value>
+    <value>Balena · blu</value>
     <comment>Icon choice label: whale</comment>
   </data>
   <data name="AppIcon_WhaleBlack" xml:space="preserve">
-    <value>Balena · nera</value>
+    <value>Balena · nero</value>
     <comment>Icon choice label: black whale</comment>
   </data>
   <data name="AppIcon_WhaleDark" xml:space="preserve">
-    <value>Balena · scura</value>
+    <value>Balena · blu scuro</value>
     <comment>Icon choice label: dark whale</comment>
   </data>
   <data name="AppIcon_WhaleMono" xml:space="preserve">
-    <value>Balena · monocromatica</value>
+    <value>Balena · grigio</value>
     <comment>Icon choice label: mono whale</comment>
   </data>
   <data name="AppIcon_WhaleTeal" xml:space="preserve">
@@ -1211,7 +1211,7 @@ Se il problema si ripete, allega il log alla issue.</value>
     <comment>Icon choice label: teal whale</comment>
   </data>
   <data name="AppIcon_WhaleWhite" xml:space="preserve">
-    <value>Balena · bianca</value>
+    <value>Balena · bianco</value>
     <comment>Icon choice label: white whale</comment>
   </data>
   <data name="Settings_InstalledHint" xml:space="preserve">

@@ -36,6 +36,11 @@ internal sealed class AppSettings
     public string Language { get; set; } = LanguageSystem;
     public bool BackgroundNotifications { get; set; } = true;
     /// <summary>
+    /// Anonymous crash reporting. On by default; set to <c>false</c> in
+    /// <c>settings.json</c> to stop sending error reports from this client.
+    /// </summary>
+    public bool CrashReportingEnabled { get; set; } = true;
+    /// <summary>
     /// EndpointId of the computer connected last. "自动连接上次的电脑" needs to know
     /// which record that was; the device list alone is ordered by pairing time, which is
     /// a different question. Empty until the first successful connection.

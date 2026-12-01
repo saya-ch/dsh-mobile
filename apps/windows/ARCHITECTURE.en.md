@@ -26,6 +26,7 @@ This document describes the Windows client internals for maintainers and follow-
 | `UpdateCheck.cs` | Version comparison and `windows-v*` release selection, including the installer and its `.sha256` asset (pure logic) |
 | `UpdateInstaller.cs` | The update path: download the installer (whole-transfer and per-read deadlines plus cancellation), compare SHA-256, start the Inno Setup silent upgrade; a failed comparison never installs |
 | `CrashGuard.cs` / `RelativeTime.cs` | Last-resort handling for unhandled exceptions; "19 minutes ago" style timestamps on device cards |
+| `CrashReporting.cs` | Anonymous crash reporting: configures the SDK to send only an error's stack, strips identity and paths before sending, and is the reporting exit `CrashGuard` calls; `AppSettings.CrashReportingEnabled` and `DSH_MOBILE_SENTRY_DISABLE` control it |
 | `UrlPairing.cs` | Parses `https://…/mobile-access/pair#…` links (legacy `instance/token` or a `dsh1`/`dsh2` key) and classifies LAN/remote through the `RemoteHostPolicy` in the same file |
 | `PairingTrustPolicy.cs` | `/mobile-access/ca.cer` outcome decision (whether a 404 may fall back to platform trust), mirroring Android `PairingTrust.selectTrustAnchor` / `RemotePairingTrust.decide` |
 | `PairingDescriptor.cs` | Parses the iroh pairing JSON descriptor (EndpointId / Hostname / Origin / LocalPort / InstanceId / CA) |

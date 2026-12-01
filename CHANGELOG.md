@@ -4,7 +4,25 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ## Unreleased
 
-### Android
+### Plugin
+
+- **The trusted-network setting no longer has two names.** The section heading called it
+  `Additional trusted networks` and the field label called it `Additional source networks`, in all eight
+  locales, so one setting read as two. The label now uses the heading's name. Japanese also moves from
+  `信頼済み` to `信頼できる`, which is how Japanese UI text normally renders "trusted" — the previous
+  form was the literal rendering. Reported by @tonbiattack while reviewing the Japanese strings in
+  [discussion 474](https://github.com/saya-ch/dsh-mobile/discussions/474).
+
+### Windows client
+
+- **The icon names describe their colours.** The client called the same six icons `Dark` and `Mono`
+  where the App called them navy and grey, and its plain whale carried no colour where the App says
+  blue. The App's reading is the accurate one: `whale_dark` is rgb(27, 42, 74) — navy, not dark — and
+  `whale_mono` is rgb(60, 64, 67) — grey, not monochrome. All eight locales now name them the way the
+  App already did. Reported by @tonbiattack in
+  [discussion 474](https://github.com/saya-ch/dsh-mobile/discussions/474).
+
+## Android 0.8.6 - 2026-12-01
 
 - In-app updates survive the trip to the permission screen. The pending update is written to
   `savedInstanceState`, so an activity reclaimed while the user is in Settings no longer loses it,
@@ -15,6 +33,67 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
   the launcher-icon labels are `クジラガール A` through `D`, `ピクチャー イン ピクチャー` is spaced, and
   seven other strings read more naturally (`ペアリングする`, `インストーラーを起動しています`,
   `接続先の選択`, `この画面から開いたリンク`, and similar).
+- **Anonymous crash reporting.** The App reports an error's stack to the same Sentry project as the
+  plugin and the Windows client, tagged `environment: android` and released as
+  `dsh-mobile-android@<version>` so the three tracks read the same way. Only the stack is sent:
+  screenshots, view hierarchy, user-interaction recording, the device block, the server name and the
+  persistent anonymous installation id are all switched off or removed before sending, no performance
+  trace is sampled, the breadcrumb trail is dropped, and the local paths inside an error are reduced
+  to file names. A URL in an error message is replaced outright, because the schemes Android quotes —
+  a `content://` document, a `ws://` endpoint — carry a path and a token this client should not send.
+  An ANR report would otherwise carry the mapped path of every native frame — the APK and its
+  libraries under the install directory — so the debug metadata is cleared too, and the kernel build
+  string and the installer that shipped the App go with it. The aggregate
+  `io.sentry:sentry-android` artifact is not used, because it would add Session Replay — which records
+  the screen — and native libraries the compatibility APK is documented as not containing. The SDK's
+  automatic initialization is disabled in the manifest: its content provider otherwise starts before
+  `Application.onCreate` with no DSN and crashes the process on every launch. Reporting can be turned
+  off through `CrashReporting.setEnabled`; there is no settings entry yet, and a failed start is
+  logged instead of failing silently.
+
+## Windows 0.1.4-alpha - 2026-12-01
+
+- Japanese wording pass, contributed by @tonbiattack in [#477](https://github.com/saya-ch/dsh-mobile/pull/477):
+  the clearing actions now say `消去` instead of `クリア`, matching the App, and the "connect once first"
+  dialog states the state before the reason.
+- **Anonymous crash reporting.** The client reports an error's stack to the same Sentry project,
+  tagged `environment: windows`. `CrashGuard` remains the single exit for unhandled failures, its
+  own AppDomain and task handlers are disabled so a failure is not reported twice, and only the
+  fatal path waits for delivery — the dispatcher path keeps running, so blocking there would freeze
+  the window before its dialog appeared. Request bodies, cookies, headers, query strings and URL
+  fragments, the machine name, identity, the device block and the local paths inside a stack are
+  removed before sending, no failed request is captured, and no performance trace is sampled. The
+  debug images are cleared too: their `code_file` is the DLL's path on the user's own machine and
+  their `debug_file` is the builder's PDB path baked into the executable, and neither disappears
+  when the package ships without symbols. The breadcrumb trail is dropped rather than filtered,
+  since a breadcrumb is context rather than an error. Turn it off with
+  `"CrashReportingEnabled": false` in `data/settings.json`, or `DSH_MOBILE_SENTRY_DISABLE=1`.
+
+## 0.9.6 - 2026-12-01
+
+### Plugin
+
+- **A crash is reported again.** The reporter only installed its own uncaught-exception handler when
+  no other existed, and DSH installs one before any plugin loads, so a plugin crash was never
+  reported. The handler is now always installed — Node calls every listener, so the host's behaviour
+  is unchanged and only the decision to exit stays with it. An unhandled rejection is reported too,
+  with Node's fatal default restored when nothing else would have handled it.
+- **A failure logged as text keeps its real stack.** The reporter wrapped it in `new Error(text)`,
+  which replaced the stack with the reporter's own call chain and left the embedded one to be parsed
+  a second time; the stack lines are now split out of the message. The `%s` placeholder the logger
+  was given is expanded as well, so a title reads `component install failed: …` rather than
+  `failed: %s`, and frames under `node:internal` are no longer marked as application code.
+- **A caught failure is no longer counted as a crash.** A record that reached the logger was handled
+  by the code that survived it; reporting it as unhandled inflated the crash-free rate with failures
+  the App recovered from and hid the ones it did not.
+- An error message no longer carries an account name or a pairing token: paths under a home or shared
+  directory lose everything but the file name — including one whose account name or directory
+  contains a space, a lower-case `users`, a `file://` URL or a UNC share — and a URL quoted in the
+  message loses its query string.
+- **Component installs on Windows no longer fail through a PATH-selected tar.** FRP and cloudflared
+  unpacked with a bare `tar.exe`, and a GNU tar earlier on a user's PATH reads the absolute archive
+  path as the remote host `C`, failing with `tar: Cannot connect to C: resolve failed`. Both resolve
+  the system tar through `SystemRoot`, as the cpolar flow already did.
 
 ### Tests
 
@@ -23,11 +102,34 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
   Contributed by @chintoleung in [#476](https://github.com/saya-ch/dsh-mobile/pull/476); the assertions
   keep their strength, including the pinned CA and the exact `ERR_TLS_CERT_ALTNAME_INVALID` check.
 
-### Windows client
+## 0.9.5 - 2026-12-01
 
-- Japanese wording pass, contributed by @tonbiattack in [#477](https://github.com/saya-ch/dsh-mobile/pull/477):
-  the clearing actions now say `消去` instead of `クリア`, matching the App, and the "connect once first"
-  dialog states the state before the reason.
+### Plugin
+
+- **Anonymous crash reporting, with the privacy boundary treated as the design constraint.** A
+  failure on a user's phone or computer used to leave no trace. The plugin now posts an error's
+  stack to a Sentry project — without a Sentry client library. The SDK would have added roughly
+  60 MB to every install, most of it a bundler plugin and source maps a server runtime never
+  executes, to provide four things this plugin needs: serialising an error, posting it, and two
+  process-level handlers. Assembling the envelope directly costs no dependency, and it makes the
+  boundary explicit: the reported fields are only the ones written in `src/sentry.ts`, so there is
+  no request capture, breadcrumb, span, device context or automatic instrumentation to trust. Local
+  paths inside a stack are reduced to file names, because they carry the operating system account
+  name. Whether an uncaught exception still terminates the process is decided by the handlers that
+  existed before this one, so the host keeps its crash behaviour. The Windows and Android clients
+  apply the same rules through their platforms' SDKs; the Android App uses `sentry-android-core`
+  rather than the aggregate artifact, since that one would add Session Replay. A test run never
+  reports. Turn it off with `DSH_MOBILE_SENTRY_DSN=` (empty).
+  - *Corrections to this entry, recorded rather than rewritten because it is published:* the clients'
+    crash reporting named above had not shipped — it arrives with their next releases, and the
+    `Unreleased` sections below carry it — and the handler described above was installed only when no
+    other existed, so a plugin crash was not reported at all; the next plugin release fixes both.
+- **The pairing QR code renders again.** It was built with `import * as QRCode from 'qrcode'`, but
+  DSH loads plugins as a `vm.SourceTextModule`, where a CommonJS package exposes only its default
+  export — and `qrcode` re-exports its implementation, so the named exports are invisible there.
+  `QRCode.toString` was therefore `undefined`, the call threw into an empty `catch`, and the panel
+  showed no code at all. It now uses a default import, and a failed render is logged instead of
+  silently producing an empty string.
 
 ## 0.9.4 - 2026-11-30
 

@@ -10,7 +10,7 @@
 
 ## 下载
 
-**[下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.3-alpha/dsh-mobile-windows-v0.1.3-alpha-win-x64-setup.exe)**（49.2 MB）· [SHA-256 校验文件](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.3-alpha/dsh-mobile-windows-v0.1.3-alpha-win-x64-setup.exe.sha256) · [所有版本](https://github.com/saya-ch/dsh-mobile/releases)
+**[下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.4-alpha/dsh-mobile-windows-v0.1.4-alpha-win-x64-setup.exe)**（49.2 MB）· [SHA-256 校验文件](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.4-alpha/dsh-mobile-windows-v0.1.4-alpha-win-x64-setup.exe.sha256) · [所有版本](https://github.com/saya-ch/dsh-mobile/releases)
 
 双击运行，按向导**选择安装位置**（默认 `%LocalAppData%\Programs\DshMobile`，不需要管理员权限），完成后从开始菜单启动，也可以勾选创建桌面快捷方式。
 
@@ -23,7 +23,7 @@
 <details>
 <summary>需要便携版（不写注册表、整个文件夹可拷走）</summary>
 
-[下载便携 zip](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.3-alpha/dsh-mobile-windows-v0.1.3-alpha-win-x64.zip)（65.8 MB，解压后约 149 MB）· [校验文件](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.3-alpha/dsh-mobile-windows-v0.1.3-alpha-win-x64.zip.sha256)
+[下载便携 zip](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.4-alpha/dsh-mobile-windows-v0.1.4-alpha-win-x64.zip)（65.8 MB，解压后约 149 MB）· [校验文件](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.4-alpha/dsh-mobile-windows-v0.1.4-alpha-win-x64.zip.sha256)
 
 解压到任意可写目录，运行 `DshMobile.Win.exe`。不安装任何东西，也不写注册表；整个文件夹可以拷走，`data\` 就在程序旁边。
 
@@ -33,7 +33,7 @@
 
 下载后可以用 `Get-FileHash <文件> -Algorithm SHA256` 与校验文件比对。
 
-> **alpha 预览**：当前 `0.1.3-alpha`。它不随插件发布，也不在 npm 包里；插件与 Android App 仍是稳定面。还没有在真实 Windows 机器上完成三通道验收，遇到问题属预期内，请附 `data\client.log` 反馈。
+> **alpha 预览**：当前 `0.1.4-alpha`。它不随插件发布，也不在 npm 包里；插件与 Android App 仍是稳定面。还没有在真实 Windows 机器上完成三通道验收，遇到问题属预期内，请附 `data\client.log` 反馈。
 
 ## 系统要求
 
@@ -80,6 +80,7 @@
 - **凭据加密**：设备令牌用 Windows 账户加密保存在本目录，换台电脑或换个用户就要重新配对。
 - **下载与权限**：与网关同源的下载经保存对话框落盘，非网关地址阻止；页面可用麦克风（走电脑端语音），摄像头与其他权限一律拒绝。
 - **页面零注入**：顶栏是窗口级原生控件，不注入也不改动页面 DOM。
+- **崩溃上报**：客户端会把错误堆栈匿名上报到 Sentry，只包含堆栈和少量诊断字段（版本、平台、错误类型）。发送前移除请求体、Cookie、请求头、机器名、账户标识、设备信息与堆栈里的本机路径；不采集屏幕内容，也不记录你的操作。可在本目录 `data/settings.json` 中设置 `"CrashReportingEnabled": false` 关闭，或用环境变量 `DSH_MOBILE_SENTRY_DISABLE=1` 临时关闭，改动在下次启动生效。本目录的 `THIRD_PARTY_NOTICES.md` 列出了第三方组件及其许可证。
 
 ## 使用
 
