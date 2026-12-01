@@ -6,6 +6,13 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
+- **A port that cannot be bound says which address and what to do.** `listen` reports `EADDRINUSE` and
+  `EACCES` as bare errno names, which named neither the address that failed nor the setting that
+  moves it. The gateway now says which address was taken and that the usual cause is a second DSH
+  instance or one that did not exit, and for `EACCES` that a port above 1023 avoids the permission
+  requirement. The errno code stays on the wrapped error, because the reverse proxy reads it to
+  distinguish a taken port from an unreachable address.
+
 - **A localised Windows failure is readable in a report.** PowerShell writes console output in the
   system code page while Node decodes it as UTF-8, so on a Simplified Chinese Windows an error arrived
   as `Start-Process : ���ڳ������´����޷��д�����` — unreadable, and impossible to match on. The
