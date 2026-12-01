@@ -41,3 +41,8 @@ dist/
 # a public repository, and a stray `git add -A` would publish them for good.
 /docs/sentry-integration.md
 /upstream-audit-report.md
+
+# The R8 mapping UUID of the current build. It is written before a release
+# build and read by the manifest, so it changes with every build and belongs to
+# the machine that produced the mapping, not to the repository.
+/apps/mobile/android/sentry-proguard-uuid.txt

@@ -46,6 +46,13 @@
         <meta-data
             android:name="io.sentry.auto-init"
             android:value="false" />
+        <!-- The UUID of the R8 mapping for this build. The SDK sends it with a
+             crash so the server can match the obfuscated names to the mapping
+             that CI uploads under the same UUID. A debug build has no mapping
+             to point at, so the placeholder is empty there. -->
+        <meta-data
+            android:name="io.sentry.proguard-uuid"
+            android:value="${sentryProguardUuid}" />
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden"
