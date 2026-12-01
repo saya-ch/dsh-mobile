@@ -6,6 +6,20 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
+- **A plugin update says what it is doing, and why it failed.** Applying an update is one request that
+  can run for two minutes; the card said "Updating…" and then nothing, which is indistinguishable from
+  a hang. The backend now reports a stage (`installing`, then `verifying`) and the page polls it,
+  driving an indeterminate bar — pnpm reports no byte counts, so a percentage would be invented.
+- **An update failure keeps its reason.** Every failure was rewritten to the literal text
+  `plugin_update_failed` with the real reason on `cause`, and the page renders `String(error)` — so a
+  user whose update failed saw only that code. pnpm's own message, or the timeout, now follows it. The
+  timeout path had the same problem one level down: it discarded the stderr collected over those two
+  minutes and reported a bare `plugin update timed out`.
+- **The "Advanced" badge is one neutral colour on both rows that use it.** It followed
+  `--dsw-alias-bg-layer-1`, which a real DSH theme resolves to pure white, so FRP and the reverse proxy
+  wore a badge indistinguishable from the panel behind it. It is now a tint of its own label colour,
+  which reads as a badge against either surface.
+
 - **A port that cannot be bound says which address and what to do.** `listen` reports `EADDRINUSE` and
   `EACCES` as bare errno names, which named neither the address that failed nor the setting that
   moves it. The gateway now says which address was taken and that the usual cause is a second DSH

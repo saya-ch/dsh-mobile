@@ -1570,6 +1570,12 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
           sendJson(response, 200, mobileAccess.hostStatus(), false)
           return
         }
+        if (request.method === 'GET' && target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/release/update/progress`) {
+          // The update itself is one blocking request that can run for two
+          // minutes; this is the only way the page can say what it is doing.
+          sendJson(response, 200, releaseManager.updateProgress(), false)
+          return
+        }
         if (request.method === 'POST' && target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/release/update`) {
           await readJsonObject(request, 4096)
           sendJson(response, 200, await releaseManager.update(), false)

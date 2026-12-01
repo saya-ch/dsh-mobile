@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { execFile } from 'node:child_process'
 import { tmpdir } from 'node:os'
+import { PassThrough } from 'node:stream'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -420,6 +421,75 @@ describe('profile-local release updates', () => {
     expect(version).toMatch(/^\d+\.\d+\.\d+(?:-.+)?$/u)
   })
 
+  it('reports what a running update is doing, and nothing when idle', async () => {
+    const directory = await profileDirectory('^0.3.2')
+    let completeProcess!: (result: { code: number | null; signal: NodeJS.Signals | null }) => void
+    const completion = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve => { completeProcess = resolve })
+    const start = vi.fn(() => ({ completion, terminateTree: async () => {} }))
+    const manager = new PluginReleaseManager({
+      profileDirectory: directory,
+      installedVersion: '0.3.2',
+      fetch: releaseFetch('0.3.3'),
+      readInstalledVersion: async () => '0.3.3',
+      updateProcess: { platform: 'win32', start },
+    })
+
+    // Nothing runs before the update starts.
+    expect(manager.updateProgress()).toEqual({ active: false })
+
+    const update = manager.update()
+    // The page needs a stage while the blocking request is in flight.
+    await vi.waitFor(() => {
+      expect(manager.updateProgress()).toEqual({ active: true, phase: 'installing' })
+    })
+
+    completeProcess({ code: 0, signal: null })
+    await update
+    // And the stage has to clear, or the page polls a finished update forever.
+    expect(manager.updateProgress()).toEqual({ active: false })
+  })
+
+  it('keeps what pnpm said before the deadline instead of a bare timeout', async () => {
+    const directory = await profileDirectory('^0.3.2')
+    let completeProcess!: (result: { code: number | null; signal: NodeJS.Signals | null }) => void
+    const completion = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve => { completeProcess = resolve })
+    const stderr = new PassThrough()
+    const terminateTree = vi.fn(async () => {})
+    let expire!: () => void
+    const deadline = vi.fn(() => ({
+      promise: new Promise<void>(resolve => { expire = resolve }),
+      cancel: vi.fn(),
+    }))
+    const manager = new PluginReleaseManager({
+      profileDirectory: directory,
+      installedVersion: '0.3.2',
+      fetch: releaseFetch('0.3.3'),
+      readInstalledVersion: async () => '0.3.3',
+      updateProcess: {
+        platform: 'win32',
+        deadline,
+        start: vi.fn(() => ({ completion, terminateTree, stderr })),
+      },
+    })
+
+    const update = manager.update().catch((error: unknown) => error)
+    await vi.waitFor(() => { expect(deadline).toHaveBeenCalledOnce() })
+    // pnpm is still talking when the deadline fires.
+    stderr.write('ERR_PNPM_FETCH_404  GET https://registry.npmjs.org/dsh-mobile: Not found\n')
+    // Let the data event reach the collector before the deadline is released.
+    await new Promise<void>(resolve => { setImmediate(resolve) })
+    expire()
+    // The timeout path waits for the child to actually close before rejecting.
+    await vi.waitFor(() => { expect(terminateTree).toHaveBeenCalledOnce() })
+    completeProcess({ code: null, signal: 'SIGKILL' })
+    const failure = await update
+
+    expect(failure).toBeInstanceOf(Error)
+    // A two-minute failure that says only "timed out" cannot be diagnosed.
+    expect((failure as Error).message).toContain('ERR_PNPM_FETCH_404')
+    expect((failure as Error).message).toContain('timed out')
+  })
+
   it('terminates the update tree on timeout and waits for process close before rejecting', async () => {
     const directory = await profileDirectory('^0.3.2')
     let completeProcess!: (result: { code: number | null; signal: NodeJS.Signals | null }) => void
@@ -456,6 +526,9 @@ describe('profile-local release updates', () => {
     const result = await observed
     expect(result.settled).toBe(true)
     expect(result.error).toBeInstanceOf(Error)
-    expect((result.error as Error).message).toBe('plugin_update_failed')
+    // The code stays as a prefix for anything matching on it, and the reason
+    // follows: a bare code is what the page used to show and it helped nobody.
+    expect((result.error as Error).message).toContain('plugin_update_failed')
+    expect((result.error as Error).message).toContain('timed out')
   })
 })
