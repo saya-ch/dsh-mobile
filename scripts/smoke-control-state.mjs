@@ -326,7 +326,7 @@ async function withControl(browser, name, options, run) {
     await page.locator('.dsh-mobile-control__trigger').click()
     const ui = {
       trustedSummary: page.locator('summary').filter({ hasText: /^Additional trusted networks/ }),
-      trustedInput: page.getByLabel('Additional source networks', { exact: true }),
+      trustedInput: page.getByLabel('Additional trusted networks', { exact: true }),
       trustedSave: page.getByRole('button', { name: 'Save networks', exact: true, includeHidden: true }),
       managed: page.locator('input[name="caddy-mode"][value="managed"]'),
       external: page.locator('input[name="caddy-mode"][value="external"]'),
