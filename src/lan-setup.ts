@@ -143,11 +143,7 @@ async function runElevatedPowerShell(script: string): Promise<void> {
     '}',
   ].join('\n')
   const encoded = Buffer.from(wrapped, 'utf16le').toString('base64')
-  const launch = [
-    "$ErrorActionPreference = 'Stop'; $process = Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -Wait -PassThru",
-    `  -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand','${encoded}')`,
-    '; exit $process.ExitCode',
-  ].join(' ')
+  const launch = elevatedLauncherCommand(encoded)
   try {
     await execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', launch], { windowsHide: true })
   } catch (error) {
@@ -167,6 +163,26 @@ async function runElevatedPowerShell(script: string): Promise<void> {
   } finally {
     await discardFirewallScratch(temporary)
   }
+}
+
+/**
+ * The command that starts the elevated helper.
+ *
+ * The encoding preamble is the point: PowerShell writes console output in the
+ * system code page, while Node decodes it as UTF-8. On a Simplified Chinese
+ * Windows that difference turns every message into replacement characters —
+ * unreadable in a report and impossible to match on. Setting the console output
+ * encoding to UTF-8 makes the bytes agree; on a host already running UTF-8 it
+ * changes nothing, and it is guarded so a host without a console cannot fail the
+ * command over it.
+ */
+export function elevatedLauncherCommand(encoded: string): string {
+  return [
+    "try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {};",
+    "$ErrorActionPreference = 'Stop'; $process = Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -Wait -PassThru",
+    `  -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand','${encoded}')`,
+    '; exit $process.ExitCode',
+  ].join(' ')
 }
 
 function firewallRuleScript(name: string, protocol: 'TCP' | 'UDP', port: number): readonly string[] {

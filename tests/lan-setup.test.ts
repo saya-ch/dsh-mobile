@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   discardFirewallScratch,
   isElevationDeclined,
+  elevatedLauncherCommand,
   powerShellFailureDetail,
   prepareManagedLanSetup,
   windowsFirewallSetupScript,
@@ -16,6 +17,24 @@ const directories: string[] = []
 
 afterEach(async () => {
   await Promise.all(directories.splice(0).map(directory => rm(directory, { recursive: true, force: true })))
+})
+
+describe('elevated launcher', () => {
+  it('normalises the console output encoding before running the helper', () => {
+    // PowerShell writes stderr in the system code page; Node decodes UTF-8. On a
+    // Chinese Windows the difference turns every message into replacement
+    // characters, which is unreadable in a report and unmatchable.
+    const command = elevatedLauncherCommand('QUJD')
+    expect(command).toContain('[Console]::OutputEncoding = [System.Text.Encoding]::UTF8')
+    // It runs first: a later assignment could not fix bytes already written.
+    expect(command.indexOf('OutputEncoding')).toBeLessThan(command.indexOf('Start-Process'))
+  })
+
+  it('still carries the encoded script and its exit code', () => {
+    const command = elevatedLauncherCommand('QUJD')
+    expect(command).toContain("-EncodedCommand','QUJD'")
+    expect(command).toContain('exit $process.ExitCode')
+  })
 })
 
 describe('declined elevation', () => {

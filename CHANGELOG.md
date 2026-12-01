@@ -6,6 +6,13 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
+- **A localised Windows failure is readable in a report.** PowerShell writes console output in the
+  system code page while Node decodes it as UTF-8, so on a Simplified Chinese Windows an error arrived
+  as `Start-Process : ���ڳ������´����޷��д�����` — unreadable, and impossible to match on. The
+  launcher now sets `[Console]::OutputEncoding` to UTF-8 before it does anything else. On a host
+  already running UTF-8 the assignment changes nothing, and it is guarded so a host without a console
+  cannot fail the command over it.
+
 - **A declined elevation prompt is recognised on a localised Windows too.** The first fix keyed on the
   cancellation exit code (-1 / 4294967295 / 1223). A second machine reports the same decision as exit
   code 1, with PowerShell's text in the system code page — it arrives as replacement characters and
