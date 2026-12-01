@@ -3380,7 +3380,9 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     irohInstall.setAttribute('aria-busy', 'true')
     irohComponentStatus.textContent = t('installingIroh')
     remoteStatus.textContent = t('installingIroh')
-    // Ten minutes of budget: an indeterminate bar was the only feedback before.
+    // The longest component budget; an indeterminate bar was the only feedback
+    // before. The page's own request deadline is LONG_CONTROL_REQUEST_TIMEOUT_MS
+    // (3.5 minutes), so a browser that gives up first is a separate failure.
     const stopFollowing = followComponentInstall('iroh', irohInstallProgress)
     void controlRequestJson('/api/mobile-access/remote/iroh/component/install', { method: 'POST', body: JSON.stringify({ confirm: true }) }, LONG_CONTROL_REQUEST_TIMEOUT_MS)
       .then(renderRemote, error => {
@@ -4684,7 +4686,6 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       verifying: t('updatePhaseVerifying'),
     }
     updateProgress.hidden = false
-    updateCardTitle.textContent = t('updatingPlugin')
     const phaseTimer = window.setInterval(() => {
       void controlRequestJson('/api/mobile-access/release/update/progress').then(progress => {
         const phase = typeof progress.phase === 'string' ? phaseLabel[progress.phase] : undefined

@@ -154,7 +154,7 @@ export interface CloudflaredInstallOptions {
   /** Aborting this stops the install, as closing the panel used to by accident. */
   readonly signal?: AbortSignal
   /** Reports bytes received so far, for a progress indicator. */
-  readonly onProgress?: (received: number, total: number) => void
+  readonly onProgress?: (received: number, total: number, attempt?: number) => void
 }
 
 interface CloudflaredComponentManagerOptions {
@@ -164,7 +164,7 @@ interface CloudflaredComponentManagerOptions {
   readonly fetchArtifact?: (
     url: string,
     signal: AbortSignal,
-    onProgress?: (received: number, total: number) => void,
+    onProgress?: (received: number, total: number, attempt?: number) => void,
   ) => Promise<Uint8Array>
   readonly extractArtifact?: (archive: string, destination: string, member: string) => Promise<void>
 }
@@ -256,7 +256,7 @@ async function defaultFetchArtifact(
   url: string,
   signal: AbortSignal,
   expectedBytes: number,
-  onProgress?: (received: number, total: number) => void,
+  onProgress?: (received: number, total: number, attempt?: number) => void,
 ): Promise<Uint8Array> {
   return downloadPinnedArtifact({
     url,
@@ -289,7 +289,7 @@ export class CloudflaredComponentManager {
   private readonly fetchArtifact: (
     url: string,
     signal: AbortSignal,
-    onProgress?: (received: number, total: number) => void,
+    onProgress?: (received: number, total: number, attempt?: number) => void,
   ) => Promise<Uint8Array>
   private readonly extractArtifact: (archive: string, destination: string, member: string) => Promise<void>
   private installed = false
@@ -373,7 +373,16 @@ export class CloudflaredComponentManager {
         timeout.unref()
         // The page can stop the install through its own signal, so an abandoned
         // transfer is a decision rather than a closed tab.
-        const stop = options.signal?.addEventListener('abort', () => { controller.abort() })
+        // A named handler: addEventListener returns void, so there is no handle
+        // to keep and the removal below has to name it.
+        let stoppedByCaller = false
+        const stop = (): void => {
+          stoppedByCaller = true
+          controller.abort()
+        }
+        options.signal?.addEventListener('abort', stop)
+        // A signal aborted before this point never fires a listener added now.
+        if (options.signal?.aborted === true) stop()
         let bytes: Uint8Array
         try {
           bytes = await this.fetchArtifact(
@@ -383,9 +392,15 @@ export class CloudflaredComponentManager {
               options.onProgress?.(received, total)
             },
           )
+        } catch (error) {
+          // A caller that asked to stop reads as stopped, not as a timeout; the
+          // other three managers distinguish them and this one did not.
+          if (stoppedByCaller) throw new Error('cloudflared_download_cancelled', { cause: error })
+          if (controller.signal.aborted) throw new Error('cloudflared_download_timeout', { cause: error })
+          throw error
         } finally {
           clearTimeout(timeout)
-          if (stop !== undefined) options.signal?.removeEventListener('abort', stop)
+          options.signal?.removeEventListener('abort', stop)
         }
         if (bytes.byteLength !== release.downloadBytes) {
           throw new Error('cloudflared_download_size_mismatch')

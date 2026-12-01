@@ -80,7 +80,7 @@ export interface IrohInstallOptions {
   /** Aborting this stops the install, as closing the panel used to by accident. */
   readonly signal?: AbortSignal
   /** Reports bytes received so far, for a progress indicator. */
-  readonly onProgress?: (received: number, total: number) => void
+  readonly onProgress?: (received: number, total: number, attempt?: number) => void
 }
 
 export interface IrohComponentManagerOptions {
@@ -94,7 +94,7 @@ export interface IrohComponentManagerOptions {
   readonly fetchArtifact?: (
     url: string,
     signal: AbortSignal,
-    onProgress?: (received: number, total: number) => void,
+    onProgress?: (received: number, total: number, attempt?: number) => void,
   ) => Promise<Uint8Array>
   readonly resolveSidecar?: (companionRoot: string, platform: string, arch: string) => Promise<string>
 }
@@ -119,7 +119,7 @@ export class IrohComponentManager {
   private readonly fetchArtifact: (
     url: string,
     signal: AbortSignal,
-    onProgress?: (received: number, total: number) => void,
+    onProgress?: (received: number, total: number, attempt?: number) => void,
   ) => Promise<Uint8Array>
   private readonly componentRoot: string
   private readonly componentStorage: string
@@ -312,10 +312,15 @@ export class IrohComponentManager {
     const timeout = setTimeout(() => { controller.abort(new Error('iroh_download_timeout')) }, 600_000)
     timeout.unref()
     let stoppedByCaller = false
-    const stop = options.signal?.addEventListener('abort', () => {
+    // A named handler: addEventListener returns void, so there is no handle to
+    // keep and the removal below has to name it.
+    const stop = (): void => {
       stoppedByCaller = true
       controller.abort()
-    })
+    }
+    options.signal?.addEventListener('abort', stop)
+    // A signal aborted before this point never fires a listener added now.
+    if (options.signal?.aborted === true) stop()
     try {
       const bytes = await this.fetchArtifact(artifact.downloadUrl, controller.signal, options.onProgress)
       if (bytes.byteLength !== artifact.downloadBytes) throw new Error('iroh_download_size_mismatch')
@@ -327,7 +332,7 @@ export class IrohComponentManager {
       throw error
     } finally {
       clearTimeout(timeout)
-      if (stop !== undefined) options.signal?.removeEventListener('abort', stop)
+      options.signal?.removeEventListener('abort', stop)
     }
   }
 

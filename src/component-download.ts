@@ -30,7 +30,7 @@ export interface PinnedDownloadRequest {
    * Called after every chunk rather than on a timer: the transfer is the longest
    * part of an install, and a page that cannot show it looks hung.
    */
-  readonly onProgress?: (received: number, total: number) => void
+  readonly onProgress?: (received: number, total: number, attempt?: number) => void
 }
 
 /** Release an unused body without replacing a download or validation failure. */
@@ -78,7 +78,7 @@ function delay(ms: number): Promise<void> {
   return new Promise(resolve => { setTimeout(resolve, ms) })
 }
 
-async function attemptDownload(request: PinnedDownloadRequest): Promise<Uint8Array> {
+async function attemptDownload(request: PinnedDownloadRequest, attempt: number): Promise<Uint8Array> {
   const first = await fetch(request.url, { redirect: 'manual', signal: request.signal })
   const redirected = first.status >= 300 && first.status < 400
   const response = redirected ? await followValidatedRedirect(first, request) : first
@@ -102,7 +102,7 @@ async function attemptDownload(request: PinnedDownloadRequest): Promise<Uint8Arr
       }
       bytes.set(chunk.value, received)
       received += chunk.value.byteLength
-      request.onProgress?.(received, request.expectedBytes)
+      request.onProgress?.(received, request.expectedBytes, attempt)
     }
     if (received !== request.expectedBytes) throw new Error(`${request.errorPrefix}_download_size_mismatch`)
     return bytes
@@ -125,7 +125,7 @@ export async function downloadPinnedArtifact(request: PinnedDownloadRequest): Pr
   let lastError: unknown
   for (let attempt = 1; attempt <= DOWNLOAD_ATTEMPTS; attempt += 1) {
     try {
-      return await attemptDownload(request)
+      return await attemptDownload(request, attempt)
     } catch (error) {
       lastError = error
       if (attempt === DOWNLOAD_ATTEMPTS || !isRetryable(error)) throw error

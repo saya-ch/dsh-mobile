@@ -6,6 +6,31 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
+- **A refused elevation is no longer mistaken for a declined one.** `Start-Process` reports a
+  declined prompt and an elevation refused by policy with the same error identity
+  (`InvalidOperationException,Microsoft.PowerShell.Commands.StartProcessCommand`), and on a
+  localised Windows both arrive in the system code page. Treating that identity as proof of a
+  user decision hid real failures twice: the message said "declined", which the report filter
+  drops, and the logger recorded only `error.stack`, which never contains `cause`. A cancellation
+  exit code is still reported as nothing; an ambiguous failure now says so and stays visible.
+- **A transfer that timed out is still reported.** `this operation was aborted` is
+  `AbortSignal`'s default reason, so it also describes a download that hit its own deadline —
+  filtering on it alone removed genuine `*_download_timeout` failures from reports. A message
+  that names a timeout is now excluded from the cancellation filter.
+- **A cancelled component install is distinguishable from a timed-out one.** The abort listener
+  was kept in a variable, but `addEventListener` returns `void`, so the removal never ran and each
+  install left a closure on the caller's signal. A signal aborted before the listener was attached
+  also lost the cancellation entirely. All four managers now use a named handler, remove it in
+  `finally`, and check `signal.aborted` before starting. cloudflared additionally gained the
+  cancelled-versus-timeout distinction the other three already had.
+- **A retried download no longer looks like a rewound progress bar.** The transfer retries once
+  and the second attempt counts from zero; the snapshot now carries the attempt number, so a
+  consumer can tell a restarted transfer from lost progress instead of being surprised by the bar
+  jumping back.
+- **An ambiguous elevation refusal and a genuine update failure keep their diagnostics.** The LAN
+  setup failure is logged with its message as well as its stack, and `plugin_update_failed: <reason>`
+  still answers 500 rather than falling into the 409 branch when the message gained a suffix.
+
 - **The neutral channel badge renders on an older WebView too.** Its tint used `color-mix()`, which
   needs Chrome 111 / Safari 16.2; on an Android 10 device whose WebView has not been updated the whole
   declaration would be invalid and the badge would lose its background entirely. An `rgba()` fallback

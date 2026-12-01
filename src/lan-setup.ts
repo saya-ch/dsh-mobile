@@ -88,10 +88,26 @@ export function powerShellFailureDetail(error: unknown, innerError = ''): string
  */
 const ELEVATION_DECLINED = new Set([-1, 1223, 4294967295])
 
-export function isElevationDeclined(error: unknown, detail = ''): boolean {
-  if (!(error instanceof Error) || !('code' in error) || typeof error.code !== 'number') return false
-  if (ELEVATION_DECLINED.has(error.code)) return true
-  return error.code === 1
+export function isElevationDeclined(error: unknown): boolean {
+  return error instanceof Error
+    && 'code' in error
+    && typeof error.code === 'number'
+    && ELEVATION_DECLINED.has(error.code)
+}
+
+/**
+ * Whether the failure is consistent with the elevation prompt being refused.
+ *
+ * `Start-Process` gives a declined prompt and an elevation refused by policy the
+ * same error identity, and on a localised Windows both arrive in the system code
+ * page. They mean different things: one is a decision, the other leaves the
+ * firewall unconfigured. This therefore reports the ambiguity rather than
+ * deciding it.
+ */
+export function mayBeRefusedElevation(error: unknown, detail: string): boolean {
+  return error instanceof Error
+    && 'code' in error
+    && error.code === 1
     && /InvalidOperationException,Microsoft\.PowerShell\.Commands\.StartProcessCommand/u.test(detail)
 }
 
@@ -154,11 +170,19 @@ async function runElevatedPowerShell(script: string): Promise<void> {
       // The elevated process may not have started or reached its catch block.
     }
     const detail = powerShellFailureDetail(error, innerError)
-    // Declining the elevation prompt is a decision, not a fault, but Windows
-    // reports it differently by language and by version: a cancellation code
-    // with no text, or a generic failure whose text is unreadable here.
-    if (isElevationDeclined(error, detail))
+    // A cancellation code with no text is the person deciding; that is not a
+    // fault and does not reach a report.
+    if (isElevationDeclined(error))
       throw new Error('Windows firewall elevation was declined', { cause: error })
+    // Same identity, two meanings. Say both instead of guessing: a firewall left
+    // unconfigured is a failure someone has to act on.
+    if (mayBeRefusedElevation(error, detail)) {
+      throw new Error(
+        `Windows firewall setup did not start${detail} `
+        + 'The elevation prompt may have been declined, or policy may have refused it.',
+        { cause: error },
+      )
+    }
     throw new Error(`Windows firewall operation failed${detail}`, { cause: error })
   } finally {
     await discardFirewallScratch(temporary)

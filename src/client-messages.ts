@@ -5279,7 +5279,7 @@ export const MOBILE_CONTROL_MESSAGES = {
     macPermissionOpen: 'Systemeinstellungen öffnen',
     macPermissionDismiss: 'Verstanden',
   } satisfies MessageTable,
-} satisfies Record<MobileControlLocale, Record<string, string>>
+} satisfies Record<MobileControlLocale, MessageTable>
 
 export const LOCALIZED_DIAGNOSTIC_COPY = {
   en: {

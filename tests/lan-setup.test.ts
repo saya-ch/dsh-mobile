@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   discardFirewallScratch,
   isElevationDeclined,
+  mayBeRefusedElevation,
   elevatedLauncherCommand,
   powerShellFailureDetail,
   prepareManagedLanSetup,
@@ -47,21 +48,26 @@ describe('declined elevation', () => {
     }
   })
 
-  it('recognises a localised Windows reporting a generic failure', () => {
-    // A Chinese Windows reports the cancelled prompt as exit code 1 with its text
-    // in the system code page, which arrives as replacement characters. The error
-    // id on the last line is the part that survives localisation.
-    const detail = ' (1): Start-Process : ����... + CategoryInfo : InvalidOperation: '
-      + '(:) [Start-Process]�InvalidOperationException + FullyQualifiedErrorId : '
+  it('treats an ambiguous Start-Process failure as ambiguous, not as a decision', () => {
+    // A Chinese Windows reports a cancelled prompt as exit code 1, with its text in
+    // the system code page. But Start-Process raises that same error identity for an
+    // elevation refused by policy, a missing executable and a wait timeout, so code 1
+    // must not be read as the person deciding: a firewall left unconfigured would
+    // then vanish from both the log and the report.
+    const detail = ' (1): Start-Process : ????... + CategoryInfo : InvalidOperation: '
+      + '(:) [Start-Process]?InvalidOperationException + FullyQualifiedErrorId : '
       + 'InvalidOperationException,Microsoft.PowerShell.Commands.StartProcessCommand'
-    expect(isElevationDeclined(withCode(1), detail)).toBe(true)
+    expect(isElevationDeclined(withCode(1))).toBe(false)
+    expect(mayBeRefusedElevation(withCode(1), detail)).toBe(true)
+    // The same code without that identity is an ordinary failure.
+    expect(mayBeRefusedElevation(withCode(1), ' (1): Something else went wrong')).toBe(false)
+    // A different code carrying the identity is not this case either.
+    expect(mayBeRefusedElevation(withCode(5), detail)).toBe(false)
   })
 
   it('does not treat an unrelated failure as a declined prompt', () => {
-    // Same code, different command failure: this one has to reach the project.
-    expect(isElevationDeclined(withCode(1), ' (1): Something else went wrong')).toBe(false)
-    // A different exit code with the Start-Process id is also not a cancellation.
-    expect(isElevationDeclined(withCode(5), 'FullyQualifiedErrorId : InvalidOperationException,Microsoft.PowerShell.Commands.StartProcessCommand')).toBe(false)
+    // Code 1 alone is not a decision.
+    expect(isElevationDeclined(withCode(1))).toBe(false)
     // No numeric code at all.
     expect(isElevationDeclined(new Error('spawn failed'))).toBe(false)
   })
