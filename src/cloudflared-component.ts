@@ -13,6 +13,7 @@ import {
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { downloadPinnedArtifact } from './component-download.js'
 import { assertManagedParents, ensureManagedDirectory, removeManagedPaths, removeManagedTree, replaceManagedDirectory } from './managed-files.js'
+import { windowsSystemTool } from './windows-msi-extract.js'
 
 /**
  * Pinned cloudflared components fetched only after an explicit user action.
@@ -224,7 +225,10 @@ export function selectCloudflaredArchiveEntry(entries: readonly string[], member
  * with Windows 10+, macOS, and every supported Linux base.
  */
 async function defaultExtractArtifact(archive: string, destination: string, member: string): Promise<void> {
-  const tar = process.platform === 'win32' ? 'tar.exe' : 'tar'
+  // Resolved through SystemRoot rather than by name: a GNU tar earlier on the
+  // PATH reads the absolute archive path as the remote host `C`, and the
+  // extraction fails with `tar: Cannot connect to C: resolve failed`.
+  const tar = process.platform === 'win32' ? windowsSystemTool('tar.exe') : 'tar'
   const listing = await runCapture(tar, ['-tzf', archive])
   const entries = listing.split(/\r?\n/u).filter(entry => entry.length > 0)
   const selected = selectCloudflaredArchiveEntry(entries, member)

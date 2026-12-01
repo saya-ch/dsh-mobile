@@ -1191,7 +1191,7 @@ Windows 11 には通常最初から入っています。Windows 10 では Evergr
     <comment>Icon choice label: quiet mascot</comment>
   </data>
   <data name="AppIcon_Whale" xml:space="preserve">
-    <value>クジラ</value>
+    <value>クジラ · ブルー</value>
     <comment>Icon choice label: whale</comment>
   </data>
   <data name="AppIcon_WhaleBlack" xml:space="preserve">
@@ -1199,11 +1199,11 @@ Windows 11 には通常最初から入っています。Windows 10 では Evergr
     <comment>Icon choice label: black whale</comment>
   </data>
   <data name="AppIcon_WhaleDark" xml:space="preserve">
-    <value>クジラ · ダーク</value>
+    <value>クジラ · ネイビー</value>
     <comment>Icon choice label: dark whale</comment>
   </data>
   <data name="AppIcon_WhaleMono" xml:space="preserve">
-    <value>クジラ · モノクロ</value>
+    <value>クジラ · グレー</value>
     <comment>Icon choice label: mono whale</comment>
   </data>
   <data name="AppIcon_WhaleTeal" xml:space="preserve">

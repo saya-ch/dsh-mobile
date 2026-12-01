@@ -1191,7 +1191,7 @@ Si el problema se repite, adjunta ese registro en el issue.</value>
     <comment>Icon choice label: quiet mascot</comment>
   </data>
   <data name="AppIcon_Whale" xml:space="preserve">
-    <value>Ballena</value>
+    <value>Ballena · azul</value>
     <comment>Icon choice label: whale</comment>
   </data>
   <data name="AppIcon_WhaleBlack" xml:space="preserve">
@@ -1199,15 +1199,15 @@ Si el problema se repite, adjunta ese registro en el issue.</value>
     <comment>Icon choice label: black whale</comment>
   </data>
   <data name="AppIcon_WhaleDark" xml:space="preserve">
-    <value>Ballena · oscura</value>
+    <value>Ballena · azul marino</value>
     <comment>Icon choice label: dark whale</comment>
   </data>
   <data name="AppIcon_WhaleMono" xml:space="preserve">
-    <value>Ballena · monocroma</value>
+    <value>Ballena · gris</value>
     <comment>Icon choice label: mono whale</comment>
   </data>
   <data name="AppIcon_WhaleTeal" xml:space="preserve">
-    <value>Ballena · verde azulada</value>
+    <value>Ballena · verde azulado</value>
     <comment>Icon choice label: teal whale</comment>
   </data>
   <data name="AppIcon_WhaleWhite" xml:space="preserve">
