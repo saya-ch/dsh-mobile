@@ -80,6 +80,7 @@ To verify a download, compare `Get-FileHash <file> -Algorithm SHA256` with the c
 - **Encrypted credentials**: the device token is sealed with your Windows account; another machine or user means pairing again.
 - **Downloads and permissions**: downloads from the gateway's own origin go through a save dialog, other origins are blocked; the page may use the microphone (routed to the computer), the camera and every other permission is refused.
 - **No page injection**: the top bar is a native window control; the page DOM is neither injected nor modified.
+- **Crash reporting**: the client reports an error's stack to Sentry anonymously. Only the stack and a few diagnostic fields (version, platform, error type) are sent. Request bodies, cookies, headers, the machine name, account identifiers, device information and the local paths inside a stack are removed before sending; the screen is never captured and your actions are never recorded. Turn it off with `"CrashReportingEnabled": false` in this folder's `data/settings.json`, or with the `DSH_MOBILE_SENTRY_DISABLE=1` environment variable; a change takes effect on the next launch. `THIRD_PARTY_NOTICES.md` in this folder lists the third-party components and their licences.
 
 ## Using it
 

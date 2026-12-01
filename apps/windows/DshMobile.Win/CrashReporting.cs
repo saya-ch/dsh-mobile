@@ -109,7 +109,11 @@ internal static class CrashReporting
                 options.Dsn = Dsn;
                 options.Environment = EnvironmentName;
                 options.Release = release;
-                options.TracesSampleRate = 0.1;
+                // No performance sampling. A trace is not an error stack, and the
+                // promise made to users is that only a failure is reported. The
+                // SDK would otherwise sample the HttpClient traffic this client
+                // makes to the gateway on its own.
+                options.TracesSampleRate = 0.0;
                 options.SendDefaultPii = false;
                 // `SendDefaultPii = false` still leaves the SDK's persistent
                 // anonymous installation id on the event; `Scrub` removes it.

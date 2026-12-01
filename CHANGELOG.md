@@ -17,13 +17,16 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
   `接続先の選択`, `この画面から開いたリンク`, and similar).
 - **Anonymous crash reporting.** The App reports an error's stack to the same Sentry project as the
   plugin and the Windows client, tagged `environment: android`. Only the stack is sent: screenshots,
-  view hierarchy, user-interaction recording, device context, the persistent anonymous installation
-  id and the request body are all switched off or removed before sending. The aggregate
-  `io.sentry:sentry-android` artifact is not used, because it would add Session Replay — which
-  records the screen — and native libraries the compatibility APK is documented as not containing.
-  The SDK's automatic initialization is disabled in the manifest: its content provider otherwise
-  starts before `Application.onCreate` with no DSN and crashes the process on every launch.
-  Reporting can be turned off, and a failed start is logged instead of failing silently.
+  view hierarchy, user-interaction recording, the device block, the server name and the persistent
+  anonymous installation id are all switched off or removed before sending, and no performance trace
+  is sampled. Breadcrumbs survive only for the two categories that name what happened, since a
+  navigation, system or exception breadcrumb carries a URL, a title or the failure's own text. The
+  aggregate `io.sentry:sentry-android` artifact is not used, because it would add Session Replay —
+  which records the screen — and native libraries the compatibility APK is documented as not
+  containing. The SDK's automatic initialization is disabled in the manifest: its content provider
+  otherwise starts before `Application.onCreate` with no DSN and crashes the process on every launch.
+  Reporting can be turned off through `CrashReporting.setEnabled`; there is no settings entry yet,
+  and a failed start is logged instead of failing silently.
 
 ### Tests
 
@@ -41,9 +44,11 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
   tagged `environment: windows`. `CrashGuard` remains the single exit for unhandled failures, its
   own AppDomain and task handlers are disabled so a failure is not reported twice, and only the
   fatal path waits for delivery — the dispatcher path keeps running, so blocking there would freeze
-  the window before its dialog appeared. Request bodies, cookies, headers, the machine name,
-  identity, device context and the local paths inside a stack are removed before sending. Turn it
-  off with `"CrashReportingEnabled": false` in `data/settings.json`, or `DSH_MOBILE_SENTRY_DISABLE=1`.
+  the window before its dialog appeared. Request bodies, cookies, headers, query strings and URL
+  fragments, the machine name, identity, the device block and the local paths inside a stack are
+  removed before sending, no failed request is captured, and no performance trace is sampled. Turn
+  it off with `"CrashReportingEnabled": false` in `data/settings.json`, or
+  `DSH_MOBILE_SENTRY_DISABLE=1`.
 
 ## 0.9.5 - 2026-12-01
 

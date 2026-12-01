@@ -5,6 +5,7 @@ import android.content.Context
 import android.util.Log
 import io.sentry.SentryOptions
 import io.sentry.android.core.SentryAndroid
+import io.sentry.protocol.Device
 
 /**
  * Anonymous crash reporting for the App.
@@ -40,6 +41,18 @@ internal object CrashReporting {
     private const val ENABLED_KEY = "enabled"
     private const val TAG = "CrashReporting"
 
+    /**
+     * Breadcrumb categories that only name what happened.
+     *
+     * Anything else — navigation, system events, network changes, exceptions —
+     * carries a URL, a title or the failure's own text, which is the material
+     * this client must not send.
+     */
+    private val KEPT_BREADCRUMB_CATEGORIES = setOf(
+        "app.lifecycle",
+        "app.component",
+    )
+
     /** Whether anonymous crash reporting is on. On by default, as before the switch existed. */
     internal fun isEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getBoolean(ENABLED_KEY, true)
@@ -62,7 +75,11 @@ internal object CrashReporting {
             SentryAndroid.init(application) { options ->
                 options.dsn = DSN
                 options.environment = ENVIRONMENT
-                options.tracesSampleRate = 0.1
+                // No performance sampling. A trace is not an error stack, and
+                // the promise made to users is that only a failure is reported;
+                // leaving a rate above zero would let the SDK sample Activity
+                // transitions and other transactions on its own.
+                options.tracesSampleRate = 0.0
                 // Deprecated in favour of `dataCollection`, but still the only
                 // switch that applies while `dataCollection` is unset, which is
                 // exactly the state chosen above.
@@ -87,21 +104,35 @@ internal object CrashReporting {
                 // rooted. None of it is needed to read a stack.
                 options.setCollectAdditionalContext(false)
                 options.setEnableRootCheck(false)
+                // The SDK otherwise fills `server_name` from the device hostname,
+                // which is the same machine name the Windows client strips.
+                options.isAttachServerName = false
                 // Session health is aggregate usage rather than an error stack;
                 // the integration brief limits reporting to errors.
                 options.isEnableAutoSessionTracking = false
                 options.setBeforeBreadcrumb { breadcrumb, _ ->
                     // A breadcrumb's data is a view id, a URL or the user's own
                     // text; none of it can be reviewed before it leaves the
-                    // device, so anything carrying a payload is dropped.
-                    if (breadcrumb.data.isNullOrEmpty()) breadcrumb else null
+                    // device, so anything carrying a payload is dropped. The
+                    // message is free text too — an `exception` breadcrumb
+                    // carries the failure's own text — so only the lifecycle and
+                    // component breadcrumbs that name what happened survive.
+                    val category = breadcrumb.category ?: ""
+                    if (!breadcrumb.data.isNullOrEmpty()) return@setBeforeBreadcrumb null
+                    if (category !in KEPT_BREADCRUMB_CATEGORIES) return@setBeforeBreadcrumb null
+                    breadcrumb
                 }
                 options.setBeforeSend { event, _ ->
                     // The SDK attaches a persistent anonymous installation id to
-                    // every event. It survives across crashes, so it would
-                    // link every failure this device ever had; it is the one
-                    // field that has to be removed here.
+                    // every event, and it arrives on two paths: `user.id` and
+                    // `contexts.device.id`. Both survive across crashes, so they
+                    // would link every failure this device ever had.
                     event.user = null
+                    // The device block carries the same installation id, plus the
+                    // model, chipset, screen and locale. Replacing it with an
+                    // empty one is the only way to drop it: the SDK exposes a
+                    // setter that rejects null and no remove.
+                    event.contexts.setDevice(Device())
                     event.request?.let { request ->
                         request.data = null
                         request.cookies = null

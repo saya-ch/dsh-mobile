@@ -93,13 +93,15 @@ Disable, logout and device revocation stop future eligible sends; already accept
 
 The plugin, the Android App and the Windows client send an anonymous crash report to one Sentry project on `ingest.us.sentry.io`, separated by the `environment` value `plugin`, `android` or `windows`. Nothing is reported before a failure, and what is sent is the error's stack plus a few diagnostic fields (version, platform, error type).
 
-The plugin does not use a Sentry client library. It assembles the event itself and posts a Sentry envelope over `fetch`, so the set of fields is exactly what `src/sentry.ts` writes and can be read off in one place: there is no request capture, no breadcrumb, no span, no device context and no automatic instrumentation to switch off. The Android and Windows clients do use their platforms' SDKs, configured to collect nothing, and they strip request bodies, cookies, headers, query strings and URL fragments before sending.
+The plugin does not use a Sentry client library. It assembles the event itself and posts a Sentry envelope over `fetch`, so the set of fields is exactly what `src/sentry.ts` writes and can be read off in one place: there is no request capture, no breadcrumb, no span, no device context, no performance trace and no automatic instrumentation to switch off.
 
-What every client removes: request bodies, cookies, headers, query strings and URL fragments; the machine name; identity identifiers (including any persistent anonymous installation id) and device context; and the local paths inside a stack, which carry the account name of the user's home directory. The Android client does not use the aggregate `io.sentry:sentry-android` artifact, because it would add Session Replay, which records the screen. No client enables Session Replay, screenshots, view hierarchy or user interaction recording.
+The Android App and the Windows client use their platforms' SDKs, which are configured to collect nothing, and both remove what the SDK would otherwise add. Their coverage differs in one respect: the Windows client clears the request's body, cookies, headers, query string, fragment and URL, while the Android App clears the body, cookies and headers — it reports no request at all, because no HTTP integration is installed, so there is no query string or fragment to strip. Both replace the SDK's device block, clear the identity and the server name, and reduce the local paths in a stack to file names.
 
-An error message is reproduced verbatim in the report, so an error raised by upstream DSH that quotes a session identifier, a filename or a LAN address will carry it. That is inherent to reporting a stack rather than a property of this integration.
+No client enables Session Replay, screenshots, view hierarchy, user-interaction recording or performance sampling.
 
-Reporting is off in test runs. Turn it off for a deployment with `DSH_MOBILE_SENTRY_DSN=` (empty, in the DSH host process environment) for the plugin, in the App's settings for Android, and with `"CrashReportingEnabled": false` in `data/settings.json` or `DSH_MOBILE_SENTRY_DISABLE=1` for the Windows client.
+An error message is reproduced as it stands, so an error raised by upstream DSH that quotes a session identifier, a filename or a LAN address will carry it. That is inherent to reporting a stack rather than a property of this integration.
+
+Reporting is off in test runs. Turn it off for a deployment with `DSH_MOBILE_SENTRY_DSN=` (empty, in the DSH host process environment) for the plugin, by calling `CrashReporting.setEnabled(context, false)` on Android (there is no settings entry for it yet), and with `"CrashReportingEnabled": false` in `data/settings.json` or `DSH_MOBILE_SENTRY_DISABLE=1` for the Windows client.
 
 ## Known limitation
 
