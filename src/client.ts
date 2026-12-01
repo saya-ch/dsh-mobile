@@ -6,6 +6,7 @@ import {
   DIAGNOSTIC_SCOPE_MESSAGES,
   LOCALIZED_DIAGNOSTIC_COPY,
   MOBILE_CONTROL_MESSAGES,
+  type MessageKey,
   type MobileControlLocale,
 } from './client-messages.js'
 import { createRestrictedFrpServerTemplate } from './frp-template.js'
@@ -56,7 +57,7 @@ export type { MobileConnectionState } from './client-recovery.js'
 export { readComposerCollapseEnabled, writeComposerCollapseEnabled } from './composer-collapse.js'
 
 export { DIAGNOSTIC_REASON_MESSAGES, DIAGNOSTIC_NETWORK_MESSAGES, DIAGNOSTIC_SCOPE_MESSAGES, LOCALIZED_DIAGNOSTIC_COPY, MOBILE_CONTROL_MESSAGES } from './client-messages.js'
-export type { MobileControlLocale } from './client-messages.js'
+export type { MessageKey, MobileControlLocale } from './client-messages.js'
 
 /**
  * Remote provider names the control UI knows about.
@@ -356,8 +357,10 @@ export function installDshLanguageBoundSurface(install: () => () => void): () =>
   }
 }
 
-function controlTranslator(locale = selectedMobileControlLocale()): (key: string, values?: Readonly<Record<string, string | number>>) => string {
-  const messages = MOBILE_CONTROL_MESSAGES as Record<MobileControlLocale, Record<string, string>>
+function controlTranslator(locale = selectedMobileControlLocale()): (key: MessageKey, values?: Readonly<Record<string, string | number>>) => string {
+  // No cast: the dictionary is already shaped this way, and keeping the cast
+  // would let a missing key reach the `?? key` fallback unnoticed.
+  const messages = MOBILE_CONTROL_MESSAGES
   return (key, values = {}) => {
     const template = messages[locale][key] ?? messages.en[key] ?? key
     return template.replace(/\{(\w+)\}/gu, (_match: string, name: string) => String(values[name] ?? `{${name}}`))
@@ -1073,7 +1076,7 @@ export function frpAttachFormErrorCode(form: FrpAttachClipboardForm): string | u
   }
 }
 
-const ORIGIN_ERROR_MESSAGE_KEYS: Readonly<Record<string, string>> = {
+const ORIGIN_ERROR_MESSAGE_KEYS: Readonly<Record<string, MessageKey>> = {
   origin_public_origin_invalid: 'originPublicOriginInvalid',
   origin_listen_host_invalid: 'originListenHostInvalid',
   origin_listen_port_invalid: 'originListenPortInvalid',
@@ -1090,7 +1093,7 @@ const ORIGIN_ERROR_MESSAGE_KEYS: Readonly<Record<string, string>> = {
 }
 
 /** Provider failure codes shared by status, failed requests, and diagnostics. */
-const REMOTE_ERROR_MESSAGE_KEYS: Readonly<Record<string, string>> = {
+const REMOTE_ERROR_MESSAGE_KEYS: Readonly<Record<string, MessageKey>> = {
   funnel_permission_required: 'funnelPermission',
   funnel_https_required: 'funnelHttps',
   funnel_start_failed: 'funnelStart',
@@ -1210,7 +1213,7 @@ const REMOTE_ERROR_MESSAGE_KEYS: Readonly<Record<string, string>> = {
   ...ORIGIN_ERROR_MESSAGE_KEYS,
 }
 
-const DIAGNOSTIC_CONTROLLER_ACTION_OVERRIDES: Readonly<Record<string, string>> = {
+const DIAGNOSTIC_CONTROLLER_ACTION_OVERRIDES: Readonly<Record<string, MessageKey>> = {
   component_missing: 'remoteUnavailableTailscale',
   sidecar_launch_failed: 'remoteUnavailableTailscale',
   sidecar_stopped: 'controlChannelFailed',
@@ -1323,7 +1326,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
    * translated sentence; only an unrecognized one falls back to the generic message,
    * and it shows the bare message rather than a stringified Error.
    */
-  const remoteFailureTextFor = (error: unknown, fallbackKey: string): string => {
+  const remoteFailureTextFor = (error: unknown, fallbackKey: MessageKey): string => {
     const message = error instanceof Error ? error.message : String(error)
     const cpolarHttpStatus = /^cpolar_download_http_(\d{3})$/u.exec(message)?.[1]
     if (cpolarHttpStatus !== undefined) return t('cpolarDownloadHttp', { status: cpolarHttpStatus })
@@ -1784,7 +1787,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     serverAddress: frpServerLabel, serverPort: frpPortLabel, token: frpTokenLabel, user: frpUserLabel, publicOrigin: frpOriginLabel,
     mode: frpModeLabel, entryTls: frpEntryTlsLabel, vhostHttpPort: frpVhostLabel, publicPort: frpPublicPortLabel,
   }
-  const frpLabelKeys: Record<keyof FrpFormValues, string> = {
+  const frpLabelKeys: Record<keyof FrpFormValues, MessageKey> = {
     serverAddress: 'frpServerAddress', serverPort: 'frpServerPort', token: 'frpToken', user: 'frpUser', publicOrigin: 'frpPublicOrigin',
     mode: 'frpMode', entryTls: 'frpEntryTls', vhostHttpPort: 'frpVhostHttpPort', publicPort: 'frpPublicPort',
   }
@@ -4306,7 +4309,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       .finally(() => { setCaddyFormBusy(false); loadRemote() })
   })
   caddyPurgeButton.addEventListener('click', () => {
-    if (remoteProviderBusy || !window.confirm(t('caddyPurgeConfirm'))) return
+    if (remoteProviderBusy || !window.confirm(t('caddyPurge'))) return
     setCaddyFormBusy(true)
     void controlRequestJson('/api/mobile-access/remote/caddy/component/purge', { method: 'POST', body: JSON.stringify({ confirm: true }) })
       .then(data => { caddySecretId.value = ''; caddySecretKey.value = ''; caddyFormDirty = false; caddyModePreviewDirty = false; renderRemote(data) }, () => showCaddyFeedback(t('caddyPurgeFailed'), true))
@@ -4542,7 +4545,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     diagnosticsSummaryText.textContent = scopeCopy.coverage
     diagnosticsChecks.replaceChildren()
     const statusLabels: Record<string, string> = { ok: t('diagnosticStatusOk'), warning: t('diagnosticStatusWarning'), error: t('diagnosticStatusError'), info: t('diagnosticStatusInfo') }
-    const diagnosticLabelKeys: Record<string, string> = {
+    const diagnosticLabelKeys: Record<string, MessageKey> = {
       versions: 'diagnosticLabelVersions', network: 'diagnosticLabelNetwork', lan: 'diagnosticLabelLan',
       firewall: 'diagnosticLabelFirewall', remote: 'diagnosticLabelRemote', 'phone-network': 'diagnosticLabelPhone',
     }
@@ -5837,7 +5840,7 @@ async function refreshCssLegacy(style: HTMLStyleElement, signal: AbortSignal, st
 type MobileControlHandle = { remove: () => void; toggle: () => void; isOpen: () => boolean }
 
 /** Translator surface `controlTranslator` returns. */
-type ControlMessageTranslator = (key: string, values?: Readonly<Record<string, string | number>>) => string
+type ControlMessageTranslator = (key: MessageKey, values?: Readonly<Record<string, string | number>>) => string
 
 /** Teardown for an observed footer seat, keyed by the button it belongs to. */
 const footerSeatTeardown = new WeakMap<Element, () => void>()

@@ -6,6 +6,15 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
+- **A misspelled message key is now a build error.** The dictionary proved every locale carried the
+  same 644 keys, but nothing proved a call site named one that exists: `t()` took a plain `string` and
+  fell back to returning the key, so a typo rendered `wsPathsEmpty` in the interface and the build
+  stayed green. The parameter is now the dictionary's own key union, and the three lookup tables that
+  resolve codes to keys (remote errors, diagnostic actions and labels, FRP form fields) carry the same
+  type. Tightening it found one real defect: the managed-Caddy remove button asked
+  `window.confirm(t('caddyPurgeConfirm'))`, and that key has never existed — the dialog showed the key
+  name instead of a sentence. It now uses the action's own wording.
+
 - **A component install shows its progress instead of one frozen word.** Installing cloudflared is a
   single request that can run for five minutes over a thirty-megabyte transfer, and the page showed the
   same `Downloading…` for all of it. People read that as a hang and closed the panel, which aborted the
