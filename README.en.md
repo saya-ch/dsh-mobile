@@ -32,9 +32,9 @@
   <a href="README.md">简体中文</a>
 </p>
 
-> DSH Mobile is a DeepSeek Harness community plugin. The native app currently ships for Android; there is also a **Windows client (alpha preview)** for Windows 10 / 11 x64: [download the installer](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.3-alpha/dsh-mobile-windows-v0.1.3-alpha-win-x64-setup.exe) · [guide](apps/windows/README.en.md). **Using an iPhone or iPad?** Use Safari or [add DSH Mobile to your Home Screen as a web app (PWA)](<#iphone-and-ipad-home-screen-web-app-pwa>)—no native iOS download needed.
+> DSH Mobile is a DeepSeek Harness community plugin. The native app currently ships for Android; there is also a **Windows client (alpha preview)** for Windows 10 / 11 x64: [download the installer](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.4-alpha/dsh-mobile-windows-v0.1.4-alpha-win-x64-setup.exe) · [guide](apps/windows/README.en.md). **Using an iPhone or iPad?** Use Safari or [add DSH Mobile to your Home Screen as a web app (PWA)](<#iphone-and-ipad-home-screen-web-app-pwa>)—no native iOS download needed.
 >
-> **Current stable release: 0.9.6**. The plugin now reports anonymous crashes: only an error's stack is sent, request bodies, cookies, headers and URL credentials are removed before sending, and the machine name and local paths are never reported. No Sentry SDK is added, so the dependency count is unchanged. The pairing QR code that failed to render is also fixed. The matching support in the Android App and the Windows client arrives in their next releases; the app is on 0.8.5 and the client on 0.1.3-alpha today. [Plugin release and downloads](https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.6) · [Full changelog](CHANGELOG.md).
+> **Current stable release: 0.9.6**. The plugin now reports anonymous crashes: only an error's stack is sent, request bodies, cookies, headers and URL credentials are removed before sending, and the machine name and local paths are never reported. No Sentry SDK is added, so the dependency count is unchanged. The pairing QR code that failed to render is also fixed. The matching support in the Android App and the Windows client arrives in their next releases; the app is on 0.8.5 and the client on 0.1.4-alpha today. [Plugin release and downloads](https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.6) · [Full changelog](CHANGELOG.md).
 >
 > **Not sure which remote channel to pick?** See the [channel selection guide](https://github.com/saya-ch/dsh-mobile/discussions/479) — from "configure nothing" to "I already have a domain and a reverse proxy", with the recommendation, the cost and the platform limits for each.
 >
@@ -48,10 +48,10 @@
   · <a href="https://github.com/saya-ch/dsh-mobile/releases/download/android-v0.8.5/dsh-mobile-android-v0.8.5-iroh.apk">64-bit full</a>
   · <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.5">release notes</a>
   <br>
-  <b>Windows client 0.1.3-alpha</b>
-  &nbsp;<a href="https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.3-alpha/dsh-mobile-windows-v0.1.3-alpha-win-x64-setup.exe">installer</a>
+  <b>Windows client 0.1.4-alpha</b>
+  &nbsp;<a href="https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.4-alpha/dsh-mobile-windows-v0.1.4-alpha-win-x64-setup.exe">installer</a>
   · <a href="apps/windows/README.en.md">guide</a>
-  · <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/windows-v0.1.3-alpha">release notes</a>
+  · <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/windows-v0.1.4-alpha">release notes</a>
 </p>
 
 DSH Mobile is a DeepSeek Harness plugin that lets a mobile browser or the Android app connect over a protected LAN or an optional Tailscale Funnel, cpolar, cloudflared, self-hosted FRP, or own reverse-proxy remote path. The full Android App also supports experimental iroh encrypted direct connections with relay fallback. The phone reaches the computer's sessions, Workspaces, messages and tools. The computer manages LAN and remote switches and pairing authorizations separately; the Android app lists paired computers together. The plugin does not modify DeepSeek Harness source.
@@ -160,13 +160,13 @@ You can also keep using Safari without installing an icon. The computer, DSH and
 
 DSH Mobile also runs on Windows: the [Windows client](apps/windows/README.en.md) is a WebView2 shell that connects through the same plugin-authenticated HTTPS page as the Android app.
 
-**[Download the installer](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.3-alpha/dsh-mobile-windows-v0.1.3-alpha-win-x64-setup.exe)** (49.0 MB) · [SHA-256 checksum](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.3-alpha/dsh-mobile-windows-v0.1.3-alpha-win-x64-setup.exe.sha256) · [all releases](https://github.com/saya-ch/dsh-mobile/releases)
+**[Download the installer](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.4-alpha/dsh-mobile-windows-v0.1.4-alpha-win-x64-setup.exe)** (49.0 MB) · [SHA-256 checksum](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.4-alpha/dsh-mobile-windows-v0.1.4-alpha-win-x64-setup.exe.sha256) · [all releases](https://github.com/saya-ch/dsh-mobile/releases)
 
 Run it, pick the install location in the wizard (the default is `%LocalAppData%\Programs\DshMobile`; **no administrator rights needed**), then launch from the Start Menu. Uninstalling keeps `data\`, so paired computers and settings survive. No separate .NET install. Windows 10 1809+ / Windows 11 **x64** only.
 
-<sub>If you need no registry writes and a folder you can carry on a stick, use the [portable zip](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.3-alpha/dsh-mobile-windows-v0.1.3-alpha-win-x64.zip) instead (65.6 MB, [checksum](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.3-alpha/dsh-mobile-windows-v0.1.3-alpha-win-x64.zip.sha256)): unzip into any writable folder and run `DshMobile.Win.exe`.</sub>
+<sub>If you need no registry writes and a folder you can carry on a stick, use the [portable zip](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.4-alpha/dsh-mobile-windows-v0.1.4-alpha-win-x64.zip) instead (65.6 MB, [checksum](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.4-alpha/dsh-mobile-windows-v0.1.4-alpha-win-x64.zip.sha256)): unzip into any writable folder and run `DshMobile.Win.exe`.</sub>
 
-> This client is still an **alpha preview** (currently `0.1.3-alpha`), published separately as a prerelease. It does not ship with the plugin and is not part of the npm package; the plugin and the Android app remain the stable surfaces. It has not been accepted on real Windows hardware, so failures are expected at this stage; attach `data\client.log` when reporting one. See the [Windows client guide](apps/windows/README.en.md).
+> This client is still an **alpha preview** (currently `0.1.4-alpha`), published separately as a prerelease. It does not ship with the plugin and is not part of the npm package; the plugin and the Android app remain the stable surfaces. It has not been accepted on real Windows hardware, so failures are expected at this stage; attach `data\client.log` when reporting one. See the [Windows client guide](apps/windows/README.en.md).
 
 ## Connection guide
 
@@ -426,7 +426,7 @@ Selection priority is device choice → computer defaults → plugin configurati
 | Android app | Everyday use | Separate Local and Remote entries at first pairing; LAN discovery, system trust for public remote certificates, and app-pinned CA for the self-signed FRP entry |
 | iPhone/iPad Safari or Home Screen web app (PWA) | Everyday iOS access and optional push | [Pair in Safari and add a Home Screen icon](<#iphone-and-ipad-home-screen-web-app-pwa>); no native iOS app. Capable Home Screen apps can enable [Web Push](docs/WEB_PUSH.en.md) |
 | Mobile browser | Everyday or cross-platform access | Open the HTTPS origin shown by Mobile Access; a private LAN certificate may need confirmation, while a public remote certificate should not warn. Continuing through a certificate warning does not make the page eligible for Web Push |
-| [Windows client (alpha preview)](apps/windows/README.en.md) | Access from a Windows PC | [Download the installer](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.3-alpha/dsh-mobile-windows-v0.1.3-alpha-win-x64-setup.exe); a WebView2 shell that pins the computer's certificate at pairing. Supports the LAN, remote and iroh entry points with the same pairing links the phone uses. Still a preview |
+| [Windows client (alpha preview)](apps/windows/README.en.md) | Access from a Windows PC | [Download the installer](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.4-alpha/dsh-mobile-windows-v0.1.4-alpha-win-x64-setup.exe); a WebView2 shell that pins the computer's certificate at pairing. Supports the LAN, remote and iroh entry points with the same pairing links the phone uses. Still a preview |
 
 The Android app is a thin Kotlin WebView shell and contains no frontend copy; mobile browsers load the same page. Developers can append `?frontend=stock` to an authenticated mobile URL to diagnose boot and layout behavior. This entry skips dedicated mobile boot rewriting and module selection, but installed client adaptation and authenticated customizations may still apply. It is not a plugin-free control; some API operations may be rejected, so it does not replace normal mobile access. See [skins and mobile layout](docs/SKIN_COMPATIBILITY.en.md).
 
@@ -480,7 +480,7 @@ Switching sessions tears down the client Session instance and its live stream. T
 - The LAN gateway listens only while Mobile Access is enabled; with it off, DSH keeps running normally on the computer.
 - This plugin uses Sentry to collect anonymous crash and error reports. What is sent is an error's stack plus a few diagnostic fields (version, platform, error type), to Sentry's servers outside the country of use. The plugin does not collect session content, credentials or pairing tokens; an error message is recorded as it stands, so if an upstream failure quotes a session identifier, a filename or a LAN address, that travels with the message.
   - Plugin process: no Sentry client library is used at all. The event is assembled directly and posted with `fetch`, so the reported fields are only the ones written in `src/sentry.ts` — there is no request capture, breadcrumb, span, device context, automatic instrumentation or performance sampling. The machine name is never reported, local variables are never captured, and local paths in a stack are reduced to file names.
-  - The Android and Windows clients (arriving in their next releases; the app is on 0.8.5 and the client on 0.1.3-alpha today) disable screenshots, view hierarchy, interaction recording, request-body capture and performance sampling, and clear identity identifiers (including the persistent installation id), device information, the server name and local paths before sending.
+  - The Android and Windows clients (arriving in their next releases; the app is on 0.8.5 and the client on 0.1.4-alpha today) disable screenshots, view hierarchy, interaction recording, request-body capture and performance sampling, and clear identity identifiers (including the persistent installation id), device information, the server name and local paths before sending.
   - A test run never reports. Set `DSH_MOBILE_SENTRY_DSN=` (empty, in the DSH host process environment) to switch off reporting for the plugin. On Android, call `CrashReporting.setEnabled(context, false)` — there is no settings entry for it yet; on Windows, set `"CrashReportingEnabled": false` in `data/settings.json`, or `DSH_MOBILE_SENTRY_DISABLE=1` for a temporary opt-out. The client-side switches take effect on the next launch.
 
 See [SECURITY.md](SECURITY.md).
