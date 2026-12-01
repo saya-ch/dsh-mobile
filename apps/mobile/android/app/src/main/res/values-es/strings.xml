@@ -79,7 +79,7 @@
     <string name="open_harness_trusted">Volver a conectar con %1$s de confianza</string>
     <string name="scanning_lan_limited">Explorando con detección limitada… Se rechazó el permiso de dispositivos cercanos; aun así se probarán los métodos directos UDP y HTTPS.</string>
     <string name="pairing_expired">El enlace de emparejamiento caducó\nEl código QR de un solo uso caducó o ya se usó. Genera un nuevo código QR en la computadora y escanéalo de inmediato.</string>
-    <string name="pairing_source_untrusted">Red del teléfono no confiable\nEl teléfono está en una red en la que esta computadora no confía. Pon ambos en la misma subred, o añade la red del teléfono a “Redes de origen adicionales” en el panel de acceso móvil de DSH de escritorio, reinicia DSH y escanea un nuevo código QR.</string>
+    <string name="pairing_source_untrusted">Red del teléfono no confiable\nEl teléfono está en una red en la que esta computadora no confía. Pon ambos en la misma subred, o añade la red del teléfono a “Redes de confianza adicionales” en el panel de acceso móvil de DSH de escritorio, reinicia DSH y escanea un nuevo código QR.</string>
     <string name="pairing_device_limit">Se alcanzó el límite de dispositivos\nElimina un dispositivo emparejado antiguo en DSH de escritorio y vuelve a intentarlo.</string>
     <string name="pairing_rate_limited">Demasiados intentos de emparejamiento\nEspera un momento, genera un nuevo código QR y vuelve a intentarlo.</string>
     <string name="pairing_timeout">Tiempo de conexión agotado\nEs posible que la computadora siga funcionando; la red o el túnel remoto responden con lentitud. Vuelve a la lista de dispositivos y reintenta, o comprueba el túnel remoto en la computadora.</string>

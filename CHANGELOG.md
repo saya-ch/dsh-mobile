@@ -6,6 +6,11 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
+- **The App points at the panel label that exists.** The pairing hint for an untrusted phone
+  network told users to add it under "source networks" in all eight languages, while the panel
+  renamed those to "trusted networks" — so at the exact moment the hint matters, it sent people to
+  a label that is no longer there.
+
 - **A refused elevation is no longer mistaken for a declined one.** `Start-Process` reports a
   declined prompt and an elevation refused by policy with the same error identity
   (`InvalidOperationException,Microsoft.PowerShell.Commands.StartProcessCommand`), and on a
