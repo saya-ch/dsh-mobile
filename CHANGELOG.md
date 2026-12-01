@@ -6,6 +6,14 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
+- **A declined elevation prompt is named, and no longer reported as a crash.** Declining the Windows
+  prompt that enabling the LAN raises produced `Windows firewall operation failed (4294967295)` — the
+  unsigned form of -1, with no text at all, because the elevated process never starts and so writes
+  nothing. The message now says the elevation was declined, and the reporter treats it as the user's
+  decision. An interrupted component download and a cancelled call are excluded for the same reason:
+  they record a closed panel, a slow network, or a caller that went away, not a defect. A firewall
+  failure with any other exit code still reaches the project.
+
 - **The trusted-network setting no longer has two names.** The section heading called it
   `Additional trusted networks` and the field label called it `Additional source networks`, in all eight
   locales, so one setting read as two. The label now uses the heading's name. Japanese also moves from
