@@ -4,6 +4,24 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ## Unreleased
 
+### Plugin
+
+- **The trusted-network setting no longer has two names.** The section heading called it
+  `Additional trusted networks` and the field label called it `Additional source networks`, in all eight
+  locales, so one setting read as two. The label now uses the heading's name. Japanese also moves from
+  `信頼済み` to `信頼できる`, which is how Japanese UI text normally renders "trusted" — the previous
+  form was the literal rendering. Reported by @tonbiattack while reviewing the Japanese strings in
+  [discussion 474](https://github.com/saya-ch/dsh-mobile/discussions/474).
+
+### Windows client
+
+- **The icon names describe their colours.** The client called the same six icons `Dark` and `Mono`
+  where the App called them navy and grey, and its plain whale carried no colour where the App says
+  blue. The App's reading is the accurate one: `whale_dark` is rgb(27, 42, 74) — navy, not dark — and
+  `whale_mono` is rgb(60, 64, 67) — grey, not monochrome. All eight locales now name them the way the
+  App already did. Reported by @tonbiattack in
+  [discussion 474](https://github.com/saya-ch/dsh-mobile/discussions/474).
+
 ## Android 0.8.6 - 2026-12-01
 
 - In-app updates survive the trip to the permission screen. The pending update is written to
