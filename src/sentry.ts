@@ -64,27 +64,8 @@ interface Frame {
   in_app?: boolean
 }
 
-/** A request as a scrubbing helper sees it; only the fields that must be removed. */
-interface ScrubbableRequest {
-  data?: unknown
-  cookies?: unknown
-  headers?: unknown
-  query_string?: unknown
-  url?: string
-}
 
-/** A span or transaction as a scrubbing helper sees it. */
-interface ScrubbableSpan {
-  description?: string
-  data?: Record<string, unknown>
-}
 
-/** A stack frame as a scrubbing helper sees it. */
-interface ScrubbableFrame {
-  filename?: unknown
-  abs_path?: unknown
-  function?: unknown
-}
 
 /**
  * Keep a URL's scheme, host and path and drop the rest.
@@ -139,63 +120,17 @@ export function redactLocalPaths(value: string): string {
     .replace(/(?:[A-Za-z]:[\\/]Users[\\/]|\/home\/|\/Users\/|\/root\/|\/tmp\/|\/var\/folders\/)[^\r\n'"()[\]]*/gu, match => basename(match))
     // A UNC path: `\\server\share\…`, which names a machine and a share.
     .replace(/\\\\[^\s'"()[\]]*/gu, match => basename(match))
-    // A Windows path: `C:\Users\<name>\…` or `C:/Users/<name>/…`.
-    .replace(/[A-Za-z]:[\\/](?:[^\\/:*?"<>|\s]+[\\/])*[^\\/:*?"<>|\s]*/gu, match => basename(match))
+    // A Windows path. The lookbehind matters: without it the `s:/` inside
+    // `https://host` reads as a drive and the URL is mangled into something that
+    // still carries its query string.
+    .replace(/(?<![A-Za-z0-9])[A-Za-z]:[\\/](?:[^\\/:*?"<>|\s]+[\\/])*[^\\/:*?"<>|\s]*/gu, match => basename(match))
     // A POSIX path: `/home/<name>/…`, `/Users/<name>/…`, `/root/…`.
     .replace(/(?:\/home\/|\/Users\/|\/root\/|\/tmp\/|\/var\/folders\/)[^\s'"()[\]]*/gu, match => basename(match))
 }
 
-/** Drop the request body, cookies, headers and query, then reduce the URL to its path. */
-export function scrubRequest(event: { request?: ScrubbableRequest }): void {
-  const request = event.request
-  if (request === undefined) return
-  delete request.data
-  delete request.cookies
-  delete request.headers
-  delete request.query_string
-  if (typeof request.url === 'string') request.url = redactUrl(request.url)
-}
 
-/**
- * Remove the fields that describe the machine or the person rather than the
- * failure.
- */
-export function scrubIdentity(event: {
-  user?: unknown
-  server_name?: unknown
-  extra?: unknown
-  contexts?: Record<string, unknown>
-}): void {
-  delete event.user
-  delete event.server_name
-  delete event.extra
-  const device = event.contexts?.['device']
-  if (device !== null && typeof device === 'object') delete (device as { name?: unknown }).name
-}
 
-/** Strip request-shaped attributes from one span. */
-export function scrubSpan(span: ScrubbableSpan): void {
-  if (span.data !== undefined) {
-    for (const key of ['url', 'http.url', 'http.target', 'http.query', 'http.fragment', 'db.statement']) {
-      delete span.data[key]
-    }
-  }
-  if (typeof span.description === 'string') span.description = redactUrlsInText(span.description)
-}
 
-/**
- * Reduce the local paths in an exception and its frames to file names.
- */
-export function scrubStackPaths(exception: {
-  value?: unknown
-  stacktrace?: { frames?: ScrubbableFrame[] }
-}): void {
-  if (typeof exception.value === 'string') exception.value = redactLocalPaths(exception.value)
-  for (const frame of exception.stacktrace?.frames ?? []) {
-    if (typeof frame.filename === 'string') frame.filename = redactLocalPaths(frame.filename)
-    if (typeof frame.abs_path === 'string') frame.abs_path = redactLocalPaths(frame.abs_path)
-  }
-}
 
 /** The configured DSN, or an empty string when reporting is switched off. */
 function configuredDsn(): string {
@@ -324,7 +259,7 @@ export function parseStack(stack: string | undefined): Frame[] {
 function describeError(error: unknown): { type: string, value: string, stack?: string } {
   if (error instanceof Error) {
     const stack = typeof error.stack === 'string' ? error.stack : undefined
-    return { type: error.name || 'Error', value: redactLocalPaths(error.message ?? ''), ...(stack === undefined ? {} : { stack }) }
+    return { type: error.name || 'Error', value: scrubErrorText(error.message ?? ''), ...(stack === undefined ? {} : { stack }) }
   }
   const text = String(error)
   const lines = text.split('\n')
@@ -332,11 +267,23 @@ function describeError(error: unknown): { type: string, value: string, stack?: s
   if (firstFrame > 0) {
     return {
       type: 'Error',
-      value: redactLocalPaths(lines.slice(0, firstFrame).join(' ').trim()),
+      value: scrubErrorText(lines.slice(0, firstFrame).join(' ').trim()),
       stack: lines.slice(firstFrame).join('\n'),
     }
   }
-  return { type: 'Error', value: redactLocalPaths(text) }
+  return { type: 'Error', value: scrubErrorText(text) }
+}
+
+/**
+ * Clean an error's own text.
+ *
+ * A URL in a failure message names the endpoint that refused and, in its query
+ * string, the credential that reached it — a pairing token on a rejected
+ * handshake. The URL is reduced before the path rule sees it, because a path
+ * scrubber leaves a query string untouched.
+ */
+function scrubErrorText(value: string): string {
+  return redactLocalPaths(redactUrlsInText(value))
 }
 
 /**
@@ -345,9 +292,16 @@ function describeError(error: unknown): { type: string, value: string, stack?: s
  * `server_name`, `user`, `request` and `contexts` are absent rather than null:
  * omitting them is what makes the promise that no user description is sent
  * checkable by reading this function.
+ *
+ * `handled` follows the source. A record that reached the logger was caught and
+ * described by the code that survived it, while an uncaught exception or an
+ * unhandled rejection is the failure that ended the work — reporting the first
+ * as a crash would inflate the crash-free rate with failures the App recovered
+ * from, and hide the ones it did not.
  */
 function buildEvent(error: unknown, tags: Readonly<Record<string, string>>): Record<string, unknown> {
   const described = describeError(error)
+  const handled = tags.source === 'logger'
   const event: Record<string, unknown> = {
     event_id: eventId(),
     timestamp: timestamp(),
@@ -360,7 +314,7 @@ function buildEvent(error: unknown, tags: Readonly<Record<string, string>>): Rec
       values: [{
         type: described.type,
         value: described.value,
-        mechanism: { type: 'generic', handled: false },
+        mechanism: { type: 'generic', handled },
         stacktrace: { frames: parseStack(described.stack) },
       }],
     },
@@ -463,8 +417,21 @@ export async function flushSentry(timeoutMs = 3_000): Promise<void> {
  * reports; when none existed, the default behaviour is restored by exiting after
  * the report has had its bounded chance to leave.
  */
+/**
+ * Whether this process already carries the reporting handlers.
+ *
+ * A plugin can be activated, disposed and activated again — a reload does
+ * exactly that — and each activation would otherwise add another pair of
+ * listeners. Node starts warning at eleven, and the reports they produce would
+ * all be the same one.
+ */
+let handlersInstalled = false
+
 function installProcessHandlers(): void {
+  if (handlersInstalled) return
+  handlersInstalled = true
   const hostHandledUncaught = process.listenerCount('uncaughtException') > 0
+  const hostHandledRejection = process.listenerCount('unhandledRejection') > 0
   process.on('uncaughtException', (error: unknown) => {
     capturePluginError(error, { source: 'uncaught' })
     if (hostHandledUncaught) return
@@ -474,10 +441,16 @@ function installProcessHandlers(): void {
       process.exit(1)
     })
   })
-  // Node does not exit on an unhandled rejection by default, so observing one
-  // here changes nothing about the process.
+  // Since Node 15 an unhandled rejection is fatal by default. Adding a listener
+  // would suppress that and turn a crash into a silent continuation, so the
+  // default is restored when no other handler was there to own the decision.
   process.on('unhandledRejection', (reason: unknown) => {
     capturePluginError(reason, { source: 'unhandled-rejection' })
+    if (hostHandledRejection) return
+    void flushSentry().finally(() => {
+      process.exitCode = 1
+      process.exit(1)
+    })
   })
 }
 

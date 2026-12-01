@@ -10,9 +10,6 @@ import {
   redactUrlsInText,
   reportableErrors,
   reportableFailures,
-  scrubIdentity,
-  scrubRequest,
-  scrubStackPaths,
   sentryEnabled,
   capturePluginError,
   flushSentry,
@@ -50,28 +47,6 @@ describe('Sentry log selection', () => {
   })
 })
 
-describe('Sentry identity scrubbing', () => {
-  it('removes the user, the machine name and the device block', () => {
-    const event = {
-      user: { id: 'u1', email: 'a@example.com', username: 'alice' },
-      server_name: 'DESKTOP-ALICE',
-      extra: { note: 'private' },
-      contexts: { device: { name: 'ALICE-LAPTOP', model: 'X1' }, runtime: { name: 'node' } },
-    }
-    scrubIdentity(event)
-    expect(event).not.toHaveProperty('user')
-    expect(event).not.toHaveProperty('server_name')
-    expect(event).not.toHaveProperty('extra')
-    expect(event.contexts.device).toEqual({ model: 'X1' })
-    // An unrelated context must survive: it describes the runtime, not a person.
-    expect(event.contexts.runtime).toEqual({ name: 'node' })
-  })
-
-  it('tolerates an event without contexts', () => {
-    const event: Parameters<typeof scrubIdentity>[0] = {}
-    expect(() => scrubIdentity(event)).not.toThrow()
-  })
-})
 
 describe('URL redaction inside a span name', () => {
   it('redacts a URL that follows an operation, not only a leading one', () => {
@@ -133,24 +108,21 @@ describe('local path redaction', () => {
       .toBe("Could not find a part of the path 'x.json'.")
   })
 
-  it('scrubs an exception message and its frames', () => {
-    const exception = {
-      value: 'failed at C:\\Users\\alice\\src\\thing.ts',
-      stacktrace: {
-        frames: [
-          { filename: 'C:\\Users\\alice\\src\\thing.ts' },
-          { filename: '/home/alice/src/other.ts' },
-          { filename: 'node:internal/process/task_queues' },
-        ],
-      },
-    }
-    scrubStackPaths(exception)
-    expect(exception.value).toBe('failed at thing.ts')
-    const frames = exception.stacktrace?.frames ?? []
-    expect(frames[0]?.filename).toBe('thing.ts')
-    expect(frames[1]?.filename).toBe('other.ts')
+  it('scrubs the paths a parsed stack reports', () => {
+    // `parseStack` is what `buildEvent` calls, so this is the path the report
+    // actually takes; a separate scrubber for an event that is never built
+    // would only prove that an unused function works.
+    const frames = parseStack([
+      'Error: boom',
+      '    at f (C:\\Users\\alice\\src\\thing.ts:1:1)',
+      '    at g (/home/alice/src/other.ts:2:2)',
+      '    at h (node:internal/process/task_queues:95:5)',
+    ].join('\n'))
+
+    expect(frames.find(frame => frame.lineno === 1)?.filename).toBe('thing.ts')
+    expect(frames.find(frame => frame.lineno === 2)?.filename).toBe('other.ts')
     // A module specifier is not a path and must survive.
-    expect(frames[2]?.filename).toBe('node:internal/process/task_queues')
+    expect(frames.find(frame => frame.lineno === 95)?.filename).toBe('node:internal/process/task_queues')
   })
 })
 
@@ -256,6 +228,10 @@ describe('delivery', () => {
     try {
       await initializeSentry()
       capturePluginError(new Error('delivery probe at C:\\Users\\alice\\secret\\thing.ts'))
+      // A failure that reached the logger was caught and described by the code
+      // that survived it; it must not be recorded as a crash, or the crash-free
+      // rate counts failures the App recovered from.
+      capturePluginError(new Error('caught failure'), { source: 'logger' })
       await flushSentry()
     } finally {
       if (savedVitest === undefined) delete process.env.VITEST
@@ -266,7 +242,7 @@ describe('delivery', () => {
       else process.env.DSH_MOBILE_SENTRY_DSN = savedDsn
     }
 
-    expect(received).toHaveLength(1)
+    expect(received).toHaveLength(2)
     expect(received[0]?.url).toBe('/api/42/envelope/')
     expect(received[0]?.auth).toContain('sentry_key=publickey')
 
@@ -308,6 +284,12 @@ describe('delivery', () => {
     // The plugin assembles the event itself, so the sdk field names this
     // package rather than a client library.
     expect(event.sdk).toEqual({ name: 'dsh-mobile', version: expect.any(String) })
+
+    // The second event came from the logger, so it is a caught failure.
+    const caught = JSON.parse((received[1]?.body ?? '').trimEnd().split('\n')[2] ?? '{}')
+    expect(caught.exception.values[0].mechanism).toEqual({ type: 'generic', handled: true })
+    // The first one had no source, so it is the uncaught shape.
+    expect(event.exception.values[0].mechanism).toEqual({ type: 'generic', handled: false })
   })
 })
 

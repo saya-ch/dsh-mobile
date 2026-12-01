@@ -21,9 +21,10 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
   screenshots, view hierarchy, user-interaction recording, the device block, the server name and the
   persistent anonymous installation id are all switched off or removed before sending, no performance
   trace is sampled, the breadcrumb trail is dropped, and the local paths inside an error are reduced
-  to file names. An ANR report would otherwise carry the mapped path of every native frame — the APK
-  and its libraries under the install directory — so the debug metadata is cleared too, and the
-  kernel build string and the installer that shipped the App go with it. The aggregate
+  to file names, with the query string taken out of any URL it quotes. An ANR report would otherwise
+  carry the mapped path of every native frame — the APK and its libraries under the install
+  directory — so the debug metadata is cleared too, and the kernel build string and the installer
+  that shipped the App go with it. The aggregate
   `io.sentry:sentry-android` artifact is not used, because it would add Session Replay — which records
   the screen — and native libraries the compatibility APK is documented as not containing. The SDK's
   automatic initialization is disabled in the manifest: its content provider otherwise starts before

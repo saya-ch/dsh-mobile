@@ -156,17 +156,32 @@ internal object CrashReporting {
     }
 
     /**
-     * Reduce every local path in a piece of text to its file name.
+     * Reduce every local path in a piece of text to its file name, and take the
+     * credential out of any URL.
      *
      * An IO failure quotes the whole path. On Android that is usually a path
      * under the app's own sandbox, which names no person — but a user-selected
      * file or a shared location can carry the account name, and the other two
-     * clients strip it, so this one does too.
+     * clients strip it, so this one does too. The home rule runs first and
+     * allows spaces, because an account name may contain one and the general
+     * rules stop at whitespace.
      */
     internal fun redactLocalPaths(value: String): String =
-        LOCAL_PATH.replace(value) { match -> match.value.substringAfterLast('/').substringAfterLast('\\') }
+        value
+            .replace(URL, "[redacted-url]")
+            .replace(HOME_PATH) { basename(it.value) }
+            .replace(LOCAL_PATH) { basename(it.value) }
 
-    /** A Windows drive path, a UNC path, or a path under a home directory. */
-    private val LOCAL_PATH =
-        Regex("""(?:[A-Za-z]:[\\/]|\\\\|/(?:home|Users|root|data|storage|sdcard)/)[^\s'"()\[\]]*""")
+    private fun basename(path: String): String =
+        path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
+
+    /** A URL, whose query string can carry a pairing token. */
+    private val URL = Regex("""https?://[^\s'"()\[\]]*""", RegexOption.IGNORE_CASE)
+
+    /** A path under a home or app directory, where the account name may contain spaces. */
+    private val HOME_PATH =
+        Regex("""(?:[A-Za-z]:[\\/]Users[\\/]|/home/|/Users/|/root/|/data/|/storage/)[^\r\n'"()\[\]]*""")
+
+    /** A Windows drive path or a UNC path. */
+    private val LOCAL_PATH = Regex("""(?:[A-Za-z]:[\\/]|\\\\)[^\s'"()\[\]]*""")
 }
