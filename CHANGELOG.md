@@ -6,6 +6,11 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
+- **The neutral channel badge renders on an older WebView too.** Its tint used `color-mix()`, which
+  needs Chrome 111 / Safari 16.2; on an Android 10 device whose WebView has not been updated the whole
+  declaration would be invalid and the badge would lose its background entirely. An `rgba()` fallback
+  with the same tint now precedes it, so both old and new engines show the same neutral.
+
 - **A plugin update says what it is doing, and why it failed.** Applying an update is one request that
   can run for two minutes; the card said "Updating…" and then nothing, which is indistinguishable from
   a hang. The backend now reports a stage (`installing`, then `verifying`) and the page polls it,
