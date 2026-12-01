@@ -174,6 +174,26 @@ public sealed class CrashReportingRedactionTests
         Assert.Equal("x.json", CrashReporting.RedactLocalPaths("/data/data/pkg/files/Alice Smith/x.json"));
     }
 
+    [Theory]
+    [InlineData("ftp://host/p?token=abc")]
+    [InlineData("FTP://HOST/P?token=abc")]
+    [InlineData("ftp://host?token=abc")]
+    [InlineData("https://host/p(1)?token=abc")]
+    [InlineData("https://[::1]:8443/p?token=abc")]
+    public void CutsTheQueryFromEveryScheme(string input)
+    {
+        // `UriBuilder` declines to clear the query of a scheme it does not
+        // model, so an ftp URL kept its token, URL-encoded into the path.
+        var scrubbed = CrashReporting.RedactUrlsInText(input);
+        Assert.DoesNotContain("token", scrubbed);
+    }
+
+    [Fact]
+    public void CutsTheQueryOutOfAFileUrlBeforeTakingTheFileName()
+    {
+        Assert.Equal("x.js", CrashReporting.RedactLocalPaths("file:///home/alice/x.js?token=abc"));
+    }
+
     [Fact]
     public void MatchesTheAccountDirectoryRegardlessOfCase()
     {

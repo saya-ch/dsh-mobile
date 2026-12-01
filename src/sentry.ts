@@ -49,7 +49,13 @@ const MAX_TRACKED_FAILURES = 128
 /** A value that carries a scheme, so it may carry a query or a fragment too. */
 const URL_SHAPED = /^[a-z][a-z0-9+.-]*:\/\//iu
 
-/** Any URL inside a longer string, such as the `GET https://…` span name. */
+/**
+ * Any URL inside a longer string, such as the `GET https://…` span name.
+ *
+ * Only whitespace and a quote end it. A bracket does not: an IPv6 authority
+ * starts with one and a path may carry either, so stopping there would leave the
+ * query string — where a token travels — outside the match.
+ */
 const EMBEDDED_URL = /[a-z][a-z0-9+.-]*:\/\/[^\s"']+/giu
 
 /** A formatted failure that carries a stack, as `logger.error('…: %s', error.stack)` produces. */
@@ -100,6 +106,12 @@ function basename(path: string): string {
   return index < 0 ? trimmed : trimmed.slice(index + 1)
 }
 
+/** Everything before the query string or fragment. */
+function stripQuery(url: string): string {
+  const cut = url.search(/[?#]/u)
+  return cut < 0 ? url : url.slice(0, cut)
+}
+
 /**
  * Reduce a local path to its file name.
  *
@@ -113,9 +125,10 @@ export function redactLocalPaths(value: string): string {
     // A file URL, which is how ESM names a module on disk. It allows spaces for
     // the same reason the home rule does: the path it names may hold a directory
     // with one, and stopping there would leave the account name behind (the URL
-    // would end mid-directory). Matched first so the drive rule below cannot
-    // claim the `C:` inside it.
-    .replace(/file:\/\/\/[^\r\n'"()[\]]*/giu, match => basename(match))
+    // would end mid-directory). The query is cut first, or a token would ride
+    // along inside the file name. Matched first so the drive rule cannot claim
+    // the `C:` inside it.
+    .replace(/file:\/\/\/[^\r\n'"()[\]]*/giu, match => basename(stripQuery(match)))
     // A path under a home directory, where the account name — the part that has
     // to go — may itself contain a space. The general rules below stop at
     // whitespace, so `C:\Users\Alice Smith\…` would keep `Alice Smith\…`. The
@@ -123,7 +136,12 @@ export function redactLocalPaths(value: string): string {
     // same account directory. The Android roots are here too: a message that
     // quotes one — shared storage, or the app sandbox — names a directory the
     // same way, and the patterns are specific enough not to catch a URL path.
-    .replace(/(?:[A-Za-z]:[\\/]Users[\\/]|\/home\/|\/Users\/|\/root\/|\/tmp\/|\/var\/folders\/|\/data\/data\/|\/storage\/emulated\/|\/sdcard\/)[^\r\n'"()[\]]*/giu, match => basename(match))
+    .replace(
+      /(?:[A-Za-z]:[\\/]Users[\\/]|\/home\/|\/Users\/|\/root\/|\/tmp\/|\/var\/folders\/|\/data\/data\/|\/storage\/emulated\/|\/sdcard\/)([^\r\n'"()[\]]*)/giu,
+      // With nothing below the account directory the file name *is* the account
+      // name, so there is no last segment worth keeping.
+      (_, rest: string) => (/[\\/]/u.test(rest.replace(/[\\/]+$/u, '')) ? basename(rest) : '[user]'),
+    )
     // A UNC path: `\\server\share\…`, which names a machine and a share. Spaces
     // are allowed for the same reason as above.
     .replace(/\\\\[^\r\n'"()[\]]*/gu, match => basename(match))

@@ -170,15 +170,29 @@ internal object CrashReporting {
         value
             // A `file://` URL names a module by its absolute path and still
             // identifies it by file name, so it is reduced rather than replaced.
-            // It has to come before the generic URL rule, which would turn it
-            // into `[redacted-url]` and lose that.
-            .replace(FILE_URL) { basename(it.value) }
-            // Any other URL loses its query string and fragment: `content://` and
-            // `wss://` carry a token and a path this client must not send, and a
-            // rejected handshake quotes the URL it used.
-            .replace(URL, "[redacted-url]")
-            .replace(HOME_PATH) { basename(it.value) }
+            // It has to come before the generic URL rule, which would lose that.
+            // Spaces are allowed because a directory may contain one.
+            .replace(FILE_URL) { basename(stripQuery(it.value)) }
+            // Any other URL keeps its endpoint but loses the query string and
+            // fragment: that is where a pairing token travels, and a rejected
+            // handshake quotes the whole URL.
+            .replace(URL) { stripQuery(it.value) }
+            .replace(HOME_PATH) { match ->
+                // With nothing below the account directory the file name *is*
+                // the account name, so there is no last segment worth keeping.
+                val rest = match.groupValues[1].trimEnd('/', '\\')
+                if (rest.contains('/') || rest.contains('\\')) basename(rest) else "[user]"
+            }
             .replace(LOCAL_PATH) { basename(it.value) }
+
+    /**
+     * Everything before the query string or fragment.
+     *
+     * A URL is cut as text rather than parsed. The authority may be an IPv6
+     * literal in brackets, and the path may carry brackets or parentheses; a
+     * pattern that stopped at those would leave `?token=…` outside the match.
+     */
+    private fun stripQuery(url: String): String = url.substringBefore('?').substringBefore('#')
 
     private fun basename(path: String): String =
         path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
@@ -187,13 +201,15 @@ internal object CrashReporting {
      * A URL of any scheme.
      *
      * Android quotes more than http: a document access raises a
-     * `content://…` URI, and a socket failure names the `ws://` endpoint.
+     * `content://…` URI, and a socket failure names the `ws://` endpoint. Only
+     * whitespace and a quote end it — a bracket does not, because an IPv6
+     * authority starts with one.
      */
     private val URL =
-        Regex("""[A-Za-z][A-Za-z0-9+.\-]*://[^\s'"()\[\]]*""", RegexOption.IGNORE_CASE)
+        Regex("""[A-Za-z][A-Za-z0-9+.\-]*://[^\s"']*""", RegexOption.IGNORE_CASE)
 
     /** A `file://` URL. Spaces are allowed because a directory may contain one. */
-    private val FILE_URL = Regex("""file://[^\r\n'"()\[\]]*""", RegexOption.IGNORE_CASE)
+    private val FILE_URL = Regex("""file://[^\r\n"']*""", RegexOption.IGNORE_CASE)
 
     /**
      * A path under a home, app or shared-storage directory.
@@ -204,7 +220,7 @@ internal object CrashReporting {
      * lower-case `users` is still an account directory.
      */
     private val HOME_PATH = Regex(
-        """(?:[A-Za-z]:[\\/]Users[\\/]|/home/|/Users/|/root/|/data/|/storage/|/sdcard/)[^\r\n'"()\[\]]*""",
+        """(?:[A-Za-z]:[\\/]Users[\\/]|/home/|/Users/|/root/|/data/|/storage/|/sdcard/)([^\r\n'"()\[\]]*)""",
         RegexOption.IGNORE_CASE,
     )
 

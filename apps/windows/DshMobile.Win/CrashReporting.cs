@@ -262,9 +262,15 @@ internal static class CrashReporting
     {
         // A file URL first: it names a module by its absolute path, and the drive
         // rule alone would leave the `file://` prefix behind.
-        var urls = FileUrl.Replace(value, match => Path.GetFileName(match.Value.TrimEnd('/', '\\')));
+        var urls = FileUrl.Replace(value, match => Path.GetFileName(StripQuery(match.Value).TrimEnd('/', '\\')));
         var shares = UncPath.Replace(urls, match => Path.GetFileName(match.Value.TrimEnd('\\', '/')));
-        var home = HomeDirectoryPath.Replace(shares, match => Path.GetFileName(match.Value.TrimEnd('\\', '/')));
+        var home = HomeDirectoryPath.Replace(shares, match =>
+        {
+            // With nothing below the account directory the file name *is* the
+            // account name, so there is no last segment worth keeping.
+            var rest = match.Groups[1].Value.TrimEnd('\\', '/');
+            return rest.IndexOfAny(['\\', '/']) < 0 ? "[user]" : Path.GetFileName(match.Groups[0].Value.TrimEnd('\\', '/'));
+        });
         var result = new System.Text.StringBuilder(home.Length);
         var index = 0;
         while (index < home.Length)
@@ -280,6 +286,13 @@ internal static class CrashReporting
         }
         result.Append(home, index, home.Length - index);
         return result.ToString();
+    }
+
+    /// <summary>Everything before the query string or fragment.</summary>
+    private static string StripQuery(string value)
+    {
+        var cut = value.IndexOfAny(['?', '#']);
+        return cut < 0 ? value : value[..cut];
     }
 
     /// <summary>A `file://` URL, which names a module by its absolute path.</summary>
@@ -305,7 +318,7 @@ internal static class CrashReporting
     /// specific enough not to catch a URL path.
     /// </remarks>
     private static readonly System.Text.RegularExpressions.Regex HomeDirectoryPath = new(
-        @"(?:[A-Za-z]:[\\/]Users[\\/]|/home/|/Users/|/root/|/data/data/|/storage/emulated/|/sdcard/)[^\r\n'""()\[\]]*",
+        @"(?:[A-Za-z]:[\\/]Users[\\/]|/home/|/Users/|/root/|/data/data/|/storage/emulated/|/sdcard/)([^\r\n'""()\[\]]*)",
         System.Text.RegularExpressions.RegexOptions.Compiled
         | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
@@ -425,14 +438,21 @@ internal static class CrashReporting
     /// </remarks>
     internal static string RedactUrl(string value)
     {
-        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri)) return "[redacted-url]";
-        var builder = new UriBuilder(uri)
-        {
-            UserName = string.Empty,
-            Password = string.Empty,
-            Query = string.Empty,
-            Fragment = string.Empty,
-        };
-        return builder.Uri.AbsoluteUri;
+        // Cut the query and fragment as text. `UriBuilder` is not used: it
+        // silently declines to clear the query of a scheme it does not model, so
+        // an ftp URL keeps its token, URL-encoded into the path as `%3Ftoken=…`.
+        var cut = value.IndexOfAny(['?', '#']);
+        var body = cut < 0 ? value : value[..cut];
+        // Drop the credentials, keeping the scheme and host.
+        var scheme = body.IndexOf("://", StringComparison.Ordinal);
+        if (scheme < 0) return "[redacted-url]";
+        var authority = scheme + 3;
+        // Nothing after the scheme names no endpoint, so there is nothing left
+        // to keep; returning it would only look like a URL.
+        if (authority >= body.Length) return "[redacted-url]";
+        var at = body.IndexOf('@', authority);
+        var slash = body.IndexOf('/', authority);
+        if (at >= 0 && (slash < 0 || at < slash)) body = string.Concat(body[..authority], body[(at + 1)..]);
+        return body;
     }
 }

@@ -66,10 +66,11 @@ class CrashReportingRedactionTest {
 
     @Test
     fun takesTheCredentialOutOfAUrl() {
-        // A rejected handshake quotes the URL it used, token and all.
+        // A rejected handshake quotes the URL it used, token and all. The
+        // endpoint stays — it names what refused — and the query goes.
         val scrubbed = CrashReporting.redactLocalPaths("pairing failed for https://host:3080/pair?token=secret")
         assertFalse(scrubbed, scrubbed.contains("secret"))
-        assertTrue(scrubbed, scrubbed.contains("[redacted-url]"))
+        assertEquals("pairing failed for https://host:3080/pair", scrubbed)
     }
 
     @Test
@@ -86,20 +87,33 @@ class CrashReportingRedactionTest {
             "content://media/external/images/media/42?token=leak",
         )) {
             val scrubbed = CrashReporting.redactLocalPaths(input)
-            assertFalse(scrubbed, scrubbed.contains("token=secret"))
-            assertFalse(scrubbed, scrubbed.contains("token=abc"))
-            assertFalse(scrubbed, scrubbed.contains("token=ABC"))
-            assertFalse(scrubbed, scrubbed.contains("token=leak"))
+            for (value in listOf("token=secret", "token=abc", "token=ABC", "token=leak")) {
+                assertFalse(scrubbed, scrubbed.contains(value))
+            }
         }
     }
 
     @Test
-    fun keepsTheTextAroundASchemeThatIsNotAPath() {
-        // `open failed: content://…/42` used to collapse to `conten42`.
-        assertEquals(
-            "open failed: [redacted-url]",
-            CrashReporting.redactLocalPaths("open failed: content://media/external/images/media/42"),
-        )
+    fun takesTheCredentialOutWhenTheUrlHasBracketsOrParentheses() {
+        // An IPv6 authority starts with a bracket and a path may carry either;
+        // a pattern that stopped there left `?token=…` outside the match.
+        for (input in listOf(
+            "https://host/p(1)?token=abc",
+            "https://host/p[1]?token=abc",
+            "https://[::1]:8443/p?token=abc",
+            "wss://[fe80::1%25eth0]:9443/p?token=abc",
+        )) {
+            val scrubbed = CrashReporting.redactLocalPaths(input)
+            assertFalse(input, scrubbed.contains("token=abc"))
+            assertFalse(input, scrubbed.contains("token=a"))
+        }
+    }
+
+    @Test
+    fun takesTheCredentialOutOfAFileUrlAndStillNamesTheFile() {
+        // The file rule runs first and keeps the file name; the query has to be
+        // cut before that, or it rides along inside the name.
+        assertEquals("x.js", CrashReporting.redactLocalPaths("file:///home/alice/x.js?token=abc"))
     }
 
     @Test

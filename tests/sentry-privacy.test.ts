@@ -117,6 +117,26 @@ describe('local path redaction', () => {
     expect(redactLocalPaths(String.raw`\\host\share\Alice Smith\x.dll`)).toBe('x.dll')
   })
 
+  it('cuts the query even when the url carries brackets or an ipv6 authority', () => {
+    // An IPv6 authority starts with a bracket and a path may carry either; a
+    // pattern that stopped there left `?token=…` outside the match.
+    for (const input of [
+      'https://host/p(1)?token=abc',
+      'https://host/p[1]?token=abc',
+      'https://[::1]:8443/p?token=abc',
+      'wss://[fe80::1%25eth0]:9443/p?token=abc',
+    ]) {
+      const scrubbed = redactUrlsInText(input)
+      expect(scrubbed, input).not.toContain('token=abc')
+    }
+  })
+
+  it('cuts the query out of a file url before taking the file name', () => {
+    // The file rule keeps the file name; the query has to go first, or it rides
+    // along inside the name.
+    expect(redactLocalPaths('file:///home/alice/x.js?token=abc')).toBe('x.js')
+  })
+
   it('reduces every root that can name a person', () => {
     // A message can quote an Android path too, and the pattern is specific
     // enough not to catch a URL path.
