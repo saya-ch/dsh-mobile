@@ -367,6 +367,33 @@ describe('text failures logged through the logger', () => {
     expect(failures).toHaveLength(1)
   })
 
+  it('ignores a failure that records the user declining', () => {
+    // Enabling the LAN firewall raises an elevation prompt; declining it
+    // surfaces as a cancelled operation. That is a choice, not a defect, and
+    // reporting it would put an error in the project every time somebody
+    // changed their mind.
+    const declined = [
+      'managed LAN setup failed: %s Error: Windows firewall operation failed (1): Start-Process : '
+        + 'This command cannot be run due to the error: The operation was canceled by the user.\n    at f (x.js:1:1)',
+      'Windows firewall operation failed (1): The operation was cancelled by the user\n    at g (y.js:2:2)',
+    ]
+    for (const message of declined) {
+      expect(reportableFailures({ type: 'error', args: [message] }), message).toEqual([])
+    }
+  })
+
+  it('still reports a failure that merely mentions cancelling', () => {
+    // The filter names the user's decision, not the word: a real fault that
+    // happens to describe a cancellation has to reach the project.
+    const faults = [
+      'download failed: connection reset by peer\n    at f (x.js:1:1)',
+      'cancelled the previous install after 30s: timeout\n    at g (y.js:2:2)',
+    ]
+    for (const message of faults) {
+      expect(reportableFailures({ type: 'error', args: [message] }), message).toHaveLength(1)
+    }
+  })
+
   it('still reports an Error argument as itself', () => {
     const failure = new Error('boom')
     expect(reportableFailures({ type: 'error', args: [failure] })).toEqual([failure])

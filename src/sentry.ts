@@ -61,6 +61,16 @@ const EMBEDDED_URL = /[a-z][a-z0-9+.-]*:\/\/[^\s"']+/giu
 /** A formatted failure that carries a stack, as `logger.error('…: %s', error.stack)` produces. */
 const STACK_MARKER = /(?:^|\n)\s*at\s+\S/u
 
+/**
+ * A failure that records the user's own decision.
+ *
+ * Enabling the LAN firewall raises an elevation prompt, and declining it — or
+ * closing the window it opened — surfaces as a cancelled operation. That is a
+ * choice, not a defect, and reporting it would put an error in the project every
+ * time somebody changed their mind.
+ */
+const USER_DECLINED = /\bcancell?ed by the user\b|\bthe operation was cancell?ed\b/iu
+
 /** One parsed stack frame. */
 interface Frame {
   filename?: string
@@ -502,6 +512,8 @@ export function reportableFailures(message: {
   if (errors.length > 0) return errors
   const text = formatMessage(message.args).trim()
   if (text === '' || !STACK_MARKER.test(text)) return []
+  // A declined elevation prompt reaches the logger as an error with a stack.
+  if (USER_DECLINED.test(text)) return []
   return [text]
 }
 
