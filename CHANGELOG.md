@@ -16,17 +16,20 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
   seven other strings read more naturally (`ペアリングする`, `インストーラーを起動しています`,
   `接続先の選択`, `この画面から開いたリンク`, and similar).
 - **Anonymous crash reporting.** The App reports an error's stack to the same Sentry project as the
-  plugin and the Windows client, tagged `environment: android`. Only the stack is sent: screenshots,
-  view hierarchy, user-interaction recording, the device block, the server name and the persistent
-  anonymous installation id are all switched off or removed before sending, and no performance trace
-  is sampled. Breadcrumbs survive only for the two categories that name what happened, since a
-  navigation, system or exception breadcrumb carries a URL, a title or the failure's own text. The
-  aggregate `io.sentry:sentry-android` artifact is not used, because it would add Session Replay —
-  which records the screen — and native libraries the compatibility APK is documented as not
-  containing. The SDK's automatic initialization is disabled in the manifest: its content provider
-  otherwise starts before `Application.onCreate` with no DSN and crashes the process on every launch.
-  Reporting can be turned off through `CrashReporting.setEnabled`; there is no settings entry yet,
-  and a failed start is logged instead of failing silently.
+  plugin and the Windows client, tagged `environment: android` and released as
+  `dsh-mobile-android@<version>` so the three tracks read the same way. Only the stack is sent:
+  screenshots, view hierarchy, user-interaction recording, the device block, the server name and the
+  persistent anonymous installation id are all switched off or removed before sending, no performance
+  trace is sampled, the breadcrumb trail is dropped, and the local paths inside an error are reduced
+  to file names. An ANR report would otherwise carry the mapped path of every native frame — the APK
+  and its libraries under the install directory — so the debug metadata is cleared too, and the
+  kernel build string and the installer that shipped the App go with it. The aggregate
+  `io.sentry:sentry-android` artifact is not used, because it would add Session Replay — which records
+  the screen — and native libraries the compatibility APK is documented as not containing. The SDK's
+  automatic initialization is disabled in the manifest: its content provider otherwise starts before
+  `Application.onCreate` with no DSN and crashes the process on every launch. Reporting can be turned
+  off through `CrashReporting.setEnabled`; there is no settings entry yet, and a failed start is
+  logged instead of failing silently.
 
 ### Tests
 

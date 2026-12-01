@@ -133,6 +133,10 @@ export function redactLocalPaths(value: string): string {
     // its Windows form would otherwise be caught by the drive rule and leave the
     // `file://` prefix behind.
     .replace(/file:\/\/\/[^\s'"()[\]]*/gu, match => basename(match))
+    // A path under a home directory, where the account name — the part that has
+    // to go — may itself contain a space. The general rules below stop at
+    // whitespace, so `C:\Users\Alice Smith\…` would keep `Alice Smith\…`.
+    .replace(/(?:[A-Za-z]:[\\/]Users[\\/]|\/home\/|\/Users\/|\/root\/|\/tmp\/|\/var\/folders\/)[^\r\n'"()[\]]*/gu, match => basename(match))
     // A UNC path: `\\server\share\…`, which names a machine and a share.
     .replace(/\\\\[^\s'"()[\]]*/gu, match => basename(match))
     // A Windows path: `C:\Users\<name>\…` or `C:/Users/<name>/…`.
@@ -286,16 +290,20 @@ export function parseStack(stack: string | undefined): Frame[] {
     const withFunction = /^(.*?) \((.+)\)$/u.exec(body)
     const location = withFunction?.[2] ?? body
     const functionName = withFunction?.[1]
+    // A frame in Node's own internals is not this project's code. Sentry uses
+    // `in_app` to pick the frame that names the issue, so marking every frame
+    // as in-app would point each report at `node:internal/...`.
+    const inApp = !/^node:/u.test(location)
     const at = /^(.*):(\d+):(\d+)$/u.exec(location)
     if (at === null) {
-      if (location !== '') frames.push({ filename: redactLocalPaths(location), in_app: true })
+      if (location !== '') frames.push({ filename: redactLocalPaths(location), in_app: inApp })
       continue
     }
     const frame: Frame = {
       filename: redactLocalPaths(at[1] ?? ''),
       lineno: Number(at[2]),
       colno: Number(at[3]),
-      in_app: true,
+      in_app: inApp,
     }
     if (functionName !== undefined && functionName !== '') frame.function = functionName
     frames.push(frame)
@@ -304,13 +312,31 @@ export function parseStack(stack: string | undefined): Frame[] {
   return frames.reverse()
 }
 
-/** Coerce anything thrown into the shape the report needs. */
+/**
+ * Coerce anything thrown, or a failure logged as text, into the shape the
+ * report needs.
+ *
+ * A text failure may carry a whole stack (`logger.error('… failed: %s',
+ * error.stack)`). The stack lines are split off so they become real frames:
+ * leaving them inside the message would put the crash site in the issue title
+ * and leave the frame list empty.
+ */
 function describeError(error: unknown): { type: string, value: string, stack?: string } {
   if (error instanceof Error) {
     const stack = typeof error.stack === 'string' ? error.stack : undefined
     return { type: error.name || 'Error', value: redactLocalPaths(error.message ?? ''), ...(stack === undefined ? {} : { stack }) }
   }
-  return { type: 'Error', value: redactLocalPaths(String(error)) }
+  const text = String(error)
+  const lines = text.split('\n')
+  const firstFrame = lines.findIndex(line => /^\s*at\s+\S/u.test(line))
+  if (firstFrame > 0) {
+    return {
+      type: 'Error',
+      value: redactLocalPaths(lines.slice(0, firstFrame).join(' ').trim()),
+      stack: lines.slice(firstFrame).join('\n'),
+    }
+  }
+  return { type: 'Error', value: redactLocalPaths(text) }
 }
 
 /**
@@ -426,23 +452,28 @@ export async function flushSentry(timeoutMs = 3_000): Promise<void> {
 /**
  * Report an uncaught exception or an unhandled rejection.
  *
- * Whether an uncaught exception still terminates the process is decided by the
- * handlers that existed before this one was added: a plugin that changed the
- * host's crash behaviour would be worse than one that reports nothing. When the
- * host already handles it, the report is sent and the host keeps control.
+ * The handler is installed even when the host has one of its own. Node calls
+ * every `uncaughtException` listener in turn, so adding one changes nothing
+ * about how the host runs — but skipping it when the host handles the event, as
+ * an earlier version did, meant a plugin crash was never reported at all,
+ * because DSH installs its own handler before any plugin loads.
+ *
+ * Whether the process still exits is a separate question and follows the host:
+ * when a handler already existed, the host owns that decision and this one only
+ * reports; when none existed, the default behaviour is restored by exiting after
+ * the report has had its bounded chance to leave.
  */
 function installProcessHandlers(): void {
-  const hostHandlesUncaught = process.listenerCount('uncaughtException') > 0
-  if (!hostHandlesUncaught) {
-    process.on('uncaughtException', (error: unknown) => {
-      capturePluginError(error, { source: 'uncaught' })
-      void flushSentry().finally(() => {
-        // With no other handler the process was going to die here anyway.
-        process.exitCode = 1
-        process.exit(1)
-      })
+  const hostHandledUncaught = process.listenerCount('uncaughtException') > 0
+  process.on('uncaughtException', (error: unknown) => {
+    capturePluginError(error, { source: 'uncaught' })
+    if (hostHandledUncaught) return
+    void flushSentry().finally(() => {
+      // With no other handler the process was going to die here anyway.
+      process.exitCode = 1
+      process.exit(1)
     })
-  }
+  })
   // Node does not exit on an unhandled rejection by default, so observing one
   // here changes nothing about the process.
   process.on('unhandledRejection', (reason: unknown) => {
@@ -460,18 +491,48 @@ function installProcessHandlers(): void {
  * An `Error` argument is reported as itself. The plugin's own call sites format
  * the failure into a string (`logger.error('… failed: %s', error.stack)`), so a
  * record with no `Error` argument but a stack in its message is reported as a
- * plain error carrying that text.
+ * textual failure: the stack is in the message, not attached to a new error.
+ * Synthesising `new Error(text)` would replace the real stack with this
+ * function's own call chain and then parse the embedded one a second time.
  */
+export function reportableFailures(message: {
+  readonly type: string
+  readonly args: readonly unknown[]
+}): (Error | string)[] {
+  if (message.type !== 'error') return []
+  const errors = message.args.filter((argument): argument is Error => argument instanceof Error)
+  if (errors.length > 0) return errors
+  const text = formatMessage(message.args).trim()
+  if (text === '' || !STACK_MARKER.test(text)) return []
+  return [text]
+}
+
+/** Backward-compatible view for callers that only want `Error` instances. */
 export function reportableErrors(message: {
   readonly type: string
   readonly args: readonly unknown[]
 }): Error[] {
-  if (message.type !== 'error') return []
-  const errors = message.args.filter((argument): argument is Error => argument instanceof Error)
-  if (errors.length > 0) return errors
-  const text = message.args.map(argument => (typeof argument === 'string' ? argument : '')).join(' ').trim()
-  if (text === '' || !STACK_MARKER.test(text)) return []
-  return [new Error(text)]
+  return reportableFailures(message).filter((value): value is Error => value instanceof Error)
+}
+
+/**
+ * Expand a `%s`-style line the way the logger would.
+ *
+ * The exporter receives the raw arguments, not the formatted line, so a record
+ * logged as `logger.error('… failed: %s', stack)` arrives as `['… failed: %s',
+ * stack]`. Joining the arguments leaves the placeholder in the report, which
+ * reads as a formatting failure rather than a failure.
+ */
+function formatMessage(args: readonly unknown[]): string {
+  const [first, ...rest] = args
+  if (first === undefined) return ''
+  if (typeof first !== 'string') return args.map(argument => String(argument)).join(' ')
+  let index = 0
+  return first.replace(/%[sdifjoO%]/gu, (match) => {
+    if (match === '%%') return '%'
+    if (index >= rest.length) return match
+    return String(rest[index++])
+  })
 }
 
 /**
@@ -490,8 +551,8 @@ export function installSentryErrorReporting(ctx: Context): void {
     // errors only and leaves every other logger to the host.
     levels: { default: -1, [PLUGIN_LOGGER]: 0 },
     export(message: Message): void {
-      for (const error of reportableErrors(message)) {
-        capturePluginError(error, { source: 'logger' })
+      for (const failure of reportableFailures(message)) {
+        capturePluginError(failure, { source: 'logger' })
       }
     },
   }

@@ -34,3 +34,10 @@ native/target/
 # Local agent workspace (research notes, memory); not part of the package or docs
 .workbuddy/
 dist/
+
+# Internal working notes that must not be published: the integration brief names
+# the Sentry DSN, the project's back office and its quota arrangements, and the
+# audit report records paths that were shown to be reachable. Neither belongs in
+# a public repository, and a stray `git add -A` would publish them for good.
+/docs/sentry-integration.md
+/upstream-audit-report.md

@@ -23,6 +23,27 @@ public sealed class CrashReportingRedactionTests
         Assert.Equal(expected, CrashReporting.RedactLocalPaths(input));
     }
 
+    [Theory]
+    [InlineData(@"C:\Users\Alice Smith\AppData\Roaming\dsh-mobile\devices.json", "devices.json")]
+    [InlineData(@"C:\Users\Alice Smith\work\a b\thing.js", "thing.js")]
+    [InlineData("/home/Alice Smith/work/thing.js", "thing.js")]
+    public void ReducesAPathWhoseAccountNameContainsASpace(string input, string expected)
+    {
+        // The general scanner stops at whitespace, so without the home-directory
+        // rule the account name — the thing this has to remove — would survive.
+        Assert.Equal(expected, CrashReporting.RedactLocalPaths(input));
+    }
+
+    [Fact]
+    public void RemovesTheAccountNameFromAMessageThatQuotesAPath()
+    {
+        var message = @"Could not find a part of the path 'C:\Users\Alice Smith\x.json'.";
+
+        var scrubbed = CrashReporting.RedactLocalPaths(message);
+        Assert.DoesNotContain("Alice Smith", scrubbed);
+        Assert.Contains("x.json", scrubbed);
+    }
+
     [Fact]
     public void KeepsTheTextAroundAPath()
     {
@@ -77,5 +98,41 @@ public sealed class CrashReportingRedactionTests
         // commit, and the tag the release track uses carries no suffix.
         Assert.DoesNotContain("+", CrashReporting.ReleaseVersion);
         Assert.Matches(@"^\d+\.\d+\.\d+(-[a-z\d.]+)?$", CrashReporting.ReleaseVersion);
+    }
+
+    [Fact]
+    public void ScrubsBothTheExceptionAndTheThreadStack()
+    {
+        // An event with no managed stack still carries the current thread's, and
+        // those frames quote the same absolute paths.
+        var fileName = @"C:\Users\alice\src\thing.cs";
+        var frame = new SentryStackFrame { FileName = fileName, AbsolutePath = fileName };
+        var threadFrame = new SentryStackFrame { FileName = fileName, AbsolutePath = fileName };
+        var sentryException = new Sentry.Protocol.SentryException
+        {
+            Value = @"failed opening C:\Users\alice\src\thing.cs",
+            Stacktrace = new SentryStackTrace { Frames = new[] { frame } },
+        };
+        var evt = new SentryEvent
+        {
+            SentryThreads = new[]
+            {
+                new SentryThread { Stacktrace = new SentryStackTrace { Frames = new[] { threadFrame } } },
+            },
+            SentryExceptions = new[] { sentryException },
+        };
+
+        var scrubbed = CrashReporting.Scrub(evt, null);
+
+        Assert.NotNull(scrubbed);
+        Assert.Equal("thing.cs", frame.FileName);
+        Assert.Equal("thing.cs", threadFrame.FileName);
+        Assert.DoesNotContain("alice", sentryException.Value);
+        Assert.Null(scrubbed!.DebugImages);
+        // Assigning null to `User` stores a fresh empty one rather than null, so
+        // the fields are what have to be checked.
+        Assert.Null(scrubbed.User?.Id);
+        Assert.Null(scrubbed.User?.Email);
+        Assert.Null(scrubbed.ServerName);
     }
 }

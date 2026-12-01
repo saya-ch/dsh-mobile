@@ -191,7 +191,7 @@ internal static class CrashReporting
         }
     }
 
-    private static SentryEvent? Scrub(SentryEvent evt, SentryHint hint)
+    internal static SentryEvent? Scrub(SentryEvent evt, SentryHint hint)
     {
         ScrubRequest(evt.Request);
         evt.User = null!;
@@ -202,7 +202,9 @@ internal static class CrashReporting
         // machine, which contains the Windows account name — and `debug_file`,
         // the builder's PDB path baked into the PE header. Neither is removable
         // by dropping the .pdb from the package, and both are absolute paths.
-        evt.DebugImages?.Clear();
+        // The list is set to null rather than emptied so the payload has no
+        // `debug_meta` key at all instead of an empty object.
+        evt.DebugImages = null;
         ScrubExceptionPaths(evt);
         return evt;
     }
@@ -229,33 +231,55 @@ internal static class CrashReporting
         foreach (var exception in evt.SentryExceptions ?? (IEnumerable<Sentry.Protocol.SentryException>)Array.Empty<Sentry.Protocol.SentryException>())
         {
             if (exception.Value is { } value) exception.Value = RedactLocalPaths(value);
-            foreach (var frame in exception.Stacktrace?.Frames ?? (IList<SentryStackFrame>)Array.Empty<SentryStackFrame>())
-            {
-                if (frame.FileName is { } fileName) frame.FileName = RedactLocalPaths(fileName);
-                if (frame.AbsolutePath is { } absolute) frame.AbsolutePath = RedactLocalPaths(absolute);
-            }
+            ScrubFrames(exception.Stacktrace?.Frames);
+        }
+        // An event with no managed stack still carries the current thread's, and
+        // those frames are described the same way: `filename` and `abs_path`.
+        foreach (var thread in evt.SentryThreads ?? (IEnumerable<SentryThread>)Array.Empty<SentryThread>())
+            ScrubFrames(thread.Stacktrace?.Frames);
+    }
+
+    private static void ScrubFrames(IList<SentryStackFrame>? frames)
+    {
+        if (frames is null) return;
+        foreach (var frame in frames)
+        {
+            if (frame.FileName is { } fileName) frame.FileName = RedactLocalPaths(fileName);
+            if (frame.AbsolutePath is { } absolute) frame.AbsolutePath = RedactLocalPaths(absolute);
         }
     }
 
     /// <summary>Reduce a local path to its file name.</summary>
+    /// <remarks>
+    /// The home-directory rule runs first and allows spaces: a Windows account
+    /// name may contain one, and the general scanner below stops at whitespace,
+    /// so `C:\Users\Alice Smith\…` would otherwise keep `Alice Smith\…` — the
+    /// account name is exactly what this has to remove.
+    /// </remarks>
     internal static string RedactLocalPaths(string value)
     {
-        var result = new System.Text.StringBuilder(value.Length);
+        var home = HomeDirectoryPath.Replace(value, match => Path.GetFileName(match.Value.TrimEnd('\\', '/')));
+        var result = new System.Text.StringBuilder(home.Length);
         var index = 0;
-        while (index < value.Length)
+        while (index < home.Length)
         {
-            var start = FindPathStart(value, index);
+            var start = FindPathStart(home, index);
             if (start < 0) break;
             var end = start;
-            while (end < value.Length && !char.IsWhiteSpace(value[end]) && value[end] is not '"' and not '\'')
+            while (end < home.Length && !char.IsWhiteSpace(home[end]) && home[end] is not '"' and not '\'')
                 end++;
-            result.Append(value, index, start - index);
-            result.Append(Path.GetFileName(value[start..end]));
+            result.Append(home, index, start - index);
+            result.Append(Path.GetFileName(home[start..end]));
             index = end;
         }
-        result.Append(value, index, value.Length - index);
+        result.Append(home, index, home.Length - index);
         return result.ToString();
     }
+
+    /// <summary>A path under a home directory, where the account name may contain spaces.</summary>
+    private static readonly System.Text.RegularExpressions.Regex HomeDirectoryPath = new(
+        @"(?:[A-Za-z]:[\\/]Users[\\/]|/home/|/Users/|/root/)[^\r\n'""()\[\]]*",
+        System.Text.RegularExpressions.RegexOptions.Compiled);
 
     /// <summary>The start of a Windows or UNC path inside the text, or -1.</summary>
     private static int FindPathStart(string value, int from)

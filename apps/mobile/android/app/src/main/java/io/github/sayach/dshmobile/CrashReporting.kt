@@ -5,7 +5,6 @@ import android.content.Context
 import android.util.Log
 import io.sentry.SentryOptions
 import io.sentry.android.core.SentryAndroid
-import io.sentry.protocol.Device
 
 /**
  * Anonymous crash reporting for the App.
@@ -41,18 +40,6 @@ internal object CrashReporting {
     private const val ENABLED_KEY = "enabled"
     private const val TAG = "CrashReporting"
 
-    /**
-     * Breadcrumb categories that only name what happened.
-     *
-     * Anything else — navigation, system events, network changes, exceptions —
-     * carries a URL, a title or the failure's own text, which is the material
-     * this client must not send.
-     */
-    private val KEPT_BREADCRUMB_CATEGORIES = setOf(
-        "app.lifecycle",
-        "app.component",
-    )
-
     /** Whether anonymous crash reporting is on. On by default, as before the switch existed. */
     internal fun isEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getBoolean(ENABLED_KEY, true)
@@ -75,6 +62,10 @@ internal object CrashReporting {
             SentryAndroid.init(application) { options ->
                 options.dsn = DSN
                 options.environment = ENVIRONMENT
+                // The same shape the plugin and the Windows client use, so one
+                // release reads as one line in the project rather than the
+                // SDK's own `package@name+code` form.
+                options.release = "dsh-mobile-android@${BuildConfig.VERSION_NAME}"
                 // No performance sampling. A trace is not an error stack, and
                 // the promise made to users is that only a failure is reported;
                 // leaving a rate above zero would let the SDK sample Activity
@@ -110,17 +101,15 @@ internal object CrashReporting {
                 // Session health is aggregate usage rather than an error stack;
                 // the integration brief limits reporting to errors.
                 options.isEnableAutoSessionTracking = false
-                options.setBeforeBreadcrumb { breadcrumb, _ ->
-                    // A breadcrumb's data is a view id, a URL or the user's own
-                    // text; none of it can be reviewed before it leaves the
-                    // device, so anything carrying a payload is dropped. The
-                    // message is free text too — an `exception` breadcrumb
-                    // carries the failure's own text — so only the lifecycle and
-                    // component breadcrumbs that name what happened survive.
-                    val category = breadcrumb.category ?: ""
-                    if (!breadcrumb.data.isNullOrEmpty()) return@setBeforeBreadcrumb null
-                    if (category !in KEPT_BREADCRUMB_CATEGORIES) return@setBeforeBreadcrumb null
-                    breadcrumb
+                options.setBeforeBreadcrumb { _, _ ->
+                    // Every breadcrumb this SDK produces carries something this
+                    // client must not send: an Activity name, an orientation, a
+                    // system event payload. The one category that names only what
+                    // happened (`app.lifecycle`) still carries its state in the
+                    // `data` bag, so a category whitelist would have kept nothing
+                    // while looking like it kept something. The trail is dropped
+                    // outright, which is what "only an error's stack" means.
+                    null
                 }
                 options.setBeforeSend { event, _ ->
                     // The SDK attaches a persistent anonymous installation id to
@@ -129,15 +118,32 @@ internal object CrashReporting {
                     // would link every failure this device ever had.
                     event.user = null
                     // The device block carries the same installation id, plus the
-                    // model, chipset, screen and locale. Replacing it with an
-                    // empty one is the only way to drop it: the SDK exposes a
-                    // setter that rejects null and no remove.
-                    event.contexts.setDevice(Device())
+                    // model, chipset, screen and locale. `remove` is used rather
+                    // than an empty `Device` so the payload has no `device` key
+                    // at all instead of an empty object.
+                    event.contexts.remove("device")
+                    // An ANR event is built from a thread dump, and every native
+                    // frame carries the mapped file's absolute path — the APK and
+                    // the loaded libraries under `/data/app/~~<install-id>==`.
+                    // The Windows client drops the same field for the same reason.
+                    event.debugMeta = null
                     event.request?.let { request ->
                         request.data = null
                         request.cookies = null
                         request.headers = null
                     }
+                    // An IO failure quotes the whole path, and that path carries
+                    // the account name of the device's owner. The plugin and the
+                    // Windows client reduce one to its file name; this one does
+                    // the same so the three agree on what may leave.
+                    event.exceptions?.forEach { exception ->
+                        exception.value?.let { exception.value = redactLocalPaths(it) }
+                    }
+                    // Device fingerprints the SDK adds regardless of
+                    // `setCollectAdditionalContext`: the kernel build string and
+                    // the installer that shipped the App.
+                    event.contexts.operatingSystem?.kernelVersion = null
+                    event.tags?.remove("installerStore")
                     event
                 }
             }
@@ -148,4 +154,19 @@ internal object CrashReporting {
             Log.e(TAG, "crash reporting could not start; the App continues without it", error)
         }
     }
+
+    /**
+     * Reduce every local path in a piece of text to its file name.
+     *
+     * An IO failure quotes the whole path. On Android that is usually a path
+     * under the app's own sandbox, which names no person — but a user-selected
+     * file or a shared location can carry the account name, and the other two
+     * clients strip it, so this one does too.
+     */
+    internal fun redactLocalPaths(value: String): String =
+        LOCAL_PATH.replace(value) { match -> match.value.substringAfterLast('/').substringAfterLast('\\') }
+
+    /** A Windows drive path, a UNC path, or a path under a home directory. */
+    private val LOCAL_PATH =
+        Regex("""(?:[A-Za-z]:[\\/]|\\\\|/(?:home|Users|root|data|storage|sdcard)/)[^\s'"()\[\]]*""")
 }

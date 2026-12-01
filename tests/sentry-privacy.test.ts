@@ -1,4 +1,5 @@
 import { createServer } from 'node:http'
+import { hostname } from 'node:os'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import {
   buildEnvelope,
@@ -8,6 +9,7 @@ import {
   redactUrl,
   redactUrlsInText,
   reportableErrors,
+  reportableFailures,
   scrubIdentity,
   scrubRequest,
   scrubStackPaths,
@@ -107,6 +109,14 @@ describe('local path redaction', () => {
   it('reduces a file URL to its file name', () => {
     expect(redactLocalPaths('file:///C:/Users/alice/work/plugin.js'))
       .toBe('plugin.js')
+  })
+
+  it('reduces a path whose account name contains a space', () => {
+    // The general rules stop at whitespace, so the home-directory rule has to
+    // run first; otherwise the account name is exactly what survives.
+    expect(redactLocalPaths(String.raw`C:\Users\Alice Smith\work\thing.js`)).toBe('thing.js')
+    expect(redactLocalPaths('/home/Alice Smith/work/thing.js')).toBe('thing.js')
+    expect(redactLocalPaths(String.raw`C:\Users\Alice Smith\x.json`)).not.toContain('Alice Smith')
   })
 
   it('reduces a UNC path to its file name', () => {
@@ -281,5 +291,59 @@ describe('delivery', () => {
     expect(body).not.toContain('alice')
     expect(body).not.toContain('secret')
     expect(body).toContain('thing.ts')
+
+    // The whole payload, not just the message: no local path, no machine name
+    // and no field the reporter never sets.
+    expect(body).not.toMatch(/[A-Za-z]:[\\/]|\/(?:home|Users|root)\//u)
+    expect(body).not.toContain(hostname())
+    for (const absent of ['debug_meta', 'modules', 'extra', 'tags']) {
+      expect(event).not.toHaveProperty(absent)
+    }
+    // The plugin assembles the event itself, so the sdk field names this
+    // package rather than a client library.
+    expect(event.sdk).toEqual({ name: 'dsh-mobile', version: expect.any(String) })
+  })
+})
+
+describe('text failures logged through the logger', () => {
+  const stack = [
+    'Error: boom',
+    '    at inner (C:\\Users\\alice\\src\\inner.js:10:5)',
+    '    at node:internal/process/task_queues:95:5',
+  ].join('\n')
+
+  it('expands the placeholder the logger was given', () => {
+    // The exporter receives the raw arguments, so the message still contains
+    // `%s` unless it is expanded here; the report would read like a formatting
+    // failure instead of a failure.
+    const failures = reportableFailures({ type: 'error', args: ['managed LAN setup failed: %s', stack] })
+    expect(failures).toHaveLength(1)
+    expect(String(failures[0])).not.toContain('%s')
+    expect(String(failures[0])).toContain('managed LAN setup failed:')
+    expect(String(failures[0])).toContain('at inner')
+  })
+
+  it('leaves a placeholder alone when there is no argument for it', () => {
+    const failures = reportableFailures({ type: 'error', args: ['failed: %s at x.js:1:1\n    at y (z.js:2:2)'] })
+    expect(failures).toHaveLength(1)
+  })
+
+  it('still reports an Error argument as itself', () => {
+    const failure = new Error('boom')
+    expect(reportableFailures({ type: 'error', args: [failure] })).toEqual([failure])
+  })
+})
+
+describe('frames from Node internals', () => {
+  it('does not mark a node: frame as application code', () => {
+    // Sentry picks the frame that names the issue from `in_app`; marking every
+    // frame as in-app points each report at node:internal.
+    const frames = parseStack([
+      'Error: boom',
+      '    at mine (C:\\Users\\alice\\src\\mine.js:1:1)',
+      '    at processTicksAndRejections (node:internal/process/task_queues:95:5)',
+    ].join('\n'))
+    expect(frames.find(frame => frame.filename === 'mine.js')?.in_app).toBe(true)
+    expect(frames.find(frame => frame.filename === 'node:internal/process/task_queues')?.in_app).toBe(false)
   })
 })
