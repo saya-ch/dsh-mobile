@@ -1602,6 +1602,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const cpolarSetup = element('section', 'dsh-mobile-control__cpolar-setup'); cpolarSetup.hidden = true
   const cpolarSetupTitle = element('h3', 'dsh-mobile-control__section-title'); cpolarSetupTitle.textContent = t('prepareCpolar')
   const cpolarComponentStatus = element('p', 'dsh-mobile-control__component-status'); cpolarComponentStatus.textContent = t('checkingComponent')
+  const cpolarInstallProgress = element('progress', 'dsh-mobile-control__progress'); cpolarInstallProgress.hidden = true
   const cpolarInstall = element('button', 'dsh-mobile-control__primary'); cpolarInstall.type = 'button'; cpolarInstall.textContent = t('installOfficial'); cpolarInstall.hidden = true
   const cpolarAccount = element('div', 'dsh-mobile-control__cpolar-account'); cpolarAccount.hidden = true
   const cpolarAccountText = element('p', 'dsh-mobile-control__component-note'); cpolarAccountText.textContent = t('cpolarAccountNote')
@@ -1622,7 +1623,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const cpolarTerms = element('a', 'dsh-mobile-control__text-link'); cpolarTerms.href = 'https://www.cpolar.com/tos'; cpolarTerms.target = '_blank'; cpolarTerms.rel = 'noopener noreferrer'; cpolarTerms.textContent = t('terms')
   const cpolarPurge = element('button', 'dsh-mobile-control__danger'); cpolarPurge.type = 'button'; cpolarPurge.textContent = t('purgeCpolar')
   cpolarDetailsBody.append(cpolarDetailsText, cpolarStorage, cpolarOfficial, cpolarTerms, cpolarPurge); cpolarDetails.append(cpolarDetailsSummary, cpolarDetailsBody)
-  cpolarSetup.append(cpolarSetupTitle, cpolarComponentStatus, cpolarAccount)
+  cpolarSetup.append(cpolarSetupTitle, cpolarComponentStatus, cpolarInstallProgress, cpolarAccount)
   // Share the managed-component setup layout: a quick tunnel has no account
   // section, so only the install action, the temporary-address warning, and the
   // component source/cleanup disclosure remain.
@@ -1836,6 +1837,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const frpStep3Title = element('strong'); frpStep3Title.textContent = t('frpStep3Title')
   const frpStep3Text = element('p'); frpStep3Text.textContent = t('frpStep3Text')
   const frpComponentStatus = element('p', 'dsh-mobile-control__component-status'); frpComponentStatus.textContent = t('checkingComponent')
+  const frpInstallProgress = element('progress', 'dsh-mobile-control__progress'); frpInstallProgress.hidden = true
   const frpInstall = element('button', 'dsh-mobile-control__primary dsh-mobile-control__frp-action'); frpInstall.type = 'button'; frpInstall.textContent = t('installFrpc')
   frpStep3.append(frpStep3Title, frpStep3Text, frpComponentStatus, frpInstall)
   const frpStep4 = element('section', 'dsh-mobile-control__frp-step')
@@ -1870,7 +1872,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   frpVpsGroup.append(frpVpsSummary, frpStep2)
   const frpComponentGroup = element('details', 'dsh-mobile-control__frp-group')
   const frpComponentSummary = element('summary'); frpComponentSummary.textContent = t('frpStep3Title')
-  frpComponentGroup.append(frpComponentSummary, frpStep3)
+  frpComponentGroup.append(frpComponentSummary, frpStep3, frpInstallProgress)
   const frpVerifyGroup = element('details', 'dsh-mobile-control__frp-group'); frpVerifyGroup.open = true
   const frpVerifySummary = element('summary'); frpVerifySummary.textContent = t('frpStep4Title')
   frpVerifyGroup.append(frpVerifySummary, frpStep4)
@@ -3368,9 +3370,10 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     irohInstall.disabled = true
     irohInstall.textContent = t('installingIroh')
     irohInstall.setAttribute('aria-busy', 'true')
-    irohInstallProgress.hidden = false
     irohComponentStatus.textContent = t('installingIroh')
     remoteStatus.textContent = t('installingIroh')
+    // Ten minutes of budget: an indeterminate bar was the only feedback before.
+    const stopFollowing = followComponentInstall('iroh', irohInstallProgress)
     void controlRequestJson('/api/mobile-access/remote/iroh/component/install', { method: 'POST', body: JSON.stringify({ confirm: true }) }, LONG_CONTROL_REQUEST_TIMEOUT_MS)
       .then(renderRemote, error => {
         remoteFailureText = remoteFailureTextFor(error, 'installFailed')
@@ -3379,7 +3382,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
         // sits far above this section.
         irohComponentStatus.textContent = remoteFailureText
       })
-      .finally(() => { remoteProviderBusy = false; irohVerifying = false; loadRemote() })
+      .finally(() => { stopFollowing(); remoteProviderBusy = false; irohVerifying = false; loadRemote() })
   })
   irohPurge.addEventListener('click', () => {
     if (remoteProviderBusy) return
@@ -3671,9 +3674,10 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     cpolarInstall.disabled = true
     cpolarInstall.textContent = t('downloading')
     remoteStatus.textContent = t('installingCpolar')
+    const stopFollowing = followComponentInstall('cpolar', cpolarInstallProgress)
     void controlRequestJson('/api/mobile-access/remote/cpolar/component/install', { method: 'POST', body: JSON.stringify({ confirm: true }) }, LONG_CONTROL_REQUEST_TIMEOUT_MS)
       .then(renderRemote, error => { remoteFailureText = remoteFailureTextFor(error, 'installFailed'); remoteStatus.textContent = remoteFailureText })
-      .finally(() => { remoteProviderBusy = false; loadRemote() })
+      .finally(() => { stopFollowing(); remoteProviderBusy = false; loadRemote() })
   })
   cpolarConfigure.addEventListener('click', () => {
     if (remoteProviderBusy) return
@@ -4144,9 +4148,10 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     frpInstall.disabled = true
     frpInstall.textContent = t('downloading')
     remoteStatus.textContent = t('installingFrp')
+    const stopFollowing = followComponentInstall('frp', frpInstallProgress)
     void controlRequestJson('/api/mobile-access/remote/frp/component/install', { method: 'POST', body: JSON.stringify({ confirm: true }) }, LONG_CONTROL_REQUEST_TIMEOUT_MS)
       .then(renderRemote, error => { remoteFailureText = remoteFailureTextFor(error, 'installFailed'); remoteStatus.textContent = remoteFailureText })
-      .finally(() => { remoteProviderBusy = false; loadRemote() })
+      .finally(() => { stopFollowing(); remoteProviderBusy = false; loadRemote() })
   })
   frpConfigure.addEventListener('click', () => {
     if (remoteProviderBusy || !frpInstalled) return
