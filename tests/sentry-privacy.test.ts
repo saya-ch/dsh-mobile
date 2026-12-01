@@ -109,6 +109,11 @@ describe('local path redaction', () => {
       .toBe('plugin.js')
   })
 
+  it('reduces a UNC path to its file name', () => {
+    // A UNC path names a machine and a share, not just a directory.
+    expect(redactLocalPaths(String.raw`\\filehost\team\builds\thing.dll`)).toBe('thing.dll')
+  })
+
   it('leaves a path with no directory alone', () => {
     expect(redactLocalPaths('index.mjs')).toBe('index.mjs')
   })

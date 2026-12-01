@@ -133,6 +133,8 @@ export function redactLocalPaths(value: string): string {
     // its Windows form would otherwise be caught by the drive rule and leave the
     // `file://` prefix behind.
     .replace(/file:\/\/\/[^\s'"()[\]]*/gu, match => basename(match))
+    // A UNC path: `\\server\share\…`, which names a machine and a share.
+    .replace(/\\\\[^\s'"()[\]]*/gu, match => basename(match))
     // A Windows path: `C:\Users\<name>\…` or `C:/Users/<name>/…`.
     .replace(/[A-Za-z]:[\\/](?:[^\\/:*?"<>|\s]+[\\/])*[^\\/:*?"<>|\s]*/gu, match => basename(match))
     // A POSIX path: `/home/<name>/…`, `/Users/<name>/…`, `/root/…`.

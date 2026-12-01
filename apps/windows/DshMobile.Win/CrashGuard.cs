@@ -90,8 +90,9 @@ internal static class CrashGuard
             // Logging itself failed; reporting and the dialog still help.
         }
         // Every unhandled path funnels through this class, so the reporter is
-        // attached here rather than beside each handler.
-        CrashReporting.Capture(error);
+        // attached here rather than beside each handler. `fatal` keeps a terminal
+        // failure from being recorded as a handled exception.
+        CrashReporting.Capture(error, fatal: isFatal);
         if (isFatal) CrashReporting.Flush();
     }
 }

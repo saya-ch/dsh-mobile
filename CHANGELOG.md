@@ -46,9 +46,12 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
   fatal path waits for delivery — the dispatcher path keeps running, so blocking there would freeze
   the window before its dialog appeared. Request bodies, cookies, headers, query strings and URL
   fragments, the machine name, identity, the device block and the local paths inside a stack are
-  removed before sending, no failed request is captured, and no performance trace is sampled. Turn
-  it off with `"CrashReportingEnabled": false` in `data/settings.json`, or
-  `DSH_MOBILE_SENTRY_DISABLE=1`.
+  removed before sending, no failed request is captured, and no performance trace is sampled. The
+  debug images are cleared too: their `code_file` is the DLL's path on the user's own machine and
+  their `debug_file` is the builder's PDB path baked into the executable, and neither disappears
+  when the package ships without symbols. The breadcrumb trail is dropped rather than filtered,
+  since a breadcrumb is context rather than an error. Turn it off with
+  `"CrashReportingEnabled": false` in `data/settings.json`, or `DSH_MOBILE_SENTRY_DISABLE=1`.
 
 ## 0.9.5 - 2026-12-01
 

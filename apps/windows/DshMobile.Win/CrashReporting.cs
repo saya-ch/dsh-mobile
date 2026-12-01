@@ -47,12 +47,6 @@ internal static class CrashReporting
     /// <summary>Report source tag; the other two clients send <c>plugin</c> and <c>android</c>.</summary>
     private const string EnvironmentName = "windows";
 
-    /// <summary>Breadcrumb categories whose payload is a URL or free log text.</summary>
-    private static readonly HashSet<string> ScrubbedBreadcrumbCategories =
-    [
-        "http", "fetch", "xhr", "console", "sentry.event",
-    ];
-
     /// <summary>Span data keys that describe a request rather than the operation.</summary>
     /// <remarks>
     /// Matched by prefix, because a header attribute is named
@@ -62,7 +56,8 @@ internal static class CrashReporting
     private static readonly string[] ScrubbedSpanKeyPrefixes =
     [
         "url", "http.url", "http.target", "http.query", "http.fragment",
-        "http.request.header", "http.response.header", "db.statement",
+        "http.request.header", "http.response.header", "http.request.body", "http.response.body",
+        "db.statement",
     ];
 
     /// <summary>Marker written over a removed span attribute.</summary>
@@ -74,13 +69,20 @@ internal static class CrashReporting
     /// <remarks>
     /// The assembly version is pinned at <c>0.1.0.0</c> for every build of this
     /// track, so it cannot tell one release from another. The informational
-    /// version carries the version the project file declares.
+    /// version carries the version the project file declares, with a build
+    /// suffix; the suffix is dropped so one release stays one release in Sentry
+    /// instead of splitting per commit.
     /// </remarks>
-    internal static string ReleaseVersion =>
-        typeof(CrashReporting).Assembly
-            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
-        ?? typeof(CrashReporting).Assembly.GetName().Version?.ToString()
-        ?? "unknown";
+    internal static string ReleaseVersion
+    {
+        get
+        {
+            var informational = typeof(CrashReporting).Assembly
+                .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+            if (!string.IsNullOrWhiteSpace(informational)) return informational.Split('+')[0];
+            return typeof(CrashReporting).Assembly.GetName().Version?.ToString() ?? "unknown";
+        }
+    }
 
     /// <summary>
     /// An explicit process-level opt-out, for CI and for a temporary switch that
@@ -153,11 +155,16 @@ internal static class CrashReporting
     }
 
     /// <summary>Report one error. Never throws and never blocks the caller.</summary>
-    internal static void Capture(Exception error)
+    /// <param name="error">The failure to report.</param>
+    /// <param name="fatal">
+    /// Whether the process ends after this. An unhandled failure must not be
+    /// recorded as handled, or Sentry reports a crash as a caught exception.
+    /// </param>
+    internal static void Capture(Exception error, bool fatal = false)
     {
         try
         {
-            _ = SentrySdk.CaptureException(error);
+            _ = SentrySdk.CaptureException(error, handled: false, terminal: fatal);
         }
         catch
         {
@@ -191,6 +198,11 @@ internal static class CrashReporting
         // The default server name is the Windows machine name.
         evt.ServerName = null!;
         ScrubContexts(evt.Contexts);
+        // The debug images carry `code_file` — the DLL's path on the user's own
+        // machine, which contains the Windows account name — and `debug_file`,
+        // the builder's PDB path baked into the PE header. Neither is removable
+        // by dropping the .pdb from the package, and both are absolute paths.
+        evt.DebugImages?.Clear();
         ScrubExceptionPaths(evt);
         return evt;
     }
@@ -250,16 +262,16 @@ internal static class CrashReporting
     {
         for (var index = from; index < value.Length; index++)
         {
-            if (!char.IsLetter(value[index])) continue;
-            // `C:\…` or `C:/…`
-            if (index + 2 < value.Length
-                && (value[index + 1] is ':' or '|')
-                && (value[index + 2] is '\\' or '/')
-                && (index == 0 || !char.IsLetterOrDigit(value[index - 1])))
-                return index;
+            // A path starts at a boundary; otherwise the tail of an identifier
+            // that happens to contain `C:\` would be treated as one.
+            if (index > 0 && char.IsLetterOrDigit(value[index - 1])) continue;
             // `\\server\share\…`
-            if (value[index] is '\\' && index + 1 < value.Length && value[index + 1] is '\\'
-                && (index == 0 || !char.IsLetterOrDigit(value[index - 1])))
+            if (value[index] is '\\' && index + 1 < value.Length && value[index + 1] is '\\')
+                return index;
+            // `C:\…` or `C:/…`
+            if (char.IsLetter(value[index]) && index + 2 < value.Length
+                && value[index + 1] is ':' or '|'
+                && value[index + 2] is '\\' or '/')
                 return index;
         }
         return -1;
@@ -272,21 +284,23 @@ internal static class CrashReporting
     /// <c>SendDefaultPii</c> only stops the SDK from collecting these; a value
     /// set explicitly on the scope still arrives. This client never sets one,
     /// and the removal keeps a future call from shipping the Windows account
-    /// name or a device name. The event's <c>Extra</c> bag is read-only on this
-    /// type; nothing in this client writes to it.
+    /// name or a device name. Nothing in this client writes to the event's
+    /// <c>Extra</c> bag, and the default integrations that would have are off.
     /// </remarks>
     private static void ScrubContexts(SentryContexts contexts) => contexts.Remove("device");
 
-    private static Breadcrumb? ScrubBreadcrumb(Breadcrumb crumb, SentryHint hint)
-    {
-        if (ScrubbedBreadcrumbCategories.Contains(crumb.Category ?? string.Empty)) return null;
-        if (crumb.Data is null || crumb.Data.Count == 0) return crumb;
-        // Both `Data` and `Timestamp` are read-only on this type, so a
-        // breadcrumb that carries a payload cannot be rebuilt without one. Drop
-        // it instead of sending values whose contents this client cannot judge:
-        // they are paths, tokens or the user's own text.
-        return null;
-    }
+    /// <summary>
+    /// Drop the breadcrumb trail.
+    /// </summary>
+    /// <remarks>
+    /// A breadcrumb is context: a navigation, a click, a URL. None of it is an
+    /// error's stack, and this client never adds one of its own, so the trail
+    /// would only ever hold what an SDK integration collected on its behalf.
+    /// Its `Data` and `Message` are both read-only, so a payload cannot be
+    /// removed in place and a rebuilt breadcrumb would invent a timestamp;
+    /// dropping the trail is both the strictest choice and the simplest.
+    /// </remarks>
+    private static Breadcrumb? ScrubBreadcrumb(Breadcrumb crumb, SentryHint hint) => null;
 
     private static void ScrubRequest(SentryRequest? request)
     {

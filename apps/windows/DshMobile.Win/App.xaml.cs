@@ -15,8 +15,16 @@ public partial class App : Application
     /// </summary>
     internal static bool MotionEnabled { get; private set; } = true;
 
-    /// <summary>Where the crash dialog tells the user to look.</summary>
-    private static string LogPath => CrashGuard.DefaultLogPath(AppContext.BaseDirectory);
+    /// <summary>
+    /// Where the crash dialog tells the user to look.
+    /// </summary>
+    /// <remarks>
+    /// Resolved from the data root rather than the program directory: when the
+    /// program directory is not writable the data root falls back to
+    /// `%LOCALAPPDATA%`, and a path under the program directory would then point
+    /// at a file nothing writes to — the same file the main window logs to.
+    /// </remarks>
+    private static string LogPath => System.IO.Path.Combine(AppDataPaths.DataRoot, "client.log");
 
     protected override void OnStartup(StartupEventArgs e)
     {
