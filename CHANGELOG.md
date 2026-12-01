@@ -6,6 +6,16 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
+- **An update that installs the wrong version says which one it got.** The version read-back
+  mismatch reported a bare `plugin_update_failed` — the exact symptom the update issue was filed
+  for. It now names the version the profile reports and the one that was installed. A failure to
+  stop the update's process tree no longer discards the pnpm output collected before it.
+- **A long failure detail keeps the part that identifies it.** The detail was truncated from the
+  head to a fixed length, but PowerShell puts its error id on the last line — the one part that
+  survives localisation. A shortened detail now keeps both ends.
+- **Both READMEs state the App version they link to.** They pointed at `android-v0.8.6` and then
+  said, in prose, that the app was on 0.8.5.
+
 - **The App points at the panel label that exists.** The pairing hint for an untrusted phone
   network told users to add it under "source networks" in all eight languages, while the panel
   renamed those to "trusted networks" — so at the exact moment the hint matters, it sent people to

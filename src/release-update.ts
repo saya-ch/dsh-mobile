@@ -499,7 +499,13 @@ async function runPnpmUpdate(profileDirectory: string, version: string, runtime:
   }
   let terminationError: unknown
   try { await managed.terminateTree() } catch (error) { terminationError = error }
-  if (terminationError !== undefined) throw updateFailure(terminationError)
+  if (terminationError !== undefined) {
+    // The transfer was already failing; do not lose what pnpm said about it.
+    const reached = diagnostics.trim()
+    throw updateFailure(reached === ''
+      ? terminationError
+      : new AggregateError([terminationError, new Error(reached)], 'plugin update failed and its tree could not be stopped'))
+  }
   const stopped = await completion
   if (stopped.kind === 'error') throw updateFailure(stopped.error)
   // Whatever pnpm managed to say before the deadline is the only evidence of
@@ -617,7 +623,13 @@ export class PluginReleaseManager {
       await this.runner(profileDirectory, status.latestVersion)
       this.phase = 'verifying'
       const installed = await this.installedVersionReader(profileDirectory)
-      if (installed !== status.latestVersion) throw new Error('plugin_update_failed')
+      // Say what was expected and what is there: a bare code is exactly what made
+      // this failure useless to the person who saw it.
+      if (installed !== status.latestVersion) {
+        throw new Error(
+          `plugin_update_failed: the profile reports ${installed ?? 'no version'} after installing ${status.latestVersion}`,
+        )
+      }
       this.cache = undefined
       return Object.freeze({ installedVersion: installed, restartRequired: true })
     } finally {

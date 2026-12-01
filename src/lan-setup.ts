@@ -41,6 +41,8 @@ function assertManagedPort(port: number, name: string): void {
 
 /** Longest failure detail carried in the thrown message. */
 const MAX_FAILURE_DETAIL_CHARS = 512
+/** How much of the end to keep, where PowerShell puts its error id. */
+const TAIL_DETAIL_CHARS = 200
 
 /**
  * Strip the elevated invocation and filesystem locations from PowerShell text.
@@ -69,7 +71,13 @@ export function powerShellFailureDetail(error: unknown, innerError = ''): string
   const stderr = innerError.trim() === '' && 'stderr' in error && typeof error.stderr === 'string'
     ? error.stderr
     : innerError
-  const detail = redactPowerShellDetail(stderr).trim().replace(/\s+/gu, ' ').slice(0, MAX_FAILURE_DETAIL_CHARS)
+  const cleaned = redactPowerShellDetail(stderr).trim().replace(/\s+/gu, ' ')
+  // PowerShell puts its error id on the last line, and that id is the part that
+  // survives localisation. Trimming only the head would cut it off on a long
+  // launcher line, so keep both ends when the text has to be shortened.
+  const detail = cleaned.length <= MAX_FAILURE_DETAIL_CHARS
+    ? cleaned
+    : `${cleaned.slice(0, MAX_FAILURE_DETAIL_CHARS - TAIL_DETAIL_CHARS - 1)}…${cleaned.slice(-TAIL_DETAIL_CHARS)}`
   return `${code}${detail === '' ? '' : `: ${detail}`}`
 }
 
