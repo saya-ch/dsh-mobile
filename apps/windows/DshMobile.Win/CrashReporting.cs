@@ -191,7 +191,7 @@ internal static class CrashReporting
         }
     }
 
-    internal static SentryEvent? Scrub(SentryEvent evt, SentryHint hint)
+    internal static SentryEvent? Scrub(SentryEvent evt, SentryHint? hint)
     {
         ScrubRequest(evt.Request);
         evt.User = null!;
