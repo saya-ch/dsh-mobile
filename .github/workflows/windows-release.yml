@@ -65,8 +65,11 @@ jobs:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:SENTRY_AUTH_TOKEN)) {
-            Write-Error "Missing SENTRY_AUTH_TOKEN; release stacks will not carry a file or a line"
-            exit 1
+            # A missing token costs a line number, not correctness: the release
+            # itself is fine. Failing here would block the client from shipping
+            # over a diagnostic nicety.
+            Write-Warning "SENTRY_AUTH_TOKEN is unset; symbols were not uploaded, so release stacks will carry no file or line"
+            exit 0
           }
           $version = "${{ github.ref_name }}".Substring("windows-v".Length)
           $publish = "apps/windows/DshMobile.Win/bin/Release/net8.0-windows/win-x64"

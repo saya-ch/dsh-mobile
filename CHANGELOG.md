@@ -4,7 +4,32 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ## Unreleased
 
-### Android
+### Tests
+
+- The gateway, FRP and Funnel fixtures no longer assume a host that can broadcast from loopback, bind
+  `127.0.0.2`, or spell the temporary directory one particular way, so the baseline runs on macOS too.
+  Contributed by @chintoleung in [#476](https://github.com/saya-ch/dsh-mobile/pull/476); the assertions
+  keep their strength, including the pinned CA and the exact `ERR_TLS_CERT_ALTNAME_INVALID` check.
+
+### Windows client
+
+- Japanese wording pass, contributed by @tonbiattack in [#477](https://github.com/saya-ch/dsh-mobile/pull/477):
+  the clearing actions now say `消去` instead of `クリア`, matching the App, and the "connect once first"
+  dialog states the state before the reason.
+- **Anonymous crash reporting.** The client reports an error's stack to the same Sentry project,
+  tagged `environment: windows`. `CrashGuard` remains the single exit for unhandled failures, its
+  own AppDomain and task handlers are disabled so a failure is not reported twice, and only the
+  fatal path waits for delivery — the dispatcher path keeps running, so blocking there would freeze
+  the window before its dialog appeared. Request bodies, cookies, headers, query strings and URL
+  fragments, the machine name, identity, the device block and the local paths inside a stack are
+  removed before sending, no failed request is captured, and no performance trace is sampled. The
+  debug images are cleared too: their `code_file` is the DLL's path on the user's own machine and
+  their `debug_file` is the builder's PDB path baked into the executable, and neither disappears
+  when the package ships without symbols. The breadcrumb trail is dropped rather than filtered,
+  since a breadcrumb is context rather than an error. Turn it off with
+  `"CrashReportingEnabled": false` in `data/settings.json`, or `DSH_MOBILE_SENTRY_DISABLE=1`.
+
+## Android 0.8.6 - 2026-12-01
 
 - In-app updates survive the trip to the permission screen. The pending update is written to
   `savedInstanceState`, so an activity reclaimed while the user is in Settings no longer loses it,
@@ -32,31 +57,6 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
   `Application.onCreate` with no DSN and crashes the process on every launch. Reporting can be turned
   off through `CrashReporting.setEnabled`; there is no settings entry yet, and a failed start is
   logged instead of failing silently.
-
-### Tests
-
-- The gateway, FRP and Funnel fixtures no longer assume a host that can broadcast from loopback, bind
-  `127.0.0.2`, or spell the temporary directory one particular way, so the baseline runs on macOS too.
-  Contributed by @chintoleung in [#476](https://github.com/saya-ch/dsh-mobile/pull/476); the assertions
-  keep their strength, including the pinned CA and the exact `ERR_TLS_CERT_ALTNAME_INVALID` check.
-
-### Windows client
-
-- Japanese wording pass, contributed by @tonbiattack in [#477](https://github.com/saya-ch/dsh-mobile/pull/477):
-  the clearing actions now say `消去` instead of `クリア`, matching the App, and the "connect once first"
-  dialog states the state before the reason.
-- **Anonymous crash reporting.** The client reports an error's stack to the same Sentry project,
-  tagged `environment: windows`. `CrashGuard` remains the single exit for unhandled failures, its
-  own AppDomain and task handlers are disabled so a failure is not reported twice, and only the
-  fatal path waits for delivery — the dispatcher path keeps running, so blocking there would freeze
-  the window before its dialog appeared. Request bodies, cookies, headers, query strings and URL
-  fragments, the machine name, identity, the device block and the local paths inside a stack are
-  removed before sending, no failed request is captured, and no performance trace is sampled. The
-  debug images are cleared too: their `code_file` is the DLL's path on the user's own machine and
-  their `debug_file` is the builder's PDB path baked into the executable, and neither disappears
-  when the package ships without symbols. The breadcrumb trail is dropped rather than filtered,
-  since a breadcrumb is context rather than an error. Turn it off with
-  `"CrashReportingEnabled": false` in `data/settings.json`, or `DSH_MOBILE_SENTRY_DISABLE=1`.
 
 ## 0.9.6 - 2026-12-01
 

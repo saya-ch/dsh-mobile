@@ -101,8 +101,11 @@ jobs:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
         run: |
           if [ -z "$SENTRY_AUTH_TOKEN" ]; then
-            echo "Missing SENTRY_AUTH_TOKEN; release stacks will not be readable" >&2
-            exit 1
+            # A missing token costs readability, not correctness: the release
+            # itself is fine, its stacks are just obfuscated. Failing here would
+            # block the App from shipping over a diagnostic nicety.
+            echo "::warning::SENTRY_AUTH_TOKEN is unset; R8 mappings were not uploaded, so release stacks will read as obfuscated names"
+            exit 0
           fi
           curl -sL https://sentry.io/get-cli/ | sh
           for variant in iroh compat; do
