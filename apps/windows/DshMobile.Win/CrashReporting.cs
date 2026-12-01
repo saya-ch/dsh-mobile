@@ -1,0 +1,351 @@
+using System.IO;
+using System.Reflection;
+using Sentry;
+
+namespace DshMobile.Win;
+
+/// <summary>
+/// Anonymous crash reporting for the Windows client.
+/// </summary>
+/// <remarks>
+/// Only an error's stack leaves the machine. This client holds the paired
+/// computer's address, its pairing credential and the DSH session cookies it
+/// injects, so the SDK is configured to collect nothing beyond the report:
+/// <list type="bullet">
+/// <item><description>
+/// <c>SendDefaultPii</c> stays off, which keeps the IP address, the Windows user
+/// name and inferred identifiers out of events.
+/// </description></item>
+/// <item><description>
+/// <c>ConfigureDataCollection</c> is deliberately not called. In this SDK,
+/// calling it opts every category it covers into collecting and stops
+/// <c>SendDefaultPii</c> from governing them, so configuring it here would send
+/// more than leaving it alone.
+/// </description></item>
+/// <item><description>
+/// The request triple the integration brief names is cleared in
+/// <c>BeforeSend</c>, and the query string, fragment and any URL are removed
+/// too: a gateway URL carries its pairing token in the query or the fragment.
+/// </description></item>
+/// <item><description>
+/// Sentry's own process-wide handlers are disabled. <see cref="App"/> already
+/// routes the dispatcher, AppDomain and task sources into
+/// <see cref="CrashGuard"/>, which is the single reporting exit; letting the SDK
+/// install a second set would report every failure twice and change crash
+/// behaviour this client does not own.
+/// </description></item>
+/// </list>
+/// Initialization is best effort: a reporting client that cannot start must not
+/// stop the client.
+/// </remarks>
+internal static class CrashReporting
+{
+    /// <summary>Shared with the plugin and the App; <c>Environment</c> separates them.</summary>
+    private const string Dsn =
+        "https://9e543dc9a0a764badc47bc825d9bb79e@o4512522079961088.ingest.us.sentry.io/4512522504765440";
+
+    /// <summary>Report source tag; the other two clients send <c>plugin</c> and <c>android</c>.</summary>
+    private const string EnvironmentName = "windows";
+
+    /// <summary>Breadcrumb categories whose payload is a URL or free log text.</summary>
+    private static readonly HashSet<string> ScrubbedBreadcrumbCategories =
+    [
+        "http", "fetch", "xhr", "console", "sentry.event",
+    ];
+
+    /// <summary>Span data keys that describe a request rather than the operation.</summary>
+    /// <remarks>
+    /// Matched by prefix, because a header attribute is named
+    /// <c>http.request.header.&lt;name&gt;</c> and an exact-key list would keep
+    /// every one of them.
+    /// </remarks>
+    private static readonly string[] ScrubbedSpanKeyPrefixes =
+    [
+        "url", "http.url", "http.target", "http.query", "http.fragment",
+        "http.request.header", "http.response.header", "db.statement",
+    ];
+
+    /// <summary>Marker written over a removed span attribute.</summary>
+    private const string Filtered = "[Filtered]";
+
+    /// <summary>
+    /// The client version to report as the release.
+    /// </summary>
+    /// <remarks>
+    /// The assembly version is pinned at <c>0.1.0.0</c> for every build of this
+    /// track, so it cannot tell one release from another. The informational
+    /// version carries the version the project file declares.
+    /// </remarks>
+    internal static string ReleaseVersion =>
+        typeof(CrashReporting).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+        ?? typeof(CrashReporting).Assembly.GetName().Version?.ToString()
+        ?? "unknown";
+
+    /// <summary>
+    /// An explicit process-level opt-out, for CI and for a temporary switch that
+    /// does not need a settings file. Any non-empty value except "0" or "false"
+    /// disables reporting.
+    /// </summary>
+    internal static bool EnvironmentDisabled
+    {
+        get
+        {
+            var value = Environment.GetEnvironmentVariable("DSH_MOBILE_SENTRY_DISABLE");
+            return !string.IsNullOrWhiteSpace(value)
+                && !string.Equals(value, "0", StringComparison.Ordinal)
+                && !string.Equals(value, "false", StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    /// <summary>Install crash reporting. Call before the first window is created.</summary>
+    internal static void Install(string release, bool enabled = true)
+    {
+        if (!enabled) return;
+        try
+        {
+            SentrySdk.Init(options =>
+            {
+                options.Dsn = Dsn;
+                options.Environment = EnvironmentName;
+                options.Release = release;
+                options.TracesSampleRate = 0.1;
+                options.SendDefaultPii = false;
+                // `SendDefaultPii = false` still leaves the SDK's persistent
+                // anonymous installation id on the event; `Scrub` removes it.
+                // Session health is aggregate usage rather than an error stack.
+                options.AutoSessionTracking = false;
+                // Defaults to capturing 5xx requests, which would attach the
+                // URL and headers of a failed call to the gateway.
+                options.CaptureFailedRequests = false;
+                options.DisableAppDomainUnhandledExceptionCapture();
+                options.DisableUnobservedTaskExceptionCapture();
+                options.SetBeforeSend(Scrub);
+                options.SetBeforeSendTransaction(ScrubTransaction);
+                options.SetBeforeBreadcrumb(ScrubBreadcrumb);
+            });
+        }
+        catch
+        {
+            // A reporting client that cannot start must not stop the client.
+        }
+    }
+
+    /// <summary>Report one error. Never throws and never blocks the caller.</summary>
+    internal static void Capture(Exception error)
+    {
+        try
+        {
+            _ = SentrySdk.CaptureException(error);
+        }
+        catch
+        {
+            // Reporting is never allowed to become a second failure.
+        }
+    }
+
+    /// <summary>Give the reporter a bounded chance to deliver what it holds.</summary>
+    /// <remarks>
+    /// A fatal path ends the process as soon as its handler returns, so without
+    /// this the queued event would be lost — and a fatal failure is exactly the
+    /// one worth receiving. The wait is short and bounded so an unreachable
+    /// endpoint cannot keep the client from exiting.
+    /// </remarks>
+    internal static void Flush()
+    {
+        try
+        {
+            SentrySdk.Flush(TimeSpan.FromSeconds(2));
+        }
+        catch
+        {
+            // A failing flush must not delay or change the exit.
+        }
+    }
+
+    private static SentryEvent? Scrub(SentryEvent evt, SentryHint hint)
+    {
+        ScrubRequest(evt.Request);
+        evt.User = null!;
+        // The default server name is the Windows machine name.
+        evt.ServerName = null!;
+        ScrubContexts(evt.Contexts);
+        ScrubExceptionPaths(evt);
+        return evt;
+    }
+
+    private static SentryTransaction? ScrubTransaction(SentryTransaction transaction, SentryHint hint)
+    {
+        ScrubRequest(transaction.Request);
+        transaction.User = null!;
+        ScrubContexts(transaction.Contexts);
+        foreach (var span in transaction.Spans) ScrubSpan(span);
+        return transaction;
+    }
+
+    /// <summary>
+    /// Reduce the local paths in the exception and its frames to file names.
+    /// </summary>
+    /// <remarks>
+    /// A frame names the file it came from and an IO failure quotes the whole
+    /// path; both carry the Windows account name on the way to the user's
+    /// profile directory. The file name still identifies the frame.
+    /// </remarks>
+    private static void ScrubExceptionPaths(SentryEvent evt)
+    {
+        foreach (var exception in evt.SentryExceptions ?? (IEnumerable<Sentry.Protocol.SentryException>)Array.Empty<Sentry.Protocol.SentryException>())
+        {
+            if (exception.Value is { } value) exception.Value = RedactLocalPaths(value);
+            foreach (var frame in exception.Stacktrace?.Frames ?? (IList<SentryStackFrame>)Array.Empty<SentryStackFrame>())
+            {
+                if (frame.FileName is { } fileName) frame.FileName = RedactLocalPaths(fileName);
+                if (frame.AbsolutePath is { } absolute) frame.AbsolutePath = RedactLocalPaths(absolute);
+            }
+        }
+    }
+
+    /// <summary>Reduce a local path to its file name.</summary>
+    internal static string RedactLocalPaths(string value)
+    {
+        var result = new System.Text.StringBuilder(value.Length);
+        var index = 0;
+        while (index < value.Length)
+        {
+            var start = FindPathStart(value, index);
+            if (start < 0) break;
+            var end = start;
+            while (end < value.Length && !char.IsWhiteSpace(value[end]) && value[end] is not '"' and not '\'')
+                end++;
+            result.Append(value, index, start - index);
+            result.Append(Path.GetFileName(value[start..end]));
+            index = end;
+        }
+        result.Append(value, index, value.Length - index);
+        return result.ToString();
+    }
+
+    /// <summary>The start of a Windows or UNC path inside the text, or -1.</summary>
+    private static int FindPathStart(string value, int from)
+    {
+        for (var index = from; index < value.Length; index++)
+        {
+            if (!char.IsLetter(value[index])) continue;
+            // `C:\…` or `C:/…`
+            if (index + 2 < value.Length
+                && (value[index + 1] is ':' or '|')
+                && (value[index + 2] is '\\' or '/')
+                && (index == 0 || !char.IsLetterOrDigit(value[index - 1])))
+                return index;
+            // `\\server\share\…`
+            if (value[index] is '\\' && index + 1 < value.Length && value[index + 1] is '\\'
+                && (index == 0 || !char.IsLetterOrDigit(value[index - 1])))
+                return index;
+        }
+        return -1;
+    }
+
+    /// <summary>
+    /// Remove the context block that names the machine.
+    /// </summary>
+    /// <remarks>
+    /// <c>SendDefaultPii</c> only stops the SDK from collecting these; a value
+    /// set explicitly on the scope still arrives. This client never sets one,
+    /// and the removal keeps a future call from shipping the Windows account
+    /// name or a device name. The event's <c>Extra</c> bag is read-only on this
+    /// type; nothing in this client writes to it.
+    /// </remarks>
+    private static void ScrubContexts(SentryContexts contexts) => contexts.Remove("device");
+
+    private static Breadcrumb? ScrubBreadcrumb(Breadcrumb crumb, SentryHint hint)
+    {
+        if (ScrubbedBreadcrumbCategories.Contains(crumb.Category ?? string.Empty)) return null;
+        if (crumb.Data is null || crumb.Data.Count == 0) return crumb;
+        // Both `Data` and `Timestamp` are read-only on this type, so a
+        // breadcrumb that carries a payload cannot be rebuilt without one. Drop
+        // it instead of sending values whose contents this client cannot judge:
+        // they are paths, tokens or the user's own text.
+        return null;
+    }
+
+    private static void ScrubRequest(SentryRequest? request)
+    {
+        if (request is null) return;
+        request.Data = null;
+        request.Cookies = null;
+        request.Headers?.Clear();
+        request.Env?.Clear();
+        request.Other?.Clear();
+        request.QueryString = null;
+        request.Fragment = null;
+        if (request.Url is { } url) request.Url = RedactUrl(url);
+    }
+
+    private static void ScrubSpan(SentrySpan span)
+    {
+        if (span.Data is not null)
+        {
+            foreach (var key in span.Data.Keys.ToArray())
+            {
+                foreach (var prefix in ScrubbedSpanKeyPrefixes)
+                {
+                    if (!key.StartsWith(prefix, StringComparison.Ordinal)) continue;
+                    span.SetData(key, Filtered);
+                    break;
+                }
+            }
+        }
+        if (span.Description is { } description) span.Description = RedactUrlsInText(description);
+    }
+
+    /// <summary>
+    /// Redact every URL inside a piece of text.
+    /// </summary>
+    /// <remarks>
+    /// A span is named after its operation, so a request span reads
+    /// <c>GET https://host/pair?token=…</c> rather than starting with a scheme.
+    /// Only a leading scheme is matched when splitting the string, which is why
+    /// this scans the whole value.
+    /// </remarks>
+    internal static string RedactUrlsInText(string value)
+    {
+        var result = new System.Text.StringBuilder(value.Length);
+        var index = 0;
+        while (index < value.Length)
+        {
+            var start = value.IndexOf("://", index, StringComparison.Ordinal);
+            if (start < 0) break;
+            // Walk back over the scheme characters so the match begins at them.
+            var schemeStart = start;
+            while (schemeStart > index && (char.IsLetterOrDigit(value[schemeStart - 1])
+                   || value[schemeStart - 1] is '+' or '-' or '.')) schemeStart--;
+            var end = start + 3;
+            while (end < value.Length && !char.IsWhiteSpace(value[end]) && value[end] is not '"' and not '\'')
+                end++;
+            result.Append(value, index, schemeStart - index);
+            result.Append(RedactUrl(value[schemeStart..end]));
+            index = end;
+        }
+        result.Append(value, index, value.Length - index);
+        return result.ToString();
+    }
+
+    /// <summary>
+    /// Keep a URL's scheme, host and path and drop the rest.
+    /// </summary>
+    /// <remarks>
+    /// An unparseable value is replaced rather than passed through, because a
+    /// half-parsed gateway URL could still carry the token that follows it.
+    /// </remarks>
+    internal static string RedactUrl(string value)
+    {
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri)) return "[redacted-url]";
+        var builder = new UriBuilder(uri)
+        {
+            UserName = string.Empty,
+            Password = string.Empty,
+            Query = string.Empty,
+            Fragment = string.Empty,
+        };
+        return builder.Uri.AbsoluteUri;
+    }
+}

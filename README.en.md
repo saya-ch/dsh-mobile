@@ -478,6 +478,10 @@ Switching sessions tears down the client Session instance and its live stream. T
 - A paired device is a fully trusted DeepSeek Harness operator and can run tools on the computer; revoke lost devices from the computer.
 - The mobile gateway proxies requests as a local DSH operator and supports `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, and `DELETE` on ordinary plugin routes; writes still require a paired Session, exact Origin, and CSRF validation. Third-party plugins must not treat the upstream loopback Host as proof that the client is physically local to the computer.
 - The LAN gateway listens only while Mobile Access is enabled; with it off, DSH keeps running normally on the computer.
+- This plugin uses Sentry to collect anonymous crash and error reports, containing no session content, credentials or pairing tokens. What is sent is an error's stack and a few diagnostic fields (version, platform, error type), to Sentry's servers outside the country of use.
+  - Plugin process: no Sentry client library is used at all. The event is assembled directly and posted with `fetch`, so the reported fields are only the ones written in `src/sentry.ts` — there is no request capture, breadcrumb, span, device context or automatic instrumentation. The machine name is never reported, local variables are never captured, and local paths in a stack are reduced to file names.
+  - The Android and Windows clients likewise disable screenshots, view hierarchy, interaction recording and request-body capture, and clear identity identifiers (including the persistent installation id), device context and local paths before sending.
+  - A test run never reports. Set `DSH_MOBILE_SENTRY_DSN=` (empty, in the DSH host process environment) to switch off reporting for the plugin. On Android, turn it off in Settings (or call `CrashReporting.setEnabled(context, false)`); on Windows, set `"CrashReportingEnabled": false` in `data/settings.json`, or set `DSH_MOBILE_SENTRY_DISABLE=1` for a temporary opt-out. Switches take effect on the next launch.
 
 See [SECURITY.md](SECURITY.md).
 

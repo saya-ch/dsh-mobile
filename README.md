@@ -478,6 +478,10 @@ flowchart LR
 - 配对设备拥有控制电脑端 DeepSeek Harness 的能力，应视为完全可信设备；丢失手机后应在电脑端撤销设备。
 - 移动网关以 DSH 本机操作者身份代理请求，支持普通插件路由的 `GET`、`HEAD`、`POST`、`PUT`、`PATCH`、`DELETE`；写请求仍校验配对 Session、精确 Origin 与 CSRF。第三方插件不能把上游回环 Host 当成请求来自电脑物理本机的证明。
 - 移动网关开启时才监听局域网；关闭后 DeepSeek Harness 仍正常在电脑本机运行。
+- 本插件使用 Sentry 收集匿名崩溃与错误信息，不包含会话内容、凭据或配对令牌。上报的是错误堆栈及少量诊断字段（版本、平台、错误类型），发送到 Sentry 的境外服务器。
+  - 插件端：不使用 Sentry 客户端库，直接组装事件并用 `fetch` 发送，因此上报的字段只有 `src/sentry.ts` 里写的那几个——不采集请求、面包屑、span、设备上下文或任何自动埋点。机器名不上报，不采集局部变量；堆栈里的本机路径压成文件名后上报。
+  - Android 与 Windows 客户端同样关闭了截屏、视图层级、交互记录与请求体采集，发送前清除身份标识（含持久安装 ID）、设备信息与本机路径。
+  - 测试运行从不上报。可用 `DSH_MOBILE_SENTRY_DSN=`（空值，设在 DSH 宿主进程环境里）关闭插件端上报；Android 客户端可在设置中关闭（或通过 `CrashReporting.setEnabled(context, false)`），Windows 客户端可在 `data/settings.json` 中设置 `"CrashReportingEnabled": false`，也可用环境变量 `DSH_MOBILE_SENTRY_DISABLE=1` 临时关闭。开关只对下次启动生效。
 
 完整说明见 [SECURITY.md](SECURITY.md)。
 

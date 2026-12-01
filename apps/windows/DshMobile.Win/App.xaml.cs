@@ -20,6 +20,14 @@ public partial class App : Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        // First, before any window or handler exists: a report that can never be
+        // sent is worth nothing, and an exception during startup is the case
+        // most worth reporting. The environment variable wins over the stored
+        // preference so CI and a temporary opt-out need no settings edit.
+        var reportingEnabled = CrashReporting.EnvironmentDisabled
+            ? false
+            : AppSettings.Load(AppDataPaths.DataRoot).CrashReportingEnabled;
+        CrashReporting.Install($"dsh-mobile-windows@{CrashReporting.ReleaseVersion}", reportingEnabled);
         // Installed before any window exists: an exception during startup would
         // otherwise terminate the process with no message at all.
         DispatcherUnhandledException += OnDispatcherUnhandledException;
@@ -43,7 +51,9 @@ public partial class App : Application
     private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
         e.Handled = true;
-        CrashGuard.Report(e.Exception, LogPath, ShowCrashDialog);
+        // Not fatal: the client keeps running, so the report is queued rather
+        // than waited for.
+        CrashGuard.Report(e.Exception, LogPath, ShowCrashDialog, isFatal: false);
     }
 
     /// <summary>
@@ -55,14 +65,17 @@ public partial class App : Application
     {
         var error = e.ExceptionObject as Exception
             ?? new InvalidOperationException("unknown unhandled error: " + e.ExceptionObject);
-        CrashGuard.Report(error, LogPath, ShowCrashDialog);
+        // Fatal: the CLR ends the process as soon as this returns, so the report
+        // is flushed before the handler lets go.
+        CrashGuard.Report(error, LogPath, ShowCrashDialog, isFatal: true);
     }
 
-    /// <summary>Background task faults that nobody awaited are logged, not escalated.</summary>
+    /// <summary>Background task faults that nobody awaited are logged and reported, not escalated.</summary>
     private static void OnUnobservedTaskException(object? sender, UnobservedTaskExceptionEventArgs e)
     {
-        try { ClientLog.Write(LogPath, "unobserved task exception: " + e.Exception); }
-        catch { /* best effort */ }
+        // Recorded and reported through the guard, but deliberately without a
+        // dialog: nobody asked for this task, so a modal warning would be noise.
+        CrashGuard.ReportQuietly(e.Exception, LogPath);
         e.SetObserved();
     }
 

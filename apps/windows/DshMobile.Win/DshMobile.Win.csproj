@@ -26,6 +26,7 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3124.44" />
+    <PackageReference Include="Sentry" Version="7.1.0" />
     <Resource Include="app.ico" />
   </ItemGroup>
 

@@ -89,6 +89,18 @@ Web Push is opt-in per paired device, browser installation and exact HTTPS Origi
 
 Disable, logout and device revocation stop future eligible sends; already accepted notifications may still arrive. Logout must not report success while enabled consent cannot be durably disabled, including temporary loss of the optional push Host services. The explicit administrator reset affects the whole notification registry, not pairings, and is never an automatic repair. See [Web Push setup and recovery](docs/WEB_PUSH.en.md).
 
+## Crash reporting
+
+The plugin, the Android App and the Windows client send an anonymous crash report to one Sentry project on `ingest.us.sentry.io`, separated by the `environment` value `plugin`, `android` or `windows`. Nothing is reported before a failure, and what is sent is the error's stack plus a few diagnostic fields (version, platform, error type).
+
+The plugin does not use a Sentry client library. It assembles the event itself and posts a Sentry envelope over `fetch`, so the set of fields is exactly what `src/sentry.ts` writes and can be read off in one place: there is no request capture, no breadcrumb, no span, no device context and no automatic instrumentation to switch off. The Android and Windows clients do use their platforms' SDKs, configured to collect nothing, and they strip request bodies, cookies, headers, query strings and URL fragments before sending.
+
+What every client removes: request bodies, cookies, headers, query strings and URL fragments; the machine name; identity identifiers (including any persistent anonymous installation id) and device context; and the local paths inside a stack, which carry the account name of the user's home directory. The Android client does not use the aggregate `io.sentry:sentry-android` artifact, because it would add Session Replay, which records the screen. No client enables Session Replay, screenshots, view hierarchy or user interaction recording.
+
+An error message is reproduced verbatim in the report, so an error raised by upstream DSH that quotes a session identifier, a filename or a LAN address will carry it. That is inherent to reporting a stack rather than a property of this integration.
+
+Reporting is off in test runs. Turn it off for a deployment with `DSH_MOBILE_SENTRY_DSN=` (empty, in the DSH host process environment) for the plugin, in the App's settings for Android, and with `"CrashReportingEnabled": false` in `data/settings.json` or `DSH_MOBILE_SENTRY_DISABLE=1` for the Windows client.
+
 ## Known limitation
 
 The current DSH HTML boot process contains inline JavaScript, revives Schemastery callbacks with `new Function`, and applies some styles dynamically. To keep the stock Web UI runnable, the gateway's Content Security Policy currently includes `script-src 'self' 'unsafe-inline' 'unsafe-eval'` and `style-src 'self' 'unsafe-inline'`. The remaining directives still restrict origins, connections, frames, objects, workers, images, and form targets, but this policy does not eliminate script-injection risk. Removing these allowances requires upstream DSH support for nonces, stable hashes, external boot resources, and a non-evaluating schema representation.

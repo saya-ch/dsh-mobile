@@ -129,6 +129,12 @@ dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.webkit:webkit:1.18.0")
     implementation("com.google.zxing:core:3.5.4")
+    // Crash reporting for the Java/Kotlin side only. `io.sentry:sentry-android`
+    // is the aggregate artifact: it also pulls in `sentry-android-replay`,
+    // which records the screen, and `sentry-android-ndk`, which would add native
+    // libraries to the compatibility APK that is documented as shipping none.
+    // Neither is acceptable here, so the core artifact is used directly.
+    implementation("io.sentry:sentry-android-core:8.66.0")
     if (irohNativeEnabled) {
         val lockText = providers.fileContents(layout.projectDirectory.file("../../../../native/Cargo.lock")).asText.get()
         val shim = Regex("(?m)^name = \"rustls-platform-verifier-android\"\\r?\\nversion = \"([^\"]+)\"")

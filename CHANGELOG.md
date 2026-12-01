@@ -4,6 +4,29 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ## Unreleased
 
+### Plugin
+
+- **Anonymous crash reporting, with the privacy boundary treated as the design constraint.** A
+  failure on a user's phone or computer used to leave no trace. The plugin now posts an error's
+  stack to a Sentry project — without a Sentry client library. The SDK would have added roughly
+  60 MB to every install, most of it a bundler plugin and source maps a server runtime never
+  executes, to provide four things this plugin needs: serialising an error, posting it, and two
+  process-level handlers. Assembling the envelope directly costs no dependency, and it makes the
+  boundary explicit: the reported fields are only the ones written in `src/sentry.ts`, so there is
+  no request capture, breadcrumb, span, device context or automatic instrumentation to trust. Local
+  paths inside a stack are reduced to file names, because they carry the operating system account
+  name. Whether an uncaught exception still terminates the process is decided by the handlers that
+  existed before this one, so the host keeps its crash behaviour. The Windows and Android clients
+  apply the same rules through their platforms' SDKs; the Android App uses `sentry-android-core`
+  rather than the aggregate artifact, since that one would add Session Replay. A test run never
+  reports. Turn it off with `DSH_MOBILE_SENTRY_DSN=` (empty).
+- **The pairing QR code renders again.** It was built with `import * as QRCode from 'qrcode'`, but
+  DSH loads plugins as a `vm.SourceTextModule`, where a CommonJS package exposes only its default
+  export — and `qrcode` re-exports its implementation, so the named exports are invisible there.
+  `QRCode.toString` was therefore `undefined`, the call threw into an empty `catch`, and the panel
+  showed no code at all. It now uses a default import, and a failed render is logged instead of
+  silently producing an empty string.
+
 ### Android
 
 - In-app updates survive the trip to the permission screen. The pending update is written to
