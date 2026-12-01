@@ -1191,27 +1191,27 @@ If the problem keeps happening, attach that log to an issue.</value>
     <comment>Icon choice label: quiet mascot</comment>
   </data>
   <data name="AppIcon_Whale" xml:space="preserve">
-    <value>Whale</value>
+    <value>Whale · blue</value>
     <comment>Icon choice label: whale</comment>
   </data>
   <data name="AppIcon_WhaleBlack" xml:space="preserve">
-    <value>Whale · Black</value>
+    <value>Whale · black</value>
     <comment>Icon choice label: black whale</comment>
   </data>
   <data name="AppIcon_WhaleDark" xml:space="preserve">
-    <value>Whale · Dark</value>
+    <value>Whale · navy</value>
     <comment>Icon choice label: dark whale</comment>
   </data>
   <data name="AppIcon_WhaleMono" xml:space="preserve">
-    <value>Whale · Mono</value>
+    <value>Whale · grey</value>
     <comment>Icon choice label: mono whale</comment>
   </data>
   <data name="AppIcon_WhaleTeal" xml:space="preserve">
-    <value>Whale · Teal</value>
+    <value>Whale · teal</value>
     <comment>Icon choice label: teal whale</comment>
   </data>
   <data name="AppIcon_WhaleWhite" xml:space="preserve">
-    <value>Whale · White</value>
+    <value>Whale · white</value>
     <comment>Icon choice label: white whale</comment>
   </data>
   <data name="Settings_InstalledHint" xml:space="preserve">

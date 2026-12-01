@@ -127,6 +127,7 @@ import {
   type ManagedSetup,
 } from './managed-setup.js'
 import { prepareManagedLanSetup, type ManagedLanSetupResult } from './lan-setup.js'
+import { initializeSentry, installSentryErrorReporting } from './sentry.js'
 
 /** Stable Cordis plugin name. */
 export const name = 'dsh-mobile'
@@ -610,8 +611,20 @@ export function locateIrohCompanionRoots(importMetaUrl: string, environment: Nod
   return Object.freeze([join(dirname(ownPackageRoot), 'dsh-mobile-iroh')])
 }
 
-/** Mount the resident control route and its optional authenticated LAN gateway. */
+/**
+ * Activate Mobile access.
+ *
+ * A failure needs no capture call of its own: Cordis logs a throwing plugin
+ * callback through the logger named after the plugin, and that logger is
+ * `dsh-mobile`, which `installSentryErrorReporting` already reports from.
+ * Adding a second capture here would put every activation failure in the
+ * project twice.
+ */
 export async function apply(ctx: Context, config: PluginConfig): Promise<void> {
+  await activate(ctx, config)
+}
+
+async function activate(ctx: Context, config: PluginConfig): Promise<void> {
   const dshVersion = installedDshVersion()
   const loaded = await loadSetup(config)
   /** Rebind overrides the managed setup at runtime; the file on disk is the source of truth on restart. */
@@ -636,6 +649,11 @@ export async function apply(ctx: Context, config: PluginConfig): Promise<void> {
   const logFile = await installMobileFileLogger(ctx, stateDirectory)
   const logger = ctx.logger('dsh-mobile')
   logger.info('logging initialized file=%s', logFile)
+  // Started here rather than at module load so an unimportable SDK cannot stop
+  // the plugin from activating. Awaited so an activation failure that follows is
+  // still reported.
+  await initializeSentry()
+  installSentryErrorReporting(ctx)
   if (loaded.kind === 'managed') {
     // Keep the compatibility snapshot in step with the listener the gateway
     // actually follows; the value itself never selects the upstream.
@@ -1895,8 +1913,10 @@ export async function apply(ctx: Context, config: PluginConfig): Promise<void> {
           let qrSvg = ''
           try {
             qrSvg = await renderIrohPairingQr(pairing.encoded)
-          } catch {
-            // keep qrSvg empty
+          } catch (error) {
+            // The window stays open and the descriptor is still usable; the
+            // reason is logged so an empty code is not a silent mystery.
+            logger.warn('iroh pairing qr render failed: %s', error instanceof Error ? error.message : String(error))
           }
           logger.info('iroh pairing window opened')
           sendJson(response, 201, { ...pairing.descriptor, qrSvg }, false)

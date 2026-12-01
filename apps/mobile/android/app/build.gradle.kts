@@ -15,6 +15,26 @@ val releaseSigningConfigured = listOf(
     releaseKeyPassword,
 ).all { it.isPresent && it.get().isNotBlank() }
 
+/**
+ * The UUID of the R8 mapping for this build.
+ *
+ * It is read from a file rather than generated here, because the build and the
+ * upload must agree on it and the upload happens in CI after the build. The
+ * release script writes the file before the build starts; a local build has
+ * none and gets an empty value, which the SDK reads as "no mapping".
+ *
+ * The two packages of a release are built from different inputs and so produce
+ * different mappings, even though they share an application id. Each needs its
+ * own UUID, so the file is named after the variant the build is for.
+ */
+val proguardUuidVariant = providers.gradleProperty("sentryProguardVariant").orElse("iroh")
+// Read as a file so its contents are a declared input: a new UUID then
+// invalidates the manifest and the package instead of leaving them up to date.
+// The value is needed at configuration time for the placeholder, and the file
+// is registered as an input below for the tasks that write it out.
+val proguardUuidFile = layout.projectDirectory.file("../sentry-proguard-uuid-${proguardUuidVariant.get()}.txt").asFile
+val proguardUuid = proguardUuidFile.takeIf { it.isFile }?.readText()?.trim().orEmpty()
+
 // Full builds include iroh; compatibility builds explicitly omit JNI libraries.
 // Both variants retain the same application identity and release signer.
 val irohNativeEnabled = providers.gradleProperty("irohNative").orElse("true").get() == "true"
@@ -56,9 +76,21 @@ android {
         applicationId = "io.github.sayach.dshmobile"
         minSdk = 29
         targetSdk = 36
-        versionCode = 98
-        versionName = "0.8.5"
+        versionCode = 99
+        versionName = "0.8.6"
         buildConfigField("boolean", "IROH_NATIVE_ENABLED", irohNativeEnabled.toString())
+        // The UUID of the R8 mapping this build produces. The SDK sends it with
+        // a crash, and the server matches the obfuscated names to the mapping
+        // uploaded under the same UUID; without it a release stack reads
+        // `a.b.c` and cannot be recovered, because the mapping exists only on
+        // the machine that built it.
+        //
+        // It is read from a file rather than generated, because the build and
+        // the upload must agree on it, and the upload happens in CI after the
+        // build. The file is written by the release script before the build
+        // starts; a local build has none and gets an empty value, which the SDK
+        // treats as "no mapping".
+        manifestPlaceholders["sentryProguardUuid"] = proguardUuid
     }
 
     signingConfigs {
@@ -129,6 +161,12 @@ dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.webkit:webkit:1.18.0")
     implementation("com.google.zxing:core:3.5.4")
+    // Crash reporting for the Java/Kotlin side only. `io.sentry:sentry-android`
+    // is the aggregate artifact: it also pulls in `sentry-android-replay`,
+    // which records the screen, and `sentry-android-ndk`, which would add native
+    // libraries to the compatibility APK that is documented as shipping none.
+    // Neither is acceptable here, so the core artifact is used directly.
+    implementation("io.sentry:sentry-android-core:8.66.0")
     if (irohNativeEnabled) {
         val lockText = providers.fileContents(layout.projectDirectory.file("../../../../native/Cargo.lock")).asText.get()
         val shim = Regex("(?m)^name = \"rustls-platform-verifier-android\"\\r?\\nversion = \"([^\"]+)\"")
