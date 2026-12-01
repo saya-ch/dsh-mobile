@@ -62,14 +62,35 @@ const EMBEDDED_URL = /[a-z][a-z0-9+.-]*:\/\/[^\s"']+/giu
 const STACK_MARKER = /(?:^|\n)\s*at\s+\S/u
 
 /**
- * A failure that records the user's own decision.
+ * Failures that record the user's own decision, not a defect.
  *
- * Enabling the LAN firewall raises an elevation prompt, and declining it — or
- * closing the window it opened — surfaces as a cancelled operation. That is a
- * choice, not a defect, and reporting it would put an error in the project every
- * time somebody changed their mind.
+ * Three shapes reach the logger as errors because the code reports an
+ * interrupted attempt as a failed one:
+ *
+ * - Declining the elevation prompt that enabling the LAN raises. It can arrive
+ *   with no text at all, because the elevated process never starts and so
+ *   writes nothing; the firewall code now names that case, and the exit code is
+ *   matched too because reports from releases before that naming carry only the
+ *   bare number.
+ * - Aborting a component download — the panel was closed, or the transfer
+ *   exceeded its time budget.
+ * - DSH cancelling a call whose caller went away.
+ *
+ * Reporting any of them puts an error in the project every time somebody
+ * changes their mind or their network is slow.
  */
-const USER_DECLINED = /\bcancell?ed by the user\b|\bthe operation was cancell?ed\b/iu
+const USER_DECLINED = new RegExp(
+  [
+    String.raw`\bcancell?ed by the user\b`,
+    String.raw`\bthe operation was cancell?ed\b`,
+    String.raw`\belevation was declined\b`,
+    String.raw`\bthis operation was aborted\b`,
+    String.raw`\bcall was cancell?ed\b`,
+    // ERROR_CANCELLED as a PowerShell unsigned exit code or a Win32 code.
+    String.raw`\bfirewall operation failed \((?:-1|1223|4294967295)\)`,
+  ].join('|'),
+  'iu',
+)
 
 /** One parsed stack frame. */
 interface Frame {

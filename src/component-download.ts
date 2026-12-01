@@ -24,6 +24,13 @@ export interface PinnedDownloadRequest {
   readonly signal: AbortSignal
   /** Hosts a single redirect hop may target; defaults to the GitHub release asset hosts. */
   readonly redirectHosts?: readonly string[]
+  /**
+   * Reports how much has arrived, for a progress indicator.
+   *
+   * Called after every chunk rather than on a timer: the transfer is the longest
+   * part of an install, and a page that cannot show it looks hung.
+   */
+  readonly onProgress?: (received: number, total: number) => void
 }
 
 /** Release an unused body without replacing a download or validation failure. */
@@ -95,6 +102,7 @@ async function attemptDownload(request: PinnedDownloadRequest): Promise<Uint8Arr
       }
       bytes.set(chunk.value, received)
       received += chunk.value.byteLength
+      request.onProgress?.(received, request.expectedBytes)
     }
     if (received !== request.expectedBytes) throw new Error(`${request.errorPrefix}_download_size_mismatch`)
     return bytes
