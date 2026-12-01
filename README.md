@@ -28,13 +28,13 @@
   <a href="#兼容性">兼容性</a> ·
   <a href="docs/README.md">文档</a> ·
   <a href="#贡献者">贡献者</a> ·
-  <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.4">更新记录</a> ·
+  <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.5">更新记录</a> ·
   <a href="README.en.md">English</a>
 </p>
 
 > DSH Mobile 是 DeepSeek Harness 社区插件，原生 App 目前正式支持 Android；另有 **Windows 客户端（alpha 预览）**，支持 Windows 10 / 11 x64：[下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.3-alpha/dsh-mobile-windows-v0.1.3-alpha-win-x64-setup.exe) · [使用说明](apps/windows/README.md)。**使用 iPhone 或 iPad？** 可以用 Safari 访问，或[添加到主屏幕作为 Web App（PWA）使用](<#iphone-与-ipad主屏幕-web-apppwa>)，无需下载原生 iOS App。
 >
-> **当前正式版本：0.9.4**。「移动访问」面板改为居中模态，与 DSH 宿主设置面板同一种形态；关闭方式不变（Esc、外部点击、再点一次触发按钮都能关），窄屏仍保留原有可用宽度。另修正若干日语文案措辞。Android App 为 0.8.5。[插件更新与下载](https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.4) · [完整更新记录](CHANGELOG.md)。
+> **当前正式版本：0.9.5**。三端接入匿名崩溃上报：只发送错误堆栈，请求体、Cookie、请求头与 URL 凭据在发送前移除，机器名、安装标识与本机路径不上报；插件端不引入 Sentry SDK，依赖数量不变。同时修复配对二维码不生成的问题。Android App 为 0.8.5。[插件更新与下载](https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.5) · [完整更新记录](CHANGELOG.md)。
 >
 > **不知道选哪个远程通道？** 看[按场景的通道选择指南](https://github.com/saya-ch/dsh-mobile/discussions/479)——从「什么都不想配」到「有域名和反向代理」，各档的推荐、代价和平台限制都在里面。
 >
