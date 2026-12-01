@@ -37,6 +37,30 @@ afterEach(async () => {
 })
 
 describe('pinned component download', () => {
+  it('reports the transfer as it arrives, so the page can show it', async () => {
+    // Without this the install is one opaque request that can run for minutes,
+    // which is what made people close the panel and abort it.
+    stubFetch([response(200, { 'content-length': String(BYTES.byteLength) })])
+    const seen: Array<[number, number]> = []
+    const bytes = await downloadPinnedArtifact({
+      url: URL_PINNED,
+      expectedBytes: BYTES.byteLength,
+      errorPrefix: 'tool',
+      signal: new AbortController().signal,
+      onProgress: (received, total) => { seen.push([received, total]) },
+    })
+
+    expect(bytes).toEqual(BYTES)
+    expect(seen.length).toBeGreaterThan(0)
+    // Monotonic, and it ends precisely at the declared size.
+    let previous = 0
+    for (const [received] of seen) {
+      expect(received).toBeGreaterThanOrEqual(previous)
+      previous = received
+    }
+    expect(previous).toBe(BYTES.byteLength)
+  })
+
   it.each([
     { status: 404, headers: {}, code: 'tool_download_http_404' },
     { status: 200, headers: { 'content-length': '99' }, code: 'tool_download_size_mismatch' },

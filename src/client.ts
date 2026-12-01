@@ -1688,6 +1688,9 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const cloudflaredTunnelFeedback = element('p', 'dsh-mobile-control__component-status'); cloudflaredTunnelFeedback.hidden = true
   cloudflaredTunnel.append(cloudflaredTunnelFields, cloudflaredTunnelStatus, cloudflaredTunnelHint, cloudflaredEditButton, cloudflaredTunnelSave, cloudflaredTunnelForget, cloudflaredTunnelFeedback)
   const cloudflaredComponentStatus = element('p', 'dsh-mobile-control__component-status'); cloudflaredComponentStatus.textContent = t('checkingComponent')
+  // The bar is indeterminate until the first byte count arrives: the request is
+  // already running, and an empty bar is better than no evidence of progress.
+  const cloudflaredInstallProgress = element('progress', 'dsh-mobile-control__progress'); cloudflaredInstallProgress.hidden = true
   const cloudflaredInstall = element('button', 'dsh-mobile-control__primary'); cloudflaredInstall.type = 'button'; cloudflaredInstall.textContent = t('installOfficial'); cloudflaredInstall.hidden = true
   const cloudflaredNote = element('p', 'dsh-mobile-control__origin-warning'); cloudflaredNote.textContent = t('cloudflaredQuickNote')
   const cloudflaredDetails = element('details', 'dsh-mobile-control__details')
@@ -1699,7 +1702,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const cloudflaredTerms = element('a', 'dsh-mobile-control__text-link'); cloudflaredTerms.href = 'https://www.cloudflare.com/website-terms/'; cloudflaredTerms.target = '_blank'; cloudflaredTerms.rel = 'noopener noreferrer'; cloudflaredTerms.textContent = t('terms')
   const cloudflaredPurge = element('button', 'dsh-mobile-control__danger'); cloudflaredPurge.type = 'button'; cloudflaredPurge.textContent = t('purgeCloudflared')
   cloudflaredDetailsBody.append(cloudflaredDetailsText, cloudflaredStorage, cloudflaredOfficial, cloudflaredTerms, cloudflaredPurge); cloudflaredDetails.append(cloudflaredDetailsSummary, cloudflaredDetailsBody)
-  cloudflaredSetup.append(cloudflaredSetupTitle, cloudflaredTunnelTitle, cloudflaredModeRow, cloudflaredModeHint, cloudflaredTunnelToggle, cloudflaredTunnel, cloudflaredComponentStatus)
+  cloudflaredSetup.append(cloudflaredSetupTitle, cloudflaredTunnelTitle, cloudflaredModeRow, cloudflaredModeHint, cloudflaredTunnelToggle, cloudflaredTunnel, cloudflaredComponentStatus, cloudflaredInstallProgress)
   const frpChoice = element('button', 'dsh-mobile-control__provider is-frp'); frpChoice.type = 'button'; frpChoice.setAttribute('aria-pressed', 'false')
   const frpChoiceTop = element('span', 'dsh-mobile-control__provider-top')
   const frpChoiceName = element('strong'); frpChoiceName.textContent = t('frpName')
@@ -3459,6 +3462,38 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       () => { irohPairStatus.textContent = t('remoteQrReady') },
     )
   })
+  /**
+   * Follow a component install while its request is in flight.
+   *
+   * The install itself is one blocking control request, so progress has to come
+   * from a second, cheap one. Polling rather than streaming keeps this to a
+   * plain GET with no long-lived connection to tear down when the panel closes.
+   *
+   * @returns a function that stops the polling and hides the bar.
+   */
+  const followComponentInstall = (component: string, progress: HTMLProgressElement): (() => void) => {
+    progress.hidden = false
+    // Indeterminate until a byte count arrives.
+    progress.removeAttribute('value')
+    const timer = window.setInterval(() => {
+      void controlRequestJson('/api/mobile-access/remote/components/progress').then(payload => {
+        const components = payload.components as
+          Record<string, { active: boolean, received: number, total: number }> | undefined
+        const state = components?.[component]
+        if (state === undefined || state.total <= 0) return
+        progress.max = state.total
+        progress.value = state.received
+      }).catch(() => {
+        // A progress poll that fails is not the install failing; the install
+        // request itself reports the outcome.
+      })
+    }, 500)
+    return () => {
+      window.clearInterval(timer)
+      progress.hidden = true
+    }
+  }
+
   cloudflaredInstall.addEventListener('click', () => {
     if (remoteProviderBusy) return
     const accepted = window.confirm(t('installConfirmCloudflared', { size: cloudflaredDownloadSize }))
@@ -3467,9 +3502,10 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     cloudflaredInstall.disabled = true
     cloudflaredInstall.textContent = t('downloading')
     remoteStatus.textContent = t('installingCloudflared')
+    const stopFollowing = followComponentInstall('cloudflared', cloudflaredInstallProgress)
     void controlRequestJson('/api/mobile-access/remote/cloudflared/component/install', { method: 'POST', body: JSON.stringify({ confirm: true }) }, LONG_CONTROL_REQUEST_TIMEOUT_MS)
       .then(renderRemote, error => { remoteFailureText = remoteFailureTextFor(error, 'installFailed'); remoteStatus.textContent = remoteFailureText })
-      .finally(() => { remoteProviderBusy = false; loadRemote() })
+      .finally(() => { stopFollowing(); remoteProviderBusy = false; loadRemote() })
   })
   cloudflaredPurge.addEventListener('click', () => {
     if (remoteProviderBusy) return
@@ -6001,7 +6037,7 @@ export const CONTROL_STYLES = `
 .dsh-mobile-control__provider{position:relative;border:0;border-radius:8px;padding:8px 10px;min-height:0;background:transparent;box-shadow:none}
 .dsh-mobile-control__provider:hover{border-color:transparent;background:var(--dsw-alias-interactive-bg-hover,#f1f5f9)}
 .dsh-mobile-control__provider.is-selected{border-color:transparent;background:var(--dsw-alias-interactive-bg-active,#f5f8ff);box-shadow:none}
-.dsh-mobile-control__provider.is-lan:not(.is-selected){border-color:transparent;background:transparent}
+.dsh-mobile-control__provider.is-lan:not(.is-selected):not(:hover){border-color:transparent;background:transparent}
 .dsh-mobile-control__view:not(.is-remote)>.dsh-mobile-control__actions{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.dsh-mobile-control__view:not(.is-remote)>.dsh-mobile-control__actions>.dsh-mobile-control__loopback-pair{grid-column:1/-1}
 .dsh-mobile-control__view.is-diagnostics,.dsh-mobile-control__view.is-devices{flex:1;min-height:0;overflow-y:auto;padding:14px 20px}
 .dsh-mobile-control__view.is-devices .dsh-mobile-control__devices{max-height:none;margin-top:0}
@@ -6048,7 +6084,7 @@ export const CONTROL_STYLES = `
 .dsh-mobile-control__provider-setup-body .dsh-mobile-control__tab.is-active{background:transparent;box-shadow:none;border-bottom-color:var(--dsw-alias-label-primary-bluish,#2563eb)}
 .dsh-mobile-control__origin-setup .dsh-mobile-control__origin-mode{border-radius:0;background:transparent}
 .dsh-mobile-control__devices{border:0;border-radius:0;padding:0;margin:0;background:transparent;max-height:none}
-.dsh-mobile-control__provider.is-frp:not(.is-selected),.dsh-mobile-control__provider.is-origin:not(.is-selected),.dsh-mobile-control__provider.is-iroh:not(.is-selected){border-color:transparent;background:transparent}
+.dsh-mobile-control__provider.is-frp:not(.is-selected):not(:hover),.dsh-mobile-control__provider.is-origin:not(.is-selected):not(:hover),.dsh-mobile-control__provider.is-iroh:not(.is-selected):not(:hover){border-color:transparent;background:transparent}
 .dsh-mobile-control__provider.is-selected::before{content:"";position:absolute;left:0;top:8px;bottom:8px;width:2px;border-radius:2px;background:var(--dsw-alias-label-primary-bluish,#2563eb)}
 .dsh-mobile-control__remote-workspace section{border:0;border-radius:0;padding:12px 0;background:transparent;box-shadow:none;border-top:1px solid var(--dsw-alias-border-l2,#e1e5eb)}
 .dsh-mobile-control__remote-workspace section:first-child{border-top:0}
