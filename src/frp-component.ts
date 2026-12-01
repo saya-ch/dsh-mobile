@@ -86,11 +86,23 @@ export interface FrpComponentStatus {
   readonly errorCode?: string
 }
 
+/** What a caller may add to an install. */
+export interface FrpInstallOptions {
+  /** Aborting this stops the install, as closing the panel used to by accident. */
+  readonly signal?: AbortSignal
+  /** Reports bytes received so far, for a progress indicator. */
+  readonly onProgress?: (received: number, total: number) => void
+}
+
 interface FrpComponentManagerOptions {
   readonly stateDirectory: string
   readonly platform?: NodeJS.Platform
   readonly arch?: string
-  readonly fetchArtifact?: (artifact: FrpArtifact, signal: AbortSignal) => Promise<Uint8Array>
+  readonly fetchArtifact?: (
+    artifact: FrpArtifact,
+    signal: AbortSignal,
+    onProgress?: (received: number, total: number) => void,
+  ) => Promise<Uint8Array>
   readonly extractArtifact?: (archive: string, destination: string, executableName: string) => Promise<void>
   readonly inspectExecutable?: (executable: string) => Promise<string>
 }
@@ -171,12 +183,17 @@ async function defaultExtractArtifact(archive: string, destination: string, exec
   await copyFile(extracted, join(destination, executableName))
 }
 
-async function defaultFetchArtifact(artifact: FrpArtifact, signal: AbortSignal): Promise<Uint8Array> {
+async function defaultFetchArtifact(
+  artifact: FrpArtifact,
+  signal: AbortSignal,
+  onProgress?: (received: number, total: number) => void,
+): Promise<Uint8Array> {
   return downloadPinnedArtifact({
     url: artifact.downloadUrl,
     expectedBytes: artifact.downloadBytes,
     errorPrefix: 'frp',
     signal,
+    ...(onProgress === undefined ? {} : { onProgress }),
   })
 }
 
@@ -193,7 +210,11 @@ export class FrpComponentManager {
   private readonly stagingRoot: string
   private readonly stateDirectory: string
   private readonly artifact: FrpArtifact | undefined
-  private readonly fetchArtifact: (artifact: FrpArtifact, signal: AbortSignal) => Promise<Uint8Array>
+  private readonly fetchArtifact: (
+    artifact: FrpArtifact,
+    signal: AbortSignal,
+    onProgress?: (received: number, total: number) => void,
+  ) => Promise<Uint8Array>
   private readonly extractArtifact: (archive: string, destination: string, executableName: string) => Promise<void>
   private readonly inspectExecutable: (executable: string) => Promise<string>
   private installed = false
@@ -257,7 +278,7 @@ export class FrpComponentManager {
   }
 
   /** Download, verify, and extract only frpc after explicit confirmation. */
-  install(): Promise<FrpComponentStatus> {
+  install(options: FrpInstallOptions = {}): Promise<FrpComponentStatus> {
     return this.enqueue(async () => {
       const artifact = this.artifact
       if (artifact === undefined) throw new Error('frp_component_unsupported')
@@ -268,8 +289,21 @@ export class FrpComponentManager {
         const controller = new AbortController()
         const timeout = setTimeout(() => { controller.abort() }, 120_000)
         timeout.unref()
+        let stoppedByCaller = false
+        const stop = options.signal?.addEventListener('abort', () => {
+          stoppedByCaller = true
+          controller.abort()
+        })
         let bytes: Uint8Array
-        try { bytes = await this.fetchArtifact(artifact, controller.signal) } finally { clearTimeout(timeout) }
+        try {
+          bytes = await this.fetchArtifact(artifact, controller.signal, options.onProgress)
+        } catch (error) {
+          if (stoppedByCaller) throw new Error('frp_download_cancelled', { cause: error })
+          throw error
+        } finally {
+          clearTimeout(timeout)
+          if (stop !== undefined) options.signal?.removeEventListener('abort', stop)
+        }
         if (bytes.byteLength !== artifact.downloadBytes) throw new Error('frp_download_size_mismatch')
         if (sha256(bytes) !== artifact.downloadSha256) throw new Error('frp_download_hash_mismatch')
         const archive = join(staging, artifact.archiveName)

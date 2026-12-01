@@ -24,6 +24,41 @@ Identify the missing feature's owner before deciding that the App needs updating
 
 For failed plugin imports, capture the actual entry/batch mapping, the first failed script's HTTP status and content type, and execution or module-registration errors. HTTP 200 does not establish that a script executed or registered; many dependent failures can repeat one underlying resource failure. Use the [boot diagnostics helper](../../../../scripts/mobile-boot-diagnostics.mjs) and [existing behavior-check guidance](../../../../CONTRIBUTING.md#select-behavior-checks) for redacted evidence and negative-control acceptance, including evidence and cleanup failures.
 
+## Wrapping an error can erase the code a caller reads
+
+A message improvement that rethrows `new Error('explained', { cause: error })` silently drops the
+error's own `code`. `origin-proxy.ts` reads `error.code` to tell a taken port (`EADDRINUSE`) from an
+unreachable address (`EADDRNOTAVAIL`) from anything else, and it maps each to its own precise
+`errorCode`. Wrapping without carrying `code` over collapsed all three into
+`origin_gateway_start_failed` — the panel lost the distinction, and only the plugin suite noticed.
+
+Before replacing an error with a friendlier one, find what reads its fields: `code`, `errno`, `name`,
+`status` and any custom property are all contracts. Carry the ones the consumer uses onto the
+replacement, or attach the original and let the consumer read it from `cause` — but then change the
+consumer too. The [gateway](../../../../src/gateway.ts), the [origin proxy](../../../../src/origin-proxy.ts)
+and the [plugin regressions](../../../../tests/plugin.test.ts) own this boundary.
+
+A report of an errno name with no address and no remedy is also a report that cannot be acted on:
+`EADDRINUSE` alone does not say which port, whether another instance holds it, or that the port is
+configurable. Say the address, the likely cause and the setting that moves it.
+
+## A child process's stderr is not UTF-8 unless it says so
+
+PowerShell writes console output in the system code page, while Node decodes the bytes as UTF-8. On a
+Simplified Chinese Windows (code page 936) every message arrives as replacement characters, which is
+unreadable in a report and impossible to match on. Set `[Console]::OutputEncoding` to UTF-8 at the
+start of the command; it is a no-op on a UTF-8 host and must be guarded so a host without a console
+cannot fail the command over it.
+
+The same mismatch makes a text-based rule useless: a declined elevation prompt arrives with its wording
+in the system code page, so recognising it by wording works on one machine and not the next. Prefer
+what localisation does not change — the cancellation exit codes, or the error id on the last line
+(`FullyQualifiedErrorId`), which is an ASCII identifier in every locale. The [Windows LAN setup](../../../../src/lan-setup.ts)
+and its [tests](../../../../tests/lan-setup.test.ts) own both shapes.
+
+A development machine with the Windows UTF-8 option enabled cannot reproduce this. Say so rather than
+claiming the failure was verified.
+
 ## Adapt to upstream behavior
 
 Inspect the official release/channel and the exact source or published packages corresponding to it. An npm `latest`, an alpha tag and a source branch may name different releases. Do not upgrade a dirty user checkout with an unconditional pull or replace a running Desktop profile as a diagnostic shortcut.

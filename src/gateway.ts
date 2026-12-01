@@ -1688,6 +1688,29 @@ export class MobileAccessGateway {
       this.extensionChangeTimer.unref()
     } catch (error) {
       await this.closeFailedStart()
+      // A bind failure is something the person can act on, but the errno names
+      // neither the address nor the setting that moves it.
+      const code = error instanceof Error && 'code' in error
+        ? (error as NodeJS.ErrnoException).code
+        : undefined
+      const address = `${this.config.listenHost}:${String(this.config.listenPort)}`
+      // The code has to survive the wrapping: callers read it to tell a taken
+      // port from an unreachable address, and it is what makes their own
+      // error codes specific rather than generic.
+      const explained = (message: string): Error => Object.assign(new Error(message, { cause: error }), { code })
+      if (code === 'EADDRINUSE') {
+        throw explained(
+          `Another process is already listening on ${address}. `
+          + 'This is usually a second DSH instance, or a previous one that did not exit; '
+          + 'stop it, or set a different listenPort for DSH Mobile.',
+        )
+      }
+      if (code === 'EACCES') {
+        throw explained(
+          `This account is not allowed to listen on ${address}. `
+          + 'Choose a port above 1023, or run with the permission the port requires.',
+        )
+      }
       throw error
     }
   }
