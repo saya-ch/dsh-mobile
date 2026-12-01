@@ -28,13 +28,13 @@
   <a href="#compatibility">Compatibility</a> ·
   <a href="docs/README.md">Documentation</a> ·
   <a href="#contributors">Contributors</a> ·
-  <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.5">Release notes</a> ·
+  <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.6">Release notes</a> ·
   <a href="README.md">简体中文</a>
 </p>
 
 > DSH Mobile is a DeepSeek Harness community plugin. The native app currently ships for Android; there is also a **Windows client (alpha preview)** for Windows 10 / 11 x64: [download the installer](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.3-alpha/dsh-mobile-windows-v0.1.3-alpha-win-x64-setup.exe) · [guide](apps/windows/README.en.md). **Using an iPhone or iPad?** Use Safari or [add DSH Mobile to your Home Screen as a web app (PWA)](<#iphone-and-ipad-home-screen-web-app-pwa>)—no native iOS download needed.
 >
-> **Current stable release: 0.9.5**. The plugin now reports anonymous crashes: only an error's stack is sent, request bodies, cookies, headers and URL credentials are removed before sending, and the machine name and local paths are never reported. No Sentry SDK is added, so the dependency count is unchanged. The pairing QR code that failed to render is also fixed. The matching support in the Android App and the Windows client arrives in their next releases; the app is on 0.8.5 and the client on 0.1.3-alpha today. [Plugin release and downloads](https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.5) · [Full changelog](CHANGELOG.md).
+> **Current stable release: 0.9.6**. The plugin now reports anonymous crashes: only an error's stack is sent, request bodies, cookies, headers and URL credentials are removed before sending, and the machine name and local paths are never reported. No Sentry SDK is added, so the dependency count is unchanged. The pairing QR code that failed to render is also fixed. The matching support in the Android App and the Windows client arrives in their next releases; the app is on 0.8.5 and the client on 0.1.3-alpha today. [Plugin release and downloads](https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.6) · [Full changelog](CHANGELOG.md).
 >
 > **Not sure which remote channel to pick?** See the [channel selection guide](https://github.com/saya-ch/dsh-mobile/discussions/479) — from "configure nothing" to "I already have a domain and a reverse proxy", with the recommendation, the cost and the platform limits for each.
 >

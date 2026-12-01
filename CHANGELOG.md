@@ -4,30 +4,6 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ## Unreleased
 
-### Plugin
-
-- **A crash is reported again.** The reporter only installed its own uncaught-exception handler when
-  no other existed, and DSH installs one before any plugin loads, so a plugin crash was never
-  reported. The handler is now always installed — Node calls every listener, so the host's behaviour
-  is unchanged and only the decision to exit stays with it. An unhandled rejection is reported too,
-  with Node's fatal default restored when nothing else would have handled it.
-- **A failure logged as text keeps its real stack.** The reporter wrapped it in `new Error(text)`,
-  which replaced the stack with the reporter's own call chain and left the embedded one to be parsed
-  a second time; the stack lines are now split out of the message. The `%s` placeholder the logger
-  was given is expanded as well, so a title reads `component install failed: …` rather than
-  `failed: %s`, and frames under `node:internal` are no longer marked as application code.
-- **A caught failure is no longer counted as a crash.** A record that reached the logger was handled
-  by the code that survived it; reporting it as unhandled inflated the crash-free rate with failures
-  the App recovered from and hid the ones it did not.
-- An error message no longer carries an account name or a pairing token: paths under a home or shared
-  directory lose everything but the file name — including one whose account name or directory
-  contains a space, a lower-case `users`, a `file://` URL or a UNC share — and a URL quoted in the
-  message loses its query string.
-- **Component installs on Windows no longer fail through a PATH-selected tar.** FRP and cloudflared
-  unpacked with a bare `tar.exe`, and a GNU tar earlier on a user's PATH reads the absolute archive
-  path as the remote host `C`, failing with `tar: Cannot connect to C: resolve failed`. Both resolve
-  the system tar through `SystemRoot`, as the cpolar flow already did.
-
 ### Android
 
 - In-app updates survive the trip to the permission screen. The pending update is written to
@@ -81,6 +57,32 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
   when the package ships without symbols. The breadcrumb trail is dropped rather than filtered,
   since a breadcrumb is context rather than an error. Turn it off with
   `"CrashReportingEnabled": false` in `data/settings.json`, or `DSH_MOBILE_SENTRY_DISABLE=1`.
+
+## 0.9.6 - 2026-12-01
+
+### Plugin
+
+- **A crash is reported again.** The reporter only installed its own uncaught-exception handler when
+  no other existed, and DSH installs one before any plugin loads, so a plugin crash was never
+  reported. The handler is now always installed — Node calls every listener, so the host's behaviour
+  is unchanged and only the decision to exit stays with it. An unhandled rejection is reported too,
+  with Node's fatal default restored when nothing else would have handled it.
+- **A failure logged as text keeps its real stack.** The reporter wrapped it in `new Error(text)`,
+  which replaced the stack with the reporter's own call chain and left the embedded one to be parsed
+  a second time; the stack lines are now split out of the message. The `%s` placeholder the logger
+  was given is expanded as well, so a title reads `component install failed: …` rather than
+  `failed: %s`, and frames under `node:internal` are no longer marked as application code.
+- **A caught failure is no longer counted as a crash.** A record that reached the logger was handled
+  by the code that survived it; reporting it as unhandled inflated the crash-free rate with failures
+  the App recovered from and hid the ones it did not.
+- An error message no longer carries an account name or a pairing token: paths under a home or shared
+  directory lose everything but the file name — including one whose account name or directory
+  contains a space, a lower-case `users`, a `file://` URL or a UNC share — and a URL quoted in the
+  message loses its query string.
+- **Component installs on Windows no longer fail through a PATH-selected tar.** FRP and cloudflared
+  unpacked with a bare `tar.exe`, and a GNU tar earlier on a user's PATH reads the absolute archive
+  path as the remote host `C`, failing with `tar: Cannot connect to C: resolve failed`. Both resolve
+  the system tar through `SystemRoot`, as the cpolar flow already did.
 
 ## 0.9.5 - 2026-12-01
 
