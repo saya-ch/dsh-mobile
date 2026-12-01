@@ -42,6 +42,30 @@ A report of an errno name with no address and no remedy is also a report that ca
 `EADDRINUSE` alone does not say which port, whether another instance holds it, or that the port is
 configurable. Say the address, the likely cause and the setting that moves it.
 
+## A shared error identity is not proof of one cause
+
+`InvalidOperationException,Microsoft.PowerShell.Commands.StartProcessCommand` looks
+like the signature of a declined elevation prompt. It is the identity every
+`Start-Process` failure carries: an elevation refused by policy, a `-FilePath` that
+does not exist and a wait timeout all report it, all with exit code 1. A rule built
+on it classified real failures as the user's decision, and the consequence
+compounded — the message said "declined", which the report filter drops by design,
+and the logger recorded `error.stack`, which never contains `cause`. A firewall left
+unconfigured disappeared from both the log and the report.
+
+Before treating a failure as a decision, ask what else produces that identity. Where
+it cannot be narrowed, report the ambiguity: `mayBeRefusedElevation` in
+[the Windows LAN setup](../../../../src/lan-setup.ts) says the prompt may have been
+declined *or* refused by policy, and stays reportable, while only the cancellation
+exit codes are treated as a decision. Prefer the noise of an ambiguous report to the
+silence of a swallowed failure.
+
+Two smaller rules follow from the same failure. A message that grew a suffix breaks
+`===` matching on the old literal — match the code, not the line. And a cancellation
+phrase borrowed from the platform (`this operation was aborted` is `AbortSignal`'s
+default reason) describes a timeout as well; a message naming its own timeout has to
+stay reportable. Both are covered in [the sentry filter tests](../../../../tests/sentry-privacy.test.ts).
+
 ## A child process's stderr is not UTF-8 unless it says so
 
 PowerShell writes console output in the system code page, while Node decodes the bytes as UTF-8. On a

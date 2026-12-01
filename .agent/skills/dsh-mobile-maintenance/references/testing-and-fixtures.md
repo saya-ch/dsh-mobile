@@ -18,6 +18,20 @@ Android JVM gate tests and source-wiring checks do not execute an Activity or ph
 
 Distinguish the webpage's WebSocket recovery from native session renewal. A provisional navigation aborted in CDP need not trigger WebView's native failure callback; require an observed native-renew request before claiming a native-recovery test. A failed main document may already have replaced the live page, so also compare the actual document/editor/draft before claiming retention. First-run notices and credential setup can block interaction with an otherwise mounted shell; settle the owned fixture's onboarding rather than substituting another editor or treating a failed input attempt as lost draft state.
 
+## A copy nobody reads still drifts
+
+`EXTENSION_RECOVERY_MESSAGES` was a second table of the same ten copy keys per
+language. Nothing in the product read it — the panel went through the main
+dictionary — and eight Japanese and Korean entries had drifted from the text users
+actually see. The check compared the two tables in Chinese, English and Italian, so
+the drift was in precisely the languages it did not cover.
+
+When a table duplicates another, either project it from the single source or delete
+it; keeping a visual copy invites the two to disagree. Where a test compares
+duplicates, run it across every locale the product ships, not a representative
+sample: the uncovered ones are where the drift collects. [The projection and its
+check](../../../../tests/extension-recovery-ui.test.ts) are the current owners.
+
 ## Confirm the guard actually guards
 
 A passing suite is not evidence that a new test covers the defect it was written for. After adding a regression test, remove or invert the implementation it is meant to catch, watch it fail, then restore and confirm `git status` shows only the intended files. A candidate once shipped a panel field that never reached the persisted record: the route test posted only the switch, so deleting the route's field handling left every suite green, and three independent reviews passed it on the strength of that green. Assert what the consumer reads — the stored record and the reported value — on each half of the path, so that removing either half is observable rather than silent. See the [route test](../../../../tests/plugin.test.ts) and [config and setup tests](../../../../tests/loopback-tunnel.test.ts).
