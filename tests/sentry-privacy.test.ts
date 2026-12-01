@@ -296,6 +296,12 @@ describe('delivery', () => {
     // and no field the reporter never sets.
     expect(body).not.toMatch(/[A-Za-z]:[\\/]|\/(?:home|Users|root)\//u)
     expect(body).not.toContain(hostname())
+    // The failure's text carries the stack, so it has to arrive as frames rather
+    // than inside the message, with the placeholder the logger was given
+    // expanded on the way.
+    expect(event.exception?.values?.[0]?.value).not.toMatch(/(^|\n)\s*at\s/u)
+    expect(String(event.exception?.values?.[0]?.value)).not.toContain('%s')
+    expect(event.exception?.values?.[0]?.stacktrace?.frames?.length ?? 0).toBeGreaterThan(0)
     for (const absent of ['debug_meta', 'modules', 'extra', 'tags']) {
       expect(event).not.toHaveProperty(absent)
     }
