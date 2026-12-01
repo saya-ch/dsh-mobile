@@ -73,6 +73,22 @@ export function powerShellFailureDetail(error: unknown, innerError = ''): string
   return `${code}${detail === '' ? '' : `: ${detail}`}`
 }
 
+/**
+ * Whether a failure is the person declining the elevation prompt.
+ *
+ * `Start-Process -Verb RunAs` reports a cancelled prompt as -1, which a
+ * PowerShell wrapper passes on as 4294967295 because its exit code is unsigned.
+ * 1223 is the same condition arriving as a Win32 error instead.
+ */
+const ELEVATION_DECLINED = new Set([-1, 1223, 4294967295])
+
+function isElevationDeclined(error: unknown): boolean {
+  return error instanceof Error
+    && 'code' in error
+    && typeof error.code === 'number'
+    && ELEVATION_DECLINED.has(error.code)
+}
+
 /** Default sink for a scratch directory that could not be removed. */
 function warnFirewallCleanupFailure(detail: string): void {
   process.emitWarning(`Windows firewall temporary cleanup failed (${detail})`, {
@@ -135,6 +151,11 @@ async function runElevatedPowerShell(script: string): Promise<void> {
     } catch {
       // The elevated process may not have started or reached its catch block.
     }
+    // Declining the elevation prompt is a decision, not a fault. It also
+    // arrives without a message: the elevated process never starts, so there
+    // is no stderr to quote and the exit code is all that is left.
+    if (isElevationDeclined(error))
+      throw new Error('Windows firewall elevation was declined', { cause: error })
     throw new Error(`Windows firewall operation failed${powerShellFailureDetail(error, innerError)}`, { cause: error })
   } finally {
     await discardFirewallScratch(temporary)

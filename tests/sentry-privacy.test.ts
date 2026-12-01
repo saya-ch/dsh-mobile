@@ -367,6 +367,30 @@ describe('text failures logged through the logger', () => {
     expect(failures).toHaveLength(1)
   })
 
+  it('ignores the interruptions the project actually received', () => {
+    // Copied from reported events: a declined elevation prompt arrives as a bare
+    // unsigned exit code with no text, a slow download as an AbortError, and a
+    // cancelled call as DSH's own name for it.
+    const interruptions = [
+      'managed LAN setup failed: Error: Windows firewall elevation was declined\n    at f (x.js:1:1)',
+      'managed LAN setup failed: Error: Windows firewall operation failed (4294967295)\n    at f (x.js:1:1)',
+      'cloudflared component install failed: AbortError: This operation was aborted\n    at f (x.js:1:1)',
+      'frpc component install failed: AbortError: This operation was aborted\n    at f (x.js:1:1)',
+      'CallCancelledError: Call was cancelled\n    at f (x.js:1:1)',
+      'Windows firewall operation failed: The operation was canceled by the user\n    at f (x.js:1:1)',
+    ]
+    for (const message of interruptions) {
+      expect(reportableFailures({ type: 'error', args: [message] }), message).toEqual([])
+    }
+  })
+
+  it('still reports a firewall failure that is not a declined prompt', () => {
+    // The exit code is what distinguishes "the user said no" from "the rule
+    // could not be created", so a different code has to reach the project.
+    const message = 'managed LAN setup failed: Error: Windows firewall operation failed (5): Access is denied\n    at f (x.js:1:1)'
+    expect(reportableFailures({ type: 'error', args: [message] })).toHaveLength(1)
+  })
+
   it('ignores a failure that records the user declining', () => {
     // Enabling the LAN firewall raises an elevation prompt; declining it
     // surfaces as a cancelled operation. That is a choice, not a defect, and
