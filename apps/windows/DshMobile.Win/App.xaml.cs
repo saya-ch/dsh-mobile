@@ -27,7 +27,7 @@ public partial class App : Application
         var reportingEnabled = CrashReporting.EnvironmentDisabled
             ? false
             : AppSettings.Load(AppDataPaths.DataRoot).CrashReportingEnabled;
-        CrashReporting.Install($"dsh-mobile-windows@{CrashReporting.ReleaseVersion}", reportingEnabled);
+        CrashReporting.Install($"dsh-mobile-windows@{CrashReporting.ReleaseVersion}", reportingEnabled, LogPath);
         // Installed before any window exists: an exception during startup would
         // otherwise terminate the process with no message at all.
         DispatcherUnhandledException += OnDispatcherUnhandledException;

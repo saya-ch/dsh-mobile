@@ -99,7 +99,7 @@ internal static class CrashReporting
     }
 
     /// <summary>Install crash reporting. Call before the first window is created.</summary>
-    internal static void Install(string release, bool enabled = true)
+    internal static void Install(string release, bool enabled = true, string? logPath = null)
     {
         if (!enabled) return;
         try
@@ -125,9 +125,26 @@ internal static class CrashReporting
                 options.SetBeforeBreadcrumb(ScrubBreadcrumb);
             });
         }
+        catch (Exception error)
+        {
+            // A reporting client that cannot start must not stop the client, but
+            // a silent failure would make "no reports" indistinguishable from
+            // "reporting never started".
+            Note(logPath, "crash reporting could not start: " + error);
+        }
+    }
+
+    /// <summary>Record why reporting is unavailable, without ever failing.</summary>
+    private static void Note(string? logPath, string message)
+    {
+        if (logPath is null) return;
+        try
+        {
+            ClientLog.Write(logPath, message);
+        }
         catch
         {
-            // A reporting client that cannot start must not stop the client.
+            // Nothing left to try; the client keeps running without a report.
         }
     }
 

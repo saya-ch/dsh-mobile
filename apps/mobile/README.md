@@ -226,6 +226,8 @@ Computer-side `host.mjs` extensions are trusted Node.js code, separate from this
 | Downloads | Foreground GET from the exact Origin only; authentication-control paths are excluded. |
 | Storage | Keystore-encrypted pairings and sandboxed web data; cloud backup and device transfer are disabled. Signing/TLS private keys must stay outside the repository. |
 
+**Crash reporting.** The App sends an anonymous error report to Sentry: the error's stack plus a few diagnostic fields (version, platform, error type). Screenshots, view hierarchy, user-interaction recording, device context and the request body are switched off, and the persistent anonymous installation id, identity and the local paths inside a stack are removed before sending. Nothing is collected before a failure. Turn it off in the App's settings; a change takes effect on the next launch. The full statement is in `SECURITY.md` at the repository root.
+
 ## Build
 
 Use Android Studio or Android SDK 36 and JDK 17. The repository includes the Gradle 9.8.2 Wrapper.

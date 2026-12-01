@@ -2,6 +2,49 @@
 
 Notable changes are recorded here. GitHub Releases provide the downloadable packages and generated commit notes.
 
+## Unreleased
+
+### Android
+
+- In-app updates survive the trip to the permission screen. The pending update is written to
+  `savedInstanceState`, so an activity reclaimed while the user is in Settings no longer loses it,
+  and `onResume` checks the permission before clearing it instead of discarding an update whose
+  grant has not propagated yet. Found on ColorOS by @tonbiattack while testing the update path on two
+  devices in [discussion 474](https://github.com/saya-ch/dsh-mobile/discussions/474).
+- Japanese wording pass, contributed by @tonbiattack in [#477](https://github.com/saya-ch/dsh-mobile/pull/477):
+  the launcher-icon labels are `クジラガール A` through `D`, `ピクチャー イン ピクチャー` is spaced, and
+  seven other strings read more naturally (`ペアリングする`, `インストーラーを起動しています`,
+  `接続先の選択`, `この画面から開いたリンク`, and similar).
+- **Anonymous crash reporting.** The App reports an error's stack to the same Sentry project as the
+  plugin and the Windows client, tagged `environment: android`. Only the stack is sent: screenshots,
+  view hierarchy, user-interaction recording, device context, the persistent anonymous installation
+  id and the request body are all switched off or removed before sending. The aggregate
+  `io.sentry:sentry-android` artifact is not used, because it would add Session Replay — which
+  records the screen — and native libraries the compatibility APK is documented as not containing.
+  The SDK's automatic initialization is disabled in the manifest: its content provider otherwise
+  starts before `Application.onCreate` with no DSN and crashes the process on every launch.
+  Reporting can be turned off, and a failed start is logged instead of failing silently.
+
+### Tests
+
+- The gateway, FRP and Funnel fixtures no longer assume a host that can broadcast from loopback, bind
+  `127.0.0.2`, or spell the temporary directory one particular way, so the baseline runs on macOS too.
+  Contributed by @chintoleung in [#476](https://github.com/saya-ch/dsh-mobile/pull/476); the assertions
+  keep their strength, including the pinned CA and the exact `ERR_TLS_CERT_ALTNAME_INVALID` check.
+
+### Windows client
+
+- Japanese wording pass, contributed by @tonbiattack in [#477](https://github.com/saya-ch/dsh-mobile/pull/477):
+  the clearing actions now say `消去` instead of `クリア`, matching the App, and the "connect once first"
+  dialog states the state before the reason.
+- **Anonymous crash reporting.** The client reports an error's stack to the same Sentry project,
+  tagged `environment: windows`. `CrashGuard` remains the single exit for unhandled failures, its
+  own AppDomain and task handlers are disabled so a failure is not reported twice, and only the
+  fatal path waits for delivery — the dispatcher path keeps running, so blocking there would freeze
+  the window before its dialog appeared. Request bodies, cookies, headers, the machine name,
+  identity, device context and the local paths inside a stack are removed before sending. Turn it
+  off with `"CrashReportingEnabled": false` in `data/settings.json`, or `DSH_MOBILE_SENTRY_DISABLE=1`.
+
 ## 0.9.5 - 2026-12-01
 
 ### Plugin
@@ -26,31 +69,6 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
   `QRCode.toString` was therefore `undefined`, the call threw into an empty `catch`, and the panel
   showed no code at all. It now uses a default import, and a failed render is logged instead of
   silently producing an empty string.
-
-### Android
-
-- In-app updates survive the trip to the permission screen. The pending update is written to
-  `savedInstanceState`, so an activity reclaimed while the user is in Settings no longer loses it,
-  and `onResume` checks the permission before clearing it instead of discarding an update whose
-  grant has not propagated yet. Found on ColorOS by @tonbiattack while testing the update path on two
-  devices in [discussion 474](https://github.com/saya-ch/dsh-mobile/discussions/474).
-- Japanese wording pass, contributed by @tonbiattack in [#477](https://github.com/saya-ch/dsh-mobile/pull/477):
-  the launcher-icon labels are `クジラガール A` through `D`, `ピクチャー イン ピクチャー` is spaced, and
-  seven other strings read more naturally (`ペアリングする`, `インストーラーを起動しています`,
-  `接続先の選択`, `この画面から開いたリンク`, and similar).
-
-### Tests
-
-- The gateway, FRP and Funnel fixtures no longer assume a host that can broadcast from loopback, bind
-  `127.0.0.2`, or spell the temporary directory one particular way, so the baseline runs on macOS too.
-  Contributed by @chintoleung in [#476](https://github.com/saya-ch/dsh-mobile/pull/476); the assertions
-  keep their strength, including the pinned CA and the exact `ERR_TLS_CERT_ALTNAME_INVALID` check.
-
-### Windows client
-
-- Japanese wording pass, contributed by @tonbiattack in [#477](https://github.com/saya-ch/dsh-mobile/pull/477):
-  the clearing actions now say `消去` instead of `クリア`, matching the App, and the "connect once first"
-  dialog states the state before the reason.
 
 ## 0.9.4 - 2026-11-30
 

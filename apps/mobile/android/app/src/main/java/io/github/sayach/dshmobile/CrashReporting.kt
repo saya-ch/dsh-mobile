@@ -2,6 +2,7 @@ package io.github.sayach.dshmobile
 
 import android.app.Application
 import android.content.Context
+import android.util.Log
 import io.sentry.SentryOptions
 import io.sentry.android.core.SentryAndroid
 
@@ -37,6 +38,7 @@ internal object CrashReporting {
     private const val ENVIRONMENT = "android"
     private const val PREFERENCES = "crash_reporting"
     private const val ENABLED_KEY = "enabled"
+    private const val TAG = "CrashReporting"
 
     /** Whether anonymous crash reporting is on. On by default, as before the switch existed. */
     internal fun isEnabled(context: Context): Boolean =
@@ -108,8 +110,11 @@ internal object CrashReporting {
                     event
                 }
             }
-        } catch (_: Throwable) {
-            // A reporting client that cannot start must not stop the App.
+        } catch (error: Throwable) {
+            // A reporting client that cannot start must not stop the App, but a
+            // silent failure would make "no reports" indistinguishable from
+            // "reporting never started".
+            Log.e(TAG, "crash reporting could not start; the App continues without it", error)
         }
     }
 }
