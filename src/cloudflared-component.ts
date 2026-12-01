@@ -149,11 +149,23 @@ export interface CloudflaredComponentStatus {
   readonly errorCode?: string
 }
 
+/** What a caller may add to an install. */
+export interface CloudflaredInstallOptions {
+  /** Aborting this stops the install, as closing the panel used to by accident. */
+  readonly signal?: AbortSignal
+  /** Reports bytes received so far, for a progress indicator. */
+  readonly onProgress?: (received: number, total: number) => void
+}
+
 interface CloudflaredComponentManagerOptions {
   readonly stateDirectory: string
   readonly platform?: NodeJS.Platform
   readonly arch?: string
-  readonly fetchArtifact?: (url: string, signal: AbortSignal) => Promise<Uint8Array>
+  readonly fetchArtifact?: (
+    url: string,
+    signal: AbortSignal,
+    onProgress?: (received: number, total: number) => void,
+  ) => Promise<Uint8Array>
   readonly extractArtifact?: (archive: string, destination: string, member: string) => Promise<void>
 }
 
@@ -244,12 +256,16 @@ async function defaultFetchArtifact(
   url: string,
   signal: AbortSignal,
   expectedBytes: number,
+  onProgress?: (received: number, total: number) => void,
 ): Promise<Uint8Array> {
   return downloadPinnedArtifact({
     url,
     expectedBytes,
     errorPrefix: 'cloudflared',
     signal,
+    // Spread rather than assign: the option is declared as a function, so an
+    // explicit `undefined` is a different type under exactOptionalPropertyTypes.
+    ...(onProgress === undefined ? {} : { onProgress }),
   })
 }
 
@@ -270,7 +286,11 @@ export class CloudflaredComponentManager {
   private readonly platform: NodeJS.Platform
   private readonly arch: string
   private readonly release: CloudflaredArtifact | undefined
-  private readonly fetchArtifact: (url: string, signal: AbortSignal) => Promise<Uint8Array>
+  private readonly fetchArtifact: (
+    url: string,
+    signal: AbortSignal,
+    onProgress?: (received: number, total: number) => void,
+  ) => Promise<Uint8Array>
   private readonly extractArtifact: (archive: string, destination: string, member: string) => Promise<void>
   private installed = false
   private errorCode: string | undefined
@@ -294,7 +314,8 @@ export class CloudflaredComponentManager {
     }
     const release = this.release
     this.fetchArtifact = options.fetchArtifact
-      ?? ((url, signal) => defaultFetchArtifact(url, signal, release?.downloadBytes ?? 0))
+      ?? ((url: string, signal: AbortSignal, onProgress?: (received: number, total: number) => void) =>
+        defaultFetchArtifact(url, signal, release?.downloadBytes ?? 0, onProgress))
     this.extractArtifact = options.extractArtifact ?? defaultExtractArtifact
   }
 
@@ -336,7 +357,7 @@ export class CloudflaredComponentManager {
   }
 
   /** Download, verify, and install the pinned cloudflared executable after explicit confirmation. */
-  install(): Promise<CloudflaredComponentStatus> {
+  install(options: CloudflaredInstallOptions = {}): Promise<CloudflaredComponentStatus> {
     return this.enqueue(async () => {
       const release = this.release
       if (release === undefined) throw new Error('cloudflared_component_unsupported')
@@ -350,8 +371,22 @@ export class CloudflaredComponentManager {
         // fail the install.
         const timeout = setTimeout(() => { controller.abort() }, DOWNLOAD_TIMEOUT_MS)
         timeout.unref()
+        // The page can stop the install through its own signal, so an abandoned
+        // transfer is a decision rather than a closed tab.
+        const stop = options.signal?.addEventListener('abort', () => { controller.abort() })
         let bytes: Uint8Array
-        try { bytes = await this.fetchArtifact(release.downloadUrl, controller.signal) } finally { clearTimeout(timeout) }
+        try {
+          bytes = await this.fetchArtifact(
+            release.downloadUrl,
+            controller.signal,
+            options.onProgress === undefined ? undefined : (received, total) => {
+              options.onProgress?.(received, total)
+            },
+          )
+        } finally {
+          clearTimeout(timeout)
+          if (stop !== undefined) options.signal?.removeEventListener('abort', stop)
+        }
         if (bytes.byteLength !== release.downloadBytes) {
           throw new Error('cloudflared_download_size_mismatch')
         }
