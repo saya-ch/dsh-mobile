@@ -24,7 +24,14 @@ export default defineConfig([{
   target: 'node22',
   dts: true,
   sourcemap: true,
-  clean: true,
+  // Never empty the directory. A running DSH loads this plugin from `lib/`, so
+  // a rebuild while the host is up would delete `index.mjs` for as long as the
+  // bundle takes to be written, and the host's next plugin reload would fail
+  // with `Cannot find module` — a plugin-tree crash caused by building. Every
+  // configuration that writes here has fixed entry names, so writing over them
+  // leaves no stale output; `npm run clean` removes the directory when it truly
+  // needs to go.
+  clean: false,
   deps: {
     neverBundle: [
       '@deepseek-ai/cordis',
@@ -69,7 +76,13 @@ export default defineConfig([{
   target: 'node22',
   dts: false,
   sourcemap: true,
-  clean: true,
+  // Never empty the directory. This one is loaded by a *running* DSH: a rebuild
+  // while the host is up would delete `index.mjs` for the moment the bundle
+  // takes to be written, and the host's next plugin reload would fail with
+  // `Cannot find module 'index.mjs'` — a plugin-tree crash caused by building.
+  // Every entry here has a fixed name, so writing over them leaves no stale
+  // output.
+  clean: false,
   outputOptions: { entryFileNames: 'index.mjs' },
 }, {
   entry: { client: 'packages/question-fixes/src/client.ts' },

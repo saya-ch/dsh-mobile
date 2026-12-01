@@ -400,3 +400,18 @@ describe.skipIf(process.platform !== 'win32' || officialMsi === undefined)('nati
     } else expect(files).toEqual([])
   }, 120_000)
 })
+
+describe('the system tar is resolved rather than selected by PATH', () => {
+  it('is what every archive extractor uses', async () => {
+    // A GNU tar earlier on the PATH reads an absolute `C:\…` argument as the
+    // remote host `C` and fails with `tar: Cannot connect to C: resolve failed`.
+    // The cpolar flow resolved through SystemRoot; the FRP and cloudflared
+    // extractors did not, which is how a real user's component install failed.
+    const files = ['src/frp-component.ts', 'src/cloudflared-component.ts']
+    for (const file of files) {
+      const source = await readFile(new URL(`../${file}`, import.meta.url), 'utf8')
+      expect(source, file).not.toMatch(/'win32' \? 'tar\.exe' : 'tar'/u)
+      expect(source, file).toContain("windowsSystemTool('tar.exe')")
+    }
+  })
+})

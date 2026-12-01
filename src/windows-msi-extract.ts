@@ -375,6 +375,16 @@ export function cpolarWindowsSystemTool(name: 'powershell.exe' | 'tar.exe'): str
     : win32.join(root, 'System32', name)
 }
 
+/**
+ * Alias for callers outside the cpolar flow.
+ *
+ * Any Windows built-in tool invoked by bare name inherits whatever the user's
+ * PATH resolves first. `tar.exe` is the dangerous one: a GNU tar earlier on the
+ * PATH reads an absolute `C:\…` argument as the remote host `C`, so the
+ * extraction fails with `tar: Cannot connect to C: resolve failed`.
+ */
+export const windowsSystemTool = cpolarWindowsSystemTool
+
 function safeCommandDetails(error: unknown): SafeCommandDetails {
   if (error === null || typeof error !== 'object') return {}
   let descriptors: PropertyDescriptorMap

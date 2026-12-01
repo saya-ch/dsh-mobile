@@ -26,6 +26,7 @@
 | `UpdateCheck.cs` | `windows-v*` Release 的版本比较与选择，并取出安装包与同名 `.sha256` 资产（纯逻辑） |
 | `UpdateInstaller.cs` | 更新链路：下载安装包（整体/单次读取两层超时 + 取消）、比对 SHA-256、启动 Inno Setup 静默升级；校验不过绝不安装 |
 | `CrashGuard.cs` / `RelativeTime.cs` | 未捕获异常兜底；设备卡片「19 分钟前」这类相对时间文案 |
+| `CrashReporting.cs` | 匿名崩溃上报：配置 SDK 只发送错误堆栈、发送前清除身份与路径，并作为 `CrashGuard` 的上报出口；`AppSettings` 的 `CrashReportingEnabled` 与 `DSH_MOBILE_SENTRY_DISABLE` 控制开关 |
 | `UrlPairing.cs` | 解析 `https://…/mobile-access/pair#…` 链接（legacy `instance/token` 或 `dsh1`/`dsh2` key），并按同文件的 `RemoteHostPolicy` 区分局域网/远程 |
 | `PairingTrustPolicy.cs` | `ca.cer` 回执的决策（404 是否允许平台信任），对齐 Android `PairingTrust.selectTrustAnchor` / `RemotePairingTrust.decide` |
 | `PairingDescriptor.cs` | 解析 iroh 配对 JSON 描述符（EndpointId / Hostname / Origin / LocalPort / InstanceId / CA） |

@@ -15,11 +15,27 @@ public partial class App : Application
     /// </summary>
     internal static bool MotionEnabled { get; private set; } = true;
 
-    /// <summary>Where the crash dialog tells the user to look.</summary>
-    private static string LogPath => CrashGuard.DefaultLogPath(AppContext.BaseDirectory);
+    /// <summary>
+    /// Where the crash dialog tells the user to look.
+    /// </summary>
+    /// <remarks>
+    /// Resolved from the data root rather than the program directory: when the
+    /// program directory is not writable the data root falls back to
+    /// `%LOCALAPPDATA%`, and a path under the program directory would then point
+    /// at a file nothing writes to — the same file the main window logs to.
+    /// </remarks>
+    private static string LogPath => System.IO.Path.Combine(AppDataPaths.DataRoot, "client.log");
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        // First, before any window or handler exists: a report that can never be
+        // sent is worth nothing, and an exception during startup is the case
+        // most worth reporting. The environment variable wins over the stored
+        // preference so CI and a temporary opt-out need no settings edit.
+        var reportingEnabled = CrashReporting.EnvironmentDisabled
+            ? false
+            : AppSettings.Load(AppDataPaths.DataRoot).CrashReportingEnabled;
+        CrashReporting.Install($"dsh-mobile-windows@{CrashReporting.ReleaseVersion}", reportingEnabled, LogPath);
         // Installed before any window exists: an exception during startup would
         // otherwise terminate the process with no message at all.
         DispatcherUnhandledException += OnDispatcherUnhandledException;
@@ -43,7 +59,9 @@ public partial class App : Application
     private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
         e.Handled = true;
-        CrashGuard.Report(e.Exception, LogPath, ShowCrashDialog);
+        // Not fatal: the client keeps running, so the report is queued rather
+        // than waited for.
+        CrashGuard.Report(e.Exception, LogPath, ShowCrashDialog, isFatal: false);
     }
 
     /// <summary>
@@ -55,14 +73,17 @@ public partial class App : Application
     {
         var error = e.ExceptionObject as Exception
             ?? new InvalidOperationException("unknown unhandled error: " + e.ExceptionObject);
-        CrashGuard.Report(error, LogPath, ShowCrashDialog);
+        // Fatal: the CLR ends the process as soon as this returns, so the report
+        // is flushed before the handler lets go.
+        CrashGuard.Report(error, LogPath, ShowCrashDialog, isFatal: true);
     }
 
-    /// <summary>Background task faults that nobody awaited are logged, not escalated.</summary>
+    /// <summary>Background task faults that nobody awaited are logged and reported, not escalated.</summary>
     private static void OnUnobservedTaskException(object? sender, UnobservedTaskExceptionEventArgs e)
     {
-        try { ClientLog.Write(LogPath, "unobserved task exception: " + e.Exception); }
-        catch { /* best effort */ }
+        // Recorded and reported through the guard, but deliberately without a
+        // dialog: nobody asked for this task, so a modal warning would be noise.
+        CrashGuard.ReportQuietly(e.Exception, LogPath);
         e.SetObserved();
     }
 

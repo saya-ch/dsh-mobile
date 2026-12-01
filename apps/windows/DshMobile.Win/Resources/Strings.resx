@@ -1234,7 +1234,7 @@ Windows 11 通常已自带；Windows 10 需要安装一次 Evergreen Runtime。
     <comment>Icon choice label: quiet mascot</comment>
   </data>
   <data name="AppIcon_Whale" xml:space="preserve">
-    <value>鲸鱼</value>
+    <value>鲸鱼 · 品牌蓝</value>
     <comment>Icon choice label: whale</comment>
   </data>
   <data name="AppIcon_WhaleBlack" xml:space="preserve">
@@ -1242,11 +1242,11 @@ Windows 11 通常已自带；Windows 10 需要安装一次 Evergreen Runtime。
     <comment>Icon choice label: black whale</comment>
   </data>
   <data name="AppIcon_WhaleDark" xml:space="preserve">
-    <value>鲸鱼 · 深色</value>
+    <value>鲸鱼 · 深蓝</value>
     <comment>Icon choice label: dark whale</comment>
   </data>
   <data name="AppIcon_WhaleMono" xml:space="preserve">
-    <value>鲸鱼 · 单色</value>
+    <value>鲸鱼 · 灰</value>
     <comment>Icon choice label: mono whale</comment>
   </data>
   <data name="AppIcon_WhaleTeal" xml:space="preserve">
