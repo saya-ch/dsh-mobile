@@ -169,6 +169,10 @@ internal object CrashReporting {
     internal fun redactLocalPaths(value: String): String =
         value
             .replace(URL, "[redacted-url]")
+            // A `file://` URL names a module by its absolute path. Matched before
+            // the path rules, which would otherwise read the `e:/` in `file://`
+            // as a drive and mangle the whole thing.
+            .replace(FILE_URL) { basename(it.value) }
             .replace(HOME_PATH) { basename(it.value) }
             .replace(LOCAL_PATH) { basename(it.value) }
 
@@ -178,9 +182,17 @@ internal object CrashReporting {
     /** A URL, whose query string can carry a pairing token. */
     private val URL = Regex("""https?://[^\s'"()\[\]]*""", RegexOption.IGNORE_CASE)
 
-    /** A path under a home or app directory, where the account name may contain spaces. */
+    /** A `file://` URL. */
+    private val FILE_URL = Regex("""file://[^\s'"()\[\]]*""", RegexOption.IGNORE_CASE)
+
+    /**
+     * A path under a home, app or shared-storage directory.
+     *
+     * These are the directories on Android that can carry a person's name: the
+     * shared storage volume, and the app's own sandbox under `/data`.
+     */
     private val HOME_PATH =
-        Regex("""(?:[A-Za-z]:[\\/]Users[\\/]|/home/|/Users/|/root/|/data/|/storage/)[^\r\n'"()\[\]]*""")
+        Regex("""(?:[A-Za-z]:[\\/]Users[\\/]|/home/|/Users/|/root/|/data/|/storage/|/sdcard/)[^\r\n'"()\[\]]*""")
 
     /** A Windows drive path or a UNC path. */
     private val LOCAL_PATH = Regex("""(?:[A-Za-z]:[\\/]|\\\\)[^\s'"()\[\]]*""")

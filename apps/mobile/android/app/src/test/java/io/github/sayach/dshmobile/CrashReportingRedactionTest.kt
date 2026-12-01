@@ -34,6 +34,19 @@ class CrashReportingRedactionTest {
     }
 
     @Test
+    fun reducesEverySharedStorageRoot() {
+        // `/sdcard` is the same volume as `/storage`, reached by another name.
+        assertEquals("holiday.jpg", CrashReporting.redactLocalPaths("/sdcard/Download/My Photos/holiday.jpg"))
+        assertEquals("a.jpg", CrashReporting.redactLocalPaths("/sdcard/DCIM/Camera/a.jpg"))
+    }
+
+    @Test
+    fun reducesAFileUrlWithoutManglingIt() {
+        // The drive rule would read the `e:/` inside `file://` as a drive.
+        assertEquals("thing.js", CrashReporting.redactLocalPaths("file:///data/data/io.github.sayach.dshmobile/files/thing.js"))
+    }
+
+    @Test
     fun keepsTheTextAroundAPath() {
         assertEquals(
             "Could not open 'x.json'.",

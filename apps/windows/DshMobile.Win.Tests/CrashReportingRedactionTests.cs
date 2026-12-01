@@ -135,4 +135,31 @@ public sealed class CrashReportingRedactionTests
         Assert.Null(scrubbed.User?.Email);
         Assert.Null(scrubbed.ServerName);
     }
+
+    [Fact]
+    public void TakesTheCredentialOutOfAUrlInTheExceptionMessage()
+    {
+        // A rejected handshake quotes the URL it used, token and all, and the
+        // message is the exception's `Value`.
+        var sentryException = new Sentry.Protocol.SentryException
+        {
+            Value = "pairing failed for https://host:3080/pair?token=secret#frag",
+        };
+        var evt = new SentryEvent { SentryExceptions = new[] { sentryException } };
+
+        CrashReporting.Scrub(evt, null);
+
+        Assert.DoesNotContain("secret", sentryException.Value);
+        Assert.DoesNotContain("token", sentryException.Value);
+        Assert.Contains("https://host:3080/pair", sentryException.Value);
+    }
+
+    [Fact]
+    public void ReducesAFileUrlToItsFileName()
+    {
+        // The drive rule alone would leave the `file://` prefix behind.
+        Assert.Equal(
+            "thing.js",
+            CrashReporting.RedactLocalPaths("file:///data/data/io.github.sayach.dshmobile/files/thing.js"));
+    }
 }

@@ -230,7 +230,9 @@ internal static class CrashReporting
     {
         foreach (var exception in evt.SentryExceptions ?? (IEnumerable<Sentry.Protocol.SentryException>)Array.Empty<Sentry.Protocol.SentryException>())
         {
-            if (exception.Value is { } value) exception.Value = RedactLocalPaths(value);
+            // A URL first: its query string names the credential that reached the
+            // endpoint, and a path scrubber leaves a query string untouched.
+            if (exception.Value is { } value) exception.Value = RedactLocalPaths(RedactUrlsInText(value));
             ScrubFrames(exception.Stacktrace?.Frames);
         }
         // An event with no managed stack still carries the current thread's, and
@@ -258,7 +260,10 @@ internal static class CrashReporting
     /// </remarks>
     internal static string RedactLocalPaths(string value)
     {
-        var home = HomeDirectoryPath.Replace(value, match => Path.GetFileName(match.Value.TrimEnd('\\', '/')));
+        // A file URL first: it names a module by its absolute path, and the drive
+        // rule alone would leave the `file://` prefix behind.
+        var urls = FileUrl.Replace(value, match => Path.GetFileName(match.Value.TrimEnd('/', '\\')));
+        var home = HomeDirectoryPath.Replace(urls, match => Path.GetFileName(match.Value.TrimEnd('\\', '/')));
         var result = new System.Text.StringBuilder(home.Length);
         var index = 0;
         while (index < home.Length)
@@ -275,6 +280,11 @@ internal static class CrashReporting
         result.Append(home, index, home.Length - index);
         return result.ToString();
     }
+
+    /// <summary>A `file://` URL, which names a module by its absolute path.</summary>
+    private static readonly System.Text.RegularExpressions.Regex FileUrl = new(
+        @"file://[^\s'""()\[\]]*",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
     /// <summary>A path under a home directory, where the account name may contain spaces.</summary>
     private static readonly System.Text.RegularExpressions.Regex HomeDirectoryPath = new(
