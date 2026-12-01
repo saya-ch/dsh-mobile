@@ -162,4 +162,29 @@ public sealed class CrashReportingRedactionTests
             "thing.js",
             CrashReporting.RedactLocalPaths("file:///data/data/io.github.sayach.dshmobile/files/thing.js"));
     }
+
+    [Fact]
+    public void MatchesTheAccountDirectoryRegardlessOfCase()
+    {
+        // A Windows path is not case-sensitive, so a lower-case `users` is the
+        // same account directory and its name has to go too.
+        Assert.Equal("x.json", CrashReporting.RedactLocalPaths(@"c:\users\alice smith\x.json"));
+    }
+
+    [Fact]
+    public void KeepsTheTextAroundASchemeThatIsNotAPath()
+    {
+        // `ws://host/pair` used to be read as a drive `s:/`, which mangled the
+        // URL into broken text that still carried its query string.
+        var sentryException = new Sentry.Protocol.SentryException
+        {
+            Value = "socket failed for wss://host:3080/pair?token=abc#frag",
+        };
+        var evt = new SentryEvent { SentryExceptions = new[] { sentryException } };
+
+        CrashReporting.Scrub(evt, null);
+
+        Assert.DoesNotContain("token=abc", sentryException.Value);
+        Assert.Contains("wss://host:3080/pair", sentryException.Value);
+    }
 }

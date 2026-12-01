@@ -116,8 +116,10 @@ export function redactLocalPaths(value: string): string {
     .replace(/file:\/\/\/[^\s'"()[\]]*/gu, match => basename(match))
     // A path under a home directory, where the account name — the part that has
     // to go — may itself contain a space. The general rules below stop at
-    // whitespace, so `C:\Users\Alice Smith\…` would keep `Alice Smith\…`.
-    .replace(/(?:[A-Za-z]:[\\/]Users[\\/]|\/home\/|\/Users\/|\/root\/|\/tmp\/|\/var\/folders\/)[^\r\n'"()[\]]*/gu, match => basename(match))
+    // whitespace, so `C:\Users\Alice Smith\…` would keep `Alice Smith\…`. The
+    // match is case-insensitive because a Windows path is: `c:\users\…` is the
+    // same account directory.
+    .replace(/(?:[A-Za-z]:[\\/]Users[\\/]|\/home\/|\/Users\/|\/root\/|\/tmp\/|\/var\/folders\/)[^\r\n'"()[\]]*/giu, match => basename(match))
     // A UNC path: `\\server\share\…`, which names a machine and a share.
     .replace(/\\\\[^\s'"()[\]]*/gu, match => basename(match))
     // A Windows path. The lookbehind matters: without it the `s:/` inside

@@ -94,6 +94,19 @@ describe('local path redaction', () => {
     expect(redactLocalPaths(String.raw`C:\Users\Alice Smith\x.json`)).not.toContain('Alice Smith')
   })
 
+  it('matches the account directory regardless of case', () => {
+    // A Windows path is not case-sensitive, so a lower-case `users` is the same
+    // account directory.
+    expect(redactLocalPaths(String.raw`c:\users\alice smith\x.json`)).toBe('x.json')
+  })
+
+  it('keeps a scheme that is not a drive letter intact', () => {
+    // `ws://` used to be read as a drive `s:/`, mangling the URL into broken
+    // text that still carried its query string.
+    expect(redactLocalPaths('GET wss://host/pair')).toBe('GET wss://host/pair')
+    expect(redactLocalPaths('open failed: content://media/42')).toBe('open failed: content://media/42')
+  })
+
   it('reduces a UNC path to its file name', () => {
     // A UNC path names a machine and a share, not just a directory.
     expect(redactLocalPaths(String.raw`\\filehost\team\builds\thing.dll`)).toBe('thing.dll')

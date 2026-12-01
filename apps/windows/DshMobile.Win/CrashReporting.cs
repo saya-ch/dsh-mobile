@@ -287,9 +287,14 @@ internal static class CrashReporting
         System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
     /// <summary>A path under a home directory, where the account name may contain spaces.</summary>
+    /// <remarks>
+    /// Matched case-insensitively: a Windows path is not case-sensitive, so
+    /// `c:\users\…` is the same account directory as `C:\Users\…`.
+    /// </remarks>
     private static readonly System.Text.RegularExpressions.Regex HomeDirectoryPath = new(
         @"(?:[A-Za-z]:[\\/]Users[\\/]|/home/|/Users/|/root/)[^\r\n'""()\[\]]*",
-        System.Text.RegularExpressions.RegexOptions.Compiled);
+        System.Text.RegularExpressions.RegexOptions.Compiled
+        | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
     /// <summary>The start of a Windows or UNC path inside the text, or -1.</summary>
     private static int FindPathStart(string value, int from)

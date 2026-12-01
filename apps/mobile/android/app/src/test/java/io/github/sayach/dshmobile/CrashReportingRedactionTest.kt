@@ -63,6 +63,43 @@ class CrashReportingRedactionTest {
     }
 
     @Test
+    fun takesTheCredentialOutOfEveryScheme() {
+        // Android quotes more than http: a document access raises a
+        // `content://` URI and a socket failure names the `ws://` endpoint. The
+        // drive rule used to read the `t:/` in `content://` as a drive, which
+        // mangled the URL into broken text that still carried its query.
+        for (input in listOf(
+            "ws://host/pair?token=secret",
+            "wss://host:3080/pair?token=abc#frag",
+            "WSS://Host/Pair?token=ABC",
+            "ftp://host/a/b.txt?token=abc",
+            "content://media/external/images/media/42?token=leak",
+        )) {
+            val scrubbed = CrashReporting.redactLocalPaths(input)
+            assertFalse(scrubbed, scrubbed.contains("token=secret"))
+            assertFalse(scrubbed, scrubbed.contains("token=abc"))
+            assertFalse(scrubbed, scrubbed.contains("token=ABC"))
+            assertFalse(scrubbed, scrubbed.contains("token=leak"))
+        }
+    }
+
+    @Test
+    fun keepsTheTextAroundASchemeThatIsNotAPath() {
+        // `open failed: content://…/42` used to collapse to `conten42`.
+        assertEquals(
+            "open failed: [redacted-url]",
+            CrashReporting.redactLocalPaths("open failed: content://media/external/images/media/42"),
+        )
+    }
+
+    @Test
+    fun matchesTheAccountDirectoryRegardlessOfCase() {
+        // A Windows path is not case-sensitive, so a lower-case `users` is the
+        // same account directory and its name has to go too.
+        assertEquals("x.json", CrashReporting.redactLocalPaths("c:\\users\\alice smith\\x.json"))
+    }
+
+    @Test
     fun leavesOrdinaryTextAlone() {
         assertEquals("dsh-mobile started", CrashReporting.redactLocalPaths("dsh-mobile started"))
     }

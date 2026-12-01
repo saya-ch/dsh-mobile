@@ -168,19 +168,29 @@ internal object CrashReporting {
      */
     internal fun redactLocalPaths(value: String): String =
         value
-            .replace(URL, "[redacted-url]")
-            // A `file://` URL names a module by its absolute path. Matched before
-            // the path rules, which would otherwise read the `e:/` in `file://`
-            // as a drive and mangle the whole thing.
+            // A `file://` URL names a module by its absolute path and still
+            // identifies it by file name, so it is reduced rather than replaced.
+            // It has to come before the generic URL rule, which would turn it
+            // into `[redacted-url]` and lose that.
             .replace(FILE_URL) { basename(it.value) }
+            // Any other URL loses its query string and fragment: `content://` and
+            // `wss://` carry a token and a path this client must not send, and a
+            // rejected handshake quotes the URL it used.
+            .replace(URL, "[redacted-url]")
             .replace(HOME_PATH) { basename(it.value) }
             .replace(LOCAL_PATH) { basename(it.value) }
 
     private fun basename(path: String): String =
         path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
 
-    /** A URL, whose query string can carry a pairing token. */
-    private val URL = Regex("""https?://[^\s'"()\[\]]*""", RegexOption.IGNORE_CASE)
+    /**
+     * A URL of any scheme.
+     *
+     * Android quotes more than http: a document access raises a
+     * `content://…` URI, and a socket failure names the `ws://` endpoint.
+     */
+    private val URL =
+        Regex("""[A-Za-z][A-Za-z0-9+.\-]*://[^\s'"()\[\]]*""", RegexOption.IGNORE_CASE)
 
     /** A `file://` URL. */
     private val FILE_URL = Regex("""file://[^\s'"()\[\]]*""", RegexOption.IGNORE_CASE)
@@ -189,11 +199,23 @@ internal object CrashReporting {
      * A path under a home, app or shared-storage directory.
      *
      * These are the directories on Android that can carry a person's name: the
-     * shared storage volume, and the app's own sandbox under `/data`.
+     * shared storage volume, and the app's own sandbox under `/data`. Matched
+     * case-insensitively, because a Windows path is not case-sensitive and a
+     * lower-case `users` is still an account directory.
      */
-    private val HOME_PATH =
-        Regex("""(?:[A-Za-z]:[\\/]Users[\\/]|/home/|/Users/|/root/|/data/|/storage/|/sdcard/)[^\r\n'"()\[\]]*""")
+    private val HOME_PATH = Regex(
+        """(?:[A-Za-z]:[\\/]Users[\\/]|/home/|/Users/|/root/|/data/|/storage/|/sdcard/)[^\r\n'"()\[\]]*""",
+        RegexOption.IGNORE_CASE,
+    )
 
-    /** A Windows drive path or a UNC path. */
-    private val LOCAL_PATH = Regex("""(?:[A-Za-z]:[\\/]|\\\\)[^\s'"()\[\]]*""")
+    /**
+     * A Windows drive path or a UNC path.
+     *
+     * The lookbehind keeps the rule from starting mid-token: without it the
+     * `s:/` inside `https://`, the `t:/` inside `content://` or the `p:/` inside
+     * `ftp://` reads as a drive, and the URL is mangled into broken text that
+     * still carries its query string.
+     */
+    private val LOCAL_PATH =
+        Regex("""(?<![A-Za-z0-9])(?:[A-Za-z]:[\\/]|\\\\)[^\s'"()\[\]]*""")
 }
