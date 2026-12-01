@@ -6,6 +6,19 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
+- **Three dead style rules that were pulling the channel list apart.** The FRP row alone kept a 64px
+  minimum height and a white card via `.provider.is-frp` — two classes beating the single-class base —
+  and that white was then cancelled by a transparency rule, so two rules existed only to fight each
+  other. A `.provider:hover` rule set a border colour that could never paint (the base is `border:0`)
+  and a background that a later rule of equal specificity always overrode. The selected-row left bar
+  was declared twice, identically. All four declarations are gone; the rows now share one base, one
+  hover and one selected treatment.
+- **A channel badge now means the same thing on every row.** Colour was fixed per channel while the
+  text was dynamic: FRP and the reverse proxy both say "Ready" or "Advanced", yet FRP was always grey
+  and the proxy always blue — the same word in two colours. iroh's `is-iroh` class had no rule at all,
+  so "Experimental" looked like an ordinary badge. "Ready" is now one green, "Advanced" one neutral,
+  and "Experimental" carries the warning tone.
+
 - **A misspelled message key is now a build error.** The dictionary proved every locale carried the
   same 644 keys, but nothing proved a call site named one that exists: `t()` took a plain `string` and
   fell back to returning the key, so a typo rendered `wsPathsEmpty` in the interface and the build
