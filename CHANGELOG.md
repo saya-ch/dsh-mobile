@@ -4,6 +4,23 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ## Unreleased
 
+### Android
+
+- **The App points at the panel label that exists.** The pairing hint for an untrusted phone
+  network told users to add it under "source networks" in all eight languages, while the panel
+  renamed those to "trusted networks" — so at the exact moment the hint matters, it sent people to
+  a label that is no longer there.
+
+### Windows client
+
+- **The icon names describe their colours.** The client called the same six icons `Dark` and `Mono`
+  where the App called them navy and grey, and its plain whale carried no colour where the App says
+  blue. The App's reading is the accurate one: `whale_dark` is rgb(27, 42, 74) — navy, not dark — and
+  `whale_mono` is rgb(60, 64, 67) — grey, not monochrome. All eight locales now name them the way the
+  App already did. Reported by @tonbiattack in
+  [discussion 474](https://github.com/saya-ch/dsh-mobile/discussions/474).
+
+
 ## 0.9.7 - 2026-12-02
 
 ### Plugin
@@ -46,11 +63,6 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
   survives localisation. A shortened detail now keeps both ends.
 - **Both READMEs state the App version they link to.** They pointed at `android-v0.8.6` and then
   said, in prose, that the app was on 0.8.5.
-
-- **The App points at the panel label that exists.** The pairing hint for an untrusted phone
-  network told users to add it under "source networks" in all eight languages, while the panel
-  renamed those to "trusted networks" — so at the exact moment the hint matters, it sent people to
-  a label that is no longer there.
 
 - **A refused elevation is no longer mistaken for a declined one.** `Start-Process` reports a
   declined prompt and an elevation refused by policy with the same error identity
@@ -167,15 +179,6 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
   locales, so one setting read as two. The label now uses the heading's name. Japanese also moves from
   `信頼済み` to `信頼できる`, which is how Japanese UI text normally renders "trusted" — the previous
   form was the literal rendering. Reported by @tonbiattack while reviewing the Japanese strings in
-  [discussion 474](https://github.com/saya-ch/dsh-mobile/discussions/474).
-
-### Windows client
-
-- **The icon names describe their colours.** The client called the same six icons `Dark` and `Mono`
-  where the App called them navy and grey, and its plain whale carried no colour where the App says
-  blue. The App's reading is the accurate one: `whale_dark` is rgb(27, 42, 74) — navy, not dark — and
-  `whale_mono` is rgb(60, 64, 67) — grey, not monochrome. All eight locales now name them the way the
-  App already did. Reported by @tonbiattack in
   [discussion 474](https://github.com/saya-ch/dsh-mobile/discussions/474).
 
 ## Android 0.8.6 - 2026-12-01
