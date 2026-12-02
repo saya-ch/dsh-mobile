@@ -5998,12 +5998,14 @@ function renderMobileFooterAction(props: {
 /** Theme-aware desktop Mobile Access panel styles. */
 export const CONTROL_STYLES = `
 .dsh-mobile-control{position:fixed;inset:0;z-index:1000;display:flex;align-items:center;justify-content:center;padding:max(24px,var(--dsh-frame-overlay-top,24px)) 16px;font:14px/1.45 system-ui;color:var(--dsw-alias-label-primary,#16181d);pointer-events:none}
-.dsh-mobile-control__mask{position:absolute;inset:var(--dsh-frame-chrome-top,0) 0 0;background:var(--dsw-alias-bg-mask-1,rgba(0,0,0,.45));backdrop-filter:var(--dsw-mask-blur);pointer-events:auto}
+/* DSH's macOS chrome marks every body-level portal no-drag, and Electron composes drag regions from geometry, so this full-viewport wrapper would erase the title bar's drag region and leave the window impossible to move. Keep the wrapper itself out of the region model; the mask and panel opt in below while they cover the window. */
+html[data-platform='darwin'] body > .dsh-mobile-control:not(#root){-webkit-app-region:initial}
+.dsh-mobile-control__mask{position:absolute;inset:var(--dsh-frame-chrome-top,0) 0 0;background:var(--dsw-alias-bg-mask-1,rgba(0,0,0,.45));backdrop-filter:var(--dsw-mask-blur);pointer-events:auto;-webkit-app-region:no-drag}
 .dsh-mobile-control__mask[hidden]{display:none}
 .dsh-mobile-control__panel{box-sizing:border-box;width:min(704px,calc(100vw - 32px));max-height:calc(100vh - 140px);overflow-y:auto;padding:16px;border:0;border-radius:16px;background:var(--dsw-alias-bg-layer-2,#fff);box-shadow:0 12px 34px rgb(15 23 42 / 13%)}.dsh-mobile-control__remote-columns{display:grid;grid-template-columns:minmax(230px,300px) minmax(0,1fr);gap:14px;align-items:start;max-height:calc(100vh - 330px)}
 /* Centered modal panel (settings-style): dimmed backdrop, 800px card, 28px radius. */
 .dsh-mobile-control{inset:0;display:flex;align-items:center;justify-content:center;padding:max(24px,var(--dsh-frame-overlay-top,24px)) 24px}
-.dsh-mobile-control__panel{position:relative;z-index:1;inset:auto;width:800px;height:min(800px,calc(100vh - 2 * max(24px,var(--dsh-frame-overlay-top,24px))));max-width:calc(100vw - 32px);max-height:calc(100vh - 2 * max(24px,var(--dsh-frame-overlay-top,24px)));border:0;border-radius:var(--dsw-radius-panel,28px);box-shadow:var(--dsw-elevation-prominent);display:flex;flex-direction:column;overflow:hidden;pointer-events:auto;background:var(--dsw-alias-bg-layer-2,#fff)}.dsh-mobile-control__panel[hidden]{display:none}
+.dsh-mobile-control__panel{position:relative;z-index:1;-webkit-app-region:no-drag;inset:auto;width:800px;height:min(800px,calc(100vh - 2 * max(24px,var(--dsh-frame-overlay-top,24px))));max-width:calc(100vw - 32px);max-height:calc(100vh - 2 * max(24px,var(--dsh-frame-overlay-top,24px)));border:0;border-radius:var(--dsw-radius-panel,28px);box-shadow:var(--dsw-elevation-prominent);display:flex;flex-direction:column;overflow:hidden;pointer-events:auto;background:var(--dsw-alias-bg-layer-2,#fff)}.dsh-mobile-control__panel[hidden]{display:none}
 .dsh-mobile-control__header{flex:none;margin:0;padding:22px 14px 12px 24px;border-bottom:0}
 .dsh-mobile-control__app-downloads{flex:none;padding:8px 16px;border-bottom:1px solid var(--dsw-alias-border-l2,#e1e5eb);margin:0}
 .dsh-mobile-control__view.is-remote{flex:1;min-height:0;display:flex;flex-direction:column}
