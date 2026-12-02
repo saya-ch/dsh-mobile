@@ -655,9 +655,9 @@ npm run verify
 - **定制开发与私有部署**：承接个人/团队私有化部署、AI Agent 工作流及多端集成定制，欢迎来信沟通。
 - **推荐模型 API**：需要稳定调用 DeepSeek 等大模型 API，可以通过 [硅基流动（注册送体验额度）](https://cloud.siliconflow.cn/i/qHBsrZ2i) 开通使用。
 
-[![Powered by DartNode](https://dartnode.com/branding/DN-Open-Source-sm.png)](https://dartnode.com "Powered by DartNode - Free VPS for Open Source") [![Tencent EdgeOne](https://img.shields.io/badge/CDN%20%26%20Security-Tencent%20EdgeOne-0052D9?style=flat-square)](https://edgeone.ai/?from=github "Tencent EdgeOne - Free CDN & Security for Open Source")
-
-本项目 CDN 加速及安全防护由 [Tencent EdgeOne](https://edgeone.ai/?from=github) 赞助。
+[![Powered by DartNode](https://dartnode.com/branding/DN-Open-Source-sm.png)](https://dartnode.com "Powered by DartNode - Free VPS for Open Source") [![Tencent EdgeOne](https://img.shields.io/badge/CDN%20%26%20Security-Tencent%20EdgeOne-0052D9?style=flat-square)](https://edgeone.ai/?from=github "Tencent EdgeOne - Free CDN & Security for Open Source") [![Sentry](https://img.shields.io/badge/Error%20Monitoring-Sentry-362D59?style=flat-square&logo=sentry&logoColor=white)](https://sentry.io "Error monitoring sponsored by Sentry") [![CodeRabbit](https://img.shields.io/badge/Code%20Review-CodeRabbit-FF6B35?style=flat-square)](https://coderabbit.ai "Code review provided by CodeRabbit")
 <!-- Verified on DartNode: DNOS-8204844A -->
+
+本项目 CDN 加速及安全防护由 [Tencent EdgeOne](https://edgeone.ai/?from=github) 赞助；错误监控由 [Sentry](https://sentry.io) 赞助，代码审查由 [CodeRabbit](https://coderabbit.ai) 提供。
 
 Apache-2.0，详见 [LICENSE](LICENSE)。
