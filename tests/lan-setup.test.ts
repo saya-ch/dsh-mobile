@@ -63,6 +63,16 @@ describe('declined elevation', () => {
     }
   })
 
+  it('recognises a cancellation from the launcher text', () => {
+    // A declined prompt reports exit code 1 with the message in the system code
+    // page. Once decoded, the phrase proves the person cancelled, so a decision is
+    // not reported as a fault.
+    expect(isElevationDeclined(withCode(1), ' (1): Start-Process : 操作已被用户取消')).toBe(true)
+    expect(isElevationDeclined(withCode(1), ' (1): The operation was canceled by the user.')).toBe(true)
+    // Code 1 with unrelated text stays ambiguous rather than being decided.
+    expect(isElevationDeclined(withCode(1), ' (1): Start-Process : Something else failed')).toBe(false)
+  })
+
   it('treats an ambiguous Start-Process failure as ambiguous, not as a decision', () => {
     // A Chinese Windows reports a cancelled prompt as exit code 1, with its text in
     // the system code page. But Start-Process raises that same error identity for an

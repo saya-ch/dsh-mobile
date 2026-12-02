@@ -96,11 +96,29 @@ export function powerShellFailureDetail(error: unknown, innerError = ''): string
  */
 const ELEVATION_DECLINED = new Set([-1, 1223, 4294967295])
 
-export function isElevationDeclined(error: unknown): boolean {
-  return error instanceof Error
-    && 'code' in error
-    && typeof error.code === 'number'
-    && ELEVATION_DECLINED.has(error.code)
+/**
+ * How PowerShell words a cancelled elevation, in the locales this project ships.
+ *
+ * `Start-Process` reports a declined prompt with exit code 1, not one of the
+ * cancellation codes, so the text is the only thing that separates a decision
+ * from a failure. Only whole phrases are matched; a fragment would classify an
+ * unrelated error.
+ */
+const ELEVATION_CANCELLED_TEXT = new RegExp([
+  String.raw`\bthe operation was cancell?ed by the user\b`,
+  String.raw`\boperation cancelled by user\b`,
+  String.raw`操作已被用户取消`,
+  String.raw`操作已被取消`,
+  String.raw`操作はユーザーによって取り消されました`,
+  String.raw`작업이 사용자에 의해 취소되었습니다`,
+].join('|'), 'iu')
+
+export function isElevationDeclined(error: unknown, detail = ''): boolean {
+  if (!(error instanceof Error) || !('code' in error)) return false
+  if (typeof error.code === 'number' && ELEVATION_DECLINED.has(error.code)) return true
+  // Exit code 1 is what a declined prompt reports on a localised Windows; the
+  // phrase is what proves the person cancelled rather than policy refusing.
+  return error.code === 1 && ELEVATION_CANCELLED_TEXT.test(detail)
 }
 
 /**
@@ -202,7 +220,7 @@ async function runElevatedPowerShell(script: string): Promise<void> {
     const detail = powerShellFailureDetail(error, innerError)
     // A cancellation code with no text is the person deciding; that is not a
     // fault and does not reach a report.
-    if (isElevationDeclined(error))
+    if (isElevationDeclined(error, detail))
       throw new Error('Windows firewall elevation was declined', { cause: error })
     // Same identity, two meanings. Say both instead of guessing: a firewall left
     // unconfigured is a failure someone has to act on.

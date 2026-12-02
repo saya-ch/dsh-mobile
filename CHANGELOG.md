@@ -15,6 +15,14 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
+- **A Windows error message is readable, and a cancelled prompt is not reported as a fault.** The
+  subprocess reader asked Node to decode every stream as UTF-8, so a console tool writing the OEM
+  code page produced replacement characters and the original bytes were gone — a Chinese Windows
+  report stored the firewall failure as `Start-Process : ���ڳ������´����޷����д�����`, which is
+  `操作已被用户取消`. Streams are captured as bytes and decoded as UTF-8 when they are valid UTF-8,
+  otherwise in the system code page. With the text readable, a declined elevation prompt that reports
+  exit code 1 is recognised from its wording, so a decision is no longer counted as a failure.
+
 - **The Windows firewall step does not depend on PATH to find PowerShell.** The elevated script was
   run by spawning `powershell.exe` by name, so a host started with an environment whose PATH lacks the
   system directory failed with a spawn `ENOENT` — reported as `Windows firewall operation failed
