@@ -38,6 +38,19 @@ A passing suite is not evidence that a new test covers the defect it was written
 
 The same failure mode applies to the edit itself. A script that collects substitutions in memory and writes the file once at the end discards all of them when a later substitution raises, while its per-step output has already reported the earlier ones as applied; an import left unused by the aborted edit is not a TypeScript error. Confirm an edit by reading the file or the diff, not by the script's output.
 
+## A CI failure that reads like a code fault may be a slow network
+
+A `browser boot` lane failed with `SIGKILL` and `timedOut: true` from
+[scripts/packed-profile.mjs](../../../../scripts/packed-profile.mjs). The install
+had finished — pnpm printed `Done in 8m 9.8s` — but the script's fixed three-minute
+deadline had already killed it: one registry connection reset made pnpm retry with
+a ten-second backoff, and the install resolves and adds 84 packages.
+
+The same failure appeared on a different lane and a different DSH version, which
+is the tell: a code defect does not move between lanes. Read the log for
+`Done in ...` before reading it for the error. When the deadline is the cause,
+size it to the work instead of removing it — a hung command must still fail.
+
 ## Isolate acquired resources
 
 - For ordinary network fixtures, bind loopback with `listen(0)` and read the port after the listening event; do not find a free port and claim it later. When a particular port or binding collision is the test subject, retain that input and explicitly own the competing listeners rather than using a user's running service. Literal addresses used only as parser inputs are not listeners.
