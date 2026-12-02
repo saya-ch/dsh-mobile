@@ -4,6 +4,16 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ## Unreleased
 
+### Plugin
+
+- **The plugin loads where the filesystem refuses hard links.** The installation identity was
+  published with `link`, which needs filesystem support; an Android host whose app storage is
+  mounted without it reported `EACCES`, and because that call sits at the top of activation the
+  plugin did not load at all for that device. Publishing now falls back to an exclusive create,
+  which has the same create-if-absent semantics. A link failure that is not about link support is
+  still fatal, so a genuine filesystem fault stays visible.
+
+
 ### Android
 
 - **The App points at the panel label that exists.** The pairing hint for an untrusted phone

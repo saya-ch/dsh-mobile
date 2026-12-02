@@ -12,6 +12,7 @@ const publication = vi.hoisted(() => ({
   rejectClose: false,
   rejectPermissions: false,
   rejectLink: false,
+  rejectLinkFatal: false,
   rejectCleanup: false,
   successfulLinks: 0,
 }))
@@ -45,6 +46,7 @@ vi.mock('node:fs/promises', async () => {
       return handle
     },
     async link(...args: Parameters<typeof actual.link>) {
+      if (publication.rejectLinkFatal) throw Object.assign(new Error('fixture link failure'), { code: 'EIO' })
       if (publication.rejectLink) throw Object.assign(new Error('fixture hard links unavailable'), { code: 'ENOTSUP' })
       await actual.link(...args)
       publication.successfulLinks += 1
@@ -77,6 +79,7 @@ afterEach(async () => {
   publication.rejectClose = false
   publication.rejectPermissions = false
   publication.rejectLink = false
+  publication.rejectLinkFatal = false
   publication.rejectCleanup = false
   publication.successfulLinks = 0
   vi.restoreAllMocks()
@@ -146,15 +149,37 @@ describe('plugin installation identity', () => {
     }
   })
 
-  it.each(['write', 'close', 'permissions', 'link'] as const)('does not publish an identity after a candidate %s failure', async stage => {
+  it.each(['write', 'close', 'permissions'] as const)('does not publish an identity after a candidate %s failure', async stage => {
     const file = await installationFile()
     publication.rejectWrite = stage === 'write'
     publication.rejectClose = stage === 'close'
     publication.rejectPermissions = stage === 'permissions'
-    publication.rejectLink = stage === 'link'
-    await expect(loadOrCreateInstallationId(file)).rejects.toThrow(stage === 'link' ? 'must support hard links' : `fixture ${stage === 'permissions' ? 'permission' : stage} failure`)
+    await expect(loadOrCreateInstallationId(file)).rejects.toThrow(`fixture ${stage === 'permissions' ? 'permission' : stage} failure`)
     await expect(lstat(file)).rejects.toMatchObject({ code: 'ENOENT' })
     expect(publication.successfulLinks).toBe(0)
+    expect(await readdir(dirname(file))).toEqual([])
+  })
+
+  it('publishes without a hard link where the filesystem refuses one', async () => {
+    // An Android host whose app storage is mounted without link support reported
+    // EACCES here, and this runs at the top of activation: the plugin did not load
+    // at all. An exclusive create has the same create-if-absent semantics.
+    const file = await installationFile()
+    publication.rejectLink = true
+    const id = await loadOrCreateInstallationId(file)
+    expect(id).toMatch(/^[a-f0-9]{64}$/u)
+    expect(await readFile(file, 'utf8')).toBe(`${id}\n`)
+    expect(publication.successfulLinks).toBe(0)
+    // The identity persists, so a later load does not rotate it.
+    expect(await loadOrCreateInstallationId(file)).toBe(id)
+    expect(await readdir(dirname(file))).toEqual(['installation-id'])
+  })
+
+  it('still fails when the link error is not about link support', async () => {
+    const file = await installationFile()
+    publication.rejectLinkFatal = true
+    await expect(loadOrCreateInstallationId(file)).rejects.toThrow('must support hard links')
+    await expect(lstat(file)).rejects.toMatchObject({ code: 'ENOENT' })
     expect(await readdir(dirname(file))).toEqual([])
   })
 
@@ -175,7 +200,7 @@ describe('plugin installation identity', () => {
 
   it('retains publication and cleanup failures without replacing a marker', async () => {
     const file = await installationFile()
-    publication.rejectLink = true
+    publication.rejectLinkFatal = true
     publication.rejectCleanup = true
     const failure = await loadOrCreateInstallationId(file).catch((error: unknown) => error)
     expect(failure).toBeInstanceOf(AggregateError)
