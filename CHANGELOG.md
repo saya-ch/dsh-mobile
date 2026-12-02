@@ -4,6 +4,8 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ## Unreleased
 
+## 0.9.7 - 2026-12-02
+
 ### Plugin
 
 - **A slow download is no longer failed for being slow, but a stalled one is.** Component installs
