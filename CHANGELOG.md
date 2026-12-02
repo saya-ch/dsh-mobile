@@ -11,6 +11,11 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
   fixed full-viewport wrapper erased the title bar's drag region: the window could still be
   resized at its edges but not moved, and restarting did not help. The wrapper now stays out
   of the region model, while the open mask and panel keep their own `no-drag` box.
+- **A control file saved with a byte-order mark still loads.** These files are small, documented and
+  meant to be editable, and a Windows editor adds a BOM when a person saves one — `JSON.parse` rejects
+  it, so the whole control store failed over an invisible character. One report arrived exactly that
+  way (`Unexpected token '\ufeff'`, then the wrapped "not valid JSON"). The BOM is skipped before
+  parsing; real malformed content still fails.
 
 - **The extension-recovery copy has one source again.** It was a second hand-written table of ten
   keys per language that nothing in the product read — the panel goes through the main dictionary —

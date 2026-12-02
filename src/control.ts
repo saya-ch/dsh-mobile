@@ -153,7 +153,11 @@ export class JsonMobileAccessControlStore implements MobileAccessControlStore {
     await restrictPrivateFile(this.file)
     let parsed: unknown
     try {
-      parsed = JSON.parse(await readFile(this.file, 'utf8')) as unknown
+      // A BOM is not valid JSON, but a Windows editor adds one when a person
+      // saves this file by hand. Strip it before parsing rather than refusing to
+      // start over a character the user cannot see.
+      const raw = await readFile(this.file, 'utf8')
+      parsed = JSON.parse(raw.startsWith('\uFEFF') ? raw.slice(1) : raw) as unknown
     } catch (error) {
       throw new Error('mobile-access control state is not valid JSON', { cause: error })
     }

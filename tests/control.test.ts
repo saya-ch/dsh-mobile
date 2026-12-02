@@ -157,6 +157,22 @@ describe('mobile-access control state', () => {
       .resolves.toEqual({ version: 1, enabled: false })
   })
 
+  it('accepts a control file an editor saved with a byte-order mark', async () => {
+    // `save` never writes a BOM, but this file is small, documented and meant to be
+    // editable, and a Windows editor adds one on save. JSON.parse rejects it, which
+    // took the whole store down over an invisible character. One report arrived
+    // exactly that way: `Unexpected token '\\ufeff'` from this load.
+    const file = await controlFile()
+    // Create the directory the way the store does; controlFile() only names it.
+    await new JsonMobileAccessControlStore(file, false).save({ version: 1, enabled: true })
+    await writeFile(file, '\uFEFF{"version":1,"enabled":false}\n')
+    await expect(new JsonMobileAccessControlStore(file, false).load())
+      .resolves.toEqual({ version: 1, enabled: false })
+    // The BOM is tolerated, not ignored wholesale: real junk still fails.
+    await writeFile(file, '\uFEFFnot json')
+    await expect(new JsonMobileAccessControlStore(file, false).load()).rejects.toThrow(/not valid JSON/)
+  })
+
   it('rejects malformed or extended durable state', async () => {
     const file = await controlFile()
     const store = new JsonMobileAccessControlStore(file, false)
