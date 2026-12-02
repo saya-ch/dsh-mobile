@@ -6,6 +6,12 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
+- **The Mobile Access wrapper no longer blocks window dragging on macOS.** DSH marks every
+  body-level portal `no-drag`, and Electron composes drag regions from geometry, so the
+  fixed full-viewport wrapper erased the title bar's drag region: the window could still be
+  resized at its edges but not moved, and restarting did not help. The wrapper now stays out
+  of the region model, while the open mask and panel keep their own `no-drag` box.
+
 - **The extension-recovery copy has one source again.** It was a second hand-written table of ten
   keys per language that nothing in the product read — the panel goes through the main dictionary —
   and eight Japanese and Korean entries had drifted from the text the panel actually shows. A test
