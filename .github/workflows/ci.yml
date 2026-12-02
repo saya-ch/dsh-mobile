@@ -142,6 +142,9 @@ jobs:
       - name: Verify the real stock composer with optional plugin controls
         if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-alpha.2' || matrix.dsh == '0.2.1-alpha.3' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3'
         run: npm run smoke:composer-toolbar
+      - name: Verify dedicated statistics visibility and preference
+        if: matrix.dsh == '0.2.3-alpha.2' || matrix.dsh == '0.2.1-rc.3'
+        run: npm run smoke:stats-disclosure
       - name: Verify sidebar rows and short drawers with additive slots
         if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-alpha.2' || matrix.dsh == '0.2.1-alpha.3' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3'
         run: npm run smoke:mobile-sidebar
