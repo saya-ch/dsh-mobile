@@ -1,5 +1,5 @@
 import { execFileText as execFile } from './exec-file.js'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import {
@@ -153,6 +153,28 @@ export async function discardFirewallScratch(
   }
 }
 
+/**
+ * The PowerShell to run the firewall script with.
+ *
+ * Resolving `powershell.exe` through PATH fails on a host that was started with a
+ * stripped environment — the report was a spawn `ENOENT`, not a PowerShell error.
+ * The absolute path under `SystemRoot` does not depend on PATH; the bare name
+ * stays as the fallback for a host that does not set it.
+ */
+export async function windowsPowerShell(): Promise<string> {
+  const root = process.env.SystemRoot ?? process.env.windir
+  if (root !== undefined && root !== '') {
+    const absolute = join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    try {
+      await access(absolute)
+      return absolute
+    } catch {
+      // Fall through to the name and let the spawn failure speak for itself.
+    }
+  }
+  return 'powershell.exe'
+}
+
 async function runElevatedPowerShell(script: string): Promise<void> {
   const temporary = await mkdtemp(join(tmpdir(), 'dsh-mobile-firewall-'))
   const errorFile = join(temporary, 'error.log')
@@ -169,7 +191,7 @@ async function runElevatedPowerShell(script: string): Promise<void> {
   const encoded = Buffer.from(wrapped, 'utf16le').toString('base64')
   const launch = elevatedLauncherCommand(encoded)
   try {
-    await execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', launch], { windowsHide: true })
+    await execFile(await windowsPowerShell(), ['-NoProfile', '-NonInteractive', '-Command', launch], { windowsHide: true })
   } catch (error) {
     let innerError = ''
     try {

@@ -1,5 +1,5 @@
 import { X509Certificate } from 'node:crypto'
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { access, mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -11,6 +11,7 @@ import {
   powerShellFailureDetail,
   prepareManagedLanSetup,
   windowsFirewallSetupScript,
+  windowsPowerShell,
 } from '../src/lan-setup.js'
 import { parseManagedSetup } from '../src/managed-setup.js'
 
@@ -21,6 +22,20 @@ afterEach(async () => {
 })
 
 describe('elevated launcher', () => {
+  it('resolves PowerShell without depending on PATH', async () => {
+    // The report was a spawn ENOENT: the host was started with an environment whose
+    // PATH does not carry the system directory, so `powershell.exe` by name was not
+    // found. The absolute path under SystemRoot does not depend on PATH.
+    const resolved = await windowsPowerShell()
+    if (process.platform === 'win32') {
+      expect(resolved).toMatch(/[\\/]System32[\\/]WindowsPowerShell[\\/]v1\.0[\\/]powershell\.exe$/iu)
+      await expect(access(resolved)).resolves.toBeUndefined()
+    } else {
+      // No SystemRoot on this platform, so the bare name is the honest answer.
+      expect(resolved).toBe('powershell.exe')
+    }
+  })
+
   it('normalises the console output encoding before running the helper', () => {
     // PowerShell writes stderr in the system code page; Node decodes UTF-8. On a
     // Chinese Windows the difference turns every message into replacement

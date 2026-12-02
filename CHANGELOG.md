@@ -15,6 +15,12 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
+- **The Windows firewall step does not depend on PATH to find PowerShell.** The elevated script was
+  run by spawning `powershell.exe` by name, so a host started with an environment whose PATH lacks the
+  system directory failed with a spawn `ENOENT` — reported as `Windows firewall operation failed
+  (ENOENT)`, which is a missing binary rather than a PowerShell error. The binary is at a fixed place
+  under `SystemRoot`, so it is resolved there and the bare name stays as the fallback.
+
 - **The plugin loads where the filesystem refuses hard links.** The installation identity was
   published with `link`, which needs filesystem support; an Android host whose app storage is
   mounted without it reported `EACCES`, and because that call sits at the top of activation the
