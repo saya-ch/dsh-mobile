@@ -282,6 +282,63 @@ describe('pinned component download', () => {
     expect(call).toBe(2)
   })
 
+  it('does not fail a transfer that is slow but still delivering', async () => {
+    // A total-duration budget asks for a minimum speed; a link below it failed even
+    // though data was arriving. The idle window re-arms on every chunk, so a slow
+    // stream that keeps delivering finishes.
+    const chunks = 6
+    let sent = 0
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { 'content-length': String(chunks) })
+      const timer = setInterval(() => {
+        if (sent === chunks) { clearInterval(timer); response.end(); return }
+        response.write(Buffer.from([sent]))
+        sent += 1
+      }, 60)
+      response.on('close', () => { clearInterval(timer) })
+    })
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(0, '127.0.0.1', resolve)
+    })
+    const address = server.address()
+    if (address === null || typeof address === 'string') throw new Error('fixture listener has no TCP address')
+    try {
+      // Six chunks at 60 ms is 360 ms in total, well past the 150 ms idle window,
+      // but no single gap ever reaches it.
+      const bytes = await downloadPinnedArtifact({
+        url: `http://127.0.0.1:${String(address.port)}/artifact`,
+        expectedBytes: chunks,
+        errorPrefix: 'test',
+        signal: new AbortController().signal,
+        idleTimeoutMs: 150,
+      })
+      expect(bytes.byteLength).toBe(chunks)
+    } finally {
+      server.closeAllConnections()
+      if (server.listening) await new Promise<void>(resolve => { server.close(() => resolve()) })
+    }
+  })
+
+  it('fails a transfer that stops delivering, with its own timeout code', async () => {
+    // The stream opens, delivers nothing and never closes: exactly the case the
+    // idle window exists to catch, and it must not read as a bare AbortError.
+    // A fetch stub is used because a real server that writes no body leaves
+    // fetch() itself pending, before the transfer logic is reached.
+    const stalled = new ReadableStream<Uint8Array>({
+      start() { /* deliberately never enqueue or close */ },
+      cancel() { /* let the reader be discarded */ },
+    })
+    stubFetch([new Response(stalled, { status: 200, headers: { 'content-length': '4' } })])
+    await expect(downloadPinnedArtifact({
+      url: URL_PINNED,
+      expectedBytes: 4,
+      errorPrefix: 'test',
+      signal: new AbortController().signal,
+      idleTimeoutMs: 120,
+    })).rejects.toThrow('test_download_timeout')
+  })
+
   it('does not retry a verdict', async () => {
     let call = 0
     vi.stubGlobal('fetch', () => {

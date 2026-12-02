@@ -16,6 +16,8 @@ import { downloadPinnedArtifact } from './component-download.js'
 import { windowsSystemTool } from './windows-msi-extract.js'
 
 const FRP_VERSION = '0.70.1'
+/** How long the stream may deliver nothing before the attempt is abandoned. */
+const IDLE_TIMEOUT_MS = 120_000
 const MAX_ARCHIVE_ENTRIES = 128
 const MAX_ARCHIVE_LIST_BYTES = 256 * 1024
 
@@ -192,6 +194,7 @@ async function defaultFetchArtifact(
     url: artifact.downloadUrl,
     expectedBytes: artifact.downloadBytes,
     errorPrefix: 'frp',
+    idleTimeoutMs: IDLE_TIMEOUT_MS,
     signal,
     ...(onProgress === undefined ? {} : { onProgress }),
   })
@@ -287,7 +290,7 @@ export class FrpComponentManager {
       const staging = await mkdtemp(join(this.stagingRoot, 'install-'))
       try {
         const controller = new AbortController()
-        const timeout = setTimeout(() => { controller.abort() }, 120_000)
+        const timeout = setTimeout(() => { controller.abort() }, 1_800_000)
         timeout.unref()
         let stoppedByCaller = false
         // A named handler: addEventListener returns void, so there is no handle
@@ -303,7 +306,11 @@ export class FrpComponentManager {
         try {
           bytes = await this.fetchArtifact(artifact, controller.signal, options.onProgress)
         } catch (error) {
+          // Three outcomes, three codes, as in the other managers: a caller that
+          // asked to stop, a transfer that hit its own deadline, and a network
+          // failure that is neither.
           if (stoppedByCaller) throw new Error('frp_download_cancelled', { cause: error })
+          if (controller.signal.aborted) throw new Error('frp_download_timeout', { cause: error })
           throw error
         } finally {
           clearTimeout(timeout)

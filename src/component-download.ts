@@ -31,6 +31,14 @@ export interface PinnedDownloadRequest {
    * part of an install, and a page that cannot show it looks hung.
    */
   readonly onProgress?: (received: number, total: number, attempt?: number) => void
+  /**
+   * How long the stream may deliver nothing before the attempt is abandoned.
+   *
+   * A fixed total budget turns a slow link into a failure; what actually needs
+   * detecting is a transfer that has stopped. Omit to keep the attempt bounded
+   * only by `signal`.
+   */
+  readonly idleTimeoutMs?: number
 }
 
 /** Release an unused body without replacing a download or validation failure. */
@@ -79,11 +87,30 @@ function delay(ms: number): Promise<void> {
 }
 
 async function attemptDownload(request: PinnedDownloadRequest, attempt: number): Promise<Uint8Array> {
-  const first = await fetch(request.url, { redirect: 'manual', signal: request.signal })
+  // A pending read never settles when the peer goes silent, so the idle deadline
+  // has to tear the request down rather than cancel the reader. This controller
+  // carries both the caller's cancellation and that deadline.
+  const transfer = new AbortController()
+  const forwardAbort = (): void => { transfer.abort() }
+  request.signal.addEventListener('abort', forwardAbort)
+  try {
+    return await transferWithIdleDeadline(request, attempt, transfer)
+  } finally {
+    request.signal.removeEventListener('abort', forwardAbort)
+  }
+}
+
+async function transferWithIdleDeadline(
+  request: PinnedDownloadRequest,
+  attempt: number,
+  transfer: AbortController,
+): Promise<Uint8Array> {
+  const first = await fetch(request.url, { redirect: 'manual', signal: transfer.signal })
   const redirected = first.status >= 300 && first.status < 400
-  const response = redirected ? await followValidatedRedirect(first, request) : first
+  const response = redirected ? await followValidatedRedirect(first, { ...request, signal: transfer.signal }) : first
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
   let ended = false
+  let idleTimer: NodeJS.Timeout | undefined
   try {
     if (!response.ok) throw new Error(`${request.errorPrefix}_download_http_${String(response.status)}`)
     const contentLength = response.headers.get('content-length')
@@ -94,8 +121,29 @@ async function attemptDownload(request: PinnedDownloadRequest, attempt: number):
     const bytes = new Uint8Array(request.expectedBytes)
     reader = response.body.getReader()
     let received = 0
+    // Silence, not total time: every chunk re-arms this, so a slow link that keeps
+    // delivering is not failed for being slow.
+    let rejectIdle: ((error: Error) => void) | undefined
+    const armIdle = (reject: (error: Error) => void): void => {
+      const window = request.idleTimeoutMs
+      if (window === undefined) return
+      if (idleTimer !== undefined) clearTimeout(idleTimer)
+      // The read is raced against this rejection below: aborting the transfer alone
+      // does not settle a read whose peer stopped writing.
+      rejectIdle = reject
+      idleTimer = setTimeout(() => {
+        transfer.abort()
+        reject(new Error(`${request.errorPrefix}_download_timeout`))
+      }, window)
+      idleTimer.unref()
+    }
     while (true) {
-      const chunk = await reader.read()
+      // A fresh deadline per read: each chunk that arrives cancels the previous
+      // timer and re-arms it, so the bound is on silence, not total time.
+      const idle = new Promise<never>((_resolve, reject) => { armIdle(reject) })
+      const chunk = request.idleTimeoutMs === undefined
+        ? await reader.read()
+        : await Promise.race([reader.read(), idle])
       if (chunk.done) { ended = true; break }
       if (chunk.value.byteLength > bytes.byteLength - received) {
         throw new Error(`${request.errorPrefix}_download_size_mismatch`)
@@ -107,6 +155,7 @@ async function attemptDownload(request: PinnedDownloadRequest, attempt: number):
     if (received !== request.expectedBytes) throw new Error(`${request.errorPrefix}_download_size_mismatch`)
     return bytes
   } finally {
+    if (idleTimer !== undefined) clearTimeout(idleTimer)
     if (reader === undefined) await discardBody(response.body)
     else {
       try { if (!ended) await discardBody(reader) } finally { reader.releaseLock() }

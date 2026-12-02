@@ -6,6 +6,14 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
+- **A slow download is no longer failed for being slow, but a stalled one is.** Component installs
+  gave the whole transfer a fixed budget — 120 seconds for frp's 13 MB, which asks for 111 KB/s — so
+  a working link below that speed failed with a bare `AbortError`. Transfers are now bounded by
+  silence: the deadline re-arms on every chunk, and a stream that stops delivering for two minutes
+  fails with the manager's own timeout code. A generous absolute cap remains against a stream that
+  trickles forever. frp now names its timeout like the other three managers, instead of reporting a
+  bare abort.
+
 - **The Mobile Access wrapper no longer blocks window dragging on macOS.** DSH marks every
   body-level portal `no-drag`, and Electron composes drag regions from geometry, so the
   fixed full-viewport wrapper erased the title bar's drag region: the window could still be

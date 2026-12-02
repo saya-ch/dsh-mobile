@@ -31,6 +31,8 @@ interface CpolarArtifact {
   readonly archiveKind: 'msi-zip' | 'tar.gz'
 }
 
+/** How long the stream may deliver nothing before the attempt is abandoned. */
+const IDLE_TIMEOUT_MS = 120_000
 const CPOLAR_VERSION = '3.3.18'
 
 const releases = [
@@ -301,6 +303,7 @@ async function defaultFetchArtifact(
     url,
     expectedBytes,
     errorPrefix: 'cpolar',
+    idleTimeoutMs: IDLE_TIMEOUT_MS,
     signal,
     // Spread: the option is a function, so an explicit undefined is a different
     // type under exactOptionalPropertyTypes.
@@ -451,7 +454,7 @@ export class CpolarComponentManager {
       let installFailed = false
       try {
         const controller = new AbortController()
-        const timeout = setTimeout(() => { controller.abort() }, 120_000)
+        const timeout = setTimeout(() => { controller.abort() }, 1_800_000)
         timeout.unref()
         // A caller that asked to stop should read as stopped, not as a timeout.
         let stoppedByCaller = false

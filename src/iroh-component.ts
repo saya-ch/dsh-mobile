@@ -11,6 +11,8 @@ import { downloadPinnedArtifact } from './component-download.js'
 import { ensureIrohDirectory, removeIrohTree, renameIrohPath } from './iroh-files.js'
 import { resolveIrohSidecarAt } from './iroh-manifest.js'
 
+/** How long the stream may deliver nothing before the attempt is abandoned. */
+const IDLE_TIMEOUT_MS = 120_000
 export const IROH_VERSION = '0.1.0-alpha.2'
 export const IROH_DOWNLOAD_PAGE = 'https://www.npmjs.com/package/dsh-mobile-iroh'
 export const IROH_RELEASE_PAGE = 'https://github.com/saya-ch/dsh-mobile-iroh/releases'
@@ -152,6 +154,7 @@ export class IrohComponentManager {
           signal,
           expectedBytes: artifact?.downloadBytes ?? 0,
           errorPrefix: 'iroh',
+       idleTimeoutMs: IDLE_TIMEOUT_MS,
           redirectHosts: ['unpkg.com'],
           ...(onProgress === undefined ? {} : { onProgress }),
         }))
@@ -309,7 +312,7 @@ export class IrohComponentManager {
 
   private async downloadArtifact(artifact: IrohArtifact, options: IrohInstallOptions = {}): Promise<Uint8Array> {
     const controller = new AbortController()
-    const timeout = setTimeout(() => { controller.abort(new Error('iroh_download_timeout')) }, 600_000)
+    const timeout = setTimeout(() => { controller.abort(new Error('iroh_download_timeout')) }, 1_800_000)
     timeout.unref()
     let stoppedByCaller = false
     // A named handler: addEventListener returns void, so there is no handle to

@@ -48,6 +48,8 @@ interface CloudflaredArchive {
 
 /** Upper bound for `tar -t` output; a pinned release listing is a few lines. */
 const MAX_ARCHIVE_LIST_BYTES = 1024 * 1024
+/** How long the stream may deliver nothing before the attempt is abandoned. */
+const IDLE_TIMEOUT_MS = 120_000
 const MAX_ARCHIVE_ENTRIES = 256
 const DOWNLOAD_TIMEOUT_MS = 300_000
 
@@ -262,6 +264,7 @@ async function defaultFetchArtifact(
     url,
     expectedBytes,
     errorPrefix: 'cloudflared',
+    idleTimeoutMs: IDLE_TIMEOUT_MS,
     signal,
     // Spread rather than assign: the option is declared as a function, so an
     // explicit `undefined` is a different type under exactOptionalPropertyTypes.
@@ -369,7 +372,7 @@ export class CloudflaredComponentManager {
         // The pinned artifact is tens of megabytes, so the transfer budget is
         // larger than a control handshake: a slow but working link must not
         // fail the install.
-        const timeout = setTimeout(() => { controller.abort() }, DOWNLOAD_TIMEOUT_MS)
+        const timeout = setTimeout(() => { controller.abort() }, 1_800_000)
         timeout.unref()
         // The page can stop the install through its own signal, so an abandoned
         // transfer is a decision rather than a closed tab.
