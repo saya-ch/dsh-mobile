@@ -56,6 +56,62 @@ export class PrivateFilePermissionError extends Error {
   }
 }
 
+/** The permission a host refuses to apply, once it has refused one. */
+export interface PrivateFileProtection {
+  /** Whether at least one file is stored without the user-only access list. */
+  readonly degraded: boolean
+  /** The stage that was refused, for the operator's diagnosis. */
+  readonly stage?: PrivateFilePermissionStage
+  /** The refusal's code, when the tool reported one. */
+  readonly code?: string | number
+}
+
+let protection: PrivateFileProtection = Object.freeze({ degraded: false })
+
+/**
+ * What has been refused so far.
+ *
+ * Read by the status payload so the panel can say the files are less protected,
+ * rather than the failure being invisible.
+ */
+export function privateFileProtection(): PrivateFileProtection {
+  return protection
+}
+
+/** Clear the record between cases; the plugin never needs this outside a test. */
+export function resetPrivateFileProtection(): void {
+  protection = Object.freeze({ degraded: false })
+}
+
+/**
+ * Whether the host refused the operation, as opposed to the operation failing.
+ *
+ * `EPERM` and `EACCES` come from a spawn that policy blocked, `5` from `icacls`
+ * itself when it is denied. A timeout, a signal or another exit code is a broken
+ * machine and stays fatal.
+ */
+function isRefusedPermission(error: unknown): error is PrivateFilePermissionError {
+  if (!(error instanceof PrivateFilePermissionError)) return false
+  return error.code === 'EPERM' || error.code === 'EACCES' || error.code === 5
+}
+
+/** Record the refusal once and continue without the user-only access list. */
+function degradeProtection(error: PrivateFilePermissionError): void {
+  const first = !protection.degraded
+  protection = Object.freeze({
+    degraded: true,
+    stage: error.stage,
+    ...(error.code === undefined || error.code === null ? {} : { code: error.code }),
+  })
+  if (!first) return
+  // The host's log is where an operator looks; the panel reads the record above.
+  process.emitWarning(
+    'DSH Mobile could not restrict a private file to this account; it is stored with '
+    + 'inherited access instead. Use a local NTFS profile if other accounts share this computer.',
+    { code: 'DSH_MOBILE_PRIVATE_FILE_UNPROTECTED' },
+  )
+}
+
 async function permissionOperation<T>(stage: PrivateFilePermissionStage, operation: () => Promise<T>): Promise<T> {
   const started = performance.now()
   try { return await operation() } catch (error) {
@@ -88,23 +144,47 @@ async function currentWindowsUserSid(): Promise<string> {
   return userSidTask
 }
 
+/**
+ * The current user's SID, or undefined when the host refuses to report it.
+ *
+ * A refusal here means the access list cannot be built at all, and it is the first
+ * Windows tool this module runs — so without this the `acl-apply` degradation would
+ * never be reached on exactly the locked-down hosts it exists for. The file is still
+ * written, and the protection record carries the refusal instead.
+ */
+async function permittedUserSid(): Promise<string | undefined> {
+  try {
+    return await currentWindowsUserSid()
+  } catch (error) {
+    if (!isRefusedPermission(error)) throw error
+    degradeProtection(error)
+    return undefined
+  }
+}
+
 /** Restrict a sensitive regular file to the current user and Windows administrators; reject Windows permission failures with redacted phase and duration. */
 export async function restrictPrivateFile(file: string, mode = 0o600): Promise<void> {
   await chmod(file, mode)
   if (process.platform !== 'win32') return
-  const userSid = await currentWindowsUserSid()
-  await permissionOperation('acl-apply', () => execFile(windowsSystemTool('icacls.exe'), [
-    file,
-    '/inheritance:r',
-    '/grant:r',
-    `*${userSid}:(F)`,
-    '*S-1-5-18:(F)',
-    '*S-1-5-32-544:(F)',
-    '/remove:g',
-    '*S-1-1-0',
-    '*S-1-5-11',
-    '*S-1-5-32-545',
-  ], { encoding: 'utf8', windowsHide: true, timeout: 10_000 }))
+  const userSid = await permittedUserSid()
+  if (userSid === undefined) return
+  try {
+    await permissionOperation('acl-apply', () => execFile(windowsSystemTool('icacls.exe'), [
+      file,
+      '/inheritance:r',
+      '/grant:r',
+      `*${userSid}:(F)`,
+      '*S-1-5-18:(F)',
+      '*S-1-5-32-544:(F)',
+      '/remove:g',
+      '*S-1-1-0',
+      '*S-1-5-11',
+      '*S-1-5-32-545',
+    ], { encoding: 'utf8', windowsHide: true, timeout: 10_000 }))
+  } catch (error) {
+    if (!isRefusedPermission(error)) throw error
+    degradeProtection(error)
+  }
 }
 
 /**
@@ -122,7 +202,8 @@ export async function restrictPrivateDirectory(directory: string): Promise<void>
     throw Object.assign(new Error('private directory is not a real directory'), { code: 'PRIVATE_DIRECTORY_INVALID' })
   }
   if (process.platform !== 'win32') return
-  const userSid = await currentWindowsUserSid()
+  const userSid = await permittedUserSid()
+  if (userSid === undefined) return
   const apply = (target: string): Promise<unknown> => permissionOperation('acl-apply', () => execFile(windowsSystemTool('icacls.exe'), [
     target,
     '/inheritance:r',
@@ -135,7 +216,14 @@ export async function restrictPrivateDirectory(directory: string): Promise<void>
     '*S-1-5-11',
     '*S-1-5-32-545',
   ], { encoding: 'utf8', windowsHide: true, timeout: 10_000 }))
-  await apply(directory)
+  try {
+    await apply(directory)
+  } catch (error) {
+    if (!isRefusedPermission(error)) throw error
+    // The directory keeps its inherited access; its children are still visited,
+    // because a refusal here does not mean every child will be refused.
+    degradeProtection(error)
+  }
   for (const name of await readdir(directory)) {
     const child = join(directory, name)
     const info = await lstat(child)

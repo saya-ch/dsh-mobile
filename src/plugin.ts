@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { renderIrohPairingQr } from './iroh-pairing.js'
 import { assertManagedParents } from './managed-files.js'
+import { privateFileProtection } from './private-file.js'
 import { boundContextSummary, createUserMessage } from '@deepseek-ai/dsh-llm/message'
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
@@ -2284,6 +2285,20 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
         logger.warn(
           'a bundled mobile asset is missing (%s); the phone frontend will serve without it',
           lanDiscovery.mobileAssetsErrorCode,
+        )
+      }
+      // Windows refused the user-only access list for a private file. The plugin
+      // runs, but the pairing credentials and keys are readable by other accounts
+      // on this computer; the operator has to know, because only they can change it.
+      const privateFiles = privateFileProtection()
+      if (privateFiles.degraded) {
+        const refused = [privateFiles.stage, privateFiles.code === undefined ? undefined : String(privateFiles.code)]
+          .filter((part): part is string => part !== undefined)
+          .join(' ')
+        logger.warn(
+          'private files are stored with inherited access rather than this account only (%s); '
+          + 'other accounts on this computer can read them, so use a local NTFS profile',
+          refused === '' ? 'acl-apply' : refused,
         )
       }
     } catch (error) {

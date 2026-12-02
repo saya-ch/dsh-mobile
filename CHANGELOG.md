@@ -15,6 +15,16 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
+- **A host that refuses the file access list no longer stops the plugin.** Protecting the stored
+  pairing credentials, device tokens and keys means removing inherited Windows access with `icacls`,
+  and a host that blocks the tool reported `PrivateFilePermissionError` — which failed the whole
+  managed LAN setup. A plugin that will not start protects nothing, so the refusal is now recorded
+  and the file is written with inherited access; the plugin runs, and the log says once that other
+  accounts on that computer can read those files and that a local NTFS profile is the fix. A refused
+  `whoami` degrades the same way, because it is the first tool that runs and the ACL step would never
+  be reached. Only a refusal degrades: a timeout, a signal or an unexpected exit still fails, so a
+  broken machine stays visible.
+
 - **A Windows error message is readable, and a cancelled prompt is not reported as a fault.** The
   subprocess reader asked Node to decode every stream as UTF-8, so a console tool writing the OEM
   code page produced replacement characters and the original bytes were gone — a Chinese Windows
