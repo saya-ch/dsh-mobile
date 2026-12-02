@@ -4,14 +4,14 @@
 
 DeepSeek Harness 是这个社区维护的 Android WebView App 的显示名称。它直接打开插件提供的已认证 HTTPS 页面，不打包另一套 DSH 前端；App 与手机浏览器获得相同的 DSH 功能，以及电脑端配置的移动页面定制。
 
-当前正式 App 为 **0.8.6**；构建号为 99。插件和 App 各自更新，**升级插件一般不需要重装 App**。此次改进见 [0.8.6 更新](#086-更新)。
+当前正式 App 为 **0.8.7**；构建号为 100。插件和 App 各自更新，**升级插件一般不需要重装 App**。此次改进见 [0.8.6 更新](#086-更新)。
 
 此 APK 支持 Android 10 及以上系统。iPhone 和 iPad 使用 [Safari 主屏幕 Web App 与可选网页推送](../../docs/WEB_PUSH.md)，不安装 Android 包；本项目不分发原生 iOS App。
 
 ## 安装与配对
 
 1. 按[项目快速开始](../../README.md#快速开始)安装并启用插件。局域网配置可通过命令行或电脑端的 **移动访问** 面板完成。
-2. 从 [GitHub Releases](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.6) 下载安装。**平时用兼容版就行**；只有电脑端开了实验性 iroh 通道，才需要完整版 `-iroh.apk`。两个包装哪个都可以直接覆盖旧版，配对会保留——**不要卸载旧版或清除数据**，那会丢配对。
+2. 从 [GitHub Releases](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.7) 下载安装。**平时用兼容版就行**；只有电脑端开了实验性 iroh 通道，才需要完整版 `-iroh.apk`。两个包装哪个都可以直接覆盖旧版，配对会保留——**不要卸载旧版或清除数据**，那会丢配对。
 3. 在电脑 **移动访问 → 局域网访问** 中生成密钥／配对链接，或配置远程通道并在其面板生成配对二维码。在 App 选择对应方式，扫码或粘贴链接。
 4. 为电脑命名。每条局域网或远程配对单独保存；手机无需安装 cpolar、Cloudflare 或 Tailscale App。
 
@@ -259,10 +259,11 @@ Set-Location apps/mobile/android
 
 当前源码的 Debug 构建使用包名 `io.github.sayach.dshmobile.debug` 与 `-debug` 版本后缀，可与正式 App 并存，存储和配对彼此独立。它不会升级或迁移旧版无后缀 Debug 应用；切换包名时应保留旧应用和数据，不要为此卸载或清除。Release 构建继续使用 `io.github.sayach.dshmobile` 与既定正式签名。
 
-已核验的正式版本为 [Android 0.8.6](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.6)，构建 99。兼容版与完整版分别附有对应的 `.sha256` 校验文件；两个公开下载均沿用正式发布签名及包名 `io.github.sayach.dshmobile`。旧版本历史集中在 [CHANGELOG](../../CHANGELOG.md)。
+已核验的正式版本为 [Android 0.8.7](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.7)，构建 99。兼容版与完整版分别附有对应的 `.sha256` 校验文件；两个公开下载均沿用正式发布签名及包名 `io.github.sayach.dshmobile`。旧版本历史集中在 [CHANGELOG](../../CHANGELOG.md)。
 
 ## 验收与已知限制
 
+- App 0.8.7 的两份公开 APK 通过发布任务的签名与体积校验。兼容版在发布后重新下载，SHA-256 与公开校验和一致（`60a2148d…`），且不含 `lib/` 条目，即不携带 JNI 库。本次未在真机上复检界面语言。
 - App 0.8.5 的两份公开 APK 在发布后重新下载核验：兼容版 2,121,185 B 且不含原生库，完整版 30,241,760 B 只携带 arm64-v8a/x86_64 两个 iroh 传输库，均由 `f46bbee7dbe47d18f49f…` 签名，`versionCode 98` / `0.8.5`，SHA-256 与各自的 `.sha256` 文件一致。
 - 界面语言在真机上验证：Debug 构建（`0.8.5-debug`、98）装在 Android 16（API 36、arm64-v8a、1080×2412）上，语言偏好写入 `dsh_mobile.xml` 后冷启动，设备列表页、设置页与选择框全部渲染为所选语言（日语），无崩溃。设置行的截断缺陷就是这次验证发现的，修复后同一台设备上所有标题与值完整显示。未验证的部分：adb 点击坐标在该机型上不可用，因此没有通过界面点选完成一次真实切换；扫码页与通知文案的语言未做真机验证（前者需要相机运行时权限，adb 无法授予）。
 - 应用内更新路径由外部贡献者 tonbiattack 在两台设备上端到端验证：OPPO CPH2699 与 Pixel 10a 均从 `0.7.6` 覆盖安装 `0.8.4` 兼容版（不卸载、不清数据，安装前先比对发布页的 SHA-256），随后在「设置 → 检查更新」中发现 `0.8.5`，下载、校验并交给系统安装器；`dumpsys package` 显示 `installerPackageName=com.google.android.packageinstaller`、`originatingPackageName=io.github.sayach.dshmobile`，确认安装确由 App 发起。`0.7.6 → 0.8.4 → 0.8.5` 的签名证书一致，配对与页面访问均保持正常。同一次验证发现 ColorOS 上从「安装未知应用」设置返回后下载没有自动恢复、需再次点检查更新（Pixel 正常）：待办更新只存在实例字段，Activity 被系统回收即丢失，且 `onResume` 在权限检查前就清空了它。已在源码修复（保存进 `savedInstanceState`，权限未生效时保留待办），随下一个 App 版本发布。未覆盖：只测了兼容版，iroh 完整版与更新提醒未测。

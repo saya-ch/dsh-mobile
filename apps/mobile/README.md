@@ -4,14 +4,14 @@
 
 DeepSeek Harness is the display name of this community-maintained Android WebView app. It opens the plugin's authenticated HTTPS page rather than bundling another DSH frontend. The app and mobile browsers receive the same DSH features and computer-side mobile customizations.
 
-The current stable app is **0.8.6** (build 99). The plugin and the app update separately, and **a plugin update usually does not require reinstalling the app**. See the [0.8.6 changes](#086-update).
+The current stable app is **0.8.7** (build 100). The plugin and the app update separately, and **a plugin update usually does not require reinstalling the app**. See the [0.8.6 changes](#086-update).
 
 This APK supports Android 10 or later. iPhone and iPad use the [Safari Home Screen web app and optional Web Push](../../docs/WEB_PUSH.en.md), not this Android package; no native iOS app is distributed.
 
 ## Install and pair
 
 1. Install and enable the plugin using the [project quick start](../../README.en.md#quick-start). Complete LAN setup from the command line or the computer's **Mobile Access** panel.
-2. Install from [GitHub Releases](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.6). **The compatibility build is fine for normal use**; you only need the full `-iroh.apk` when the computer side has the experimental iroh channel enabled. Either build installs over the old one and keeps your pairings — **do not uninstall the old app or clear its data**, that loses them.
+2. Install from [GitHub Releases](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.7). **The compatibility build is fine for normal use**; you only need the full `-iroh.apk` when the computer side has the experimental iroh channel enabled. Either build installs over the old one and keeps your pairings — **do not uninstall the old app or clear its data**, that loses them.
 3. On the computer, generate a pairing key/link under **Mobile Access → Local network**, or configure a remote provider and generate a pairing QR code in its panel. In the app, choose the matching connection mode and scan or paste the link.
 4. Name the computer. The app stores each LAN or remote pairing as its own record. The phone does not need a cpolar, Cloudflare or Tailscale app.
 
@@ -259,9 +259,14 @@ Native builds also include the JVM TLS verifier matching `native/Cargo.lock`, fr
 
 Current-source Debug builds use package `io.github.sayach.dshmobile.debug` with a `-debug` version suffix. They install beside the official App with separate storage and pairings. They do not upgrade or migrate an older unsuffixed Debug installation; preserve that app and its data rather than uninstalling or clearing it to switch packages. Release builds keep `io.github.sayach.dshmobile` and the established signer.
 
-The verified stable release is [Android 0.8.6](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.6), build 99. The compatibility and full APKs each have a matching `.sha256` asset. Both public downloads retain the established release signer and package `io.github.sayach.dshmobile`. Earlier release history belongs in [CHANGELOG](../../CHANGELOG.md).
+The verified stable release is [Android 0.8.7](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.7), build 100. The compatibility and full APKs each have a matching `.sha256` asset. Both public downloads retain the established release signer and package `io.github.sayach.dshmobile`. Earlier release history belongs in [CHANGELOG](../../CHANGELOG.md).
 
 ## Acceptance and known limits
+
+- Both public App 0.8.7 APKs passed the release job's signature and size checks. The compatibility
+  APK was downloaded again after publication and its SHA-256 matched the published checksum
+  (`60a2148d…`); it contains no `lib/` entries, so it carries no JNI libraries. The interface
+  language was not re-checked on a device for this build.
 
 - Both public App 0.8.5 APKs were downloaded and re-verified after publication: compatibility 2,121,185 B with no native libraries, full 30,241,760 B carrying only the arm64-v8a and x86_64 iroh transport libraries, both signed by `f46bbee7dbe47d18f49f…`, `versionCode 98` / `0.8.5`, each matching its `.sha256`.
 - The interface language was checked on a device: the debug build (`0.8.5-debug`, 98) on Android 16 (API 36, arm64-v8a, 1080×2412), with the preference written to `dsh_mobile.xml` and a cold start — the device list, the settings page and the choice sheet all rendered in Japanese, with no crash. That pass is also how the settings-row clipping was found; after the fix every title and value reads in full on the same device. Not verified: `adb` tap coordinates do not land correctly on this model, so no language was switched by tapping the UI, and the scanner and notification copy were not checked on the device (the first needs a camera runtime permission `adb` cannot grant).
