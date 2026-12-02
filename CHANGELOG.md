@@ -13,14 +13,6 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
   which has the same create-if-absent semantics. A link failure that is not about link support is
   still fatal, so a genuine filesystem fault stays visible.
 
-
-### Android
-
-- **The App points at the panel label that exists.** The pairing hint for an untrusted phone
-  network told users to add it under "source networks" in all eight languages, while the panel
-  renamed those to "trusted networks" — so at the exact moment the hint matters, it sent people to
-  a label that is no longer there.
-
 ### Windows client
 
 - **The icon names describe their colours.** The client called the same six icons `Dark` and `Mono`
@@ -30,6 +22,16 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
   App already did. Reported by @tonbiattack in
   [discussion 474](https://github.com/saya-ch/dsh-mobile/discussions/474).
 
+## Android 0.8.7 - 2026-12-02
+
+- **The build moves to a newer Android Gradle plugin and Gradle.** The toolchain is two
+  releases ahead of the one the previous App was built with. The release job builds and signs
+  both the compatibility and the full package from this toolchain, so the published APKs
+  come from it rather than from the previous one.
+- **The App points at the panel label that exists.** The pairing hint for an untrusted phone
+  network told users to add it under "source networks" in all eight languages, while the panel
+  renamed those to "trusted networks" — so at the exact moment the hint matters, it sent people to
+  a label that is no longer there.
 
 ## 0.9.7 - 2026-12-02
 
