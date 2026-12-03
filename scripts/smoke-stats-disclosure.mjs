@@ -14,6 +14,7 @@ const repository = fileURLToPath(new URL('..', import.meta.url))
 const dshBin = process.env.DSH_BOOT_SMOKE_BIN
 assert(dshBin, 'Set DSH_BOOT_SMOKE_BIN to an installed DSH runtime')
 const requirePinnedTooltip = process.env.DSH_STATS_SMOKE_REQUIRE_PINNED_TOOLTIP === 'true'
+const requireSuppliers = process.env.DSH_STATS_SMOKE_REQUIRE_SUPPLIERS === 'true'
 const root = await mkdtemp(join(tmpdir(), 'dsh-mobile-stats-smoke-'))
 const artifacts = process.env.DSH_STATS_SMOKE_ARTIFACTS === undefined
   ? join(repository, 'local', `stats-disclosure-smoke-${process.pid}-${Date.now()}`)
@@ -29,9 +30,9 @@ let requestId = 0
 // The sample extension owns only its public dock/right-slot contributions.
 // Its identity and mount counters show that hiding the dock preserves the tree.
 const fixtureClient = `window.__ModuleLoader__.load({id:${JSON.stringify(fixtureName)},factory:require=>{
- const {createElement:h,useEffect}=require('react');
+ const {createElement:h,Fragment,useEffect}=require('react');
  const fixture={mounts:0,unmounts:0,activations:0};window.__dshStatsFixture=fixture;
-  function StatsExtension(){useEffect(()=>{fixture.mounts++;return()=>fixture.unmounts++},[]);return h('button',{id:'stats-fixture-action',type:'button','aria-label':'Fixture statistics action','aria-haspopup':'dialog','aria-expanded':'true',onClick:()=>fixture.activations++},'Fixture statistics')}
+ function StatsExtension(){useEffect(()=>{fixture.mounts++;return()=>fixture.unmounts++},[]);return h(Fragment,null,h('button',{id:'stats-fixture-action',type:'button','aria-label':'Fixture statistics action','aria-haspopup':'dialog','aria-expanded':'true',onClick:()=>fixture.activations++},'Fixture statistics'),h('div',{className:'_root_fixture','data-composer-stat':'extension'},h('button',{id:'stats-fixture-lookalike',className:'_trigger_fixture',type:'button','aria-label':'Extension dialog action','aria-haspopup':'dialog','aria-expanded':'true',onClick:()=>fixture.activations++},'Extension')))}
  function Neighbor(){return h('button',{id:'stats-fixture-neighbor',type:'button','aria-label':'Existing toolbar action',onClick:()=>fixture.activations++},'More')}
  function apply(ctx){ctx.effect(()=>{fixture.openSession=id=>ctx.uiWorkspace.openSession(id);fixture.hasSession=id=>ctx.sessions.list.getSnapshot().byId[id]!==undefined;fixture.setStatisticsMode=async mode=>{const form=ctx.get('configForms')?.get('ui-chat');if(form===undefined)return false;await form.set('performanceUsage',mode);return true};const off=[ctx.slots.inject('conversation.composer.dock',()=>ctx.slots.register({name:'conversation.composer.dock',id:'stats-fixture-dock'},StatsExtension)),ctx.slots.inject('conversation.input.right',()=>ctx.slots.register({name:'conversation.input.right',id:'stats-fixture-neighbor',order:80},Neighbor))];return()=>{off.reverse().forEach(dispose=>dispose());delete window.__dshStatsFixture}})}
  return {inject:['slots','uiWorkspace','sessions'],apply};}});`
@@ -91,7 +92,7 @@ const frames = page => page.evaluate(() => new Promise(done => requestAnimationF
 const toggle = page => page.locator('.dsh-mobile-stats-toggle')
 const dock = page => page.locator(dockSelector).first()
 
-async function state(page, collapsed, label, { persisted = true, hidden = collapsed } = {}) {
+async function state(page, collapsed, label, { persisted = true, hidden = collapsed, preference = collapsed } = {}) {
   await frames(page)
   const observed = await page.evaluate(({ key, attribute, dockSelector }) => {
     const button = document.querySelector('.dsh-mobile-stats-toggle')
@@ -110,8 +111,17 @@ async function state(page, collapsed, label, { persisted = true, hidden = collap
   assert(observed.label?.length, `${label}: action label missing`)
   assert.equal(observed.dockDisplay === 'none', hidden, `${label}: statistics dock visibility`)
   assert.equal(observed.foreignActivations, 0, `${label}: hiding statistics invoked a third-party dock callback`)
-  if (persisted) assert.equal(observed.saved, String(collapsed), `${label}: saved preference`)
+  if (persisted) assert.equal(observed.saved, String(preference), `${label}: saved preference`)
   return observed
+}
+
+async function finishPopupHide(page, trigger, supplier, label) {
+  const owner = await trigger.evaluate(node => node.closest('[data-plugin]')?.getAttribute('data-plugin'))
+  if (owner === supplier) return
+  // Legacy renderers cannot prove ownership. The requested choice is saved,
+  // but the real anchor and its accessible toggle remain visible until close.
+  await state(page, false, `${label}: wait for original close action`, { preference: true })
+  await trigger.click()
 }
 
 async function assertToggleHitTarget(page, label) {
@@ -184,6 +194,10 @@ try {
   await phone.locator('#stats-fixture-action').waitFor({ state: 'visible', timeout: CLIENT_TIMEOUT_MS })
   const contextTrigger = phone.locator(`${dockSelector} button[aria-haspopup="dialog"]`).filter({ has: phone.locator('svg circle') }).first()
   await contextTrigger.waitFor({ state: 'visible', timeout: CLIENT_TIMEOUT_MS })
+  const contextSupplier = '@deepseek-ai/dsh-client-ui-conversation'
+  const statisticsSupplier = '@deepseek-ai/dsh-client-ui-chat'
+  const hasSuppliers = await contextTrigger.evaluate((node, supplier) => node.closest('[data-plugin]')?.getAttribute('data-plugin') === supplier, contextSupplier)
+  if (requireSuppliers) assert(hasSuppliers, 'This lane requires native supplier metadata; ownership coverage must not silently skip')
   await editor.fill(draft)
   await phone.evaluate(() => { window.__statsOriginalEditor = document.querySelector('[data-composer-input]') })
 
@@ -229,6 +243,7 @@ try {
   assert.equal(await contextPortal.evaluate((node, selector) => node.closest(selector) === null, dockSelector), true, 'the context panel is not a body portal')
   await toggle(phone).focus()
   await phone.keyboard.press('Enter')
+  await finishPopupHide(phone, contextTrigger, contextSupplier, 'keyboard hide with context open')
   await state(phone, true, 'keyboard hide with context open')
   assert.equal(await contextTrigger.getAttribute('aria-expanded'), 'false', 'the existing DSH context trigger did not close')
   assert.equal(await contextPortal.count(), 0, 'the context portal remained after its dock was hidden')
@@ -290,6 +305,7 @@ try {
   const widePortal = phone.locator('[role="dialog"]').filter({ hasText: /context/i }).last()
   await widePortal.waitFor({ state: 'visible' })
   await phone.setViewportSize({ width: 768, height: 720 })
+  await finishPopupHide(phone, contextTrigger, contextSupplier, 'resize with context open')
   await phone.waitForFunction(selector => {
     const trigger = Array.from(document.querySelectorAll(`${selector} button[aria-haspopup="dialog"]`)).find(node => node.querySelector('svg circle'))
     return trigger?.getAttribute('aria-expanded') === 'false'
@@ -310,6 +326,39 @@ try {
   await peer.waitForFunction(name => document.documentElement.getAttribute(name) === 'false', attribute, { polling: 100, timeout: CLIENT_TIMEOUT_MS })
   await state(phone, false, 'page A expands before dialog test')
   await state(peer, false, 'page B receives expanded state')
+  // Hold the real native close handler. A failed dismissal must retain its
+  // anchor and the actual expanded state, and the same hide request can retry.
+  await contextTrigger.click()
+  await contextPortal.waitFor({ state: 'visible' })
+  await contextTrigger.evaluate(node => {
+    window.__statsBlockedCloses = 0
+    window.__statsBlockClose = event => {
+      if (!event.isTrusted && event.target === node) {
+        window.__statsBlockedCloses++
+        event.preventDefault()
+        event.stopImmediatePropagation()
+      }
+    }
+    document.addEventListener('click', window.__statsBlockClose, true)
+  })
+  await toggle(peer).click()
+  await state(phone, false, 'failed close preserves anchor', { preference: true })
+  assert.equal(await contextTrigger.getAttribute('aria-expanded'), 'true', 'the held native close unexpectedly completed')
+  const firstCloses = await phone.evaluate(() => window.__statsBlockedCloses)
+  if (hasSuppliers) assert.equal(firstCloses, 1, 'the owned close was not attempted exactly once')
+  else assert.equal(firstCloses, 0, 'an unknown supplier received a synthetic click')
+  await toggle(phone).focus()
+  await phone.keyboard.press('Enter')
+  await state(phone, false, 'same hide request remains retryable', { preference: true })
+  assert.equal(await phone.evaluate(() => window.__statsBlockedCloses), hasSuppliers ? firstCloses + 1 : 0, 'repeated hide did not respect supplier and retry boundaries')
+  await phone.evaluate(() => document.removeEventListener('click', window.__statsBlockClose, true))
+  await phone.keyboard.press('Enter')
+  await finishPopupHide(phone, contextTrigger, contextSupplier, 'close retry released')
+  await state(phone, true, 'successful close retry hides the dock')
+  assert.equal(await contextPortal.count(), 0, 'retry hid the anchor before the original portal disappeared')
+  await toggle(peer).click()
+  await phone.waitForFunction(name => document.documentElement.getAttribute(name) === 'false', attribute, { polling: 100, timeout: CLIENT_TIMEOUT_MS })
+  await state(phone, false, 'restore after close retry')
   const supportsNativeStatisticsMode = await phone.evaluate(() => window.__dshStatsFixture.setStatisticsMode('compact'))
   if (requirePinnedTooltip) assert(supportsNativeStatisticsMode, 'This lane requires the native statistics mode and pinned Tooltip coverage')
   const staticReading = phone.locator('[data-composer-stat="usage"] > span').first()
@@ -336,6 +385,7 @@ try {
       assert.equal(await phone.locator(`[id="${pinnedId}"]`).getAttribute('role'), 'tooltip', 'static reading did not open a real Tooltip')
       assert.equal(await phone.locator(`[id="${pinnedId}"]`).getAttribute('data-pinned'), 'true', 'the real static Tooltip was not pinned')
       await toggle(peer).click()
+      await finishPopupHide(phone, staticReading, statisticsSupplier, 'cross-page pinned Tooltip hide')
       await phone.waitForFunction(name => document.documentElement.getAttribute(name) === 'true', attribute, { polling: 100, timeout: CLIENT_TIMEOUT_MS })
       assert.equal(await phone.locator(`[id="${pinnedId}"]`).count(), 0, 'the real static Tooltip portal survived the cross-page hide')
       assert.equal(await editor.textContent(), draft, 'static Tooltip dismissal changed the draft')
@@ -369,6 +419,7 @@ try {
   const crossPagePortal = phone.locator('[role="dialog"]').filter({ hasText: /context/i }).last()
   await crossPagePortal.waitFor({ state: 'visible' })
   await toggle(peer).click()
+  await finishPopupHide(phone, contextTrigger, contextSupplier, 'cross-page context hide')
   await phone.waitForFunction(name => document.documentElement.getAttribute(name) === 'true', attribute, { polling: 100, timeout: CLIENT_TIMEOUT_MS })
   await state(phone, true, 'page B hides while page A portal is open')
   assert.equal(await contextTrigger.getAttribute('aria-expanded'), 'false', 'page A existing context trigger stayed expanded after page B hid the dock')
@@ -396,6 +447,7 @@ try {
   assert.equal(await contextTrigger.getAttribute('aria-expanded'), 'true', 'wide-screen storage change closed the still-visible dock portal')
   await crossPagePortal.waitFor({ state: 'visible' })
   await phone.setViewportSize({ width: 768, height: 720 })
+  await finishPopupHide(phone, contextTrigger, contextSupplier, 'cross-page resize hide')
   await phone.waitForFunction(selector => {
     const trigger = Array.from(document.querySelectorAll(`${selector} button[aria-haspopup="dialog"]`)).find(node => node.querySelector('svg circle'))
     return trigger?.getAttribute('aria-expanded') === 'false'

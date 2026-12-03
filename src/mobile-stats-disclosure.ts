@@ -3,12 +3,13 @@ import type { MobileControlLocale } from './client-messages.js'
 
 export const MOBILE_STATS_STORAGE_KEY = 'dsh-mobile.stats-collapsed'
 export const MOBILE_STATS_CHANGE_EVENT = 'dsh-mobile:stats-disclosure-change'
+export const MOBILE_STATS_VISIBILITY_EVENT = 'dsh-mobile:stats-visibility-change'
 export const MOBILE_STATS_COLLAPSED_ATTRIBUTE = 'data-dsh-mobile-stats-collapsed'
 const STATISTICS_DOCK_SELECTOR = ':is([data-composer-dock],[class*="_dock"]:has([data-composer-stats]))'
-// Only surfaces DSH itself owns are dismissed before their anchor disappears:
-// its statistics dialogs and its Context meter. A third-party dock entry may
-// also expose aria-expanded, but repeating its trigger is not a dismissal
-// contract this client is entitled to assume.
+const STATISTICS_SUPPLIER = '@deepseek-ai/dsh-client-ui-chat'
+const CONTEXT_SUPPLIER = '@deepseek-ai/dsh-client-ui-conversation'
+// These selectors identify candidates, not their supplier. Only the renderer's
+// nearest public data-plugin boundary authorizes repeating a native trigger.
 const STATISTICS_DIALOG_TRIGGER_SELECTOR = '[data-composer-stat] button[aria-haspopup="dialog"][aria-expanded="true"],'
   + ' [data-composer-stats] button[aria-haspopup="dialog"][aria-expanded="true"]'
 const CONTEXT_METER_TRIGGER_SELECTOR = ':scope > [class*="_root"] > [class*="_trigger"][aria-haspopup="dialog"][aria-expanded="true"]'
@@ -66,31 +67,83 @@ export function subscribeMobileStatsCollapsed(listener: () => void): () => void 
   }
 }
 
-function closeExpandedDockDialogs(page: Document): void {
-  const focusWasInsideDock = Boolean(page.activeElement?.closest(STATISTICS_DOCK_SELECTOR))
-  for (const dock of page.querySelectorAll<HTMLElement>(`[data-dsh-mobile-center] ${STATISTICS_DOCK_SELECTOR}`)) {
-    // Opening one statistics dialog closes its siblings, so recheck each
-    // captured trigger before activating it instead of reopening a closed one.
-    for (const trigger of Array.from(dock.querySelectorAll<HTMLButtonElement>(STATISTICS_DIALOG_TRIGGER_SELECTOR))) {
-      if (trigger.isConnected && trigger.getAttribute('aria-expanded') === 'true') trigger.click()
+interface OpenDockPopup {
+  readonly anchor: HTMLElement
+  readonly isOpen: () => boolean
+  readonly dismiss?: () => void
+}
+
+function openDockPopups(page: Document): OpenDockPopup[] {
+  const popups: OpenDockPopup[] = []
+  const dialogs = Array.from(page.querySelectorAll<HTMLElement>('[role="dialog"]'))
+  const addDialog = (trigger: HTMLButtonElement, supplier: string): void => {
+    const owner = trigger.closest('[data-plugin]')?.getAttribute('data-plugin') || undefined
+    if (owner !== undefined && owner !== supplier) return
+    const anchorName = trigger.closest<HTMLElement>('[style*="anchor-name"]')?.style.getPropertyValue('anchor-name').trim()
+    const panels = anchorName
+      ? dialogs.filter(panel => panel.style.getPropertyValue('position-anchor').trim() === anchorName)
+      : dialogs
+    if (owner === undefined) {
+      // Older renderers do not expose suppliers. Observe real open panels, but
+      // leave their original close actions to the user instead of guessing.
+      if (panels.length > 0) popups.push({ anchor: trigger, isOpen: () => panels.some(panel => panel.isConnected) })
+      return
     }
-    const contextTrigger = dock.querySelector<HTMLButtonElement>(CONTEXT_METER_TRIGGER_SELECTOR)
-    if (contextTrigger?.isConnected) contextTrigger.click()
+    popups.push({
+      anchor: trigger,
+      isOpen: () => (trigger.isConnected && trigger.getAttribute('aria-expanded') === 'true')
+        || panels.some(panel => panel.isConnected),
+      dismiss: () => {
+        if (trigger.isConnected && trigger.getAttribute('aria-expanded') === 'true'
+          && trigger.closest('[data-plugin]')?.getAttribute('data-plugin') === supplier) trigger.click()
+      },
+    })
   }
-  // Newer DSH static readings can pin a Tooltip portal. Its ARIA id binds
-  // the original span to the bubble; click only a witnessed pinned Tooltip.
+  for (const dock of page.querySelectorAll<HTMLElement>(`[data-dsh-mobile-center] ${STATISTICS_DOCK_SELECTOR}`)) {
+    for (const trigger of dock.querySelectorAll<HTMLButtonElement>(STATISTICS_DIALOG_TRIGGER_SELECTOR)) addDialog(trigger, STATISTICS_SUPPLIER)
+    const contextTrigger = dock.querySelector<HTMLButtonElement>(CONTEXT_METER_TRIGGER_SELECTOR)
+    if (contextTrigger !== null) addDialog(contextTrigger, CONTEXT_SUPPLIER)
+  }
   for (const anchor of page.querySelectorAll<HTMLElement>(
     `[data-dsh-mobile-center] ${STATISTICS_DOCK_SELECTOR} :is([data-composer-stat],[data-composer-stats]) span[aria-describedby]`,
   )) {
+    const owner = anchor.closest('[data-plugin]')?.getAttribute('data-plugin') || undefined
+    if (owner !== undefined && owner !== STATISTICS_SUPPLIER) continue
     const ids = anchor.getAttribute('aria-describedby')?.trim().split(/\s+/u) ?? []
-    if (ids.some(id => {
+    const tooltips = ids.flatMap(id => {
       const tooltip = page.getElementById(id)
       return tooltip?.getAttribute('role') === 'tooltip'
         && tooltip.getAttribute('data-pinned') === 'true'
         && tooltip.getAttribute('data-portal') === 'true'
-    })) anchor.click()
+        ? [{ id, tooltip }] : []
+    })
+    if (tooltips.length === 0) continue
+    popups.push({
+      anchor,
+      isOpen: () => tooltips.some(({ id, tooltip }) => tooltip.isConnected
+        || (anchor.isConnected && (anchor.getAttribute('aria-describedby')?.split(/\s+/u) ?? []).includes(id))),
+      ...(owner !== STATISTICS_SUPPLIER ? {} : { dismiss: () => {
+        if (anchor.isConnected && anchor.closest('[data-plugin]')?.getAttribute('data-plugin') === STATISTICS_SUPPLIER
+          && tooltips.some(({ tooltip }) => tooltip.isConnected && tooltip.getAttribute('data-pinned') === 'true')) anchor.click()
+      } }),
+    })
   }
-  if (focusWasInsideDock) page.querySelector<HTMLButtonElement>('.dsh-mobile-stats-toggle')?.focus({ preventScroll: true })
+  return popups
+}
+
+/** A failed or pending close keeps both the anchor and the toggle's state visible. */
+export function readMobileStatsRenderedCollapsed(page: Pick<Document, 'documentElement'> | undefined = globalThis.document): boolean {
+  const marker = page?.documentElement.getAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE)
+  return marker === 'true' ? true : marker === 'false' ? false : readMobileStatsCollapsed()
+}
+
+function subscribeMobileStatsVisibility(listener: () => void): () => void {
+  const unsubscribe = subscribeMobileStatsCollapsed(listener)
+  globalThis.addEventListener?.(MOBILE_STATS_VISIBILITY_EVENT, listener)
+  return () => {
+    unsubscribe()
+    globalThis.removeEventListener?.(MOBILE_STATS_VISIBILITY_EVENT, listener)
+  }
 }
 
 /** The authenticated page effect owns this marker independently of composer mounts. */
@@ -98,23 +151,69 @@ export function installMobileStatsDisclosure(page: Document): () => void {
   const root = page.documentElement
   const previous = root.getAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE)
   const media = page.defaultView?.matchMedia(MOBILE_STATS_QUERY)
-  let current = readMobileStatsCollapsed()
-  let dockHidden = current && (media?.matches ?? false)
-  root.setAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE, String(current))
+  let disposed = false
+  let observer: MutationObserver | undefined
+  let pending: (() => void) | undefined
+  let waiting: OpenDockPopup[] = []
+  const stopPending = (): void => {
+    observer?.disconnect()
+    observer = undefined
+    pending = undefined
+    waiting = []
+  }
+  const setMarker = (collapsed: boolean): void => {
+    if (root.getAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE) === String(collapsed)) return
+    root.setAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE, String(collapsed))
+    globalThis.dispatchEvent?.(new CustomEvent(MOBILE_STATS_VISIBILITY_EVENT))
+  }
+  const finishHide = (): void => {
+    stopPending()
+    if (page.activeElement?.closest(STATISTICS_DOCK_SELECTOR)) page.querySelector<HTMLButtonElement>('.dsh-mobile-stats-toggle')?.focus({ preventScroll: true })
+    setMarker(true)
+  }
+  const collect = (previousPopups: OpenDockPopup[]): OpenDockPopup[] => [...new Map([
+    ...previousPopups.filter(popup => popup.isOpen()), ...openDockPopups(page),
+  ].map(popup => [popup.anchor, popup])).values()]
   const sync = (): void => {
+    const previousPopups = waiting
+    stopPending()
     const next = readMobileStatsCollapsed()
     const nextDockHidden = next && (media?.matches ?? false)
-    if (!dockHidden && nextDockHidden) closeExpandedDockDialogs(page)
-    current = next
-    dockHidden = nextDockHidden
-    root.setAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE, String(next))
+    if (!nextDockHidden) { setMarker(next); return }
+    // A retry can arrive after ARIA closes but before its portal unmounts.
+    // Retain that observation, deduplicating anchors so a retry clicks once.
+    const popups = collect(previousPopups)
+    if (popups.length === 0) { finishHide(); return }
+    waiting = popups
+    setMarker(false)
+    const settle = (): void => {
+      if (disposed || pending !== settle) return
+      // A user can open another popup while closure is pending. Observe it,
+      // without dispatching another close action from a mutation callback.
+      waiting = collect(waiting)
+      if (waiting.some(popup => popup.isOpen())) return
+      finishHide()
+    }
+    pending = settle
+    const Observer = page.defaultView?.MutationObserver ?? globalThis.MutationObserver
+    if (Observer !== undefined) {
+      observer = new Observer(settle)
+      observer.observe(page.body ?? root, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-expanded', 'aria-describedby', 'data-pinned'] })
+    }
+    // Observe before dispatch: React commits can be synchronous or deferred.
+    // Repeated requests may retry a failed close; observation never clicks.
+    for (const popup of popups) popup.dismiss?.()
+    settle()
   }
   const unsubscribe = subscribeMobileStatsCollapsed(sync)
   if (media !== undefined) {
     if (typeof media.addEventListener === 'function') media.addEventListener('change', sync)
     else media.addListener(sync)
   }
+  sync()
   return () => {
+    disposed = true
+    stopPending()
     unsubscribe()
     if (media !== undefined) {
       if (typeof media.removeEventListener === 'function') media.removeEventListener('change', sync)
@@ -139,7 +238,7 @@ export const MOBILE_STATS_DISCLOSURE_STYLES = `
 
 /** A public input-right slot entry; DSH keeps the real dock and its React tree mounted. */
 export function MobileStatsToggle({ locale }: { readonly locale: MobileControlLocale }): ReturnType<typeof createElement> {
-  const collapsed = useSyncExternalStore(subscribeMobileStatsCollapsed, readMobileStatsCollapsed, () => false)
+  const collapsed = useSyncExternalStore(subscribeMobileStatsVisibility, readMobileStatsRenderedCollapsed, () => false)
   const label = MOBILE_STATS_COPY[locale][collapsed ? 'show' : 'hide']
   return createElement('button', {
     type: 'button',

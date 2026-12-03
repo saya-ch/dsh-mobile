@@ -16,6 +16,8 @@ Compact/overflow fixes use the available public slots. A future upstream parent-
 
 On the authenticated dedicated Mobile page, the session composer has a statistics toggle on the right at widths up to 768px. Statistics are visible by default. The toggle hides the complete statistics dock, including its context control and dock extensions, and shows it again on the next tap. This changes presentation only: DSH keeps the original composer mounted, retains the draft and continues collecting statistics. If local storage rejects a write, the current page still keeps the choice; when storage is available, other pages at the same address synchronize it. Wide screens and ordinary DSH pages do not show the toggle and keep the upstream default dock behavior.
 
+An open statistics popup must close before its anchor is hidden. The original close action is invoked only when DSH's public supplier marker identifies its native statistics or Context control; third-party callbacks are left untouched. On older DSH versions without this marker, close the popup through its own controls and the dock then collapses automatically. While closure is incomplete, the anchor stays visible and the hide button remains available to retry.
+
 ## Compact extension boundaries
 
 The layout preserves native parent groups and adjusts wrapping, spacing and reachability. It does not guess third-party classes to hide labels, errors or task-recovery exits. Icons, quota summaries and compact preferences belong to the plugin providing the control; without a public compact interface, keep its existing presentation instead of adding an ineffective setting. Small visual icons still need reachable touch targets.

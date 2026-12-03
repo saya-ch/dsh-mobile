@@ -7,6 +7,7 @@ import {
   MOBILE_STATS_STORAGE_KEY,
   installMobileStatsDisclosure,
   readMobileStatsCollapsed,
+  readMobileStatsRenderedCollapsed,
   subscribeMobileStatsCollapsed,
   writeMobileStatsCollapsed,
 } from '../src/mobile-stats-disclosure.js'
@@ -14,6 +15,23 @@ import {
 let stored: Map<string, string>
 let bus: EventTarget
 const disposers: Array<() => void> = []
+
+class FakeMutationObserver {
+  static instances: FakeMutationObserver[] = []
+  readonly callback: MutationCallback
+  disconnected = false
+  observed: Node | undefined
+
+  constructor(callback: MutationCallback) {
+    this.callback = callback
+    FakeMutationObserver.instances.push(this)
+  }
+
+  observe(target: Node): void { this.observed = target }
+  disconnect(): void { this.disconnected = true }
+  takeRecords(): MutationRecord[] { return [] }
+  trigger(): void { this.callback([], this as unknown as MutationObserver) }
+}
 
 beforeEach(() => {
   stored = new Map()
@@ -25,6 +43,7 @@ beforeEach(() => {
   vi.stubGlobal('addEventListener', bus.addEventListener.bind(bus))
   vi.stubGlobal('removeEventListener', bus.removeEventListener.bind(bus))
   vi.stubGlobal('dispatchEvent', bus.dispatchEvent.bind(bus))
+  FakeMutationObserver.instances = []
   writeMobileStatsCollapsed(false)
   stored.clear()
 })
@@ -34,25 +53,103 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-/** One fake dock exposing the two DSH-owned surfaces the disclosure may close. */
-function fakeDock({ statistics = [], context, foreign = [] }: {
-  statistics?: Array<{ click: () => void }>
-  context?: { click: () => void }
-  foreign?: Array<{ click: () => void }>
+type SurfaceOptions = {
+  owner?: string
+  autoClose?: boolean
+  onClick?: () => void
+}
+
+/** Build a small DOM-like surface with the ownership and portal state the effect observes. */
+function fakeSurface({ owner, autoClose = true, onClick }: SurfaceOptions = {}) {
+  let expanded = true
+  let triggerConnected = true
+  let panelConnected = true
+  const ownerElement = owner === undefined ? null : {
+    getAttribute: (name: string) => name === 'data-plugin' ? owner : null,
+  }
+  const close = (): void => {
+    expanded = false
+    panelConnected = false
+  }
+  const updateExpanded = (value: boolean): void => { expanded = value }
+  const removePanel = (): void => { panelConnected = false }
+  const click = vi.fn(() => {
+    onClick?.()
+    if (autoClose) close()
+  })
+  const trigger = {
+    click,
+    get isConnected() { return triggerConnected },
+    getAttribute: (name: string) => name === 'aria-expanded' ? String(expanded) : null,
+    closest: (selector: string) => selector === '[data-plugin]' ? ownerElement : null,
+  }
+  const panel = {
+    get isConnected() { return panelConnected },
+    style: { getPropertyValue: (_name: string) => '' },
+    getAttribute: (_name: string) => null,
+  }
+  return { click, trigger, panel, close, updateExpanded, removePanel, disconnectTrigger: () => { triggerConnected = false } }
+}
+
+/** One fake dock exposing the two native surfaces and optional same-shaped foreign entries. */
+function fakeDock({ statistics = [], context, foreign = [], anchors = [] }: {
+  statistics?: ReturnType<typeof fakeSurface>[]
+  context?: ReturnType<typeof fakeSurface>
+  foreign?: ReturnType<typeof fakeSurface>[]
+  anchors?: Array<{ click: () => void }>
 }) {
-  const connected = new Set<unknown>([...statistics, ...foreign, ...context === undefined ? [] : [context]])
-  const element = (node: { click: () => void }) => ({ ...node, isConnected: connected.has(node), getAttribute: () => 'true' })
   return {
     dock: {
-      querySelectorAll: (selector: string) => (selector.includes('data-composer-stat') ? statistics : [...statistics, ...foreign]).map(element),
-      querySelector: (selector: string) => selector.includes('_trigger') && context !== undefined ? element(context) : null,
+      querySelectorAll: (selector: string) => selector.includes('data-composer-stat')
+        ? [...statistics, ...foreign].map(surface => surface.trigger).filter(trigger => trigger.getAttribute('aria-expanded') === 'true')
+        : [],
+      querySelector: (selector: string) => selector.includes('_trigger') && context?.trigger.getAttribute('aria-expanded') === 'true' ? context.trigger : null,
     },
-    foreign,
+    foreign: foreign.map(surface => surface.click),
+    anchors,
+    dialogs: [...statistics, ...foreign, ...context === undefined ? [] : [context]].map(surface => surface.panel),
   }
 }
 
 function storageEvent(key: string | null): void {
   bus.dispatchEvent(Object.assign(new Event('storage'), { key }))
+}
+
+function fakePage(dock: ReturnType<typeof fakeDock>['dock'], {
+  dialogs = [] as unknown[],
+  narrow = true,
+  observer = true,
+}: { dialogs?: unknown[]; narrow?: boolean; observer?: boolean } = {}) {
+  const attributes = new Map<string, string>()
+  let onResize: (() => void) | undefined
+  let matches = narrow
+  const root = {
+    getAttribute: (name: string) => attributes.get(name) ?? null,
+    setAttribute: (name: string, value: string) => { attributes.set(name, value) },
+    removeAttribute: (name: string) => { attributes.delete(name) },
+  }
+  const page = {
+    documentElement: root,
+    body: {} as Node,
+    defaultView: {
+      ...(observer ? { MutationObserver: FakeMutationObserver } : {}),
+      matchMedia: () => ({
+        get matches() { return matches },
+        addEventListener: (_type: string, listener: () => void) => { onResize = listener },
+        removeEventListener: () => { onResize = undefined },
+      }),
+    },
+    querySelectorAll: (selector: string) => selector === '[role="dialog"]'
+      ? dialogs
+      : selector.includes('aria-describedby') ? []
+        : selector.includes('data-composer-dock') ? [dock] : [],
+    querySelector: () => null,
+    activeElement: null,
+    resize: () => onResize?.(),
+    setNarrow: (value: boolean) => { matches = value },
+    root,
+  }
+  return page as unknown as Document & { resize: () => void; setNarrow: (value: boolean) => void; root: typeof root }
 }
 
 describe('dedicated Mobile statistics visibility preference', () => {
@@ -140,8 +237,8 @@ describe('dedicated Mobile statistics visibility preference', () => {
     const order: string[] = []
     const attributes = new Map<string, string>()
     const { dock } = fakeDock({
-      statistics: [{ click: () => { order.push('close-statistics') } }],
-      context: { click: () => { order.push('close-context') } },
+      statistics: [fakeSurface({ owner: '@deepseek-ai/dsh-client-ui-chat', onClick: () => { order.push('close-statistics') } })],
+      context: fakeSurface({ owner: '@deepseek-ai/dsh-client-ui-conversation', onClick: () => { order.push('close-context') } }),
     })
     const page = {
       documentElement: {
@@ -150,9 +247,11 @@ describe('dedicated Mobile statistics visibility preference', () => {
         removeAttribute: (name: string) => { attributes.delete(name) },
       },
       defaultView: { matchMedia: () => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} }) },
-      querySelectorAll: (selector: string) => selector.includes('aria-describedby')
+      body: {},
+      querySelectorAll: (selector: string) => selector === '[role="dialog"]'
         ? []
-        : selector.includes('data-composer-dock') ? [dock] : [],
+        : selector.includes('aria-describedby') ? []
+          : selector.includes('data-composer-dock') ? [dock] : [],
     } as unknown as Document
     const dispose = installMobileStatsDisclosure(page)
     order.length = 0
@@ -166,8 +265,8 @@ describe('dedicated Mobile statistics visibility preference', () => {
     let narrow = false
     let onChange: (() => void) | undefined
     const { dock } = fakeDock({
-      statistics: [{ click: () => { actions.push('close-statistics') } }],
-      context: { click: () => { actions.push('close-context') } },
+      statistics: [fakeSurface({ owner: '@deepseek-ai/dsh-client-ui-chat', onClick: () => { actions.push('close-statistics') } })],
+      context: fakeSurface({ owner: '@deepseek-ai/dsh-client-ui-conversation', onClick: () => { actions.push('close-context') } }),
     })
     const attributes = new Map<string, string>()
     stored.set(MOBILE_STATS_STORAGE_KEY, 'true')
@@ -182,22 +281,25 @@ describe('dedicated Mobile statistics visibility preference', () => {
         addEventListener: (_type: string, listener: () => void) => { onChange = listener },
         removeEventListener: () => { onChange = undefined },
       }) },
-      querySelectorAll: (selector: string) => selector.includes('aria-describedby')
+      body: {},
+      querySelectorAll: (selector: string) => selector === '[role="dialog"]'
         ? []
-        : selector.includes('data-composer-dock') ? [dock] : [],
+        : selector.includes('aria-describedby') ? []
+          : selector.includes('data-composer-dock') ? [dock] : [],
     } as unknown as Document
     const dispose = installMobileStatsDisclosure(page)
     expect(actions).toEqual(['marker:true'])
     narrow = true
     onChange?.()
-    expect(actions).toEqual(['marker:true', 'close-statistics', 'close-context', 'marker:true'])
+    expect(actions).toEqual(['marker:true', 'marker:false', 'close-statistics', 'close-context', 'marker:true'])
     dispose()
     expect(onChange).toBeUndefined()
   })
 
   it('leaves a third-party dock entry open instead of invoking its trigger', () => {
-    const foreignClick = vi.fn()
-    const { dock, foreign } = fakeDock({ foreign: [{ click: foreignClick }] })
+    const foreignSurface = fakeSurface({ owner: 'foreign-supplier' })
+    const foreignClick = foreignSurface.click
+    const { dock, foreign } = fakeDock({ foreign: [foreignSurface] })
     const attributes = new Map<string, string>()
     const page = {
       documentElement: {
@@ -206,9 +308,11 @@ describe('dedicated Mobile statistics visibility preference', () => {
         removeAttribute: (name: string) => { attributes.delete(name) },
       },
       defaultView: { matchMedia: () => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} }) },
-      querySelectorAll: (selector: string) => selector.includes('aria-describedby')
+      body: {},
+      querySelectorAll: (selector: string) => selector === '[role="dialog"]'
         ? []
-        : selector.includes('data-composer-dock') ? [dock] : [],
+        : selector.includes('aria-describedby') ? []
+          : selector.includes('data-composer-dock') ? [dock] : [],
     } as unknown as Document
     const dispose = installMobileStatsDisclosure(page)
     writeMobileStatsCollapsed(true)
@@ -218,9 +322,19 @@ describe('dedicated Mobile statistics visibility preference', () => {
   })
 
   it('clicks only a static statistics anchor whose linked portal Tooltip is pinned', () => {
-    const pinnedClick = vi.fn()
     const hoverClick = vi.fn()
-    const anchor = (id: string, click: () => void) => ({ getAttribute: () => id, click })
+    let pinnedConnected = true
+    let hoverConnected = true
+    const owner = { getAttribute: (name: string) => name === 'data-plugin' ? '@deepseek-ai/dsh-client-ui-chat' : null }
+    const anchor = (id: string, click: () => void, connected: () => boolean) => ({
+      get isConnected() { return connected() },
+      getAttribute: (name: string) => name === 'aria-describedby' ? id : null,
+      closest: (selector: string) => selector === '[data-plugin]' ? owner : null,
+      click,
+    })
+    const pinnedAnchor = anchor('pinned', vi.fn(() => { pinnedConnected = false }), () => pinnedConnected)
+    const pinnedClick = pinnedAnchor.click
+    const hoverAnchor = anchor('hover', hoverClick, () => hoverConnected)
     const attributes = new Map<string, string>()
     const page = {
       documentElement: {
@@ -229,14 +343,210 @@ describe('dedicated Mobile statistics visibility preference', () => {
         removeAttribute: (name: string) => { attributes.delete(name) },
       },
       defaultView: { matchMedia: () => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} }) },
-      querySelectorAll: (selector: string) => selector.includes('aria-describedby') ? [anchor('pinned', pinnedClick), anchor('hover', hoverClick)] : [],
-      getElementById: (id: string) => ({ getAttribute: (name: string) => name === 'role' ? 'tooltip' : name === 'data-portal' ? 'true' : id === 'pinned' ? 'true' : null }),
+      body: {},
+      querySelectorAll: (selector: string) => selector.includes('aria-describedby') ? [pinnedAnchor, hoverAnchor] : [],
+      getElementById: (id: string) => ({
+        get isConnected() { return id === 'pinned' ? pinnedConnected : hoverConnected },
+        getAttribute: (name: string) => name === 'role' ? 'tooltip' : name === 'data-portal' ? 'true' : id === 'pinned' ? 'true' : null,
+      }),
     } as unknown as Document
     const dispose = installMobileStatsDisclosure(page)
     writeMobileStatsCollapsed(true)
     expect(pinnedClick).toHaveBeenCalledOnce()
     expect(hoverClick).not.toHaveBeenCalled()
     dispose()
+  })
+
+  it('waits for a native close commit and only marks collapsed after the portal is removed', () => {
+    stored.set(MOBILE_STATS_STORAGE_KEY, 'true')
+    const surface = fakeSurface({ owner: '@deepseek-ai/dsh-client-ui-chat', autoClose: false })
+    const { dock } = fakeDock({ statistics: [surface] })
+    const page = fakePage(dock, { dialogs: [surface.panel] })
+    const dispose = installMobileStatsDisclosure(page)
+    const firstObserver = FakeMutationObserver.instances.at(-1)
+
+    expect(surface.click).toHaveBeenCalledOnce()
+    expect(page.root.getAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE)).toBe('false')
+    expect(firstObserver?.observed).toBe(page.body)
+
+    // A repeated hide is a permitted retry, not a no-op because storage is already true.
+    writeMobileStatsCollapsed(true)
+    const retryObserver = FakeMutationObserver.instances.at(-1)
+    expect(surface.click).toHaveBeenCalledTimes(2)
+    expect(firstObserver?.disconnected).toBe(true)
+    expect(page.root.getAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE)).toBe('false')
+
+    // Closing ARIA alone is not enough while the captured portal remains connected.
+    surface.updateExpanded(false)
+    retryObserver?.trigger()
+    expect(surface.trigger.isConnected).toBe(true)
+    expect(page.root.getAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE)).toBe('false')
+
+    // A retry in this intermediate state must retain the waiting portal without clicking again.
+    writeMobileStatsCollapsed(true)
+    const pendingPortalObserver = FakeMutationObserver.instances.at(-1)
+    expect(retryObserver?.disconnected).toBe(true)
+    expect(surface.click).toHaveBeenCalledTimes(2)
+    expect(page.root.getAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE)).toBe('false')
+
+    // The later portal-removal mutation is the point at which hiding can complete.
+    surface.removePanel()
+    pendingPortalObserver?.trigger()
+    expect(page.root.getAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE)).toBe('true')
+    expect(pendingPortalObserver?.disconnected).toBe(true)
+    dispose()
+  })
+
+  it('keeps the dock visible when the portal disappears before its trigger closes', () => {
+    stored.set(MOBILE_STATS_STORAGE_KEY, 'true')
+    const surface = fakeSurface({ owner: '@deepseek-ai/dsh-client-ui-chat', autoClose: false })
+    const { dock } = fakeDock({ statistics: [surface] })
+    const page = fakePage(dock, { dialogs: [surface.panel] })
+    const dispose = installMobileStatsDisclosure(page)
+    const observer = FakeMutationObserver.instances.at(-1)
+
+    surface.removePanel()
+    observer?.trigger()
+    expect(surface.trigger.getAttribute('aria-expanded')).toBe('true')
+    expect(page.root.getAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE)).toBe('false')
+
+    surface.updateExpanded(false)
+    observer?.trigger()
+    expect(surface.trigger.isConnected).toBe(true)
+    expect(page.root.getAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE)).toBe('true')
+    dispose()
+  })
+
+  it('keeps the dock visible when the native close does not commit and allows another hide retry', () => {
+    stored.set(MOBILE_STATS_STORAGE_KEY, 'true')
+    const surface = fakeSurface({ owner: '@deepseek-ai/dsh-client-ui-chat', autoClose: false })
+    const { dock } = fakeDock({ statistics: [surface] })
+    const page = fakePage(dock, { dialogs: [surface.panel] })
+    const dispose = installMobileStatsDisclosure(page)
+    const firstObserver = FakeMutationObserver.instances.at(-1)
+    expect(page.root.getAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE)).toBe('false')
+
+    firstObserver?.trigger()
+    expect(page.root.getAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE)).toBe('false')
+    writeMobileStatsCollapsed(true)
+    const retryObserver = FakeMutationObserver.instances.at(-1)
+    expect(surface.click).toHaveBeenCalledTimes(2)
+    expect(page.root.getAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE)).toBe('false')
+    expect(firstObserver?.disconnected).toBe(true)
+    retryObserver?.trigger()
+    expect(page.root.getAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE)).toBe('false')
+    dispose()
+  })
+
+  it('does not click an ownerless legacy trigger and waits for its real dialog to close naturally', () => {
+    stored.set(MOBILE_STATS_STORAGE_KEY, 'true')
+    const surface = fakeSurface({ autoClose: false })
+    const { dock } = fakeDock({ statistics: [surface] })
+    const page = fakePage(dock, { dialogs: [surface.panel] })
+    const dispose = installMobileStatsDisclosure(page)
+    const observer = FakeMutationObserver.instances.at(-1)
+
+    expect(surface.click).not.toHaveBeenCalled()
+    expect(page.root.getAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE)).toBe('false')
+    surface.close()
+    expect(surface.trigger.isConnected).toBe(true)
+    expect(surface.trigger.getAttribute('aria-expanded')).toBe('false')
+    observer?.trigger()
+    expect(page.root.getAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE)).toBe('true')
+    dispose()
+  })
+
+  it('keeps waiting when a second unknown dialog opens before the first one closes', () => {
+    stored.set(MOBILE_STATS_STORAGE_KEY, 'true')
+    const first = fakeSurface({ autoClose: false })
+    const candidates = [first]
+    const { dock, dialogs } = fakeDock({ statistics: candidates })
+    const page = fakePage(dock, { dialogs })
+    const dispose = installMobileStatsDisclosure(page)
+    const observer = FakeMutationObserver.instances.at(-1)
+    const second = fakeSurface({ autoClose: false })
+
+    candidates.splice(0, 1, second)
+    dialogs.push(second.panel)
+    first.close()
+    observer?.trigger()
+    expect(page.root.getAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE)).toBe('false')
+    expect(first.click).not.toHaveBeenCalled()
+    expect(second.click).not.toHaveBeenCalled()
+
+    second.close()
+    observer?.trigger()
+    expect(page.root.getAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE)).toBe('true')
+    expect(first.click).not.toHaveBeenCalled()
+    expect(second.click).not.toHaveBeenCalled()
+    dispose()
+  })
+
+  it('treats an explicitly empty data-plugin value as an unknown legacy owner', () => {
+    stored.set(MOBILE_STATS_STORAGE_KEY, 'true')
+    const surface = fakeSurface({ owner: '', autoClose: false })
+    const { dock } = fakeDock({ statistics: [surface] })
+    const page = fakePage(dock, { dialogs: [surface.panel] })
+    const dispose = installMobileStatsDisclosure(page)
+    const observer = FakeMutationObserver.instances.at(-1)
+
+    expect(surface.click).not.toHaveBeenCalled()
+    expect(page.root.getAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE)).toBe('false')
+    surface.close()
+    observer?.trigger()
+    expect(page.root.getAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE)).toBe('true')
+    dispose()
+  })
+
+  it('disconnects pending observers on cancellation, resize and disposal and ignores late callbacks', () => {
+    for (const cancellation of ['preference', 'resize', 'dispose'] as const) {
+      stored.set(MOBILE_STATS_STORAGE_KEY, 'true')
+      const surface = fakeSurface({ owner: '@deepseek-ai/dsh-client-ui-chat', autoClose: false })
+      const { dock } = fakeDock({ statistics: [surface] })
+      const page = fakePage(dock, { dialogs: [surface.panel] })
+      const dispose = installMobileStatsDisclosure(page)
+      const observer = FakeMutationObserver.instances.at(-1)
+      let replacementObserver: FakeMutationObserver | undefined
+      expect(observer?.disconnected).toBe(false)
+
+      if (cancellation === 'preference') writeMobileStatsCollapsed(false)
+      else if (cancellation === 'resize') {
+        page.setNarrow(false)
+        page.resize()
+        expect(page.root.getAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE)).toBe('true')
+        page.setNarrow(true)
+        page.resize()
+        replacementObserver = FakeMutationObserver.instances.at(-1)
+        expect(replacementObserver).not.toBe(observer)
+        expect(page.root.getAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE)).toBe('false')
+        observer?.trigger()
+        expect(page.root.getAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE)).toBe('false')
+      } else dispose()
+
+      expect(observer?.disconnected).toBe(true)
+      observer?.trigger()
+      if (cancellation === 'dispose') {
+        expect(page.root.getAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE)).toBe(null)
+      } else if (cancellation === 'resize') {
+        expect(page.root.getAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE)).toBe('false')
+      } else {
+        expect(page.root.getAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE)).toBe('false')
+      }
+      if (cancellation !== 'dispose') {
+        dispose()
+        if (cancellation === 'resize') expect(replacementObserver?.disconnected).toBe(true)
+      }
+    }
+  })
+
+  it('uses the rendered marker for the toggle snapshot even when persisted preference differs', () => {
+    stored.set(MOBILE_STATS_STORAGE_KEY, 'true')
+    const documentElement = {
+      getAttribute: (name: string) => name === MOBILE_STATS_COLLAPSED_ATTRIBUTE ? 'false' : null,
+    }
+    expect(readMobileStatsCollapsed()).toBe(true)
+    expect(readMobileStatsRenderedCollapsed({ documentElement } as Document)).toBe(false)
+    expect(readMobileStatsRenderedCollapsed({ documentElement: { getAttribute: () => null } } as unknown as Document)).toBe(true)
   })
 
   it('removes subscriptions and does not update after unsubscription', () => {
