@@ -42,7 +42,7 @@ export interface CpolarControllerOptions {
    * Receives a one-line operator diagnostic when a channel cannot start.
    *
    * The status keeps its short machine code; this carries the reason the panel
-   * cannot show, into the log that the connection diagnostics read.
+   * cannot show into `dsh-mobile.log`, which the diagnostic for that code points at.
    */
   readonly onDiagnostic?: (message: string) => void
   readonly onStatus?: (status: CpolarStatus) => void
