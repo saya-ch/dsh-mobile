@@ -32,6 +32,7 @@ Browser checks consume built client files. Run `npm run build` and `npx playwrig
 | Question cards | `npm run smoke:question-fixes` |
 | Layout, drawers and panels | `npm run smoke:native-layout` |
 | Mobile root geometry under broad skin rules | `npm run smoke:layout-ownership` |
+| Rendered header tab size and the plan-approval button row | `npm run smoke:render-scope` |
 | Opaque drawer, details panel and return bar under translucent skin tokens | `npm run smoke:opaque-chrome` |
 | Fullscreen right panel owns the viewport instead of the docked track | `npm run smoke:rightbar-fullscreen` |
 | Conversation scrollport and older viewport units | `node scripts/smoke-conversation-scroll.mjs` |

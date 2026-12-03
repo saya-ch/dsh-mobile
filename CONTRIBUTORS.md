@@ -6,14 +6,6 @@ GitHub's Contributors graph counts commits on the default branch; issue reports 
 
 ## 未发布 / Unreleased
 
-感谢 [@tonbiattack](https://github.com/tonbiattack) 在 [#477](https://github.com/saya-ch/dsh-mobile/pull/477) 修正插件、Android App 与 Windows 客户端的日语文案——界面标签、图标名与清除操作的用词；也感谢他在 [讨论 474](https://github.com/saya-ch/dsh-mobile/discussions/474) 用两台设备把应用内更新路径完整跑通，并复现了 ColorOS 上更新未自动恢复的问题。
-
-Thanks [@tonbiattack](https://github.com/tonbiattack) for the Japanese wording fixes across the plugin, Android App and Windows client in [#477](https://github.com/saya-ch/dsh-mobile/pull/477) — interface labels, icon names and the wording for clearing data — and for running the in-app update path end to end on two devices in [discussion 474](https://github.com/saya-ch/dsh-mobile/discussions/474), where the ColorOS case that did not resume was also found.
-
-感谢 [@chintoleung](https://github.com/chintoleung) 在 [#476](https://github.com/saya-ch/dsh-mobile/pull/476) 让网关、FRP 与 Funnel 的测试夹具在 macOS 上也成立——不再依赖从回环地址发广播、绑定 `127.0.0.2`，或临时目录的两种写法，断言强度没有降低。
-
-Thanks [@chintoleung](https://github.com/chintoleung) for making the gateway, FRP and Funnel test fixtures hold on macOS in [#476](https://github.com/saya-ch/dsh-mobile/pull/476) — no longer relying on a broadcast from a loopback address, binding `127.0.0.2`, or one particular spelling of the temporary directory, without weakening the assertions.
-
 感谢 [@LzBsA](https://github.com/LzBsA) 在 [#492](https://github.com/saya-ch/dsh-mobile/pull/492) 实现了统计栏显隐控制——工具栏按钮、按自有锚点关闭 DSH 的统计弹窗与上下文面板、同一地址跨标签同步，以及一条覆盖这些路径的浏览器冒烟。该功能以默认关闭的设置项形式发布，实现与测试来自这个 PR。
 
 Thanks [@LzBsA](https://github.com/LzBsA) for the statistics-dock control in [#492](https://github.com/saya-ch/dsh-mobile/pull/492) — the toolbar button, closing DSH's own statistics dialogs and context meter through their anchors, synchronising across tabs at one address, and a browser smoke that covers those paths. It ships as an off-by-default setting; the implementation and its tests come from this PR.
@@ -21,6 +13,12 @@ Thanks [@LzBsA](https://github.com/LzBsA) for the statistics-dock control in [#4
 感谢 [@NekogamiJam](https://github.com/NekogamiJam) 在 [#495](https://github.com/saya-ch/dsh-mobile/issues/495) 报告两处样式作用域缺陷——会话页头的规则按类名子串命中插件管理页的标签胶囊，以及计划审批卡片的首个按钮被跨整行。报告给出了源码位置与稳定复现路径，两处都已修正。
 
 Thanks [@NekogamiJam](https://github.com/NekogamiJam) for the two scoping defects in [#495](https://github.com/saya-ch/dsh-mobile/issues/495) — session-header rules matching the plugin manager's tab pills by class-name substring, and the plan-approval card spanning its first button across the row. The report named the source locations and reproduced both reliably; both are fixed.
+
+## 0.9.6 贡献 / Contributions in 0.9.6
+
+感谢 [@chintoleung](https://github.com/chintoleung) 在 [#476](https://github.com/saya-ch/dsh-mobile/pull/476) 让网关、FRP 与 Funnel 的测试夹具在 macOS 上也成立——不再依赖从回环地址发广播、绑定 `127.0.0.2`，或临时目录的两种写法，断言强度没有降低。
+
+Thanks [@chintoleung](https://github.com/chintoleung) for making the gateway, FRP and Funnel test fixtures hold on macOS in [#476](https://github.com/saya-ch/dsh-mobile/pull/476) — no longer relying on a broadcast from a loopback address, binding `127.0.0.2`, or one particular spelling of the temporary directory, without weakening the assertions.
 
 ## 0.9.4 贡献 / Contributions in 0.9.4
 
@@ -57,6 +55,12 @@ Thanks [@liren2272-hue](https://github.com/liren2272-hue) for restoring file pre
 感谢 [@novscorhw](https://github.com/novscorhw) 在 [#457](https://github.com/saya-ch/dsh-mobile/pull/457) 让 Android 键盘弹起时不再盖住移动端 composer（Firefox for Android 的 viewport 策略），并补齐单测与冒烟断言。感谢 [@chintoleung](https://github.com/chintoleung) 在 [#459](https://github.com/saya-ch/dsh-mobile/pull/459) 实现移动端预览文件名点按复制路径 / 分享文件（`files.share` 原生桥接已随 Android 0.8.3 发布），并在 [#462](https://github.com/saya-ch/dsh-mobile/pull/462) 让 Mobile 在 DSH `0.2.3-alpha.2` 上恢复运行——他在 [#461](https://github.com/saya-ch/dsh-mobile/issues/461) 报告了这次兼容性破损。感谢 [@Anatoly2027](https://github.com/Anatoly2027) 在 [#460](https://github.com/saya-ch/dsh-mobile/issues/460) 提供完整复现，定位到与其它插件争用页面传输的守卫冲突。
 
 Thanks [@novscorhw](https://github.com/novscorhw) for keeping the Mobile composer visible above the Android keyboard in [#457](https://github.com/saya-ch/dsh-mobile/pull/457), with unit coverage and smoke assertions. Thanks [@chintoleung](https://github.com/chintoleung) for the tap-to-copy / share-file viewer menu in [#459](https://github.com/saya-ch/dsh-mobile/pull/459) (the `files.share` native bridge shipped in Android 0.8.3) and for restoring Mobile on DSH `0.2.3-alpha.2` in [#462](https://github.com/saya-ch/dsh-mobile/pull/462), which also reported the breakage in [#461](https://github.com/saya-ch/dsh-mobile/issues/461). Thanks [@Anatoly2027](https://github.com/Anatoly2027) for the complete reproduction in [#460](https://github.com/saya-ch/dsh-mobile/issues/460) that located the transport guard conflict.
+
+## Android 0.8.6 贡献 / Contributions in Android 0.8.6
+
+感谢 [@tonbiattack](https://github.com/tonbiattack) 在 [#477](https://github.com/saya-ch/dsh-mobile/pull/477) 修正插件、Android App 与 Windows 客户端的日语文案——界面标签、图标名与清除操作的用词；也感谢他在 [讨论 474](https://github.com/saya-ch/dsh-mobile/discussions/474) 用两台设备把应用内更新路径完整跑通，并复现了 ColorOS 上更新未自动恢复的问题。
+
+Thanks [@tonbiattack](https://github.com/tonbiattack) for the Japanese wording fixes across the plugin, Android App and Windows client in [#477](https://github.com/saya-ch/dsh-mobile/pull/477) — interface labels, icon names and the wording for clearing data — and for running the in-app update path end to end on two devices in [discussion 474](https://github.com/saya-ch/dsh-mobile/discussions/474), where the ColorOS case that did not resume was also found.
 
 ## Android 0.8.4 贡献 / Contributions in Android 0.8.4
 

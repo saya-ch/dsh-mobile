@@ -20,6 +20,15 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 - **A busy port says how to find the process holding it.** `listen EADDRINUSE` is the most frequent
   unresolved event the plugin reports; the message named the likely cause but left the reader to
   work out how to check it, so it now names the `netstat`/`lsof` command.
+- **A port the system refuses is explained for the platform that refused it.** `listen EACCES` on
+  the LAN gateway used to answer "choose a port above 1023", advice that named something already
+  true: the gateway listens on 3443. On Windows a high port needs no privileges at all — Hyper-V,
+  WSL and Docker reserve ranges for their own NAT — so the message now names
+  `netsh interface ipv4 show excludedportrange protocol=tcp`; macOS gets its own wording, because
+  `net.ipv4.ip_unprivileged_port_start` is a Linux sysctl that does not exist there. One refused
+  bind also stopped counting twice: wrapping the failure in a second `Error` carried the original
+  as its `cause`, and the logger reports the cause separately, so each failure opened two Sentry
+  issues.
 
 - **The statistics-dock control is an opt-in, off by default.** A dedicated Mobile page at 768px and
   below can offer a composer-toolbar button that hides and restores the whole statistics dock,
@@ -32,6 +41,36 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
   an open context meter and pinned statistics tooltips close through their own anchors; a
   third-party dock button is never activated. Wide pages and ordinary DSH pages show neither the
   button nor the setting.
+
+- **Component installs are judged by silence, not by a total deadline.** Two thirds of the reported
+  install failures were the plugin's own budget ending a transfer that was still delivering.
+  Cloudflared is 55 MB in a 30-minute budget, which demands 30.8 KB/s; Caddy was 82.8 MB in ten
+  minutes, which demands 138 KB/s, and it passed no idle deadline at all, so the total was its only
+  verdict. A transfer that keeps delivering is now never failed for being slow, one that goes quiet
+  for two minutes is, and the total remains only as a backstop. Caddy also names its failures now
+  instead of reporting them as a generic server error, and the install log records the underlying
+  cause, which `error.stack` never carries.
+- **The pairing page is a real mobile page.** It is the first screen a phone shows after scanning,
+  and it rendered as unstyled HTML — black text on white, a system font, a default input and a
+  default button. It now follows the phone: 16px fields so Safari does not zoom on focus, a
+  full-width button, safe-area padding, and a dark scheme that follows the system. The pairing code
+  is explained inside the field rather than below it, the device name arrives prefilled from the
+  request's user-agent, and a rejected code reads in the error colour instead of the colour of the
+  help text.
+- **Paired devices can be told apart.** The name is optional on the pairing screen and almost never
+  filled, so every device was stored as "Mobile device" and the list showed one word plus an expiry
+  — with two rows alike, revoking the right one meant guessing. The device's platform and browser,
+  which the pairing request already carries, are recorded and used as the name when none is given,
+  and the LAN panel row shows that description, the short id and when the device was paired.
+  Devices paired before the field existed have no description; they stay distinguishable in that
+  panel by the short id, though the remote device list, which renders only the description, still
+  shows them alike until they are paired again.
+- **The plugin icon matches the App.** The plugin icon and the three push icons carried the previous
+  artwork; they now show the icon the App ships. The plugin icon keeps the silhouette it had in the
+  list, taken from its own alpha channel rather than redrawn. The push icons are full-bleed at their
+  own sizes, except 512, which is enlarged from 192 — the only size this artwork exists at — and is
+  declared as an apple-touch-icon, so it cannot be dropped.
+
 
 ## 0.9.8 - 2026-12-03
 
