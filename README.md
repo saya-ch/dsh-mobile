@@ -28,13 +28,13 @@
   <a href="#兼容性">兼容性</a> ·
   <a href="docs/README.md">文档</a> ·
   <a href="#贡献者">贡献者</a> ·
-  <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.7">更新记录</a> ·
+  <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.8">更新记录</a> ·
   <a href="README.en.md">English</a>
 </p>
 
 > DSH Mobile 是 DeepSeek Harness 社区插件，原生 App 目前正式支持 Android；另有 **Windows 客户端（alpha 预览）**，支持 Windows 10 / 11 x64：[下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.5-alpha/dsh-mobile-windows-v0.1.5-alpha-win-x64-setup.exe) · [使用说明](apps/windows/README.md)。**使用 iPhone 或 iPad？** 可以用 Safari 访问，或[添加到主屏幕作为 Web App（PWA）使用](<#iphone-与-ipad主屏幕-web-apppwa>)，无需下载原生 iOS App。
 >
-> **当前正式版本：0.9.7**。三个远程通道的行现在对鼠标悬停有同样的反馈，组件安装显示真实进度而不是一句静止的提示，插件更新会说明正在做什么、失败时给出真实原因；此前被当成“用户取消”而静默消失的真实故障（提权被策略拒绝、下载被超时预算误杀）现在会保留并上报。macOS 上窗口恢复可拖动。Android App 与 Windows 客户端的对应支持在各自的下一版本中提供，当前 App 为 0.8.6、客户端为 0.1.4-alpha。[插件更新与下载](https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.7) · [完整更新记录](CHANGELOG.md)。
+> **当前正式版本：0.9.8**。三个远程通道的行现在对鼠标悬停有同样的反馈，组件安装显示真实进度而不是一句静止的提示，插件更新会说明正在做什么、失败时给出真实原因；此前被当成“用户取消”而静默消失的真实故障（提权被策略拒绝、下载被超时预算误杀）现在会保留并上报。macOS 上窗口恢复可拖动。Android App 与 Windows 客户端的对应支持在各自的下一版本中提供，当前 App 为 0.8.6、客户端为 0.1.4-alpha。[插件更新与下载](https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.8) · [完整更新记录](CHANGELOG.md)。
 >
 > **不知道选哪个远程通道？** 看[按场景的通道选择指南](https://github.com/saya-ch/dsh-mobile/discussions/479)——从「什么都不想配」到「有域名和反向代理」，各档的推荐、代价和平台限制都在里面。
 >
