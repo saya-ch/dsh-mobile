@@ -34,6 +34,23 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+/** One fake dock exposing the two DSH-owned surfaces the disclosure may close. */
+function fakeDock({ statistics = [], context, foreign = [] }: {
+  statistics?: Array<{ click: () => void }>
+  context?: { click: () => void }
+  foreign?: Array<{ click: () => void }>
+}) {
+  const connected = new Set<unknown>([...statistics, ...foreign, ...context === undefined ? [] : [context]])
+  const element = (node: { click: () => void }) => ({ ...node, isConnected: connected.has(node), getAttribute: () => 'true' })
+  return {
+    dock: {
+      querySelectorAll: (selector: string) => (selector.includes('data-composer-stat') ? statistics : [...statistics, ...foreign]).map(element),
+      querySelector: (selector: string) => selector.includes('_trigger') && context !== undefined ? element(context) : null,
+    },
+    foreign,
+  }
+}
+
 function storageEvent(key: string | null): void {
   bus.dispatchEvent(Object.assign(new Event('storage'), { key }))
 }
@@ -122,7 +139,10 @@ describe('dedicated Mobile statistics visibility preference', () => {
   it('closes expanded dock dialogs before a synchronized hide marker is applied', () => {
     const order: string[] = []
     const attributes = new Map<string, string>()
-    const trigger = { click: () => { order.push('close-trigger') } }
+    const { dock } = fakeDock({
+      statistics: [{ click: () => { order.push('close-statistics') } }],
+      context: { click: () => { order.push('close-context') } },
+    })
     const page = {
       documentElement: {
         getAttribute: (name: string) => attributes.get(name) ?? null,
@@ -130,12 +150,14 @@ describe('dedicated Mobile statistics visibility preference', () => {
         removeAttribute: (name: string) => { attributes.delete(name) },
       },
       defaultView: { matchMedia: () => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} }) },
-      querySelectorAll: (selector: string) => selector.includes('aria-haspopup') ? [trigger] : [],
+      querySelectorAll: (selector: string) => selector.includes('aria-describedby')
+        ? []
+        : selector.includes('data-composer-dock') ? [dock] : [],
     } as unknown as Document
     const dispose = installMobileStatsDisclosure(page)
     order.length = 0
     writeMobileStatsCollapsed(true)
-    expect(order).toEqual(['close-trigger', 'marker:true'])
+    expect(order).toEqual(['close-statistics', 'close-context', 'marker:true'])
     dispose()
   })
 
@@ -143,7 +165,10 @@ describe('dedicated Mobile statistics visibility preference', () => {
     const actions: string[] = []
     let narrow = false
     let onChange: (() => void) | undefined
-    const trigger = { click: () => { actions.push('close-trigger') } }
+    const { dock } = fakeDock({
+      statistics: [{ click: () => { actions.push('close-statistics') } }],
+      context: { click: () => { actions.push('close-context') } },
+    })
     const attributes = new Map<string, string>()
     stored.set(MOBILE_STATS_STORAGE_KEY, 'true')
     const page = {
@@ -157,15 +182,39 @@ describe('dedicated Mobile statistics visibility preference', () => {
         addEventListener: (_type: string, listener: () => void) => { onChange = listener },
         removeEventListener: () => { onChange = undefined },
       }) },
-      querySelectorAll: (selector: string) => selector.includes('aria-haspopup') ? [trigger] : [],
+      querySelectorAll: (selector: string) => selector.includes('aria-describedby')
+        ? []
+        : selector.includes('data-composer-dock') ? [dock] : [],
     } as unknown as Document
     const dispose = installMobileStatsDisclosure(page)
     expect(actions).toEqual(['marker:true'])
     narrow = true
     onChange?.()
-    expect(actions).toEqual(['marker:true', 'close-trigger', 'marker:true'])
+    expect(actions).toEqual(['marker:true', 'close-statistics', 'close-context', 'marker:true'])
     dispose()
     expect(onChange).toBeUndefined()
+  })
+
+  it('leaves a third-party dock entry open instead of invoking its trigger', () => {
+    const foreignClick = vi.fn()
+    const { dock, foreign } = fakeDock({ foreign: [{ click: foreignClick }] })
+    const attributes = new Map<string, string>()
+    const page = {
+      documentElement: {
+        getAttribute: (name: string) => attributes.get(name) ?? null,
+        setAttribute: (name: string, value: string) => { attributes.set(name, value) },
+        removeAttribute: (name: string) => { attributes.delete(name) },
+      },
+      defaultView: { matchMedia: () => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} }) },
+      querySelectorAll: (selector: string) => selector.includes('aria-describedby')
+        ? []
+        : selector.includes('data-composer-dock') ? [dock] : [],
+    } as unknown as Document
+    const dispose = installMobileStatsDisclosure(page)
+    writeMobileStatsCollapsed(true)
+    expect(foreign).toHaveLength(1)
+    expect(foreignClick).not.toHaveBeenCalled()
+    dispose()
   })
 
   it('clicks only a static statistics anchor whose linked portal Tooltip is pinned', () => {

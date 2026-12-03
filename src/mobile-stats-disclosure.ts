@@ -5,6 +5,13 @@ export const MOBILE_STATS_STORAGE_KEY = 'dsh-mobile.stats-collapsed'
 export const MOBILE_STATS_CHANGE_EVENT = 'dsh-mobile:stats-disclosure-change'
 export const MOBILE_STATS_COLLAPSED_ATTRIBUTE = 'data-dsh-mobile-stats-collapsed'
 const STATISTICS_DOCK_SELECTOR = ':is([data-composer-dock],[class*="_dock"]:has([data-composer-stats]))'
+// Only surfaces DSH itself owns are dismissed before their anchor disappears:
+// its statistics dialogs and its Context meter. A third-party dock entry may
+// also expose aria-expanded, but repeating its trigger is not a dismissal
+// contract this client is entitled to assume.
+const STATISTICS_DIALOG_TRIGGER_SELECTOR = '[data-composer-stat] button[aria-haspopup="dialog"][aria-expanded="true"],'
+  + ' [data-composer-stats] button[aria-haspopup="dialog"][aria-expanded="true"]'
+const CONTEXT_METER_TRIGGER_SELECTOR = ':scope > [class*="_root"] > [class*="_trigger"][aria-haspopup="dialog"][aria-expanded="true"]'
 const MOBILE_STATS_QUERY = '(max-width:768px)'
 
 export const MOBILE_STATS_COPY = {
@@ -61,9 +68,15 @@ export function subscribeMobileStatsCollapsed(listener: () => void): () => void 
 
 function closeExpandedDockDialogs(page: Document): void {
   const focusWasInsideDock = Boolean(page.activeElement?.closest(STATISTICS_DOCK_SELECTOR))
-  for (const trigger of page.querySelectorAll<HTMLButtonElement>(
-    `[data-dsh-mobile-center] ${STATISTICS_DOCK_SELECTOR} button[aria-haspopup="dialog"][aria-expanded="true"]`,
-  )) trigger.click()
+  for (const dock of page.querySelectorAll<HTMLElement>(`[data-dsh-mobile-center] ${STATISTICS_DOCK_SELECTOR}`)) {
+    // Opening one statistics dialog closes its siblings, so recheck each
+    // captured trigger before activating it instead of reopening a closed one.
+    for (const trigger of Array.from(dock.querySelectorAll<HTMLButtonElement>(STATISTICS_DIALOG_TRIGGER_SELECTOR))) {
+      if (trigger.isConnected && trigger.getAttribute('aria-expanded') === 'true') trigger.click()
+    }
+    const contextTrigger = dock.querySelector<HTMLButtonElement>(CONTEXT_METER_TRIGGER_SELECTOR)
+    if (contextTrigger?.isConnected) contextTrigger.click()
+  }
   // Newer DSH static readings can pin a Tooltip portal. Its ARIA id binds
   // the original span to the bubble; click only a witnessed pinned Tooltip.
   for (const anchor of page.querySelectorAll<HTMLElement>(

@@ -13,6 +13,7 @@ import { createMobileProfile, launchDsh, removeTemporaryRoot, openPairing, pairM
 const repository = fileURLToPath(new URL('..', import.meta.url))
 const dshBin = process.env.DSH_BOOT_SMOKE_BIN
 assert(dshBin, 'Set DSH_BOOT_SMOKE_BIN to an installed DSH runtime')
+const requirePinnedTooltip = process.env.DSH_STATS_SMOKE_REQUIRE_PINNED_TOOLTIP === 'true'
 const root = await mkdtemp(join(tmpdir(), 'dsh-mobile-stats-smoke-'))
 const artifacts = process.env.DSH_STATS_SMOKE_ARTIFACTS === undefined
   ? join(repository, 'local', `stats-disclosure-smoke-${process.pid}-${Date.now()}`)
@@ -30,7 +31,7 @@ let requestId = 0
 const fixtureClient = `window.__ModuleLoader__.load({id:${JSON.stringify(fixtureName)},factory:require=>{
  const {createElement:h,useEffect}=require('react');
  const fixture={mounts:0,unmounts:0,activations:0};window.__dshStatsFixture=fixture;
- function StatsExtension(){useEffect(()=>{fixture.mounts++;return()=>fixture.unmounts++},[]);return h('button',{id:'stats-fixture-action',type:'button','aria-label':'Fixture statistics action',onClick:()=>fixture.activations++},'Fixture statistics')}
+  function StatsExtension(){useEffect(()=>{fixture.mounts++;return()=>fixture.unmounts++},[]);return h('button',{id:'stats-fixture-action',type:'button','aria-label':'Fixture statistics action','aria-haspopup':'dialog','aria-expanded':'true',onClick:()=>fixture.activations++},'Fixture statistics')}
  function Neighbor(){return h('button',{id:'stats-fixture-neighbor',type:'button','aria-label':'Existing toolbar action',onClick:()=>fixture.activations++},'More')}
  function apply(ctx){ctx.effect(()=>{fixture.openSession=id=>ctx.uiWorkspace.openSession(id);fixture.hasSession=id=>ctx.sessions.list.getSnapshot().byId[id]!==undefined;fixture.setStatisticsMode=async mode=>{const form=ctx.get('configForms')?.get('ui-chat');if(form===undefined)return false;await form.set('performanceUsage',mode);return true};const off=[ctx.slots.inject('conversation.composer.dock',()=>ctx.slots.register({name:'conversation.composer.dock',id:'stats-fixture-dock'},StatsExtension)),ctx.slots.inject('conversation.input.right',()=>ctx.slots.register({name:'conversation.input.right',id:'stats-fixture-neighbor',order:80},Neighbor))];return()=>{off.reverse().forEach(dispose=>dispose());delete window.__dshStatsFixture}})}
  return {inject:['slots','uiWorkspace','sessions'],apply};}});`
@@ -100,6 +101,7 @@ async function state(page, collapsed, label, { persisted = true, hidden = collap
       expanded: button?.getAttribute('aria-expanded'),
       label: button?.getAttribute('aria-label'),
       dockDisplay: dock === null ? null : getComputedStyle(dock).display,
+      foreignActivations: window.__dshStatsFixture?.activations,
       saved: (() => { try { return localStorage.getItem(key) } catch { return 'denied' } })(),
     }
   }, { key, attribute, dockSelector })
@@ -107,6 +109,7 @@ async function state(page, collapsed, label, { persisted = true, hidden = collap
   assert.equal(observed.expanded, String(!collapsed), `${label}: accessible expanded state`)
   assert(observed.label?.length, `${label}: action label missing`)
   assert.equal(observed.dockDisplay === 'none', hidden, `${label}: statistics dock visibility`)
+  assert.equal(observed.foreignActivations, 0, `${label}: hiding statistics invoked a third-party dock callback`)
   if (persisted) assert.equal(observed.saved, String(collapsed), `${label}: saved preference`)
   return observed
 }
@@ -196,8 +199,10 @@ try {
   await phone.evaluate(() => document.documentElement.setAttribute('data-smoke-details-open', 'true'))
 
   await editor.focus()
+  assert.equal(await contextTrigger.getAttribute('aria-expanded'), 'false', 'the Context panel did not start closed')
   await toggle(phone).tap()
   await state(phone, true, 'tap hide')
+  assert.equal(await contextTrigger.getAttribute('aria-expanded'), 'false', 'hiding the dock opened its closed Context panel')
   await phone.screenshot({ path: join(artifacts, 'collapsed.png') })
   const previousDockStyle = await dock(phone).getAttribute('style')
   await dock(phone).evaluate(node => node.style.setProperty('display', 'block', 'important'))
@@ -306,6 +311,7 @@ try {
   await state(phone, false, 'page A expands before dialog test')
   await state(peer, false, 'page B receives expanded state')
   const supportsNativeStatisticsMode = await phone.evaluate(() => window.__dshStatsFixture.setStatisticsMode('compact'))
+  if (requirePinnedTooltip) assert(supportsNativeStatisticsMode, 'This lane requires the native statistics mode and pinned Tooltip coverage')
   const staticReading = phone.locator('[data-composer-stat="usage"] > span').first()
   if (supportsNativeStatisticsMode) {
     await staticReading.waitFor({ state: 'attached', timeout: CLIENT_TIMEOUT_MS })
@@ -313,26 +319,48 @@ try {
     // both pinning and dismissal. No fabricated portal is inserted.
     const clipping = await phone.addStyleTag({ content: '[data-composer-stat="usage"] > span {max-width:32px!important;overflow:hidden!important}[data-composer-stat="usage"] > span > span {max-width:4px!important;overflow:hidden!important;white-space:nowrap!important}' })
     await staticReading.click()
-    await phone.waitForFunction(() => document.querySelector('[data-composer-stat="usage"] > span[aria-describedby]') !== null)
-    const pinnedId = await staticReading.getAttribute('aria-describedby')
-    assert(pinnedId, 'the real static reading did not link its Tooltip')
-    assert.equal(await phone.locator(`[id="${pinnedId}"]`).getAttribute('role'), 'tooltip', 'static reading did not open a real Tooltip')
-    assert.equal(await phone.locator(`[id="${pinnedId}"]`).getAttribute('data-pinned'), 'true', 'the real static Tooltip was not pinned')
-    await toggle(peer).click()
-    await phone.waitForFunction(name => document.documentElement.getAttribute(name) === 'true', attribute, { polling: 100, timeout: CLIENT_TIMEOUT_MS })
-    assert.equal(await phone.locator(`[id="${pinnedId}"]`).count(), 0, 'the real static Tooltip portal survived the cross-page hide')
-    assert.equal(await editor.textContent(), draft, 'static Tooltip dismissal changed the draft')
-    assert.equal(await phone.evaluate(() => window.__dshStatsFixture.unmounts), 0, 'static Tooltip dismissal unmounted the dock extension')
-    await toggle(peer).click()
-    await phone.waitForFunction(name => document.documentElement.getAttribute(name) === 'false', attribute, { polling: 100, timeout: CLIENT_TIMEOUT_MS })
-    await staticReading.click()
-    await phone.waitForFunction(() => document.querySelector('[data-composer-stat="usage"] > span[aria-describedby]') !== null)
-    assert.equal(await staticReading.getAttribute('aria-describedby'), pinnedId, 'the original static Tooltip could not reopen')
-    await staticReading.click()
-    await clipping.evaluate(node => node.remove())
-    await phone.evaluate(() => window.__dshStatsFixture.setStatisticsMode('detailed'))
-    await phone.locator('[data-composer-stat="usage"] > button').waitFor({ state: 'attached', timeout: CLIENT_TIMEOUT_MS })
-    console.log('PASS: real static statistics Tooltip closes across pages and reopens through its original anchor.')
+    // Pinning is newer DSH behaviour: older runtimes still expose the reading
+    // and the configuration form but never create a pinned portal. Probe for
+    // the witnessed capability instead of assuming it from the form alone.
+    const pinsTooltip = await phone.waitForFunction(
+      () => document.querySelector('[data-composer-stat="usage"] > span[aria-describedby]') !== null,
+      undefined, { polling: 100, timeout: 5000 },
+    ).then(() => true, error => {
+      if (error?.name === 'TimeoutError') return false
+      throw error
+    })
+    if (requirePinnedTooltip) assert(pinsTooltip, 'This lane requires a pinned statistics Tooltip; missing pinning must not silently skip coverage')
+    if (pinsTooltip) {
+      const pinnedId = await staticReading.getAttribute('aria-describedby')
+      assert(pinnedId, 'the real static reading did not link its Tooltip')
+      assert.equal(await phone.locator(`[id="${pinnedId}"]`).getAttribute('role'), 'tooltip', 'static reading did not open a real Tooltip')
+      assert.equal(await phone.locator(`[id="${pinnedId}"]`).getAttribute('data-pinned'), 'true', 'the real static Tooltip was not pinned')
+      await toggle(peer).click()
+      await phone.waitForFunction(name => document.documentElement.getAttribute(name) === 'true', attribute, { polling: 100, timeout: CLIENT_TIMEOUT_MS })
+      assert.equal(await phone.locator(`[id="${pinnedId}"]`).count(), 0, 'the real static Tooltip portal survived the cross-page hide')
+      assert.equal(await editor.textContent(), draft, 'static Tooltip dismissal changed the draft')
+      assert.equal(await phone.evaluate(() => window.__dshStatsFixture.unmounts), 0, 'static Tooltip dismissal unmounted the dock extension')
+      await toggle(peer).click()
+      await phone.waitForFunction(name => document.documentElement.getAttribute(name) === 'false', attribute, { polling: 100, timeout: CLIENT_TIMEOUT_MS })
+      await staticReading.click()
+      await phone.waitForFunction(() => document.querySelector('[data-composer-stat="usage"] > span[aria-describedby]') !== null)
+      assert.equal(await staticReading.getAttribute('aria-describedby'), pinnedId, 'the original static Tooltip could not reopen')
+      await staticReading.click()
+      await clipping.evaluate(node => node.remove())
+      await phone.evaluate(() => window.__dshStatsFixture.setStatisticsMode('detailed'))
+      await phone.locator('[data-composer-stat="usage"] > button').waitFor({ state: 'attached', timeout: CLIENT_TIMEOUT_MS })
+      console.log('PASS: real static statistics Tooltip closes across pages and reopens through its original anchor.')
+    } else {
+      // Leave the older runtime as it was, then continue with the dialog,
+      // storage, reload and boundary coverage that this lane does support.
+      if (await staticReading.getAttribute('aria-describedby') !== null) await staticReading.click()
+      await clipping.evaluate(node => node.remove())
+      await phone.mouse.move(1, 1)
+      await frames(phone)
+      await phone.evaluate(() => window.__dshStatsFixture.setStatisticsMode('detailed'))
+      await phone.locator('[data-composer-stat="usage"]').waitFor({ state: 'attached', timeout: CLIENT_TIMEOUT_MS })
+      console.log('This DSH runtime does not pin statistics Tooltips; pinned-portal coverage is skipped and dialog portal coverage still runs.')
+    }
   } else {
     console.log('Static statistics Tooltip is absent in this DSH runtime; dialog portal coverage still runs.')
   }
