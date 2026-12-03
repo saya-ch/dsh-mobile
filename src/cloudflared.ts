@@ -55,6 +55,13 @@ export interface CloudflaredControllerOptions {
   /** Named-tunnel configuration; quick tunnels are used when it reports quick mode. */
   readonly tunnel: { settings(): CloudflaredTunnelSettings }
   readonly createGateway: (origin: string, listenPort: number) => Promise<MobileAccessGateway>
+  /**
+   * Receives a one-line operator diagnostic when a channel cannot start.
+   *
+   * The status keeps its short machine code; this carries the reason the panel
+   * cannot show, into the log that the connection diagnostics read.
+   */
+  readonly onDiagnostic?: (message: string) => void
   readonly onStatus?: (status: CloudflaredStatus) => void
   /** Liveness bound for one startup-timeout round; defaults to the product timeout. */
   readonly startupTimeoutMs?: number
@@ -336,6 +343,7 @@ export class CloudflaredController implements RemoteProviderController {
         // Only a real bind conflict is a port problem; anything else (certificate,
         // configuration, permissions) must not send the user chasing the port.
         const conflict = (error as NodeJS.ErrnoException | undefined)?.code === 'EADDRINUSE'
+        this.reportStartFailure(error, reservation.port)
         this.publish({
           enabled: true,
           state: 'error',
@@ -453,8 +461,10 @@ export class CloudflaredController implements RemoteProviderController {
     await reservation.release()
     if (this.reservation === reservation) this.reservation = undefined
     let gateway: MobileAccessGateway
-    try { gateway = await this.options.createGateway(origin, reservation.port) } catch {
-      await this.failGeneration(generation, 'gateway_start_failed')
+    try {
+      gateway = await this.options.createGateway(origin, reservation.port)
+    } catch (error) {
+      await this.failGeneration(generation, 'gateway_start_failed', error, reservation.port)
       return
     }
     if (generation !== this.generation || !this.enabled || this.disposed || this.child === undefined) {
@@ -487,8 +497,10 @@ export class CloudflaredController implements RemoteProviderController {
     if (generation !== this.generation || !this.enabled || this.disposed || this.child === undefined) return
 
     let replacement: MobileAccessGateway
-    try { replacement = await this.options.createGateway(origin, listenPort) } catch {
-      await this.failGeneration(generation, 'gateway_start_failed')
+    try {
+      replacement = await this.options.createGateway(origin, listenPort)
+    } catch (error) {
+      await this.failGeneration(generation, 'gateway_start_failed', error, listenPort)
       return
     }
     if (generation !== this.generation || !this.enabled || this.disposed || this.child === undefined) {
@@ -499,10 +511,41 @@ export class CloudflaredController implements RemoteProviderController {
     this.publish({ enabled: true, state: 'ready', origin })
   }
 
-  private async failGeneration(generation: number, code: string): Promise<void> {
+  private async failGeneration(
+    generation: number,
+    code: string,
+    cause?: unknown,
+    listenPort?: number,
+  ): Promise<void> {
     if (generation !== this.generation) return
+    // Report before cleanup: the cause is already known, and cleanup can reject — a
+    // provider that ignores SIGTERM, a gateway that will not close — which would take
+    // the diagnostic down with the state, exactly when the log matters most.
+    if (cause !== undefined) this.reportStartFailure(cause, listenPort)
     await this.stopProcessAndGateway()
     if (this.enabled) this.publish({ enabled: true, state: 'error', errorCode: code })
+  }
+
+  /**
+   * Name what stopped the gateway, without naming this computer's address.
+   *
+   * A bind conflict is called one, because the named-tunnel path already makes that
+   * distinction; a diagnostic that guessed "the port" for a certificate failure
+   * would send the reader the wrong way.
+   */
+  private reportStartFailure(cause: unknown, listenPort?: number): void {
+    const code = (cause as NodeJS.ErrnoException | null)?.code
+    const parts = [
+      code === undefined || code === null ? undefined : String(code),
+      listenPort === undefined ? undefined : `port ${String(listenPort)}`,
+    ].filter((part): part is string => part !== undefined)
+    const detail = parts.length === 0 ? '' : ` (${parts.join(', ')})`
+    try {
+      this.options.onDiagnostic?.(
+        `the cloudflared gateway could not start${detail}`
+        + (code === 'EADDRINUSE' ? '; another process holds that port' : '; check the gateway configuration'),
+      )
+    } catch { /* A diagnostic cannot own the state it describes. */ }
   }
 
   private async stop(): Promise<void> {

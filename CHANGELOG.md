@@ -15,6 +15,15 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
+- **A channel that cannot start now says why in the log.** The cpolar and cloudflared controllers
+  caught the gateway's start failure and discarded it, so the panel showed only `gateway_start_failed`
+  and a port already in use looked exactly like a rejected certificate or a bad configuration — one
+  report could only find the real `EADDRINUSE` by instrumenting the build by hand. The status keeps its
+  machine code; the reason now reaches `dsh-mobile.log`, and the connection diagnostic for that code
+  points there. It is
+  only called a port conflict when the failure carries `EADDRINUSE`, because the named-tunnel path
+  already draws that line and a wrong guess sends the reader the wrong way.
+
 - **A host that refuses the file access list no longer stops the plugin.** Protecting the stored
   pairing credentials, device tokens and keys means removing inherited Windows access with `icacls`,
   and a host that blocks the tool reported `PrivateFilePermissionError` — which failed the whole

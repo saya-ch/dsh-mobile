@@ -97,7 +97,7 @@ The old address may show **Address may have changed** or temporarily unreachable
 | Client failed to launch | `cloudflared_launch_failed` | The cloudflared process did not start. Check the local logs. |
 | Connection stopped or exited | `cloudflared_stopped` / `cloudflared_exited` | The channel dropped. Reconnect. |
 | Unrecognized output | `cloudflared_invalid_output` / `cloudflared_invalid_origin` | cloudflared output, or the public address it printed, failed validation. Reconnect and copy the diagnostic report. |
-| Gateway start failed | `gateway_start_failed` | The authentication gateway behind the tunnel did not start; this is not a port conflict. Check the local logs. |
+| Gateway start failed | `gateway_start_failed` | The authentication gateway behind the tunnel did not start. The local log names its own error code and port, which separates a busy port from a rejected gateway configuration. |
 | Download redirect problem | `cloudflared_download_redirect_missing` / `_invalid` / `_rejected` | The official page did not redirect to the fixed release asset, or validation rejected the target. Retry later or update the plugin; a global cloudflared installation does not replace its private pinned component. |
 
 ## Troubleshooting

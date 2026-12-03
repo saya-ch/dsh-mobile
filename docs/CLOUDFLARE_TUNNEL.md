@@ -97,7 +97,7 @@ Cloudflare 提供公网域名与 TLS，插件在本机运行 `cloudflared`，把
 | 客户端启动失败 | `cloudflared_launch_failed` | cloudflared 进程没能启动。检查本地日志。 |
 | 连接已停止 / 意外退出 | `cloudflared_stopped` / `cloudflared_exited` | 通道已断开，点重新连接。 |
 | 返回内容无法识别 | `cloudflared_invalid_output` / `cloudflared_invalid_origin` | cloudflared 输出或公网地址未通过校验。重新连接并复制诊断报告。 |
-| 网关启动失败 | `gateway_start_failed` | 隧道背后的认证网关没能启动（不是端口冲突）。检查本地日志。 |
+| 网关启动失败 | `gateway_start_failed` | 隧道背后的认证网关没能启动。本地日志会写出它自己的错误码与端口，可据此分辨端口被占用还是网关配置被拒绝。 |
 | 下载跳转异常 | `cloudflared_download_redirect_missing` / `_invalid` / `_rejected` | 官方下载页没有跳到固定发布资源，或目标未通过校验。稍后重试或更新插件；全局安装的 cloudflared 不会替代插件的私有固定组件。 |
 
 ## 排错

@@ -161,7 +161,7 @@ const REMOTE_ERROR_GUIDANCE: Readonly<Record<string, string>> = Object.freeze({
   frp_discovery_invalid: '公开域名返回了非 DSH Mobile 响应。',
   frp_stopped: '点击“重新连接”。',
   frp_exited: '检查 VPS 配置后重新连接；仍失败时复制诊断报告。',
-  gateway_start_failed: '确认 DSH 正在运行后重新连接。',
+  gateway_start_failed: '确认 DSH 正在运行后重新连接；仍失败时查看 dsh-mobile.log 里的错误码与端口，区分端口被占用与配置被拒绝。',
 })
 
 function check(

@@ -19,7 +19,7 @@ import * as network from '../src/network.js'
 import * as managedSetup from '../src/managed-setup.js'
 import * as lanRebind from '../src/lan-rebind.js'
 import { MobileAccessReconfigurationError } from '../src/control.js'
-import { apply, frpIngressGatewayConfig, inject, originGatewayConfig, remoteGatewayConfig, settleCleanupSteps, upstreamAuthenticatedUrl } from '../src/plugin.js'
+import { apply, frpIngressGatewayConfig, inject, originGatewayConfig, remoteChannelDiagnostic, remoteGatewayConfig, settleCleanupSteps, upstreamAuthenticatedUrl } from '../src/plugin.js'
 import { parseOriginSettings } from '../src/origin-proxy-config.js'
 import { parseFrpSettings } from '../src/frp-config.js'
 import { ensureFrpIngressCertificate } from '../src/frp-ingress.js'
@@ -514,6 +514,25 @@ async function managedSetupFile(upstreamOrigin: string): Promise<string> {
   }))
   return setupFile
 }
+
+describe('remote channel diagnostics', () => {
+  it('writes the channel diagnostic through the plugin logger', () => {
+    const warns: unknown[][] = []
+    const report = remoteChannelDiagnostic({ warn: (...args: unknown[]) => { warns.push(args) } })
+    report('the cpolar gateway could not start (EADDRINUSE, port 3443)')
+    // `%s` keeps a value the plugin does not control out of the format string.
+    expect(warns).toEqual([['%s', 'the cpolar gateway could not start (EADDRINUSE, port 3443)']])
+  })
+
+  it('constructs both remote controllers with the reporter', async () => {
+    // No channel component is installed here, so a start failure cannot be staged.
+    // Without this guard the two wirings could be deleted with every other test still
+    // green, and the diagnostic would never reach the log in production.
+    const source = await readFile(join(import.meta.dirname, '..', 'src', 'plugin.ts'), 'utf8')
+    const built = source.slice(source.indexOf('const remoteControllers'))
+    expect(built.match(/onDiagnostic: remoteChannelDiagnostic\(logger\)/gu)).toHaveLength(2)
+  })
+})
 
 describe('managed LAN rebind HTTP route', () => {
   it('blocks enabling an uncertain configuration until an explicit successful rebind', async () => {

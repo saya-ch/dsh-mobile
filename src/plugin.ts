@@ -616,6 +616,21 @@ export function locateIrohCompanionRoots(importMetaUrl: string, environment: Nod
 }
 
 /**
+ * Report a remote channel's start failure into the plugin log.
+ *
+ * The panel keeps the controller's short status code, so the reason a channel could
+ * not start is only useful in `dsh-mobile.log`, and the connection diagnostic for
+ * that code points an operator there. This is exported so a test can prove the wiring
+ * exists: the controllers are built inside `activate`, and this environment has no
+ * channel component to make one fail on demand.
+ */
+export function remoteChannelDiagnostic(
+  logger: { warn(form: string, ...args: unknown[]): void },
+): (message: string) => void {
+  return message => { logger.warn('%s', message) }
+}
+
+/**
  * Activate Mobile access.
  *
  * A failure needs no capture call of its own: Cordis logs a throwing plugin
@@ -1250,12 +1265,14 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       ...(config.cpolarSubdomain === undefined ? {} : { subdomain: config.cpolarSubdomain }),
       ...(config.cpolarRegion === undefined ? {} : { region: config.cpolarRegion }),
       createGateway: createRemoteGateway,
+      onDiagnostic: remoteChannelDiagnostic(logger),
     }),
     cloudflared: new CloudflaredController({
       store: cloudflaredStore,
       executable: cloudflaredComponent.executable,
       tunnel: cloudflaredTunnel,
       createGateway: createRemoteGateway,
+      onDiagnostic: remoteChannelDiagnostic(logger),
     }),
     frp: new FrpController({
       store: frpStore,

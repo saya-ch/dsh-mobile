@@ -106,12 +106,14 @@ function deferred(): { readonly promise: Promise<void>; readonly resolve: () => 
 async function fixture(
   createGateway: (origin: string, port: number) => Promise<MobileAccessGateway>,
   settings: CloudflaredTunnelSettings = { version: 1, mode: 'quick' },
+  onDiagnostic?: (message: string) => void,
 ): Promise<{
   readonly child: FakeChild
   readonly controller: CloudflaredController
   readonly journal: StatusJournal
   readonly args: () => readonly string[]
   readonly environment: () => NodeJS.ProcessEnv
+  readonly diagnostics: () => readonly string[]
 }> {
   const directory = await mkdtemp(join(tmpdir(), 'dsh-mobile-cloudflared-'))
   temporaryDirectories.push(directory)
@@ -122,10 +124,12 @@ async function fixture(
   let startedArgs: readonly string[] = []
   let startedEnvironment: NodeJS.ProcessEnv = {}
   const journal = new StatusJournal()
+  const diagnostics: string[] = []
   const controller = new CloudflaredController({
     store: new MemoryControlStore(),
     executable,
     createGateway,
+    onDiagnostic: onDiagnostic ?? (message => { diagnostics.push(message) }),
     tunnel: { settings: () => settings },
     onStatus: journal.publish,
     spawnProcess: (_executable, args, environment) => {
@@ -136,7 +140,7 @@ async function fixture(
   })
   controllers.push(controller)
   await controller.initialize()
-  return { child, controller, journal, args: () => startedArgs, environment: () => startedEnvironment }
+  return { child, controller, journal, args: () => startedArgs, environment: () => startedEnvironment, diagnostics: () => diagnostics }
 }
 
 describe('cloudflared log protocol', () => {
@@ -181,6 +185,62 @@ describe('cloudflared log protocol', () => {
 })
 
 describe('cloudflared provider lifecycle', () => {
+  it('publishes the failure even when the diagnostic callback throws', async () => {
+    const busy = Object.assign(new Error('listen EADDRINUSE: address already in use 127.0.0.1'), { code: 'EADDRINUSE' })
+    // The named path reports before it publishes, so an unguarded throwing logger
+    // would leave the panel on `connecting` with no error at all.
+    const { journal } = await fixture(
+      async () => { throw busy },
+      { version: 1, mode: 'named', token: 'fixture-token', hostname: 'tunnel.example.test', port: 0 },
+      () => { throw new Error('logger exploded') },
+    )
+    const failed = await journal.waitFor(status => status.state === 'error')
+    expect(failed.errorCode).toBe('cloudflared_tunnel_port_unavailable')
+  })
+
+  it('names what stopped the quick-tunnel gateway instead of dropping the cause', async () => {
+    // Quick tunnels caught the start failure and discarded it, so the panel said
+    // only `gateway_start_failed`; the named path already distinguished a bind
+    // conflict, and the quick path did not.
+    const busy = Object.assign(new Error('listen EADDRINUSE: address already in use 127.0.0.1'), { code: 'EADDRINUSE' })
+    const { child, journal, diagnostics } = await fixture(async () => { throw busy })
+    child.writeBanner('https://fixture.trycloudflare.com')
+    const failed = await journal.waitFor(status => status.state === 'error')
+    expect(failed.errorCode).toBe('gateway_start_failed')
+    expect(diagnostics()).toHaveLength(1)
+    expect(diagnostics()[0]).toContain('EADDRINUSE')
+    expect(diagnostics()[0]).toContain('port ')
+    expect(diagnostics()[0]).toContain('another process holds that port')
+  })
+
+  it('does not call a port conflict when the quick gateway failed for another reason', async () => {
+    const { child, journal, diagnostics } = await fixture(async () => {
+      throw new Error('mobile_frontend_unavailable')
+    })
+    child.writeBanner('https://fixture.trycloudflare.com')
+    await journal.waitFor(status => status.state === 'error')
+    // Guessing "the port" for a certificate or configuration failure sends the reader
+    // the wrong way; the named path already draws this line and the quick path must
+    // agree with it.
+    expect(diagnostics()[0]).not.toContain('EADDRINUSE')
+    expect(diagnostics()[0]).not.toContain('another process holds that port')
+    expect(diagnostics()[0]).toContain('check the gateway configuration')
+  })
+
+  it('keeps the named tunnel port code and still reports the cause', async () => {
+    const busy = Object.assign(new Error('listen EADDRINUSE: address already in use 127.0.0.1'), { code: 'EADDRINUSE' })
+    const { journal, diagnostics } = await fixture(
+      async () => { throw busy },
+      { version: 1, mode: 'named', token: 'fixture-token', hostname: 'tunnel.example.test', port: 0 },
+    )
+    const failed = await journal.waitFor(status => status.state === 'error')
+    // The named path owns a distinct code because Cloudflare routes the hostname to
+    // one fixed port; that judgement is kept.
+    expect(failed.errorCode).toBe('cloudflared_tunnel_port_unavailable')
+    expect(diagnostics()[0]).toContain('EADDRINUSE')
+    expect(diagnostics()[0]).toContain('port ')
+  })
+
   it('launches a quick tunnel for the reserved loopback port with autoupdate disabled', async () => {
     const { args } = await fixture(async () => gateway('https://quiet-forest.trycloudflare.com', 1))
     expect(args()[0]).toBe('tunnel')
@@ -374,6 +434,29 @@ function namedSettings(port: number): CloudflaredTunnelSettings {
 }
 
 const NAMED_ORIGIN = `https://${NAMED_HOSTNAME}`
+
+describe('cloudflared rotation diagnostics', () => {
+  it('reports why a rotated gateway could not start', async () => {
+    let created: FakeGateway | undefined
+    const createGateway = vi.fn(async (origin: string, port: number): Promise<MobileAccessGateway> => {
+      if (created !== undefined) {
+        throw Object.assign(new Error('listen EADDRINUSE: address already in use 127.0.0.1'), { code: 'EADDRINUSE' })
+      }
+      created = gateway(origin, port)
+      return created
+    })
+    const { child, journal, diagnostics } = await fixture(createGateway)
+    const ready = journal.waitFor(status => status.state === 'ready')
+    child.writeBanner('https://first.trycloudflare.com')
+    await ready
+
+    const failed = journal.waitFor(status => status.state === 'error')
+    child.writeBanner('https://second.trycloudflare.com')
+    await failed
+    expect(diagnostics()).toHaveLength(1)
+    expect(diagnostics()[0]).toContain('EADDRINUSE')
+  })
+})
 
 describe('cloudflared named tunnel', () => {
   it('recognizes the registration line real cloudflared prints', () => {

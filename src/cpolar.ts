@@ -38,6 +38,13 @@ export interface CpolarControllerOptions {
   /** Optional provider region; blank values leave routing to cpolar. */
   readonly region?: string
   readonly createGateway: (origin: string, listenPort: number) => Promise<MobileAccessGateway>
+  /**
+   * Receives a one-line operator diagnostic when a channel cannot start.
+   *
+   * The status keeps its short machine code; this carries the reason the panel
+   * cannot show, into the log that the connection diagnostics read.
+   */
+  readonly onDiagnostic?: (message: string) => void
   readonly onStatus?: (status: CpolarStatus) => void
   readonly spawnProcess?: (
     executable: string,
@@ -328,8 +335,12 @@ export class CpolarController implements RemoteProviderController {
     await reservation.release()
     if (this.reservation === reservation) this.reservation = undefined
     let gateway: MobileAccessGateway
-    try { gateway = await this.options.createGateway(origin, reservation.port) } catch {
-      await this.failGeneration(generation, 'gateway_start_failed')
+    try {
+      gateway = await this.options.createGateway(origin, reservation.port)
+    } catch (error) {
+      // An empty catch here reported only `gateway_start_failed`; a busy port was
+      // invisible without instrumenting the build by hand.
+      await this.failGeneration(generation, 'gateway_start_failed', error, reservation.port)
       return
     }
     if (generation !== this.generation || !this.enabled || this.disposed || this.child === undefined) {
@@ -362,8 +373,10 @@ export class CpolarController implements RemoteProviderController {
     if (generation !== this.generation || !this.enabled || this.disposed || this.child === undefined) return
 
     let replacement: MobileAccessGateway
-    try { replacement = await this.options.createGateway(origin, listenPort) } catch {
-      await this.failGeneration(generation, 'gateway_start_failed')
+    try {
+      replacement = await this.options.createGateway(origin, listenPort)
+    } catch (error) {
+      await this.failGeneration(generation, 'gateway_start_failed', error, listenPort)
       return
     }
     if (generation !== this.generation || !this.enabled || this.disposed || this.child === undefined) {
@@ -374,10 +387,39 @@ export class CpolarController implements RemoteProviderController {
     this.publish({ enabled: true, state: 'ready', origin })
   }
 
-  private async failGeneration(generation: number, code: string): Promise<void> {
+  private async failGeneration(
+    generation: number,
+    code: string,
+    cause?: unknown,
+    listenPort?: number,
+  ): Promise<void> {
     if (generation !== this.generation) return
+    // Report before cleanup: the cause is already known, and cleanup can reject — a
+    // provider that ignores SIGTERM, a gateway that will not close — which would take
+    // the diagnostic down with the state, exactly when the log matters most.
+    if (cause !== undefined) this.reportStartFailure(cause, listenPort)
     await this.stopProcessAndGateway()
     if (this.enabled) this.publish({ enabled: true, state: 'error', errorCode: code })
+  }
+
+  /**
+   * Name what stopped the gateway, without naming this computer's address.
+   *
+   * The status keeps `gateway_start_failed`; this is the part a person diagnosing
+   * the channel needs, and it goes to the log the diagnostic points them at.
+   */
+  private reportStartFailure(cause: unknown, listenPort?: number): void {
+    const code = (cause as NodeJS.ErrnoException | null)?.code
+    const parts = [
+      code === undefined || code === null ? undefined : String(code),
+      listenPort === undefined ? undefined : `port ${String(listenPort)}`,
+    ].filter((part): part is string => part !== undefined)
+    try {
+      this.options.onDiagnostic?.(
+        `the cpolar gateway could not start${parts.length === 0 ? '' : ` (${parts.join(', ')})`}`
+        + (code === 'EADDRINUSE' ? '; another process holds that port' : '; check the gateway configuration'),
+      )
+    } catch { /* A diagnostic cannot own the state it describes. */ }
   }
 
   private async stop(): Promise<void> {
