@@ -19,6 +19,8 @@ import { installDraftTransfer } from './draft-transfer.js'
 import { installMobileFontPreference, MobileFontSizeRow } from './mobile-font.js'
 import { COMPOSER_COLLAPSE_SETTINGS_ORDER, ComposerCollapseSettings } from './composer-collapse-settings.js'
 import { installMobileStatsDisclosure, MobileStatsToggle } from './mobile-stats-disclosure.js'
+import { STATS_TOGGLE_SETTINGS_ORDER, StatsToggleSettings } from './stats-toggle-settings.js'
+import { readStatsToggleEnabled, statsToggleAvailable, subscribeStatsToggleEnabled } from './stats-toggle.js'
 import { MobileDisplayScaleRow } from './mobile-display-scale.js'
 import { MobileNativeSettingsActionController, type MobileNativeSettingsAction } from './mobile-native-settings-action.js'
 import { CLIENT_MODULE_STYLES, ClientModuleSettingsRow, closeClientModuleDialog, disposeClientModuleDialogs } from './client-module-ui.js'
@@ -6396,11 +6398,24 @@ export function apply(ctx: ClientContext): void {
       const dedicatedStats = window.__DSH_MOBILE_FRONTEND__ === 'dedicated'
         && document.querySelector('meta[name="dsh-mobile-gateway"][content="authenticated"]') !== null
       const removeStatsPreference = dedicatedStats ? installMobileStatsDisclosure(document) : () => undefined
-      const removeStatsToggle = dedicatedStats
-        ? ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
-          name: 'conversation.input.right', id: 'dsh-mobile-stats-toggle', order: 90,
-        }, () => createElement(MobileStatsToggle, { locale: selectedMobileControlLocale() })))
-        : () => undefined
+      // Opt-in. The button hides the dock, which one reader may want and every other
+      // reader did not ask for, so nothing is registered until the setting is on: a
+      // dedicated page looks exactly as it did before for anyone who leaves it off.
+      const removeStatsToggle = ((): (() => void) => {
+        if (!dedicatedStats) return () => undefined
+        let removeButton = (): void => undefined
+        const sync = (enabled: boolean): void => {
+          removeButton()
+          removeButton = () => undefined
+          if (!statsToggleAvailable(dedicatedStats, enabled)) return
+          removeButton = ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
+            name: 'conversation.input.right', id: 'dsh-mobile-stats-toggle', order: 90,
+          }, () => createElement(MobileStatsToggle, { locale: selectedMobileControlLocale() })))
+        }
+        sync(readStatsToggleEnabled())
+        const unsubscribe = subscribeStatsToggleEnabled(sync)
+        return () => { unsubscribe(); removeButton() }
+      })()
       const removeSettingsAction = ctx.slots.inject('settings.general.item', () => {
         const removeFontSize = ctx.slots.register({
           name: 'settings.general.item', id: 'font-size', order: 11, priority: -1,
@@ -6408,6 +6423,12 @@ export function apply(ctx: ClientContext): void {
         const removeComposerCollapse = ctx.slots.register({
           name: 'settings.general.item', id: 'dsh-mobile-composer-collapse', order: COMPOSER_COLLAPSE_SETTINGS_ORDER,
         }, () => createElement(ComposerCollapseSettings, { locale: selectedMobileControlLocale() }))
+        // Only a dedicated page has the toolbar this setting controls.
+        const removeStatsToggleRow = dedicatedStats
+          ? ctx.slots.register({
+            name: 'settings.general.item', id: 'dsh-mobile-stats-toggle', order: STATS_TOGGLE_SETTINGS_ORDER,
+          }, () => createElement(StatsToggleSettings, { locale: selectedMobileControlLocale() }))
+          : () => undefined
         const removeDisplayScale = ctx.slots.register({
           name: 'settings.general.item', id: 'dsh-mobile-display-scale', order: 12,
         }, () => createElement(MobileDisplayScaleRow, { locale: selectedMobileControlLocale() }))
@@ -6432,6 +6453,7 @@ export function apply(ctx: ClientContext): void {
           removeSwitchComputer()
           removeDisplayScale()
           removeComposerCollapse()
+          removeStatsToggleRow()
           removeFontSize()
         }
       })

@@ -155,6 +155,9 @@ try {
   const pairUrl = await openPairing(desktop, await dsh.ready(), dsh.logs)
   const createdWorkspace = await rpc(desktop, 'workspace/create', { path: workspace })
   const context = await browser.newContext({ viewport: { width: 393, height: 852 }, locale: 'en-US', isMobile: true, hasTouch: true, reducedMotion: 'reduce' })
+  // The toolbar button is opt-in (General settings, off by default), so enable it
+  // before the dedicated page loads; the smoke covers the button, not the row.
+  await context.addInitScript(key => { try { localStorage.setItem(key, 'true') } catch {} }, 'dsh-mobile.stats-toggle.enabled')
   const browserErrors = []
   const promptRequests = []
   context.on('page', page => page.on('pageerror', error => browserErrors.push(sanitized(String(error)))))

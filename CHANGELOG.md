@@ -2,6 +2,22 @@
 
 Notable changes are recorded here. GitHub Releases provide the downloadable packages and generated commit notes.
 
+## Unreleased
+
+### Plugin
+
+- **The statistics-dock control is an opt-in, off by default.** A dedicated Mobile page at 768px and
+  below can offer a composer-toolbar button that hides and restores the whole statistics dock,
+  including its context entry and extension content. Hiding the dock is one reader's convenience
+  rather than something every reader wants, so the button is registered only after **Settings →
+  General → Statistics dock: control button** is turned on; with the setting off the page is
+  unchanged and grows no control. The button changes presentation only — DSH keeps the composer
+  mounted, retains the draft and keeps collecting statistics — and the choice is remembered per
+  address and synchronised across tabs. When the dock actually hides, DSH-owned statistics dialogs,
+  an open context meter and pinned statistics tooltips close through their own anchors; a
+  third-party dock button is never activated. Wide pages and ordinary DSH pages show neither the
+  button nor the setting.
+
 ## 0.9.8 - 2026-12-03
 
 ### Plugin

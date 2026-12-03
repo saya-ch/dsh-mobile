@@ -14,7 +14,7 @@ Compact/overflow fixes use the available public slots. A future upstream parent-
 
 ## Statistics visibility
 
-On the authenticated dedicated Mobile page, the session composer has a statistics toggle on the right at widths up to 768px. Statistics are visible by default. The toggle hides the complete statistics dock, including its context control and dock extensions, and shows it again on the next tap. This changes presentation only: DSH keeps the original composer mounted, retains the draft and continues collecting statistics. If local storage rejects a write, the current page still keeps the choice; when storage is available, other pages at the same address synchronize it. Wide screens and ordinary DSH pages do not show the toggle and keep the upstream default dock behavior.
+The statistics toggle is off by default. Turn on **Settings → General → Statistics dock: control button** and the authenticated dedicated Mobile page shows it on the right of the composer at widths up to 768px; while it is off the page is exactly as before, with no added control. Once on, statistics are visible by default, and the toggle hides the complete statistics dock, including its context control and dock extensions, and shows it again on the next tap. This changes presentation only: DSH keeps the original composer mounted, retains the draft and continues collecting statistics. If local storage rejects a write, the current page still keeps both choices; when storage is available, other pages at the same address synchronize the preference. Wide screens and ordinary DSH pages show neither the toggle nor the settings row, and keep the upstream default dock behavior.
 
 ## Compact extension boundaries
 
