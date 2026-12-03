@@ -174,6 +174,38 @@ export function resolveAuthPageLocale(header: string | undefined): AuthPageLocal
   return 'en'
 }
 
+/**
+ * The pairing sheet.
+ *
+ * One string because the page is served standalone: it cannot rely on the panel's
+ * stylesheet, and a phone reaches it before any of that has loaded. Colours are declared
+ * once under `color-scheme: light dark` so the system preference decides, rather than
+ * shipping a white page to a dark phone.
+ */
+const PAIR_PAGE_STYLES = `:root{color-scheme:light dark;--bg:#eef1f8;--card:#fff;--text:#141922;--muted:#5b6478;--line:#dde3ef;--accent:#3b5bff;--on-accent:#fff;--focus:#3b5bff55;--err:#c02638}
+@media (prefers-color-scheme:dark){:root{--bg:#0b0e14;--card:#151a23;--text:#e9edf6;--muted:#98a2b8;--line:#252d3b;--accent:#6d86ff;--on-accent:#0b0e14;--focus:#6d86ff66;--err:#ff8b9c}}
+*,*::before,*::after{box-sizing:border-box}
+body{margin:0;min-height:100vh;min-height:100dvh;display:flex;align-items:center;justify-content:center;background:var(--bg);color:var(--text);font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;-webkit-text-size-adjust:100%;padding:calc(20px + env(safe-area-inset-top)) 20px calc(20px + env(safe-area-inset-bottom))}
+main{width:100%;max-width:420px;background:var(--card);border:1px solid var(--line);border-radius:20px;padding:26px 22px 24px;box-shadow:0 16px 44px -26px #0e16303d}
+.mark{width:48px;height:48px;border-radius:15px;display:grid;place-items:center;background:linear-gradient(140deg,#5f7dff,#3b5bff);margin-bottom:16px}
+.mark svg{width:28px;height:28px;display:block}
+h1{margin:0 0 20px;font-size:22px;line-height:1.25;letter-spacing:-.01em}
+.field{margin-bottom:16px}
+label{display:block;font-size:13.5px;font-weight:600;margin-bottom:7px}
+input,select,textarea{width:100%;font:inherit;font-size:16px;padding:12px 13px;border-radius:12px;border:1px solid var(--line);background:transparent;color:inherit;appearance:none}
+input:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-color:var(--accent)}
+input[aria-invalid="true"],input:focus-visible[aria-invalid="true"]{border-color:var(--err)}
+@media (forced-colors:active){input:focus-visible{outline:2px solid Highlight}.mark{background:CanvasText}}
+#pair-token{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.01em}
+.hint{margin:7px 0 0;font-size:12.5px;color:var(--muted)}
+button{width:100%;font:inherit;font-size:16px;font-weight:600;min-height:48px;padding:12px;border:0;border-radius:12px;background:var(--accent);color:var(--on-accent);cursor:pointer;-webkit-tap-highlight-color:transparent}
+button:disabled{opacity:.55;cursor:default}
+output{display:block;margin-top:14px;font-size:14px;line-height:1.45;min-height:1.2em;color:var(--muted)}
+output:not(:empty){padding-top:12px;border-top:1px solid var(--line)}
+output[data-state="error"]{color:var(--err)}
+output[data-state="ok"]{color:var(--text)}
+@media (prefers-reduced-motion:no-preference){button{transition:opacity .15s ease}}`
+
 /** Render the browser pairing form without reflecting request data into HTML. */
 export function renderPairPage(locale: AuthPageLocale): string {
   const copy = COPY[locale]
@@ -181,14 +213,22 @@ export function renderPairPage(locale: AuthPageLocale): string {
 <html lang="${copy.lang}">
 <meta charset="utf-8">
 <meta name="viewport" content="${MOBILE_VIEWPORT_CONTENT}">
-<style>input,textarea{font-size:16px}</style>
+<meta name="color-scheme" content="light dark">
 <title>${copy.pairTitle}</title>
+<style>${PAIR_PAGE_STYLES}</style>
 <main>
+  <div class="mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><circle cx="8.5" cy="12" r="3.5"/><circle cx="15.5" cy="12" r="3.5"/><path d="M12 12h.01"/></svg></div>
   <h1>${copy.pairHeading}</h1>
   <form id="pair-form">
-    <label>${copy.pairingCode} <input id="pair-token" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" aria-describedby="pair-token-hint pair-status" required></label>
-    <p id="pair-token-hint">${copy.pairingCodeHint}</p>
-    <label>${copy.deviceName} <input id="device-label" maxlength="64" autocomplete="off"></label>
+    <div class="field">
+      <label for="pair-token">${copy.pairingCode}</label>
+      <input id="pair-token" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" aria-describedby="pair-token-hint pair-status" required>
+      <p id="pair-token-hint" class="hint">${copy.pairingCodeHint}</p>
+    </div>
+    <div class="field">
+      <label for="device-label">${copy.deviceName}</label>
+      <input id="device-label" maxlength="64" autocomplete="off">
+    </div>
     <button type="submit">${copy.pair}</button>
     <output id="pair-status" aria-live="polite"></output>
   </form>
@@ -214,7 +254,7 @@ export function renderPairScript(locale: AuthPageLocale): string {
   if (supplied) token.value = supplied
   token.addEventListener('input', () => {
     token.removeAttribute('aria-invalid')
-    if (!submitting) status.value = ''
+    if (!submitting) { delete status.dataset.state; status.value = '' }
   })
   form.addEventListener('submit', async (event) => {
     event.preventDefault()
@@ -222,6 +262,7 @@ export function renderPairScript(locale: AuthPageLocale): string {
     const code = token.value.trim()
     token.removeAttribute('aria-invalid')
     if (/^dsh[12]\\./u.test(code) || !/^[A-Za-z0-9_-]{43}$/u.test(code)) {
+      status.dataset.state = 'error'
       status.value = /^dsh[12]\\./u.test(code)
         ? ${JSON.stringify(copy.appKeyNotCode)} : ${JSON.stringify(copy.invalidPairingCode)}
       token.setAttribute('aria-invalid', 'true')
@@ -230,6 +271,7 @@ export function renderPairScript(locale: AuthPageLocale): string {
     }
     submitting = true
     submit.disabled = true
+    delete status.dataset.state
     status.value = ${JSON.stringify(copy.pairing)}
     try {
       const response = await fetch('/mobile-access/auth/pair', {
@@ -240,7 +282,8 @@ export function renderPairScript(locale: AuthPageLocale): string {
       })
       if (!response.ok) {
         if (token.value.trim() !== code) { status.value = ''; return }
-        status.value = response.status === 401 ? ${JSON.stringify(copy.pairingExpired)}
+        status.dataset.state = 'error'
+    status.value = response.status === 401 ? ${JSON.stringify(copy.pairingExpired)}
           : response.status === 429 ? ${JSON.stringify(copy.pairingLimited)}
           : response.status === 409 ? ${JSON.stringify(copy.deviceLimit)}
           : response.status >= 500 ? ${JSON.stringify(copy.unavailable)}

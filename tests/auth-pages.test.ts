@@ -26,7 +26,10 @@ function pairingForm(locale: AuthPageLocale = 'zh', reply: () => Promise<PairRep
     addEventListener(_type: string, listener: () => void) { onInput = listener },
   }
   const label = { value: '' }
-  const status = { value: '' }
+  // The script marks the status line with `dataset.state` so a rejected code reads in the
+  // error colour. A real `<output>` always has `dataset`; the stub has to as well, or the
+  // script throws before it ever posts.
+  const status = { value: '', dataset: {} as Record<string, string> }
   const button = { disabled: false }
   const form = {
     querySelector: () => button,
@@ -106,7 +109,9 @@ describe('browser authentication page localization', () => {
     // exists yet; Safari zooms any focused editable under 16px and never
     // zooms back.
     const page = renderPairPage('en')
-    expect(page).toContain('<style>input,textarea{font-size:16px}</style>')
+    // Read the rule rather than one spelling of it: what matters is that every editable
+    // control the sheet renders declares at least 16px, not how the stylesheet is written.
+    expect(page).toMatch(/input,select,textarea\{[^}]*font-size:16px/u)
     expect(page).toContain('aria-describedby="pair-token-hint pair-status"')
     expect(page).toContain('id="pair-token-hint"')
     expect(page).toContain('43-character')

@@ -409,23 +409,6 @@ const MOBILE_GATEWAY_REACHABILITY_BOOTSTRAP = `(()=>{
     view.addEventListener('pagehide',()=>{disposed=true;++epoch;clearRetry();activeController?.abort()},true);
   }
 })();`
-const PAIR_PAGE = `<!doctype html>
-<html lang="en">
-<meta charset="utf-8">
-<meta name="viewport" content="${MOBILE_VIEWPORT_CONTENT}">
-<title>Pair DSH mobile access</title>
-<main>
-  <h1>Pair this device</h1>
-  <form id="pair-form">
-    <label>Pairing code <input id="pair-token" autocomplete="one-time-code" required></label>
-    <label>Device name <input id="device-label" maxlength="64" autocomplete="off"></label>
-    <button type="submit">Pair</button>
-    <output id="pair-status"></output>
-  </form>
-</main>
-<script src="/mobile-access/pair.js" defer></script>
-</html>
-`
 
 interface BootGraphEntry {
   id: string
