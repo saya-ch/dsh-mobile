@@ -3700,6 +3700,10 @@ describe('HTTP gateway', () => {
       const message = (failure as Error).message
       expect(message).toContain(`already listening on 127.0.0.1:${String(blockedPort)}`)
       expect(message).toMatch(/second DSH instance|different listenPort/)
+    // The hint names the command, so an operator does not have to know it.
+    expect(message).toMatch(process.platform === 'win32'
+      ? /netstat -ano \| findstr ":\d+ ?"/u
+      : /lsof -nP -iTCP:\d+ -sTCP:LISTEN/u)
       await instance.close()
     } finally {
       await new Promise<void>(resolve => { blocker.close(() => resolve()) })

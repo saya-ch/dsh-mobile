@@ -1701,9 +1701,12 @@ export class MobileAccessGateway {
       if (code === 'EADDRINUSE') {
         // Naming the command keeps the reader from having to know it: this is the
         // port a second DSH, or one that did not exit, is most likely holding.
+        // The trailing space keeps findstr from matching `:34430` when the port is
+        // 3443. `lsof` may be absent on a minimal Linux host, so `ss` is offered too.
         const finder = process.platform === 'win32'
-          ? `netstat -ano | findstr :${String(this.config.listenPort)}`
+          ? `netstat -ano | findstr ":${String(this.config.listenPort)} "`
           : `lsof -nP -iTCP:${String(this.config.listenPort)} -sTCP:LISTEN`
+            + ` (or ss -ltnp 'sport = :${String(this.config.listenPort)}')`
         throw explained(
           `Another process is already listening on ${address}. `
           + 'This is usually a second DSH instance, or a previous one that did not exit. '

@@ -409,6 +409,35 @@ export function mediaActionClassName(nativeItem: Pick<Element, 'className'> | un
   return trimmed === '' ? 'dsh-mobile-media-action' : trimmed
 }
 
+/**
+ * Set or clear the header markers for one pass of the shell.
+ *
+ * `data-dsh-mobile-header` marks whichever header the shared centre column shows. The
+ * session-tab rules must not use it: a main panel such as the plugin manager has its
+ * own `header` there, with its own `_tabs` SegmentedTabs, and a rule scoped to the
+ * plain marker shrank that page's tab strip (issue #495). `hasTabStrip` asks the header
+ * for the strip upstream marks for its window chrome, so the tab rules apply exactly
+ * where a strip exists to style.
+ *
+ * Kept as one function so a test can drive the transition on a single element: a page
+ * switch can reuse the header, and asserting the clearing as source text let it move
+ * into a branch that never runs without any test failing.
+ */
+export function applyHeaderMarkers(
+  header: { setAttribute(name: string, value: string): void, removeAttribute(name: string): void } | undefined,
+  state: { readonly nativeDrawer: boolean, readonly hasTabStrip: boolean },
+): void {
+  if (header === undefined) return
+  if (state.nativeDrawer) {
+    header.removeAttribute('data-dsh-mobile-header')
+    header.removeAttribute('data-dsh-mobile-session-header')
+    return
+  }
+  header.setAttribute('data-dsh-mobile-header', 'true')
+  if (state.hasTabStrip) header.setAttribute('data-dsh-mobile-session-header', 'true')
+  else header.removeAttribute('data-dsh-mobile-session-header')
+}
+
 /** Mark every mounted settings dialog so its mobile layout does not depend on the conversation shell. */
 export function markNativeMobileSettings(root: ParentNode): number {
   let marked = 0
@@ -1957,17 +1986,13 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
       else center.dataset.dshMobileCenter = 'true'
       const header = center.querySelector<HTMLElement>('header') ?? undefined
       const conversation = center.querySelector<HTMLElement>('[data-conversation-scroll]')
-      if (nativeDrawer) {
-        header?.removeAttribute('data-dsh-mobile-header')
-        header?.removeAttribute('data-dsh-mobile-session-header')
-      } else {
-        header?.setAttribute('data-dsh-mobile-header', 'true')
-        // The centre column also shows stock pages, whose headers reuse the same
-        // SegmentedTabs class names. Only the session header owns the session tabs,
-        // so only it may carry the rules that size them.
-        if (conversation === null) header?.removeAttribute('data-dsh-mobile-session-header')
-        else header?.setAttribute('data-dsh-mobile-session-header', 'true')
-      }
+      // Both setting and clearing happen in one place: a page switch can reuse this
+      // header element, and a stale marker would re-apply the session-tab rules to a
+      // stock page.
+      applyHeaderMarkers(header, {
+        nativeDrawer,
+        hasTabStrip: header !== undefined && header.querySelector('[data-conversation-tabs]') !== null,
+      })
       syncPanHeader(nativeDrawer ? undefined : header)
       viewArea = firstByClassSuffix(center, '_viewArea')
       if (nativeDrawer) viewArea?.removeAttribute('data-dsh-mobile-view')
