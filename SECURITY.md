@@ -101,6 +101,12 @@ No client enables Session Replay, screenshots, view hierarchy, user-interaction 
 
 An error message is reproduced as it stands, so an error raised by upstream DSH that quotes a session identifier, a filename or a LAN address will carry it. That is inherent to reporting a stack rather than a property of this integration.
 
+Because no client sends a user identity, every issue reports zero affected users. That zero
+means "not measured", not "nobody is affected": read the event count and the release instead.
+Making it a real number would need a stable identifier on every event, and the only one this
+project has is the installation id, which is also the managed gateway's instance id, the mDNS
+host name and the prefix of the proxy name registered on a public frps — so it is not sent.
+
 No client sends an IP address, a user identity, or a device or geolocation block. Sentry's servers derive a coarse location — country, and sometimes city — from the address of the request that carried the report, and that happens even when the project is set not to store IP addresses. It appears in the issue view as `user.geo`, not as a field any client of this project sends. To remove it, the Sentry project needs an Advanced Data Scrubbing rule (`[Remove] [Anything] from [$user.geo.**]`) alongside Project Settings → Security & Privacy → "Prevent Storing of IP Addresses"; neither can be enforced from this repository, so both are maintained in the project itself rather than here.
 
 Reporting is off in test runs. Turn it off for a deployment with `DSH_MOBILE_SENTRY_DSN=` (empty, in the DSH host process environment) for the plugin, by calling `CrashReporting.setEnabled(context, false)` on Android (there is no settings entry for it yet), and with `"CrashReportingEnabled": false` in `data/settings.json` or `DSH_MOBILE_SENTRY_DISABLE=1` for the Windows client.

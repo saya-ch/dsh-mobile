@@ -18,7 +18,14 @@ import { runInNewContext, Script } from 'node:vm'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parseGatewayConfig } from '../src/config.js'
-import { MobileAccessGateway, splitMobileBootBatch, type ApiLatencyEntry, type AuthFailureEntry } from '../src/gateway.js'
+import {
+  bindFailureHint,
+  explainBindFailure,
+  MobileAccessGateway,
+  splitMobileBootBatch,
+  type ApiLatencyEntry,
+  type AuthFailureEntry,
+} from '../src/gateway.js'
 import { BlockedUpgradePathLog } from '../src/websocket-paths.js'
 import { CSRF_COOKIE, CSRF_HEADER, DEVICE_COOKIE, SESSION_COOKIE } from '../src/http-security.js'
 import { HOST_CSRF_COOKIE, HOST_DEVICE_COOKIE, HOST_SESSION_COOKIE } from '../src/browser-auth-cookies.js'
@@ -3709,6 +3716,115 @@ describe('HTTP gateway', () => {
       await new Promise<void>(resolve => { blocker.close(() => resolve()) })
     }
   })
+
+describe('a refused bind explains itself without duplicating the failure', () => {
+  const address = '192.168.0.108:3443'
+
+  it('does not tell a reader with a 3443 port to use a port above 1023', () => {
+    // The LAN gateway listens on 3443, so the old advice named something already true.
+    for (const platform of ['win32', 'linux', 'darwin']) {
+      const hint = bindFailureHint('EACCES', address, platform)
+      expect(hint).toBeDefined()
+      expect(hint).not.toMatch(/above 1023/u)
+      expect(hint).toContain(address)
+    }
+  })
+
+  it('names the reserved-range command on Windows', () => {
+    // A high port needs no privileges on Windows; Hyper-V, WSL and Docker hold ranges.
+    const hint = bindFailureHint('EACCES', address, 'win32')
+    expect(hint).toContain('netsh interface ipv4 show excludedportrange protocol=tcp')
+    expect(hint).toContain('Hyper-V')
+  })
+
+  it('names the sysctl on Linux and not on macOS', () => {
+    // `net.ipv4.ip_unprivileged_port_start` is a Linux sysctl; pointing a Mac reader at
+    // it sends them to a command that reports an unknown oid.
+    expect(bindFailureHint('EACCES', address, 'linux')).toContain('net.ipv4.ip_unprivileged_port_start')
+    const mac = bindFailureHint('EACCES', address, 'darwin') ?? ''
+    expect(mac).not.toContain('net.ipv4.ip_unprivileged_port_start')
+    // macOS has no reserved-range concept at all.
+    expect(mac).not.toContain('excludedportrange')
+    expect(mac).toContain(address)
+  })
+
+  it('sends every platform to the entry point that can actually move the bind', () => {
+    // No UI edits the gateway's port — the panel edits 3444 and 8443, and 3443 belongs to
+    // the gateway — so "set a listenPort" named an operation the reader cannot perform.
+    for (const platform of ['win32', 'linux', 'darwin']) {
+      const hint = bindFailureHint('EACCES', address, platform) ?? ''
+      expect(hint).toContain('Change network')
+      expect(hint).not.toMatch(/set a different listenPort|set a listenPort/u)
+    }
+  })
+
+  it('explains EPERM the way it explains EACCES', () => {
+    // macOS reports EPERM where Linux reports EACCES for a privileged port.
+    for (const platform of ['darwin', 'linux', 'win32']) {
+      expect(bindFailureHint('EPERM', address, platform)).toBe(bindFailureHint('EACCES', address, platform))
+    }
+  })
+
+  it('keeps the in-use hint and its finder command', () => {
+    const windows = bindFailureHint('EADDRINUSE', address, 'win32') ?? ''
+    expect(windows).toContain(`netstat -ano | findstr ":3443 "`)
+    expect(windows).toContain('already listening on')
+    const unix = bindFailureHint('EADDRINUSE', address, 'linux') ?? ''
+    expect(unix).toContain('lsof -nP -iTCP:3443 -sTCP:LISTEN')
+    expect(unix).toContain('ss -ltnp')
+  })
+
+  it('leaves a code it cannot explain alone', () => {
+    // Unknown errno must reach the caller untouched, not wrapped in generic advice.
+    expect(bindFailureHint(undefined, address)).toBeUndefined()
+    expect(bindFailureHint('ENOTFOUND', address)).toBeUndefined()
+    expect(bindFailureHint('EPROTO', address)).toBeUndefined()
+  })
+
+  it('never leaves a cause for the logger to expand', () => {
+    // Cordis logs `err.cause` before the error that carries it. A wrapper with a cause
+    // reached the logger twice and opened two Sentry issues for one refused bind, so this
+    // property is the fix, not a detail: restoring a cause restores the duplicate.
+    const original = Object.assign(new Error('listen EACCES: permission denied'), { code: 'EACCES' })
+    const explained = explainBindFailure(original, 'This account cannot listen on it.', 'EACCES')
+    expect((explained as { cause?: unknown }).cause).toBeUndefined()
+  })
+
+  it('advises the same entry point for a taken port as for a refused one', () => {
+    // Two hints in one function disagreeing about what the reader can do is worse than
+    // either being vague.
+    for (const code of ['EADDRINUSE', 'EACCES']) {
+      const hint = bindFailureHint(code, address, 'linux') ?? ''
+      expect(hint).toContain('Change network')
+      expect(hint).not.toMatch(/set a different listenPort|set a listenPort/u)
+    }
+  })
+
+  it('reuses the failure instead of wrapping it', () => {
+    // A wrapper is a second Error for one fault, so the logger reports both and the
+    // same failure lands in Sentry twice — 54 and 35 events for one refused bind.
+    const original = Object.assign(new Error('listen EACCES: permission denied'), { code: 'EACCES' })
+    const explained = explainBindFailure(original, 'This account cannot listen on it.')
+    expect(explained).toBe(original)
+    expect(explained.message).toBe('This account cannot listen on it.')
+    expect((explained as NodeJS.ErrnoException).code).toBe('EACCES')
+  })
+
+  it('keeps the code the failure already carries when none is passed', () => {
+    // Reusing the failure made this reachable: writing an absent code would erase the
+    // one callers read to tell a taken port from an unreachable address.
+    const original = Object.assign(new Error('boom'), { code: 'EADDRINUSE' })
+    const explained = explainBindFailure(original, 'Another process holds it.')
+    expect((explained as NodeJS.ErrnoException).code).toBe('EADDRINUSE')
+  })
+
+  it('still explains a throw that is not an Error', () => {
+    const explained = explainBindFailure('listen failed', 'This account cannot listen.', 'EACCES')
+    expect(explained).toBeInstanceOf(Error)
+    expect(explained.message).toBe('This account cannot listen.')
+    expect((explained as NodeJS.ErrnoException).code).toBe('EACCES')
+  })
+})
 
   it('aborts an in-flight proxy request and waits for listener teardown', async () => {
     const inner = await upstream()

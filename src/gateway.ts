@@ -1415,6 +1415,97 @@ function extensionContentType(path: string): string {
   return type ?? 'application/octet-stream'
 }
 
+/**
+ * What a refused bind most likely means, in terms the reader can act on.
+ *
+ * A bind failure is something the person can act on, but the errno names neither the
+ * address nor the setting that moves it. Returns `undefined` for a code this cannot
+ * explain, so the caller rethrows the original failure unchanged.
+ *
+ * `EACCES` is not the same advice as on a privileged port: the LAN gateway listens on
+ * 3443, already above 1023, so telling the reader to choose a higher port named
+ * something already true. On Windows a high port needs no privileges at all — Hyper-V,
+ * WSL and Docker reserve ranges for their own NAT — so the message names the command
+ * that lists those ranges instead.
+ */
+export function bindFailureHint(
+  code: string | undefined,
+  address: string,
+  platform: string = process.platform,
+): string | undefined {
+  if (code === 'EADDRINUSE') {
+    // Naming the command keeps the reader from having to know it: this is the port a
+    // second DSH, or one that did not exit, is most likely holding. The trailing space
+    // keeps findstr from matching `:34430` when the port is 3443. `lsof` may be absent
+    // on a minimal Linux host, so `ss` is offered too.
+    const port = address.slice(address.lastIndexOf(':') + 1)
+    const finder = platform === 'win32'
+      ? `netstat -ano | findstr ":${port} "`
+      : `lsof -nP -iTCP:${port} -sTCP:LISTEN (or ss -ltnp 'sport = :${port}')`
+    return `Another process is already listening on ${address}. `
+      + 'This is usually a second DSH instance, or a previous one that did not exit. '
+      + `Find it with \`${finder}\` and stop it. If it has to keep running, move local network `
+      + 'access to another interface in the Mobile panel (Change network), because the gateway '
+      + 'port itself is fixed.'
+  }
+  // macOS reports EPERM for a privileged port where Linux reports EACCES; both mean the
+  // same thing to the reader.
+  if (code === 'EACCES' || code === 'EPERM') {
+    // The gateway's port is fixed at 3443, already above 1023, so a threshold was never
+    // the answer. On Windows a high port needs no privileges at all.
+    const remedy = 'The gateway port itself is fixed, so move local network access to another '
+      + 'interface in the Mobile panel (Change network).'
+    if (platform === 'win32') {
+      return `The system refused this bind on ${address}. Windows may have reserved that range `
+        + 'of ports for Hyper-V, WSL, Docker or a service it reinstalled, and a bind inside one '
+        + 'is refused like this. List the ranges with '
+        + '`netsh interface ipv4 show excludedportrange protocol=tcp`; a range it does not list '
+        + 'can still be reserved, and a security product can refuse the bind as well. '
+        + remedy
+    }
+    if (platform === 'darwin') {
+      // No reserved-range concept exists here, and the Linux sysctl named below is absent,
+      // so pointing a Mac reader at either would send them to a command that errors out.
+      return `The system refused this bind on ${address}. macOS has no reserved-range setting: `
+        + 'a port below 1024 needs root and nothing else refuses a high port this way. Run with '
+        + `the permission the port needs, or move local network access to another interface in `
+        + 'the Mobile panel (Change network).'
+    }
+    return `The system refused this bind on ${address}. A port below the `
+      + '`net.ipv4.ip_unprivileged_port_start` threshold needs privileges, and raising that '
+      + 'threshold makes a high port need them too — read it with '
+      + '`sysctl net.ipv4.ip_unprivileged_port_start`. A security policy can refuse the bind as '
+      + 'well, and under WSL the Windows host holds the reserved ranges: list those with '
+      + '`netsh interface ipv4 show excludedportrange protocol=tcp`. '
+      + remedy
+  }
+  return undefined
+}
+
+/**
+ * Attach a readable explanation to the failure that caused it.
+ *
+ * The failure itself is reused rather than wrapped. Cordis's logger expands `cause` and
+ * logs it before the error that carries it, so a wrapper built with `{ cause }` reached
+ * the logger twice — once as the native `listen EACCES` failure, once as the wrapper —
+ * and since their messages differ the duplicate filter treated them as unrelated: one
+ * refused bind opened two Sentry issues, with 54 and 35 events. Reusing the failure means
+ * there is no `cause` to expand, and it also keeps the stack pointing at the call that
+ * failed instead of at this function.
+ *
+ * Adding a `cause` back to this object would restore the duplicate.
+ *
+ * `code` is only written when there is one: reusing the failure means an absent code
+ * would otherwise erase the one it already carries, and callers read it to tell a taken
+ * port from an unreachable address.
+ */
+export function explainBindFailure(failure: unknown, message: string, code?: string): Error {
+  const error = failure instanceof Error ? failure : new Error(String(failure))
+  if (code !== undefined) Object.assign(error, { code })
+  error.message = message
+  return error
+}
+
 /** Authenticated TLS edge in front of the ordinary loopback-only DSH Web server. */
 export class MobileAccessGateway {
   readonly access: AccessController
@@ -1688,37 +1779,15 @@ export class MobileAccessGateway {
       this.extensionChangeTimer.unref()
     } catch (error) {
       await this.closeFailedStart()
-      // A bind failure is something the person can act on, but the errno names
-      // neither the address nor the setting that moves it.
       const code = error instanceof Error && 'code' in error
         ? (error as NodeJS.ErrnoException).code
         : undefined
       const address = `${this.config.listenHost}:${String(this.config.listenPort)}`
-      // The code has to survive the wrapping: callers read it to tell a taken
-      // port from an unreachable address, and it is what makes their own
-      // error codes specific rather than generic.
-      const explained = (message: string): Error => Object.assign(new Error(message, { cause: error }), { code })
-      if (code === 'EADDRINUSE') {
-        // Naming the command keeps the reader from having to know it: this is the
-        // port a second DSH, or one that did not exit, is most likely holding.
-        // The trailing space keeps findstr from matching `:34430` when the port is
-        // 3443. `lsof` may be absent on a minimal Linux host, so `ss` is offered too.
-        const finder = process.platform === 'win32'
-          ? `netstat -ano | findstr ":${String(this.config.listenPort)} "`
-          : `lsof -nP -iTCP:${String(this.config.listenPort)} -sTCP:LISTEN`
-            + ` (or ss -ltnp 'sport = :${String(this.config.listenPort)}')`
-        throw explained(
-          `Another process is already listening on ${address}. `
-          + 'This is usually a second DSH instance, or a previous one that did not exit. '
-          + `Find it with \`${finder}\`, stop it, or set a different listenPort for DSH Mobile.`,
-        )
-      }
-      if (code === 'EACCES') {
-        throw explained(
-          `This account is not allowed to listen on ${address}. `
-          + 'Choose a port above 1023, or run with the permission the port requires.',
-        )
-      }
+      // The code has to survive the explanation: callers read it to tell a taken port
+      // from an unreachable address, and it is what makes their own error codes
+      // specific rather than generic.
+      const hint = bindFailureHint(code, address)
+      if (hint !== undefined) throw explainBindFailure(error, hint, code)
       throw error
     }
   }

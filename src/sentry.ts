@@ -361,6 +361,12 @@ function scrubErrorText(value: string): string {
  * omitting them is what makes the promise that no user description is sent
  * checkable by reading this function.
  *
+ * Omitting `user` is also why every issue reports zero affected users. That number is
+ * unmeasured, not zero, and it stays that way: the only stable identifier this project
+ * has is the installation id, which is already the managed gateway's instance id, the
+ * mDNS host name and the proxy name registered on a public frps. Sentry counts unique
+ * users from `user` alone, so a tag would not fix the number either.
+ *
  * `handled` follows the source. A record that reached the logger was caught and
  * described by the code that survived it, while an uncaught exception or an
  * unhandled rejection is the failure that ended the work — reporting the first
