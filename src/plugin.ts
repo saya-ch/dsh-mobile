@@ -282,6 +282,9 @@ function mapAdminError(error: unknown): HttpError {
   if (error instanceof Error && error.message.startsWith('iroh_')) {
     return new HttpError(409, error.message)
   }
+  if (error instanceof Error && error.message.startsWith('caddy_')) {
+    return new HttpError(409, error.message)
+  }
   if (error instanceof Error && [
     'origin_settings_invalid', 'origin_public_origin_invalid', 'origin_listen_host_invalid',
     'origin_listen_port_invalid', 'origin_listen_port_reserved', 'origin_allowed_cidrs_invalid',
@@ -1821,7 +1824,9 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
             tracker.reportPhase('verifying')
             logger.info('cloudflared component install completed')
           } catch (error) {
-            logger.error('cloudflared component install failed: %s', error instanceof Error ? error.stack ?? error.message : String(error))
+            const cause = error instanceof Error && error.cause instanceof Error ? error.cause : undefined
+            logger.error('cloudflared component install failed: %s%s', error instanceof Error ? error.stack ?? error.message : String(error),
+              cause === undefined ? '' : `; cause: ${cause.message}`)
             throw error
           } finally {
             tracker.finish()
@@ -1847,7 +1852,9 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
             await remoteProviders.mutate(async () => caddyComponent.install())
             logger.info('caddy component install completed')
           } catch (error) {
-            logger.error('caddy component install failed: %s', error instanceof Error ? error.stack ?? error.message : String(error))
+            const cause = error instanceof Error && error.cause instanceof Error ? error.cause : undefined
+            logger.error('caddy component install failed: %s%s', error instanceof Error ? error.stack ?? error.message : String(error),
+              cause === undefined ? '' : `; cause: ${cause.message}`)
             throw error
           }
           sendJson(response, 200, remotePayload(), false)
@@ -1931,7 +1938,9 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
             }))
             logger.info('frpc component install completed')
           } catch (error) {
-            logger.error('frpc component install failed: %s', error instanceof Error ? error.stack ?? error.message : String(error))
+            const cause = error instanceof Error && error.cause instanceof Error ? error.cause : undefined
+            logger.error('frpc component install failed: %s%s', error instanceof Error ? error.stack ?? error.message : String(error),
+              cause === undefined ? '' : `; cause: ${cause.message}`)
             throw error
           } finally {
             tracker.finish()
@@ -1964,7 +1973,9 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
             }))
             logger.info('iroh component install completed')
           } catch (error) {
-            logger.error('iroh component install failed: %s', error instanceof Error ? error.stack ?? error.message : String(error))
+            const cause = error instanceof Error && error.cause instanceof Error ? error.cause : undefined
+            logger.error('iroh component install failed: %s%s', error instanceof Error ? error.stack ?? error.message : String(error),
+              cause === undefined ? '' : `; cause: ${cause.message}`)
             throw error
           } finally {
             tracker.finish()
@@ -1984,7 +1995,9 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
             })
             logger.info('iroh component purge completed')
           } catch (error) {
-            logger.error('iroh component purge failed: %s', error instanceof Error ? error.stack ?? error.message : String(error))
+            const cause = error instanceof Error && error.cause instanceof Error ? error.cause : undefined
+            logger.error('iroh component purge failed: %s%s', error instanceof Error ? error.stack ?? error.message : String(error),
+              cause === undefined ? '' : `; cause: ${cause.message}`)
             throw error
           }
           sendJson(response, 200, remotePayload(), false)

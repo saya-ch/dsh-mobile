@@ -3,6 +3,7 @@ import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { COMPONENT_TOTAL_BUDGET_MS } from '../src/component-download.js'
 import { CaddyComponentManager, CADDY_VERSION, type CaddyArtifact } from '../src/caddy-component.js'
 import * as caddyFiles from '../src/caddy-files.js'
 import { execFileText } from '../src/exec-file.js'
@@ -78,7 +79,7 @@ describe('managed Caddy component shutdown', () => {
     } })
     const result = verdict(component.install())
     const signal = await entered.promise
-    const timer = timers.mock.results[timers.mock.calls.findIndex(call => call[1] === 600_000)]?.value
+    const timer = timers.mock.results[timers.mock.calls.findIndex(call => call[1] === COMPONENT_TOTAL_BUDGET_MS)]?.value
     expect(timer).toBeDefined()
     const closing = component.close()
     expect(signal.aborted).toBe(true)
@@ -284,7 +285,12 @@ describe('managed Caddy component shutdown', () => {
     expect(result.status).toBe('rejected')
     if (result.status !== 'rejected') throw new Error('expected install failure')
     expect(result.error).toBeInstanceOf(AggregateError)
-    expect(result.error.errors).toEqual([failure, cleanupFailure, cleanupFailure])
+    // A stable code now wraps the transport failure so the panel can name it; the original
+    // stays reachable as its cause, and the cleanup failures are untouched.
+    const [operationError, ...cleanupErrors] = result.error.errors as Error[]
+    expect(operationError?.message).toBe('caddy_download_failed')
+    expect(operationError?.cause).toBe(failure)
+    expect(cleanupErrors).toEqual([cleanupFailure, cleanupFailure])
     await expect(component.close()).rejects.toBeInstanceOf(AggregateError)
     blocked = false
     await component.close()

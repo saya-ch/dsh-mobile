@@ -68,6 +68,25 @@ async function followValidatedRedirect(response: Response, request: PinnedDownlo
   return fetch(target, { redirect: 'error', signal: request.signal })
 }
 
+/**
+ * How long a transfer may deliver nothing before the attempt is abandoned.
+ *
+ * Silence, not total time: every received chunk re-arms the deadline, so a slow link that
+ * keeps delivering is never failed for being slow. Component managers pass this rather than
+ * a total budget for that reason.
+ */
+export const COMPONENT_IDLE_TIMEOUT_MS = 120_000
+
+/**
+ * The ceiling on one install, as a backstop only.
+ *
+ * The idle deadline is what decides that a transfer has stopped. This exists so a path that
+ * never settles cannot hold the install queue forever, and it is deliberately far above any
+ * real transfer: as a judgement of speed it failed 55 MB and 83 MB downloads that were
+ * simply slow, which is what the reported timeouts were.
+ */
+export const COMPONENT_TOTAL_BUDGET_MS = 4 * 60 * 60 * 1000
+
 /** Attempts per install. A 55 MB transfer through a TUN proxy can reset mid-stream: the first
  * real run in the development environment failed after 1.5 MB and succeeded on the next attempt,
  * which is exactly the confusing "nothing happened" the user saw. */
@@ -100,14 +119,68 @@ async function attemptDownload(request: PinnedDownloadRequest, attempt: number):
   }
 }
 
+/**
+ * Wait for `pending`, but abandon it when the idle window passes with nothing happening.
+ *
+ * `onTimeout` is deliberately not just "abort": aborting settles the request, not this
+ * wait, and a caller that raced only against abort would see the timer win while the
+ * request's rejection went nowhere.
+ *
+ * @param pending - the request to wait for; it must honour the transfer signal.
+ * @param prefix - the component's error-code prefix, for the stable timeout code.
+ */
+async function withinIdleWindow<T>(
+  pending: Promise<T>,
+  request: PinnedDownloadRequest,
+  transfer: AbortController,
+  prefix: string,
+): Promise<T> {
+  // Even a losing request must not surface as an unhandled rejection.
+  const settled = pending.catch((error: unknown) => {
+    throw error
+  })
+  const window = request.idleTimeoutMs
+  if (window === undefined) return await settled
+  let timer: NodeJS.Timeout | undefined
+  const stall = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      transfer.abort()
+      reject(new Error(`${prefix}_download_timeout`))
+    }, window)
+    timer.unref()
+  })
+  try {
+    return await Promise.race([settled, stall])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+    // If the stall won, the request is still in flight; attaching a handler keeps its
+    // rejection from being reported as unhandled.
+    void settled.catch(() => {})
+  }
+}
+
 async function transferWithIdleDeadline(
   request: PinnedDownloadRequest,
   attempt: number,
   transfer: AbortController,
 ): Promise<Uint8Array> {
-  const first = await fetch(request.url, { redirect: 'manual', signal: transfer.signal })
+  const first = await withinIdleWindow(
+    fetch(request.url, { redirect: 'manual', signal: transfer.signal }),
+    request,
+    transfer,
+    request.errorPrefix,
+  )
   const redirected = first.status >= 300 && first.status < 400
-  const response = redirected ? await followValidatedRedirect(first, { ...request, signal: transfer.signal }) : first
+  // The redirect hop is a second request with the same exposure: a host that accepts the
+  // connection and then says nothing leaves this one waiting just as long.
+  const response = redirected
+    ? await withinIdleWindow(
+      followValidatedRedirect(first, { ...request, signal: transfer.signal }),
+      request,
+      transfer,
+      request.errorPrefix,
+    )
+    : first
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
   let ended = false
   let idleTimer: NodeJS.Timeout | undefined

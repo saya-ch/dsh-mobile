@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto'
 import { chmod, lstat, mkdtemp, readFile, rename, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
-import { downloadPinnedArtifact } from './component-download.js'
+import { downloadPinnedArtifact, COMPONENT_TOTAL_BUDGET_MS } from './component-download.js'
 import { ensureIrohDirectory, removeIrohTree, renameIrohPath } from './iroh-files.js'
 import { resolveIrohSidecarAt } from './iroh-manifest.js'
 
@@ -312,7 +312,7 @@ export class IrohComponentManager {
 
   private async downloadArtifact(artifact: IrohArtifact, options: IrohInstallOptions = {}): Promise<Uint8Array> {
     const controller = new AbortController()
-    const timeout = setTimeout(() => { controller.abort(new Error('iroh_download_timeout')) }, 1_800_000)
+    const timeout = setTimeout(() => { controller.abort(new Error('iroh_download_timeout')) }, COMPONENT_TOTAL_BUDGET_MS)
     timeout.unref()
     let stoppedByCaller = false
     // A named handler: addEventListener returns void, so there is no handle to

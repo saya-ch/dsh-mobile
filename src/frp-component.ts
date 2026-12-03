@@ -12,7 +12,7 @@ import {
 } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { assertManagedParents, ensureManagedDirectory, removeManagedPaths, removeManagedTree, replaceManagedDirectory } from './managed-files.js'
-import { downloadPinnedArtifact } from './component-download.js'
+import { downloadPinnedArtifact, COMPONENT_TOTAL_BUDGET_MS } from './component-download.js'
 import { windowsSystemTool } from './windows-msi-extract.js'
 
 const FRP_VERSION = '0.70.1'
@@ -290,7 +290,7 @@ export class FrpComponentManager {
       const staging = await mkdtemp(join(this.stagingRoot, 'install-'))
       try {
         const controller = new AbortController()
-        const timeout = setTimeout(() => { controller.abort() }, 1_800_000)
+        const timeout = setTimeout(() => { controller.abort() }, COMPONENT_TOTAL_BUDGET_MS)
         timeout.unref()
         let stoppedByCaller = false
         // A named handler: addEventListener returns void, so there is no handle

@@ -11,7 +11,7 @@ import {
   writeFile,
 } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
-import { downloadPinnedArtifact } from './component-download.js'
+import { downloadPinnedArtifact, COMPONENT_TOTAL_BUDGET_MS } from './component-download.js'
 import { restrictPrivateFile } from './private-file.js'
 import { cpolarWindowsExtractionStep, cpolarWindowsSystemTool, extractWindowsMsiArchive, extractWindowsMsiBinary } from './windows-msi-extract.js'
 import { assertManagedParents, ensureManagedDirectory, removeManagedPaths, removeManagedTree, renameManagedPath, writeManagedPrivateFile } from './managed-files.js'
@@ -454,7 +454,7 @@ export class CpolarComponentManager {
       let installFailed = false
       try {
         const controller = new AbortController()
-        const timeout = setTimeout(() => { controller.abort() }, 1_800_000)
+        const timeout = setTimeout(() => { controller.abort() }, COMPONENT_TOTAL_BUDGET_MS)
         timeout.unref()
         // A caller that asked to stop should read as stopped, not as a timeout.
         let stoppedByCaller = false

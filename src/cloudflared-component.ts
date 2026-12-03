@@ -11,7 +11,7 @@ import {
   writeFile,
 } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve } from 'node:path'
-import { downloadPinnedArtifact } from './component-download.js'
+import { downloadPinnedArtifact, COMPONENT_TOTAL_BUDGET_MS } from './component-download.js'
 import { assertManagedParents, ensureManagedDirectory, removeManagedPaths, removeManagedTree, replaceManagedDirectory } from './managed-files.js'
 import { windowsSystemTool } from './windows-msi-extract.js'
 
@@ -372,7 +372,7 @@ export class CloudflaredComponentManager {
         // The pinned artifact is tens of megabytes, so the transfer budget is
         // larger than a control handshake: a slow but working link must not
         // fail the install.
-        const timeout = setTimeout(() => { controller.abort() }, 1_800_000)
+        const timeout = setTimeout(() => { controller.abort() }, COMPONENT_TOTAL_BUDGET_MS)
         timeout.unref()
         // The page can stop the install through its own signal, so an abandoned
         // transfer is a decision rather than a closed tab.

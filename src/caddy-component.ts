@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { chmod, lstat, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
 import { assertCaddyParents, ensureCaddyDirectory, removeCaddyTree, renameCaddyPath } from './caddy-files.js'
-import { downloadPinnedArtifact } from './component-download.js'
+import { COMPONENT_IDLE_TIMEOUT_MS, downloadPinnedArtifact, COMPONENT_TOTAL_BUDGET_MS } from './component-download.js'
 import { execFileText } from './exec-file.js'
 
 export const CADDY_VERSION = '2.11.7'
@@ -123,7 +123,17 @@ export class CaddyComponentManager {
     this.executable = join(this.componentStorage, artifact?.executableName ?? (platform === 'win32' ? 'caddy.exe' : 'caddy'))
     this.logRoot = join(this.stateDirectory, 'caddy', 'logs')
     this.stagingRoot = join(this.stateDirectory, 'staging', 'caddy')
-    this.fetchArtifact = options.fetchArtifact ?? ((url, signal) => downloadPinnedArtifact({ url, signal, expectedBytes: artifact?.downloadBytes ?? 0, errorPrefix: 'caddy' }))
+    // The idle deadline is what decides when a transfer has stopped. Without it the only
+    // verdict was the caller's total budget, which fails a slow transfer that is still
+    // delivering: 82.8 MB in ten minutes needs 138 KB/s, more than a mainland link
+    // typically sustains to GitHub.
+    this.fetchArtifact = options.fetchArtifact ?? ((url, signal) => downloadPinnedArtifact({
+      url,
+      signal,
+      expectedBytes: artifact?.downloadBytes ?? 0,
+      errorPrefix: 'caddy',
+      idleTimeoutMs: COMPONENT_IDLE_TIMEOUT_MS,
+    }))
     this.inspectExecutable = options.inspectExecutable ?? (executable => inspect(executable, () => this.assertOpen()))
     this.promote = options.promoteDirectory ?? ((source, destination) => renameCaddyPath(this.stateDirectory, source, destination))
   }
@@ -184,11 +194,21 @@ export class CaddyComponentManager {
       try {
         this.assertOpen()
         const controller = new AbortController()
-        const timeout = setTimeout(() => { controller.abort() }, 600_000)
+        const timeout = setTimeout(() => { controller.abort() }, COMPONENT_TOTAL_BUDGET_MS)
         timeout.unref()
         this.download = { controller, timeout }
         let bytes: Uint8Array
-        try { bytes = await this.fetchArtifact(artifact.downloadUrl, controller.signal) } finally {
+        try {
+          bytes = await this.fetchArtifact(artifact.downloadUrl, controller.signal)
+        } catch (error) {
+          // A code the component already owns says more than a wrapper: closing it aborts the
+          // download with `caddy_component_closed`, and that is the fact. The other two cover
+          // what the downloader could not name, so a caddy failure reaches the panel with a
+          // reason instead of a generic server error.
+          if (error instanceof Error && error.message.startsWith('caddy_')) throw error
+          if (controller.signal.aborted) throw new Error('caddy_download_timeout', { cause: error })
+          throw new Error('caddy_download_failed', { cause: error })
+        } finally {
           clearTimeout(timeout)
           this.download = undefined
         }

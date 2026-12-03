@@ -37,6 +37,52 @@ afterEach(async () => {
 })
 
 describe('pinned component download', () => {
+  it('abandons a request that never answers, instead of waiting for the total budget', async () => {
+    // A host that connects and then stays silent: without a deadline on the wait itself, the
+    // only ending was the install budget, which is minutes away and reported as a timeout
+    // long after the user gave up.
+    let aborted = false
+    vi.stubGlobal('fetch', (_url: string | URL, init?: RequestInit) => {
+      init?.signal?.addEventListener('abort', () => { aborted = true }, { once: true })
+      return new Promise<Response>(() => {})
+    })
+    await expect(downloadPinnedArtifact({
+      url: 'https://example.test/artifact',
+      expectedBytes: 4,
+      errorPrefix: 'tool',
+      signal: new AbortController().signal,
+      idleTimeoutMs: 25,
+    })).rejects.toThrow('tool_download_timeout')
+    expect(aborted).toBe(true)
+  })
+
+  it('puts the same deadline on the redirect hop', async () => {
+    // The second request is a separate connection to the asset host and has the same
+    // exposure: it can hang just as long as the first.
+    let calls = 0
+    let aborted = false
+    vi.stubGlobal('fetch', (_url: string | URL, init?: RequestInit) => {
+      calls += 1
+      if (calls === 1) {
+        return Promise.resolve(new Response(null, {
+          status: 302,
+          headers: { location: 'https://release-assets.githubusercontent.com/x?sig=1' },
+        }))
+      }
+      init?.signal?.addEventListener('abort', () => { aborted = true }, { once: true })
+      return new Promise<Response>(() => {})
+    })
+    await expect(downloadPinnedArtifact({
+      url: 'https://example.test/artifact',
+      expectedBytes: 4,
+      errorPrefix: 'tool',
+      signal: new AbortController().signal,
+      idleTimeoutMs: 25,
+    })).rejects.toThrow('tool_download_timeout')
+    expect(calls).toBe(2)
+    expect(aborted).toBe(true)
+  })
+
   it('reports the transfer as it arrives, so the page can show it', async () => {
     // Without this the install is one opaque request that can run for minutes,
     // which is what made people close the panel and abort it.
