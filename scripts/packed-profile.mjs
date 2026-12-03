@@ -30,11 +30,19 @@ export async function runPackagingCommand(command, args, cwd, overrides = {}, ti
     cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
     env: environment,
   })
+  const started = performance.now()
+  const timing = { firstOutputMs: null, lastOutputMs: null, exit: null }
+  const observeOutput = () => {
+    const elapsedMs = Math.round(performance.now() - started)
+    timing.firstOutputMs ??= elapsedMs
+    timing.lastOutputMs = elapsedMs
+  }
   let stdout = ''
   let stderr = ''
   let timedOut = false
-  child.stdout.setEncoding('utf8').on('data', chunk => { stdout = `${stdout}${chunk}`.slice(-40_000) })
-  child.stderr.setEncoding('utf8').on('data', chunk => { stderr = `${stderr}${chunk}`.slice(-40_000) })
+  child.stdout.setEncoding('utf8').on('data', chunk => { observeOutput(); stdout = `${stdout}${chunk}`.slice(-40_000) })
+  child.stderr.setEncoding('utf8').on('data', chunk => { observeOutput(); stderr = `${stderr}${chunk}`.slice(-40_000) })
+  child.once('exit', (code, signal) => { timing.exit = { code, signal, elapsedMs: Math.round(performance.now() - started) } })
   const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL') }, timeoutMs)
   try {
     const result = await new Promise((fulfill, reject) => {
@@ -42,7 +50,8 @@ export async function runPackagingCommand(command, args, cwd, overrides = {}, ti
       child.once('close', (code, signal) => { fulfill({ code, signal }) })
     })
     if (timedOut || result.code !== 0 || result.signal !== null) {
-      throw new Error(`Packaging command failed (${JSON.stringify({ ...result, timedOut })}): ${command}\n${stdout}\n${stderr}`)
+      const elapsedMs = Math.round(performance.now() - started)
+      throw new Error(`Packaging command failed (${JSON.stringify({ ...result, timedOut, elapsedMs, timeoutMs, ...timing })}): ${command}\n${stdout}\n${stderr}`)
     }
     return stdout
   } finally { clearTimeout(timer) }

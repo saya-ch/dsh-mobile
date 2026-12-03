@@ -40,6 +40,7 @@ Browser checks consume built client files. Run `npm run build` and `npx playwrig
 | Reading-mode composer collapse across the two bundles and its guards | `npm run smoke:composer-reading-mode` |
 | Composer controls, typography and wrapping | `npm run smoke:composer-overflow` |
 | Real InputBar with optional left/right/activity controls | `npm run smoke:composer-toolbar` |
+| Statistics dock visibility and local preference on the real InputBar | `npm run smoke:stats-disclosure` |
 | Push settings geometry/interaction (provider-free, contract Switch stand-in) | `npm run smoke:push-settings` |
 | Dictation lifecycle and focus | `npm run smoke:voice-session` |
 | Browser authentication Cookies | `npm run smoke:browser-auth-cookies` |
@@ -64,6 +65,10 @@ Browser checks consume built client files. Run `npm run build` and `npx playwrig
 | Body-portal plugin menu stays clickable under the drawer | `npm run smoke:plugin-portal-layers` |
 
 These fixtures do not submit a model request or read the normal DSH home. Browser evidence does not establish physical Android keyboard, camera or device-lifecycle behavior.
+
+`smoke:stats-disclosure` requires `DSH_BOOT_SMOKE_BIN` and accepts `DSH_BOOT_SMOKE_MOBILE_TARBALL` for an exact packed candidate; without the tarball it packages the built worktree. It launches an owned profile and synthetic Session, then checks the actual authenticated Mobile InputBar, storage fallback and cross-page sync, cross-page dock-dialog dismissal, retained editor/dock mounts, touch target and stock/wide-screen boundaries. It saves expanded/collapsed screenshots and a result note in an ignored `local/` evidence directory (override with `DSH_STATS_SMOKE_ARTIFACTS`). It makes no model requests and never opens the normal DSH home.
+
+Set `DSH_STATS_SMOKE_REQUIRE_PINNED_TOOLTIP=true` for a lane that supports pinned statistics Tooltips. That lane must execute their cross-page dismissal and reopening checks; missing pinning fails instead of silently skipping them. Other runtimes report the unsupported branch explicitly and retain the dialog, storage and visibility checks. Only the capability-probe timeout is treated as absence; other browser failures still fail the smoke.
 
 Web Push's public-contract smoke requires explicit `DSH_BOOT_SMOKE_BIN`; its reviewed runtimes are listed in `scripts/smoke-mobile-push-contract.mjs`, with the same list in `scripts/smoke-mobile-push.mjs`. The CI matrix selects which versions run the public-contract or complete packed checks. The packed `smoke:web-push` additionally requires the exact `DSH_BOOT_SMOKE_MOBILE_TARBALL`; it uses a marked synthetic page-level PushManager and an owned child-only push-provider transport, not a live Apple subscription or receipt. Keep the normal DSH/profile untouched. General Mobile boot checks alone do not establish push coverage; real iPhone/iPad installation, permission, locked/closed delivery, private-origin/VPN reachability and warm-navigation effects remain separate acceptance. See the [Web Push guide](<docs/WEB_PUSH.en.md>) and [Chinese guide](<docs/WEB_PUSH.md>).
 

@@ -18,6 +18,7 @@ import { installVoiceSession } from './voice-session.js'
 import { installDraftTransfer } from './draft-transfer.js'
 import { installMobileFontPreference, MobileFontSizeRow } from './mobile-font.js'
 import { COMPOSER_COLLAPSE_SETTINGS_ORDER, ComposerCollapseSettings } from './composer-collapse-settings.js'
+import { installMobileStatsDisclosure, MobileStatsToggle } from './mobile-stats-disclosure.js'
 import { MobileDisplayScaleRow } from './mobile-display-scale.js'
 import { MobileNativeSettingsActionController, type MobileNativeSettingsAction } from './mobile-native-settings-action.js'
 import { CLIENT_MODULE_STYLES, ClientModuleSettingsRow, closeClientModuleDialog, disposeClientModuleDialogs } from './client-module-ui.js'
@@ -6392,6 +6393,14 @@ export function apply(ctx: ClientContext): void {
     }, () => createElement(ClientModuleSettingsRow, { scope: desktopAdmin ? 'computer' : 'device', locale: selectedMobileControlLocale() })))
     if (!desktopAdmin) {
       const localFont = installMobileFontPreference()
+      const dedicatedStats = window.__DSH_MOBILE_FRONTEND__ === 'dedicated'
+        && document.querySelector('meta[name="dsh-mobile-gateway"][content="authenticated"]') !== null
+      const removeStatsPreference = dedicatedStats ? installMobileStatsDisclosure(document) : () => undefined
+      const removeStatsToggle = dedicatedStats
+        ? ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
+          name: 'conversation.input.right', id: 'dsh-mobile-stats-toggle', order: 90,
+        }, () => createElement(MobileStatsToggle, { locale: selectedMobileControlLocale() })))
+        : () => undefined
       const removeSettingsAction = ctx.slots.inject('settings.general.item', () => {
         const removeFontSize = ctx.slots.register({
           name: 'settings.general.item', id: 'font-size', order: 11, priority: -1,
@@ -6454,7 +6463,7 @@ export function apply(ctx: ClientContext): void {
         // (smoke:voice-session asserts a cancelled call must not).
         const removal = removeDirectoryPicker()
         try {
-          disposeClientModuleDialogs(); removeModuleSettings(); removeSettingsAction(); removeCustom(); removeSurface(); viewerFiber?.dispose(); removeVoiceSession(); removeDraftTransfer(); localFont.dispose(); style.remove()
+          disposeClientModuleDialogs(); removeModuleSettings(); removeStatsToggle(); removeStatsPreference(); removeSettingsAction(); removeCustom(); removeSurface(); viewerFiber?.dispose(); removeVoiceSession(); removeDraftTransfer(); localFont.dispose(); style.remove()
         } finally { await removal }
       }
     }

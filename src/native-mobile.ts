@@ -9,6 +9,7 @@ import { bindViewerNativeHandoff, type ViewerNativeBridge } from './mobile-viewe
  */
 import { installTaskCompletionWatcher, type TaskNotifyKind } from './task-notify.js'
 import { MOBILE_COMPOSER_TOOLBAR_STYLES } from './mobile-composer-toolbar.js'
+import { MOBILE_STATS_DISCLOSURE_STYLES } from './mobile-stats-disclosure.js'
 import { pickBrowserFiles } from './browser-file-picker.js'
 import { installMobileSidebarScrollMemory } from './mobile-sidebar-scroll.js'
 import { WIDE_LAYOUT_ATTRIBUTE } from './mobile-layout-attributes.js'
@@ -321,7 +322,7 @@ export const NATIVE_MOBILE_STYLES = `
   [data-dsh-mobile-settings-content][data-dsh-mobile-view-transition="true"],
   [data-dsh-mobile-view][data-dsh-mobile-view-transition="true"] { animation:none !important; }
 }
-` + MOBILE_COMPOSER_TOOLBAR_STYLES
+` + MOBILE_COMPOSER_TOOLBAR_STYLES + MOBILE_STATS_DISCLOSURE_STYLES
 
 function classToken(element: Element, suffix: string): boolean {
   return Array.from(element.classList).some(value => value.endsWith(suffix))
