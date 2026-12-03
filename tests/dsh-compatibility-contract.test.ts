@@ -38,7 +38,7 @@ function sourceFixture(version = '0.1.2-alpha.2', architecture: 'renderer-v2' | 
     "'rightbar': { kind: 'single', scope: 'root' }", "'shell.overlay': { kind: 'list', scope: 'root' }",
     "ctx.reflect.provide('layout'", "ctx.slots.provideRoot({ hooks: { panelInfo } })",
   ].join('\n')
-  sources['packages/client/ui-conversation/src/client/skeleton/ConversationRoot.tsx'] = 'data-conversation-scroll'
+  sources['packages/client/ui-conversation/src/client/skeleton/ConversationRoot.tsx'] = 'data-conversation-scroll data-conversation-header-leading data-conversation-tabs'
   sources['packages/client/ui-conversation/src/client/skeleton/InputBar.tsx'] = 'data-composer-card data-input-scroll aria-haspopup="listbox"'
   sources['packages/client/ui-input-trigger/src/client/MenuView.tsx'] = 'data-trigger-menu=""'
   sources['packages/client/connection/src/client/index.ts'] = [
@@ -266,7 +266,7 @@ describe('DSH source compatibility gate', () => {
   it('accepts the conversation scroll marker after the skeleton is split across files', async () => {
     const sources = sourceFixture()
     sources['packages/client/ui-conversation/src/client/skeleton/ConversationRoot.tsx'] = 'export function ConversationRoot() { return null }'
-    sources['packages/client/ui-conversation/src/client/skeleton/ConversationContent.tsx'] = 'data-conversation-scroll'
+    sources['packages/client/ui-conversation/src/client/skeleton/ConversationContent.tsx'] = 'data-conversation-scroll data-conversation-header-leading data-conversation-tabs'
     const result = await check(sources)
     expect(result.status).toBe(0)
     expect(result.output).toContain('DSH compatibility ok: 0.1.2-alpha.2 (renderer-v2)')

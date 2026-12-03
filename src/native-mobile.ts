@@ -401,14 +401,34 @@ export function mediaActionClassName(nativeItem: Pick<Element, 'className'> | un
 }
 
 /**
+ * Whether this header belongs to a conversation.
+ *
+ * Three answers, strongest first. The slot wrapper is the layout's own contract, and
+ * `conversation.header` is resident outside the optional-Session content, so it still
+ * holds if a plugin replaces the occupant. `data-conversation-header-leading` is
+ * rendered whenever the conversation header exists, which covers a blank session, the
+ * hero screen and a profile with one view. The tab strip is the last resort for a DSH
+ * that predates both — it only exists when there is more than one view to switch
+ * between, so it is a fallback rather than a definition.
+ */
+export function isConversationHeaderNode(
+  header: { querySelector(selector: string): unknown, closest(selector: string): unknown } | undefined,
+): boolean {
+  if (header === undefined) return false
+  return header.closest('[data-slot="conversation.header"]') !== null
+    || header.querySelector('[data-conversation-header-leading]') !== null
+    || header.querySelector('[data-conversation-tabs]') !== null
+}
+
+/**
  * Set or clear the header markers for one pass of the shell.
  *
  * `data-dsh-mobile-header` marks whichever header the shared centre column shows. The
  * session-tab rules must not use it: a main panel such as the plugin manager has its
  * own `header` there, with its own `_tabs` SegmentedTabs, and a rule scoped to the
- * plain marker shrank that page's tab strip (issue #495). `hasTabStrip` asks the header
- * for the strip upstream marks for its window chrome, so the tab rules apply exactly
- * where a strip exists to style.
+ * plain marker shrank that page's tab strip (issue #495). `isConversationHeader` comes
+ * from `isConversationHeaderNode`, so the tab rules reach the conversation's header and
+ * nothing else.
  *
  * Kept as one function so a test can drive the transition on a single element: a page
  * switch can reuse the header, and asserting the clearing as source text let it move
@@ -613,16 +633,6 @@ export function dispatchComposerImageDrop(target: FileDropTarget, files: readonl
   return true
 }
 
-/** Apply the resolved locale independently from the document's possibly different lang attribute. */
-export function applyNativeMobileLanguageMarker(root: Pick<HTMLElement, 'dataset'>, language: NativeMobileLanguage): () => void {
-  const previous = root.dataset.dshMobileLanguage
-  root.dataset.dshMobileLanguage = language
-  return () => {
-    if (root.dataset.dshMobileLanguage !== language) return
-    if (previous === undefined) delete root.dataset.dshMobileLanguage
-    else root.dataset.dshMobileLanguage = previous
-  }
-}
 
 /** Resolve the supported language used by native-mobile controls. */
 export function resolveNativeMobileLanguage(
@@ -1328,7 +1338,6 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
   document.documentElement.classList.add('dsh-native-mobile-active')
   const browserLanguages = navigator.languages.length > 0 ? navigator.languages : [navigator.language]
   const language = resolveNativeMobileLanguage(document.documentElement.lang, browserLanguages)
-  const restoreLanguageMarker = applyNativeMobileLanguageMarker(document.documentElement, language)
   const label = (
     italian: string,
     english: string,
@@ -1785,7 +1794,8 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
   const onStripFocus = (event: FocusEvent): void => {
     if (!(event.target instanceof HTMLElement)) return
     const header = event.target.closest<HTMLElement>('[data-dsh-mobile-header]')
-    if (header === null || header !== stripHeader || stripRange() === 0 || event.target.closest('[class*="_titleRow"],[class*="_headerLeading"]') === null) return
+    if (header === null || header !== stripHeader || stripRange() === 0
+      || event.target.closest('[data-dsh-mobile-session-header] [class*="_titleRow"],[data-dsh-mobile-session-header] [class*="_headerLeading"]') === null) return
     const focused = event.target.getBoundingClientRect()
     const visible = header.getBoundingClientRect()
     pan.reveal(focused.left, focused.right, visible.left + 42, visible.right - 8)
@@ -1980,17 +1990,7 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
       // Both setting and clearing happen in one place: a page switch can reuse this
       // header element, and a stale marker would re-apply the session-tab rules to a
       // stock page.
-      // The conversation header renders `data-conversation-header-leading`
-      // unconditionally, so it answers "is this the conversation's header" for a blank
-      // session and for a profile with a single view too. The tab strip is only a
-      // fallback for a DSH that predates that marker; asking for the strip alone lost
-      // the header rules whenever there was nothing to switch between.
-      applyHeaderMarkers(header, {
-        nativeDrawer,
-        isConversationHeader: header !== undefined
-          && (header.querySelector('[data-conversation-header-leading]') !== null
-            || header.querySelector('[data-conversation-tabs]') !== null),
-      })
+      applyHeaderMarkers(header, { nativeDrawer, isConversationHeader: isConversationHeaderNode(header) })
       syncPanHeader(nativeDrawer ? undefined : header)
       viewArea = firstByClassSuffix(center, '_viewArea')
       if (nativeDrawer) viewArea?.removeAttribute('data-dsh-mobile-view')
@@ -2157,7 +2157,6 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
     disposeTaskWatcher()
     mediaRequestGeneration += 1
     mediaPickerAbortController.abort()
-    restoreLanguageMarker()
     disposeEnterBinding?.()
     disposeBrowserComposerSoftEnter()
     observer.disconnect()

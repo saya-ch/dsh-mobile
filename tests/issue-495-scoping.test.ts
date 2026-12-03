@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applyHeaderMarkers, NATIVE_MOBILE_STYLES } from '../src/native-mobile.js'
+import { applyHeaderMarkers, isConversationHeaderNode, NATIVE_MOBILE_STYLES } from '../src/native-mobile.js'
 import { MOBILE_LAYOUT_STYLES } from '../src/mobile-layout.js'
 
 /**
@@ -25,6 +25,46 @@ function parseRules(css: string): Rule[] {
 // (`_tabs_…`), so the match has to be on that name.
 const TAB_NAME = /_tabs?\b/u
 
+/** Whitespace is not part of a CSS declaration; comparing it raw invents differences. */
+const squeeze = (value: string): string => value.replace(/\s+/gu, '')
+
+/**
+ * The first compound selector, i.e. where a rule is anchored.
+ *
+ * Asserting "this literal does not appear" is not the same as "this rule is anchored on
+ * the session header": a rule anchored on the centre column's `header` reaches every
+ * page and contains neither literal.
+ */
+const anchor = (selector: string): string => selector.trim().split(/\s+/u)[0] ?? ''
+
+/**
+ * Every selector in a rule, split on top-level commas.
+ *
+ * A rule can list a scoped selector and a bare one together; only the first part is
+ * scoped, so a check that treats the rule's text as one string passes anyway.
+ */
+const selectors = (selector: string): string[] => {
+  const parts: string[] = []
+  let depth = 0
+  let current = ''
+  for (const character of selector) {
+    if (character === '(' || character === '[') depth += 1
+    else if (character === ')' || character === ']') depth -= 1
+    if (character === ',' && depth === 0) {
+      parts.push(current.trim())
+      current = ''
+      continue
+    }
+    current += character
+  }
+  parts.push(current.trim())
+  return parts.filter(Boolean)
+}
+
+/** Whether every part of the rule is anchored on one of the accepted scopes. */
+const everyPartAnchored = (selector: string, accepted: readonly string[]): boolean =>
+  selectors(selector).every(part => accepted.includes(anchor(part)))
+
 /**
  * A page switch can reuse the same header element, so what matters is the transition,
  * not which lines of source mention a clearing. The first version of these tests
@@ -41,6 +81,41 @@ function headerDouble() {
     },
   }
 }
+
+/**
+ * The judge itself. A review reverted it to the tabs-only form and found the whole suite
+ * still green, so the round-three fix had no coverage at all.
+ */
+function headerStub(found: readonly string[], closestSlot: string | null = null) {
+  return {
+    querySelector: (selector: string) => (found.includes(selector) ? {} : null),
+    closest: (selector: string) => (closestSlot !== null && selector === closestSlot ? {} : null),
+  }
+}
+
+describe('what counts as a conversation header', () => {
+  it('accepts the header the conversation slot renders', () => {
+    // The slot wrapper is the layout's own contract and survives an occupant swap.
+    expect(isConversationHeaderNode(headerStub([], '[data-slot="conversation.header"]'))).toBe(true)
+  })
+
+  it('accepts a header with only the leading marker', () => {
+    // A blank session, the hero screen and a single-view profile have no tab strip but
+    // are conversations.
+    expect(isConversationHeaderNode(headerStub(['[data-conversation-header-leading]']))).toBe(true)
+  })
+
+  it('still accepts a header with only the tab strip', () => {
+    // Fallback for a DSH that predates the leading marker.
+    expect(isConversationHeaderNode(headerStub(['[data-conversation-tabs]']))).toBe(true)
+  })
+
+  it('rejects a panel header and a missing header', () => {
+    // The plugin manager, the scheduler and a stock page render neither.
+    expect(isConversationHeaderNode(headerStub([]))).toBe(false)
+    expect(isConversationHeaderNode(undefined)).toBe(false)
+  })
+})
 
 describe('header markers follow the page, not the mount', () => {
   it('drops the session marker when a stock page replaces the conversation', () => {
@@ -87,6 +162,22 @@ describe('session tab rules stay on the session header', () => {
     expect(tooWide).toEqual([])
   })
 
+  it('anchors every tab rule on the session marker', () => {
+    // Not "does not mention the plain marker": a rule anchored on the centre column's
+    // `header` names neither marker and still reaches the plugin manager.
+    const loose = parsed.filter(rule =>
+      TAB_NAME.test(rule.selector) && !everyPartAnchored(rule.selector, ['[data-dsh-mobile-session-header]']))
+    expect(loose).toEqual([])
+  })
+
+  it('anchors a tab rule on the session marker wherever it appears', () => {
+    // A rule like `:where(header) [class*="_tabs"]` names no marker and still styles
+    // every header, which is the original defect in different clothes.
+    const unanchored = parsed.filter(rule =>
+      TAB_NAME.test(rule.selector) && selectors(rule.selector).some(part => !part.includes('[data-dsh-mobile-session-header]')))
+    expect(unanchored).toEqual([])
+  })
+
   it('keeps the tab rules on the session header', () => {
     const sessionTabRules = parsed.filter(rule =>
       rule.selector.includes('data-dsh-mobile-session-header') && TAB_NAME.test(rule.selector))
@@ -103,9 +194,9 @@ const SESSION_ONLY = /_(?:titleRow|headerLeading|titleCluster|crumbs?|headerActi
 describe('session-only header rules stay off the plain marker', () => {
   const parsed = parseRules(NATIVE_MOBILE_STYLES)
 
-  it('never scopes a session-only header rule to the plain marker', () => {
+  it('anchors every session-only header rule on the session marker', () => {
     const leaked = parsed.filter(rule =>
-      rule.selector.includes('data-dsh-mobile-header') && SESSION_ONLY.test(rule.selector))
+      SESSION_ONLY.test(rule.selector) && !everyPartAnchored(rule.selector, ['[data-dsh-mobile-session-header]']))
     expect(leaked).toEqual([])
   })
 
@@ -123,17 +214,34 @@ describe('session-only header rules stay off the plain marker', () => {
   })
 })
 
+describe('the tab rules stay inside the overlay query', () => {
+  it('does not reach a desktop page', () => {
+    // `parseRules` drops at-rule context, so check the position instead: every tab rule
+    // must come after the overlay query opens.
+    const overlayStart = NATIVE_MOBILE_STYLES.indexOf('@media (max-width:768px)')
+    expect(overlayStart).toBeGreaterThan(-1)
+    for (const rule of parseRules(NATIVE_MOBILE_STYLES).filter(entry => TAB_NAME.test(entry.selector))) {
+      expect(NATIVE_MOBILE_STYLES.indexOf(rule.selector)).toBeGreaterThan(overlayStart)
+    }
+  })
+})
+
 describe('plan review footer lets both of its buttons share a row', () => {
   const parsed = parseRules(MOBILE_LAYOUT_STYLES)
-  const planReviewButtonRules = parsed.filter(rule =>
-    rule.selector.includes('data-plan-review-key') && rule.selector.includes('button'))
+  // No `selector.includes('button')`: `:first-child` spells the same target without the
+  // word, which is how a spanning rule came back unnoticed.
+  const planReviewRules = parsed.filter(rule => rule.selector.includes('data-plan-review-key'))
 
   it('does not span the first button across the row', () => {
     // Upstream `PlanReviewPanel` renders a two-element children array and sends more
     // than two options to the generic question flow instead, so this footer never has
     // a primary-plus-alternates shape. A span there put 要求修改 on its own row and
     // wrapped 同意执行 under it; the remaining rule already gives two equal columns.
-    const spanning = planReviewButtonRules.filter(rule => /grid-column\s*:\s*1\s*\/\s*-1/u.test(rule.declaration))
+    const spanning = planReviewRules.filter(rule => {
+      // The last declaration wins, so read it rather than searching the whole block.
+      const values = [...rule.declaration.matchAll(/grid-column\s*:\s*([^;!]+)/gu)].map(match => squeeze(match[1] ?? ''))
+      return values.at(-1) === '1/-1'
+    })
     expect(spanning).toEqual([])
   })
 
@@ -141,7 +249,7 @@ describe('plan review footer lets both of its buttons share a row', () => {
     const row = parsed.filter(rule =>
       rule.selector.includes('data-plan-review-key')
       && rule.selector.includes('div:last-child')
-      && rule.declaration.includes('repeat(2,minmax(0,1fr))'))
+      && squeeze(rule.declaration).includes('repeat(2,minmax(0,1fr))'))
     expect(row).toHaveLength(1)
   })
 })

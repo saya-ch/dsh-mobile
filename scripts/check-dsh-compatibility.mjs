@@ -123,6 +123,16 @@ if (!conversationSources.some(source => source.includes('data-conversation-scrol
   throw new Error('DSH conversation no longer exposes data-conversation-scroll')
 }
 
+// The Mobile shell decides whether a header belongs to a conversation from these two
+// markers, and keys its session-only header rules on that decision. A rename upstream
+// would not fail anything here otherwise: those rules would just stop matching, which
+// is the silent kind of breakage #496 tracks.
+for (const marker of ['data-conversation-header-leading', 'data-conversation-tabs']) {
+  if (!conversationSources.some(source => source.includes(marker))) {
+    throw new Error(`DSH conversation no longer exposes ${marker}`)
+  }
+}
+
 const composerSources = await Promise.all((await sourceFilesUnder('packages/client/ui-conversation/src/client'))
   .map(path => readFile(path, 'utf8')))
 for (const marker of ['data-composer-card', 'data-input-scroll', 'aria-haspopup="listbox"']) {

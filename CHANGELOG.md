@@ -9,9 +9,9 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 - **A stock page no longer inherits the session header's tab styling.** The session-tab rules
   matched on the CSS-Modules substring `_tabs` inside the header marker, and that marker sits on
   whichever header the shared centre column is showing — so opening the plugin manager on a phone
-  shrank its 已安装/插件市场 pills to 28px and clipped their right edge. The tab rules now require a
-  header that actually contains a session tab strip, which upstream already marks for its own
-  window chrome. Reported by @NekogamiJam in
+  shrank its 已安装/插件市场 pills to 28px and clipped their right edge. The tab rules now require
+  the conversation's own header, which upstream identifies through its slot wrapper and header
+  marker. Reported by @NekogamiJam in
   [#495](https://github.com/saya-ch/dsh-mobile/issues/495).
 - **The plan-approval buttons sit side by side again.** The footer declared two equal columns and
   then spanned its first button across both, so 要求修改 took a whole row and 同意执行 wrapped under
