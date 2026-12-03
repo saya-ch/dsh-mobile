@@ -14,6 +14,14 @@ Thanks [@tonbiattack](https://github.com/tonbiattack) for the Japanese wording f
 
 Thanks [@chintoleung](https://github.com/chintoleung) for making the gateway, FRP and Funnel test fixtures hold on macOS in [#476](https://github.com/saya-ch/dsh-mobile/pull/476) — no longer relying on a broadcast from a loopback address, binding `127.0.0.2`, or one particular spelling of the temporary directory, without weakening the assertions.
 
+感谢 [@LzBsA](https://github.com/LzBsA) 在 [#492](https://github.com/saya-ch/dsh-mobile/pull/492) 实现了统计栏显隐控制——工具栏按钮、按自有锚点关闭 DSH 的统计弹窗与上下文面板、同一地址跨标签同步，以及一条覆盖这些路径的浏览器冒烟。该功能以默认关闭的设置项形式发布，实现与测试来自这个 PR。
+
+Thanks [@LzBsA](https://github.com/LzBsA) for the statistics-dock control in [#492](https://github.com/saya-ch/dsh-mobile/pull/492) — the toolbar button, closing DSH's own statistics dialogs and context meter through their anchors, synchronising across tabs at one address, and a browser smoke that covers those paths. It ships as an off-by-default setting; the implementation and its tests come from this PR.
+
+感谢 [@NekogamiJam](https://github.com/NekogamiJam) 在 [#495](https://github.com/saya-ch/dsh-mobile/issues/495) 报告两处样式作用域缺陷——会话页头的规则按类名子串命中插件管理页的标签胶囊，以及计划审批卡片的首个按钮被跨整行。报告给出了源码位置与稳定复现路径，两处都已修正。
+
+Thanks [@NekogamiJam](https://github.com/NekogamiJam) for the two scoping defects in [#495](https://github.com/saya-ch/dsh-mobile/issues/495) — session-header rules matching the plugin manager's tab pills by class-name substring, and the plan-approval card spanning its first button across the row. The report named the source locations and reproduced both reliably; both are fixed.
+
 ## 0.9.4 贡献 / Contributions in 0.9.4
 
 感谢 [@abworks-dev](https://github.com/abworks-dev) 在 [#480](https://github.com/saya-ch/dsh-mobile/pull/480) 把「移动访问」控制面板从左下角浮动卡片改为居中模态，与 DSH 宿主设置面板同一种形态；并在窄屏保留原有可用宽度，让配置卡片按容器宽度收敛为一列。
