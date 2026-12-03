@@ -30,7 +30,7 @@ const COPY: Record<AuthPageLocale, AuthPageCopy> = {
   en: {
     lang: 'en', pairTitle: 'Pair DSH mobile access', pairHeading: 'Pair this device',
     pairingCode: 'Pairing code', deviceName: 'Device name', pair: 'Pair', pairing: 'Pairing…',
-    pairingCodeHint: 'Use the 43-character pairing code shown on the computer. Keys starting with dsh1. or dsh2. are for the Android app.',
+    pairingCodeHint: 'Use the 43-character pairing code shown on the computer.',
     invalidPairingCode: 'Enter the 43-character pairing code from the current pairing window on the computer.',
     appKeyNotCode: 'This is an Android app key. Use it in the app, or copy the browser pairing code from the computer.',
     pairFailed: 'Pairing failed. Check the code or generate a new one on the computer.',
@@ -45,7 +45,7 @@ const COPY: Record<AuthPageLocale, AuthPageCopy> = {
   zh: {
     lang: 'zh-CN', pairTitle: '配对 DSH 移动访问', pairHeading: '配对此设备',
     pairingCode: '配对码', deviceName: '设备名称', pair: '配对', pairing: '正在配对…',
-    pairingCodeHint: '请输入电脑端显示的 43 位配对码。以 dsh1. 或 dsh2. 开头的密钥用于 Android App。',
+    pairingCodeHint: '请输入电脑端显示的 43 位配对码。',
     invalidPairingCode: '请输入电脑端当前配对窗口中的 43 位配对码。',
     appKeyNotCode: '这是 Android App 密钥。请在 App 中使用，或回到电脑端复制浏览器配对码。',
     pairFailed: '配对失败，请检查输入或在电脑端重新生成配对码。',
@@ -60,7 +60,7 @@ const COPY: Record<AuthPageLocale, AuthPageCopy> = {
   it: {
     lang: 'it-IT', pairTitle: 'Abbina accesso mobile DSH', pairHeading: 'Abbina questo dispositivo',
     pairingCode: 'Codice di abbinamento', deviceName: 'Nome dispositivo', pair: 'Abbina', pairing: 'Abbinamento…',
-    pairingCodeHint: 'Usa il codice di abbinamento di 43 caratteri mostrato sul computer. Le chiavi che iniziano con dsh1. o dsh2. sono per l’app Android.',
+    pairingCodeHint: 'Usa il codice di abbinamento di 43 caratteri mostrato sul computer.',
     invalidPairingCode: 'Inserisci il codice di 43 caratteri dalla finestra di abbinamento attuale sul computer.',
     appKeyNotCode: 'Questa è una chiave per l’app Android. Usala nell’app oppure copia il codice di abbinamento per il browser dal computer.',
     pairFailed: 'Abbinamento non riuscito. Controlla il codice o generane uno nuovo sul computer.',
@@ -75,7 +75,7 @@ const COPY: Record<AuthPageLocale, AuthPageCopy> = {
   ja: {
     lang: 'ja-JP', pairTitle: 'DSH モバイルアクセスをペアリング', pairHeading: 'このデバイスをペアリング',
     pairingCode: 'ペアリングコード', deviceName: 'デバイス名', pair: 'ペアリング', pairing: 'ペアリングしています…',
-    pairingCodeHint: 'コンピューターに表示されている 43 文字のペアリングコードを使用してください。dsh1. または dsh2. で始まるキーは Android アプリ用です。',
+    pairingCodeHint: 'コンピューターに表示されている 43 文字のペアリングコードを使用してください。',
     invalidPairingCode: 'コンピューターの現在のペアリングウィンドウに表示されている 43 文字のペアリングコードを入力してください。',
     appKeyNotCode: 'これは Android アプリ用のキーです。アプリで使用するか、コンピューターからブラウザー用のペアリングコードをコピーしてください。',
     pairFailed: 'ペアリングに失敗しました。コードを確認するか、コンピューターで新しいコードを生成してください。',
@@ -90,7 +90,7 @@ const COPY: Record<AuthPageLocale, AuthPageCopy> = {
   ko: {
     lang: 'ko-KR', pairTitle: 'DSH 모바일 액세스 페어링', pairHeading: '이 기기 페어링',
     pairingCode: '페어링 코드', deviceName: '기기 이름', pair: '페어링', pairing: '페어링하는 중…',
-    pairingCodeHint: '컴퓨터에 표시된 43자리 페어링 코드를 사용하십시오. dsh1. 또는 dsh2.로 시작하는 키는 Android 앱용입니다.',
+    pairingCodeHint: '컴퓨터에 표시된 43자리 페어링 코드를 사용하십시오.',
     invalidPairingCode: '컴퓨터의 현재 페어링 창에 표시된 43자리 페어링 코드를 입력하십시오.',
     appKeyNotCode: '이것은 Android 앱 키입니다. 앱에서 사용하거나 컴퓨터에서 브라우저용 페어링 코드를 복사하십시오.',
     pairFailed: '페어링에 실패했습니다. 코드를 확인하거나 컴퓨터에서 새 코드를 생성하십시오.',
@@ -105,7 +105,7 @@ const COPY: Record<AuthPageLocale, AuthPageCopy> = {
   es: {
     lang: 'es-ES', pairTitle: 'Emparejar el acceso móvil de DSH', pairHeading: 'Empareja este dispositivo',
     pairingCode: 'Código de emparejamiento', deviceName: 'Nombre del dispositivo', pair: 'Empareja', pairing: 'Emparejando…',
-    pairingCodeHint: 'Usa el código de emparejamiento de 43 caracteres que se muestra en la computadora. Las claves que empiezan con dsh1. o dsh2. son para la app de Android.',
+    pairingCodeHint: 'Usa el código de emparejamiento de 43 caracteres que se muestra en la computadora.',
     invalidPairingCode: 'Introduce el código de emparejamiento de 43 caracteres de la ventana de emparejamiento actual en la computadora.',
     appKeyNotCode: 'Esta es una clave de la app de Android. Úsala en la app o copia el código de emparejamiento para el navegador desde la computadora.',
     pairFailed: 'No se pudo emparejar. Comprueba el código o genera uno nuevo en la computadora.',
@@ -120,7 +120,7 @@ const COPY: Record<AuthPageLocale, AuthPageCopy> = {
   fr: {
     lang: 'fr-FR', pairTitle: 'Appairer l’accès mobile DSH', pairHeading: 'Appairer cet appareil',
     pairingCode: 'Code d’appairage', deviceName: 'Nom de l’appareil', pair: 'Appairer', pairing: 'Appairage…',
-    pairingCodeHint: 'Utiliser le code d’appairage de 43 caractères affiché sur l’ordinateur. Les clés commençant par dsh1. ou dsh2. sont destinées à l’app Android.',
+    pairingCodeHint: 'Utiliser le code d’appairage de 43 caractères affiché sur l’ordinateur.',
     invalidPairingCode: 'Saisir le code d’appairage de 43 caractères de la fenêtre d’appairage actuelle sur l’ordinateur.',
     appKeyNotCode: 'Il s’agit d’une clé de l’app Android. L’utiliser dans l’app ou copier le code d’appairage pour le navigateur depuis l’ordinateur.',
     pairFailed: 'Échec de l’appairage. Vérifier le code ou en générer un nouveau sur l’ordinateur.',
@@ -135,7 +135,7 @@ const COPY: Record<AuthPageLocale, AuthPageCopy> = {
   de: {
     lang: 'de-DE', pairTitle: 'DSH-Mobilzugriff koppeln', pairHeading: 'Dieses Gerät koppeln',
     pairingCode: 'Kopplungscode', deviceName: 'Gerätename', pair: 'Koppeln', pairing: 'Kopplung läuft…',
-    pairingCodeHint: 'Den auf dem Computer angezeigten 43-stelligen Kopplungscode verwenden. Schlüssel, die mit dsh1. oder dsh2. beginnen, sind für die Android-App bestimmt.',
+    pairingCodeHint: 'Den auf dem Computer angezeigten 43-stelligen Kopplungscode verwenden.',
     invalidPairingCode: 'Den 43-stelligen Kopplungscode aus dem aktuellen Kopplungsfenster auf dem Computer eingeben.',
     appKeyNotCode: 'Dies ist ein Schlüssel der Android-App. Diesen in der App verwenden oder den Kopplungscode für den Browser vom Computer kopieren.',
     pairFailed: 'Kopplung fehlgeschlagen. Prüfen Sie den Code oder erzeugen Sie auf dem Computer einen neuen.',
@@ -187,16 +187,14 @@ const PAIR_PAGE_STYLES = `:root{color-scheme:light dark;--bg:#eef1f8;--card:#fff
 *,*::before,*::after{box-sizing:border-box}
 body{margin:0;min-height:100vh;min-height:100dvh;display:flex;align-items:center;justify-content:center;background:var(--bg);color:var(--text);font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;-webkit-text-size-adjust:100%;padding:calc(20px + env(safe-area-inset-top)) 20px calc(20px + env(safe-area-inset-bottom))}
 main{width:100%;max-width:420px;background:var(--card);border:1px solid var(--line);border-radius:20px;padding:26px 22px 24px;box-shadow:0 16px 44px -26px #0e16303d}
-.mark{width:48px;height:48px;border-radius:15px;display:grid;place-items:center;background:linear-gradient(140deg,#5f7dff,#3b5bff);margin-bottom:16px}
-.mark svg{width:28px;height:28px;display:block}
-h1{margin:0 0 20px;font-size:22px;line-height:1.25;letter-spacing:-.01em}
+h1{margin:0 0 22px;font-size:22px;line-height:1.25;letter-spacing:-.01em}
 .field{margin-bottom:16px}
 label{display:block;font-size:13.5px;font-weight:600;margin-bottom:7px}
 input,select,textarea{width:100%;font:inherit;font-size:16px;padding:12px 13px;border-radius:12px;border:1px solid var(--line);background:transparent;color:inherit;appearance:none}
 input:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-color:var(--accent)}
 input[aria-invalid="true"],input:focus-visible[aria-invalid="true"]{border-color:var(--err)}
-@media (forced-colors:active){input:focus-visible{outline:2px solid Highlight}.mark{background:CanvasText}}
-#pair-token{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.01em}
+@media (forced-colors:active){input:focus-visible{outline:2px solid Highlight}}
+#pair-token{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.01em}input::placeholder{color:var(--muted);opacity:1}
 .hint{margin:7px 0 0;font-size:12.5px;color:var(--muted)}
 button{width:100%;font:inherit;font-size:16px;font-weight:600;min-height:48px;padding:12px;border:0;border-radius:12px;background:var(--accent);color:var(--on-accent);cursor:pointer;-webkit-tap-highlight-color:transparent}
 button:disabled{opacity:.55;cursor:default}
@@ -206,9 +204,28 @@ output[data-state="error"]{color:var(--err)}
 output[data-state="ok"]{color:var(--text)}
 @media (prefers-reduced-motion:no-preference){button{transition:opacity .15s ease}}`
 
+/**
+ * Escape a value for use inside a double-quoted attribute.
+ *
+ * The device description is a fixed vocabulary rather than free text, but it reaches HTML
+ * through a value the request supplied, so it is treated as untrusted regardless.
+ */
+function escapeAttribute(value: string): string {
+  return value
+    .replace(/&/gu, '&amp;')
+    .replace(/</gu, '&lt;')
+    .replace(/>/gu, '&gt;')
+    .replace(/"/gu, '&quot;')
+}
+
 /** Render the browser pairing form without reflecting request data into HTML. */
-export function renderPairPage(locale: AuthPageLocale): string {
+export function renderPairPage(locale: AuthPageLocale, client?: string): string {
   const copy = COPY[locale]
+  // The name is prefilled so the stored label is something the person recognised on the
+  // screen, not a default. It comes from the request's user-agent, already reduced to a
+  // fixed set of words by `describeClient`, and is escaped anyway because it lands in an
+  // attribute.
+  const presets = client === undefined || client === '' ? '' : ` value="${escapeAttribute(client)}"`
   return `<!doctype html>
 <html lang="${copy.lang}">
 <meta charset="utf-8">
@@ -217,17 +234,15 @@ export function renderPairPage(locale: AuthPageLocale): string {
 <title>${copy.pairTitle}</title>
 <style>${PAIR_PAGE_STYLES}</style>
 <main>
-  <div class="mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><circle cx="8.5" cy="12" r="3.5"/><circle cx="15.5" cy="12" r="3.5"/><path d="M12 12h.01"/></svg></div>
   <h1>${copy.pairHeading}</h1>
   <form id="pair-form">
     <div class="field">
       <label for="pair-token">${copy.pairingCode}</label>
-      <input id="pair-token" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" aria-describedby="pair-token-hint pair-status" required>
-      <p id="pair-token-hint" class="hint">${copy.pairingCodeHint}</p>
+      <input id="pair-token" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" aria-describedby="pair-status" placeholder="${escapeAttribute(copy.pairingCodeHint)}" required>
     </div>
     <div class="field">
       <label for="device-label">${copy.deviceName}</label>
-      <input id="device-label" maxlength="64" autocomplete="off">
+      <input id="device-label" maxlength="64" autocomplete="off"${presets}>
     </div>
     <button type="submit">${copy.pair}</button>
     <output id="pair-status" aria-live="polite"></output>

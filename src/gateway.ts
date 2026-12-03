@@ -2394,7 +2394,10 @@ export class MobileAccessGateway {
       const locale = resolveBrowserUiLocale(request.headers.cookie, typeof languageHeader === 'string' ? languageHeader : undefined)
       setSecurityHeaders(response, this.tlsEnabled)
       response.setHeader('Vary', 'Accept-Language, Cookie')
-      const body = target.decodedPathname.endsWith('.js') ? renderPairScript(locale) : renderPairPage(locale)
+      const userAgent = request.headers['user-agent']
+      const body = target.decodedPathname.endsWith('.js')
+        ? renderPairScript(locale)
+        : renderPairPage(locale, describeClient(userAgent))
       response.writeHead(200, {
         'Content-Type': target.decodedPathname.endsWith('.js') ? 'text/javascript; charset=utf-8' : 'text/html; charset=utf-8',
         'Content-Length': Buffer.byteLength(body),
