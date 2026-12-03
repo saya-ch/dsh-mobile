@@ -1699,10 +1699,15 @@ export class MobileAccessGateway {
       // error codes specific rather than generic.
       const explained = (message: string): Error => Object.assign(new Error(message, { cause: error }), { code })
       if (code === 'EADDRINUSE') {
+        // Naming the command keeps the reader from having to know it: this is the
+        // port a second DSH, or one that did not exit, is most likely holding.
+        const finder = process.platform === 'win32'
+          ? `netstat -ano | findstr :${String(this.config.listenPort)}`
+          : `lsof -nP -iTCP:${String(this.config.listenPort)} -sTCP:LISTEN`
         throw explained(
           `Another process is already listening on ${address}. `
-          + 'This is usually a second DSH instance, or a previous one that did not exit; '
-          + 'stop it, or set a different listenPort for DSH Mobile.',
+          + 'This is usually a second DSH instance, or a previous one that did not exit. '
+          + `Find it with \`${finder}\`, stop it, or set a different listenPort for DSH Mobile.`,
         )
       }
       if (code === 'EACCES') {

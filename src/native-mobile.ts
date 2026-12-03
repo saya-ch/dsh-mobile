@@ -147,9 +147,11 @@ export const NATIVE_MOBILE_STYLES = `
   html[data-dsh-mobile-language="es"] [data-dsh-mobile-header] [class*="_sessionLogButton"]::after { content:"Registro"; }
   html[data-dsh-mobile-language="fr"] [data-dsh-mobile-header] [class*="_sessionLogButton"]::after { content:"Journal"; }
   html[data-dsh-mobile-language="de"] [data-dsh-mobile-header] [class*="_sessionLogButton"]::after { content:"Protokoll"; }
-  [data-dsh-mobile-header] [class*="_tabs"] { box-sizing:border-box !important; width:max-content !important; max-width:calc(100% - 58px) !important; min-height:28px !important; height:28px !important; margin-top:0 !important; padding-left:6px !important; padding-right:6px !important; overflow-x:auto; scrollbar-width:none; }
-  [data-dsh-mobile-header] [class*="_tab"] { padding-bottom:5px !important; }
-  [data-dsh-mobile-header] [class*="_tabs"]::-webkit-scrollbar { display:none; }
+  /* Session tabs only: a stock page header reuses these class names, and matching
+     them there shrank the plugin manager's own tab strip (issue #495). */
+  [data-dsh-mobile-session-header] [class*="_tabs"] { box-sizing:border-box !important; width:max-content !important; max-width:calc(100% - 58px) !important; min-height:28px !important; height:28px !important; margin-top:0 !important; padding-left:6px !important; padding-right:6px !important; overflow-x:auto; scrollbar-width:none; }
+  [data-dsh-mobile-session-header] [class*="_tab"] { padding-bottom:5px !important; }
+  [data-dsh-mobile-session-header] [class*="_tabs"]::-webkit-scrollbar { display:none; }
   [data-dsh-mobile-sidebar] { position:fixed !important; z-index:240 !important; inset:0 auto 0 0 !important; width:0 !important; overflow:visible !important; }
   /* The width is not transitioned: animating it reflows the entire sidebar
      subtree — a virtualized session list plus workspace rows — on every frame,
@@ -1954,13 +1956,22 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
       if (nativeDrawer) center.removeAttribute('data-dsh-mobile-center')
       else center.dataset.dshMobileCenter = 'true'
       const header = center.querySelector<HTMLElement>('header') ?? undefined
-      if (nativeDrawer) header?.removeAttribute('data-dsh-mobile-header')
-      else header?.setAttribute('data-dsh-mobile-header', 'true')
+      const conversation = center.querySelector<HTMLElement>('[data-conversation-scroll]')
+      if (nativeDrawer) {
+        header?.removeAttribute('data-dsh-mobile-header')
+        header?.removeAttribute('data-dsh-mobile-session-header')
+      } else {
+        header?.setAttribute('data-dsh-mobile-header', 'true')
+        // The centre column also shows stock pages, whose headers reuse the same
+        // SegmentedTabs class names. Only the session header owns the session tabs,
+        // so only it may carry the rules that size them.
+        if (conversation === null) header?.removeAttribute('data-dsh-mobile-session-header')
+        else header?.setAttribute('data-dsh-mobile-session-header', 'true')
+      }
       syncPanHeader(nativeDrawer ? undefined : header)
       viewArea = firstByClassSuffix(center, '_viewArea')
       if (nativeDrawer) viewArea?.removeAttribute('data-dsh-mobile-view')
       else if (viewArea !== undefined) viewArea.dataset.dshMobileView = 'true'
-      const conversation = center.querySelector<HTMLElement>('[data-conversation-scroll]')
       // Resolved before the binder call: the history gate's session identity is
       // read from this pass's composer, not the media binding's later capture.
       const composerCard = center.querySelector<HTMLElement>('[data-composer-card]')

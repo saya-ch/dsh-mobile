@@ -822,7 +822,9 @@ body:has(.dshm-shell) :is(input,textarea,[contenteditable=true],[contenteditable
 .dshm-shell [data-question-key]>section>footer>:last-child button{width:100%;min-height:44px}
 .dshm-shell [data-plan-review-key]>section>div:last-child{display:grid!important;grid-template-columns:1fr;gap:8px!important;padding:8px 12px 10px!important}
 .dshm-shell [data-plan-review-key]>section>div:last-child>div:last-child{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr));width:100%;gap:8px!important}
-.dshm-shell [data-plan-review-key]>section>div:last-child>div:last-child>button:first-child{grid-column:1/-1}
+/* Span the row only when a primary action has alternates beside it; the host
+   renders two buttons, and spanning there left the second alone on its own line. */
+.dshm-shell [data-plan-review-key]>section>div:last-child>div:last-child>button:first-child:nth-last-child(n+3){grid-column:1/-1}
 .dshm-shell [data-plan-review-key]>section>div:last-child button{width:100%;min-height:44px}
 }
 /* Wide band: the shell carries the decision, so these rules follow the same
