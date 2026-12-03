@@ -103,10 +103,10 @@ try {
           .Rows_fixture_sessionRow:hover .Rows_fixture_rowActions{display:inline-flex}
           .Rows_fixture_sessionRow:hover .Rows_fixture_pinIndicator{display:none}
         </style></head><body>
-          <aside data-dsh-mobile-sidebar data-open="true"><div data-dsh-mobile-sidebar-root><div class="Rows_fixture_sessionRow" id="pinned-row">
+          <aside data-dsh-mobile-sidebar data-open="true"><div data-dsh-mobile-sidebar-root><div class="Rows_fixture_sessionRow" id="pinned-row" role="treeitem" aria-selected="false">
             <span>Pinned session</span><span id="pin-marker" class="Rows_fixture_pinIndicator" aria-label="Pinned">${icon}</span>
             <span class="Rows_fixture_rowActions"><button id="unpin" aria-label="Unpin session">${icon}</button></span>
-          </div><div class="Rows_fixture_sessionRow" id="unpinned-row"><span>Other session</span>
+          </div><div class="Rows_fixture_sessionRow" id="unpinned-row" role="treeitem" aria-selected="false"><span>Other session</span>
             <span class="Rows_fixture_rowActions"><button id="pin" aria-label="Pin session">${icon}</button></span>
           </div></div></aside>
           <div class="Rows_fixture_sessionRow"><span id="outside-marker" class="Rows_fixture_pinIndicator">${icon}</span></div>
