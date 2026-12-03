@@ -4,15 +4,6 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ## Unreleased
 
-### Windows client
-
-- **The icon names describe their colours.** The client called the same six icons `Dark` and `Mono`
-  where the App called them navy and grey, and its plain whale carried no colour where the App says
-  blue. The App's reading is the accurate one: `whale_dark` is rgb(27, 42, 74) — navy, not dark — and
-  `whale_mono` is rgb(60, 64, 67) — grey, not monochrome. All eight locales now name them the way the
-  App already did. Reported by @tonbiattack in
-  [discussion 474](https://github.com/saya-ch/dsh-mobile/discussions/474).
-
 ### Plugin
 
 - **A channel that cannot start now says why in the log.** The cpolar and cloudflared controllers
@@ -56,6 +47,13 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
   still fatal, so a genuine filesystem fault stays visible.
 
 ## Windows 0.1.5-alpha - 2026-12-02
+
+- **The icon names describe their colours.** The client called the same six icons `Dark` and `Mono`
+  where the App called them navy and grey, and its plain whale carried no colour where the App says
+  blue. The App's reading is the accurate one: `whale_dark` is rgb(27, 42, 74) — navy, not dark — and
+  `whale_mono` is rgb(60, 64, 67) — grey, not monochrome. All eight locales now name them the way the
+  App already did. Reported by @tonbiattack in
+  [discussion 474](https://github.com/saya-ch/dsh-mobile/discussions/474).
 
 
 ## Android 0.8.7 - 2026-12-02
