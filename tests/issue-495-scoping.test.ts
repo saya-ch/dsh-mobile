@@ -45,32 +45,32 @@ function headerDouble() {
 describe('header markers follow the page, not the mount', () => {
   it('drops the session marker when a stock page replaces the conversation', () => {
     const { attributes, element } = headerDouble()
-    applyHeaderMarkers(element, { nativeDrawer: false, hasTabStrip: true })
+    applyHeaderMarkers(element, { nativeDrawer: false, isConversationHeader: true })
     expect(attributes.get('data-dsh-mobile-session-header')).toBe('true')
 
     // Same element, next page: upstream renders no conversation tab strip there.
-    applyHeaderMarkers(element, { nativeDrawer: false, hasTabStrip: false })
+    applyHeaderMarkers(element, { nativeDrawer: false, isConversationHeader: false })
     expect(attributes.has('data-dsh-mobile-session-header')).toBe(false)
     // The plain marker stays: the page still has a header.
     expect(attributes.get('data-dsh-mobile-header')).toBe('true')
   })
 
-  it('keeps the session marker across a re-sync while the strip is there', () => {
+  it('keeps the session marker across a re-sync while it is still the conversation', () => {
     const { attributes, element } = headerDouble()
-    applyHeaderMarkers(element, { nativeDrawer: false, hasTabStrip: true })
-    applyHeaderMarkers(element, { nativeDrawer: false, hasTabStrip: true })
+    applyHeaderMarkers(element, { nativeDrawer: false, isConversationHeader: true })
+    applyHeaderMarkers(element, { nativeDrawer: false, isConversationHeader: true })
     expect(attributes.get('data-dsh-mobile-session-header')).toBe('true')
   })
 
   it('drops both markers when the native drawer takes over', () => {
     const { attributes, element } = headerDouble()
-    applyHeaderMarkers(element, { nativeDrawer: false, hasTabStrip: true })
-    applyHeaderMarkers(element, { nativeDrawer: true, hasTabStrip: false })
+    applyHeaderMarkers(element, { nativeDrawer: false, isConversationHeader: true })
+    applyHeaderMarkers(element, { nativeDrawer: true, isConversationHeader: false })
     expect(attributes.size).toBe(0)
   })
 
   it('tolerates a page with no header at all', () => {
-    expect(() => { applyHeaderMarkers(undefined, { nativeDrawer: false, hasTabStrip: true }) }).not.toThrow()
+    expect(() => { applyHeaderMarkers(undefined, { nativeDrawer: false, isConversationHeader: true }) }).not.toThrow()
   })
 })
 
@@ -93,6 +93,33 @@ describe('session tab rules stay on the session header', () => {
     // Size, padding and the hidden scrollbar moved together; a comment naming the old
     // selector is not a rule and does not satisfy this.
     expect(sessionTabRules.length).toBeGreaterThanOrEqual(3)
+  })
+})
+
+// Rules that only make sense inside the conversation header. The plain marker is the
+// shared centre column's, so any of these on it reaches whatever page is showing.
+const SESSION_ONLY = /_(?:titleRow|headerLeading|titleCluster|crumbs?|headerActions|headerUtilities)\b/u
+
+describe('session-only header rules stay off the plain marker', () => {
+  const parsed = parseRules(NATIVE_MOBILE_STYLES)
+
+  it('never scopes a session-only header rule to the plain marker', () => {
+    const leaked = parsed.filter(rule =>
+      rule.selector.includes('data-dsh-mobile-header') && SESSION_ONLY.test(rule.selector))
+    expect(leaked).toEqual([])
+  })
+
+  it('keeps every session-only header rule on the session marker', () => {
+    for (const name of ['_titleRow', '_titleCluster', '_crumbs', '_crumb', '_headerActions', '_headerUtilities']) {
+      expect(parsed.some(rule =>
+        rule.selector.includes('data-dsh-mobile-session-header') && rule.selector.includes(name))).toBe(true)
+    }
+  })
+
+  it('does not carry rules for controls upstream no longer renders', () => {
+    // The session-log button is gone from the upstream header, so its nine rules styled
+    // nothing; keeping them only hid that the adaptation had lapsed.
+    expect(parsed.filter(rule => rule.selector.includes('_sessionLogButton'))).toEqual([])
   })
 })
 

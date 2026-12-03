@@ -1760,16 +1760,18 @@ it('keeps plugin panel controls tappable on coarse pointers, with an opt-out', (
 })
 
 it('excludes plugin card open-buttons from the touch floor; their overlay owns the hit area', () => {
-  // DSH renders each plugin card's title as a `cardTitle cardOpen` button whose
-  // ::after overlay already covers the whole card, so the 44px floor only
-  // inflated the title box and pushed the description away from it.
-  // Fragment scope (DSH 0.2.x): `_cardOpen` exists only in the plugin-manager;
-  // `_cardTitle` also lands on plan-preview / onboarding `<span>`s and a
-  // plugin-inventory `<strong>`, which are not buttons, so the floor's
-  // `:is(button,[role="button"],select,input…)` never matched them anyway.
+  // DSH renders a plugin card's title as a button whose ::after overlay already
+  // covers the whole card, so the 44px floor only inflates the title box and pushes
+  // the description away from it. `cardOpen` is that button's identity: the plugin
+  // manager renders `cardTitle cardOpen`, but the marketplace card renders `cardOpen`
+  // alone, so requiring both classes exempted only half of them. `cardTitle` on its
+  // own lands on `<span>`s and a `<strong>`, which the floor never matched anyway.
   expect(MOBILE_LAYOUT_STYLES).toContain(
-    ':not([role="switch"],[role="checkbox"],[role="radio"],[role="slider"],button[class*="_cardTitle"][class*="_cardOpen"],[data-dsh-adapt="off"],[data-dsh-adapt="off"] *)'
+    ':not([role="switch"],[role="checkbox"],[role="radio"],[role="slider"],button[class*="_cardOpen"],[data-dsh-adapt="off"],[data-dsh-adapt="off"] *)'
   )
+  // The two-class spelling exempted only the plugin manager; the marketplace card
+  // renders `cardOpen` alone, so half of what this rule describes stayed inflated.
+  expect(MOBILE_LAYOUT_STYLES).not.toContain('button[class*="_cardTitle"][class*="_cardOpen"]')
 })
 
 it('drops the conversation rail inset from headers inside an open plugin panel', () => {

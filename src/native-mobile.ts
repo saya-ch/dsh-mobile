@@ -111,12 +111,15 @@ export const NATIVE_MOBILE_STYLES = `
   html.dsh-native-mobile-active [data-dsh-mobile-sidebar] [class*="_searchResultRow"][class*="_selected"] { background:transparent !important; outline:0 !important; box-shadow:none !important; }
   /* Sidebar row menus are hover-only on desktop. Touch has no hover, so keep
      the ellipsis action visible and give it a reliable hit target. */
-  html.dsh-native-mobile-active [data-dsh-mobile-sidebar] [class*="_rowActions"] { display:inline-flex !important; align-items:center !important; gap:8px !important; }
+  /* Every sidebar row (session, workspace, search result) is a treeitem and shares
+     these actions; the Cordis panel mounted in the sidebar footer is not, so the role
+     keeps its own row styling. Narrowing to one row type dropped the other two. */
+  html.dsh-native-mobile-active [data-dsh-mobile-sidebar] [role="treeitem"] [class*="_rowActions"] { display:inline-flex !important; align-items:center !important; gap:8px !important; }
   html.dsh-native-mobile-active [data-dsh-mobile-sidebar] [class*="_sessionRow"] [class*="_time"] { display:none !important; }
   /* The always-visible pin action already conveys pinned state. Desktop only
      hides this passive marker on hover; touch rows must hide it throughout. */
   html.dsh-native-mobile-active [data-dsh-mobile-sidebar] [class*="_sessionRow"] [class*="_pinIndicator"] { display:none !important; }
-  html.dsh-native-mobile-active [data-dsh-mobile-sidebar] [class*="_rowActions"] button { box-sizing:border-box !important; width:32px !important; min-width:32px !important; height:32px !important; min-height:32px !important; }
+  html.dsh-native-mobile-active [data-dsh-mobile-sidebar] [role="treeitem"] [class*="_rowActions"] button { box-sizing:border-box !important; width:32px !important; min-width:32px !important; height:32px !important; min-height:32px !important; }
   [data-dsh-mobile-frame] { grid-template-columns:0 minmax(0,1fr) 0 !important; width:100% !important; height:100dvh !important; overflow:hidden !important; }
   /* The stock frame owns layout, not a tap target. Restore only its content
      columns; the stock shell-overlay retains its own descendant hit policy. */
@@ -128,25 +131,13 @@ export const NATIVE_MOBILE_STYLES = `
   [data-dsh-mobile-center] { grid-column:2 !important; width:100vw !important; min-width:0 !important; }
   [data-dsh-mobile-center] > * { min-width:0 !important; }
   [data-dsh-mobile-header] { box-sizing:border-box !important; width:calc(100% - 16px) !important; margin:0 8px !important; min-width:0; padding-top:max(4px,env(safe-area-inset-top)) !important; padding-right:8px !important; padding-left:42px !important; }
-  [data-dsh-mobile-header] :is([class*="_titleRow"],[class*="_headerLeading"]) { touch-action:pan-y; }
-  [data-dsh-mobile-header] [class*="_titleRow"] { box-sizing:border-box !important; display:flex !important; align-items:center !important; min-width:0; min-height:32px !important; height:32px !important; gap:6px !important; padding:0 6px !important; }
-  [data-dsh-mobile-header] [class*="_titleCluster"] { min-width:0; }
-  [data-dsh-mobile-header] [class*="_crumbs"] { min-width:0; overflow:hidden; }
-  [data-dsh-mobile-header] [class*="_crumb"] { max-width:46vw; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  /* Nested header actions (including the Jobs menu) must paint outside the row. */
-  [data-dsh-mobile-header] [class*="_headerActions"] { flex:none; min-width:max-content; overflow:visible; }
-  [data-dsh-mobile-header] [class*="_headerUtilities"] { gap:2px !important; }
-  [data-dsh-mobile-header] [class*="_sessionLogButton"] { width:40px; min-width:40px; padding:0 !important; overflow:hidden; color:transparent; font-size:0 !important; }
-  [data-dsh-mobile-header] [class*="_sessionLogButton"] > * { display:none !important; }
-  [data-dsh-mobile-header] [class*="_sessionLogButton"]::after { color:var(--dsw-alias-label-primary, #171a21); content:"Log"; font-size:11px; font-weight:600; }
-  html[data-dsh-mobile-language="zh"] [data-dsh-mobile-header] [class*="_sessionLogButton"]::after { content:"日志"; }
-  html[data-dsh-mobile-language="ja"] [data-dsh-mobile-header] [class*="_sessionLogButton"]::after { content:"ログ"; }
-  html[data-dsh-mobile-language="ko"] [data-dsh-mobile-header] [class*="_sessionLogButton"]::after { content:"로그"; }
-  /* Same caption seat for the remaining locales the marker can carry: each
-     word follows DSH's own session-log term for that language. */
-  html[data-dsh-mobile-language="es"] [data-dsh-mobile-header] [class*="_sessionLogButton"]::after { content:"Registro"; }
-  html[data-dsh-mobile-language="fr"] [data-dsh-mobile-header] [class*="_sessionLogButton"]::after { content:"Journal"; }
-  html[data-dsh-mobile-language="de"] [data-dsh-mobile-header] [class*="_sessionLogButton"]::after { content:"Protokoll"; }
+  [data-dsh-mobile-session-header] :is([class*="_titleRow"],[class*="_headerLeading"]) { touch-action:pan-y; }
+  [data-dsh-mobile-session-header] [class*="_titleRow"] { box-sizing:border-box !important; display:flex !important; align-items:center !important; min-width:0; min-height:32px !important; height:32px !important; gap:6px !important; padding:0 6px !important; }
+  [data-dsh-mobile-session-header] [class*="_titleCluster"] { min-width:0; }
+  [data-dsh-mobile-session-header] [class*="_crumbs"] { min-width:0; overflow:hidden; }
+  [data-dsh-mobile-session-header] [class*="_crumb"] { max-width:46vw; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  [data-dsh-mobile-session-header] [class*="_headerActions"] { flex:none; min-width:max-content; }
+  [data-dsh-mobile-session-header] [class*="_headerUtilities"] { gap:2px !important; }
   /* Session tabs only: a stock page header reuses these class names, and matching
      them there shrank the plugin manager's own tab strip (issue #495). */
   [data-dsh-mobile-session-header] [class*="_tabs"] { box-sizing:border-box !important; width:max-content !important; max-width:calc(100% - 58px) !important; min-height:28px !important; height:28px !important; margin-top:0 !important; padding-left:6px !important; padding-right:6px !important; overflow-x:auto; scrollbar-width:none; }
@@ -425,7 +416,7 @@ export function mediaActionClassName(nativeItem: Pick<Element, 'className'> | un
  */
 export function applyHeaderMarkers(
   header: { setAttribute(name: string, value: string): void, removeAttribute(name: string): void } | undefined,
-  state: { readonly nativeDrawer: boolean, readonly hasTabStrip: boolean },
+  state: { readonly nativeDrawer: boolean, readonly isConversationHeader: boolean },
 ): void {
   if (header === undefined) return
   if (state.nativeDrawer) {
@@ -434,7 +425,7 @@ export function applyHeaderMarkers(
     return
   }
   header.setAttribute('data-dsh-mobile-header', 'true')
-  if (state.hasTabStrip) header.setAttribute('data-dsh-mobile-session-header', 'true')
+  if (state.isConversationHeader) header.setAttribute('data-dsh-mobile-session-header', 'true')
   else header.removeAttribute('data-dsh-mobile-session-header')
 }
 
@@ -1767,7 +1758,7 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
     if (!overlayQuery.matches) return
     if (!(event.target instanceof Element)) return
     if (event.target.closest('[data-dsh-mobile-header]') !== stripHeader) return
-    if (event.target.closest('[data-dsh-mobile-header] [class*="_titleRow"],[data-dsh-mobile-header] [class*="_headerLeading"]') === null) return
+    if (event.target.closest('[data-dsh-mobile-session-header] [class*="_titleRow"],[data-dsh-mobile-session-header] [class*="_headerLeading"]') === null) return
     if (stripRange() === 0) return
     const touch = event.touches[0]
     if (touch === undefined) return
@@ -1989,9 +1980,16 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
       // Both setting and clearing happen in one place: a page switch can reuse this
       // header element, and a stale marker would re-apply the session-tab rules to a
       // stock page.
+      // The conversation header renders `data-conversation-header-leading`
+      // unconditionally, so it answers "is this the conversation's header" for a blank
+      // session and for a profile with a single view too. The tab strip is only a
+      // fallback for a DSH that predates that marker; asking for the strip alone lost
+      // the header rules whenever there was nothing to switch between.
       applyHeaderMarkers(header, {
         nativeDrawer,
-        hasTabStrip: header !== undefined && header.querySelector('[data-conversation-tabs]') !== null,
+        isConversationHeader: header !== undefined
+          && (header.querySelector('[data-conversation-header-leading]') !== null
+            || header.querySelector('[data-conversation-tabs]') !== null),
       })
       syncPanHeader(nativeDrawer ? undefined : header)
       viewArea = firstByClassSuffix(center, '_viewArea')

@@ -149,7 +149,13 @@ describe('native mobile presentation', () => {
   it('hides the passive pinned marker while keeping mobile sidebar actions visible', () => {
     const [, overlay] = NATIVE_MOBILE_STYLES.split(`@media ${NATIVE_MOBILE_OVERLAY_QUERY}`)
     expect(overlay).toContain('html.dsh-native-mobile-active [data-dsh-mobile-sidebar] [class*="_sessionRow"] [class*="_pinIndicator"] { display:none !important; }')
-    expect(overlay).toContain('[class*="_rowActions"] { display:inline-flex !important;')
+    // Anchored on the row role: every sidebar row is a treeitem and shares these
+    // actions, while the Cordis panel mounted in the sidebar footer is not. The
+    // substring alone would also pass for a single row type, which dropped the
+    // workspace and search-result rows (issue #495 sweep).
+    expect(overlay).toContain('[role="treeitem"] [class*="_rowActions"] { display:inline-flex !important;')
+    expect(overlay).toContain('[role="treeitem"] [class*="_rowActions"] button {')
+    expect(overlay).not.toContain('[data-dsh-mobile-sidebar] [class*="_rowActions"] {')
   })
 
   it('uses a minimum editable font on narrow and wide native surfaces', () => {
@@ -406,10 +412,9 @@ describe('native mobile presentation', () => {
     expect(NATIVE_MOBILE_STYLES).toContain('[data-dsh-mobile-settings="true"] { flex-direction:column')
   })
 
-  it('uses the DSH semantic text token for the compact log action in both themes', () => {
-    expect(NATIVE_MOBILE_STYLES).toContain('[class*="_sessionLogButton"]::after { color:var(--dsw-alias-label-primary, #171a21)')
-    expect(NATIVE_MOBILE_STYLES).not.toContain('color:var(--dsw-text, #171a21)')
-  })
+  // The compact log action is gone: upstream 0.2.x renders no `sessionLogButton`
+  // anywhere (the only `LogButton` matches are `dialogButton`), so the nine rules that
+  // styled it — including this token — had no target and were retired with it.
 
   it('preflights the official document DnD contract and drops only when it reports copy', () => {
     const file = new File(['image'], 'image.png', { type: 'image/png' })
@@ -607,7 +612,9 @@ describe('native mobile presentation', () => {
     expect(root.dataset.dshMobileLanguage).toBe('zh')
     restore()
     expect(root.dataset.dshMobileLanguage).toBeUndefined()
-    expect(NATIVE_MOBILE_STYLES).toContain('html[data-dsh-mobile-language="zh"]')
+    // The marker itself is covered above. It no longer selects anything: its only CSS
+    // consumer was the generated session-log caption, and upstream stopped rendering
+    // that button, so the rules were retired with it.
     expect(NATIVE_MOBILE_STYLES).not.toContain('html:lang(zh)')
   })
 
@@ -1148,10 +1155,16 @@ describe('header strip pan', () => {
   })
 
   it('keeps touch-action scoped to the actual phone header and leaves menus unclipped', () => {
-    expect(NATIVE_MOBILE_STYLES).toContain('[data-dsh-mobile-header] :is([class*="_titleRow"],[class*="_headerLeading"]) { touch-action:pan-y; }')
+    // These classes only exist in the conversation header, and the plain header
+    // marker is the shared centre column's, so they hang off the session marker
+    // instead (issue #495).
+    expect(NATIVE_MOBILE_STYLES).toContain('[data-dsh-mobile-session-header] :is([class*="_titleRow"],[class*="_headerLeading"]) { touch-action:pan-y; }')
     expect(NATIVE_MOBILE_STYLES).not.toContain('.dshm-shell header { touch-action: pan-y; }')
     expect(NATIVE_MOBILE_STYLES).toContain('.dsh-native-mobile-backdrop,.dsh-mobile-branch-toast,.dsh-mobile-media-toast { display:none; }')
-    expect(NATIVE_MOBILE_STYLES).toContain('[data-dsh-mobile-header] [class*="_headerActions"] { flex:none; min-width:max-content; overflow:visible; }')
+    expect(NATIVE_MOBILE_STYLES).toContain('[data-dsh-mobile-session-header] [class*="_headerActions"] { flex:none; min-width:max-content; }')
+    // No overflow declaration: `visible` is the initial value, and the Jobs menu is a
+    // body portal, so the rule never had anything to do.
+    expect(NATIVE_MOBILE_STYLES).not.toContain('[class*="_headerActions"] { flex:none; min-width:max-content; overflow:visible; }')
     expect(NATIVE_MOBILE_STYLES).not.toContain('[data-dsh-mobile-header] [class*="_headerActions"] { max-width:42vw; }')
     const source = installNativeMobileSurface.toString()
     expect(source).toContain('document.addEventListener("touchmove", onStripTouchMove')
