@@ -1,0 +1,131 @@
+/**
+ * Render the two defects #495 reported, with the real class names, in a real browser.
+ *
+ * The bundles inline the stylesheets as template literals whose `${…}` placeholders are
+ * evaluated at runtime, so the extractor substitutes the same constants. Reading the
+ * literal text and hoping is what made the first run report a failure that was an
+ * artefact of this script, not of the code.
+ */
+import { readFileSync } from 'node:fs'
+import { chromium } from 'playwright'
+
+const SUBSTITUTIONS = {
+  NATIVE_MOBILE_OVERLAY_QUERY: '(max-width:768px)',
+  WIDE_LAYOUT_ATTRIBUTE: 'data-dshm-wide',
+  COMPOSER_CARD_SELECTOR: '[data-composer-card]',
+  FOLDED_RAIL_OFFSET_QUERY: '(min-width:769px)',
+  STATISTICS_DOCK_SELECTOR: '[data-composer-dock]',
+  MOBILE_STATS_COLLAPSED_ATTRIBUTE: 'data-dsh-mobile-stats-collapsed',
+}
+
+function extractStylesheet(file, name) {
+  const bundle = readFileSync(new URL(file, import.meta.url), 'utf8')
+  const marker = `const ${name} = \``
+  const start = bundle.indexOf(marker)
+  if (start < 0) throw new Error(`${name} not found in ${file}`)
+  let index = start + marker.length
+  let value = ''
+  while (index < bundle.length) {
+    const character = bundle[index]
+    if (character === '\\') { value += bundle[index + 1] ?? ''; index += 2; continue }
+    if (character === '`') break
+    value += character
+    index += 1
+  }
+  return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (whole, key) => {
+    const replacement = SUBSTITUTIONS[key]
+    if (replacement === undefined) throw new Error(`no substitution for \${${key}}`)
+    return replacement
+  })
+}
+
+const nativeStyles = extractStylesheet('../lib/client.js', 'NATIVE_MOBILE_STYLES')
+const layoutStyles = extractStylesheet('../lib/mobile-layout.js', 'MOBILE_LAYOUT_STYLES')
+
+// The real CSS-Modules class names this install produces.
+const TABS = '_tabs_1lga9_1'
+const TAB = '_tab_1lga9_1'
+const TITLE_ROW = '_titleRow_an3wzG_1'
+
+const results = []
+const record = (name, pass, detail) => {
+  results.push({ name, pass })
+  console.log(`${pass ? 'PASS' : 'FAIL'}  ${name}`)
+  console.log(`      ${detail}`)
+}
+
+const browser = await chromium.launch()
+const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true })
+const page = await context.newPage()
+
+/** A header shaped like the session header or like a stock panel's, marked accordingly. */
+async function headerTabs({ sessionMarker }) {
+  const marker = sessionMarker ? ' data-dsh-mobile-session-header="true"' : ' data-dsh-mobile-header="true"'
+  await page.setContent(`<!doctype html><html><head></head><body>
+    <div class="dshm-shell" style="width:390px">
+      <header${marker}>
+        <div class="${TITLE_ROW}">Title</div>
+        <div class="${TABS}" id="tabs"><div class="${TAB}">已安装</div><div class="${TAB}">插件市场</div></div>
+      </header>
+    </div></body></html>`)
+  await page.addStyleTag({ content: nativeStyles })
+  return page.evaluate(tabClass => {
+    const tabs = document.querySelector(`[class*="${tabClass.slice(0, 5)}"]`)
+    const style = getComputedStyle(tabs)
+    return { height: style.height, maxWidth: style.maxWidth }
+  }, TABS)
+}
+
+// --- Defect 1: a stock page's tab pill must keep its own size ---
+const stock = await headerTabs({ sessionMarker: false })
+record(
+  'a stock page header keeps its own tab size',
+  stock.height !== '28px',
+  `plugin-manager-shaped header with only the plain marker: height=${stock.height} (the bug compressed it to 28px)`,
+)
+
+const session = await headerTabs({ sessionMarker: true })
+record(
+  'the session header still gets the compact tab rules',
+  session.height === '28px',
+  `session header: height=${session.height}, maxWidth=${session.maxWidth} (the 28px rule must still apply here)`,
+)
+
+// --- Defect 2: the two plan-approval buttons share a row ---
+await page.setContent(`<!doctype html><html><head></head><body>
+  <div class="dshm-shell" style="width:390px">
+    <section data-plan-review-key="k1">
+      <div class="frame">
+        <div class="strip">Plan</div>
+        <div class="summary">Plan text</div>
+        <div class="footer">
+          <div class="feedback"></div>
+          <div class="actions"><button id="a">要求修改</button><button id="b">同意执行</button></div>
+        </div>
+      </div>
+    </section>
+  </div></body></html>`)
+await page.addStyleTag({ content: layoutStyles })
+const buttons = await page.evaluate(() => {
+  const read = id => {
+    const box = document.querySelector(`#${id}`).getBoundingClientRect()
+    return { top: Math.round(box.top), width: Math.round(box.width) }
+  }
+  return { a: read('a'), b: read('b') }
+})
+record(
+  'the two plan-approval buttons share a row',
+  buttons.a.top === buttons.b.top,
+  `要求修改 top=${buttons.a.top} width=${buttons.a.width}; 同意执行 top=${buttons.b.top} width=${buttons.b.width}`,
+)
+record(
+  'neither button spans the whole row',
+  buttons.a.width < 300 && buttons.b.width < 300,
+  `widths ${buttons.a.width} / ${buttons.b.width} of a 390px viewport`,
+)
+
+await browser.close()
+
+const failed = results.filter(entry => !entry.pass)
+console.log(`\n${results.length - failed.length}/${results.length} passed`)
+process.exit(failed.length === 0 ? 0 : 1)

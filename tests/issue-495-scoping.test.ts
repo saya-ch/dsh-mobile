@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import { describe, expect, it } from 'vitest'
 import { applyHeaderMarkers, isConversationHeaderNode, NATIVE_MOBILE_STYLES } from '../src/native-mobile.js'
 import { MOBILE_LAYOUT_STYLES } from '../src/mobile-layout.js'
@@ -211,6 +212,23 @@ describe('session-only header rules stay off the plain marker', () => {
     // The session-log button is gone from the upstream header, so its nine rules styled
     // nothing; keeping them only hid that the adaptation had lapsed.
     expect(parsed.filter(rule => rule.selector.includes('_sessionLogButton'))).toEqual([])
+  })
+})
+
+describe('the rendered shapes are measured, not just the selectors', () => {
+  it('keeps a browser smoke for the two defects', async () => {
+    // Selector assertions cannot see a computed height or two buttons sharing a row.
+    // The smoke renders both shapes with the real CSS-Modules names and measures them;
+    // without it, every check in this file could pass while the pill stayed 28px.
+    const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')) as {
+      scripts?: Record<string, string>
+    }
+    expect(pkg.scripts?.['smoke:render-scope']).toBe('node ./scripts/smoke-mobile-render-scope.mjs')
+    const smoke = await readFile(new URL('../scripts/smoke-mobile-render-scope.mjs', import.meta.url), 'utf8')
+    // It must measure the two reported symptoms, not merely load a page.
+    expect(smoke).toContain('getComputedStyle')
+    expect(smoke).toContain('getBoundingClientRect')
+    expect(smoke).toContain('data-dsh-mobile-session-header')
   })
 })
 

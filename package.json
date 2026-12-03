@@ -136,6 +136,7 @@
     "smoke:dsh-boot": "node ./scripts/smoke-dsh-mobile-boot.mjs",
     "smoke:dsh-preview": "node ./scripts/smoke-dsh-mobile-boot.mjs --file-preview",
     "smoke:push-contract": "node ./scripts/smoke-mobile-push-contract.mjs",
+    "smoke:render-scope": "node ./scripts/smoke-mobile-render-scope.mjs",
     "smoke:web-push": "node ./scripts/smoke-mobile-push.mjs",
     "smoke:transport-recovery": "node ./scripts/smoke-mobile-transport-recovery.mjs",
     "smoke:prompt-failure": "node ./scripts/smoke-prompt-failure.mjs",
