@@ -52,6 +52,52 @@ describe('device and Session state', () => {
     await access.close()
   })
 
+  it('names an unnamed device after what it is, so rows can be told apart', async () => {
+    // The phone's pairing screen asks for the pairing code and nothing else, so a name is
+    // almost never supplied. Without a fallback that carries the description, every row
+    // read "Mobile device" and revoking one meant guessing.
+    const store = new MemoryDeviceStore()
+    const access = controller(store, () => 20_000)
+    await access.initialize()
+    const first = await access.openPairing()
+    await access.pair('192.168.1.10', first.token, undefined, 'iPhone · Safari')
+    const second = await access.openPairing()
+    await access.pair('192.168.1.11', second.token, undefined, 'Android · Chrome')
+
+    const devices = await access.authorizedDevices()
+    const summaries = await access.listDevices()
+    expect(summaries.map(summary => summary.label)).toEqual(['iPhone · Safari', 'Android · Chrome'])
+    expect(summaries.map(summary => summary.client)).toEqual(['iPhone · Safari', 'Android · Chrome'])
+    expect(new Set(summaries.map(summary => summary.id)).size).toBe(2)
+    expect(devices).toHaveLength(2)
+    await access.close()
+  })
+
+  it('keeps a name the phone actually supplied', async () => {
+    const store = new MemoryDeviceStore()
+    const access = controller(store, () => 21_000)
+    await access.initialize()
+    const opened = await access.openPairing()
+    await access.pair('source', opened.token, 'Alice phone', 'iPhone · Safari')
+    const summaries = await access.listDevices()
+    expect(summaries[0]?.label).toBe('Alice phone')
+    // The description is still recorded, so the row can show both.
+    expect(summaries[0]?.client).toBe('iPhone · Safari')
+    await access.close()
+  })
+
+  it('falls back to the id when there is neither a name nor a description', async () => {
+    const store = new MemoryDeviceStore()
+    const access = controller(store, () => 22_000)
+    await access.initialize()
+    const opened = await access.openPairing()
+    const paired = await access.pair('source', opened.token)
+    const summaries = await access.listDevices()
+    expect(summaries[0]?.label).toBe(`Mobile device ${paired.deviceId.slice(0, 8)}`)
+    expect(summaries[0]?.client).toBeUndefined()
+    await access.close()
+  })
+
   it('persists only a device digest and consumes pairing exactly once', async () => {
     let current = 1_000_000
     const store = new MemoryDeviceStore()

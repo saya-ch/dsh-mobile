@@ -2775,12 +2775,26 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     for (const device of devices) {
       const row = element('div', 'dsh-mobile-control__device')
       const label = element('span', 'dsh-mobile-control__device-label')
-      label.textContent = typeof device.label === 'string' ? device.label : t('device')
-      const meta = element('span', 'dsh-mobile-control__device-meta'); meta.textContent = t('expires', { time: formatTime(device.expiresAt) })
+      const deviceId = typeof device.id === 'string' ? device.id : ''
+      const name = typeof device.label === 'string' ? device.label : t('device')
+      // The device description is what a person recognises. It is usually already the
+      // label, since a phone sends no name and the pairing falls back to it, so it is only
+      // appended when the label says something else.
+      const described = typeof device.client === 'string' && device.client !== name
+        ? `${name} · ${device.client}`
+        : name
+      label.textContent = described
+      const meta = element('span', 'dsh-mobile-control__device-meta')
+      // The short id stays visible: it is the only thing that separates two rows for
+      // devices paired before the description was recorded.
+      const short = deviceId === '' ? '' : `#${deviceId.slice(0, 8)}`
+      const paired = typeof device.createdAt === 'number' ? t('pairedAt', { time: formatTime(device.createdAt) }) : ''
+      meta.textContent = [short, paired, t('expires', { time: formatTime(device.expiresAt) })]
+        .filter(part => part !== '')
+        .join(' · ')
       const revoke = element('button', 'dsh-mobile-control__device-revoke'); revoke.type = 'button'; revoke.textContent = t('revoke')
-      const id = typeof device.id === 'string' ? device.id : ''
       revoke.addEventListener('click', () => {
-        void controlRequestJson('/api/mobile-access/lan/devices/revoke', { method: 'POST', body: JSON.stringify({ deviceId: id }) })
+        void controlRequestJson('/api/mobile-access/lan/devices/revoke', { method: 'POST', body: JSON.stringify({ deviceId: deviceId }) })
           .then(loadDevices, error => { status.textContent = t('requestFailed', { error: String(error) }) })
       })
       row.append(label, meta, revoke)
@@ -4508,7 +4522,11 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     }
     for (const device of devices) {
       const row = element('div', 'dsh-mobile-control__device')
-      const label = element('span', 'dsh-mobile-control__device-label'); label.textContent = typeof device.label === 'string' ? device.label : t('device')
+      const label = element('span', 'dsh-mobile-control__device-label')
+      const deviceName = typeof device.label === 'string' ? device.label : t('device')
+      label.textContent = typeof device.client === 'string' && device.client !== deviceName
+        ? `${deviceName} · ${device.client}`
+        : deviceName
       const meta = element('span', 'dsh-mobile-control__device-meta'); meta.textContent = t('expires', { time: formatTime(device.expiresAt) })
       const revoke = element('button', 'dsh-mobile-control__device-revoke'); revoke.type = 'button'; revoke.textContent = t('revoke')
       const id = typeof device.id === 'string' ? device.id : ''

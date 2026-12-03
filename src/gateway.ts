@@ -17,6 +17,7 @@ import {
 } from 'node:http'
 import { createServer as createHttpsServer, type Server as HttpsServer, type ServerOptions } from 'node:https'
 import { connect, type AddressInfo, type Socket } from 'node:net'
+import { describeClient } from './client-platform.js'
 import { isIP } from './ip.js'
 import { TASK_ANNOUNCEMENT_LIMITS } from './task-events.js'
 import { Transform, type TransformCallback } from 'node:stream'

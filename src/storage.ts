@@ -15,6 +15,13 @@ export interface StoredDevice {
   readonly nativeInstanceId?: string
   /** Legacy tombstone accepted on load; AccessController removes it during initialization. */
   readonly revokedAt?: number
+  /**
+   * What the device is, from its user-agent at pairing time (`iPhone · Safari`).
+   *
+   * Optional because records written before this existed have none, and because an absent
+   * or unparsable user-agent is not a reason to refuse a pairing.
+   */
+  readonly client?: string
 }
 
 /** Versioned device state. Raw device and Session credentials are never members. */
