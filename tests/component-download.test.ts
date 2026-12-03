@@ -37,6 +37,31 @@ afterEach(async () => {
 })
 
 describe('pinned component download', () => {
+  it('reports a caller cancellation under the name the caller gave it', async () => {
+    // A real server that accepts the connection and never answers, driven by a real abort with a
+    // reason. Stubbing fetch here would hide exactly the hop this test is about.
+    const holding = createServer(() => { /* deliberately never respond */ })
+    await new Promise<void>(resolve => { holding.listen(0, '127.0.0.1', resolve) })
+    try {
+      const address = holding.address()
+      if (address === null || typeof address === 'string') throw new Error('no port')
+      const controller = new AbortController()
+      const pending = downloadPinnedArtifact({
+        url: `http://127.0.0.1:${String(address.port)}/component`,
+        expectedBytes: 4,
+        errorPrefix: 'caddy',
+        signal: controller.signal,
+        idleTimeoutMs: 10_000,
+      })
+      setTimeout(() => { controller.abort(new Error('caddy_component_closed')) }, 40)
+      // The component's own code, not a generic AbortError: the catch around this has to be able
+      // to tell a shutdown from a deadline.
+      await expect(pending).rejects.toThrow('caddy_component_closed')
+    } finally {
+      await new Promise<void>(resolve => { holding.close(() => { resolve() }) })
+    }
+  })
+
   it('abandons a request that never answers, instead of waiting for the total budget', async () => {
     // A host that connects and then stays silent: without a deadline on the wait itself, the
     // only ending was the install budget, which is minutes away and reported as a timeout

@@ -112,9 +112,10 @@ describe('browser authentication page localization', () => {
     // Read the rule rather than one spelling of it: what matters is that every editable
     // control the sheet renders declares at least 16px, not how the stylesheet is written.
     expect(page).toMatch(/input,select,textarea\{[^}]*font-size:16px/u)
-    // The help text lives in the field now, so the description points only at the status.
-    expect(page).toContain('aria-describedby="pair-status"')
-    expect(page).not.toContain('pair-token-hint')
+    // The help text is in the field as placeholder and also still described by, because a
+    // placeholder disappears once the field has content and is not a reliable description.
+    expect(page).toContain('aria-describedby="pair-token-hint pair-status"')
+    expect(page).toContain('id="pair-token-hint"')
     expect(page).toContain('placeholder="Use the 43-character pairing code shown on the computer."')
     expect(page).toContain('43-character')
   })

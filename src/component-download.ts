@@ -110,7 +110,10 @@ async function attemptDownload(request: PinnedDownloadRequest, attempt: number):
   // has to tear the request down rather than cancel the reader. This controller
   // carries both the caller's cancellation and that deadline.
   const transfer = new AbortController()
-  const forwardAbort = (): void => { transfer.abort() }
+  // The caller's reason is the fact: a component closing under a download says
+  // `*_component_closed`, while a deadline says nothing. Dropping it here made the two
+  // indistinguishable to the catch that has to name the failure.
+  const forwardAbort = (): void => { transfer.abort(request.signal.reason) }
   request.signal.addEventListener('abort', forwardAbort)
   try {
     return await transferWithIdleDeadline(request, attempt, transfer)

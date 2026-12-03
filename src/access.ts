@@ -168,7 +168,9 @@ function normalizeLabel(value: string | undefined, id: string, client: string | 
   // The phone's pairing screen asks for the pairing code and nothing else, so a name is
   // almost never supplied. Its user-agent still says what the device is, which is what a
   // person can actually recognise; the id prefix is the last resort.
-  const fallback = client ?? `Mobile device ${id.slice(0, 8)}`
+  // The row already shows the short id, so repeating it in the name would read as two
+  // different identifiers for one device.
+  const fallback = client ?? 'Mobile device'
   const requested = value === undefined ? '' : value.normalize('NFC').trim()
   const label = (requested === '' ? fallback : requested).normalize('NFC').trim()
   if (label.length < 1 || label.length > 64 || /[\u0000-\u001f\u007f]/u.test(label)) {

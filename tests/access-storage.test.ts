@@ -86,15 +86,19 @@ describe('device and Session state', () => {
     await access.close()
   })
 
-  it('falls back to the id when there is neither a name nor a description', async () => {
+  it('keeps a plain fallback name when there is neither a name nor a description', async () => {
+    // The row renders the short id separately, so putting it in the name too showed the same
+    // identifier twice and read like two different ones.
     const store = new MemoryDeviceStore()
     const access = controller(store, () => 22_000)
     await access.initialize()
     const opened = await access.openPairing()
-    const paired = await access.pair('source', opened.token)
+    await access.pair('source', opened.token)
     const summaries = await access.listDevices()
-    expect(summaries[0]?.label).toBe(`Mobile device ${paired.deviceId.slice(0, 8)}`)
+    expect(summaries[0]?.label).toBe('Mobile device')
     expect(summaries[0]?.client).toBeUndefined()
+    // The id is still the thing that separates two such devices.
+    expect(summaries[0]?.id).toMatch(/^[0-9a-f]{32}$/u)
     await access.close()
   })
 

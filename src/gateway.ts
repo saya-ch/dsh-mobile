@@ -2079,7 +2079,14 @@ export class MobileAccessGateway {
     if (typeof body.token !== 'string' || (body.label !== undefined && typeof body.label !== 'string')) {
       throw new HttpError(400, 'bad_request')
     }
-    const result = await this.access.pair(request.socket.remoteAddress ?? 'unknown', body.token, body.label as string | undefined)
+    // A phone sends no name of its own, only this header, so the record would otherwise be
+    // nameless and indistinguishable from the next device.
+    const result = await this.access.pair(
+      request.socket.remoteAddress ?? 'unknown',
+      body.token,
+      body.label as string | undefined,
+      describeClient(request.headers['user-agent']),
+    )
     const now = Date.now()
     this.setSessionCookies(response, result, now)
     const sessionCookies = response.getHeader('Set-Cookie') as string[]
@@ -2152,6 +2159,7 @@ export class MobileAccessGateway {
       request.socket.remoteAddress ?? 'unknown',
       body.token,
       body.label as string | undefined,
+      describeClient(request.headers['user-agent']),
     )
     sendJson(response, 201, {
       instanceId: this.nativeResponseInstanceId(result),

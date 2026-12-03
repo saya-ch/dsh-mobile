@@ -2421,7 +2421,14 @@ describe('HTTP gateway', () => {
 
     const paired = await request(instance.address().port, '/mobile-access/auth/pair', {
       method: 'POST',
-      headers: { ...browserHeaders(instance), 'content-type': 'application/json' },
+      headers: {
+        ...browserHeaders(instance),
+        'content-type': 'application/json',
+        // A phone's browser names the platform and the browser; the name field is optional and
+        // almost never filled, so this header is what the device list has to work from.
+        'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15'
+          + ' (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+      },
       body: JSON.stringify({ token: pairing.token, label: 'Managed phone' }),
     })
     expect(paired.status).toBe(201)
@@ -2429,6 +2436,10 @@ describe('HTTP gateway', () => {
     const listed = await request(adminPort, '/api/mobile-access/devices', { headers: { host } })
     expect(listed.status).toBe(200)
     expect(listed.body).toContain('Managed phone')
+    // The description is recorded even when a name was supplied, so the row can show both.
+    const listedBody = JSON.parse(listed.body) as { devices: { label: string, client?: string }[] }
+    expect(listedBody.devices.find(device => device.label === 'Managed phone')?.client)
+      .toBe('iPhone · Safari')
     expect(listed.body).not.toContain('tokenDigest')
     expect(listed.body).not.toContain(pairing.token)
 

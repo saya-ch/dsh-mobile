@@ -90,6 +90,39 @@ export function statsToggleAvailable(dedicatedPage: boolean, enabled: boolean): 
   return dedicatedPage && enabled
 }
 
+/**
+ * Apply the setting to what the page installs, and clear what it must not keep.
+ *
+ * The dock-hiding effect is part of the feature, not of the page: it writes the marker that
+ * hides the dock, so installing it while the setting is off hides the dock while the only
+ * control that restores it is absent. Any marker a previous session left behind is cleared for
+ * the same reason.
+ *
+ * @param state - the page kind and whether the setting is on.
+ * @param install - what to install when the feature is on; each returns its own cleanup.
+ * @param clearMarker - removes the marker that hides the dock.
+ * @returns a cleanup for whatever was installed; a no-op when the feature is off.
+ */
+export function syncStatsFeature(
+  state: { readonly dedicatedPage: boolean, readonly enabled: boolean },
+  install: {
+    readonly disclosure: () => () => void
+    readonly button: () => () => void
+  },
+  clearMarker: () => void,
+): () => void {
+  if (!statsToggleAvailable(state.dedicatedPage, state.enabled)) {
+    clearMarker()
+    return () => undefined
+  }
+  const removeDisclosure = install.disclosure()
+  const removeButton = install.button()
+  return () => {
+    removeButton()
+    removeDisclosure()
+  }
+}
+
 /** Test seam for the in-memory fallback. */
 export function resetStatsToggleEnabled(): void {
   unpersistedEnabled = undefined

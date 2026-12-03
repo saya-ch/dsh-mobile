@@ -18,9 +18,9 @@ import { installVoiceSession } from './voice-session.js'
 import { installDraftTransfer } from './draft-transfer.js'
 import { installMobileFontPreference, MobileFontSizeRow } from './mobile-font.js'
 import { COMPOSER_COLLAPSE_SETTINGS_ORDER, ComposerCollapseSettings } from './composer-collapse-settings.js'
-import { installMobileStatsDisclosure, MobileStatsToggle } from './mobile-stats-disclosure.js'
+import { installMobileStatsDisclosure, MobileStatsToggle, MOBILE_STATS_COLLAPSED_ATTRIBUTE } from './mobile-stats-disclosure.js'
 import { STATS_TOGGLE_SETTINGS_ORDER, StatsToggleSettings } from './stats-toggle-settings.js'
-import { readStatsToggleEnabled, statsToggleAvailable, subscribeStatsToggleEnabled } from './stats-toggle.js'
+import { readStatsToggleEnabled, statsToggleAvailable, subscribeStatsToggleEnabled, syncStatsFeature } from './stats-toggle.js'
 import { MobileDisplayScaleRow } from './mobile-display-scale.js'
 import { MobileNativeSettingsActionController, type MobileNativeSettingsAction } from './mobile-native-settings-action.js'
 import { CLIENT_MODULE_STYLES, ClientModuleSettingsRow, closeClientModuleDialog, disposeClientModuleDialogs } from './client-module-ui.js'
@@ -6415,24 +6415,40 @@ export function apply(ctx: ClientContext): void {
       const localFont = installMobileFontPreference()
       const dedicatedStats = window.__DSH_MOBILE_FRONTEND__ === 'dedicated'
         && document.querySelector('meta[name="dsh-mobile-gateway"][content="authenticated"]') !== null
-      const removeStatsPreference = dedicatedStats ? installMobileStatsDisclosure(document) : () => undefined
-      // Opt-in. The button hides the dock, which one reader may want and every other
-      // reader did not ask for, so nothing is registered until the setting is on: a
-      // dedicated page looks exactly as it did before for anyone who leaves it off.
+      // Opt-in, and the whole feature is opt-in — not just its button. The disclosure effect
+      // is what writes the marker that hides the dock, so leaving it installed with the setting
+      // off would hide the dock while the only control that restores it is gone.
       const removeStatsToggle = ((): (() => void) => {
         if (!dedicatedStats) return () => undefined
         let removeButton = (): void => undefined
+        let removePreference = (): void => undefined
+        let removeInstalled = (): void => undefined
         const sync = (enabled: boolean): void => {
           removeButton()
+          removePreference()
+          removeInstalled()
           removeButton = () => undefined
-          if (!statsToggleAvailable(dedicatedStats, enabled)) return
-          removeButton = ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
-            name: 'conversation.input.right', id: 'dsh-mobile-stats-toggle', order: 90,
-          }, () => createElement(MobileStatsToggle, { locale: selectedMobileControlLocale() })))
+          removePreference = () => undefined
+          removeInstalled = syncStatsFeature(
+            { dedicatedPage: dedicatedStats, enabled },
+            {
+              disclosure: () => {
+                removePreference = installMobileStatsDisclosure(document)
+                return () => { removePreference() }
+              },
+              button: () => {
+                removeButton = ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
+                  name: 'conversation.input.right', id: 'dsh-mobile-stats-toggle', order: 90,
+                }, () => createElement(MobileStatsToggle, { locale: selectedMobileControlLocale() })))
+                return () => { removeButton() }
+              },
+            },
+            () => { document.documentElement.removeAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE) },
+          )
         }
         sync(readStatsToggleEnabled())
         const unsubscribe = subscribeStatsToggleEnabled(sync)
-        return () => { unsubscribe(); removeButton() }
+        return () => { unsubscribe(); removeButton(); removePreference() }
       })()
       const removeSettingsAction = ctx.slots.inject('settings.general.item', () => {
         const removeFontSize = ctx.slots.register({
@@ -6503,7 +6519,7 @@ export function apply(ctx: ClientContext): void {
         // (smoke:voice-session asserts a cancelled call must not).
         const removal = removeDirectoryPicker()
         try {
-          disposeClientModuleDialogs(); removeModuleSettings(); removeStatsToggle(); removeStatsPreference(); removeSettingsAction(); removeCustom(); removeSurface(); viewerFiber?.dispose(); removeVoiceSession(); removeDraftTransfer(); localFont.dispose(); style.remove()
+          disposeClientModuleDialogs(); removeModuleSettings(); removeStatsToggle(); removeSettingsAction(); removeCustom(); removeSurface(); viewerFiber?.dispose(); removeVoiceSession(); removeDraftTransfer(); localFont.dispose(); style.remove()
         } finally { await removal }
       }
     }

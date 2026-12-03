@@ -1,11 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import {
-  readStatsToggleEnabled,
+import { readStatsToggleEnabled,
   resetStatsToggleEnabled,
   STATS_TOGGLE_STORAGE_KEY,
   subscribeStatsToggleEnabled,
-  writeStatsToggleEnabled,
-} from '../src/stats-toggle.js'
+  syncStatsFeature,
+  writeStatsToggleEnabled } from '../src/stats-toggle.js'
 
 function memStorage(seed: Record<string, string> = {}) {
   const map = new Map(Object.entries(seed))
@@ -121,5 +120,44 @@ describe('statistics dock button preference', () => {
     globalThis.dispatchEvent(new FakeStorageEvent('storage', { key: 'something-else' }))
     unsubscribe()
     expect(seen).toEqual([true])
+  })
+})
+
+describe('what the statistics-dock setting installs', () => {
+  const recorder = () => {
+    const calls: string[] = []
+    const install = {
+      disclosure: () => { calls.push('disclosure'); return () => { calls.push('remove-disclosure') } },
+      button: () => { calls.push('button'); return () => { calls.push('remove-button') } },
+    }
+    return { calls, install, clearMarker: () => { calls.push('clear-marker') } }
+  }
+
+  it('installs nothing and clears the marker when the setting is off', () => {
+    // The effect is what hides the dock. Leaving it installed while the button is gone hides
+    // the dock with no way back, which is what this asserts against.
+    const { calls, install, clearMarker } = recorder()
+    const cleanup = syncStatsFeature({ dedicatedPage: true, enabled: false }, install, clearMarker)
+    expect(calls).toEqual(['clear-marker'])
+    // A previous session's marker would hide the dock on its own.
+    expect(calls).toContain('clear-marker')
+    cleanup()
+    expect(calls).toEqual(['clear-marker'])
+  })
+
+  it('installs both the effect and the button when the setting is on', () => {
+    const { calls, install, clearMarker } = recorder()
+    const cleanup = syncStatsFeature({ dedicatedPage: true, enabled: true }, install, clearMarker)
+    expect(calls).toEqual(['disclosure', 'button'])
+    cleanup()
+    expect(calls).toEqual(['disclosure', 'button', 'remove-button', 'remove-disclosure'])
+  })
+
+  it('does nothing at all on a page that has no dock', () => {
+    const { calls, install, clearMarker } = recorder()
+    const cleanup = syncStatsFeature({ dedicatedPage: false, enabled: true }, install, clearMarker)
+    expect(calls).toEqual(['clear-marker'])
+    cleanup()
+    expect(calls).toEqual(['clear-marker'])
   })
 })

@@ -196,6 +196,7 @@ input[aria-invalid="true"],input:focus-visible[aria-invalid="true"]{border-color
 @media (forced-colors:active){input:focus-visible{outline:2px solid Highlight}}
 #pair-token{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.01em}input::placeholder{color:var(--muted);opacity:1}
 .hint{margin:7px 0 0;font-size:12.5px;color:var(--muted)}
+.visually-hidden{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
 button{width:100%;font:inherit;font-size:16px;font-weight:600;min-height:48px;padding:12px;border:0;border-radius:12px;background:var(--accent);color:var(--on-accent);cursor:pointer;-webkit-tap-highlight-color:transparent}
 button:disabled{opacity:.55;cursor:default}
 output{display:block;margin-top:14px;font-size:14px;line-height:1.45;min-height:1.2em;color:var(--muted)}
@@ -238,7 +239,8 @@ export function renderPairPage(locale: AuthPageLocale, client?: string): string 
   <form id="pair-form">
     <div class="field">
       <label for="pair-token">${copy.pairingCode}</label>
-      <input id="pair-token" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" aria-describedby="pair-status" placeholder="${escapeAttribute(copy.pairingCodeHint)}" required>
+      <input id="pair-token" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" aria-describedby="pair-token-hint pair-status" placeholder="${escapeAttribute(copy.pairingCodeHint)}" required>
+      <p id="pair-token-hint" class="hint visually-hidden">${copy.pairingCodeHint}</p>
     </div>
     <div class="field">
       <label for="device-label">${copy.deviceName}</label>

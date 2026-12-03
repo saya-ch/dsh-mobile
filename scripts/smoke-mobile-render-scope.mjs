@@ -1,6 +1,10 @@
 /**
  * Render the two defects #495 reported, with the real class names, in a real browser.
  *
+ * Manual check, listed in CONTRIBUTING's browser table: it needs Playwright and the built
+ * bundles, and no CI lane runs it. Selector assertions in the test suite cannot see a computed
+ * height or whether two buttons share a row, which is the whole reason this exists.
+ *
  * The bundles inline the stylesheets as template literals whose `${…}` placeholders are
  * evaluated at runtime, so the extractor substitutes the same constants. Reading the
  * literal text and hoping is what made the first run report a failure that was an
@@ -92,18 +96,21 @@ record(
 )
 
 // --- Defect 2: the two plan-approval buttons share a row ---
+// The rules anchor on `[data-plan-review-key]>section`, so the key belongs on the wrapper and
+// the section has to be its child. A key on the section itself matches nothing and measured
+// nothing.
 await page.setContent(`<!doctype html><html><head></head><body>
   <div class="dshm-shell" style="width:390px">
-    <section data-plan-review-key="k1">
-      <div class="frame">
+    <div data-plan-review-key="k1">
+      <section>
         <div class="strip">Plan</div>
         <div class="summary">Plan text</div>
         <div class="footer">
           <div class="feedback"></div>
           <div class="actions"><button id="a">要求修改</button><button id="b">同意执行</button></div>
         </div>
-      </div>
-    </section>
+      </section>
+    </div>
   </div></body></html>`)
 await page.addStyleTag({ content: layoutStyles })
 const buttons = await page.evaluate(() => {
@@ -111,17 +118,22 @@ const buttons = await page.evaluate(() => {
     const box = document.querySelector(`#${id}`).getBoundingClientRect()
     return { top: Math.round(box.top), width: Math.round(box.width) }
   }
-  return { a: read('a'), b: read('b') }
+  const footer = document.querySelector('.footer').getBoundingClientRect()
+  return { a: read('a'), b: read('b'), footer: Math.round(footer.width) }
 })
 record(
   'the two plan-approval buttons share a row',
   buttons.a.top === buttons.b.top,
   `要求修改 top=${buttons.a.top} width=${buttons.a.width}; 同意执行 top=${buttons.b.top} width=${buttons.b.width}`,
 )
+// Equal halves, without hard-coding the sheet's spacing: a button that spans the row still
+// shares a top with its neighbour, so width is what catches the defect this guards.
+const widest = Math.max(buttons.a.width, buttons.b.width)
 record(
-  'neither button spans the whole row',
-  buttons.a.width < 300 && buttons.b.width < 300,
-  `widths ${buttons.a.width} / ${buttons.b.width} of a 390px viewport`,
+  'each button takes about half the footer and neither owns the row',
+  Math.abs(buttons.a.width - buttons.b.width) <= 2 && widest <= buttons.footer * 0.6,
+  `widths ${buttons.a.width} / ${buttons.b.width} in a ${buttons.footer}px footer`
+    + ` (${Math.round((widest / buttons.footer) * 100)}% each)`,
 )
 
 await browser.close()

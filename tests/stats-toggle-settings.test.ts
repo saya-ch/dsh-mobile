@@ -37,8 +37,11 @@ describe('statistics dock settings row', () => {
     expect(wiring).toContain('unpersistedEnabled ?? false')
   })
 
-  it('registers the button only while the gate allows it', () => {
-    expect(client).toContain('statsToggleAvailable(dedicatedStats, enabled)')
+  it('routes the gate through the shared decision instead of installing on its own', () => {
+    // What the gate installs and what it must clear is covered by behaviour tests against
+    // `syncStatsFeature`; here the page only has to go through it rather than deciding alone.
+    expect(client).toContain('syncStatsFeature(')
+    expect(client).toContain('dedicatedPage: dedicatedStats')
   })
 
   it('registers the settings row only on a dedicated page', () => {
