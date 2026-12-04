@@ -29,7 +29,49 @@ describe('authenticated mobile push browser HTTP adapter', () => {
     const config = { available: true, installationId: 'install /?', ownerGeneration: 0, registrationGeneration: 0, status: 'disabled', preferences }
     const { api, request } = adapter(vi.fn(async () => response(config)))
     await expect(api.getConfig('install /?')).resolves.toEqual(config)
-    expect(request).toHaveBeenCalledExactlyOnceWith('/mobile-access/push/config?installationId=install%20%2F%3F', { method: 'GET', signal: undefined })
+    expect(request).toHaveBeenCalledExactlyOnceWith('/mobile-access/push/config?installationId=install%20%2F%3F',
+      expect.objectContaining({ method: 'GET', signal: expect.any(AbortSignal) }))
+  })
+
+  it('times out a request that never settles, so the caller can leave its pending state', async () => {
+    vi.useFakeTimers()
+    try {
+      // A transport that honours the signal and one that ignores it both have to end; the timer aborts
+      // the signal, and the request is expected to reject on it.
+      const request = vi.fn((_path: string, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })))
+      }))
+      const { api } = adapter(request)
+      const pending = api.getConfig(enrollment.installationId)
+      const settled = expect(pending).rejects.toMatchObject({ code: 'request_timeout' })
+      await vi.advanceTimersByTimeAsync(15_000)
+      await settled
+      // The timer must not outlive the request.
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not shorten the delivery a Test request actually waits for', async () => {
+    vi.useFakeTimers()
+    try {
+      const request = vi.fn((_path: string, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })))
+      }))
+      const { api } = adapter(request)
+      const pending = api.sendTest({ installationId: enrollment.installationId,
+        ownerGeneration: enrollment.ownerGeneration, registrationGeneration: enrollment.registrationGeneration })
+      void pending.catch(() => undefined)
+      // The Host answers a Test only after a real attempt (10s x 3 plus backoff), so a 15s bound there
+      // would report a notification that arrived as a failure.
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(request).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(100_000)
+      await expect(pending).rejects.toMatchObject({ code: 'request_timeout' })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('sends each mutation once with its frozen route and payload', async () => {

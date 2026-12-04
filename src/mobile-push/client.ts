@@ -66,7 +66,11 @@ function errorCode(error: unknown): unknown {
   return error && typeof error === 'object' && 'code' in error ? error.code : undefined
 }
 function safeError(error: unknown): string {
-  return errorCode(error) === 'stale_generation' ? 'push.error.stale' : 'push.error.generic'
+  const code = errorCode(error)
+  // A timeout left the Host's answer unknown rather than absent, so the row must invite a re-read
+  // instead of reporting a plain transport failure.
+  return code === 'stale_generation' ? 'push.error.stale'
+    : code === 'request_timeout' ? 'push.error.timeout' : 'push.error.generic'
 }
 function sameKey(subscription: BrowserPushSubscription, key: Uint8Array): boolean {
   const raw = subscription.options.applicationServerKey
@@ -259,7 +263,8 @@ function createWorkerPushController(api: MobilePushApiAdapter, environment: Mobi
         const code = errorCode(error)
         if (code === 'push_provider_unsupported') rejectedEndpoint = requestedEndpoint
         await reconcile(token, { error: code === 'push_provider_unsupported' ? 'push.error.unsupportedProvider'
-          : code === 'stale_generation' ? undefined : 'push.error.generic' })
+          : code === 'stale_generation' ? undefined
+          : code === 'request_timeout' ? 'push.error.timeout' : 'push.error.generic' })
       } finally { finish(token) }
     },
     async disable() {
