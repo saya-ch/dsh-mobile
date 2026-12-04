@@ -366,18 +366,32 @@ try {
   await state(phone, false, 'restore after close retry')
   const supportsNativeStatisticsMode = await phone.evaluate(() => window.__dshStatsFixture.setStatisticsMode('compact'))
   if (requirePinnedTooltip) assert(supportsNativeStatisticsMode, 'This lane requires the native statistics mode and pinned Tooltip coverage')
-  const staticReading = phone.locator('[data-composer-stat="usage"] > span').first()
+  // Compact mode does not guarantee a `usage` pill: UsagePill returns null without token usage,
+  // and in compact mode also without a cache-hit percentage. Pinning is a property of the
+  // Tooltip, not of one statistic, so take whichever pill this session rendered.
+  const staticReading = phone.locator('[data-composer-stat] > span').first()
   if (supportsNativeStatisticsMode) {
     await staticReading.waitFor({ state: 'attached', timeout: CLIENT_TIMEOUT_MS })
     // Force only this real PlainPill's text to clip; the upstream Tooltip owns
     // both pinning and dismissal. No fabricated portal is inserted.
-    const clipping = await phone.addStyleTag({ content: '[data-composer-stat="usage"] > span {max-width:32px!important;overflow:hidden!important}[data-composer-stat="usage"] > span > span {max-width:4px!important;overflow:hidden!important;white-space:nowrap!important}' })
+    // Mark the chosen pill rather than naming `usage`, so the clipping follows whatever rendered.
+    const clipping = await phone.evaluate(() => {
+      const pill = document.querySelector('[data-composer-stat]')
+      if (pill === null) return null
+      pill.setAttribute('data-smoke-clip', '')
+      const style = document.createElement('style')
+      style.textContent = '[data-smoke-clip] > span {max-width:32px!important;overflow:hidden!important}'
+        + '[data-smoke-clip] > span > span {max-width:4px!important;overflow:hidden!important;white-space:nowrap!important}'
+      document.head.append(style)
+      return true
+    })
+    assert(clipping === true, 'the statistics pill to clip was not found')
     await staticReading.click()
     // Pinning is newer DSH behaviour: older runtimes still expose the reading
     // and the configuration form but never create a pinned portal. Probe for
     // the witnessed capability instead of assuming it from the form alone.
     const pinsTooltip = await phone.waitForFunction(
-      () => document.querySelector('[data-composer-stat="usage"] > span[aria-describedby]') !== null,
+      () => document.querySelector('[data-smoke-clip] [aria-describedby]') !== null,
       undefined, { polling: 100, timeout: 5000 },
     ).then(() => true, error => {
       if (error?.name === 'TimeoutError') return false
@@ -398,12 +412,13 @@ try {
       await toggle(peer).click()
       await phone.waitForFunction(name => document.documentElement.getAttribute(name) === 'false', attribute, { polling: 100, timeout: CLIENT_TIMEOUT_MS })
       await staticReading.click()
-      await phone.waitForFunction(() => document.querySelector('[data-composer-stat="usage"] > span[aria-describedby]') !== null)
+      await phone.waitForFunction(() => document.querySelector('[data-smoke-clip] [aria-describedby]') !== null)
       assert.equal(await staticReading.getAttribute('aria-describedby'), pinnedId, 'the original static Tooltip could not reopen')
       await staticReading.click()
       await clipping.evaluate(node => node.remove())
       await phone.evaluate(() => window.__dshStatsFixture.setStatisticsMode('detailed'))
-      await phone.locator('[data-composer-stat="usage"] > button').waitFor({ state: 'attached', timeout: CLIENT_TIMEOUT_MS })
+      // Any dialog-style pill will do; which statistics render depends on the session's data.
+      await phone.locator('[data-composer-stat] > button').first().waitFor({ state: 'attached', timeout: CLIENT_TIMEOUT_MS })
       console.log('PASS: real static statistics Tooltip closes across pages and reopens through its original anchor.')
     } else {
       // Leave the older runtime as it was, then continue with the dialog,
@@ -413,7 +428,7 @@ try {
       await phone.mouse.move(1, 1)
       await frames(phone)
       await phone.evaluate(() => window.__dshStatsFixture.setStatisticsMode('detailed'))
-      await phone.locator('[data-composer-stat="usage"]').waitFor({ state: 'attached', timeout: CLIENT_TIMEOUT_MS })
+      await phone.locator('[data-composer-stat]').first().waitFor({ state: 'attached', timeout: CLIENT_TIMEOUT_MS })
       console.log('This DSH runtime does not pin statistics Tooltips; pinned-portal coverage is skipped and dialog portal coverage still runs.')
     }
   } else {
