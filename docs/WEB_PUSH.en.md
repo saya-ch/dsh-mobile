@@ -28,6 +28,8 @@ A publicly trusted private HTTPS hostname is architecturally eligible. The phone
 
 The browser installation ID only distinguishes containers; it is not a credential. Another browser/profile or origin has separate consent. The host derives ownership from the authenticated paired device, not an ID supplied by the page.
 
+An unsupported browser still sees this row, but it carries an explanation instead of a switch: Chromium-family browsers expose no page-level push capability, their standard path is a Service Worker, and this plugin offers no such fallback, so there is no control there to turn on.
+
 ### If the Home Screen app shows a pairing form
 
 Safari and the installed app may have separate login state. This recovery is for a **Pairing code** form, not the ordinary reconnect page that renews an existing pairing; it is also independent of whether you enable push.
@@ -109,7 +111,7 @@ The sender accepts only validated Apple HTTPS push endpoints, rejects redirects 
 
 | State/problem | Next step |
 | --- | --- |
-| No row / unavailable | Check required page-level capability, trusted HTTPS, authenticated dedicated browser context and DSH public services. There is no worker or old-iOS fallback. |
+| Unavailable explanation shown | This browser exposes no page-level push capability; Chromium's path is a Service Worker and this plugin offers no such fallback. Check required page-level capability, trusted HTTPS, authenticated dedicated browser context and DSH public services. There is no worker or old-iOS fallback. |
 | Install guidance | Launch the Home Screen icon rather than an ordinary browser tab. |
 | Permission denied | Change the site's notification permission in system/browser settings, return to the app and make a new explicit Enable action. No prompt is forced. |
 | It says granted but the Home Screen app stays silent | iOS records notification permission at site level; a re-added Home Screen app can inherit `granted` without receiving an independent authorization. The settings row shows this site-level state. If Disable/Enable still produces no delivery, remove the Home Screen app, clear the site's data, then add and authorize it again; do not guess or silently recreate the current app's subscription. |
