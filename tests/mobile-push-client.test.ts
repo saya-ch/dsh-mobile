@@ -1305,9 +1305,10 @@ describe('worker category switches during a pending write', () => {
 
   it('keeps the category container, labels and switches mounted while a preference write is pending', async () => {
     const { device, enabled } = enabledDevice()
-    const saved = { ...preferences, plan: false }
+    // The Host keeps the category the page turned off, so the reconciled snapshot differs from the optimistic write.
+    const kept = { ...preferences }
     const write = deferred<void>()
-    const getConfig = vi.fn().mockResolvedValueOnce(enabled).mockResolvedValue({ ...enabled, preferences: saved })
+    const getConfig = vi.fn().mockResolvedValueOnce(enabled).mockResolvedValue({ ...enabled, preferences: kept })
     const updatePreferences = vi.fn(() => write.promise)
     const { controller } = setup({ ...device.environment, pushManager: undefined }, { getConfig, updatePreferences })
     controller.start()
@@ -1327,7 +1328,7 @@ describe('worker category switches during a pending write', () => {
     expect(during.switches).toHaveLength(6)
     expect(during.switches.map(node => node.props?.checked)).toEqual([true, false, true, true, true, true])
 
-    // The busy guard still rejects a second toggle while the write is pending.
+    // Behavioural pin: no second write while the first is pending (both the busy guard and the pending state reject it).
     ;(during.switches[2]?.props?.onChange as (next: boolean) => void)(false)
     await flush()
     expect(updatePreferences).toHaveBeenCalledTimes(1)
@@ -1336,8 +1337,9 @@ describe('worker category switches during a pending write', () => {
     await state(controller, 'enabled')
     const after = render(controller)
     expect(after.switches).toHaveLength(6)
-    expect(after.switches.map(node => node.props?.checked)).toEqual([true, false, true, true, true, true])
-    expect(controller.getSnapshot()).toMatchObject({ state: 'enabled', preferences: saved })
+    expect(after.switches.map(node => node.props?.checked)).toEqual([true, true, true, true, true, true])
+    expect(controller.getSnapshot()).toMatchObject({ state: 'enabled', preferences: kept })
+    expect(controller.getSnapshot().preferencesPending).toBeUndefined()
     controller.stop()
   })
 
