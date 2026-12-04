@@ -1,5 +1,6 @@
 import { viewerMenu, type ViewerServices } from './mobile-viewer-file-menu.js'
 import { bindViewerNativeHandoff, type ViewerNativeBridge } from './mobile-viewer-native-share.js'
+import { bindViewerNativeSave, type ViewerNativeSaveBridge } from './mobile-viewer-native-save.js'
 /**
  * Viewport below which the injected chrome becomes an overlay drawer: the
  * sidebar slides in as a sheet, the right panel as a drawer, and the scrim dims
@@ -1586,13 +1587,20 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
     () => window.__DSH_MOBILE_NATIVE__ as ViewerNativeBridge | undefined,
     window,
   )
+  // Saving is negotiated separately from sharing: an older App never advertises `files.save`, so
+  // its menu keeps copy/share and never shows a row that could only answer `unsupported`.
+  const nativeSave = bindViewerNativeSave(
+    () => window.__DSH_MOBILE_NATIVE__ as ViewerNativeSaveBridge | undefined,
+    window,
+  )
   const menu = viewerMenu(() => backServices.getViewerServices?.(), {
     copy: label('Copia percorso', 'Copy Path', '复制路径', 'パスをコピー', '경로 복사', 'Copiar ruta', 'Copier le chemin', 'Pfad kopieren'), share: label('Condividi file…', 'Share File…', '分享文件…', 'ファイルを共有…', '파일 공유…', 'Compartir archivo…', 'Partager le fichier…', 'Datei teilen…'),
+    save: label('Salva in…', 'Save to…', '保存到…', '保存先を選択…', '저장 위치 선택…', 'Guardar en…', 'Enregistrer dans…', 'Speichern unter…'),
     ready: label('Pronto: tocca per condividere', 'Ready to share — tap to share', '文件已就绪，轻点分享', '準備完了：タップして共有', '준비됨: 탭하여 공유', 'Listo para compartir: toca para compartir', 'Prêt à partager — appuyez pour partager', 'Bereit zum Teilen – zum Teilen tippen'),
     reading: label('Preparazione del file…', 'Preparing file…', '正在准备文件…', 'ファイルを準備しています…', '파일을 준비하는 중…', 'Preparando el archivo…', 'Préparation du fichier…', 'Datei wird vorbereitet…'), sharing: label('Condivisione…', 'Sharing…', '正在分享…', '共有しています…', '공유하는 중…', 'Compartiendo…', 'Partage…', 'Wird geteilt…'),
     failed: label('Impossibile condividere il file.', 'Could not share this file.', '无法分享此文件。', 'このファイルを共有できませんでした。', '이 파일을 공유할 수 없습니다.', 'No se pudo compartir este archivo.', 'Impossible de partager ce fichier.', 'Diese Datei konnte nicht geteilt werden.'),
     size: label('Dimensione sconosciuta o superiore a 8 MiB.', 'Size unknown or larger than 8 MiB.', '文件大小未知或超过 8 MiB。', 'サイズが不明か、8 MiB を超えています。', '크기를 알 수 없거나 8 MiB를 초과합니다.', 'Tamaño desconocido o superior a 8 MiB.', 'Taille inconnue ou supérieure à 8 MiB.', 'Größe unbekannt oder größer als 8 MiB.'),
-  }, nativeHandoff)
+  }, nativeHandoff, nativeSave)
   const disposePathCopy = installMobilePathCopy({
     openMenu: menu.open,
     document,
@@ -2229,7 +2237,7 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
     disposed = true
     stopStockBack()
     sidebarScrollMemory.dispose()
-    menu.dispose(); nativeHandoff.dispose(); disposePathCopy()
+    menu.dispose(); nativeHandoff.dispose(); nativeSave.dispose(); disposePathCopy()
     disposeTaskWatcher()
     mediaRequestGeneration += 1
     mediaPickerAbortController.abort()

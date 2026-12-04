@@ -1,5 +1,6 @@
 import { browserHandoff, parseViewerAddress, readViewerFile, type ShareStage, type ViewerStat } from './mobile-viewer-file-share.js'
 import type { ViewerNativeSendResult } from './mobile-viewer-native-share.js'
+import type { ViewerNativeSaveResult } from './mobile-viewer-native-save.js'
 
 interface Source<T> { getSnapshot(): T; subscribe(fn: () => void): () => void }
 interface Target { navigationRevision?: number; occurrence?: { signal: AbortSignal; navigation: Source<{ address: string; revision: number }> } }
@@ -8,12 +9,20 @@ export interface ViewerServices {
   remote: { workspaceFiles: { stat(session: string, path: string, signal: AbortSignal): Promise<{ ok: boolean; value?: ViewerStat }> } }
   connection: { state: Source<string | undefined> }
 }
-export interface ViewerMenuLabels { copy: string; share: string; ready: string; reading: string; sharing: string; failed: string; size: string }
+/** Menu row labels. `save` stays optional so a caller that predates the save channel keeps its
+ * two-row menu; the row is only added when the App advertises `files.save` and a label exists. */
+export interface ViewerMenuLabels { copy: string; share: string; save?: string; ready: string; reading: string; sharing: string; failed: string; size: string }
 
 /** Optional negotiated native bridge handoff; replaces Web Share inside the App WebView. */
 export interface ViewerNativeHandoff {
   enabled(): boolean
   send(file: File, current: () => boolean, signal: AbortSignal): Promise<ViewerNativeSendResult>
+}
+
+/** Optional negotiated native save channel; an App without `files.save` leaves it disabled. */
+export interface ViewerNativeSave {
+  enabled(): boolean
+  save(file: File, current: () => boolean, signal: AbortSignal): Promise<ViewerNativeSaveResult>
 }
 
 type Viewport = Pick<DOMRectReadOnly, 'left' | 'top' | 'width' | 'height'>
@@ -58,7 +67,7 @@ function positionMenu(dialog: HTMLDialogElement, owner: Element) {
 }
 
 /** Install nothing in the header. The existing delegated handler asks this menu to take ownership. */
-export function viewerMenu(getServices: () => ViewerServices | undefined, labels: ViewerMenuLabels, native?: ViewerNativeHandoff) {
+export function viewerMenu(getServices: () => ViewerServices | undefined, labels: ViewerMenuLabels, native?: ViewerNativeHandoff, save?: ViewerNativeSave) {
   let retire: (() => void) | undefined
   function browserCanShareFiles(): boolean {
     try { return navigator.canShare({ files: [new File([], 'test.txt', { type: 'text/plain' })] }) } catch { return false }
@@ -89,6 +98,10 @@ export function viewerMenu(getServices: () => ViewerServices | undefined, labels
       dialog.className = 'dsh-mobile-viewer-file-menu'; dialog.setAttribute('aria-label', owner.getAttribute('title') || file.path)
       const button = (text: string) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = text; choices.append(b); return b }
       const cp = button(labels.copy), share = button(labels.share)
+      // The save row exists only for an App that advertises `files.save`: an older listing keeps
+      // copy/share instead of a control whose only possible answer is `unsupported`.
+      const saveLabel = labels.save
+      const saveRow = save !== undefined && saveLabel !== undefined && save.enabled() === true ? button(saveLabel) : undefined
       status.setAttribute('role', 'status'); choices.append(status); dialog.append(choices)
       const lifetime = new AbortController(), { signal } = lifetime
       const readFile = (s: AbortSignal) => readViewerFile(file, s, async (address, abort) => {
@@ -96,8 +109,11 @@ export function viewerMenu(getServices: () => ViewerServices | undefined, labels
         if (!result.ok || !result.value || !current()) throw Error('read')
         return result.value
       }, window.fetch.bind(window))
+      // One transfer owns both rows until it settles, so a second gesture cannot start another.
       const show = (stage: ShareStage) => {
-        share.disabled = stage === 'reading' || stage === 'sharing'; share.textContent = stage === 'ready' ? labels.ready : labels.share
+        const busy = stage === 'reading' || stage === 'sharing'
+        share.disabled = busy; if (saveRow !== undefined) saveRow.disabled = busy
+        share.textContent = stage === 'ready' ? labels.ready : labels.share
         status.textContent = labels[stage]; if (stage === 'ready') share.focus()
       }
       let nativeBusy = false
@@ -132,6 +148,24 @@ export function viewerMenu(getServices: () => ViewerServices | undefined, labels
           if (current()) show('failed')
         } finally { nativeBusy = false }
       }
+      // Same shape as nativeChoose: read the original bytes once, then let the App ask for a
+      // destination through the system save dialog instead of opening a share sheet.
+      async function nativeSaveChoose(adapter: ViewerNativeSave) {
+        if (nativeBusy) return
+        nativeBusy = true
+        try {
+          show('reading')
+          const prepared = await readFile(signal)
+          if (!current()) { close(); return }
+          show('sharing')
+          const result = await adapter.save(prepared, current, signal)
+          if (!current()) { close(); return }
+          if (result === 'saved' || result === 'cancelled' || result === 'stale' || result === 'unsupported') close()
+          else show(result === 'too-large' ? 'size' : 'failed')
+        } catch {
+          if (current()) show('failed')
+        } finally { nativeBusy = false }
+      }
       // Reflow shares the staleness check; a current file only moves the open dialog.
       let frame = 0
       const run = () => {
@@ -153,6 +187,12 @@ export function viewerMenu(getServices: () => ViewerServices | undefined, labels
         if (records.some(record => record.target !== dialog || record.attributeName !== 'style')) schedule()
       }); observer.observe(document.body, { subtree:true, childList:true, attributes:true, attributeFilter:['hidden','aria-hidden','class','style'] })
       cp.onclick = () => { if (current()) copy(); close() }; share.onclick = () => { if (!current()) { close(); return } if (viaNative) void nativeChoose(); else void hand.choose() }
+      if (saveRow !== undefined) saveRow.onclick = () => {
+        const adapter = save
+        // A late capability probe can leave the row hidden; tapping a stale one closes like `unsupported`.
+        if (!current() || adapter === undefined || !adapter.enabled()) { close(); return }
+        void nativeSaveChoose(adapter)
+      }
       dialog.oncancel = e => { e.preventDefault(); close() }; dialog.onclick = e => { if (e.target === dialog) close() }
       const back = (e: Event) => { e.preventDefault(); e.stopImmediatePropagation(); close() }; window.addEventListener('dsh-mobile:native-back', back, { capture:true, signal })
       retire = close; document.body.append(dialog)

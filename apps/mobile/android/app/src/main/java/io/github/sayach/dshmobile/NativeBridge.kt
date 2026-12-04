@@ -16,6 +16,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 import android.webkit.WebView
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.FileProvider
@@ -28,6 +29,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.util.Base64
 import java.util.concurrent.ExecutorService
@@ -74,6 +76,17 @@ internal class NativeBridge(
         val deadlineMillis: Long,
     )
 
+    /**
+     * One staged save whose `ACTION_CREATE_DOCUMENT` chooser is open. `requestId` is null once the
+     * save was recovered after Activity recreation: the JavaScript caller is gone, so the write
+     * completes without a reply instead of failing.
+     */
+    private data class SaveInFlight(
+        val requestId: String?,
+        val transfer: ViewerShareStore.Transfer?,
+        val pending: ViewerSaveStore.Pending,
+    )
+
     private data class TimedOutOperation(
         val pending: Pending?,
         val cameraFile: File?,
@@ -118,6 +131,16 @@ internal class NativeBridge(
         { System.currentTimeMillis() },
     )
     private val viewerTransfers = HashMap<String, ViewerShareStore.Transfer>()
+    // Saving reuses the viewer-share transfer rules under its own staging root: the two channels
+    // never share a directory, a quota ledger or a sweep.
+    private val viewerSaveStore = ViewerSaveStore(
+        File(activity.filesDir, SAVE_STAGING_DIRECTORY),
+        { SystemClock.elapsedRealtime() },
+        { System.currentTimeMillis() },
+        { java.util.UUID.randomUUID().toString() },
+    )
+    private val viewerSaveTransfers = HashMap<String, ViewerShareStore.Transfer>()
+    private var saveInFlight: SaveInFlight? = null
     @Volatile private var installed = false
     private val available: Boolean get() = installed && activeOwner()
     @Volatile private var documentGeneration = 0
@@ -127,6 +150,9 @@ internal class NativeBridge(
 
     init {
         restoreState(restoredState)
+        // The destination picker outlives this Activity. Its staged bytes are named by an on-disk
+        // record, so the recreated bridge can still write the document the user picks.
+        viewerSaveStore.restored()?.let { saveInFlight = SaveInFlight(null, null, it) }
         val activeCameraFile = cameraOutputFile ?: processingTarget?.cameraFile ?: restoredOperation?.cameraFile
         ioExecutor.execute {
             val now = System.currentTimeMillis()
@@ -215,6 +241,7 @@ internal class NativeBridge(
         documentGeneration += 1
         keyboardSubscriber = null
         cancelIncompleteViewerTransfers()
+        cancelIncompleteSaveTransfers()
         if (!GatewayUrlPolicy.isSameOrigin(origin, url)) return
     }
 
@@ -324,6 +351,9 @@ internal class NativeBridge(
         // therefore config disposal must never let this old Activity reclaim deletion.
         preservingForConfiguration = changingConfigurations
         cancelIncompleteViewerTransfers()
+        // A recreated Activity inherits the open destination picker; a final disposal owns the
+        // staged bytes, because no result can consume them any more.
+        if (changingConfigurations) cancelIncompleteSaveTransfers() else discardAllSaveTransfers()
         runCatching {
             if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
                 WebViewCompat.removeWebMessageListener(webView, JS_OBJECT_NAME)
@@ -376,6 +406,12 @@ internal class NativeBridge(
     /** Forward Activity Result callbacks for bridge-owned system pickers. */
     fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
         if (!isBridgeRequestCode(requestCode)) return false
+        // The save destination is resolved from the staged bytes, never from this Activity's page:
+        // after a recreation the result still writes the document the user picked.
+        if (requestCode == SAVE_REQUEST) {
+            if (!preservingForConfiguration) completeSave(resultCode, data?.data)
+            return true
+        }
         val pickerResultUri = data?.data.takeIf { requestCode == FILE_REQUEST }
         if (preservingForConfiguration) {
             revokePickerGrant(pickerResultUri)
@@ -508,6 +544,10 @@ internal class NativeBridge(
                 "files.share.append" -> activity.runOnUiThread { appendViewerShare(requestId, input) }
                 "files.share.finish" -> activity.runOnUiThread { finishViewerShare(requestId, input) }
                 "files.share.cancel" -> activity.runOnUiThread { cancelViewerShare(requestId, input) }
+                "files.save.begin" -> activity.runOnUiThread { beginViewerSave(requestId, input) }
+                "files.save.append" -> activity.runOnUiThread { appendViewerSave(requestId, input) }
+                "files.save.finish" -> activity.runOnUiThread { finishViewerSave(requestId, input) }
+                "files.save.cancel" -> activity.runOnUiThread { cancelViewerSave(requestId, input) }
                 "notification.notify" -> startTaskNotification(requestId, input)
                 "notification.settings" -> activity.runOnUiThread {
                     val callback = onOpenTaskNotificationSettings
@@ -692,6 +732,7 @@ internal class NativeBridge(
         terminal.cameraUris.forEach(::revokeCameraGrant)
         revokePickerGrant(terminal.pickerUri)
         terminal.cameraFile?.delete()
+        discardExpiredSave(requestId)
         terminal.pending?.let { call ->
             val body = errorJson("timeout", "native interaction timed out", requestId)
             webView.post {
@@ -811,6 +852,203 @@ internal class NativeBridge(
         ViewerShareStore.RejectReason.IO,
         -> "unavailable"
         else -> "bad_message"
+    }
+
+    // Viewer file save: the same staged transfer as sharing, but the last step writes the bytes
+    // into a document the user names through ACTION_CREATE_DOCUMENT instead of handing another app
+    // a URI. Nothing is retained afterwards - the destination holds the only copy.
+    private fun beginViewerSave(requestId: String, input: JSONObject) {
+        if (!available || preservingForConfiguration) {
+            finishPending(requestId, errorJson("unavailable", "saving files is unavailable", requestId))
+            return
+        }
+        val opened = viewerSaveStore.begin(
+            input.optString("name"),
+            input.optString("mime"),
+            input.optLong("bytes", -1L),
+            saveInFlight?.transfer,
+        )
+        when (opened) {
+            is ViewerShareStore.BeginResult.Opened -> {
+                synchronized(requestLock) { viewerSaveTransfers[opened.transfer.id] = opened.transfer }
+                finishPending(requestId, successJson(requestId, JSONObject().put("id", opened.transfer.id)))
+            }
+            is ViewerShareStore.BeginResult.Rejected ->
+                finishPending(requestId, errorJson(viewerShareErrorCode(opened.reason), "the file save was refused", requestId))
+        }
+    }
+
+    private fun appendViewerSave(requestId: String, input: JSONObject) {
+        val transfer = synchronized(requestLock) { viewerSaveTransfers[input.optString("id")] }
+        if (transfer == null) {
+            finishPending(requestId, errorJson("bad_message", "unknown save transfer", requestId))
+            return
+        }
+        val chunk = try {
+            Base64.getDecoder().decode(input.optString("data"))
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+        if (chunk == null) {
+            discardViewerSave(transfer)
+            finishPending(requestId, errorJson("bad_message", "the save chunk is not valid base64", requestId))
+            return
+        }
+        when (val result = transfer.append(input.optLong("offset", -1L), chunk)) {
+            is ViewerShareStore.AppendResult.Ok ->
+                finishPending(requestId, successJson(requestId, JSONObject().put("nextOffset", result.nextOffset)))
+            is ViewerShareStore.AppendResult.Rejected -> {
+                discardViewerSave(transfer)
+                finishPending(requestId, errorJson(viewerShareErrorCode(result.reason), "the save chunk was refused", requestId))
+            }
+        }
+    }
+
+    private fun finishViewerSave(requestId: String, input: JSONObject) {
+        val expectedDocument = pending[requestId]?.documentGeneration
+        val transfer = synchronized(requestLock) { viewerSaveTransfers[input.optString("id")] }
+        if (!NativeBridgePolicy.canLaunchViewerShare(available, preservingForConfiguration, expectedDocument ?: -1, documentGeneration) || transfer == null) {
+            transfer?.let(::discardViewerSave)
+            finishPending(requestId, errorJson("unavailable", "the page is no longer current", requestId))
+            return
+        }
+        // Refuse before staging bytes: a bridge already running another picker would otherwise
+        // leave a finished file behind with nobody left to consume it.
+        val busy = synchronized(requestLock) { activityRequestId != null || processingTarget != null }
+        if (busy) {
+            discardViewerSave(transfer)
+            finishPending(requestId, errorJson("busy", "another native interaction is active", requestId))
+            return
+        }
+        when (val staged = transfer.finish()) {
+            is ViewerShareStore.FinishResult.Rejected -> {
+                forgetViewerSaveTransfer(transfer.id)
+                finishPending(requestId, errorJson(viewerShareErrorCode(staged.reason), "the saved file was incomplete", requestId))
+            }
+            is ViewerShareStore.FinishResult.Staged -> {
+                val pendingSave = viewerSaveStore.markPending(transfer, staged.file)
+                if (pendingSave == null) {
+                    forgetViewerSaveTransfer(transfer.id)
+                    finishPending(requestId, errorJson("unavailable", "the file save could not be staged", requestId))
+                    return
+                }
+                val inFlight = SaveInFlight(requestId, transfer, pendingSave)
+                saveInFlight = inFlight
+                startActivityPending(requestId, SAVE_ACTION) { launchSaveDestination(inFlight) }
+            }
+        }
+    }
+
+    /** Opens the system document picker for the staged bytes; a failed launch releases staging. */
+    private fun launchSaveDestination(inFlight: SaveInFlight) {
+        val name = inFlight.transfer?.displayName ?: inFlight.pending.file.name
+        val reported = inFlight.transfer?.mime ?: "application/octet-stream"
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            // The same rule the download path uses: a generic report type must not let the picker
+            // replace the extension the user already sees in the staged name.
+            type = downloadMimeType(name, reported) { extension -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) }
+            putExtra(Intent.EXTRA_TITLE, name)
+        }
+        try {
+            if (!available || preservingForConfiguration) throw IllegalStateException("bridge unavailable")
+            activity.startActivityForResult(
+                Intent.createChooser(intent, activity.getString(R.string.choose_download_destination)),
+                SAVE_REQUEST,
+            )
+        } catch (_: Exception) {
+            discardSaveInFlight(inFlight)
+            inFlight.requestId?.let { finishPending(it, errorJson("failed", "the save destination could not open", it)) }
+        }
+    }
+
+    private fun cancelViewerSave(requestId: String, input: JSONObject) {
+        val id = input.optString("id")
+        // An open picker already owns these bytes: deleting them here would make the document the
+        // user is naming unwritable, so the cancellation reports that nothing was withdrawn.
+        if (saveInFlight?.pending?.transferId == id) {
+            finishPending(requestId, successJson(requestId, JSONObject().put("ok", true).put("withdrawn", false)))
+            return
+        }
+        val transfer = synchronized(requestLock) { viewerSaveTransfers.remove(id) }
+        val withdrawn = transfer?.cancel() ?: false
+        finishPending(requestId, successJson(requestId, JSONObject().put("ok", true).put("withdrawn", withdrawn)))
+    }
+
+    private fun forgetViewerSaveTransfer(id: String): Unit = synchronized(requestLock) { viewerSaveTransfers.remove(id) }
+
+    /** Drops staged bytes and the reservation for one transfer; safe when it is already gone. */
+    private fun discardViewerSave(transfer: ViewerShareStore.Transfer) {
+        forgetViewerSaveTransfer(transfer.id)
+        viewerSaveStore.release(transfer)
+    }
+
+    private fun discardSaveInFlight(inFlight: SaveInFlight) {
+        if (saveInFlight === inFlight) saveInFlight = null
+        viewerSaveStore.release(inFlight.transfer)
+    }
+
+    /** The destination picker returned: write the document it names, then release staging. */
+    private fun completeSave(resultCode: Int, destination: Uri?) {
+        val inFlight = saveInFlight ?: return
+        if (resultCode != Activity.RESULT_OK || destination == null) {
+            discardSaveInFlight(inFlight)
+            inFlight.requestId?.let { finishPending(it, errorJson("cancelled", "the save was cancelled", it)) }
+            return
+        }
+        val dispatched = runCatching {
+            ioExecutor.execute {
+                val failure = runCatching { writeSaveDestination(inFlight.pending, destination) }.exceptionOrNull()
+                activity.runOnUiThread { settleSave(inFlight, failure) }
+            }
+        }.isSuccess
+        if (!dispatched) settleSave(inFlight, IllegalStateException("bridge is unavailable"))
+    }
+
+    private fun writeSaveDestination(pending: ViewerSaveStore.Pending, destination: Uri) {
+        val output = activity.contentResolver.openOutputStream(destination, "w")
+            ?: throw IOException("the selected destination cannot be written")
+        output.use { sink ->
+            pending.file.inputStream().use { source -> copyDownloadAtMost(source, sink) }
+        }
+    }
+
+    /** Main thread: the destination holds the bytes, so staging and its reservation go away. */
+    private fun settleSave(inFlight: SaveInFlight, failure: Throwable?) {
+        val requestId = inFlight.requestId
+        discardSaveInFlight(inFlight)
+        if (requestId == null) return
+        finishPending(
+            requestId,
+            if (failure == null) successJson(requestId, JSONObject().put("ok", true))
+            else errorJson("failed", "the file could not be saved", requestId),
+        )
+    }
+
+    /** Page navigation or bridge loss drops unfinished appends; an open picker keeps its bytes. */
+    private fun cancelIncompleteSaveTransfers() {
+        val keep = saveInFlight?.pending?.transferId
+        val incomplete = synchronized(requestLock) {
+            val live = viewerSaveTransfers.values.filter {
+                it.id != keep && (it.stage == ViewerShareStore.Stage.ACTIVE || it.stage == ViewerShareStore.Stage.STAGED)
+            }
+            live.forEach { viewerSaveTransfers.remove(it.id) }
+            live
+        }
+        incomplete.forEach { viewerSaveStore.release(it) }
+    }
+
+    /** A final disposal owns the staged bytes: no picker result will consume them. */
+    private fun discardAllSaveTransfers() {
+        cancelIncompleteSaveTransfers()
+        saveInFlight?.let(::discardSaveInFlight)
+        saveInFlight = null
+    }
+
+    /** The destination picker outlived its deadline, so its staged bytes cannot be written. */
+    private fun discardExpiredSave(requestId: String) {
+        val inFlight = saveInFlight?.takeIf { it.requestId == requestId } ?: return
+        discardSaveInFlight(inFlight)
     }
 
     private fun startClipboardRead(requestId: String) {
@@ -1303,7 +1541,7 @@ internal class NativeBridge(
           bridge.onmessage = handleReply;
           window.__DSH_MOBILE_NATIVE_STATE__ = { pending };
           window.__DSH_MOBILE_NATIVE__ = {
-            capabilities: () => Promise.resolve(['files.pick','camera.capture','share','files.share','clipboard.read','clipboard.write','auth.renew','notification.notify','notification.settings','notification.background.get','notification.background.set','mobile.switch-computer','mobile.display-scale.get','mobile.display-scale.set']),
+            capabilities: () => Promise.resolve(['files.pick','camera.capture','share','files.share','files.save','clipboard.read','clipboard.write','auth.renew','notification.notify','notification.settings','notification.background.get','notification.background.set','mobile.switch-computer','mobile.display-scale.get','mobile.display-scale.set']),
             invoke: (action, input = {}, options = {}) => new Promise((resolve, reject) => {
               const signal = action === 'auth.renew' ? options.signal : undefined;
               const cancellation = () => Object.assign(new Error('session renewal was cancelled'), { name: 'AbortError', code: 'cancelled' });
@@ -1313,7 +1551,7 @@ internal class NativeBridge(
               try { raw = JSON.stringify({ version: 1, requestId, action, input }); }
               catch (_) { reject(Object.assign(new Error('native message is invalid'), { code: 'bad_message' })); return; }
               if (new TextEncoder().encode(raw).byteLength > $MAX_MESSAGE_BYTES) { reject(Object.assign(new Error('native message is too large'), { code: 'bad_message' })); return; }
-              const waitsForActivity = action === 'files.pick' || action === 'camera.capture';
+              const waitsForActivity = action === 'files.pick' || action === 'camera.capture' || action === 'files.save.finish';
               const timeout = waitsForActivity ? ${NativeBridgePolicy.PAGE_ACTIVITY_TIMEOUT_MS} : 60000;
               const cancelNativeRenewal = () => {
                 if (action !== 'auth.renew') return;
@@ -1406,6 +1644,11 @@ internal class NativeBridge(
         private const val FILE_REQUEST = 5101
         private const val CAMERA_REQUEST = 5102
         const val CAMERA_PERMISSION_REQUEST = 5103
+
+        /** The `ACTION_CREATE_DOCUMENT` picker behind `files.save.finish`. */
+        private const val SAVE_REQUEST = 5104
+        private const val SAVE_ACTION = "files.save.finish"
+        private const val SAVE_STAGING_DIRECTORY = "save-staging"
         private const val FILE_PICKER_GRANT_FLAGS = Intent.FLAG_GRANT_READ_URI_PERMISSION
         private const val CAMERA_CACHE_DIRECTORY = "native-camera"
         private const val STATE_REQUEST_ID = "requestId"
@@ -1419,7 +1662,8 @@ internal class NativeBridge(
         private val MIME_TYPE = Regex("^[a-z0-9!#${'$'}&^_.+-]+/[a-z0-9!#${'$'}&^_.+*-]+${'$'}")
         private val UNSAFE_FILENAME = Regex("[\\\\/\\p{Cc}]")
 
-        fun isBridgeRequestCode(requestCode: Int): Boolean = requestCode == FILE_REQUEST || requestCode == CAMERA_REQUEST
+        fun isBridgeRequestCode(requestCode: Int): Boolean =
+            requestCode == FILE_REQUEST || requestCode == CAMERA_REQUEST || requestCode == SAVE_REQUEST
 
         fun disposeSavedState(activity: Activity, state: Bundle) {
             state.getString(STATE_CAMERA_URI)?.let { rawUri ->
