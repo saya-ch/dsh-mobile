@@ -1341,6 +1341,45 @@ describe('worker category switches during a pending write', () => {
     controller.stop()
   })
 
+  it('keeps the optimistic category switches mounted when a test settles mid-write', async () => {
+    const { device, enabled } = enabledDevice()
+    // The Host keeps the category the page turned off, so the reconciled snapshot differs from the optimistic one.
+    const kept = { ...preferences }
+    const write = deferred<void>()
+    const testReply = deferred<void>()
+    const getConfig = vi.fn().mockResolvedValueOnce(enabled).mockResolvedValue({ ...enabled, preferences: kept })
+    const updatePreferences = vi.fn(() => write.promise)
+    const { controller } = setup({ ...device.environment, pushManager: undefined },
+      { getConfig, updatePreferences, sendTest: vi.fn(() => testReply.promise) })
+    controller.start()
+    await state(controller, 'enabled')
+    const testing = controller.sendTest()
+    expect(controller.getSnapshot()).toMatchObject({ state: 'enabled', testInFlight: true })
+
+    const first = (render(controller).switches[1]?.props?.onChange as (next: boolean) => void)
+    first(false)
+    const during = render(controller)
+    expect(during.container).toBeDefined()
+    expect(during.switches.map(node => node.props?.checked)).toEqual([true, false, true, true, true, true])
+    expect(controller.getSnapshot()).toMatchObject({ state: 'pending', preferencesPending: true, testInFlight: true })
+
+    testReply.resolve()
+    await testing
+    const midWrite = render(controller)
+    expect(midWrite.container).toBeDefined()
+    expect(midWrite.switches).toHaveLength(6)
+    expect(midWrite.switches.map(node => node.props?.checked)).toEqual([true, false, true, true, true, true])
+    expect(controller.getSnapshot()).toMatchObject({ state: 'pending', preferencesPending: true, testInFlight: false })
+
+    write.resolve()
+    await state(controller, 'enabled')
+    const after = render(controller)
+    expect(after.switches.map(node => node.props?.checked)).toEqual([true, true, true, true, true, true])
+    expect(controller.getSnapshot()).toMatchObject({ state: 'enabled', preferences: kept })
+    expect(controller.getSnapshot().preferencesPending).toBeUndefined()
+    controller.stop()
+  })
+
   it('withdraws the category switches while Prepare, Enable or Disable is pending', async () => {
     // Prepare
     {

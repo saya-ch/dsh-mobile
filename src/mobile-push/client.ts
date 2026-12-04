@@ -303,7 +303,7 @@ function createWorkerPushController(api: MobilePushApiAdapter, environment: Mobi
         await reconcile(token)
         if (current(token) && snapshot.state === 'enabled') publish('enabled', errorCode(error) === 'rate_limited' ? 'push.test.rateLimited' : 'push.test.failed')
       } finally {
-        if (test === owner) { test = undefined; publish(snapshot.state, snapshot.error) }
+        if (test === owner) { test = undefined; publish(snapshot.state, snapshot.error, snapshot.preferences, snapshot.preferencesPending === true) }
       }
     },
     getSnapshot: () => snapshot,
