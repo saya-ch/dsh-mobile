@@ -184,7 +184,10 @@ export function installMobileStatsDisclosure(page: Document): () => void {
     setMarker(true)
   }
   const collect = (previousPopups: OpenDockPopup[]): OpenDockPopup[] => [...new Map([
-    ...previousPopups.filter(popup => popup.isOpen()), ...openDockPopups(page),
+    ...previousPopups.filter(popup => popup.isOpen()),
+    // A trigger exists whether or not its panel is open. Only an open panel is something this hide
+    // has to wait for, and its `isOpen` test can otherwise match an unrelated dialog on the page.
+    ...openDockPopups(page).filter(popup => popup.isOpen()),
   ].map(popup => [popup.anchor, popup])).values()]
   const sync = (): void => {
     const previousPopups = waiting
