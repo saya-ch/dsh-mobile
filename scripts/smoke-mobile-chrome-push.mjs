@@ -510,8 +510,8 @@ async function run(negative) {
       assert.equal((await liveEvidence(transportFile))?.requestsAccepted, 1, `Host sent a newly triggered question after ${reason}`)
       // An unreadable snapshot must fail, not read as an empty queue.
       const queue = await liveEvidence(state)
-      assert(queue !== undefined && Array.isArray(queue.pending), `queue evidence must be readable with a pending array after ${reason}`)
-      assert(!queue.pending.some(item => item.source?.sessionId === newSessionId))
+      assert(Array.isArray(queue?.pending), `queue evidence must be readable with a pending array after ${reason}`)
+      assert(!queue.pending.some(item => item.source?.sessionId === newSessionId), `queue must not contain the question triggered after ${reason}`)
       await command('close-question')
     }
     await openSettings()
