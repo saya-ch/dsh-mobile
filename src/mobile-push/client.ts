@@ -290,7 +290,15 @@ export function createMobilePushController(api: MobilePushApiAdapter, environmen
     subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
   }
 }
-/** Adapter factory uses only the page's public PushManager; it deliberately has no service-worker path. */
+/**
+ * Adapter factory uses only the page's public PushManager; it deliberately has no service-worker path.
+ *
+ * Chromium-based browsers (Android, HarmonyOS) expose no page-level `window.pushManager` — their
+ * standard entry is `navigator.serviceWorker.ready` → `registration.pushManager` — so they resolve
+ * to `unsupported` here. The settings row still renders a read-only explanation for that state
+ * instead of hiding itself; reaching those browsers needs a service-worker path, which is not
+ * implemented in this adapter.
+ */
 export function browserPushEnvironment(view: Window = window): MobilePushEnvironment {
   const nav = view.navigator as Navigator & { standalone?: boolean }
   const pushManager = (view as Window & { readonly pushManager?: BrowserPushManager }).pushManager

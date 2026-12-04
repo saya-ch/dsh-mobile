@@ -847,4 +847,72 @@ describe('mobile push browser controller', () => {
       expect(live?.props?.children).toBe(expected)
     }
   })
+
+  // Issue #498: Chromium-based browsers (Android/HarmonyOS) have no page-level
+  // window.pushManager, so the controller reports `unsupported`. The row must still
+  // explain why, instead of vanishing from Settings → General.
+  it.each(['en', 'zh', 'it', 'ja', 'ko', 'es', 'fr', 'de'] as const)('renders a read-only explanation row for the %s unsupported state', locale => {
+    const copy = MOBILE_PUSH_SETTINGS_COPY[locale]
+    const visit = (value: unknown): Array<{ type: unknown; props?: Record<string, unknown> }> => {
+      if (Array.isArray(value)) return value.flatMap(visit)
+      if (typeof value !== 'object' || value === null || !('type' in value)) return []
+      const element = value as { type: unknown; props?: Record<string, unknown> }
+      return [element, ...visit(element.props?.children)]
+    }
+    const switchSpy = vi.fn(publicSwitchProbe)
+    // A host-disabled configuration can still carry preferences; the unsupported
+    // branch must be decided by state alone and never render the category group.
+    const snapshot = { state: 'unsupported' as const, preferences }
+    const controller = { subscribe: vi.fn(() => () => undefined), getSnapshot: () => snapshot, enableFromGesture: vi.fn(), disable: vi.fn(), updatePreferences: vi.fn(), sendTest: vi.fn(), start: vi.fn(), stop: vi.fn(), refresh: vi.fn() }
+    const row = MobilePushSettings({ controller, locale, switchComponent: switchSpy })
+    expect(row).not.toBeNull()
+    const elements = visit(row)
+    // Title plus the localized reason, in the owning settings-row classes.
+    expect(elements.find(element => element.props?.className === 'dsh-mobile-settings_row')).toBeDefined()
+    expect(elements.find(element => element.props?.className === 'dsh-mobile-settings_rowText')).toBeDefined()
+    expect(elements.find(element => element.props?.className === 'dsh-mobile-settings_title')?.props?.children).toBe(copy.title)
+    expect(elements.find(element => element.props?.['aria-live'] === 'polite')?.props?.children).toBe(copy.unsupported)
+    expect(elements.some(element => element.props?.className === 'dsh-mobile-settings_desc')).toBe(true)
+    // No fake control: no Switch, button, input, category label or action group.
+    expect(elements.some(element => element.type === 'button' || element.type === 'input' || element.type === 'label')).toBe(false)
+    expect(elements.some(element => element.type === switchSpy)).toBe(false)
+    expect(switchSpy).not.toHaveBeenCalled()
+    expect(elements.some(element => String(element.props?.className ?? '').includes('dsh-mobile-push-categories'))).toBe(false)
+    expect(elements.some(element => String(element.props?.className ?? '').includes('dsh-mobile-push-actions'))).toBe(false)
+    for (const action of [controller.enableFromGesture, controller.disable, controller.updatePreferences, controller.sendTest]) expect(action).not.toHaveBeenCalled()
+  })
+
+  // Reverse guard for the change above: the actionable states must keep rendering
+  // their category Switches and buttons exactly as before.
+  it.each(['ready', 'enabled'] as const)('keeps rendering the real controls for the %s state', state => {
+    const copy = MOBILE_PUSH_SETTINGS_COPY.en
+    const visit = (value: unknown): Array<{ type: unknown; props?: Record<string, unknown> }> => {
+      if (Array.isArray(value)) return value.flatMap(visit)
+      if (typeof value !== 'object' || value === null || !('type' in value)) return []
+      const element = value as { type: unknown; props?: Record<string, unknown> }
+      return [element, ...visit(element.props?.children)]
+    }
+    const snapshot = { state, preferences }
+    const controller = { subscribe: vi.fn(() => () => undefined), getSnapshot: () => snapshot, enableFromGesture: vi.fn(), disable: vi.fn(), updatePreferences: vi.fn(), sendTest: vi.fn(), start: vi.fn(), stop: vi.fn(), refresh: vi.fn() }
+    const row = MobilePushSettings({ controller, locale: 'en', switchComponent: publicSwitchProbe })
+    expect(row).not.toBeNull()
+    const elements = visit(row)
+    expect(elements.filter(element => element.type === publicSwitchProbe)).toHaveLength(6)
+    expect(elements.filter(element => element.type === 'label' && element.props?.className === 'dsh-mobile-push-category')).toHaveLength(6)
+    expect(elements.find(element => element.props?.className === 'dsh-mobile-push-categories')).toBeDefined()
+    const buttons = elements.filter(element => element.type === 'button').map(element => element.props?.children)
+    expect(buttons).toEqual(state === 'enabled' ? [copy.test, copy.disable] : [copy.enable])
+    // The read-only explanation is the unsupported state's alone.
+    expect(elements.find(element => element.props?.['aria-live'] === 'polite')?.props?.children).toBe(copy.desc)
+  })
+
+  it('describes unsupported as a missing capability rather than a denial in every locale', () => {
+    for (const locale of ['en', 'zh', 'it', 'ja', 'ko', 'es', 'fr', 'de'] as const) {
+      const copy = MOBILE_PUSH_SETTINGS_COPY[locale]
+      expect(copy.unsupported.trim().length).toBeGreaterThan(0)
+      // `denied` owns "you were blocked"; `unsupported` must not reuse that wording.
+      expect(copy.unsupported).not.toBe(copy.denied)
+      expect(copy.unsupported).not.toBe(copy.install)
+    }
+  })
 })
