@@ -129,6 +129,8 @@ function createWorkerPushController(api: MobilePushApiAdapter, environment: Mobi
   let preparing: AbortController | undefined
   let test: object | undefined
   let rejectedEndpoint: string | undefined
+  // A retired subscription this controller failed to remove; it is shown as terminal for this page's lifetime.
+  let unremovableEndpoint: string | undefined
 
   const current = (token: number): boolean => active && revision === token
   const canDisable = (): boolean => config !== undefined && config.status !== 'disabled'
@@ -160,7 +162,8 @@ function createWorkerPushController(api: MobilePushApiAdapter, environment: Mobi
       const subscription = await manager.getSubscription()
       if (!current(token)) return
       const conflict = subscription !== null && !sameKey(subscription, key)
-      const localFingerprint = !conflict && subscription && read.subscriptionFingerprint && canDisable()
+      // Computed whenever the Host returned either fingerprint list: the live match below, and the retired check after it.
+      const localFingerprint = !conflict && subscription && (read.subscriptionFingerprint !== undefined || read.retiredSubscriptionFingerprints !== undefined)
         ? await fingerprint(subscription) : undefined
       if (!current(token)) return
       const permission = readPermission()
@@ -175,6 +178,22 @@ function createWorkerPushController(api: MobilePushApiAdapter, environment: Mobi
         return
       }
       if (rejected || options.error === 'push.error.unsupportedProvider') { publish('repair', 'push.error.unsupportedProvider'); return }
+      // The provider retired this subscription (404/410) and the Host remembers it: offer the two-step
+      // Repair, or the terminal state once this controller found it could not be removed. The Host
+      // holds no consent for it, so there is nothing to Disable. An explicit refusal also lands here
+      // when Chrome no longer holds the subscription (another tab's Repair removed it) and the Host
+      // still lists a record: the Repair tap re-reads, removes nothing and offers Enable.
+      const retiredList = read.retiredSubscriptionFingerprints
+      const listed = localFingerprint !== undefined && retiredList?.includes(localFingerprint)
+      if (listed || (options.error === 'push.error.subscriptionRetired' && subscription === null && !!retiredList?.length)) {
+        prepared = { manager, key, subscription }
+        publish('repair', listed && unremovableEndpoint !== undefined && unremovableEndpoint === subscription?.endpoint ? 'push.error.subscriptionStuck' : 'push.error.subscriptionRetired')
+        return
+      }
+      // An explicit retired refusal is dropped once nothing of this owner's is listed, or when Chrome
+      // holds a different subscription that is not listed: the fresh state is published without the
+      // hint and never downgraded to the generic error.
+      if (options.error === 'push.error.subscriptionRetired') options.error = undefined
       prepared = { manager, key, subscription }
       if (canDisable()) publish('repair', options.error)
       else publish(options.disabled ? 'disabled' : 'ready', options.error)
@@ -192,6 +211,34 @@ function createWorkerPushController(api: MobilePushApiAdapter, environment: Mobi
     return token
   }
   const finish = (token: number): void => { if (current(token)) busy = false }
+
+  /**
+   * Two-step Repair for a subscription the provider retired: this tap only removes the rejected
+   * subscription, after a fresh read; the next Enable click is the ordinary fresh-click subscribe.
+   * Reached only from the Repair button, and the worker channel's only call to unsubscribe().
+   */
+  const repairRetired = async (manager: BrowserPushManager, installationId: string): Promise<void> => {
+    const token = begin('pending')
+    try {
+      const read = await api.getConfig(installationId)
+      if (!current(token)) return
+      const subscription = await manager.getSubscription()
+      if (!current(token)) return
+      // Remove only what the fresh read still lists: another tab may have repaired, or Chrome may hold a new subscription.
+      const listed = subscription && read.retiredSubscriptionFingerprints?.includes((await fingerprint(subscription)) ?? '')
+      if (!current(token)) return
+      if (!subscription || !listed) { await reconcile(token); return }
+      try { await subscription.unsubscribe() } catch { /* The re-read decides; a rejection is not proof of removal. */ }
+      if (!current(token)) return
+      const remaining = await manager.getSubscription()
+      if (!current(token)) return
+      if (remaining?.endpoint === subscription.endpoint) unremovableEndpoint = remaining.endpoint
+      else { await reconcile(token, { error: 'push.repair.subscriptionRemoved' }); return }
+      await reconcile(token)
+    } catch (error) {
+      if (current(token)) await reconcile(token, { error: safeError(error), reportErrorWhenMatched: true })
+    } finally { finish(token) }
+  }
 
   return {
     start() { if (!active) { active = true; publish('pending'); refresh() } },
@@ -225,6 +272,12 @@ function createWorkerPushController(api: MobilePushApiAdapter, environment: Mobi
       if (!active || busy || !config || !prepared || !['ready', 'disabled', 'repair'].includes(snapshot.state)) return
       const permission = environment.permission
       if (permission === 'denied' || permission === 'unsupported') { refresh(); return }
+      // The terminal state renders no action and ignores a direct call.
+      if (snapshot.state === 'repair' && snapshot.error === 'push.error.subscriptionStuck') return
+      if (snapshot.state === 'repair' && snapshot.error === 'push.error.subscriptionRetired') {
+        await repairRetired(prepared.manager, config.installationId)
+        return
+      }
       const { manager, key, subscription: existing } = prepared
       const base = config
       const token = begin('pending')
@@ -262,9 +315,12 @@ function createWorkerPushController(api: MobilePushApiAdapter, environment: Mobi
         if (!current(token)) return
         const code = errorCode(error)
         if (code === 'push_provider_unsupported') rejectedEndpoint = requestedEndpoint
+        // A retired refusal covers the genuine same-owner race (the page's config predates the
+        // retirement) and lands on Repair without unsubscribing anything.
         await reconcile(token, { error: code === 'push_provider_unsupported' ? 'push.error.unsupportedProvider'
           : code === 'stale_generation' ? undefined
-          : code === 'request_timeout' ? 'push.error.timeout' : 'push.error.generic' })
+          : code === 'request_timeout' ? 'push.error.timeout'
+          : code === 'push_subscription_retired' ? 'push.error.subscriptionRetired' : 'push.error.generic' })
       } finally { finish(token) }
     },
     async disable() {

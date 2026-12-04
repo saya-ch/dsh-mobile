@@ -35,7 +35,7 @@ describe('push locale contract', () => {
   it('localizes preparation, repair, and Chrome permission instead of reusing Apple install copy', () => {
     for (const locale of PUSH_LOCALES) {
       const copy = MOBILE_PUSH_SETTINGS_COPY[locale === 'zh-CN' ? 'zh' : locale]
-      for (const key of ['prepare', 'preparing', 'prepareHint', 'repair', 'repairHint', 'workerGranted', 'workerConflict', 'providerUnsupported'] as const) {
+      for (const key of ['prepare', 'preparing', 'prepareHint', 'repair', 'repairHint', 'workerGranted', 'workerConflict', 'providerUnsupported', 'retiredHint', 'removedHint', 'stuckHint'] as const) {
         expect(copy[key], `${locale}:${key}`).toEqual(expect.stringMatching(/\S/u))
         expect(copy[key], `${locale}:${key}`).not.toBe(copy.install)
         if (locale !== 'en') expect(copy[key], `${locale}:${key}`).not.toBe(MOBILE_PUSH_SETTINGS_COPY.en[key])

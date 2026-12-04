@@ -921,25 +921,71 @@ const workerOwner = { scopeId: 'scope-test', deviceId: 'device-test', origin: 'h
 const workerId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
 
 function workerEnvironment(publicKey: string) {
-  const makeSubscription = (p256dh = 'p256dh-a', key = publicKey) => ({
-    endpoint: 'https://fcm.googleapis.com/wp/browser-endpoint',
-    options: { applicationServerKey: new Uint8Array(Buffer.from(key, 'base64url')) },
-    toJSON: () => ({ endpoint: 'https://fcm.googleapis.com/wp/browser-endpoint', keys: { p256dh, auth: 'auth-a' } }),
-    unsubscribe: vi.fn(async () => true),
-  })
+  let counter = 0
   let local: BrowserPushSubscription | null = null
   let permission: NotificationPermission | 'unsupported' = 'granted'
+  // Models Chrome: every fresh subscribe() mints a new endpoint, and unsubscribe() acts per
+  // service-worker registration, not per subscription object. Any object's unsubscribe() removes
+  // whatever the registration currently holds and reports whether there was one; `unsubscribed`
+  // records what each call removed (null when the registration held nothing).
+  const unsubscribed: Array<BrowserPushSubscription | null> = []
+  const makeSubscription = (p256dh = 'p256dh-a', key = publicKey) => {
+    const endpoint = `https://fcm.googleapis.com/wp/browser-endpoint-${++counter}`
+    return {
+      endpoint,
+      options: { applicationServerKey: new Uint8Array(Buffer.from(key, 'base64url')) },
+      toJSON: () => ({ endpoint, keys: { p256dh, auth: 'auth-a' } }),
+      unsubscribe: vi.fn(async () => { const held = local; local = null; unsubscribed.push(held); return held !== null }),
+    }
+  }
   const manager = { getSubscription: vi.fn(async () => local), subscribe: vi.fn(async () => local ??= makeSubscription()) }
   const worker = { lookup: vi.fn(async () => manager), prepare: vi.fn(async (_signal: AbortSignal) => manager) }
   const environment: MobilePushEnvironment = { secureContext: true, isTopLevel: true, standalone: false,
     get permission() { return permission }, origin: workerOwner.origin, randomUUID: () => workerId, worker }
-  return { environment, manager, makeSubscription, setLocal: (value: BrowserPushSubscription | null) => { local = value },
+  return { environment, manager, makeSubscription, unsubscribed, setLocal: (value: BrowserPushSubscription | null) => { local = value },
     setPermission: (value: typeof permission) => { permission = value } }
 }
 
 async function state(controller: ReturnType<typeof createMobilePushController>, wanted: MobilePushSnapshot['state']) {
   await vi.waitFor(() => expect(controller.getSnapshot().state).toBe(wanted))
   return controller.getSnapshot()
+}
+
+/**
+ * Registry-backed adapter that carries the Gateway's 409 refusals as `code`, the way the browser
+ * adapter does; the real route is tests/mobile-push-gateway.test.ts. `refusals` records each code.
+ */
+function retiredAwareApi(service: PushRegistry, refusals: string[] = []) {
+  const enroll = vi.fn(async (value: PushEnrollment) => {
+    try { return await service.upsert(workerOwner, value) }
+    catch (error) {
+      const message = error instanceof Error ? error.message : ''
+      const code = message === 'stale push mutation generation' ? 'stale_generation' : message
+      refusals.push(code)
+      throw Object.assign(new Error('Push request failed.'), { code })
+    }
+  })
+  return { ...registryApi(service, workerOwner, []), enroll }
+}
+/** The page enabled `subscription` once, then the provider answered 404/410: the row goes, the record stays. */
+async function retireHeld(service: PushRegistry, subscription: { toJSON(): { endpoint: string; keys: { p256dh: string; auth: string } } }) {
+  const initial = await service.config(workerOwner, workerId)
+  const enrolled = await service.upsert(workerOwner, { installationId: workerId, keyFingerprint: initial.keyFingerprint!,
+    ownerGeneration: initial.ownerGeneration, registrationGeneration: initial.registrationGeneration, locale: 'en', preferences, subscription: subscription.toJSON() })
+  const before = await service.config(workerOwner, workerId)
+  await service.settleRecipient({ ...workerOwner, installationId: workerId }, enrolled.registration.generation, 'gone')
+  return before
+}
+/** A real registry whose Chrome subscription FCM retired while the browser still holds it: what a reload shows. */
+async function retiredFixture() {
+  const keys = registryKeys()
+  const service = new PushRegistry(new MemoryPushStore(), () => keys)
+  await service.initialize()
+  const device = workerEnvironment(keys.publicKey)
+  const held = device.makeSubscription()
+  device.setLocal(held)
+  const before = await retireHeld(service, held)
+  return { service, device, held, before }
 }
 
 it('one tab’s lost enrollment result does not undo another tab’s shared subscription or Host consent', async () => {
@@ -1246,7 +1292,7 @@ it.each(['stale_generation', 'push_provider_unsupported'] as const)('does not re
   controller.stop()
 })
 
-it('renders Chrome preparation, permission guidance and Repair separately from Enable and Disable', () => {
+  it('renders Chrome preparation, permission guidance and Repair separately from Enable and Disable', () => {
   const visit = (value: unknown): Array<{ type: unknown; props?: Record<string, unknown> }> => {
     if (Array.isArray(value)) return value.flatMap(visit)
     if (typeof value !== 'object' || value === null || !('type' in value)) return []
@@ -1277,6 +1323,420 @@ it('renders Chrome preparation, permission guidance and Repair separately from E
   }
 })
 
+describe('a subscription FCM retired (404/410)', () => {
+  it('offers Repair instead of Enabled when Chrome still holds a subscription FCM retired', async () => {
+    const keys = registryKeys()
+    const service = new PushRegistry(new MemoryPushStore(), () => keys)
+    await service.initialize()
+    const device = workerEnvironment(keys.publicKey)
+    const held = device.makeSubscription()
+    device.setLocal(held)
+    const controller = createMobilePushController(registryApi(service, workerOwner, []), device.environment)
+    try {
+      controller.start()
+      await state(controller, 'ready')
+      await controller.enableFromGesture()
+      await state(controller, 'enabled')
+      const before = await service.config(workerOwner, workerId)
+      const generation = service.snapshot().registrations.find(row => row.installationId === workerId)!.generation
+      await service.settleRecipient({ ...workerOwner, installationId: workerId }, generation, 'gone')
+      // Both halves: the record the Host keeps, and the list the page's config read carries.
+      expect(service.retiredSubscriptions()).toMatchObject([{ ...workerOwner, installationId: workerId, fingerprint: before.subscriptionFingerprint }])
+      expect(await service.config(workerOwner, workerId)).toMatchObject({ status: 'disabled', retiredSubscriptionFingerprints: [before.subscriptionFingerprint] })
+      controller.refresh()
+      expect(await state(controller, 'repair')).toMatchObject({ error: 'push.error.subscriptionRetired', canDisable: false })
+      // Enable reused the subscription Chrome already held; nothing subscribed.
+      expect(device.manager.subscribe).not.toHaveBeenCalled()
+      expect(device.unsubscribed).toEqual([])
+    } finally { controller.stop(); await service.close() }
+  })
+
+  it('never unsubscribes or subscribes outside the Enable or Repair gesture', async () => {
+    const { service, device, held } = await retiredFixture()
+    const controller = createMobilePushController(registryApi(service, workerOwner, []), device.environment)
+    try {
+      controller.start()
+      expect(await state(controller, 'repair')).toMatchObject({ error: 'push.error.subscriptionRetired', canDisable: false })
+      controller.refresh()
+      expect(await state(controller, 'repair')).toMatchObject({ error: 'push.error.subscriptionRetired' })
+      await controller.disable()
+      await controller.sendTest()
+      controller.stop()
+      controller.start()
+      expect(await state(controller, 'repair')).toMatchObject({ error: 'push.error.subscriptionRetired' })
+      expect(device.manager.subscribe).not.toHaveBeenCalled()
+      expect(device.unsubscribed).toEqual([])
+      expect(await device.manager.getSubscription()).toBe(held)
+      expect(service.retiredSubscriptions()).toHaveLength(1)
+    } finally { controller.stop(); await service.close() }
+  })
+
+  it('Repair only removes the rejected subscription, then offers Enable on a fresh click', async () => {
+    const { service, device, held } = await retiredFixture()
+    const enroll = vi.fn((value: PushEnrollment) => service.upsert(workerOwner, value))
+    const controller = createMobilePushController(registryApi(service, workerOwner, [], enroll), device.environment)
+    try {
+      controller.start()
+      await state(controller, 'repair')
+      // Repair: a fresh read, then only the rejected subscription is removed. It never subscribes or enrolls.
+      await controller.enableFromGesture()
+      expect(await state(controller, 'ready')).toMatchObject({ error: 'push.repair.subscriptionRemoved', canDisable: false })
+      expect(device.unsubscribed).toEqual([held])
+      expect(device.manager.subscribe).not.toHaveBeenCalled()
+      expect(enroll).not.toHaveBeenCalled()
+      // Enable is the ordinary fresh-click subscribe: a new subscription, enrolled under its own endpoint.
+      await controller.enableFromGesture()
+      await state(controller, 'enabled')
+      expect(controller.getSnapshot()).toMatchObject({ canDisable: true })
+      expect(controller.getSnapshot().error).toBeUndefined()
+      expect(device.manager.subscribe).toHaveBeenCalledTimes(1)
+      const fresh = await device.manager.getSubscription()
+      expect(fresh?.endpoint).not.toBe(held.endpoint)
+      expect(enroll).toHaveBeenCalledTimes(1)
+      expect(enroll.mock.calls[0]?.[0].subscription).toEqual(fresh?.toJSON())
+      // Host half: the successful enroll cleared the record.
+      expect(service.retiredSubscriptions()).toEqual([])
+      expect(await service.config(workerOwner, workerId)).not.toHaveProperty('retiredSubscriptionFingerprints')
+      expect(device.unsubscribed).toEqual([held])
+    } finally { controller.stop(); await service.close() }
+  })
+
+  it('Repair re-reads first and removes nothing when another tab already repaired', async () => {
+    const { service, device, held } = await retiredFixture()
+    // Tab A's Enable is held after subscribe() and before its enroll commits: the Host still lists the
+    // retired record while Chrome's registration already holds A's new subscription. This is the window
+    // in which a stale unsubscribe() would remove another tab's fresh subscription.
+    const entered = deferred<void>()
+    const release = deferred<void>()
+    const api = retiredAwareApi(service)
+    api.enroll.mockImplementation(async (value: PushEnrollment) => { entered.resolve(); await release.promise; return service.upsert(workerOwner, value) })
+    const controllerA = createMobilePushController(api, device.environment)
+    const controllerB = createMobilePushController(api, device.environment)
+    try {
+      controllerA.start()
+      await state(controllerA, 'repair')
+      controllerB.start()
+      await state(controllerB, 'repair')
+      // Tab A repairs, then starts Enable.
+      await controllerA.enableFromGesture()
+      await state(controllerA, 'ready')
+      const enabling = controllerA.enableFromGesture()
+      await entered.promise
+      const fresh = await device.manager.getSubscription()
+      expect(fresh).not.toBeNull()
+      // Tab B never reconciled, so its page still shows Repair for a record the Host still lists.
+      await controllerB.enableFromGesture()
+      await state(controllerB, 'ready')
+      expect(controllerB.getSnapshot().error).toBeUndefined()
+      // B re-read Chrome first, saw A's fresh subscription and removed nothing.
+      expect(device.unsubscribed).toEqual([held])
+      expect(fresh?.unsubscribe).not.toHaveBeenCalled()
+      expect(await device.manager.getSubscription()).toBe(fresh)
+      expect(api.enroll).toHaveBeenCalledTimes(1)
+      release.resolve()
+      await enabling
+      await state(controllerA, 'enabled')
+
+      // The other reason to remove nothing: the Host no longer lists the subscription. A page that
+      // loaded before the Host cleared the record still shows Repair, and must not act on its stale list.
+      const stale = device.makeSubscription('p256dh-stale')
+      device.setLocal(stale)
+      expect(api.enroll).toHaveBeenCalledTimes(1)
+      await retireHeld(service, stale)
+      const controllerC = createMobilePushController(api, device.environment)
+      try {
+        controllerC.start()
+        await state(controllerC, 'repair')
+        const guards = await service.config(workerOwner, workerId)
+        const other = device.makeSubscription('p256dh-other')
+        await service.upsert(workerOwner, { installationId: workerId, keyFingerprint: guards.keyFingerprint!, ownerGeneration: guards.ownerGeneration,
+          registrationGeneration: guards.registrationGeneration, locale: 'en', preferences, subscription: other.toJSON() })
+        expect(service.retiredSubscriptions()).toEqual([])
+        await controllerC.enableFromGesture()
+        await vi.waitFor(() => expect(controllerC.getSnapshot().state).not.toBe('pending'))
+        expect(await device.manager.getSubscription()).toBe(stale)
+        expect(device.unsubscribed).toEqual([held])
+        expect(stale.unsubscribe).not.toHaveBeenCalled()
+      } finally { controllerC.stop() }
+    } finally { release.resolve(); controllerA.stop(); controllerB.stop(); await service.close() }
+  })
+
+  it('a stale Enable from another tab is refused as stale and reads back Enabled', async () => {
+    const keys = registryKeys()
+    const service = new PushRegistry(new MemoryPushStore(), () => keys)
+    await service.initialize()
+    const device = workerEnvironment(keys.publicKey)
+    const held = device.makeSubscription()
+    device.setLocal(held)
+    const refusals: string[] = []
+    const api = retiredAwareApi(service, refusals)
+    const controllerA = createMobilePushController(api, device.environment)
+    const controllerB = createMobilePushController(api, device.environment)
+    try {
+      // Tab B loaded before the retirement: its page shows a plain Enable for Chrome's subscription.
+      controllerB.start()
+      await state(controllerB, 'ready')
+      await retireHeld(service, held)
+      // Tab A loaded after it and offers Repair.
+      controllerA.start()
+      await state(controllerA, 'repair')
+      await controllerA.enableFromGesture()
+      await state(controllerA, 'ready')
+      await controllerA.enableFromGesture()
+      await state(controllerA, 'enabled')
+      const fresh = await device.manager.getSubscription()
+      // B never reconciled, so its prepared subscription is still the retired object (client.ts `existing`).
+      await controllerB.enableFromGesture()
+      await state(controllerB, 'enabled')
+      expect(controllerB.getSnapshot().error).toBeUndefined()
+      expect(refusals).toEqual(['stale_generation'])
+      expect(device.unsubscribed).toEqual([held])
+      expect(fresh?.unsubscribe).not.toHaveBeenCalled()
+      expect(service.retiredSubscriptions()).toEqual([])
+    } finally { controllerA.stop(); controllerB.stop(); await service.close() }
+  })
+
+  it('a stale Enable after another tab\'s Repair alone is refused as retired and lands on Repair', async () => {
+    const keys = registryKeys()
+    const service = new PushRegistry(new MemoryPushStore(), () => keys)
+    await service.initialize()
+    const device = workerEnvironment(keys.publicKey)
+    const held = device.makeSubscription()
+    device.setLocal(held)
+    const refusals: string[] = []
+    const api = retiredAwareApi(service, refusals)
+    const controllerA = createMobilePushController(api, device.environment)
+    const controllerB = createMobilePushController(api, device.environment)
+    try {
+      // Tab B loaded before the retirement and shows a plain Enable.
+      controllerB.start()
+      await state(controllerB, 'ready')
+      await retireHeld(service, held)
+      controllerA.start()
+      await state(controllerA, 'repair')
+      // Tab A repaired but has not enabled: the Host still lists the subscription, and Chrome no longer holds it.
+      await controllerA.enableFromGesture()
+      await state(controllerA, 'ready')
+      expect(device.unsubscribed).toEqual([held])
+      // B's stale Enable presents the retired object it captured. The Host refuses it as retired, and since the
+      // Host still lists a record, B lands on Repair; its own Repair tap will re-read, remove nothing, and offer Enable.
+      await controllerB.enableFromGesture()
+      expect(await state(controllerB, 'repair')).toMatchObject({ error: 'push.error.subscriptionRetired', canDisable: false })
+      expect(refusals).toEqual(['push_subscription_retired'])
+      expect(device.unsubscribed).toEqual([held])
+      expect(await device.manager.getSubscription()).toBeNull()
+      expect(service.snapshot().registrations).toEqual([])
+    } finally { controllerA.stop(); controllerB.stop(); await service.close() }
+  })
+
+  it('shows a terminal state and no further Repair when the subscription cannot be removed', async () => {
+    const { service, device, held } = await retiredFixture()
+    // Chrome reports the removal failed and keeps holding the subscription.
+    held.unsubscribe.mockImplementation(async () => false)
+    const enroll = vi.fn((value: PushEnrollment) => service.upsert(workerOwner, value))
+    const controller = createMobilePushController(registryApi(service, workerOwner, [], enroll), device.environment)
+    try {
+      controller.start()
+      await state(controller, 'repair')
+      await controller.enableFromGesture()
+      await vi.waitFor(() => expect(controller.getSnapshot()).toMatchObject({ state: 'repair', error: 'push.error.subscriptionStuck', canDisable: false }))
+      expect(held.unsubscribe).toHaveBeenCalledTimes(1)
+      // Terminal: a further Repair call does nothing, and unsubscribe is never called again.
+      const stuck = controller.getSnapshot()
+      await controller.enableFromGesture()
+      expect(controller.getSnapshot()).toBe(stuck)
+      expect(held.unsubscribe).toHaveBeenCalledTimes(1)
+      expect(enroll).not.toHaveBeenCalled()
+      expect(device.manager.subscribe).not.toHaveBeenCalled()
+      expect(await device.manager.getSubscription()).toBe(held)
+      expect(service.retiredSubscriptions()).toHaveLength(1)
+    } finally { controller.stop(); await service.close() }
+  })
+
+  it('a refused Enable lands on Repair without unsubscribing', async () => {
+    const keys = registryKeys()
+    const service = new PushRegistry(new MemoryPushStore(), () => keys)
+    await service.initialize()
+    const device = workerEnvironment(keys.publicKey)
+    const held = device.makeSubscription()
+    device.setLocal(held)
+    const refusals: string[] = []
+    const controller = createMobilePushController(retiredAwareApi(service, refusals), device.environment)
+    try {
+      controller.start()
+      // The page's config predates the retirement, so it still shows a plain Enable.
+      await state(controller, 'ready')
+      await retireHeld(service, held)
+      await controller.enableFromGesture()
+      expect(await state(controller, 'repair')).toMatchObject({ error: 'push.error.subscriptionRetired', canDisable: false })
+      expect(refusals).toEqual(['push_subscription_retired'])
+      expect(device.unsubscribed).toEqual([])
+      expect(service.snapshot().registrations).toEqual([])
+    } finally { controller.stop(); await service.close() }
+  })
+
+  it('never downgrades an explicit retired refusal to the generic error', async () => {
+    const keys = registryKeys()
+    const service = new PushRegistry(new MemoryPushStore(), () => keys)
+    await service.initialize()
+    const device = workerEnvironment(keys.publicKey)
+    const held = device.makeSubscription()
+    device.setLocal(held)
+    const controller = createMobilePushController(retiredAwareApi(service), device.environment)
+    try {
+      controller.start()
+      await state(controller, 'ready')
+      await retireHeld(service, held)
+      const seen: MobilePushSnapshot[] = []
+      controller.subscribe(() => seen.push(controller.getSnapshot()))
+      await controller.enableFromGesture()
+      await state(controller, 'repair')
+      expect(seen.some(snapshot => snapshot.error === 'push.error.generic')).toBe(false)
+      expect(controller.getSnapshot()).toMatchObject({ state: 'repair', error: 'push.error.subscriptionRetired' })
+    } finally { controller.stop(); await service.close() }
+  })
+
+  it('drops the retired hint when the fresh read no longer lists the subscription', async () => {
+    const keys = registryKeys()
+    const service = new PushRegistry(new MemoryPushStore(), () => keys)
+    await service.initialize()
+    const device = workerEnvironment(keys.publicKey)
+    const held = device.makeSubscription()
+    device.setLocal(held)
+    const controller = createMobilePushController(retiredAwareApi(service), device.environment)
+    try {
+      controller.start()
+      await state(controller, 'ready')
+      await retireHeld(service, held)
+      // Another tab repaired meanwhile, and Chrome now holds a different subscription the Host does not list.
+      const replacement = device.makeSubscription('p256dh-b')
+      device.setLocal(replacement)
+      await controller.enableFromGesture()
+      const snapshot = await state(controller, 'ready')
+      expect(snapshot.error).toBeUndefined()
+      expect(device.unsubscribed).toEqual([])
+      expect(await device.manager.getSubscription()).toBe(replacement)
+    } finally { controller.stop(); await service.close() }
+  })
+
+  it('shows the retired state again after a restart', async () => {
+    const keys = registryKeys()
+    const store = new MemoryPushStore()
+    const first = new PushRegistry(store, () => keys)
+    await first.initialize()
+    const device = workerEnvironment(keys.publicKey)
+    const held = device.makeSubscription()
+    device.setLocal(held)
+    const before = await retireHeld(first, held)
+    await first.close()
+    // The Host restarts and reloads the record; the reloaded page offers Repair again.
+    const service = new PushRegistry(store, () => keys)
+    await service.initialize()
+    const controller = createMobilePushController(registryApi(service, workerOwner, []), device.environment)
+    try {
+      controller.start()
+      expect(await state(controller, 'repair')).toMatchObject({ error: 'push.error.subscriptionRetired', canDisable: false })
+      expect(await service.config(workerOwner, workerId)).toMatchObject({ retiredSubscriptionFingerprints: [before.subscriptionFingerprint] })
+      expect(device.unsubscribed).toEqual([])
+    } finally { controller.stop(); await service.close() }
+  })
+
+  it('refresh() picks up an external fix from the terminal state', async () => {
+    const { service, device, held } = await retiredFixture()
+    held.unsubscribe.mockImplementation(async () => false)
+    const controller = createMobilePushController(registryApi(service, workerOwner, []), device.environment)
+    try {
+      controller.start()
+      await state(controller, 'repair')
+      await controller.enableFromGesture()
+      await vi.waitFor(() => expect(controller.getSnapshot()).toMatchObject({ state: 'repair', error: 'push.error.subscriptionStuck' }))
+      // Chrome dropped the subscription meanwhile (its site permission was changed): the next read offers Enable.
+      device.setLocal(null)
+      controller.refresh()
+      const snapshot = await state(controller, 'ready')
+      expect(snapshot.error).toBeUndefined()
+      expect(snapshot.canDisable).toBe(false)
+      expect(device.unsubscribed).toEqual([])
+    } finally { controller.stop(); await service.close() }
+  })
+
+  it('stop during the Repair tap never subscribes or enrolls', async () => {
+    const { service, device, held } = await retiredFixture()
+    const release = deferred<void>()
+    const remove = held.unsubscribe.getMockImplementation()!
+    held.unsubscribe.mockImplementation(async () => { await release.promise; return remove() })
+    const enroll = vi.fn((value: PushEnrollment) => service.upsert(workerOwner, value))
+    const controller = createMobilePushController(registryApi(service, workerOwner, [], enroll), device.environment)
+    try {
+      controller.start()
+      await state(controller, 'repair')
+      const repairing = controller.enableFromGesture()
+      // The tap is held at the removal; the page is closed before it settles.
+      await vi.waitFor(() => expect(held.unsubscribe).toHaveBeenCalledTimes(1))
+      controller.stop()
+      const stopped = controller.getSnapshot()
+      const reads = device.manager.getSubscription.mock.calls.length
+      release.resolve()
+      await repairing
+      expect(controller.getSnapshot()).toBe(stopped)
+      // Nothing else happens after stop(): not even the re-read that would follow the removal.
+      expect(device.manager.getSubscription).toHaveBeenCalledTimes(reads)
+      expect(device.manager.subscribe).not.toHaveBeenCalled()
+      expect(enroll).not.toHaveBeenCalled()
+    } finally { release.resolve(); controller.stop(); await service.close() }
+  })
+
+  it('a failed fresh read in the Repair tap publishes the failed state and removes nothing', async () => {
+    const { service, device } = await retiredFixture()
+    const base = registryApi(service, workerOwner, [])
+    let readable = true
+    const getConfig = vi.fn(async (installationId: string) => {
+      if (!readable) throw Error('read unavailable')
+      return base.getConfig(installationId)
+    })
+    const enroll = vi.fn((value: PushEnrollment) => service.upsert(workerOwner, value))
+    const controller = createMobilePushController({ ...base, getConfig, enroll }, device.environment)
+    try {
+      controller.start()
+      await state(controller, 'repair')
+      readable = false
+      await controller.enableFromGesture()
+      expect(controller.getSnapshot()).toMatchObject({ state: 'failed', canDisable: false, error: 'push.error.generic' })
+      // One read before the tap, then the tap's own fresh read and the reconcile's read.
+      expect(getConfig).toHaveBeenCalledTimes(3)
+      expect(device.unsubscribed).toEqual([])
+      expect(device.manager.subscribe).not.toHaveBeenCalled()
+      expect(enroll).not.toHaveBeenCalled()
+    } finally { controller.stop(); await service.close() }
+  })
+
+  it('renders Repair, the removed hint and the terminal state', () => {
+    const visit = (value: unknown): Array<{ type: unknown; props?: Record<string, unknown> }> => {
+      if (Array.isArray(value)) return value.flatMap(visit)
+      if (typeof value !== 'object' || value === null || !('type' in value)) return []
+      const element = value as { type: unknown; props?: Record<string, unknown> }
+      return [element, ...visit(element.props?.children)]
+    }
+    const copy = MOBILE_PUSH_SETTINGS_COPY.en
+    const cases = [
+      [{ state: 'repair', canDisable: false, error: 'push.error.subscriptionRetired' }, ['Repair'], copy.retiredHint],
+      [{ state: 'ready', canDisable: false, error: 'push.repair.subscriptionRemoved' }, ['Enable'], copy.removedHint],
+      [{ state: 'repair', canDisable: false, error: 'push.error.subscriptionStuck' }, [], copy.stuckHint],
+    ] as const
+    for (const [current, expected, text] of cases) {
+      const enableFromGesture = vi.fn(async () => undefined)
+      const controller = { ...setup().controller, getSnapshot: () => ({ ...current, channel: 'worker' as const }), prepare: vi.fn(), enableFromGesture }
+      const elements = visit(MobilePushSettings({ controller, locale: 'en', switchComponent: publicSwitchProbe }))
+      // No Disable without Host consent, no category switches outside Enabled, and the hint replaces the description.
+      const actions = elements.filter(element => element.type === 'button')
+      expect(actions.map(button => button.props?.children)).toEqual(expected)
+      expect(elements.find(element => element.props?.['aria-live'] === 'polite')?.props?.children).toBe(text)
+      expect(elements.filter(element => element.type === publicSwitchProbe)).toHaveLength(0)
+      for (const action of actions) (action.props?.onClick as () => void)()
+      expect(enableFromGesture).toHaveBeenCalledTimes(expected.length)
+    }
+  })
+})
 /** Worker-channel settings rendered from a real controller, so the snapshot is the one the controller publishes. */
 describe('worker category switches during a pending write', () => {
   type Node = { type: unknown; key?: string | null; props?: Record<string, unknown> }

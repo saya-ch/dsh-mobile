@@ -24,6 +24,9 @@ const workerCopy = {
     workerGranted: 'System permission: granted.', workerConflict: 'Another worker occupies the notification scope. It was not replaced.',
     providerUnsupported: 'Chrome returned a subscription that this server does not support.',
     suspendedHint: 'The server has paused delivery to this browser. You can still disable sends.', retryRead: 'Refresh settings',
+    retiredHint: 'The push provider rejected this browser\'s saved push subscription, so it cannot deliver. Repair removes it. Nothing is removed until you choose Repair; Enable then creates a new subscription.',
+    removedHint: 'The rejected subscription was removed. Choose Enable to create a new subscription.',
+    stuckHint: 'The rejected subscription could not be removed from this browser. In Chrome\'s site settings, change this site\'s notification permission, then reload this page and choose Enable; if it still cannot be enabled, clear this site\'s data and pair again.',
   },
   zh: {
     prepare: '准备浏览器', preparing: '正在准备浏览器…', prepareHint: '先在 Chrome 中准备通知功能，再选择「启用」以授权。',
@@ -31,6 +34,9 @@ const workerCopy = {
     workerGranted: '系统权限：已允许。', workerConflict: '通知范围已被其他服务工作线程占用，未替换该线程。',
     providerUnsupported: 'Chrome 返回了此服务器不支持的订阅。',
     suspendedHint: '服务器已暂停向此浏览器发送通知。您仍可停用发送。', retryRead: '刷新设置',
+    retiredHint: '推送服务商已拒绝此浏览器保存的推送订阅，因此无法送达。选择「修复」会将其移除。在您选择之前不会移除任何内容；随后选择「启用」会创建新的订阅。',
+    removedHint: '被拒绝的订阅已移除。请选择「启用」创建新的订阅。',
+    stuckHint: '无法从此浏览器移除被拒绝的订阅。请在 Chrome 的网站设置中更改此网站的通知权限，然后重新加载此页面并选择「启用」；如果仍无法启用，请清除此网站的数据并重新配对。',
   },
   it: {
     prepare: 'Prepara il browser', preparing: 'Preparazione del browser…', prepareHint: 'Prepara Chrome per le notifiche. Poi scegli «Attiva» per concedere il permesso.',
@@ -38,6 +44,9 @@ const workerCopy = {
     workerGranted: 'Permesso di sistema: concesso.', workerConflict: 'Un altro service worker occupa l’ambito delle notifiche. Non è stato sostituito.',
     providerUnsupported: 'Chrome ha restituito un’iscrizione non supportata da questo server.',
     suspendedHint: 'Il server ha sospeso l’invio a questo browser. Puoi comunque disattivare gli invii.', retryRead: 'Aggiorna impostazioni',
+    retiredHint: 'Il provider push ha rifiutato l’iscrizione push salvata in questo browser, quindi non può consegnare. Ripristina la rimuove. Nulla viene rimosso finché non scegli Ripristina; Attiva creerà poi una nuova iscrizione.',
+    removedHint: 'L’iscrizione rifiutata è stata rimossa. Scegli Attiva per creare una nuova iscrizione.',
+    stuckHint: 'Impossibile rimuovere da questo browser l’iscrizione rifiutata. Nelle impostazioni dei siti di Chrome, modifica il permesso di notifiche di questo sito, poi ricarica questa pagina e scegli Attiva; se ancora non si può attivare, cancella i dati di questo sito e associa di nuovo il dispositivo.',
   },
   ja: {
     prepare: 'ブラウザを準備', preparing: 'ブラウザを準備中…', prepareHint: 'Chrome で通知の準備をしてから、「有効にする」を選んで通知を許可してください。',
@@ -45,6 +54,9 @@ const workerCopy = {
     workerGranted: 'システム権限：許可済み。', workerConflict: '別のサービスワーカーが通知のスコープを使用しています。置き換えは行いませんでした。',
     providerUnsupported: 'Chrome がこのサーバーでサポートされていない購読を返しました。',
     suspendedHint: 'サーバーはこのブラウザへの配信を一時停止しています。送信を無効にすることはできます。', retryRead: '設定を再読み込み',
+    retiredHint: 'プッシュ提供元がこのブラウザに保存されたプッシュ購読を拒否したため、通知を配信できません。「修復」で購読を削除します。「修復」を選ぶまでは何も削除されず、その後「有効にする」で新しい購読が作成されます。',
+    removedHint: '拒否された購読は削除されました。「有効にする」を選んで新しい購読を作成してください。',
+    stuckHint: '拒否された購読をこのブラウザから削除できませんでした。Chrome のサイト設定でこのサイトの通知権限を変更し、このページを再読み込みして「有効にする」を選んでください。それでも有効にできない場合は、このサイトのデータを消去して再度ペアリングしてください。',
   },
   ko: {
     prepare: '브라우저 준비', preparing: '브라우저 준비 중…', prepareHint: 'Chrome에서 알림을 준비한 다음 ‘사용’을 선택하여 권한을 허용하세요.',
@@ -52,6 +64,9 @@ const workerCopy = {
     workerGranted: '시스템 권한: 허용됨.', workerConflict: '다른 서비스 워커가 알림 범위를 사용하고 있습니다. 기존 워커를 바꾸지 않았습니다.',
     providerUnsupported: 'Chrome에서 이 서버가 지원하지 않는 구독을 반환했습니다.',
     suspendedHint: '서버가 이 브라우저로 보내는 알림을 일시 중지했습니다. 전송을 끌 수 있습니다.', retryRead: '설정 새로고침',
+    retiredHint: '푸시 제공자가 이 브라우저에 저장된 푸시 구독을 거부하여 알림을 보낼 수 없습니다. ‘복구’를 선택하면 구독이 제거됩니다. ‘복구’를 선택하기 전에는 아무것도 제거되지 않으며, 이후 ‘사용’을 선택하면 새 구독이 만들어집니다.',
+    removedHint: '거부된 구독이 제거되었습니다. ‘사용’을 선택하여 새 구독을 만드세요.',
+    stuckHint: '거부된 구독을 이 브라우저에서 제거할 수 없습니다. Chrome의 사이트 설정에서 이 사이트의 알림 권한을 변경한 뒤 이 페이지를 다시 불러오고 ‘사용’을 선택하세요. 그래도 사용할 수 없으면 이 사이트의 데이터를 지우고 다시 페어링하세요.',
   },
   es: {
     prepare: 'Preparar el navegador', preparing: 'Preparando el navegador…', prepareHint: 'Prepara Chrome para las notificaciones. Luego elige «Activar» para conceder el permiso.',
@@ -59,6 +74,9 @@ const workerCopy = {
     workerGranted: 'Permiso del sistema: concedido.', workerConflict: 'Otro service worker ocupa el ámbito de las notificaciones. No se reemplazó.',
     providerUnsupported: 'Chrome devolvió una suscripción que este servidor no admite.',
     suspendedHint: 'El servidor ha pausado los envíos a este navegador. Aún puedes desactivarlos.', retryRead: 'Actualizar configuración',
+    retiredHint: 'El proveedor de push rechazó la suscripción push guardada en este navegador, así que no puede entregar. Reparar la elimina. No se elimina nada hasta que elijas Reparar; Activar creará luego una nueva suscripción.',
+    removedHint: 'La suscripción rechazada se eliminó. Elige Activar para crear una nueva suscripción.',
+    stuckHint: 'No se pudo eliminar de este navegador la suscripción rechazada. En la configuración de sitios de Chrome, cambia el permiso de notificaciones de este sitio, luego recarga esta página y elige Activar; si aún no se puede activar, borra los datos de este sitio y vuelve a emparejar el dispositivo.',
   },
   fr: {
     prepare: 'Préparer le navigateur', preparing: 'Préparation du navigateur…', prepareHint: 'Préparez Chrome à recevoir des notifications. Puis sélectionnez « Activer » pour donner votre autorisation.',
@@ -66,6 +84,9 @@ const workerCopy = {
     workerGranted: 'Autorisation système : accordée.', workerConflict: 'Un autre service worker occupe le périmètre des notifications. Il n’a pas été remplacé.',
     providerUnsupported: 'Chrome a fourni un abonnement non pris en charge par ce serveur.',
     suspendedHint: 'Le serveur a suspendu les envois vers ce navigateur. Vous pouvez toujours les désactiver.', retryRead: 'Actualiser les paramètres',
+    retiredHint: 'Le fournisseur push a refusé l’abonnement push enregistré dans ce navigateur, il ne peut donc pas le livrer. Réparer le supprime. Rien n’est supprimé tant que vous ne choisissez pas Réparer ; Activer créera ensuite un nouvel abonnement.',
+    removedHint: 'L’abonnement refusé a été supprimé. Sélectionnez Activer pour créer un nouvel abonnement.',
+    stuckHint: 'L’abonnement refusé n’a pas pu être supprimé de ce navigateur. Dans les paramètres de site de Chrome, modifiez l’autorisation de notification de ce site, puis rechargez cette page et sélectionnez Activer ; si l’activation reste impossible, effacez les données de ce site et appairez à nouveau l’appareil.',
   },
   de: {
     prepare: 'Browser vorbereiten', preparing: 'Browser wird vorbereitet…', prepareHint: 'Bereiten Sie Chrome für Benachrichtigungen vor. Wählen Sie dann „Aktivieren“, um sie zu erlauben.',
@@ -73,6 +94,9 @@ const workerCopy = {
     workerGranted: 'Systemberechtigung: erteilt.', workerConflict: 'Ein anderer Service Worker belegt den Bereich für Benachrichtigungen. Er wurde nicht ersetzt.',
     providerUnsupported: 'Chrome hat ein Abonnement zurückgegeben, das dieser Server nicht unterstützt.',
     suspendedHint: 'Der Server hat die Zustellung an diesen Browser pausiert. Sie können den Versand weiterhin deaktivieren.', retryRead: 'Einstellungen aktualisieren',
+    retiredHint: 'Der Push-Anbieter hat das in diesem Browser gespeicherte Push-Abonnement abgelehnt, daher kann er nicht zustellen. Reparieren entfernt es. Nichts wird entfernt, bis Sie Reparieren wählen; Aktivieren erstellt dann ein neues Abonnement.',
+    removedHint: 'Das abgelehnte Abonnement wurde entfernt. Wählen Sie Aktivieren, um ein neues Abonnement zu erstellen.',
+    stuckHint: 'Das abgelehnte Abonnement konnte nicht aus diesem Browser entfernt werden. Ändern Sie in Chromes Website-Einstellungen die Benachrichtigungsberechtigung dieser Website, laden Sie diese Seite neu und wählen Sie Aktivieren; falls es sich weiterhin nicht aktivieren lässt, löschen Sie die Daten dieser Website und koppeln Sie das Gerät neu.',
   },
 } as const
 
@@ -89,10 +113,13 @@ function message(snapshot: MobilePushSnapshot, copy: (typeof MOBILE_PUSH_SETTING
     if (snapshot.error === 'push.error.subscriptionConflict') return copy.conflict
     if (snapshot.error === 'push.error.unsupportedProvider') return copy.providerUnsupported
     if (snapshot.error === 'push.error.timeout') return copy.timeout
+    if (snapshot.error === 'push.error.subscriptionRetired') return copy.retiredHint
+    if (snapshot.error === 'push.error.subscriptionStuck') return copy.stuckHint
   if (snapshot.error === 'push.error.generic' || snapshot.error === 'push.error.stale') return copy.error
     if (snapshot.state === 'prepare') return snapshot.canDisable ? copy.repairHint : copy.prepareHint
     if (snapshot.state === 'repair') return copy.repairHint
     if (snapshot.state === 'suspended') return copy.suspendedHint
+    if (snapshot.state === 'ready' && snapshot.error === 'push.repair.subscriptionRemoved') return copy.removedHint
   }
   if (snapshot.state === 'install') return copy.install
   if (snapshot.state === 'denied') return copy.denied
@@ -146,7 +173,7 @@ export function MobilePushSettings({ controller, locale, switchComponent }: Mobi
       case 'prepare': return action(copy.prepare, () => void controller.prepare())
       case 'preparing': return action(copy.preparing)
       case 'ready': case 'disabled': return action(copy.enable, () => void controller.enableFromGesture())
-      case 'repair': return snapshot.error === 'push.error.subscriptionConflict' || snapshot.error === 'push.error.unsupportedProvider'
+      case 'repair': return snapshot.error === 'push.error.subscriptionConflict' || snapshot.error === 'push.error.unsupportedProvider' || snapshot.error === 'push.error.subscriptionStuck'
         ? null : action(copy.repair, () => void controller.enableFromGesture())
       case 'failed': return action(copy.retryRead, () => controller.refresh())
       case 'pending': return action(copy.busy)
