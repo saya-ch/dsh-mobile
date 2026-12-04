@@ -298,6 +298,28 @@ describe('read-only Windows MSI binary extraction', () => {
     })
   })
 
+  it('keeps a permission failure as EACCES rather than calling the path missing', async () => {
+    const { root, msi } = await fixture()
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+    commands.stat.mockImplementation(async (path: string) => {
+      if (basename(String(path)) === member) {
+        throw Object.assign(new Error(`EACCES: permission denied, lstat '${String(path)}'`), { code: 'EACCES' })
+      }
+      return actual.lstat(path)
+    })
+    commands.run.mockImplementationOnce(async (_file, _args, options) => {
+      await writeFile(options.env.DSH_MSI_CABINET, Buffer.alloc(36))
+      return { stdout: JSON.stringify({ Member: member, Bytes: 4, CabinetBytes: 36 }), stderr: '' }
+    }).mockImplementationOnce(async (_file, _args, options) => {
+      await writeFile(join(options.env.DSH_CAB_DESTINATION, options.env.DSH_CAB_MEMBER), 'test')
+      return { stdout: 'DSH_MSI_CABINET_READY', stderr: '' }
+    })
+    // A named code here would tell the reader the file is absent, which is the wrong repair.
+    await expect(extractWindowsMsiBinary(msi, root, 'cpolar.exe', 4)).rejects.toMatchObject({
+      stage: 'file', nativeCode: 'EACCES',
+    })
+  })
+
   it('names a missing cabinet directory instead of a bare ENOENT', async () => {
     const { root, msi } = await fixture()
     commands.run.mockImplementationOnce(async (_file, _args, options) => {

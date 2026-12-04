@@ -483,25 +483,24 @@ export async function extractWindowsMsiBinary(msi: string, destination: string, 
   await cpolarWindowsExtractionStep('file', async () => {
     // Each failure gets its own code: a missing directory, a missing member and a failed promotion
     // are different faults, and a bare ENOENT from any of them read identically in a report.
-    let entries: string[]
-    try {
-      entries = await readdir(extracted)
-    } catch {
-      throw Object.assign(new Error('the extracted cabinet directory is missing'), { code: 'CABINET_DIRECTORY_MISSING' })
+    // Only an absent path is described by these codes. A permission, descriptor or I/O failure is a
+    // different fault and must keep its own errno, or the report explains the one case it is not.
+    const absentOrThrow = async <T>(operation: () => Promise<T>, code: string, message: string): Promise<T> => {
+      try {
+        return await operation()
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw error
+        throw Object.assign(new Error(message), { code, cause: error })
+      }
     }
+    const entries = await absentOrThrow(() => readdir(extracted),
+      'CABINET_DIRECTORY_MISSING', 'the extracted cabinet directory is missing')
     if (entries.length !== 1 || entries[0] !== metadata.member) throw new Error('unexpected cabinet members')
     const binary = join(extracted, metadata.member)
-    let info: Awaited<ReturnType<typeof lstat>>
-    try {
-      info = await lstat(binary)
-    } catch {
-      throw Object.assign(new Error('the cabinet member was not written'), { code: 'CABINET_MEMBER_MISSING' })
-    }
+    const info = await absentOrThrow(() => lstat(binary),
+      'CABINET_MEMBER_MISSING', 'the cabinet member was not written')
     if (!info.isFile() || info.isSymbolicLink() || info.size !== expectedBytes) throw new Error('invalid extracted binary')
-    try {
-      await copyFile(binary, join(destination, executableName))
-    } catch {
-      throw Object.assign(new Error('the extracted binary could not be promoted'), { code: 'BINARY_PROMOTE_FAILED' })
-    }
+    await absentOrThrow(() => copyFile(binary, join(destination, executableName)), 'BINARY_PROMOTE_FAILED',
+      'the extracted binary could not be promoted')
   })
 }
