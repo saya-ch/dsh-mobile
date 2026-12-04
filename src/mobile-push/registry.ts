@@ -137,7 +137,7 @@ export class PushRegistry {
       const unlink = rows.length === 0
       warnRetired(unlink ? 'DSH_MOBILE_PUSH_RETIRED_UNLINK_FAILED' : 'DSH_MOBILE_PUSH_RETIRED_WRITE_FAILED',
         unlink ? 'DSH Mobile could not remove the empty retired push subscription list; Web Push continues'
-          : 'DSH Mobile could not save the retired push subscription list; the dead registration was still removed and the subscription stays refused until this Host restarts',
+          : 'DSH Mobile could not save the retired push subscription list; Web Push continues and the copy on disk may lag until its next successful write',
         error)
     }
   }
