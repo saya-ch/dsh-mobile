@@ -159,11 +159,11 @@ Every class is **sampled with a 30-second window** and carries `suppressed` for 
 
 The phone can receive notifications for questions, plans, approvals, responses, goals and failures while the page is not focused. It is a browser/PWA feature, not an app feature:
 
-- **Requires** a trusted HTTPS origin (so LAN or any remote channel), and on iOS/iPadOS 18.4+ the page must be added to the Home Screen first.
-- **Not available** in the Android app, and not in an ordinary iOS Safari tab.
-- Subscriptions live in `<state>/mobile-push/push-state.json`; the preference toggles are per device.
+- **Requires** an authenticated dedicated page on a stable, trusted HTTPS origin; consent does not migrate to a different origin. On capable iOS/iPadOS 18.4+ Home Screen web apps, use **Enable** in DSH General settings and ensure access to Apple push infrastructure.
+- **Android Chrome candidate:** in a regular tab of stable Google Chrome on Android, use **Prepare browser → Enable**. No Home Screen installation is needed. The host needs outbound HTTPS to `fcm.googleapis.com` and Chrome needs Google's push infrastructure. Physical Chrome delivery and taps remain unverified. Other Chromium browsers, embedded WebViews and ordinary iOS Safari tabs do not qualify. Android App task notifications and iOS Web Push are unchanged.
+- Preferences and consent belong to the paired browser installation on its origin. Use **Repair** if the settings offer it after a subscription mismatch, or **Disable** to stop new Host sends while keeping the browser subscription. Disable Chrome before a downgrade when possible: older builds cannot deliver FCM; do not reset all push state or remove pairings as a downgrade workaround.
 
-Routes under `/mobile-access/push/`: `config`, `subscription`, `preferences`, `disable`, `test`, `resolve`. The user turns this on in DSH's general settings, or the page will prompt for permission.
+Routes under `/mobile-access/push/`: `config`, `subscription`, `preferences`, `disable`, `test`, `resolve`. Permission and enrollment follow the user's explicit gesture in DSH General settings, not page load. A test accepted by the provider is not a physical delivery receipt.
 
 ## Other clients and version floors
 
@@ -192,7 +192,7 @@ Users describe symptoms and wishes, not channels. Match the request, then read o
 | "Which channel should I use?" | [Choosing a channel](#choosing-a-channel) | State the trade-off instead of picking silently |
 | "Turn remote access on/off" | `POST /remote/control` | The switch is persisted; readiness is a separate question |
 | "I lost my phone, cut it off" | `GET /remote/devices` to find it, then `POST /remote/devices/revoke` | Revoking deletes the record and drops its live connections immediately |
-| "My phone gets no notifications" | [Web Push](#web-push-notifications) | HTTPS origin, iOS needs Home Screen, the app has no push at all |
+| "My phone gets no notifications" | [Web Push](#web-push-notifications) | Stable HTTPS, Apple Home Screen vs. Android Chrome candidate vs. independent App task reminders |
 | "Some third-party plugin doesn't work on the phone" | `GET /remote/websocket-paths` and `GET /remote/websocket-paths/blocked` | Allow the exact path with `POST /remote/websocket-paths` |
 | "The page looks broken on the phone" | Try the page with `?frontend=stock` appended | If that fixes it, the mobile boot rewrite is involved, not the channel |
 | "How do I update the plugin?" | `GET /release` reports `installedVersion`, `latestVersion`, `updateAvailable` | Let the user run the update; never call `/release/update` yourself |

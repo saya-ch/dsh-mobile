@@ -215,9 +215,10 @@ export function mobileProfilePnpmConfiguration({ packageStoreDirectory, packageI
  * @param home - owned DSH home directory.
  * @param dshBin - DSH CLI entry point.
  * @param extraArgs - additional CLI arguments appended after the fixed local web flags.
+ * @param childEnvironment - explicit overrides for owned test preloads and directories.
  * @returns the owned process handle.
  */
-export function launchDsh(root, home, dshBin, extraArgs = []) {
+export function launchDsh(root, home, dshBin, extraArgs = [], childEnvironment = {}) {
   const environment = {}
   for (const key of ['PATH', 'Path', 'PATHEXT', 'SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'HOME',
     'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'LANG', 'LC_ALL']) {
@@ -235,6 +236,7 @@ export function launchDsh(root, home, dshBin, extraArgs = []) {
       http_proxy: '', https_proxy: '', all_proxy: '',
       NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost',
       NODE_OPTIONS: '', NODE_PATH: '', TSX_TSCONFIG_PATH: '',
+      ...childEnvironment,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
@@ -272,7 +274,7 @@ export function launchDsh(root, home, dshBin, extraArgs = []) {
     }, 12_000)
     try { return { ...(await exit), forced } } finally { clearTimeout(watchdog) }
   }
-  return { ready, close, logs: () => sanitized(`${stdout}\n${stderr}`) }
+  return { ready, close, pid: child.pid, logs: () => sanitized(`${stdout}\n${stderr}`) }
 }
 
 /** Open one pairing window from a stock DSH page authenticated through its launch URL. */

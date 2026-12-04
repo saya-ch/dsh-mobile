@@ -1,8 +1,7 @@
 /**
  * Owned-child preload for the packed push smoke only.
- * It returns synthetic DNS/HTTPS responses for the single nonce-owned Apple endpoint,
- * rejects every other Apple Push hostname before network access, and passes unrelated
- * Node DNS/HTTPS traffic through unchanged. Never load this in the main test process.
+ * It serves one nonce-owned Apple or FCM endpoint and rejects all other push-provider
+ * targets. Unrelated targets remain subject to the outer tripwire. Child use only.
  */
 import { writeFileSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
@@ -20,10 +19,20 @@ if (typeof nonce !== 'string' || !/^[a-f0-9]{48}$/u.test(nonce)
   throw new Error('push_transport_fixture_not_configured')
 }
 
-const expectedHost = `n-${nonce}.push.apple.com`
-const expectedPath = `/${nonce}`
-const state = { processId: process.pid, dnsOwned: 0, requestsAccepted: 0, appleRequestsBlocked: 0, bodyBytes: 0, bodySha256: undefined, bodyBase64: undefined }
+const provider = process.env.DSH_PUSH_TRANSPORT_PROVIDER ?? 'apple'
+if (!['apple', 'fcm'].includes(provider)) throw new Error('push_transport_fixture_unknown_provider')
+const fcmHost = 'fcm.googleapis.com'
+const expectedHost = provider === 'fcm' ? fcmHost : `n-${nonce}.push.apple.com`
+const expectedPath = provider === 'fcm' ? `/wp/${nonce}` : `/${nonce}`
+const isAppleHost = host => host === 'push.apple.com' || host?.endsWith('.push.apple.com')
+const state = { processId: process.pid, dnsOwned: 0, requestsAccepted: 0, appleRequestsBlocked: 0, fcmRequestsBlocked: 0, bodyBytes: 0, bodySha256: undefined, bodyBase64: undefined }
 const save = () => writeFileSync(evidencePath, JSON.stringify(state), { mode: 0o600 })
+const deny = (host, protocol) => {
+  const blockedProvider = host === fcmHost ? 'fcm' : 'apple'
+  state[`${blockedProvider}RequestsBlocked`]++
+  save()
+  throw new Error(`push_fixture_external_${blockedProvider}_${protocol}_blocked`)
+}
 const originalLookup = dns.promises.lookup
 const fakeLookup = async (hostname, options) => {
   const host = String(hostname).toLowerCase()
@@ -33,11 +42,7 @@ const fakeLookup = async (hostname, options) => {
     const addresses = [{ address: '17.0.0.1', family: 4 }]
     return options?.all === true ? addresses : addresses[0]
   }
-  if (host === 'push.apple.com' || host.endsWith('.push.apple.com')) {
-    state.appleRequestsBlocked++
-    save()
-    throw new Error('push_fixture_external_apple_dns_blocked')
-  }
+  if (isAppleHost(host) || host === fcmHost) deny(host, 'dns')
   return originalLookup(hostname, options)
 }
 dns.promises.lookup = fakeLookup
@@ -75,6 +80,14 @@ class FixtureRequest extends EventEmitter {
 }
 
 const originalRequest = https.request
+function hasPinnedLookup(lookup, hostname) {
+  if (typeof lookup !== 'function') return false
+  let answer, mismatch
+  // Exercise the supplied production callback without calling a real resolver.
+  lookup(hostname, { all: true }, (error, addresses) => { if (!error) answer = addresses })
+  lookup('different.smoke.test', {}, error => { mismatch = error instanceof Error })
+  return mismatch === true && answer?.length === 1 && answer[0]?.address === '17.0.0.1' && answer[0]?.family === 4
+}
 const fixtureRequest = function (...args) {
   let url
   const [input, second] = args
@@ -89,17 +102,18 @@ const fixtureRequest = function (...args) {
     } catch { url = undefined }
   }
   const hostname = url?.hostname.toLowerCase()
-  if (hostname === 'push.apple.com' || hostname?.endsWith('.push.apple.com')) {
+  if (isAppleHost(hostname) || hostname === fcmHost) {
     const options = input instanceof URL || typeof input === 'string' ? second : input
     const correct = hostname === expectedHost && url.protocol === 'https:' && url.pathname === expectedPath
-      && url.search === '' && url.username === '' && url.password === ''
+      && url.search === '' && url.hash === '' && url.port === '' && url.username === '' && url.password === ''
       && options?.servername === expectedHost && options?.method === 'POST'
       && options?.rejectUnauthorized === true && options?.agent === false
-    if (!correct) {
-      state.appleRequestsBlocked++
-      save()
-      throw new Error('push_fixture_external_apple_https_blocked')
-    }
+      && (provider !== 'fcm' || (input instanceof URL && options.host === undefined && options.hostname === undefined
+        && options.port === undefined && options.path === undefined && options.createConnection === undefined
+        && options.socketPath === undefined && options.timeout === 10_000 && hasPinnedLookup(options.lookup, hostname)))
+    if (!correct) deny(hostname, 'https')
+    if (provider === 'fcm') state.acceptedRequest = { host: hostname, path: url.pathname, method: options.method,
+      servername: options.servername, rejectUnauthorized: options.rejectUnauthorized, agent: options.agent, pinnedLookup: true }
     return new FixtureRequest(args[2])
   }
   return Reflect.apply(originalRequest, this, args)
