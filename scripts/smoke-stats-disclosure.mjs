@@ -415,7 +415,12 @@ try {
       await phone.waitForFunction(() => document.querySelector('[data-smoke-clip] [aria-describedby]') !== null)
       assert.equal(await staticReading.getAttribute('aria-describedby'), pinnedId, 'the original static Tooltip could not reopen')
       await staticReading.click()
-      await clipping.evaluate(node => node.remove())
+      await phone.evaluate(() => {
+        document.querySelector('[data-smoke-clip]')?.removeAttribute('data-smoke-clip')
+        for (const style of document.querySelectorAll('style')) {
+          if (style.textContent?.includes('[data-smoke-clip]')) style.remove()
+        }
+      })
       await phone.evaluate(() => window.__dshStatsFixture.setStatisticsMode('detailed'))
       // Any dialog-style pill will do; which statistics render depends on the session's data.
       await phone.locator('[data-composer-stat] > button').first().waitFor({ state: 'attached', timeout: CLIENT_TIMEOUT_MS })
@@ -424,7 +429,12 @@ try {
       // Leave the older runtime as it was, then continue with the dialog,
       // storage, reload and boundary coverage that this lane does support.
       if (await staticReading.getAttribute('aria-describedby') !== null) await staticReading.click()
-      await clipping.evaluate(node => node.remove())
+      await phone.evaluate(() => {
+        document.querySelector('[data-smoke-clip]')?.removeAttribute('data-smoke-clip')
+        for (const style of document.querySelectorAll('style')) {
+          if (style.textContent?.includes('[data-smoke-clip]')) style.remove()
+        }
+      })
       await phone.mouse.move(1, 1)
       await frames(phone)
       await phone.evaluate(() => window.__dshStatsFixture.setStatisticsMode('detailed'))
