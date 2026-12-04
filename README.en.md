@@ -155,7 +155,9 @@ The plugin runs on the **computer**; Safari loads its mobile interface. There is
 
 You can also keep using Safari without installing an icon. The computer, DSH and Mobile Gateway must stay running and reachable; adding the web app does **not** provide offline DSH. A changing tunnel hostname does not automatically transfer pairing or push consent.
 
-**Enable Web Push:** launch the Home Screen icon, open **DSH Settings → General → Web push notifications**, select **Enable**, allow notifications and choose your categories. This targets capable iOS/iPadOS **18.4+** Home Screen apps on trusted HTTPS; ordinary Safari tabs and the Android app do not show this entry. Notifications are optional and are not required for ordinary access. [Full guide and troubleshooting](docs/WEB_PUSH.en.md).
+**Enable Web Push on iPhone or iPad:** launch the Home Screen icon, open **DSH Settings → General → Web push notifications**, select **Enable**, allow notifications and choose your categories. This targets capable iOS/iPadOS **18.4+** Home Screen apps on trusted HTTPS. An ordinary Safari tab may show setup guidance or an unavailable explanation, but cannot enable Web Push. The native Android app does not show the browser Web Push row; it has separate **Task notifications**. Notifications are optional and are not required for ordinary access. [Full guide and troubleshooting](docs/WEB_PUSH.en.md).
+
+On Android, see the [Android Chrome Web Push candidate setup](docs/WEB_PUSH.en.md#enable-explicitly) for a paired Chrome tab without a Home Screen installation. Delivery and taps on physical Android devices are still unverified.
 
 ### Other platforms: Windows client (alpha preview)
 

@@ -45,7 +45,7 @@ Safari and the installed app may have separate login state. This recovery is for
 
 Push is best effort, not an alarm service. Host sleep/shutdown, disabled origin, phone connectivity, Focus settings and platform scheduling can delay or prevent delivery.
 
-Closing the page does **not** disable saved push consent. **Disable** stops future eligible sends but retains the browser subscription, avoiding an unusable replacement after a quick iOS unsubscribe/subscribe cycle; the next explicit Enable reuses the existing subscription. Explicit logout and device revocation have the separate effects listed [below](<#consent-logout-and-revocation>). A notification tap may require login and never answers or approves anything; **Send test** opens the app root, not a conversation.
+Closing the page does **not** disable saved push consent. **Disable** stops future eligible sends but retains the browser subscription so the next explicit Enable can reuse it if it is still usable, without unsubscribing and creating a replacement. Explicit logout and device revocation have the separate effects listed [below](<#consent-logout-and-revocation>). A notification tap may require login and never answers or approves anything; **Send test** opens the app root, not a conversation.
 
 ## What can notify
 
@@ -79,11 +79,11 @@ A send already accepted/in flight at the provider may still arrive after disable
 
 ## Tap behavior and privacy
 
-A payload opens the same-origin root with an opaque delivery reference. The reference contains no conversation text or authorization token. The Gateway authenticates the paired device and checks scope, device, origin and expiry before resolving it. Expired login uses the existing safe root-return flow; an opaque reference does not bypass login.
+The notification tap URL is the same-origin HTTPS root (`/`), either by itself or with only the `mobile-push` query parameter carrying an opaque delivery reference (`/?mobile-push=<reference>`). The reference contains no conversation text or authorization token. The Gateway authenticates the paired device and checks scope, device, origin and expiry before resolving it. Expired login uses the existing safe root-return flow; an opaque reference does not bypass login.
 
 After the public Workspace and Session lists are ready, Mobile rechecks that the session exists and opens it through DSH's normal UI action. A resolved request can open its session with a neutral notice; a tap never answers, approves or reopens an old prompt. An expired, foreign, missing or deleted target gives a neutral unavailable/session-list fallback. Consuming the reference removes only its query parameter without forcing a reload.
 
-Do not assume unsent drafts or in-flight sends survive notification navigation. On Apple the browser chooses warm versus cold navigation; the Chrome worker asks the browser to open a window at the safe root URL. A fresh DSH launch may initially show the most recently active conversation. The Chrome worker has a notification-only scope: it does not control the app page, intercept requests or cache authenticated pages/API data. The Apple path does not register or unregister a worker.
+Do not assume unsent drafts or in-flight sends survive notification navigation. On Apple the browser chooses warm versus cold navigation; the Chrome worker asks the browser to open a window at the validated tap URL. A fresh DSH launch may initially show the most recently active conversation. The Chrome worker has a notification-only scope: it does not control the app page, intercept requests or cache authenticated pages or API data. The Apple page-level path does not register or unregister a worker, and it does not intercept requests or cache authenticated pages or API data.
 
 ## Host-plugin custom text
 
