@@ -38,6 +38,20 @@ A passing suite is not evidence that a new test covers the defect it was written
 
 The same failure mode applies to the edit itself. A script that collects substitutions in memory and writes the file once at the end discards all of them when a later substitution raises, while its per-step output has already reported the earlier ones as applied; an import left unused by the aborted edit is not a TypeScript error. Confirm an edit by reading the file or the diff, not by the script's output.
 
+An environment-gated check deserves the same suspicion: a lane that only runs its strict branch when a variable is set proves nothing until you have seen that branch execute. A `browser boot` lane "passed" pinned-tooltip coverage for weeks while never running it — the one green run was a `pull_request` event, which executes the *base* branch's workflow, and that copy predated the variable. The lane's log is the evidence: if the variable does not appear in the `env:` block, the strict branch did not run. Read the log before trusting a green lane that is supposed to be strict.
+
+## A fixture can be the thing that is wrong
+
+Three times now a browser lane has failed while the product code was correct, because the fixture no longer looked like the DOM it stands in for:
+
+- Session-row fixtures lacked `role="treeitem"`/`aria-selected`, after a rule was scoped to `[role="treeitem"][aria-selected]`, breaking 13 lanes with `393/true: action visibility`. Workspace rows expose `aria-expanded` instead, so the scoping was right and the fixture was stale.
+- The statistics dock fixture kept a `StatsPills_fixture_root` wrapper from an older shape, and carried the retired plural `data-composer-stats`, after the sheet moved to the singular attribute on each pill. The pills were ordered but the wrapper was not, so the ring and the statistics landed on separate rows.
+- A smoke's own `dockSelector` and its injected `display:flex` rule still asked for the plural, so the dock never opened.
+
+The shared tell is that the failure message points away from the fixture. The third case reported *"This lane requires a pinned statistics Tooltip; missing pinning must not silently skip coverage"* — which reads as an upstream capability gap and invites disabling the check. Before believing a message like that, confirm the fixture still matches: whether the code under test is unchanged, whether the same lane passed on an earlier commit, and whether the element the probe addresses exists at all.
+
+Source-text assertions cannot catch this. `expect(styles).toContain('selector')` restates the code and stays green whether or not the selector matches anything; a fixture that drifted and a selector that never worked look identical. [tests/native-mobile-stats-selectors.test.ts](../../../../tests/native-mobile-stats-selectors.test.ts) instead pulls each selector out of the sheet and asks a matcher whether it matches a tree shaped like upstream, and [tests/native-mobile-dead-selectors.test.ts](../../../../tests/native-mobile-dead-selectors.test.ts) does the same for the JS lookups. When a rule is scoped or a marker renamed, update the fixture in the same change and prove the new rule matches the new shape.
+
 ## A CI failure that reads like a code fault may be a slow network
 
 A `browser boot` lane failed with `SIGKILL` and `timedOut: true` from
