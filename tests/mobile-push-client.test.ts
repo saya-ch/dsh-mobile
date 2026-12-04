@@ -8,7 +8,7 @@ vi.mock('react', async importOriginal => {
 })
 import { MemoryPushStore } from '../src/mobile-push/store.js'
 import { PushRegistry } from '../src/mobile-push/registry.js'
-import { createMobilePushBrowserApi } from '../src/mobile-push/browser-api.js'
+import { createMobilePushBrowserApi, type MobilePushRequest } from '../src/mobile-push/browser-api.js'
 import { browserPushEnvironment, createMobilePushController, type BrowserPushSubscription, type MobilePushApiAdapter, type MobilePushEnvironment, type MobilePushSnapshot } from '../src/mobile-push/client.js'
 import type { PushConfig, PushEnrollment, PushEnrollmentResult, PushOwner, PushPreferences, PushSubscriptionData, VapidKeys } from '../src/mobile-push/contracts.js'
 import { MOBILE_PUSH_SETTINGS_COPY, MobilePushSettings } from '../src/mobile-push/settings.js'
@@ -1751,6 +1751,57 @@ describe('a subscription FCM retired (404/410)', () => {
       for (const action of actions) (action.props?.onClick as () => void)()
       expect(enableFromGesture).toHaveBeenCalledTimes(expected.length)
     }
+  })
+
+  it('leaves a Repair read that never answers at the adapter deadline, with nothing removed', async () => {
+    const keys = registryKeys()
+    const service = new PushRegistry(new MemoryPushStore(), () => keys)
+    await service.initialize()
+    const device = workerEnvironment(keys.publicKey)
+    const held = device.makeSubscription()
+    device.setLocal(held)
+    const api = retiredAwareApi(service)
+    // Only the Repair tap's own read goes through the real browser adapter, over a socket that never answers until
+    // its request is aborted. Every other read is the real registry, so the adapter's own deadline is the only bound.
+    let stallNext = false
+    const request = vi.fn<MobilePushRequest>((_path, init) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError')))
+    }))
+    const adapter = createMobilePushBrowserApi(request)
+    const getConfig = vi.fn((installationId: string) => {
+      if (!stallNext) return api.getConfig(installationId)
+      stallNext = false
+      return adapter.getConfig(installationId)
+    })
+    const controller = createMobilePushController({ ...api, getConfig }, device.environment)
+    try {
+      controller.start()
+      await state(controller, 'ready')
+      await retireHeld(service, held)
+      controller.refresh()
+      expect(await state(controller, 'repair')).toMatchObject({ error: 'push.error.subscriptionRetired' })
+      stallNext = true
+      vi.useFakeTimers()
+      let tapping: Promise<void> = Promise.resolve()
+      try {
+        tapping = controller.enableFromGesture()
+        await vi.advanceTimersByTimeAsync(14_999)
+        // Still waiting on the tap's own read: the row shows it, and nothing has been removed.
+        expect(controller.getSnapshot().state).toBe('pending')
+        expect(device.unsubscribed).toEqual([])
+        await vi.advanceTimersByTimeAsync(1)
+        // Fifteen seconds: the adapter abandoned its request. Nothing was removed while it was pending.
+        expect(request).toHaveBeenCalledTimes(1)
+        expect(request.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+        expect(device.unsubscribed).toEqual([])
+      } finally { vi.useRealTimers() }
+      await tapping
+      // The timed-out read is handled like any failed read: a read-back, which offers Repair again. The read-back
+      // fingerprints the subscription through Web Crypto, real asynchronous work, so it completes on real timers.
+      expect(controller.getSnapshot()).toMatchObject({ state: 'repair', error: 'push.error.subscriptionRetired', canDisable: false })
+      expect(await device.manager.getSubscription()).toBe(held)
+      expect(service.retiredSubscriptions()).toHaveLength(1)
+    } finally { controller.stop(); await service.close() }
   })
 })
 /** Worker-channel settings rendered from a real controller, so the snapshot is the one the controller publishes. */
