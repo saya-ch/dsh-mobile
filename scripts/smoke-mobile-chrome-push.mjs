@@ -1,7 +1,7 @@
 /** Packed Chrome Web Push: real Gateway, settings, and worker, with an isolated FCM boundary. */
 import assert from 'node:assert/strict'
 import { createECDH, createHash, randomBytes, randomUUID, X509Certificate } from 'node:crypto'
-import { access, lstat, mkdir, mkdtemp, readFile, realpath, rename, writeFile } from 'node:fs/promises'
+import { access, copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rename, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { connect } from 'node:net'
@@ -230,7 +230,12 @@ async function run(negative) {
   for (const path of [binary, tarball]) assert((await lstat(path)).isFile(), 'Expected an explicit regular runtime/tarball file')
   const dshVersion = createRequire(binary)('@deepseek-ai/dsh/package.json').version
   assert(VERSIONS.includes(dshVersion), `Unsupported push contract runtime: ${dshVersion}`)
-  const tarballSha256 = sha256(await readFile(tarball))
+  // Hash and install one owned copy, so the receipt names exactly what pnpm reads.
+  // tmpdir() keeps the path short: pnpm rejects long worktree paths (ERR_PNPM_ENAMETOOLONG).
+  const staging = await mkdtemp(join(tmpdir(), PREFIX))
+  const candidate = join(staging, 'candidate.tgz')
+  await copyFile(tarball, candidate)
+  const tarballSha256 = sha256(await readFile(candidate))
   const root = await mkdtemp(join(tmpdir(), PREFIX))
   const failures = []
   let dsh, browserServer, proxy, guardFile, transportFile, expectedSends, guardAttested = false, observed = false, summary
@@ -239,7 +244,7 @@ async function run(negative) {
   const endpoint = `https://fcm.googleapis.com/wp/${nonce}`
   const publicReceipt = { dshVersion, tarballSha256 }
   try {
-    const home = await createMobileProfile(root, { tarball, dshBin: binary, packageStoreDirectory: join(root, 'pnpm-store') })
+    const home = await createMobileProfile(root, { tarball: candidate, dshBin: binary, packageStoreDirectory: join(root, 'pnpm-store') })
     const fixture = await createPushIntegrationFixture({ root })
     const packed = await packPushIntegrationFixture({ fixture, root, repository })
     const profile = join(home, 'profiles', 'web')
@@ -574,6 +579,8 @@ async function run(negative) {
       })
     }
     if (browserExited && hostExited && proxyClosed) await clean(() => removeTemporaryRoot(root, PREFIX))
+    // Nothing reads the staged copy once the profile exists; drop it even if root is retained.
+    await clean(() => removeTemporaryRoot(staging, PREFIX))
   }
   if (observed && failures.length === 1) console.log(JSON.stringify({ ...publicReceipt, workerHttpStatus: 500,
     workerRegistered: false, authenticatedEnrollment: false }))
