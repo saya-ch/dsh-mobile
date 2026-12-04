@@ -380,16 +380,35 @@ try {
     const plainPill = '[data-composer-stat="usage"]'
     const clipping = await phone.evaluate(selector => {
       const style = document.createElement('style')
+      // A fixed width, not a max-width: a cap only clips when the content happens to exceed it,
+      // while a fixed width always makes scrollWidth exceed clientWidth.
       style.textContent = `${selector} > span, ${selector} > button`
-        + ' {max-width:32px!important;overflow:hidden!important}'
+        + ' {width:8px!important;min-width:0!important;max-width:8px!important;overflow:hidden!important}'
         + `${selector} > span > span, ${selector} > button > span`
-        + ' {max-width:4px!important;overflow:hidden!important;white-space:nowrap!important}'
+        + ' {width:4px!important;max-width:4px!important;overflow:hidden!important;white-space:nowrap!important}'
       document.head.append(style)
       return document.querySelector(`${selector} > span`) !== null
     }, plainPill)
     assert(clipping === true, 'the statistics pill to clip was not found')
     const staticReading = phone.locator(`${plainPill} > span`).first()
     await staticReading.waitFor({ state: 'attached', timeout: CLIENT_TIMEOUT_MS })
+    // `onlyWhenClipped` decides from the geometry at click time, so prove the overflow exists then
+    // rather than assuming the stylesheet was enough. This separates "not clipped" from "clipped but
+    // did not pin", which the pinning message alone cannot distinguish.
+    const clipped = await staticReading.evaluate(node => [node, ...node.querySelectorAll('*')]
+      .some(element => element instanceof HTMLElement && element.scrollWidth > element.clientWidth))
+    assert(clipped, 'the statistics pill was not clipped, so onlyWhenClipped cannot open its Tooltip')
+    const geometry = await staticReading.evaluate(node => {
+      const box = node.getBoundingClientRect()
+      const dock = node.closest('[data-composer-dock],[class*="_dock"]')
+      return {
+        width: Math.round(box.width), height: Math.round(box.height), top: Math.round(box.top),
+        visibility: getComputedStyle(node).visibility,
+        dockDisplay: dock === null ? 'no dock' : getComputedStyle(dock).display,
+        marker: document.documentElement.getAttribute('data-dsh-mobile-stats-collapsed'),
+      }
+    })
+    console.log(`statistics pill before click: ${JSON.stringify(geometry)}`)
     await staticReading.click()
     // Pinning is newer DSH behaviour: older runtimes still expose the reading
     // and the configuration form but never create a pinned portal. Probe for
