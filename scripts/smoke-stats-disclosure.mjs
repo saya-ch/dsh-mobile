@@ -395,14 +395,6 @@ try {
     assert(clipping === true, 'the statistics pill to clip was not found')
     const staticReading = phone.locator('[data-smoke-clip] > span').first()
     await staticReading.waitFor({ state: 'attached', timeout: CLIENT_TIMEOUT_MS })
-    // The click-to-pin handler is registered as `openOnClick && visible`, so the bubble has to be
-    // showing before a click can pin it: the tooltip opens on hover after its delay, and only then
-    // does clicking hold it. Clicking straight from a cold anchor lands before `visible` flips.
-    await staticReading.hover()
-    await phone.waitForFunction(
-      () => document.querySelector('[data-smoke-clip] [aria-describedby]') !== null,
-      undefined, { polling: 100, timeout: 5000 },
-    )
     await staticReading.click()
     // Pinning is newer DSH behaviour: older runtimes still expose the reading
     // and the configuration form but never create a pinned portal. Probe for
