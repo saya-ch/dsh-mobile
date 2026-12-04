@@ -204,7 +204,7 @@ describe('loader cpolar options through the resident plugin', () => {
     const [executable, args, options] = vi.mocked(spawn).mock.calls[0]!
     expect(executable).toBe(mounted.component.executable)
     expect(args).toEqual([
-      'http', `-config=${mounted.component.configFile}`, '-inspect-addr=false', '-redirect-https=true',
+      'http', `-config=${mounted.component.configFile}`, '-inspect-addr=127.0.0.1:0', '-redirect-https=true',
       '-log=stdout', '-log-level=INFO', expect.stringMatching(/^\d+$/u),
     ])
     expect(options).toMatchObject({ shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
@@ -217,7 +217,7 @@ describe('loader cpolar options through the resident plugin', () => {
     const argv = vi.mocked(spawn).mock.calls[0]![1]
     expect(argv).toEqual([
       'http', `-config=${mounted.component.configFile}`, '-subdomain=reserved', '-region=cn_vip',
-      '-inspect-addr=false', '-redirect-https=true', '-log=stdout', '-log-level=INFO', expect.stringMatching(/^\d+$/u),
+      '-inspect-addr=127.0.0.1:0', '-redirect-https=true', '-log=stdout', '-log-level=INFO', expect.stringMatching(/^\d+$/u),
     ])
     const providerOrigin = 'https://provider-confirmed.vip.cpolar.cn'
     child.establish(providerOrigin)

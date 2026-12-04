@@ -272,7 +272,10 @@ export class CpolarController implements RemoteProviderController {
       `-config=${resolve(this.options.configFile)}`,
       ...(this.options.subdomain === undefined ? [] : [`-subdomain=${this.options.subdomain}`]),
       ...(this.options.region === undefined ? [] : [`-region=${this.options.region}`]),
-      '-inspect-addr=false',
+      // `false` is documented as "close" but this build parses it with SplitHostPort, fails,
+      // swallows the error and falls through to a zero address — which listens on 0.0.0.0 and
+      // [::]. An explicit loopback address is honoured and keeps the inspector off the LAN.
+      '-inspect-addr=127.0.0.1:0',
       '-redirect-https=true',
       '-log=stdout',
       '-log-level=INFO',
