@@ -169,12 +169,21 @@ export const NATIVE_MOBILE_STYLES = `
    [data-dsh-mobile-sidebar]:has([data-dsh-mobile-settings]) { width:100vw !important; inset:0 !important; }
    [data-dsh-mobile-sidebar]:has([data-dsh-mobile-settings]) > * { width:100vw !important; overflow:visible !important; }
    [data-dsh-mobile-toggle] { width:44px !important; height:44px !important; min-width:44px !important; min-height:44px !important; }
-  [data-dsh-mobile-sidebar][data-open="false"] [data-dsh-mobile-toggle] > svg[class*="_railFish"] { transform:translateY(-4px) !important; }
+  /* The collapsed rail's mark lives on a wrapper span (upstream
+     SidebarRoot.tsx railMark, built class ..._railMark) around the brand svg,
+     not on the svg itself: since 0.1.1-rc.2 the railFish class is gone, so the
+     old direct-child svg selector matched nothing. */
+  [data-dsh-mobile-sidebar][data-open="false"] [data-dsh-mobile-toggle] > span[class*="_railMark"] { transform:translateY(-4px) !important; }
   .dsh-native-mobile-backdrop { display:block; position:fixed; z-index:235; inset:env(safe-area-inset-top) 0 0; border:0; background:rgb(15 23 42 / 32%); }
   .dsh-native-mobile-backdrop:not([hidden]) { animation:dsh-mobile-fade-in var(--dsh-mobile-motion-duration) ease-out; }
   .dsh-native-mobile-backdrop[hidden] { display:none; }
-  [data-dsh-mobile-details] { position:fixed !important; z-index:250 !important; inset:0 0 0 auto !important; width:min(94vw,460px) !important; max-width:none !important; transform:translateX(100%); transition:transform var(--dsh-mobile-motion-duration) var(--dsh-mobile-motion-ease); background:var(--dsw-alias-bg-layer-1, #fff); box-shadow:-18px 0 46px rgb(15 23 42 / 18%); }
-  [data-dsh-mobile-details][data-open="true"] { transform:translateX(0); }
+  /* The right panel is no longer the plugin's drawer. Upstream 0.2.x renders it
+     as the frame's rightbarCol track whose occupant (ui-sidebar-right) draws
+     and slides itself, and it derives fullscreen below 768px on its own
+     (SidebarRight.tsx autoFullscreen). The stock detailsCol this takeover used
+     was renamed in 0.1.5-rc.2, so data-dsh-mobile-details was never set and
+     these rules matched nothing; re-pointing them at the track would fight
+     upstream's own presentation. Only the drag handle stays plugin-owned. */
   [data-dsh-mobile-handle] { display:none !important; }
   [data-dsh-mobile-settings="true"] { flex-direction:column !important; width:100vw !important; height:100dvh !important; max-width:none !important; border-radius:0 !important; animation:dsh-mobile-panel-in var(--dsh-mobile-motion-duration) var(--dsh-mobile-motion-ease); }
   [data-dsh-mobile-settings-nav] { flex:none !important; width:100% !important; padding:max(14px,env(safe-area-inset-top)) 12px 8px !important; gap:10px !important; border-bottom:1px solid var(--dsw-alias-border-l2,#e8ebef); }
@@ -281,15 +290,20 @@ export const NATIVE_MOBILE_STYLES = `
      replacement rule is needed. */
   /* Keep the context meter's legend rows as readable label/value pairs.
      Generic mobile flex rules can otherwise place the rows side by side and
-     break Chinese labels in the middle of a word. */
-  [data-dsh-mobile-center] [role="dialog"][aria-label*="上下文"],
-  [data-dsh-mobile-center] [role="dialog"][aria-label*="Context"] { width:min(264px,calc(100vw - 32px)) !important; min-width:0 !important; max-width:calc(100vw - 32px) !important; }
-  [data-dsh-mobile-center] [role="dialog"][aria-label*="上下文"] [class*="_rows"],
-  [data-dsh-mobile-center] [role="dialog"][aria-label*="Context"] [class*="_rows"] { display:block !important; }
-  [data-dsh-mobile-center] [role="dialog"][aria-label*="上下文"] [class*="_rows"] > [class*="_row"],
-  [data-dsh-mobile-center] [role="dialog"][aria-label*="Context"] [class*="_rows"] > [class*="_row"] { display:flex !important; align-items:center !important; justify-content:space-between !important; width:100% !important; min-width:0 !important; white-space:nowrap !important; }
-  [data-dsh-mobile-center] [role="dialog"][aria-label*="上下文"] :is(dt,dd),
-  [data-dsh-mobile-center] [role="dialog"][aria-label*="Context"] :is(dt,dd) { white-space:nowrap !important; word-break:keep-all !important; }
+     break Chinese labels in the middle of a word.
+     The panel is createPortal(..., document.body) (ContextMeter.tsx), so it is
+     NOT a descendant of [data-dsh-mobile-center]: the old ancestor prefix made
+     every rule below unreachable. Its aria-label is the localized
+     context.used string (en "of context used"), lowercased here because CSS
+     attribute matching is case-sensitive for non-enumerated attributes. */
+  html.dsh-native-mobile-active [role="dialog"][aria-label*="上下文"],
+  html.dsh-native-mobile-active [role="dialog"][aria-label*="of context used"] { width:min(264px,calc(100vw - 32px)) !important; min-width:0 !important; max-width:calc(100vw - 32px) !important; }
+  html.dsh-native-mobile-active [role="dialog"][aria-label*="上下文"] [class*="_rows"],
+  html.dsh-native-mobile-active [role="dialog"][aria-label*="of context used"] [class*="_rows"] { display:block !important; }
+  html.dsh-native-mobile-active [role="dialog"][aria-label*="上下文"] [class*="_rows"] > [class*="_row"],
+  html.dsh-native-mobile-active [role="dialog"][aria-label*="of context used"] [class*="_rows"] > [class*="_row"] { display:flex !important; align-items:center !important; justify-content:space-between !important; width:100% !important; min-width:0 !important; white-space:nowrap !important; }
+  html.dsh-native-mobile-active [role="dialog"][aria-label*="上下文"] :is(dt,dd),
+  html.dsh-native-mobile-active [role="dialog"][aria-label*="of context used"] :is(dt,dd) { white-space:nowrap !important; word-break:keep-all !important; }
   .dsh-mobile-branch-toast,.dsh-mobile-media-toast { display:block; position:fixed; z-index:330; top:max(12px,env(safe-area-inset-top)); left:50%; max-width:calc(100vw - 32px); box-sizing:border-box; padding:7px 14px; border:1px solid rgb(15 23 42 / 10%); border-radius:999px; background:rgb(15 23 42 / 92%); color:#fff; font-size:13px; line-height:20px; text-align:center; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; opacity:0; pointer-events:none; transform:translate(-50%,-8px); transition:opacity 160ms ease,transform 160ms ease; }
   .dsh-mobile-branch-toast[data-visible="true"],.dsh-mobile-media-toast[data-visible="true"] { opacity:1; transform:translate(-50%,0); }
   [data-dsh-mobile-center] [class*="_composer"] { padding-left:8px !important; padding-right:8px !important; padding-bottom:max(8px,env(safe-area-inset-bottom)) !important; }
@@ -315,7 +329,7 @@ export const NATIVE_MOBILE_STYLES = `
   [data-dsh-mobile-message-column] [data-context-fields] > * { grid-template-columns:1fr !important; }
 }
 @media (prefers-reduced-motion:reduce) {
-  [data-dsh-mobile-sidebar-root],[data-dsh-mobile-details] { transition:none !important; }
+  [data-dsh-mobile-sidebar-root] { transition:none !important; }
   .dsh-native-mobile-backdrop:not([hidden]),[data-dsh-mobile-settings],
   [data-dsh-mobile-settings-content][data-dsh-mobile-view-transition="true"],
   [data-dsh-mobile-view][data-dsh-mobile-view-transition="true"] { animation:none !important; }
@@ -1961,8 +1975,7 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
       sidebar?.removeAttribute('data-dsh-mobile-sidebar')
       sidebarRoot?.removeAttribute('data-dsh-mobile-sidebar-root')
       toggle?.removeAttribute('data-dsh-mobile-toggle')
-      for (const node of frame!.querySelectorAll('[data-dsh-mobile-details],[data-dsh-mobile-handle]')) {
-        node.removeAttribute('data-dsh-mobile-details')
+      for (const node of frame!.querySelectorAll('[data-dsh-mobile-handle]')) {
         node.removeAttribute('data-dsh-mobile-handle')
       }
       sidebarRoot = undefined
@@ -1973,7 +1986,6 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
       ? document.querySelector<HTMLElement>('.dshm-drawer') ?? undefined
       : firstByClassSuffix(frame, '_sidebarCol')
     const center = frame === undefined ? dedicatedCenter : firstByClassSuffix(frame, '_centerCol')
-    const details = frame === undefined || nativeDrawer ? undefined : firstByClassSuffix(frame, '_detailsCol')
     const handle = frame === undefined || nativeDrawer ? undefined : firstByClassSuffix(frame, '_handle')
     markNativeMobileSettings(document)
     if (center === undefined) {
@@ -2079,11 +2091,6 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
       }
     }
     if (handle !== undefined) handle.dataset.dshMobileHandle = 'true'
-    if (details !== undefined) {
-      details.dataset.dshMobileDetails = 'true'
-      const lastColumn = frame?.style.gridTemplateColumns.trim().split(/\s+/).at(-1)
-      details.dataset.open = String(lastColumn !== undefined && lastColumn !== '0px' && lastColumn !== '0')
-    }
     if (sidebar === undefined) { sidebarScrollMemory.sync(); return }
     sidebar.dataset.dshMobileSidebar = 'true'
     toggle = firstByClassSuffix(sidebar, '_toggle') as HTMLButtonElement | undefined
