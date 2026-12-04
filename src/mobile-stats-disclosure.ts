@@ -97,15 +97,15 @@ function openDockPopups(page: Document): OpenDockPopup[] {
     // this control's to close. DSH tags only its <style> elements with `data-plugin`, never the DOM a
     // dialog hangs from, so requiring that boundary would make the close action unreachable and leave
     // the hide pending until the user dismisses the panel by hand.
-    // A panel stands in for the trigger's state only when an anchor name says it belongs to it.
-    // Without one, `panels` is every dialog on the page, so testing them all would report this popup
-    // open whenever anything else was open too.
-    const ownsPanels = anchorName !== undefined
+    // Only a trigger that names an anchor owns a panel this code can track. Upstream's DialogPill sets
+    // `anchor-name` on the trigger and `position-anchor` on the portalled panel; a button without one
+    // inside the same dock is some other control whose ARIA state describes something else, and
+    // waiting on it holds the hide open forever.
+    if (anchorName === undefined || anchorName === '') return
     popups.push({
       anchor: trigger,
       isOpen: () => trigger.isConnected
-        && (trigger.getAttribute('aria-expanded') === 'true'
-          || (ownsPanels && panels.some(panel => panel.isConnected))),
+        && (trigger.getAttribute('aria-expanded') === 'true' || panels.some(panel => panel.isConnected)),
       dismiss: () => {
         if (trigger.isConnected && trigger.getAttribute('aria-expanded') === 'true') trigger.click()
       },
