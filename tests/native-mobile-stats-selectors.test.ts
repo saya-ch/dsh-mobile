@@ -36,6 +36,43 @@ const node = (
   return self
 }
 
+/**
+ * The shape three supported versions render: `data-composer-stats` on the container holding the pills,
+ * with no attribute on the anchors themselves.
+ *
+ * The rules began life written against that container, so `pill` means the container here and
+ * `pillDescendant` means what it holds.
+ */
+function buildLegacyShape(): { dock: Node, slot: Node, pill: Node, ring: Node } {
+  const plainPill = (name: string): Node =>
+    node('span', { classes: ['StatsPills_x1_anchor'] }, [
+      node('span', { classes: ['StatsPills_x1_pill'] }, [
+        node('span', { classes: ['StatsPills_x1_label'], attrs: { 'data-stat': name } }),
+      ]),
+    ])
+  // The container carries the plural; that node is what the legacy rules address as the pill.
+  const stats = node('div', { classes: ['StatsPills_x1_root'], attrs: { 'data-composer-stats': '' } }, [
+    plainPill('activity'),
+    plainPill('usage'),
+  ])
+  const slot = node('div', { attrs: { 'data-slot': 'conversation.composer.dock' } }, [
+    stats,
+    node('div', { classes: ['ComposerExtra_x1_root'] }, [
+      node('span', { classes: ['ComposerExtra_x1_note'] }),
+    ]),
+  ])
+  const ring = node('div', { classes: ['ContextMeter_x1_root'] }, [
+    node('button', { classes: ['ContextMeter_x1_trigger'], attrs: { 'aria-haspopup': 'dialog' } }),
+  ])
+  // Every rule is scoped to the center shell, so the fixture must carry that ancestor; `node()` links
+  // the parent pointers, which is what the descendant matching walks. The card is what the pill-size
+  // rule anchors on (`[data-composer-card] ~ *`), so it has to be present too.
+  const dock = node('div', { classes: ['Composer_x1_dock'] }, [slot, ring])
+  const card = node('div', { attrs: { 'data-composer-card': '' } })
+  node('div', { attrs: { 'data-dsh-mobile-center': '' } }, [card, dock])
+  return { dock, slot, pill: stats, ring }
+}
+
 /** The document shell these selectors are written against, shaped like upstream. */
 function buildDocument(): Node {
   const pill = (name: string): Node =>
@@ -136,15 +173,36 @@ function splitOnCombinator(selector: string): { left: string, combinator: ' ' | 
   return null
 }
 
-/** Trailing `:has(...)` / `:not(...)` groups, split off the compound they qualify. */
+/**
+ * Trailing pseudo-class groups, split off the compound they qualify.
+ *
+ * `:is` and `:where` are the same matcher here; specificity plays no part in whether a node matches.
+ */
 function peelPseudo(selector: string): { base: string, pseudos: { name: string, argument: string }[] } {
   let base = selector.trim()
   const pseudos: { name: string, argument: string }[] = []
   for (;;) {
-    const match = /:(has|not)\((.+)\)$/u.exec(base)
-    if (match === null) break
-    pseudos.unshift({ name: match[1] as string, argument: match[2] as string })
-    base = base.slice(0, match.index).trim()
+    const trimmed = base.trimEnd()
+    if (!trimmed.endsWith(')')) break
+    // Walk back to the balanced opening paren: an argument may itself contain groups, as in
+    // `:has(:is(a,b))`, and a regex anchored at the end cannot respect that nesting.
+    let depth = 0
+    let openAt = -1
+    for (let index = trimmed.length - 1; index >= 0; index -= 1) {
+      const character = trimmed[index]
+      if (character === ')') depth += 1
+      else if (character === '(') {
+        depth -= 1
+        if (depth === 0) { openAt = index; break }
+      }
+    }
+    if (openAt <= 0) break
+    const nameMatch = /:([a-z]+)$/u.exec(trimmed.slice(0, openAt))
+    if (nameMatch === null) break
+    const name = nameMatch[1] as string
+    if (name !== 'has' && name !== 'not' && name !== 'is' && name !== 'where') break
+    pseudos.unshift({ name, argument: trimmed.slice(openAt + 1, -1) })
+    base = trimmed.slice(0, openAt - name.length - 1).trim()
   }
   return { base, pseudos }
 }
@@ -155,12 +213,40 @@ function matchesCompound(target: Node, compound: string): boolean {
   const { base, pseudos } = peelPseudo(trimmed)
   if (base !== '' && base !== '*' && !matchesSimple(target, base)) return false
   for (const pseudo of pseudos) {
-    const matchesArgument = pseudo.name === 'has'
-      ? hasRelative(target, pseudo.argument)
-      : everyNode(target).some(candidate => candidate !== target && matchesSelector(candidate, pseudo.argument))
-    if (pseudo.name === 'has' ? !matchesArgument : matchesArgument) return false
+    if (pseudo.name === 'has') {
+      if (!hasRelative(target, pseudo.argument)) return false
+      continue
+    }
+    if (pseudo.name === 'is' || pseudo.name === 'where') {
+      // A disjunction over its arguments: the element matches if any one of them does.
+      const alternatives = splitOnTopLevelComma(pseudo.argument)
+      if (!alternatives.some(alternative => matchesSelector(target, alternative))) return false
+      continue
+    }
+    // `:not(X)`: the subject itself must not match X. Testing the subtree instead would accept an
+    // element that carries the attribute whenever it happens to have no matching descendant.
+    if (matchesSelector(target, pseudo.argument)) return false
   }
   return true
+}
+
+/** Split a pseudo-class argument on commas that are not inside brackets or parentheses. */
+function splitOnTopLevelComma(argument: string): string[] {
+  const parts: string[] = []
+  let depth = 0
+  let current = ''
+  for (const character of argument) {
+    if (character === '[' || character === '(') depth += 1
+    else if (character === ']' || character === ')') depth -= 1
+    if (character === ',' && depth === 0) {
+      parts.push(current.trim())
+      current = ''
+      continue
+    }
+    current += character
+  }
+  if (current.trim() !== '') parts.push(current.trim())
+  return parts
 }
 
 /**
@@ -255,17 +341,17 @@ interface RuleSpec {
 }
 
 const RULES: readonly RuleSpec[] = [
-  { name: 'dock flex-wrap', anchor: '[class*="_dock"]:has([data-composer-stat]) { display:flex', target: 'dock' },
-  { name: 'dock child margins', anchor: '[class*="_dock"]:has([data-composer-stat]) > *,', target: 'dockChild' },
-  { name: 'slot child margins', anchor: '[class*="_dock"]:has([data-composer-stat]) [data-slot="conversation.composer.dock"] > * { margin-bottom:0', target: 'slotChild' },
-  { name: 'non-stat entries full row', anchor: '[data-slot="conversation.composer.dock"] > :not([data-composer-stat]) { flex:0 1 100%', target: 'slotNonStat' },
-  { name: 'pill order', anchor: '[class*="_dock"]:has([data-composer-stat]) [data-composer-stat] { order:-2', target: 'pill' },
-  { name: 'context ring order', anchor: '[class*="_dock"]:has([data-composer-stat]) > [class*="_root"]:has(> [class*="_trigger"][aria-haspopup="dialog"]) { order:-1', target: 'ringRoot' },
-  { name: 'pill anchor size', anchor: '[data-composer-card] ~ * [data-composer-stat] { box-sizing:border-box', target: 'pill' },
-  { name: 'pill children shrink', anchor: '[data-composer-stat] > * { min-width:0', target: 'pillDescendant' },
-  { name: 'pill label ellipsis', anchor: '[data-composer-stat] [class*="_pill"] { display:block', target: 'pillDescendant' },
-  { name: 'disclosed pill wraps', anchor: '[data-composer-stat]:has(span[class*="_pill"]) { flex-wrap:wrap', target: 'pill' },
-  { name: 'pill label wraps', anchor: '[data-composer-stat] span[class*="_pill"] { flex:0 1 auto', target: 'pillDescendant' },
+  { name: 'dock flex-wrap', anchor: '[class*="_dock"]:has(:is([data-composer-stat],[data-composer-stats])) { display:flex', target: 'dock' },
+  { name: 'dock child margins', anchor: '[class*="_dock"]:has(:is([data-composer-stat],[data-composer-stats])) > *,', target: 'dockChild' },
+  { name: 'slot child margins', anchor: '[class*="_dock"]:has(:is([data-composer-stat],[data-composer-stats])) [data-slot="conversation.composer.dock"] > * { margin-bottom:0', target: 'slotChild' },
+  { name: 'non-stat entries full row', anchor: '[data-slot="conversation.composer.dock"] > :not([data-composer-stat]):not([data-composer-stats]) { flex:0 1 100%', target: 'slotNonStat' },
+  { name: 'pill order', anchor: '[class*="_dock"]:has(:is([data-composer-stat],[data-composer-stats])) :is([data-composer-stat],[data-composer-stats]) { order:-2', target: 'pill' },
+  { name: 'context ring order', anchor: '[class*="_dock"]:has(:is([data-composer-stat],[data-composer-stats])) > [class*="_root"]:has(> [class*="_trigger"][aria-haspopup="dialog"]) { order:-1', target: 'ringRoot' },
+  { name: 'pill anchor size', anchor: '[data-composer-card] ~ * :is([data-composer-stat],[data-composer-stats]) { box-sizing:border-box', target: 'pill' },
+  { name: 'pill children shrink', anchor: ':is([data-composer-stat],[data-composer-stats]) > * { min-width:0', target: 'pillDescendant' },
+  { name: 'pill label ellipsis', anchor: ':is([data-composer-stat],[data-composer-stats]) [class*="_pill"] { display:block', target: 'pillDescendant' },
+  { name: 'disclosed pill wraps', anchor: ':is([data-composer-stat],[data-composer-stats]):has(span[class*="_pill"]) { flex-wrap:wrap', target: 'pill' },
+  { name: 'pill label wraps', anchor: ':is([data-composer-stat],[data-composer-stats]) span[class*="_pill"] { flex:0 1 auto', target: 'pillDescendant' },
 ]
 
 /** The selector text of the rule whose declaration contains `anchor`. */
@@ -298,28 +384,40 @@ describe('composer statistic pill selectors match the upstream DOM', () => {
   const pillNode: Node = pill
   const ringNode: Node = ring
 
-  const hits = (selector: string, target: RuleSpec['target']): boolean => {
+  /** The nodes one rendered shape exposes, so the same targets can be evaluated against either. */
+  interface Shape {
+    readonly dock: Node
+    readonly slot: Node
+    readonly pill: Node
+    readonly ring: Node
+  }
+
+  const hitIn = (shape: Shape, selector: string, target: RuleSpec['target']): boolean => {
     switch (target) {
       case 'dock':
-        return matchesSelector(dockNode, selector)
+        return matchesSelector(shape.dock, selector)
       case 'dockChild':
-        return dockNode.children.some(child => matchesSelector(child, selector))
+        return shape.dock.children.some(child => matchesSelector(child, selector))
       case 'slotChild':
-        return slotNode.children.some(child => matchesSelector(child, selector))
+        return shape.slot.children.some(child => matchesSelector(child, selector))
       case 'slotNonStat':
-        return slotNode.children
-          .filter(child => !hasAttr(child, 'data-composer-stat'))
+        return shape.slot.children
+          .filter(child => !hasAttr(child, 'data-composer-stat') && !hasAttr(child, 'data-composer-stats'))
           .every(child => matchesSelector(child, selector))
       case 'pill':
-        return matchesSelector(pillNode, selector)
+        return matchesSelector(shape.pill, selector)
       case 'pillDescendant':
-        return everyNode(pillNode).some(child => child !== pillNode && matchesSelector(child, selector))
+        return everyNode(shape.pill).some(child => child !== shape.pill && matchesSelector(child, selector))
       case 'ringRoot':
-        return matchesSelector(ringNode, selector)
+        return matchesSelector(shape.ring, selector)
       default:
         throw new Error(`unhandled target: ${String(target)}`)
     }
   }
+
+  const currentShape: Shape = { dock: dockNode, slot: slotNode, pill: pillNode, ring: ringNode }
+  const hits = (selector: string, target: RuleSpec['target']): boolean => hitIn(currentShape, selector, target)
+  const hitsIn = (shape: Shape, selector: string, target: RuleSpec['target']): boolean => hitIn(shape, selector, target)
 
   it('extracts every rule by its anchor', () => {
     for (const rule of RULES) expect(() => extractSelector(rule.anchor)).not.toThrow()
@@ -339,22 +437,27 @@ describe('composer statistic pill selectors match the upstream DOM', () => {
     }
   })
 
-  it('the plural attribute each rule used to carry matches nothing', () => {
+  it('every rule still matches when the runtime marks the container with the plural', () => {
+    // 0.1.7-alpha.2, 0.1.7-rc.2 and 0.2.0-rc.2 render `data-composer-stats` on the container that holds
+    // the pills, and nothing else. A singular-only rule silently drops the dock layout on those
+    // versions, which is exactly the regression this test exists to prevent.
+    const legacy = buildLegacyShape()
     for (const rule of RULES) {
-      const singular = extractSelector(rule.anchor)
-      const plural = singular.replaceAll('[data-composer-stat]', '[data-composer-stats]')
-      expect(plural).not.toBe(singular)
-      expect(nodes.some(candidate => matchesSelector(candidate, plural)),
-        `the retired selector "${plural}" must match nothing upstream`).toBe(false)
+      const selector = extractSelector(rule.anchor)
+      expect(hitsIn(legacy, selector, rule.target),
+        `${rule.name}: "${selector}" must also match the pre-0.2.1 plural shape`).toBe(true)
     }
   })
 
-  it('the source block names only the singular attribute', () => {
+  it('the source block names both attribute shapes', () => {
     const start = NATIVE_MOBILE_STYLES.indexOf('Slot entries participate in this flex layout')
     expect(start).toBeGreaterThan(-1)
-    const endMarker = '[data-composer-stat] span[class*="_pill"] {'
+    const endMarker = 'span[class*="_pill"] {'
     const end = NATIVE_MOBILE_STYLES.indexOf(endMarker, start)
     expect(end).toBeGreaterThan(start)
-    expect(NATIVE_MOBILE_STYLES.slice(start, end + endMarker.length)).not.toContain('data-composer-stats')
+    const block = NATIVE_MOBILE_STYLES.slice(start, end + endMarker.length)
+    // Dropping either side of the union re-introduces a version-specific hole, so assert both.
+    expect(block).toContain('data-composer-stat]')
+    expect(block).toContain('data-composer-stats]')
   })
 })

@@ -268,26 +268,27 @@ export const NATIVE_MOBILE_STYLES = `
   /* Slot entries participate in this flex layout through display:contents.
      Keep core statistics and the meter together; extra entries use their own
      rows instead of taking the statistics' remaining width on phones.
-     DSH renders each stat pill as [data-composer-stat] (singular); a dock
-     "has" a pill when :has([data-composer-stat]) matches inside it. */
-  [data-dsh-mobile-center] [class*="_dock"]:has([data-composer-stat]) { display:flex !important; flex-wrap:wrap !important; justify-content:flex-start !important; align-items:center !important; column-gap:12px !important; row-gap:2px !important; width:100% !important; max-width:100% !important; }
+     DSH marks the statistics two ways: 0.2.1-alpha.2 and later put data-composer-stat on each
+     pill's anchor, while earlier supported versions put data-composer-stats on the container holding
+     them. Both are written as one :is() union so neither shape loses this layout. */
+  [data-dsh-mobile-center] [class*="_dock"]:has(:is([data-composer-stat],[data-composer-stats])) { display:flex !important; flex-wrap:wrap !important; justify-content:flex-start !important; align-items:center !important; column-gap:12px !important; row-gap:2px !important; width:100% !important; max-width:100% !important; }
   /* Dock row gaps replace the single-row metadata's negative margin. */
-  [data-dsh-mobile-center] [class*="_dock"]:has([data-composer-stat]) > *,
-  [data-dsh-mobile-center] [class*="_dock"]:has([data-composer-stat]) [data-slot="conversation.composer.dock"] > * { margin-bottom:0 !important; }
-  [data-dsh-mobile-center] [class*="_dock"]:has([data-composer-stat]) [data-slot="conversation.composer.dock"] > :not([data-composer-stat]) { flex:0 1 100% !important; min-width:0 !important; max-width:100% !important; }
-  [data-dsh-mobile-center] [class*="_dock"]:has([data-composer-stat]) [data-composer-stat] { order:-2 !important; }
-  [data-dsh-mobile-center] [class*="_dock"]:has([data-composer-stat]) > [class*="_root"]:has(> [class*="_trigger"][aria-haspopup="dialog"]) { order:-1 !important; }
+  [data-dsh-mobile-center] [class*="_dock"]:has(:is([data-composer-stat],[data-composer-stats])) > *,
+  [data-dsh-mobile-center] [class*="_dock"]:has(:is([data-composer-stat],[data-composer-stats])) [data-slot="conversation.composer.dock"] > * { margin-bottom:0 !important; }
+  [data-dsh-mobile-center] [class*="_dock"]:has(:is([data-composer-stat],[data-composer-stats])) [data-slot="conversation.composer.dock"] > :not([data-composer-stat]):not([data-composer-stats]) { flex:0 1 100% !important; min-width:0 !important; max-width:100% !important; }
+  [data-dsh-mobile-center] [class*="_dock"]:has(:is([data-composer-stat],[data-composer-stats])) :is([data-composer-stat],[data-composer-stats]) { order:-2 !important; }
+  [data-dsh-mobile-center] [class*="_dock"]:has(:is([data-composer-stat],[data-composer-stats])) > [class*="_root"]:has(> [class*="_trigger"][aria-haspopup="dialog"]) { order:-1 !important; }
   /* Interactive pills expose complete values in their labels and dialogs.
      Static compact or untimed pills have no disclosure, so they may wrap.
-     The pill element itself carries data-composer-stat (singular) on its
+The pill anchor carries data-composer-stat (singular) from 0.2.1-alpha.2 on; earlier versions mark the container with the plural.
      StatsPills.css anchor (formerly named "_root"; it is "_anchor" upstream),
      so identify it by that attribute alone rather than a stale class fragment. */
-  [data-dsh-mobile-center] [data-composer-card] ~ * [data-composer-stat] { box-sizing:border-box !important; width:auto !important; max-width:none !important; flex:1 1 0 !important; flex-wrap:nowrap !important; justify-content:flex-start !important; overflow:hidden !important; row-gap:2px !important; }
-  [data-dsh-mobile-center] [data-composer-stat] > * { min-width:0 !important; }
-  [data-dsh-mobile-center] [data-composer-stat] [class*="_pill"] { display:block !important; min-width:0 !important; white-space:nowrap !important; overflow:hidden !important; text-overflow:ellipsis !important; }
-  [data-dsh-mobile-center] [data-composer-stat] [class*="_pill"] svg { display:inline-block !important; vertical-align:-2px !important; margin-right:6px !important; }
-  [data-dsh-mobile-center] [data-composer-stat]:has(span[class*="_pill"]) { flex-wrap:wrap !important; overflow:visible !important; }
-  [data-dsh-mobile-center] [data-composer-stat] span[class*="_pill"] { flex:0 1 auto !important; max-width:100% !important; white-space:normal !important; overflow:visible !important; overflow-wrap:anywhere !important; text-overflow:clip !important; }
+  [data-dsh-mobile-center] [data-composer-card] ~ * :is([data-composer-stat],[data-composer-stats]) { box-sizing:border-box !important; width:auto !important; max-width:none !important; flex:1 1 0 !important; flex-wrap:nowrap !important; justify-content:flex-start !important; overflow:hidden !important; row-gap:2px !important; }
+  [data-dsh-mobile-center] :is([data-composer-stat],[data-composer-stats]) > * { min-width:0 !important; }
+  [data-dsh-mobile-center] :is([data-composer-stat],[data-composer-stats]) [class*="_pill"] { display:block !important; min-width:0 !important; white-space:nowrap !important; overflow:hidden !important; text-overflow:ellipsis !important; }
+  [data-dsh-mobile-center] :is([data-composer-stat],[data-composer-stats]) [class*="_pill"] svg { display:inline-block !important; vertical-align:-2px !important; margin-right:6px !important; }
+  [data-dsh-mobile-center] :is([data-composer-stat],[data-composer-stats]):has(span[class*="_pill"]) { flex-wrap:wrap !important; overflow:visible !important; }
+  [data-dsh-mobile-center] :is([data-composer-stat],[data-composer-stats]) span[class*="_pill"] { flex:0 1 auto !important; max-width:100% !important; white-space:normal !important; overflow:visible !important; overflow-wrap:anywhere !important; text-overflow:clip !important; }
   /* Message runtime labels stay inline, as DSH renders them. The earlier rule here
      widened any actions row holding a _timeStart/_timeEnd child; DSH renders the
      user message's clock (data-clock="start") as a direct child of that row, so the

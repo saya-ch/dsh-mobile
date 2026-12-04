@@ -291,8 +291,8 @@ describe('native mobile presentation', () => {
     expect(NATIVE_MOBILE_STYLES).toContain('[data-dsh-mobile-center] [data-composer-card] ~ * [class*="_root"]:not(:where(input,textarea,[contenteditable])) {')
     expect(NATIVE_MOBILE_STYLES).toContain('[data-slot="conversation.composer.dock"] [class*="_root"]:not(:where(input,textarea,[contenteditable])) { font-size:10px !important; line-height:16px !important; }')
     expect(NATIVE_MOBILE_STYLES).toContain('[class*="_root"]:has(> [class*="_trigger"][aria-haspopup="dialog"]) { width:auto !important')
-    expect(NATIVE_MOBILE_STYLES).toContain('[class*="_dock"]:has([data-composer-stat]) { display:flex !important; flex-wrap:wrap !important')
-    expect(NATIVE_MOBILE_STYLES).toContain('[data-composer-card] ~ * [data-composer-stat] { box-sizing:border-box !important; width:auto !important')
+    expect(NATIVE_MOBILE_STYLES).toContain('[class*="_dock"]:has(:is([data-composer-stat],[data-composer-stats])) { display:flex !important; flex-wrap:wrap !important')
+    expect(NATIVE_MOBILE_STYLES).toContain('[data-composer-card] ~ * :is([data-composer-stat],[data-composer-stats]) { box-sizing:border-box !important; width:auto !important')
     expect(NATIVE_MOBILE_STYLES).toContain('white-space:normal !important; overflow:visible !important')
     expect(NATIVE_MOBILE_STYLES).toContain('margin-bottom:-6px !important')
     expect(NATIVE_MOBILE_STYLES).toContain('.dsh-mobile-media-action')
@@ -346,22 +346,22 @@ describe('native mobile presentation', () => {
   })
 
   it('wraps the composer dock instead of assuming a fixed column count', () => {
-    expect(NATIVE_MOBILE_STYLES).toContain('[class*="_dock"]:has([data-composer-stat]) { display:flex !important; flex-wrap:wrap !important; justify-content:flex-start !important; align-items:center !important')
+    expect(NATIVE_MOBILE_STYLES).toContain('[class*="_dock"]:has(:is([data-composer-stat],[data-composer-stats])) { display:flex !important; flex-wrap:wrap !important; justify-content:flex-start !important; align-items:center !important')
     expect(NATIVE_MOBILE_STYLES).not.toContain('grid-template-columns:minmax(0,1fr) max-content !important')
-    expect(NATIVE_MOBILE_STYLES).toContain('[data-slot="conversation.composer.dock"] > :not([data-composer-stat]) { flex:0 1 100% !important; min-width:0 !important; max-width:100% !important; }')
+    expect(NATIVE_MOBILE_STYLES).toContain('[data-slot="conversation.composer.dock"] > :not([data-composer-stat]):not([data-composer-stats]) { flex:0 1 100% !important; min-width:0 !important; max-width:100% !important; }')
   })
 
   it('keeps the context ring on the statistics row however many dock entries exist', () => {
-    expect(NATIVE_MOBILE_STYLES).toContain('[class*="_dock"]:has([data-composer-stat]) [data-composer-stat] { order:-2 !important; }')
-    expect(NATIVE_MOBILE_STYLES).toContain('[class*="_dock"]:has([data-composer-stat]) > [class*="_root"]:has(> [class*="_trigger"][aria-haspopup="dialog"]) { order:-1 !important; }')
-    expect(NATIVE_MOBILE_STYLES).toContain('[class*="_dock"]:has([data-composer-stat]) [data-slot="conversation.composer.dock"] > * { margin-bottom:0 !important; }')
+    expect(NATIVE_MOBILE_STYLES).toContain('[class*="_dock"]:has(:is([data-composer-stat],[data-composer-stats])) :is([data-composer-stat],[data-composer-stats]) { order:-2 !important; }')
+    expect(NATIVE_MOBILE_STYLES).toContain('[class*="_dock"]:has(:is([data-composer-stat],[data-composer-stats])) > [class*="_root"]:has(> [class*="_trigger"][aria-haspopup="dialog"]) { order:-1 !important; }')
+    expect(NATIVE_MOBILE_STYLES).toContain('[class*="_dock"]:has(:is([data-composer-stat],[data-composer-stats])) [data-slot="conversation.composer.dock"] > * { margin-bottom:0 !important; }')
   })
 
   it('keeps interactive statistics compact while static statistics can wrap', () => {
     expect(NATIVE_MOBILE_STYLES).toContain('flex:1 1 0 !important; flex-wrap:nowrap !important; justify-content:flex-start !important; overflow:hidden !important')
-    expect(NATIVE_MOBILE_STYLES).toContain('[data-dsh-mobile-center] [data-composer-stat] [class*="_pill"] { display:block !important; min-width:0 !important; white-space:nowrap !important; overflow:hidden !important; text-overflow:ellipsis !important; }')
-    expect(NATIVE_MOBILE_STYLES).toContain('[data-dsh-mobile-center] [data-composer-stat] [class*="_pill"] svg { display:inline-block !important; vertical-align:-2px !important; margin-right:6px !important; }')
-    expect(NATIVE_MOBILE_STYLES).toContain('[data-composer-stat]:has(span[class*="_pill"]) { flex-wrap:wrap !important; overflow:visible !important; }')
+    expect(NATIVE_MOBILE_STYLES).toContain('[data-dsh-mobile-center] :is([data-composer-stat],[data-composer-stats]) [class*="_pill"] { display:block !important; min-width:0 !important; white-space:nowrap !important; overflow:hidden !important; text-overflow:ellipsis !important; }')
+    expect(NATIVE_MOBILE_STYLES).toContain('[data-dsh-mobile-center] :is([data-composer-stat],[data-composer-stats]) [class*="_pill"] svg { display:inline-block !important; vertical-align:-2px !important; margin-right:6px !important; }')
+    expect(NATIVE_MOBILE_STYLES).toContain(':is([data-composer-stat],[data-composer-stats]):has(span[class*="_pill"]) { flex-wrap:wrap !important; overflow:visible !important; }')
     expect(NATIVE_MOBILE_STYLES).toContain('span[class*="_pill"] { flex:0 1 auto !important; max-width:100% !important; white-space:normal !important; overflow:visible !important; overflow-wrap:anywhere !important; text-overflow:clip !important; }')
   })
 
