@@ -22,7 +22,7 @@ const artifacts = process.env.DSH_STATS_SMOKE_ARTIFACTS === undefined
 const fixtureName = 'dsh-mobile-stats-fixture'
 const key = 'dsh-mobile.stats-collapsed'
 const attribute = 'data-dsh-mobile-stats-collapsed'
-const dockSelector = ':is([data-composer-dock],[class*="_dock"]:has([data-composer-stats]))'
+const dockSelector = ':is([data-composer-dock],[class*="_dock"]:has([data-composer-stat]))'
 const draft = 'Held composer draft for the statistics visibility check'
 let dsh, browser, failure
 let requestId = 0
@@ -212,7 +212,7 @@ try {
   await phone.screenshot({ path: join(artifacts, 'expanded.png') })
   const defaultDock = await dock(phone).evaluate(node => ({ contextButtons: node.querySelectorAll('button[aria-haspopup="dialog"]').length, extension: node.querySelector('#stats-fixture-action') !== null }))
   assert(defaultDock.contextButtons > 0 && defaultDock.extension, 'the real context control or dock extension did not mount')
-  const detailsRule = await phone.addStyleTag({ content: 'html[data-smoke-details-open="true"] [data-dsh-mobile-center] :is([data-composer-dock],[class*="_dock"]:has([data-composer-stats])){display:flex!important}' })
+  const detailsRule = await phone.addStyleTag({ content: 'html[data-smoke-details-open="true"] [data-dsh-mobile-center] :is([data-composer-dock],[class*="_dock"]:has([data-composer-stat])){display:flex!important}' })
   await phone.evaluate(() => document.documentElement.setAttribute('data-smoke-details-open', 'true'))
 
   await editor.focus()
@@ -258,6 +258,8 @@ try {
     if (root === null) return null
     const dock = document.createElement('div')
     dock.className = 'stats_dock_fixture'
+    // Deliberately the retired plural attribute: this fixture proves the dual-compatible dock
+    // selector still recognises a dock that only carries the old marker. Do not "correct" it.
     dock.innerHTML = '<div data-composer-stats></div>'
     root.append(dock)
     return true
