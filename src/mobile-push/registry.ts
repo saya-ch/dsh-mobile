@@ -25,8 +25,9 @@ function warnRetired(code: string, text: string, error: unknown): void {
 }
 /**
  * One record per recipient key, at most 4 per device and 256 per scope; past a cap, the oldest
- * retirement gives way. A caller adds one record to an already-bounded set, so one eviction
- * restores both caps.
+ * retirement gives way. Each cap is relieved on its own until both hold: when a full scope and a
+ * full device overflow together, one eviction cannot satisfy both unless it comes from the
+ * over-full device, and a set left over a cap can never be saved again.
  */
 function boundRetired(rows: readonly PushRetiredSubscription[]): PushRetiredSubscription[] {
   let result = [...rows]
@@ -34,11 +35,15 @@ function boundRetired(rows: readonly PushRetiredSubscription[]): PushRetiredSubs
     const oldest = candidates.reduce((a, b) => a.retiredAt <= b.retiredAt ? a : b)
     result = result.filter(row => row !== oldest)
   }
-  for (const row of result) {
-    const device = result.filter(other => other.scopeId === row.scopeId && other.deviceId === row.deviceId)
-    if (device.length > MAX_REGISTRATIONS_PER_DEVICE) { evictOldest(device); break }
-    const scope = result.filter(other => other.scopeId === row.scopeId)
-    if (scope.length > MAX_REGISTRATIONS_PER_SCOPE) { evictOldest(scope); break }
+  const overDevice = (): PushRetiredSubscription | undefined => result.find(row =>
+    result.filter(other => other.scopeId === row.scopeId && other.deviceId === row.deviceId).length > MAX_REGISTRATIONS_PER_DEVICE)
+  const overScope = (): PushRetiredSubscription | undefined => result.find(row =>
+    result.filter(other => other.scopeId === row.scopeId).length > MAX_REGISTRATIONS_PER_SCOPE)
+  for (let row = overDevice(); row !== undefined; row = overDevice()) {
+    evictOldest(result.filter(other => other.scopeId === row.scopeId && other.deviceId === row.deviceId))
+  }
+  for (let row = overScope(); row !== undefined; row = overScope()) {
+    evictOldest(result.filter(other => other.scopeId === row.scopeId))
   }
   return result
 }

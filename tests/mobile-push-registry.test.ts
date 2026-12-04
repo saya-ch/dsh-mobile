@@ -774,6 +774,35 @@ describe('retired Chrome subscriptions', () => {
     } finally { vi.useRealTimers() }
   })
 
+  it('evicts from each dimension when a full scope and a full device overflow together', async () => {
+    vi.useFakeTimers()
+    const warning = vi.spyOn(process, 'emitWarning').mockImplementation(() => undefined)
+    try {
+      const store = new MemoryPushStore()
+      const service = registry(store)
+      await service.initialize()
+      let clock = 1_700_000_000_000
+      const retireNext = async (ownerFields: PushOwner, installationId: string, n: number) => {
+        vi.setSystemTime(clock++)
+        await retire(service, ownerFields, await enrollFcm(service, ownerFields, installationId, fcmEndpoint(n)))
+      }
+      // Other devices' records are this scope's oldest, and they come first in the set.
+      for (let n = 0; n < 252; n++) await retireNext({ ...owner, deviceId: `device-${n}` }, 'install-x', 100 + n)
+      for (let n = 0; n < 4; n++) await retireNext(owner, `install-${n}`, n)
+      expect(service.retiredSubscriptions()).toHaveLength(256)
+      // The scope is full and this device is full. A single eviction satisfies both caps only when it
+      // comes from the over-full device; otherwise the set stays over a cap and no save can accept it.
+      await retireNext(owner, 'install-4', 4)
+      const rows = service.retiredSubscriptions()
+      expect(rows).toHaveLength(256)
+      expect(rows.filter(row => row.deviceId === owner.deviceId).map(row => row.installationId)).toEqual(['install-1', 'install-2', 'install-3', 'install-4'])
+      // What memory holds is what the durable store accepted: the save round-trips through parsePushRetired.
+      expect(await store.loadRetired()).toEqual(rows)
+      expect(warning).not.toHaveBeenCalled()
+      await service.close()
+    } finally { warning.mockRestore(); vi.useRealTimers() }
+  })
+
   it("clears retired records on device purge and key reset, and never another installation's", async () => {
     const service = registry(new MemoryPushStore())
     await service.initialize()
