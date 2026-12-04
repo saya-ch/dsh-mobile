@@ -303,4 +303,71 @@ describe('FRP provider lifecycle', () => {
     expect(frpcDiagnosisCode('start error: port already used')).toBe('frp_remote_port_in_use')
     expect(frpcDiagnosisCode('start error: proxy name [x] is already in use')).toBe('frp_proxy_name_in_use')
   })
+
+  /*
+   * A login that never completes (frp v0.70.1 `client/service.go`
+   * `loopLoginUntilSuccess`) is reported as `connect to server error:` at warn
+   * level and retried forever, so frpc never registers a proxy and the start-up
+   * self-check used to burn its full deadline and report `frp_start_timeout`.
+   * The commonest cause is the one this issue is about: an frps started with
+   * `transport.tcpMux = false` reads the client's yamux frame as a bare login
+   * message, rejects it, and closes the connection.
+   */
+  it('recognizes the login failure a tcpMux mismatch or a rejected token produces', () => {
+    expect(frpcDiagnosisCode('2026-09-29 10:11:28.046 [W] [client/service.go:239] connect to server error: EOF')).toBe('frp_login_failed')
+    expect(frpcDiagnosisCode('[W] connect to server error: dial tcp 1.2.3.4:7000: connect: connection refused')).toBe('frp_login_failed')
+    expect(frpcDiagnosisCode('xxx [I] login to server success, get run id [abc]')).toBeUndefined()
+  })
+
+  it('fails a generation that never logged in with the login code', async () => {
+    const { executable, config } = await fixture()
+    const child = new FakeChild()
+    const controller = new FrpController({
+      store: new MemoryControlStore(),
+      executable,
+      config,
+      instanceId: 'a'.repeat(64),
+      createGateway: async () => gateway(),
+      probeVhostExposure: async () => false,
+      verifyConfig: async () => undefined,
+      launchClient: () => child as unknown as ChildProcessWithoutNullStreams,
+      probeDiscovery: vi.fn(async () => false),
+      startTimeoutMs: 60_000,
+      retryIntervalMs: 1,
+    })
+    await controller.initialize()
+    await controller.setEnabled(true)
+    child.stderr.write('[W] [client/service.go:239] connect to server error: EOF\n')
+    await vi.waitFor(() => { expect(controller.status().errorCode).toBe('frp_login_failed') })
+    expect(controller.status().state).toBe('error')
+    await controller.close()
+  })
+
+  it('keeps a ready tunnel when frpc retries a login after a network blip', async () => {
+    // Once the channel is ready, reconnection belongs to frpc: a roaming client
+    // logs the very same line on every retry while `keepControllerWorking`
+    // backs off. Tearing the working tunnel down for that would be a regression.
+    const { executable, config } = await fixture()
+    const child = new FakeChild()
+    const controller = new FrpController({
+      store: new MemoryControlStore(),
+      executable,
+      config,
+      instanceId: 'a'.repeat(64),
+      createGateway: async () => gateway(),
+      probeVhostExposure: async () => false,
+      verifyConfig: async () => undefined,
+      launchClient: () => child as unknown as ChildProcessWithoutNullStreams,
+      probeDiscovery: vi.fn(async () => true),
+      startTimeoutMs: 500,
+      retryIntervalMs: 1,
+    })
+    await controller.initialize()
+    await controller.setEnabled(true)
+    await vi.waitFor(() => { expect(controller.status().state).toBe('ready') })
+    child.stderr.write('[W] [client/service.go:239] connect to server error: i/o timeout\n')
+    await new Promise(resolveWait => { setTimeout(resolveWait, 25) })
+    expect(controller.status()).toEqual({ enabled: true, state: 'ready', origin: 'https://dsh.example.com' })
+    await controller.close()
+  })
 })

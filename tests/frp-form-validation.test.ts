@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { parseFrpSettings } from '../src/frp-config.js'
-import { validateFrpForm, type FrpFormValues } from '../src/frp-form-validation.js'
+import { FRP_FORM_ERRORS, frpFormTcpMux, validateFrpForm, type FrpFormValues } from '../src/frp-form-validation.js'
 import { MOBILE_CONTROL_MESSAGES } from '../src/client-messages.js'
 
 const valid: FrpFormValues = {
@@ -29,6 +29,7 @@ describe('FRP field feedback', () => {
     ['vhostHttpPort', Number.NaN, 'frpVhostPortInvalid'],
     ['vhostHttpPort', 65536, 'frpVhostPortInvalid'],
     ['publicPort', 3443, 'frpPublicPortInvalid'],
+    ['tcpMux', 'maybe', 'frpInputInvalid'],
   ])('identifies %s without disclosing its value', (field, value, messageKey) => {
     const form = { ...valid, [field]: value }
     const issues = validateFrpForm(form)
@@ -68,5 +69,36 @@ describe('FRP field feedback', () => {
     expect(validateFrpForm({ ...valid, user: '' })).toEqual([])
     expect(validateFrpForm({ ...valid, user: 'shared-frp.user_1' })).toEqual([])
     expect(parseFrpSettings({ ...valid, user: '' })).not.toHaveProperty('user')
+  })
+
+  /*
+   * The `transport.tcpMux` select is a three-state control, so the form value is
+   * a string while the saved setting is a boolean. `default` (and an absent or
+   * blank value) must map to "unset" — passing the string through would either
+   * be rejected by the settings parser or, worse, be coerced to `true` and leave
+   * the exact login failure the field exists to fix in place.
+   */
+  it('maps the tcpMux select onto the saved switch and treats the default as unset', () => {
+    expect(frpFormTcpMux({ tcpMux: 'on' })).toBe(true)
+    expect(frpFormTcpMux({ tcpMux: 'off' })).toBe(false)
+    expect(frpFormTcpMux({ tcpMux: 'default' })).toBeUndefined()
+    expect(frpFormTcpMux({ tcpMux: '' })).toBeUndefined()
+    expect(frpFormTcpMux({})).toBeUndefined()
+    expect(() => frpFormTcpMux({ tcpMux: 'maybe' })).toThrow('frp_tcp_mux_invalid')
+
+    // Every legal state passes, and the invalid one is attributed to the select.
+    expect(validateFrpForm(valid)).toEqual([])
+    expect(validateFrpForm({ ...valid, tcpMux: 'default' })).toEqual([])
+    expect(validateFrpForm({ ...valid, tcpMux: 'on' })).toEqual([])
+    expect(validateFrpForm({ ...valid, tcpMux: 'off' })).toEqual([])
+    const issues = validateFrpForm({ ...valid, tcpMux: 'maybe' })
+    expect(issues).toEqual([expect.objectContaining({ field: 'tcpMux', code: 'frp_tcp_mux_invalid', messageKey: 'frpInputInvalid' })])
+    expect(FRP_FORM_ERRORS.frp_tcp_mux_invalid).toMatchObject({ field: 'tcpMux', code: 'frp_tcp_mux_invalid' })
+
+    // The validated form still parses once the select is mapped: this is what
+    // the Host receives, and `default` must leave the key out entirely.
+    expect(parseFrpSettings({ ...valid, tcpMux: frpFormTcpMux({ tcpMux: 'off' }) }).tcpMux).toBe(false)
+    expect(parseFrpSettings({ ...valid, tcpMux: frpFormTcpMux({ tcpMux: 'on' }) }).tcpMux).toBe(true)
+    expect(parseFrpSettings({ ...valid, tcpMux: frpFormTcpMux({ tcpMux: 'default' }) })).not.toHaveProperty('tcpMux')
   })
 })

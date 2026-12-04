@@ -13,6 +13,7 @@ const ATTACH_KEYS = [
   'frpMode', 'frpModeDeploy', 'frpModeAttach', 'frpModeHint',
   'frpEntryTls', 'frpEntryTlsPublic', 'frpEntryTlsSelfSigned',
   'frpVhostHttpPort', 'frpVhostHttpPortHint', 'frpPublicPort', 'frpPublicPortHint',
+  'frpTcpMux', 'frpTcpMuxDefault', 'frpTcpMuxOn', 'frpTcpMuxOff', 'frpTcpMuxHint', 'frpTcpMuxInvalid',
   'frpUser', 'frpUserPlaceholder', 'frpUserHint', 'frpUserInvalid',
   'frpAttachPlan', 'frpAttachPlanCopied', 'frpAttachPlanFailed',
   'frpAttachCertOk', 'frpAttachCertExpiring', 'frpAttachCertExpired', 'frpAttachCertUnknown',
@@ -28,7 +29,7 @@ const ATTACH_KEYS = [
 const FRP_ERROR_KEYS = [
   'frpMissing', 'frpInvalid', 'frpConfigMissing', 'frpConfigVerifyFailed',
   'frpVhostPublic', 'frpVhostProbeFailed', 'frpLaunchFailed', 'frpTimeout',
-  'frpDiscoveryMismatch', 'frpDiscoveryInvalid', 'frpStopped', 'frpExited',
+  'frpDiscoveryMismatch', 'frpDiscoveryInvalid', 'frpStopped', 'frpExited', 'frpLoginFailed',
   'frpAttachModeRequiresVhostPort', 'frpAttachCertUnknownError', 'frpEntryTlsInvalid',
 ] as const
 

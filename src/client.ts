@@ -12,7 +12,7 @@ import {
 import { createRestrictedFrpServerTemplate } from './frp-template.js'
 import { createFrpAttachFrpcToml, createFrpAttachTemplate } from './frp-attach.js'
 import { parseFrpSettings, type FrpSettings } from './frp-config.js'
-import { FRP_FORM_ERRORS, validateFrpForm, type FrpFormIssue, type FrpFormValues } from './frp-form-validation.js'
+import { FRP_FORM_ERRORS, frpFormTcpMux, validateFrpForm, type FrpFormIssue, type FrpFormValues } from './frp-form-validation.js'
 import { installNativeMobileSurface, NATIVE_MOBILE_STYLES, resolveNativeMobileLanguage } from './native-mobile.js'
 import { installVoiceSession } from './voice-session.js'
 import { installDraftTransfer } from './draft-transfer.js'
@@ -1000,6 +1000,12 @@ export interface FrpAttachClipboardForm {
   readonly entryTls: 'public-ip-cert' | 'self-signed'
   readonly vhostHttpPort?: number
   readonly publicPort?: number
+  /**
+   * The panel's three-state `transport.tcpMux` select, kept as the form's own
+   * string domain: the runbook has to state the same switch the saved
+   * configuration uses, or a user who follows it by hand still cannot log in.
+   */
+  readonly tcpMux?: string
 }
 
 /**
@@ -1027,6 +1033,7 @@ export interface FrpAttachClipboardOptions {
  * never describe a topology the provider would later refuse to start.
  */
 function attachClipboardSettings(form: FrpAttachClipboardForm): FrpSettings {
+  const tcpMux = frpFormTcpMux(form)
   return parseFrpSettings({
     serverAddress: form.serverAddress,
     serverPort: form.serverPort,
@@ -1039,6 +1046,9 @@ function attachClipboardSettings(form: FrpAttachClipboardForm): FrpSettings {
       : { vhostHttpPort: form.vhostHttpPort }),
     ...(form.publicPort === undefined ? {} : { publicPort: form.publicPort }),
     ...(form.user === undefined || form.user === '' ? {} : { user: form.user }),
+    // "Follow frpc default" stays absent so the emitted frpc.toml is unchanged
+    // for every configuration that never touched this switch.
+    ...(tcpMux === undefined ? {} : { tcpMux }),
   })
 }
 
@@ -1182,6 +1192,10 @@ const REMOTE_ERROR_MESSAGE_KEYS: Readonly<Record<string, MessageKey>> = {
   frp_discovery_invalid: 'frpDiscoveryInvalid',
   frp_stopped: 'frpStopped',
   frp_exited: 'frpExited',
+  // frpc never completed the login handshake: no proxy is registered and, on an
+  // frps whose transport.tcpMux disagrees with ours, the connection is dropped on
+  // the first frame. Reported before the generic start timeout.
+  frp_login_failed: 'frpLoginFailed',
   iroh_companion_missing: 'irohCompanionMissing',
   iroh_data_directory_invalid: 'irohDataDirectoryInvalid',
   iroh_data_directory_insecure: 'irohDataDirectoryInsecure',
@@ -1774,6 +1788,16 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     const option = element('option'); option.value = value; option.textContent = label; frpEntryTls.append(option)
   }
   frpEntryTlsLabel.append(frpEntryTls)
+  // The frps transport switch is a three-state select, not a checkbox: "default"
+  // must stay distinguishable from an explicit `false`, otherwise the panel
+  // could never show "leave the upstream value alone" for a saved configuration.
+  const frpTcpMuxLabel = element('label', 'dsh-mobile-control__field'); frpTcpMuxLabel.textContent = t('frpTcpMux')
+  const frpTcpMux = element('select')
+  for (const [value, label] of [['default', t('frpTcpMuxDefault')], ['on', t('frpTcpMuxOn')], ['off', t('frpTcpMuxOff')]] as const) {
+    const option = element('option'); option.value = value; option.textContent = label; frpTcpMux.append(option)
+  }
+  const frpTcpMuxHint = element('p', 'dsh-mobile-control__frp-hint'); frpTcpMuxHint.textContent = t('frpTcpMuxHint')
+  frpTcpMuxLabel.append(frpTcpMux, frpTcpMuxHint)
   const frpVhostLabel = element('label', 'dsh-mobile-control__field'); frpVhostLabel.textContent = t('frpVhostHttpPort')
   const frpVhostPort = element('input'); frpVhostPort.type = 'number'; frpVhostPort.inputMode = 'numeric'; frpVhostPort.min = '1'; frpVhostPort.max = '65535'; frpVhostPort.placeholder = '7080'
   const frpVhostHint = element('p', 'dsh-mobile-control__frp-hint'); frpVhostHint.id = 'dsh-mobile-frp-vhost-hint'; frpVhostHint.textContent = t('frpVhostHttpPortHint')
@@ -1786,15 +1810,15 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   frpServerLabel.append(frpServer); frpPortLabel.append(frpPort); frpTokenLabel.append(frpToken); frpOriginLabel.append(frpOrigin)
   const frpInputs: Record<keyof FrpFormValues, HTMLInputElement | HTMLSelectElement> = {
     serverAddress: frpServer, serverPort: frpPort, token: frpToken, user: frpUser, publicOrigin: frpOrigin,
-    mode: frpMode, entryTls: frpEntryTls, vhostHttpPort: frpVhostPort, publicPort: frpPublicPort,
+    mode: frpMode, entryTls: frpEntryTls, tcpMux: frpTcpMux, vhostHttpPort: frpVhostPort, publicPort: frpPublicPort,
   }
   const frpInputLabels: Record<keyof FrpFormValues, HTMLLabelElement> = {
     serverAddress: frpServerLabel, serverPort: frpPortLabel, token: frpTokenLabel, user: frpUserLabel, publicOrigin: frpOriginLabel,
-    mode: frpModeLabel, entryTls: frpEntryTlsLabel, vhostHttpPort: frpVhostLabel, publicPort: frpPublicPortLabel,
+    mode: frpModeLabel, entryTls: frpEntryTlsLabel, tcpMux: frpTcpMuxLabel, vhostHttpPort: frpVhostLabel, publicPort: frpPublicPortLabel,
   }
   const frpLabelKeys: Record<keyof FrpFormValues, MessageKey> = {
     serverAddress: 'frpServerAddress', serverPort: 'frpServerPort', token: 'frpToken', user: 'frpUser', publicOrigin: 'frpPublicOrigin',
-    mode: 'frpMode', entryTls: 'frpEntryTls', vhostHttpPort: 'frpVhostHttpPort', publicPort: 'frpPublicPort',
+    mode: 'frpMode', entryTls: 'frpEntryTls', tcpMux: 'frpTcpMux', vhostHttpPort: 'frpVhostHttpPort', publicPort: 'frpPublicPort',
   }
   const frpErrors = new Map<keyof FrpFormValues, HTMLParagraphElement>()
   for (const [name, input] of Object.entries(frpInputs)) {
@@ -1809,7 +1833,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const frpOriginHint = element('p', 'dsh-mobile-control__frp-hint'); frpOriginHint.id = 'dsh-mobile-frp-origin-hint'; frpOriginHint.textContent = t('frpPublicOriginHint')
   frpOriginLabel.append(frpOriginHint)
   frpOrigin.setAttribute('aria-describedby', `${frpOriginHint.id} ${frpOrigin.getAttribute('aria-describedby') ?? ''}`)
-  frpFields.append(frpServerLabel, frpPortLabel, frpTokenLabel, frpUserLabel, frpOriginLabel, frpModeLabel, frpEntryTlsLabel, frpVhostLabel, frpPublicPortLabel)
+  frpFields.append(frpServerLabel, frpPortLabel, frpTokenLabel, frpUserLabel, frpOriginLabel, frpModeLabel, frpEntryTlsLabel, frpTcpMuxLabel, frpVhostLabel, frpPublicPortLabel)
   frpStep1.append(frpStep1Title, frpStep1Text, frpFields)
   const frpStep2 = element('section', 'dsh-mobile-control__frp-step')
   const frpStep2Title = element('strong'); frpStep2Title.textContent = t('frpStep2Title')
@@ -2351,8 +2375,11 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   let configuredFrpProxyName: string | undefined
   let frpConfiguredMode: 'deploy' | 'attach' = 'deploy'
   let frpConfiguredEntryTls: 'public-ip-cert' | 'self-signed' = 'public-ip-cert'
+  /** Saved `transport.tcpMux`; `undefined` means the frpc default is in force. */
+  let frpConfiguredTcpMux: boolean | undefined
   let frpModeDraft = false
   let frpEntryTlsDraft = false
+  let frpTcpMuxDraft = false
   let frpVhostDraft = false
   let frpAttachVhostExplicit = false
   let previousAccessView: 'lan' | 'remote' = 'lan'
@@ -2990,12 +3017,18 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     // while the form is untouched, exactly like the other saved fields.
     const configuredFrpMode = frpConfiguration.mode === 'attach' ? 'attach' : 'deploy'
     const configuredFrpEntryTls = frpConfiguration.entryTls === 'self-signed' ? 'self-signed' : 'public-ip-cert'
+    // The saved switch is a tri-state here: absent means "the frpc default is in
+    // force", which is not the same thing as an explicitly saved `false`.
+    const configuredFrpTcpMux = frpConfiguration.tcpMux === true
+      ? 'on' : frpConfiguration.tcpMux === false ? 'off' : 'default'
     if (frpConfigured) {
       frpConfiguredMode = configuredFrpMode
       frpConfiguredEntryTls = configuredFrpEntryTls
+      frpConfiguredTcpMux = typeof frpConfiguration.tcpMux === 'boolean' ? frpConfiguration.tcpMux : undefined
     }
     if (frpConfigured && !frpModeDraft) frpMode.value = configuredFrpMode
     if (frpConfigured && !frpEntryTlsDraft) frpEntryTls.value = configuredFrpEntryTls
+    if (frpConfigured && !frpTcpMuxDraft) frpTcpMux.value = configuredFrpTcpMux
     if (typeof frpConfiguration.vhostHttpPort === 'number') configuredFrpVhostPort = frpConfiguration.vhostHttpPort
     if (typeof frpConfiguration.publicPort === 'number') configuredFrpPublicPort = frpConfiguration.publicPort
     configuredFrpUser = typeof frpConfiguration.user === 'string' ? frpConfiguration.user : ''
@@ -3747,6 +3780,8 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     readonly entryTls: 'public-ip-cert' | 'self-signed'
     readonly vhostHttpPort?: number
     readonly publicPort?: number
+    /** Raw select value: `default` | `on` | `off`, mapped at the request boundary. */
+    readonly tcpMux: string
   } => {
     const vhostHttpPort = Number(frpVhostPort.value)
     const publicPort = Number(frpPublicPort.value)
@@ -3759,6 +3794,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       publicOrigin: String(frpOrigin.value ?? '').trim(),
       mode,
       entryTls: frpEntryTls.value === 'self-signed' ? 'self-signed' as const : 'public-ip-cert' as const,
+      tcpMux: frpTcpMux.value,
       // A blank vhost port in attach mode must stay blank: the host refuses to
       // guess 7080 rather than silently probing the wrong port.
       ...(frpEntryTls.value === 'self-signed' || frpVhostPort.value.trim() === '' ? {} : { vhostHttpPort }),
@@ -3780,6 +3816,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     ...(form.entryTls === 'self-signed' || form.vhostHttpPort === undefined ? {} : { vhostHttpPort: form.vhostHttpPort }),
     ...(form.publicPort === undefined ? {} : { publicPort: form.publicPort }),
     ...(form.user === '' ? {} : { user: form.user }),
+    tcpMux: form.tcpMux,
   })
   const validFrpForm = (form: ReturnType<typeof frpForm>): boolean => {
     return validateFrpForm(form).length === 0
@@ -3810,8 +3847,9 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     return issues.length === 0
   }
   for (const [name, input] of Object.entries(frpInputs)) {
-    input.addEventListener(name === 'mode' || name === 'entryTls' ? 'change' : 'input', () => {
+    input.addEventListener(name === 'mode' || name === 'entryTls' || name === 'tcpMux' ? 'change' : 'input', () => {
       if (name === 'user') frpUserDraft = true
+      if (name === 'tcpMux') frpTcpMuxDraft = true
       if (frpValidationShown) renderFrpIssues(validateFrpForm(frpForm(), frpValidationAllowsSavedToken))
     })
   }
@@ -3862,7 +3900,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     // merges it and returns the same runbook text.
     remoteProviderBusy = true
     frpCopyAttachPlan.disabled = true
-    void controlRequestJson('/api/mobile-access/remote/frp/attach-plan', { method: 'POST', body: JSON.stringify(form) })
+    void controlRequestJson('/api/mobile-access/remote/frp/attach-plan', { method: 'POST', body: JSON.stringify({ ...form, tcpMux: frpFormTcpMux(form) ?? '' }) })
       .then(data => {
         const text = typeof data.frpAttachTemplate === 'string' ? data.frpAttachTemplate : ''
         if (text === '') throw new Error('frp_settings_invalid')
@@ -3982,6 +4020,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       publicOrigin: form.publicOrigin === '' ? configuredFrpOrigin : form.publicOrigin,
       mode: form.mode,
       entryTls: form.entryTls,
+      tcpMux: form.tcpMux,
       ...(form.vhostHttpPort === undefined ? {} : { vhostHttpPort: form.vhostHttpPort }),
       ...(form.publicPort === undefined ? {} : { publicPort: form.publicPort }),
       user: form.user,
@@ -4189,6 +4228,10 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       // connection fields are untouched.
       && form.mode === (frpConfiguredMode === 'attach' ? 'attach' : 'deploy')
       && form.entryTls === (frpConfiguredEntryTls === 'self-signed' ? 'self-signed' : 'public-ip-cert')
+      // Moving the switch is a real change too; without this the save is skipped
+      // and the provider only reconnects with the old multiplexing setting, which
+      // is exactly the "I changed it and nothing happened" report.
+      && frpFormTcpMux(form) === frpConfiguredTcpMux
       && (form.vhostHttpPort ?? configuredFrpVhostPort) === configuredFrpVhostPort
       && (form.publicPort ?? configuredFrpPublicPort) === configuredFrpPublicPort
       && form.user === configuredFrpUser
@@ -4208,7 +4251,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     frpConfigure.textContent = t('saving')
     const configure = unchanged
       ? Promise.resolve<Record<string, unknown>>({})
-      : controlRequestJson('/api/mobile-access/remote/frp/configure', { method: 'POST', body: JSON.stringify(form) })
+      : controlRequestJson('/api/mobile-access/remote/frp/configure', { method: 'POST', body: JSON.stringify({ ...form, tcpMux: frpFormTcpMux(form) ?? '' }) })
     void configure.then(() => {
       frpToken.value = ''
       remoteStatus.textContent = t('frpSavingConnecting')
@@ -6058,7 +6101,7 @@ html[data-platform='darwin'] body > .dsh-mobile-control:not(#root){-webkit-app-r
    style rule of its own. */
 .dsh-mobile-control__cpolar-setup{margin:0 0 12px;padding:12px;border:1px solid var(--dsw-alias-border-l2,#dbe1e8);border-radius:13px;background:var(--dsw-alias-bg-layer-2,#fff)}.dsh-mobile-control__cpolar-setup[hidden],.dsh-mobile-control__cpolar-account[hidden],.dsh-mobile-control__details[hidden],.dsh-mobile-control__view.is-remote .dsh-mobile-control__actions[hidden],.dsh-mobile-control__danger[hidden]{display:none}.dsh-mobile-control__component-status,.dsh-mobile-control__component-note{margin:0 0 10px;color:var(--dsw-alias-label-secondary,#606873);font-size:11px;line-height:1.55}.dsh-mobile-control__progress{box-sizing:border-box;width:100%;height:6px;margin:0 0 10px}.dsh-mobile-control__progress[hidden]{display:none}.dsh-mobile-control__cpolar-setup>.dsh-mobile-control__primary{width:100%;min-height:44px;padding:9px 12px;border-radius:10px;font:600 12px/1.3 system-ui;cursor:pointer}.dsh-mobile-control__cpolar-account{margin-top:10px}.dsh-mobile-control__link-row{display:flex;flex-wrap:wrap;gap:6px 12px;margin:0 0 10px}.dsh-mobile-control__text-link{color:var(--dsw-alias-label-primary-bluish,#2563eb);font-size:11px;text-decoration:none}.dsh-mobile-control__text-link:hover{text-decoration:underline}.dsh-mobile-control__token-label{display:flex;flex-direction:column;gap:5px;margin:0 0 8px;color:var(--dsw-alias-label-secondary,#606873);font-size:11px}.dsh-mobile-control__token{box-sizing:border-box;width:100%;min-height:44px;padding:9px 10px;border:1px solid var(--dsw-alias-border-l3,#cfd5dd);border-radius:10px;background:var(--dsw-alias-bg-layer-3,var(--dsw-alias-bg-layer-2,#fff));color:var(--dsw-alias-label-primary,#16181d);font:16px/1.4 system-ui}.dsh-mobile-control__cpolar-connect{display:flex;align-items:center;justify-content:center;box-sizing:border-box;width:100%;min-height:44px;padding:10px 14px;border-radius:12px;font:650 13px/1.2 system-ui;cursor:pointer;transition:background-color 160ms ease,border-color 160ms ease,opacity 160ms ease}.dsh-mobile-control__cpolar-connect:hover:not(:disabled){border-color:#1d4ed8;background:#1d4ed8}.dsh-mobile-control__cpolar-connect:active:not(:disabled){border-color:#1e40af;background:#1e40af}.dsh-mobile-control__cpolar-connect:disabled{cursor:wait;opacity:.55}.dsh-mobile-control__details{margin:10px 0 0;border-top:1px solid var(--dsw-alias-border-l2,#e1e5eb);padding-top:9px}.dsh-mobile-control__details>summary{min-height:36px;color:var(--dsw-alias-label-secondary,#606873);font-size:11px;line-height:30px;cursor:pointer}.dsh-mobile-control__details-body{display:flex;flex-wrap:wrap;align-items:center;gap:7px 12px;padding:4px 0}.dsh-mobile-control__details-body p{flex:1 0 100%;margin:0;color:var(--dsw-alias-label-secondary,#606873);font-size:11px;line-height:1.5}.dsh-mobile-control__storage{display:block;flex:1 0 100%;max-width:100%;overflow:hidden;padding:7px 8px;border-radius:8px;background:var(--dsw-alias-bg-layer-1,#f3f5f8);color:var(--dsw-alias-label-secondary,#475569);font:11px/1.4 ui-monospace,SFMono-Regular,Consolas,monospace;text-overflow:ellipsis;white-space:nowrap}.dsh-mobile-control__danger{flex:1 0 100%;min-height:44px;margin-top:3px;padding:7px 10px;border:1px solid var(--dsw-alias-state-error-primary,#dc2626);border-radius:9px;background:transparent;color:var(--dsw-alias-label-primary,#dc2626);font:12px/1.3 system-ui;cursor:pointer}
 .dsh-mobile-control__danger:hover:not(:disabled),.dsh-mobile-control__device-revoke:hover{background:var(--dsw-alias-interactive-bg-hover-danger,rgb(220 38 38 / 8%))}
-.dsh-mobile-control__frp-setup{margin:0;padding:12px;border:1px solid var(--dsw-alias-border-l2,#dbe1e8);border-radius:13px;background:var(--dsw-alias-bg-layer-2,#fff)}.dsh-mobile-control__frp-setup[hidden]{display:none}.dsh-mobile-control__frp-step{padding:11px 0}.dsh-mobile-control__frp-step + .dsh-mobile-control__frp-step{border-top:1px solid var(--dsw-alias-border-l2,#e1e5eb)}.dsh-mobile-control__frp-step>strong{display:block;margin-bottom:3px;font-size:12px;line-height:1.4}.dsh-mobile-control__frp-step>p{margin:0 0 9px;color:var(--dsw-alias-label-secondary,#606873);font-size:11px;line-height:1.5}.dsh-mobile-control__frp-changes{margin:0 0 9px;padding:0;list-style:none;color:var(--dsw-alias-label-secondary,#606873);font-size:11px;line-height:1.5}.dsh-mobile-control__frp-changes li{position:relative;margin:0;padding-left:12px}.dsh-mobile-control__frp-changes li+li{margin-top:5px}.dsh-mobile-control__frp-changes li::before{content:"•";position:absolute;left:2px;color:var(--dsw-alias-label-tertiary,#98a1ad)}.dsh-mobile-control__frp-step>.dsh-mobile-control__frp-requirement{padding:8px 9px;border-radius:9px;background:var(--dsw-alias-bg-layer-1,#f3f5f8);color:var(--dsw-alias-label-primary,#384152);font-size:11px}.dsh-mobile-control__frp-fields{display:grid;grid-template-columns:minmax(0,1fr) 96px;gap:8px}.dsh-mobile-control__frp-fields[hidden]{display:none}.dsh-mobile-control__frp-fields>.dsh-mobile-control__field:nth-child(5),.dsh-mobile-control__frp-fields>.dsh-mobile-control__field:nth-child(6),.dsh-mobile-control__frp-fields>.dsh-mobile-control__field:nth-child(7){grid-column:1/-1}.dsh-mobile-control__frp-fields>.dsh-mobile-control__field[hidden]{display:none}.dsh-mobile-control__frp-fields select{box-sizing:border-box;width:100%;min-height:44px;padding:9px 32px 9px 10px;border:1px solid var(--dsw-alias-border-l3,#cfd5dd);border-radius:10px;background:var(--dsw-alias-bg-layer-2,#fff);color:var(--dsw-alias-label-primary,#16181d);font:14px/1.4 system-ui}.dsh-mobile-control__frp-fields select:disabled{cursor:not-allowed;opacity:.55}.dsh-mobile-control__frp-hint{margin:0;color:var(--dsw-alias-label-secondary,#606873);font-size:11px;line-height:1.5}.dsh-mobile-control__field{display:flex;min-width:0;flex-direction:column;gap:5px;color:var(--dsw-alias-label-secondary,#606873);font-size:11px}.dsh-mobile-control__field:nth-child(3),.dsh-mobile-control__field:nth-child(4){grid-column:1/-1}.dsh-mobile-control__field input{box-sizing:border-box;width:100%;min-height:44px;padding:9px 10px;border:1px solid var(--dsw-alias-border-l3,#cfd5dd);border-radius:10px;background:var(--dsw-alias-bg-layer-2,#fff);color:var(--dsw-alias-label-primary,#16181d);font:16px/1.4 system-ui}.dsh-mobile-control__frp-action{box-sizing:border-box;width:100%;min-height:44px;padding:9px 12px;border-radius:10px;font:650 12px/1.3 system-ui;cursor:pointer}.dsh-mobile-control__frp-action:disabled{cursor:not-allowed;opacity:.5}.dsh-mobile-control__remote-workspace{margin:0;padding:12px;border:1px solid var(--dsw-alias-border-l2,#dbe1e8);border-radius:15px;background:var(--dsw-alias-bg-layer-1,#f7f8fa)}.dsh-mobile-control__stage-header{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:9px}.dsh-mobile-control__stage-header .dsh-mobile-control__section-title{margin:0}.dsh-mobile-control__stage-meta{display:flex;min-width:0;align-items:center;justify-content:flex-end;gap:5px}.dsh-mobile-control__stage-value{max-width:115px;overflow:hidden;color:var(--dsw-alias-label-primary,#16181d);font:650 11px/1.3 system-ui;text-overflow:ellipsis;white-space:nowrap}.dsh-mobile-control__state-badge{flex:none;padding:3px 7px;border-radius:999px;background:var(--dsw-alias-bg-layer-2,#fff);color:var(--dsw-alias-label-secondary,#606873);font:650 11px/1.25 system-ui}.dsh-mobile-control__state-badge.is-ready{background:var(--dsw-alias-state-success-tertiary,#e6f7f0);color:var(--dsw-alias-label-primary,#087454)}.dsh-mobile-control__state-badge.is-busy{background:var(--dsw-alias-state-business-tertiary,#e8f0ff);color:var(--dsw-alias-label-primary,#1d4ed8)}.dsh-mobile-control__state-badge.is-attention{background:var(--dsw-alias-state-warn-tertiary,#fff4dc);color:var(--dsw-alias-label-primary,#935100)}.dsh-mobile-control__remote-workspace>.dsh-mobile-control__status{box-sizing:border-box;margin:0 0 10px;padding:9px 10px;border-radius:10px;background:var(--dsw-alias-bg-layer-2,#fff);font-size:11px;line-height:1.45}.dsh-mobile-control__provider-setup-body{margin:0 0 10px}.dsh-mobile-control__provider-setup-body>.dsh-mobile-control__cpolar-setup{margin:0}.dsh-mobile-control__provider-setup-body>.dsh-mobile-control__cpolar-setup>.dsh-mobile-control__section-title,.dsh-mobile-control__provider-setup-body>.dsh-mobile-control__frp-setup>.dsh-mobile-control__section-title{display:none}.dsh-mobile-control__provider-setup-body>.dsh-mobile-control__details{margin:0;padding:9px 10px;border:1px solid var(--dsw-alias-border-l2,#dbe1e8);border-radius:11px;background:var(--dsw-alias-bg-layer-2,#fff)}.dsh-mobile-control__remote-workspace>.dsh-mobile-control__actions{margin-top:2px}.dsh-mobile-control__remote-workspace>.dsh-mobile-control__qr{margin:10px 0 0}.dsh-mobile-control__remote-workspace>.dsh-mobile-control__manage-row{margin-top:10px;padding-top:10px;border-top:1px solid var(--dsw-alias-border-l2,#e1e5eb)}
+.dsh-mobile-control__frp-setup{margin:0;padding:12px;border:1px solid var(--dsw-alias-border-l2,#dbe1e8);border-radius:13px;background:var(--dsw-alias-bg-layer-2,#fff)}.dsh-mobile-control__frp-setup[hidden]{display:none}.dsh-mobile-control__frp-step{padding:11px 0}.dsh-mobile-control__frp-step + .dsh-mobile-control__frp-step{border-top:1px solid var(--dsw-alias-border-l2,#e1e5eb)}.dsh-mobile-control__frp-step>strong{display:block;margin-bottom:3px;font-size:12px;line-height:1.4}.dsh-mobile-control__frp-step>p{margin:0 0 9px;color:var(--dsw-alias-label-secondary,#606873);font-size:11px;line-height:1.5}.dsh-mobile-control__frp-changes{margin:0 0 9px;padding:0;list-style:none;color:var(--dsw-alias-label-secondary,#606873);font-size:11px;line-height:1.5}.dsh-mobile-control__frp-changes li{position:relative;margin:0;padding-left:12px}.dsh-mobile-control__frp-changes li+li{margin-top:5px}.dsh-mobile-control__frp-changes li::before{content:"•";position:absolute;left:2px;color:var(--dsw-alias-label-tertiary,#98a1ad)}.dsh-mobile-control__frp-step>.dsh-mobile-control__frp-requirement{padding:8px 9px;border-radius:9px;background:var(--dsw-alias-bg-layer-1,#f3f5f8);color:var(--dsw-alias-label-primary,#384152);font-size:11px}.dsh-mobile-control__frp-fields{display:grid;grid-template-columns:minmax(0,1fr) 96px;gap:8px}.dsh-mobile-control__frp-fields[hidden]{display:none}.dsh-mobile-control__frp-fields>.dsh-mobile-control__field:nth-child(5),.dsh-mobile-control__frp-fields>.dsh-mobile-control__field:nth-child(6),.dsh-mobile-control__frp-fields>.dsh-mobile-control__field:nth-child(7),.dsh-mobile-control__frp-fields>.dsh-mobile-control__field:nth-child(8){grid-column:1/-1}.dsh-mobile-control__frp-fields>.dsh-mobile-control__field[hidden]{display:none}.dsh-mobile-control__frp-fields select{box-sizing:border-box;width:100%;min-height:44px;padding:9px 32px 9px 10px;border:1px solid var(--dsw-alias-border-l3,#cfd5dd);border-radius:10px;background:var(--dsw-alias-bg-layer-2,#fff);color:var(--dsw-alias-label-primary,#16181d);font:14px/1.4 system-ui}.dsh-mobile-control__frp-fields select:disabled{cursor:not-allowed;opacity:.55}.dsh-mobile-control__frp-hint{margin:0;color:var(--dsw-alias-label-secondary,#606873);font-size:11px;line-height:1.5}.dsh-mobile-control__field{display:flex;min-width:0;flex-direction:column;gap:5px;color:var(--dsw-alias-label-secondary,#606873);font-size:11px}.dsh-mobile-control__field:nth-child(3),.dsh-mobile-control__field:nth-child(4){grid-column:1/-1}.dsh-mobile-control__field input{box-sizing:border-box;width:100%;min-height:44px;padding:9px 10px;border:1px solid var(--dsw-alias-border-l3,#cfd5dd);border-radius:10px;background:var(--dsw-alias-bg-layer-2,#fff);color:var(--dsw-alias-label-primary,#16181d);font:16px/1.4 system-ui}.dsh-mobile-control__frp-action{box-sizing:border-box;width:100%;min-height:44px;padding:9px 12px;border-radius:10px;font:650 12px/1.3 system-ui;cursor:pointer}.dsh-mobile-control__frp-action:disabled{cursor:not-allowed;opacity:.5}.dsh-mobile-control__remote-workspace{margin:0;padding:12px;border:1px solid var(--dsw-alias-border-l2,#dbe1e8);border-radius:15px;background:var(--dsw-alias-bg-layer-1,#f7f8fa)}.dsh-mobile-control__stage-header{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:9px}.dsh-mobile-control__stage-header .dsh-mobile-control__section-title{margin:0}.dsh-mobile-control__stage-meta{display:flex;min-width:0;align-items:center;justify-content:flex-end;gap:5px}.dsh-mobile-control__stage-value{max-width:115px;overflow:hidden;color:var(--dsw-alias-label-primary,#16181d);font:650 11px/1.3 system-ui;text-overflow:ellipsis;white-space:nowrap}.dsh-mobile-control__state-badge{flex:none;padding:3px 7px;border-radius:999px;background:var(--dsw-alias-bg-layer-2,#fff);color:var(--dsw-alias-label-secondary,#606873);font:650 11px/1.25 system-ui}.dsh-mobile-control__state-badge.is-ready{background:var(--dsw-alias-state-success-tertiary,#e6f7f0);color:var(--dsw-alias-label-primary,#087454)}.dsh-mobile-control__state-badge.is-busy{background:var(--dsw-alias-state-business-tertiary,#e8f0ff);color:var(--dsw-alias-label-primary,#1d4ed8)}.dsh-mobile-control__state-badge.is-attention{background:var(--dsw-alias-state-warn-tertiary,#fff4dc);color:var(--dsw-alias-label-primary,#935100)}.dsh-mobile-control__remote-workspace>.dsh-mobile-control__status{box-sizing:border-box;margin:0 0 10px;padding:9px 10px;border-radius:10px;background:var(--dsw-alias-bg-layer-2,#fff);font-size:11px;line-height:1.45}.dsh-mobile-control__provider-setup-body{margin:0 0 10px}.dsh-mobile-control__provider-setup-body>.dsh-mobile-control__cpolar-setup{margin:0}.dsh-mobile-control__provider-setup-body>.dsh-mobile-control__cpolar-setup>.dsh-mobile-control__section-title,.dsh-mobile-control__provider-setup-body>.dsh-mobile-control__frp-setup>.dsh-mobile-control__section-title{display:none}.dsh-mobile-control__provider-setup-body>.dsh-mobile-control__details{margin:0;padding:9px 10px;border:1px solid var(--dsw-alias-border-l2,#dbe1e8);border-radius:11px;background:var(--dsw-alias-bg-layer-2,#fff)}.dsh-mobile-control__remote-workspace>.dsh-mobile-control__actions{margin-top:2px}.dsh-mobile-control__remote-workspace>.dsh-mobile-control__qr{margin:10px 0 0}.dsh-mobile-control__remote-workspace>.dsh-mobile-control__manage-row{margin-top:10px;padding-top:10px;border-top:1px solid var(--dsw-alias-border-l2,#e1e5eb)}
 .dsh-mobile-control__frp-overview{display:grid;grid-template-columns:32px minmax(0,1fr);align-items:center;gap:10px;margin:0 0 10px;padding:10px;border:1px solid var(--dsw-alias-state-success-primary,#a9dfc9);border-radius:11px;background:var(--dsw-alias-state-success-tertiary,#edf9f4)}.dsh-mobile-control__frp-overview[hidden]{display:none}.dsh-mobile-control__frp-overview-mark{display:grid;width:32px;height:32px;place-items:center;border-radius:50%;background:#087454;color:#fff;font:700 15px/1 system-ui}.dsh-mobile-control__frp-overview-body{display:flex;min-width:0;flex-direction:column;gap:2px}.dsh-mobile-control__frp-overview-body strong{color:var(--dsw-alias-label-primary,#075d46);font-size:12px;line-height:1.35}.dsh-mobile-control__frp-overview-body span{overflow:hidden;color:var(--dsw-alias-label-secondary,#357061);font:11px/1.4 ui-monospace,SFMono-Regular,Consolas,monospace;text-overflow:ellipsis;white-space:nowrap}.dsh-mobile-control__frp-group{margin:8px 0 0;overflow:hidden;border:1px solid var(--dsw-alias-border-l2,#dbe1e8);border-radius:11px;background:var(--dsw-alias-bg-layer-1,#f8fafc)}.dsh-mobile-control__frp-group>summary{box-sizing:border-box;min-height:44px;padding:12px 34px 10px 12px;color:var(--dsw-alias-label-primary,#16181d);font:650 12px/1.4 system-ui;cursor:pointer}.dsh-mobile-control__frp-group[open]>summary{border-bottom:1px solid var(--dsw-alias-border-l2,#e1e5eb);background:var(--dsw-alias-bg-layer-2,#fff)}.dsh-mobile-control__frp-group>.dsh-mobile-control__frp-step{padding:12px}.dsh-mobile-control__frp-group>.dsh-mobile-control__frp-step>strong:first-child{display:none}.dsh-mobile-control__frp-group .dsh-mobile-control__frp-step{border-top:0}.dsh-mobile-control__frp-setup>.dsh-mobile-control__frp-step{margin-bottom:8px;padding:10px;border:1px solid var(--dsw-alias-border-l2,#dbe1e8);border-radius:11px;background:var(--dsw-alias-bg-layer-1,#f8fafc)}.dsh-mobile-control__tunnel{margin:0 0 10px}.dsh-mobile-control__tunnel[hidden]{display:none}
 .dsh-mobile-control__lan-setup{box-sizing:border-box;margin:0 0 12px;padding:14px;border:1px solid #6f96db;border-radius:15px;background:var(--dsw-alias-bg-layer-1,#f5f8ff)}.dsh-mobile-control__lan-setup[hidden],.dsh-mobile-control__lan-setup-form[hidden]{display:none}.dsh-mobile-control__lan-setup>.dsh-mobile-control__section-title{margin-bottom:5px}.dsh-mobile-control__lan-setup>.dsh-mobile-control__intro{margin-bottom:12px}.dsh-mobile-control__lan-setup-form{display:grid;gap:9px}.dsh-mobile-control__lan-setup .dsh-mobile-control__field select{box-sizing:border-box;width:100%;min-height:44px;padding:9px 32px 9px 10px;border:1px solid var(--dsw-alias-border-l3,#cfd5dd);border-radius:10px;background:var(--dsw-alias-bg-layer-2,#fff);color:var(--dsw-alias-label-primary,#16181d);font:14px/1.4 system-ui}.dsh-mobile-control__lan-setup .dsh-mobile-control__component-note{margin:0}.dsh-mobile-control__lan-setup-actions{display:grid;grid-template-columns:1fr 1.35fr;gap:8px}.dsh-mobile-control__lan-setup-actions button{box-sizing:border-box;min-width:0;min-height:44px;padding:9px 10px;border-radius:10px;font:650 12px/1.3 system-ui;cursor:pointer}.dsh-mobile-control__lan-setup-actions button:disabled{cursor:wait;opacity:.55}.dsh-mobile-control__lan-setup>.dsh-mobile-control__status{margin:10px 0 0;line-height:1.5}.dsh-mobile-control__lan-setup>.dsh-mobile-control__status:empty{display:none}
 .dsh-mobile-control__access{display:flex;align-items:baseline;gap:6px;min-width:0;margin:0 0 12px}.dsh-mobile-control__access[hidden]{display:none}.dsh-mobile-control__access-label{flex:none;color:var(--dsw-alias-label-secondary,#606873);white-space:nowrap}.dsh-mobile-control__access-label::after{content:"："}.dsh-mobile-control__access-link{min-width:0;overflow:hidden;color:var(--dsw-alias-label-primary-bluish,#2563eb);text-decoration:none;text-overflow:ellipsis;white-space:nowrap}.dsh-mobile-control__access-link:hover{text-decoration:underline}.dsh-mobile-control__qr{display:flex;justify-content:center;margin:0 0 12px}.dsh-mobile-control__qr[hidden]{display:none}.dsh-mobile-control__qr img{border-radius:12px;background:#fff;padding:8px}.dsh-mobile-control__qr.is-expandable{cursor:zoom-in}.dsh-mobile-control__qr.is-expandable:focus-visible{outline:3px solid var(--dsw-alias-state-business-primary,#2563eb);outline-offset:2px;border-radius:12px}.dsh-mobile-control__qr-zoom{position:fixed;inset:0;z-index:1001;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.72)}.dsh-mobile-control__qr-zoom[hidden]{display:none}.dsh-mobile-control__qr-zoom-image{width:min(84vw,360px);height:min(84vw,360px);border-radius:12px;background:#fff;padding:12px}.dsh-mobile-control__qr-zoom-close{position:absolute;top:12px;right:16px;min-width:44px;min-height:44px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2,#dbe1e8);background:var(--dsw-alias-bg-layer-2,#fff);color:var(--dsw-alias-label-primary,#16181d);font:600 18px/1 system-ui;cursor:pointer}

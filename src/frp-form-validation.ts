@@ -16,6 +16,12 @@ export interface FrpFormValues {
   readonly entryTls: string
   readonly vhostHttpPort?: number
   readonly publicPort?: number
+  /**
+   * Three-state frpc `transport.tcpMux` select: `default` leaves the upstream
+   * value alone, `on`/`off` state it explicitly. Kept as the form's own string
+   * domain — the saved setting is a boolean (see {@link frpFormTcpMux}).
+   */
+  readonly tcpMux?: string
 }
 
 /** One field error without reflecting the user's address or secret. */
@@ -35,6 +41,23 @@ export const FRP_FORM_ERRORS: Readonly<Record<string, FrpFormIssue>> = {
   frp_attach_mode_requires_vhost_port: { field: 'vhostHttpPort', code: 'frp_attach_mode_requires_vhost_port', messageKey: 'frpAttachModeRequiresVhostPort' },
   frp_entry_tls_invalid: { field: 'entryTls', code: 'frp_entry_tls_invalid', messageKey: 'frpEntryTlsInvalid' },
   frp_self_signed_requires_public_ipv4: { field: 'publicOrigin', code: 'frp_self_signed_requires_public_ipv4', messageKey: 'frpSelfSignedRequiresPublicIpv4' },
+  // The panel's select cannot produce an invalid value, so this code only ever
+  // answers a hand-written request, but it still names the control that sent it.
+  frp_tcp_mux_invalid: { field: 'tcpMux', code: 'frp_tcp_mux_invalid', messageKey: 'frpTcpMuxInvalid' },
+}
+
+/**
+ * Map the panel's three-state `transport.tcpMux` select onto the saved setting.
+ *
+ * `default`, blank, and absent all mean "keep the frpc default" (`undefined`);
+ * anything else is rejected rather than coerced, because silently guessing
+ * `true` would leave the login failure this setting fixes in place.
+ */
+export function frpFormTcpMux(values: Pick<FrpFormValues, 'tcpMux'>): boolean | undefined {
+  if (values.tcpMux === undefined || values.tcpMux === '' || values.tcpMux === 'default') return undefined
+  if (values.tcpMux === 'on') return true
+  if (values.tcpMux === 'off') return false
+  throw new Error('frp_tcp_mux_invalid')
 }
 
 /** Collect field errors using the Host validators; token omission is permitted only for saved configuration. */
@@ -63,9 +86,17 @@ export function validateFrpForm(form: FrpFormValues, allowSavedToken = false): r
   if (form.publicPort !== undefined || form.entryTls === 'self-signed') {
     check('publicPort', 'frpPublicPortInvalid', () => validateFrpPublicPort(form.publicPort))
   }
+  // Must run before the cross-field parse below, which receives the mapped
+  // boolean: an unknown string would otherwise reach `parseFrpSettings` as a
+  // type error instead of being reported against the select that sent it.
+  check('tcpMux', 'frpInputInvalid', () => frpFormTcpMux(form))
   if (issues.length === 0) {
     try {
-      parseFrpSettings({ ...form, token: form.token === '' && allowSavedToken ? '0123456789abcdef' : form.token })
+      parseFrpSettings({
+        ...form,
+        tcpMux: frpFormTcpMux(form),
+        token: form.token === '' && allowSavedToken ? '0123456789abcdef' : form.token,
+      })
     } catch (error) {
       const code = error instanceof Error ? error.message : 'frp_settings_invalid'
       issues.push(FRP_FORM_ERRORS[code] ?? { field: 'mode', code, messageKey: 'frpInputInvalid' })

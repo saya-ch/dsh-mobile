@@ -31,8 +31,17 @@ const MAX_CLIENT_DIAGNOSIS_CHARS = 8 * 1024
  *
  * The two real conflicts are a proxy name another client of the same frps holds
  * and an entry port another proxy already owns. Both are reported directly.
+ *
+ * A login that never completes is the first of these to report: frpc retries
+ * `loopLoginUntilSuccess` and logs `connect to server error: ...`, so no proxy is
+ * ever registered and the same 45s deadline used to swallow the real cause. The
+ * commonest trigger is a `transport.tcpMux` mismatch — an frps started with
+ * `tcpMux = false` reads the login message as bare TCP and closes the connection
+ * on the client's yamux frame — but a rejected token reports the same line, so
+ * the code names the login rather than only the multiplexing.
  */
 const CLIENT_FAILURE_CODES: readonly (readonly [RegExp, string])[] = Object.freeze([
+  [/connect to server error:/iu, 'frp_login_failed'],
   [/proxy name \[[^\]]*\] is already in use/iu, 'frp_proxy_name_in_use'],
   [/(?:remote )?port (?:\[?[0-9]+\]? )?already (?:used|in use)/iu, 'frp_remote_port_in_use'],
   [/start error:/iu, 'frp_proxy_start_failed'],
@@ -508,6 +517,12 @@ export class FrpController implements RemoteProviderController {
       if (diagnosed) return
       const code = frpcDiagnosisCode(line)
       if (code === undefined) return
+      // Once this generation is ready, reconnection belongs to frpc: a roaming
+      // or briefly offline client logs the very same login line on every retry
+      // while `keepControllerWorking` backs off and recovers. Tearing a working
+      // tunnel down for that would be a regression, so the login signature only
+      // diagnoses a generation that never became ready.
+      if (code === 'frp_login_failed' && this.latest.state === 'ready') return
       diagnosed = true
       void this.enqueue(() => this.failGeneration(generation, code))
     }

@@ -20,7 +20,7 @@ export const FRP_RESERVED_PORTS: readonly number[] = Object.freeze([3080, 3443, 
 /** Every key `settings.json` may contain. Unknown keys stay rejected. */
 const FRP_SETTINGS_KEYS: ReadonlySet<string> = new Set([
   'version', 'serverAddress', 'serverPort', 'token', 'publicOrigin',
-  'mode', 'entryTls', 'vhostHttpPort', 'publicPort', 'user',
+  'mode', 'entryTls', 'vhostHttpPort', 'publicPort', 'user', 'tcpMux',
 ])
 
 /** Credentials and endpoints required by the restricted FRP provider. */
@@ -47,6 +47,16 @@ export interface FrpSettings {
    * the locally derived proxy name is unchanged. Absent keeps upstream behaviour.
    */
   readonly user?: string
+  /**
+   * The frps `transport.tcpMux` this client must speak.
+   *
+   * frpc multiplexes the control connection with yamux by default, while an
+   * frps started with `transport.tcpMux = false` reads the login message as bare
+   * TCP. The two framings are mutually exclusive, so a mismatch makes every
+   * login attempt fail and the entry port is never published. Absent keeps the
+   * upstream default (`true`), which is what a default-configured frps expects.
+   */
+  readonly tcpMux?: boolean
 }
 
 /** Safe FRP configuration fields returned to the desktop UI. */
@@ -68,6 +78,8 @@ export interface FrpConfigurationStatus {
   readonly publicPort?: number
   /** Present only when the optional frpc `user` field is saved. */
   readonly user?: string
+  /** Present only when the saved configuration departs from frpc's `tcpMux` default. */
+  readonly tcpMux?: boolean
 }
 
 function hostname(value: string): boolean {
@@ -104,6 +116,19 @@ export function validateFrpToken(value: unknown): string {
 export function validateFrpUser(value: unknown): string {
   if (typeof value !== 'string' || value.length < 1 || value.length > 128
     || !/^[A-Za-z0-9._-]+$/u.test(value)) throw new Error('frp_user_invalid')
+  return value
+}
+
+/**
+ * Validate the optional frpc `transport.tcpMux` switch.
+ *
+ * It is a tri-state at the form level ("leave the frpc default", on, off) but a
+ * plain boolean once saved, so an unknown or stringly value is rejected instead
+ * of being coerced: guessing `true` here would silently reproduce the very
+ * login failure this setting exists to fix.
+ */
+export function validateFrpTcpMux(value: unknown): boolean {
+  if (typeof value !== 'boolean') throw new Error('frp_tcp_mux_invalid')
   return value
 }
 
@@ -214,6 +239,8 @@ export function parseFrpSettings(value: unknown): FrpSettings {
   const publicPort = record.publicPort === undefined ? undefined : validateFrpPublicPort(record.publicPort)
   // An empty user field is "absent", so a blank input keeps the legacy artefacts.
   const user = record.user === undefined || record.user === '' ? undefined : validateFrpUser(record.user)
+  // Same convention: a blank switch is "absent", never a third value.
+  const tcpMux = record.tcpMux === undefined || record.tcpMux === '' ? undefined : validateFrpTcpMux(record.tcpMux)
   const resolvedMode = mode ?? 'deploy'
   const resolvedEntryTls: FrpEntryTls = entryTls ?? 'public-ip-cert'
   if (resolvedEntryTls === 'self-signed' && resolvedMode !== 'attach') throw new Error('frp_entry_tls_invalid')
@@ -235,6 +262,7 @@ export function parseFrpSettings(value: unknown): FrpSettings {
     ...(vhostHttpPort === undefined ? {} : { vhostHttpPort }),
     ...(publicPort === undefined ? {} : { publicPort }),
     ...(user === undefined ? {} : { user }),
+    ...(tcpMux === undefined ? {} : { tcpMux }),
   })
 }
 
@@ -243,6 +271,10 @@ export function parseFrpSettings(value: unknown): FrpSettings {
  * field keeps its saved value ("已保存时可留空"). Every merged field is still
  * validated; with nothing saved and nothing supplied the result reports a
  * missing configuration instead of silently deploying blanks.
+ *
+ * `tcpMux` is the single exception to "blank keeps the saved value": its select
+ * has an explicit "frpc default" state, so a blank value clears the saved switch
+ * (see the note at `tcpMux` below).
  */
 export function mergeSavedFrpSettings(
   partial: Readonly<Record<string, unknown>>,
@@ -259,6 +291,12 @@ export function mergeSavedFrpSettings(
   const publicPort = pick('publicPort')
   // Unlike a write-only token, this visible optional field can be cleared.
   const user = partial.user === undefined ? saved?.user : partial.user
+  // The `tcpMux` select has a third state — "leave the frpc default" — so an
+  // explicitly blank value must *drop* the saved switch instead of keeping it;
+  // only a key the caller did not send at all keeps what is saved. Without this
+  // a user could turn the switch on and then never turn it back off, because
+  // the panel posts every field on each save.
+  const tcpMux = partial.tcpMux === undefined ? saved?.tcpMux : partial.tcpMux
   const merged = {
     serverAddress: partial.serverAddress === '' || partial.serverAddress === undefined
       ? saved?.serverAddress : partial.serverAddress,
@@ -272,6 +310,7 @@ export function mergeSavedFrpSettings(
     ...(vhostHttpPort === '' || vhostHttpPort === undefined ? {} : { vhostHttpPort }),
     ...(publicPort === '' || publicPort === undefined ? {} : { publicPort }),
     ...(user === '' || user === undefined ? {} : { user }),
+    ...(tcpMux === '' || tcpMux === undefined ? {} : { tcpMux }),
   }
   if (merged.serverAddress === undefined && merged.serverPort === undefined
     && merged.token === undefined && merged.publicOrigin === undefined) {
@@ -362,6 +401,10 @@ export function createFrpcToml(
     `auth.token = ${tomlString(settings.token)}`,
     ...(settings.user === undefined ? [] : [`user = ${tomlString(settings.user)}`]),
     'transport.tls.enable = true',
+    // Emitted only when the user stated a value: the frpc default is `true`, and
+    // an frps started with `transport.tcpMux = false` speaks bare TCP, so the two
+    // sides must agree or every login attempt is rejected as malformed.
+    ...(settings.tcpMux === undefined ? [] : [`transport.tcpMux = ${String(settings.tcpMux)}`]),
     '',
     '[[proxies]]',
     `name = ${tomlString(validateFrpProxyName(proxyName))}`,
@@ -479,6 +522,7 @@ export class FrpConfigStore {
       ...(entryTls === undefined || entryTls === 'public-ip-cert' ? {} : { entryTls }),
       ...(settings?.publicPort === undefined ? {} : { publicPort: settings.publicPort }),
       ...(settings?.user === undefined ? {} : { user: settings.user }),
+      ...(settings?.tcpMux === undefined ? {} : { tcpMux: settings.tcpMux }),
     })
   }
 

@@ -250,6 +250,100 @@ describe('optional frpc user field', () => {
 })
 
 /*
+ * Optional `transport.tcpMux` switch.
+ *
+ * frpc multiplexes its control connection with yamux by default, while an frps
+ * started with `transport.tcpMux = false` reads the login message as bare TCP.
+ * The two framings are mutually exclusive, so a mismatch rejects every login,
+ * the entry port is never published, and the start-up self-check could only ever
+ * report `frp_start_timeout` ("the public endpoint did not become ready") — which
+ * sent users looking at DNS, Caddy, and firewalls instead of at their frps.
+ *
+ * The switch must reach `settings.json`: `configure()` drops the generated
+ * frpc.toml and every start rebuilds it from the saved settings, so writing the
+ * line into the generated file, or only into the request body, would be lost on
+ * the next restart.
+ */
+describe('optional frpc tcpMux switch', () => {
+  it('stays optional and rejects anything that is not a boolean', () => {
+    expect(parseFrpSettings(input)).not.toHaveProperty('tcpMux')
+    expect(parseFrpSettings({ ...input, tcpMux: false }).tcpMux).toBe(false)
+    expect(parseFrpSettings({ ...input, tcpMux: true }).tcpMux).toBe(true)
+    // A blank value is "absent", never a third state in settings.json.
+    expect(parseFrpSettings({ ...input, tcpMux: '' })).not.toHaveProperty('tcpMux')
+    // Guessing would silently reproduce the failed login this switch fixes.
+    for (const invalid of ['off', 'true', 'false', 0, 1, null, {}]) {
+      expect(() => parseFrpSettings({ ...input, tcpMux: invalid as unknown as boolean })).toThrow('frp_tcp_mux_invalid')
+    }
+  })
+
+  it('keeps the default frpc.toml byte for byte while the switch is unset', () => {
+    // Captured from createFrpcToml() before this field existed. An unconditional
+    // line, a moved blank line, or a reordered section fails exactly here.
+    expect(createFrpcToml(parseFrpSettings(input), 42123)).toBe(
+      "serverAddr = \"frp.example.com\"\nserverPort = 7000\nauth.method = \"token\"\nauth.token = \"0123456789abcdef0123456789abcdef\"\ntransport.tls.enable = true\n\n[[proxies]]\nname = \"dsh-mobile\"\ntype = \"http\"\nlocalIP = \"127.0.0.1\"\nlocalPort = 42123\ncustomDomains = [\"dsh.example.com\"]\ntransport.useEncryption = true\ntransport.useCompression = true\n",
+    )
+    // The self-signed entry is the raw TCP proxy and pins the same bytes.
+    const tcpInput = { ...input, serverAddress: '1.2.3.4', publicOrigin: 'https://1.2.3.4', mode: 'attach', entryTls: 'self-signed', publicPort: 33_080 }
+    expect(createFrpcToml(parseFrpSettings(tcpInput), 41234)).toBe(
+      "serverAddr = \"1.2.3.4\"\nserverPort = 7000\nauth.method = \"token\"\nauth.token = \"0123456789abcdef0123456789abcdef\"\ntransport.tls.enable = true\n\n[[proxies]]\nname = \"dsh-mobile\"\ntype = \"tcp\"\nlocalIP = \"127.0.0.1\"\nlocalPort = 41234\nremotePort = 33080\ntransport.useEncryption = true\ntransport.useCompression = true\n",
+    )
+    expect(createFrpcToml(parseFrpSettings(input), 42123)).not.toContain('tcpMux')
+  })
+
+  it('states the switch in the client section for both proxy types', () => {
+    const http = createFrpcToml(parseFrpSettings({ ...input, tcpMux: false }), 42123)
+    expect(http).toContain('transport.tcpMux = false')
+    // Client-level transport settings live above [[proxies]], beside tls.
+    expect(http.indexOf('transport.tcpMux = false')).toBeLessThan(http.indexOf('[[proxies]]'))
+    expect(http.indexOf('transport.tls.enable = true')).toBeLessThan(http.indexOf('transport.tcpMux = false'))
+    const tcp = createFrpcToml(parseFrpSettings({
+      ...input, serverAddress: '1.2.3.4', publicOrigin: 'https://1.2.3.4',
+      mode: 'attach', entryTls: 'self-signed', publicPort: 33_080, tcpMux: false,
+    }), 41234)
+    expect(tcp).toContain('transport.tcpMux = false')
+    expect(tcp).toContain('type = "tcp"')
+    expect(createFrpcToml(parseFrpSettings({ ...input, tcpMux: true }), 42123)).toContain('transport.tcpMux = true')
+  })
+
+  it('survives the save/restart cycle and keeps a cleared select cleared', async () => {
+    const saved = parseFrpSettings({ ...input, tcpMux: false })
+    // An omitted field keeps the saved switch, so a panel that does not send it
+    // cannot silently flip a working connection.
+    expect(mergeSavedFrpSettings({ ...input }, saved).tcpMux).toBe(false)
+    expect(mergeSavedFrpSettings({ ...input, tcpMux: true }, saved).tcpMux).toBe(true)
+    // Choosing "leave the frpc default" must clear it again; keeping the saved
+    // value there would make the switch impossible to turn back off.
+    expect(mergeSavedFrpSettings({ ...input, tcpMux: '' }, saved)).not.toHaveProperty('tcpMux')
+    expect(mergeSavedFrpSettings({ ...input }, undefined).tcpMux).toBeUndefined()
+
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-mobile-frp-tcpmux-'))
+    temporaryDirectories.push(directory)
+    const stateRoot = join(directory, 'frp')
+    const store = new FrpConfigStore(stateRoot)
+    await store.initialize()
+    await store.configure({ ...input, tcpMux: false })
+    expect(store.status().tcpMux).toBe(false)
+    await store.writeRuntimeConfig(42123)
+    expect(await readFile(store.runtimeConfigFile, 'utf8')).toContain('transport.tcpMux = false')
+    // The reported symptom was "it never sticks": only the reopened store proves
+    // the value comes back from settings.json and not from the current request.
+    const reopened = new FrpConfigStore(stateRoot)
+    await reopened.initialize()
+    expect(reopened.settings()?.tcpMux).toBe(false)
+    await reopened.writeRuntimeConfig(42124)
+    expect(await readFile(reopened.runtimeConfigFile, 'utf8')).toContain('transport.tcpMux = false')
+    await reopened.configure(input)
+    expect(reopened.status()).not.toHaveProperty('tcpMux')
+    await reopened.writeRuntimeConfig(42125)
+    const cleared = await readFile(reopened.runtimeConfigFile, 'utf8')
+    expect(cleared).not.toContain('tcpMux')
+    expect(cleared).toBe(createFrpcToml(parseFrpSettings(input), 42125))
+    await reopened.purge()
+  })
+})
+
+/*
  * Shared-frps proxy naming.
  *
  * frps accepts one proxy per name across every client, so the fixed upstream
