@@ -503,7 +503,10 @@ async function run(negative) {
       // 250ms attention debounce, then also check the drained child during teardown.
       await delay(1_500)
       assert.equal((await liveEvidence(transportFile))?.requestsAccepted, 1, `Host sent a newly triggered question after ${reason}`)
-      assert(!((await liveEvidence(state))?.pending ?? []).some(item => item.source?.sessionId === newSessionId))
+      // An unreadable snapshot must fail, not read as an empty queue.
+      const queue = await liveEvidence(state)
+      assert(queue !== undefined && Array.isArray(queue.pending), `queue evidence must be readable with a pending array after ${reason}`)
+      assert(!queue.pending.some(item => item.source?.sessionId === newSessionId))
       await command('close-question')
     }
     await openSettings()
