@@ -118,6 +118,8 @@ export const MAX_ATTEMPTS = 3
 export const ATTEMPT_TIMEOUT_MS = 10_000
 export const MAX_PUSH_BODY_BYTES = 16_384
 export const MAX_PAYLOAD_BYTES = 3_072
+export const MOBILE_PUSH_WORKER_SCOPE = '/mobile-access/push/worker/'
+export const MOBILE_PUSH_WORKER_SCRIPT = `${MOBILE_PUSH_WORKER_SCOPE}sw.js`
 
 export interface PublicInboxLike {
   readonly nextTurn?: readonly unknown[]

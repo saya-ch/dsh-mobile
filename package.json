@@ -55,6 +55,7 @@
     "assets/mobile-push/icon-180.png",
     "assets/mobile-push/icon-192.png",
     "assets/mobile-push/icon-512.png",
+    "assets/mobile-push/sw.js",
     "assets/brand/plugin-icon.png",
     "cordis.patch.yml",
     "README.md",

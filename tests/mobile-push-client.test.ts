@@ -9,7 +9,7 @@ vi.mock('react', async importOriginal => {
 import { MemoryPushStore } from '../src/mobile-push/store.js'
 import { PushRegistry } from '../src/mobile-push/registry.js'
 import { createMobilePushBrowserApi } from '../src/mobile-push/browser-api.js'
-import { browserPushEnvironment, createMobilePushController, type MobilePushApiAdapter, type MobilePushEnvironment } from '../src/mobile-push/client.js'
+import { browserPushEnvironment, createMobilePushController, type BrowserPushSubscription, type MobilePushApiAdapter, type MobilePushEnvironment, type MobilePushSnapshot } from '../src/mobile-push/client.js'
 import type { PushConfig, PushEnrollment, PushEnrollmentResult, PushOwner, PushPreferences, PushSubscriptionData, VapidKeys } from '../src/mobile-push/contracts.js'
 import { MOBILE_PUSH_SETTINGS_COPY, MobilePushSettings } from '../src/mobile-push/settings.js'
 import { requirePublicMobilePushSwitch, type MobilePushSwitchProps } from '../src/mobile-push/switch-component.js'
@@ -96,7 +96,7 @@ function createRegistryBrowserEnvironment(installationId: string, publicKey: str
 describe('mobile push browser controller', () => {
   it('renders Enable for the explicit disabled state', () => {
     const snapshot = { state: 'disabled' as const, preferences }
-    const controller = { subscribe: () => () => undefined, getSnapshot: () => snapshot, enableFromGesture: vi.fn(), disable: vi.fn(), updatePreferences: vi.fn(), sendTest: vi.fn(), start: vi.fn(), stop: vi.fn(), refresh: vi.fn() }
+    const controller = { subscribe: () => () => undefined, getSnapshot: () => snapshot, prepare: vi.fn(), enableFromGesture: vi.fn(), disable: vi.fn(), updatePreferences: vi.fn(), sendTest: vi.fn(), start: vi.fn(), stop: vi.fn(), refresh: vi.fn() }
     const row = MobilePushSettings({ controller, locale: 'en' }) as unknown as { props: { children: unknown } }
     const visit = (value: unknown): Array<{ type: unknown; props?: Record<string, unknown> }> => {
       if (Array.isArray(value)) return value.flatMap(visit)
@@ -111,7 +111,7 @@ describe('mobile push browser controller', () => {
 
   it.each(['en', 'zh', 'it'] as const)('renders six %s categories through the injected public Switch with localized labels left', locale => {
     const snapshot = { state: 'ready' as const, preferences }
-    const controller = { subscribe: vi.fn(() => () => undefined), getSnapshot: () => snapshot, enableFromGesture: vi.fn(), disable: vi.fn(), updatePreferences: vi.fn(), sendTest: vi.fn(), start: vi.fn(), stop: vi.fn(), refresh: vi.fn() }
+    const controller = { subscribe: vi.fn(() => () => undefined), getSnapshot: () => snapshot, prepare: vi.fn(), enableFromGesture: vi.fn(), disable: vi.fn(), updatePreferences: vi.fn(), sendTest: vi.fn(), start: vi.fn(), stop: vi.fn(), refresh: vi.fn() }
     const row = MobilePushSettings({ controller, locale, switchComponent: publicSwitchProbe }) as unknown as { props: { children: unknown } }
     const visit = (value: unknown): Array<{ type: unknown; props?: Record<string, unknown> }> => {
       if (Array.isArray(value)) return value.flatMap(visit)
@@ -143,7 +143,7 @@ describe('mobile push browser controller', () => {
 
   it.each(['ready', 'enabled'] as const)('owns a full-width category column above its %s actions without a legacy settings wrapper', state => {
     const snapshot = { state, preferences }
-    const controller = { subscribe: vi.fn(() => () => undefined), getSnapshot: () => snapshot, enableFromGesture: vi.fn(), disable: vi.fn(), updatePreferences: vi.fn(), sendTest: vi.fn(), start: vi.fn(), stop: vi.fn(), refresh: vi.fn() }
+    const controller = { subscribe: vi.fn(() => () => undefined), getSnapshot: () => snapshot, prepare: vi.fn(), enableFromGesture: vi.fn(), disable: vi.fn(), updatePreferences: vi.fn(), sendTest: vi.fn(), start: vi.fn(), stop: vi.fn(), refresh: vi.fn() }
     const row = MobilePushSettings({ controller, locale: 'en', switchComponent: publicSwitchProbe }) as ReactElement<{ style: Record<string, unknown>; children: ReactElement<{ style: Record<string, unknown>; className: string; children: unknown }>[] }>
     // The component is mounted without an ancestor or shell marker here. Removing
     // this owned column makes the generic settings row put actions beside all six
@@ -158,7 +158,7 @@ describe('mobile push browser controller', () => {
 
   it('sends exactly one guarded update per public Switch boolean change and preserves the other five', () => {
     const snapshot = { state: 'ready' as const, preferences }
-    const controller = { subscribe: vi.fn(() => () => undefined), getSnapshot: () => snapshot, enableFromGesture: vi.fn(), disable: vi.fn(), updatePreferences: vi.fn(), sendTest: vi.fn(), start: vi.fn(), stop: vi.fn(), refresh: vi.fn() }
+    const controller = { subscribe: vi.fn(() => () => undefined), getSnapshot: () => snapshot, prepare: vi.fn(), enableFromGesture: vi.fn(), disable: vi.fn(), updatePreferences: vi.fn(), sendTest: vi.fn(), start: vi.fn(), stop: vi.fn(), refresh: vi.fn() }
     const row = MobilePushSettings({ controller, locale: 'en', switchComponent: publicSwitchProbe }) as unknown as { props: { children: unknown } }
     const visit = (value: unknown): Array<{ type: unknown; props?: Record<string, unknown> }> => {
       if (Array.isArray(value)) return value.flatMap(visit)
@@ -182,7 +182,7 @@ describe('mobile push browser controller', () => {
 
   it('renders category switches without requesting any controller action', () => {
     const snapshot = { state: 'ready' as const, preferences }
-    const controller = { subscribe: vi.fn(() => () => undefined), getSnapshot: () => snapshot, enableFromGesture: vi.fn(), disable: vi.fn(), updatePreferences: vi.fn(), sendTest: vi.fn(), start: vi.fn(), stop: vi.fn(), refresh: vi.fn() }
+    const controller = { subscribe: vi.fn(() => () => undefined), getSnapshot: () => snapshot, prepare: vi.fn(), enableFromGesture: vi.fn(), disable: vi.fn(), updatePreferences: vi.fn(), sendTest: vi.fn(), start: vi.fn(), stop: vi.fn(), refresh: vi.fn() }
     MobilePushSettings({ controller, locale: 'en', switchComponent: publicSwitchProbe })
     for (const action of [controller.enableFromGesture, controller.disable, controller.updatePreferences, controller.sendTest, controller.start, controller.stop, controller.refresh]) {
       expect(action).not.toHaveBeenCalled()
@@ -191,7 +191,7 @@ describe('mobile push browser controller', () => {
 
   it('withdraws category controls when no public Switch component can be resolved', () => {
     const snapshot = { state: 'ready' as const, preferences }
-    const controller = { subscribe: vi.fn(() => () => undefined), getSnapshot: () => snapshot, enableFromGesture: vi.fn(), disable: vi.fn(), updatePreferences: vi.fn(), sendTest: vi.fn(), start: vi.fn(), stop: vi.fn(), refresh: vi.fn() }
+    const controller = { subscribe: vi.fn(() => () => undefined), getSnapshot: () => snapshot, prepare: vi.fn(), enableFromGesture: vi.fn(), disable: vi.fn(), updatePreferences: vi.fn(), sendTest: vi.fn(), start: vi.fn(), stop: vi.fn(), refresh: vi.fn() }
     expect(requirePublicMobilePushSwitch()).toBeUndefined()
     const row = MobilePushSettings({ controller, locale: 'en' }) as unknown as { props: { children: unknown } }
     const visit = (value: unknown): Array<{ type: unknown; props?: Record<string, unknown> }> => {
@@ -777,7 +777,7 @@ describe('mobile push browser controller', () => {
   it('disables only the Send-test button while a Test is in flight', () => {
     const copy = MOBILE_PUSH_SETTINGS_COPY.en
     const snapshot = { state: 'enabled' as const, preferences, testInFlight: true }
-    const controller = { subscribe: () => () => undefined, getSnapshot: () => snapshot, enableFromGesture: vi.fn(), disable: vi.fn(), updatePreferences: vi.fn(), sendTest: vi.fn(), start: vi.fn(), stop: vi.fn(), refresh: vi.fn() }
+    const controller = { subscribe: () => () => undefined, getSnapshot: () => snapshot, prepare: vi.fn(), enableFromGesture: vi.fn(), disable: vi.fn(), updatePreferences: vi.fn(), sendTest: vi.fn(), start: vi.fn(), stop: vi.fn(), refresh: vi.fn() }
     const row = MobilePushSettings({ controller, locale: 'en' }) as unknown as { props: { children: unknown } }
     const visit = (value: unknown): Array<{ type: unknown; props?: Record<string, unknown> }> => {
       if (Array.isArray(value)) return value.flatMap(visit)
@@ -841,7 +841,7 @@ describe('mobile push browser controller', () => {
       [{ state: 'enabled' as const, error: 'push.test.rateLimited', preferences }, copy.testRateLimited],
     ] as const
     for (const [snapshot, expected] of cases) {
-      const controller = { subscribe: vi.fn(() => () => undefined), getSnapshot: () => snapshot, enableFromGesture: vi.fn(), disable: vi.fn(), updatePreferences: vi.fn(), sendTest: vi.fn(), start: vi.fn(), stop: vi.fn(), refresh: vi.fn() }
+      const controller = { subscribe: vi.fn(() => () => undefined), getSnapshot: () => snapshot, prepare: vi.fn(), enableFromGesture: vi.fn(), disable: vi.fn(), updatePreferences: vi.fn(), sendTest: vi.fn(), start: vi.fn(), stop: vi.fn(), refresh: vi.fn() }
       const row = MobilePushSettings({ controller, locale, switchComponent: publicSwitchProbe }) as unknown as { props: { children: unknown } }
       const live = visit(row).find(element => element.props?.['aria-live'] === 'polite')
       expect(live?.props?.children).toBe(expected)
@@ -863,7 +863,7 @@ describe('mobile push browser controller', () => {
     // A host-disabled configuration can still carry preferences; the unsupported
     // branch must be decided by state alone and never render the category group.
     const snapshot = { state: 'unsupported' as const, preferences }
-    const controller = { subscribe: vi.fn(() => () => undefined), getSnapshot: () => snapshot, enableFromGesture: vi.fn(), disable: vi.fn(), updatePreferences: vi.fn(), sendTest: vi.fn(), start: vi.fn(), stop: vi.fn(), refresh: vi.fn() }
+    const controller = { subscribe: vi.fn(() => () => undefined), getSnapshot: () => snapshot, prepare: vi.fn(), enableFromGesture: vi.fn(), disable: vi.fn(), updatePreferences: vi.fn(), sendTest: vi.fn(), start: vi.fn(), stop: vi.fn(), refresh: vi.fn() }
     const row = MobilePushSettings({ controller, locale, switchComponent: switchSpy })
     expect(row).not.toBeNull()
     const elements = visit(row)
@@ -893,7 +893,7 @@ describe('mobile push browser controller', () => {
       return [element, ...visit(element.props?.children)]
     }
     const snapshot = { state, preferences }
-    const controller = { subscribe: vi.fn(() => () => undefined), getSnapshot: () => snapshot, enableFromGesture: vi.fn(), disable: vi.fn(), updatePreferences: vi.fn(), sendTest: vi.fn(), start: vi.fn(), stop: vi.fn(), refresh: vi.fn() }
+    const controller = { subscribe: vi.fn(() => () => undefined), getSnapshot: () => snapshot, prepare: vi.fn(), enableFromGesture: vi.fn(), disable: vi.fn(), updatePreferences: vi.fn(), sendTest: vi.fn(), start: vi.fn(), stop: vi.fn(), refresh: vi.fn() }
     const row = MobilePushSettings({ controller, locale: 'en', switchComponent: publicSwitchProbe })
     expect(row).not.toBeNull()
     const elements = visit(row)
@@ -915,4 +915,310 @@ describe('mobile push browser controller', () => {
       expect(copy.unsupported).not.toBe(copy.install)
     }
   })
+})
+
+const workerOwner = { scopeId: 'scope-test', deviceId: 'device-test', origin: 'https://example.test' }
+const workerId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+
+function workerEnvironment(publicKey: string) {
+  const makeSubscription = (p256dh = 'p256dh-a', key = publicKey) => ({
+    endpoint: 'https://fcm.googleapis.com/wp/browser-endpoint',
+    options: { applicationServerKey: new Uint8Array(Buffer.from(key, 'base64url')) },
+    toJSON: () => ({ endpoint: 'https://fcm.googleapis.com/wp/browser-endpoint', keys: { p256dh, auth: 'auth-a' } }),
+    unsubscribe: vi.fn(async () => true),
+  })
+  let local: BrowserPushSubscription | null = null
+  let permission: NotificationPermission | 'unsupported' = 'granted'
+  const manager = { getSubscription: vi.fn(async () => local), subscribe: vi.fn(async () => local ??= makeSubscription()) }
+  const worker = { lookup: vi.fn(async () => manager), prepare: vi.fn(async (_signal: AbortSignal) => manager) }
+  const environment: MobilePushEnvironment = { secureContext: true, isTopLevel: true, standalone: false,
+    get permission() { return permission }, origin: workerOwner.origin, randomUUID: () => workerId, worker }
+  return { environment, manager, makeSubscription, setLocal: (value: BrowserPushSubscription | null) => { local = value },
+    setPermission: (value: typeof permission) => { permission = value } }
+}
+
+async function state(controller: ReturnType<typeof createMobilePushController>, wanted: MobilePushSnapshot['state']) {
+  await vi.waitFor(() => expect(controller.getSnapshot().state).toBe(wanted))
+  return controller.getSnapshot()
+}
+
+it('one tab’s lost enrollment result does not undo another tab’s shared subscription or Host consent', async () => {
+  const keys = registryKeys()
+  const service = new PushRegistry(new MemoryPushStore(), () => keys)
+  await service.initialize()
+  const device = workerEnvironment(keys.publicKey)
+  const subscription = device.makeSubscription()
+  device.manager.subscribe.mockImplementation(async () => { device.setLocal(subscription); return subscription })
+  const committed = deferred<void>()
+  const lost = deferred<void>()
+  const calls: Array<{ installationId: string; ifGeneration?: number }> = []
+  const controllerA = createMobilePushController(registryApi(service, workerOwner, calls, async value => {
+    await service.upsert(workerOwner, value)
+    committed.resolve()
+    await lost.promise
+    throw Error('acknowledgement lost')
+  }), device.environment)
+  const controllerB = createMobilePushController(registryApi(service, workerOwner, calls), device.environment)
+  try {
+    controllerA.start()
+    await state(controllerA, 'ready')
+    const enabling = controllerA.enableFromGesture()
+    await committed.promise
+    controllerB.start()
+    expect(await state(controllerB, 'enabled')).toMatchObject({ channel: 'worker', canDisable: true })
+    controllerA.stop()
+    const stopped = controllerA.getSnapshot()
+    lost.resolve()
+    await enabling
+    expect(controllerA.getSnapshot()).toBe(stopped)
+    expect((await service.config(workerOwner, workerId)).status).toBe('enabled')
+    expect(subscription.unsubscribe).not.toHaveBeenCalled()
+    expect(calls).toEqual([])
+  } finally { lost.resolve(); controllerA.stop(); controllerB.stop(); await service.close() }
+})
+
+it('reads back lost enrollment without replay or compensation while the page remains open', async () => {
+  const keys = registryKeys()
+  const service = new PushRegistry(new MemoryPushStore(), () => keys)
+  await service.initialize()
+  const device = workerEnvironment(keys.publicKey)
+  const calls: Array<{ installationId: string; ifGeneration?: number }> = []
+  const enroll = vi.fn(async (value: PushEnrollment) => {
+    await service.upsert(workerOwner, value)
+    throw Error('acknowledgement lost')
+  })
+  const controller = createMobilePushController(registryApi(service, workerOwner, calls, enroll), device.environment)
+  try {
+    controller.start()
+    await state(controller, 'ready')
+    await controller.enableFromGesture()
+    expect(await state(controller, 'enabled')).toMatchObject({ canDisable: true })
+    expect(enroll).toHaveBeenCalledTimes(1)
+    expect(calls).toEqual([])
+  } finally { controller.stop(); await service.close() }
+})
+
+it('keeps acknowledged consent disableable even if the config readback is unavailable', async () => {
+  const device = workerEnvironment('AQID')
+  const acknowledgement = enrollment(9)
+  const getConfig = vi.fn().mockResolvedValueOnce({ ...config, installationId: workerId }).mockRejectedValue(Error('read unavailable'))
+  const { controller, api } = setup({ ...device.environment, pushManager: undefined }, {
+    getConfig,
+    enroll: async () => ({ ...acknowledgement, registration: { ...acknowledgement.registration, installationId: workerId } }),
+  })
+  controller.start()
+  await state(controller, 'ready')
+  await controller.enableFromGesture()
+  expect(controller.getSnapshot()).toMatchObject({ state: 'failed', canDisable: true })
+  await controller.disable()
+  expect(api.disable).toHaveBeenCalledExactlyOnceWith({ installationId: workerId })
+  expect(controller.getSnapshot().canDisable).toBe(false)
+  controller.stop()
+})
+
+it('does not enroll when permission is withdrawn before subscription settles', async () => {
+  const device = workerEnvironment('AQID')
+  const subscription = device.makeSubscription()
+  const pending = deferred<typeof subscription>()
+  device.manager.subscribe.mockImplementation(() => pending.promise)
+  const { api } = setup()
+  const controller = createMobilePushController(api, device.environment)
+  controller.start()
+  await state(controller, 'ready')
+  const enabling = controller.enableFromGesture()
+  expect(device.manager.subscribe).toHaveBeenCalledTimes(1)
+  device.setPermission('denied')
+  pending.resolve(subscription)
+  await enabling
+  expect(controller.getSnapshot()).toMatchObject({ state: 'denied', canDisable: false })
+  expect(api.enroll).not.toHaveBeenCalled()
+  expect(subscription.unsubscribe).not.toHaveBeenCalled()
+  controller.stop()
+})
+
+it('ignores an older Host read that settles after a newer explicit Disable', async () => {
+  const device = workerEnvironment('AQID')
+  const local = device.makeSubscription()
+  device.setLocal(local)
+  const { endpoint, keys: { p256dh, auth } } = local.toJSON()
+  const subscriptionFingerprint = createHash('sha256').update(JSON.stringify([endpoint, p256dh, auth])).digest('hex')
+  const enabled = { ...config, installationId: workerId, status: 'enabled' as const, subscriptionFingerprint }
+  const obsolete = deferred<PushConfig>()
+  const getConfig = vi.fn().mockResolvedValueOnce(enabled).mockImplementationOnce(() => obsolete.promise).mockResolvedValue({ ...config, installationId: workerId })
+  const { controller, api } = setup({ ...device.environment, pushManager: undefined }, { getConfig })
+  controller.start()
+  await state(controller, 'enabled')
+  controller.refresh()
+  expect(getConfig).toHaveBeenCalledTimes(2)
+  await controller.disable()
+  obsolete.resolve(enabled)
+  await flush()
+  expect(controller.getSnapshot()).toMatchObject({ state: 'disabled', canDisable: false })
+  expect(api.disable).toHaveBeenCalledTimes(1)
+  expect(local.unsubscribe).not.toHaveBeenCalled()
+  controller.stop()
+})
+
+it('ignores a successful enrollment response after disposal without compensating Disable', async () => {
+  const device = workerEnvironment('AQID')
+  const ack = deferred<PushEnrollmentResult>()
+  const enroll = vi.fn(() => ack.promise)
+  const { controller, api } = setup({ ...device.environment, pushManager: undefined }, { enroll })
+  controller.start()
+  await state(controller, 'ready')
+  const enabling = controller.enableFromGesture()
+  await vi.waitFor(() => expect(enroll).toHaveBeenCalledTimes(1))
+  controller.stop()
+  ack.resolve(enrollment(9))
+  await enabling
+  const subscription = await device.manager.getSubscription()
+  expect(subscription?.unsubscribe).not.toHaveBeenCalled()
+  expect(api.disable).not.toHaveBeenCalled()
+})
+
+it('missing or rotated subscription offers Repair and preserves Disable', async () => {
+  const keys = registryKeys()
+  const service = new PushRegistry(new MemoryPushStore(), () => keys)
+  await service.initialize()
+  const device = workerEnvironment(keys.publicKey)
+  const original = device.makeSubscription()
+  device.setLocal(original)
+  const calls: Array<{ installationId: string; ifGeneration?: number }> = []
+  const enroll = vi.fn((value: PushEnrollment) => service.upsert(workerOwner, value))
+  const controller = createMobilePushController(registryApi(service, workerOwner, calls, enroll), device.environment)
+  try {
+    controller.start()
+    await state(controller, 'ready')
+    await controller.enableFromGesture()
+    await state(controller, 'enabled')
+    device.setLocal(null)
+    controller.refresh()
+    expect(await state(controller, 'repair')).toMatchObject({ canDisable: true })
+    expect(device.manager.subscribe).not.toHaveBeenCalled()
+    expect(enroll).toHaveBeenCalledTimes(1)
+
+    const rotated = device.makeSubscription('p256dh-b')
+    device.setLocal(rotated)
+    controller.refresh()
+    await vi.waitFor(() => expect(device.manager.getSubscription).toHaveBeenCalledTimes(4))
+    expect(controller.getSnapshot()).toMatchObject({ state: 'repair', canDisable: true })
+    await controller.enableFromGesture()
+    await state(controller, 'enabled')
+    expect(service.snapshot().registrations[0]?.subscription).toEqual(rotated.toJSON())
+    expect(enroll).toHaveBeenCalledTimes(2)
+
+    device.setPermission('denied')
+    controller.refresh()
+    expect(await state(controller, 'denied')).toMatchObject({ canDisable: true })
+    await controller.enableFromGesture()
+    expect(enroll).toHaveBeenCalledTimes(2)
+    await controller.disable()
+    expect((await service.config(workerOwner, workerId)).status).toBe('disabled')
+    expect(controller.getSnapshot().canDisable).toBe(false)
+    expect(rotated.unsubscribe).not.toHaveBeenCalled()
+    expect(original.unsubscribe).not.toHaveBeenCalled()
+  } finally { controller.stop(); await service.close() }
+})
+
+it('keeps Disable reachable on a suspended FCM row and reads it as disabled after consent is withdrawn', async () => {
+  const keys = registryKeys()
+  const service = new PushRegistry(new MemoryPushStore(), () => keys)
+  await service.initialize()
+  const device = workerEnvironment(keys.publicKey)
+  const controller = createMobilePushController(registryApi(service, workerOwner, []), device.environment)
+  try {
+    const initial = await service.config(workerOwner, workerId)
+    const key = { ...workerOwner, installationId: workerId }
+    const local = device.makeSubscription()
+    device.setLocal(local)
+    const enrolled = await service.upsert(workerOwner, { installationId: workerId, keyFingerprint: initial.keyFingerprint!,
+      ownerGeneration: initial.ownerGeneration, registrationGeneration: initial.registrationGeneration, locale: 'en', preferences, subscription: local.toJSON() })
+    await service.settleRecipient(key, enrolled.registration.generation, 'suspended')
+    expect((await service.config(workerOwner, workerId)).status).toBe('suspended')
+    await service.disable(key)
+    expect((await service.config(workerOwner, workerId)).status).toBe('disabled')
+    const latest = await service.config(workerOwner, workerId)
+    const again = await service.upsert(workerOwner, { installationId: workerId, keyFingerprint: latest.keyFingerprint!,
+      ownerGeneration: latest.ownerGeneration, registrationGeneration: latest.registrationGeneration, locale: 'en', preferences, subscription: local.toJSON() })
+    await service.settleRecipient(key, again.registration.generation, 'suspended')
+    controller.start()
+    expect(await state(controller, 'suspended')).toMatchObject({ canDisable: true })
+    await controller.disable()
+    await state(controller, 'disabled')
+    expect(controller.getSnapshot().canDisable).toBe(false)
+    expect(local.unsubscribe).not.toHaveBeenCalled()
+  } finally { controller.stop(); await service.close() }
+})
+
+it('never replaces a conflicting worker application key', async () => {
+  const device = workerEnvironment('AQID')
+  const foreign = device.makeSubscription('p256dh-foreign', 'BAUG')
+  device.setLocal(foreign)
+  const enabled = { ...config, status: 'enabled' as const, subscriptionFingerprint: '00'.repeat(32) }
+  const { controller, api } = setup({ ...device.environment, pushManager: undefined }, { getConfig: async () => enabled })
+  controller.start()
+  expect(await state(controller, 'repair')).toMatchObject({ canDisable: true, error: 'push.error.subscriptionConflict' })
+  await controller.enableFromGesture()
+  expect(device.manager.subscribe).not.toHaveBeenCalled()
+  expect(foreign.unsubscribe).not.toHaveBeenCalled()
+  expect(api.enroll).not.toHaveBeenCalled()
+  controller.stop()
+})
+
+it.each(['stale_generation', 'push_provider_unsupported'] as const)('does not replay worker enrollment on %s', async code => {
+  const device = workerEnvironment('AQID')
+  const getConfig = vi.fn(async () => ({ ...config, installationId: workerId }))
+  const enroll = vi.fn(async () => { throw Object.assign(Error('private detail'), { code }) })
+  const { controller, api } = setup({ ...device.environment, pushManager: undefined }, { getConfig, enroll })
+  controller.start()
+  await state(controller, 'ready')
+  await controller.enableFromGesture()
+  expect(getConfig).toHaveBeenCalledTimes(2)
+  expect(enroll).toHaveBeenCalledTimes(1)
+  const local = await device.manager.getSubscription()
+  expect(local?.unsubscribe).not.toHaveBeenCalled()
+  expect(api.disable).not.toHaveBeenCalled()
+  if (code === 'push_provider_unsupported') {
+    const rejected = controller.getSnapshot()
+    expect(rejected.error).toBe('push.error.unsupportedProvider')
+    controller.refresh()
+    await vi.waitFor(() => expect(controller.getSnapshot()).not.toBe(rejected))
+    expect(controller.getSnapshot().error).toBe('push.error.unsupportedProvider')
+    await controller.enableFromGesture()
+    expect(enroll).toHaveBeenCalledTimes(1)
+    device.setLocal(null)
+    controller.refresh()
+    await state(controller, 'ready')
+  }
+  controller.stop()
+})
+
+it('renders Chrome preparation, permission guidance and Repair separately from Enable and Disable', () => {
+  const visit = (value: unknown): Array<{ type: unknown; props?: Record<string, unknown> }> => {
+    if (Array.isArray(value)) return value.flatMap(visit)
+    if (typeof value !== 'object' || value === null || !('type' in value)) return []
+    const element = value as { type: unknown; props?: Record<string, unknown> }
+    return [element, ...visit(element.props?.children)]
+  }
+  const cases = [
+    [{ state: 'prepare' }, ['Prepare browser']],
+    [{ state: 'preparing' }, ['Preparing browser…']],
+    [{ state: 'ready' }, ['Enable']],
+    [{ state: 'repair', canDisable: true }, ['Repair', 'Disable']],
+    [{ state: 'repair', canDisable: true, error: 'push.error.subscriptionConflict' }, ['Disable']],
+    [{ state: 'denied', canDisable: true }, ['Disable']],
+  ] as const
+  for (const [current, expected] of cases) {
+    const prepare = vi.fn(async () => undefined)
+    const enableFromGesture = vi.fn(async () => undefined)
+    const controller = { ...setup().controller, getSnapshot: () => ({ ...current, channel: 'worker' as const }), prepare, enableFromGesture }
+    const row = MobilePushSettings({ controller, locale: 'en' })
+    const elements = visit(row)
+    expect(elements.map(element => element.props?.children)).not.toContain(MOBILE_PUSH_SETTINGS_COPY.en.install)
+    const actions = elements.filter(element => element.type === 'button')
+    expect(actions.map(button => button.props?.children)).toEqual(expected)
+    for (const action of actions) if (action.props?.children !== 'Disable' && !action.props?.disabled) (action.props?.onClick as () => void)()
+    expect(prepare).toHaveBeenCalledTimes(current.state === 'prepare' ? 1 : 0)
+    expect(enableFromGesture).toHaveBeenCalledTimes(expected.includes('Enable' as never) || expected.includes('Repair' as never) ? 1 : 0)
+  }
 })

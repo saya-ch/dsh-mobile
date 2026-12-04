@@ -87,7 +87,8 @@ export class PushRegistry {
     const key: PushRecipientKey = { ...owner, installationId }
     const registration = this.state.registrations.find(row => idOfKey(row) === idOfKey(key))
     const subscription = registration?.subscription
-    const subscriptionFingerprint = subscription && pushEndpointProvider(subscription.endpoint) === 'fcm'
+    const isFcm = subscription !== undefined && pushEndpointProvider(subscription.endpoint) === 'fcm'
+    const subscriptionFingerprint = subscription && isFcm
       ? createHash('sha256').update(JSON.stringify([canonicalPushEndpoint(subscription.endpoint), subscription.keys.p256dh, subscription.keys.auth]), 'utf8').digest('hex')
       : undefined
     const keyUsable = !!this.state.keys && !this.state.registrations.some(row => row.health === 'repair-required')
@@ -95,7 +96,9 @@ export class PushRegistry {
       available: keyUsable, ...(keyUsable ? { publicKey: this.state.keys!.publicKey, keyFingerprint: this.state.keys!.fingerprint } : {}),
       ...(subscriptionFingerprint === undefined ? {} : { subscriptionFingerprint }),
       installationId, ownerGeneration: this.ownerGeneration(owner), registrationGeneration: registration?.generation ?? 0,
-      status: registration?.health === 'repair-required' ? 'repair-required' : registration?.health === 'suspended' ? 'suspended' : registration?.enabled ? 'enabled' : 'disabled',
+      // Retained FCM health does not make explicitly withdrawn consent active.
+      status: isFcm && !registration?.enabled ? 'disabled'
+        : registration?.health === 'repair-required' ? 'repair-required' : registration?.health === 'suspended' ? 'suspended' : registration?.enabled ? 'enabled' : 'disabled',
       preferences: clone(registration?.preferences ?? defaultPreferences),
     }
   }

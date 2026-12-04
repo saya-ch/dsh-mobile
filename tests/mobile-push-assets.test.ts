@@ -4,9 +4,55 @@ import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { request } from 'node:http'
+import { parseGatewayConfig } from '../src/config.js'
+import { MobileAccessGateway } from '../src/gateway.js'
 import { mobilePushAsset } from '../src/mobile-push/assets.js'
+import { MemoryDeviceStore } from '../src/storage.js'
 
 describe('dedicated Mobile push static assets', () => {
+  it('serves the fixed worker script with a bounded scope', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-mobile-push-asset-http-'))
+    const gateway = new MobileAccessGateway(parseGatewayConfig({
+      listenHost: '127.0.0.1', listenPort: 0, publicAuthorities: ['127.0.0.1'], allowedCidrs: ['127.0.0.0/8'],
+      upstreamOrigin: 'http://127.0.0.1:1', stateFile: join(root, 'owned.json'), tls: { mode: 'disabled' }, discovery: false,
+    }), new MemoryDeviceStore())
+    try {
+      await gateway.start()
+      const origin = gateway.address().origin
+      const get = (path: string, method = 'GET') => new Promise<{ status: number | undefined; headers: Record<string, unknown>; body: Buffer }>((resolve, reject) => {
+        request(origin, { path, method, headers: { origin }, agent: false }, response => {
+          const chunks: Buffer[] = []
+          response.on('data', chunk => chunks.push(Buffer.from(chunk)))
+          response.on('error', reject)
+          response.on('end', () => resolve({ status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks) }))
+        }).on('error', reject).end()
+      })
+      const path = '/mobile-access/push/worker/sw.js'
+      const served = await get(path)
+      expect(served.status).toBe(200)
+      const script = await readFile(new URL('../assets/mobile-push/sw.js', import.meta.url))
+      expect(served.body).toEqual(script)
+      const head = await get(path, 'HEAD')
+      expect(head.status).toBe(200)
+      expect(head.body).toHaveLength(0)
+      for (const response of [served, head]) {
+        expect(response.headers['content-type']).toBe('text/javascript; charset=utf-8')
+        expect(response.headers['content-length']).toBe(String(script.length))
+        expect(response.headers['cache-control']).toBe('no-cache')
+        expect(response.headers['service-worker-allowed']).toBeUndefined()
+        expect(response.headers['set-cookie']).toBeUndefined()
+      }
+      for (const alias of [`${path}?v=1`, `${path}?`, '/mobile-access/push/worker/%73w.js', '/mobile-access/push/worker/./sw.js']) {
+        expect((await get(alias)).status, alias).toBe(404)
+      }
+      expect((await get(path, 'POST')).status).toBe(404)
+    } finally {
+      await gateway.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('returns the fixed credential-free standalone manifest at its dedicated route', async () => {
     const asset = await mobilePushAsset('/mobile-access/push/manifest.webmanifest')
     expect(asset?.contentType).toBe('application/manifest+json; charset=utf-8')

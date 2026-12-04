@@ -1,9 +1,10 @@
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
+import { MOBILE_PUSH_WORKER_SCRIPT } from './contracts.js'
 
 export interface MobilePushAssetResponse {
-  readonly contentType: 'application/manifest+json; charset=utf-8' | 'image/png'
+  readonly contentType: 'application/manifest+json; charset=utf-8' | 'image/png' | 'text/javascript; charset=utf-8'
   readonly body: string | Uint8Array
 }
 
@@ -30,6 +31,9 @@ export function createMobilePushAssetLoader(packageRoot: string): (path: string)
   const root = resolve(packageRoot)
   return async path => {
     if (path === MANIFEST_PATH) return { contentType: 'application/manifest+json; charset=utf-8', body: MANIFEST }
+    if (path === MOBILE_PUSH_WORKER_SCRIPT) {
+      return { contentType: 'text/javascript; charset=utf-8', body: await readFile(join(root, 'assets', 'mobile-push', 'sw.js')) }
+    }
     const filename = ICON_FILES[path]
     if (!filename) return undefined
     const body = await readFile(join(root, 'assets', 'mobile-push', filename))
@@ -42,7 +46,7 @@ export function createMobilePushAssetLoader(packageRoot: string): (path: string)
 const packageRoot = dirname(createRequire(import.meta.url).resolve('dsh-mobile/package.json'))
 const loadFromPackage = createMobilePushAssetLoader(packageRoot)
 
-/** Return only a known push manifest/icon; optional packageRoot enables explicit host injection. */
+/** Return only known push assets; optional packageRoot enables explicit host injection. */
 export function mobilePushAsset(path: string, root = packageRoot): Promise<MobilePushAssetResponse | undefined> {
   return root === packageRoot ? loadFromPackage(path) : createMobilePushAssetLoader(root)(path)
 }

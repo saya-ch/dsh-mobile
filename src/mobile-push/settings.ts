@@ -6,7 +6,7 @@ import type { MobileControlLocale } from '../client-messages.js'
 
 export const MOBILE_PUSH_SETTINGS_ORDER = 120
 export interface MobilePushSettingsProps { readonly controller: MobilePushController; readonly locale: MobileControlLocale; readonly switchComponent?: MobilePushSwitchComponent }
-export const MOBILE_PUSH_SETTINGS_COPY = {
+const copyByLocale = {
   en: { title: 'Web push notifications', desc: 'Receive notifications when this page is closed. Disable stops sends but keeps the browser subscription so it can be reused safely.', permission: { granted: 'System permission: granted. A reinstalled Home Screen app can inherit this site-level grant.', default: 'System permission: not decided.', denied: 'System permission: blocked.', unknown: 'System permission: unavailable.' }, enable: 'Enable', disable: 'Disable', test: 'Send test', testBusy: 'Sending…', accepted: 'Accepted by the push provider; lock-screen delivery is not confirmed.', install: 'Add this site to your Home Screen to enable push.', denied: 'Notifications are blocked in browser settings.', unsupported: 'Web push is not supported by this browser or setup, so notifications cannot be turned on here.', error: 'Could not update push settings. Try again.', testFailed: 'The test notification could not be sent. Your notification settings are unchanged.', testRateLimited: 'Too many test notifications; wait a moment before trying again.', conflict: 'This device already has a push subscription for an earlier server key, so enabling cannot complete. Retrying will not fix this; the server operator must check the push key state first.', busy: 'Working…', categories: ['Questions', 'Plans', 'Approvals', 'Responses', 'Goals', 'Failures'] },
   zh: { title: '网页推送通知', desc: '关闭此页面后仍可接收通知。停用会停止发送，但保留浏览器订阅，便于安全地重新启用。', permission: { granted: '系统权限：已允许。重新安装的主屏幕 App 可能继承站点级授权。', default: '系统权限：尚未选择。', denied: '系统权限：已阻止。', unknown: '系统权限：不可读取。' }, enable: '启用', disable: '停用', test: '发送测试', testBusy: '发送中…', accepted: '推送服务商已接受；不代表锁屏一定送达。', install: '请将此网站添加到主屏幕以启用推送。', denied: '浏览器设置已阻止通知。', unsupported: '此浏览器或当前环境不支持网页推送，因此无法在这里开启通知。', error: '无法更新推送设置，请重试。', testFailed: '测试通知未能发送。通知设置保持不变。', testRateLimited: '测试通知发送过于频繁，请稍后再试。', conflict: '此设备已存在与旧服务器密钥绑定的推送订阅，因此无法完成启用。重试无法解决；请先由服务器管理员检查推送密钥状态。', busy: '处理中…', categories: ['问题', '计划', '审批', '回复', '目标', '失败'] },
   it: { title: 'Notifiche Web push', desc: 'Ricevi notifiche quando la pagina è chiusa. La disattivazione interrompe gli invii ma conserva l’iscrizione del browser per poterla riutilizzare.', permission: { granted: 'Permesso di sistema: concesso. Una Web App reinstallata può ereditare questa autorizzazione del sito.', default: 'Permesso di sistema: non ancora scelto.', denied: 'Permesso di sistema: bloccato.', unknown: 'Permesso di sistema: non disponibile.' }, enable: 'Attiva', disable: 'Disattiva', test: 'Invia test', testBusy: 'Invio…', accepted: 'Accettata dal provider; la consegna sulla schermata di blocco non è confermata.', install: 'Aggiungi il sito alla schermata Home per attivare il push.', denied: 'Le notifiche sono bloccate nelle impostazioni del browser.', unsupported: 'Questo browser o questa configurazione non supporta il Web push, quindi qui non è possibile attivare le notifiche.', error: 'Impossibile aggiornare le impostazioni push. Riprova.', testFailed: 'Impossibile inviare la notifica di test. Le impostazioni delle notifiche restano invariate.', testRateLimited: 'Troppe notifiche di test; attendi qualche istante prima di riprovare.', conflict: 'Questo dispositivo ha già una sottoscrizione push associata a una chiave server precedente, quindi l’attivazione non può completarsi. Riprovare non risolve il problema; l’operatore del server deve prima controllare lo stato della chiave push.', busy: 'Operazione…', categories: ['Domande', 'Piani', 'Approvazioni', 'Risposte', 'Obiettivi', 'Errori'] },
@@ -16,8 +16,83 @@ export const MOBILE_PUSH_SETTINGS_COPY = {
   fr: { title: 'Notifications push web', desc: 'Recevoir des notifications même lorsque cette page est fermée. La désactivation arrête les envois mais conserve l’abonnement du navigateur afin qu’il puisse être réutilisé en toute sécurité.', permission: { granted: 'Autorisation système : accordée. Une appli réinstallée sur l’écran d’accueil peut hériter de cette autorisation au niveau du site.', default: 'Autorisation système : non choisie.', denied: 'Autorisation système : bloquée.', unknown: 'Autorisation système : indisponible.' }, enable: 'Activer', disable: 'Désactiver', test: 'Envoyer un test', testBusy: 'Envoi…', accepted: 'Acceptée par le fournisseur push ; la livraison sur l’écran de verrouillage n’est pas confirmée.', install: 'Ajouter ce site à l’écran d’accueil pour activer le push.', denied: 'Les notifications sont bloquées dans les paramètres du navigateur.', unsupported: 'Ce navigateur ou cette configuration ne prend pas en charge le push web ; les notifications ne peuvent donc pas être activées ici.', error: 'Impossible de mettre à jour les paramètres push. Réessayer.', testFailed: 'La notification de test n’a pas pu être envoyée. Vos paramètres de notification restent inchangés.', testRateLimited: 'Trop de notifications de test ; attendez un instant avant de réessayer.', conflict: 'Cet appareil possède déjà un abonnement push lié à une ancienne clé serveur, l’activation ne peut donc pas aboutir. Réessayer n’y changera rien ; l’opérateur du serveur doit d’abord vérifier l’état de la clé push.', busy: 'Traitement…', categories: ['Questions', 'Plans', 'Approbations', 'Réponses', 'Objectifs', 'Échecs'] },
   de: { title: 'Web-Push-Benachrichtigungen', desc: 'Benachrichtigungen erhalten, auch wenn diese Seite geschlossen ist. Beim Deaktivieren werden keine Sendungen mehr ausgelöst, aber das Browser-Abonnement bleibt erhalten, damit es sicher wiederverwendet werden kann.', permission: { granted: 'Systemberechtigung: erteilt. Eine neu installierte Startbildschirm-App kann diese Freigabe auf Website-Ebene übernehmen.', default: 'Systemberechtigung: noch nicht entschieden.', denied: 'Systemberechtigung: blockiert.', unknown: 'Systemberechtigung: nicht verfügbar.' }, enable: 'Aktivieren', disable: 'Deaktivieren', test: 'Test senden', testBusy: 'Wird gesendet…', accepted: 'Vom Push-Anbieter angenommen; die Zustellung auf dem Sperrbildschirm ist nicht bestätigt.', install: 'Fügen Sie diese Website dem Startbildschirm hinzu, um Push zu aktivieren.', denied: 'Benachrichtigungen sind in den Browsereinstellungen blockiert.', unsupported: 'Dieser Browser bzw. diese Umgebung unterstützt Web-Push nicht; Benachrichtigungen lassen sich hier daher nicht aktivieren.', error: 'Die Push-Einstellungen konnten nicht aktualisiert werden. Versuchen Sie es erneut.', testFailed: 'Die Testbenachrichtigung konnte nicht gesendet werden. Ihre Benachrichtigungseinstellungen bleiben unverändert.', testRateLimited: 'Zu viele Testbenachrichtigungen; warten Sie einen Moment, bevor Sie es erneut versuchen.', conflict: 'Auf diesem Gerät besteht bereits ein Push-Abonnement für einen früheren Serverschlüssel, daher kann die Aktivierung nicht abgeschlossen werden. Ein erneuter Versuch hilft nicht; der Serverbetreiber muss zuerst den Zustand des Push-Schlüssels prüfen.', busy: 'Wird verarbeitet…', categories: ['Fragen', 'Pläne', 'Genehmigungen', 'Antworten', 'Ziele', 'Fehler'] },
 } as const
+
+const workerCopy = {
+  en: {
+    prepare: 'Prepare browser', preparing: 'Preparing browser…', prepareHint: 'Prepare Chrome for notifications. Then choose Enable to give permission.',
+    repair: 'Repair', repairHint: 'The browser subscription no longer matches the saved settings. Repair it here or disable sends.',
+    workerGranted: 'System permission: granted.', workerConflict: 'Another worker occupies the notification scope. It was not replaced.',
+    providerUnsupported: 'Chrome returned a subscription that this server does not support.',
+    suspendedHint: 'The server has paused delivery to this browser. You can still disable sends.', retryRead: 'Refresh settings',
+  },
+  zh: {
+    prepare: '准备浏览器', preparing: '正在准备浏览器…', prepareHint: '先在 Chrome 中准备通知功能，再选择「启用」以授权。',
+    repair: '修复', repairHint: '浏览器订阅与已保存的设置不再匹配。您可在此修复订阅或停止发送。',
+    workerGranted: '系统权限：已允许。', workerConflict: '通知范围已被其他服务工作线程占用，未替换该线程。',
+    providerUnsupported: 'Chrome 返回了此服务器不支持的订阅。',
+    suspendedHint: '服务器已暂停向此浏览器发送通知。您仍可停用发送。', retryRead: '刷新设置',
+  },
+  it: {
+    prepare: 'Prepara il browser', preparing: 'Preparazione del browser…', prepareHint: 'Prepara Chrome per le notifiche. Poi scegli «Attiva» per concedere il permesso.',
+    repair: 'Ripristina', repairHint: 'L’iscrizione del browser non corrisponde più alle impostazioni salvate. Ripristinala qui o disattiva gli invii.',
+    workerGranted: 'Permesso di sistema: concesso.', workerConflict: 'Un altro service worker occupa l’ambito delle notifiche. Non è stato sostituito.',
+    providerUnsupported: 'Chrome ha restituito un’iscrizione non supportata da questo server.',
+    suspendedHint: 'Il server ha sospeso l’invio a questo browser. Puoi comunque disattivare gli invii.', retryRead: 'Aggiorna impostazioni',
+  },
+  ja: {
+    prepare: 'ブラウザを準備', preparing: 'ブラウザを準備中…', prepareHint: 'Chrome で通知の準備をしてから、「有効にする」を選んで通知を許可してください。',
+    repair: '修復', repairHint: 'ブラウザの購読が保存済みの設定と一致しません。ここで購読を修復するか、送信を無効にしてください。',
+    workerGranted: 'システム権限：許可済み。', workerConflict: '別のサービスワーカーが通知のスコープを使用しています。置き換えは行いませんでした。',
+    providerUnsupported: 'Chrome がこのサーバーでサポートされていない購読を返しました。',
+    suspendedHint: 'サーバーはこのブラウザへの配信を一時停止しています。送信を無効にすることはできます。', retryRead: '設定を再読み込み',
+  },
+  ko: {
+    prepare: '브라우저 준비', preparing: '브라우저 준비 중…', prepareHint: 'Chrome에서 알림을 준비한 다음 ‘사용’을 선택하여 권한을 허용하세요.',
+    repair: '복구', repairHint: '브라우저 구독이 저장된 설정과 일치하지 않습니다. 여기에서 복구하거나 전송을 끄세요.',
+    workerGranted: '시스템 권한: 허용됨.', workerConflict: '다른 서비스 워커가 알림 범위를 사용하고 있습니다. 기존 워커를 바꾸지 않았습니다.',
+    providerUnsupported: 'Chrome에서 이 서버가 지원하지 않는 구독을 반환했습니다.',
+    suspendedHint: '서버가 이 브라우저로 보내는 알림을 일시 중지했습니다. 전송을 끌 수 있습니다.', retryRead: '설정 새로고침',
+  },
+  es: {
+    prepare: 'Preparar el navegador', preparing: 'Preparando el navegador…', prepareHint: 'Prepara Chrome para las notificaciones. Luego elige «Activar» para conceder el permiso.',
+    repair: 'Reparar', repairHint: 'La suscripción del navegador ya no coincide con la configuración guardada. Repárala aquí o desactiva los envíos.',
+    workerGranted: 'Permiso del sistema: concedido.', workerConflict: 'Otro service worker ocupa el ámbito de las notificaciones. No se reemplazó.',
+    providerUnsupported: 'Chrome devolvió una suscripción que este servidor no admite.',
+    suspendedHint: 'El servidor ha pausado los envíos a este navegador. Aún puedes desactivarlos.', retryRead: 'Actualizar configuración',
+  },
+  fr: {
+    prepare: 'Préparer le navigateur', preparing: 'Préparation du navigateur…', prepareHint: 'Préparez Chrome à recevoir des notifications. Puis sélectionnez « Activer » pour donner votre autorisation.',
+    repair: 'Réparer', repairHint: 'L’abonnement du navigateur ne correspond plus aux paramètres enregistrés. Réparez-le ici ou désactivez les envois.',
+    workerGranted: 'Autorisation système : accordée.', workerConflict: 'Un autre service worker occupe le périmètre des notifications. Il n’a pas été remplacé.',
+    providerUnsupported: 'Chrome a fourni un abonnement non pris en charge par ce serveur.',
+    suspendedHint: 'Le serveur a suspendu les envois vers ce navigateur. Vous pouvez toujours les désactiver.', retryRead: 'Actualiser les paramètres',
+  },
+  de: {
+    prepare: 'Browser vorbereiten', preparing: 'Browser wird vorbereitet…', prepareHint: 'Bereiten Sie Chrome für Benachrichtigungen vor. Wählen Sie dann „Aktivieren“, um sie zu erlauben.',
+    repair: 'Reparieren', repairHint: 'Das Browser-Abonnement stimmt nicht mehr mit den gespeicherten Einstellungen überein. Reparieren Sie es hier oder deaktivieren Sie den Versand.',
+    workerGranted: 'Systemberechtigung: erteilt.', workerConflict: 'Ein anderer Service Worker belegt den Bereich für Benachrichtigungen. Er wurde nicht ersetzt.',
+    providerUnsupported: 'Chrome hat ein Abonnement zurückgegeben, das dieser Server nicht unterstützt.',
+    suspendedHint: 'Der Server hat die Zustellung an diesen Browser pausiert. Sie können den Versand weiterhin deaktivieren.', retryRead: 'Einstellungen aktualisieren',
+  },
+} as const
+
+export const MOBILE_PUSH_SETTINGS_COPY = {
+  en: { ...copyByLocale.en, ...workerCopy.en }, zh: { ...copyByLocale.zh, ...workerCopy.zh },
+  it: { ...copyByLocale.it, ...workerCopy.it }, ja: { ...copyByLocale.ja, ...workerCopy.ja },
+  ko: { ...copyByLocale.ko, ...workerCopy.ko }, es: { ...copyByLocale.es, ...workerCopy.es },
+  fr: { ...copyByLocale.fr, ...workerCopy.fr }, de: { ...copyByLocale.de, ...workerCopy.de },
+}
 const KEYS = ['question', 'plan', 'approval', 'response', 'goal', 'failure'] as const
 function message(snapshot: MobilePushSnapshot, copy: (typeof MOBILE_PUSH_SETTINGS_COPY)[keyof typeof MOBILE_PUSH_SETTINGS_COPY]): string {
+  if (snapshot.channel === 'worker') {
+    if (snapshot.error === 'push.error.workerConflict') return copy.workerConflict
+    if (snapshot.error === 'push.error.subscriptionConflict') return copy.conflict
+    if (snapshot.error === 'push.error.unsupportedProvider') return copy.providerUnsupported
+    if (snapshot.error === 'push.error.generic' || snapshot.error === 'push.error.stale') return copy.error
+    if (snapshot.state === 'prepare') return snapshot.canDisable ? copy.repairHint : copy.prepareHint
+    if (snapshot.state === 'repair') return copy.repairHint
+    if (snapshot.state === 'suspended') return copy.suspendedHint
+  }
   if (snapshot.state === 'install') return copy.install
   if (snapshot.state === 'denied') return copy.denied
   if (snapshot.state === 'unsupported') return copy.unsupported
@@ -38,7 +113,7 @@ export function MobilePushSettings({ controller, locale, switchComponent }: Mobi
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot)
   const copy = MOBILE_PUSH_SETTINGS_COPY[locale]
   const lang = locale === 'zh' ? 'zh-CN' : locale
-  if (snapshot.state === 'unsupported') {
+  if (snapshot.state === 'unsupported' && !snapshot.canDisable) {
     // No capability means no honest control: never paint a Switch or action that cannot work.
     // `preferences` may still be present (host push disabled), which is why this branch is
     // decided by state alone and never renders the category group.
@@ -52,6 +127,7 @@ export function MobilePushSettings({ controller, locale, switchComponent }: Mobi
     )
   }
   const prefs = snapshot.preferences
+  const worker = snapshot.channel === 'worker'
   // Actual public DSH Switch, provided by the shell module loader at render time (or
   // injected by an owning fixture); without it the category controls are withdrawn
   // rather than replaced with a painted approximation.
@@ -61,14 +137,29 @@ export function MobilePushSettings({ controller, locale, switchComponent }: Mobi
     if (!prefs) return
     void controller.updatePreferences({ ...prefs, [key]: checked } as PushPreferences)
   }
+  const action = (label: string, invoke?: () => void) => createElement('button', {
+    type: 'button', className: 'dsh-mobile-settings_selector', disabled: invoke === undefined, onClick: invoke,
+  }, label)
+  const workerAction = (): ReturnType<typeof createElement> | null => {
+    switch (snapshot.state) {
+      case 'prepare': return action(copy.prepare, () => void controller.prepare())
+      case 'preparing': return action(copy.preparing)
+      case 'ready': case 'disabled': return action(copy.enable, () => void controller.enableFromGesture())
+      case 'repair': return snapshot.error === 'push.error.subscriptionConflict' || snapshot.error === 'push.error.unsupportedProvider'
+        ? null : action(copy.repair, () => void controller.enableFromGesture())
+      case 'failed': return action(copy.retryRead, () => controller.refresh())
+      case 'pending': return action(copy.busy)
+      default: return null
+    }
+  }
   // Keep this multi-row section independent of the shell's legacy settings
   // markers: the native category Switches need the full width, with actions below.
   return createElement('div', { className: 'dsh-mobile-settings_row', style: { flexDirection: 'column', alignItems: 'stretch', gap: 12 }, lang },
     createElement('div', { className: 'dsh-mobile-settings_rowText', style: { paddingRight: 0 } },
       createElement('div', { className: 'dsh-mobile-settings_title' }, copy.title),
       createElement('div', { className: 'dsh-mobile-settings_desc', 'aria-live': 'polite' }, message(snapshot, copy)),
-      createElement('div', { className: 'dsh-mobile-settings_desc' }, copy.permission[permission]),
-      prefs && Switch !== undefined ? createElement('div', { className: 'dsh-mobile-push-categories' }, ...KEYS.map((key, index) => {
+      createElement('div', { className: 'dsh-mobile-settings_desc' }, worker && permission === 'granted' ? copy.workerGranted : copy.permission[permission]),
+      prefs && Switch !== undefined && (!worker || snapshot.state === 'enabled') ? createElement('div', { className: 'dsh-mobile-push-categories' }, ...KEYS.map((key, index) => {
         const name = copy.categories[index]
         if (name === undefined) return null
         return createElement('label', { key, className: 'dsh-mobile-push-category' },
@@ -78,7 +169,8 @@ export function MobilePushSettings({ controller, locale, switchComponent }: Mobi
     ),
     createElement('div', { className: 'dsh-mobile-push-actions', style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
       snapshot.state === 'enabled' ? createElement('button', { type: 'button', className: 'dsh-mobile-settings_selector', disabled: snapshot.testInFlight === true, 'aria-busy': snapshot.testInFlight === true ? 'true' : undefined, onClick: () => void controller.sendTest() }, snapshot.testInFlight ? copy.testBusy : copy.test) : null,
-      snapshot.state === 'enabled' || snapshot.state === 'suspended' ? createElement('button', { type: 'button', className: 'dsh-mobile-settings_selector', onClick: () => void controller.disable() }, copy.disable) : snapshot.state === 'ready' || snapshot.state === 'failed' || snapshot.state === 'disabled' ? createElement('button', { type: 'button', className: 'dsh-mobile-settings_selector', onClick: () => void controller.enableFromGesture() }, copy.enable) : createElement('button', { type: 'button', className: 'dsh-mobile-settings_selector', disabled: true }, copy.busy),
+      worker ? workerAction() : snapshot.state === 'enabled' || snapshot.state === 'suspended' ? action(copy.disable, () => void controller.disable()) : snapshot.state === 'ready' || snapshot.state === 'failed' || snapshot.state === 'disabled' ? action(copy.enable, () => void controller.enableFromGesture()) : action(copy.busy),
+      worker && snapshot.canDisable && snapshot.state !== 'pending' && snapshot.state !== 'preparing' ? action(copy.disable, () => void controller.disable()) : null,
     ),
   )
 }
