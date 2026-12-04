@@ -139,8 +139,16 @@ export const NATIVE_MOBILE_STYLES = `
   [data-dsh-mobile-session-header] [class*="_headerActions"] { flex:none; min-width:max-content; }
   [data-dsh-mobile-session-header] [class*="_headerUtilities"] { gap:2px !important; }
   /* Session tabs only: a stock page header reuses these class names, and matching
-     them there shrank the plugin manager's own tab strip (issue #495). */
-  [data-dsh-mobile-session-header] [class*="_tabs"] { box-sizing:border-box !important; width:max-content !important; max-width:calc(100% - 58px) !important; min-height:28px !important; height:28px !important; margin-top:0 !important; padding-left:6px !important; padding-right:6px !important; overflow-x:auto; scrollbar-width:none; }
+     them there shrank the plugin manager's own tab strip (issue #495).
+     The row keeps a definite width. Upstream derives the visible-view budget
+     from row.clientWidth (ConversationSession.tsx:127,
+     Math.floor((row.clientWidth - 48) / 120)), so a max-content row feeds its
+     own width back into the budget and freezes at one view (#497): a headless
+     measurement of these sheets converges to row 80px / budget 1, where
+     upstream's own width:100% row budgets 2. A definite row of 294-364px at
+     360-430px holds every strip the budget asks for there (two tabs, Chinese
+     or German) without wrapping into the 28px strip or clipping a label. */
+  [data-dsh-mobile-session-header] [class*="_tabs"] { box-sizing:border-box !important; width:100% !important; min-height:28px !important; height:28px !important; margin-top:0 !important; padding-left:6px !important; padding-right:6px !important; overflow-x:auto; scrollbar-width:none; }
   [data-dsh-mobile-session-header] [class*="_tab"] { padding-bottom:5px !important; }
   [data-dsh-mobile-session-header] [class*="_tabs"]::-webkit-scrollbar { display:none; }
   [data-dsh-mobile-sidebar] { position:fixed !important; z-index:240 !important; inset:0 auto 0 0 !important; width:0 !important; overflow:visible !important; }
@@ -293,17 +301,17 @@ export const NATIVE_MOBILE_STYLES = `
      break Chinese labels in the middle of a word.
      The panel is createPortal(..., document.body) (ContextMeter.tsx), so it is
      NOT a descendant of [data-dsh-mobile-center]: the old ancestor prefix made
-     every rule below unreachable. Its aria-label is the localized
-     context.used string (en "of context used"), lowercased here because CSS
-     attribute matching is case-sensitive for non-enumerated attributes. */
-  html.dsh-native-mobile-active [role="dialog"][aria-label*="上下文"],
-  html.dsh-native-mobile-active [role="dialog"][aria-label*="of context used"] { width:min(264px,calc(100vw - 32px)) !important; min-width:0 !important; max-width:calc(100vw - 32px) !important; }
-  html.dsh-native-mobile-active [role="dialog"][aria-label*="上下文"] [class*="_rows"],
-  html.dsh-native-mobile-active [role="dialog"][aria-label*="of context used"] [class*="_rows"] { display:block !important; }
-  html.dsh-native-mobile-active [role="dialog"][aria-label*="上下文"] [class*="_rows"] > [class*="_row"],
-  html.dsh-native-mobile-active [role="dialog"][aria-label*="of context used"] [class*="_rows"] > [class*="_row"] { display:flex !important; align-items:center !important; justify-content:space-between !important; width:100% !important; min-width:0 !important; white-space:nowrap !important; }
-  html.dsh-native-mobile-active [role="dialog"][aria-label*="上下文"] :is(dt,dd),
-  html.dsh-native-mobile-active [role="dialog"][aria-label*="of context used"] :is(dt,dd) { white-space:nowrap !important; word-break:keep-all !important; }
+     every rule below unreachable. It is identified by the bar strip it always
+     renders as a direct child (ContextMeter.tsx css.bar, built class
+     ..._bar), not by its accessible name: aria-label is the localized
+     context.used string and upstream ships eight locales whose text shares no
+     substring (en "of context used", ja "コンテキスト使用量",
+     de "des verwendeten Kontexts", ru "используемого контекста", ...), so the
+     old two-language match left six locales unstyled (#496). */
+  html.dsh-native-mobile-active [role="dialog"]:has(> [class$="_bar"]) { width:min(264px,calc(100vw - 32px)) !important; min-width:0 !important; max-width:calc(100vw - 32px) !important; }
+  html.dsh-native-mobile-active [role="dialog"]:has(> [class$="_bar"]) [class*="_rows"] { display:block !important; }
+  html.dsh-native-mobile-active [role="dialog"]:has(> [class$="_bar"]) [class*="_rows"] > [class*="_row"] { display:flex !important; align-items:center !important; justify-content:space-between !important; width:100% !important; min-width:0 !important; white-space:nowrap !important; }
+  html.dsh-native-mobile-active [role="dialog"]:has(> [class$="_bar"]) :is(dt,dd) { white-space:nowrap !important; word-break:keep-all !important; }
   .dsh-mobile-branch-toast,.dsh-mobile-media-toast { display:block; position:fixed; z-index:330; top:max(12px,env(safe-area-inset-top)); left:50%; max-width:calc(100vw - 32px); box-sizing:border-box; padding:7px 14px; border:1px solid rgb(15 23 42 / 10%); border-radius:999px; background:rgb(15 23 42 / 92%); color:#fff; font-size:13px; line-height:20px; text-align:center; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; opacity:0; pointer-events:none; transform:translate(-50%,-8px); transition:opacity 160ms ease,transform 160ms ease; }
   .dsh-mobile-branch-toast[data-visible="true"],.dsh-mobile-media-toast[data-visible="true"] { opacity:1; transform:translate(-50%,0); }
   [data-dsh-mobile-center] [class*="_composer"] { padding-left:8px !important; padding-right:8px !important; padding-bottom:max(8px,env(safe-area-inset-bottom)) !important; }
@@ -342,6 +350,48 @@ function classToken(element: Element, suffix: string): boolean {
 
 function firstByClassSuffix(root: ParentNode, suffix: string): HTMLElement | undefined {
   return Array.from(root.querySelectorAll<HTMLElement>('[class]')).find(element => classToken(element, suffix))
+}
+
+/*
+ * Upstream stamps every product-icon svg with `data-icon`
+ * (ui-primitives `icons/index.tsx`: `data-icon={iconSymbolId(glyph, weight)}`,
+ * and `iconSymbolId` returns `dsw-icon-<glyph>-<weight>`). Those ids are
+ * locale-free, unlike the `aria-label` copy on the buttons that carry them, so
+ * the two lookups below anchor on the glyph instead of on translated text.
+ */
+const BRANCH_ACTION_ICON = 'svg[data-icon="dsw-icon-branch-outline-regular"]'
+const MODEL_TRIGGER_ICON = 'svg[data-icon="dsw-icon-data-outline-regular"]'
+
+/**
+ * Whether a click landed on the message branch action.
+ *
+ * `MessageIconActions.tsx` renders copy and branch as sibling `_action` buttons
+ * inside one `_actions` row, and only the branch one carries the branch glyph.
+ * Requiring that row keeps the same glyph elsewhere (the workspace menu's fork
+ * entry, the workflow tool row) from opening the branch toast.
+ * @param button - the clicked button, if the click was inside one.
+ * @returns whether it is the branch action.
+ */
+export function isBranchActionButton(button: Element | null): boolean {
+  if (button === null || !classToken(button, '_action')) return false
+  const row = button.parentElement
+  if (row === null || !classToken(row, '_actions')) return false
+  return button.querySelector(BRANCH_ACTION_ICON) !== null
+}
+
+/**
+ * The composer's model-selection trigger, or undefined when it is not mounted.
+ *
+ * `ModelSelect.tsx` always renders its `data-outline` glyph inside the trigger
+ * button, in the selected and the unselected state alike. The retired
+ * aria-label prefix match missed the unselected state even in Chinese (its
+ * label starts with 请) and knew three of upstream's eight locales.
+ * @param root - the composer's trailing control group.
+ * @returns the trigger button.
+ */
+export function modelSelectionTrigger(root: ParentNode): HTMLButtonElement | undefined {
+  return Array.from(root.querySelectorAll<HTMLButtonElement>('button'))
+    .find(button => button.querySelector(MODEL_TRIGGER_ICON) !== null)
 }
 
 /**
@@ -1739,8 +1789,9 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
   }
   const onBranchClick = (event: MouseEvent): void => {
     if (!(event.target instanceof Element)) return
-    const branch = event.target.closest<HTMLButtonElement>('button[aria-label*="分支"],button[aria-label*="Branch"],button[aria-label*="branch"],button[aria-label*="Ramo"],button[aria-label*="ramo"]')
-    if (branch === null || branch.hasAttribute('disabled') || branch.getAttribute('aria-disabled') === 'true') return
+    const branch = event.target.closest<HTMLButtonElement>('button')
+    if (branch === null || !isBranchActionButton(branch)) return
+    if (branch.hasAttribute('disabled') || branch.getAttribute('aria-disabled') === 'true') return
     window.setTimeout(showBranchToast, 80)
   }
   // The title row's popovers must travel with their triggers, so pan with a transform
@@ -2079,8 +2130,8 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
         } else syncComposerEnterNewline(null)
         if (composerTrailing !== undefined && composerTrailing !== composerTools) {
           composerTrailing.dataset.dshMobileComposerTrailing = 'true'
-          const modelTrigger = composerTrailing.querySelector<HTMLButtonElement>('button[aria-label^="选择模型"],button[aria-label^="Select model"],button[aria-label^="Seleziona modello"]')
-          if (modelTrigger !== null) {
+          const modelTrigger = modelSelectionTrigger(composerTrailing)
+          if (modelTrigger !== undefined) {
             const controls = modelTrigger.closest<HTMLElement>('[class*="_standardControls"]')
             if (controls !== null) controls.dataset.dshMobileComposerControls = 'true'
             modelTrigger.dataset.dshMobileComposerModelTrigger = 'true'
