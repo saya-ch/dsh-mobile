@@ -111,6 +111,28 @@ async function state(page, collapsed, label, { persisted = true, hidden = collap
   // Every message carries the whole observation: these four values are read together and a bare
   // "page state marker" does not say which of them disagreed.
   const context = ` [marker=${String(observed.marker)} expanded=${String(observed.expanded)} dockDisplay=${String(observed.dockDisplay)} saved=${String(observed.saved)}]`
+  if (observed.marker !== String(collapsed)) {
+    // Which panel the control thinks is open, in the terms the product uses to decide it.
+    const pending = await page.evaluate(selector => {
+      const dock = document.querySelector(selector)
+      return {
+        dockFound: dock !== null,
+        dialogs: [...document.querySelectorAll('[role="dialog"]')].map(node => ({
+          connected: node.isConnected,
+          positionAnchor: node.style.getPropertyValue('position-anchor').trim(),
+        })),
+        triggers: dock === null ? [] : [...dock.querySelectorAll('button[aria-haspopup="dialog"]')].map(node => ({
+          expanded: node.getAttribute('aria-expanded'),
+          anchorName: node.closest('[style*="anchor-name"]')?.style.getPropertyValue('anchor-name').trim() ?? null,
+          stat: node.closest('[data-composer-stat],[data-composer-stats]') === null ? null : 'inside-a-stat',
+        })),
+        described: dock === null ? [] : [...dock.querySelectorAll('span[aria-describedby]')].map(node => ({
+          describedBy: node.getAttribute('aria-describedby'),
+        })),
+      }
+    }, dockSelector)
+    console.log(`popup snapshot at "${label}": ${JSON.stringify(pending)}`)
+  }
   assert.equal(observed.marker, String(collapsed), `${label}: page state marker${context}`)
   assert.equal(observed.expanded, String(!collapsed), `${label}: accessible expanded state${context}`)
   assert(observed.label?.length, `${label}: action label missing${context}`)
