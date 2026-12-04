@@ -14,6 +14,14 @@ const STATISTICS_DIALOG_TRIGGER_SELECTOR = '[data-composer-stat] button[aria-has
   + ' [data-composer-stats] button[aria-haspopup="dialog"][aria-expanded="true"]'
 const CONTEXT_METER_TRIGGER_SELECTOR = ':scope > [class*="_root"] > [class*="_trigger"][aria-haspopup="dialog"][aria-expanded="true"]'
 const MOBILE_STATS_QUERY = '(max-width:768px)'
+/**
+ * How long a hide keeps watching for the panels it closed to unmount, before releasing that watch.
+ *
+ * Generous on purpose. The panels are local DOM, so a commit plus an unmount is fast — but this bound
+ * must not fire while a caller is still observing the pending state. The browser smoke drives several
+ * round-trips after the click and then asserts the hide has not completed yet.
+ */
+const CLOSE_SETTLE_TIMEOUT_MS = 10_000
 
 export const MOBILE_STATS_COPY = {
   it: { hide: 'Nascondi statistiche', show: 'Mostra statistiche' },
@@ -152,6 +160,7 @@ export function installMobileStatsDisclosure(page: Document): () => void {
   const media = page.defaultView?.matchMedia(MOBILE_STATS_QUERY)
   let disposed = false
   let observer: MutationObserver | undefined
+  let release: ReturnType<typeof setTimeout> | undefined
   let pending: (() => void) | undefined
   let waiting: OpenDockPopup[] = []
   /** Anchors already asked to close within one request, so a callback never clicks twice. */
@@ -159,6 +168,8 @@ export function installMobileStatsDisclosure(page: Document): () => void {
   const stopPending = (): void => {
     observer?.disconnect()
     observer = undefined
+    if (release !== undefined) clearTimeout(release)
+    release = undefined
     pending = undefined
     waiting = []
   }
@@ -211,6 +222,15 @@ export function installMobileStatsDisclosure(page: Document): () => void {
       observer = new Observer(settle)
       observer.observe(page.body ?? root, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-expanded', 'aria-describedby', 'data-pinned'] })
     }
+    // Bound the wait. `settle` only runs on a mutation, so a close the panel ignores would otherwise
+    // keep this observer attached for the rest of the session, running two full-document scans on
+    // every DOM change. Giving up releases that; it does not hide the dock while its panel is still
+    // mounted, which would contradict the invariant above and misreport the state.
+    release = setTimeout(() => {
+      if (disposed || pending !== settle) return
+      stopPending()
+      setMarker(false)
+    }, CLOSE_SETTLE_TIMEOUT_MS)
     // Observe before dispatch: React commits can be synchronous or deferred.
     // Repeated requests may retry a failed close; observation never clicks the same popup twice.
     for (const popup of popups) closeOnce(popup)

@@ -15,6 +15,8 @@ const dshBin = process.env.DSH_BOOT_SMOKE_BIN
 assert(dshBin, 'Set DSH_BOOT_SMOKE_BIN to an installed DSH runtime')
 const requirePinnedTooltip = process.env.DSH_STATS_SMOKE_REQUIRE_PINNED_TOOLTIP === 'true'
 const requireSuppliers = process.env.DSH_STATS_SMOKE_REQUIRE_SUPPLIERS === 'true'
+// Passing CI runs stay quiet; the same geometry reaches the failure message when it matters.
+const debugDiagnostics = process.env.DSH_STATS_SMOKE_DEBUG === 'true'
 const root = await mkdtemp(join(tmpdir(), 'dsh-mobile-stats-smoke-'))
 const artifacts = process.env.DSH_STATS_SMOKE_ARTIFACTS === undefined
   ? join(repository, 'local', `stats-disclosure-smoke-${process.pid}-${Date.now()}`)
@@ -34,7 +36,7 @@ const fixtureClient = `window.__ModuleLoader__.load({id:${JSON.stringify(fixture
  const fixture={mounts:0,unmounts:0,activations:0};window.__dshStatsFixture=fixture;
  function StatsExtension(){useEffect(()=>{fixture.mounts++;return()=>fixture.unmounts++},[]);return h(Fragment,null,h('button',{id:'stats-fixture-action',type:'button','aria-label':'Fixture statistics action','aria-haspopup':'dialog','aria-expanded':'true',onClick:()=>fixture.activations++},'Fixture statistics'),h('div',{className:'_root_fixture','data-composer-stat':'extension'},h('button',{id:'stats-fixture-lookalike',className:'_trigger_fixture',type:'button','aria-label':'Extension dialog action','aria-haspopup':'dialog','aria-expanded':'true',onClick:()=>fixture.activations++},'Extension')))}
  function Neighbor(){return h('button',{id:'stats-fixture-neighbor',type:'button','aria-label':'Existing toolbar action',onClick:()=>fixture.activations++},'More')}
- function apply(ctx){ctx.effect(()=>{fixture.openSession=id=>ctx.uiWorkspace.openSession(id);fixture.hasSession=id=>ctx.sessions.list.getSnapshot().byId[id]!==undefined;fixture.setStatisticsMode=async mode=>{const form=ctx.get('configForms')?.get('ui-chat');if(form===undefined)return false;await form.set('performanceUsage',mode);return true};const off=[ctx.slots.inject('conversation.composer.dock',()=>ctx.slots.register({name:'conversation.composer.dock',id:'stats-fixture-dock'},StatsExtension)),ctx.slots.inject('conversation.input.right',()=>ctx.slots.register({name:'conversation.input.right',id:'stats-fixture-neighbor',order:80},Neighbor))];return()=>{off.reverse().forEach(dispose=>dispose());delete window.__dshStatsFixture}})}
+ function apply(ctx){ctx.effect(()=>{fixture.openSession=id=>ctx.uiWorkspace.openSession(id);fixture.hasSession=id=>ctx.sessions.list.getSnapshot().byId[id]!==undefined;fixture.setStatisticsMode=async mode=>{const form=ctx.get('configForms')?.get('ui-chat');if(form===undefined)return false;return await form.set('performanceUsage',mode)};const off=[ctx.slots.inject('conversation.composer.dock',()=>ctx.slots.register({name:'conversation.composer.dock',id:'stats-fixture-dock'},StatsExtension)),ctx.slots.inject('conversation.input.right',()=>ctx.slots.register({name:'conversation.input.right',id:'stats-fixture-neighbor',order:80},Neighbor))];return()=>{off.reverse().forEach(dispose=>dispose());delete window.__dshStatsFixture}})}
  return {inject:['slots','uiWorkspace','sessions'],apply};}});`
 
 async function addFixture(home) {
@@ -116,12 +118,12 @@ async function state(page, collapsed, label, { persisted = true, hidden = collap
 }
 
 async function finishPopupHide(page, trigger, supplier, label) {
-  const owner = await trigger.evaluate(node => node.closest('[data-plugin]')?.getAttribute('data-plugin'))
-  if (owner === supplier) return
-  // Legacy renderers cannot prove ownership. The requested choice is saved,
-  // but the real anchor and its accessible toggle remain visible until close.
-  await state(page, false, `${label}: wait for original close action`, { preference: true })
-  await trigger.click()
+  void trigger
+  void supplier
+  // The control closes the panel it owns whether or not a supplier boundary exists, and no published
+  // DSH writes one onto the element a popup hangs from. So this waits for that dismissal to finish
+  // rather than repeating the close: a hide that does not complete is the failure being tested.
+  await state(page, true, label)
 }
 
 async function assertToggleHitTarget(page, label) {
@@ -350,12 +352,13 @@ try {
   await state(phone, false, 'failed close preserves anchor', { preference: true })
   assert.equal(await contextTrigger.getAttribute('aria-expanded'), 'true', 'the held native close unexpectedly completed')
   const firstCloses = await phone.evaluate(() => window.__statsBlockedCloses)
-  if (hasSuppliers) assert.equal(firstCloses, 1, 'the owned close was not attempted exactly once')
-  else assert.equal(firstCloses, 0, 'an unknown supplier received a synthetic click')
+  // Exactly one attempt, with or without a supplier boundary: the control closes its own panel, and
+  // the held handler proves it did so once rather than in a loop.
+  assert.equal(firstCloses, 1, 'the owned close was not attempted exactly once')
   await toggle(phone).focus()
   await phone.keyboard.press('Enter')
   await state(phone, false, 'same hide request remains retryable', { preference: true })
-  assert.equal(await phone.evaluate(() => window.__statsBlockedCloses), hasSuppliers ? firstCloses + 1 : 0, 'repeated hide did not respect supplier and retry boundaries')
+  assert.equal(await phone.evaluate(() => window.__statsBlockedCloses), firstCloses + 1, 'a repeated hide did not retry the close exactly once')
   await phone.evaluate(() => document.removeEventListener('click', window.__statsBlockClose, true))
   await phone.keyboard.press('Enter')
   await finishPopupHide(phone, contextTrigger, contextSupplier, 'close retry released')
@@ -378,7 +381,17 @@ try {
     // The `usage` pill specifically: it is the one this fixture renders as a PlainPill whose label
     // overflows once clipped. `activity` is a different pill and does not pin here.
     const plainPill = '[data-composer-stat="usage"]'
-    const clipping = await phone.evaluate(selector => {
+    const staticReading = phone.locator(`${plainPill} > span`).first()
+    // Wait for the compact-mode commit before touching the pill: the fixture's
+    // `setStatisticsMode` returns as soon as the Host accepts the write, so the pill may not be
+    // in the document yet. Querying here first would report that race as a false "not found".
+    const rendered = await staticReading.waitFor({ state: 'attached', timeout: CLIENT_TIMEOUT_MS })
+      .then(() => true, error => {
+        if (error?.name === 'TimeoutError') return false
+        throw error
+      })
+    assert(rendered, 'the statistics pill to clip was not found')
+    await phone.evaluate(selector => {
       const style = document.createElement('style')
       // A fixed width, not a max-width: a cap only clips when the content happens to exceed it,
       // while a fixed width always makes scrollWidth exceed clientWidth.
@@ -387,17 +400,9 @@ try {
         + `${selector} > span > span, ${selector} > button > span`
         + ' {width:4px!important;max-width:4px!important;overflow:hidden!important;white-space:nowrap!important}'
       document.head.append(style)
-      return document.querySelector(`${selector} > span`) !== null
     }, plainPill)
-    assert(clipping === true, 'the statistics pill to clip was not found')
-    const staticReading = phone.locator(`${plainPill} > span`).first()
-    await staticReading.waitFor({ state: 'attached', timeout: CLIENT_TIMEOUT_MS })
-    // `onlyWhenClipped` decides from the geometry at click time, so prove the overflow exists then
-    // rather than assuming the stylesheet was enough. This separates "not clipped" from "clipped but
-    // did not pin", which the pinning message alone cannot distinguish.
-    const clipped = await staticReading.evaluate(node => [node, ...node.querySelectorAll('*')]
-      .some(element => element instanceof HTMLElement && element.scrollWidth > element.clientWidth))
-    assert(clipped, 'the statistics pill was not clipped, so onlyWhenClipped cannot open its Tooltip')
+    // Measure before asserting: a dock left at `display:none` by a stale marker reports zero for
+    // every width, and that reading is only useful if it was collected before the failing assert.
     const geometry = await staticReading.evaluate(node => {
       const box = node.getBoundingClientRect()
       const dock = node.closest('[data-composer-dock],[class*="_dock"]')
@@ -408,7 +413,13 @@ try {
         marker: document.documentElement.getAttribute('data-dsh-mobile-stats-collapsed'),
       }
     })
-    console.log(`statistics pill before click: ${JSON.stringify(geometry)}`)
+    // `onlyWhenClipped` decides from the geometry at click time, so prove the overflow exists then
+    // rather than assuming the stylesheet was enough. This separates "not clipped" from "clipped but
+    // did not pin", which the pinning message alone cannot distinguish.
+    const clipped = await staticReading.evaluate(node => [node, ...node.querySelectorAll('*')]
+      .some(element => element instanceof HTMLElement && element.scrollWidth > element.clientWidth))
+    assert(clipped, `the statistics pill was not clipped, so onlyWhenClipped cannot open its Tooltip; geometry: ${JSON.stringify(geometry)}`)
+    if (debugDiagnostics) console.log(`statistics pill before click: ${JSON.stringify(geometry)}`)
     await staticReading.click()
     // Pinning is newer DSH behaviour: older runtimes still expose the reading
     // and the configuration form but never create a pinned portal. Probe for
@@ -463,7 +474,9 @@ try {
       console.log('This DSH runtime does not pin statistics Tooltips; pinned-portal coverage is skipped and dialog portal coverage still runs.')
     }
   } else {
-    console.log('Static statistics Tooltip is absent in this DSH runtime; dialog portal coverage still runs.')
+    // `setStatisticsMode` now reports a rejected write as well as a missing form, so this branch
+    // covers both: without the mode's own statistics the pinning probe cannot run either way.
+    console.log('The native compact statistics mode is unavailable in this DSH runtime (no form, or the write was rejected); dialog portal coverage still runs.')
   }
   await contextTrigger.click()
   assert.equal(await contextTrigger.getAttribute('aria-expanded'), 'true', 'page A context panel did not open')

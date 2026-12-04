@@ -502,6 +502,31 @@ describe('dedicated Mobile statistics visibility preference', () => {
     dispose()
   })
 
+  it('releases the watch without hiding when the panel never closes', () => {
+    vi.useFakeTimers()
+    try {
+      stored.set(MOBILE_STATS_STORAGE_KEY, 'true')
+      const surface = fakeSurface({ autoClose: false })
+      const { dock } = fakeDock({ statistics: [surface] })
+      const page = fakePage(dock, { dialogs: [surface.panel] })
+      const dispose = installMobileStatsDisclosure(page)
+      const observer = FakeMutationObserver.instances.at(-1)
+      // The close was requested and the panel is still mounted, so the dock stays visible.
+      expect(surface.click).toHaveBeenCalled()
+      expect(page.root.getAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE)).toBe('false')
+      expect(observer?.disconnected).toBe(false)
+
+      vi.advanceTimersByTime(10_000)
+      // The bound releases the observation instead of completing the hide: hiding the dock while its
+      // panel is still open would leave the portal anchored to a display:none element.
+      expect(observer?.disconnected).toBe(true)
+      expect(page.root.getAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE)).toBe('false')
+      dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('disconnects pending observers on cancellation, resize and disposal and ignores late callbacks', () => {
     for (const cancellation of ['preference', 'resize', 'dispose'] as const) {
       stored.set(MOBILE_STATS_STORAGE_KEY, 'true')
