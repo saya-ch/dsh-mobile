@@ -375,7 +375,9 @@ try {
     // are clipped because a PlainPill's Tooltip wraps a span and a DialogPill's wraps a button.
     // The rule is scoped by attributes the renderer writes; a marker set here would be replaced on
     // React's next commit, after which the locator below would match nothing.
-    const plainPill = '[data-composer-stat]:not([data-composer-stat="extension"])'
+    // The `usage` pill specifically: it is the one this fixture renders as a PlainPill whose label
+    // overflows once clipped. `activity` is a different pill and does not pin here.
+    const plainPill = '[data-composer-stat="usage"]'
     const clipping = await phone.evaluate(selector => {
       const style = document.createElement('style')
       style.textContent = `${selector} > span, ${selector} > button`
@@ -393,7 +395,7 @@ try {
     // and the configuration form but never create a pinned portal. Probe for
     // the witnessed capability instead of assuming it from the form alone.
     const pinsTooltip = await phone.waitForFunction(
-      () => document.querySelector('[data-composer-stat]:not([data-composer-stat="extension"]) [aria-describedby]') !== null,
+      () => document.querySelector('[data-composer-stat="usage"] [aria-describedby]') !== null,
       undefined, { polling: 100, timeout: 5000 },
     ).then(() => true, error => {
       if (error?.name === 'TimeoutError') return false
@@ -414,7 +416,7 @@ try {
       await toggle(peer).click()
       await phone.waitForFunction(name => document.documentElement.getAttribute(name) === 'false', attribute, { polling: 100, timeout: CLIENT_TIMEOUT_MS })
       await staticReading.click()
-      await phone.waitForFunction(() => document.querySelector('[data-composer-stat]:not([data-composer-stat="extension"]) [aria-describedby]') !== null)
+      await phone.waitForFunction(() => document.querySelector('[data-composer-stat="usage"] [aria-describedby]') !== null)
       assert.equal(await staticReading.getAttribute('aria-describedby'), pinnedId, 'the original static Tooltip could not reopen')
       await staticReading.click()
       await phone.evaluate(() => {
