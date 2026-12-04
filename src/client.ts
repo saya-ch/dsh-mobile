@@ -6448,7 +6448,7 @@ export function apply(ctx: ClientContext): void {
         }
         sync(readStatsToggleEnabled())
         const unsubscribe = subscribeStatsToggleEnabled(sync)
-        return () => { unsubscribe(); removeButton(); removePreference() }
+        return () => { unsubscribe(); removeButton(); removePreference(); removeInstalled() }
       })()
       const removeSettingsAction = ctx.slots.inject('settings.general.item', () => {
         const removeFontSize = ctx.slots.register({
