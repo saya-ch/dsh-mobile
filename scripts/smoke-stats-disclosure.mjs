@@ -369,23 +369,27 @@ try {
   // Compact mode does not guarantee a `usage` pill: UsagePill returns null without token usage,
   // and in compact mode also without a cache-hit percentage. Pinning is a property of the
   // Tooltip, not of one statistic, so take whichever pill this session rendered.
-  const staticReading = phone.locator('[data-composer-stat] > span').first()
   if (supportsNativeStatisticsMode) {
-    await staticReading.waitFor({ state: 'attached', timeout: CLIENT_TIMEOUT_MS })
-    // Force only this real PlainPill's text to clip; the upstream Tooltip owns
-    // both pinning and dismissal. No fabricated portal is inserted.
-    // Mark the chosen pill rather than naming `usage`, so the clipping follows whatever rendered.
+    // Force the Tooltip to open by making its anchor actually overflow: `onlyWhenClipped` opens
+    // only when the trigger, or a descendant, has scrollWidth > clientWidth. Mark the pill first
+    // so the locator below can follow whichever statistic this session rendered, and clip both
+    // element types — a PlainPill's trigger is a span, a DialogPill's is a button.
     const clipping = await phone.evaluate(() => {
-      const pill = document.querySelector('[data-composer-stat]')
-      if (pill === null) return null
+      const pill = Array.from(document.querySelectorAll('[data-composer-stat]'))
+        .find(candidate => candidate.querySelector(':scope > span, :scope > button') !== null)
+      if (pill === undefined) return null
       pill.setAttribute('data-smoke-clip', '')
       const style = document.createElement('style')
-      style.textContent = '[data-smoke-clip] > span {max-width:32px!important;overflow:hidden!important}'
-        + '[data-smoke-clip] > span > span {max-width:4px!important;overflow:hidden!important;white-space:nowrap!important}'
+      style.textContent = '[data-smoke-clip] > span, [data-smoke-clip] > button'
+        + ' {max-width:32px!important;overflow:hidden!important}'
+        + '[data-smoke-clip] > span > span, [data-smoke-clip] > button > span'
+        + ' {max-width:4px!important;overflow:hidden!important;white-space:nowrap!important}'
       document.head.append(style)
       return true
     })
     assert(clipping === true, 'the statistics pill to clip was not found')
+    const staticReading = phone.locator('[data-smoke-clip] > :is(span, button)').first()
+    await staticReading.waitFor({ state: 'attached', timeout: CLIENT_TIMEOUT_MS })
     await staticReading.click()
     // Pinning is newer DSH behaviour: older runtimes still expose the reading
     // and the configuration form but never create a pinned portal. Probe for
