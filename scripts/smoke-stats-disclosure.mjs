@@ -62,7 +62,7 @@ export function apply(ctx){ctx.effect(()=>ctx.webServer.register({kind:'exact',p
  session.append('user/message',createUserMessage({content:[{type:'text',text:'Owned statistics fixture sample'}],source:{kind:'user'}}),{surfaceOp:'append'});
  session.append('step/start',{turn:1,step:1});
  session.append('request/context',{provider:'deepseek',model:'stats-fixture-model',contextWindow:128000});
- session.append('assistant/message',{turn:1,step:1,message:createAssistantMessage({content:[{type:'text',text:'Owned statistics fixture response'}],source:{provider:'deepseek',model:'stats-fixture-model'}}),stream:[],usage:{uncachedInputTokens:32000,outputTokens:100,cacheReadTokens:1000,cacheWriteTokens:0}},{surfaceOp:'append'});
+ session.append('assistant/message',{turn:1,step:1,message:createAssistantMessage({content:[{type:'text',text:'Owned statistics fixture response'}],source:{provider:'deepseek',model:'stats-fixture-model'}}),stream:[],usage:{inputTokens:32000,outputTokens:100,cacheReadTokens:1000}},{surfaceOp:'append'});
  session.append('step/end',{turn:1,step:1});session.append('turn/end',{turn:1,reason:{kind:'completed'}});
  await ctx.sessions.flush(session);
  response.writeHead(200,{'Content-Type':'application/json'});response.end(JSON.stringify({ok:true}));
