@@ -1260,6 +1260,7 @@ it('renders Chrome preparation, permission guidance and Repair separately from E
     [{ state: 'repair', canDisable: true }, ['Repair', 'Disable']],
     [{ state: 'repair', canDisable: true, error: 'push.error.subscriptionConflict' }, ['Disable']],
     [{ state: 'denied', canDisable: true }, ['Disable']],
+    [{ state: 'failed', canDisable: false }, ['Refresh settings']],
   ] as const
   for (const [current, expected] of cases) {
     const prepare = vi.fn(async () => undefined)
@@ -1274,4 +1275,124 @@ it('renders Chrome preparation, permission guidance and Repair separately from E
     expect(prepare).toHaveBeenCalledTimes(current.state === 'prepare' ? 1 : 0)
     expect(enableFromGesture).toHaveBeenCalledTimes(expected.includes('Enable' as never) || expected.includes('Repair' as never) ? 1 : 0)
   }
+})
+
+/** Worker-channel settings rendered from a real controller, so the snapshot is the one the controller publishes. */
+describe('worker category switches during a pending write', () => {
+  type Node = { type: unknown; key?: string | null; props?: Record<string, unknown> }
+  const visit = (value: unknown): Node[] => {
+    if (Array.isArray(value)) return value.flatMap(visit)
+    if (typeof value !== 'object' || value === null || !('type' in value)) return []
+    const element = value as Node
+    return [element, ...visit(element.props?.children)]
+  }
+  const render = (controller: ReturnType<typeof createMobilePushController>) => {
+    const nodes = visit(MobilePushSettings({ controller, locale: 'en', switchComponent: publicSwitchProbe }))
+    return {
+      container: nodes.find(node => node.props?.className === 'dsh-mobile-push-categories'),
+      labels: nodes.filter(node => node.type === 'label' && node.props?.className === 'dsh-mobile-push-category'),
+      switches: nodes.filter(node => node.type === publicSwitchProbe),
+    }
+  }
+  function enabledDevice() {
+    const device = workerEnvironment('AQID')
+    const local = device.makeSubscription()
+    device.setLocal(local)
+    const { endpoint, keys: { p256dh, auth } } = local.toJSON()
+    const subscriptionFingerprint = createHash('sha256').update(JSON.stringify([endpoint, p256dh, auth])).digest('hex')
+    return { device, enabled: { ...config, installationId: workerId, status: 'enabled' as const, subscriptionFingerprint } }
+  }
+
+  it('keeps the category container, labels and switches mounted while a preference write is pending', async () => {
+    const { device, enabled } = enabledDevice()
+    const saved = { ...preferences, plan: false }
+    const write = deferred<void>()
+    const getConfig = vi.fn().mockResolvedValueOnce(enabled).mockResolvedValue({ ...enabled, preferences: saved })
+    const updatePreferences = vi.fn(() => write.promise)
+    const { controller } = setup({ ...device.environment, pushManager: undefined }, { getConfig, updatePreferences })
+    controller.start()
+    await state(controller, 'enabled')
+    const before = render(controller)
+    expect(before.switches).toHaveLength(6)
+    expect(before.labels.map(label => label.key)).toEqual(['question', 'plan', 'approval', 'response', 'goal', 'failure'])
+
+    const first = (before.switches[1]?.props?.onChange as (next: boolean) => void)
+    first(false)
+    expect(controller.getSnapshot().state).toBe('pending')
+    // The DOM-less fixture rebuilds React elements on every render, so element identity cannot
+    // be compared and focus cannot be asserted; stable keys plus presence is what React reconciles on.
+    const during = render(controller)
+    expect(during.container).toBeDefined()
+    expect(during.labels.map(label => label.key)).toEqual(before.labels.map(label => label.key))
+    expect(during.switches).toHaveLength(6)
+    expect(during.switches.map(node => node.props?.checked)).toEqual([true, false, true, true, true, true])
+
+    // The busy guard still rejects a second toggle while the write is pending.
+    ;(during.switches[2]?.props?.onChange as (next: boolean) => void)(false)
+    await flush()
+    expect(updatePreferences).toHaveBeenCalledTimes(1)
+
+    write.resolve()
+    await state(controller, 'enabled')
+    const after = render(controller)
+    expect(after.switches).toHaveLength(6)
+    expect(after.switches.map(node => node.props?.checked)).toEqual([true, false, true, true, true, true])
+    expect(controller.getSnapshot()).toMatchObject({ state: 'enabled', preferences: saved })
+    controller.stop()
+  })
+
+  it('withdraws the category switches while Prepare, Enable or Disable is pending', async () => {
+    // Prepare
+    {
+      const device = workerEnvironment('AQID')
+      const preparing = deferred<typeof device.manager>()
+      const lookup = vi.fn(async () => undefined)
+      const prepare = vi.fn(() => preparing.promise)
+      const { controller } = setup({ ...device.environment, pushManager: undefined, worker: { lookup, prepare } as never },
+        { getConfig: vi.fn(async () => ({ ...config, installationId: workerId })) })
+      controller.start()
+      await state(controller, 'prepare')
+      void controller.prepare()
+      expect(controller.getSnapshot().state).toBe('preparing')
+      expect(controller.getSnapshot().preferences).toBeDefined()
+      expect(render(controller).container).toBeUndefined()
+      preparing.resolve(device.manager)
+      await flush()
+      controller.stop()
+    }
+    // Enable
+    {
+      const device = workerEnvironment('AQID')
+      const subscribing = deferred<ReturnType<typeof device.makeSubscription>>()
+      device.manager.subscribe.mockImplementation(() => subscribing.promise)
+      const { controller } = setup({ ...device.environment, pushManager: undefined },
+        { getConfig: vi.fn(async () => ({ ...config, installationId: workerId })) })
+      controller.start()
+      await state(controller, 'ready')
+      const enabling = controller.enableFromGesture()
+      expect(controller.getSnapshot().state).toBe('pending')
+      expect(controller.getSnapshot().preferences).toBeDefined()
+      expect(render(controller).container).toBeUndefined()
+      subscribing.resolve(device.makeSubscription())
+      await enabling
+      controller.stop()
+    }
+    // Disable
+    {
+      const { device, enabled } = enabledDevice()
+      const disabling = deferred<void>()
+      const { controller } = setup({ ...device.environment, pushManager: undefined },
+        { getConfig: vi.fn(async () => enabled), disable: vi.fn(() => disabling.promise) })
+      controller.start()
+      await state(controller, 'enabled')
+      expect(render(controller).container).toBeDefined()
+      const disable = controller.disable()
+      expect(controller.getSnapshot().state).toBe('pending')
+      expect(controller.getSnapshot().preferences).toBeDefined()
+      expect(render(controller).container).toBeUndefined()
+      disabling.resolve()
+      await disable
+      controller.stop()
+    }
+  })
 })

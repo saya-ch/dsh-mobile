@@ -6,6 +6,8 @@ export type MobilePushState = 'unsupported' | 'install' | 'denied' | 'prepare' |
 export interface MobilePushSnapshot {
   readonly state: MobilePushState; readonly error?: string; readonly preferences?: PushPreferences; readonly testInFlight?: boolean
   readonly channel?: 'page' | 'worker'; readonly canDisable?: boolean
+  /** Worker channel only: set solely while a category preference write is pending, so its switches stay mounted. */
+  readonly preferencesPending?: boolean
 }
 export interface MobilePushController {
   start(): void
@@ -126,9 +128,10 @@ function createWorkerPushController(api: MobilePushApiAdapter, environment: Mobi
 
   const current = (token: number): boolean => active && revision === token
   const canDisable = (): boolean => config !== undefined && config.status !== 'disabled'
-  const publish = (state: MobilePushState, error?: string, preferences = config?.preferences): void => {
+  const publish = (state: MobilePushState, error?: string, preferences = config?.preferences, preferencesPending = false): void => {
     snapshot = Object.freeze({ state, channel: 'worker', canDisable: canDisable(), testInFlight: test !== undefined,
-      ...(error === undefined ? {} : { error }), ...(preferences === undefined ? {} : { preferences }) })
+      ...(error === undefined ? {} : { error }), ...(preferences === undefined ? {} : { preferences }),
+      ...(preferencesPending ? { preferencesPending } : {}) })
     for (const listener of listeners) listener()
   }
 
@@ -181,7 +184,7 @@ function createWorkerPushController(api: MobilePushApiAdapter, environment: Mobi
   const begin = (state: 'pending' | 'preparing', preferences?: PushPreferences): number => {
     const token = ++revision
     busy = true
-    publish(state, undefined, preferences)
+    publish(state, undefined, preferences, preferences !== undefined)
     return token
   }
   const finish = (token: number): void => { if (current(token)) busy = false }

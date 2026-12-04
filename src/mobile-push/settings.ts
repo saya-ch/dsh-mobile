@@ -159,7 +159,7 @@ export function MobilePushSettings({ controller, locale, switchComponent }: Mobi
       createElement('div', { className: 'dsh-mobile-settings_title' }, copy.title),
       createElement('div', { className: 'dsh-mobile-settings_desc', 'aria-live': 'polite' }, message(snapshot, copy)),
       createElement('div', { className: 'dsh-mobile-settings_desc' }, worker && permission === 'granted' ? copy.workerGranted : copy.permission[permission]),
-      prefs && Switch !== undefined && (!worker || snapshot.state === 'enabled') ? createElement('div', { className: 'dsh-mobile-push-categories' }, ...KEYS.map((key, index) => {
+      prefs && Switch !== undefined && (!worker || snapshot.state === 'enabled' || snapshot.preferencesPending === true) ? createElement('div', { className: 'dsh-mobile-push-categories' }, ...KEYS.map((key, index) => {
         const name = copy.categories[index]
         if (name === undefined) return null
         return createElement('label', { key, className: 'dsh-mobile-push-category' },
