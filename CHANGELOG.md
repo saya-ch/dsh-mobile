@@ -2,6 +2,47 @@
 
 Notable changes are recorded here. GitHub Releases provide the downloadable packages and generated commit notes.
 
+## Unreleased
+
+### Plugin
+
+- **The statistics controls close the panel they opened.** Tapping hide while a statistics panel or
+  the context meter was open used to record the preference and then wait for a close that never came,
+  because the code asked the DOM which supplier owned the panel and DSH only writes that marker on its
+  `<style>` elements. The dock went on covering the conversation until the panel was dismissed by
+  hand. The control now closes the panel it owns; if the panel still refuses to unmount, the hide
+  completes anyway after a short bound instead of staying pending.
+- **The statistics layout no longer disappears on older DSH.** The dock rules keyed on
+  `data-composer-stat`, which 0.2.1-alpha.2 and later put on each pill — but 0.1.7-alpha.2,
+  0.1.7-rc.2 and 0.2.0-rc.2 put the plural `data-composer-stats` on the container instead. Those
+  three versions lost the dock's wrapping, the pill ellipsis and the reordering; both shapes are now
+  matched.
+- **The branch action and the model picker are found by structure.** Both were matched by their
+  localized label, so they only worked in Chinese and English while the other six supported
+  languages silently lost the branch toast and the composer's model trigger. They are now anchored on
+  the upstream icon, with the label kept as a fallback for the versions that render no icon marker.
+  Reported by @NekogamiJam in
+  [#496](https://github.com/saya-ch/dsh-mobile/issues/496).
+- **The session header shows more than one tab on a narrow screen.** The tab row was forced to
+  `max-content` with its width budget taken from its own content, so the row and the tab count
+  shrank each other down to a single visible tab at 360–430px. The row now takes the width upstream
+  gives it, and two tabs fit at those widths. Reported by @NekogamiJam in
+  [#497](https://github.com/saya-ch/dsh-mobile/issues/497).
+- **cpolar's request inspector stays on loopback.** It was started with `-inspect-addr=false`, which
+  does not disable the inspector: cpolar fails to parse `false` as an address and falls back to a
+  wildcard bind on a child process, exposing a viewer of every tunnelled request — headers and bodies
+  included — to the local network with no authentication. It is now bound to `127.0.0.1:0`, which
+  measurements confirm reaches loopback only.
+- **A failed Windows cpolar extraction now says which step failed.** The three file-system operations
+  in that stage all reported `cpolar_extract_file_failed` with a bare `ENOENT`, so the report could
+  not distinguish an absent directory from an unwritten member or a failed promotion. Each names its
+  own code, and a permission or descriptor failure keeps its original errno instead of being
+  reported as a missing path.
+- **A browser without web push explains itself.** The settings row used to disappear entirely when
+  the browser had no push capability, which read as a missing feature; it now renders a read-only
+  row saying so. Reported by @Byechun in
+  [#498](https://github.com/saya-ch/dsh-mobile/issues/498).
+
 ## 0.9.9 - 2026-12-04
 
 ### Plugin

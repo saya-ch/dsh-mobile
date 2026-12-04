@@ -14,6 +14,14 @@ Thanks [@LzBsA](https://github.com/LzBsA) for the statistics-dock control in [#4
 
 Thanks [@NekogamiJam](https://github.com/NekogamiJam) for the two scoping defects in [#495](https://github.com/saya-ch/dsh-mobile/issues/495) — session-header rules matching the plugin manager's tab pills by class-name substring, and the plan-approval card spanning its first button across the row. The report named the source locations and reproduced both reliably; both are fixed.
 
+感谢 [@NekogamiJam](https://github.com/NekogamiJam) 在 [#497](https://github.com/saya-ch/dsh-mobile/issues/497) 指出窄屏下会话顶栏只显示一个标签。报告附了可复现的几何数据，帮助区分了插件自身造成的行宽循环与上游的标签预算。
+
+Thanks [@NekogamiJam](https://github.com/NekogamiJam) for [#497](https://github.com/saya-ch/dsh-mobile/issues/497), showing the session header collapsing to a single tab on a narrow screen. The report carried reproducible geometry, which separated the row-width cycle this plugin caused from upstream's own tab budget.
+
+感谢 [@Byechun](https://github.com/Byechun) 在 [#498](https://github.com/saya-ch/dsh-mobile/issues/498) 报告 Android Chrome 上网页推送设置整行消失，并说明 Chromium 需要经由 Service Worker 的订阅通道。设置页已改为在该情况下渲染只读说明行而不是隐藏入口。
+
+Thanks [@Byechun](https://github.com/Byechun) for reporting in [#498](https://github.com/saya-ch/dsh-mobile/issues/498) that the web-push settings row vanished entirely on Android Chrome, and for pointing out that Chromium needs the Service-Worker subscription path. The row now renders a read-only explanation instead of disappearing.
+
 ## 0.9.6 贡献 / Contributions in 0.9.6
 
 感谢 [@chintoleung](https://github.com/chintoleung) 在 [#476](https://github.com/saya-ch/dsh-mobile/pull/476) 让网关、FRP 与 Funnel 的测试夹具在 macOS 上也成立——不再依赖从回环地址发广播、绑定 `127.0.0.2`，或临时目录的两种写法，断言强度没有降低。
