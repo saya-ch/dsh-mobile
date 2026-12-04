@@ -998,6 +998,59 @@ it('reads back lost enrollment without replay or compensation while the page rem
   } finally { controller.stop(); await service.close() }
 })
 
+it.each([
+  { outcome: 'committed', committed: true, recoveredStates: ['enabled'] },
+  { outcome: 'did not commit', committed: false, recoveredStates: ['ready', 'disabled'] },
+])('recovers a lost Enable reply with an unreadable config when the Host $outcome', async ({ committed, recoveredStates }) => {
+  const keys = registryKeys()
+  const service = new PushRegistry(new MemoryPushStore(), () => keys)
+  await service.initialize()
+  const device = workerEnvironment(keys.publicKey)
+  const subscription = device.makeSubscription()
+  device.manager.subscribe.mockImplementation(async () => { device.setLocal(subscription); return subscription })
+  const calls: Array<{ installationId: string; ifGeneration?: number }> = []
+  const enroll = vi.fn(async (value: PushEnrollment) => {
+    if (committed) await service.upsert(workerOwner, value)
+    throw Error('acknowledgement lost')
+  })
+  const api = registryApi(service, workerOwner, calls, enroll)
+  let configReadable = true
+  const getConfig = vi.fn(async (installationId: string) => {
+    if (!configReadable) throw Error('read unavailable')
+    return api.getConfig(installationId)
+  })
+  const controller = createMobilePushController({ ...api, getConfig }, device.environment)
+  try {
+    controller.start()
+    const before = await state(controller, 'ready')
+    expect(before.canDisable).toBe(false)
+    expect(before.error).toBeUndefined()
+
+    configReadable = false
+    await controller.enableFromGesture()
+    expect(getConfig).toHaveBeenCalledTimes(2)
+    expect(controller.getSnapshot()).toMatchObject({ state: 'failed', canDisable: false, error: 'push.error.generic' })
+    expect(calls).toEqual([])
+    expect(enroll).toHaveBeenCalledTimes(1)
+    expect(subscription.unsubscribe).not.toHaveBeenCalled()
+
+    configReadable = true
+    controller.refresh()
+    await vi.waitFor(() => expect(recoveredStates).toContain(controller.getSnapshot().state))
+    const recovered = controller.getSnapshot()
+    expect(recovered.canDisable).toBe(committed)
+    expect(recovered.error).toBeUndefined()
+    expect(calls).toEqual([])
+    if (committed) {
+      await controller.disable()
+      expect(calls).toEqual([{ installationId: workerId }])
+      expect((await service.config(workerOwner, workerId)).status).toBe('disabled')
+    }
+    expect(enroll).toHaveBeenCalledTimes(1)
+    expect(subscription.unsubscribe).not.toHaveBeenCalled()
+  } finally { controller.stop(); await service.close() }
+})
+
 it('keeps acknowledged consent disableable even if the config readback is unavailable', async () => {
   const device = workerEnvironment('AQID')
   const acknowledgement = enrollment(9)
