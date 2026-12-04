@@ -3,10 +3,12 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { restrictPrivateFile } from '../private-file.js'
 import { canonicalPushEndpoint } from './endpoint.js'
-import { isPushLocale } from './contracts.js'
-import type { PushSnapshot } from './contracts.js'
+import { isPushLocale, MAX_REGISTRATIONS_PER_DEVICE, MAX_REGISTRATIONS_PER_SCOPE } from './contracts.js'
+import type { PushRetiredSubscription, PushSnapshot } from './contracts.js'
 
 const MAX_STATE_BYTES = 4 * 1024 * 1024
+/** The sidecar holds ids, one fingerprint and a time per record; its 256-per-scope cap stays far below this. */
+const MAX_RETIRED_BYTES = 1024 * 1024
 const emptySnapshot = (): PushSnapshot => ({ version: 1, ownerGenerations: [], registrations: [], pending: [], receipts: [], references: [] })
 async function ensurePrivateDirectory(directory: string): Promise<void> {
   const absolute = resolve(directory)
@@ -77,55 +79,105 @@ export function parsePushSnapshot(value: unknown): PushSnapshot {
   return structuredClone(value) as unknown as PushSnapshot
 }
 
+const RETIRED_FIELDS = ['scopeId', 'deviceId', 'origin', 'installationId', 'fingerprint', 'retiredAt'] as const
+function retiredRecord(value: unknown): value is PushRetiredSubscription {
+  if (!recipient(value) || !object(value) || !only(value, RETIRED_FIELDS)) return false
+  const { scopeId, deviceId, origin, installationId } = value as OwnerFields & { readonly installationId: string }
+  return [scopeId, deviceId, origin, installationId].every(field => field.length <= 4096)
+    && typeof value.fingerprint === 'string' && /^[0-9a-f]{64}$/u.test(value.fingerprint)
+    && typeof value.retiredAt === 'number' && Number.isFinite(value.retiredAt) && value.retiredAt >= 0
+}
+/** Structural validation of the sidecar, under the snapshot's own per-device and per-scope limits. */
+export function parsePushRetired(value: unknown): PushRetiredSubscription[] {
+  const rows = list(value) ? value.filter(retiredRecord) : []
+  if (!list(value) || rows.length !== value.length) throw new Error('push retired state contains invalid records')
+  const keys = rows.map(row => JSON.stringify([row.scopeId, row.deviceId, row.origin, row.installationId]))
+  if (new Set(keys).size !== keys.length) throw new Error('push retired state contains duplicate ownership')
+  if (!scopedCounts(rows, row => (row as PushRetiredSubscription).scopeId, MAX_REGISTRATIONS_PER_SCOPE)) throw new Error('push retired state exceeds a storage limit')
+  for (const row of rows) {
+    if (rows.filter(other => other.scopeId === row.scopeId && other.deviceId === row.deviceId).length > MAX_REGISTRATIONS_PER_DEVICE) throw new Error('push retired state exceeds the per-device record limit')
+  }
+  return structuredClone(rows)
+}
+
+/**
+ * The one read path of either private file. A missing parent or file reads as absent; anything
+ * else must be this account's own real directory and a regular file, restricted on the way in.
+ */
+async function readPrivateJson(file: string, subject: string, maximumLabel: string, maximumBytes: number): Promise<string | undefined> {
+  let parent: Awaited<ReturnType<typeof lstat>>
+  try { parent = await lstat(dirname(file)) }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error }
+  if (!parent.isDirectory() || parent.isSymbolicLink()) throw new Error(`${subject} parent must be a managed non-symlink directory`)
+  if (process.platform !== 'win32' && (parent.mode & 0o077) !== 0) throw new Error(`${subject} parent permissions must be owner-only`)
+  let info: Awaited<ReturnType<typeof lstat>>
+  try { info = await lstat(file) }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error }
+  if (!info.isFile() || info.isSymbolicLink() || info.size > maximumBytes) throw new Error(`${subject} must be a regular file no larger than ${maximumLabel}`)
+  await restrictPrivateFile(file)
+  return readFile(file, 'utf8')
+}
+
+/** The one write path of either private file: validate is the caller's; this atomically replaces the target. */
+async function writePrivateJson(file: string, serialized: string, subject: string, maximumLabel: string, maximumBytes: number): Promise<void> {
+  if (Buffer.byteLength(serialized) > maximumBytes) throw new Error(`${subject} exceeds ${maximumLabel}`)
+  const directory = dirname(file)
+  await ensurePrivateDirectory(directory)
+  try {
+    const current = await lstat(file)
+    if (!current.isFile() || current.isSymbolicLink()) throw new Error(`${subject} target must remain a regular file`)
+  } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+  const temporary = join(directory, `.${basename(file)}.${randomBytes(12).toString('hex')}.tmp`)
+  try {
+    await writeFile(temporary, '', { encoding: 'utf8', flag: 'wx', mode: 0o600 })
+    await restrictPrivateFile(temporary)
+    await writeFile(temporary, serialized, { encoding: 'utf8', flag: 'r+' })
+    await rename(temporary, file)
+  } catch (error) {
+    try { await rm(temporary, { force: true }) } catch (cleanupError) { throw new AggregateError([error, cleanupError], `${subject} write and cleanup both failed`) }
+    throw error
+  }
+}
+
 export class JsonPushStore {
-  constructor(private readonly file: string) {}
+  /** `retiredFile` is the sidecar beside the snapshot; a store built without one has no durable retired records. */
+  constructor(private readonly file: string, private readonly retiredFile?: string) {}
   async load(): Promise<PushSnapshot> {
-    try {
-      const parent = await lstat(dirname(this.file))
-      if (!parent.isDirectory() || parent.isSymbolicLink()) throw new Error('push state parent must be a managed non-symlink directory')
-      if (process.platform !== 'win32' && (parent.mode & 0o077) !== 0) throw new Error('push state parent permissions must be owner-only')
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return emptySnapshot()
-      throw error
-    }
-    let info
-    try { info = await lstat(this.file) } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return emptySnapshot()
-      throw error
-    }
-    if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_STATE_BYTES) throw new Error('push state must be a regular file no larger than 4 MiB')
-    await restrictPrivateFile(this.file)
+    const raw = await readPrivateJson(this.file, 'push state', '4 MiB', MAX_STATE_BYTES)
+    if (raw === undefined) return emptySnapshot()
     let parsed: unknown
-    try { parsed = JSON.parse(await readFile(this.file, 'utf8')) as unknown } catch (error) { throw new Error('push state is not valid JSON', { cause: error }) }
+    try { parsed = JSON.parse(raw) as unknown } catch (error) { throw new Error('push state is not valid JSON', { cause: error }) }
     return parsePushSnapshot(parsed)
   }
   async save(snapshot: PushSnapshot): Promise<void> {
     const safe = parsePushSnapshot(snapshot)
-    const serialized = `${JSON.stringify(safe)}\n`
-    if (Buffer.byteLength(serialized) > MAX_STATE_BYTES) throw new Error('push state exceeds 4 MiB')
-    const directory = dirname(this.file)
-    await ensurePrivateDirectory(directory)
-    try {
-      const current = await lstat(this.file)
-      if (!current.isFile() || current.isSymbolicLink()) throw new Error('push state target must remain a regular file')
-    } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
-    const temporary = join(directory, `.${basename(this.file)}.${randomBytes(12).toString('hex')}.tmp`)
-    try {
-      await writeFile(temporary, '', { encoding: 'utf8', flag: 'wx', mode: 0o600 })
-      await restrictPrivateFile(temporary)
-      await writeFile(temporary, serialized, { encoding: 'utf8', flag: 'r+' })
-      await rename(temporary, this.file)
-    } catch (error) {
-      try { await rm(temporary, { force: true }) } catch (cleanupError) { throw new AggregateError([error, cleanupError], 'push state write and cleanup both failed') }
-      throw error
-    }
+    await writePrivateJson(this.file, `${JSON.stringify(safe)}\n`, 'push state', '4 MiB', MAX_STATE_BYTES)
+  }
+  /** Retired Chrome subscriptions live beside the snapshot, so the version-1 file keeps its exact shape. */
+  async loadRetired(): Promise<readonly PushRetiredSubscription[]> {
+    if (this.retiredFile === undefined) return []
+    const raw = await readPrivateJson(this.retiredFile, 'push retired state', '1 MiB', MAX_RETIRED_BYTES)
+    if (raw === undefined) return []
+    let parsed: unknown
+    try { parsed = JSON.parse(raw) as unknown } catch (error) { throw new Error('push retired state is not valid JSON', { cause: error }) }
+    return parsePushRetired(parsed)
+  }
+  /** An empty set removes the file, so a Host without a pending retirement has no sidecar at all. */
+  async saveRetired(rows: readonly PushRetiredSubscription[]): Promise<void> {
+    if (this.retiredFile === undefined) return
+    const safe = parsePushRetired(rows)
+    if (safe.length === 0) { await rm(this.retiredFile, { force: true }); return }
+    await writePrivateJson(this.retiredFile, `${JSON.stringify(safe)}\n`, 'push retired state', '1 MiB', MAX_RETIRED_BYTES)
   }
 }
 
 export class MemoryPushStore {
   private snapshot: PushSnapshot
+  private retired: readonly PushRetiredSubscription[] = []
   constructor(initial: PushSnapshot = emptySnapshot()) { this.snapshot = parsePushSnapshot(initial) }
   async load(): Promise<PushSnapshot> { return structuredClone(this.snapshot) }
   async save(snapshot: PushSnapshot): Promise<void> { this.snapshot = parsePushSnapshot(snapshot) }
+  async loadRetired(): Promise<readonly PushRetiredSubscription[]> { return structuredClone(this.retired) }
+  async saveRetired(rows: readonly PushRetiredSubscription[]): Promise<void> { this.retired = parsePushRetired(rows) }
   inspect(): PushSnapshot { return structuredClone(this.snapshot) }
 }

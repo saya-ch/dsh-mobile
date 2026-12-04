@@ -7,7 +7,7 @@ import { execFileText } from '../src/exec-file.js'
 import { JsonPushStore, MemoryPushStore, parsePushSnapshot } from '../src/mobile-push/store.js'
 import { PushRegistry } from '../src/mobile-push/registry.js'
 import { createVapidKeys } from '../src/mobile-push/sender.js'
-import type { PushSnapshot } from '../src/mobile-push/contracts.js'
+import type { PushRetiredSubscription, PushSnapshot } from '../src/mobile-push/contracts.js'
 
 const roots: string[] = []
 afterEach(async () => { vi.restoreAllMocks(); for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }) })
@@ -178,5 +178,125 @@ describe('private push snapshot stores', () => {
     await store.save(empty)
     await expect(store.save({ ...empty, version: 9 } as unknown as PushSnapshot)).rejects.toThrow()
     expect(await store.load()).toEqual(empty)
+  })
+})
+
+const subscriptionKeys = { p256dh: 'BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU', auth: 'AAAAAAAAAAAAAAAAAAAAAA' }
+const retiredRow = (overrides: Partial<PushRetiredSubscription> = {}): PushRetiredSubscription => ({
+  scopeId: 'scope-a', deviceId: 'device-a', origin: 'https://mobile.example.test', installationId: 'install-fcm',
+  fingerprint: 'a'.repeat(64), retiredAt: 1_700_000_000_000, ...overrides,
+})
+/** The snapshot and its sidecar, next to each other in a private directory below a fresh root. */
+async function sidecar() {
+  const directory = join(await root(), 'mobile-push')
+  const file = join(directory, 'push-state.json')
+  const retired = join(directory, 'push-state.retired.json')
+  return { directory, file, retired, store: new JsonPushStore(file, retired) }
+}
+/** Creates a symlink when the host allows it; Windows without developer mode cannot. */
+async function symlinkTo(target: string, link: string): Promise<boolean> {
+  try { await symlink(target, link); return true }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code !== 'EPERM' && code !== 'EACCES') throw error
+    return false
+  }
+}
+
+describe('retired subscription sidecar', () => {
+  it('round-trips retired records in the sidecar across a JSON restart', async () => {
+    const { file, retired, store } = await sidecar()
+    const rows = [retiredRow(), retiredRow({ installationId: 'install-fcm-2', fingerprint: 'b'.repeat(64), retiredAt: 1_700_000_000_001 })]
+    await store.saveRetired(rows)
+    expect(await new JsonPushStore(file, retired).loadRetired()).toEqual(rows)
+    // The sidecar never stands in for the snapshot, and a store built without a sidecar path has none.
+    expect(await readdir(dirname(file))).toEqual(['push-state.retired.json'])
+    expect(await new JsonPushStore(file).loadRetired()).toEqual([])
+  })
+
+  it('leaves no sidecar until a retirement and removes it when the last record goes', async () => {
+    const { directory, store } = await sidecar()
+    const registry = new PushRegistry(store, createVapidKeys)
+    try {
+      await registry.initialize()
+      expect(await readdir(directory)).toEqual(['push-state.json'])
+      const owner = { scopeId: 'scope-a', deviceId: 'device-a', origin: 'https://mobile.example.test' }
+      const enroll = async (endpoint: string) => {
+        const config = await registry.config(owner, 'install-fcm')
+        return registry.upsert(owner, { installationId: 'install-fcm', subscription: { endpoint, keys: subscriptionKeys }, locale: 'en', preferences: config.preferences,
+          keyFingerprint: config.keyFingerprint!, ownerGeneration: config.ownerGeneration, registrationGeneration: config.registrationGeneration })
+      }
+      const first = await enroll('https://fcm.googleapis.com/wp/device:token')
+      await registry.settleRecipient({ ...owner, installationId: 'install-fcm' }, first.registration.generation, 'gone')
+      expect(await readdir(directory)).toEqual(['push-state.json', 'push-state.retired.json'])
+      expect(await store.loadRetired()).toMatchObject([{ ...owner, installationId: 'install-fcm' }])
+      await enroll('https://fcm.googleapis.com/wp/device:fresh')
+      expect(await readdir(directory)).toEqual(['push-state.json'])
+      expect(await store.loadRetired()).toEqual([])
+    } finally { await registry.close() }
+  })
+
+  it('keeps the version-1 snapshot shape: a retired root key is still rejected', () => {
+    // The record lives beside the snapshot, never inside it, so every earlier build still loads the file.
+    expect(() => parsePushSnapshot({ ...empty, retired: [retiredRow()] })).toThrow(/unsupported version/u)
+    expect(parsePushSnapshot(empty)).toEqual(empty)
+  })
+
+  it('writes the sidecar with owner-only permissions in a private directory', async () => {
+    const { directory, retired, store } = await sidecar()
+    await store.saveRetired([retiredRow()])
+    if (process.platform === 'win32') {
+      const systemRoot = process.env.SystemRoot ?? process.env.WINDIR
+      if (systemRoot === undefined || !win32.isAbsolute(systemRoot)) throw new Error('Windows fixture system directory is unavailable')
+      const { stdout } = await execFileText(win32.join(systemRoot, 'System32', 'icacls.exe'), [retired], { timeout: 10_000 })
+      expect(/\(I\)|Everyone|Authenticated Users|BUILTIN\\Users|CodexSandboxUsers/iu.test(stdout)).toBe(false)
+    } else expect((await stat(retired)).mode & 0o777).toBe(0o600)
+    expect(JSON.parse(await readFile(retired, 'utf8'))).toEqual([retiredRow()])
+    expect(await store.loadRetired()).toEqual([retiredRow()])
+
+    // A symlinked parent is refused exactly like the snapshot's.
+    const dir = await root()
+    const real = join(dir, 'real')
+    await mkdir(real)
+    if (await symlinkTo(real, join(dir, 'alias'))) {
+      const linked = new JsonPushStore(join(dir, 'alias', 'push-state.json'), join(dir, 'alias', 'push-state.retired.json'))
+      await expect(linked.saveRetired([retiredRow()])).rejects.toThrow(/symlink/u)
+    }
+
+    // A denied write leaves the previous file and no temporary file behind.
+    const before = await readdir(directory)
+    vi.spyOn(privateFiles, 'restrictPrivateFile').mockImplementation(async () => { throw new Error('owned fixture permission denial') })
+    const more = [retiredRow(), retiredRow({ installationId: 'install-fcm-2', fingerprint: 'b'.repeat(64) })]
+    await expect(store.saveRetired(more)).rejects.toThrow('owned fixture permission denial')
+    expect(await readdir(directory)).toEqual(before)
+    expect(JSON.parse(await readFile(retired, 'utf8'))).toEqual([retiredRow()])
+  })
+
+  it('treats a missing sidecar as empty and rejects malformed rows', async () => {
+    const { directory, retired, store } = await sidecar()
+    expect(await store.loadRetired()).toEqual([])
+    await mkdir(directory, { recursive: true, mode: 0o700 })
+    const malformed: ReadonlyArray<readonly [string, unknown]> = [
+      ['an unknown key', [{ ...retiredRow(), endpoint: 'https://fcm.googleapis.com/wp/device:token' }]],
+      ['a non-hex fingerprint', [retiredRow({ fingerprint: 'z'.repeat(64) })]],
+      ['a negative retiredAt', [retiredRow({ retiredAt: -1 })]],
+      ['a non-numeric retiredAt', [retiredRow({ retiredAt: 'soon' as unknown as number })]],
+      ['a duplicate key', [retiredRow(), retiredRow({ fingerprint: 'b'.repeat(64) })]],
+      ['five rows for one device', [1, 2, 3, 4, 5].map(n => retiredRow({ installationId: `install-${n}`, fingerprint: String(n).repeat(64) }))],
+      ['257 rows for one scope', Array.from({ length: 257 }, (_, n) => retiredRow({ deviceId: `device-${n}`, installationId: `install-${n}`, fingerprint: String(n % 10).repeat(64) }))],
+      ['a non-array document', { scopeId: 'scope-a' }],
+    ]
+    for (const [label, value] of malformed) {
+      await expect(store.saveRetired(value as PushRetiredSubscription[]), label).rejects.toThrow()
+      await writeFile(retired, JSON.stringify(value))
+      await expect(store.loadRetired(), label).rejects.toThrow()
+    }
+    await writeFile(retired, '{')
+    await expect(store.loadRetired(), 'invalid JSON').rejects.toThrow(/valid JSON/u)
+    await writeFile(retired, ' '.repeat(1024 * 1024 + 1))
+    await expect(store.loadRetired(), 'oversized').rejects.toThrow(/1 MiB/u)
+    // An empty leftover document is not malformed: it simply holds no records.
+    await writeFile(retired, '[]\n')
+    expect(await store.loadRetired()).toEqual([])
   })
 })

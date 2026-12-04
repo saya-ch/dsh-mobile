@@ -1,13 +1,47 @@
 import { createECDH, createHash } from 'node:crypto'
 import { canonicalPushEndpoint, pushEndpointProvider } from './endpoint.js'
 import { MAX_PENDING_PER_SCOPE, MAX_REGISTRATIONS_PER_DEVICE, MAX_REGISTRATIONS_PER_SCOPE } from './contracts.js'
-import type { PushConfig, PushEnrollment, PushEnrollmentResult, PushMutationGuard, PushOwner, PushPreferences, PushRecipientKey, PushRegistration, PushSnapshot, VapidKeys } from './contracts.js'
+import { parsePushRetired } from './store.js'
+import type { PushConfig, PushEnrollment, PushEnrollmentResult, PushMutationGuard, PushOwner, PushPreferences, PushRecipientKey, PushRegistration, PushRetiredSubscription, PushSnapshot, PushSubscriptionData, VapidKeys } from './contracts.js'
 
-export interface PushStore { load(): Promise<PushSnapshot>; save(snapshot: PushSnapshot): Promise<void> }
+export interface PushStore {
+  load(): Promise<PushSnapshot>
+  save(snapshot: PushSnapshot): Promise<void>
+  /** Optional durable home for retired Chrome subscriptions; without both methods the registry keeps the records in memory. */
+  loadRetired?(): Promise<readonly PushRetiredSubscription[]>
+  saveRetired?(rows: readonly PushRetiredSubscription[]): Promise<void>
+}
 const empty = (): PushSnapshot => ({ version: 1, ownerGenerations: [], registrations: [], pending: [], receipts: [], references: [] })
 const idOfOwner = (owner: PushOwner) => JSON.stringify([owner.scopeId, owner.deviceId, owner.origin])
 const idOfKey = (key: PushRecipientKey) => JSON.stringify([key.scopeId, key.deviceId, key.origin, key.installationId])
 const sameOwner = (a: PushOwner, b: PushOwner) => idOfOwner(a) === idOfOwner(b)
+/** sha256 hex of the JSON [canonicalEndpoint, p256dh, auth]: the one definition config(), upsert() and settleRecipient() share. */
+function subscriptionFingerprint(subscription: PushSubscriptionData): string {
+  return createHash('sha256').update(JSON.stringify([canonicalPushEndpoint(subscription.endpoint), subscription.keys.p256dh, subscription.keys.auth]), 'utf8').digest('hex')
+}
+/** The sidecar must never make push less available: each of its failures is reported and swallowed. */
+function warnRetired(code: string, text: string, error: unknown): void {
+  process.emitWarning(`${text} (${error instanceof Error ? error.name : 'Error'})`, { code })
+}
+/**
+ * One record per recipient key, at most 4 per device and 256 per scope; past a cap, the oldest
+ * retirement gives way. A caller adds one record to an already-bounded set, so one eviction
+ * restores both caps.
+ */
+function boundRetired(rows: readonly PushRetiredSubscription[]): PushRetiredSubscription[] {
+  let result = [...rows]
+  const evictOldest = (candidates: readonly PushRetiredSubscription[]): void => {
+    const oldest = candidates.reduce((a, b) => a.retiredAt <= b.retiredAt ? a : b)
+    result = result.filter(row => row !== oldest)
+  }
+  for (const row of result) {
+    const device = result.filter(other => other.scopeId === row.scopeId && other.deviceId === row.deviceId)
+    if (device.length > MAX_REGISTRATIONS_PER_DEVICE) { evictOldest(device); break }
+    const scope = result.filter(other => other.scopeId === row.scopeId)
+    if (scope.length > MAX_REGISTRATIONS_PER_SCOPE) { evictOldest(scope); break }
+  }
+  return result
+}
 export function vapidFingerprint(keys: VapidKeys): string {
   const rawPublic = Buffer.from(keys.publicKey, 'base64url')
   if (rawPublic.length !== 65 || rawPublic[0] !== 4 || rawPublic.toString('base64url') !== keys.publicKey) throw new Error('invalid uncompressed VAPID public key')
@@ -28,6 +62,8 @@ function boundedText(value: unknown, label: string): asserts value is string {
 /** Serializes and durably commits all push ownership and consent mutations. */
 export class PushRegistry {
   private state: PushSnapshot = empty()
+  /** Chrome subscriptions the provider retired; kept beside the snapshot, never inside it. */
+  private retired: readonly PushRetiredSubscription[] = []
   private initialized = false
   private closed = false
   private queue: Promise<unknown> = Promise.resolve()
@@ -78,8 +114,32 @@ export class PushRegistry {
         }
       }
       this.state = clone(loaded)
+      this.retired = await this.loadRetiredRecords()
       this.initialized = true
     })
+  }
+  /** An unreadable sidecar never switches push off: warn, and start with no records. */
+  private async loadRetiredRecords(): Promise<readonly PushRetiredSubscription[]> {
+    if (!this.store.loadRetired) return []
+    try { return parsePushRetired(await this.store.loadRetired()) }
+    catch (error) {
+      warnRetired('DSH_MOBILE_PUSH_RETIRED_UNREADABLE', 'DSH Mobile could not read the retired push subscription list; starting with no retired push subscriptions', error)
+      return []
+    }
+  }
+  /** The records change in memory whatever the sidecar does, so a failed write never blocks the change that caused it. */
+  private async saveRetiredRecords(rows: readonly PushRetiredSubscription[]): Promise<void> {
+    this.retired = rows
+    if (!this.store.saveRetired) return
+    try { await this.store.saveRetired(rows) }
+    catch (error) {
+      // An empty set is an unlink of the file; any other failure is a write.
+      const unlink = rows.length === 0
+      warnRetired(unlink ? 'DSH_MOBILE_PUSH_RETIRED_UNLINK_FAILED' : 'DSH_MOBILE_PUSH_RETIRED_WRITE_FAILED',
+        unlink ? 'DSH Mobile could not remove the empty retired push subscription list; Web Push continues'
+          : 'DSH Mobile could not save the retired push subscription list; the dead registration was still removed and the subscription stays refused until this Host restarts',
+        error)
+    }
   }
   async publicKey(): Promise<string> { this.assertReady(); if (!this.state.keys || this.state.registrations.some(reg => reg.health === 'repair-required')) throw new Error('push VAPID keys require repair'); return this.state.keys.publicKey }
   async config(owner: PushOwner, installationId: string): Promise<PushConfig> {
@@ -88,13 +148,14 @@ export class PushRegistry {
     const registration = this.state.registrations.find(row => idOfKey(row) === idOfKey(key))
     const subscription = registration?.subscription
     const isFcm = subscription !== undefined && pushEndpointProvider(subscription.endpoint) === 'fcm'
-    const subscriptionFingerprint = subscription && isFcm
-      ? createHash('sha256').update(JSON.stringify([canonicalPushEndpoint(subscription.endpoint), subscription.keys.p256dh, subscription.keys.auth]), 'utf8').digest('hex')
-      : undefined
+    const currentFingerprint = subscription && isFcm ? subscriptionFingerprint(subscription) : undefined
+    // Same owner only (device and origin), like subscriptionFingerprint; the per-device cap keeps it at 4.
+    const retiredFingerprints = this.retired.filter(row => sameOwner(row, owner)).map(row => row.fingerprint)
     const keyUsable = !!this.state.keys && !this.state.registrations.some(row => row.health === 'repair-required')
     return {
       available: keyUsable, ...(keyUsable ? { publicKey: this.state.keys!.publicKey, keyFingerprint: this.state.keys!.fingerprint } : {}),
-      ...(subscriptionFingerprint === undefined ? {} : { subscriptionFingerprint }),
+      ...(currentFingerprint === undefined ? {} : { subscriptionFingerprint: currentFingerprint }),
+      ...(retiredFingerprints.length === 0 ? {} : { retiredSubscriptionFingerprints: retiredFingerprints }),
       installationId, ownerGeneration: this.ownerGeneration(owner), registrationGeneration: registration?.generation ?? 0,
       // Retained FCM health does not make explicitly withdrawn consent active.
       status: isFcm && !registration?.enabled ? 'disabled'
@@ -104,6 +165,8 @@ export class PushRegistry {
   }
   /** Server-internal persistence snapshot; includes private VAPID material and is not a public config projection. */
   snapshot(): PushSnapshot { this.assertReady(); return clone(this.state) }
+  /** Server-internal retired-subscription records for the authorization sweep; not a public config projection. */
+  retiredSubscriptions(): readonly PushRetiredSubscription[] { this.assertReady(); return clone(this.retired) }
   async transact(update: (snapshot: PushSnapshot) => PushSnapshot): Promise<void> {
     await this.serialize(async () => {
       this.assertReady()
@@ -127,6 +190,9 @@ export class PushRegistry {
       const isFcm = pushEndpointProvider(canonicalEndpoint) === 'fcm'
       const normalizedSubscription = { ...input.subscription, endpoint: canonicalEndpoint }
       if (!normalizedSubscription.keys?.p256dh || !normalizedSubscription.keys.auth) throw new Error('invalid subscription keys')
+      // A subscription the provider retired (404/410) is refused for its own owner, before any ownership
+      // or generation check and without touching state. Another owner's record does not refuse.
+      if (isFcm && this.retired.some(row => sameOwner(row, owner) && row.fingerprint === subscriptionFingerprint(normalizedSubscription))) throw new Error('push_subscription_retired')
       if (!this.state.keys || input.keyFingerprint !== this.state.keys.fingerprint) throw new Error('subscription VAPID key fingerprint conflict')
       const key: PushRecipientKey = { ...owner, installationId: input.installationId }
       const current = this.state.registrations.find(reg => idOfKey(reg) === idOfKey(key))
@@ -151,6 +217,9 @@ export class PushRegistry {
       next = this.pruneExpired(next)
       if (next.pending.filter(intent => intent.key.scopeId === owner.scopeId).length > MAX_PENDING_PER_SCOPE) throw new Error('pending push limit reached for scope')
       await this.commit(next)
+      // The enrollee's own record is spent: the Repair's Enable landed, or the browser presented a live subscription.
+      const retired = this.retired.filter(row => idOfKey(row) !== idOfKey(key))
+      if (retired.length !== this.retired.length) await this.saveRetiredRecords(retired)
       return { registration: clone(registration), mutationGeneration: generation }
     })
   }
@@ -181,6 +250,14 @@ export class PushRegistry {
       const registration = this.state.registrations.find(row => idOfKey(row) === idOfKey(key))
       if (!registration || registration.generation !== expectedGeneration) return
       if (result === 'gone') {
+        // Write-ahead: the record must outlive the row it describes, so the sidecar is saved first.
+        // Apple rows are removed exactly as before: no record, no sidecar write.
+        if (pushEndpointProvider(registration.subscription.endpoint) === 'fcm') {
+          await this.saveRetiredRecords(boundRetired([
+            ...this.retired.filter(row => idOfKey(row) !== idOfKey(key)),
+            { scopeId: key.scopeId, deviceId: key.deviceId, origin: key.origin, installationId: key.installationId, fingerprint: subscriptionFingerprint(registration.subscription), retiredAt: Date.now() },
+          ]))
+        }
         const withFloor = this.advanceOwnerGenerationFloor(this.state, [registration.generation])
         const next: PushSnapshot = {
           ...withFloor,
@@ -221,6 +298,8 @@ export class PushRegistry {
         references: withFloor.references.filter(row => !remove(row.key)),
       }
       await this.commit(next)
+      const retired = this.retired.filter(row => !remove(row))
+      if (retired.length !== this.retired.length) await this.saveRetiredRecords(retired)
     })
   }
   async resetKeys(): Promise<void> {
@@ -231,6 +310,7 @@ export class PushRegistry {
       const nextKeys = { ...keys, fingerprint: fingerprint(keys) }
       const next: PushSnapshot = { ...withFloor, keys: nextKeys, ownerGenerations: [], registrations: [], pending: [], receipts: [], references: [] }
       await this.commit(next)
+      if (this.retired.length > 0) await this.saveRetiredRecords([])
     })
   }
   async close(): Promise<void> { await this.queue; this.closed = true }

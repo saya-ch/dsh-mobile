@@ -578,6 +578,16 @@ describe('stable Chrome Web Push sender', () => {
     expect(await fixture.sender.send({ ...input(), registration: { ...registration, subscription: { ...subscription, endpoint: FCM_ENDPOINT } } })).toEqual(expected)
     expect(fixture.requestCount()).toBe(1)
   })
+
+  // Pin only: the sender does not change. Only these two statuses make the registry retire a
+  // Chrome subscription (tests/mobile-push-registry.test.ts records it); every other answer
+  // suspends, retries or keeps the row.
+  it.each([
+    [404, 'gone'], [410, 'gone'], [401, 'suspended'], [403, 'suspended'], [400, 'permanent'], [201, 'accepted'],
+  ] as const)('retires on 404 and 410 only: 401/403 suspend and 400 stays permanent for an FCM endpoint (HTTP %i)', async (status, kind) => {
+    const sender = new PushSender({ resolve: async () => [{ address: '8.8.8.8', family: 4 }], request: respondingRequest(status) })
+    expect(await sender.send({ ...input(), registration: { ...registration, subscription: { ...subscription, endpoint: FCM_WP_ENDPOINT } } })).toEqual({ kind })
+  })
 })
 
 interface WireNotification { title?: unknown; body?: unknown; lang?: unknown; navigate?: unknown; tag?: unknown }

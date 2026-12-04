@@ -848,7 +848,8 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
         logger.info('declarative push unavailable: this DSH Host lacks the required public notification services')
         return
       }
-      pushRegistry = new PushRegistry(new JsonPushStore(join(stateDirectory, 'mobile-push', 'push-state.json')), createVapidKeys)
+      // Retired Chrome subscriptions live in a sidecar beside the snapshot, which keeps its version-1 shape.
+      pushRegistry = new PushRegistry(new JsonPushStore(join(stateDirectory, 'mobile-push', 'push-state.json'), join(stateDirectory, 'mobile-push', 'push-state.retired.json')), createVapidKeys)
       await pushRegistry.initialize()
       if (!isActive()) return
       pushDelivery = new PushDelivery({ host: pushHost, registry: pushRegistry, sender: new PushSender() })
