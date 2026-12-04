@@ -178,21 +178,19 @@ function createWorkerPushController(api: MobilePushApiAdapter, environment: Mobi
         return
       }
       if (rejected || options.error === 'push.error.unsupportedProvider') { publish('repair', 'push.error.unsupportedProvider'); return }
-      // The provider retired this subscription (404/410) and the Host remembers it: offer the two-step
-      // Repair, or the terminal state once this controller found it could not be removed. The Host
-      // holds no consent for it, so there is nothing to Disable. An explicit refusal also lands here
-      // when Chrome no longer holds the subscription (another tab's Repair removed it) and the Host
-      // still lists a record: the Repair tap re-reads, removes nothing and offers Enable.
-      const retiredList = read.retiredSubscriptionFingerprints
-      const listed = localFingerprint !== undefined && retiredList?.includes(localFingerprint)
-      if (listed || (options.error === 'push.error.subscriptionRetired' && subscription === null && !!retiredList?.length)) {
+      // The provider retired this subscription (404/410), the Host remembers it and Chrome still holds
+      // it: offer the two-step Repair, or the terminal state once this controller found it could not be
+      // removed. The Host holds no consent for it, so there is nothing to Disable.
+      const listed = localFingerprint !== undefined && read.retiredSubscriptionFingerprints?.includes(localFingerprint) === true
+      if (listed) {
         prepared = { manager, key, subscription }
-        publish('repair', listed && unremovableEndpoint !== undefined && unremovableEndpoint === subscription?.endpoint ? 'push.error.subscriptionStuck' : 'push.error.subscriptionRetired')
+        publish('repair', unremovableEndpoint === subscription?.endpoint ? 'push.error.subscriptionStuck' : 'push.error.subscriptionRetired')
         return
       }
-      // An explicit retired refusal is dropped once nothing of this owner's is listed, or when Chrome
-      // holds a different subscription that is not listed: the fresh state is published without the
-      // hint and never downgraded to the generic error.
+      // An explicit retired refusal this branch did not consume means Chrome no longer holds the listed
+      // subscription (another tab's Repair removed it) or holds a different one. Nothing is left to
+      // remove, so it is dropped: the fresh state is published (ready and Enable), never the generic
+      // error and never a hint.
       if (options.error === 'push.error.subscriptionRetired') options.error = undefined
       prepared = { manager, key, subscription }
       if (canDisable()) publish('repair', options.error)
@@ -225,7 +223,8 @@ function createWorkerPushController(api: MobilePushApiAdapter, environment: Mobi
       const subscription = await manager.getSubscription()
       if (!current(token)) return
       // Remove only what the fresh read still lists: another tab may have repaired, or Chrome may hold a new subscription.
-      const listed = subscription && read.retiredSubscriptionFingerprints?.includes((await fingerprint(subscription)) ?? '')
+      const local = subscription ? await fingerprint(subscription) : undefined
+      const listed = local !== undefined && read.retiredSubscriptionFingerprints?.includes(local) === true
       if (!current(token)) return
       if (!subscription || !listed) { await reconcile(token); return }
       try { await subscription.unsubscribe() } catch { /* The re-read decides; a rejection is not proof of removal. */ }

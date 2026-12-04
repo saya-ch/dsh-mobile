@@ -1496,7 +1496,7 @@ describe('a subscription FCM retired (404/410)', () => {
     } finally { controllerA.stop(); controllerB.stop(); await service.close() }
   })
 
-  it('a stale Enable after another tab\'s Repair alone is refused as retired and lands on Repair', async () => {
+  it("a stale Enable after another tab's Repair alone is refused as retired and reads back ready", async () => {
     const keys = registryKeys()
     const service = new PushRegistry(new MemoryPushStore(), () => keys)
     await service.initialize()
@@ -1518,14 +1518,30 @@ describe('a subscription FCM retired (404/410)', () => {
       await controllerA.enableFromGesture()
       await state(controllerA, 'ready')
       expect(device.unsubscribed).toEqual([held])
-      // B's stale Enable presents the retired object it captured. The Host refuses it as retired, and since the
-      // Host still lists a record, B lands on Repair; its own Repair tap will re-read, remove nothing, and offer Enable.
+      // B's stale Enable presents the retired object it captured. The Host refuses it as retired, but Chrome holds
+      // nothing left to remove, so B's read-back drops the hint and shows Enable: never a Repair it cannot use,
+      // never the generic error.
       await controllerB.enableFromGesture()
-      expect(await state(controllerB, 'repair')).toMatchObject({ error: 'push.error.subscriptionRetired', canDisable: false })
+      const ready = await state(controllerB, 'ready')
+      expect(ready.error).toBeUndefined()
+      expect(ready.canDisable).toBe(false)
       expect(refusals).toEqual(['push_subscription_retired'])
       expect(device.unsubscribed).toEqual([held])
       expect(await device.manager.getSubscription()).toBeNull()
       expect(service.snapshot().registrations).toEqual([])
+
+      // B's next tap is the ordinary fresh-click subscribe: a new subscription, enrolled under its own endpoint.
+      expect(device.manager.subscribe).not.toHaveBeenCalled()
+      await controllerB.enableFromGesture()
+      await state(controllerB, 'enabled')
+      expect(device.manager.subscribe).toHaveBeenCalledTimes(1)
+      const fresh = await device.manager.getSubscription()
+      expect(fresh?.endpoint).not.toBe(held.endpoint)
+      expect(api.enroll).toHaveBeenLastCalledWith(expect.objectContaining({ subscription: fresh?.toJSON() }))
+      expect(refusals).toEqual(['push_subscription_retired'])
+      // Host half: the successful enroll cleared the record.
+      expect(service.retiredSubscriptions()).toEqual([])
+      expect(device.unsubscribed).toEqual([held])
     } finally { controllerA.stop(); controllerB.stop(); await service.close() }
   })
 
