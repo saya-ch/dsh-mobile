@@ -375,8 +375,11 @@ try {
     // so the locator below can follow whichever statistic this session rendered, and clip both
     // element types — a PlainPill's trigger is a span, a DialogPill's is a button.
     const clipping = await phone.evaluate(() => {
+      // The fixture contributes its own `data-composer-stat` entry (value `extension`); that
+      // one belongs to another plugin and must never be treated as DSH's statistics.
       const pill = Array.from(document.querySelectorAll('[data-composer-stat]'))
-        .find(candidate => candidate.querySelector(':scope > span, :scope > button') !== null)
+        .find(candidate => candidate.getAttribute('data-composer-stat') !== 'extension'
+          && candidate.querySelector(':scope > span, :scope > button') !== null)
       if (pill === undefined) return null
       pill.setAttribute('data-smoke-clip', '')
       const style = document.createElement('style')
