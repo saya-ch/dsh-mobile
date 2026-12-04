@@ -438,7 +438,10 @@ describe('dedicated Mobile statistics visibility preference', () => {
     dispose()
   })
 
-  it('does not click an ownerless legacy trigger and waits for its real dialog to close naturally', () => {
+  it('closes a trigger that carries no supplier boundary, then waits for its real dialog to unmount', () => {
+    // DSH tags only <style> elements with `data-plugin`, never the DOM a dialog hangs from, so a real
+    // statistics trigger always looks "ownerless". Refusing to click it would leave the hide pending
+    // for as long as the panel stays open, which is exactly the regression this covers.
     stored.set(MOBILE_STATS_STORAGE_KEY, 'true')
     const surface = fakeSurface({ autoClose: false })
     const { dock } = fakeDock({ statistics: [surface] })
@@ -446,7 +449,8 @@ describe('dedicated Mobile statistics visibility preference', () => {
     const dispose = installMobileStatsDisclosure(page)
     const observer = FakeMutationObserver.instances.at(-1)
 
-    expect(surface.click).not.toHaveBeenCalled()
+    expect(surface.click).toHaveBeenCalled()
+    // ARIA has closed, but the portal has not unmounted, so the dock must stay visible.
     expect(page.root.getAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE)).toBe('false')
     surface.close()
     expect(surface.trigger.isConnected).toBe(true)
@@ -471,18 +475,18 @@ describe('dedicated Mobile statistics visibility preference', () => {
     first.close()
     observer?.trigger()
     expect(page.root.getAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE)).toBe('false')
-    expect(first.click).not.toHaveBeenCalled()
-    expect(second.click).not.toHaveBeenCalled()
+    expect(first.click).toHaveBeenCalled()
+    // The second dialog was already open, so it is closed as well; the dock waits for it to unmount.
+    expect(second.click).toHaveBeenCalled()
 
     second.close()
     observer?.trigger()
     expect(page.root.getAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE)).toBe('true')
-    expect(first.click).not.toHaveBeenCalled()
-    expect(second.click).not.toHaveBeenCalled()
     dispose()
   })
 
-  it('treats an explicitly empty data-plugin value as an unknown legacy owner', () => {
+  it('still closes when the boundary carries an empty data-plugin value', () => {
+    // An empty value names no foreign supplier, so it must not be read as one.
     stored.set(MOBILE_STATS_STORAGE_KEY, 'true')
     const surface = fakeSurface({ owner: '', autoClose: false })
     const { dock } = fakeDock({ statistics: [surface] })
@@ -490,7 +494,7 @@ describe('dedicated Mobile statistics visibility preference', () => {
     const dispose = installMobileStatsDisclosure(page)
     const observer = FakeMutationObserver.instances.at(-1)
 
-    expect(surface.click).not.toHaveBeenCalled()
+    expect(surface.click).toHaveBeenCalled()
     expect(page.root.getAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE)).toBe('false')
     surface.close()
     observer?.trigger()

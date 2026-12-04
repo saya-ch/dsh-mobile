@@ -83,19 +83,16 @@ function openDockPopups(page: Document): OpenDockPopup[] {
     const panels = anchorName
       ? dialogs.filter(panel => panel.style.getPropertyValue('position-anchor').trim() === anchorName)
       : dialogs
-    if (owner === undefined) {
-      // Older renderers do not expose suppliers. Observe real open panels, but
-      // leave their original close actions to the user instead of guessing.
-      if (panels.length > 0) popups.push({ anchor: trigger, isOpen: () => panels.some(panel => panel.isConnected) })
-      return
-    }
+    // The trigger came from this dock's own statistics button or context ring, so its open panel is
+    // this control's to close. DSH tags only its <style> elements with `data-plugin`, never the DOM a
+    // dialog hangs from, so requiring that boundary would make the close action unreachable and leave
+    // the hide pending until the user dismisses the panel by hand.
     popups.push({
       anchor: trigger,
       isOpen: () => (trigger.isConnected && trigger.getAttribute('aria-expanded') === 'true')
         || panels.some(panel => panel.isConnected),
       dismiss: () => {
-        if (trigger.isConnected && trigger.getAttribute('aria-expanded') === 'true'
-          && trigger.closest('[data-plugin]')?.getAttribute('data-plugin') === supplier) trigger.click()
+        if (trigger.isConnected && trigger.getAttribute('aria-expanded') === 'true') trigger.click()
       },
     })
   }
@@ -122,8 +119,10 @@ function openDockPopups(page: Document): OpenDockPopup[] {
       anchor,
       isOpen: () => tooltips.some(({ id, tooltip }) => tooltip.isConnected
         || (anchor.isConnected && (anchor.getAttribute('aria-describedby')?.split(/\s+/u) ?? []).includes(id))),
-      ...(owner !== STATISTICS_SUPPLIER ? {} : { dismiss: () => {
-        if (anchor.isConnected && anchor.closest('[data-plugin]')?.getAttribute('data-plugin') === STATISTICS_SUPPLIER
+      // The anchor is one of this dock's statistics pills, so its pinned tooltip is ours to close.
+      // The supplier boundary is absent from every real page for the same reason as above.
+      ...(owner !== undefined && owner !== STATISTICS_SUPPLIER ? {} : { dismiss: () => {
+        if (anchor.isConnected
           && tooltips.some(({ tooltip }) => tooltip.isConnected && tooltip.getAttribute('data-pinned') === 'true')) anchor.click()
       } }),
     })
@@ -155,6 +154,8 @@ export function installMobileStatsDisclosure(page: Document): () => void {
   let observer: MutationObserver | undefined
   let pending: (() => void) | undefined
   let waiting: OpenDockPopup[] = []
+  /** Anchors already asked to close within one request, so a callback never clicks twice. */
+  let dismissed = new WeakSet<HTMLElement>()
   const stopPending = (): void => {
     observer?.disconnect()
     observer = undefined
@@ -180,17 +181,27 @@ export function installMobileStatsDisclosure(page: Document): () => void {
     const next = readMobileStatsCollapsed()
     const nextDockHidden = next && (media?.matches ?? false)
     if (!nextDockHidden) { setMarker(next); return }
+    // A new hide request may retry a close that has not committed yet, so the record starts empty.
+    dismissed = new WeakSet<HTMLElement>()
     // A retry can arrive after ARIA closes but before its portal unmounts.
     // Retain that observation, deduplicating anchors so a retry clicks once.
     const popups = collect(previousPopups)
     if (popups.length === 0) { finishHide(); return }
     waiting = popups
     setMarker(false)
+    /** Ask a still-open popup to close, at most once per anchor across every pass. */
+    const closeOnce = (popup: OpenDockPopup): void => {
+      if (!popup.isOpen() || dismissed.has(popup.anchor)) return
+      dismissed.add(popup.anchor)
+      popup.dismiss?.()
+    }
     const settle = (): void => {
       if (disposed || pending !== settle) return
-      // A user can open another popup while closure is pending. Observe it,
-      // without dispatching another close action from a mutation callback.
+      // A user can open another popup while closure is pending. It becomes part of what this hide
+      // waits for, and it is closed once so the wait can finish; without that the same popup holds
+      // the hide open indefinitely.
       waiting = collect(waiting)
+      for (const popup of waiting) closeOnce(popup)
       if (waiting.some(popup => popup.isOpen())) return
       finishHide()
     }
@@ -201,8 +212,8 @@ export function installMobileStatsDisclosure(page: Document): () => void {
       observer.observe(page.body ?? root, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-expanded', 'aria-describedby', 'data-pinned'] })
     }
     // Observe before dispatch: React commits can be synchronous or deferred.
-    // Repeated requests may retry a failed close; observation never clicks.
-    for (const popup of popups) popup.dismiss?.()
+    // Repeated requests may retry a failed close; observation never clicks the same popup twice.
+    for (const popup of popups) closeOnce(popup)
     settle()
   }
   const unsubscribe = subscribeMobileStatsCollapsed(sync)
