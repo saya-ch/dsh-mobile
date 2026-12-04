@@ -13,7 +13,6 @@ import {
   type PushReceipt,
   type PushRecipientKey,
   type PushRegistration,
-  type PushRetiredSubscription,
   type PushReconcileResult,
   type PushSnapshot,
   type PushSource,
@@ -303,19 +302,13 @@ export class PushDelivery {
 
   async #reconcileKnownScopes(): Promise<void> {
     let snapshot: PushSnapshot
-    let retired: readonly PushRetiredSubscription[]
-    try {
-      snapshot = this.#registry.snapshot()
-      // A device whose only push state is a retired subscription is still a purge candidate.
-      retired = this.#registry.retiredSubscriptions()
-    } catch { return }
+    try { snapshot = this.#registry.snapshot() } catch { return }
     const scopes = new Set<string>([
       ...snapshot.ownerGenerations.map(row => row.scopeId),
       ...snapshot.registrations.map(row => row.scopeId),
       ...snapshot.pending.map(row => row.key.scopeId),
       ...snapshot.receipts.map(row => row.key.scopeId),
       ...snapshot.references.map(row => row.key.scopeId),
-      ...retired.map(row => row.scopeId),
       ...[...this.#origins.values()].map(row => row.scopeId),
     ])
     for (const scopeId of scopes) {
@@ -333,6 +326,7 @@ export class PushDelivery {
       for (const row of current.pending) if (row.key.scopeId === scopeId) candidates.add(row.key.deviceId)
       for (const row of current.receipts) if (row.key.scopeId === scopeId) candidates.add(row.key.deviceId)
       for (const row of current.references) if (row.key.scopeId === scopeId) candidates.add(row.key.deviceId)
+      // A device whose only push state is a retired subscription is still a purge candidate.
       for (const row of this.#registry.retiredSubscriptions()) if (row.scopeId === scopeId) candidates.add(row.deviceId)
       const removed = [...candidates].filter(id => !authorized.has(id))
       if (removed.length) await this.#purgeDevices(scopeId, removed)
