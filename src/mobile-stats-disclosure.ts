@@ -5,7 +5,9 @@ export const MOBILE_STATS_STORAGE_KEY = 'dsh-mobile.stats-collapsed'
 export const MOBILE_STATS_CHANGE_EVENT = 'dsh-mobile:stats-disclosure-change'
 export const MOBILE_STATS_VISIBILITY_EVENT = 'dsh-mobile:stats-visibility-change'
 export const MOBILE_STATS_COLLAPSED_ATTRIBUTE = 'data-dsh-mobile-stats-collapsed'
-const STATISTICS_DOCK_SELECTOR = ':is([data-composer-dock],[class*="_dock"]:has([data-composer-stats]))'
+// Mirrors the same union in native-mobile.ts: 0.2.1-alpha.2 and later mark each pill with the
+// singular attribute, earlier supported versions mark the container with the plural.
+const STATISTICS_DOCK_SELECTOR = ':is([data-composer-dock],[class*="_dock"]:has(:is([data-composer-stat],[data-composer-stats])))'
 const STATISTICS_SUPPLIER = '@deepseek-ai/dsh-client-ui-chat'
 const CONTEXT_SUPPLIER = '@deepseek-ai/dsh-client-ui-conversation'
 // These selectors identify candidates, not their supplier. Only the renderer's

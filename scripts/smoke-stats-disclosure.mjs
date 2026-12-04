@@ -108,12 +108,15 @@ async function state(page, collapsed, label, { persisted = true, hidden = collap
       saved: (() => { try { return localStorage.getItem(key) } catch { return 'denied' } })(),
     }
   }, { key, attribute, dockSelector })
-  assert.equal(observed.marker, String(collapsed), `${label}: page state marker`)
-  assert.equal(observed.expanded, String(!collapsed), `${label}: accessible expanded state`)
-  assert(observed.label?.length, `${label}: action label missing`)
-  assert.equal(observed.dockDisplay === 'none', hidden, `${label}: statistics dock visibility`)
-  assert.equal(observed.foreignActivations, 0, `${label}: hiding statistics invoked a third-party dock callback`)
-  if (persisted) assert.equal(observed.saved, String(preference), `${label}: saved preference`)
+  // Every message carries the whole observation: these four values are read together and a bare
+  // "page state marker" does not say which of them disagreed.
+  const context = ` [marker=${String(observed.marker)} expanded=${String(observed.expanded)} dockDisplay=${String(observed.dockDisplay)} saved=${String(observed.saved)}]`
+  assert.equal(observed.marker, String(collapsed), `${label}: page state marker${context}`)
+  assert.equal(observed.expanded, String(!collapsed), `${label}: accessible expanded state${context}`)
+  assert(observed.label?.length, `${label}: action label missing${context}`)
+  assert.equal(observed.dockDisplay === 'none', hidden, `${label}: statistics dock visibility${context}`)
+  assert.equal(observed.foreignActivations, 0, `${label}: hiding statistics invoked a third-party dock callback${context}`)
+  if (persisted) assert.equal(observed.saved, String(preference), `${label}: saved preference${context}`)
   return observed
 }
 

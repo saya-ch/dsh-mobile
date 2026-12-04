@@ -600,7 +600,7 @@ describe('dedicated Mobile statistics visibility preference', () => {
 
   it('targets the current dock and retains a generic legacy dock hook', () => {
     expect(MOBILE_STATS_DISCLOSURE_STYLES).toContain('[data-composer-dock]')
-    expect(MOBILE_STATS_DISCLOSURE_STYLES).toContain('[class*="_dock"]:has([data-composer-stats])')
+    expect(MOBILE_STATS_DISCLOSURE_STYLES).toContain('[class*="_dock"]:has(:is([data-composer-stat],[data-composer-stats]))')
     expect(MOBILE_STATS_DISCLOSURE_STYLES).toContain('@media (max-width:768px)')
     expect(MOBILE_STATS_DISCLOSURE_STYLES).toContain('width:44px')
     expect(MOBILE_STATS_DISCLOSURE_STYLES).toContain('height:44px')
