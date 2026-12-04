@@ -35,9 +35,9 @@ if (typeof evidencePath !== 'string' || !isAbsolute(evidencePath)) {
 }
 const nonce = process.env.DSH_PUSH_TRANSPORT_NONCE
 if (typeof nonce !== 'string' || !/^[a-f0-9]{48}$/u.test(nonce)) throw new Error('guard_bootstrap_nonce_not_configured')
-const ownedHost = `n-${nonce}.push.apple.com`
+const isFcm = process.env.DSH_PUSH_TRANSPORT_PROVIDER === 'fcm'
+const ownedHost = isFcm ? 'fcm.googleapis.com' : `n-${nonce}.push.apple.com`
 const unownedHost = `n-${(nonce[0] === 'a' ? 'b' : 'a') + nonce.slice(1)}.push.apple.com`
-const ownedEndpoint = `https://${ownedHost}/${nonce}`
 const unownedEndpoint = `https://${unownedHost}/${nonce}`
 
 const record = { artifact: 'push-integration-preflight', version: 1, processId: process.pid, checks: [], failure: null }
@@ -98,6 +98,23 @@ try {
     fail(`unowned Apple HTTPS did not fail closed in the helper: ${record.unownedHttpsError}`)
   }
   pass('unowned Apple HTTPS fails closed inside the helper before any socket is created')
+
+  if (isFcm) {
+    const pinnedLookup = (host, lookupOptions, callback) => host !== ownedHost
+      ? callback(new Error('unexpected-host')) : lookupOptions.all
+        ? callback(null, [{ address: '17.0.0.1', family: 4 }]) : callback(null, '17.0.0.1', 4)
+    const ownedOptions = { ...options, servername: ownedHost, lookup: pinnedLookup }
+    const endpoint = `https://${ownedHost}/wp/${nonce}`
+    for (const [url, probeOptions] of [
+      [`${endpoint}-unowned`, ownedOptions],
+      [endpoint, { ...ownedOptions, rejectUnauthorized: false }],
+    ]) {
+      let reason
+      try { https.request(new URL(url), probeOptions) } catch (error) { reason = error.message }
+      if (reason !== 'push_fixture_external_fcm_https_blocked') fail('non-owned FCM path or invalid TLS was not denied by the helper')
+    }
+    pass('unowned FCM path and invalid TLS fail closed before socket creation')
+  }
 
   record.attested = true
   record.attestedAt = new Date().toISOString()

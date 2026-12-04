@@ -1,5 +1,5 @@
 import { createECDH, createHash } from 'node:crypto'
-import { canonicalPushEndpoint } from './endpoint.js'
+import { canonicalPushEndpoint, pushEndpointProvider } from './endpoint.js'
 import { MAX_PENDING_PER_SCOPE, MAX_REGISTRATIONS_PER_DEVICE, MAX_REGISTRATIONS_PER_SCOPE } from './contracts.js'
 import type { PushConfig, PushEnrollment, PushEnrollmentResult, PushMutationGuard, PushOwner, PushPreferences, PushRecipientKey, PushRegistration, PushSnapshot, VapidKeys } from './contracts.js'
 
@@ -86,11 +86,19 @@ export class PushRegistry {
     this.assertReady()
     const key: PushRecipientKey = { ...owner, installationId }
     const registration = this.state.registrations.find(row => idOfKey(row) === idOfKey(key))
+    const subscription = registration?.subscription
+    const isFcm = subscription !== undefined && pushEndpointProvider(subscription.endpoint) === 'fcm'
+    const subscriptionFingerprint = subscription && isFcm
+      ? createHash('sha256').update(JSON.stringify([canonicalPushEndpoint(subscription.endpoint), subscription.keys.p256dh, subscription.keys.auth]), 'utf8').digest('hex')
+      : undefined
     const keyUsable = !!this.state.keys && !this.state.registrations.some(row => row.health === 'repair-required')
     return {
       available: keyUsable, ...(keyUsable ? { publicKey: this.state.keys!.publicKey, keyFingerprint: this.state.keys!.fingerprint } : {}),
+      ...(subscriptionFingerprint === undefined ? {} : { subscriptionFingerprint }),
       installationId, ownerGeneration: this.ownerGeneration(owner), registrationGeneration: registration?.generation ?? 0,
-      status: registration?.health === 'repair-required' ? 'repair-required' : registration?.health === 'suspended' ? 'suspended' : registration?.enabled ? 'enabled' : 'disabled',
+      // Retained FCM health does not make explicitly withdrawn consent active.
+      status: isFcm && !registration?.enabled ? 'disabled'
+        : registration?.health === 'repair-required' ? 'repair-required' : registration?.health === 'suspended' ? 'suspended' : registration?.enabled ? 'enabled' : 'disabled',
       preferences: clone(registration?.preferences ?? defaultPreferences),
     }
   }
@@ -116,6 +124,7 @@ export class PushRegistry {
       boundedText(input.installationId, 'installation'); boundedText(input.keyFingerprint, 'key fingerprint')
       boundedText(input.subscription?.endpoint, 'subscription endpoint')
       const canonicalEndpoint = canonicalPushEndpoint(input.subscription.endpoint)
+      const isFcm = pushEndpointProvider(canonicalEndpoint) === 'fcm'
       const normalizedSubscription = { ...input.subscription, endpoint: canonicalEndpoint }
       if (!normalizedSubscription.keys?.p256dh || !normalizedSubscription.keys.auth) throw new Error('invalid subscription keys')
       if (!this.state.keys || input.keyFingerprint !== this.state.keys.fingerprint) throw new Error('subscription VAPID key fingerprint conflict')
@@ -123,13 +132,17 @@ export class PushRegistry {
       const current = this.state.registrations.find(reg => idOfKey(reg) === idOfKey(key))
       const sameEndpoint = this.state.registrations.find(reg => canonicalPushEndpoint(reg.subscription.endpoint) === canonicalEndpoint)
       if (sameEndpoint && !sameOwner(sameEndpoint, owner)) throw new Error('subscription endpoint is already owned by another device (conflict)')
+      if (isFcm && sameEndpoint && current && sameEndpoint.installationId !== current.installationId) throw new Error('subscription endpoint installation conflict')
       if (sameEndpoint && !current) {
         if (sameEndpoint.keyFingerprint !== input.keyFingerprint || !sameEndpoint.enabled) throw new Error('canonical subscription recovery conflict')
         return { registration: clone(sameEndpoint) }
       }
       const ownerGeneration = this.ownerGeneration(owner)
       if (input.ownerGeneration !== ownerGeneration || input.registrationGeneration !== (current?.generation ?? 0)) throw new Error('stale push mutation generation')
-      if (current?.enabled && canonicalPushEndpoint(current.subscription.endpoint) === canonicalEndpoint && current.locale === input.locale && JSON.stringify(current.preferences) === JSON.stringify(input.preferences) && current.keyFingerprint === input.keyFingerprint) return { registration: clone(current) }
+      if (current?.enabled && canonicalPushEndpoint(current.subscription.endpoint) === canonicalEndpoint && current.locale === input.locale
+        && JSON.stringify(current.preferences) === JSON.stringify(input.preferences) && current.keyFingerprint === input.keyFingerprint
+        && (!isFcm || (current.subscription.keys.p256dh === normalizedSubscription.keys.p256dh
+          && current.subscription.keys.auth === normalizedSubscription.keys.auth))) return { registration: clone(current) }
       if (!current && this.state.registrations.filter(reg => reg.scopeId === owner.scopeId).length >= MAX_REGISTRATIONS_PER_SCOPE) throw new Error('push registration limit reached for scope')
       if (!current && this.state.registrations.filter(reg => sameOwner(reg, owner)).length >= MAX_REGISTRATIONS_PER_DEVICE) throw new Error('push registration limit reached for device')
       const generation = current ? current.generation + 1 : ownerGeneration + 1

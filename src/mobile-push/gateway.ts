@@ -100,9 +100,9 @@ export class PushGatewayCoordinator implements PushGatewayService {
   }
 
   async config(owner: PushOwner, installationId: string): Promise<PushConfig> {
-    const authorized = await this.authorize(owner)
+    await this.authorize(owner)
     const config = await this.registry.config(owner, installationId)
-    return { ...config, available: config.available && this.host.available && authorized }
+    return { ...config, available: config.available && this.host.available }
   }
 
   async enroll(owner: PushOwner, input: PushEnrollment): Promise<PushEnrollmentResult> {
@@ -110,7 +110,10 @@ export class PushGatewayCoordinator implements PushGatewayService {
     await this.authorize(owner)
     let subscription
     try { subscription = validatePushSubscription(input.subscription) }
-    catch (error) { throw new Error(error instanceof Error ? error.message : 'push_subscription_invalid') }
+    catch (error) {
+      throw new Error(error instanceof TypeError && error.message === 'push_provider_unsupported'
+        ? 'push_provider_unsupported' : 'push_subscription_invalid')
+    }
     return this.registry.upsert(owner, { ...input, subscription })
   }
 

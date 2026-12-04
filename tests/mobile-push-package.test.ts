@@ -14,7 +14,7 @@ it('exposes the provider-free push settings check as a package script alias', as
   expect(manifest.scripts['smoke:push-settings']).toBe('node ./scripts/smoke-mobile-push-settings.mjs')
 })
 
-it('serves the original icons from an extracted npm package outside its working directory', async () => {
+it('serves the original icons and worker bytes from an extracted npm package outside its working directory', async () => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-mobile-push-pack-'))
   try {
     const staging = join(root, 'staging')
@@ -31,7 +31,7 @@ it('serves the original icons from an extracted npm package outside its working 
     const packed = await run(process.execPath, [npm, 'pack', '--ignore-scripts', '--json', '--pack-destination', root], { cwd: staging })
     const record = (JSON.parse(packed.stdout) as { filename: string; files: { path: string }[] }[])[0]!
     expect(record.files.map(file => file.path)).toEqual(expect.arrayContaining([
-      'assets/mobile-push/icon-180.png', 'assets/mobile-push/icon-192.png', 'assets/mobile-push/icon-512.png',
+      'assets/mobile-push/icon-180.png', 'assets/mobile-push/icon-192.png', 'assets/mobile-push/icon-512.png', 'assets/mobile-push/sw.js',
     ]))
     expect(record.filename).toMatch(/^dsh-mobile-[^/\\]+\.tgz$/u)
     const extracted = join(root, 'extracted')
@@ -48,14 +48,17 @@ it('serves the original icons from an extracted npm package outside its working 
         icons[size] = createHash('sha256').update(asset.body).digest('hex');
       }
       const manifest = JSON.parse((await mobilePushAsset('/mobile-access/push/manifest.webmanifest')).body);
-      console.log(JSON.stringify({icons, manifest}));
+      const script = await mobilePushAsset('/mobile-access/push/worker/sw.js');
+      if (script?.contentType !== 'text/javascript; charset=utf-8') throw new Error('missing worker');
+      console.log(JSON.stringify({icons, manifest, worker: createHash('sha256').update(script.body).digest('hex')}));
     `], { cwd: root })
     const { createHash } = await import('node:crypto')
     const expected: Record<string, string> = {}
     for (const size of [180, 192, 512]) expected[size] = createHash('sha256').update(await readFile(`assets/mobile-push/icon-${size}.png`)).digest('hex')
-    const output = JSON.parse(result.stdout) as { icons: Record<string, string>; manifest: Record<string, unknown> }
+    const output = JSON.parse(result.stdout) as { icons: Record<string, string>; manifest: Record<string, unknown>; worker: string }
     expect(output.icons).toEqual(expected)
     expect(output.manifest).toMatchObject({ id: '/', start_url: '/', scope: '/', display: 'standalone' })
+    expect(output.worker).toBe(createHash('sha256').update(await readFile('assets/mobile-push/sw.js')).digest('hex'))
   } finally {
     const target = resolve(root)
     if (!target.startsWith(`${resolve(tmpdir())}${sep}dsh-mobile-push-pack-`)) throw new Error('Refusing to remove a non-owned package fixture')

@@ -4,7 +4,9 @@ import { dirname, join, win32 } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as privateFiles from '../src/private-file.js'
 import { execFileText } from '../src/exec-file.js'
-import { JsonPushStore, MemoryPushStore } from '../src/mobile-push/store.js'
+import { JsonPushStore, MemoryPushStore, parsePushSnapshot } from '../src/mobile-push/store.js'
+import { PushRegistry } from '../src/mobile-push/registry.js'
+import { createVapidKeys } from '../src/mobile-push/sender.js'
 import type { PushSnapshot } from '../src/mobile-push/contracts.js'
 
 const roots: string[] = []
@@ -60,6 +62,36 @@ describe('private push snapshot stores', () => {
     const withFloor: PushSnapshot = { ...empty, ownerGenerationFloor: 9 }
     await first.save(withFloor)
     expect(await new JsonPushStore(file).load()).toEqual(withFloor)
+  })
+
+  it('round-trips mixed Apple and FCM consent through the unchanged v1 parser', async () => {
+    const file = join(await root(), 'notifications', 'state-v1.json')
+    const registry = new PushRegistry(new JsonPushStore(file), createVapidKeys)
+    await registry.initialize()
+    const owner = { scopeId: 'scope-a', deviceId: 'device-a', origin: 'https://mobile.example.test' }
+    const keys = { p256dh: 'BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU', auth: 'AAAAAAAAAAAAAAAAAAAAAA' }
+    const config = await registry.config(owner, 'install-apple')
+    for (const [installationId, endpoint] of [
+      ['install-apple', 'https://web.push.apple.com/topic/apple-token'],
+      ['install-fcm', 'https://fcm.googleapis.com/wp/device:token'],
+    ] as const) {
+      await registry.upsert(owner, {
+        installationId, subscription: { endpoint, keys }, locale: 'en', preferences: config.preferences,
+        keyFingerprint: config.keyFingerprint!, ownerGeneration: config.ownerGeneration, registrationGeneration: 0,
+      })
+    }
+    const before = registry.snapshot()
+    await registry.close()
+    const wire = JSON.parse(await readFile(file, 'utf8')) as unknown
+    expect(parsePushSnapshot(wire)).toEqual(before)
+    const restarted = new PushRegistry(new JsonPushStore(file), () => { throw new Error('existing VAPID keys must survive') })
+    await restarted.initialize()
+    expect(restarted.snapshot()).toEqual(before)
+    expect(await restarted.config(owner, 'install-apple')).not.toHaveProperty('subscriptionFingerprint')
+    expect(await restarted.config(owner, 'install-fcm')).toMatchObject({
+      status: 'enabled', subscriptionFingerprint: expect.stringMatching(/^[0-9a-f]{64}$/u),
+    })
+    await restarted.close()
   })
 
   it('persists key material atomically with owner-only file permissions', async () => {

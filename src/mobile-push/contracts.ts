@@ -2,6 +2,7 @@ import type { ZodType } from 'zod'
 
 export type PushCategory = 'question' | 'plan' | 'approval' | 'response' | 'goal' | 'failure' | 'test'
 export type PushPreferences = Readonly<Record<Exclude<PushCategory, 'test'>, boolean>>
+export type PushProvider = 'apple' | 'fcm'
 /** The locales the push pipeline ships. One source of truth for the type and the guard. */
 export const PUSH_LOCALES = ['en', 'zh-CN', 'it', 'ja', 'ko', 'es', 'fr', 'de'] as const
 export type PushLocale = typeof PUSH_LOCALES[number]
@@ -96,6 +97,8 @@ export interface PushConfig {
   readonly available: boolean
   readonly publicKey?: string
   readonly keyFingerprint?: string
+  /** Reconciliation only: present for the requesting owner's FCM registration. */
+  readonly subscriptionFingerprint?: string
   readonly installationId: string
   readonly ownerGeneration: number
   readonly registrationGeneration: number
@@ -115,6 +118,8 @@ export const MAX_ATTEMPTS = 3
 export const ATTEMPT_TIMEOUT_MS = 10_000
 export const MAX_PUSH_BODY_BYTES = 16_384
 export const MAX_PAYLOAD_BYTES = 3_072
+export const MOBILE_PUSH_WORKER_SCOPE = '/mobile-access/push/worker/'
+export const MOBILE_PUSH_WORKER_SCRIPT = `${MOBILE_PUSH_WORKER_SCOPE}sw.js`
 
 export interface PublicInboxLike {
   readonly nextTurn?: readonly unknown[]

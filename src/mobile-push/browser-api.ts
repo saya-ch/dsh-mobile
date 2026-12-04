@@ -9,13 +9,15 @@ export type MobilePushRequest = (path: string, init?: RequestInit) => Promise<Re
 function apiError(code: string): Error & { readonly code: string } {
   return Object.assign(new Error(code === 'stale_generation' ? 'Push settings changed elsewhere.' : 'Push request failed.'), { code })
 }
-async function check(response: Response): Promise<void> {
+async function check(response: Response, enrollment = false): Promise<void> {
   if (response.ok) return
   let code = 'request_failed'
-  if (response.status === 409) {
+  const safeCode = response.status === 409 ? 'stale_generation'
+    : enrollment && response.status === 400 ? 'push_provider_unsupported' : undefined
+  if (safeCode !== undefined) {
     try {
       const body = await response.json() as { readonly error?: unknown }
-      if (body?.error === 'stale_generation') code = 'stale_generation'
+      if (body?.error === safeCode) code = safeCode
     } catch { /* A malformed error response is generic and never echoed. */ }
   }
   throw apiError(code)
@@ -42,7 +44,7 @@ export function createMobilePushBrowserApi(request: MobilePushRequest): MobilePu
     },
     async enroll(value: PushEnrollment) {
       const response = await postJson(request, '/mobile-access/push/subscription', value)
-      await check(response)
+      await check(response, true)
       return json<PushEnrollmentResult>(response)
     },
     async updatePreferences(value) {

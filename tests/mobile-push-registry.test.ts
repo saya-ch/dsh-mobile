@@ -2,6 +2,7 @@ import { createHash, generateKeyPairSync } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { MemoryPushStore } from '../src/mobile-push/store.js'
 import { PushRegistry } from '../src/mobile-push/registry.js'
+import { validatePushSubscription } from '../src/mobile-push/endpoint.js'
 import type { PushOwner, PushPreferences, PushRegistration, PushSnapshot, VapidKeys } from '../src/mobile-push/contracts.js'
 
 const prefs: PushPreferences = { question: true, plan: true, approval: true, response: true, goal: true, failure: true }
@@ -13,6 +14,10 @@ function fingerprintOf(keys: VapidKeys): string { return createHash('sha256').up
 const keys = generateVapidKeys()
 const owner: PushOwner = { scopeId: 'scope-a', deviceId: 'device-a', origin: 'https://mobile.example.test' }
 const subscription = { endpoint: 'https://push.apple.com/topic/token-a', keys: { p256dh: 'p256dh-a', auth: 'auth-a' } }
+const fcmSubscription = {
+  endpoint: 'https://fcm.googleapis.com/wp/device:token',
+  keys: { p256dh: 'BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU', auth: 'AAAAAAAAAAAAAAAAAAAAAA' },
+}
 const keyFingerprint = fingerprintOf(keys)
 function storedRegistration(ownerFields: PushOwner, installationId: string, generation: number, endpoint: string): PushRegistration {
   return { ...ownerFields, installationId, subscription: { ...subscription, endpoint }, locale: 'en', preferences: prefs, generation, keyFingerprint, enabled: true, health: 'ready' }
@@ -137,6 +142,68 @@ describe('push registration ownership and consent', () => {
     await expect(service.upsert({ ...owner, deviceId: 'device-b' }, enrollment({ installationId: 'install-b' }))).rejects.toThrow(/owner|endpoint|conflict/u)
     await service.close()
     expect(first.registration.deviceId).toBe('device-a')
+  })
+
+  it.each(['p256dh', 'auth'] as const)('FCM key rotation changes the fingerprint without replacing Apple state (%s)', async rotatedKey => {
+    const store = new MemoryPushStore()
+    const service = registry(store)
+    await service.initialize()
+    const apple = await service.upsert(owner, enrollment())
+    const first = await service.upsert(owner, enrollment({ installationId: 'install-fcm', subscription: fcmSubscription }))
+    const before = await service.config(owner, 'install-fcm')
+    const updatedKeys = {
+      ...fcmSubscription.keys,
+      [rotatedKey]: rotatedKey === 'p256dh' ? generateVapidKeys().publicKey : 'AQEBAQEBAQEBAQEBAQEBAQ',
+    }
+    const nextEnrollment = enrollment({
+      installationId: 'install-fcm', subscription: { ...fcmSubscription, keys: updatedKeys },
+      registrationGeneration: first.registration.generation,
+    })
+    const rotated = await service.upsert(owner, nextEnrollment)
+    expect(rotated.mutationGeneration).toBe(first.registration.generation + 1)
+    expect(store.inspect().registrations).toEqual([
+      apple.registration, expect.objectContaining({ installationId: 'install-fcm', subscription: { ...fcmSubscription, keys: updatedKeys } }),
+    ])
+    const config = await service.config(owner, 'install-fcm')
+    expect(config.subscriptionFingerprint).toMatch(/^[0-9a-f]{64}$/u)
+    expect(config.subscriptionFingerprint).not.toBe(before.subscriptionFingerprint)
+    expect(config).not.toHaveProperty('subscription')
+    expect(await service.config(owner, 'install-a')).not.toHaveProperty('subscriptionFingerprint')
+    const repeated = await service.upsert(owner, { ...nextEnrollment, registrationGeneration: rotated.registration.generation })
+    expect(repeated).toEqual({ registration: rotated.registration })
+    await service.close()
+  })
+
+  it('FCM cannot adopt an endpoint owned by another device', async () => {
+    const store = new MemoryPushStore()
+    const service = registry(store)
+    await service.initialize()
+    const fcm = validatePushSubscription(fcmSubscription)
+    const first = await service.upsert(owner, enrollment({ subscription: fcm }))
+    const other = { ...owner, deviceId: 'device-b' }
+    await expect(service.upsert(other, enrollment({ subscription: fcm }))).rejects.toThrow(/already owned/u)
+    expect(store.inspect().registrations).toEqual([first.registration])
+    const otherConfig = await service.config(other, 'install-a')
+    expect(otherConfig.status).toBe('disabled')
+    expect(otherConfig).not.toHaveProperty('subscriptionFingerprint')
+    expect(otherConfig).not.toHaveProperty('subscription')
+    await service.close()
+  })
+
+  it('FCM cannot duplicate the endpoint of a different installation', async () => {
+    const store = new MemoryPushStore()
+    const service = registry(store)
+    await service.initialize()
+    const apple = await service.upsert(owner, enrollment())
+    const fcm = await service.upsert(owner, enrollment({ installationId: 'install-fcm', subscription: fcmSubscription }))
+    // An unoccupied ID may recover the canonical registration without owning a write.
+    const recovered = await service.upsert(owner, enrollment({ installationId: 'unoccupied', subscription: fcmSubscription }))
+    expect(recovered).toEqual({ registration: fcm.registration })
+    await expect(service.upsert(owner, enrollment({
+      subscription: fcmSubscription, registrationGeneration: apple.registration.generation,
+    }))).rejects.toThrow(/conflict/u)
+    expect(store.inspect().registrations).toEqual([apple.registration, fcm.registration])
+    await service.close()
   })
 
   it('stores canonical endpoint identity on enrollment', async () => {

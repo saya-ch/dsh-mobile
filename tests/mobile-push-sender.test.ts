@@ -11,12 +11,14 @@ import type { ClientRequest, IncomingMessage } from 'node:http'
 import { describe, expect, it, vi } from 'vitest'
 import { buildDeclarativePayload } from '../src/mobile-push/payload.js'
 import { createVapidKeys, PushSender } from '../src/mobile-push/sender.js'
-import { canonicalPushEndpoint, resolveAppleEndpoint, validatePushSubscription } from '../src/mobile-push/endpoint.js'
+import { canonicalPushEndpoint, resolvePushEndpoint, validatePushSubscription } from '../src/mobile-push/endpoint.js'
 import { MAX_PAYLOAD_BYTES, type PushRegistration } from '../src/mobile-push/contracts.js'
 
 const GENERATOR_POINT = 'BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU'
 const AUTH_KEY = 'AAAAAAAAAAAAAAAAAAAAAA'
 const ENDPOINT = 'https://web.push.apple.com/opaque-token'
+const FCM_ENDPOINT = 'https://fcm.googleapis.com/fcm/send/device:token'
+const FCM_WP_ENDPOINT = 'https://fcm.googleapis.com/wp/device:token'
 const subscription = { endpoint: ENDPOINT, keys: { p256dh: GENERATOR_POINT, auth: AUTH_KEY } }
 
 class FakeRequest extends EventEmitter {
@@ -202,9 +204,9 @@ describe('Apple Web Push endpoint validation', () => {
       { address: '3fff::1', family: 6 },
     ] as const
     for (const answer of forbidden) {
-      await expect(resolveAppleEndpoint(ENDPOINT, async () => [answer])).rejects.toThrow()
+      await expect(resolvePushEndpoint(ENDPOINT, async () => [answer])).rejects.toThrow()
     }
-    const vetted = await resolveAppleEndpoint(ENDPOINT, async () => [
+    const vetted = await resolvePushEndpoint(ENDPOINT, async () => [
       { address: '17.0.0.1', family: 4 },
       { address: '2606:4700:4700::1111', family: 6 },
     ])
@@ -510,6 +512,74 @@ describe('bounded Apple Web Push sender', () => {
   })
 })
 
+describe('stable Chrome Web Push sender', () => {
+  it('accepts only stable FCM endpoint paths', () => {
+    for (const endpoint of [FCM_ENDPOINT, FCM_WP_ENDPOINT]) {
+      expect(validatePushSubscription({ ...subscription, endpoint }).endpoint).toBe(endpoint)
+    }
+    expect(validatePushSubscription({ ...subscription, endpoint: 'https://fcm.googleapis.com:443/wp/device:token' }).endpoint).toBe(FCM_WP_ENDPOINT)
+    for (const endpoint of [
+      'https://fcm.googleapis.com/preprod/wp/device',
+      'https://fcm.googleapis.com/fcm/send/',
+      'https://fcm.googleapis.com/wp/',
+      'https://fcm.googleapis.com/wp/device/token',
+      'https://fcm.googleapis.com.evil.example/wp/device',
+      'https://fcm.googleapis.com./wp/device',
+      'https://%66cm.googleapis.com/wp/device',
+      'https://fcm.googleapis.com/wp/device%3Atoken',
+      'https://fcm.googleapis.com/wp/device%2Ftoken',
+      'https://fcm.googleapis.com/wp/../wp/device:token',
+      'https://fcm.googleapis.com/other/../wp/device:token',
+      'https://fcm.googleapis.com/wp\\device:token',
+      'https://fcm.googleapis.com/wp/devi\tce:token',
+      `${FCM_WP_ENDPOINT} `,
+      `${FCM_WP_ENDPOINT}?`, `${FCM_WP_ENDPOINT}?query=1`,
+      `${FCM_WP_ENDPOINT}#`, `${FCM_WP_ENDPOINT}#fragment`,
+      'https://user:pass@fcm.googleapis.com/wp/device',
+      'https://@fcm.googleapis.com/wp/device',
+      'https://fcm.googleapis.com:444/wp/device',
+    ]) {
+      expect(() => validatePushSubscription({ ...subscription, endpoint }), endpoint).toThrow()
+    }
+  })
+
+  it('pins FCM TLS and does not follow redirects', async () => {
+    const fixture = senderFor(307, { location: 'https://fcm.googleapis.com/wp/different-device' })
+    const result = await fixture.sender.send({ ...input(), registration: { ...registration, subscription: { ...subscription, endpoint: FCM_WP_ENDPOINT } } })
+    expect(result).toEqual({ kind: 'permanent' })
+    expect(fixture.requestCount()).toBe(1)
+    expect(fixture.url?.href).toBe(FCM_WP_ENDPOINT)
+    expect(fixture.url?.host).toBe('fcm.googleapis.com')
+    expect(fixture.options).toMatchObject({ method: 'POST', servername: 'fcm.googleapis.com', rejectUnauthorized: true, agent: false })
+    expect(fixture.request?.destroyed).toBe(true)
+    expect(fixture.request?.response?.destroyed).toBe(true)
+    const lookupAll = (host: string) => new Promise<unknown>((resolve, reject) => {
+      const lookup = fixture.options?.lookup as (host: string, options: object, callback: (error: Error | null, addresses?: unknown) => void) => void
+      lookup(host, { all: true }, (error, addresses) => error ? reject(error) : resolve(addresses))
+    })
+    await expect(lookupAll('fcm.googleapis.com')).resolves.toEqual([{ address: '8.8.8.8', family: 4 }])
+    await expect(lookupAll('unvetted.example')).rejects.toThrow('push_dns_pin_mismatch')
+  })
+
+  it('rejects an FCM resolution if even one DNS answer is non-global', async () => {
+    const resolve = vi.fn(async () => [{ address: '8.8.8.8', family: 4 }, { address: 'fc00::1', family: 6 }] as const)
+    const request = vi.fn()
+    const sender = new PushSender({ resolve, request })
+    expect(await sender.send({ ...input(), registration: { ...registration, subscription: { ...subscription, endpoint: FCM_ENDPOINT } } })).toEqual({ kind: 'permanent' })
+    expect(resolve).toHaveBeenCalledExactlyOnceWith('fcm.googleapis.com')
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [404, { kind: 'gone' }], [410, { kind: 'gone' }], [403, { kind: 'suspended' }],
+    [429, { kind: 'retry', retryAfterMs: 15_000 }], [503, { kind: 'retry' }],
+  ] as const)('maps FCM HTTP %i to a redacted result', async (status, expected) => {
+    const fixture = senderFor(status, { 'retry-after': '15' }, [Buffer.from('private response detail')])
+    expect(await fixture.sender.send({ ...input(), registration: { ...registration, subscription: { ...subscription, endpoint: FCM_ENDPOINT } } })).toEqual(expected)
+    expect(fixture.requestCount()).toBe(1)
+  })
+})
+
 interface WireNotification { title?: unknown; body?: unknown; lang?: unknown; navigate?: unknown; tag?: unknown }
 interface WirePayload { web_push?: unknown; notification?: WireNotification }
 
@@ -546,6 +616,30 @@ function wireInput(payload: string, origin: string = WIRE_ORIGIN, signal: AbortS
 }
 
 describe('encrypted wire navigation binding', () => {
+  it('sends encrypted FCM payload with an origin-bound opaque target', async () => {
+    const payload = buildDeclarativePayload('question', 'en', '/?mobile-push=opaque-123', 'test-tag')
+    const sendInput = wireInput(payload)
+    const fixture = senderFor(201)
+    expect(await fixture.sender.send({
+      ...sendInput,
+      registration: { ...sendInput.registration, subscription: { ...wireSubscription, endpoint: FCM_ENDPOINT } },
+    })).toEqual({ kind: 'accepted' })
+    expect(fixture.requestCount()).toBe(1)
+    expect(fixture.url?.href).toBe(FCM_ENDPOINT)
+    const headers = fixture.options?.headers as Record<string, string>
+    expect(headers['Content-Encoding']).toBe('aes128gcm')
+    expect(headers.Authorization).toMatch(/^vapid t=[^,]+, k=/u)
+    const jwt = /t=([^,]+)/u.exec(headers.Authorization!)![1]!
+    expect(JSON.parse(Buffer.from(jwt.split('.')[1]!, 'base64url').toString('utf8'))).toMatchObject({
+      aud: 'https://fcm.googleapis.com', sub: 'https://mobile.example:8443/',
+    })
+    expect(decryptWireBody(fixture.request?.body)).toEqual({
+      web_push: 8030,
+      notification: { ...JSON.parse(payload).notification, navigate: 'https://mobile.example:8443/?mobile-push=opaque-123' },
+    })
+    expect(fixture.request?.body?.toString('utf8')).not.toContain('mobile-push=opaque-123')
+  })
+
   it.each([
     ['test root', 'test', '/', 'https://mobile.example:8443/', ''],
     ['question opaque reference', 'question', '/?mobile-push=opaque-123', 'https://mobile.example:8443/?mobile-push=opaque-123', '?mobile-push=opaque-123'],

@@ -88,6 +88,7 @@ It also lets you customize the phone from a DSH conversation: `/mobile <what you
 - **One-click diagnostics and approval**: check versions, gateway, network interface, firewall, and the remote path with a redacted report; approve blocked third-party plugin connections per exact path.
 - **Mobile access skill**: an optional documentation component supplies the agent with each of the six remote channels' configuration fields, where their state lives, what every error code means, and the management API, so configuration and troubleshooting can happen in a conversation. [Details](#mobile-access-skill).
 - **iPhone / iPad Web Push**: add the page to your Home Screen and explicitly enable notifications in DSH General settings. Choose from six categories and receive alerts while the page is closed or the screen is locked; default text never includes conversation content, while custom text sent by a trusted Host plugin through `mobilePush.notify` (since 0.8.6) is supplied by that plugin. [Requirements and setup](docs/WEB_PUSH.en.md).
+- **Android Chrome Web Push (candidate)**: on a stable, trusted HTTPS origin, pair in an ordinary Google Chrome tab and use **Prepare browser → Enable** in DSH General settings. No Home Screen installation or Android App update is required. Physical Android Chrome delivery and taps are [pending verification](docs/WEB_PUSH.en.md#verification-status).
 - **Android task notifications**: enable completion and pending-input alerts in DSH General settings inside the app, using its separate native notification channel with redacted lock-screen text.
 - **Defense in depth**: a private CA pinned for LAN, trusted HTTPS for public remote paths, and a remote CA pinned by the 0.4.6 app for the self-signed FRP entry. Credentials are Keystore-backed, device tokens go only to their exact Origin, and third-party WebSockets are blocked by default.
 
@@ -154,7 +155,9 @@ The plugin runs on the **computer**; Safari loads its mobile interface. There is
 
 You can also keep using Safari without installing an icon. The computer, DSH and Mobile Gateway must stay running and reachable; adding the web app does **not** provide offline DSH. A changing tunnel hostname does not automatically transfer pairing or push consent.
 
-**Enable Web Push:** launch the Home Screen icon, open **DSH Settings → General → Web push notifications**, select **Enable**, allow notifications and choose your categories. This targets capable iOS/iPadOS **18.4+** Home Screen apps on trusted HTTPS; ordinary Safari tabs and the Android app do not show this entry. Notifications are optional and are not required for ordinary access. [Full guide and troubleshooting](docs/WEB_PUSH.en.md).
+**Enable Web Push on iPhone or iPad:** launch the Home Screen icon, open **DSH Settings → General → Web push notifications**, select **Enable**, allow notifications and choose your categories. This targets capable iOS/iPadOS **18.4+** Home Screen apps on trusted HTTPS. An ordinary Safari tab may show setup guidance or an unavailable explanation, but cannot enable Web Push. The native Android app does not show the browser Web Push row; it has separate **Task notifications**. Notifications are optional and are not required for ordinary access. [Full guide and troubleshooting](docs/WEB_PUSH.en.md).
+
+On Android, see the [Android Chrome Web Push candidate setup](docs/WEB_PUSH.en.md#enable-explicitly) for a paired Chrome tab without a Home Screen installation. Delivery and taps on physical Android devices are still unverified.
 
 ### Other platforms: Windows client (alpha preview)
 
@@ -264,7 +267,7 @@ After selecting the channel in the panel:
 <details>
 <summary>Remote notifications, server maintenance and security limits</summary>
 
-> **Remote notifications**: Android task reminders use the page/SSE path and need the app's WebView to remain alive. [iPhone/iPad Web Push](docs/WEB_PUSH.en.md) is explicitly enabled from a capable Safari Home Screen app and does not need an open page. Both require DSH to keep running on the computer; networks, Focus settings and platform scheduling can delay delivery, so neither is a guaranteed alarm service. Independently configured channels such as dsh-ping remain unchanged.
+> **Remote notifications**: Android App task reminders use the independent page/SSE path. [Browser Web Push](docs/WEB_PUSH.en.md) is opt-in on capable Apple Home Screen apps and is a candidate for ordinary Android Chrome tabs. DSH must stay running on the computer; networks, Focus settings and platform scheduling can delay delivery. Independently configured channels such as dsh-ping remain unchanged.
 
 The Funnel runtime ties the public listener to the parent process and a bounded control channel; parent exit, channel closure, or an explicit stop ends the current generation and cleans up its resources. An unregistered domain on a mainland-China VPS may be intercepted by the cloud provider; public IPv4 mode avoids that dependency. The plugin validates pinned on-demand components; locally managed configuration and binaries live under `$DSH_HOME/mobile-access/` and can be cleaned up from the panel. VPS files require separate cleanup through the self-hosted connection guide.
 

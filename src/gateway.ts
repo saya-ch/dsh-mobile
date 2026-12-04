@@ -119,7 +119,7 @@ import { resolveBrowserUiLocale } from './browser-ui-locale.js'
 import { mobilePushAsset } from './mobile-push/assets.js'
 import { isPushInstallationId } from './mobile-push/installation-id.js'
 import type { PushConfig, PushEnrollment, PushMutationGuard, PushOwner, PushPreferences, PushRegistration, PushTarget } from './mobile-push/contracts.js'
-import { isPushLocale } from './mobile-push/contracts.js'
+import { isPushLocale, MOBILE_PUSH_WORKER_SCRIPT } from './mobile-push/contracts.js'
 import type { PushGatewayService } from './mobile-push/gateway.js'
 
 type GatewayServer = HttpServer | HttpsServer
@@ -234,6 +234,7 @@ function safePushFailure(error: unknown): HttpError {
   if (message === 'push_unauthorized') return new HttpError(401, 'authentication_failed')
   if (message === 'push_test_rate_limited') return new HttpError(429, 'rate_limited')
   if (message === 'push_test_unavailable') return new HttpError(503, 'push_unavailable')
+  if (message === 'push_provider_unsupported') return new HttpError(400, 'push_provider_unsupported')
   if (message === 'push_subscription_invalid' || message === 'push_endpoint_invalid' || message.startsWith('invalid subscription')) {
     return new HttpError(400, 'bad_request')
   }
@@ -2346,14 +2347,17 @@ export class MobileAccessGateway {
     if (request.method === 'TRACE' || request.method === 'CONNECT') throw new HttpError(405, 'method_not_allowed')
 
     if (target.search === '' && (request.method === 'GET' || request.method === 'HEAD')) {
-      const asset = await mobilePushAsset(target.decodedPathname)
+      // Browser script registration must never succeed through a URL alias of
+      // this worker. Its unmodified URL gives it the default directory scope.
+      const assetPath = target.decodedPathname === MOBILE_PUSH_WORKER_SCRIPT ? target.raw : target.decodedPathname
+      const asset = await mobilePushAsset(assetPath)
       if (asset !== undefined) {
         const body = Buffer.from(asset.body)
         setSecurityHeaders(response, this.tlsEnabled)
         response.writeHead(200, {
           'Content-Type': asset.contentType,
           'Content-Length': body.byteLength,
-          'Cache-Control': 'public, max-age=3600',
+          'Cache-Control': assetPath === MOBILE_PUSH_WORKER_SCRIPT ? 'no-cache' : 'public, max-age=3600',
         })
         if (request.method === 'HEAD') response.end(); else response.end(body)
         return

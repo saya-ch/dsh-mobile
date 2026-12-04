@@ -19,6 +19,8 @@
 | 了解输入栏换行、附加控件与触摸目标 | [移动输入栏](MOBILE_COMPOSER_TOOLBAR.md) | [Mobile composer](MOBILE_COMPOSER_TOOLBAR.en.md) |
 | 保留电脑皮肤，排查移动页面的背景与可读性 | [皮肤与移动布局](SKIN_COMPATIBILITY.md) | [Skins and mobile layout](SKIN_COMPATIBILITY.en.md) |
 
+**Android Chrome 候选功能 / Android Chrome candidate:** [普通标签页网页推送设置](WEB_PUSH.md#明确启用) · [Web Push setup in an ordinary Chrome tab](WEB_PUSH.en.md#enable-explicitly)。真机送达与点击仍待验证 / Physical Android Chrome delivery and taps are still unverified.
+
 ## 实验通道 / Experimental channel
 
 以下通道为实验性，不默认启用，验收证据有限：

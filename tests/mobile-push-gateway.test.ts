@@ -1,4 +1,4 @@
-import { generateKeyPairSync, randomBytes } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer, request as requestHttp, type IncomingHttpHeaders, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -6,8 +6,12 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parseGatewayConfig } from '../src/config.js'
 import { MobileAccessGateway } from '../src/gateway.js'
-import type { PushGatewayService } from '../src/mobile-push/gateway.js'
-import type { PushEnrollment, PushEnrollmentResult, PushMutationGuard, PushOwner, PushPreferences, PushRegistration, PushTarget } from '../src/mobile-push/contracts.js'
+import { PushGatewayCoordinator, type PushGatewayService } from '../src/mobile-push/gateway.js'
+import type { PushEnrollment, PushEnrollmentResult, PushHost, PushMutationGuard, PushOwner, PushPreferences, PushRegistration, PushTarget } from '../src/mobile-push/contracts.js'
+import { PushDelivery } from '../src/mobile-push/delivery.js'
+import { PushRegistry } from '../src/mobile-push/registry.js'
+import { createVapidKeys, PushSender } from '../src/mobile-push/sender.js'
+import { MemoryPushStore } from '../src/mobile-push/store.js'
 import { CSRF_HEADER, SESSION_COOKIE } from '../src/http-security.js'
 import { MemoryDeviceStore } from '../src/storage.js'
 
@@ -72,6 +76,7 @@ async function fixture(
     readonly allowedCidrs?: readonly string[]
     readonly pairFromDisallowedAddress?: boolean
     readonly stateFile?: string
+    readonly pushService?: PushGatewayService
   } = {},
 ): Promise<{
   readonly gateway: MobileAccessGateway
@@ -93,9 +98,9 @@ async function fixture(
     upstreamOrigin: `http://127.0.0.1:${upstreamPort}`,
     publicAuthorities: ['127.0.0.1'], allowedCidrs: options.allowedCidrs ?? ['127.0.0.0/8'],
     stateFile: options.stateFile ?? join(directory, 'mobile-access.json'),
-    tls: { mode: 'disabled' },
+    tls: { mode: 'disabled' }, discovery: false,
   })
-  const push: PushGatewayService = {
+  const push: PushGatewayService = options.pushService ?? {
     config: vi.fn(async (_owner: PushOwner, installationId: string) => ({
       available: true, publicKey: 'public-key', keyFingerprint: 'fingerprint', installationId,
       ownerGeneration: 3, registrationGeneration: 4, status: 'enabled' as const,
@@ -173,6 +178,30 @@ function registration(owner: PushOwner, enrollment: PushEnrollment): PushRegistr
   }
 }
 
+async function consentFixture() {
+  const store = new MemoryPushStore()
+  const registry = new PushRegistry(store, createVapidKeys)
+  await registry.initialize()
+  cleanups.push(() => registry.close())
+  const host: PushHost = {
+    available: true, subscribe: () => () => {}, reconcile: async () => 'eligible', eligible: async () => true,
+    sessionExists: async () => false, resolveTarget: async () => undefined, close: async () => {},
+  }
+  const resolve = vi.fn(async () => [])
+  const dial = vi.fn(() => { throw new Error('enrollment must not open a provider connection') })
+  const delivery = new PushDelivery({ host, registry, sender: new PushSender({ resolve, request: dial }) })
+  const pushService = new PushGatewayCoordinator(host, registry, delivery)
+  cleanups.push(async () => { pushService.close(); await delivery.close() })
+  const attached = await fixture({}, { pushService })
+  const owner = { scopeId: attached.gateway.config.stateFile, deviceId: attached.paired.deviceId, origin: attached.gateway.address().origin }
+  const config = await registry.config(owner, installationId)
+  const enrollment: PushEnrollment = {
+    ...validEnrollment, subscription: { ...validEnrollment.subscription, endpoint: 'https://fcm.googleapis.com/wp/device:token' },
+    ownerGeneration: config.ownerGeneration, registrationGeneration: config.registrationGeneration, keyFingerprint: config.keyFingerprint!,
+  }
+  return { ...attached, owner, enrollment, store, resolve, dial }
+}
+
 describe('authenticated mobile push HTTP protocol', () => {
   it('requires an authenticated session for public config and exposes no private snapshot data', async () => {
     const { gateway, headers } = await fixture()
@@ -230,6 +259,58 @@ describe('authenticated mobile push HTTP protocol', () => {
     const noCsrf = await request(gateway.address().port, path, { method: 'POST', headers, body })
     expect(noCsrf.status).toBe(403)
     expect(push.disable).not.toHaveBeenCalled()
+  })
+
+  it('FCM enrollment without same-origin CSRF never changes consent', async () => {
+    const { gateway, paired, headers, owner, enrollment, store, resolve, dial } = await consentFixture()
+    const port = gateway.address().port
+    const path = '/mobile-access/push/subscription'
+    const configPath = `/mobile-access/push/config?installationId=${installationId}`
+    const body = JSON.stringify(enrollment)
+    const before = store.inspect()
+    for (const supplied of [headers, { ...headers, ...csrf(paired.csrf), origin: 'https://other.example' }]) {
+      const denied = await request(port, path, { method: 'POST', headers: supplied, body })
+      expect(denied.status).toBe(403)
+      expect(store.inspect()).toEqual(before)
+    }
+    // The same valid DTO must actually reach the durable registry when the guard passes.
+    const accepted = await request(port, path, { method: 'POST', headers: { ...headers, ...csrf(paired.csrf) }, body })
+    expect(accepted.status).toBe(200)
+    expect(store.inspect().registrations).toMatchObject([{ ...owner, installationId, enabled: true, subscription: enrollment.subscription }])
+    const config = await request(port, configPath, { headers })
+    expect(config.status).toBe(200)
+    const { p256dh, auth } = enrollment.subscription.keys
+    const fingerprint = createHash('sha256').update(`["https://fcm.googleapis.com/wp/device:token","${p256dh}","${auth}"]`, 'utf8').digest('hex')
+    expect(JSON.parse(config.body)).toMatchObject({ status: 'enabled', subscriptionFingerprint: fingerprint })
+    for (const privateValue of [enrollment.subscription.endpoint, p256dh, auth]) expect(config.body).not.toContain(privateValue)
+
+    const pairing = await gateway.access.openPairing()
+    const second = await request(port, '/mobile-access/auth/pair', {
+      method: 'POST', headers: { ...headers, cookie: '' },
+      body: JSON.stringify({ token: pairing.token, label: 'Other device' }),
+    })
+    expect(second.status).toBe(201)
+    const otherSession = cookies(second.headers).get(SESSION_COOKIE)
+    expect(otherSession).toBeTruthy()
+    const otherConfig = await request(port, configPath, { headers: { ...headers, cookie: `${SESSION_COOKIE}=${otherSession}` } })
+    expect(otherConfig.status).toBe(200)
+    expect(JSON.parse(otherConfig.body)).toMatchObject({ installationId, status: 'disabled' })
+    expect(JSON.parse(otherConfig.body)).not.toHaveProperty('subscriptionFingerprint')
+    for (const privateValue of [enrollment.subscription.endpoint, p256dh, auth]) expect(otherConfig.body).not.toContain(privateValue)
+    expect(resolve).not.toHaveBeenCalled()
+    expect(dial).not.toHaveBeenCalled()
+  })
+
+  it('rejects an unsupported push provider with a sanitized enrollment error', async () => {
+    const { gateway, headers, paired, enrollment, store } = await consentFixture()
+    const endpoint = 'https://other-push.example/private-token'
+    const result = await request(gateway.address().port, '/mobile-access/push/subscription', {
+      method: 'POST', headers: { ...headers, ...csrf(paired.csrf) },
+      body: JSON.stringify({ ...enrollment, subscription: { ...enrollment.subscription, endpoint } }),
+    })
+    expect(result.status).toBe(400)
+    expect(JSON.parse(result.body)).toEqual({ error: 'push_provider_unsupported' })
+    expect(store.inspect().registrations).toEqual([])
   })
 
   it('rejects request-supplied owner, scope, origin and unknown fields rather than accepting an ownership override', async () => {

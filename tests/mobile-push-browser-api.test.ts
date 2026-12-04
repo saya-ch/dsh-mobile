@@ -78,6 +78,13 @@ describe('authenticated mobile push browser HTTP adapter', () => {
     expect(network.request).toHaveBeenCalledTimes(1)
   })
 
+  it('surfaces the safe unsupported-provider code only for enrollment', async () => {
+    const { api, request } = adapter(vi.fn(async () => response({ error: 'push_provider_unsupported', detail: 'provider detail' }, 400)))
+    await expect(api.enroll(enrollment)).rejects.toMatchObject({ code: 'push_provider_unsupported', message: 'Push request failed.' })
+    await expect(api.disable({ installationId: 'install-id' })).rejects.toMatchObject({ code: 'request_failed' })
+    expect(request).toHaveBeenCalledTimes(2)
+  })
+
   it('maps a 429 Test response to the whitelisted rate_limited code only', async () => {
     const throttled = adapter(vi.fn(async () => response({ detail: 'provider secret' }, 429)))
     await expect(throttled.api.sendTest({ installationId: 'install-id', ownerGeneration: 1, registrationGeneration: 2 })).rejects.toMatchObject({ code: 'rate_limited' })
