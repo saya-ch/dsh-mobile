@@ -1,12 +1,11 @@
 import https, { type RequestOptions as HttpsRequestOptions } from 'node:https'
-import { lookup as dnsLookup } from 'node:dns/promises'
 import type { ClientRequest, IncomingMessage } from 'node:http'
 import type { LookupFunction } from 'node:net'
 import webPush from 'web-push'
 import type { RequestOptions as WebPushOptions } from 'web-push'
 import { ATTEMPT_TIMEOUT_MS, MAX_PAYLOAD_BYTES, type PushRegistration, type VapidKeys, isPushLocale } from './contracts.js'
 import { isLoopbackAddress } from '../network.js'
-import { resolveAppleEndpoint, validatePushSubscription, type AppleEndpointResolver } from './endpoint.js'
+import { resolvePushEndpoint, validatePushSubscription, type PushEndpointResolver } from './endpoint.js'
 
 const MAX_RESPONSE_BYTES = 8192
 const MAX_TTL_SECONDS = 1800
@@ -21,7 +20,7 @@ type RequestFactory = (url: URL, options: HttpsRequestOptions) => ClientRequest
 
 /** Test seam for DNS and the final HTTPS request boundary; production defaults remain fixed and SSRF-checked. */
 export interface PushSenderDependencies {
-  readonly resolve?: AppleEndpointResolver
+  readonly resolve?: PushEndpointResolver
   readonly request?: RequestFactory
   /** May only shorten the fixed budget; it cannot extend the production deadline. */
   readonly attemptTimeoutMs?: number
@@ -222,15 +221,12 @@ export function createVapidKeys(): VapidKeys {
 
 /** Encrypted, no-redirect HTTPS sender with DNS pinning and one absolute wall-clock budget. */
 export class PushSender {
-  private readonly resolver: AppleEndpointResolver
+  private readonly resolver: PushEndpointResolver | undefined
   private readonly requestFactory: RequestFactory
   private readonly budgetMs: number
 
   constructor(dependencies: PushSenderDependencies = {}) {
-    this.resolver = dependencies.resolve ?? (async hostname => {
-      const resolved = await dnsLookup(hostname, { all: true, verbatim: true })
-      return resolved.filter(item => item.family === 4 || item.family === 6) as Array<{ address: string; family: 4 | 6 }>
-    })
+    this.resolver = dependencies.resolve
     this.requestFactory = dependencies.request ?? https.request.bind(https)
     this.budgetMs = Math.max(1, Math.min(ATTEMPT_TIMEOUT_MS, dependencies.attemptTimeoutMs ?? ATTEMPT_TIMEOUT_MS))
   }
@@ -263,7 +259,7 @@ export class PushSender {
       let subscription
       try { subscription = validatePushSubscription(input.registration.subscription) } catch { return { kind: 'permanent' } }
       const resolved = await abortable(
-        resolveAppleEndpoint(subscription.endpoint, this.resolver),
+        resolvePushEndpoint(subscription.endpoint, this.resolver),
         controller.signal,
       )
       if (controller.signal.aborted || performance.now() - started >= this.budgetMs) return { kind: 'retry' }

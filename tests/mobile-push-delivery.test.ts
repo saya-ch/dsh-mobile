@@ -1,4 +1,7 @@
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto'
+import { EventEmitter } from 'node:events'
+import type { ClientRequest } from 'node:http'
+import { Readable } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AccessController } from '../src/access.js'
 import { createPushHost } from '../src/mobile-push/host.js'
@@ -631,6 +634,47 @@ describe('push delivery coordination', () => {
       expect(store.inspect().ownerGenerationFloor).toBeGreaterThan(registrations[0]!.generation)
     }
     expect(store.inspect().receipts).toHaveLength(0)
+  })
+
+  it('lost FCM endpoint leaves Apple delivery intact', async () => {
+    const { registry, store, keys, registrations: [apple] } = await makeRegistry()
+    const { registration: fcm } = await registry.upsert(owner('device-a'), {
+      installationId: 'install-fcm', subscription: { endpoint: 'https://fcm.googleapis.com/wp/device:gone', keys: makeSubscriptionKeys() },
+      locale: 'en', preferences, keyFingerprint: fingerprint(keys), ownerGeneration: 0, registrationGeneration: 0,
+    })
+    const attempts: string[] = []
+    const sender = new PushSender({
+      resolve: async () => [{ address: '8.8.8.8', family: 4 }],
+      request: url => {
+        attempts.push(url.href)
+        const request = new EventEmitter()
+        const end = () => queueMicrotask(() => {
+          const response = Readable.from([])
+          Object.assign(response, { statusCode: url.hostname === 'fcm.googleapis.com' ? 410 : 201, headers: {} })
+          request.emit('response', response)
+        })
+        return Object.assign(request, { end, destroy: () => {} }) as unknown as ClientRequest
+      },
+    })
+    const delivery = new PushDelivery({ host: hostDouble(), registry, sender })
+    opened.push(async () => { await delivery.close(); await registry.close() })
+    delivery.attachOrigin({ scopeId: 'scope-a', origin: 'https://mobile.example.test', authorizedDevices: async () => [{ id: 'device-a', expiresAt: Date.now() + 60_000 }] })
+    await delivery.start()
+    delivery.observe(source('mixed-first'))
+    await vi.waitFor(() => {
+      expect(store.inspect().registrations).toEqual([apple])
+      expect(store.inspect().pending).toEqual([])
+      expect(store.inspect().receipts).toMatchObject([{ sourceId: 'mixed-first', key: { installationId: apple!.installationId } }])
+    })
+    expect(attempts.sort()).toEqual([fcm.subscription.endpoint, apple!.subscription.endpoint].sort())
+    expect(store.inspect().references.some(row => row.key.installationId === fcm.installationId)).toBe(false)
+
+    delivery.observe(source('mixed-after-gone', { turn: 2 }))
+    await vi.waitFor(() => expect(store.inspect().receipts).toContainEqual(expect.objectContaining({
+      sourceId: 'mixed-after-gone', key: expect.objectContaining({ installationId: apple!.installationId }),
+    })))
+    expect(attempts.filter(url => url === fcm.subscription.endpoint)).toHaveLength(1)
+    expect(attempts.filter(url => url === apple!.subscription.endpoint)).toHaveLength(2)
   })
 
   it('fails closed on authorization-reader errors without purging registrations', async () => {

@@ -2,10 +2,13 @@ import { lookup as dnsLookup } from 'node:dns/promises'
 import { createPublicKey } from 'node:crypto'
 import { isIP } from 'node:net'
 import { isGloballyRoutableIpv4 } from '../network.js'
-import type { PushSubscriptionData } from './contracts.js'
+import type { PushProvider, PushSubscriptionData } from './contracts.js'
 
 const MAX_ENDPOINT_BYTES = 2048
 const APPLE_SUFFIX = '.push.apple.com'
+const FCM_HOST = 'fcm.googleapis.com'
+// One opaque RFC 3986 path segment, excluding percent-escapes.
+const FCM_PATH = /^\/(?:fcm\/send|wp)\/[A-Za-z0-9._~!$&'()*+,;=:@-]+$/u
 const BASE64URL = /^[A-Za-z0-9_-]+$/u
 
 /** Canonical URL identity for push endpoint ownership; policy checks live elsewhere. */
@@ -28,7 +31,7 @@ function decodeBase64url(value: unknown): Buffer {
   return decoded
 }
 
-function validateEndpoint(value: unknown): string {
+function validateEndpoint(value: unknown): { url: URL; provider: PushProvider } {
   if (typeof value !== 'string' || Buffer.byteLength(value, 'utf8') > MAX_ENDPOINT_BYTES) return invalid()
   let url: URL
   try { url = new URL(value) } catch { return invalid() }
@@ -37,17 +40,25 @@ function validateEndpoint(value: unknown): string {
   if (url.protocol !== 'https:'
     || authority.includes('@') || url.username !== '' || url.password !== '' || value.includes('#') || url.hash !== ''
     || (url.port !== '' && url.port !== '443')
-    || url.pathname === '' || url.pathname === '/'
-    || !hostname.endsWith(APPLE_SUFFIX)
-    || hostname.length <= APPLE_SUFFIX.length
-    || isIP(hostname) !== 0
-    || hostname.endsWith('.')
-    || hostname.split('.').some(label => label.length < 1 || label.length > 63 || !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/u.test(label))) {
+    || url.pathname === '' || url.pathname === '/' || Buffer.byteLength(url.href, 'utf8') > MAX_ENDPOINT_BYTES) {
     return invalid()
   }
-  const canonical = canonicalPushEndpoint(value)
-  if (Buffer.byteLength(canonical, 'utf8') > MAX_ENDPOINT_BYTES) return invalid()
-  return canonical
+  if (hostname === FCM_HOST) {
+    const rawPath = value.slice('https://'.length + authority.length)
+    if ((authority !== FCM_HOST && authority !== `${FCM_HOST}:443`)
+      || rawPath !== url.pathname || rawPath.includes('%')) return invalid()
+    if (FCM_PATH.test(rawPath)) return { url, provider: 'fcm' }
+  } else if (hostname.endsWith(APPLE_SUFFIX)) {
+    if (hostname.length <= APPLE_SUFFIX.length || isIP(hostname) !== 0 || hostname.endsWith('.')
+      || hostname.split('.').some(label => label.length < 1 || label.length > 63 || !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/u.test(label))) return invalid()
+    return { url, provider: 'apple' }
+  }
+  throw new TypeError('push_provider_unsupported')
+}
+
+/** Derive the provider without changing the structural v1 snapshot parser. */
+export function pushEndpointProvider(endpoint: string): PushProvider | undefined {
+  try { return validateEndpoint(endpoint).provider } catch { return undefined }
 }
 
 function validateP256PublicKey(value: unknown): string {
@@ -79,7 +90,7 @@ export function validatePushSubscription(value: unknown): PushSubscriptionData {
   const authBytes = decodeBase64url(keys.auth)
   if (authBytes.length !== 16) return invalid()
   return Object.freeze({
-    endpoint: validateEndpoint(input.endpoint),
+    endpoint: validateEndpoint(input.endpoint).url.href,
     keys: Object.freeze({ p256dh, auth: keys.auth as string }),
   })
 }
@@ -114,20 +125,20 @@ export function isGloballyRoutableAddress(address: string): boolean {
   }
 }
 
-export interface AppleEndpointAddress { readonly address: string; readonly family: 4 | 6 }
-export type AppleEndpointResolver = (hostname: string) => Promise<readonly AppleEndpointAddress[]>
+export interface PushEndpointAddress { readonly address: string; readonly family: 4 | 6 }
+export type PushEndpointResolver = (hostname: string) => Promise<readonly PushEndpointAddress[]>
 
-async function systemResolver(hostname: string): Promise<readonly AppleEndpointAddress[]> {
+async function systemResolver(hostname: string): Promise<readonly PushEndpointAddress[]> {
   const addresses = await dnsLookup(hostname, { all: true, verbatim: true })
-  return addresses.filter(item => item.family === 4 || item.family === 6) as AppleEndpointAddress[]
+  return addresses as PushEndpointAddress[]
 }
 
 /** Resolve and vet every answer before a caller opens a socket. */
-export async function resolveAppleEndpoint(
+export async function resolvePushEndpoint(
   endpoint: string,
-  resolver: AppleEndpointResolver = systemResolver,
-): Promise<{ readonly url: URL; readonly addresses: readonly AppleEndpointAddress[] }> {
-  const url = new URL(validateEndpoint(endpoint))
+  resolver: PushEndpointResolver = systemResolver,
+): Promise<{ readonly url: URL; readonly addresses: readonly PushEndpointAddress[] }> {
+  const { url } = validateEndpoint(endpoint)
   const addresses = await resolver(url.hostname)
   if (addresses.length === 0 || addresses.some(item => !isGloballyRoutableAddress(item.address)
     || (item.family !== 4 && item.family !== 6)

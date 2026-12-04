@@ -234,6 +234,7 @@ function safePushFailure(error: unknown): HttpError {
   if (message === 'push_unauthorized') return new HttpError(401, 'authentication_failed')
   if (message === 'push_test_rate_limited') return new HttpError(429, 'rate_limited')
   if (message === 'push_test_unavailable') return new HttpError(503, 'push_unavailable')
+  if (message === 'push_provider_unsupported') return new HttpError(400, 'push_provider_unsupported')
   if (message === 'push_subscription_invalid' || message === 'push_endpoint_invalid' || message.startsWith('invalid subscription')) {
     return new HttpError(400, 'bad_request')
   }
