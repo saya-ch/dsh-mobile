@@ -677,6 +677,51 @@ describe('push delivery coordination', () => {
     expect(attempts.filter(url => url === apple!.subscription.endpoint)).toHaveLength(2)
   })
 
+  // Both halves of the retirement: the record the registry keeps, and the list the client's config read carries.
+  it.each([[410], [404]])('a real %i from FCM retires the Chrome subscription without touching Apple delivery', async (status) => {
+    const { registry, store, keys, registrations: [apple] } = await makeRegistry()
+    const { registration: fcm } = await registry.upsert(owner('device-a'), {
+      installationId: 'install-fcm', subscription: { endpoint: 'https://fcm.googleapis.com/wp/device:gone', keys: makeSubscriptionKeys() },
+      locale: 'en', preferences, keyFingerprint: fingerprint(keys), ownerGeneration: 0, registrationGeneration: 0,
+    })
+    const before = await registry.config(owner('device-a'), 'install-fcm')
+    const attempts: string[] = []
+    const sender = new PushSender({
+      resolve: async () => [{ address: '8.8.8.8', family: 4 }],
+      request: url => {
+        attempts.push(url.href)
+        const request = new EventEmitter()
+        const end = () => queueMicrotask(() => {
+          const response = Readable.from([])
+          Object.assign(response, { statusCode: url.hostname === 'fcm.googleapis.com' ? status : 201, headers: {} })
+          request.emit('response', response)
+        })
+        return Object.assign(request, { end, destroy: () => {} }) as unknown as ClientRequest
+      },
+    })
+    const delivery = new PushDelivery({ host: hostDouble(), registry, sender })
+    opened.push(async () => { await delivery.close(); await registry.close() })
+    delivery.attachOrigin({ scopeId: 'scope-a', origin: 'https://mobile.example.test', authorizedDevices: async () => [{ id: 'device-a', expiresAt: Date.now() + 60_000 }] })
+    await delivery.start()
+    delivery.observe(source('retired-first'))
+    await vi.waitFor(() => {
+      expect(store.inspect().registrations).toEqual([apple])
+      expect(store.inspect().pending).toEqual([])
+      expect(store.inspect().receipts).toMatchObject([{ sourceId: 'retired-first', key: { installationId: apple!.installationId } }])
+    })
+    expect(registry.retiredSubscriptions()).toMatchObject([{ ...owner('device-a'), installationId: 'install-fcm', fingerprint: before.subscriptionFingerprint }])
+    expect(await registry.config(owner('device-a'), 'install-fcm')).toMatchObject({ status: 'disabled', retiredSubscriptionFingerprints: [before.subscriptionFingerprint] })
+    expect(attempts.sort()).toEqual([fcm.subscription.endpoint, apple!.subscription.endpoint].sort())
+
+    delivery.observe(source('retired-after-gone', { turn: 2 }))
+    await vi.waitFor(() => expect(store.inspect().receipts).toContainEqual(expect.objectContaining({
+      sourceId: 'retired-after-gone', key: expect.objectContaining({ installationId: apple!.installationId }),
+    })))
+    // Apple keeps delivering; the retired subscription is never sent to again.
+    expect(attempts.filter(url => url === fcm.subscription.endpoint)).toHaveLength(1)
+    expect(attempts.filter(url => url === apple!.subscription.endpoint)).toHaveLength(2)
+  })
+
   it('fails closed on authorization-reader errors without purging registrations', async () => {
     const { registry, store } = await makeRegistry()
     const send = vi.fn(async () => ({ kind: 'accepted' as const }))
@@ -690,6 +735,29 @@ describe('push delivery coordination', () => {
     expect(send).not.toHaveBeenCalled()
     expect(store.inspect().registrations).toHaveLength(1)
     expect(store.inspect().ownerGenerationFloor).toBeUndefined()
+  })
+
+  it('sweeps a device whose only push state is a retired subscription', async () => {
+    const { registry, store, keys } = await makeRegistry()
+    const expired = owner('device-b')
+    const { registration: fcm } = await registry.upsert(expired, {
+      installationId: 'install-fcm', subscription: { endpoint: 'https://fcm.googleapis.com/wp/device:expired', keys: makeSubscriptionKeys() },
+      locale: 'en', preferences, keyFingerprint: fingerprint(keys), ownerGeneration: 0, registrationGeneration: 0,
+    })
+    await registry.settleRecipient({ ...expired, installationId: 'install-fcm' }, fcm.generation, 'gone')
+    // device-b has no snapshot row left: the retired record is its only push state.
+    expect(store.inspect().registrations.some(row => row.deviceId === 'device-b')).toBe(false)
+    expect(store.inspect().ownerGenerations.some(row => row.deviceId === 'device-b')).toBe(false)
+    expect(registry.retiredSubscriptions()).toMatchObject([{ ...expired, installationId: 'install-fcm' }])
+    const delivery = new PushDelivery({ host: hostDouble(), registry, sender: senderDouble(async () => ({ kind: 'accepted' })) })
+    opened.push(async () => { await delivery.close(); await registry.close() })
+    // device-b's authorization ended; only device-a is still authorized.
+    delivery.attachOrigin({ scopeId: 'scope-a', origin: 'https://mobile.example.test', authorizedDevices: async () => [{ id: 'device-a', expiresAt: Date.now() + 60_000 }] })
+    await delivery.start()
+    // Both halves: the record is purged, and the device's config read no longer lists a retirement.
+    expect(registry.retiredSubscriptions()).toEqual([])
+    expect(await registry.config(expired, 'install-fcm')).not.toHaveProperty('retiredSubscriptionFingerprints')
+    expect(store.inspect().registrations).toMatchObject([{ deviceId: 'device-a' }])
   })
 
   it('keeps stale origin disposers idempotent and scoped to their own attachment', async () => {
@@ -1565,6 +1633,89 @@ describe('push delivery coordination', () => {
     await expect(testPromise).rejects.toThrow('push_test_unavailable')
     expect(registry.snapshot().registrations).toMatchObject([{ health: 'ready' }])
     expect(registry.snapshot().registrations).toHaveLength(1)
+  })
+
+  it('a Test against a retired endpoint records the retirement before failing', async () => {
+    const { registry, keys, registrations: [apple] } = await makeRegistry()
+    const fields = owner('device-a')
+    const { registration: fcm } = await registry.upsert(fields, {
+      installationId: 'install-fcm', subscription: { endpoint: 'https://fcm.googleapis.com/wp/device:test-gone', keys: makeSubscriptionKeys() },
+      locale: 'en', preferences, keyFingerprint: fingerprint(keys), ownerGeneration: 0, registrationGeneration: 0,
+    })
+    const before = await registry.config(fields, 'install-fcm')
+    const delivery = new PushDelivery({ host: hostDouble(), registry, sender: senderDouble(async () => ({ kind: 'gone' })) })
+    opened.push(async () => { await delivery.close(); await registry.close() })
+    delivery.attachOrigin({ scopeId: 'scope-a', origin: 'https://mobile.example.test', authorizedDevices: async () => [{ id: 'device-a', expiresAt: Date.now() + 60_000 }] })
+    await delivery.start()
+    await expect(delivery.test({ ...fields, installationId: 'install-fcm' })).rejects.toThrow('push_test_unavailable')
+    // The record is written before the Test fails, carrying the fingerprint config returned before the retirement.
+    expect(registry.retiredSubscriptions()).toMatchObject([{ ...fields, installationId: 'install-fcm', fingerprint: before.subscriptionFingerprint }])
+    expect(await registry.config(fields, 'install-fcm')).toMatchObject({ status: 'disabled', retiredSubscriptionFingerprints: [before.subscriptionFingerprint] })
+    expect(registry.snapshot().registrations).toEqual([apple])
+    // The same subscription is refused from here on, until it is repaired.
+    const listed = await registry.config(fields, 'install-fcm')
+    await expect(registry.upsert(fields, { installationId: 'install-fcm', subscription: fcm.subscription, locale: 'en', preferences, keyFingerprint: fingerprint(keys),
+      ownerGeneration: listed.ownerGeneration, registrationGeneration: listed.registrationGeneration })).rejects.toThrow('push_subscription_retired')
+  })
+
+  it('never records a retirement from a cancelled or superseded send', async () => {
+    const { registry, store, keys, registrations: [apple] } = await makeRegistry()
+    const fields = owner('device-b')
+    const { registration: fcm } = await registry.upsert(fields, {
+      installationId: 'install-fcm', subscription: { endpoint: 'https://fcm.googleapis.com/wp/device:cancel', keys: makeSubscriptionKeys() },
+      locale: 'en', preferences, keyFingerprint: fingerprint(keys), ownerGeneration: 0, registrationGeneration: 0,
+    })
+    expect(fcm.enabled).toBe(true)
+    const held = deferred<{ kind: 'gone' }>()
+    const testEntered = deferred<void>()
+    let ordinary = 0
+    // Frozen clock: the cancelled intent's one-second retry never falls due, so only the sends
+    // this test names can reach the provider.
+    const clock = Date.now()
+    const delivery = new PushDelivery({ host: hostDouble(), registry, now: () => clock, sender: senderDouble(async input => {
+      if (input.registration.installationId !== 'install-fcm') return { kind: 'accepted' }
+      // A Test payload navigates to the bare root (as the existing late-Test case distinguishes it).
+      if ((JSON.parse(input.payload as string) as { notification?: { navigate?: string } }).notification?.navigate === '/') {
+        // The first Test's answer waits behind a barrier; a later Test answers with a current gone.
+        testEntered.resolve()
+        return held.promise
+      }
+      ordinary += 1
+      // The first ordinary send is cancelled by the provider handshake; a later one answers gone.
+      return ordinary === 1 ? { kind: 'cancelled' } : { kind: 'gone' }
+    }) })
+    opened.push(async () => { await delivery.close(); await registry.close() })
+    delivery.attachOrigin({ scopeId: 'scope-a', origin: 'https://mobile.example.test', authorizedDevices: async () => [
+      { id: 'device-a', expiresAt: Date.now() + 60_000 }, { id: 'device-b', expiresAt: Date.now() + 60_000 },
+    ] })
+    await delivery.start()
+
+    // Cancelled: the row stays and nothing is recorded.
+    delivery.observe(source('retire-cancelled'))
+    await vi.waitFor(() => expect(ordinary).toBe(1))
+    await vi.waitFor(() => expect(store.inspect().pending.find(row => row.key.installationId === 'install-fcm')?.attempts).toBe(1))
+    expect(registry.retiredSubscriptions()).toEqual([])
+    expect(registry.snapshot().registrations).toMatchObject([apple!, { installationId: 'install-fcm', health: 'ready' }])
+
+    // Superseded: a late gone for a replaced generation is ignored, as before, and records nothing.
+    const testPromise = delivery.test({ ...fields, installationId: 'install-fcm' })
+    await testEntered.promise
+    const guards = await registry.config(fields, 'install-fcm')
+    const replaced = await registry.upsert(fields, {
+      installationId: 'install-fcm', subscription: { endpoint: 'https://fcm.googleapis.com/wp/device:replaced', keys: makeSubscriptionKeys() },
+      locale: 'en', preferences, keyFingerprint: fingerprint(keys), ownerGeneration: guards.ownerGeneration, registrationGeneration: guards.registrationGeneration,
+    })
+    held.resolve({ kind: 'gone' })
+    await expect(testPromise).rejects.toThrow('push_test_unavailable')
+    expect(registry.snapshot().registrations).toMatchObject([apple!, { installationId: 'install-fcm', generation: replaced.registration.generation, health: 'ready' }])
+    expect(registry.retiredSubscriptions()).toEqual([])
+
+    // A current gone does record: the replaced subscription, read from config before its retirement.
+    const current = await registry.config(fields, 'install-fcm')
+    delivery.observe(source('retire-current', { turn: 2 }))
+    await vi.waitFor(() => expect(registry.snapshot().registrations).toEqual([apple]))
+    expect(registry.snapshot().registrations).toEqual([apple])
+    expect(registry.retiredSubscriptions()).toMatchObject([{ ...fields, installationId: 'install-fcm', fingerprint: current.subscriptionFingerprint }])
   })
 })
 

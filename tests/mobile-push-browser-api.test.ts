@@ -134,4 +134,25 @@ describe('authenticated mobile push browser HTTP adapter', () => {
     const otherMutation = adapter(vi.fn(async () => response({}, 429)))
     await expect(otherMutation.api.disable({ installationId: 'install-id' })).rejects.toMatchObject({ code: 'request_failed' })
   })
+
+  it('names push_subscription_retired from a 409 enrollment body and keeps other 409 bodies generic', async () => {
+    const retired = adapter(vi.fn(async () => response({ error: 'push_subscription_retired', detail: 'private provider response' }, 409)))
+    await expect(retired.api.enroll(enrollment)).rejects.toMatchObject({ code: 'push_subscription_retired', message: 'Push request failed.' })
+    // An unknown 409 body stays generic, and the existing stale code is unchanged.
+    const unknown = adapter(vi.fn(async () => response({ error: 'some_private_code' }, 409)))
+    await expect(unknown.api.enroll(enrollment)).rejects.toMatchObject({ code: 'request_failed' })
+    const stale = adapter(vi.fn(async () => response({ error: 'stale_generation' }, 409)))
+    await expect(stale.api.enroll(enrollment)).rejects.toMatchObject({ code: 'stale_generation', message: 'Push settings changed elsewhere.' })
+    // The code exists on the enrollment route alone: no other route surfaces that body.
+    const other = adapter(vi.fn(async () => response({ error: 'push_subscription_retired' }, 409)))
+    await expect(other.api.getConfig('install-id')).rejects.toMatchObject({ code: 'request_failed' })
+    await expect(other.api.updatePreferences({ installationId: 'install-id', preferences, ownerGeneration: 1, registrationGeneration: 2 })).rejects.toMatchObject({ code: 'request_failed' })
+    await expect(other.api.disable({ installationId: 'install-id' })).rejects.toMatchObject({ code: 'request_failed' })
+    await expect(other.api.sendTest({ installationId: 'install-id', ownerGeneration: 1, registrationGeneration: 2 })).rejects.toMatchObject({ code: 'request_failed' })
+    await expect(other.api.resolve('opaque')).rejects.toMatchObject({ code: 'request_failed' })
+    expect(other.request).toHaveBeenCalledTimes(5)
+    // Nor under another status: the refusal is a 409, so a 400 with that body is generic too.
+    const misstated = adapter(vi.fn(async () => response({ error: 'push_subscription_retired' }, 400)))
+    await expect(misstated.api.enroll(enrollment)).rejects.toMatchObject({ code: 'request_failed' })
+  })
 })

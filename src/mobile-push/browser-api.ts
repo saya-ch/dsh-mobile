@@ -12,12 +12,15 @@ function apiError(code: string): Error & { readonly code: string } {
 async function check(response: Response, enrollment = false): Promise<void> {
   if (response.ok) return
   let code = 'request_failed'
-  const safeCode = response.status === 409 ? 'stale_generation'
-    : enrollment && response.status === 400 ? 'push_provider_unsupported' : undefined
-  if (safeCode !== undefined) {
+  // Only a whitelisted code is surfaced, and each one only on its own route and status: the
+  // retired refusal exists on the enrollment route alone.
+  const safeCodes = response.status === 409
+    ? (enrollment ? ['stale_generation', 'push_subscription_retired'] : ['stale_generation'])
+    : enrollment && response.status === 400 ? ['push_provider_unsupported'] : []
+  if (safeCodes.length > 0) {
     try {
       const body = await response.json() as { readonly error?: unknown }
-      if (body?.error === safeCode) code = safeCode
+      if (typeof body?.error === 'string' && safeCodes.includes(body.error)) code = body.error
     } catch { /* A malformed error response is generic and never echoed. */ }
   }
   throw apiError(code)
