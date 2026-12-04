@@ -508,6 +508,27 @@ describe('dedicated Mobile statistics visibility preference', () => {
     dispose()
   })
 
+  it('tracks a context ring that sets no anchor name', () => {
+    // 0.2.1-rc.3 does not pair `anchor-name` with `position-anchor` on its ring, and gating the ring on
+    // that pair hid the dock while its panel stayed open.
+    stored.set(MOBILE_STATS_STORAGE_KEY, 'true')
+    const surface = fakeSurface({ autoClose: false })
+    // Nothing on this surface answers the anchor-name lookup, which is the shape under test.
+    const trigger = surface.trigger as unknown as { closest: (selector: string) => unknown }
+    trigger.closest = (selector: string) => selector === '[data-plugin]' ? null : null
+    const { dock } = fakeDock({ context: surface })
+    const page = fakePage(dock, { dialogs: [surface.panel] })
+    const dispose = installMobileStatsDisclosure(page)
+
+    // The ring is open, so the control closes it and waits rather than reporting the dock hidden.
+    expect(surface.click).toHaveBeenCalled()
+    expect(page.root.getAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE)).toBe('false')
+    surface.close()
+    FakeMutationObserver.instances.at(-1)?.trigger()
+    expect(page.root.getAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE)).toBe('true')
+    dispose()
+  })
+
   it('releases the watch without hiding when the panel never closes', () => {
     vi.useFakeTimers()
     try {

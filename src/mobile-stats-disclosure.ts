@@ -86,7 +86,7 @@ interface OpenDockPopup {
 function openDockPopups(page: Document): OpenDockPopup[] {
   const popups: OpenDockPopup[] = []
   const dialogs = Array.from(page.querySelectorAll<HTMLElement>('[role="dialog"]'))
-  const addDialog = (trigger: HTMLButtonElement, supplier: string): void => {
+  const addDialog = (trigger: HTMLButtonElement, supplier: string, requireAnchor: boolean): void => {
     const owner = trigger.closest('[data-plugin]')?.getAttribute('data-plugin') || undefined
     if (owner !== undefined && owner !== supplier) return
     const anchorName = trigger.closest<HTMLElement>('[style*="anchor-name"]')?.style.getPropertyValue('anchor-name').trim()
@@ -97,11 +97,12 @@ function openDockPopups(page: Document): OpenDockPopup[] {
     // this control's to close. DSH tags only its <style> elements with `data-plugin`, never the DOM a
     // dialog hangs from, so requiring that boundary would make the close action unreachable and leave
     // the hide pending until the user dismisses the panel by hand.
-    // Only a trigger that names an anchor owns a panel this code can track. Upstream's DialogPill sets
-    // `anchor-name` on the trigger and `position-anchor` on the portalled panel; a button without one
-    // inside the same dock is some other control whose ARIA state describes something else, and
-    // waiting on it holds the hide open forever.
-    if (anchorName === undefined || anchorName === '') return
+    // Only for the loose lookup: `[data-composer-stat] button[...]` matches any button inside a
+    // statistics anchor, and the page carries buttons there whose `aria-expanded` describes something
+    // else entirely — waiting on one never ends. Upstream's DialogPill sets `anchor-name` on the trigger
+    // and `position-anchor` on its portalled panel, which is what distinguishes it. The context ring is
+    // found by position instead, so it needs no such proof and 0.2.1-rc.3 sets none.
+    if (requireAnchor && (anchorName === undefined || anchorName === '')) return
     popups.push({
       anchor: trigger,
       isOpen: () => trigger.isConnected
@@ -112,9 +113,9 @@ function openDockPopups(page: Document): OpenDockPopup[] {
     })
   }
   for (const dock of page.querySelectorAll<HTMLElement>(`[data-dsh-mobile-center] ${STATISTICS_DOCK_SELECTOR}`)) {
-    for (const trigger of dock.querySelectorAll<HTMLButtonElement>(STATISTICS_DIALOG_TRIGGER_SELECTOR)) addDialog(trigger, STATISTICS_SUPPLIER)
+    for (const trigger of dock.querySelectorAll<HTMLButtonElement>(STATISTICS_DIALOG_TRIGGER_SELECTOR)) addDialog(trigger, STATISTICS_SUPPLIER, true)
     const contextTrigger = dock.querySelector<HTMLButtonElement>(CONTEXT_METER_TRIGGER_SELECTOR)
-    if (contextTrigger !== null) addDialog(contextTrigger, CONTEXT_SUPPLIER)
+    if (contextTrigger !== null) addDialog(contextTrigger, CONTEXT_SUPPLIER, false)
   }
   for (const anchor of page.querySelectorAll<HTMLElement>(
     `[data-dsh-mobile-center] ${STATISTICS_DOCK_SELECTOR} :is([data-composer-stat],[data-composer-stats]) span[aria-describedby]`,
