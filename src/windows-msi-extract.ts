@@ -481,11 +481,27 @@ export async function extractWindowsMsiBinary(msi: string, destination: string, 
     if (stdout.trim() !== 'DSH_MSI_CABINET_READY') throw new Error('invalid cabinet reader output')
   })
   await cpolarWindowsExtractionStep('file', async () => {
-    const entries = await readdir(extracted)
+    // Each failure gets its own code: a missing directory, a missing member and a failed promotion
+    // are different faults, and a bare ENOENT from any of them read identically in a report.
+    let entries: string[]
+    try {
+      entries = await readdir(extracted)
+    } catch {
+      throw Object.assign(new Error('the extracted cabinet directory is missing'), { code: 'CABINET_DIRECTORY_MISSING' })
+    }
     if (entries.length !== 1 || entries[0] !== metadata.member) throw new Error('unexpected cabinet members')
     const binary = join(extracted, metadata.member)
-    const info = await lstat(binary)
+    let info: Awaited<ReturnType<typeof lstat>>
+    try {
+      info = await lstat(binary)
+    } catch {
+      throw Object.assign(new Error('the cabinet member was not written'), { code: 'CABINET_MEMBER_MISSING' })
+    }
     if (!info.isFile() || info.isSymbolicLink() || info.size !== expectedBytes) throw new Error('invalid extracted binary')
-    await copyFile(binary, join(destination, executableName))
+    try {
+      await copyFile(binary, join(destination, executableName))
+    } catch {
+      throw Object.assign(new Error('the extracted binary could not be promoted'), { code: 'BINARY_PROMOTE_FAILED' })
+    }
   })
 }

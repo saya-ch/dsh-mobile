@@ -298,6 +298,45 @@ describe('read-only Windows MSI binary extraction', () => {
     })
   })
 
+  it('names a missing cabinet directory instead of a bare ENOENT', async () => {
+    const { root, msi } = await fixture()
+    commands.run.mockImplementationOnce(async (_file, _args, options) => {
+      await writeFile(options.env.DSH_MSI_CABINET, Buffer.alloc(36))
+      return { stdout: JSON.stringify({ Member: member, Bytes: 4, CabinetBytes: 36 }), stderr: '' }
+    }).mockImplementationOnce(async (_file, _args, options) => {
+      // The stage creates this directory before running the reader, so the only way it is absent
+      // afterwards is that something removed it.
+      await rm(options.env.DSH_CAB_DESTINATION, { recursive: true, force: true })
+      return { stdout: 'DSH_MSI_CABINET_READY', stderr: '' }
+    })
+    await expect(extractWindowsMsiBinary(msi, root, 'cpolar.exe', 4)).rejects.toMatchObject({
+      stage: 'file', nativeCode: 'CABINET_DIRECTORY_MISSING',
+    })
+  })
+
+  it('names a missing cabinet member instead of a bare ENOENT', async () => {
+    const { root, msi } = await fixture()
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+    // The member stays in the listing but cannot be read, which is the shape of a file removed
+    // between the two calls.
+    commands.stat.mockImplementation(async (path: string) => {
+      if (basename(String(path)) === member) {
+        throw Object.assign(new Error(`ENOENT: no such file or directory, lstat '${String(path)}'`), { code: 'ENOENT' })
+      }
+      return actual.lstat(path)
+    })
+    commands.run.mockImplementationOnce(async (_file, _args, options) => {
+      await writeFile(options.env.DSH_MSI_CABINET, Buffer.alloc(36))
+      return { stdout: JSON.stringify({ Member: member, Bytes: 4, CabinetBytes: 36 }), stderr: '' }
+    }).mockImplementationOnce(async (_file, _args, options) => {
+      await writeFile(join(options.env.DSH_CAB_DESTINATION, options.env.DSH_CAB_MEMBER), 'test')
+      return { stdout: 'DSH_MSI_CABINET_READY', stderr: '' }
+    })
+    await expect(extractWindowsMsiBinary(msi, root, 'cpolar.exe', 4)).rejects.toMatchObject({
+      stage: 'file', nativeCode: 'CABINET_MEMBER_MISSING',
+    })
+  })
+
   it('rejects extra or wrong-sized cabinet output instead of promoting it', async () => {
     const { root, msi } = await fixture()
     commands.run.mockImplementationOnce(async (_file, _args, options) => {
