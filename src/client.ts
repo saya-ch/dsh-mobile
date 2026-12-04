@@ -3070,6 +3070,10 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     frpVhostHint.textContent = frpVhostPort.required ? t('frpAttachModeRequiresVhostPort') : t('frpVhostHttpPortHint')
     frpEntryTls.disabled = !attachSelected
     frpEntryTlsLabel.hidden = !attachSelected
+    // Deploy mode writes the server template, which has no `transport.tcpMux`; a client set to off
+    // against it cannot log in. Only attach mode has a counterparty the plugin does not configure.
+    frpTcpMux.disabled = !attachSelected
+    frpTcpMuxLabel.hidden = !attachSelected
     frpPublicPortLabel.hidden = !selfSignedSelected
     vpsDeployText.hidden = attachSelected
     vpsChangesTitle.hidden = attachSelected
@@ -3900,7 +3904,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     // merges it and returns the same runbook text.
     remoteProviderBusy = true
     frpCopyAttachPlan.disabled = true
-    void controlRequestJson('/api/mobile-access/remote/frp/attach-plan', { method: 'POST', body: JSON.stringify({ ...form, tcpMux: frpFormTcpMux(form) ?? '' }) })
+    void controlRequestJson('/api/mobile-access/remote/frp/attach-plan', { method: 'POST', body: JSON.stringify({ ...form, tcpMux: form.mode === 'attach' ? (frpFormTcpMux(form) ?? '') : '' }) })
       .then(data => {
         const text = typeof data.frpAttachTemplate === 'string' ? data.frpAttachTemplate : ''
         if (text === '') throw new Error('frp_settings_invalid')
@@ -4251,7 +4255,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     frpConfigure.textContent = t('saving')
     const configure = unchanged
       ? Promise.resolve<Record<string, unknown>>({})
-      : controlRequestJson('/api/mobile-access/remote/frp/configure', { method: 'POST', body: JSON.stringify({ ...form, tcpMux: frpFormTcpMux(form) ?? '' }) })
+      : controlRequestJson('/api/mobile-access/remote/frp/configure', { method: 'POST', body: JSON.stringify({ ...form, tcpMux: form.mode === 'attach' ? (frpFormTcpMux(form) ?? '') : '' }) })
     void configure.then(() => {
       frpToken.value = ''
       remoteStatus.textContent = t('frpSavingConnecting')
