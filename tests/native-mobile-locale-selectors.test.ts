@@ -166,17 +166,20 @@ describe('the branch action and the model trigger key on their icon', () => {
     classList: readonly string[]
     parentElement: FakeButton | null
     querySelector(selector: string): object | null
+    getAttribute(name: string): string | null
   }
 
   function fakeButton(
     classes: readonly string[],
-    options: { parent?: FakeButton | null, icons?: readonly string[] } = {},
+    options: { parent?: FakeButton | null, icons?: readonly string[], label?: string } = {},
   ): FakeButton {
     const icons = options.icons ?? []
+    const attributes: Record<string, string> = options.label === undefined ? {} : { 'aria-label': options.label }
     return {
       classList: classes,
       parentElement: options.parent ?? null,
       querySelector: selector => (icons.includes(selector) ? {} : null),
+      getAttribute: name => attributes[name] ?? null,
     }
   }
 
@@ -204,6 +207,42 @@ describe('the branch action and the model trigger key on their icon', () => {
     const toolIconRow = fakeButton(['ToolRow_x1_icon'], { icons: [BRANCH_ICON] })
     expect(isBranchActionButton(toolIconRow as unknown as Element)).toBe(false)
     expect(isBranchActionButton(null)).toBe(false)
+  })
+
+  it('still finds both actions on a build that renders no glyph marker', () => {
+    // 0.2.0-rc.2 ships no `data-icon` on the glyph at all, so the structural anchor cannot match and
+    // the localized label is all that is left. Without this path those lanes lose the branch toast
+    // and the composer model trigger entirely.
+    const row = fakeButton(['MessageIconActions_x9_actions'])
+    const branch = fakeButton(['MessageIconActions_x9_action'], { parent: row, label: '在新对话中分支' })
+    expect(isBranchActionButton(branch as unknown as Element)).toBe(true)
+    const english = fakeButton(['MessageIconActions_x9_action'], { parent: row, label: 'Branch into a new conversation' })
+    expect(isBranchActionButton(english as unknown as Element)).toBe(true)
+    // The copy button beside it carries no branch wording and must stay inert.
+    const copy = fakeButton(['MessageIconActions_x9_action'], { parent: row, label: 'Copy' })
+    expect(isBranchActionButton(copy as unknown as Element)).toBe(false)
+
+    const controlRow = fakeButton(['InputBar_x1_standardControls'])
+    const trigger = fakeButton(['ModelSelect_x4_trigger'], { parent: controlRow, label: '请选择模型' })
+    const root = { querySelectorAll: () => [trigger] } as unknown as ParentNode
+    expect(modelSelectionTrigger(root)).toBe(trigger)
+    const labelled = fakeButton(['ModelSelect_x4_trigger'], { parent: controlRow, label: 'Select model, current X' })
+    const labelledRoot = { querySelectorAll: () => [labelled] } as unknown as ParentNode
+    expect(modelSelectionTrigger(labelledRoot)).toBe(labelled)
+  })
+
+  it('prefers the glyph marker over the label when both are present', () => {
+    // The label path exists only for older builds; on current ones the glyph must decide, so a
+    // mislabelled button cannot hijack it.
+    const row = fakeButton(['MessageIconActions_x9_actions'])
+    const glyphOnly = fakeButton(['MessageIconActions_x9_action'], { parent: row, icons: [BRANCH_ICON], label: 'Not a branch' })
+    expect(isBranchActionButton(glyphOnly as unknown as Element)).toBe(true)
+
+    const controlRow = fakeButton(['InputBar_x1_standardControls'])
+    const byGlyph = fakeButton(['ModelSelect_x4_trigger'], { parent: controlRow, icons: [MODEL_ICON], label: 'unrelated' })
+    const byLabel = fakeButton(['ModelSelect_x4_trigger'], { parent: controlRow, label: 'Select model' })
+    const root = { querySelectorAll: () => [byLabel, byGlyph] } as unknown as ParentNode
+    expect(modelSelectionTrigger(root)).toBe(byGlyph)
   })
 
   it('finds the model trigger whether or not a model is selected', () => {

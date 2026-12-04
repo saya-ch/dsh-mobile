@@ -376,7 +376,11 @@ export function isBranchActionButton(button: Element | null): boolean {
   if (button === null || !classToken(button, '_action')) return false
   const row = button.parentElement
   if (row === null || !classToken(row, '_actions')) return false
-  return button.querySelector(BRANCH_ACTION_ICON) !== null
+  if (button.querySelector(BRANCH_ACTION_ICON) !== null) return true
+  // Builds before the glyph marker existed (0.2.0-rc.2 has no `data-icon` anywhere) expose only the
+  // localized label, so keep matching it there rather than losing the action entirely.
+  const label = button.getAttribute('aria-label') ?? ''
+  return label.includes('分支') || label.includes('Branch') || label.includes('branch')
 }
 
 /**
@@ -390,8 +394,16 @@ export function isBranchActionButton(button: Element | null): boolean {
  * @returns the trigger button.
  */
 export function modelSelectionTrigger(root: ParentNode): HTMLButtonElement | undefined {
-  return Array.from(root.querySelectorAll<HTMLButtonElement>('button'))
-    .find(button => button.querySelector(MODEL_TRIGGER_ICON) !== null)
+  const buttons = Array.from(root.querySelectorAll<HTMLButtonElement>('button'))
+  const marked = buttons.find(button => button.querySelector(MODEL_TRIGGER_ICON) !== null)
+  if (marked !== undefined) return marked
+  // 0.2.0-rc.2 carries no `data-icon`, so fall back to the label prefix the older builds use.
+  return buttons.find(button => {
+    const label = button.getAttribute('aria-label') ?? ''
+    // `includes`, not a prefix: upstream's unselected label is 请选择模型, so a prefix test missed
+  // exactly the state older builds are most likely to be in.
+  return label.includes('选择模型') || label.includes('Select model')
+  })
 }
 
 /**
