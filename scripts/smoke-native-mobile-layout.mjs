@@ -10,10 +10,15 @@ const client = await readFile(resolve(mobileRoot, 'lib/client.js'), 'utf8')
 const icon = '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5" fill="currentColor"/></svg>'
 const usage = '用量 123,456,789 token · 缓存命中 99.9%'
 const counts = '123,456 轮 · 987,654 步 · 1234.56 tok/s'
-const button = (id, text) => `<span class="StatsPills_fixture_anchor"><button id="${id}" class="StatsPills_fixture_pill" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="${text}">${icon}<span class="StatsPills_fixture_label">${text}</span></button></span>`
-const stats = mode => mode === 'detailed' ? `${button('time-pill', counts)}${button('usage-pill', usage)}`
-  : mode === 'compact' ? `<span class="StatsPills_fixture_pill">${icon}1234.56 tok/s</span><span class="StatsPills_fixture_pill">${icon}缓存命中 99.9%</span>`
-    : `<span class="StatsPills_fixture_anchor"><span class="StatsPills_fixture_pill">${icon}<span class="StatsPills_fixture_label">${counts}</span></span></span>${button('usage-pill', usage)}`
+const button = (id, text) => `<span class="StatsPills_fixture_anchor" data-composer-stat="${id === 'time-pill' ? 'activity' : 'usage'}"><button id="${id}" class="StatsPills_fixture_pill" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="${text}">${icon}<span class="StatsPills_fixture_label">${text}</span></button></span>`
+// Upstream marks each pill's own anchor with `data-composer-stat` (singular) and marks no
+// container; the sheet's rules are written against that shape.
+const stats = mode => mode === 'detailed'
+  ? `${button('time-pill', counts)}${button('usage-pill', usage)}`
+  : mode === 'compact'
+    ? `<span class="StatsPills_fixture_anchor" data-composer-stat="activity"><span class="StatsPills_fixture_pill">${icon}1234.56 tok/s</span></span>`
+      + `<span class="StatsPills_fixture_anchor" data-composer-stat="usage"><span class="StatsPills_fixture_pill">${icon}缓存命中 99.9%</span></span>`
+    : `<span class="StatsPills_fixture_anchor" data-composer-stat="activity"><span class="StatsPills_fixture_pill">${icon}<span class="StatsPills_fixture_label">${counts}</span></span></span>${button('usage-pill', usage)}`
 const extras = {
   none: '',
   full: '<div id="extra" class="Community_fixture_root" style="width:100%;flex:none">Community cost meter · $12.34</div>',
@@ -35,7 +40,6 @@ const fixtureStyles = `
   .InputBar_fixture_root{display:flex;flex-direction:column;align-items:center;padding:0 8px 4px}
   [data-composer-card]{width:100%;height:40px}.InputBar_fixture_dock{display:flex;align-items:center;justify-content:center;gap:12px;max-width:100%;padding-top:4px}
   [data-slot="conversation.composer.dock"]{display:contents}
-  .StatsPills_fixture_root{display:flex;justify-content:center;gap:12px;min-width:0;max-width:100%;font-size:12px;line-height:20px}
   .StatsPills_fixture_anchor{display:inline-flex;min-width:0}
   .StatsPills_fixture_pill{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:1px 8px;border:0;border-radius:999px;background:transparent;color:var(--dsw-alias-label-tertiary);font:inherit;line-height:inherit;white-space:nowrap}
   .StatsPills_fixture_pill svg{width:14px;height:14px;flex:none}
@@ -48,14 +52,14 @@ const fixtureStyles = `
 
 // Accessibility text enlargement overrides the app's compact px font in this
 // fixture; the same rule also applies to the stock desktop comparison.
-const enlargedTextStyles = '.large-text [data-composer-stats],.large-text [data-composer-stats] [class*="_pill"]{font-size:15px!important;line-height:24px!important}.large-text .ContextMeter_fixture_trigger{font-size:19.5px;line-height:30px}'
+const enlargedTextStyles = '.large-text [data-composer-stat],.large-text [data-composer-stat] [class*="_pill"]{font-size:15px!important;line-height:24px!important}.large-text .ContextMeter_fixture_trigger{font-size:19.5px;line-height:30px}'
 
 const fixture = (mode, extra, theme, large) => `<!doctype html><html class="dsh-native-mobile-active${large ? ' large-text' : ''}" data-theme="${theme}"><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>${fixtureStyles}</style></head><body><main data-dsh-mobile-center>
   <div class="ChatView_fixture_column" data-dsh-mobile-message-column><div id="turn-title" class="ChatView_fixture_flowItem">Folded turn</div>
   ${Array.from({ length: 18 }, (_, index) => `<div id="step-${index}" class="ChatView_fixture_flowItem" hidden="until-found"><div class="step-body">Process ${index}</div></div>`).join('')}
   <div class="ChatView_fixture_flowItem"></div><div class="ChatView_fixture_flowItem"><div data-slot="conversation.chat.node"></div></div>
   <div id="reply" class="ChatView_fixture_flowItem">Assistant response</div></div>
-  <div class="InputBar_fixture_root"><div data-composer-card></div><div id="dock" class="InputBar_fixture_dock"><div data-slot="conversation.composer.dock"><div class="StatsPills_fixture_root" data-composer-stats>${stats(mode)}</div>${extras[extra]}</div><div id="context-ring" class="ContextMeter_fixture_root"><button class="ContextMeter_fixture_trigger" type="button" aria-haspopup="dialog" aria-label="Context usage">${icon}99.9%</button></div></div></div>
+  <div class="InputBar_fixture_root"><div data-composer-card></div><div id="dock" class="InputBar_fixture_dock"><div data-slot="conversation.composer.dock">${stats(mode)}${extras[extra]}</div><div id="context-ring" class="ContextMeter_fixture_root"><button class="ContextMeter_fixture_trigger" type="button" aria-haspopup="dialog" aria-label="Context usage">${icon}99.9%</button></div></div></div>
   </main></body></html>`
 
 const browser = await chromium.launch({ headless: true })
@@ -163,7 +167,7 @@ try {
                   const css = getComputedStyle(node)
                   return { x, y, width, height, bottom, right, order: css.order, wrap: css.flexWrap, fontSize: css.fontSize }
                 }
-                return { dock: rect('#dock'), stats: rect('[data-composer-stats]'), ring: rect('#context-ring'), extra: rect('#extra'),
+                return { dock: rect('#dock'), stats: rect('[data-composer-stat]'), ring: rect('#context-ring'), extra: rect('#extra'),
                   gap: document.querySelector('#reply').getBoundingClientRect().top - document.querySelector('#turn-title').getBoundingClientRect().bottom }
               })
               const stock = await geometry()
@@ -185,7 +189,7 @@ try {
                 assert(result.extra.y >= Math.max(result.stats.bottom, result.ring.bottom) - 1, `${name}: extra dock entry overlaps the core row`)
                 assert(result.extra.width <= result.dock.width + 1, `${name}: extra dock entry exceeds dock width`)
               }
-              const statics = await page.locator('[data-composer-stats] span[class*="_pill"]').evaluateAll(elements => elements.map(element => {
+              const statics = await page.locator('[data-composer-stat] span[class*="_pill"]').evaluateAll(elements => elements.map(element => {
                 const box = element.getBoundingClientRect()
                 const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT)
                 const textBoxes = []
@@ -203,7 +207,7 @@ try {
                 assert(value.contained && value.scrollWidth <= value.width + 1, `${name}: static statistic text is outside its visible box: ${JSON.stringify(value)}`)
               }
               await page.evaluate(() => {
-                for (const button of document.querySelectorAll('[data-composer-stats] button')) {
+                for (const button of document.querySelectorAll('[data-composer-stat] button')) {
                   button.addEventListener('click', () => {
                     const dialog = document.createElement('div')
                     dialog.id = 'stat-dialog'; dialog.setAttribute('role', 'dialog'); dialog.textContent = button.getAttribute('aria-label')
@@ -211,7 +215,7 @@ try {
                   }, { once: true })
                 }
               })
-              for (const pill of await page.locator('[data-composer-stats] button').all()) {
+              for (const pill of await page.locator('[data-composer-stat] button').all()) {
                 const label = await pill.getAttribute('aria-label')
                 assert(label !== null && label.length > 12, `${name}: interactive statistic lost its complete accessible label`)
                 await pill.click()
