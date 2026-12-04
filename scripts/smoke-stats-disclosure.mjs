@@ -375,11 +375,13 @@ try {
     // so the locator below can follow whichever statistic this session rendered, and clip both
     // element types — a PlainPill's trigger is a span, a DialogPill's is a button.
     const clipping = await phone.evaluate(() => {
-      // The fixture contributes its own `data-composer-stat` entry (value `extension`); that
-      // one belongs to another plugin and must never be treated as DSH's statistics.
+      // Only a PlainPill pins: DialogPill renders its Tooltip without `openOnClick`, so tapping it
+      // opens a dialog instead. A PlainPill's Tooltip wraps a span, a DialogPill's wraps a button,
+      // so requiring a span trigger picks the one that can pin. The fixture's own
+      // `data-composer-stat` entry (value `extension`) belongs to another plugin and is excluded.
       const pill = Array.from(document.querySelectorAll('[data-composer-stat]'))
         .find(candidate => candidate.getAttribute('data-composer-stat') !== 'extension'
-          && candidate.querySelector(':scope > span, :scope > button') !== null)
+          && candidate.querySelector(':scope > span') !== null)
       if (pill === undefined) return null
       pill.setAttribute('data-smoke-clip', '')
       const style = document.createElement('style')
@@ -391,7 +393,7 @@ try {
       return true
     })
     assert(clipping === true, 'the statistics pill to clip was not found')
-    const staticReading = phone.locator('[data-smoke-clip] > :is(span, button)').first()
+    const staticReading = phone.locator('[data-smoke-clip] > span').first()
     await staticReading.waitFor({ state: 'attached', timeout: CLIENT_TIMEOUT_MS })
     await staticReading.click()
     // Pinning is newer DSH behaviour: older runtimes still expose the reading
