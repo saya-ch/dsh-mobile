@@ -371,36 +371,29 @@ try {
   // Tooltip, not of one statistic, so take whichever pill this session rendered.
   if (supportsNativeStatisticsMode) {
     // Force the Tooltip to open by making its anchor actually overflow: `onlyWhenClipped` opens
-    // only when the trigger, or a descendant, has scrollWidth > clientWidth. Mark the pill first
-    // so the locator below can follow whichever statistic this session rendered, and clip both
-    // element types — a PlainPill's trigger is a span, a DialogPill's is a button.
-    const clipping = await phone.evaluate(() => {
-      // Only a PlainPill pins: DialogPill renders its Tooltip without `openOnClick`, so tapping it
-      // opens a dialog instead. A PlainPill's Tooltip wraps a span, a DialogPill's wraps a button,
-      // so requiring a span trigger picks the one that can pin. The fixture's own
-      // `data-composer-stat` entry (value `extension`) belongs to another plugin and is excluded.
-      const pill = Array.from(document.querySelectorAll('[data-composer-stat]'))
-        .find(candidate => candidate.getAttribute('data-composer-stat') !== 'extension'
-          && candidate.querySelector(':scope > span') !== null)
-      if (pill === undefined) return null
-      pill.setAttribute('data-smoke-clip', '')
+    // only when the trigger, or a descendant, has scrollWidth > clientWidth. Both element types
+    // are clipped because a PlainPill's Tooltip wraps a span and a DialogPill's wraps a button.
+    // The rule is scoped by attributes the renderer writes; a marker set here would be replaced on
+    // React's next commit, after which the locator below would match nothing.
+    const plainPill = '[data-composer-stat]:not([data-composer-stat="extension"])'
+    const clipping = await phone.evaluate(selector => {
       const style = document.createElement('style')
-      style.textContent = '[data-smoke-clip] > span, [data-smoke-clip] > button'
+      style.textContent = `${selector} > span, ${selector} > button`
         + ' {max-width:32px!important;overflow:hidden!important}'
-        + '[data-smoke-clip] > span > span, [data-smoke-clip] > button > span'
+        + `${selector} > span > span, ${selector} > button > span`
         + ' {max-width:4px!important;overflow:hidden!important;white-space:nowrap!important}'
       document.head.append(style)
-      return true
-    })
+      return document.querySelector(`${selector} > span`) !== null
+    }, plainPill)
     assert(clipping === true, 'the statistics pill to clip was not found')
-    const staticReading = phone.locator('[data-smoke-clip] > span').first()
+    const staticReading = phone.locator(`${plainPill} > span`).first()
     await staticReading.waitFor({ state: 'attached', timeout: CLIENT_TIMEOUT_MS })
     await staticReading.click()
     // Pinning is newer DSH behaviour: older runtimes still expose the reading
     // and the configuration form but never create a pinned portal. Probe for
     // the witnessed capability instead of assuming it from the form alone.
     const pinsTooltip = await phone.waitForFunction(
-      () => document.querySelector('[data-smoke-clip] [aria-describedby]') !== null,
+      () => document.querySelector('[data-composer-stat]:not([data-composer-stat="extension"]) [aria-describedby]') !== null,
       undefined, { polling: 100, timeout: 5000 },
     ).then(() => true, error => {
       if (error?.name === 'TimeoutError') return false
@@ -421,13 +414,12 @@ try {
       await toggle(peer).click()
       await phone.waitForFunction(name => document.documentElement.getAttribute(name) === 'false', attribute, { polling: 100, timeout: CLIENT_TIMEOUT_MS })
       await staticReading.click()
-      await phone.waitForFunction(() => document.querySelector('[data-smoke-clip] [aria-describedby]') !== null)
+      await phone.waitForFunction(() => document.querySelector('[data-composer-stat]:not([data-composer-stat="extension"]) [aria-describedby]') !== null)
       assert.equal(await staticReading.getAttribute('aria-describedby'), pinnedId, 'the original static Tooltip could not reopen')
       await staticReading.click()
       await phone.evaluate(() => {
-        document.querySelector('[data-smoke-clip]')?.removeAttribute('data-smoke-clip')
         for (const style of document.querySelectorAll('style')) {
-          if (style.textContent?.includes('[data-smoke-clip]')) style.remove()
+          if (style.textContent?.includes('overflow:hidden!important')) style.remove()
         }
       })
       await phone.evaluate(() => window.__dshStatsFixture.setStatisticsMode('detailed'))
@@ -439,9 +431,8 @@ try {
       // storage, reload and boundary coverage that this lane does support.
       if (await staticReading.getAttribute('aria-describedby') !== null) await staticReading.click()
       await phone.evaluate(() => {
-        document.querySelector('[data-smoke-clip]')?.removeAttribute('data-smoke-clip')
         for (const style of document.querySelectorAll('style')) {
-          if (style.textContent?.includes('[data-smoke-clip]')) style.remove()
+          if (style.textContent?.includes('overflow:hidden!important')) style.remove()
         }
       })
       await phone.mouse.move(1, 1)
