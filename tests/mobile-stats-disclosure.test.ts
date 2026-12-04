@@ -60,7 +60,12 @@ type SurfaceOptions = {
 }
 
 /** Build a small DOM-like surface with the ownership and portal state the effect observes. */
+let surfaceOrdinal = 0
 function fakeSurface({ owner, autoClose = true, onClick }: SurfaceOptions = {}) {
+  // The real DialogPill pairs `anchor-name` on the trigger with `position-anchor` on the panel, and
+  // that pair is what narrows `panels` to the one dialog this trigger owns.
+  const anchorName = `--fake-surface-${String(surfaceOrdinal += 1)}`
+  const anchorHost = { style: { getPropertyValue: (name: string) => name === 'anchor-name' ? anchorName : '' } }
   let expanded = true
   let triggerConnected = true
   let panelConnected = true
@@ -81,11 +86,12 @@ function fakeSurface({ owner, autoClose = true, onClick }: SurfaceOptions = {}) 
     click,
     get isConnected() { return triggerConnected },
     getAttribute: (name: string) => name === 'aria-expanded' ? String(expanded) : null,
-    closest: (selector: string) => selector === '[data-plugin]' ? ownerElement : null,
+    closest: (selector: string) => selector === '[data-plugin]' ? ownerElement
+      : selector === '[style*="anchor-name"]' ? anchorHost : null,
   }
   const panel = {
     get isConnected() { return panelConnected },
-    style: { getPropertyValue: (_name: string) => '' },
+    style: { getPropertyValue: (name: string) => name === 'position-anchor' ? anchorName : '' },
     getAttribute: (_name: string) => null,
   }
   return { click, trigger, panel, close, updateExpanded, removePanel, disconnectTrigger: () => { triggerConnected = false } }
