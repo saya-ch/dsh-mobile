@@ -6,6 +6,7 @@
  * validates its manifest against that package's own version, then verifies
  * the platform binary byte-for-byte. Anything unexpected fails closed.
  */
+import { parseJsonText } from './json-file.js'
 import { createHash } from 'node:crypto'
 import { lstat, open, readFile, realpath } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -76,9 +77,9 @@ export async function resolveIrohSidecarAt(companionRoot: string, platform: stri
   }
   let manifest: IrohNativeManifest
   try {
-    const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')) as { version?: unknown }
+    const pkg = parseJsonText(await readFile(join(root, 'package.json'), 'utf8')) as { version?: unknown }
     if (typeof pkg.version !== 'string') throw new Error('iroh_native_manifest_invalid')
-    manifest = validateIrohNativeManifest(JSON.parse(await readFile(manifestPath, 'utf8')) as unknown, pkg.version)
+    manifest = validateIrohNativeManifest(parseJsonText(await readFile(manifestPath, 'utf8')) as unknown, pkg.version)
   } catch (error) {
     if (error instanceof Error && error.message === 'iroh_native_manifest_invalid') throw error
     throw new Error('iroh_native_manifest_invalid')

@@ -1,3 +1,4 @@
+import { parseJsonText } from './json-file.js'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
@@ -221,7 +222,7 @@ export function releaseProfileDirectory(
 
 async function profileDependencySpec(profileDirectory: string): Promise<string | undefined> {
   try {
-    const manifest = JSON.parse(await readFile(join(profileDirectory, 'package.json'), 'utf8')) as {
+    const manifest = parseJsonText(await readFile(join(profileDirectory, 'package.json'), 'utf8')) as {
       readonly dependencies?: Readonly<Record<string, unknown>>
     }
     const value = manifest.dependencies?.[PACKAGE_NAME]
@@ -337,7 +338,7 @@ async function fetchReleaseNotes(fetcher: typeof globalThis.fetch, version: stri
 async function readProfileInstalledVersion(profileDirectory: string): Promise<string | undefined> {
   try {
     const manifestPath = createRequire(join(profileDirectory, 'package.json')).resolve(`${PACKAGE_NAME}/package.json`)
-    const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as { readonly version?: unknown }
+    const manifest = parseJsonText(await readFile(manifestPath, 'utf8')) as { readonly version?: unknown }
     return typeof manifest.version === 'string' ? manifest.version : undefined
   } catch {
     return undefined

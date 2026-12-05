@@ -1,3 +1,4 @@
+import { parseJsonText } from './json-file.js'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 
@@ -100,7 +101,7 @@ export class WebSocketPathStore {
   async load(): Promise<string[]> {
     if (!this.loaded) {
       try {
-        const raw = JSON.parse(await readFile(this.file, 'utf8')) as { readonly paths?: unknown }
+        const raw = parseJsonText(await readFile(this.file, 'utf8')) as { readonly paths?: unknown }
         this.paths = new Set(normalizeWebSocketPaths(raw.paths ?? []))
       } catch {
         // Missing, corrupt, or unreadable: fall back to the empty (most

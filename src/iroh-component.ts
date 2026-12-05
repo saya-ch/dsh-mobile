@@ -4,6 +4,7 @@
  * private storage. A verified independent companion copy can be reused without
  * downloading. Enabling the channel alone never downloads a component.
  */
+import { parseJsonText } from './json-file.js'
 import { createHash } from 'node:crypto'
 import { chmod, lstat, mkdtemp, readFile, rename, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
@@ -294,7 +295,7 @@ export class IrohComponentManager {
         const stat = await lstat(executable)
         let version = ''
         try {
-          const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')) as { name?: unknown; version?: unknown }
+          const pkg = parseJsonText(await readFile(join(root, 'package.json'), 'utf8')) as { name?: unknown; version?: unknown }
           if (pkg.name === 'dsh-mobile-iroh' && typeof pkg.version === 'string') version = pkg.version
         } catch { /* version stays empty */ }
         return { executable, version, valid: true }

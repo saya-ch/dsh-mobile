@@ -1,3 +1,4 @@
+import { parseJsonText } from './json-file.js'
 import { createHash } from 'node:crypto'
 import type { Dirent } from 'node:fs'
 import { lstat, mkdir, opendir, readFile, realpath } from 'node:fs/promises'
@@ -1097,7 +1098,7 @@ async function abortAndDisposeLocal(entries: readonly ActiveLocalExtension[]): P
 async function loadLocalExtension(directory: string, context: Context, known?: LocalExtensionFingerprint, parentSignal?: AbortSignal, execution?: LocalExecutionOptions): Promise<ActiveLocalExtension> {
   const root = await realExtensionRoot(directory)
   const manifestFile = await regularFile(join(root, 'extension.json'), EXTENSION_LIMITS.manifest, 'extension.json')
-  const manifest = known?.manifest ?? parseExtensionManifest(JSON.parse(await readFile(manifestFile.path, 'utf8')) as unknown)
+  const manifest = known?.manifest ?? parseExtensionManifest(parseJsonText(await readFile(manifestFile.path, 'utf8')) as unknown)
   if (manifest.id !== basename(root)) throw new MobileExtensionError('invalid_manifest', 'extension id must match its directory name')
   const scriptBody = known === undefined
     ? await optionalFile(root, 'mobile.js', EXTENSION_LIMITS.script, 'mobile.js').then(path => path === undefined ? undefined : readFile(path))

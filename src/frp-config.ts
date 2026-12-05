@@ -1,3 +1,4 @@
+import { parseJsonText } from './json-file.js'
 import { isIP } from './ip.js'
 import { lstat, readFile } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
@@ -488,7 +489,7 @@ export class FrpConfigStore {
     }
     await restrictPrivateFile(this.settingsFile)
     try {
-      this.settingsValue = parseFrpSettings(JSON.parse(await readFile(this.settingsFile, 'utf8')) as unknown)
+      this.settingsValue = parseFrpSettings(parseJsonText(await readFile(this.settingsFile, 'utf8')) as unknown)
       this.errorCode = undefined
     } catch {
       this.settingsValue = undefined

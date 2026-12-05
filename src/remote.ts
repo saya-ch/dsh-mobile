@@ -1,3 +1,4 @@
+import { parseJsonText } from './json-file.js'
 import { randomBytes } from 'node:crypto'
 import type { ChildProcess } from 'node:child_process'
 import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
@@ -269,7 +270,7 @@ export class JsonRemoteProviderStore {
     }
     await restrictPrivateFile(this.file)
     let parsed: unknown
-    try { parsed = JSON.parse(await readFile(this.file, 'utf8')) as unknown } catch (error) {
+    try { parsed = parseJsonText(await readFile(this.file, 'utf8')) as unknown } catch (error) {
       throw new Error('remote provider state is not valid JSON', { cause: error })
     }
     return parseRemoteProviderState(parsed)

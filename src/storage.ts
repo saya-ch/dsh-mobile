@@ -1,3 +1,4 @@
+import { parseJsonText } from './json-file.js'
 import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { randomBytes } from 'node:crypto'
@@ -116,7 +117,7 @@ export class JsonDeviceStore implements DeviceStore {
     await restrictPrivateFile(this.file)
     let parsed: unknown
     try {
-      parsed = JSON.parse(await readFile(this.file, 'utf8')) as unknown
+      parsed = parseJsonText(await readFile(this.file, 'utf8')) as unknown
     } catch (error) {
       throw new Error('device state is not valid JSON', { cause: error })
     }

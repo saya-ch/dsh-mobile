@@ -1,3 +1,4 @@
+import { parseJsonText } from './json-file.js'
 import { lstat, readFile } from 'node:fs/promises'
 import { dirname, isAbsolute } from 'node:path'
 import type { MobileAccessControlState, MobileAccessControlStore } from './control.js'
@@ -36,7 +37,7 @@ export class JsonOriginModeStore implements OriginModeStore {
     }
     if (!entry.isFile() || entry.isSymbolicLink() || entry.size > 1024) throw new Error('origin_mode_invalid')
     await restrictPrivateFile(this.file)
-    return parseMode(JSON.parse(await readFile(this.file, 'utf8')))
+    return parseMode(parseJsonText(await readFile(this.file, 'utf8')))
   }
   async save(value: OriginModeState): Promise<void> {
     await writeCaddyPrivateFile(dirname(this.file), this.file, JSON.stringify(parseMode(value)) + '\n')

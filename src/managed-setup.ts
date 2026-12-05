@@ -1,3 +1,4 @@
+import { parseJsonText } from './json-file.js'
 import {
   X509Certificate,
   createPrivateKey,
@@ -200,7 +201,7 @@ export async function refreshManagedUpstreamOrigin(
  */
 export async function saveManagedTrustedNetworks(setupFile: string, values: unknown): Promise<ManagedSetup> {
   const extraAllowedCidrs = parseAdditionalTrustedNetworks(values)
-  const setup = parseManagedSetup(JSON.parse(await readFile(setupFile, 'utf8')))
+  const setup = parseManagedSetup(parseJsonText(await readFile(setupFile, 'utf8')))
   const next = Object.freeze({ ...setup, extraAllowedCidrs })
   await atomicWrite(setupFile, `${JSON.stringify(next, null, 2)}\n`)
   await restrictPrivateFile(setupFile)
@@ -218,7 +219,7 @@ export async function saveManagedLoopbackTunnel(
   port?: unknown,
 ): Promise<ManagedSetup> {
   const loopbackTunnel = parseLoopbackTunnel(enabled)
-  const setup = parseManagedSetup(JSON.parse(await readFile(setupFile, 'utf8')))
+  const setup = parseManagedSetup(parseJsonText(await readFile(setupFile, 'utf8')))
   // Omitting the port keeps the one already saved, so a caller that only flips the switch
   // cannot silently drop a tunnel port the administrator configured earlier.
   const requestedPort = port === undefined ? undefined : parseLoopbackTunnelPort(port)
@@ -250,7 +251,7 @@ export async function readManagedSetupForStart(
   fallback: ManagedSetup,
 ): Promise<{ readonly setup: ManagedSetup; readonly fresh: boolean }> {
   try {
-    return { setup: parseManagedSetup(JSON.parse(await readFile(setupFile, 'utf8'))), fresh: true }
+    return { setup: parseManagedSetup(parseJsonText(await readFile(setupFile, 'utf8'))), fresh: true }
   } catch (error) {
     // A transient read/parse failure must not take the gateway down, but it must be visible:
     // running on a stale snapshot is exactly the state that is hard to diagnose later.

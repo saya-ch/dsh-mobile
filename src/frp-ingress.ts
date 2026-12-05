@@ -1,3 +1,4 @@
+import { parseJsonText } from './json-file.js'
 import { X509Certificate, createPrivateKey } from 'node:crypto'
 import { lstat, readFile, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -80,7 +81,7 @@ async function regularFileExists(file: string): Promise<boolean> {
 async function readIngressIdentity(file: string): Promise<string | undefined> {
   if (!(await regularFileExists(file))) return undefined
   try {
-    const parsed: unknown = JSON.parse(await readFile(file, 'utf8'))
+    const parsed: unknown = parseJsonText(await readFile(file, 'utf8'))
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('invalid identity')
     const record = parsed as Record<string, unknown>
     if (record.version !== 1 || typeof record.caFingerprint !== 'string'

@@ -8,6 +8,7 @@
  * sidecar only proxies opaque bytes and the app pins the CA from
  * `GET /mobile-access/ca.cer` in Phase 2.
  */
+import { parseJsonText } from './json-file.js'
 import { X509Certificate, createPrivateKey } from 'node:crypto'
 import { lstat, readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -75,7 +76,7 @@ interface IrohIdentity {
 async function readIrohIdentity(file: string): Promise<IrohIdentity | undefined> {
   if (!(await regularFileExists(file))) return undefined
   try {
-    const parsed: unknown = JSON.parse(await readFile(file, 'utf8'))
+    const parsed: unknown = parseJsonText(await readFile(file, 'utf8'))
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('invalid identity')
     const record = parsed as Record<string, unknown>
     if (record.version !== 1 || typeof record.endpointId !== 'string' || !/^[a-f0-9]{64}$/u.test(record.endpointId)

@@ -1,3 +1,4 @@
+import { parseJsonText } from './json-file.js'
 import { lstat, readFile } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
 import { assertCaddyParents, ensureCaddyDirectory, removeCaddyTree, writeCaddyPrivateFile } from './caddy-files.js'
@@ -130,7 +131,7 @@ export class CaddyConfigStore {
       if (!entry.isFile() || entry.isSymbolicLink() || entry.size > MAX_CONFIG_BYTES) { this.errorCodeValue = 'caddy_config_invalid'; return }
       await restrictPrivateFile(this.settingsFile)
       try {
-        const record: unknown = JSON.parse(await readFile(this.settingsFile, 'utf8'))
+        const record: unknown = parseJsonText(await readFile(this.settingsFile, 'utf8'))
         if (typeof record !== 'object' || record === null || Array.isArray(record)) throw new Error('invalid')
         const values = record as Record<string, unknown>
         if (Reflect.ownKeys(values).some(key => key !== 'settings' && key !== 'credentials')) throw new Error('invalid')

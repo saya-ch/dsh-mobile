@@ -1,3 +1,4 @@
+import { parseJsonText } from './json-file.js'
 import { lstat, readFile } from 'node:fs/promises'
 import { isIP } from './ip.js'
 import { isAbsolute, join, resolve } from 'node:path'
@@ -204,7 +205,7 @@ export class CloudflaredTunnelStore {
     }
     await restrictPrivateFile(this.settingsFile)
     try {
-      this.settingsValue = parseCloudflaredTunnelSettings(JSON.parse(await readFile(this.settingsFile, 'utf8')) as unknown)
+      this.settingsValue = parseCloudflaredTunnelSettings(parseJsonText(await readFile(this.settingsFile, 'utf8')) as unknown)
       this.errorCode = undefined
     } catch {
       this.settingsValue = Object.freeze({ version: 1, mode: 'quick' })

@@ -1,3 +1,4 @@
+import { parseJsonText } from './json-file.js'
 import type { Context } from '@deepseek-ai/cordis'
 import { renderIrohPairingQr } from './iroh-pairing.js'
 import { assertManagedParents } from './managed-files.js'
@@ -1362,7 +1363,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
 
   const trustedNetworksPayload = async (): Promise<Record<string, unknown>> => {
     if (loaded.kind !== 'managed') return { supported: false }
-    const saved = parseManagedSetup(JSON.parse(await readFile(loaded.setupFile, 'utf8')))
+    const saved = parseManagedSetup(parseJsonText(await readFile(loaded.setupFile, 'utf8')))
     return {
       supported: true,
       extraAllowedCidrs: saved.extraAllowedCidrs ?? [],
@@ -1372,7 +1373,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
   }
   const loopbackTunnelPayload = async (): Promise<Record<string, unknown>> => {
     if (loaded.kind !== 'managed') return { supported: false }
-    const saved = parseManagedSetup(JSON.parse(await readFile(loaded.setupFile, 'utf8')))
+    const saved = parseManagedSetup(parseJsonText(await readFile(loaded.setupFile, 'utf8')))
     return {
       supported: true,
       enabled: saved.loopbackTunnel === true,
@@ -1564,7 +1565,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
           await mutateLan(async () => {
             // The listener is only stale when what it accepts actually changes: re-saving the
             // same value must not tell the operator to restart for nothing.
-            const before = parseManagedSetup(JSON.parse(await readFile(loaded.setupFile, 'utf8')))
+            const before = parseManagedSetup(parseJsonText(await readFile(loaded.setupFile, 'utf8')))
             const beforePort = before.loopbackTunnelPort ?? before.listenPort
             const saved = await saveManagedLoopbackTunnel(loaded.setupFile, enabled, port)
             const savedPort = saved.loopbackTunnelPort ?? saved.listenPort

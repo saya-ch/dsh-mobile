@@ -1,3 +1,4 @@
+import { parseJsonText } from './json-file.js'
 import { lstat, readFile } from 'node:fs/promises'
 import { isIP } from './ip.js'
 import { isAbsolute, join, resolve } from 'node:path'
@@ -164,7 +165,7 @@ export class OriginConfigStore {
     }
     await restrictPrivateFile(this.settingsFile)
     try {
-      this.settingsValue = parseOriginSettings(JSON.parse(await readFile(this.settingsFile, 'utf8')) as unknown)
+      this.settingsValue = parseOriginSettings(parseJsonText(await readFile(this.settingsFile, 'utf8')) as unknown)
     } catch { this.errorCode = 'origin_config_invalid' }
   }
 

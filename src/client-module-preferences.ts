@@ -1,3 +1,4 @@
+import { parseJsonText } from './json-file.js'
 import { randomBytes } from 'node:crypto'
 import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join } from 'node:path'
@@ -98,7 +99,7 @@ export class ClientModulePreferenceStore {
     if (!information.isFile() || information.isSymbolicLink() || information.size > MAX_RECORD_BYTES) {
       throw new Error('client module preferences must be a regular file no larger than 1 MiB')
     }
-    this.value = parseRecord(JSON.parse(await readFile(this.file, 'utf8')))
+    this.value = parseRecord(parseJsonText(await readFile(this.file, 'utf8')))
   }
 
   private selection(deviceId?: string): ClientModulePreferenceSelection {

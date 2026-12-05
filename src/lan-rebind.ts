@@ -1,3 +1,4 @@
+import { parseJsonText } from './json-file.js'
 import { readFile } from 'node:fs/promises'
 import {
   parseManagedSetup, readManagedCa, refreshManagedServerCertificate, saveManagedSetup, selectLanNetwork,
@@ -23,7 +24,7 @@ export async function rebindManagedLan(options: {
 }): Promise<{ readonly setup: ManagedSetup; readonly running: boolean }> {
   let previous: ManagedSetup
   try {
-    previous = parseManagedSetup(JSON.parse(await readFile(options.setupFile, 'utf8')))
+    previous = parseManagedSetup(parseJsonText(await readFile(options.setupFile, 'utf8')))
     await readManagedCa(previous.tls)
   }
   catch (error) { throw new ManagedLanConfigurationError(error) }
