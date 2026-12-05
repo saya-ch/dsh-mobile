@@ -137,11 +137,14 @@ describe('native mobile presentation', () => {
     expect(NATIVE_MOBILE_STYLES).toContain('[data-dsh-mobile-sidebar]:has([data-dsh-mobile-settings]) { width:100vw !important; inset:0 !important; }')
     expect(NATIVE_MOBILE_STYLES).toContain('[data-dsh-mobile-sidebar]:has([data-dsh-mobile-settings]) > * { width:100vw !important; overflow:visible !important; }')
     expect(NATIVE_MOBILE_STYLES).toContain('min-height:32px !important; height:32px !important')
-    expect(NATIVE_MOBILE_STYLES).toContain('min-height:28px !important; height:28px !important; margin-top:0 !important')
+    // A minimum, not a fixed height: a fixed one clips a second line of tabs once the row admits more
+    // views than fit on one line, and the clipped line cannot be scrolled to (#507).
+    expect(NATIVE_MOBILE_STYLES).toContain('min-height:28px !important; margin-top:0 !important')
+    expect(NATIVE_MOBILE_STYLES).not.toContain('min-height:28px !important; height:28px !important')
     expect(NATIVE_MOBILE_STYLES).toContain('[class*="_tab"] { padding-bottom:5px !important; }')
     // A definite row width, not max-content: upstream budgets visible views from
     // row.clientWidth, so a max-content row held its own budget at one view (#497).
-    expect(NATIVE_MOBILE_STYLES).toContain('width:100% !important; min-height:28px !important; height:28px !important')
+    expect(NATIVE_MOBILE_STYLES).toContain('width:100% !important; min-height:28px !important')
     expect(NATIVE_MOBILE_STYLES).not.toContain('width:max-content !important; max-width:calc(100% - 58px) !important')
     expect(NATIVE_MOBILE_STYLES).toContain('width:calc(100% - 16px) !important; margin:0 8px !important')
     expect(NATIVE_MOBILE_STYLES).not.toContain(':is([data-dsh-mobile-header], header)')

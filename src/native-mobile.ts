@@ -156,7 +156,12 @@ export const NATIVE_MOBILE_STYLES = `
      upstream's own width:100% row budgets 2. A definite row of 294-364px at
      360-430px holds every strip the budget asks for there (two tabs, Chinese
      or German) without wrapping into the 28px strip or clipping a label. */
-  [data-dsh-mobile-session-header] [class*="_tabs"] { box-sizing:border-box !important; width:100% !important; min-height:28px !important; height:28px !important; margin-top:0 !important; padding-left:6px !important; padding-right:6px !important; overflow-x:auto; scrollbar-width:none; }
+  [data-dsh-mobile-session-header] [class*="_tabs"] { box-sizing:border-box !important; width:100% !important; min-height:28px !important; margin-top:0 !important; padding-left:6px !important; padding-right:6px !important; overflow-x:auto; scrollbar-width:none; }
+  /* Keep the tabs on one line and reachable: upstream lets the list wrap and then the
+     header clips the extra line, while a horizontally scrollable list keeps every
+     tab reachable. */
+  [data-dsh-mobile-session-header] [class*="_viewTabs"] { flex-wrap:nowrap !important; overflow-x:auto !important; scrollbar-width:none; }
+  [data-dsh-mobile-session-header] [class*="_viewTabs"]::-webkit-scrollbar { display:none; }
   [data-dsh-mobile-session-header] [class*="_tab"] { padding-bottom:5px !important; }
   [data-dsh-mobile-session-header] [class*="_tabs"]::-webkit-scrollbar { display:none; }
   [data-dsh-mobile-sidebar] { position:fixed !important; z-index:240 !important; inset:0 auto 0 0 !important; width:0 !important; overflow:visible !important; }
