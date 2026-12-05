@@ -20,6 +20,15 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
   positioned, so the checkbox stays inside it and the panel never scrolls. The settings smoke activates
   every row switch and asserts the panel did not scroll, that it is not scrollable, and that no checkbox
   is positioned against the panel rather than its row.
+- **The session header can hold more than two views.** The previous release gave the tab row a definite
+  width so the upstream budget stopped measuring itself, which raised that budget from one view to two —
+  exactly the number DSH ships by itself, leaving no room for a view a plugin registers through
+  `conversation.view`. The same rule also fixed the row height, so the extra line was clipped and could
+  not be scrolled to. The row now carries a minimum height, and its tab list stays on one line and
+  scrolls, so a registered view remains reachable. The truncation itself is upstream: it budgets a fixed
+  120px per tab, several times a short label, and slices the list at that count. That part still belongs
+  to `ui-conversation`. Reported by @NekogamiJam in
+  [#507](https://github.com/saya-ch/dsh-mobile/issues/507).
 - **A hand-edited configuration file is no longer reported as corrupt.** `JSON.parse` rejects a UTF-8 BOM
   with `Unexpected token '\uFEFF'`, and these files are not only written by the plugin: the control
   panel lets a user paste a configuration, and every state file is documented as something a user may
