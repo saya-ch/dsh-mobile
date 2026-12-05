@@ -52,6 +52,29 @@ afterEach(async () => {
   }
 })
 
+describe('a hand-edited device state file', () => {
+  it('reads a file that carries a byte-order mark', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-mobile-bom-'))
+    directories.push(directory)
+    const file = join(directory, 'devices.json')
+    const store = new JsonDeviceStore(file)
+    const access = controller(store)
+    await access.initialize()
+    const paired = await pair(access, 'Phone with an edited state file')
+    await access.close()
+
+    // Windows editors and PowerShell 5's `Set-Content` prepend a BOM. The file is the user's to edit,
+    // so a BOM is a realistic state rather than corruption.
+    const original = await readFile(file, 'utf8')
+    await writeFile(file, `\uFEFF${original}`, 'utf8')
+
+    // Without the tolerant parser this is "device state is not valid JSON".
+    const reloaded = new JsonDeviceStore(file)
+    const devices = await reloaded.load()
+    expect(devices.devices.map(device => device.id)).toEqual([paired.deviceId])
+  })
+})
+
 describe('durable device deletion', () => {
   it('deletes the JSON row and all of its Sessions without affecting another device, including after restart', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'dsh-mobile-revoke-'))

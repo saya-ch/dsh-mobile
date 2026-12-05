@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { restrictPrivateFile } from './private-file.js'
+import { parseJsonText } from './json-file.js'
 
 /** Versioned durable preference for the resident mobile-access runtime. */
 export interface MobileAccessControlState {
@@ -156,8 +157,7 @@ export class JsonMobileAccessControlStore implements MobileAccessControlStore {
       // A BOM is not valid JSON, but a Windows editor adds one when a person
       // saves this file by hand. Strip it before parsing rather than refusing to
       // start over a character the user cannot see.
-      const raw = await readFile(this.file, 'utf8')
-      parsed = JSON.parse(raw.startsWith('\uFEFF') ? raw.slice(1) : raw) as unknown
+      parsed = parseJsonText(await readFile(this.file, 'utf8')) as unknown
     } catch (error) {
       throw new Error('mobile-access control state is not valid JSON', { cause: error })
     }

@@ -2,6 +2,7 @@ import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { restrictPrivateFile } from '../private-file.js'
+import { parseJsonText } from '../json-file.js'
 import { canonicalPushEndpoint } from './endpoint.js'
 import { isPushLocale, MAX_REGISTRATIONS_PER_DEVICE, MAX_REGISTRATIONS_PER_SCOPE } from './contracts.js'
 import type { PushRetiredSubscription, PushSnapshot } from './contracts.js'
@@ -146,7 +147,7 @@ export class JsonPushStore {
     const raw = await readPrivateJson(this.file, 'push state', '4 MiB', MAX_STATE_BYTES)
     if (raw === undefined) return emptySnapshot()
     let parsed: unknown
-    try { parsed = JSON.parse(raw) as unknown } catch (error) { throw new Error('push state is not valid JSON', { cause: error }) }
+    try { parsed = parseJsonText(raw) as unknown } catch (error) { throw new Error('push state is not valid JSON', { cause: error }) }
     return parsePushSnapshot(parsed)
   }
   async save(snapshot: PushSnapshot): Promise<void> {
@@ -159,7 +160,7 @@ export class JsonPushStore {
     const raw = await readPrivateJson(this.retiredFile, 'push retired state', '1 MiB', MAX_RETIRED_BYTES)
     if (raw === undefined) return []
     let parsed: unknown
-    try { parsed = JSON.parse(raw) as unknown } catch (error) { throw new Error('push retired state is not valid JSON', { cause: error }) }
+    try { parsed = parseJsonText(raw) as unknown } catch (error) { throw new Error('push retired state is not valid JSON', { cause: error }) }
     return parsePushRetired(parsed)
   }
   /** An empty set removes the file, so a Host without a pending retirement has no sidecar at all. */

@@ -358,7 +358,7 @@ async function loadSetup(config: PluginConfig): Promise<LoadedSetup> {
     throw error
   }
   let parsed: unknown
-  try { parsed = JSON.parse(source) as unknown }
+  try { parsed = parseJsonText(source) as unknown }
   catch (error) { throw new Error('mobile setup file is not valid JSON', { cause: error }) }
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('mobile setup file must be an object')
