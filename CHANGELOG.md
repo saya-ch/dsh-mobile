@@ -42,18 +42,22 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
   arrived as a failure. The iOS page channel and the Chrome worker channel share this adapter, so both
   were affected, which is wider than the report that described it as Chrome-specific.
   Reported by @chintoleung in [#503](https://github.com/saya-ch/dsh-mobile/issues/503).
-- **A subscription the Host retired is replaced instead of re-enrolled.** When FCM reports an endpoint
-  retired (404/410) the Host deletes the row and keeps no trace, so the next read returns generation 0,
-  no fingerprint and default preferences — indistinguishable from a first-time enable. The page then
-  offered Enable, the gesture enrolled the same dead endpoint, and the row read Enabled until the next
-  404, with nothing delivered in between. A generation check alone cannot separate the two cases,
-  because generation 0 is also a first enable; the missing fact is local, so the page now records a
-  digest of the endpoint it last enrolled, written only after the Host acknowledges it, and treats
-  "this record matches and the Host has no row" as retired. The row then says Repair, and that gesture
-  drops the dead endpoint before subscribing again. This is the Chrome worker channel only: the iOS
-  page channel has no equivalent record, so a subscription retired there is still re-enrolled once
-  before the next read shows Repair. Extending it is the same change against that controller and is
-  not part of this release.
+- **A subscription the push service retired is repaired, not silently re-enrolled.** When FCM reports an
+  endpoint retired (404/410) the Host deletes the registration and keeps no trace, so the next read
+  returns generation 0, no fingerprint and default preferences — indistinguishable from a first-time
+  enable. The page offered Enable, the gesture enrolled the same dead endpoint, and the row read Enabled
+  until the next 404, with nothing delivered in between. The Host now records the subscription's
+  fingerprint in `push-state.retired.json` before removing the registration, and answers a re-registration
+  of that subscription with `409 push_subscription_retired`, which also stops a stale tab that read the
+  config before the retirement. The row says Repair; Repair only removes the rejected subscription and
+  the ordinary Enable tap then creates a fresh one. The version-1 snapshot keeps its exact shape, so an
+  older plugin loads it unchanged and ignores the extra file.
+  The record is best-effort by design: it is capped at four per device and 256 per scope, a missing file
+  is silent, an unreadable one warns and push continues, and a record lost that way can let the old
+  subscription be accepted again — a later eligible 404/410 retires it again. It is written only for FCM
+  endpoints, so base Safari has no record and still re-enrols once, and the Repair row exists only on the
+  Chrome worker channel. The Repair path itself is covered by tests against the real registry and
+  delivery code but has not been exercised on a physical Android device.
   Reported by @chintoleung in [#502](https://github.com/saya-ch/dsh-mobile/issues/502).
 - **A browser without web push explains itself.** The settings row used to disappear entirely when
   the browser had no push capability, which read as a missing feature; it now renders a read-only
