@@ -50,7 +50,10 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
   because generation 0 is also a first enable; the missing fact is local, so the page now records a
   digest of the endpoint it last enrolled, written only after the Host acknowledges it, and treats
   "this record matches and the Host has no row" as retired. The row then says Repair, and that gesture
-  drops the dead endpoint before subscribing again.
+  drops the dead endpoint before subscribing again. This is the Chrome worker channel only: the iOS
+  page channel has no equivalent record, so a subscription retired there is still re-enrolled once
+  before the next read shows Repair. Extending it is the same change against that controller and is
+  not part of this release.
   Reported by @chintoleung in [#502](https://github.com/saya-ch/dsh-mobile/issues/502).
 - **A browser without web push explains itself.** The settings row used to disappear entirely when
   the browser had no push capability, which read as a missing feature; it now renders a read-only
