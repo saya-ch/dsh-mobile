@@ -1837,6 +1837,59 @@ describe('a subscription FCM retired (404/410)', () => {
       expect(service.retiredSubscriptions()).toHaveLength(1)
     } finally { controller.stop(); await service.close() }
   })
+
+  it('leaves a Repair read whose body never ends at the adapter deadline, with nothing removed', async () => {
+    const keys = registryKeys()
+    const service = new PushRegistry(new MemoryPushStore(), () => keys)
+    await service.initialize()
+    const device = workerEnvironment(keys.publicKey)
+    const held = device.makeSubscription()
+    device.setLocal(held)
+    const api = retiredAwareApi(service)
+    // The tap's read answers its headers at once and then stalls in the body. Only the adapter's own
+    // deadline can end it, and it must end it before repairRetired is allowed to unsubscribe anything.
+    let stallNext = false
+    const request = vi.fn<MobilePushRequest>(async (_path, init) => new Response(new ReadableStream({
+      start(controller) { init?.signal?.addEventListener('abort', () => controller.error(new DOMException('The operation was aborted.', 'AbortError'))) },
+    }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    const adapter = createMobilePushBrowserApi(request)
+    const getConfig = vi.fn((installationId: string) => {
+      if (!stallNext) return api.getConfig(installationId)
+      stallNext = false
+      return adapter.getConfig(installationId)
+    })
+    const controller = createMobilePushController({ ...api, getConfig }, device.environment)
+    try {
+      controller.start()
+      await state(controller, 'ready')
+      await retireHeld(service, held)
+      controller.refresh()
+      expect(await state(controller, 'repair')).toMatchObject({ error: 'push.error.subscriptionRetired' })
+      stallNext = true
+      vi.useFakeTimers()
+      let tapping: Promise<void> = Promise.resolve()
+      try {
+        tapping = controller.enableFromGesture()
+        await vi.advanceTimersByTimeAsync(14_999)
+        expect(controller.getSnapshot().state).toBe('pending')
+        expect(device.unsubscribed).toEqual([])
+        await vi.advanceTimersByTimeAsync(1)
+        // Fifteen seconds: headers arrived long ago, so only a deadline that covers the body ends this.
+        expect(request).toHaveBeenCalledTimes(1)
+        expect(request.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+        expect(device.unsubscribed).toEqual([])
+        expect(device.manager.subscribe).not.toHaveBeenCalled()
+      } finally { vi.useRealTimers() }
+      await tapping
+      // Same landing as a read that never answered: the tap ended in a read-back offering Repair again,
+      // nothing removed. That read-back fingerprints through Web Crypto, real asynchronous work, so it
+      // completes on real timers rather than at the 15 000 ms mark under fake ones.
+      expect(controller.getSnapshot()).toMatchObject({ state: 'repair', error: 'push.error.subscriptionRetired', canDisable: false })
+      expect(await device.manager.getSubscription()).toBe(held)
+      expect(service.retiredSubscriptions()).toHaveLength(1)
+      expect(device.unsubscribed).toEqual([])
+    } finally { controller.stop(); await service.close() }
+  })
 })
 /** Worker-channel settings rendered from a real controller, so the snapshot is the one the controller publishes. */
 describe('worker category switches during a pending write', () => {

@@ -23,6 +23,8 @@ function response(body: unknown, status = 200): Response {
 function adapter(request: MobilePushRequest = vi.fn<MobilePushRequest>(async () => response({}))): { api: MobilePushApiAdapter & { resolve(reference: string): Promise<PushTarget | undefined> }; request: MobilePushRequest } {
   return { api: createMobilePushBrowserApi(request), request }
 }
+/** Drains the microtask queue under fake timers, so a settled promise is observed without awaiting one that may never settle. */
+async function flushMicrotasks() { for (let i = 0; i < 20; i++) await Promise.resolve() }
 
 describe('authenticated mobile push browser HTTP adapter', () => {
   it('reads direct config JSON at the URL-encoded installation query', async () => {
@@ -48,6 +50,31 @@ describe('authenticated mobile push browser HTTP adapter', () => {
       await settled
       // The timer must not outlive the request.
       expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('times out a response whose headers arrive but whose body never ends', async () => {
+    vi.useFakeTimers()
+    try {
+      // Headers answer at once; the body is a stream that only ever ends when the deadline aborts it.
+      const request = vi.fn(async (_path: string, init?: RequestInit) => new Response(new ReadableStream({
+        start(controller) { init?.signal?.addEventListener('abort', () => controller.error(new DOMException('The operation was aborted.', 'AbortError'))) },
+      }), { status: 200, headers: { 'content-type': 'application/json' } }))
+      const { api } = adapter(request)
+      let settled: { code?: string } | undefined
+      const pending = api.getConfig(enrollment.installationId).then(
+        () => { settled = { code: 'resolved' } }, (error: { code?: string }) => { settled = error })
+      await vi.advanceTimersByTimeAsync(14_999)
+      expect(settled).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(1)
+      // Assert the deadline's outcome without awaiting a promise that may never settle.
+      await flushMicrotasks()
+      // The same deadline covers reading the body, and reports the same timeout code.
+      expect(settled).toMatchObject({ code: 'request_timeout' })
+      expect(vi.getTimerCount()).toBe(0)
+      await pending
     } finally {
       vi.useRealTimers()
     }

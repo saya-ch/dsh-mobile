@@ -27,11 +27,15 @@ async function check(response: Response, enrollment = false): Promise<void> {
 }
 async function json<T>(response: Response): Promise<T> {
   try { return await response.json() as T }
-  catch { throw apiError('request_failed') }
+  // An abort is the deadline, not a malformed body: it must reach requestOnce as an AbortError so the
+  // caller is told to re-read. Every other parse failure stays generic and never echoes the body.
+  catch (error) { throw (error as { readonly name?: unknown } | null)?.name === 'AbortError' ? error : apiError('request_failed') }
 }
 /**
  * Matches `CONTROL_REQUEST_TIMEOUT_MS` in `src/client.ts`: the Host answers config, enroll, preferences
- * and disable from disk and authorisation only, so a stalled socket is a failure, not slowness.
+ * and disable from disk and authorisation only, so a stalled socket is a failure, not slowness. The
+ * deadline covers the whole exchange, body included: headers that arrive over a body that never ends
+ * are the same stall, and a Repair authorised from such a read must be abandoned like any other.
  */
 const PUSH_REQUEST_TIMEOUT_MS = 15_000
 /**
@@ -40,9 +44,15 @@ const PUSH_REQUEST_TIMEOUT_MS = 15_000
  */
 const PUSH_TEST_TIMEOUT_MS = 120_000
 
-async function requestOnce(
+/**
+ * One request under one deadline, from the first byte to the last: `read` consumes the response inside
+ * the same bound, so a body that stalls after its headers is abandoned exactly like a socket that never
+ * answered. The timer is cleared only once `read` has settled.
+ */
+async function requestOnce<T>(
   request: MobilePushRequest, path: string, init: RequestInit, deadlineMs: number,
-): Promise<Response> {
+  read: (response: Response) => Promise<T>,
+): Promise<T> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), deadlineMs)
   try {
@@ -51,8 +61,11 @@ async function requestOnce(
     const signal = init.signal === undefined || init.signal === null
       ? controller.signal
       : AbortSignal.any([controller.signal, init.signal])
-    return await request(path, { ...init, signal })
+    const response = await request(path, { ...init, signal })
+    return await read(response)
   } catch (error) {
+    // A code already decided by `check` or `json` is the answer, never re-mapped by the transport below.
+    if (typeof (error as { readonly code?: unknown } | null)?.code === 'string') throw error
     // A timeout leaves the Host's state unknown and the page must re-read; a transport failure never
     // reached it. Only the code differs, and no response body is ever echoed.
     throw apiError((error as { readonly name?: unknown } | null)?.name === 'AbortError'
@@ -61,45 +74,43 @@ async function requestOnce(
     clearTimeout(timer)
   }
 }
-function postJson(request: MobilePushRequest, path: string, value: unknown, deadlineMs = PUSH_REQUEST_TIMEOUT_MS): Promise<Response> {
-  return requestOnce(request, path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(value) }, deadlineMs)
+function postJson<T>(request: MobilePushRequest, path: string, value: unknown, read: (response: Response) => Promise<T>, deadlineMs = PUSH_REQUEST_TIMEOUT_MS): Promise<T> {
+  return requestOnce(request, path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(value) }, deadlineMs, read)
 }
 
 /** Build the direct authenticated browser API over mobileRequest (single-shot, same-origin, CSRF-aware). */
 export function createMobilePushBrowserApi(request: MobilePushRequest): MobilePushBrowserApi {
   return {
     async getConfig(installationId) {
-      const response = await requestOnce(request, `/mobile-access/push/config?installationId=${encodeURIComponent(installationId)}`, { method: 'GET' }, PUSH_REQUEST_TIMEOUT_MS)
-      await check(response)
-      return json(response)
+      return requestOnce(request, `/mobile-access/push/config?installationId=${encodeURIComponent(installationId)}`, { method: 'GET' }, PUSH_REQUEST_TIMEOUT_MS,
+        async response => { await check(response); return json(response) })
     },
     async enroll(value: PushEnrollment) {
-      const response = await postJson(request, '/mobile-access/push/subscription', value)
-      await check(response, true)
-      return json<PushEnrollmentResult>(response)
+      return postJson(request, '/mobile-access/push/subscription', value,
+        async response => { await check(response, true); return json<PushEnrollmentResult>(response) })
     },
     async updatePreferences(value) {
-      const response = await postJson(request, '/mobile-access/push/preferences', value)
-      await check(response)
+      await postJson(request, '/mobile-access/push/preferences', value, response => check(response))
     },
     async disable(value) {
-      const response = await postJson(request, '/mobile-access/push/disable', value)
-      await check(response)
+      await postJson(request, '/mobile-access/push/disable', value, response => check(response))
     },
     async sendTest(value) {
-      const response = await postJson(request, '/mobile-access/push/test', { installationId: value.installationId }, PUSH_TEST_TIMEOUT_MS)
-      // Only the Test adapter surfaces the whitelisted rate-limit code; every other error stays generic.
-      if (response.status === 429) throw apiError('rate_limited')
-      await check(response)
+      await postJson(request, '/mobile-access/push/test', { installationId: value.installationId }, async response => {
+        // Only the Test adapter surfaces the whitelisted rate-limit code; every other error stays generic.
+        if (response.status === 429) throw apiError('rate_limited')
+        await check(response)
+      }, PUSH_TEST_TIMEOUT_MS)
     },
     async resolve(reference) {
-      const response = await postJson(request, '/mobile-access/push/resolve', { reference })
-      await check(response)
-      const value = await json<unknown>(response)
-      if (typeof value !== 'object' || value === null || !('sessionId' in value)
-        || typeof value.sessionId !== 'string' || value.sessionId === ''
-        || !('interaction' in value) || (value.interaction !== 'current' && value.interaction !== 'resolved')) return undefined
-      return value as PushTarget
+      return postJson(request, '/mobile-access/push/resolve', { reference }, async response => {
+        await check(response)
+        const value = await json<unknown>(response)
+        if (typeof value !== 'object' || value === null || !('sessionId' in value)
+          || typeof value.sessionId !== 'string' || value.sessionId === ''
+          || !('interaction' in value) || (value.interaction !== 'current' && value.interaction !== 'resolved')) return undefined
+        return value as PushTarget
+      })
     },
   }
 }
