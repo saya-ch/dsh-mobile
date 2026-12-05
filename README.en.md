@@ -43,7 +43,7 @@
 <p align="center">
   <a href="https://github.com/saya-ch/dsh-mobile/releases/download/android-v0.8.7/dsh-mobile-android-v0.8.7.apk"><img src="https://raw.githubusercontent.com/saya-ch/dsh-mobile/main/assets/brand/app-icon-rounded.svg?v=ecdd13c4e227" alt="DSH Mobile Android app icon" width="64" height="64"></a>
   <br>
-  <b>Android app 0.8.6</b>
+  <b>Android App 0.8.7</b>
   &nbsp;<a href="https://github.com/saya-ch/dsh-mobile/releases/download/android-v0.8.7/dsh-mobile-android-v0.8.7.apk">compatibility</a>
   · <a href="https://github.com/saya-ch/dsh-mobile/releases/download/android-v0.8.7/dsh-mobile-android-v0.8.7-iroh.apk">64-bit full</a>
   · <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.7">release notes</a>
@@ -483,7 +483,7 @@ Switching sessions tears down the client Session instance and its live stream. T
 - The LAN gateway listens only while Mobile Access is enabled; with it off, DSH keeps running normally on the computer.
 - This plugin uses Sentry to collect anonymous crash and error reports. Because no report carries a user identifier, every issue in that project shows zero affected users. That zero means "not measured", not "nobody is affected"; read the event count and the release instead. What is sent is an error's stack plus a few diagnostic fields (version, platform, error type), to Sentry's servers outside the country of use. The plugin does not collect session content, credentials or pairing tokens; an error message is recorded as it stands, so if an upstream failure quotes a session identifier, a filename or a LAN address, that travels with the message.
   - Plugin process: no Sentry client library is used at all. The event is assembled directly and posted with `fetch`, so the reported fields are only the ones written in `src/sentry.ts` — there is no request capture, breadcrumb, span, device context, automatic instrumentation or performance sampling. The machine name is never reported, local variables are never captured, and local paths in a stack are reduced to file names.
-  - The Android and Windows clients (arriving in their next releases; the app is on 0.8.6 and the client on 0.1.4-alpha today) disable screenshots, view hierarchy, interaction recording, request-body capture and performance sampling, and clear identity identifiers (including the persistent installation id), device information, the server name and local paths before sending.
+  - The Android and Windows clients (arriving in their next releases; the app is on 0.8.7 and the client on 0.1.5-alpha today) disable screenshots, view hierarchy, interaction recording, request-body capture and performance sampling, and clear identity identifiers (including the persistent installation id), device information, the server name and local paths before sending.
   - A test run never reports. Set `DSH_MOBILE_SENTRY_DSN=` (empty, in the DSH host process environment) to switch off reporting for the plugin. On Android, call `CrashReporting.setEnabled(context, false)` — there is no settings entry for it yet; on Windows, set `"CrashReportingEnabled": false` in `data/settings.json`, or `DSH_MOBILE_SENTRY_DISABLE=1` for a temporary opt-out. The client-side switches take effect on the next launch.
 
 See [SECURITY.md](SECURITY.md).

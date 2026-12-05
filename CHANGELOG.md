@@ -6,17 +6,88 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
+- **Android Chrome can receive Web Push from an ordinary tab.** A paired page in stable Google Chrome on
+  Android could not be notified once it was closed: Chromium exposes no page-level `window.pushManager`,
+  its subscription path is a Service Worker, and the settings row therefore offered nothing to turn on.
+  The page now offers an opt-in channel that needs no Home Screen installation, through a separate
+  packaged Service Worker at `/mobile-access/push/worker/sw.js` with the scope
+  `/mobile-access/push/worker/`. Prepare and Enable are two gestures: Prepare registers that worker and
+  nothing else, and Enable asks for permission and subscribes inside the click itself, so no page load,
+  reconnect or host restart can prompt. A subscription that no longer matches the saved settings offers
+  Repair, and Disable stops the Host's sends while keeping the browser subscription, so a later Enable
+  can reuse it. The interface is translated into all eight locales, and the guides describe the Chrome
+  path beside the Apple one. Thanks @chintoleung for [#501](https://github.com/saya-ch/dsh-mobile/pull/501).
+- **The new channel is deliberately narrow.** The worker handles `push` and `notificationclick` only: it
+  has no `fetch` handler, opens no cache and never controls the app page, so it cannot intercept a
+  request or store authenticated data. A tap opens only the same-origin root or the one opaque
+  `?mobile-push=` reference the Host issued, and anything else falls back to the root. Nothing about the
+  Apple path changes: an iOS Home Screen app keeps the page-level subscription it already has, and the
+  App's native notification channel is untouched.
+- **Only two push providers are reachable, and only one browser is eligible.** The sender admits Apple
+  endpoints exactly as before and, for Chrome, exactly `https://fcm.googleapis.com` with
+  `/fcm/send/<token>` or `/wp/<token>` — no other host, no staging path, no percent-encoded alias — so
+  a Chrome registration cannot widen where the Host may connect. The browser branch is chosen from
+  client hints (`platform === 'Android'` plus a `Google Chrome` brand), and every other client keeps the
+  unsupported explanation, including the App's WebView, in-app browsers, other Chromium builds and
+  desktop Chrome. Physical Android Chrome delivery and taps are not yet verified, so the guides state
+  the path as a candidate rather than a confirmed channel.
+- **A stalled push request can no longer wedge Settings.** The browser adapter passed each request
+  straight through with no deadline, and the controller released its busy lock only when the promise
+  settled, so one socket that never answered left the row on a disabled "working…" button with Disable
+  hidden and the retry button — which renders only on failure — never reached; the page had to be
+  reloaded. Every request now has a 15-second deadline and reports `request_timeout` with its own
+  message in all eight languages, because the Host's answer is unknown rather than absent and the
+  useful action is to re-read. Send test keeps a 120-second bound on purpose: the Host answers it only
+  after a real delivery attempt, so a shorter deadline would report a notification that actually
+  arrived as a failure. The iOS page channel and the Chrome worker channel share this adapter, so both
+  were affected, which is wider than the report that described it as Chrome-specific.
+  Reported by @chintoleung in [#503](https://github.com/saya-ch/dsh-mobile/issues/503).
+- **A subscription the Host retired is replaced instead of re-enrolled.** When FCM reports an endpoint
+  retired (404/410) the Host deletes the row and keeps no trace, so the next read returns generation 0,
+  no fingerprint and default preferences — indistinguishable from a first-time enable. The page then
+  offered Enable, the gesture enrolled the same dead endpoint, and the row read Enabled until the next
+  404, with nothing delivered in between. A generation check alone cannot separate the two cases,
+  because generation 0 is also a first enable; the missing fact is local, so the page now records a
+  digest of the endpoint it last enrolled, written only after the Host acknowledges it, and treats
+  "this record matches and the Host has no row" as retired. The row then says Repair, and that gesture
+  drops the dead endpoint before subscribing again.
+  Reported by @chintoleung in [#502](https://github.com/saya-ch/dsh-mobile/issues/502).
+- **A browser without web push explains itself.** The settings row used to disappear entirely when
+  the browser had no push capability, which read as a missing feature; it now renders a read-only
+  row saying so. Reported by @Byechun in [#498](https://github.com/saya-ch/dsh-mobile/issues/498).
+- **The push category switches stay put while they save.** In the Chrome worker channel the switches
+  rendered only in the enabled state, and each toggle moved the state to pending for the write, so the
+  whole group unmounted and remounted and keyboard or screen-reader focus was dropped. The snapshot now
+  carries a preferences-pending flag that only a preference write sets, and a settled Send test no
+  longer republishes the server's defaults over preferences that were still in flight.
 - **The statistics controls close the panel they opened.** Tapping hide while a statistics panel or
   the context meter was open used to record the preference and then wait for a close that never came,
   because the code asked the DOM which supplier owned the panel and DSH only writes that marker on its
   `<style>` elements. The dock went on covering the conversation until the panel was dismissed by
-  hand. The control now closes the panel it owns; if the panel still refuses to unmount, the hide
-  completes anyway after a short bound instead of staying pending.
+  hand. The control now closes the panel it owns, and a panel opened while the hide is already pending
+  is closed too, once per anchor per request. If the panel still refuses to unmount, the wait is
+  released rather than completed: the observer detaches and the dock stays visible, so the hide can be
+  retried. Hiding anyway would leave the panel's body portal anchored to a `display:none` element,
+  which is exactly the invariant this module states a failed close must keep. Releasing the watch also
+  removes a cost the previous behaviour carried — the settle check ran only on a DOM mutation, so a
+  close the panel ignored kept the observer on `body` for the rest of the session and ran two
+  full-document scans on every change, one per token during a streaming reply.
+- **An unrelated dialog no longer looks like an open statistics panel.** When a trigger exposed no
+  anchor name, "is this popup open" fell back to "any dialog is connected", so a settings panel, a
+  command menu or the statistics dialog another control opened made every statistics trigger read as
+  open and the hide waited on a panel nobody had opened. A trigger's own `aria-expanded` is the
+  authority when it names no anchor, and a trigger is only tracked when it does name one — the
+  statistics trigger is matched by an attribute pattern that can also select unrelated buttons in the
+  same dock, while the context ring is found by its position and needs no further proof.
 - **The statistics layout no longer disappears on older DSH.** The dock rules keyed on
   `data-composer-stat`, which 0.2.1-alpha.2 and later put on each pill — but 0.1.7-alpha.2,
   0.1.7-rc.2 and 0.2.0-rc.2 put the plural `data-composer-stats` on the container instead. Those
   three versions lost the dock's wrapping, the pill ellipsis and the reordering; both shapes are now
-  matched.
+  matched. The disclosure module had drifted the other way and kept the plural alone, so on a runtime
+  that marks each pill it could not resolve its own dock and the control never found what it was
+  meant to hide. Two modules in one plugin disagreeing about the dock's shape is how that happens;
+  both now accept both forms as one `:is()` union, and the selector suite builds both shapes from the
+  same node helpers so a singular-only regression fails instead of passing.
 - **The branch action and the model picker are found by structure.** Both were matched by their
   localized label, so they only worked in Chinese and English while the other six supported
   languages silently lost the branch toast and the composer's model trigger. They are now anchored on
@@ -26,8 +97,54 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 - **The session header shows more than one tab on a narrow screen.** The tab row was forced to
   `max-content` with its width budget taken from its own content, so the row and the tab count
   shrank each other down to a single visible tab at 360–430px. The row now takes the width upstream
-  gives it, and two tabs fit at those widths. Reported by @NekogamiJam in
-  [#497](https://github.com/saya-ch/dsh-mobile/issues/497).
+  gives it, and two tabs fit at those widths.
+  Reported by @NekogamiJam in [#497](https://github.com/saya-ch/dsh-mobile/issues/497).
+- **Three more rules were aimed at a target that had been renamed.** The context meter's legend rows
+  were meant to stay readable label/value pairs, but every rule for them was unreachable: the panel is
+  portalled to `document.body`, so the `[data-dsh-mobile-center]` ancestor excluded it even in Chinese,
+  and the English label upstream actually writes is lowercase "of context used". Those rules now hang
+  off the page marker and spell the label as upstream does, so generic mobile flex rules stop placing
+  the rows side by side and breaking Chinese labels mid-word. The collapsed rail's mark also moved from
+  the brand `<svg>` to a wrapper `<span>`, which the old `_railFish` rule missed entirely. The
+  right-panel takeover is removed rather than re-pointed: upstream renders that panel as a grid track
+  whose occupant draws and slides itself and already goes fullscreen below 768px, so the plugin's own
+  drawer had been dead code since the class it keyed on was renamed, and re-pointing the rules would
+  fight upstream's presentation. Part of
+  [#496](https://github.com/saya-ch/dsh-mobile/issues/496).
+- **Attaching to an frps that disables TCP multiplexing is now possible.** frpc multiplexes the control
+  connection with yamux by default while an frps started with `transport.tcpMux = false` reads a bare
+  stream, and the two framings are mutually exclusive, so every login attempt failed and the public
+  entry point was never published — with no field anywhere to say otherwise, because the repository had
+  no `tcpMux` reference at all. The FRP form now offers a three-state **TCP multiplexing** select
+  (follow the frpc default, on, off), saved with the rest of the configuration because the runtime
+  `frpc.toml` is regenerated from settings on every start. Left at its default the generated file is
+  byte-for-byte what it was before. A downgrade is the one rough edge: settings.json rejects keys it does
+  not know, so a configuration saved with this field is refused by an older plugin after a rollback and
+  the FRP form has to be filled in again. Tolerating unknown keys is what would fix that, and it
+  belongs to a plugin version that already stores them. The switch is hidden and forced to the default outside attach mode:
+  deploy mode has this plugin write the frps template, which carries no `transport.tcpMux`, so choosing
+  off there could only make the client speak plain TCP to a server expecting yamux. The attach
+  runbook's own copy of the config carries the same line, so running it by hand gives the same result
+  as the managed path.
+- **A rejected frp login says so instead of timing out.** A failed login matched none of the existing
+  client failure signatures, so it waited out the 45-second start timeout and reported
+  `frp_start_timeout` — "the public entry point is not ready" — which sends the reader to DNS, Caddy
+  and firewalls. `connect to server error:` is now recognised as `frp_login_failed`, with its own
+  message in all eight languages that names the shared token and the tcpMux mismatch. That signature
+  also fires on every reconnect after a successful start, so it is fatal only while the current
+  generation has never been ready; afterwards the reconnect is left to frpc, which is what keeps a
+  working tunnel alive across a network blip.
+  Reported by @csjlengxiang in [#499](https://github.com/saya-ch/dsh-mobile/issues/499).
+- **A skin can tell it is on the dedicated mobile layout.** Nothing documented the signal, so a
+  decoration plugin had nothing to detect and overlaid the composer on a phone. `<html>` carries
+  `dsh-native-mobile-active` while the dedicated layout is mounted and drops it on unmount, and the
+  skin guide now states that lifetime, so a plugin can back off without guessing. The guide also
+  records that `[data-composer-card]::before` belongs to the reading-collapsed mode (off by default),
+  which draws the restore label for the collapsed editor; a skin that wants a similar effect is pointed
+  at `::after` or a child element instead of becoming a second occupant of the same pseudo-element. The
+  plugin does not adopt another project's marker such as `data-dsh-skin`, because impersonating it
+  would assert a state that is not true.
+  Reported by @longqingzhao in [#506](https://github.com/saya-ch/dsh-mobile/issues/506).
 - **cpolar's request inspector stays on loopback.** It was started with `-inspect-addr=false`, which
   does not disable the inspector: cpolar fails to parse `false` as an address and falls back to a
   wildcard bind on a child process, exposing a viewer of every tunnelled request — headers and bodies
@@ -38,10 +155,30 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
   not distinguish an absent directory from an unwritten member or a failed promotion. Each names its
   own code, and a permission or descriptor failure keeps its original errno instead of being
   reported as a missing path.
-- **A browser without web push explains itself.** The settings row used to disappear entirely when
-  the browser had no push capability, which read as a missing feature; it now renders a read-only
-  row saying so. Reported by @Byechun in
-  [#498](https://github.com/saya-ch/dsh-mobile/issues/498).
+
+## Android 0.8.8
+
+- **A page can save a file through the system picker.** A download a page started from a `blob:` URL was
+  refused with "the file is not from the connected DSH", and the message was accurate in a way that
+  misleads: the URL really is not the gateway's. The bytes come from the page's own origin, but the
+  browser hands it an opaque URL, and the App's download path re-requests that URL with
+  `HttpsURLConnection`, which has no `blob:` protocol. Widening the URL policy — the first attempt at
+  this — cannot work, because the policy would admit the address and the transfer would then fail with
+  `unknown protocol: blob`. The bytes now travel the channel the App already trusts: the authenticated
+  page reads the file, splits it into 192 KiB chunks, and posts them over the existing exact-origin,
+  main-frame WebMessage bridge (`files.save.begin`, `append`, `finish`, `cancel`, 8 MiB in total), and
+  the App writes them into whatever document the user names in `ACTION_CREATE_DOCUMENT`. Authorisation
+  is the bridge's, which is what it was designed for, instead of an inference from a URL string.
+- **The staging rules are shared, not copied.** `ViewerSaveStore` delegates the file name, MIME type,
+  chunk size, monotonic offset, entry and aggregate quota and the IO handling to the same
+  `ViewerShareStore` the viewer's share path uses, so there is one set of rules rather than two. What it
+  adds is the lifetime a picker needs: the destination picker returns into a new Activity with no
+  in-memory transfer, so the staging record is persisted, kept out of the idle sweep while the picker is
+  open, and validated on restore — record age, the directory being under this channel's own root, and
+  exactly one safe leaf file inside it.
+- **An older App shows no control it cannot honour.** The page side reads the advertised capabilities,
+  so an App that does not report `files.save` produces no save row at all instead of a button whose only
+  possible answer is `unsupported`.
 
 ## 0.9.9 - 2026-12-04
 
