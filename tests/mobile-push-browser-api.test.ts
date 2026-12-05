@@ -167,15 +167,26 @@ describe('authenticated mobile push browser HTTP adapter', () => {
         init?.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })))
       }))
       const { api } = adapter(request)
+      let settled: { code?: string } | undefined
       const pending = api.sendTest({ installationId: enrollment.installationId,
-        ownerGeneration: enrollment.ownerGeneration, registrationGeneration: enrollment.registrationGeneration })
-      void pending.catch(() => undefined)
+        ownerGeneration: enrollment.ownerGeneration, registrationGeneration: enrollment.registrationGeneration }).then(
+        () => { settled = { code: 'resolved' } }, (error: { code?: string }) => { settled = error })
       // The Host answers a Test only after a real attempt (10s x 3 plus backoff), so a 15s bound there
       // would report a notification that arrived as a failure.
       await vi.advanceTimersByTimeAsync(20_000)
       expect(request).toHaveBeenCalledTimes(1)
-      await vi.advanceTimersByTimeAsync(100_000)
-      await expect(pending).rejects.toMatchObject({ code: 'request_timeout' })
+      expect(settled).toBeUndefined()
+      // The lower bound, not just the eventual timeout: one millisecond short of the budget the request
+      // is still in flight and its signal is untouched.
+      await vi.advanceTimersByTimeAsync(99_999)
+      await flushMicrotasks()
+      expect(settled).toBeUndefined()
+      expect(request.mock.calls[0]?.[1]?.signal?.aborted).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      await flushMicrotasks()
+      expect(settled).toMatchObject({ code: 'request_timeout' })
+      expect(vi.getTimerCount()).toBe(0)
+      await pending
     } finally {
       vi.useRealTimers()
     }
@@ -215,6 +226,23 @@ describe('authenticated mobile push browser HTTP adapter', () => {
       }
     }
     await expect(invoke()).rejects.toMatchObject({ code: 'stale_generation' })
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not read an enrollment 401 body at all', async () => {
+    // No safe code exists on a 401, so the body must never be pulled: the refusal is generic either way.
+    // The stream fills its own queue once, on a later turn, before anyone reads it; that call is not a
+    // read. Only a pull after the adapter settled would mean the body was consumed.
+    const pull = vi.fn((_controller: ReadableStreamDefaultController<Uint8Array>) => undefined)
+    const unread = new Response(new ReadableStream({ pull }), { status: 401, headers: { 'content-type': 'application/json' } })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const constructionCalls = pull.mock.calls.length
+    expect(constructionCalls).toBe(1)
+    const request = vi.fn(async () => unread)
+    const { api } = adapter(request)
+    await expect(api.enroll(enrollment)).rejects.toMatchObject({ code: 'request_failed' })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(pull).toHaveBeenCalledTimes(constructionCalls)
     expect(request).toHaveBeenCalledTimes(1)
   })
 
