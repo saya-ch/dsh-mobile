@@ -28,13 +28,13 @@
   <a href="#兼容性">兼容性</a> ·
   <a href="docs/README.md">文档</a> ·
   <a href="#贡献者">贡献者</a> ·
-  <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.9">更新记录</a> ·
+  <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.10">更新记录</a> ·
   <a href="README.en.md">English</a>
 </p>
 
 > DSH Mobile 是 DeepSeek Harness 社区插件，原生 App 目前正式支持 Android；另有 **Windows 客户端（alpha 预览）**，支持 Windows 10 / 11 x64：[下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.5-alpha/dsh-mobile-windows-v0.1.5-alpha-win-x64-setup.exe) · [使用说明](apps/windows/README.md)。**使用 iPhone 或 iPad？** 可以用 Safari 访问，或[添加到主屏幕作为 Web App（PWA）使用](<#iphone-与-ipad主屏幕-web-apppwa>)，无需下载原生 iOS App。
 >
-> **当前正式版本：0.9.9**。配对页有了真正的移动端版式，已配对设备能分清是哪一台；组件安装不再被自家超时预算误杀，慢但仍在传输的下载会继续；会话页的 tab 样式不再串到插件页，计划审批的两个按钮恢复并排。Android App 与 Windows 客户端的对应支持在各自的下一版本中提供，当前 App 为 0.8.8、客户端为 0.1.5-alpha。[插件更新与下载](https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.9) · [完整更新记录](CHANGELOG.md)。
+> **当前正式版本：0.9.10**。Android 上的 Chrome 现在可以在普通标签页里接收网页推送；页面的 `blob:` 文件可以经系统选择器保存到本地；接入关闭了 TCP 多路复用的 frps 得以连接，登录失败也不再报成「入口未就绪」；统计栏收起时会一并关掉它自己打开的面板；窄屏会话顶栏能显示多个标签；cpolar 的请求检查器改为只监听回环。Android App 与 Windows 客户端的对应支持在各自的下一版本中提供，当前 App 为 0.8.8、客户端为 0.1.5-alpha。[插件更新与下载](https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.10) · [完整更新记录](CHANGELOG.md)。
 >
 > **不知道选哪个远程通道？** 看[按场景的通道选择指南](https://github.com/saya-ch/dsh-mobile/discussions/479)——从「什么都不想配」到「有域名和反向代理」，各档的推荐、代价和平台限制都在里面。
 >
