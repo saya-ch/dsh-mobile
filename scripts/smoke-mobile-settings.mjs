@@ -137,6 +137,40 @@ async function runCase({ width, height = 900, locale, bridgeMode }) {
       assert(gridGeometry.nav.bottom <= gridGeometry.options.top + 1 || gridGeometry.nav.right <= gridGeometry.options.left + 1,
         `Settings navigation overlaps its content ${JSON.stringify(gridGeometry)}`)
     }
+    // Every row switch must keep the settings panel un-scrolled. A hidden checkbox that escapes its
+    // row's containing block lands at its content offset and the browser scrolls the panel to reveal
+    // it; the panel is overflow:hidden, so the page stays blank afterwards.
+    const switchRows = page.locator('.dsh-mobile-settings_row:has(.dsh-mobile-settings_switchInput)')
+    const switchCount = await switchRows.count()
+    assert(switchCount > 0, 'no row switch was rendered on the dedicated settings page')
+    for (let index = 0; index < switchCount; index += 1) {
+      const pill = switchRows.nth(index).locator('.dsh-mobile-settings_selector')
+      await pill.scrollIntoViewIfNeeded()
+      await pill.click()
+      await page.waitForTimeout(120)
+      const scrolled = await page.evaluate(() => {
+        const panel = document.querySelector('[data-dsh-mobile-settings]')
+        if (panel === null) return null
+        const style = getComputedStyle(panel)
+        return {
+          scrollTop: panel.scrollTop,
+          scrollHeight: panel.scrollHeight,
+          clientHeight: panel.clientHeight,
+          overflow: style.overflowY,
+          // A row switch whose checkbox is positioned against the panel is the defect being tested.
+          escaped: [...panel.querySelectorAll('.dsh-mobile-settings_switchInput')]
+            .filter(input => input.offsetParent === panel).length,
+        }
+      })
+      assert(scrolled !== null, 'the settings panel disappeared after activating a row switch')
+      assert.equal(scrolled.escaped, 0,
+        `a row switch's checkbox is positioned against the settings panel instead of its row ${JSON.stringify(scrolled)}`)
+      assert.equal(scrolled.scrollTop, 0,
+        `activating row switch ${String(index)} scrolled the settings panel ${JSON.stringify(scrolled)}`)
+      assert(scrolled.scrollHeight <= scrolled.clientHeight + 1,
+        `the settings panel became scrollable through a row switch ${JSON.stringify(scrolled)}`)
+    }
+
     // First-run dismissal owns its own settings write; measure only the controls under test.
     settingsWrites.length = 0
     const row = page.locator('[data-mobile-font-setting]')

@@ -48,7 +48,14 @@ export const NATIVE_MOBILE_STYLES = `
     outlive the class on a page that still carries the center column. */
  html.dsh-native-mobile-active :is(input,textarea,[contenteditable="true"],[contenteditable="plaintext-only"],[contenteditable=""]),
  [data-dsh-mobile-center] :is(input,textarea,[contenteditable="true"],[contenteditable="plaintext-only"],[contenteditable=""]) { font-size:max(16px,1em,var(--dsh-content-font-size,1em)) !important; }
- .dsh-mobile-settings_row { display:flex; align-items:center; gap:8px; padding:16px 0; border-bottom:0.5px solid var(--dsw-alias-border-l2); }
+ /* position:relative is load-bearing, not cosmetic. The row pairs a visually hidden
+    absolutely-positioned checkbox with an On/Off pill, so without a positioned row the
+    checkbox's containing block becomes the settings panel — upstream makes that
+    position:relative plus overflow:hidden. The checkbox then lands at its content offset
+    (the last row sits at 2027px), the panel's scrollHeight exceeds its 100dvh height, and
+    focusing the checkbox scrolls that panel to its maximum. Nothing can scroll it back, so
+    the settings page goes blank while its DOM stays intact. */
+ .dsh-mobile-settings_row { position:relative; display:flex; align-items:center; gap:8px; padding:16px 0; border-bottom:0.5px solid var(--dsw-alias-border-l2); }
  .dsh-mobile-settings_rowText { flex:1; min-width:0; display:flex; flex-direction:column; gap:4px; padding-right:48px; }
  .dsh-mobile-settings_title { color:var(--dsw-alias-label-primary); font-size:14px; font-weight:400; line-height:22px; }
  .dsh-mobile-settings_desc { color:var(--dsw-alias-label-tertiary); font-size:12px; font-weight:400; line-height:18px; }
