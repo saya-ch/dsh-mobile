@@ -34,19 +34,19 @@
 
 > DSH Mobile 是 DeepSeek Harness 社区插件，原生 App 目前正式支持 Android；另有 **Windows 客户端（alpha 预览）**，支持 Windows 10 / 11 x64：[下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.5-alpha/dsh-mobile-windows-v0.1.5-alpha-win-x64-setup.exe) · [使用说明](apps/windows/README.md)。**使用 iPhone 或 iPad？** 可以用 Safari 访问，或[添加到主屏幕作为 Web App（PWA）使用](<#iphone-与-ipad主屏幕-web-apppwa>)，无需下载原生 iOS App。
 >
-> **当前正式版本：0.9.9**。配对页有了真正的移动端版式，已配对设备能分清是哪一台；组件安装不再被自家超时预算误杀，慢但仍在传输的下载会继续；会话页的 tab 样式不再串到插件页，计划审批的两个按钮恢复并排。Android App 与 Windows 客户端的对应支持在各自的下一版本中提供，当前 App 为 0.8.7、客户端为 0.1.5-alpha。[插件更新与下载](https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.9) · [完整更新记录](CHANGELOG.md)。
+> **当前正式版本：0.9.9**。配对页有了真正的移动端版式，已配对设备能分清是哪一台；组件安装不再被自家超时预算误杀，慢但仍在传输的下载会继续；会话页的 tab 样式不再串到插件页，计划审批的两个按钮恢复并排。Android App 与 Windows 客户端的对应支持在各自的下一版本中提供，当前 App 为 0.8.8、客户端为 0.1.5-alpha。[插件更新与下载](https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.9) · [完整更新记录](CHANGELOG.md)。
 >
 > **不知道选哪个远程通道？** 看[按场景的通道选择指南](https://github.com/saya-ch/dsh-mobile/discussions/479)——从「什么都不想配」到「有域名和反向代理」，各档的推荐、代价和平台限制都在里面。
 >
 > **国内 AtomGit 托管**：[saya-ch/dsh-mobile](https://atomgit.com/saya-ch/dsh-mobile)。代码、标签与发布页（含 APK 等安装包）由 GitHub 主仓自动同步，下载入口见其 Releases。
 
 <p align="center">
-  <a href="https://github.com/saya-ch/dsh-mobile/releases/download/android-v0.8.7/dsh-mobile-android-v0.8.7.apk"><img src="https://raw.githubusercontent.com/saya-ch/dsh-mobile/main/assets/brand/app-icon-rounded.svg?v=ecdd13c4e227" alt="DSH Mobile 安卓应用图标" width="64" height="64"></a>
+  <a href="https://github.com/saya-ch/dsh-mobile/releases/download/android-v0.8.8/dsh-mobile-android-v0.8.8.apk"><img src="https://raw.githubusercontent.com/saya-ch/dsh-mobile/main/assets/brand/app-icon-rounded.svg?v=ecdd13c4e227" alt="DSH Mobile 安卓应用图标" width="64" height="64"></a>
   <br>
-  <b>Android App 0.8.7</b>
-  &nbsp;<a href="https://github.com/saya-ch/dsh-mobile/releases/download/android-v0.8.7/dsh-mobile-android-v0.8.7.apk">兼容版</a>
-  · <a href="https://github.com/saya-ch/dsh-mobile/releases/download/android-v0.8.7/dsh-mobile-android-v0.8.7-iroh.apk">64 位完整版</a>
-  · <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.7">版本说明</a>
+  <b>Android App 0.8.8</b>
+  &nbsp;<a href="https://github.com/saya-ch/dsh-mobile/releases/download/android-v0.8.8/dsh-mobile-android-v0.8.8.apk">兼容版</a>
+  · <a href="https://github.com/saya-ch/dsh-mobile/releases/download/android-v0.8.8/dsh-mobile-android-v0.8.8-iroh.apk">64 位完整版</a>
+  · <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.8">版本说明</a>
   <br>
   <b>Windows 客户端 0.1.5-alpha</b>
   &nbsp;<a href="https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.5-alpha/dsh-mobile-windows-v0.1.5-alpha-win-x64-setup.exe">下载安装包</a>
@@ -483,7 +483,7 @@ flowchart LR
 - 移动网关开启时才监听局域网；关闭后 DeepSeek Harness 仍正常在电脑本机运行。
 - 本插件使用 Sentry 收集匿名崩溃与错误信息。上报的是错误堆栈及少量诊断字段（版本、平台、错误类型），发送到 Sentry 的境外服务器。因为没有用户标识，Sentry 上每条 issue 的「受影响用户数」恒为 0——那是「未测量」而不是「无人受影响」，判断优先级请看事件条数与版本。插件不主动采集会话内容、凭据或配对令牌；但错误消息本身按原样记录，若上游错误信息里含有会话标识、文件名或局域网地址，它会随该消息一起上报。
   - 插件端：不使用 Sentry 客户端库，直接组装事件并用 `fetch` 发送，因此上报的字段只有 `src/sentry.ts` 里写的那几个——不采集请求、面包屑、span、设备上下文或任何自动埋点，也不采集性能数据。机器名不上报，不采集局部变量；堆栈里的本机路径压成文件名后上报。
-  - Android 与 Windows 客户端（随各自的下一版本提供，当前 App 为 0.8.7、客户端为 0.1.5-alpha）关闭了截屏、视图层级、交互记录、请求体与性能采样，发送前清除身份标识（含持久安装 ID）、设备信息、主机名与本机路径。
+  - Android 与 Windows 客户端（随各自的下一版本提供，当前 App 为 0.8.8、客户端为 0.1.5-alpha）关闭了截屏、视图层级、交互记录、请求体与性能采样，发送前清除身份标识（含持久安装 ID）、设备信息、主机名与本机路径。
   - 测试运行从不上报。可用 `DSH_MOBILE_SENTRY_DSN=`（空值，设在 DSH 宿主进程环境里）关闭插件端上报；Android 端可用 `CrashReporting.setEnabled(context, false)`（设置页暂无入口），Windows 端可在 `data/settings.json` 中设置 `"CrashReportingEnabled": false`，也可用环境变量 `DSH_MOBILE_SENTRY_DISABLE=1` 临时关闭。客户端侧的开关在下次启动生效。
 
 完整说明见 [SECURITY.md](SECURITY.md)。

@@ -34,19 +34,19 @@
 
 > DSH Mobile is a DeepSeek Harness community plugin. The native app currently ships for Android; there is also a **Windows client (alpha preview)** for Windows 10 / 11 x64: [download the installer](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.5-alpha/dsh-mobile-windows-v0.1.5-alpha-win-x64-setup.exe) · [guide](apps/windows/README.en.md). **Using an iPhone or iPad?** Use Safari or [add DSH Mobile to your Home Screen as a web app (PWA)](<#iphone-and-ipad-home-screen-web-app-pwa>)—no native iOS download needed.
 >
-> **Current stable release: 0.9.9**. The pairing page is a real mobile page and the paired-device list can tell one device from another; a component install is no longer ended by the plugin's own deadline while it is still delivering; session-tab styling no longer reaches the plugin manager, and the two plan-approval buttons share a row again. The matching support in the Android App and the Windows client arrives in their next releases; the app is on 0.8.7 and the client on 0.1.5-alpha today. [Plugin release and downloads](https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.9) · [Full changelog](CHANGELOG.md).
+> **Current stable release: 0.9.9**. The pairing page is a real mobile page and the paired-device list can tell one device from another; a component install is no longer ended by the plugin's own deadline while it is still delivering; session-tab styling no longer reaches the plugin manager, and the two plan-approval buttons share a row again. The matching support in the Android App and the Windows client arrives in their next releases; the app is on 0.8.8 and the client on 0.1.5-alpha today. [Plugin release and downloads](https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.9) · [Full changelog](CHANGELOG.md).
 >
 > **Not sure which remote channel to pick?** See the [channel selection guide](https://github.com/saya-ch/dsh-mobile/discussions/479) — from "configure nothing" to "I already have a domain and a reverse proxy", with the recommendation, the cost and the platform limits for each.
 >
 > **Hosted on AtomGit (China)**: [saya-ch/dsh-mobile](https://atomgit.com/saya-ch/dsh-mobile). Code, tags and releases (including the APK downloads) are mirrored from this repository; download from its Releases page.
 
 <p align="center">
-  <a href="https://github.com/saya-ch/dsh-mobile/releases/download/android-v0.8.7/dsh-mobile-android-v0.8.7.apk"><img src="https://raw.githubusercontent.com/saya-ch/dsh-mobile/main/assets/brand/app-icon-rounded.svg?v=ecdd13c4e227" alt="DSH Mobile Android app icon" width="64" height="64"></a>
+  <a href="https://github.com/saya-ch/dsh-mobile/releases/download/android-v0.8.8/dsh-mobile-android-v0.8.8.apk"><img src="https://raw.githubusercontent.com/saya-ch/dsh-mobile/main/assets/brand/app-icon-rounded.svg?v=ecdd13c4e227" alt="DSH Mobile Android app icon" width="64" height="64"></a>
   <br>
-  <b>Android App 0.8.7</b>
-  &nbsp;<a href="https://github.com/saya-ch/dsh-mobile/releases/download/android-v0.8.7/dsh-mobile-android-v0.8.7.apk">compatibility</a>
-  · <a href="https://github.com/saya-ch/dsh-mobile/releases/download/android-v0.8.7/dsh-mobile-android-v0.8.7-iroh.apk">64-bit full</a>
-  · <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.7">release notes</a>
+  <b>Android App 0.8.8</b>
+  &nbsp;<a href="https://github.com/saya-ch/dsh-mobile/releases/download/android-v0.8.8/dsh-mobile-android-v0.8.8.apk">compatibility</a>
+  · <a href="https://github.com/saya-ch/dsh-mobile/releases/download/android-v0.8.8/dsh-mobile-android-v0.8.8-iroh.apk">64-bit full</a>
+  · <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.8">release notes</a>
   <br>
   <b>Windows client 0.1.5-alpha</b>
   &nbsp;<a href="https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.5-alpha/dsh-mobile-windows-v0.1.5-alpha-win-x64-setup.exe">installer</a>
@@ -483,7 +483,7 @@ Switching sessions tears down the client Session instance and its live stream. T
 - The LAN gateway listens only while Mobile Access is enabled; with it off, DSH keeps running normally on the computer.
 - This plugin uses Sentry to collect anonymous crash and error reports. Because no report carries a user identifier, every issue in that project shows zero affected users. That zero means "not measured", not "nobody is affected"; read the event count and the release instead. What is sent is an error's stack plus a few diagnostic fields (version, platform, error type), to Sentry's servers outside the country of use. The plugin does not collect session content, credentials or pairing tokens; an error message is recorded as it stands, so if an upstream failure quotes a session identifier, a filename or a LAN address, that travels with the message.
   - Plugin process: no Sentry client library is used at all. The event is assembled directly and posted with `fetch`, so the reported fields are only the ones written in `src/sentry.ts` — there is no request capture, breadcrumb, span, device context, automatic instrumentation or performance sampling. The machine name is never reported, local variables are never captured, and local paths in a stack are reduced to file names.
-  - The Android and Windows clients (arriving in their next releases; the app is on 0.8.7 and the client on 0.1.5-alpha today) disable screenshots, view hierarchy, interaction recording, request-body capture and performance sampling, and clear identity identifiers (including the persistent installation id), device information, the server name and local paths before sending.
+  - The Android and Windows clients (arriving in their next releases; the app is on 0.8.8 and the client on 0.1.5-alpha today) disable screenshots, view hierarchy, interaction recording, request-body capture and performance sampling, and clear identity identifiers (including the persistent installation id), device information, the server name and local paths before sending.
   - A test run never reports. Set `DSH_MOBILE_SENTRY_DSN=` (empty, in the DSH host process environment) to switch off reporting for the plugin. On Android, call `CrashReporting.setEnabled(context, false)` — there is no settings entry for it yet; on Windows, set `"CrashReportingEnabled": false` in `data/settings.json`, or `DSH_MOBILE_SENTRY_DISABLE=1` for a temporary opt-out. The client-side switches take effect on the next launch.
 
 See [SECURITY.md](SECURITY.md).
