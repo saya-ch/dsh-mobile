@@ -925,7 +925,7 @@ function workerEnvironment(publicKey: string) {
     endpoint: 'https://fcm.googleapis.com/wp/browser-endpoint',
     options: { applicationServerKey: new Uint8Array(Buffer.from(key, 'base64url')) },
     toJSON: () => ({ endpoint: 'https://fcm.googleapis.com/wp/browser-endpoint', keys: { p256dh, auth: 'auth-a' } }),
-    unsubscribe: vi.fn(async () => true),
+    unsubscribe: vi.fn(async () => { local = null; return true }),
   })
   let local: BrowserPushSubscription | null = null
   let permission: NotificationPermission | 'unsupported' = 'granted'
@@ -1170,6 +1170,74 @@ it('missing or rotated subscription offers Repair and preserves Disable', async 
     expect(controller.getSnapshot().canDisable).toBe(false)
     expect(rotated.unsubscribe).not.toHaveBeenCalled()
     expect(original.unsubscribe).not.toHaveBeenCalled()
+  } finally { controller.stop(); await service.close() }
+})
+
+it('offers Repair and replaces the endpoint when the Host deleted a retired subscription', async () => {
+  const keys = registryKeys()
+  const service = new PushRegistry(new MemoryPushStore(), () => keys)
+  await service.initialize()
+  const device = workerEnvironment(keys.publicKey)
+  // A storage the controller can use to remember which endpoint it enrolled.
+  const store = new Map<string, string>()
+  const withStorage = {
+    ...device.environment,
+    storage: { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value) } },
+  }
+  const enroll = vi.fn((value: PushEnrollment) => service.upsert(workerOwner, value))
+  const controller = createMobilePushController(registryApi(service, workerOwner, [], enroll), withStorage)
+  try {
+    device.setLocal(device.makeSubscription('p256dh-a'))
+    controller.start()
+    await state(controller, 'ready')
+    await controller.enableFromGesture()
+    await state(controller, 'enabled')
+    const enrolledEndpoint = device.makeSubscription().endpoint
+
+    // FCM reports 404/410 for that subscription: the Host deletes the row and keeps no trace.
+    await service.settleRecipient({ ...workerOwner, installationId: workerId }, 1, 'gone')
+    const config = await service.config(workerOwner, workerId)
+    expect(config.registrationGeneration).toBe(0)
+    expect(config.subscriptionFingerprint).toBeUndefined()
+
+    // Same generation 0 as a first enable — but this browser enrolled that endpoint before.
+    controller.refresh()
+    expect(await state(controller, 'repair')).toMatchObject({ canDisable: false })
+
+    const original = device.manager.getSubscription.mock.results.length
+    await controller.enableFromGesture()
+    void original
+    // The dead endpoint must be dropped, not re-enrolled.
+    const rotated = device.makeSubscription('p256dh-b')
+    device.setLocal(rotated)
+    await state(controller, 'enabled')
+    expect(enroll).toHaveBeenCalledTimes(2)
+    expect(service.snapshot().registrations[0]?.subscription.endpoint).toBe(rotated.endpoint)
+    void enrolledEndpoint
+  } finally { controller.stop(); await service.close() }
+})
+
+it('leaves a first-time enable alone when no endpoint was ever recorded', async () => {
+  const keys = registryKeys()
+  const service = new PushRegistry(new MemoryPushStore(), () => keys)
+  await service.initialize()
+  const device = workerEnvironment(keys.publicKey)
+  const store = new Map<string, string>()
+  const withStorage = {
+    ...device.environment,
+    storage: { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value) } },
+  }
+  const enroll = vi.fn((value: PushEnrollment) => service.upsert(workerOwner, value))
+  const controller = createMobilePushController(registryApi(service, workerOwner, [], enroll), withStorage)
+  try {
+    device.setLocal(device.makeSubscription('p256dh-a'))
+    // Host has no row (generation 0) and no endpoint was recorded: this is a first enable, not a retired
+    // one, so the existing browser subscription is reused and nothing is unsubscribed.
+    controller.start()
+    await state(controller, 'ready')
+    await controller.enableFromGesture()
+    await state(controller, 'enabled')
+    expect(enroll).toHaveBeenCalledTimes(1)
   } finally { controller.stop(); await service.close() }
 })
 

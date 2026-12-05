@@ -56,6 +56,7 @@ export interface MobilePushEnvironment {
   readonly locale?: PushLocale
 }
 const ID_KEY = 'dsh-mobile-push-installation'
+const ENROLLED_ENDPOINT_KEY = 'dsh-mobile-push-enrolled-endpoint'
 const defaults: PushPreferences = Object.freeze({ question: true, plan: true, approval: true, response: true, goal: true, failure: true })
 function decodeKey(encoded: string): Uint8Array<ArrayBuffer> {
   const normalized = encoded.replace(/-/gu, '+').replace(/_/gu, '/')
@@ -77,6 +78,40 @@ function sameKey(subscription: BrowserPushSubscription, key: Uint8Array): boolea
   if (!raw) return false
   const bytes = new Uint8Array(raw instanceof ArrayBuffer ? raw : raw.buffer, raw instanceof ArrayBuffer ? 0 : raw.byteOffset, raw instanceof ArrayBuffer ? raw.byteLength : raw.byteLength)
   return bytes.length === key.length && bytes.every((value, index) => value === key[index])
+}
+
+/** FNV-1a over the endpoint; a local identity check, not a secret and not a security boundary. */
+function endpointDigest(endpoint: string): string {
+  let hash = 2166136261
+  for (let index = 0; index < endpoint.length; index += 1) {
+    hash ^= endpoint.charCodeAt(index)
+    hash = Math.imul(hash, 16777619)
+  }
+  return (hash >>> 0).toString(16)
+}
+
+/**
+ * The endpoint digest this browser last enrolled, so a Host that has since deleted the row can be told
+ * apart from a first-time enable. Memory carries it when storage is denied, which only costs the
+ * heuristic for that page's lifetime — never a wrong classification within it.
+ */
+function enrollmentRecord(environment: MobilePushEnvironment) {
+  let memory: string | undefined
+  const load = (): string | undefined => {
+    if (memory !== undefined) return memory
+    try { return memory = environment.storage?.getItem(ENROLLED_ENDPOINT_KEY) ?? undefined } catch { return undefined }
+  }
+  return {
+    matches(endpoint: string): boolean { return load() === endpointDigest(endpoint) },
+    remember(endpoint: string): void {
+      memory = endpointDigest(endpoint)
+      try { environment.storage?.setItem(ENROLLED_ENDPOINT_KEY, memory) } catch { /* Memory keeps it. */ }
+    },
+    forget(): void {
+      memory = undefined
+      try { environment.storage?.setItem(ENROLLED_ENDPOINT_KEY, '') } catch { /* Nothing to undo. */ }
+    },
+  }
 }
 
 function installationIdentity(environment: MobilePushEnvironment) {
@@ -119,10 +154,13 @@ async function fingerprint(subscription: BrowserPushSubscription): Promise<strin
 /** Worker subscriptions are browser-wide, not resources owned by a settings view or tab. */
 function createWorkerPushController(api: MobilePushApiAdapter, environment: MobilePushEnvironment, worker: MobilePushWorkerAdapter): MobilePushController {
   const identity = installationIdentity(environment)
+  const enrolled = enrollmentRecord(environment)
   const listeners = new Set<() => void>()
   let snapshot: MobilePushSnapshot = Object.freeze({ state: 'unsupported', channel: 'worker' })
   let config: PushConfig | undefined
-  let prepared: { manager: BrowserPushManager; key: Uint8Array<ArrayBuffer>; subscription: BrowserPushSubscription | null } | undefined
+  let prepared: { manager: BrowserPushManager; key: Uint8Array<ArrayBuffer>; subscription: BrowserPushSubscription | null
+    /** The Host has no row for the endpoint this browser enrolled, so it was retired server-side. */
+    retired: boolean } | undefined
   let active = false
   let revision = 0
   let busy = false
@@ -175,8 +213,14 @@ function createWorkerPushController(api: MobilePushApiAdapter, environment: Mobi
         return
       }
       if (rejected || options.error === 'push.error.unsupportedProvider') { publish('repair', 'push.error.unsupportedProvider'); return }
-      prepared = { manager, key, subscription }
-      if (canDisable()) publish('repair', options.error)
+      // The Host reports generation 0 and no fingerprint both for a first-time enable and for a row it
+      // deleted after FCM retired the endpoint. What separates them is local: whether this browser
+      // enrolled exactly this endpoint before. A first-time enable has nothing stored here.
+      const retired = read.registrationGeneration === 0 && read.subscriptionFingerprint === undefined
+        && subscription !== null && enrolled.matches(subscription.endpoint)
+      prepared = { manager, key, subscription, retired }
+      if (retired) publish('repair', 'push.error.retired')
+      else if (canDisable()) publish('repair', options.error)
       else publish(options.disabled ? 'disabled' : 'ready', options.error)
     } catch (error) {
       if (!current(token)) return
@@ -225,7 +269,7 @@ function createWorkerPushController(api: MobilePushApiAdapter, environment: Mobi
       if (!active || busy || !config || !prepared || !['ready', 'disabled', 'repair'].includes(snapshot.state)) return
       const permission = environment.permission
       if (permission === 'denied' || permission === 'unsupported') { refresh(); return }
-      const { manager, key, subscription: existing } = prepared
+      const { manager, key, subscription: existing, retired } = prepared
       const base = config
       const token = begin('pending')
       if (!current(token)) return
@@ -233,8 +277,23 @@ function createWorkerPushController(api: MobilePushApiAdapter, environment: Mobi
       try {
         // This invocation must be in the Enable/Repair click, not after lookup,
         // key discovery, a permission request, or any other asynchronous step.
-        const subscription = !existing || permission === 'default'
-          ? await manager.subscribe({ userVisibleOnly: true, applicationServerKey: key }) : existing
+        let subscription: BrowserPushSubscription
+        if (retired && existing !== undefined && existing !== null) {
+          // The Host deleted this endpoint because the push service retired it, so enrolling it again
+          // only recreates a row that fails on the next send. Re-read rather than trusting
+          // `unsubscribe()`: it resolves false when there was nothing to remove, and Chrome returns the
+          // existing subscription from `subscribe()` for the same key — the endpoint being replaced.
+          await existing.unsubscribe().catch(() => undefined)
+          if (await manager.getSubscription() !== null) {
+            prepared = undefined
+            publish('repair', 'push.error.subscriptionConflict')
+            return
+          }
+          subscription = await manager.subscribe({ userVisibleOnly: true, applicationServerKey: key })
+        } else {
+          subscription = !existing || permission === 'default'
+            ? await manager.subscribe({ userVisibleOnly: true, applicationServerKey: key }) : existing
+        }
         if (!current(token)) return
         if (readPermission() !== 'granted') { await reconcile(token); return }
         if (!sameKey(subscription, key)) {
@@ -256,6 +315,9 @@ function createWorkerPushController(api: MobilePushApiAdapter, environment: Mobi
           config = { ...base, installationId: identity.remember(registration.installationId), registrationGeneration: registration.generation,
             status: !registration.enabled ? 'disabled' : registration.health === 'ready' ? 'enabled' : registration.health,
             preferences: registration.preferences }
+          // Only an acknowledged enrolment marks this endpoint: recording it before the reply would
+          // classify an endpoint the Host rejected as retired on the next read.
+          enrolled.remember(subscription.endpoint)
         }
         await reconcile(token)
       } catch (error) {
