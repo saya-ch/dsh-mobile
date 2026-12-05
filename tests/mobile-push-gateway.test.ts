@@ -199,7 +199,7 @@ async function consentFixture() {
     ...validEnrollment, subscription: { ...validEnrollment.subscription, endpoint: 'https://fcm.googleapis.com/wp/device:token' },
     ownerGeneration: config.ownerGeneration, registrationGeneration: config.registrationGeneration, keyFingerprint: config.keyFingerprint!,
   }
-  return { ...attached, owner, enrollment, store, resolve, dial }
+  return { ...attached, owner, enrollment, store, resolve, dial, registry }
 }
 
 describe('authenticated mobile push HTTP protocol', () => {
@@ -311,6 +311,44 @@ describe('authenticated mobile push HTTP protocol', () => {
     expect(result.status).toBe(400)
     expect(JSON.parse(result.body)).toEqual({ error: 'push_provider_unsupported' })
     expect(store.inspect().registrations).toEqual([])
+  })
+
+  it('enrolling a retired subscription answers 409 push_subscription_retired and config carries the retired fingerprint', async () => {
+    const { gateway, paired, headers, owner, enrollment, store, registry, resolve, dial } = await consentFixture()
+    const configPath = `/mobile-access/push/config?installationId=${installationId}`
+    const send = (body: unknown) => request(gateway.address().port, '/mobile-access/push/subscription', {
+      method: 'POST', headers: { ...headers, ...csrf(paired.csrf) }, body: JSON.stringify(body),
+    })
+    const read = async () => JSON.parse((await request(gateway.address().port, configPath, { headers })).body) as Record<string, unknown>
+
+    expect(await read()).not.toHaveProperty('retiredSubscriptionFingerprints')
+    expect((await send(enrollment)).status).toBe(200)
+    const enabled = await read()
+    expect(enabled).toMatchObject({ status: 'enabled', subscriptionFingerprint: expect.stringMatching(/^[0-9a-f]{64}$/u) })
+    // The provider retires the subscription (404/410): the record is written and the row removed.
+    const registration = store.inspect().registrations.find(row => row.installationId === installationId)!
+    await registry.settleRecipient({ ...owner, installationId }, registration.generation, 'gone')
+    const retired = await read()
+    expect(retired).toMatchObject({ status: 'disabled', retiredSubscriptionFingerprints: [enabled.subscriptionFingerprint] })
+    expect(retired).not.toHaveProperty('subscriptionFingerprint')
+    for (const privateValue of [enrollment.subscription.endpoint, enrollment.subscription.keys.p256dh, enrollment.subscription.keys.auth]) {
+      expect(JSON.stringify(retired)).not.toContain(privateValue)
+    }
+
+    // The same subscription is refused again with the named 409 code, before any guard check, and nothing changes.
+    const refused = await send(enrollment)
+    expect(refused.status).toBe(409)
+    expect(JSON.parse(refused.body)).toEqual({ error: 'push_subscription_retired' })
+    expect(store.inspect().registrations).toEqual([])
+    // A fresh subscription still enrolls under the current guards, which clears the record and the list.
+    const fresh = await send({
+      ...enrollment, ownerGeneration: retired.ownerGeneration, registrationGeneration: retired.registrationGeneration,
+      subscription: { ...enrollment.subscription, endpoint: 'https://fcm.googleapis.com/wp/device:fresh' },
+    })
+    expect(fresh.status).toBe(200)
+    expect(await read()).not.toHaveProperty('retiredSubscriptionFingerprints')
+    expect(resolve).not.toHaveBeenCalled()
+    expect(dial).not.toHaveBeenCalled()
   })
 
   it('rejects request-supplied owner, scope, origin and unknown fields rather than accepting an ownership override', async () => {

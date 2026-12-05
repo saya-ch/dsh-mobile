@@ -230,6 +230,7 @@ function safePushFailure(error: unknown): HttpError {
   if (error instanceof HttpError) return error
   const message = error instanceof Error ? error.message : ''
   if (message.includes('stale push mutation generation')) return new HttpError(409, 'stale_generation')
+  if (message === 'push_subscription_retired') return new HttpError(409, 'push_subscription_retired')
   if (message.includes('conflict') || message.includes('already owned')) return new HttpError(409, 'push_conflict')
   if (message === 'push_unauthorized') return new HttpError(401, 'authentication_failed')
   if (message === 'push_test_rate_limited') return new HttpError(429, 'rate_limited')

@@ -44,6 +44,16 @@ export interface PushRegistration extends PushRecipientKey {
   readonly enabled: boolean
   readonly health: 'ready' | 'suspended' | 'repair-required'
 }
+/**
+ * A Chrome (FCM) subscription the push provider retired with 404/410. It is kept beside the
+ * version-1 snapshot, never inside it, so every earlier build still loads that file. The same
+ * owner may not enroll the subscription again until a Repair removes it.
+ */
+export interface PushRetiredSubscription extends PushRecipientKey {
+  /** sha256 hex of `JSON.stringify([canonicalEndpoint, keys.p256dh, keys.auth])`. */
+  readonly fingerprint: string
+  readonly retiredAt: number
+}
 export interface PushIntent {
   readonly id: string
   readonly key: PushRecipientKey
@@ -99,6 +109,8 @@ export interface PushConfig {
   readonly keyFingerprint?: string
   /** Reconciliation only: present for the requesting owner's FCM registration. */
   readonly subscriptionFingerprint?: string
+  /** The requesting owner's retired Chrome subscriptions (same device and origin), at most 4; absent when there are none. */
+  readonly retiredSubscriptionFingerprints?: readonly string[]
   readonly installationId: string
   readonly ownerGeneration: number
   readonly registrationGeneration: number

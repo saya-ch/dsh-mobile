@@ -326,6 +326,8 @@ export class PushDelivery {
       for (const row of current.pending) if (row.key.scopeId === scopeId) candidates.add(row.key.deviceId)
       for (const row of current.receipts) if (row.key.scopeId === scopeId) candidates.add(row.key.deviceId)
       for (const row of current.references) if (row.key.scopeId === scopeId) candidates.add(row.key.deviceId)
+      // A device whose only push state is a retired subscription is still a purge candidate.
+      for (const row of this.#registry.retiredSubscriptions()) if (row.scopeId === scopeId) candidates.add(row.deviceId)
       const removed = [...candidates].filter(id => !authorized.has(id))
       if (removed.length) await this.#purgeDevices(scopeId, removed)
     }
