@@ -2,6 +2,32 @@
 
 Notable changes are recorded here. GitHub Releases provide the downloadable packages and generated commit notes.
 
+## Unreleased
+
+### Plugin
+
+- **A settings row switch no longer leaves the page blank.** Tapping one of the row switches — prefetch the
+  session you just left, the statistics-dock control button, reading mode — could leave the whole
+  settings page white. It was not a crash: the DOM was intact, every slot still had its content, and the
+  console was silent. The page had been scrolled somewhere it could not come back from. The row pairs a
+  visually hidden checkbox with the visible On/Off pill, and the row was not positioned, so the checkbox
+  took the settings panel as its containing block — upstream makes that panel `position:relative` plus
+  `overflow:hidden` — and landed at its content offset, the last row at 2027px. That made the panel's
+  scrollHeight 2028 against a height of 852, and activating the label moved focus to the checkbox, which
+  scrolled the panel to its maximum; the panel is `overflow:hidden`, so neither the wheel nor a touch
+  could undo it. How much of the page disappeared was only how far that row's checkbox sat: the prefetch
+  row at the bottom blanked the page, the statistics row took the top of it with it. The row is now
+  positioned, so the checkbox stays inside it and the panel never scrolls. The settings smoke activates
+  every row switch and asserts the panel did not scroll, that it is not scrollable, and that no checkbox
+  is positioned against the panel rather than its row.
+- **A hand-edited configuration file is no longer reported as corrupt.** `JSON.parse` rejects a UTF-8 BOM
+  with `Unexpected token '\uFEFF'`, and these files are not only written by the plugin: the control
+  panel lets a user paste a configuration, and every state file is documented as something a user may
+  edit. On Windows an editor or PowerShell 5's `Set-Content` prepends one, so a hand-edited
+  `control.json` failed as though it were damaged. All twenty-four JSON reads now go through a parser
+  that strips one leading BOM and otherwise behaves exactly like `JSON.parse`: the existing type
+  assertions and error handling are unchanged, and text that is genuinely not JSON still throws.
+
 ## 0.9.10 - 2026-12-05
 
 ### Plugin
