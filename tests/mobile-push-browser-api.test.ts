@@ -80,6 +80,86 @@ describe('authenticated mobile push browser HTTP adapter', () => {
     }
   })
 
+  it("does not put enroll's success body under the request deadline", async () => {
+    vi.useFakeTimers()
+    try {
+      // The Host sends this 200 only after it has saved consent, so an unreadable acknowledgement is an
+      // ambiguous outcome, not a failed enrollment. Headers answer at once; the body is held open.
+      let held!: ReadableStreamDefaultController<Uint8Array>
+      const request = vi.fn(async (_path: string, init?: RequestInit) => new Response(new ReadableStream<Uint8Array>({
+        start(controller) { held = controller; init?.signal?.addEventListener('abort', () => controller.error(new DOMException('The operation was aborted.', 'AbortError'))) },
+      }), { status: 200, headers: { 'content-type': 'application/json' } }))
+      const { api } = adapter(request)
+      let settled: { code?: string } | undefined
+      const pending = api.enroll(enrollment).then(
+        value => { settled = { code: 'resolved' }; return value }, (error: { code?: string }) => { settled = error; throw error })
+      void pending.catch(() => undefined)
+      await vi.advanceTimersByTimeAsync(15_000)
+      await flushMicrotasks()
+      expect(settled).toBeUndefined()
+      expect(request.mock.calls[0]?.[1]?.signal?.aborted).toBe(false)
+      // Deliberate: the deadline was released at the headers, so no timer is left to abort this read.
+      expect(vi.getTimerCount()).toBe(0)
+      await vi.advanceTimersByTimeAsync(15_000)
+      await flushMicrotasks()
+      expect(settled).toBeUndefined()
+      expect(request.mock.calls[0]?.[1]?.signal?.aborted).toBe(false)
+      expect(vi.getTimerCount()).toBe(0)
+      held.enqueue(new TextEncoder().encode(JSON.stringify(result)))
+      held.close()
+      await expect(pending).resolves.toEqual(result)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('normalises every failure of the unbounded enrollment acknowledgement body', async () => {
+    // This read has no deadline, so an AbortError here is the transport's own, never the adapter's
+    // timer: its name, code and message are private and must not reach the page.
+    // `DOMException.code` is a getter-only prototype accessor, so the private string code is defined as
+    // an own property rather than assigned.
+    const bodyError = new DOMException('private detail', 'AbortError')
+    Object.defineProperty(bodyError, 'code', { value: 'private_code' })
+    const request = vi.fn(async () => new Response(new ReadableStream({
+      start(controller) { controller.error(bodyError) },
+    }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    const { api } = adapter(request)
+    const failure = await api.enroll(enrollment).then(() => undefined, (error: { code?: string; message?: string; name?: string }) => error)
+    expect(failure).toMatchObject({ code: 'request_failed', message: 'Push request failed.' })
+    expect(failure?.code).not.toBe('private_code')
+    expect(failure?.message).not.toBe('private detail')
+    expect(failure?.name).not.toBe('AbortError')
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it('times out a 409 whose headers arrive but whose body never ends, and keeps a malformed 409 generic', async () => {
+    vi.useFakeTimers()
+    try {
+      // The error body is read under the same deadline as a success body: the stream ends only when the
+      // deadline aborts it.
+      const stalled = vi.fn(async (_path: string, init?: RequestInit) => new Response(new ReadableStream({
+        start(controller) { init?.signal?.addEventListener('abort', () => controller.error(new DOMException('The operation was aborted.', 'AbortError'))) },
+      }), { status: 409, headers: { 'content-type': 'application/json' } }))
+      let settled: { code?: string } | undefined
+      const pending = adapter(stalled).api.enroll(enrollment).then(
+        () => { settled = { code: 'resolved' } }, (error: { code?: string }) => { settled = error })
+      await vi.advanceTimersByTimeAsync(14_999)
+      expect(settled).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(1)
+      await flushMicrotasks()
+      // Which 409 it was never arrived, so the Host's state is unknown: the caller is told to re-read,
+      // exactly as for a stalled 200 body, not given the generic failure.
+      expect(settled).toMatchObject({ code: 'request_timeout' })
+      expect(vi.getTimerCount()).toBe(0)
+      await pending
+      // Only the deadline's AbortError passes through; a body that is merely unparseable stays generic.
+      const malformed = adapter(vi.fn(async () => new Response('<html>gateway</html>', { status: 409, headers: { 'content-type': 'text/html' } })))
+      await expect(malformed.api.enroll(enrollment)).rejects.toMatchObject({ code: 'request_failed' })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('does not shorten the delivery a Test request actually waits for', async () => {
     vi.useFakeTimers()
     try {
@@ -145,6 +225,17 @@ describe('authenticated mobile push browser HTTP adapter', () => {
     await expect(network.api.disable({ installationId: 'install-id' })).rejects.toMatchObject({ code: 'request_failed' })
     expect(http.request).toHaveBeenCalledTimes(1)
     expect(network.request).toHaveBeenCalledTimes(1)
+  })
+
+  it('normalises a transport rejection that carries its own string code', async () => {
+    // A caller-owned request may reject with anything. Only an error this module built is safe to show;
+    // a transport object's code and message are the provider's, never the page's.
+    const coded = adapter(vi.fn(async () => { throw Object.assign(new Error('private provider detail'), { code: 'private_code' }) }))
+    const failure = await coded.api.getConfig('install-id').then(() => undefined, (error: { code?: string; message?: string }) => error)
+    expect(failure).toMatchObject({ code: 'request_failed', message: 'Push request failed.' })
+    expect(failure?.code).not.toBe('private_code')
+    expect(failure?.message).not.toBe('private provider detail')
+    expect(coded.request).toHaveBeenCalledTimes(1)
   })
 
   it('surfaces the safe unsupported-provider code only for enrollment', async () => {

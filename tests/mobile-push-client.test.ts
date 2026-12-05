@@ -431,6 +431,45 @@ describe('mobile push browser controller', () => {
     controller.stop()
   })
 
+  it('keeps a subscription whose enrollment was committed but whose 200 body never arrives', async () => {
+    // The Host saved consent and answered 200; only the acknowledgement body is stalled. That is an
+    // ambiguous outcome, so this page must not delete the subscription it just created, nor re-enroll.
+    let held!: ReadableStreamDefaultController<Uint8Array>
+    const request = vi.fn<MobilePushRequest>(async (_path, init) => new Response(new ReadableStream<Uint8Array>({
+      start(stream) { held = stream; init?.signal?.addEventListener('abort', () => stream.error(new DOMException('The operation was aborted.', 'AbortError'))) },
+    }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    const browserApi = createMobilePushBrowserApi(request)
+    const enroll = vi.fn((value: PushEnrollment) => browserApi.enroll(value))
+    const { controller, pushManager, subscription } = setup({}, { enroll })
+    controller.start()
+    await flush()
+    vi.useFakeTimers()
+    let tapping: Promise<void> = Promise.resolve()
+    try {
+      tapping = controller.enableFromGesture()
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(subscription.unsubscribe).not.toHaveBeenCalled()
+      expect(pushManager.subscribe).toHaveBeenCalledTimes(1)
+      expect(enroll).toHaveBeenCalledTimes(1)
+      expect(controller.getSnapshot().state).toBe('pending')
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(subscription.unsubscribe).not.toHaveBeenCalled()
+      expect(pushManager.subscribe).toHaveBeenCalledTimes(1)
+      expect(enroll).toHaveBeenCalledTimes(1)
+      expect(controller.getSnapshot().state).toBe('pending')
+      expect(request.mock.calls[0]?.[1]?.signal?.aborted).toBe(false)
+    } finally { vi.useRealTimers() }
+    // The acknowledgement finally arrives: the same tap completes as Enabled, with nothing removed.
+    held.enqueue(new TextEncoder().encode(JSON.stringify(enrollment(7))))
+    held.close()
+    await tapping
+    expect(controller.getSnapshot().state).toBe('enabled')
+    expect(subscription.unsubscribe).not.toHaveBeenCalled()
+    expect(pushManager.subscribe).toHaveBeenCalledTimes(1)
+    expect(enroll).toHaveBeenCalledTimes(1)
+    controller.stop()
+  })
+
   it('rejects foreign application-server keys without unsubscribing them', async () => {
     const foreign = { endpoint: 'https://push.example/foreign', options: { applicationServerKey: new Uint8Array([9, 9, 9]) }, unsubscribe: vi.fn(async () => true), toJSON: () => subscriptionData }
     const { controller, pushManager, api } = setup()
