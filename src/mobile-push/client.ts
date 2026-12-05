@@ -196,7 +196,15 @@ function createWorkerPushController(api: MobilePushApiAdapter, environment: Mobi
       // error and never a hint.
       if (options.error === 'push.error.subscriptionRetired') options.error = undefined
       prepared = { manager, key, subscription }
-      if (canDisable()) publish('repair', options.error)
+      // The split read from the Host itself: the surviving row's own fingerprint is listed as retired,
+      // so FCM has killed the subscription that row describes and there is nothing left to repair. This
+      // is stable across every reconciliation — focus, visibility and reconnect refreshes carry no
+      // one-shot hint — so the advertised next action stays the ordinary Enable on a fresh click, with
+      // Disable still offered for the surviving row. The removed hint passes through right after the
+      // tap; a later refresh shows the plain ready description. Once the row is gone or replaced the
+      // condition is false, and every other mismatch keeps the generic Repair.
+      if (read.subscriptionFingerprint !== undefined && read.retiredSubscriptionFingerprints?.includes(read.subscriptionFingerprint) === true) publish('ready', options.error)
+      else if (canDisable()) publish('repair', options.error)
       else publish(options.disabled ? 'disabled' : 'ready', options.error)
     } catch (error) {
       if (!current(token)) return

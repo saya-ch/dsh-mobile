@@ -1424,6 +1424,70 @@ describe('a subscription FCM retired (404/410)', () => {
     } finally { controller.stop(); await service.close() }
   })
 
+  it('a split-state Repair removes the subscription and offers Enable, not a second Repair', async () => {
+    const keys = registryKeys()
+    // The same write-ahead split as above: the record is saved, the row removal's save throws, so the
+    // Host keeps an enabled row beside the retired record for the one fingerprint.
+    const backing = new MemoryPushStore()
+    let failNextSave = false
+    const store = { load: () => backing.load(), loadRetired: () => backing.loadRetired(), saveRetired: (rows: Parameters<MemoryPushStore['saveRetired']>[0]) => backing.saveRetired(rows),
+      async save(snapshot: Parameters<MemoryPushStore['save']>[0]) { if (failNextSave) { failNextSave = false; throw new Error('disk full') } await backing.save(snapshot) } }
+    const service = new PushRegistry(store, () => keys)
+    await service.initialize()
+    const device = workerEnvironment(keys.publicKey)
+    const held = device.makeSubscription()
+    device.setLocal(held)
+    const enroll = vi.fn((value: PushEnrollment) => service.upsert(workerOwner, value))
+    const controller = createMobilePushController(registryApi(service, workerOwner, [], enroll), device.environment)
+    try {
+      controller.start()
+      await state(controller, 'ready')
+      await controller.enableFromGesture()
+      await state(controller, 'enabled')
+      const before = await service.config(workerOwner, workerId)
+      const generation = service.snapshot().registrations.find(row => row.installationId === workerId)!.generation
+      failNextSave = true
+      await expect(service.settleRecipient({ ...workerOwner, installationId: workerId }, generation, 'gone')).rejects.toThrow('disk full')
+      controller.refresh()
+      expect(await state(controller, 'repair')).toMatchObject({ error: 'push.error.subscriptionRetired', canDisable: true })
+      // First gesture: remove only the rejected subscription. Nothing is left to repair afterwards, so
+      // the advertised next action is Enable even though the surviving row still allows Disable.
+      await controller.enableFromGesture()
+      expect(device.unsubscribed).toEqual([held])
+      expect(device.manager.subscribe).not.toHaveBeenCalled()
+      expect(await state(controller, 'ready')).toMatchObject({ error: 'push.repair.subscriptionRemoved', canDisable: true })
+      // The removal tap never enrolls: the one call recorded so far is the setup Enable above.
+      expect(enroll).toHaveBeenCalledTimes(1)
+      // An ordinary refresh before the second click (focus, visibilitychange, reconnect are wired to
+      // controller.refresh()) carries no removed hint. The Host read still shows the split — the row's
+      // own fingerprint is itself listed as retired — so Enable must stay the advertised action.
+      const afterRemoval = controller.getSnapshot()
+      controller.refresh()
+      await vi.waitFor(() => expect(controller.getSnapshot()).not.toBe(afterRemoval))
+      const refreshed = controller.getSnapshot()
+      expect(refreshed.state).toBe('ready')
+      expect(refreshed.canDisable).toBe(true)
+      expect(refreshed.error).toBeUndefined()
+      expect(device.manager.subscribe).not.toHaveBeenCalled()
+      expect(enroll).toHaveBeenCalledTimes(1)
+      // Second gesture: the ordinary fresh-click subscribe, enrolled under its own endpoint.
+      await controller.enableFromGesture()
+      await state(controller, 'enabled')
+      expect(device.manager.subscribe).toHaveBeenCalledTimes(1)
+      expect(enroll).toHaveBeenCalledTimes(2)
+      const fresh = await device.manager.getSubscription()
+      expect(fresh?.endpoint).not.toBe(held.endpoint)
+      expect(enroll.mock.calls[1]?.[0].subscription).toEqual(fresh?.toJSON())
+      expect(device.unsubscribed).toEqual([held])
+      // Host half: the committed replacement enrollment cleared the record and re-points the row.
+      expect(service.retiredSubscriptions()).toEqual([])
+      const after = await service.config(workerOwner, workerId)
+      expect(after).toMatchObject({ status: 'enabled' })
+      expect(after.subscriptionFingerprint).not.toBe(before.subscriptionFingerprint)
+      expect(after).not.toHaveProperty('retiredSubscriptionFingerprints')
+    } finally { controller.stop(); await service.close() }
+  })
+
   it('never unsubscribes or subscribes outside the Enable or Repair gesture', async () => {
     const { service, device, held } = await retiredFixture()
     const controller = createMobilePushController(registryApi(service, workerOwner, []), device.environment)
@@ -1824,6 +1888,27 @@ describe('a subscription FCM retired (404/410)', () => {
       for (const action of actions) (action.props?.onClick as () => void)()
       expect(enableFromGesture).toHaveBeenCalledTimes(expected.length)
     }
+  })
+
+  it('renders Enable and Disable after a split-state Repair removed the subscription', () => {
+    const visit = (value: unknown): Array<{ type: unknown; props?: Record<string, unknown> }> => {
+      if (Array.isArray(value)) return value.flatMap(visit)
+      if (typeof value !== 'object' || value === null || !('type' in value)) return []
+      const element = value as { type: unknown; props?: Record<string, unknown> }
+      return [element, ...visit(element.props?.children)]
+    }
+    // The row survived the failed removal commit, so Disable stays offered beside the advertised Enable.
+    const snapshot = { state: 'ready' as const, error: 'push.repair.subscriptionRemoved', canDisable: true, channel: 'worker' as const }
+    const enableFromGesture = vi.fn(async () => undefined)
+    const disable = vi.fn(async () => undefined)
+    const controller = { ...setup().controller, getSnapshot: () => snapshot, prepare: vi.fn(), enableFromGesture, disable }
+    const elements = visit(MobilePushSettings({ controller, locale: 'en', switchComponent: publicSwitchProbe }))
+    const actions = elements.filter(element => element.type === 'button')
+    expect(actions.map(button => button.props?.children)).toEqual(['Enable', 'Disable'])
+    expect(elements.find(element => element.props?.['aria-live'] === 'polite')?.props?.children).toBe(MOBILE_PUSH_SETTINGS_COPY.en.removedHint)
+    ;(actions[0]?.props?.onClick as () => void)()
+    expect(enableFromGesture).toHaveBeenCalledTimes(1)
+    expect(disable).not.toHaveBeenCalled()
   })
 
   it('leaves a Repair read that never answers at the adapter deadline, with nothing removed', async () => {
