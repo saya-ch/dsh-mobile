@@ -159,7 +159,7 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
   own code, and a permission or descriptor failure keeps its original errno instead of being
   reported as a missing path.
 
-## Android 0.8.8
+## Android 0.8.8 - 2026-12-05
 
 - **A page can save a file through the system picker.** A download a page started from a `blob:` URL was
   refused with "the file is not from the connected DSH", and the message was accurate in a way that
