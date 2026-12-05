@@ -154,6 +154,7 @@ const REMOTE_ERROR_GUIDANCE: Readonly<Record<string, string>> = Object.freeze({
   frp_vhost_probe_failed: '确认 VPS 地址可解析后重新连接。',
   frp_launch_failed: '重新安装 FRP 官方组件后重试。',
   frp_start_timeout: '确认 frps、Caddy 和域名解析正常后重新连接。',
+  frp_login_failed: 'frpc 登录到服务端失败：核对 token 是否与 frps 一致；若该 frps 关闭了 transport.tcpMux，请在附加使用的 frpc 配置里把 TCP 多路复用设为关闭后重新连接。',
   frp_proxy_name_in_use: '该 frps 上已有同名代理：在另一台 DSH 电脑上关闭自建 FRP，或在 frps 上清掉该代理后重新连接。',
   frp_remote_port_in_use: '公网入口端口被其他代理占用：改用其他入口端口后重新连接。',
   frp_proxy_start_failed: '查看 frps 日志与 allowPorts，确认它能接受该代理名和入口端口。',

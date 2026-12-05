@@ -55,6 +55,22 @@ export function frpcDiagnosisCode(output: string): string | undefined {
   return CLIENT_FAILURE_CODES.find(([pattern]) => pattern.test(output))?.[1]
 }
 
+/**
+ * Network-level refusals frpc retries by itself. A generation that has not answered yet is left to that
+ * retry and to the start timeout rather than failed on the first attempt: the server may simply not be
+ * up, and the login line is identical to a rejected token's.
+ */
+const TRANSIENT_CONNECT_FAILURES: readonly RegExp[] = Object.freeze([
+  /connection refused/iu,
+  /i\/o timeout/iu,
+  /no route to host/iu,
+  /network is unreachable/iu,
+  /connection reset/iu,
+])
+function isTransientConnectFailure(line: string): boolean {
+  return TRANSIENT_CONNECT_FAILURES.some(pattern => pattern.test(line))
+}
+
 /** Product-facing states for the restricted self-hosted FRP transport. */
 export type FrpState = 'off' | 'unavailable' | 'starting' | 'connecting' | 'ready' | 'error'
 
@@ -522,7 +538,15 @@ export class FrpController implements RemoteProviderController {
       // while `keepControllerWorking` backs off and recovers. Tearing a working
       // tunnel down for that would be a regression, so the login signature only
       // diagnoses a generation that never became ready.
-      if (code === 'frp_login_failed' && this.latest.state === 'ready') return
+      if (code === 'frp_login_failed') {
+        // A working tunnel keeps its reconnects: a roaming client logs this line on every retry while
+        // frpc backs off and recovers, and tearing it down would be a regression.
+        if (this.latest.state === 'ready') return
+        // A server not reachable yet is not a rejected login. frpc retries it and the start timeout
+        // still bounds the attempt, so failing here only costs the window that used to absorb "the VPN
+        // came up a few seconds after DSH started".
+        if (isTransientConnectFailure(line)) return
+      }
       diagnosed = true
       void this.enqueue(() => this.failGeneration(generation, code))
     }

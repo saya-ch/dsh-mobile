@@ -343,6 +343,38 @@ describe('FRP provider lifecycle', () => {
     await controller.close()
   })
 
+  it('keeps the start window when the server is not reachable yet', async () => {
+    // `connect to server error:` also covers a server that is simply not up. frpc retries it and the
+    // start timeout bounds the attempt, so diagnosing on the first line would report a login failure for
+    // a VPN that came up seconds after DSH started, and there is no automatic restart to recover it.
+    const { executable, config } = await fixture()
+    const child = new FakeChild()
+    const controller = new FrpController({
+      store: new MemoryControlStore(),
+      executable,
+      config,
+      instanceId: 'b'.repeat(64),
+      createGateway: async () => gateway(),
+      probeVhostExposure: async () => false,
+      verifyConfig: async () => undefined,
+      launchClient: () => child as unknown as ChildProcessWithoutNullStreams,
+      probeDiscovery: vi.fn(async () => false),
+      startTimeoutMs: 60_000,
+      retryIntervalMs: 1,
+    })
+    await controller.initialize()
+    await controller.setEnabled(true)
+    child.stderr.write('[W] connect to server error: dial tcp 1.2.3.4:7000: connect: connection refused\n')
+    // Give the line a chance to be read; the generation must still be waiting rather than failed.
+    await new Promise(resolve => setTimeout(resolve, 100))
+    expect(controller.status().state).not.toBe('error')
+    expect(controller.status().errorCode).toBeUndefined()
+    // A deterministic refusal still fails at once.
+    child.stderr.write('[W] [client/service.go:239] connect to server error: EOF\n')
+    await vi.waitFor(() => { expect(controller.status().errorCode).toBe('frp_login_failed') })
+    await controller.close()
+  })
+
   it('keeps a ready tunnel when frpc retries a login after a network blip', async () => {
     // Once the channel is ready, reconnection belongs to frpc: a roaming client
     // logs the very same line on every retry while `keepControllerWorking`

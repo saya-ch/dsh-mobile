@@ -32,8 +32,11 @@ async function json<T>(response: Response): Promise<T> {
  */
 const PUSH_REQUEST_TIMEOUT_MS = 15_000
 /**
- * The Host waits for a real delivery attempt before answering (10s x 3 attempts plus backoff), so this
- * bound exists to release a wedged `busy` lock, not to time the delivery out.
+ * The Host answers a Test only after it has made one real delivery attempt against the push service
+ * (`ATTEMPT_TIMEOUT_MS` = 10s), plus whatever queueing precedes it. So the real answer arrives inside
+ * roughly 20 seconds, and this much larger bound exists only to release a wedged `busy` lock — never to
+ * time the delivery out. Tightening it toward 15s would report a notification that actually arrived as a
+ * failure.
  */
 const PUSH_TEST_TIMEOUT_MS = 120_000
 

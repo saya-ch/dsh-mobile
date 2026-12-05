@@ -921,12 +921,18 @@ const workerOwner = { scopeId: 'scope-test', deviceId: 'device-test', origin: 'h
 const workerId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
 
 function workerEnvironment(publicKey: string) {
-  const makeSubscription = (p256dh = 'p256dh-a', key = publicKey) => ({
-    endpoint: 'https://fcm.googleapis.com/wp/browser-endpoint',
-    options: { applicationServerKey: new Uint8Array(Buffer.from(key, 'base64url')) },
-    toJSON: () => ({ endpoint: 'https://fcm.googleapis.com/wp/browser-endpoint', keys: { p256dh, auth: 'auth-a' } }),
-    unsubscribe: vi.fn(async () => { local = null; return true }),
-  })
+  let subscriptionOrdinal = 0
+  const makeSubscription = (p256dh = 'p256dh-a', key = publicKey) => {
+    // A distinct endpoint per subscription, like a browser: `unsubscribe()` then `subscribe()` yields a
+    // new one, so a test can tell a replacement from a reuse of the retired endpoint.
+    const endpoint = `https://fcm.googleapis.com/wp/browser-endpoint-${String(subscriptionOrdinal += 1)}`
+    return {
+      endpoint,
+      options: { applicationServerKey: new Uint8Array(Buffer.from(key, 'base64url')) },
+      toJSON: () => ({ endpoint, keys: { p256dh, auth: 'auth-a' } }),
+      unsubscribe: vi.fn(async () => { local = null; return true }),
+    }
+  }
   let local: BrowserPushSubscription | null = null
   let permission: NotificationPermission | 'unsupported' = 'granted'
   const manager = { getSubscription: vi.fn(async () => local), subscribe: vi.fn(async () => local ??= makeSubscription()) }
@@ -1192,7 +1198,9 @@ it('offers Repair and replaces the endpoint when the Host deleted a retired subs
     await state(controller, 'ready')
     await controller.enableFromGesture()
     await state(controller, 'enabled')
-    const enrolledEndpoint = device.makeSubscription().endpoint
+    // Read the endpoint the Host actually recorded; calling makeSubscription() here would mint another
+    // subscription and compare against a value that was never enrolled.
+    const enrolledEndpoint = service.snapshot().registrations[0]?.subscription.endpoint
 
     // FCM reports 404/410 for that subscription: the Host deletes the row and keeps no trace.
     await service.settleRecipient({ ...workerOwner, installationId: workerId }, 1, 'gone')
@@ -1204,16 +1212,14 @@ it('offers Repair and replaces the endpoint when the Host deleted a retired subs
     controller.refresh()
     expect(await state(controller, 'repair')).toMatchObject({ canDisable: false })
 
-    const original = device.manager.getSubscription.mock.results.length
     await controller.enableFromGesture()
-    void original
-    // The dead endpoint must be dropped, not re-enrolled.
-    const rotated = device.makeSubscription('p256dh-b')
-    device.setLocal(rotated)
     await state(controller, 'enabled')
+    const recorded = service.snapshot().registrations[0]?.subscription
     expect(enroll).toHaveBeenCalledTimes(2)
-    expect(service.snapshot().registrations[0]?.subscription.endpoint).toBe(rotated.endpoint)
-    void enrolledEndpoint
+    // The gesture must hand the Host a *different* endpoint. Reusing the retired one is the bug: the row
+    // reads Enabled and the next send fails again. With the fix disabled this is the same value.
+    expect(recorded?.endpoint).toBeDefined()
+    expect(recorded?.endpoint).not.toBe(enrolledEndpoint)
   } finally { controller.stop(); await service.close() }
 })
 
