@@ -1699,13 +1699,21 @@ describe('push delivery coordination', () => {
 
     // Superseded: a late gone for a replaced generation is ignored, as before, and records nothing.
     const testPromise = delivery.test({ ...fields, installationId: 'install-fcm' })
+    // Handled from the start: the assertion below still owns the failure, and a rejection cannot go unhandled.
+    testPromise.catch(() => {})
     await testEntered.promise
     const guards = await registry.config(fields, 'install-fcm')
-    const replaced = await registry.upsert(fields, {
-      installationId: 'install-fcm', subscription: { endpoint: 'https://fcm.googleapis.com/wp/device:replaced', keys: makeSubscriptionKeys() },
-      locale: 'en', preferences, keyFingerprint: fingerprint(keys), ownerGeneration: guards.ownerGeneration, registrationGeneration: guards.registrationGeneration,
-    })
-    held.resolve({ kind: 'gone' })
+    let replaced: Awaited<ReturnType<typeof registry.upsert>>
+    // Released in every outcome: a superseding upsert that throws must not leave the parked Test
+    // holding close() open, so the failure reads as the assertion it is instead of a teardown hang.
+    try {
+      replaced = await registry.upsert(fields, {
+        installationId: 'install-fcm', subscription: { endpoint: 'https://fcm.googleapis.com/wp/device:replaced', keys: makeSubscriptionKeys() },
+        locale: 'en', preferences, keyFingerprint: fingerprint(keys), ownerGeneration: guards.ownerGeneration, registrationGeneration: guards.registrationGeneration,
+      })
+    } finally {
+      held.resolve({ kind: 'gone' })
+    }
     await expect(testPromise).rejects.toThrow('push_test_unavailable')
     expect(registry.snapshot().registrations).toMatchObject([apple!, { installationId: 'install-fcm', generation: replaced.registration.generation, health: 'ready' }])
     expect(registry.retiredSubscriptions()).toEqual([])
