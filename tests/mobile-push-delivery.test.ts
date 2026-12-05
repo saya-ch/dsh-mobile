@@ -1701,12 +1701,19 @@ describe('push delivery coordination', () => {
     const testPromise = delivery.test({ ...fields, installationId: 'install-fcm' })
     // Handled from the start: the assertion below still owns the failure, and a rejection cannot go unhandled.
     testPromise.catch(() => {})
-    await testEntered.promise
-    const guards = await registry.config(fields, 'install-fcm')
     let replaced: Awaited<ReturnType<typeof registry.upsert>>
-    // Released in every outcome: a superseding upsert that throws must not leave the parked Test
-    // holding close() open, so the failure reads as the assertion it is instead of a teardown hang.
+    // Released in every outcome: anything that fails between here and the superseding upsert (the
+    // barrier below, the guards read, the upsert itself) must not leave the parked Test holding
+    // close() open, so the failure reads as the assertion it is instead of a teardown hang.
     try {
+      // The barrier does not wait forever: if the Test settles before it reaches the parked send,
+      // say so instead of hanging here until the test timeout (resolve and reject are both early).
+      const reachedBarrier = await Promise.race([
+        testEntered.promise.then(() => true),
+        testPromise.then(() => false, () => false),
+      ])
+      if (!reachedBarrier) throw new Error('the Test settled before it reached the send barrier')
+      const guards = await registry.config(fields, 'install-fcm')
       replaced = await registry.upsert(fields, {
         installationId: 'install-fcm', subscription: { endpoint: 'https://fcm.googleapis.com/wp/device:replaced', keys: makeSubscriptionKeys() },
         locale: 'en', preferences, keyFingerprint: fingerprint(keys), ownerGeneration: guards.ownerGeneration, registrationGeneration: guards.registrationGeneration,
