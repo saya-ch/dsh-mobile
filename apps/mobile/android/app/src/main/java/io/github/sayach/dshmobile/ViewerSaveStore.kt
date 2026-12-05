@@ -46,6 +46,9 @@ internal class ViewerSaveStore(
         live: ViewerShareStore.Transfer?,
     ): ViewerShareStore.BeginResult {
         refresh(live)
+        // The marker lives beside the staged file, so this name is reserved by this channel. The
+        // delegated store rejects its own marker name for the same reason but cannot know this one.
+        if (displayName == PENDING_MARKER) return ViewerShareStore.BeginResult.Rejected(ViewerShareStore.RejectReason.NAME_INVALID)
         return staging.begin(displayName, mime, byteLength)
     }
 

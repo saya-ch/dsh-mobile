@@ -985,6 +985,7 @@ internal class NativeBridge(
 
     private fun discardSaveInFlight(inFlight: SaveInFlight) {
         if (saveInFlight === inFlight) saveInFlight = null
+        inFlight.transfer?.let { forgetViewerSaveTransfer(it.id) }
         viewerSaveStore.release(inFlight.transfer)
     }
 

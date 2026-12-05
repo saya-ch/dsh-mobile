@@ -62,6 +62,16 @@ class ViewerSaveStoreTest {
         assertNotEquals(File(root, ViewerShareStore.DIRECTORY_NAME), result.file.parentFile)
     }
 
+    @Test fun beginRefusesTheNameThisStoreUsesForItsOwnMarker() {
+        val store = store()
+        val result = store.begin(ViewerSaveStore.PENDING_MARKER, "text/plain", 3, null)
+        // The marker is written beside the staged file, so this name belongs to the channel, not the user;
+        // accepting it would let the marker overwrite the bytes and be copied into the document.
+        assertEquals(ViewerShareStore.BeginResult.Rejected(ViewerShareStore.RejectReason.NAME_INVALID), result)
+        assertEquals(0, store.usedBytes())
+        assertEquals(0, store.entryCount())
+    }
+
     @Test fun markPendingSurvivesARecreatedStoreWithItsBytesIntact() {
         val store1 = store()
         val transfer = begin(store1)
