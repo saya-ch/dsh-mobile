@@ -1351,6 +1351,40 @@ describe('a subscription FCM retired (404/410)', () => {
     } finally { controller.stop(); await service.close() }
   })
 
+  it('a row whose removal failed to commit still offers Repair, not Enabled', async () => {
+    const keys = registryKeys()
+    // The Host writes the retired record before removing the row. When that removal's save throws, the
+    // record and the enabled row survive together, and config lists one fingerprint in both lists.
+    const backing = new MemoryPushStore()
+    let failNextSave = false
+    const store = { load: () => backing.load(), loadRetired: () => backing.loadRetired(), saveRetired: (rows: Parameters<MemoryPushStore['saveRetired']>[0]) => backing.saveRetired(rows),
+      async save(snapshot: Parameters<MemoryPushStore['save']>[0]) { if (failNextSave) { failNextSave = false; throw new Error('disk full') } await backing.save(snapshot) } }
+    const service = new PushRegistry(store, () => keys)
+    await service.initialize()
+    const device = workerEnvironment(keys.publicKey)
+    const held = device.makeSubscription()
+    device.setLocal(held)
+    const controller = createMobilePushController(registryApi(service, workerOwner, []), device.environment)
+    try {
+      controller.start()
+      await state(controller, 'ready')
+      await controller.enableFromGesture()
+      await state(controller, 'enabled')
+      const before = await service.config(workerOwner, workerId)
+      const generation = service.snapshot().registrations.find(row => row.installationId === workerId)!.generation
+      failNextSave = true
+      await expect(service.settleRecipient({ ...workerOwner, installationId: workerId }, generation, 'gone')).rejects.toThrow('disk full')
+      // The split the page reads: an enabled row and a retired record for the same subscription.
+      expect(await service.config(workerOwner, workerId)).toMatchObject({ status: 'enabled',
+        subscriptionFingerprint: before.subscriptionFingerprint, retiredSubscriptionFingerprints: [before.subscriptionFingerprint] })
+      controller.refresh()
+      // FCM already killed this subscription: the listed fingerprint outranks the Enabled match.
+      expect(await state(controller, 'repair')).toMatchObject({ error: 'push.error.subscriptionRetired' })
+      expect(device.manager.subscribe).not.toHaveBeenCalled()
+      expect(device.unsubscribed).toEqual([])
+    } finally { controller.stop(); await service.close() }
+  })
+
   it('never unsubscribes or subscribes outside the Enable or Repair gesture', async () => {
     const { service, device, held } = await retiredFixture()
     const controller = createMobilePushController(registryApi(service, workerOwner, []), device.environment)

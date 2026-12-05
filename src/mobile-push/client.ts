@@ -162,7 +162,7 @@ function createWorkerPushController(api: MobilePushApiAdapter, environment: Mobi
       const subscription = await manager.getSubscription()
       if (!current(token)) return
       const conflict = subscription !== null && !sameKey(subscription, key)
-      // Computed whenever the Host returned either fingerprint list: the live match below, and the retired check after it.
+      // Computed whenever the Host returned either fingerprint list: the retired check below, and the live match after it.
       const localFingerprint = !conflict && subscription && (read.subscriptionFingerprint !== undefined || read.retiredSubscriptionFingerprints !== undefined)
         ? await fingerprint(subscription) : undefined
       if (!current(token)) return
@@ -170,6 +170,18 @@ function createWorkerPushController(api: MobilePushApiAdapter, environment: Mobi
       if (permission === 'denied') { publish('denied'); return }
       if (permission === 'unsupported') { publish('unsupported'); return }
       if (conflict) { publish('repair', 'push.error.subscriptionConflict'); return }
+      // The provider retired this subscription (404/410), the Host remembers it and Chrome still holds
+      // it: offer the two-step Repair, or the terminal state once this controller found it could not be
+      // removed. This outranks the Enabled/Suspended match below, because the Host writes the record
+      // before removing the row: a removal that failed to commit leaves both, and FCM has already killed
+      // the subscription. Once the row is gone the Host holds no consent for it and there is nothing to
+      // Disable; while a row whose removal failed still stands, Disable only stops the Host's sends.
+      const listed = localFingerprint !== undefined && read.retiredSubscriptionFingerprints?.includes(localFingerprint) === true
+      if (listed) {
+        prepared = { manager, key, subscription }
+        publish('repair', unremovableEndpoint === subscription?.endpoint ? 'push.error.subscriptionStuck' : 'push.error.subscriptionRetired')
+        return
+      }
       const rejected = rejectedEndpoint !== undefined && subscription?.endpoint === rejectedEndpoint
       if (!rejected) rejectedEndpoint = undefined
       if (canDisable() && permission === 'granted' && localFingerprint && localFingerprint === read.subscriptionFingerprint
@@ -178,15 +190,6 @@ function createWorkerPushController(api: MobilePushApiAdapter, environment: Mobi
         return
       }
       if (rejected || options.error === 'push.error.unsupportedProvider') { publish('repair', 'push.error.unsupportedProvider'); return }
-      // The provider retired this subscription (404/410), the Host remembers it and Chrome still holds
-      // it: offer the two-step Repair, or the terminal state once this controller found it could not be
-      // removed. The Host holds no consent for it, so there is nothing to Disable.
-      const listed = localFingerprint !== undefined && read.retiredSubscriptionFingerprints?.includes(localFingerprint) === true
-      if (listed) {
-        prepared = { manager, key, subscription }
-        publish('repair', unremovableEndpoint === subscription?.endpoint ? 'push.error.subscriptionStuck' : 'push.error.subscriptionRetired')
-        return
-      }
       // An explicit retired refusal this branch did not consume means Chrome no longer holds the listed
       // subscription (another tab's Repair removed it) or holds a different one. Nothing is left to
       // remove, so it is dropped: the fresh state is published (ready and Enable), never the generic

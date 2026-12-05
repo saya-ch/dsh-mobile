@@ -689,6 +689,36 @@ describe('retired Chrome subscriptions', () => {
     await service.close()
   })
 
+  it('keeps the enabled row beside its retired record when the row removal fails to commit', async () => {
+    // The write-ahead order has a cost: the sidecar is durable before `commit`, so a main save that
+    // throws leaves the record and the row it describes together. The page must not read that as Enabled.
+    const backing = new MemoryPushStore()
+    let failNextSave = false
+    const store = { load: () => backing.load(), loadRetired: () => backing.loadRetired(), saveRetired: (rows: readonly PushRetiredSubscription[]) => backing.saveRetired(rows),
+      async save(snapshot: PushSnapshot) { if (failNextSave) { failNextSave = false; throw new Error('disk full') } await backing.save(snapshot) } }
+    const service = registry(store)
+    await service.initialize()
+    const fcm = await enrollFcm(service, owner, 'install-fcm', fcmEndpoint(1))
+    const before = await service.config(owner, 'install-fcm')
+    failNextSave = true
+    await expect(retire(service, owner, fcm)).rejects.toThrow('disk full')
+    // The record was written first and kept; the row was never removed, in memory or on disk.
+    expect(service.retiredSubscriptions()).toMatchObject([{ ...owner, installationId: 'install-fcm', fingerprint: before.subscriptionFingerprint }])
+    expect(service.snapshot().registrations).toMatchObject([{ installationId: 'install-fcm', enabled: true, generation: fcm.registration.generation }])
+    expect(backing.inspect().registrations).toMatchObject([{ installationId: 'install-fcm', enabled: true }])
+    // One fingerprint in both lists, under a status the page would otherwise render as Enabled.
+    expect(await service.config(owner, 'install-fcm')).toMatchObject({ status: 'enabled',
+      subscriptionFingerprint: before.subscriptionFingerprint, retiredSubscriptionFingerprints: [before.subscriptionFingerprint] })
+    await service.close()
+    // A restart reads the same split back: the sidecar landed, the main file did not.
+    const restarted = registry(backing)
+    await restarted.initialize()
+    expect(restarted.retiredSubscriptions()).toMatchObject([{ ...owner, installationId: 'install-fcm', fingerprint: before.subscriptionFingerprint }])
+    expect(await restarted.config(owner, 'install-fcm')).toMatchObject({ status: 'enabled',
+      subscriptionFingerprint: before.subscriptionFingerprint, retiredSubscriptionFingerprints: [before.subscriptionFingerprint] })
+    await restarted.close()
+  })
+
   it('refuses to re-enroll a retired subscription for the same owner and reports it in config', async () => {
     const service = registry()
     await service.initialize()
