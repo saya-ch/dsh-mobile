@@ -200,7 +200,12 @@ interface DiagnosticIndexCollector {
  * sanitized `upstream_unavailable` without contacting the upstream.
  */
 export function upstreamAuthenticatedUrl(ctx: Context, upstreamOrigin: URL): string | undefined {
-  const connection = (ctx as Context & { readonly connection?: BrowserAuthenticatedConnection }).connection
+  // Reflection rather than the proxy, for the same reason as the diagnostics route: reading a service the
+  // proxy considers uninjected throws, and this is called while the gateway is resolving a cookie. The
+  // property fallback keeps a host that passes a partial context working.
+  const connection = ctx.reflect === undefined
+    ? (ctx as Context & { readonly connection?: BrowserAuthenticatedConnection }).connection
+    : ctx.reflect.get('connection') as BrowserAuthenticatedConnection | undefined
   if (typeof connection?.authenticatedUrl === 'function') {
     const authenticatedUrl = connection.authenticatedUrl(upstreamOrigin.origin)
     try {
@@ -1388,7 +1393,12 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     }
   }
   const diagnosticsPayload = async (request: IncomingMessage): Promise<Record<string, unknown>> => {
-    const connection = (ctx as Context & { readonly connection?: BrowserAuthenticatedConnection }).connection
+    // Read through the reflection layer rather than the context proxy. The proxy throws
+    // `cannot get property "connection" without inject` when the service is not available — which happens
+    // while the fiber is between states, and this runs as a route callback rather than during activation.
+    // `reflect.get` returns undefined in that case instead, and the diagnostics still describe everything
+    // else that can be measured.
+    const connection = ctx.reflect.get('connection') as BrowserAuthenticatedConnection | undefined
     const admission = connection?.admit?.(request)
     if (admission !== undefined && 'rejection' in admission) throw new HttpError(admission.rejection, 'authentication_failed')
     const indexCollector: DiagnosticIndexCollector = ctx.webServer

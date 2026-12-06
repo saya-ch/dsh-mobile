@@ -610,7 +610,14 @@ describe('managed LAN rebind HTTP route', () => {
 
 describe('upstream browser authentication', () => {
   const upstreamOrigin = new URL('http://127.0.0.1:3080')
-  const withConnection = (connection: unknown): Context => ({ connection } as unknown as Context)
+  // Both access paths, because the function reads through the reflection layer rather than the proxy: the
+  // proxy throws `cannot get property "connection" without inject` when the service is considered
+  // uninjected, which is what happened while a gateway was resolving a cookie. The plain property stays so
+  // the fixture still resembles a real context.
+  const withConnection = (connection: unknown): Context => ({
+    connection,
+    reflect: { get: () => connection },
+  } as unknown as Context)
 
   it('keeps the launch-token URL a stock DSH connection returns', () => {
     const authenticatedUrl = upstreamAuthenticatedUrl(withConnection({
