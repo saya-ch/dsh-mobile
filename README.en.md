@@ -73,6 +73,8 @@ It also lets you customize the phone from a DSH conversation: `/mobile <what you
       <a href="https://www.ipfoxy.com/invite/QhQ7Z8"><b>IPFoxy</b></a>
       <br>
       <sub>Pure residential proxies worldwide — native ISP, rotating residential and mobile. Free 200MB trial for new accounts.</sub>
+      <br>
+      <sub><a href="https://github.com/saya-ch/dsh-mobile/discussions/510">Read the guide →</a></sub>
     </td>
   </tr>
   <tr>
