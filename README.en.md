@@ -28,13 +28,13 @@
   <a href="#compatibility">Compatibility</a> ·
   <a href="docs/README.md">Documentation</a> ·
   <a href="#contributors">Contributors</a> ·
-  <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.11">Release notes</a> ·
+  <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.12">Release notes</a> ·
   <a href="README.md">简体中文</a>
 </p>
 
 > DSH Mobile is a DeepSeek Harness community plugin. The native app currently ships for Android; there is also a **Windows client (alpha preview)** for Windows 10 / 11 x64: [download the installer](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.5-alpha/dsh-mobile-windows-v0.1.5-alpha-win-x64-setup.exe) · [guide](apps/windows/README.en.md). **Using an iPhone or iPad?** Use Safari or [add DSH Mobile to your Home Screen as a web app (PWA)](<#iphone-and-ipad-home-screen-web-app-pwa>)—no native iOS download needed.
 >
-> **Current stable release: 0.9.11**. A settings row switch no longer scrolls the whole page out of view; a hand-edited configuration file carrying a byte-order mark is no longer reported as corrupt; and the session tab row can hold more than two views, so a view registered through `conversation.view` stays reachable. The matching support in the Android App and the Windows client arrives in their next releases; the app is on 0.8.8 and the client on 0.1.5-alpha today. [Plugin update and download](https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.11) · [Full changelog](CHANGELOG.md).
+> **Current stable release: 0.9.12**. A damaged state file no longer stops the whole plugin from starting — it is moved aside and kept, and the plugin comes up anyway; a state file is flushed to disk before its rename publishes it, so an unclean shutdown is less likely to leave one zero-filled; the session tab row can hold more than two views, so a view registered through `conversation.view` stays reachable; and a managed Cloudflare named tunnel now registers on a network that needs a proxy, and says why when it does not. The matching support in the Android App and the Windows client arrives in their next releases; the app is on 0.8.8 and the client on 0.1.5-alpha today. [Plugin update and download](https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.12) · [Full changelog](CHANGELOG.md).
 >
 > **Not sure which remote channel to pick?** See the [channel selection guide](https://github.com/saya-ch/dsh-mobile/discussions/479) — from "configure nothing" to "I already have a domain and a reverse proxy", with the recommendation, the cost and the platform limits for each.
 >

@@ -2,7 +2,7 @@
 
 Notable changes are recorded here. GitHub Releases provide the downloadable packages and generated commit notes.
 
-## Unreleased
+## 0.9.12 - 2026-12-06
 
 ### Plugin
 
@@ -48,6 +48,9 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
   it. The control file that decides whether the mobile runtime starts at all is quarantined the same way and
   falls back to **off**, not to the configured default: a file that existed once means the person made a
   decision, and a damaged file must not overturn it in either direction.
+
+  The remote-channel choice is handled the same way, falling back to the configured default provider: that
+  file only records which channel was selected, so recovering from it grants nothing by itself.
 
   Both cases now report through the plugin log as well as a Node warning, so the person can see why their
   phones have to pair again; the warning alone never reached `dsh-mobile.log`. If a damaged file cannot be
