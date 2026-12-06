@@ -65,6 +65,18 @@ It also lets you customize the phone from a DSH conversation: `/mobile <what you
 <table>
   <tr>
     <td width="640">
+      <a href="https://www.ipfoxy.com/invite/QhQ7Z8">
+        <img src="assets/sponsors/ipfoxy-banner-en.jpg" alt="IPFoxy" width="100%">
+      </a>
+    </td>
+    <td align="center" width="200">
+      <a href="https://www.ipfoxy.com/invite/QhQ7Z8"><b>IPFoxy</b></a>
+      <br>
+      <sub>Pure residential proxies worldwide — native ISP, rotating residential and mobile. Free 200MB trial for new accounts.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="640">
       <a href="https://www.infistar.cc/register?aff=BU7LK7UG&ref_source=link">
         <img src="assets/sponsors/infistar-banner-en.jpg" alt="Infistar" width="100%">
       </a>

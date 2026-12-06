@@ -65,6 +65,18 @@ DSH Mobile 是一个 DeepSeek Harness 插件，让手机浏览器或 Android App
 <table>
   <tr>
     <td width="640">
+      <a href="https://www.ipfoxy.com/invite/QhQ7Z8">
+        <img src="assets/sponsors/ipfoxy-banner-zh.jpg" alt="IPFoxy" width="100%">
+      </a>
+    </td>
+    <td align="center" width="200">
+      <a href="https://www.ipfoxy.com/invite/QhQ7Z8"><b>IPFoxy</b></a>
+      <br>
+      <sub>全球纯净住宅IP，原生家宽 / 动态住宅 / 移动代理，新用户免费试用 200MB</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="640">
       <a href="https://www.infistar.cc/register?aff=BU7LK7UG&ref_source=link">
         <img src="assets/sponsors/infistar-banner-zh.jpg" alt="Infistar 无限星河AI" width="100%">
       </a>
