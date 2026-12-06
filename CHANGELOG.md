@@ -28,7 +28,10 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
   This is a workaround, not a fix, and it says so in the code. The estimate lives in the host's
   `ui-conversation`; when the host measures real label widths instead, this must be removed, because left in
-  place it would then over-report and the row would try to show more tabs than fit.
+  place it would then over-report and the row would try to show more tabs than fit. It also rests on a
+  Chromium behaviour rather than a guarantee — `clientWidth` reporting the unzoomed layout width under `zoom`
+  — so on an engine that reported the visual width the workaround would simply have no effect, leaving the
+  header as it was rather than breaking it.
 
   Contributed by @NekogamiJam in
   [#508](https://github.com/saya-ch/dsh-mobile/pull/508).
@@ -49,8 +52,11 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
   falls back to **off**, not to the configured default: a file that existed once means the person made a
   decision, and a damaged file must not overturn it in either direction.
 
-  The remote-channel choice is handled the same way, falling back to the configured default provider: that
-  file only records which channel was selected, so recovering from it grants nothing by itself.
+  The remote-channel choice and the origin upstream mode are handled the same way, falling back respectively
+  to the configured default provider and to `external`: those files only record a choice, so recovering from
+  one grants nothing by itself. The fallback is written back before it is returned, so loading twice — which
+  activation does — cannot answer differently the second time, and the next start does not quarantine the
+  same state again.
 
   Both cases now report through the plugin log as well as a Node warning, so the person can see why their
   phones have to pair again; the warning alone never reached `dsh-mobile.log`. If a damaged file cannot be

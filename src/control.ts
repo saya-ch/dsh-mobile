@@ -186,8 +186,9 @@ export class JsonMobileAccessControlStore implements MobileAccessControlStore {
       // onto the same path and the second would overwrite the first damaged copy.
       const quarantined = `${this.file}.corrupt-${randomBytes(6).toString('hex')}`
       try {
+        // Restricted before it is moved; see the device store for why the order matters.
+        await restrictPrivateFile(this.file)
         await rename(this.file, quarantined)
-        await restrictPrivateFile(quarantined)
       } catch (quarantineError) {
         throw new Error('mobile-access control state is not valid JSON and could not be quarantined', {
           cause: new AggregateError([error, quarantineError], 'control state quarantine failed'),
@@ -200,7 +201,17 @@ export class JsonMobileAccessControlStore implements MobileAccessControlStore {
       this.reporter?.warn(detail, quarantined)
       // Off, not the configured default: the file existed and was readable once, so the person had made a
       // decision, and a damaged file must not overturn it in either direction.
-      return Object.freeze({ version: 1, enabled: false })
+      //
+      // Written back, not just returned. A caller that loads twice — activation does — would otherwise find
+      // no file the second time, take the ENOENT branch, and get `initiallyEnabled` instead: a different
+      // answer for the same situation, and with `initiallyEnabled: true` a worse one than the damage itself.
+      const fallback: MobileAccessControlState = Object.freeze({ version: 1, enabled: false })
+      try {
+        await this.save(fallback)
+      } catch (writeError) {
+        this.reporter?.warn('%s', `the quarantined control state could not be rewritten: ${String(writeError)}`)
+      }
+      return fallback
     }
     return parseMobileAccessControlState(parsed)
   }

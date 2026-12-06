@@ -21,6 +21,9 @@ const MAX_RECENT_OUTPUT_LINES = 40
 
 /** How much of that tail to put in one log line. */
 const MAX_REPORTED_OUTPUT_LINES = 6
+
+/** Per-line bound, because a single cloudflared line can run to hundreds of kilobytes. */
+const MAX_REPORTED_LINE_CHARS = 240
 /**
  * How many startup-timeout rounds a named tunnel may wait through while its
  * connector process is still alive. A rebooted PC often autostarts DSH before
@@ -345,6 +348,9 @@ export class CloudflaredController implements RemoteProviderController {
     }
     this.reservation = reservation
     this.buffer = ''
+    // Emptied per generation: a report must describe the process that failed, not one an earlier generation
+    // left behind. Without this, a reconnect would keep quoting the previous attempt's last words.
+    this.recentOutput.length = 0
     this.startupRounds = 0
     this.publish({ enabled: true, state: 'starting' })
 
@@ -570,6 +576,9 @@ export class CloudflaredController implements RemoteProviderController {
     const meaningful = this.recentOutput
       .map(line => line.trim())
       .filter(line => line !== '')
+      // A line is not bounded by the line count: one long error or a dumped ingress configuration can run to
+      // hundreds of kilobytes, and this text goes into a single log line.
+      .map(line => (line.length > MAX_REPORTED_LINE_CHARS ? `${line.slice(0, MAX_REPORTED_LINE_CHARS)}…` : line))
       .slice(-MAX_REPORTED_OUTPUT_LINES)
     if (meaningful.length === 0) {
       try {

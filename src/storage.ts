@@ -158,8 +158,11 @@ export class JsonDeviceStore implements DeviceStore {
       // onto the same path and the second would overwrite the first damaged copy.
       const quarantined = `${this.file}.corrupt-${randomBytes(6).toString('hex')}`
       try {
+        // Restricted before it is moved: if this fails, the file is still at its own path and nothing
+        // has been lost. Doing it after the rename would mean a failed restriction leaves the state gone and
+        // a world-readable copy behind.
+        await restrictPrivateFile(this.file)
         await rename(this.file, quarantined)
-        await restrictPrivateFile(quarantined)
       } catch (quarantineError) {
         // Quarantining is what makes starting safe. If it fails, refuse to start rather than run on a
         // state nobody can explain.
@@ -172,7 +175,15 @@ export class JsonDeviceStore implements DeviceStore {
       // The Node warning goes to stderr, which the plugin's own log never sees; the reporter is what
       // actually reaches the person reading dsh-mobile.log.
       this.reporter?.warn('%s', detail)
-      return Object.freeze({ version: 1, devices: Object.freeze([]) })
+      // Written back so a second load sees the same answer instead of the ENOENT branch, and so the next
+      // start does not quarantine the same state again.
+      const empty: DeviceSnapshot = Object.freeze({ version: 1, devices: Object.freeze([]) })
+      try {
+        await this.save(empty)
+      } catch (writeError) {
+        this.reporter?.warn('%s', `the quarantined device state could not be rewritten: ${String(writeError)}`)
+      }
+      return empty
     }
     return parseDeviceSnapshot(parsed, this.maximumDevices)
   }

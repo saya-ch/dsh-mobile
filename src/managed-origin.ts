@@ -1,5 +1,6 @@
 import { parseJsonText } from './json-file.js'
-import { lstat, readFile } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import { lstat, readFile, rename } from 'node:fs/promises'
 import { dirname, isAbsolute } from 'node:path'
 import type { MobileAccessControlState, MobileAccessControlStore } from './control.js'
 import type { MobileAccessGateway } from './gateway.js'
@@ -37,7 +38,41 @@ export class JsonOriginModeStore implements OriginModeStore {
     }
     if (!entry.isFile() || entry.isSymbolicLink() || entry.size > 1024) throw new Error('origin_mode_invalid')
     await restrictPrivateFile(this.file)
-    return parseMode(parseJsonText(await readFile(this.file, 'utf8')))
+    // Reading is separated from parsing, and an unparseable file is quarantined rather than thrown. This
+    // store is read inside activation, and its throw took the whole plugin down — the same failure the
+    // device, control and provider stores were just freed from.
+    let raw: string
+    try {
+      raw = await readFile(this.file, 'utf8')
+    } catch (error) {
+      throw new Error('origin mode could not be read', { cause: error })
+    }
+    let parsed: unknown
+    try {
+      parsed = parseJsonText(raw)
+    } catch (error) {
+      const quarantined = `${this.file}.corrupt-${randomBytes(6).toString('hex')}`
+      try {
+        // Restricted before it is moved; see the device store for why the order matters.
+        await restrictPrivateFile(this.file)
+        await rename(this.file, quarantined)
+      } catch (quarantineError) {
+        throw new Error('origin mode is not valid JSON and could not be quarantined', {
+          cause: new AggregateError([error, quarantineError], 'origin mode quarantine failed'),
+        })
+      }
+      const detail = `origin mode was not valid JSON and has been moved to ${quarantined}; external proxy mode is in use`
+      process.emitWarning(detail, { code: 'DSH_MOBILE_ORIGIN_MODE_CORRUPT' })
+      // Written back so a second load answers the same way, and the next start does not quarantine again.
+      const fallback: OriginModeState = { version: 1, mode: 'external' }
+      try {
+        await this.save(fallback)
+      } catch {
+        /* The fallback is returned either way; a failed rewrite only costs a repeat quarantine. */
+      }
+      return fallback
+    }
+    return parseMode(parsed)
   }
   async save(value: OriginModeState): Promise<void> {
     await writeCaddyPrivateFile(dirname(this.file), this.file, JSON.stringify(parseMode(value)) + '\n')

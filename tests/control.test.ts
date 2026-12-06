@@ -202,6 +202,24 @@ describe('mobile-access control state', () => {
       .resolves.toEqual({ version: 1, enabled: false })
   })
 
+  it('answers the same on a second load of a quarantined file', async () => {
+    // Activation loads the control state twice. Quarantining renames the file away, so without writing the
+    // fallback back the second load found no file, took the ENOENT branch and returned `initiallyEnabled` —
+    // a different answer for the same state. With `initiallyEnabled: true` that was actively worse than the
+    // damage: activation then decided LAN setup was required and failed.
+    const file = await controlFile()
+    const store = new JsonMobileAccessControlStore(file, true)
+    await store.save({ version: 1, enabled: true })
+    await writeFile(file, '\uFEFFnot json')
+
+    await expect(store.load()).resolves.toEqual({ version: 1, enabled: false })
+    // The same store, loading again: the answer must not change.
+    await expect(store.load()).resolves.toEqual({ version: 1, enabled: false })
+    // And a fresh store over the rewritten file agrees, which is what the next start sees.
+    await expect(new JsonMobileAccessControlStore(file, true).load())
+      .resolves.toEqual({ version: 1, enabled: false })
+  })
+
   it('rejects malformed or extended durable state', async () => {
     const file = await controlFile()
     const store = new JsonMobileAccessControlStore(file, false)

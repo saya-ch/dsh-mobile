@@ -292,8 +292,9 @@ export class JsonRemoteProviderStore {
       // keeps the plugin running with the channel the installation expects, and grants nothing by itself.
       const quarantined = `${this.file}.corrupt-${randomBytes(6).toString('hex')}`
       try {
+        // Restricted before it is moved; see the device store for why the order matters.
+        await restrictPrivateFile(this.file)
         await rename(this.file, quarantined)
-        await restrictPrivateFile(quarantined)
       } catch (quarantineError) {
         throw new Error('remote provider state is not valid JSON and could not be quarantined', {
           cause: new AggregateError([error, quarantineError], 'remote provider state quarantine failed'),
@@ -302,7 +303,14 @@ export class JsonRemoteProviderStore {
       const detail = `remote provider state was not valid JSON and has been moved to ${quarantined}; using the configured default`
       process.emitWarning(detail, { code: 'DSH_MOBILE_REMOTE_PROVIDER_STATE_CORRUPT' })
       this.reporter?.warn('%s', detail)
-      return Object.freeze({ version: 1, provider: this.defaultProvider })
+      // Written back for the same reason as the other stores: a second load must not answer differently.
+      const fallback: RemoteProviderState = Object.freeze({ version: 1, provider: this.defaultProvider })
+      try {
+        await this.save(fallback)
+      } catch (writeError) {
+        this.reporter?.warn('%s', `the quarantined provider state could not be rewritten: ${String(writeError)}`)
+      }
+      return fallback
     }
     return parseRemoteProviderState(parsed)
   }
