@@ -1,0 +1,81 @@
+/**
+ * Write a private state file so that a crash cannot leave a correctly-sized file of zeros.
+ *
+ * The stores in this repository write a temporary file and rename it, which makes the *replacement*
+ * atomic: a reader never sees a half-written file. It does not make the *content* durable. Without a
+ * flush, the rename can reach the disk while the data is still in the page cache, and after an unclean
+ * shutdown the filesystem restores the rename and leaves the file's clusters zero-filled — a state file
+ * that parses as nothing and, before the corruption fallback existed, stopped the plugin from activating.
+ *
+ * So: write, flush the file, rename, then flush the directory entry. The directory flush is the part that
+ * is easy to forget and the part that makes the rename itself durable on a journaling filesystem.
+ *
+ * Cost is two flush calls per save, both awaited rather than blocking the event loop. These stores are
+ * written when a device pairs or is revoked and when the runtime preference changes, so that is not a hot
+ * path.
+ */
+import { open, rename, rm, writeFile } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
+import { randomBytes } from 'node:crypto'
+
+/**
+ * Flush a directory so that a rename inside it survives a power loss.
+ *
+ * Opening a directory and syncing it is not portable: Windows refuses to open a directory as a file
+ * handle, and some filesystems reject the sync. The rename is still the atomic part either way, so a
+ * failure here is reported rather than thrown — losing durability on an unsupported host must not turn a
+ * successful save into an error.
+ */
+async function syncDirectory(directory: string): Promise<boolean> {
+  let handle
+  try {
+    handle = await open(directory, 'r')
+    await handle.sync()
+    return true
+  } catch {
+    return false
+  } finally {
+    await handle?.close().catch(() => undefined)
+  }
+}
+
+/**
+ * Write `contents` to `file` durably: temporary file, restrict, flush, rename, flush the directory.
+ *
+ * `restrict` runs against the temporary file **before** the rename, which is what the stores need: the
+ * promoted file inherits the permissions already applied, so there is no window where the state file is
+ * readable at the default mode, and a failure leaves the previous file untouched. Passing it in keeps the
+ * ACL work where it belongs instead of duplicating the sequence in every store.
+ *
+ * `temporary` is removed on any failure so a failed save leaves no scratch file behind. Returns whether
+ * the directory flush was possible on this host.
+ */
+export async function writePrivateStateDurably(
+  file: string,
+  contents: string,
+  restrict: (temporary: string) => Promise<void>,
+): Promise<{ readonly directorySynced: boolean }> {
+  const directory = dirname(file)
+  const temporary = join(directory, `.${basename(file)}.${randomBytes(12).toString('hex')}.tmp`)
+  try {
+    await writeFile(temporary, contents, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
+    await restrict(temporary)
+    // Flush the data before the rename publishes it. Without this the rename can land while the content
+    // is still cached, which is exactly the zero-filled file this guards against.
+    const handle = await open(temporary, 'r+')
+    try {
+      await handle.sync()
+    } finally {
+      await handle.close()
+    }
+    await rename(temporary, file)
+    return { directorySynced: await syncDirectory(directory) }
+  } catch (error) {
+    try {
+      await rm(temporary, { force: true })
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], `${basename(file)} write and temporary cleanup both failed`)
+    }
+    throw error
+  }
+}

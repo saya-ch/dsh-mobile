@@ -1,8 +1,8 @@
 import { parseJsonText } from './json-file.js'
-import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
-import { randomBytes } from 'node:crypto'
+import { lstat, mkdir, readFile, rename } from 'node:fs/promises'
+import { dirname } from 'node:path'
 import { restrictPrivateFile } from './private-file.js'
+import { writePrivateStateDurably } from './durable-state.js'
 
 /** Persistent record containing only a digest of the long-lived device credential. */
 export interface StoredDevice {
@@ -158,19 +158,9 @@ export class JsonDeviceStore implements DeviceStore {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
-    const temporary = join(directory, `.${basename(this.file)}.${randomBytes(12).toString('hex')}.tmp`)
-    try {
-      await writeFile(temporary, `${JSON.stringify(validated)}\n`, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
-      await rename(temporary, this.file)
-      await restrictPrivateFile(this.file)
-    } catch (error) {
-      try {
-        await rm(temporary, { force: true })
-      } catch (cleanupError) {
-        throw new AggregateError([error, cleanupError], 'device state write and temporary cleanup both failed')
-      }
-      throw error
-    }
+    // Durable write: the temporary file is restricted and flushed before the rename publishes it, so an
+    // unclean shutdown cannot leave a zero-filled state file behind. See `writePrivateStateDurably`.
+    await writePrivateStateDurably(this.file, `${JSON.stringify(validated)}\n`, restrictPrivateFile)
   }
 }
 
