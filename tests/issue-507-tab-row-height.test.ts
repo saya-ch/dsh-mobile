@@ -38,4 +38,15 @@ describe('the session tab row can hold more than the budget counted', () => {
     expect(tabRowRule).toContain('width:100% !important')
     expect(tabRowRule).not.toContain('width:max-content')
   })
+
+  it('only expands the session-header measurement and compensates the visual controls', () => {
+    expect(source).toContain('@supports (zoom: 0.55)')
+    expect(source).toContain('[class*="_tabs"]:has(> [data-conversation-tabs])')
+    expect(source).toContain('zoom: 0.55;')
+    expect(source).toContain('min-height: calc(28px * var(--dsh-mobile-session-tab-unit)) !important')
+    expect(source).toContain('font-size: calc(13px * var(--dsh-mobile-session-tab-unit)) !important')
+    expect(source).toContain('height: calc(2px * var(--dsh-mobile-session-tab-unit)) !important')
+    expect(source).not.toContain('data-dsh-mobile-tabs-full')
+    expect(source).not.toContain('[data-dsh-mobile-header] [class*="_tabs"] {')
+  })
 })
