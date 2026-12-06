@@ -151,7 +151,25 @@ export const NATIVE_MOBILE_STYLES = `
      definite-width: ConversationSession.tsx slices views from
      Math.floor((row.clientWidth - 48) / 120); max-content feeds that estimate
      back into itself and freezes at one view (#497). The mobile zoom rule below
-     increases only the measured coordinate width, retaining its visual box. */
+     increases only the measured coordinate width, retaining its visual box.
+
+     WORKAROUND, NOT A FIX. The upstream budget assumes every view is 120px wide; a two-character Chinese
+     label is about 26px, so the estimate is roughly four and a half times the real width and the row
+     admits far fewer views than it has room for. The zoom property is the only CSS that makes clientWidth
+     report a larger layout width while getBoundingClientRect still reports the visual one, so the
+     upstream expression produces the right count without changing the pixels a person sees.
+
+     When upstream measures real label widths — the fix requested in #507 and in the upstream discussions
+     #11191 and #12966 — this whole zoom block must be deleted. Left in place it would then over-report:
+     clientWidth would be the enlarged one and the row would try to show more tabs than fit. The upstream
+     repository has issues disabled, so a Discussion is the channel.
+
+     Two dependencies worth knowing: clientWidth reporting the unzoomed layout width under zoom is a
+     Chromium implementation detail rather than a guarantee, so a browser that returned the visual width
+     would make this quietly ineffective — it would not break anything, the row would simply show as many
+     views as it did before. And every size below is multiplied by 1/zoom, so the compensation depends on
+     the upstream geometry (tab min-height, gap, hit padding) staying as it is; a change upstream moves
+     these numbers, and they are derived from the zoom value so the two cannot drift apart. */
   [data-dsh-mobile-session-header] [class*="_tabs"] { box-sizing:border-box !important; width:100% !important; min-height:28px !important; margin-top:0 !important; padding-left:6px !important; padding-right:6px !important; overflow-x:auto; scrollbar-width:none; }
   /* Keep the tabs on one line and reachable: upstream lets the list wrap and then the
      header clips the extra line, while a horizontally scrollable list keeps every
@@ -164,9 +182,12 @@ export const NATIVE_MOBILE_STYLES = `
   @media (max-width: 768px) {
     @supports (zoom: 0.55) and selector(:has(> [data-conversation-tabs])) {
       [data-dsh-mobile-session-header] [class*="_tabs"]:has(> [data-conversation-tabs]) {
-        --dsh-mobile-session-tab-unit: 1.81818;
+        /* One number, not two: the compensation multiplier is derived from the zoom below, so changing the
+           zoom cannot leave the two out of step. Measured in Chromium, the visual font size lands on 13px. */
+        --dsh-mobile-session-tab-zoom: 0.55;
+        --dsh-mobile-session-tab-unit: calc(1 / var(--dsh-mobile-session-tab-zoom));
         --dsh-mobile-session-tab-content-offset: calc(-6px * var(--dsh-mobile-session-tab-unit));
-        zoom: 0.55;
+        zoom: var(--dsh-mobile-session-tab-zoom);
         align-items: center !important;
         justify-content: flex-start !important;
         flex-wrap: nowrap !important;

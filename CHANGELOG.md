@@ -6,6 +6,20 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
+- **The session header can show more of the views a plugin registers.** The header decides how many views
+  fit by estimating every one of them at 120px — about four and a half times a two-character Chinese label —
+  so a narrow screen admitted far fewer views than it had room for, and a view registered through
+  `conversation.view` was the first to be pushed into the overflow menu. The row now measures wider than it
+  looks, which is the only way to change that count without changing the pixels: the tab row keeps its
+  width and its 28px height, the labels keep their size, and the More button follows the last visible tab.
+
+  This is a workaround, not a fix, and it says so in the code. The estimate lives in the host's
+  `ui-conversation`; when the host measures real label widths instead, this must be removed, because left in
+  place it would then over-report and the row would try to show more tabs than fit.
+
+  Contributed by @NekogamiJam in
+  [#508](https://github.com/saya-ch/dsh-mobile/pull/508).
+
 - **A damaged state file no longer stops the plugin from starting.** Every route, every channel and the
   settings panel start from the device store, and the endpoint that could reset it is served by the gateway
   whose startup reads that store — so a `devices.json` that was not valid JSON made the whole plugin fail to

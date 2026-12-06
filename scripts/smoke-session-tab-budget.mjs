@@ -145,8 +145,19 @@ try {
           const rect = element.getBoundingClientRect()
           return { left:rect.left, right:rect.right, top:rect.top, bottom:rect.bottom, width:rect.width, height:rect.height }
         }
+        const visualFontSize = element => {
+          const style = getComputedStyle(element)
+          const size = Number.parseFloat(style.fontSize)
+          const zoom = Number.parseFloat(getComputedStyle(element.closest('#tab-row')).zoom || '1')
+          return Number.isFinite(size) ? size * zoom : size
+        }
         return {
           clientWidth:row.clientWidth, scrollWidth:row.scrollWidth, zoom:getComputedStyle(row).zoom,
+          tabFontSize:visualFontSize(list.querySelector('[role="tab"] [class*="_tabLabel"]')),
+          tabMaxWidth:getComputedStyle(list.querySelector('[role="tab"]')).maxWidth,
+          listOverflow:getComputedStyle(list).overflow,
+          moreVisualWidth:more.getBoundingClientRect().width,
+          moreVisualHeight:more.getBoundingClientRect().height,
           row:box(row), list:box(list), more:box(more), moreCss:{width:getComputedStyle(more).width,minWidth:getComputedStyle(more).minWidth,height:getComputedStyle(more).height,parent:more.parentElement.className,grandparent:more.parentElement.parentElement.className},
           listClientWidth:list.clientWidth, listScrollWidth:list.scrollWidth,
           lastTabRight:list.lastElementChild?.getBoundingClientRect().right ?? list.getBoundingClientRect().right,
@@ -169,6 +180,13 @@ try {
       else assert.deepEqual(afterRender.visible, baseline.visible, `${width}px: unnecessary tab selection changed`)
       if (mobile) {
         assert(Math.abs(geometry.moreGap - 6) < 1, `${width}px: More did not follow the last tab ${JSON.stringify(geometry)}`)
+        // The compensation rules are only visible in what a person sees, not in the declarations: a short
+        // Chinese label is held open by min-width, so shrinking the font size leaves the box unchanged and
+        // every other assertion still passes.
+        assert(Math.abs(geometry.tabFontSize - 13) < 0.6, `${width}px: tab text is ${geometry.tabFontSize}px, not the stock 13px ${JSON.stringify(geometry)}`)
+        assert(geometry.moreVisualWidth >= 22, `${width}px: More button is ${geometry.moreVisualWidth}px wide, below the stock 22px ${JSON.stringify(geometry)}`)
+        assert(geometry.moreVisualHeight >= 22, `${width}px: More button is ${geometry.moreVisualHeight}px tall, below the stock 22px ${JSON.stringify(geometry)}`)
+        assert(geometry.listOverflow === 'visible', `${width}px: the tab list must not clip its own content, got overflow ${geometry.listOverflow}`)
         assert(Math.abs(geometry.row.height - 28) < 1, `${width}px: row height differs from the native mobile 28px ${JSON.stringify(geometry.row)}`)
         const labelOffset = await page.locator('#tab-row').evaluate(row => row.querySelector('[class*="_tabLabel"]').getBoundingClientRect().top - row.getBoundingClientRect().top)
         assert(Math.abs(labelOffset - before.labelOffset) < 0.5, `${width}px: label offset ${labelOffset}px differs from stock ${before.labelOffset}px`)

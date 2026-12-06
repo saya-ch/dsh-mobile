@@ -99,7 +99,18 @@ export class ClientModulePreferenceStore {
     if (!information.isFile() || information.isSymbolicLink() || information.size > MAX_RECORD_BYTES) {
       throw new Error('client module preferences must be a regular file no larger than 1 MiB')
     }
-    this.value = parseRecord(parseJsonText(await readFile(this.file, 'utf8')))
+    // This store fails loudly on invalid content rather than falling back to the defaults: the file
+    // records which client modules a person excluded, and the defaults would silently un-exclude the
+    // modules they had excluded, so those modules would start loading on the phone without anyone asking.
+    // A read error and a parse error are kept apart for the same reason as in the other stores — a scan or
+    // a backup agent holding the file is not corruption — but both leave the file alone and stop the plugin.
+    let raw: string
+    try {
+      raw = await readFile(this.file, 'utf8')
+    } catch (error) {
+      throw new Error('client module preferences could not be read', { cause: error })
+    }
+    this.value = parseRecord(parseJsonText(raw))
   }
 
   private selection(deviceId?: string): ClientModulePreferenceSelection {
