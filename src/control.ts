@@ -159,7 +159,23 @@ export class JsonMobileAccessControlStore implements MobileAccessControlStore {
       // start over a character the user cannot see.
       parsed = parseJsonText(await readFile(this.file, 'utf8')) as unknown
     } catch (error) {
-      throw new Error('mobile-access control state is not valid JSON', { cause: error })
+      // Same reasoning as the device store: this file gates whether the mobile runtime starts at all, so
+      // refusing here would leave the plugin unable to activate with no in-app recovery. Fall back to the
+      // configured default and keep the damaged file for inspection.
+      const quarantined = `${this.file}.corrupt-${String(Date.now())}`
+      try {
+        await rename(this.file, quarantined)
+        await restrictPrivateFile(quarantined)
+      } catch (quarantineError) {
+        throw new Error('mobile-access control state is not valid JSON and could not be quarantined', {
+          cause: new AggregateError([error, quarantineError], 'control state quarantine failed'),
+        })
+      }
+      process.emitWarning(
+        `mobile-access control state was not valid JSON and has been moved to ${quarantined}; using the default`,
+        { code: 'DSH_MOBILE_CONTROL_STATE_CORRUPT' },
+      )
+      return Object.freeze({ version: 1, enabled: this.initiallyEnabled })
     }
     return parseMobileAccessControlState(parsed)
   }

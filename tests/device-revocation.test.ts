@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -50,6 +50,42 @@ afterEach(async () => {
     if (!withinTemp || withinTemp.startsWith('..') || isAbsolute(withinTemp)) throw new Error('unsafe test cleanup path')
     await rm(directory, { recursive: true, force: true })
   }
+})
+
+describe('a corrupt device state file', () => {
+  it('quarantines it and starts with no devices, instead of refusing to start', async () => {
+    // A zero-filled file is what an unclean shutdown can leave behind: NTFS replays the rename metadata
+    // but not the data. Refusing here would make the whole plugin fail to activate — every route and
+    // channel start from this store, and the reset endpoint is served by the gateway this failure
+    // prevents from starting. Starting from "no devices" is fail-closed: the file holds token digests,
+    // so an empty list matches no token.
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-mobile-corrupt-'))
+    directories.push(directory)
+    const file = join(directory, 'devices.json')
+    await writeFile(file, Buffer.alloc(64, 0))
+
+    const store = new JsonDeviceStore(file)
+    const snapshot = await store.load()
+    expect(snapshot.devices).toEqual([])
+
+    const siblings = await readdir(directory)
+    expect(siblings.some(name => name.startsWith('devices.json.corrupt-'))).toBe(true)
+    // The damaged bytes are preserved for inspection rather than deleted.
+    const quarantined = siblings.find(name => name.startsWith('devices.json.corrupt-'))!
+    expect((await readFile(join(directory, quarantined))).length).toBe(64)
+  })
+
+  it('lets the access controller initialize on a corrupt file', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-mobile-corrupt-init-'))
+    directories.push(directory)
+    const file = join(directory, 'devices.json')
+    await writeFile(file, '{ this is not json')
+    const access = controller(new JsonDeviceStore(file))
+    // The failure this guards against was that `initialize()` threw and took the plugin down with it.
+    await access.initialize()
+    expect(access.listDevices()).toEqual([])
+    await access.close()
+  })
 })
 
 describe('a hand-edited device state file', () => {

@@ -168,9 +168,27 @@ describe('mobile-access control state', () => {
     await writeFile(file, '\uFEFF{"version":1,"enabled":false}\n')
     await expect(new JsonMobileAccessControlStore(file, false).load())
       .resolves.toEqual({ version: 1, enabled: false })
-    // The BOM is tolerated, not ignored wholesale: real junk still fails.
+    // The BOM is tolerated, not ignored wholesale: real junk is still not parsed. But it is quarantined
+    // and the store falls back to its configured default, because this file gates whether the whole
+    // mobile runtime starts — refusing here would leave the plugin unable to activate at all.
     await writeFile(file, '\uFEFFnot json')
-    await expect(new JsonMobileAccessControlStore(file, false).load()).rejects.toThrow(/not valid JSON/)
+    const warnings: Array<{ code?: string; message: string }> = []
+    const capture = (warning: Error & { code?: string }): void => { warnings.push(warning) }
+    process.on('warning', capture)
+    try {
+      await expect(new JsonMobileAccessControlStore(file, false).load())
+        .resolves.toEqual({ version: 1, enabled: false })
+      // `process.emitWarning` delivers on a later tick.
+      await new Promise(resolve => { setImmediate(resolve) })
+    } finally {
+      process.off('warning', capture)
+    }
+    expect(warnings.some(warning => warning.code === 'DSH_MOBILE_CONTROL_STATE_CORRUPT')).toBe(true)
+    // The damaged file is kept beside the original rather than discarded.
+    const { readdir } = await import('node:fs/promises')
+    const { basename, dirname } = await import('node:path')
+    const siblings = await readdir(dirname(file))
+    expect(siblings.some(name => name.startsWith(`${basename(file)}.corrupt-`))).toBe(true)
   })
 
   it('rejects malformed or extended durable state', async () => {

@@ -119,7 +119,31 @@ export class JsonDeviceStore implements DeviceStore {
     try {
       parsed = parseJsonText(await readFile(this.file, 'utf8')) as unknown
     } catch (error) {
-      throw new Error('device state is not valid JSON', { cause: error })
+      // A corrupt state file must not take the whole plugin down. Every route, channel and the panel
+      // start from this store, and the endpoint that could reset it is served by the gateway that this
+      // failure prevents from starting — so refusing here leaves the user with a plugin that will not
+      // activate and no way to recover from inside it.
+      //
+      // Starting from "no devices paired" is fail-closed, not fail-open: this file holds only token
+      // digests, so an empty list matches no token and grants no access, and pairing again requires a
+      // fresh window opened from the desktop's loopback. The damaged file is kept beside the original
+      // rather than deleted, so the state that was lost can still be inspected.
+      const quarantined = `${this.file}.corrupt-${String(Date.now())}`
+      try {
+        await rename(this.file, quarantined)
+        await restrictPrivateFile(quarantined)
+      } catch (quarantineError) {
+        // Quarantining is what makes starting safe. If it fails, refuse to start rather than run on a
+        // state nobody can explain.
+        throw new Error('device state is not valid JSON and could not be quarantined', {
+          cause: new AggregateError([error, quarantineError], 'device state quarantine failed'),
+        })
+      }
+      process.emitWarning(
+        `device state was not valid JSON and has been moved to ${quarantined}; every paired device must pair again`,
+        { code: 'DSH_MOBILE_DEVICE_STATE_CORRUPT' },
+      )
+      return Object.freeze({ version: 1, devices: Object.freeze([]) })
     }
     return parseDeviceSnapshot(parsed, this.maximumDevices)
   }

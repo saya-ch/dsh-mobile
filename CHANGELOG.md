@@ -2,6 +2,24 @@
 
 Notable changes are recorded here. GitHub Releases provide the downloadable packages and generated commit notes.
 
+## Unreleased
+
+### Plugin
+
+- **A damaged state file no longer stops the plugin from starting.** Every route, every channel and the
+  settings panel start from the device store, and the endpoint that could reset it is served by the
+  gateway whose startup reads that store — so a `devices.json` that was not valid JSON made the whole
+  plugin fail to activate, and left no way to recover from inside it. A zero-filled file is what an
+  unclean shutdown can leave behind: the filesystem restores the rename but not the data, which the
+  atomic write does not prevent because nothing is flushed to disk. Rather than refusing to start, a
+  damaged device state is now moved aside as `devices.json.corrupt-<time>`, kept for inspection, and the
+  store starts with no devices paired. That is fail-closed, not fail-open: the file holds token digests,
+  so an empty list matches no token and grants no access, and pairing again needs a fresh window opened
+  from the desktop. The same reasoning applies to the control file that decides whether the mobile
+  runtime starts at all, which is quarantined the same way and falls back to its configured default.
+  Both report a warning rather than clearing the state silently, and if the damaged file cannot be moved
+  aside the plugin still refuses to start rather than run on a state nobody can explain.
+
 ## 0.9.11 - 2026-12-06
 
 ### Plugin
