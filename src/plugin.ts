@@ -98,7 +98,7 @@ import { PushRegistry } from './mobile-push/registry.js'
 import { PushDelivery } from './mobile-push/delivery.js'
 import { createVapidKeys, PushSender } from './mobile-push/sender.js'
 import { PushGatewayCoordinator, type PushGatewayOriginBinding, type PushGatewayService } from './mobile-push/gateway.js'
-import { MobilePushService, type SendCustomPush } from './mobile-push/service.js'
+import { MobilePushService } from './mobile-push/service.js'
 import type { ContextLike, PushConfig } from './mobile-push/contracts.js'
 import { loadOrCreateInstallationId } from './installation-id.js'
 import { withInstallationIdentity } from './gateway-identity.js'
@@ -653,13 +653,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
   /** Rebind overrides the managed setup at runtime; the file on disk is the source of truth on restart. */
   let managedSetupOverride: ManagedSetup | undefined
   let lanRebindRecoveryRequired = false
-  // Reuse the registration across a Cordis `_reload`, which re-runs this body on the same fiber without
-  // disposing what it provided. Registering unconditionally threw
-  // `service "mobileAccess" has been registered at <dsh-mobile>` and left the update needing a DSH restart.
-  // Reusing it also keeps the extension registry: an extension a person installed should survive a
-  // configuration change, and `startLocal` re-points the watcher at this run's context.
-  const existingAccess = ctx.reflect.get('mobileAccess') as MobileAccessService | undefined
-  const mobileAccess: MobileAccessService = existingAccess ?? createMobileAccessService(ctx)
+  const mobileAccess: MobileAccessService = createMobileAccessService(ctx)
   const activeUpstreamOrigin = resolveWebServerUpstreamOrigin(ctx.webServer)
   const baseTemplate = loopbackTemplate(loaded, activeUpstreamOrigin,
     typeof (ctx.webServer as { getOrigin?: unknown }).getOrigin === 'function')
@@ -760,15 +754,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     if (service === undefined) throw new Error('push_unavailable')
     return service
   }
-  // Register once, then retarget on every re-run. A Cordis `_reload` re-runs this body on the same fiber
-  // without disposing what it provided, so registering unconditionally throws
-  // `service "mobilePush" has been registered` and the update needs a DSH restart. Retargeting instead
-  // keeps the single registration pointing at the gateway this run owns.
-  const publishPushSink: SendCustomPush = async input =>
-    (await requiredPushGatewayService()).notifyCustom(input)
-  const existingPushService = ctx.reflect.get('mobilePush') as MobilePushService | undefined
-  if (existingPushService === undefined) new MobilePushService(ctx).useSink(publishPushSink)
-  else existingPushService.useSink(publishPushSink)
+  new MobilePushService(ctx, async input => (await requiredPushGatewayService()).notifyCustom(input))
   const queueDeviceInvalidations = (scopeId: string, deviceIds: readonly string[]): void => {
     let queued = pendingDeviceInvalidations.get(scopeId)
     if (queued === undefined) pendingDeviceInvalidations.set(scopeId, queued = new Set())
@@ -1022,7 +1008,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     }, activeUpstreamOrigin), frpIdentity, candidateConfig.instanceId !== undefined)
     const candidate = new MobileAccessGateway(
       resolved,
-      new JsonDeviceStore(resolved.stateFile, resolved.maxDevices),
+      new JsonDeviceStore(resolved.stateFile, resolved.maxDevices, logger),
       mobileAccess,
       upstreamLoginUrl,
       webSocketPaths,
@@ -1093,7 +1079,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     return following
   }
   const lanControlFile = parseControlFile(config.controlFile)
-  const lanControlStore = new JsonMobileAccessControlStore(lanControlFile, config.initiallyEnabled)
+  const lanControlStore = new JsonMobileAccessControlStore(lanControlFile, config.initiallyEnabled, logger)
   if (loaded.kind === 'unconfigured' && (await lanControlStore.load()).enabled) {
     await lanControlStore.save({ version: 1, enabled: false })
   }
@@ -1121,7 +1107,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       )
       const candidate = new MobileAccessGateway(
         resolved,
-        new JsonDeviceStore(resolved.stateFile, resolved.maxDevices),
+        new JsonDeviceStore(resolved.stateFile, resolved.maxDevices, logger),
         mobileAccess,
         upstreamLoginUrl,
         webSocketPaths,
@@ -1152,7 +1138,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     const resolved = irohGatewayConfig(template, endpointId, remoteDeviceFile, tls)
     const candidate = new MobileAccessGateway(
       resolved,
-      new JsonDeviceStore(resolved.stateFile, resolved.maxDevices),
+      new JsonDeviceStore(resolved.stateFile, resolved.maxDevices, logger),
       mobileAccess,
       upstreamLoginUrl,
       webSocketPaths,
@@ -1183,7 +1169,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     const resolved = frpIngressGatewayConfig(template, settings, remoteDeviceFile, ingress)
     const candidate = new MobileAccessGateway(
       resolved,
-      new JsonDeviceStore(resolved.stateFile, resolved.maxDevices),
+      new JsonDeviceStore(resolved.stateFile, resolved.maxDevices, logger),
       mobileAccess,
       upstreamLoginUrl,
       webSocketPaths,
@@ -1205,7 +1191,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
   const createOriginGateway = async (settings: OriginSettings): Promise<MobileAccessGateway> => {
     const resolved = originGatewayConfig(template, settings, remoteDeviceFile, remoteInstanceId, settings.listenPort, instanceId)
     const candidate = new MobileAccessGateway(
-      resolved, new JsonDeviceStore(resolved.stateFile, resolved.maxDevices), mobileAccess,
+      resolved, new JsonDeviceStore(resolved.stateFile, resolved.maxDevices, logger), mobileAccess,
       upstreamLoginUrl, webSocketPaths, blockedUpgradePaths, undefined, clientModulePreferences,
       entry => { logger.warn('auth failure %s', JSON.stringify(entry)) },
       entry => { logger.warn('http failure %s', JSON.stringify(entry)) },
@@ -1219,12 +1205,12 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     }
     return candidate
   }
-  const tailscaleStore = new JsonMobileAccessControlStore(join(remoteDirectory, 'control.json'), false)
-  const cpolarStore = new JsonMobileAccessControlStore(join(remoteDirectory, 'cpolar', 'control.json'), false)
-  const cloudflaredStore = new JsonMobileAccessControlStore(join(remoteDirectory, 'cloudflared', 'control.json'), false)
-  const frpStore = new JsonMobileAccessControlStore(join(remoteDirectory, 'frp', 'control.json'), false)
-  const originStore = new JsonMobileAccessControlStore(join(remoteDirectory, 'origin', 'control.json'), false)
-  const irohStore = new JsonMobileAccessControlStore(join(remoteDirectory, 'iroh', 'control.json'), false)
+  const tailscaleStore = new JsonMobileAccessControlStore(join(remoteDirectory, 'control.json'), false, logger)
+  const cpolarStore = new JsonMobileAccessControlStore(join(remoteDirectory, 'cpolar', 'control.json'), false, logger)
+  const cloudflaredStore = new JsonMobileAccessControlStore(join(remoteDirectory, 'cloudflared', 'control.json'), false, logger)
+  const frpStore = new JsonMobileAccessControlStore(join(remoteDirectory, 'frp', 'control.json'), false, logger)
+  const originStore = new JsonMobileAccessControlStore(join(remoteDirectory, 'origin', 'control.json'), false, logger)
+  const irohStore = new JsonMobileAccessControlStore(join(remoteDirectory, 'iroh', 'control.json'), false, logger)
   const caddyController = new CaddyController({
     store: createVolatileRemoteControlStore(),
     component: caddyComponent,

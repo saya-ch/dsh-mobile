@@ -21,15 +21,23 @@ import { randomBytes } from 'node:crypto'
 /**
  * Flush a directory so that a rename inside it survives a power loss.
  *
- * Opening a directory and syncing it is not portable: Windows refuses to open a directory as a file
- * handle, and some filesystems reject the sync. The rename is still the atomic part either way, so a
- * failure here is reported rather than thrown — losing durability on an unsupported host must not turn a
- * successful save into an error.
+ * The handle is opened for writing, not reading, because `FlushFileBuffers` requires `GENERIC_WRITE`: a
+ * read-only handle fails with `EPERM` on Windows and would report the flush as unavailable even where the
+ * filesystem supports it. On POSIX a directory cannot be opened for writing at all, so the flush is skipped
+ * there by the same code path — which is the correct answer for `fsync` on a directory, but it means this
+ * reports false there.
+ *
+ * Worth being precise about what this buys: Windows has no equivalent of a POSIX directory fsync, so even a
+ * successful flush of a directory handle does not make the rename durable there. What does is the file flush
+ * in `writePrivateStateDurably`, which is why that one is not optional.
+ *
+ * A failure here is reported rather than thrown: losing durability on a host that cannot provide it must
+ * not turn a successful save into an error.
  */
 async function syncDirectory(directory: string): Promise<boolean> {
   let handle
   try {
-    handle = await open(directory, 'r')
+    handle = await open(directory, 'r+')
     await handle.sync()
     return true
   } catch {
@@ -74,7 +82,10 @@ export async function writePrivateStateDurably(
     try {
       await rm(temporary, { force: true })
     } catch (cleanupError) {
-      throw new AggregateError([error, cleanupError], `${basename(file)} write and temporary cleanup both failed`)
+      throw new AggregateError(
+        [error, cleanupError],
+        `${basename(file)}: the write failed and its temporary file could not be removed`,
+      )
     }
     throw error
   }

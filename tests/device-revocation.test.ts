@@ -65,8 +65,22 @@ describe('a corrupt device state file', () => {
     await writeFile(file, Buffer.alloc(64, 0))
 
     const store = new JsonDeviceStore(file)
-    const snapshot = await store.load()
+    const warnings: Array<{ code?: string; message: string }> = []
+    const capture = (warning: Error & { code?: string }): void => { warnings.push(warning) }
+    process.on('warning', capture)
+    let snapshot
+    try {
+      snapshot = await store.load()
+      // `process.emitWarning` delivers on a later tick.
+      await new Promise(resolve => { setImmediate(resolve) })
+    } finally {
+      process.off('warning', capture)
+    }
     expect(snapshot.devices).toEqual([])
+    // Clearing the state silently would leave the person with phones that no longer connect and no reason
+    // why, so the fallback has to announce itself. Before this assertion existed, deleting the warning
+    // left every test in the suite green.
+    expect(warnings.some(warning => warning.code === 'DSH_MOBILE_DEVICE_STATE_CORRUPT')).toBe(true)
 
     const siblings = await readdir(directory)
     expect(siblings.some(name => name.startsWith('devices.json.corrupt-'))).toBe(true)

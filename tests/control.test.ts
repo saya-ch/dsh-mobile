@@ -169,8 +169,8 @@ describe('mobile-access control state', () => {
     await expect(new JsonMobileAccessControlStore(file, false).load())
       .resolves.toEqual({ version: 1, enabled: false })
     // The BOM is tolerated, not ignored wholesale: real junk is still not parsed. But it is quarantined
-    // and the store falls back to its configured default, because this file gates whether the whole
-    // mobile runtime starts — refusing here would leave the plugin unable to activate at all.
+    // and the store falls back to "off", because this file gates whether the whole mobile runtime starts —
+    // refusing here would leave the plugin unable to activate at all.
     await writeFile(file, '\uFEFFnot json')
     const warnings: Array<{ code?: string; message: string }> = []
     const capture = (warning: Error & { code?: string }): void => { warnings.push(warning) }
@@ -189,6 +189,17 @@ describe('mobile-access control state', () => {
     const { basename, dirname } = await import('node:path')
     const siblings = await readdir(dirname(file))
     expect(siblings.some(name => name.startsWith(`${basename(file)}.corrupt-`))).toBe(true)
+  })
+
+  it('falls back to off when damaged, not to the configured default', async () => {
+    // `initiallyEnabled` describes a file that was never written. A file that existed and then became
+    // unreadable is a different case: the person had made a decision, and honouring the default instead
+    // would let a damaged file turn mobile access on against that decision — a fail-open path.
+    const file = await controlFile()
+    await new JsonMobileAccessControlStore(file, true).save({ version: 1, enabled: false })
+    await writeFile(file, '\uFEFFnot json')
+    await expect(new JsonMobileAccessControlStore(file, true).load())
+      .resolves.toEqual({ version: 1, enabled: false })
   })
 
   it('rejects malformed or extended durable state', async () => {
