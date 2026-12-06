@@ -6,6 +6,19 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
+- **A named cloudflared tunnel can now register on a network that needs a proxy.** The connector was launched
+  with `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` stripped from its environment, so a computer
+  that reaches the Cloudflare edge only through a proxy could never establish the tunnel — while the same
+  binary and the same token worked when run by hand from a shell that had them. Those variables are now
+  inherited. A host without them behaves exactly as before, because there is nothing to inherit.
+
+  Related, and the reason this was hard to explain: in named mode the agent read cloudflared's output only
+  for the registration line and discarded everything else, so a connector that could not reach the edge
+  failed with a bare timeout and left nothing in `dsh-mobile.log`. The tail of its output is now kept and
+  reported when a start times out, which is what turns "the process is there but has no network connection"
+  into an actual reason. Reported by @sgwyhwt in
+  [#509](https://github.com/saya-ch/dsh-mobile/issues/509).
+
 - **The session header can show more of the views a plugin registers.** The header decides how many views
   fit by estimating every one of them at 120px — about four and a half times a two-character Chinese label —
   so a narrow screen admitted far fewer views than it had room for, and a view registered through

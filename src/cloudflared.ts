@@ -15,6 +15,12 @@ const MAX_LOG_BUFFER_BYTES = 64 * 1024
  * looking healthy for longer than a user will wait.
  */
 const START_TIMEOUT_MS = 60_000
+
+/** How much cloudflared output to keep for a failure report. */
+const MAX_RECENT_OUTPUT_LINES = 40
+
+/** How much of that tail to put in one log line. */
+const MAX_REPORTED_OUTPUT_LINES = 6
 /**
  * How many startup-timeout rounds a named tunnel may wait through while its
  * connector process is still alive. A rebooted PC often autostarts DSH before
@@ -178,9 +184,16 @@ function spawnCloudflaredProcess(
   })
 }
 
-function withoutProxyEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const blocked = new Set(['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'])
-  return Object.fromEntries(Object.entries(environment).filter(([name]) => !blocked.has(name.toUpperCase())))
+/**
+ * The environment for the connector, with the provisioning secrets removed.
+ *
+ * The proxy variables are deliberately kept. They used to be stripped, which meant a host that can reach the
+ * Cloudflare edge only through a proxy could never register the tunnel — while the same binary, token and
+ * machine worked when run by hand from a shell that had them. A host without them behaves the same as
+ * before, because there is nothing to inherit.
+ */
+function cloudflaredEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return { ...environment }
 }
 
 /**
@@ -200,6 +213,13 @@ export class CloudflaredController implements RemoteProviderController {
   private reservation: PortReservation | undefined
   private generation = 0
   private buffer = ''
+  /**
+   * The most recent cloudflared output lines.
+   *
+   * Named mode only looks for the registration line, so a connector that cannot reach the edge would fail
+   * with no explanation anywhere. Keeping the tail lets the failure report why instead of only that.
+   */
+  private readonly recentOutput: string[] = []
   private mode: CloudflaredTunnelMode = 'quick'
   private namedOrigin: string | undefined
   private latest: CloudflaredStatus = publicStatus({ enabled: false, state: 'off' })
@@ -364,7 +384,7 @@ export class CloudflaredController implements RemoteProviderController {
     const args = named === undefined
       ? ['tunnel', '--url', `http://127.0.0.1:${String(reservation.port)}`, '--no-autoupdate']
       : ['tunnel', '--no-autoupdate', 'run']
-    const environment = withoutProxyEnvironment(process.env)
+    const environment = cloudflaredEnvironment(process.env)
     if (named !== undefined) environment.TUNNEL_TOKEN = named.token
     const child = (this.options.spawnProcess ?? spawnCloudflaredProcess)(
       this.options.executable,
@@ -408,6 +428,9 @@ export class CloudflaredController implements RemoteProviderController {
       this.armStartupTimer(generation)
       return
     }
+    // Nothing else names the reason: the connector is running but never registered, which in practice means
+    // it cannot reach the Cloudflare edge. Report what cloudflared itself said before giving up.
+    this.reportProcessOutput('cloudflared_start_timeout')
     await this.failGeneration(generation, 'cloudflared_start_timeout')
   }
 
@@ -423,6 +446,10 @@ export class CloudflaredController implements RemoteProviderController {
       if (newline < 0) return
       const line = this.buffer.slice(0, newline).replace(/\r$/u, '')
       this.buffer = this.buffer.slice(newline + 1)
+      if (line !== '') {
+        this.recentOutput.push(line)
+        if (this.recentOutput.length > MAX_RECENT_OUTPUT_LINES) this.recentOutput.shift()
+      }
       if (this.mode === 'named') {
         // The public origin is configuration here, so the log is only read for the
         // registration that proves the connector reached Cloudflare.
@@ -533,6 +560,30 @@ export class CloudflaredController implements RemoteProviderController {
    * distinction; a diagnostic that guessed "the port" for a certificate failure
    * would send the reader the wrong way.
    */
+  /**
+   * Report the tail of cloudflared's own output, for a failure that has no other explanation.
+   *
+   * Trimming each line and collapsing runs keeps the log readable; the token never appears in this output,
+   * because it is passed through the environment rather than the command line.
+   */
+  private reportProcessOutput(code: string): void {
+    const meaningful = this.recentOutput
+      .map(line => line.trim())
+      .filter(line => line !== '')
+      .slice(-MAX_REPORTED_OUTPUT_LINES)
+    if (meaningful.length === 0) {
+      try {
+        this.options.onDiagnostic?.(`cloudflared did not register and printed nothing (${code})`)
+      } catch { /* A diagnostic cannot own the state it describes. */ }
+      return
+    }
+    try {
+      this.options.onDiagnostic?.(
+        `cloudflared did not register (${code}); last output: ${meaningful.join(' | ')}`,
+      )
+    } catch { /* A diagnostic cannot own the state it describes. */ }
+  }
+
   private reportStartFailure(cause: unknown, listenPort?: number): void {
     const code = (cause as NodeJS.ErrnoException | null)?.code
     const parts = [

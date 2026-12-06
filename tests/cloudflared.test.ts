@@ -107,6 +107,7 @@ async function fixture(
   createGateway: (origin: string, port: number) => Promise<MobileAccessGateway>,
   settings: CloudflaredTunnelSettings = { version: 1, mode: 'quick' },
   onDiagnostic?: (message: string) => void,
+  timing: { readonly startupTimeoutMs?: number; readonly maxStartupRounds?: number } = {},
 ): Promise<{
   readonly child: FakeChild
   readonly controller: CloudflaredController
@@ -132,6 +133,7 @@ async function fixture(
     onDiagnostic: onDiagnostic ?? (message => { diagnostics.push(message) }),
     tunnel: { settings: () => settings },
     onStatus: journal.publish,
+    ...timing,
     spawnProcess: (_executable, args, environment) => {
       startedArgs = [...args]
       startedEnvironment = environment
@@ -626,5 +628,53 @@ describe('cloudflared named tunnel', () => {
     const ready = await journal.waitFor(status => status.state === 'ready')
     expect(ready).toEqual({ enabled: true, state: 'ready', origin: NAMED_ORIGIN })
     expect(child.exitCode).toBeNull()
+  })
+
+  it('reports what cloudflared said when the connector never registers', async () => {
+    // Named mode reads the output only for the registration line, so a connector that cannot reach the edge
+    // used to fail with a bare timeout and nothing in the log. That is why a report of "the process is there
+    // but has no network connection" carried no diagnostics at all.
+    const { journal, child, diagnostics } = await fixture(
+      async (origin, port) => gateway(origin, port) as unknown as MobileAccessGateway,
+      { version: 1, mode: 'named', token: 'fixture-token', hostname: 'tunnel.example.test', port: 0 },
+      undefined,
+      { startupTimeoutMs: 20, maxStartupRounds: 1 },
+    )
+    child.stderr.write('2026-09-16T11:18:10Z ERR Failed to dial to edge with quic: timeout: no recent network activity\n')
+    child.stderr.write('2026-09-16T11:18:12Z ERR Connection failed: context deadline exceeded\n')
+
+    await journal.waitFor(status => status.state === 'error')
+    const reported = diagnostics().join('\n')
+    expect(reported).toContain('cloudflared_start_timeout')
+    expect(reported).toContain('Failed to dial to edge')
+    expect(reported).toContain('context deadline exceeded')
+  })
+
+  it('inherits the proxy environment instead of stripping it', async () => {
+    // The connector used to be launched with HTTP_PROXY, HTTPS_PROXY, ALL_PROXY and NO_PROXY removed. On a
+    // host that reaches the Cloudflare edge only through a proxy that makes registration impossible, while
+    // the same binary and token work when run by hand from a shell that has them — the reported symptom.
+    const previous = {
+      HTTP_PROXY: process.env.HTTP_PROXY,
+      HTTPS_PROXY: process.env.HTTPS_PROXY,
+    }
+    process.env.HTTP_PROXY = 'http://127.0.0.1:9/probe'
+    process.env.HTTPS_PROXY = 'http://127.0.0.1:9/probe'
+    try {
+      const { environment } = await fixture(
+        async (origin, port) => gateway(origin, port) as unknown as MobileAccessGateway,
+        { version: 1, mode: 'named', token: 'fixture-token', hostname: 'tunnel.example.test', port: 0 },
+      )
+      const started = environment()
+      expect(started.HTTP_PROXY).toBe('http://127.0.0.1:9/probe')
+      expect(started.HTTPS_PROXY).toBe('http://127.0.0.1:9/probe')
+      // The token still travels through the environment rather than the command line.
+      expect(started.TUNNEL_TOKEN).toBe('fixture-token')
+    } finally {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    }
   })
 })
