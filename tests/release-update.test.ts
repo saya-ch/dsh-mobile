@@ -490,6 +490,29 @@ describe('profile-local release updates', () => {
     expect((failure as Error).message).toContain('timed out')
   })
 
+  it('reports an update failure when the process cannot be started at all', async () => {
+    // `spawn` throws synchronously when the working directory is missing, instead of emitting `error` on the
+    // child. Without handling that, the throw skipped the completion path and surfaced as an uncaught
+    // exception with the raw `spawn cmd ENOENT` text rather than a failure the page could describe.
+    // The profile needs a registry spec, or the update is refused as unsupported before it starts.
+    const directory = await profileDirectory('^0.3.2')
+    const manager = new PluginReleaseManager({
+      profileDirectory: directory,
+      installedVersion: '0.3.2',
+      fetch: releaseFetch('0.3.3'),
+      readInstalledVersion: async () => '0.3.2',
+      updateProcess: {
+        platform: 'win32',
+        start: () => { throw Object.assign(new Error('spawn cmd ENOENT'), { code: 'ENOENT' }) },
+      },
+    })
+
+    const failure = await manager.update().catch((error: unknown) => error)
+    expect(failure).toBeInstanceOf(Error)
+    expect((failure as Error).message).toContain('plugin_update_failed')
+    expect((failure as Error).message).toContain('ENOENT')
+  })
+
   it('terminates the update tree on timeout and waits for process close before rejecting', async () => {
     const directory = await profileDirectory('^0.3.2')
     let completeProcess!: (result: { code: number | null; signal: NodeJS.Signals | null }) => void

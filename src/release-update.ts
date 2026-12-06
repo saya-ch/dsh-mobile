@@ -439,13 +439,24 @@ async function terminateProcessTree(child: ChildProcess, completion: Promise<Upd
 }
 
 function startUpdateProcess(request: UpdateProcessRequest): ManagedUpdateProcess {
-  const child = spawn(request.command, [...request.args], {
-    cwd: request.cwd,
-    detached: request.detached,
-    shell: request.shell,
-    windowsHide: true,
-    stdio: ['ignore', 'ignore', 'pipe'],
-  })
+  let child: ChildProcess
+  try {
+    child = spawn(request.command, [...request.args], {
+      cwd: request.cwd,
+      detached: request.detached,
+      shell: request.shell,
+      windowsHide: true,
+      stdio: ['ignore', 'ignore', 'pipe'],
+    })
+  } catch (error) {
+    // `spawn` throws synchronously for some failures — a missing working directory is the one seen in the
+    // field — instead of emitting `error` on the child. Without this the throw bypassed the `error` listener
+    // installed below and surfaced as an uncaught exception rather than a failed update.
+    return {
+      completion: Promise.reject(error instanceof Error ? error : new Error(String(error))),
+      terminateTree: async () => undefined,
+    }
+  }
   const completion = childCompletion(child)
   return {
     completion,
@@ -466,18 +477,26 @@ async function runPnpmUpdate(profileDirectory: string, version: string, runtime:
   if (parseSemver(version) === undefined) throw new Error('plugin_update_unavailable')
   const platform = runtime.platform ?? process.platform
   const packageSpec = `${PACKAGE_NAME}@${version}`
-  const managed = (runtime.start ?? startUpdateProcess)({
-    command: platform === 'win32'
-      ? (runtime.windowsCommandInterpreter ?? process.env.ComSpec ?? 'cmd.exe')
-      : 'pnpm',
-    args: platform === 'win32'
-      ? ['/d', '/s', '/c', 'pnpm.cmd', 'add', packageSpec]
-      : ['add', packageSpec],
-    cwd: profileDirectory,
-    detached: platform !== 'win32',
-    platform,
-    shell: false,
-  })
+  // A start implementation may throw rather than return a handle — `spawn` does that when the working
+  // directory is missing, and an injected one may too. Converting it here covers both, so the failure is
+  // reported as a failed update instead of escaping as an uncaught exception with raw spawn text.
+  let managed: ManagedUpdateProcess
+  try {
+    managed = (runtime.start ?? startUpdateProcess)({
+      command: platform === 'win32'
+        ? (runtime.windowsCommandInterpreter ?? process.env.ComSpec ?? 'cmd.exe')
+        : 'pnpm',
+      args: platform === 'win32'
+        ? ['/d', '/s', '/c', 'pnpm.cmd', 'add', packageSpec]
+        : ['add', packageSpec],
+      cwd: profileDirectory,
+      detached: platform !== 'win32',
+      platform,
+      shell: false,
+    })
+  } catch (error) {
+    throw updateFailure(error)
+  }
   let diagnostics = ''
   managed.stderr?.on('data', chunk => {
     if (diagnostics.length < 4096) diagnostics += Buffer.from(chunk).toString('utf8').slice(0, 4096 - diagnostics.length)
