@@ -1,8 +1,8 @@
 import { EventEmitter } from 'node:events'
 import type { ChildProcess } from 'node:child_process'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   configuredRemoteProvider,
@@ -121,6 +121,34 @@ describe('remote provider selection', () => {
     expect(await store.load()).toEqual({ version: 1, provider: 'tailscale' })
     await store.save({ version: 1, provider: 'cpolar' })
     expect(await new JsonRemoteProviderStore(file, 'tailscale').load()).toEqual({ version: 1, provider: 'cpolar' })
+  })
+
+  it('quarantines a damaged provider file instead of stopping the plugin', async () => {
+    // This store had the same shape the device and control stores were just fixed for: reading and parsing
+    // in one catch, so a damaged file stopped the whole plugin from activating. It only records which
+    // remote channel was chosen, so falling back to the configured default keeps the plugin running.
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-mobile-remote-corrupt-'))
+    temporaryDirectories.push(directory)
+    const file = join(directory, 'state', 'provider.json')
+    await new JsonRemoteProviderStore(file, 'tailscale').save({ version: 1, provider: 'frp' })
+
+    await writeFile(file, Buffer.alloc(48, 0))
+    const warnings: Array<{ code?: string; message: string }> = []
+    const capture = (warning: Error & { code?: string }): void => { warnings.push(warning) }
+    process.on('warning', capture)
+    let loaded
+    try {
+      loaded = await new JsonRemoteProviderStore(file, 'tailscale').load()
+      await new Promise(resolve => { setImmediate(resolve) })
+    } finally {
+      process.off('warning', capture)
+    }
+
+    expect(loaded).toEqual({ version: 1, provider: 'tailscale' })
+    expect(warnings.some(warning => warning.code === 'DSH_MOBILE_REMOTE_PROVIDER_STATE_CORRUPT')).toBe(true)
+    expect(await readdir(dirname(file))).toEqual(
+      expect.arrayContaining([expect.stringMatching(/^provider\.json\.corrupt-/u)]),
+    )
   })
 
   it('serializes enable and selection so the previous provider cannot finish late', async () => {

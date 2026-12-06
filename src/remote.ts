@@ -6,6 +6,8 @@ import { basename, dirname, join } from 'node:path'
 import type { MobileAccessGateway } from './gateway.js'
 import type { MobileAccessControlState } from './control.js'
 import { restrictPrivateFile } from './private-file.js'
+import { writePrivateStateDurably } from './durable-state.js'
+import type { StoreReporter } from './storage.js'
 
 /** Remote transports supported by the desktop plugin and Android client. */
 export type RemoteProvider = 'tailscale' | 'cpolar' | 'cloudflared' | 'frp' | 'origin' | 'iroh'
@@ -253,7 +255,11 @@ export function parseRemoteProviderState(value: unknown): RemoteProviderState {
 
 /** Atomic selection store whose absent-file state uses the configured default. */
 export class JsonRemoteProviderStore {
-  constructor(private readonly file: string, private readonly defaultProvider: RemoteProvider) {}
+  constructor(
+    private readonly file: string,
+    private readonly defaultProvider: RemoteProvider,
+    private readonly reporter?: StoreReporter,
+  ) {}
 
   async load(): Promise<RemoteProviderState> {
     let stat
@@ -269,9 +275,34 @@ export class JsonRemoteProviderStore {
       throw new Error('remote provider state must be a regular file no larger than 4 KiB')
     }
     await restrictPrivateFile(this.file)
+    // Reading is separated from parsing for the same reason as the other stores: a read error can be an
+    // antivirus scan or a backup agent holding the file, and quarantining on that would discard a healthy
+    // preference.
+    let raw: string
+    try {
+      raw = await readFile(this.file, 'utf8')
+    } catch (error) {
+      throw new Error('remote provider state could not be read', { cause: error })
+    }
     let parsed: unknown
-    try { parsed = parseJsonText(await readFile(this.file, 'utf8')) as unknown } catch (error) {
-      throw new Error('remote provider state is not valid JSON', { cause: error })
+    try {
+      parsed = parseJsonText(raw) as unknown
+    } catch (error) {
+      // This file only records which remote channel was chosen, so falling back to the configured default
+      // keeps the plugin running with the channel the installation expects, and grants nothing by itself.
+      const quarantined = `${this.file}.corrupt-${randomBytes(6).toString('hex')}`
+      try {
+        await rename(this.file, quarantined)
+        await restrictPrivateFile(quarantined)
+      } catch (quarantineError) {
+        throw new Error('remote provider state is not valid JSON and could not be quarantined', {
+          cause: new AggregateError([error, quarantineError], 'remote provider state quarantine failed'),
+        })
+      }
+      const detail = `remote provider state was not valid JSON and has been moved to ${quarantined}; using the configured default`
+      process.emitWarning(detail, { code: 'DSH_MOBILE_REMOTE_PROVIDER_STATE_CORRUPT' })
+      this.reporter?.warn('%s', detail)
+      return Object.freeze({ version: 1, provider: this.defaultProvider })
     }
     return parseRemoteProviderState(parsed)
   }
@@ -288,15 +319,8 @@ export class JsonRemoteProviderStore {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
-    const temporary = join(directory, `.${basename(this.file)}.${randomBytes(12).toString('hex')}.tmp`)
-    try {
-      await writeFile(temporary, `${JSON.stringify(validated)}\n`, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
-      await rename(temporary, this.file)
-      await restrictPrivateFile(this.file)
-    } catch (error) {
-      await rm(temporary, { force: true })
-      throw error
-    }
+    // Flushed before the rename publishes it, so an unclean shutdown cannot leave a zero-filled file.
+    await writePrivateStateDurably(this.file, `${JSON.stringify(validated)}\n`, restrictPrivateFile)
   }
 }
 

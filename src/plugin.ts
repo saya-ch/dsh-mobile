@@ -909,6 +909,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
   const remoteProviderStore = new JsonRemoteProviderStore(
     join(remoteDirectory, 'provider.json'),
     configuredRemoteProvider(process.env),
+    logger,
   )
   const initialRemoteProvider = (await remoteProviderStore.load()).provider
   const cpolarComponent = new CpolarComponentManager({ stateDirectory })

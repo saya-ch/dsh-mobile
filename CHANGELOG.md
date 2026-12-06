@@ -7,18 +7,32 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 ### Plugin
 
 - **A damaged state file no longer stops the plugin from starting.** Every route, every channel and the
-  settings panel start from the device store, and the endpoint that could reset it is served by the
-  gateway whose startup reads that store — so a `devices.json` that was not valid JSON made the whole
-  plugin fail to activate, and left no way to recover from inside it. A zero-filled file is what an
-  unclean shutdown can leave behind: the filesystem restores the rename but not the data, which the
-  atomic write does not prevent because nothing is flushed to disk. Rather than refusing to start, a
-  damaged device state is now moved aside as `devices.json.corrupt-<time>`, kept for inspection, and the
-  store starts with no devices paired. That is fail-closed, not fail-open: the file holds token digests,
-  so an empty list matches no token and grants no access, and pairing again needs a fresh window opened
-  from the desktop. The same reasoning applies to the control file that decides whether the mobile
-  runtime starts at all, which is quarantined the same way and falls back to its configured default.
-  Both report a warning rather than clearing the state silently, and if the damaged file cannot be moved
-  aside the plugin still refuses to start rather than run on a state nobody can explain.
+  settings panel start from the device store, and the endpoint that could reset it is served by the gateway
+  whose startup reads that store — so a `devices.json` that was not valid JSON made the whole plugin fail to
+  activate, and left no way to recover from inside it. Rather than refusing to start, a device state that
+  reads but does not parse is now moved aside as `devices.json.corrupt-<random>` and kept for inspection,
+  and the store starts with no devices paired. That is fail-closed, not fail-open: the file holds token
+  digests, so an empty list matches no token and grants no access, and pairing again needs a fresh window
+  opened from the desktop.
+
+  Only a file that was read and then failed to parse is quarantined. A file that could not be read at all —
+  an antivirus scan or a backup agent holding it for a moment — is reported as a read failure and left in
+  place, because treating that as corruption would move a healthy state file aside and lose every pairing in
+  it. The control file that decides whether the mobile runtime starts at all is quarantined the same way and
+  falls back to **off**, not to the configured default: a file that existed once means the person made a
+  decision, and a damaged file must not overturn it in either direction.
+
+  Both cases now report through the plugin log as well as a Node warning, so the person can see why their
+  phones have to pair again; the warning alone never reached `dsh-mobile.log`. If a damaged file cannot be
+  moved aside the plugin still refuses to start rather than run on a state nobody can explain.
+
+- **A state file is flushed to disk before the rename publishes it.** The stores write a temporary file and
+  rename it, which makes the replacement atomic — a reader never sees a half-written file — but not durable.
+  Without a flush the rename can reach the disk while the data is still cached, and an unclean shutdown then
+  restores the rename over zero-filled clusters, which is how a `devices.json` of NUL bytes happened in the
+  first place. Each save now flushes the temporary file and then the directory. This cannot be observed by a
+  test on a filesystem that is not crashing, so it rests on that reasoning rather than on coverage.
+
 
 ## 0.9.11 - 2026-12-06
 
