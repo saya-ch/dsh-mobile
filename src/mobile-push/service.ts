@@ -13,10 +13,28 @@ declare module '@deepseek-ai/cordis' {
 /**
  * Small Cordis service exposed to trusted Host plugins. The provider owns the
  * runtime lifetime and all recipient, category, session, and expiry checks.
+ *
+ * The sink is replaceable because a Cordis `_reload` re-runs the plugin body on the *same* fiber without
+ * disposing the services that body provided. A body that registered a new service on every run would throw
+ * `service "mobilePush" has been registered`, which is why an in-place plugin update used to need a DSH
+ * restart. Instead the first run registers, and each later run points the existing service at the sink it
+ * just built — so the service calls the gateway the current run owns, not one a previous run dropped.
  */
 export class MobilePushService extends Service {
-  constructor(ctx: Context, private readonly send: SendCustomPush) {
+  private sink: SendCustomPush | undefined
+
+  constructor(ctx: Context) {
     super(ctx, 'mobilePush')
+  }
+
+  /**
+   * Point the service at the sink owned by the current plugin run.
+   *
+   * Called on every activation, including the re-run after a reload. The last caller wins, which is the run
+   * that owns the gateway currently in use.
+   */
+  useSink(send: SendCustomPush): void {
+    this.sink = send
   }
 
   /**
@@ -25,6 +43,9 @@ export class MobilePushService extends Service {
    * @returns The number of newly queued recipient deliveries and the applied expiry.
    */
   async notify(input: PushCustomNotification): Promise<PushCustomNotificationResult> {
-    return await this.send(input)
+    // Resolved per call rather than captured at construction, so a reload's replacement takes effect.
+    const send = this.sink
+    if (send === undefined) throw new Error('push_unavailable')
+    return await send(input)
   }
 }

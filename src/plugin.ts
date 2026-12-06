@@ -98,7 +98,7 @@ import { PushRegistry } from './mobile-push/registry.js'
 import { PushDelivery } from './mobile-push/delivery.js'
 import { createVapidKeys, PushSender } from './mobile-push/sender.js'
 import { PushGatewayCoordinator, type PushGatewayOriginBinding, type PushGatewayService } from './mobile-push/gateway.js'
-import { MobilePushService } from './mobile-push/service.js'
+import { MobilePushService, type SendCustomPush } from './mobile-push/service.js'
 import type { ContextLike, PushConfig } from './mobile-push/contracts.js'
 import { loadOrCreateInstallationId } from './installation-id.js'
 import { withInstallationIdentity } from './gateway-identity.js'
@@ -653,7 +653,13 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
   /** Rebind overrides the managed setup at runtime; the file on disk is the source of truth on restart. */
   let managedSetupOverride: ManagedSetup | undefined
   let lanRebindRecoveryRequired = false
-  const mobileAccess: MobileAccessService = createMobileAccessService(ctx)
+  // Reuse the registration across a Cordis `_reload`, which re-runs this body on the same fiber without
+  // disposing what it provided. Registering unconditionally threw
+  // `service "mobileAccess" has been registered at <dsh-mobile>` and left the update needing a DSH restart.
+  // Reusing it also keeps the extension registry: an extension a person installed should survive a
+  // configuration change, and `startLocal` re-points the watcher at this run's context.
+  const existingAccess = ctx.reflect.get('mobileAccess') as MobileAccessService | undefined
+  const mobileAccess: MobileAccessService = existingAccess ?? createMobileAccessService(ctx)
   const activeUpstreamOrigin = resolveWebServerUpstreamOrigin(ctx.webServer)
   const baseTemplate = loopbackTemplate(loaded, activeUpstreamOrigin,
     typeof (ctx.webServer as { getOrigin?: unknown }).getOrigin === 'function')
@@ -754,7 +760,15 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     if (service === undefined) throw new Error('push_unavailable')
     return service
   }
-  new MobilePushService(ctx, async input => (await requiredPushGatewayService()).notifyCustom(input))
+  // Register once, then retarget on every re-run. A Cordis `_reload` re-runs this body on the same fiber
+  // without disposing what it provided, so registering unconditionally throws
+  // `service "mobilePush" has been registered` and the update needs a DSH restart. Retargeting instead
+  // keeps the single registration pointing at the gateway this run owns.
+  const publishPushSink: SendCustomPush = async input =>
+    (await requiredPushGatewayService()).notifyCustom(input)
+  const existingPushService = ctx.reflect.get('mobilePush') as MobilePushService | undefined
+  if (existingPushService === undefined) new MobilePushService(ctx).useSink(publishPushSink)
+  else existingPushService.useSink(publishPushSink)
   const queueDeviceInvalidations = (scopeId: string, deviceIds: readonly string[]): void => {
     let queued = pendingDeviceInvalidations.get(scopeId)
     if (queued === undefined) pendingDeviceInvalidations.set(scopeId, queued = new Set())
