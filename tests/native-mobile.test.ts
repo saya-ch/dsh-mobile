@@ -141,7 +141,7 @@ describe('native mobile presentation', () => {
     // views than fit on one line, and the clipped line cannot be scrolled to (#507).
     expect(NATIVE_MOBILE_STYLES).toContain('min-height:28px !important; margin-top:0 !important')
     expect(NATIVE_MOBILE_STYLES).not.toContain('min-height:28px !important; height:28px !important')
-    expect(NATIVE_MOBILE_STYLES).toContain('[class*="_tab"] { padding-bottom:5px !important; }')
+    expect(NATIVE_MOBILE_STYLES).toContain('[class*="_viewTabs"] > [role="tab"] { padding-bottom:5px !important; }')
     // A definite row width, not max-content: upstream budgets visible views from
     // row.clientWidth, so a max-content row held its own budget at one view (#497).
     expect(NATIVE_MOBILE_STYLES).toContain('width:100% !important; min-height:28px !important')

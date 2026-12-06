@@ -147,23 +147,96 @@ export const NATIVE_MOBILE_STYLES = `
   [data-dsh-mobile-session-header] [class*="_headerActions"] { flex:none; min-width:max-content; }
   [data-dsh-mobile-session-header] [class*="_headerUtilities"] { gap:2px !important; }
   /* Session tabs only: a stock page header reuses these class names, and matching
-     them there shrank the plugin manager's own tab strip (issue #495).
-     The row keeps a definite width. Upstream derives the visible-view budget
-     from row.clientWidth (ConversationSession.tsx:127,
-     Math.floor((row.clientWidth - 48) / 120)), so a max-content row feeds its
-     own width back into the budget and freezes at one view (#497): a headless
-     measurement of these sheets converges to row 80px / budget 1, where
-     upstream's own width:100% row budgets 2. A definite row of 294-364px at
-     360-430px holds every strip the budget asks for there (two tabs, Chinese
-     or German) without wrapping into the 28px strip or clipping a label. */
+     them there shrank the plugin manager's own tab strip (#495). Keep the row
+     definite-width: ConversationSession.tsx slices views from
+     Math.floor((row.clientWidth - 48) / 120); max-content feeds that estimate
+     back into itself and freezes at one view (#497). The mobile zoom rule below
+     increases only the measured coordinate width, retaining its visual box. */
   [data-dsh-mobile-session-header] [class*="_tabs"] { box-sizing:border-box !important; width:100% !important; min-height:28px !important; margin-top:0 !important; padding-left:6px !important; padding-right:6px !important; overflow-x:auto; scrollbar-width:none; }
   /* Keep the tabs on one line and reachable: upstream lets the list wrap and then the
      header clips the extra line, while a horizontally scrollable list keeps every
      tab reachable. */
   [data-dsh-mobile-session-header] [class*="_viewTabs"] { flex-wrap:nowrap !important; overflow-x:auto !important; scrollbar-width:none; }
   [data-dsh-mobile-session-header] [class*="_viewTabs"]::-webkit-scrollbar { display:none; }
-  [data-dsh-mobile-session-header] [class*="_tab"] { padding-bottom:5px !important; }
+  [data-dsh-mobile-session-header] [class*="_viewTabs"] > [role="tab"] { padding-bottom:5px !important; }
   [data-dsh-mobile-session-header] [class*="_tabs"]::-webkit-scrollbar { display:none; }
+  /* Retain the native mobile row height and let More follow the intrinsic-width tab list. */
+  @media (max-width: 768px) {
+    @supports (zoom: 0.55) and selector(:has(> [data-conversation-tabs])) {
+      [data-dsh-mobile-session-header] [class*="_tabs"]:has(> [data-conversation-tabs]) {
+        --dsh-mobile-session-tab-unit: 1.81818;
+        --dsh-mobile-session-tab-content-offset: calc(-6px * var(--dsh-mobile-session-tab-unit));
+        zoom: 0.55;
+        align-items: center !important;
+        justify-content: flex-start !important;
+        flex-wrap: nowrap !important;
+        min-height: calc(28px * var(--dsh-mobile-session-tab-unit)) !important;
+        padding: 0 calc(6px * var(--dsh-mobile-session-tab-unit)) !important;
+        column-gap: calc(6px * var(--dsh-mobile-session-tab-unit)) !important;
+      }
+      [data-dsh-mobile-session-header] [data-conversation-tabs] {
+        flex: 0 1 auto !important;
+        width: max-content !important;
+        min-width: 0 !important;
+        min-height: calc(28px * var(--dsh-mobile-session-tab-unit)) !important;
+        gap: calc(10px * var(--dsh-mobile-session-tab-unit)) !important;
+        overflow: visible !important;
+      }
+      [data-dsh-mobile-session-header] [data-conversation-tabs] > [role="tab"] {
+        --dsh-tab-hit-inline: calc(5px * var(--dsh-mobile-session-tab-unit));
+        box-sizing: border-box !important;
+        flex: 0 0 auto !important;
+        min-width: calc(44px * var(--dsh-mobile-session-tab-unit)) !important;
+        max-width: calc(52px * var(--dsh-mobile-session-tab-unit)) !important;
+        min-height: calc(28px * var(--dsh-mobile-session-tab-unit)) !important;
+        margin: 0 !important;
+        padding: 0 var(--dsh-tab-hit-inline) !important;
+        font-size: calc(13px * var(--dsh-mobile-session-tab-unit)) !important;
+        line-height: calc(16px * var(--dsh-mobile-session-tab-unit)) !important;
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        white-space: nowrap !important;
+      }
+      [data-dsh-mobile-session-header] [data-conversation-tabs] > [role="tab"]::after {
+        /* Preserve the host indicator geometry under the row's zoom. */
+        height: calc(2px * var(--dsh-mobile-session-tab-unit)) !important;
+        border-radius: calc(2px * var(--dsh-mobile-session-tab-unit)) !important;
+        bottom: calc(-1px * var(--dsh-mobile-session-tab-unit)) !important;
+      }
+      [data-dsh-mobile-session-header] [data-conversation-tabs] > [role="tab"] [class*="_tabLabel"] {
+        max-width: calc(42px * var(--dsh-mobile-session-tab-unit)) !important;
+        /* Match the original mobile text at the top of the strip. */
+        padding-bottom: 0 !important;
+        position: relative;
+        inset-block-start: var(--dsh-mobile-session-tab-content-offset);
+      }
+      [data-dsh-mobile-session-header] [data-conversation-tabs] + [class*="_viewsMoreAnchor"] {
+        display: flex !important;
+        align-items: center !important;
+        flex: none !important;
+        margin-inline-start: 0 !important;
+      }
+      [data-dsh-mobile-session-header] [data-conversation-tabs] + [class*="_viewsMoreAnchor"] button[aria-haspopup="menu"] {
+        box-sizing: border-box !important;
+        display: inline-flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        width: calc(28px * var(--dsh-mobile-session-tab-unit)) !important;
+        height: calc(28px * var(--dsh-mobile-session-tab-unit)) !important;
+        min-width: 0 !important;
+        min-height: 0 !important;
+        margin: 0 !important;
+        padding: 0 !important;
+      }
+      [data-dsh-mobile-session-header] [data-conversation-tabs] + [class*="_viewsMoreAnchor"] button[aria-haspopup="menu"] > svg {
+        width: calc(13px * var(--dsh-mobile-session-tab-unit)) !important;
+        height: calc(13px * var(--dsh-mobile-session-tab-unit)) !important;
+        position: relative;
+        inset-block-start: var(--dsh-mobile-session-tab-content-offset);
+      }
+    }
+  }
   [data-dsh-mobile-sidebar] { position:fixed !important; z-index:240 !important; inset:0 auto 0 0 !important; width:0 !important; overflow:visible !important; }
   /* The width is not transitioned: animating it reflows the entire sidebar
      subtree — a virtualized session list plus workspace rows — on every frame,
