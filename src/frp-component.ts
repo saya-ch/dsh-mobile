@@ -217,10 +217,8 @@ async function defaultExtractArtifact(archive: string, destination: string, exec
     // A nonzero exit means tar ran and rejected the archive, which is the case worth classifying: either the
     // file is being held back (Windows Defender flags the official FRP release as PUA:Win32/FRProxy and
     // refuses reads, surfacing here as a bare `Failed to open`) or its content is not a readable archive. A
-    // spawn failure such as a missing tar is neither, so it is rethrown unchanged.
-    // A nonzero exit means tar ran and rejected the archive; anything else is a spawn failure such as a
-    // missing tar, which is not an archive problem. `execFile` types `code` as a string but a nonzero exit
-    // carries the number, so both spellings are accepted.
+    // spawn failure such as a missing tar is neither, so it is rethrown unchanged. `execFile` types `code` as a
+    // string but a nonzero exit carries the number, so both spellings are accepted.
     const exitCode = (error as NodeJS.ErrnoException).code
     if (String(exitCode) !== '1') throw error
     if (await archiveIsRefused(archive)) throw new Error('frp_archive_blocked', { cause: error })

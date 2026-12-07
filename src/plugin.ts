@@ -1398,7 +1398,12 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     // while the fiber is between states, and this runs as a route callback rather than during activation.
     // `reflect.get` returns undefined in that case instead, and the diagnostics still describe everything
     // else that can be measured.
-    const connection = ctx.reflect.get('connection') as BrowserAuthenticatedConnection | undefined
+    // `ctx.reflect` is present on a real Cordis context, but the gateway's read falls back to the property when
+    // it is not, so the two reads stay symmetrical: a host that passes a partial context must not have the
+    // diagnostics route fail where the cookie path would not.
+    const connection = ctx.reflect === undefined
+      ? (ctx as Context & { readonly connection?: BrowserAuthenticatedConnection }).connection
+      : ctx.reflect.get('connection') as BrowserAuthenticatedConnection | undefined
     const admission = connection?.admit?.(request)
     if (admission !== undefined && 'rejection' in admission) throw new HttpError(admission.rejection, 'authentication_failed')
     const indexCollector: DiagnosticIndexCollector = ctx.webServer

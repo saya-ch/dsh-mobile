@@ -696,6 +696,25 @@ describe('upstream browser authentication', () => {
     expect(upstreamAuthenticatedUrl(withLegacy(() => 'invalid URL'), upstreamOrigin)).toBeUndefined()
   })
 
+  it('does not swallow a reflection layer that throws', () => {
+    // `reflect.get` returning `undefined` means "the service is not visible"; a *throw* means the lookup
+    // itself failed. Treating the second as the first would report no upstream URL, and the gateway would then
+    // proxy without a cookie — a silent downgrade to unauthenticated access.
+    const ctx = {
+      reflect: { get: () => { throw new Error('reflection unavailable') } },
+    } as unknown as Context
+    expect(() => upstreamAuthenticatedUrl(ctx, upstreamOrigin)).toThrow('reflection unavailable')
+  })
+
+  it('finds the connection service through the plain property when there is no reflection layer', () => {
+    // A host that passes a partial context has no `reflect`; the cookie path must still find the service rather
+    // than concluding there is no browser authentication.
+    const ctx = {
+      connection: { authenticatedUrl: (baseUrl: string) => `${baseUrl}/?token=launch-token` },
+    } as unknown as Context
+    expect(upstreamAuthenticatedUrl(ctx, upstreamOrigin)).toBe('http://127.0.0.1:3080/?token=launch-token')
+  })
+
   it('does not swallow a failing connection service', () => {
     // Only parsing the returned URL is guarded. A broken connection service must
     // keep failing plugin activation instead of silently proxying unauthenticated.
