@@ -200,6 +200,25 @@ Two mistakes worth not repeating:
    a port nothing is listening on and read the failure as a product defect. `systemd-run --unit=...` gives a unit
    whose `is-active` means what it says. The same suspicion applies to `setsid` without a recorded pid.
 
+## The attach tier, measured
+
+`attach` + `self-signed` was verified on a real host with its own frps instance (public proxy binding, a control
+port separate from the deploy tier's, `allowPorts` narrowed to the one public port), a local TLS listener standing
+in for the gateway's 3443, and the generated frpc. A client connecting to the public TCP port received the local
+self-signed certificate (`CN=local-gateway-verify`), not the public one — which is the whole contract of the tier:
+frps forwards bytes and the machine's own ingress terminates TLS.
+
+Two things to carry forward:
+
+- **The tier needs a different frps than the deploy tier.** The deploy tier binds proxies to `127.0.0.1` behind
+  Caddy on 443; attach needs a publicly bound proxy port. One frps cannot serve both without weakening the deploy
+  tier, so verify attach with its own instance rather than editing the running one.
+- **`createFrpAttachFrpcToml` returns a preview with the token masked as `***`.** The real file is written
+  separately by the plugin. Using the preview as the artifact fails with
+  `token in login doesn't match token from configuration` from frps — which reads as a credential or server fault
+  and is neither. The same caution applies to any preview helper: check whether it redacts before shipping its
+  output anywhere.
+
 ## Native components ship from their own repositories
 
 The iroh host binary is not built from this repository. `native/iroh-host` and `native/iroh-core` here are a copy; the published `dsh-mobile-iroh` package is built from the separate `saya-ch/dsh-mobile-iroh` repository, whose `host/` and `tether-core/` sources are the ones compiled into the binaries the plugin downloads. An edit to `native/iroh-host` therefore changes nothing a user receives until it is also carried into that repository and a new component version is published and re-pinned.
