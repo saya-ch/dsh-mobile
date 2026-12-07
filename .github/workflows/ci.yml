@@ -33,12 +33,13 @@ jobs:
       - run: node mobile/scripts/check-dsh-compatibility.mjs dsh
 
   mobile-client-boot:
-    name: DSH Mobile browser boot (${{ matrix.dsh }})
+    name: DSH Mobile browser boot (${{ matrix.dsh }}, shard ${{ matrix.shard }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         dsh: [0.1.7-alpha.2, 0.1.7-rc.1, 0.1.7-rc.2, 0.2.0-rc.1, 0.2.0-rc.2, 0.2.1-alpha.2, 0.2.1-alpha.3, 0.2.1-rc.2, 0.2.1-rc.3, 0.2.1-rc.5, 0.2.2-rc.1, 0.2.2-rc.2, 0.2.2-rc.3, 0.2.3-alpha.2]
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
@@ -47,10 +48,12 @@ jobs:
           cache: npm
       - name: Install pnpm for the live DSH plugin manager
         run: npm install --global pnpm@10.10.0
+        if: matrix.shard == 1
       - run: npm ci
       - run: npm run build
       - name: Install DSH and pack the Mobile bundle
         run: |
+        if: matrix.shard == 2
           mkdir -p "$RUNNER_TEMP/plugin-package"
           npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/plugin-package"
           mobile_version=$(node -p "require('./package.json').version")
@@ -59,15 +62,15 @@ jobs:
           echo "DSH_BOOT_SMOKE_MOBILE_TARBALL=$RUNNER_TEMP/plugin-package/dsh-mobile-$mobile_version.tgz" >> "$GITHUB_ENV"
       - run: npx playwright install --with-deps chromium --only-shell
       - name: Verify passive public Web Push lifecycle contracts
-        if: matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.5' || matrix.dsh == '0.2.2-rc.1' || matrix.dsh == '0.2.2-rc.2'
+        if: matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.5' || matrix.dsh == '0.2.2-rc.1' || matrix.dsh == '0.2.2-rc.2' && matrix.shard == 1
         run: npm run smoke:push-contract
       - name: Verify compressed mux, attachments and the preview read on the current rc
-        if: matrix.dsh == '0.2.2-rc.2' || matrix.dsh == '0.2.2-rc.3'
+        if: matrix.dsh == '0.2.2-rc.2' || matrix.dsh == '0.2.2-rc.3' && matrix.shard == 2
         run: |
           npm run smoke:attachments
           npm run smoke:dsh-boot -- --compressed-websocket --diagnostics --file-preview
       - name: Verify current upstream settings, module recovery, picker, attachments and compressed mux
-        if: matrix.dsh == '0.2.1-rc.5' || matrix.dsh == '0.2.2-rc.1'
+        if: matrix.dsh == '0.2.1-rc.5' || matrix.dsh == '0.2.2-rc.1' && matrix.shard == 1
         run: |
           npm run smoke:mobile-settings
           npm run smoke:module-settings
@@ -76,10 +79,10 @@ jobs:
           npm run smoke:mobile-sidebar
           npm run smoke:dsh-boot -- --compressed-websocket --diagnostics
       - name: Verify packed Declarative Web Push UI and authenticated navigation
-        if: matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.2-rc.2'
+        if: matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.2-rc.2' && matrix.shard == 2
         run: npm run smoke:web-push
       - name: Reject a tap reference owned by another paired device
-        if: matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.2-rc.2'
+        if: matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.2-rc.2' && matrix.shard == 1
         shell: bash
         run: |
           if npm run smoke:web-push -- --negative-control-owner > "$RUNNER_TEMP/web-push-ownership-negative.log" 2>&1; then
@@ -88,21 +91,22 @@ jobs:
           fi
           node scripts/negative-control.mjs "$RUNNER_TEMP/web-push-ownership-negative.log" "Push ownership negative control detected"
       - name: Verify same-origin Blob media without widening external CSP sources
-        if: matrix.dsh == '0.2.1-rc.3'
+        if: matrix.dsh == '0.2.1-rc.3' && matrix.shard == 2
         run: npm run smoke:blob-media
       - name: Verify live installation through the DSH plugin manager
         run: npm run smoke:plugin-installation
+        if: matrix.shard == 1
       - name: Verify registry installation with isolated pnpm
-        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-alpha.2' || matrix.dsh == '0.2.1-alpha.3' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3'
+        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-alpha.2' || matrix.dsh == '0.2.1-alpha.3' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3' && matrix.shard == 2
         env:
           DSH_BOOT_SMOKE_INSTALL_SOURCE: registry
           DSH_BOOT_SMOKE_NODE_LINKER: isolated
         run: npm run smoke:plugin-installation
       - name: Verify complete cpolar guide config and reject partial replacement
-        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-alpha.2' || matrix.dsh == '0.2.1-alpha.3' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3'
+        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-alpha.2' || matrix.dsh == '0.2.1-alpha.3' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3' && matrix.shard == 1
         run: npm run smoke:cpolar-config
       - name: Verify upgrading the published 0.6.2 bundle
-        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-alpha.2' || matrix.dsh == '0.2.1-alpha.3' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3'
+        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-alpha.2' || matrix.dsh == '0.2.1-alpha.3' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3' && matrix.shard == 2
         shell: bash
         run: |
           previous_dir="$(mktemp -d "$RUNNER_TEMP/mobile-previous.XXXXXX")"
@@ -112,21 +116,21 @@ jobs:
         if: contains(fromJSON('["0.1.7-rc.2","0.2.0-rc.1","0.2.1-rc.5","0.2.2-rc.3","0.2.3-alpha.2"]'), matrix.dsh)
       - name: Verify tapping a preview path copies it on touch
         run: npm run smoke:path-copy
-        if: contains(fromJSON('["0.1.7-rc.2","0.2.0-rc.1","0.2.1-rc.5","0.2.2-rc.3","0.2.3-alpha.2"]'), matrix.dsh)
+        if: contains(fromJSON('["0.1.7-rc.2","0.2.0-rc.1","0.2.1-rc.5","0.2.2-rc.3","0.2.3-alpha.2"]'), matrix.dsh) && matrix.shard == 1
       - name: Verify mobile root geometry against broad skin overrides
         run: npm run smoke:layout-ownership
-        if: contains(fromJSON('["0.1.7-rc.2","0.2.0-rc.1","0.2.1-rc.5","0.2.2-rc.3","0.2.3-alpha.2"]'), matrix.dsh)
+        if: contains(fromJSON('["0.1.7-rc.2","0.2.0-rc.1","0.2.1-rc.5","0.2.2-rc.3","0.2.3-alpha.2"]'), matrix.dsh) && matrix.shard == 2
       - name: Verify a body-portal plugin menu stays clickable under the drawer
         run: npm run smoke:plugin-portal-layers
-        if: contains(fromJSON('["0.1.7-rc.2","0.2.0-rc.1","0.2.1-rc.5","0.2.2-rc.3","0.2.3-alpha.2"]'), matrix.dsh)
+        if: contains(fromJSON('["0.1.7-rc.2","0.2.0-rc.1","0.2.1-rc.5","0.2.2-rc.3","0.2.3-alpha.2"]'), matrix.dsh) && matrix.shard == 1
       - name: Verify the drawer, details panel and return bar stay opaque under skin tokens
         run: npm run smoke:opaque-chrome
-        if: contains(fromJSON('["0.1.7-rc.2","0.2.0-rc.1","0.2.1-rc.5","0.2.2-rc.3","0.2.3-alpha.2"]'), matrix.dsh)
+        if: contains(fromJSON('["0.1.7-rc.2","0.2.0-rc.1","0.2.1-rc.5","0.2.2-rc.3","0.2.3-alpha.2"]'), matrix.dsh) && matrix.shard == 2
       - name: Verify a fullscreen right panel owns the viewport
         run: npm run smoke:rightbar-fullscreen
-        if: contains(fromJSON('["0.1.7-rc.2","0.2.0-rc.1","0.2.1-rc.5","0.2.2-rc.3","0.2.3-alpha.2"]'), matrix.dsh)
+        if: contains(fromJSON('["0.1.7-rc.2","0.2.0-rc.1","0.2.1-rc.5","0.2.2-rc.3","0.2.3-alpha.2"]'), matrix.dsh) && matrix.shard == 1
       - name: Detect a populated trace collapsed by a foreign root-layout rule
-        if: matrix.dsh == '0.2.1-alpha.2' || matrix.dsh == '0.2.1-alpha.3' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3'
+        if: matrix.dsh == '0.2.1-alpha.2' || matrix.dsh == '0.2.1-alpha.3' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3' && matrix.shard == 2
         shell: bash
         run: |
           if npm run smoke:layout-ownership -- --negative-control-ownership > "$RUNNER_TEMP/layout-ownership-negative.log" 2>&1; then
@@ -140,43 +144,43 @@ jobs:
         if: contains(fromJSON('["0.1.7-rc.2","0.2.0-rc.1","0.2.1-rc.5","0.2.2-rc.3","0.2.3-alpha.2"]'), matrix.dsh)
       - name: Verify reading-mode composer collapse across both built bundles
         run: npm run smoke:composer-reading-mode
-        if: contains(fromJSON('["0.1.7-rc.2","0.2.0-rc.1","0.2.1-rc.5","0.2.2-rc.3","0.2.3-alpha.2"]'), matrix.dsh)
+        if: contains(fromJSON('["0.1.7-rc.2","0.2.0-rc.1","0.2.1-rc.5","0.2.2-rc.3","0.2.3-alpha.2"]'), matrix.dsh) && matrix.shard == 1
       - name: Verify Gallery selection, menu order and stale-result cleanup
-        if: matrix.dsh == '0.2.1-rc.3'
+        if: matrix.dsh == '0.2.1-rc.3' && matrix.shard == 2
         run: npm run smoke:gallery
       - name: Verify limited plain-text draft transfer through public DSH input APIs
-        if: matrix.dsh == '0.2.1-rc.3'
+        if: matrix.dsh == '0.2.1-rc.3' && matrix.shard == 1
         run: npm run smoke:draft-transfer
       - run: npm run smoke:composer-overflow
         if: contains(fromJSON('["0.1.7-rc.2","0.2.0-rc.1","0.2.1-rc.5","0.2.2-rc.3","0.2.3-alpha.2"]'), matrix.dsh)
       - name: Verify the real stock composer with optional plugin controls
-        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-alpha.2' || matrix.dsh == '0.2.1-alpha.3' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3'
+        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-alpha.2' || matrix.dsh == '0.2.1-alpha.3' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3' && matrix.shard == 2
         run: npm run smoke:composer-toolbar
       - name: Verify dedicated statistics visibility and preference
-        if: matrix.dsh == '0.2.3-alpha.2' || matrix.dsh == '0.2.1-rc.3'
+        if: matrix.dsh == '0.2.3-alpha.2' || matrix.dsh == '0.2.1-rc.3' && matrix.shard == 1
         env:
           DSH_STATS_SMOKE_REQUIRE_PINNED_TOOLTIP: ${{ matrix.dsh == '0.2.3-alpha.2' }}
         run: npm run smoke:stats-disclosure
       - name: Verify sidebar rows and short drawers with additive slots
-        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-alpha.2' || matrix.dsh == '0.2.1-alpha.3' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3'
+        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-alpha.2' || matrix.dsh == '0.2.1-alpha.3' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3' && matrix.shard == 2
         run: npm run smoke:mobile-sidebar
       - name: Verify paired customization ownership and retained-page recovery
-        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-alpha.2' || matrix.dsh == '0.2.1-alpha.3' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3'
+        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-alpha.2' || matrix.dsh == '0.2.1-alpha.3' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3' && matrix.shard == 1
         run: npm run smoke:custom-assets
       - name: Verify authentication and customization across a real Host restart
-        if: matrix.dsh == '0.2.1-rc.3'
+        if: matrix.dsh == '0.2.1-rc.3' && matrix.shard == 2
         run: npm run smoke:session-restart
       - name: Verify packed Worker execution and explicit recovery
-        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-alpha.2' || matrix.dsh == '0.2.1-alpha.3' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3'
+        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-alpha.2' || matrix.dsh == '0.2.1-alpha.3' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3' && matrix.shard == 1
         run: npm run smoke:extension-workers
       - name: Verify real mux recovery and cross-client pending questions
-        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-alpha.2' || matrix.dsh == '0.2.1-alpha.3' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3'
+        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-alpha.2' || matrix.dsh == '0.2.1-alpha.3' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3' && matrix.shard == 2
         run: npm run smoke:transport-recovery -- --interactions
       - name: Verify rejected prompts restore text and images without forwarding a model request
-        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3'
+        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3' && matrix.shard == 1
         run: npm run smoke:prompt-failure
       - name: Reject recovery while the real mux remains unavailable
-        if: matrix.dsh == '0.2.1-alpha.2' || matrix.dsh == '0.2.1-alpha.3' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3'
+        if: matrix.dsh == '0.2.1-alpha.2' || matrix.dsh == '0.2.1-alpha.3' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3' && matrix.shard == 2
         shell: bash
         run: |
           if npm run smoke:transport-recovery -- --negative-control-mux > "$RUNNER_TEMP/mux-recovery-negative.log" 2>&1; then
@@ -185,16 +189,16 @@ jobs:
           fi
           node -e "const fs=require('node:fs'); const text=fs.readFileSync(process.env.RUNNER_TEMP+'/mux-recovery-negative.log','utf8'); if(!text.includes('Mux recovery negative control detected')) { console.error(text); process.exit(1); }"
       - name: Verify mobile typography and native page-zoom settings
-        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-alpha.2' || matrix.dsh == '0.2.1-alpha.3' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3'
+        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-alpha.2' || matrix.dsh == '0.2.1-alpha.3' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3' && matrix.shard == 1
         run: npm run smoke:mobile-settings
       - name: Verify usable device module selection with the pinned skin
-        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-alpha.2' || matrix.dsh == '0.2.1-alpha.3' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3'
+        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-alpha.2' || matrix.dsh == '0.2.1-alpha.3' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3' && matrix.shard == 2
         run: npm run smoke:module-settings
       - name: Verify image handoff through the actual DSH attachment consumer
-        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-alpha.2' || matrix.dsh == '0.2.1-alpha.3' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3'
+        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-alpha.2' || matrix.dsh == '0.2.1-alpha.3' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3' && matrix.shard == 1
         run: npm run smoke:attachments
       - name: Detect a file transfer missing the consumer item list
-        if: matrix.dsh == '0.2.0-rc.2'
+        if: matrix.dsh == '0.2.0-rc.2' && matrix.shard == 2
         shell: bash
         run: |
           if npm run smoke:attachments -- --negative-control-items > "$RUNNER_TEMP/attachment-items-negative.log" 2>&1; then
@@ -203,7 +207,7 @@ jobs:
           fi
           node scripts/negative-control.mjs "$RUNNER_TEMP/attachment-items-negative.log" "Attachment handoff negative control detected"
       - name: Identify an HTTP-successful client module execution failure
-        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-alpha.2' || matrix.dsh == '0.2.1-alpha.3' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3'
+        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-alpha.2' || matrix.dsh == '0.2.1-alpha.3' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3' && matrix.shard == 1
         shell: bash
         run: |
           if npm run smoke:transport-recovery -- --negative-control-import > "$RUNNER_TEMP/module-evaluation-negative.log" 2>&1; then
@@ -212,21 +216,21 @@ jobs:
           fi
           node -e "const fs=require('node:fs'); const text=fs.readFileSync(process.env.RUNNER_TEMP+'/module-evaluation-negative.log','utf8'); if(!text.includes('Module evaluation negative control detected')) { console.error(text); process.exit(1); }"
       - name: Verify module settings, trusted network and remote form lifetimes
-        if: matrix.dsh == '0.2.0-rc.2'
+        if: matrix.dsh == '0.2.0-rc.2' && matrix.shard == 2
         run: npm run smoke:control-state
       - name: Verify authenticated recovery from changed module dependencies
-        if: matrix.dsh == '0.2.0-rc.2'
+        if: matrix.dsh == '0.2.0-rc.2' && matrix.shard == 1
         run: npm run smoke:module-recovery
       - name: Verify early browser compatibility semantics
-        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3'
+        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3' && matrix.shard == 2
         run: npm run smoke:mobile-compat
       - name: Verify early startup error recovery without changing CSP or mounted DSH
-        if: matrix.dsh == '0.2.1-rc.3'
+        if: matrix.dsh == '0.2.1-rc.3' && matrix.shard == 1
         run: npm run smoke:boot-feedback
       - run: npm run smoke:browser-auth-cookies
         if: contains(fromJSON('["0.1.7-rc.2","0.2.0-rc.1","0.2.1-rc.5","0.2.2-rc.3","0.2.3-alpha.2"]'), matrix.dsh)
       - name: Verify reported community auth navigation and internal cookie exchange
-        if: matrix.dsh == '0.2.0-rc.2'
+        if: matrix.dsh == '0.2.0-rc.2' && matrix.shard == 2
         run: npm run smoke:upstream-auth
       - run: npm run smoke:question-fixes
       - run: npm run smoke:dsh-boot
@@ -235,13 +239,13 @@ jobs:
         if: matrix.dsh == '0.2.3-alpha.2'
         run: npm run smoke:dsh-boot -- --live-graph
       - name: Verify separate desktop and mobile directory flows
-        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3'
+        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3' && matrix.shard == 1
         run: npm run smoke:directory-picker
       - name: Verify old-WebView API fallback and directory browsing
         if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3'
         run: npm run smoke:dsh-boot -- --legacy-webview
       - name: Reject old-WebView boot without the compatibility script
-        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3'
+        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3' && matrix.shard == 2
         shell: bash
         run: |
           if npm run smoke:dsh-boot -- --legacy-webview --negative-control-compat > "$RUNNER_TEMP/compat-negative.log" 2>&1; then
@@ -250,13 +254,13 @@ jobs:
           fi
           node scripts/negative-control.mjs "$RUNNER_TEMP/compat-negative.log" "Legacy compatibility negative control detected"
       - name: Verify the stock composer through the packed Mobile profile
-        if: matrix.dsh == '0.2.0-rc.2'
+        if: matrix.dsh == '0.2.0-rc.2' && matrix.shard == 1
         run: npm run smoke:dsh-composer
       - name: Verify conversation touch scrolling on older viewport engines
-        if: matrix.dsh == '0.2.0-rc.2'
+        if: matrix.dsh == '0.2.0-rc.2' && matrix.shard == 2
         run: node scripts/smoke-conversation-scroll.mjs
       - name: Reject a mobile shell without the legacy viewport fallback
-        if: matrix.dsh == '0.2.0-rc.2'
+        if: matrix.dsh == '0.2.0-rc.2' && matrix.shard == 1
         shell: bash
         run: |
           if node scripts/smoke-conversation-scroll.mjs --negative-control-viewport > "$RUNNER_TEMP/scroll-negative.log" 2>&1; then
@@ -265,16 +269,16 @@ jobs:
           fi
           node scripts/negative-control.mjs "$RUNNER_TEMP/scroll-negative.log" "Viewport negative control detected"
       - name: Verify history auto-load scroll stability
-        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-alpha.3' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3'
+        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-alpha.3' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3' && matrix.shard == 2
         run: npm run smoke:history-scroll
       - name: Capture credential-masked Mobile surfaces
-        if: matrix.dsh == '0.2.0-rc.2'
+        if: matrix.dsh == '0.2.0-rc.2' && matrix.shard == 1
         run: npm run capture:screenshots -- --out "$RUNNER_TEMP/mobile-capture"
       - name: Verify compressed DSH Workspace traffic
         if: matrix.dsh == '0.2.0-rc.2'
         run: npm run smoke:dsh-boot -- --compressed-websocket
       - name: Reject a packed bundle missing its companion
-        if: matrix.dsh == '0.2.0-rc.2'
+        if: matrix.dsh == '0.2.0-rc.2' && matrix.shard == 2
         shell: bash
         run: |
           if npm run smoke:dsh-boot -- --negative-control-companion > "$RUNNER_TEMP/companion-negative.log" 2>&1; then
