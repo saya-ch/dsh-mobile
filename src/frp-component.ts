@@ -173,7 +173,14 @@ export function selectFrpExecutableEntry(entries: readonly string[], executableN
 /** Errors a security product or a permission layer produces when it refuses a file outright. */
 export function isRefusal(error: unknown): boolean {
   const code = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined
-  return code === 'UNKNOWN' || code === 'EACCES' || code === 'EPERM' || code === 'EBUSY'
+  // `UNKNOWN` is what Windows reports when Defender refuses a file, and `EBUSY` is what it reports when the
+  // scanner is holding it — those mean the same thing on every platform this ships to.
+  if (code === 'UNKNOWN' || code === 'EBUSY') return true
+  // `EACCES`/`EPERM` are ordinary permission errors on POSIX: a file this process just wrote into its own
+  // staging directory, unreadable because of an inherited ACL, is not an antivirus decision, and reporting it as
+  // one sends the person to change security software that is not involved. On Windows the same codes come from
+  // the ACL a security product installs, so there they do mean a refusal.
+  return process.platform === 'win32' && (code === 'EACCES' || code === 'EPERM')
 }
 
 /**
@@ -217,10 +224,13 @@ async function defaultExtractArtifact(archive: string, destination: string, exec
     // A nonzero exit means tar ran and rejected the archive, which is the case worth classifying: either the
     // file is being held back (Windows Defender flags the official FRP release as PUA:Win32/FRProxy and
     // refuses reads, surfacing here as a bare `Failed to open`) or its content is not a readable archive. A
-    // spawn failure such as a missing tar is neither, so it is rethrown unchanged. `execFile` types `code` as a
-    // string but a nonzero exit carries the number, so both spellings are accepted.
-    const exitCode = (error as NodeJS.ErrnoException).code
-    if (String(exitCode) !== '1') throw error
+    // spawn failure such as a missing tar is neither, so it is rethrown unchanged.
+    //
+    // Measured, because the two binaries disagree: bsdtar (Windows) exits 1 for a rejected archive, GNU tar
+    // (Linux) exits 2. Accepting only 1 would leave every Linux failure unclassified. `execFile` types `code` as
+    // a string but a nonzero exit carries the number, so both spellings are accepted.
+    const exitCode = String((error as NodeJS.ErrnoException).code)
+    if (exitCode !== '1' && exitCode !== '2') throw error
     if (await archiveIsRefused(archive)) throw new Error('frp_archive_blocked', { cause: error })
     throw new Error('frp_archive_unreadable', { cause: error })
   }

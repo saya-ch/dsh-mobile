@@ -30,8 +30,17 @@ describe('classifying an archive that something refuses to read', () => {
    * where Defender does block this archive. Treating these as proof of that path would be the mistake the
    * repository's own guidance warns about.
    */
-  it.each(['UNKNOWN', 'EACCES', 'EPERM', 'EBUSY'])('counts %s as a refusal', code => {
+  it.each(['UNKNOWN', 'EBUSY'])('counts %s as a refusal on every platform', code => {
+    // `UNKNOWN` is what Windows reports when Defender refuses a file; `EBUSY` is what it reports while the
+    // scanner holds it. Both mean the same thing wherever this runs.
     expect(isRefusal(Object.assign(new Error(code), { code }))).toBe(true)
+  })
+
+  it.each(['EACCES', 'EPERM'])('counts %s as a refusal only on Windows', code => {
+    // On POSIX these are ordinary permission errors on a file this process just wrote into its own staging
+    // directory. Reporting one as an antivirus decision would send the person to change security software that
+    // is not involved; on Windows the same codes come from the ACL such a product installs.
+    expect(isRefusal(Object.assign(new Error(code), { code }))).toBe(process.platform === 'win32')
   })
 
   it.each(['ENOENT', 'EISDIR', 'EMFILE', 'ENOSPC'])('does not count %s as a refusal', code => {
