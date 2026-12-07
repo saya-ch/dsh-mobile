@@ -67,6 +67,31 @@ is the tell: a code defect does not move between lanes. Read the log for
 `Done in ...` before reading it for the error. When the deadline is the cause,
 size it to the work instead of removing it — a hung command must still fail.
 
+## Before shortening a matrix, measure which number you are shortening
+
+A DSH-version matrix costs two different things, and optimizing the wrong one shows no improvement to the person
+waiting:
+
+- **runner-minutes** is the sum over jobs. It is what a shared build cache would reduce.
+- **wall clock** is the duration of the slowest job, because the jobs already run in parallel.
+
+Measured on this repository's fourteen browser-boot jobs: they were 124 of 172 runner-minutes, the slowest was
+15.1 minutes, and setup (checkout, `npm ci`, build, pack, Playwright) was only 1.3 minutes of it. Sharing the
+build across the matrix would therefore have saved about 18 minutes in total and *nothing* in wall time. The
+steps were the cost, so that is what was changed.
+
+What must stay on every version is the compatibility contract itself: the plugin installs and boots. What can be
+sampled is the UI suite that measures our injection against upstream's DOM, because upstream's DOM changes
+between minor releases rather than patch releases. One representative per era keeps the structural coverage
+while every version still proves it boots.
+
+After the change: browser-boot minutes 124 to 102, slowest job 15.1 to 12.8, and the lightest versions 4.5 to
+1.6 minutes each. Modest, and honestly reported as modest. Reaching a much lower wall clock needs the heavy jobs
+sharded, which is a larger change to the workflow and should be its own task with its own review.
+
+The measurement is a few `gh api .../jobs` calls and the job timestamps; do it before editing the matrix, and
+state which of the two numbers a change is meant to move.
+
 ## Isolate acquired resources
 
 - For ordinary network fixtures, bind loopback with `listen(0)` and read the port after the listening event; do not find a free port and claim it later. When a particular port or binding collision is the test subject, retain that input and explicitly own the competing listeners rather than using a user's running service. Literal addresses used only as parser inputs are not listeners.
