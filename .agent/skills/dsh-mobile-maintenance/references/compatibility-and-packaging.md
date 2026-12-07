@@ -224,11 +224,33 @@ The bundled skill documents this contract; if a store stops caching, that sectio
 
 ## A component download can fail in the antivirus
 
-A Defender signature update can start flagging an official component binary as a heuristic trojan (`Trojan:Win32/Suschil!rfn`, the `!rfn` suffix marks a failed-report heuristic rather than a specific family). The symptom looks like a plugin bug: the installer reports `tar.exe: Error opening archive: Failed to open '…\frp.zip'`, the archive is present with the right byte count, and `File.ReadAllBytes` fails with "the file contains a virus".
+A Defender signature update can start flagging an official component binary. The name is not stable — this has
+been seen as `Trojan:Win32/Suschil!rfn` (the `!rfn` suffix marks a failed-report heuristic, not a family) and as
+`PUA:Win32/FRProxy` for the FRP release — so do not match on the name. Match on the shape: the installer reports
+`tar.exe: Error opening archive: Failed to open '…\frp.zip'`, the archive is present at the right byte count,
+and reading it fails with "the file contains a virus".
 
-The decisive evidence is *where* it failed: the installer verifies the downloaded SHA-256 before writing the archive and extracting it, so a `tar` or extraction failure means the bytes already matched the pin — the file is the one this repository pins, and the antivirus is rejecting it. Read the log for the stage rather than assuming a download or size mismatch.
+The decisive evidence is *where* it failed: the installer verifies the downloaded SHA-256 before writing the
+archive and extracting it, so a `tar` or extraction failure means the bytes already matched the pin — the file is
+the one this repository pins, and the antivirus is rejecting it. Read the log for the stage rather than assuming
+a download or size mismatch. `readFile` fails with `UNKNOWN` (uv has no mapping for the OS refusal) while a bare
+`open(..., 'r')` may still succeed, which is why `archiveIsRefused` in [src/frp-component.ts](../../../../src/frp-component.ts)
+probes by *reading* four bytes and only treats refusal codes as a block.
 
-Recovery needs an administrator: exclude `<state>/staging` and `<state>/components` in the antivirus, then reinstall from the panel or the management route. Do not treat this as a reason to relax the hash checks.
+The plugin reports this as `frp_archive_blocked` rather than passing tar's message through; a readable archive
+that tar still rejects is `frp_archive_unreadable`, because pointing that one at the antivirus would send the
+person to fix the wrong thing. The panel text comes from `frpArchiveBlocked` in all eight dictionaries.
+
+Recovery needs an administrator: exclude the component's `staging` and `components` directories and reinstall
+from the panel or the management route. Both live under the plugin state root — `<DSH_HOME>/mobile-access/` by
+default, derived from `dirname(baseTemplate.stateFile)` where `cordis.patch.yml` sets
+`dshHomePath('mobile-access/devices.json')`. Do not treat this as a reason to relax the hash checks.
+
+**A fixture's path is not the product's path.** The first version of the FRP guide told people to exclude
+`%TEMP%`, because that is where the *failing test* keeps its state: the test passes a `mkdtemp` directory as
+`stateDirectory`, while the plugin derives it from the profile. Adding `%TEMP%` would have changed nothing for
+the person following the guide. When writing a path into user-facing instructions, trace it from the production
+construction site, not from the test that reproduced the failure.
 
 The related maintenance lesson: **purging a component is destructive and may not be reversible on the spot.** `POST /remote/<channel>/component/purge` deletes the binary and, for FRP, the configuration and the self-signed certificates too. Purging to clear test configuration cost an installed component that could not be reinstalled until the antivirus exclusion was added. Clear test state with a narrower operation where one exists, and confirm the environment can reinstall before removing a working component.
 
