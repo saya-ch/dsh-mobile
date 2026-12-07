@@ -6,6 +6,7 @@ import {
   lstat,
   mkdir,
   mkdtemp,
+  open,
   readFile,
   stat,
   writeFile,
@@ -169,12 +170,41 @@ export function selectFrpExecutableEntry(entries: readonly string[], executableN
   return executableEntry
 }
 
+/**
+ * Whether the file cannot be opened at all, as opposed to being an archive this tool dislikes.
+ *
+ * A read is deliberately avoided — the archive is tens of megabytes and `tar` already failed to read it. An
+ * `open` handle is enough to tell a blocked file (Defender answers with `UNKNOWN`, a permission layer with
+ * `EPERM`/`EACCES`) from a readable one.
+ */
+export async function cannotBeOpened(file: string): Promise<boolean> {
+  try {
+    const handle = await open(file, 'r')
+    await handle.close()
+    return false
+  } catch {
+    return true
+  }
+}
+
 async function defaultExtractArtifact(archive: string, destination: string, executableName: string): Promise<void> {
   // Resolved through SystemRoot rather than by name: a GNU tar earlier on the
   // PATH reads the absolute archive path as the remote host `C`, and the
   // extraction fails with `tar: Cannot connect to C: resolve failed`.
   const tar = process.platform === 'win32' ? windowsSystemTool('tar.exe') : 'tar'
-  const listing = await runCapture(tar, ['-tf', archive])
+  let listing: string
+  try {
+    listing = await runCapture(tar, ['-tf', archive])
+  } catch (error) {
+    // Separate "this tool cannot read this archive" from "nothing may read this file". Windows Defender
+    // classifies the official FRP release as PUA:Win32/FRProxy and blocks reads, which surfaces here as a
+    // bare `Failed to open`. Probing with a plain open tells the two apart, and the difference decides
+    // whether the person should reinstall or allow the component through their antivirus.
+    if (await cannotBeOpened(archive)) {
+      throw new Error('frp_archive_blocked', { cause: error })
+    }
+    throw error
+  }
   const entries = listing.split(/\r?\n/u).filter(entry => entry.length > 0)
   const executableEntry = selectFrpExecutableEntry(entries, executableName)
   const unpacked = join(destination, 'archive')

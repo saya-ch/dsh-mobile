@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   FRP_COMPONENT_RELEASES,
   FrpComponentManager,
+  cannotBeOpened,
   selectFrpExecutableEntry,
 } from '../src/frp-component.js'
 
@@ -13,6 +14,33 @@ const temporaryDirectories: string[] = []
 afterEach(async () => {
   vi.unstubAllGlobals()
   await Promise.all(temporaryDirectories.splice(0).map(directory => rm(directory, { recursive: true, force: true })))
+})
+
+describe('an archive that no process may read', () => {
+  /**
+   * Windows Defender classifies the official FRP release as `PUA:Win32/FRProxy` and refuses every read of it.
+   * The write succeeds, so the download looks fine, and `tar` then reports only `Failed to open` — which reads
+   * like a corrupt archive. Telling "blocked" apart from "unreadable format" is what turns that into an error
+   * the person can act on.
+   *
+   * The refused-file case needs an actual security product; these cover the two states a test can create, and
+   * the reported code was confirmed by hand on a machine where Defender does block the archive.
+   */
+  it('treats a readable file as not blocked', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-mobile-frp-open-'))
+    temporaryDirectories.push(directory)
+    const archive = join(directory, 'frp.zip')
+    await writeFile(archive, 'PK\u0003\u0004 not really a zip, but it can be opened')
+
+    await expect(cannotBeOpened(archive)).resolves.toBe(false)
+  })
+
+  it('treats a path that cannot be opened as blocked', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-mobile-frp-missing-'))
+    temporaryDirectories.push(directory)
+
+    await expect(cannotBeOpened(join(directory, 'absent.zip'))).resolves.toBe(true)
+  })
 })
 
 describe('managed FRP component', () => {

@@ -69,6 +69,32 @@ On the computer, start with the plugin log at `$DSH_HOME/mobile-access/logs/dsh-
 
 When several computers share one frps, proxy names are unique across the server and entry ports cannot overlap. The plugin uses `dsh-mobile-<first 12 characters of the installation identity>` as its name. A name conflict requires checking another computer or an unexpired old connection; a port conflict requires a different entry port. A running frpc process does not mean the public entry was published: verify the public route.
 
+### The frpc component will not install on Windows
+
+Windows Defender classifies the official FRP release as `PUA:Win32/FRProxy` (a potentially unwanted
+application) and refuses to let anything read the archive the plugin just downloaded.
+
+What you see: the component install fails with `frp_archive_blocked` in the log; older builds showed only
+`tar.exe: Error opening archive: Failed to open ...\frp.zip`. **The file itself is complete** — right size,
+matching SHA-256, a valid zip header — but no process can read it. Node's `readFile` fails with `UNKNOWN`, and
+`tar.exe` reports `Failed to open`.
+
+Confirm it:
+
+```powershell
+Get-MpThreatDetection | Where-Object { $_.Resources -match 'frp' } |
+  Select-Object InitialDetectionTime, Resources
+```
+
+Fix: add both of these to Defender's exclusions, then install the component again.
+
+- `%TEMP%` — the staging directory used during extraction (`dsh-mobile-*`)
+- `%DSH_HOME%` — the plugin state directory; `frpc` ends up under `components/frp/`
+
+The block happens at the filesystem layer, so a different extraction tool or a retry will not help: the file
+is written, it just cannot be read. That is also why it does not look like a failed download — the download
+did succeed.
+
 ## Limits
 
 - An unregistered domain on a mainland-China VPS may be intercepted by the cloud provider; use public IPv4 mode in that case.

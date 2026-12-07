@@ -73,6 +73,26 @@ curl -v https://PUBLIC_HOST/mobile-access/discovery
 
 一台 frps 被多台电脑共用时，代理名在整台服务器内唯一，公网入口端口也不能重复。插件使用 `dsh-mobile-<安装标识前 12 位>` 作为代理名。报代理名已使用时，检查另一台电脑或尚未过期的旧连接；报入口端口已占用时，为本机选择另一个入口端口。frpc 仍在运行并不表示入口已发布，应以公网验证结果为准。
 
+### Windows 上装不上 frpc 组件
+
+Windows Defender 把 FRP 官方发布包判为 `PUA:Win32/FRProxy`（潜在有害应用），会拒绝读取插件刚下载的压缩包。
+
+症状：组件安装失败，日志里出现 `frp_archive_blocked`；旧版本只有一句 `tar.exe: Error opening archive: Failed to open ...\frp.zip`。**文件本身是完整的**——大小和 SHA-256 都对、文件头是合法 zip——只是任何进程都读不出来（Node 的 `readFile` 报 `UNKNOWN`，`tar.exe` 报 `Failed to open`）。
+
+确认：
+
+```powershell
+Get-MpThreatDetection | Where-Object { $_.Resources -match 'frp' } |
+  Select-Object InitialDetectionTime, Resources
+```
+
+解决：把下面两处加入 Defender 的排除项，再重新安装组件。
+
+- `%TEMP%` —— 安装期间解压用的临时目录（`dsh-mobile-*` 开头）
+- `%DSH_HOME%` —— 插件状态目录，`frpc` 最终位于其下 `components/frp/`
+
+拦截发生在文件系统层，换解压工具或重试都没有用：文件写进去了，但读不出来。这也是为什么它不像"下载失败"——下载确实成功了。
+
 ## 限制
 
 - 中国大陆 VPS 上的未备案域名可能被云厂商拦截，此时改用公网 IPv4 模式。
