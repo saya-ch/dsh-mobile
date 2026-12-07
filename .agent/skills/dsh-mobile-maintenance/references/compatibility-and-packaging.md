@@ -168,6 +168,38 @@ For installation/upgrade fixes, cover hoisted and isolated pnpm, a fresh install
 
 When converting an existing `link:` dependency to an archive, a successful `pnpm add` can update the manifest specifier while retaining the old link resolution. Inspect the lockfile resolution, selected filesystem target and installed manifest together; a targeted `pnpm update` can re-resolve the requested archive without changing unrelated dependencies. A package-manager store-format mismatch is a separate installation failure: preserve recoverable dependencies and align the profile's toolchain rather than changing the global store, clearing user data or granting an incompatibility exemption.
 
+## The deploy tier, measured on a real host
+
+`src/vps-deploy.ts` is covered by unit tests that assert the generated script, the pinned host keys and the argv;
+none of that runs the script. The first execution on a fresh Debian 13 host (2 vCPU, 50 GB, 2 Mbps) settled what
+the tests cannot:
+
+- **The script is self-sufficient when the archive is not uploaded.** `DSH_MOBILE_FRP_ARCHIVE` is optional; without
+  it the script curls the pinned release and verifies the same SHA-256 the client would have. Running
+  `vpsDeploymentScriptForTesting(settings)` on the host exercises the real path without the panel.
+- **Both tiers work on trixie.** Cloudsmith's Caddy source resolves, `apt-get install -y caddy` succeeds, and the
+  pinned `certbot==5.8.0` installs in a venv. `--preferred-profile` dates from certbot 4.0.0 and `--ip-address`
+  from 5.3.0, so both flags are valid at the pin.
+- **The certificate tiers differ by an order of magnitude.** `public-ip-cert` produced a Let's Encrypt certificate
+  with `SAN = IP Address: <host>` valid for **7 days**, renewed by a daily `dsh-mobile-cert-renew.timer`; the
+  hostname tier delegates to Caddy and yielded **90 days** with no timer of its own. Prefer the hostname tier when a
+  name is available — it is less machinery for four times the validity.
+- **An IP-SAN certificate verifies normally** against the Windows trust store. "IP certificates are awkward" is
+  not a reason to refuse the tier; measure it.
+- **`proxyBindAddr = "127.0.0.1"` is deliberate**, not a defect: frps binds proxy ports to loopback and Caddy fronts
+  them. A reader who wants `attach` + `self-signed` (TLS passed through frps on its own port) needs a *different*
+  frps configuration; changing the deployed one breaks the tier that is running.
+- **The chain proves out.** With frpc on the host against `127.0.0.1:7000` and a throwaway listener, an outside
+  request to the public hostname returned that listener's body — Caddy → frps `vhostHTTPPort` → frpc → local
+  service, with the proxy routed by the `customDomains` the client generated.
+
+Two mistakes worth not repeating:
+
+1. **`%TEMP%` is not where the component lives.** See the antivirus section above.
+2. **`nohup ... &` inside `exec_command` reports success before the child is detached**, so a check can run against
+   a port nothing is listening on and read the failure as a product defect. `systemd-run --unit=...` gives a unit
+   whose `is-active` means what it says. The same suspicion applies to `setsid` without a recorded pid.
+
 ## Native components ship from their own repositories
 
 The iroh host binary is not built from this repository. `native/iroh-host` and `native/iroh-core` here are a copy; the published `dsh-mobile-iroh` package is built from the separate `saya-ch/dsh-mobile-iroh` repository, whose `host/` and `tether-core/` sources are the ones compiled into the binaries the plugin downloads. An edit to `native/iroh-host` therefore changes nothing a user receives until it is also carried into that repository and a new component version is published and re-pinned.
