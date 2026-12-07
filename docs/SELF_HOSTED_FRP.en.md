@@ -86,10 +86,11 @@ Get-MpThreatDetection | Where-Object { $_.Resources -match 'frp' } |
   Select-Object InitialDetectionTime, Resources
 ```
 
-Fix: add both of these to Defender's exclusions, then install the component again.
+Fix: add both of these to Defender's exclusions, then install the component again. Both sit under the
+plugin's own state directory (by default `%USERPROFILE%\.dsh\mobile-access\`; `DSH_HOME` moves it):
 
-- `%TEMP%` — the staging directory used during extraction (`dsh-mobile-*`)
-- `%DSH_HOME%` — the plugin state directory; `frpc` ends up under `components/frp/`
+- `…\mobile-access\staging\` — where the archive is unpacked; this is the blocked `frp.zip`
+- `…\mobile-access\components\` — where `frpc.exe` is installed
 
 The block happens at the filesystem layer, so a different extraction tool or a retry will not help: the file
 is written, it just cannot be read. That is also why it does not look like a failed download — the download

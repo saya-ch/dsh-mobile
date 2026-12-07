@@ -86,10 +86,10 @@ Get-MpThreatDetection | Where-Object { $_.Resources -match 'frp' } |
   Select-Object InitialDetectionTime, Resources
 ```
 
-解决：把下面两处加入 Defender 的排除项，再重新安装组件。
+解决：把下面两处加入 Defender 的排除项，再重新安装组件。两处都在插件自己的状态目录下（默认 `%USERPROFILE%\.dsh\mobile-access\`，可用 `DSH_HOME` 改变位置）：
 
-- `%TEMP%` —— 安装期间解压用的临时目录（`dsh-mobile-*` 开头）
-- `%DSH_HOME%` —— 插件状态目录，`frpc` 最终位于其下 `components/frp/`
+- `…\mobile-access\staging\` —— 安装时解压用的临时目录，被拦的 `frp.zip` 就在这里
+- `…\mobile-access\components\` —— `frpc.exe` 最终安装到这里
 
 拦截发生在文件系统层，换解压工具或重试都没有用：文件写进去了，但读不出来。这也是为什么它不像"下载失败"——下载确实成功了。
 

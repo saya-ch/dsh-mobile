@@ -170,20 +170,38 @@ export function selectFrpExecutableEntry(entries: readonly string[], executableN
   return executableEntry
 }
 
+/** Errors a security product or a permission layer produces when it refuses a file outright. */
+export function isRefusal(error: unknown): boolean {
+  const code = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined
+  return code === 'UNKNOWN' || code === 'EACCES' || code === 'EPERM' || code === 'EBUSY'
+}
+
 /**
- * Whether the file cannot be opened at all, as opposed to being an archive this tool dislikes.
+ * Whether something outside this process refuses to read the file.
  *
- * A read is deliberately avoided — the archive is tens of megabytes and `tar` already failed to read it. An
- * `open` handle is enough to tell a blocked file (Defender answers with `UNKNOWN`, a permission layer with
- * `EPERM`/`EACCES`) from a readable one.
+ * Proven by reading, not by opening: an antivirus that permits `CreateFile` and refuses `ReadFile` would pass
+ * an open-only probe, and the person would be back to the opaque `tar.exe: Failed to open`. Four bytes are
+ * enough to prove a read works; the archive is tens of megabytes, its header is not.
+ *
+ * Only refusal codes count. `ENOENT` and genuine I/O faults are not evidence of an antivirus decision, and
+ * reporting them as one sends the person to add an exclusion that cannot change anything.
  */
-export async function cannotBeOpened(file: string): Promise<boolean> {
+export async function archiveIsRefused(file: string): Promise<boolean> {
+  let handle: Awaited<ReturnType<typeof open>>
   try {
-    const handle = await open(file, 'r')
-    await handle.close()
+    handle = await open(file, 'r')
+  } catch (error) {
+    return isRefusal(error)
+  }
+  try {
+    await handle.read(Buffer.alloc(4), 0, 4, 0)
     return false
-  } catch {
-    return true
+  } catch (error) {
+    return isRefusal(error)
+  } finally {
+    // Closing cannot decide the answer: a failed close says nothing about whether the read was refused. Left in
+    // the same `try` it would report a successfully read file as unreadable.
+    await handle.close().catch(() => undefined)
   }
 }
 
@@ -196,14 +214,17 @@ async function defaultExtractArtifact(archive: string, destination: string, exec
   try {
     listing = await runCapture(tar, ['-tf', archive])
   } catch (error) {
-    // Separate "this tool cannot read this archive" from "nothing may read this file". Windows Defender
-    // classifies the official FRP release as PUA:Win32/FRProxy and blocks reads, which surfaces here as a
-    // bare `Failed to open`. Probing with a plain open tells the two apart, and the difference decides
-    // whether the person should reinstall or allow the component through their antivirus.
-    if (await cannotBeOpened(archive)) {
-      throw new Error('frp_archive_blocked', { cause: error })
-    }
-    throw error
+    // A nonzero exit means tar ran and rejected the archive, which is the case worth classifying: either the
+    // file is being held back (Windows Defender flags the official FRP release as PUA:Win32/FRProxy and
+    // refuses reads, surfacing here as a bare `Failed to open`) or its content is not a readable archive. A
+    // spawn failure such as a missing tar is neither, so it is rethrown unchanged.
+    // A nonzero exit means tar ran and rejected the archive; anything else is a spawn failure such as a
+    // missing tar, which is not an archive problem. `execFile` types `code` as a string but a nonzero exit
+    // carries the number, so both spellings are accepted.
+    const exitCode = (error as NodeJS.ErrnoException).code
+    if (String(exitCode) !== '1') throw error
+    if (await archiveIsRefused(archive)) throw new Error('frp_archive_blocked', { cause: error })
+    throw new Error('frp_archive_unreadable', { cause: error })
   }
   const entries = listing.split(/\r?\n/u).filter(entry => entry.length > 0)
   const executableEntry = selectFrpExecutableEntry(entries, executableName)
@@ -373,7 +394,17 @@ export class FrpComponentManager {
         this.installedBytes = (await stat(this.executable)).size
         this.errorCode = undefined
       } finally {
-        await removeManagedTree(this.stateDirectory, staging, 'frp')
+        // The antivirus that blocks the archive can also hold the staging directory, so this removal can fail.
+        // Thrown from a `finally` it would replace `frp_archive_blocked` with a bare `EPERM` and leave the
+        // person with a worse message and 13 MB behind — the same case `cleanupCpolarInstallStaging` handles.
+        try {
+          await removeManagedTree(this.stateDirectory, staging, 'frp')
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error)
+          process.emitWarning(`FRP staging directory remains at ${staging}; cleanup failed: ${reason}`, {
+            code: 'DSH_MOBILE_COMPONENT_CLEANUP_FAILED',
+          })
+        }
       }
     })
   }

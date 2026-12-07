@@ -1180,6 +1180,9 @@ const REMOTE_ERROR_MESSAGE_KEYS: Readonly<Record<string, MessageKey>> = {
   frp_component_missing: 'frpMissing',
   frp_component_invalid: 'frpInvalid',
   frp_config_missing: 'frpConfigMissing',
+  // The archive was downloaded and verified against its pin, then refused. On Windows that is an antivirus
+  // decision far more often than a damaged file, so the message points there instead of at a reinstall.
+  frp_archive_blocked: 'frpArchiveBlocked',
   frp_config_verify_failed: 'frpConfigVerifyFailed',
   frp_vhost_publicly_reachable: 'frpVhostPublic',
   frp_vhost_probe_failed: 'frpVhostProbeFailed',
@@ -1253,7 +1256,8 @@ const DIAGNOSTIC_CONTROLLER_ACTION_CODES: ReadonlySet<string> = new Set([
   'cloudflared_start_timeout', 'cloudflared_stopped', 'cloudflared_exited', 'cloudflared_invalid_origin',
   'cloudflared_tunnel_port_unavailable', 'cloudflared_tunnel_config_invalid', 'cloudflared_tunnel_target_invalid',
   'cloudflared_download_hash_mismatch', 'cloudflared_download_size_mismatch', 'cloudflared_executable_hash_mismatch',
-  'frp_component_missing', 'frp_component_invalid', 'frp_config_missing', 'frp_config_verify_failed',
+  'frp_component_missing', 'frp_component_invalid', 'frp_archive_blocked', 'frp_config_missing',
+  'frp_config_verify_failed',
   'frp_vhost_publicly_reachable', 'frp_vhost_probe_failed', 'frp_launch_failed', 'frp_start_timeout',
   'frp_proxy_name_in_use', 'frp_remote_port_in_use', 'frp_proxy_start_failed',
   'frp_discovery_mismatch', 'frp_discovery_invalid', 'frp_stopped', 'frp_exited',

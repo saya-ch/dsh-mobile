@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   FRP_COMPONENT_RELEASES,
   FrpComponentManager,
-  cannotBeOpened,
+  archiveIsRefused,
+  isRefusal,
   selectFrpExecutableEntry,
 } from '../src/frp-component.js'
 
@@ -16,30 +17,48 @@ afterEach(async () => {
   await Promise.all(temporaryDirectories.splice(0).map(directory => rm(directory, { recursive: true, force: true })))
 })
 
-describe('an archive that no process may read', () => {
+describe('classifying an archive that something refuses to read', () => {
   /**
    * Windows Defender classifies the official FRP release as `PUA:Win32/FRProxy` and refuses every read of it.
    * The write succeeds, so the download looks fine, and `tar` then reports only `Failed to open` — which reads
-   * like a corrupt archive. Telling "blocked" apart from "unreadable format" is what turns that into an error
-   * the person can act on.
+   * like a corrupt archive. Telling "held back" apart from "unreadable content" is what turns that into a
+   * message the person can act on.
    *
-   * The refused-file case needs an actual security product; these cover the two states a test can create, and
-   * the reported code was confirmed by hand on a machine where Defender does block the archive.
+   * What these cover is the decision: which error codes count, and that a readable file is not reported as
+   * refused. The end-to-end path — tar fails, probe says refused, error becomes `frp_archive_blocked` — cannot
+   * be produced without a security product that actually blocks a file, and was confirmed by hand on a machine
+   * where Defender does block this archive. Treating these as proof of that path would be the mistake the
+   * repository's own guidance warns about.
    */
-  it('treats a readable file as not blocked', async () => {
+  it.each(['UNKNOWN', 'EACCES', 'EPERM', 'EBUSY'])('counts %s as a refusal', code => {
+    expect(isRefusal(Object.assign(new Error(code), { code }))).toBe(true)
+  })
+
+  it.each(['ENOENT', 'EISDIR', 'EMFILE', 'ENOSPC'])('does not count %s as a refusal', code => {
+    // A missing file or a full disk is not an antivirus decision; reporting it as one sends the person to add
+    // an exclusion that cannot change anything.
+    expect(isRefusal(Object.assign(new Error(code), { code }))).toBe(false)
+  })
+
+  it('does not count an error without a code as a refusal', () => {
+    expect(isRefusal(new Error('something else'))).toBe(false)
+    expect(isRefusal('not an error')).toBe(false)
+  })
+
+  it('reports a readable file as not refused', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'dsh-mobile-frp-open-'))
     temporaryDirectories.push(directory)
     const archive = join(directory, 'frp.zip')
-    await writeFile(archive, 'PK\u0003\u0004 not really a zip, but it can be opened')
+    await writeFile(archive, 'PK\u0003\u0004 not really a zip, but four bytes can be read')
 
-    await expect(cannotBeOpened(archive)).resolves.toBe(false)
+    await expect(archiveIsRefused(archive)).resolves.toBe(false)
   })
 
-  it('treats a path that cannot be opened as blocked', async () => {
+  it('reports a missing file as not refused', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'dsh-mobile-frp-missing-'))
     temporaryDirectories.push(directory)
 
-    await expect(cannotBeOpened(join(directory, 'absent.zip'))).resolves.toBe(true)
+    await expect(archiveIsRefused(join(directory, 'absent.zip'))).resolves.toBe(false)
   })
 })
 
