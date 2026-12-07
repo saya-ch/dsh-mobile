@@ -491,9 +491,9 @@ describe('profile-local release updates', () => {
   })
 
   it('reports an update failure when the process cannot be started at all', async () => {
-    // `spawn` throws synchronously when the working directory is missing, instead of emitting `error` on the
-    // child. Without handling that, the throw skipped the completion path and surfaced as an uncaught
-    // exception with the raw `spawn cmd ENOENT` text rather than a failure the page could describe.
+    // `spawn` can throw synchronously instead of emitting `error` on the child, and a throw there happens before
+    // the completion path exists, so no listener is attached and the failure surfaces as an uncaught exception
+    // with the raw `spawn cmd ENOENT` text rather than a failure the page could describe.
     // The profile needs a registry spec, or the update is refused as unsupported before it starts.
     const directory = await profileDirectory('^0.3.2')
     const manager = new PluginReleaseManager({

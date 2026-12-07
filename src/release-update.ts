@@ -449,9 +449,9 @@ function startUpdateProcess(request: UpdateProcessRequest): ManagedUpdateProcess
       stdio: ['ignore', 'ignore', 'pipe'],
     })
   } catch (error) {
-    // `spawn` throws synchronously for some failures — a missing working directory is the one seen in the
-    // field — instead of emitting `error` on the child. Without this the throw bypassed the `error` listener
-    // installed below and surfaced as an uncaught exception rather than a failed update.
+    // `spawn` throws synchronously for some inputs instead of emitting `error` on the child, and a throw here
+    // happens before `childCompletion` exists, so no listener is attached and the failure escapes as an uncaught
+    // exception rather than a failed update.
     return {
       completion: Promise.reject(error instanceof Error ? error : new Error(String(error))),
       terminateTree: async () => undefined,
@@ -477,9 +477,9 @@ async function runPnpmUpdate(profileDirectory: string, version: string, runtime:
   if (parseSemver(version) === undefined) throw new Error('plugin_update_unavailable')
   const platform = runtime.platform ?? process.platform
   const packageSpec = `${PACKAGE_NAME}@${version}`
-  // A start implementation may throw rather than return a handle — `spawn` does that when the working
-  // directory is missing, and an injected one may too. Converting it here covers both, so the failure is
-  // reported as a failed update instead of escaping as an uncaught exception with raw spawn text.
+  // A start implementation may throw rather than return a handle — `spawn` throws synchronously for some
+  // inputs, and an injected one may too. Converting it here covers both, so the failure is reported as a failed
+  // update instead of escaping as an uncaught exception with raw spawn text.
   let managed: ManagedUpdateProcess
   try {
     managed = (runtime.start ?? startUpdateProcess)({

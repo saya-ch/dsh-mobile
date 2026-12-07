@@ -2,6 +2,44 @@
 
 Notable changes are recorded here. GitHub Releases provide the downloadable packages and generated commit notes.
 
+## Unreleased
+
+### Plugin
+
+- **A component that the antivirus blocks now says so, instead of looking like a broken download.** Windows
+  Defender classifies the official FRP release as `PUA:Win32/FRProxy` and refuses to read it. The installer
+  verified the archive against its pin and then could not read the file it had just written, and the only
+  symptom was `tar.exe: Error opening archive: Failed to open 'frp.zip'` — which reads like a corrupt archive
+  or a broken `tar`, and is neither. The failure is now classified: `frp_archive_blocked` when the file is
+  refused, `frp_archive_unreadable` when it can be read but is not an archive, with the tool's own message kept
+  as the cause. The panel shows actionable text in all eight languages, and both self-hosted FRP guides gained a
+  section on confirming the block and the two exclusions that let the install through.
+
+  The probe reads four bytes rather than only opening the file, so an antivirus that permits `CreateFile` and
+  refuses `ReadFile` is also caught. Only refusal codes count as a block: a missing file or a real I/O fault is
+  not evidence of an antivirus decision, and reporting it as one would send someone to add an exclusion that
+  cannot change anything.
+
+- **An update that cannot start reports that, instead of throwing out of the flow.** `spawn cmd ENOENT` reached
+  Sentry as an uncaught exception, from the plugin-update path. `spawn` can throw synchronously instead of
+  emitting `error` on the child, and a throw there skipped the listener `childCompletion` installs, so the
+  failure escaped the update flow as raw spawn text. Converting that alone was not enough, because an injected
+  `start` can throw the same way at the call site; both now report `plugin_update_failed` with the underlying
+  error.
+
+- **A connection service that is momentarily invisible no longer loses the diagnostics or fails a cookie
+  refresh.** `connection diagnostics failed: cannot get property "connection" without inject` came from reading
+  `ctx.connection` as a plain property: Cordis's context proxy throws when the service is not currently visible,
+  where `ctx.reflect.get(name)` returns `undefined`. Neither reader runs during activation — the diagnostics
+  route is a request callback, and `upstreamAuthenticatedUrl` runs while resolving a cookie for a new upstream
+  session — so a transient state was being treated as a failure. A throw from the first lost the whole
+  diagnostics payload over one unreadable service; a throw from the second turned a cookie refresh into an
+  error.
+
+### Documentation
+
+- The README acknowledges the sponsor of the project's self-hosted FRP test server.
+
 ## 0.9.12 - 2026-12-06
 
 ### Plugin
