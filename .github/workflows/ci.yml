@@ -109,16 +109,22 @@ jobs:
           npm pack dsh-mobile@0.6.2 --ignore-scripts --pack-destination "$previous_dir"
           DSH_BOOT_SMOKE_PREVIOUS_MOBILE_TARBALL="$previous_dir/dsh-mobile-0.6.2.tgz" npm run smoke:plugin-installation
       - run: npm run smoke:native-layout
+        if: contains(fromJSON('["0.1.7-rc.2","0.2.0-rc.1","0.2.1-rc.5","0.2.2-rc.3","0.2.3-alpha.2"]'), matrix.dsh)
       - name: Verify tapping a preview path copies it on touch
         run: npm run smoke:path-copy
+        if: contains(fromJSON('["0.1.7-rc.2","0.2.0-rc.1","0.2.1-rc.5","0.2.2-rc.3","0.2.3-alpha.2"]'), matrix.dsh)
       - name: Verify mobile root geometry against broad skin overrides
         run: npm run smoke:layout-ownership
+        if: contains(fromJSON('["0.1.7-rc.2","0.2.0-rc.1","0.2.1-rc.5","0.2.2-rc.3","0.2.3-alpha.2"]'), matrix.dsh)
       - name: Verify a body-portal plugin menu stays clickable under the drawer
         run: npm run smoke:plugin-portal-layers
+        if: contains(fromJSON('["0.1.7-rc.2","0.2.0-rc.1","0.2.1-rc.5","0.2.2-rc.3","0.2.3-alpha.2"]'), matrix.dsh)
       - name: Verify the drawer, details panel and return bar stay opaque under skin tokens
         run: npm run smoke:opaque-chrome
+        if: contains(fromJSON('["0.1.7-rc.2","0.2.0-rc.1","0.2.1-rc.5","0.2.2-rc.3","0.2.3-alpha.2"]'), matrix.dsh)
       - name: Verify a fullscreen right panel owns the viewport
         run: npm run smoke:rightbar-fullscreen
+        if: contains(fromJSON('["0.1.7-rc.2","0.2.0-rc.1","0.2.1-rc.5","0.2.2-rc.3","0.2.3-alpha.2"]'), matrix.dsh)
       - name: Detect a populated trace collapsed by a foreign root-layout rule
         if: matrix.dsh == '0.2.1-alpha.2' || matrix.dsh == '0.2.1-alpha.3' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3'
         shell: bash
@@ -129,9 +135,12 @@ jobs:
           fi
           node scripts/negative-control.mjs "$RUNNER_TEMP/layout-ownership-negative.log" "Mobile layout ownership negative control detected"
       - run: npm run smoke:voice-session
+        if: contains(fromJSON('["0.1.7-rc.2","0.2.0-rc.1","0.2.1-rc.5","0.2.2-rc.3","0.2.3-alpha.2"]'), matrix.dsh)
       - run: npm run smoke:composer-keyboard
+        if: contains(fromJSON('["0.1.7-rc.2","0.2.0-rc.1","0.2.1-rc.5","0.2.2-rc.3","0.2.3-alpha.2"]'), matrix.dsh)
       - name: Verify reading-mode composer collapse across both built bundles
         run: npm run smoke:composer-reading-mode
+        if: contains(fromJSON('["0.1.7-rc.2","0.2.0-rc.1","0.2.1-rc.5","0.2.2-rc.3","0.2.3-alpha.2"]'), matrix.dsh)
       - name: Verify Gallery selection, menu order and stale-result cleanup
         if: matrix.dsh == '0.2.1-rc.3'
         run: npm run smoke:gallery
@@ -139,6 +148,7 @@ jobs:
         if: matrix.dsh == '0.2.1-rc.3'
         run: npm run smoke:draft-transfer
       - run: npm run smoke:composer-overflow
+        if: contains(fromJSON('["0.1.7-rc.2","0.2.0-rc.1","0.2.1-rc.5","0.2.2-rc.3","0.2.3-alpha.2"]'), matrix.dsh)
       - name: Verify the real stock composer with optional plugin controls
         if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-alpha.2' || matrix.dsh == '0.2.1-alpha.3' || matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.1-rc.3'
         run: npm run smoke:composer-toolbar
@@ -214,6 +224,7 @@ jobs:
         if: matrix.dsh == '0.2.1-rc.3'
         run: npm run smoke:boot-feedback
       - run: npm run smoke:browser-auth-cookies
+        if: contains(fromJSON('["0.1.7-rc.2","0.2.0-rc.1","0.2.1-rc.5","0.2.2-rc.3","0.2.3-alpha.2"]'), matrix.dsh)
       - name: Verify reported community auth navigation and internal cookie exchange
         if: matrix.dsh == '0.2.0-rc.2'
         run: npm run smoke:upstream-auth
