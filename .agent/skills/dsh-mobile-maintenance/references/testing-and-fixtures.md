@@ -92,6 +92,34 @@ sharded, which is a larger change to the workflow and should be its own task wit
 The measurement is a few `gh api .../jobs` calls and the job timestamps; do it before editing the matrix, and
 state which of the two numbers a change is meant to move.
 
+## A workflow edit that parses can still truncate a step
+
+Sharding this repository's browser-boot matrix looked correct by every static measure: the YAML parsed, the
+matrix expanded to 28 jobs with the right names, and each shard's step count was balanced. It failed on the
+first real run, in 30 jobs.
+
+The cause: the script that inserted `if: matrix.shard == N` decided which steps were setup by matching keywords
+against the `run:` line. For a multi-line step that line is just `run: |`, which matches nothing, so the most
+important setup step (`Install DSH and pack the Mobile bundle`) was treated as an ordinary smoke and got a shard
+condition inserted directly after the block opener. A YAML block scalar runs until a line indented no deeper
+than its parent key, so the inserted line **ended the block**: the script became empty, DSH was never installed,
+and every later smoke failed.
+
+Why the static checks missed it: they validated the document, not the steps. Parsing succeeds on a truncated
+block, the job list looks right, and nothing in the YAML is syntactically wrong. The failure only exists when
+the step executes.
+
+Two practices follow:
+
+- When editing a workflow programmatically, identify a step by its whole item, and never insert a sibling key
+  immediately after a `run: |` opener. Locate items first, edit from the end so insertions cannot shift pending
+  indices, and re-read the parsed `run` value afterwards to confirm it is the text you expected, not merely
+  non-empty.
+- Treat a workflow change as unverified until it has run. A local parse plus an expanded matrix is evidence
+  about structure only; say so when reporting, and do not describe the change as working before the jobs do.
+
+The revert is `937a1c6`; the matrix gating that preceded it (`77fef58b`) was measured green and stands.
+
 ## Isolate acquired resources
 
 - For ordinary network fixtures, bind loopback with `listen(0)` and read the port after the listening event; do not find a free port and claim it later. When a particular port or binding collision is the test subject, retain that input and explicitly own the competing listeners rather than using a user's running service. Literal addresses used only as parser inputs are not listeners.
