@@ -9,6 +9,13 @@ updates:
         update-types:
           - minor
           - patch
+    ignore:
+      # Cordis is the framework this plugin is built on, and DSH's own packages pin its peer
+      # range (dsh-agent 0.1.7-rc.2 requires ~4.0.4). An automatic minor bump to a prerelease
+      # cannot even install: 4.2.0-alpha.1 fails `npm ci` with ERESOLVE. Upgrading it is a
+      # decision that follows DSH compatibility, not a version range.
+      - dependency-name: '@deepseek-ai/cordis'
+      - dependency-name: '@deepseek-ai/cordis-plugin-*'
   - package-ecosystem: gradle
     directory: /apps/mobile/android
     schedule:
