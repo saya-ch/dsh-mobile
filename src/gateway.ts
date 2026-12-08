@@ -1434,18 +1434,22 @@ export function bindFailureHint(
       + 'access to another interface in the Mobile panel (Change network), because the gateway '
       + 'port itself is fixed.'
   }
+  if (code === 'EADDRNOTAVAIL') {
+    // The address cannot be bound on this machine. The usual cause is that the interface that owned it
+    // changed, but the errno does not distinguish that from: an interface that is down, IPv6 being disabled,
+    // the address still being tentative during duplicate-address detection, or an address the person typed
+    // that was never assigned here. 100.64.0.0/10 is worth naming because it is RFC 6598 shared space --
+    // Tailscale, but also carrier CGNAT and other overlays -- and it is the range that most often appears and
+    // then disappears. Nothing is listening and no range is reserved, so neither the port finder nor the
+    // reserved-range advice applies.
+    return `The address ${address} is not available on this machine, so nothing could listen on it. `
+      + 'The network interface may have changed: a VPN disconnected, Wi-Fi moved to another network, '
+      + 'or the address was renewed -- or the interface is down, IPv6 is disabled, or the address was '
+      + 'never assigned here. Check the interface, then pick the network again in the Mobile panel '
+      + '(Change network).'
+  }
   // macOS reports EPERM for a privileged port where Linux reports EACCES; both mean the
   // same thing to the reader.
-  if (code === 'EADDRNOTAVAIL') {
-    // The address the gateway was told to bind is no longer assigned to this machine: a VPN
-    // disconnected (Tailscale hands out 100.64.0.0/10 addresses and takes them away when it drops),
-    // Wi-Fi moved to another subnet, or DHCP renewed into a different address. Nothing is listening
-    // and no range is reserved, so neither the port finder nor the reserved-range advice applies.
-    return `The address ${address} is no longer assigned to this machine, so nothing could listen on it. `
-      + 'This usually means the network interface changed: a VPN or Tailscale disconnected, '
-      + 'Wi-Fi moved to another network, or the address was renewed. Reconnect the interface, then '
-      + 'pick the network again in the Mobile panel (Change network).'
-  }
   if (code === 'EACCES' || code === 'EPERM') {
     // The gateway's port is fixed at 3443, already above 1023, so a threshold was never
     // the answer. On Windows a high port needs no privileges at all.

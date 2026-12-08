@@ -1186,6 +1186,11 @@ const REMOTE_ERROR_MESSAGE_KEYS: Readonly<Record<string, MessageKey>> = {
   // Readable, but not an archive: a damaged download, not an antivirus decision. The message must not send the
   // person to change their security software for this one.
   frp_archive_unreadable: 'frpArchiveUnreadable',
+  // The LAN gateway's own bind failures. Their codes are produced by `mapAdminError` in the Host, and the error
+  // objects carry an explanatory hint that the HTTP response does not transmit -- only the code survives -- so
+  // without these entries the panel showed a bare identifier for the most common failures there are.
+  network_address_changed: 'networkAddressChanged',
+  listen_port_in_use: 'listenPortInUse',
   frp_config_verify_failed: 'frpConfigVerifyFailed',
   frp_vhost_publicly_reachable: 'frpVhostPublic',
   frp_vhost_probe_failed: 'frpVhostProbeFailed',
@@ -2208,7 +2213,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       }, () => { /* approved list already rendered; detected list stays hidden */ })
     }, error => {
       wsPathsStatus.hidden = false
-      wsPathsStatus.textContent = t('requestFailed', { error: String(error) })
+      wsPathsStatus.textContent = remoteFailureTextFor(error, 'requestFailed')
     })
   }
   const saveWsPaths = (paths: readonly string[]): void => {
@@ -2219,7 +2224,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       renderWsBlocked(wsPathsBlocked)
     }, error => {
       wsPathsStatus.hidden = false
-      wsPathsStatus.textContent = t('requestFailed', { error: String(error) })
+      wsPathsStatus.textContent = remoteFailureTextFor(error, 'requestFailed')
     })
   }
   wsPathsAdd.addEventListener('click', () => {
@@ -2789,13 +2794,13 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
         status.textContent = t('copySecret', { kind: t('pairingLink'), value })
         status.classList.add('is-key')
       }
-    }, error => { status.textContent = t('requestFailed', { error: String(error) }) }).finally(() => {
+    }, error => { status.textContent = remoteFailureTextFor(error, 'requestFailed') }).finally(() => {
       lanPairingBusy = false
       pair.disabled = !running
       linkPair.disabled = !running
     })
   }
-  toggle.addEventListener('click', () => { toggle.disabled = true; void controlRequestJson('/api/mobile-access/lan/control', { method: 'POST', body: JSON.stringify({ running: !running }) }).then(render, error => { status.textContent = t('requestFailed', { error: String(error) }) }).finally(() => { toggle.disabled = false }) })
+  toggle.addEventListener('click', () => { toggle.disabled = true; void controlRequestJson('/api/mobile-access/lan/control', { method: 'POST', body: JSON.stringify({ running: !running }) }).then(render, error => { status.textContent = remoteFailureTextFor(error, 'requestFailed') }).finally(() => { toggle.disabled = false }) })
   const formatTime = (ms: unknown): string => typeof ms === 'number' ? new Date(ms).toLocaleString(localeTag) : ''
   const formatMegabytes = (bytes: number): string => new Intl.NumberFormat(localeTag, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(bytes / 1024 / 1024)
   const renderDevices = (data: Record<string, unknown>): void => {
@@ -2829,7 +2834,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       const revoke = element('button', 'dsh-mobile-control__device-revoke'); revoke.type = 'button'; revoke.textContent = t('revoke')
       revoke.addEventListener('click', () => {
         void controlRequestJson('/api/mobile-access/lan/devices/revoke', { method: 'POST', body: JSON.stringify({ deviceId: deviceId }) })
-          .then(loadDevices, error => { status.textContent = t('requestFailed', { error: String(error) }) })
+          .then(loadDevices, error => { status.textContent = remoteFailureTextFor(error, 'requestFailed') })
       })
       row.append(label, meta, revoke)
       devicePanel.append(row)
@@ -2837,7 +2842,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   }
   const loadDevices = (): void => {
     void controlRequestJson('/api/mobile-access/lan/devices').then(renderDevices, error => {
-      status.textContent = t('requestFailed', { error: String(error) })
+      status.textContent = remoteFailureTextFor(error, 'requestFailed')
       devicePanel.replaceChildren()
       const note = element('p', 'dsh-mobile-control__device-empty'); note.textContent = t('noDevices')
       devicePanel.append(note)
@@ -2850,7 +2855,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   resetAll.addEventListener('click', () => {
     if (!window.confirm(t('confirmResetDevices'))) return
     void controlRequestJson('/api/mobile-access/lan/devices/reset', { method: 'POST', body: JSON.stringify({ confirm: true }) })
-      .then(loadDevices, error => { status.textContent = t('requestFailed', { error: String(error) }) })
+      .then(loadDevices, error => { status.textContent = remoteFailureTextFor(error, 'requestFailed') })
   })
   const renderRemote = (data: Record<string, unknown>): void => {
     if (data.provider !== latestRemoteState.provider || data.origin !== latestRemoteState.origin) {
@@ -3403,7 +3408,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     remoteLoadInFlight = true
     void controlRequestJson('/api/mobile-access/remote/control')
       .then(data => { if (epoch === remoteSnapshotEpoch) renderRemote(data) }, error => {
-        if (epoch === remoteSnapshotEpoch) remoteStatus.textContent = t('requestFailed', { error: String(error) })
+        if (epoch === remoteSnapshotEpoch) remoteStatus.textContent = remoteFailureTextFor(error, 'requestFailed')
       })
       .finally(() => { remoteLoadInFlight = false })
   }
@@ -3987,7 +3992,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
           lines.push(check.entryReachable === true ? t('frpAttachEntryReachable') : t('frpAttachEntryUnreachable'))
         }
         frpSelfCheckStatus.textContent = lines.join(' · ')
-      }, error => { frpSelfCheckStatus.textContent = t('requestFailed', { error: String(error) }) })
+      }, error => { frpSelfCheckStatus.textContent = remoteFailureTextFor(error, 'requestFailed') })
       .finally(() => { remoteProviderBusy = false; frpSelfCheckButton.disabled = false })
   })
   const validVpsSshUser = (value: string): boolean => /^[a-z_][a-z0-9_.-]*[$]?$/iu.test(value) && value.length <= 64
@@ -4439,7 +4444,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     const address = originBackendAddress.textContent ?? ''
     if (address === '' || remoteProviderBusy) return
     void Promise.resolve().then(() => navigator.clipboard.writeText(address))
-      .then(() => { showOriginFeedback(t('originBackendCopied')) }, error => { showOriginFeedback(t('requestFailed', { error: String(error) }), true) })
+      .then(() => { showOriginFeedback(t('originBackendCopied')) }, error => { showOriginFeedback(remoteFailureTextFor(error, 'requestFailed'), true) })
   })
   remoteToggle.addEventListener('click', () => {
     if (remoteProviderBusy) return
@@ -4832,7 +4837,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   }
   document.addEventListener('pointerdown', dismiss)
   void controlRequestJson('/api/mobile-access/release').then(renderRelease, () => {})
-  void controlRequestJson('/api/mobile-access/lan/control').then(render, error => { status.textContent = t('requestFailed', { error: String(error) }) })
+  void controlRequestJson('/api/mobile-access/lan/control').then(render, error => { status.textContent = remoteFailureTextFor(error, 'requestFailed') })
   loadRemote()
   const remotePoll = window.setInterval(() => { if (!panel.hidden && !remoteView.hidden) { renderLanPairingExpiry(); loadRemote() } }, 1_500)
   const pollWsBlocked = (): void => {
