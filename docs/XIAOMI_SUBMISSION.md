@@ -21,19 +21,10 @@ Xiaomi platform.
 
 ## MiPush
 
-The client SDK is vendored at
-`apps/mobile/android/app/libs/MiPush_SDK_Client_7_12_4-C_3rd.aar`.
-Registration is inert until the build carries credentials:
-
-```powershell
-cd apps/mobile/android
-.\gradlew :app:assembleDebug -PirohNative=false -PmipushAppId=<AppID> -PmipushAppKey=<AppKey>
-```
-
-`MiPushReceiver` stores the RegID under the `dsh_mobile_mipush` preferences and
-accepts pass-through task snapshots. Server-side sending (the DSH plugin calling
-the MiPush HTTP API with AppSecret) is not implemented yet: it needs the RegID to
-be reported to the Host first.
+Evaluated and dropped. The client SDK was vendored and the receiver compiled, but
+the server-side sender needs AppID/AppKey/AppSecret plus a RegID reported by the
+phone, and none of that exists yet. The integration was removed; re-adding it is
+a deliberate later step.
 
 ## Super Island
 

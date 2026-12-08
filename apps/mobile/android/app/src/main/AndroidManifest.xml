@@ -227,21 +227,6 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/task_progress_large_widget_info" />
         </receiver>
-        <!-- MiPush client entry point. The SDK's own services come from the
-             vendored AAR; registration only happens when AppID/AppKey are set. -->
-        <receiver
-            android:name=".MiPushReceiver"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="com.xiaomi.mipush.RECEIVE_MESSAGE" />
-            </intent-filter>
-            <intent-filter>
-                <action android:name="com.xiaomi.mipush.MESSAGE_ARRIVED" />
-            </intent-filter>
-            <intent-filter>
-                <action android:name="com.xiaomi.mipush.ERROR" />
-            </intent-filter>
-        </receiver>
         <!-- 4x1 strip: the same read-only snapshot, one row. -->
         <receiver
             android:name=".TaskProgressCompactWidgetProvider"

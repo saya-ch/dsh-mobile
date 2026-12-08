@@ -235,6 +235,11 @@ internal object TaskProgressLiveUpdate {
             pictures.putParcelable(FOCUS_PIC_TEXT, Icon.createWithResource(context, R.drawable.ic_task_notification))
             notification.extras.putBundle(FOCUS_PICS, pictures)
             notification.extras.putString(FOCUS_PARAM, islandParams(context, short, top))
+            // Experimental: SystemUI reads these flags from the notification.
+            // The public doc does not require them; this build tests whether
+            // they are what turns PARAMS into a displayed focus notification.
+            notification.extras.putBoolean("miui.focus.isFocus", true)
+            notification.extras.putBoolean("miui.focus.isPromoted", true)
             true
         }.getOrDefault(false)
 

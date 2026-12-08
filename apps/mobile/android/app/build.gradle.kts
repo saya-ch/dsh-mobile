@@ -79,10 +79,6 @@ android {
         versionCode = 101
         versionName = "0.8.8"
         buildConfigField("boolean", "IROH_NATIVE_ENABLED", irohNativeEnabled.toString())
-        // Supplied with -PmipushAppId=... -PmipushAppKey=... after the Xiaomi
-        // console issues them. Empty keeps registration off.
-        buildConfigField("String", "MIPUSH_APP_ID", "\"" + providers.gradleProperty("mipushAppId").orElse("").get() + "\"")
-        buildConfigField("String", "MIPUSH_APP_KEY", "\"" + providers.gradleProperty("mipushAppKey").orElse("").get() + "\"")
         // The UUID of the R8 mapping this build produces. The SDK sends it with
         // a crash, and the server matches the obfuscated names to the mapping
         // uploaded under the same UUID; without it a release stack reads
@@ -166,8 +162,6 @@ dependencies {
     implementation("androidx.webkit:webkit:1.18.0")
     // Periodic widget refresh with no resident service; Android's floor is 15 minutes.
     implementation("androidx.work:work-runtime-ktx:2.10.1")
-    // MiPush client: inert until AppID/AppKey are configured for the build.
-    implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar", "*.jar"))))
     implementation("com.google.zxing:core:3.5.4")
     // Crash reporting for the Java/Kotlin side only. `io.sentry:sentry-android`
     // is the aggregate artifact: it also pulls in `sentry-android-replay`,
