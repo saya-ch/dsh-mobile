@@ -418,6 +418,9 @@ internal class BackgroundNotificationService : Service() {
             .setShortCriticalText(short)
             .setRequestPromotedOngoing(true)
             .setOngoing(true)
+            // hasPromotableCharacteristics() requires a colorized request
+            // (plus ongoing, a title and a promotable/absent style).
+            .setColorized(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setShowWhen(false)
@@ -488,10 +491,14 @@ internal class BackgroundNotificationService : Service() {
          */
         fun status(context: Context): JSONObject {
             val prefs = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             return JSONObject()
                 .put("enabled", prefs.getBoolean(KEY_ENABLED, false))
                 .put("connected", prefs.getBoolean(KEY_CONNECTED, false))
                 .put("canPost", TaskNotificationPublisher.canPost(context))
+                // Whether the OS would accept a Live Update from this app at all.
+                // Android 16+ only; older releases answer false.
+                .put("canPromote", Build.VERSION.SDK_INT >= 36 && manager?.canPostPromotedNotifications() == true)
                 .put(
                     "lastEventAt",
                     if (prefs.contains(KEY_LAST_EVENT_AT)) prefs.getLong(KEY_LAST_EVENT_AT, 0) else JSONObject.NULL,
