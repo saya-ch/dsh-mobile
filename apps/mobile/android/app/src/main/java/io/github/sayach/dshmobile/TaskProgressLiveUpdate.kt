@@ -70,6 +70,39 @@ internal object TaskProgressLiveUpdate {
         )
     }
 
+    /**
+     * Decorate an ongoing notification for both island surfaces: the AOSP Live
+     * Update fields and, on HyperOS, the focus-notification extras.
+     *
+     * Returns the input unchanged when neither surface applies, so callers can
+     * pass the result straight to notify()/startForeground().
+     */
+    fun decorate(context: Context, notification: Notification, short: String, top: String?): Notification {
+        val aosp = Build.VERSION.SDK_INT >= 36
+        var result = notification
+        if (aosp) {
+            val platform = Notification.Builder.recoverBuilder(context, notification)
+            platform.setColorized(true)
+            platform.setShortCriticalText(short)
+            // Android 17 exposes setRequestPromotedOngoing(); its implementation
+            // may read a builder field rather than the extra, so prefer the
+            // setter by reflection (compileSdk 36 does not declare it) and keep
+            // the documented extra as the Android 16.0 fallback.
+            val applied = runCatching {
+                platform.javaClass
+                    .getMethod("setRequestPromotedOngoing", Boolean::class.javaPrimitiveType)
+                    .invoke(platform, true)
+                true
+            }.getOrDefault(false)
+            if (!applied) {
+                platform.addExtras(Bundle().apply { putBoolean("android.requestPromotedOngoing", true) })
+            }
+            result = platform.build()
+        }
+        if (xiaomiFocusSupported(context)) attachFocusExtras(context, result, short, top)
+        return result
+    }
+
     /** Recompute both records from the stored snapshot. */
     fun update(context: Context) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
@@ -137,55 +170,12 @@ internal object TaskProgressLiveUpdate {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setProgress(active, summary.running, false)
-        val silent = builder.build()
-        val notification = if (aosp) {
-            // NotificationCompat 1.17 records setColorized()/setShortCriticalText()
-            // but does not apply them to the platform notification, so the
-            // record stayed non-colorized and hasPromotableCharacteristics()
-            // was false. AgentMonitor's approach: recover the platform builder
-            // and set the fields it owns. The promotion request is an extra on
-            // Android 16.0, whose builder does not expose the setter yet.
-            val platform = Notification.Builder.recoverBuilder(context, silent)
-            platform.setColorized(true)
-            platform.setShortCriticalText(short)
-            // Android 17 exposes setRequestPromotedOngoing(); its implementation
-            // may read a builder field rather than the extra, so prefer the
-            // setter by reflection (compileSdk 36 does not declare it) and keep
-            // the documented extra as the Android 16.0 fallback.
-            val applied = runCatching {
-                platform.javaClass
-                    .getMethod("setRequestPromotedOngoing", Boolean::class.javaPrimitiveType)
-                    .invoke(platform, true)
-                true
-            }.getOrDefault(false)
-            if (!applied) {
-                platform.addExtras(Bundle().apply { putBoolean("android.requestPromotedOngoing", true) })
-            }
-            platform.build()
-        } else {
-            silent
-        }
-        val promotable = aosp && notification.hasPromotableCharacteristics()
-        if (aosp) {
-            // Hidden framework methods via reflection: the SDK stubs expose only
-            // hasPromotableCharacteristics(), but the device's implementation
-            // checks each of these, so log which one actually fails.
-            val checks = listOf(
-                "isRequestPromotedOngoing", "isOngoingEvent", "hasTitle",
-                "hasPromotableStyle", "isGroupSummary", "containsCustomViews",
-            ).joinToString(" ") { name ->
-                val value = runCatching {
-                    notification.javaClass.getMethod(name).invoke(notification)
-                }.getOrElse { "err:${it.javaClass.simpleName}" }
-                "$name=$value"
-            }
-            Log.i(LOG_TAG, "promotable checks: $checks")
-        }
-        if (xiaomi) attachFocusExtras(context, notification, short, top?.title)
+        val notification = decorate(context, builder.build(), short, top?.title)
+        Log.i(LOG_TAG, "island record promotable=${aosp && notification.hasPromotableCharacteristics()}")
         manager.notify(ISLAND_ID, notification)
         Log.i(
             LOG_TAG,
-            "island posted for $active active task(s) (aosp=$canPromote xiaomi=$xiaomi promotable=$promotable)",
+            "island posted for $active active task(s) (aosp=$canPromote xiaomi=$xiaomi)",
         )
     }
 

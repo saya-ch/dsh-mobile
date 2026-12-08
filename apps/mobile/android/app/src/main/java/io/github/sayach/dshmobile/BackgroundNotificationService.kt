@@ -354,7 +354,7 @@ internal class BackgroundNotificationService : Service() {
         }
         val text = if (connected) localeResources.getString(R.string.background_notifications_running_text)
             else localeResources.getString(R.string.background_notifications_connecting_text)
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_task_notification)
             .setContentTitle(title)
             .setContentText(text)
@@ -370,8 +370,27 @@ internal class BackgroundNotificationService : Service() {
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
-            .build()
+        // Only a foreground-service notification is promoted on this device
+        // (AgentMonitor's working setup), so the island rides this record
+        // instead of a second ongoing notification.
+        val progress = TaskProgressWidgetStore(this).load()
+        val summary = TaskProgressWidgetModel.summary(progress)
+        val active = summary.waiting + summary.running
+        if (!connected || active == 0) {
+            return builder.setVisibility(NotificationCompat.VISIBILITY_SECRET).build()
+        }
+        val short = if (summary.waiting > 0) {
+            localeResources.getString(R.string.widget_task_counts_waiting, summary.waiting)
+        } else {
+            localeResources.getString(R.string.widget_task_counts_running, summary.running)
+        }
+        val top = TaskProgressWidgetModel.visibleTasks(progress, 1).firstOrNull()
+        return TaskProgressLiveUpdate.decorate(
+            this,
+            builder.setVisibility(NotificationCompat.VISIBILITY_PUBLIC).build(),
+            short,
+            top?.title,
+        )
     }
 
     /**
@@ -383,7 +402,15 @@ internal class BackgroundNotificationService : Service() {
      * compat API. On older releases, when Live Updates are disabled for the app,
      * or when nothing is active, no notification is posted.
      */
-    private fun updateLiveUpdate() { TaskProgressLiveUpdate.update(this) }
+    private fun updateLiveUpdate() {
+        if (hosting) {
+            // The promoted record must be the foreground-service notification.
+            TaskProgressLiveUpdate.cancelIsland(this)
+            refreshForegroundNotification()
+            return
+        }
+        TaskProgressLiveUpdate.update(this)
+    }
     private fun ensureChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
