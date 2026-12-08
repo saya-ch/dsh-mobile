@@ -5106,6 +5106,9 @@ class MainActivity : Activity() {
             onLoaded = {
                 if (ownsBrowser()) {
                     displayScale.onDocumentReady()
+                    LastDocumentUrlPolicy.saveable(origin, browser.url)?.let {
+                        preferences.edit().putString(PREFERENCE_LAST_DOCUMENT_URL, it).apply()
+                    }
                     retryUrl = origin.serialized
                     CookieManager.getInstance().flush()
                     nativeBridge?.injectPage()
@@ -5229,7 +5232,15 @@ class MainActivity : Activity() {
         }
         root.requestApplyInsets()
         root.post { if (webView === browser && !isFinishing) offerWebViewEngineUpdate(browser) }
+        // Reopen the document the last successful load ended on. The DSH page's own
+        // storage was the only other source of that destination, and it sometimes
+        // came back with the workspace but no project.
+        val restoredUrl = LastDocumentUrlPolicy.restorable(
+            origin,
+            preferences.getString(PREFERENCE_LAST_DOCUMENT_URL, null),
+        )
         val baseUrl = requestedInitialUrl.takeIf { GatewayUrlPolicy.isSameOrigin(origin, it) }
+            ?: restoredUrl
             ?: origin.serialized
         val initialUrl = pendingNotificationNavigate?.let { nav ->
             val full = origin.serialized.trimEnd('/') + nav
@@ -5853,6 +5864,7 @@ class MainActivity : Activity() {
         const val PREFERENCE_REMOTE_ORIGIN = "remote_gateway_origin"
         const val PREFERENCE_LAST_ACCESS_MODE = "last_access_mode"
         const val PREFERENCE_LAST_DEVICE_KEY = "last_device_key"
+    const val PREFERENCE_LAST_DOCUMENT_URL = "last_document_url"
         const val PREFERENCE_LAST_CONNECTED_LAN = "last_connected_lan"
         const val PREFERENCE_LAST_CONNECTED_REMOTE = "last_connected_remote"
         const val PREFERENCE_LAUNCH_BEHAVIOR = "launch_behavior"
