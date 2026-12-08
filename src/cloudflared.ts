@@ -392,11 +392,20 @@ export class CloudflaredController implements RemoteProviderController {
       : ['tunnel', '--no-autoupdate', 'run']
     const environment = cloudflaredEnvironment(process.env)
     if (named !== undefined) environment.TUNNEL_TOKEN = named.token
-    const child = (this.options.spawnProcess ?? spawnCloudflaredProcess)(
-      this.options.executable,
-      args,
-      environment,
-    )
+    let child: ChildProcessWithoutNullStreams
+    try {
+      child = (this.options.spawnProcess ?? spawnCloudflaredProcess)(
+        this.options.executable,
+        args,
+        environment,
+      )
+    } catch {
+      // `spawn` throws synchronously when the file exists but cannot be executed (on Windows that is
+      // `UNKNOWN`, which is what a corrupted or intercepted binary produces). That happens before the `error`
+      // listener below exists, so without this it escapes as an uncaught exception rather than a failed state.
+      void this.enqueue(() => this.failGeneration(generation, 'cloudflared_launch_failed'))
+      return
+    }
     this.child = child
     child.stdout.setEncoding('utf8')
     child.stderr.setEncoding('utf8')

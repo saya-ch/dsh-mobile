@@ -98,6 +98,8 @@ async function fixture(
     readonly region?: string
     readonly subdomain?: string
     readonly onDiagnostic?: (message: string) => void
+    /** When set, the injected `spawnProcess` throws it synchronously, as Windows does for a non-program. */
+    readonly spawnThrows?: Error
   } = {},
 ): Promise<{
   readonly child: FakeChild
@@ -126,6 +128,7 @@ async function fixture(
     ...(options.subdomain === undefined ? {} : { subdomain: options.subdomain }),
     onStatus: journal.publish,
     spawnProcess: (_executable, args) => {
+      if (options.spawnThrows !== undefined) throw options.spawnThrows
       startedArgs = [...args]
       return child as unknown as ChildProcessWithoutNullStreams
     },
@@ -152,6 +155,21 @@ describe('cpolar log protocol', () => {
 })
 
 describe('cpolar provider lifecycle', () => {
+
+  it('reports a synchronous spawn failure instead of throwing out of the start', async () => {
+    // Windows throws synchronously with `UNKNOWN` when the binary exists but cannot execute -- the shape of a
+    // corrupted or intercepted download. The `error` listener is attached after `spawn`, so without the guard
+    // this escaped as an uncaught exception and the panel never learned why the channel did not start.
+    const thrown = Object.assign(new Error('spawn UNKNOWN'), { code: 'UNKNOWN' })
+    const { controller } = await fixture(
+      async () => { throw new Error('the gateway must not be created') },
+      { spawnThrows: thrown },
+    )
+    await expect(controller.setEnabled(true)).resolves.toBeDefined()
+    await vi.waitFor(() => {
+      expect(controller.status().errorCode).toBe('cpolar_launch_failed')
+    })
+  })
   it('lets cpolar choose its default region unless one is explicitly configured', async () => {
     const automatic = await fixture(async () => gateway('https://automatic.r8.cpolar.cn', 1))
     expect(automatic.args()).not.toContain('-region=cn')

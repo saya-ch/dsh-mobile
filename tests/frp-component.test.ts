@@ -6,6 +6,7 @@ import {
   FRP_COMPONENT_RELEASES,
   FrpComponentManager,
   archiveIsRefused,
+  classifyArchiveFailure,
   isRefusal,
   selectFrpExecutableEntry,
 } from '../src/frp-component.js'
@@ -15,6 +16,28 @@ const temporaryDirectories: string[] = []
 afterEach(async () => {
   vi.unstubAllGlobals()
   await Promise.all(temporaryDirectories.splice(0).map(directory => rm(directory, { recursive: true, force: true })))
+})
+
+describe('what a failed tar invocation means', () => {
+  it.each(['1', '2'])('classifies exit %s as an archive problem', code => {
+    // bsdtar exits 1, GNU tar exits 2. Accepting only one of them leaves the other platform unclassified,
+    // which is exactly the gap an earlier version had.
+    expect(classifyArchiveFailure(code, false)).toBe('frp_archive_unreadable')
+    expect(classifyArchiveFailure(code, true)).toBe('frp_archive_blocked')
+  })
+
+  it.each(['0', '127', 'null', 'ENOENT', ''])('leaves exit %s alone', code => {
+    // A spawn failure or a killed process is not the archive's fault; reporting it as a damaged download
+    // would send the person to re-download something that is fine.
+    expect(classifyArchiveFailure(code, false)).toBeUndefined()
+    expect(classifyArchiveFailure(code, true)).toBeUndefined()
+  })
+
+  it('separates a refusal from unreadable content', () => {
+    // The two lead to different advice: allow the component through the antivirus, or install it again.
+    expect(classifyArchiveFailure('1', true)).toBe('frp_archive_blocked')
+    expect(classifyArchiveFailure('1', false)).toBe('frp_archive_unreadable')
+  })
 })
 
 describe('classifying an archive that something refuses to read', () => {
