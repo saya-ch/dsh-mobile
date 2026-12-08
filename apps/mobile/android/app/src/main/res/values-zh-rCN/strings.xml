@@ -290,4 +290,5 @@
     <string name="widget_task_footer_stale">数据已过期 · %1$s</string>
     <string name="notification_channel_live">任务实时状态</string>
     <string name="notification_channel_live_description">在状态栏和 Live Updates 中显示运行中的任务进度</string>
+    <string name="widget_task_notice_done_title">任务完成</string>
 </resources>

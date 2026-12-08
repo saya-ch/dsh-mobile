@@ -291,4 +291,5 @@
     <string name="widget_task_footer_stale">Stale · %1$s</string>
     <string name="notification_channel_live">Live task status</string>
     <string name="notification_channel_live_description">Shows running task progress in the status bar and Live Updates</string>
+    <string name="widget_task_notice_done_title">Task finished</string>
 </resources>

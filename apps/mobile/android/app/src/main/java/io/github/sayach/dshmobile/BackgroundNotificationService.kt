@@ -72,7 +72,7 @@ internal class BackgroundNotificationService : Service() {
         connection?.disconnect()
         connection = null
         worker.shutdownNow()
-        TaskProgressLiveUpdate.cancel(this)
+        TaskProgressLiveUpdate.cancelIsland(this)
         super.onDestroy()
     }
 
@@ -570,7 +570,7 @@ internal class BackgroundNotificationService : Service() {
             runCatching {
                 TaskProgressWidgetStore(context).clear()
                 TaskProgressWidgetUpdater.refreshAll(context)
-                TaskProgressLiveUpdate.cancel(context)
+                TaskProgressLiveUpdate.cancelAll(context)
             }
         }
 

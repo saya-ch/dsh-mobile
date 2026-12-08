@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -18,28 +19,37 @@ import androidx.core.content.ContextCompat
 import org.json.JSONObject
 
 /**
- * Ongoing "island" notification for active tasks.
+ * Ongoing "island" notification for active tasks, and its completion record.
  *
- * Two independent surfaces are targeted with one notification:
+ * Product rules:
+ * - a task is active: keep the island notification;
+ * - every task has ended: keep one dismissible completion notification;
+ * - the user dismissed it: stay silent until new activity.
  *
- * - **Android 16 Live Updates** (the AOSP status chip) through
- *   `setShortCriticalText` / `setRequestPromotedOngoing` / `setColorized`.
+ * Two island surfaces are targeted with the same notification:
+ * - **Android 16 Live Updates** through `setShortCriticalText` /
+ *   `setRequestPromotedOngoing` / `setColorized`;
  * - **Xiaomi HyperIsland / focus notification** through the documented
- *   `miui.focus.param` extra (param_v2 JSON). The OS decides whether the app is
- *   allowed to show it; the permission is queried, never assumed.
- *
- * The notification is posted only when at least one surface is available, so
- * polling mode does not leave a permanent plain notification behind.
+ *   `miui.focus.param` extra (`param_v2` JSON).
+ * The Xiaomi permission is queried, never assumed; the OS decides the rest.
  */
 internal object TaskProgressLiveUpdate {
     private const val CHANNEL_ID = "dsh-mobile-live-v2"
-    private const val NOTIFICATION_ID = 7101
+    private const val ISLAND_ID = 7101
+    private const val COMPLETION_ID = 7102
     private const val LOG_TAG = "DshMobileBg"
     private const val FOCUS_PARAM = "miui.focus.param"
     private const val FOCUS_PICS = "miui.focus.pics"
     private const val FOCUS_PROTOCOL_SETTING = "notification_focus_protocol"
     private const val FOCUS_PROVIDER = "content://miui.statusbar.notification.public"
     private const val FOCUS_PIC_TEXT = "miui.focus.pic_imageText"
+    private const val PREFERENCES = "dsh_mobile_island"
+    private const val KEY_COMPLETION = "completion"
+    /** The permission query is a binder call; one minute of caching is plenty. */
+    private const val FOCUS_CACHE_MS = 60_000L
+
+    private var focusCheckedAt = 0L
+    private var focusAllowed = false
 
     /** Create the silent channel; the old one is removed so settings shows one row. */
     fun ensureChannel(context: Context, manager: NotificationManager) {
@@ -60,7 +70,7 @@ internal object TaskProgressLiveUpdate {
         )
     }
 
-    /** Post or refresh the island notification; cancel it when no surface applies. */
+    /** Recompute both records from the stored snapshot. */
     fun update(context: Context) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val progress = TaskProgressWidgetStore(context).load()
@@ -68,9 +78,35 @@ internal object TaskProgressLiveUpdate {
         val summary = TaskProgressWidgetModel.summary(progress)
         val active = summary.waiting + summary.running
         if (active == 0) {
-            manager.cancel(NOTIFICATION_ID)
+            manager.cancel(ISLAND_ID)
+            postCompletion(context, manager, progress)
             return
         }
+        manager.cancel(COMPLETION_ID)
+        preferences(context).edit().remove(KEY_COMPLETION).apply()
+        postIsland(context, manager, progress, summary, active)
+    }
+
+    /** Drop only the ongoing island; the completion record stays until the user clears it. */
+    fun cancelIsland(context: Context) {
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.cancel(ISLAND_ID)
+    }
+
+    /** Cancel both records when the device is unpaired or the stream is stopped. */
+    fun cancelAll(context: Context) {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        manager?.cancel(ISLAND_ID)
+        manager?.cancel(COMPLETION_ID)
+        preferences(context).edit().remove(KEY_COMPLETION).apply()
+    }
+
+    private fun postIsland(
+        context: Context,
+        manager: NotificationManager,
+        progress: WidgetProgress?,
+        summary: WidgetSummary,
+        active: Int,
+    ) {
         val resources = LocalePreference.resources(context)
         val short = if (summary.waiting > 0) {
             resources.getString(R.string.widget_task_counts_waiting, summary.waiting)
@@ -83,17 +119,10 @@ internal object TaskProgressLiveUpdate {
         val xiaomi = xiaomiFocusSupported(context)
         if (!canPromote && !xiaomi) {
             Log.i(LOG_TAG, "island unavailable: no Live Update permission and no Xiaomi focus permission")
-            manager.cancel(NOTIFICATION_ID)
+            manager.cancel(ISLAND_ID)
             return
         }
-        val open = PendingIntent.getActivity(
-            context,
-            NOTIFICATION_ID,
-            Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        val open = openApp(context, ISLAND_ID)
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_task_notification)
             .setContentTitle(top?.title ?: resources.getString(R.string.app_name))
@@ -117,32 +146,79 @@ internal object TaskProgressLiveUpdate {
         }
         val notification = builder.build()
         if (xiaomi) attachFocusExtras(context, notification, short, top?.title)
-        manager.notify(NOTIFICATION_ID, notification)
+        manager.notify(ISLAND_ID, notification)
         Log.i(LOG_TAG, "island posted for $active active task(s) (aosp=$canPromote xiaomi=$xiaomi)")
     }
 
-    fun cancel(context: Context) {
-        (context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.cancel(NOTIFICATION_ID)
+    /**
+     * One completion record, kept until the user dismisses it.
+     *
+     * The record is keyed by the latest settled Session and update time: a
+     * dismissal leaves the key in place, so the next poll does not resurrect
+     * it. New activity clears the key.
+     */
+    private fun postCompletion(context: Context, manager: NotificationManager, progress: WidgetProgress?) {
+        val recent = progress?.tasks.orEmpty()
+            .filter { it.state == WidgetTaskState.DONE || it.state == WidgetTaskState.FAILED || it.state == WidgetTaskState.CANCELLED }
+            .maxByOrNull { it.updatedAt }
+            ?: return
+        val key = "${recent.sessionId}:${recent.updatedAt}"
+        val prefs = preferences(context)
+        if (prefs.getString(KEY_COMPLETION, null) == key) return
+        val resources = LocalePreference.resources(context)
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_task_notification)
+            .setContentTitle(resources.getString(R.string.widget_task_notice_done_title))
+            .setContentText(recent.title)
+            .setAutoCancel(true)
+            .setOngoing(false)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(true)
+            .setWhen(recent.updatedAt)
+            .setColor(ContextCompat.getColor(context, R.color.app_accent))
+            .setContentIntent(openApp(context, COMPLETION_ID))
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .build()
+        manager.notify(COMPLETION_ID, notification)
+        prefs.edit().putString(KEY_COMPLETION, key).apply()
+        Log.i(LOG_TAG, "completion posted for a settled task")
     }
+
+    private fun openApp(context: Context, requestCode: Int): PendingIntent =
+        PendingIntent.getActivity(
+            context,
+            requestCode,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+    private fun preferences(context: Context) =
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
 
     /**
      * Whether HyperOS will accept a focus notification from this app.
      *
-     * The permission query is a binder call, so it is skipped on the UI thread.
-     * Protocol 3 is the first version with island templates; lower versions only
-     * know the older focus notification.
+     * The permission query is a binder call, so it is skipped on the UI thread
+     * and cached for a minute. Protocol 3 is the first version with island
+     * templates; lower versions only know the older focus notification.
      */
     private fun xiaomiFocusSupported(context: Context): Boolean {
         if (Looper.myLooper() == Looper.getMainLooper()) return false
+        val now = SystemClock.elapsedRealtime()
+        if (now - focusCheckedAt < FOCUS_CACHE_MS) return focusAllowed
         val protocol = runCatching {
             Settings.System.getInt(context.contentResolver, FOCUS_PROTOCOL_SETTING, 0)
         }.getOrDefault(0)
-        if (protocol < 3) return false
-        return runCatching {
+        focusAllowed = protocol >= 3 && runCatching {
             val extras = Bundle().apply { putString("package", context.packageName) }
             context.contentResolver.call(Uri.parse(FOCUS_PROVIDER), "canShowFocus", null, extras)
                 ?.getBoolean("canShowFocus", false) == true
         }.getOrDefault(false)
+        focusCheckedAt = now
+        return focusAllowed
     }
 
     /** Add the documented `miui.focus.param` payload and its icon bundle. */

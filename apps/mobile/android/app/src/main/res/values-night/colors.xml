@@ -35,8 +35,10 @@
     <color name="app_card_edge_bottom">#0DFFFFFF</color>
     <color name="app_dialog_surface">#1E293B</color>
     <color name="app_card_fill">#16203A</color>
-    <color name="widget_waiting_fill">#26FBBF24</color>
+    <color name="widget_card_surface">#16203A</color>
+    <color name="widget_card_tinted">#1E293B</color>
+    <color name="widget_waiting_fill">#80FBBF24</color>
     <color name="widget_waiting_text">#FBBF24</color>
-    <color name="widget_running_fill">#2460A5FA</color>
-    <color name="widget_failed_fill">#26F87171</color>
+    <color name="widget_running_fill">#4060A5FA</color>
+    <color name="widget_failed_fill">#BFF87171</color>
 </resources>

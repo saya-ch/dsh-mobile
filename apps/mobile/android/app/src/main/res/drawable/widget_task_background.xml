@@ -1,12 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Soft card: a top-lit gradient instead of a flat fill, with a hairline edge. -->
+<!-- Opaque card: a top-lit gradient with a hairline edge. The widget-specific
+     colors stay opaque in dark mode too, unlike app_surface's translucent white. -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
     <corners android:radius="20dp" />
     <gradient
         android:angle="270"
-        android:endColor="@color/app_surface_tinted"
-        android:startColor="@color/app_surface" />
+        android:endColor="@color/widget_card_tinted"
+        android:startColor="@color/widget_card_surface" />
     <stroke
         android:width="1dp"
         android:color="@color/app_border" />

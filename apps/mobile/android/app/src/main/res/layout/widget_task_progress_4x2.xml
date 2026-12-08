@@ -72,11 +72,13 @@
 
         <ImageView
             android:id="@+id/widget_task_refresh"
-            android:layout_width="20dp"
-            android:layout_height="20dp"
-            android:layout_marginStart="6dp"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:layout_marginStart="4dp"
+            android:clickable="true"
             android:contentDescription="@string/widget_task_refresh"
-            android:padding="3dp"
+            android:focusable="true"
+            android:padding="6dp"
             android:src="@drawable/ic_refresh" />
     </LinearLayout>
 
