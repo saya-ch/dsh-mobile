@@ -115,7 +115,8 @@ internal object TaskProgressLiveUpdate {
         }
         val top = TaskProgressWidgetModel.visibleTasks(progress, 1).firstOrNull()
         // canPostPromotedNotifications() is API 36; the focus path exists on OS2+.
-        val canPromote = Build.VERSION.SDK_INT >= 36 && manager.canPostPromotedNotifications()
+        val aosp = Build.VERSION.SDK_INT >= 36
+        val canPromote = aosp && manager.canPostPromotedNotifications()
         val xiaomi = xiaomiFocusSupported(context)
         if (!canPromote && !xiaomi) {
             Log.i(LOG_TAG, "island unavailable: no Live Update permission and no Xiaomi focus permission")
@@ -136,7 +137,9 @@ internal object TaskProgressLiveUpdate {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setProgress(active, summary.running, false)
-        if (canPromote) {
+        if (aosp) {
+            // Request promotion even before the user grants it: the request is
+            // what makes the system expose the per-app Live Updates switch.
             // hasPromotableCharacteristics(): ongoing + title + colorized +
             // a promotable (or absent) style.
             builder
@@ -145,9 +148,13 @@ internal object TaskProgressLiveUpdate {
                 .setColorized(true)
         }
         val notification = builder.build()
+        val promotable = aosp && notification.hasPromotableCharacteristics()
         if (xiaomi) attachFocusExtras(context, notification, short, top?.title)
         manager.notify(ISLAND_ID, notification)
-        Log.i(LOG_TAG, "island posted for $active active task(s) (aosp=$canPromote xiaomi=$xiaomi)")
+        Log.i(
+            LOG_TAG,
+            "island posted for $active active task(s) (aosp=$canPromote xiaomi=$xiaomi promotable=$promotable)",
+        )
     }
 
     /**
