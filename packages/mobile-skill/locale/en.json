@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Mobile access skill",
+    "description": "Describes every phone-access channel, where its state lives, and how to configure it through the local management API."
+  }
+}

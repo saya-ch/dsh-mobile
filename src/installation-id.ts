@@ -1,0 +1,117 @@
+import { randomBytes } from 'node:crypto'
+import { link, lstat, open, readFile, unlink } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { assertManagedParents, ensureManagedDirectory } from './managed-files.js'
+import { restrictPrivateFile } from './private-file.js'
+
+const INSTALLATION_ID_PATTERN = /^[a-f0-9]{64}\n$/u
+const INSTALLATION_ID_BYTES = 65
+
+/**
+ * Errors that mean the filesystem will not create a hard link at all.
+ *
+ * `EACCES` and `EPERM` are here because a mount without link support reports the
+ * refusal that way rather than as `ENOTSUP`; if the directory is genuinely not
+ * writable the fallback fails too and the real error surfaces.
+ */
+const LINK_UNSUPPORTED = new Set(['EACCES', 'EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EMLINK'])
+
+async function readInstallationId(file: string): Promise<string> {
+  const entry = await lstat(file)
+  if (!entry.isFile() || entry.isSymbolicLink() || entry.size !== INSTALLATION_ID_BYTES) {
+    throw new Error('installation_id_invalid')
+  }
+  const contents = await readFile(file, 'utf8')
+  if (!INSTALLATION_ID_PATTERN.test(contents)) throw new Error('installation_id_invalid')
+  await restrictPrivateFile(file)
+  return contents.slice(0, -1)
+}
+
+/**
+ * Publish by exclusive create where `link` is unavailable.
+ *
+ * `open` with `wx` fails when the target exists, which is the property the hard
+ * link provided; a writer that loses that race simply reads the winner's file.
+ */
+async function publishWithoutLink(temporary: string, target: string): Promise<void> {
+  const contents = await readFile(temporary)
+  let handle
+  try {
+    handle = await open(target, 'wx', 0o600)
+  } catch (error) {
+    // Another writer published first; the caller reads that file.
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return
+    throw error
+  }
+  try {
+    await handle.writeFile(contents)
+  } finally {
+    await handle.close()
+  }
+  await restrictPrivateFile(target)
+}
+
+/** Keep one random plugin identity across setup changes, restarts, and FRP resets; creation prefers a hard link and falls back to an exclusive create. */
+export async function loadOrCreateInstallationId(file: string): Promise<string> {
+  if (!isAbsolute(file)) throw new Error('installation ID path must be absolute')
+  const target = resolve(file)
+  const directory = dirname(target)
+  await ensureManagedDirectory(directory, directory, 'installation_id')
+  try {
+    return await readInstallationId(target)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
+  const temporary = join(directory, `.${basename(target)}.${randomBytes(12).toString('hex')}.tmp`)
+  let created = false
+  let failure: unknown
+  try {
+    await assertManagedParents(directory, temporary, 'installation_id')
+    const handle = await open(temporary, 'wx', 0o600)
+    created = true
+    let writeFailure: unknown
+    try {
+      await handle.writeFile(`${randomBytes(32).toString('hex')}\n`, 'utf8')
+    } catch (error) {
+      writeFailure = error
+      throw error
+    } finally {
+      try {
+        await handle.close()
+      } catch (closeError) {
+        if (writeFailure !== undefined) throw new AggregateError([writeFailure, closeError], 'installation ID candidate write and close failed')
+        throw closeError
+      }
+    }
+    await restrictPrivateFile(temporary)
+    await assertManagedParents(directory, target, 'installation_id')
+    try {
+      await link(temporary, target)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'EEXIST') {
+        // Another writer published first; read its file below.
+      } else if (code !== undefined && LINK_UNSUPPORTED.has(code)) {
+        // The filesystem cannot link. Publishing anyway is what keeps the plugin
+        // loadable on those hosts; refusing here fails activation outright.
+        await publishWithoutLink(temporary, target)
+      } else {
+        throw new Error('installation ID publication failed; the state filesystem must support hard links', { cause: error })
+      }
+    }
+    return await readInstallationId(target)
+  } catch (error) {
+    failure = error
+    throw error
+  } finally {
+    if (created) {
+      try {
+        await assertManagedParents(directory, temporary, 'installation_id')
+        await unlink(temporary)
+      } catch (cleanupError) {
+        if (failure !== undefined) throw new AggregateError([failure, cleanupError], 'installation ID publication and temporary cleanup failed')
+        throw cleanupError
+      }
+    }
+  }
+}

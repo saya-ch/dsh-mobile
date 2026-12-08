@@ -1,0 +1,42 @@
+# Community bundle for the stock DSH Web profile. Installation contributes a
+# Host gateway and a browser Client face; it does not patch DSH source files.
+#
+# Leave DSH's adaptive Host/Client directory-picker pair intact. A second Host
+# provider conflicts with its single service; disabling the default can leave
+# workspace actions without a picker. The dedicated Mobile page reuses an
+# upstream browse surface when present and otherwise registers its own web flow
+# through public workspace slots, without replacing the Desktop's system chooser.
+- insert:
+    - id: mobile-access
+      name: dsh-mobile
+      inject: [webServer, connection]
+      config:
+        setupFile: !!js dshHomePath('mobile-access/setup.json')
+        stateFile: !!js dshHomePath('mobile-access/devices.json')
+        controlFile: !!js dshHomePath('mobile-access/control.json')
+        customCssFile: !!js dshHomePath('mobile-access/mobile.css')
+        customScriptFile: !!js dshHomePath('mobile-access/mobile.js')
+        initiallyEnabled: false
+        listenHost: 127.0.0.1
+        listenPort: 3443
+        allowedCidrs: [127.0.0.0/8]
+        tls:
+          mode: disabled
+
+    # Keep long question titles and answer options in one card scrollport.
+    # The component switch restores the upstream layout immediately.
+    # DSH anchors this file entry beside the bundle patch, independent of pnpm's linker.
+    # Point at the file, not at a `dsh-mobile/...` subpath: the client-modules registry
+    # keys an entry by the package it resolves to, and a subpath resolves to `dsh-mobile`,
+    # so this component's own `dsh.client` would never be discovered. The cost is the
+    # plugin manager showing the module path as this row's title.
+    - id: dsh-ui-fixes
+      name: ./packages/question-fixes/lib/index.mjs
+
+    # Documentation only: registers one skill describing the access channels, where their
+    # state lives and what must be left to the user. `inject: [skills]` keeps the row
+    # waiting instead of failing when a deployment has no skill service, and its own
+    # switch lets the user drop the documentation without touching the gateway.
+    - id: dsh-mobile-skill
+      name: dsh-mobile/mobile-skill
+      inject: [skills]

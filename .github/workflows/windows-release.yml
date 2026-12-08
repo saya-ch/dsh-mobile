@@ -1,0 +1,218 @@
+name: Windows client release
+
+on:
+  push:
+    tags: ['windows-v*']
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Portable Windows client
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24.x
+      - name: Check iroh sidecar pin across plugin, client and manifest
+        run: node scripts/check-windows-sidecar-pin.mjs
+      - name: Check the client tag matches the project version
+        run: node scripts/check-windows-release-version.mjs
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 8.0.x
+      - name: Restore
+        run: |
+          dotnet restore apps/windows/DshMobile.Win/DshMobile.Win.csproj -r win-x64
+          dotnet restore apps/windows/DshMobile.Win.Tests/DshMobile.Win.Tests.csproj
+      - name: Build client (Release)
+        run: dotnet build apps/windows/DshMobile.Win/DshMobile.Win.csproj -c Release --no-restore
+      - name: Unit tests (Release)
+        run: dotnet test apps/windows/DshMobile.Win.Tests/DshMobile.Win.Tests.csproj -c Release --no-restore --logger "console;verbosity=normal"
+      - name: Publish portable client
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".Substring("windows-v".Length)
+          $target = "portable/DshMobile.Win-$version-win-x64"
+          dotnet publish apps/windows/DshMobile.Win/DshMobile.Win.csproj -c Release -r win-x64 --self-contained true --no-restore -o $target
+          # The sidecar is deliberately absent: SidecarProvisioner fetches and verifies
+          # the pinned official build on first iroh use. Its licence texts still travel
+          # with the package, because the notice file names them and the folder must be
+          # self-describing rather than pointing at a repository the user may not have.
+          Remove-Item "$target/sidecar" -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path "$target/licenses" | Out-Null
+          Copy-Item apps/windows/DshMobile.Win/sidecar/LICENSE.dsh-mobile-iroh "$target/licenses/"
+          Copy-Item apps/windows/DshMobile.Win/sidecar/LICENSE.dsh-tether "$target/licenses/"
+          Copy-Item apps/windows/DshMobile.Win/sidecar/NOTICE.dsh-mobile-iroh "$target/licenses/"
+          Copy-Item LICENSE "$target/LICENSE"
+          Copy-Item THIRD_PARTY_NOTICES.md "$target/THIRD_PARTY_NOTICES.md"
+          Copy-Item apps/windows/README.md "$target/README.md"
+          Copy-Item apps/windows/README.en.md "$target/README.en.md"
+          Copy-Item apps/windows/ARCHITECTURE.md "$target/ARCHITECTURE.md"
+          Copy-Item apps/windows/ARCHITECTURE.en.md "$target/ARCHITECTURE.en.md"
+      - name: Upload the debug symbols
+        # A published stack carries a method name but no file and no line,
+        # because the symbols are not in the package. The PDB is only on this
+        # runner, so without the upload that information is lost for good. The
+        # executable and its PDB go up in one call: the debug identifier is
+        # derived from the pair, and two separate calls would diverge.
+        shell: pwsh
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:SENTRY_AUTH_TOKEN)) {
+            # A missing token costs a line number, not correctness: the release
+            # itself is fine. Failing here would block the client from shipping
+            # over a diagnostic nicety.
+            Write-Warning "SENTRY_AUTH_TOKEN is unset; symbols were not uploaded, so release stacks will carry no file or line"
+            exit 0
+          }
+          $version = "${{ github.ref_name }}".Substring("windows-v".Length)
+          $publish = "apps/windows/DshMobile.Win/bin/Release/net8.0-windows/win-x64"
+          $files = @(
+            (Get-ChildItem $publish -Filter "DshMobile.Win.exe" -ErrorAction SilentlyContinue),
+            (Get-ChildItem $publish -Filter "DshMobile.Win.pdb" -ErrorAction SilentlyContinue)
+          ) | Where-Object { $_ }
+          if ($files.Count -eq 0) {
+            Write-Error "No client executable or symbols found in $publish"
+            exit 1
+          }
+          $paths = ($files | ForEach-Object { $_.FullName }) -join " "
+          npx --yes @sentry/cli@latest debug-files upload `
+            --org dsh-mobile `
+            --project dsh-mobile-plugin `
+            --release "dsh-mobile-windows@$version" `
+            $paths
+      - name: Verify the package before publishing it
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".Substring("windows-v".Length)
+          $target = "portable/DshMobile.Win-$version-win-x64"
+          $problems = @()
+
+          # The version the binary reports must be the version this tag claims,
+          # otherwise a stale build could ship under a fresh tag.
+          $exe = Get-Item "$target/DshMobile.Win.exe"
+          $productVersion = $exe.VersionInfo.ProductVersion
+          $reported = ($productVersion -split '\+')[0]
+          if ($reported -ne $version) {
+            $problems += "exe reports '$reported' but the tag says '$version'"
+          }
+
+          foreach ($required in @(
+            'LICENSE', 'THIRD_PARTY_NOTICES.md', 'README.md', 'README.en.md',
+            'ARCHITECTURE.md', 'ARCHITECTURE.en.md',
+            'licenses/LICENSE.dsh-mobile-iroh', 'licenses/LICENSE.dsh-tether', 'licenses/NOTICE.dsh-mobile-iroh',
+            'icons/app.ico', 'icons/app-whale.ico')) {
+            if (-not (Test-Path (Join-Path $target $required))) {
+              $problems += "missing $required"
+            }
+          }
+
+          # Every icon the picker offers has to be present, or switching to it fails
+          # at runtime on a user's machine instead of here.
+          $icons = (Get-ChildItem "$target/icons" -File -Filter *.ico | Measure-Object).Count
+          if ($icons -lt 10) { $problems += "only $icons icons packaged, expected 10" }
+
+          # Symbols and the test assemblies must not ship.
+          if ((Get-ChildItem $target -Recurse -File -Filter *.pdb | Measure-Object).Count -gt 0) {
+            $problems += 'debug symbols are in the package'
+          }
+          if (Test-Path "$target/sidecar") { $problems += 'the sidecar directory is in the package' }
+
+          $sizeMb = [math]::Round(((Get-ChildItem $target -Recurse -File | Measure-Object -Property Length -Sum).Sum / 1MB), 1)
+          Write-Output "package: $icons icons, $sizeMb MB"
+
+          if ($problems.Count -gt 0) {
+            $problems | ForEach-Object { Write-Error $_ }
+            exit 1
+          }
+          Write-Output "package verified"
+      - name: Package and checksum
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".Substring("windows-v".Length)
+          $name = "dsh-mobile-windows-v$version-win-x64"
+          Compress-Archive -Path "portable/DshMobile.Win-$version-win-x64/*" -DestinationPath "$name.zip"
+          $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name.zip" | Out-File -FilePath "$name.zip.sha256" -Encoding ascii
+          Get-Content "$name.zip.sha256"
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'choco install innosetup failed' }
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".Substring("windows-v".Length)
+          ./apps/windows/installer/build-installer.ps1 `
+            -Version $version `
+            -PublishDir "portable/DshMobile.Win-$version-win-x64" `
+            -OutputDir "."
+      - name: Checksum the installer
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".Substring("windows-v".Length)
+          $name = "dsh-mobile-windows-v$version-win-x64-setup.exe"
+          $hash = (Get-FileHash "$name" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name" | Out-File -FilePath "$name.sha256" -Encoding ascii
+          Get-Content "$name.sha256"
+      - name: Create GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = "${{ github.ref_name }}".Substring("windows-v".Length)
+          # Base name without the extension: the archive and its checksum are built
+          # from it below, and keeping ".zip" here produced "....zip.zip.sha256".
+          $name = "dsh-mobile-windows-v$version-win-x64"
+          # Keep the requirements in step with apps/windows/README.md rather than
+          # restating a second copy here that will drift.
+          $notes = @"
+          Windows client **$version** — win-x64, self-contained .NET 8. Download the portable zip or the installer.
+
+          **Requirements**: Windows 10 1809+ or Windows 11, **x64 only**; the WebView2 Evergreen Runtime (included with Windows 11, install once on Windows 10).
+
+          **Portable zip**: unzip into any writable folder and run ``DshMobile.Win.exe``. Runtime data stays in that folder's ``data\``. No registry writes and no administrator rights.
+
+          **Installer**: run ``dsh-mobile-windows-v$version-win-x64-setup.exe``. It installs per-user without administrator rights, lets you choose the install folder, adds a Start Menu shortcut and an optional desktop shortcut, and can be removed from Settings > Apps. Uninstalling keeps ``data\`` (paired computers, settings and logs) so a reinstall keeps your pairings.
+
+          The portable archive is about 66 MB and expands to about 149 MB. The client has not been accepted on real Windows hardware, so this is a preview: the plugin and the Android app remain the stable surfaces. See ``README.md`` inside the archive for details.
+          "@
+          # Test the exit status, not the output: `gh release view` prints its
+          # "not found" message to stdout, so `if (gh ...)` is true either way and
+          # the guard fired on a release that did not exist.
+          gh release view "${{ github.ref_name }}" --repo "${{ github.repository }}" --json tagName 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Error "Release ${{ github.ref_name }} already exists; refusing to replace published assets."
+            exit 1
+          }
+          $archive = "$name.zip"
+          $archiveChecksum = "$name.zip.sha256"
+          $installer = "$name-setup.exe"
+          $installerChecksum = "$name-setup.exe.sha256"
+          gh release create "${{ github.ref_name }}" $archive $archiveChecksum $installer $installerChecksum `
+            --repo "${{ github.repository }}" `
+            --verify-tag `
+            --prerelease `
+            --title "Windows client $version" `
+            --notes $notes
+      - name: Confirm the published release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = "${{ github.ref_name }}".Substring("windows-v".Length)
+          $json = gh release view "${{ github.ref_name }}" --repo "${{ github.repository }}" --json isPrerelease,assets,tagName
+          $release = $json | ConvertFrom-Json
+          if (-not $release.isPrerelease) { Write-Error 'release is not marked prerelease'; exit 1 }
+          if ($release.tagName -ne "${{ github.ref_name }}") { Write-Error 'release tag mismatch'; exit 1 }
+          $assets = ($release.assets | ForEach-Object { $_.name } | Sort-Object) -join ','
+          $expected = "dsh-mobile-windows-v$version-win-x64-setup.exe,dsh-mobile-windows-v$version-win-x64-setup.exe.sha256,dsh-mobile-windows-v$version-win-x64.zip,dsh-mobile-windows-v$version-win-x64.zip.sha256"
+          if ($assets -ne $expected) { Write-Error "assets were '$assets', expected '$expected'"; exit 1 }
+          Write-Output "release verified: $assets"

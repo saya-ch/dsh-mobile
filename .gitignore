@@ -1,0 +1,48 @@
+node_modules/
+lib/
+coverage/
+*.tgz
+.DS_Store
+.idea/
+.vscode/
+local/
+*.p12
+*.pfx
+*.key
+*.pem
+*.jks
+*.keystore
+keystore.properties
+apps/mobile/android/.gradle/
+apps/mobile/android/.kotlin/
+apps/mobile/android/local.properties
+apps/mobile/android/**/build/
+.tmp-signature-check/
+# The iOS experiment is intentionally outside the Android-only alpha.
+apps/mobile/ios/
+apps/mobile/store/ios/
+
+# Local test scratch (playwright output, transient web logs)
+.playwright-mcp/
+tmp-dsh-web.log
+tmp-dsh-web.err.log
+/Temp/
+# Shared Rust workspace output (native/*/target is per-invocation state).
+/target/
+native/target/
+
+# Local agent workspace (research notes, memory); not part of the package or docs
+.workbuddy/
+dist/
+
+# Internal working notes that must not be published: the integration brief names
+# the Sentry DSN, the project's back office and its quota arrangements, and the
+# audit report records paths that were shown to be reachable. Neither belongs in
+# a public repository, and a stray `git add -A` would publish them for good.
+/docs/sentry-integration.md
+/upstream-audit-report.md
+
+# The R8 mapping UUID of the current build. It is written before a release
+# build and read by the manifest, so it changes with every build and belongs to
+# the machine that produced the mapping, not to the repository.
+/apps/mobile/android/sentry-proguard-uuid.txt

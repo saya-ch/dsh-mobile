@@ -1,0 +1,206 @@
+# DSH Mobile access
+
+DSH Mobile exposes the DSH desktop to a phone through one HTTPS gateway. Use this when a phone cannot reach DSH, when a channel must be enabled, switched or configured, or when the user asks which channel to use.
+
+Two independent things exist, and confusing them is the most common diagnostic error:
+
+- **Local network (LAN)** — the gateway listens on the computer's private IPv4 address. Works with no account and no internet.
+- **One remote channel** — `tailscale` (Funnel), `cpolar`, `cloudflared`, `frp`, `origin` (own reverse proxy) or `iroh`. Exactly one can be enabled: changing the provider disables all others. LAN is unaffected by this.
+
+## Five facts that decide most answers
+
+1. **`enabled` is not "working".** Each channel persists a boolean switch; readiness is `state === 'ready'` plus an `origin`. `enabled: true` with `state: 'error'` is normal and means the switch is on but the channel failed.
+2. **LAN and remote keep separate device stores.** LAN devices are in `<state>/devices.json`; all remote channels share `<state>/remote/devices.json`. Revoking on one side does not touch the other.
+3. **Pairing is the only authorization.** A pairing code authorizes a phone; it does not keep a channel running. Codes live in gateway memory only, are single-use, and expire in **2 minutes** by default (5 minutes on iroh).
+4. **The current channel is whatever `<state>/remote/provider.json` says.** Do not infer it from which directories exist; every channel keeps its configuration whether or not it is selected.
+5. **A pairing secret belongs to the user's own phone and nowhere else.** Hand it to the user when they asked to pair — that is its purpose. Outside that moment, never print it, write it to a log, paste it into an issue, put it in a commit, or leave it in a file that outlives the window. The same applies to `deviceToken`, `sessionToken`, `csrfToken`, cookies, `identity.key`, `*-key.pem` and `tls-state.json`: those are never delivered to anyone, because nothing needs them handed over.
+
+## Where the state lives
+
+`<state>` is `$DSH_HOME/mobile-access` (`~/.dsh/mobile-access` by default).
+
+```
+mobile-access/
+├── setup.json                 LAN configuration (version 2)
+├── control.json               LAN on/off switch
+├── devices.json               LAN device store
+├── tls/                       LAN CA and leaf certificates
+│   ├── ca.pem  ca-key.pem  server-cert.pem  server-key.pem
+│   └── dsh-mobile-ca.cer      CA DER for the phone
+├── logs/dsh-mobile.log        plugin log; rotated to .1 at 5 MiB
+├── mobile.css  mobile.js      user customizations
+├── extensions/                user extension modules
+├── components/<name>/<ver>/   downloaded components
+├── staging/                   install scratch space
+├── caddy/                     managed Caddy config, credentials and data
+├── iroh-tls/                  CA the phone pins for iroh (ca.pem)
+├── mobile-push/               web-push state
+├── installation-id            per-installation id, also the FRP proxy suffix
+├── websocket-paths.json       third-party WebSocket paths the user allowed
+├── client-modules.json        client modules excluded from the mobile page
+├── state/cpolar/cpolar.yml    cpolar Authtoken (sibling of remote/, not inside it)
+└── remote/
+    ├── provider.json          {"version":1,"provider":"<channel>"}
+    ├── devices.json           device store shared by all remote channels
+    ├── control.json           Tailscale on/off switch
+    ├── tailscale/             tsnet node state
+    ├── cpolar/                control.json
+    ├── cloudflared/           control.json + tunnel.json (quick/named config)
+    ├── frp/                   control.json + config/settings.json + config/frpc.toml
+    ├── origin/                control.json + config/settings.json + upstream.json
+    ├── iroh/                  control.json + sidecar/ (identity, peers, TLS)
+    ├── iroh-identity.json     {"version":1,"endpointId","caFingerprint"}
+    └── ingress/               self-signed FRP entry CA and leaf
+```
+
+Every file here is owned by the plugin. Do not hand-edit, move or delete one to "fix" something: `identity.key`, `tls-state.json`, `devices.json`, `control.json` and `provider.json` all encode state the running plugin already holds, and replacing a CA or an identity invalidates pairings. There is also **no** `<state>/lan/` directory.
+
+## Channels at a glance
+
+| Channel | Needs from the user | Configured in | Plugin downloads |
+|---|---|---|---|
+| LAN | Choosing a network; Windows UAC for two firewall rules; one DSH restart after first setup | `<state>/setup.json` | nothing |
+| `tailscale` | Tailscale account; sign in once in a browser; **Funnel enabled** for the tailnet; **HTTPS certificates enabled**; Owner/Admin/Network-admin to authorize | panel only | nothing to do: the sidecar arrives as `dsh-mobile-funnel-<platform>-<arch>`, an optional npm package. A mirror that has not synced it leaves `component_missing` |
+| `cpolar` | cpolar account; Authtoken from `dashboard.cpolar.com/auth`; optional reserved subdomain | panel + `<state>/state/cpolar/cpolar.yml` | cpolar 3.3.18 |
+| `cloudflared` | Nothing for a quick tunnel; for a named tunnel: Cloudflare account, connector token, a hostname in that account, and the route pointing at `http://127.0.0.1:<port>` | `<state>/remote/cloudflared/tunnel.json` | cloudflared 2026.10.7 |
+| `frp` | A public VPS running frps (or an existing frps to attach to), plus a domain or public IPv4 | `<state>/remote/frp/config/settings.json` | frpc 0.70.1 |
+| `origin` | Their own reverse proxy terminating public HTTPS, plus reachable public ingress | `<state>/remote/origin/config/settings.json` | nothing (or Caddy, if managed mode) |
+| `iroh` | The full Android app; the component download | `<state>/remote/iroh/control.json` | iroh host 0.1.0-alpha.2 |
+
+**Never perform an account step for the user.** Signing in to Tailscale, pasting a cpolar Authtoken, creating a Cloudflare tunnel and confirming an SSH host key all authorize access to their machine. Explain the step and let them do it.
+
+**A component install is a download the user triggers.** Every install route requires an explicit `confirm: true`; do not install components on your own initiative.
+
+## Choosing a channel
+
+- Same Wi-Fi, no account → **LAN**. One setup command, no third party.
+- Tailscale account exists, no public ingress → **Funnel**: stable `*.ts.net` name, no router changes.
+- Mainland China networks → **cpolar** is usually more reliable than Cloudflare there.
+- Cloudflare already in use → **cloudflared**; quick tunnel for a one-off address, named tunnel for a stable hostname.
+- Already running frps → **frp** (attach mode touches nothing on their server).
+- Own reverse proxy with public HTTPS → **origin**.
+- No account anywhere and both ends can reach a relay → **iroh** (experimental; needs the full App, not a browser).
+
+State the trade-off instead of choosing silently: a remote channel puts the desktop behind a public URL, and pairing is what keeps it private.
+
+## Writing configuration
+
+Read state from files. **Change it through the local management API.**
+
+The plugin holds configuration in memory: it reads each settings file once when the plugin activates and only updates that copy when a management route writes it. Editing `<state>/remote/.../settings.json` directly therefore changes nothing — the panel keeps showing the previous value, and the channel keeps using it.
+
+Every local management route needs two things:
+
+- the base URL, available as `$DSH_WEB_URL` in the agent shell;
+- an `Origin` header equal to that same URL. Without it the gateway answers `403 forbidden` before it validates anything.
+
+```bash
+# read the current state of every channel
+curl -s "$DSH_WEB_URL/api/mobile-access/remote/control" -H "Origin: $DSH_WEB_URL"
+
+# write FRP configuration
+curl -s -X POST "$DSH_WEB_URL/api/mobile-access/remote/frp/configure" \
+  -H "Content-Type: application/json" \
+  -H "Origin: $DSH_WEB_URL" \
+  -d '{"serverAddress":"frp.example.com","serverPort":7000,
+       "token":"<token>","publicOrigin":"https://mobile.example.com"}'
+```
+
+A successful write answers `200` with the whole remote payload, and the change is live immediately — there is no reload step and no DSH restart.
+
+**Credentials are allowed through these routes, with a condition.** Before sending a token, key or account secret, state its purpose to the user in that same turn — "I will use the cpolar Authtoken you provided to register the tunnel". Then: never echo it back, never write it to a file or a log, never carry one over from an earlier turn without asking again. If the user has not supplied the credential, stop and ask for it rather than inventing one.
+
+Two token-reuse rules differ and are easy to get wrong:
+
+- **cloudflared** keeps the stored token whenever the field is empty.
+- **frp** reuses the stored token only when the address and port are unchanged; changing either while leaving the token empty fails with `frp_token_invalid`.
+
+Full route list: [management-api.md](references/management-api.md)
+
+When the write is what completes a channel, the user's next step is pairing the phone. Open a window and put the QR **in the reply body** as a PNG, rendered from `pairUrl` with the plugin's own `qrcode` — the recipe is in the API reference — together with the **complete** `pairUrl`. The window lasts two minutes, so confirm the phone is at hand first.
+
+## Reading state without the panel
+
+Read files under `<state>` (all are JSON unless noted):
+
+- Current channel: `remote/provider.json` → `provider`.
+- Per-channel switch: `remote/<channel>/control.json` → `enabled` (Tailscale uses `remote/control.json`).
+- LAN: `setup.json` (interface name, port, TLS paths) and `control.json`.
+- Devices: `devices.json` (LAN) and `remote/devices.json` (remote). Both are `{"version":2,"devices":[...]}` with `id`, `label`, `tokenDigest`, `createdAt`, `expiresAt`, `lastSeenAt`, `nativeInstanceId?`. **No device token, origin, endpoint id or certificate is stored there.**
+- Components: `components/<name>/<version>/`.
+- Log: `logs/dsh-mobile.log`, one JSON object per line: `{"timestamp","level","logger":"dsh-mobile","message"}`.
+
+Runtime state (`state`, `origin`, `errorCode`, `loginUrl`, `setupUrl`) is **in memory only** — it is not on disk, so the management API is the only way to read it. That API is callable from the agent shell: the gateway admits a loopback peer, a POST additionally needs the `Origin` header described above, and DSH desktop authentication is only demanded for a non-loopback peer. Files answer "what is configured"; the API answers "what is running".
+
+## Reading the log
+
+`http failure` lines carry a `kind`:
+
+- `parser` — malformed or oversized request; has `status` (400/408/431) and an HTTP parser `code`. `ERR_HTTP_REQUEST_TIMEOUT` means the whole request body took too long (5 minutes by default).
+- `transport` — connection reset or closed (`ECONNRESET`, `EPIPE`, `ETIMEDOUT`); no HTTP status. Usually the network path, not a request defect.
+- `target` — invalid request target (URL shape).
+- `upstream` — an authenticated prompt was rejected by DSH itself; only `/api/session/prompt` is sampled.
+
+Other lines: `auth failure` (authorize/CSRF), `upstream auth` (`outcome`, `stage`, `status` — `accepted` means the gateway authenticated to DSH successfully), `slow api` (≥3 s).
+
+Every class is **sampled with a 30-second window** and carries `suppressed` for skipped occurrences. Absence of a line does not prove absence of the event.
+
+## Boundaries
+
+- Do not disable authentication, CSRF, certificate validation, ACL checks or CIDR restrictions to make something connect.
+- Do not revoke devices, reset device stores, switch channels, purge components or run `dsh-mobile purge --yes` unless the user asked for it in that turn. Each disconnects phones immediately.
+- Do not hand-edit or delete `devices.json`, `paired.json`, `identity.key`, `tls-state.json`, `iroh-identity.json`, `control.json` or `provider.json`. Replacing a CA or identity invalidates pairings.
+- Do not call `POST /api/mobile-access/release/update`. It runs a package-manager update inside the user's profile — upgrading their installation is a separate operation, not part of configuring access.
+- Do not call `POST /api/mobile-access/push/reset` (body must be exactly `{"confirm":"reset-web-push"}`). It discards the push key state that every subscribed device depends on.
+- Do not claim a channel is verified from its own status. Diagnostics measure the computer only; the phone, the authenticated page, resources and WebSockets are explicitly unverified.
+- Do not treat a green diagnostic, `state: 'ready'` or `upstream auth accepted` as proof that the phone works.
+
+## Web Push notifications
+
+The phone can receive notifications for questions, plans, approvals, responses, goals and failures while the page is not focused. It is a browser/PWA feature, not an app feature:
+
+- **Requires** an authenticated dedicated page on a stable, trusted HTTPS origin; consent does not migrate to a different origin. On capable iOS/iPadOS 18.4+ Home Screen web apps, use **Enable** in DSH General settings and ensure access to Apple push infrastructure.
+- **Android Chrome candidate:** in a regular tab of stable Google Chrome on Android, use **Prepare browser → Enable**. No Home Screen installation is needed. The host needs outbound HTTPS to `fcm.googleapis.com` and Chrome needs Google's push infrastructure. Physical Chrome delivery and taps remain unverified. Other Chromium browsers, embedded WebViews and ordinary iOS Safari tabs do not qualify. Android App task notifications and iOS Web Push are unchanged.
+- Preferences and consent belong to the paired browser installation on its origin. Use **Repair** if the settings offer it after a subscription mismatch, or **Disable** to stop new Host sends while keeping the browser subscription. Disable Chrome before a downgrade when possible: older builds cannot deliver FCM; do not reset all push state or remove pairings as a downgrade workaround.
+
+Routes under `/mobile-access/push/`: `config`, `subscription`, `preferences`, `disable`, `test`, `resolve`. Permission and enrollment follow the user's explicit gesture in DSH General settings, not page load. A test accepted by the provider is not a physical delivery receipt.
+
+## Other clients and version floors
+
+The phone is not the only front end, and their versions are independent of the plugin's.
+
+| Client | Version | Notes |
+|---|---|---|
+| Android app | minimum **0.2.2** | The gateway publishes it through `GET /mobile-access/metadata` and the diagnostic `versions` check only prints it — the computer cannot observe the installed App version, so the user has to report that |
+| Android app, iroh | **0.7.0+**, full app | The compatibility APK and mobile browsers cannot use iroh at all |
+| Windows desktop client | own `windows-v*` track, currently 0.1.5-alpha | A WebView2 shell that opens the same authenticated page and the same pairing link; Windows 10 1809+/11 x64, needs Evergreen WebView2 |
+| iOS / iPadOS | Safari, PWA | Add to Home Screen is required for Web Push |
+| Any browser | current | Works for LAN, Funnel, cpolar, cloudflared, frp and origin; **not** iroh |
+
+Never equate the plugin version with a client version: a client can be behind the plugin and still work, and the plugin's release does not advance the Windows or Android version. When a user reports "version mismatch", ask which product they mean.
+
+## Where to start
+
+Users describe symptoms and wishes, not channels. Match the request, then read only what it needs.
+
+| The user says | Start with | Then |
+|---|---|---|
+| "My phone can't connect" | `GET /remote/control` for `state` and `errorCode`, and the log | The channel section in [channels.md](references/channels.md); check LAN vs remote first — they fail independently |
+| "Read the diagnosis for me" | `GET /diagnostics`, its `checks` and `report` | [diagnostics.md](references/diagnostics.md) for what each reason means and what the computer cannot measure |
+| "Help me set up remote access" | [Choosing a channel](#choosing-a-channel) | Write the configuration through the API, then pair |
+| "Pair my new phone" | Ask whether the phone is at hand **first** | Open a window, put the QR in the reply, give the complete `pairUrl` |
+| "Which channel should I use?" | [Choosing a channel](#choosing-a-channel) | State the trade-off instead of picking silently |
+| "Turn remote access on/off" | `POST /remote/control` | The switch is persisted; readiness is a separate question |
+| "I lost my phone, cut it off" | `GET /remote/devices` to find it, then `POST /remote/devices/revoke` | Revoking deletes the record and drops its live connections immediately |
+| "My phone gets no notifications" | [Web Push](#web-push-notifications) | Stable HTTPS, Apple Home Screen vs. Android Chrome candidate vs. independent App task reminders |
+| "Some third-party plugin doesn't work on the phone" | `GET /remote/websocket-paths` and `GET /remote/websocket-paths/blocked` | Allow the exact path with `POST /remote/websocket-paths` |
+| "The page looks broken on the phone" | Try the page with `?frontend=stock` appended | If that fixes it, the mobile boot rewrite is involved, not the channel |
+| "How do I update the plugin?" | `GET /release` reports `installedVersion`, `latestVersion`, `updateAvailable` | Let the user run the update; never call `/release/update` yourself |
+| "Is my app too old?" | [Other clients](#other-clients-and-version-floors) | Plugin and client versions are independent tracks |
+
+## Further detail
+
+- Channel fields, states and every error code: [channels.md](references/channels.md)
+- Every management route, its body and its errors: [management-api.md](references/management-api.md)
+- Pairing internals, device store and cookie attributes: [pairing.md](references/pairing.md)
+- Log line fields and the diagnostic checks: [diagnostics.md](references/diagnostics.md)

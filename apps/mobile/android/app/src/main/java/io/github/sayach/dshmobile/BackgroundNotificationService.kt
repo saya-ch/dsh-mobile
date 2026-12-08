@@ -1,0 +1,548 @@
+package io.github.sayach.dshmobile
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.res.Resources
+import android.os.Build
+import android.os.IBinder
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.util.Base64
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Opt-in foreground delivery for Host task events when the WebView page is
+ * suspended. It uses the paired device credential through the native renewal
+ * endpoint and the gateway's background-only SSE route.
+ */
+internal class BackgroundNotificationService : Service() {
+    private val running = AtomicBoolean(false)
+    private val worker = Executors.newSingleThreadExecutor()
+    @Volatile private var connection: HttpURLConnection? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        ensureChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP || !isEnabled(this)) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        val key = intent?.getStringExtra(EXTRA_DEVICE_KEY)
+            ?: preferences().getString(KEY_DEVICE, null)
+        if (key.isNullOrEmpty()) {
+            setEnabled(this, false)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        preferences().edit().putString(KEY_DEVICE, key).apply()
+        val foreground = runCatching { startForeground(FOREGROUND_ID, foregroundNotification()) }
+        if (foreground.isFailure) {
+            // A background-start restriction lands here. The opt-in stays so the next launch
+            // retries; `lastError` carries the stage the way a revoked device does (#442).
+            markDisconnected("start:rejected")
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        hosting = true
+        val alreadyRunning = running.getAndSet(true)
+        markConnecting()
+        if (!alreadyRunning) worker.execute { runLoop() }
+        else connection?.disconnect()
+        return START_STICKY
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        hosting = false
+        running.set(false)
+        connection?.disconnect()
+        connection = null
+        worker.shutdownNow()
+        super.onDestroy()
+    }
+
+    /**
+     * Bounded foreground service types reach this callback once their platform time budget is
+     * spent: Android 14 (API 34) for `shortService`, Android 15+ (API 35) for `dataSync`.
+     *
+     * The callbacks are overridden rather than delegated because the platform default raises an
+     * exception for a timed-out service. Declaring them is safe below their API level: an override
+     * that the runtime superclass does not know is simply never invoked.
+     */
+    override fun onTimeout(startId: Int) {
+        handleForegroundTimeout()
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        handleForegroundTimeout()
+    }
+
+    /**
+     * Stop the timed-out stream. Only a reason that cannot heal on its own withdraws the
+     * persisted opt-in; a platform time budget refills, so this keeps the opt-in and reports
+     * `service:timeout` instead. Otherwise an app upgrade or a long-lived stream would
+     * silently discard a choice the user made explicitly (#442).
+     */
+    private fun handleForegroundTimeout() {
+        running.set(false)
+        connection?.disconnect()
+        connection = null
+        markDisconnected("service:timeout")
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        withdrawOptInUnless(BackgroundStopReason.FOREGROUND_TIMEOUT)
+        stopSelf()
+    }
+
+    /** Withdraw the persisted opt-in only when [reason] cannot heal on its own. */
+    private fun withdrawOptInUnless(reason: BackgroundStopReason) {
+        if (!BackgroundOptInPolicy.keepsOptIn(reason)) setEnabled(this, false)
+    }
+
+    private fun runLoop() {
+        var failedAttempts = 0
+        var lastFailure = "stream:closed"
+        while (running.get()) {
+            var stage = "renew"
+            var stopReason: BackgroundStopReason? = null
+            try {
+                val record = readDevice()
+                if (record == null) {
+                    markDisconnected("device:missing")
+                    withdrawOptInUnless(BackgroundStopReason.DEVICE_MISSING)
+                    break
+                }
+                if (record.iroh != null) {
+                    markDisconnected("device:iroh-unsupported")
+                    withdrawOptInUnless(BackgroundStopReason.DEVICE_IROH_UNSUPPORTED)
+                    break
+                }
+                stage = "renew"
+                val session = NativeAuthClient.renew(
+                    record.origin,
+                    record.deviceToken,
+                    record.caCertificate,
+                    record.instanceId,
+                )
+                stage = "stream"
+                connection = openEventStream(record, session)
+                failedAttempts = 0
+                markConnected()
+                stage = "stream:read"
+                readEvents(connection!!)
+                lastFailure = "stream:closed"
+            } catch (failure: NativeAuthFailure) {
+                lastFailure = "renew:${failure.kind.name.lowercase()}"
+                stopReason = when (failure.kind) {
+                    NativeAuthFailureKind.DEVICE_REVOKED -> BackgroundStopReason.DEVICE_REVOKED
+                    NativeAuthFailureKind.DEVICE_EXPIRED -> BackgroundStopReason.DEVICE_EXPIRED
+                    NativeAuthFailureKind.PAIRING_EXPIRED -> BackgroundStopReason.PAIRING_EXPIRED
+                    // Anything else may heal: retry with backoff instead of withdrawing.
+                    else -> null
+                }
+                if (stopReason == null) failedAttempts = (failedAttempts + 1).coerceAtMost(6)
+            } catch (_: Exception) {
+                lastFailure = "$stage:failed"
+                failedAttempts = (failedAttempts + 1).coerceAtMost(6)
+            } finally {
+                connection?.disconnect()
+                connection = null
+            }
+            if (!running.get()) break
+            Log.w(LOG_TAG, "background attempt ended: $lastFailure")
+            markDisconnected(lastFailure)
+            val unrecoverable = stopReason
+            if (unrecoverable != null) {
+                withdrawOptInUnless(unrecoverable)
+                break
+            }
+            try {
+                Thread.sleep(minOf(30_000L, 1_000L shl failedAttempts))
+            } catch (_: InterruptedException) {
+                // Teardown interrupts this backoff; leaving the exception uncaught would reach the
+                // process-wide handler and kill the app from a worker thread.
+                break
+            }
+        }
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    /** Persist the diagnostic status read by `notification.background.get`. */
+    private fun markConnecting() {
+        preferences().edit().putBoolean(KEY_CONNECTED, false).remove(KEY_LAST_ERROR).apply()
+        refreshForegroundNotification()
+        TaskProgressWidgetUpdater.refreshAll(this)
+    }
+
+    private fun markConnected() {
+        preferences().edit().putBoolean(KEY_CONNECTED, true).remove(KEY_LAST_ERROR).apply()
+        Log.i(LOG_TAG, "background stream connected")
+        refreshForegroundNotification()
+        TaskProgressWidgetUpdater.refreshAll(this)
+    }
+
+    private fun markDisconnected(reason: String) {
+        preferences().edit().putBoolean(KEY_CONNECTED, false).putString(KEY_LAST_ERROR, reason).apply()
+        refreshForegroundNotification()
+        TaskProgressWidgetUpdater.refreshAll(this)
+    }
+
+    private fun markEventDelivered() {
+        preferences().edit()
+            .putLong(KEY_LAST_EVENT_AT, System.currentTimeMillis())
+            .remove(KEY_LAST_ERROR)
+            .apply()
+        Log.i(LOG_TAG, "background task event delivered")
+    }
+
+    private fun recordFailure(reason: String) {
+        preferences().edit().putString(KEY_LAST_ERROR, reason).apply()
+    }
+
+    private fun refreshForegroundNotification() {
+        if (!running.get()) return
+        runCatching {
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            manager.notify(FOREGROUND_ID, foregroundNotification())
+        }
+    }
+
+    private fun readDevice(): PairedDeviceRecord? {
+        val key = preferences().getString(KEY_DEVICE, null) ?: return null
+        return PairedDeviceStore(applicationContext).load().firstOrNull { it.key == key }
+    }
+
+    private fun preferences() = getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+
+    private fun openEventStream(record: PairedDeviceRecord, session: NativeSession): HttpURLConnection {
+        val connection = LocalTransport.open(record.origin, BACKGROUND_EVENT_PATH)
+        record.caCertificate?.let { connection.sslSocketFactory = PinnedTls.socketFactory(it) }
+        connection.requestMethod = "GET"
+        connection.connectTimeout = 15_000
+        connection.readTimeout = 45_000
+        connection.instanceFollowRedirects = false
+        connection.setRequestProperty("Accept", "text/event-stream")
+        connection.setRequestProperty("Cache-Control", "no-cache")
+        connection.setRequestProperty("Origin", record.origin.serialized)
+        connection.setRequestProperty("Sec-Fetch-Site", "same-origin")
+        connection.setRequestProperty(
+            "Cookie",
+            "dsh_ma_session=${session.sessionToken}; " +
+                "__Host-dsh_ma_session=${session.sessionToken}",
+        )
+        connection.connect()
+        if (connection.responseCode != HttpURLConnection.HTTP_OK) {
+            throw IOException("background event stream rejected")
+        }
+        if (!connection.contentType.orEmpty().substringBefore(';').trim()
+                .equals("text/event-stream", ignoreCase = true)) {
+            throw IOException("background event stream returned the wrong content type")
+        }
+        return connection
+    }
+
+    private fun readEvents(connection: HttpURLConnection) {
+        connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+            var event = ""
+            val data = StringBuilder()
+            while (running.get()) {
+                val line = reader.readLine() ?: return
+                when {
+                    line.isBlank() -> {
+                        if (event == "task-notify" && data.isNotEmpty()) notifyTask(data.toString())
+                        if ((event == "task-progress" || event == "task-progress-snapshot") && data.isNotEmpty()) {
+                            // Home-screen bookkeeping must never break the stream that
+                            // delivers it: a failed parse or widget update is dropped.
+                            runCatching {
+                                if (TaskProgressWidgetStore(this).save(data.toString())) {
+                                    TaskProgressWidgetUpdater.refreshAll(this)
+                                }
+                            }
+                        }
+                        if (event == "device-revoked" && data.isNotEmpty()) {
+                            setEnabled(this, false)
+                            throw IOException("device revoked")
+                        }
+                        event = ""
+                        data.clear()
+                    }
+                    line.startsWith("event:") -> event = line.substringAfter(':').trim()
+                    line.startsWith("data:") -> {
+                        if (data.isNotEmpty()) data.append('\n')
+                        data.append(line.substringAfter(':').removePrefix(" "))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun notifyTask(payload: String) {
+        try {
+            val event = JSONObject(payload)
+            val sessionId = event.optString("sessionId", "").trim()
+            if (sessionId.isEmpty()) return
+            val turn = event.optInt("turn", 0).coerceAtLeast(0)
+            // The service is the only delivery decision-maker: it posts for every announced event and
+            // the record key collapses a repeated Session+turn into one notification. The page yields
+            // while the App reports `enabled && connected && canPost`; when a record cannot appear the
+            // service says so instead of letting the page yield into silence.
+            if (!TaskNotificationPublisher.canPost(this)) {
+                recordFailure("notify:blocked")
+                return
+            }
+            val navigate = sessionRoute(sessionId)
+            TaskNotificationPublisher.post(
+                this,
+                BackgroundTaskNotification.title(
+                    BackgroundTaskNotification.eventText(event, "title"),
+                    localeResources.getString(R.string.background_notifications_done_title),
+                ),
+                BackgroundTaskNotification.body(
+                    BackgroundTaskNotification.eventText(event, "body"),
+                    localeResources.getString(R.string.background_notifications_done_body),
+                ),
+                BackgroundTaskNotification.tag(sessionId, turn),
+                navigate,
+            )
+            markEventDelivered()
+        } catch (_: Exception) {
+            // The stream can still be connected while the notification channel or payload is
+            // unusable; keep that distinction visible instead of dropping the event silently.
+            // Only the failure stage is logged: never the event text, Session id or credential.
+            Log.w(LOG_TAG, "background task notification could not be delivered")
+            recordFailure("notify:failed")
+        }
+    }
+
+    /**
+     * Strings in the chosen interface language.
+     *
+     * Read per call rather than cached: the user can change the language while the service is
+     * running, and the next notification should already use it. Reading the preference is a
+     * cheap SharedPreferences lookup.
+     */
+    private val localeResources: Resources
+        get() = LocalePreference.resources(this)
+
+    private fun foregroundNotification(): android.app.Notification {
+        val prefs = preferences()
+        val connected = prefs.getBoolean(KEY_CONNECTED, false)
+        val failed = prefs.getString(KEY_LAST_ERROR, null) != null
+        val title = when {
+            connected -> localeResources.getString(R.string.background_notifications_running)
+            failed -> localeResources.getString(R.string.background_notifications_failed)
+            else -> localeResources.getString(R.string.background_notifications_connecting)
+        }
+        val text = if (connected) localeResources.getString(R.string.background_notifications_running_text)
+            else localeResources.getString(R.string.background_notifications_connecting_text)
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_task_notification)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setContentIntent(PendingIntent.getActivity(
+                this,
+                FOREGROUND_ID,
+                Intent(this, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            ))
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            .build()
+    }
+
+    private fun ensureChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.createNotificationChannel(
+            NotificationChannel(
+                CHANNEL_ID,
+                localeResources.getString(R.string.notification_channel_background),
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply { description = localeResources.getString(R.string.notification_channel_background_description) },
+        )
+        TaskNotificationPublisher.ensureChannel(this, manager)
+    }
+
+    companion object {
+        /**
+         * Whether this process currently hosts the service. `connected` is false during a
+         * reconnect backoff, so it cannot answer "is the service already running?" and a
+         * resume-time retry would otherwise force a restart on every resume.
+         */
+        @Volatile private var hosting = false
+
+        private const val ACTION_START = "io.github.sayach.dshmobile.BACKGROUND_NOTIFY_START"
+        private const val ACTION_STOP = "io.github.sayach.dshmobile.BACKGROUND_NOTIFY_STOP"
+        private const val EXTRA_DEVICE_KEY = "deviceKey"
+        private const val CHANNEL_ID = "dsh-mobile-background"
+        private const val FOREGROUND_ID = 7100
+        private const val PREFERENCES = "dsh_mobile_background_notifications"
+        private const val KEY_ENABLED = "enabled"
+        private const val KEY_DEVICE = "device"
+        private const val KEY_CONNECTED = "connected"
+        private const val KEY_LAST_EVENT_AT = "lastEventAt"
+        private const val KEY_LAST_ERROR = "lastError"
+        private const val BACKGROUND_EVENT_PATH = "/mobile-access/background-events"
+        private const val LOG_TAG = "DshMobileBg"
+
+        fun isEnabled(context: Context): Boolean = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            .getBoolean(KEY_ENABLED, false)
+
+        /**
+         * The opt-in plus bounded connection diagnostics exposed by `notification.background.get`.
+         * Timestamps are epoch milliseconds and `lastError` is a stage code such as
+         * `renew:pairing_expired` or `stream:failed`; it never contains credentials or addresses.
+         * `canPost` is the OS-level answer (permission and task channel), not just stream health, so
+         * the page only yields delivery when a record can actually appear.
+         */
+        fun status(context: Context): JSONObject {
+            val prefs = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            return JSONObject()
+                .put("enabled", prefs.getBoolean(KEY_ENABLED, false))
+                .put("connected", prefs.getBoolean(KEY_CONNECTED, false))
+                .put("canPost", TaskNotificationPublisher.canPost(context))
+                .put(
+                    "lastEventAt",
+                    if (prefs.contains(KEY_LAST_EVENT_AT)) prefs.getLong(KEY_LAST_EVENT_AT, 0) else JSONObject.NULL,
+                )
+                .put("lastError", prefs.getString(KEY_LAST_ERROR, null) ?: JSONObject.NULL)
+        }
+
+        /** Persist a bounded diagnostic reason without starting or stopping the service. */
+        fun recordStatusError(context: Context, reason: String) {
+            context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit()
+                .putBoolean(KEY_CONNECTED, false)
+                .putString(KEY_LAST_ERROR, reason)
+                .apply()
+        }
+
+        /**
+         * Opt in and start the foreground stream. The persisted opt-in and device binding are
+         * written before the start because [onStartCommand] refuses to run without them.
+         *
+         * A rejected start (a background-start restriction, for example) keeps the opt-in: the
+         * reason is temporary, and discarding the user's choice would mean an app upgrade or a
+         * background restriction silently turned the feature off (#442). `connected` and
+         * `lastError` carry the "not running right now" fact instead.
+         */
+        fun enable(context: Context, deviceKey: String): Boolean {
+            if (deviceKey.isEmpty()) return false
+            val device = runCatching {
+                PairedDeviceStore(context.applicationContext).load().firstOrNull { it.key == deviceKey }
+            }.getOrNull() ?: return false
+            if (device.iroh != null) return false
+            val persisted = runCatching {
+                context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit()
+                    .putBoolean(KEY_ENABLED, true)
+                    .putString(KEY_DEVICE, deviceKey)
+                    .commit()
+            }.getOrDefault(false)
+            if (!persisted) {
+                // The opt-in never reached disk, so there is nothing to honor later.
+                clearEnabled(context)
+                return false
+            }
+            val intent = Intent(context, BackgroundNotificationService::class.java)
+                .setAction(ACTION_START)
+                .putExtra(EXTRA_DEVICE_KEY, deviceKey)
+            // A rejected start (a background-start restriction, for example) keeps the opt-in
+            // and reports the stage; the next launch retries it. The call still reports success
+            // because the opt-in is what this call owns: reporting failure here while the flag
+            // says enabled left the switch drawn off over a persisted "on" choice. `connected`
+            // and `lastError` are what say the service is not running yet.
+            val started = runCatching { context.startForegroundService(intent) }.getOrNull() != null
+            if (!started) recordStatusError(context, "start:rejected")
+            return true
+        }
+
+        fun disable(context: Context) {
+            setEnabled(context, false)
+            context.stopService(Intent(context, BackgroundNotificationService::class.java))
+        }
+
+        /**
+         * Re-arm the stream the user opted into. Idempotent: a healthy stream already bound to
+         * [deviceKey] is left alone, so this is safe to call on every resume.
+         */
+        fun resumeIfEnabled(context: Context, deviceKey: String) {
+            val prefs = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            if (!prefs.getBoolean(KEY_ENABLED, false)) return
+            val bound = prefs.getString(KEY_DEVICE, null)
+            // An opt-in kept through a temporary stop is retried here rather than waiting for the
+            // next package launch. A stream this process is already serving is left alone: a
+            // reconnect in progress reports connected=false, so ask the live flag instead.
+            if (bound == deviceKey && hosting) return
+            if (bound != deviceKey) {
+                // The active paired computer changed while the opt-in was on. Rebind a service
+                // that is still enabled instead of leaving it retrying the previous Origin.
+                val device = runCatching {
+                    PairedDeviceStore(context.applicationContext).load().firstOrNull { it.key == deviceKey }
+                }.getOrNull()
+                if (deviceKey.isEmpty() || device == null) {
+                    clearEnabled(context)
+                    recordStatusError(context, "device:missing")
+                    return
+                }
+                if (device.iroh != null) {
+                    clearEnabled(context)
+                    recordStatusError(context, "device:iroh-unsupported")
+                    return
+                }
+                runCatching { context.stopService(Intent(context, BackgroundNotificationService::class.java)) }
+            }
+            // enable() records its own outcome; a failed start keeps the opt-in for the next
+            // launch instead of withdrawing the user's choice (#442).
+            enable(context, deviceKey)
+        }
+
+        private fun setEnabled(context: Context, enabled: Boolean) {
+            context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit()
+                .putBoolean(KEY_ENABLED, enabled)
+                .apply()
+            if (!enabled) clearWidgetSnapshot(context)
+        }
+
+        /** Withdraw the opt-in flag and its device binding so no reader can report an enabled service. */
+        private fun clearEnabled(context: Context) {
+            context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit()
+                .putBoolean(KEY_ENABLED, false)
+                .putBoolean(KEY_CONNECTED, false)
+                .remove(KEY_DEVICE)
+                .apply()
+            clearWidgetSnapshot(context)
+        }
+
+        /** Forget the last snapshot so an unpaired phone keeps no task titles. */
+        private fun clearWidgetSnapshot(context: Context) {
+            runCatching {
+                TaskProgressWidgetStore(context).clear()
+                TaskProgressWidgetUpdater.refreshAll(context)
+            }
+        }
+
+        fun sessionRoute(sessionId: String): String {
+            val encoded = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(sessionId.toByteArray(Charsets.UTF_8))
+            val route = "/?dsh-session=$encoded"
+            return if (route.length <= NativeBridgePolicy.NOTIFICATION_NAVIGATE_CHARS) route else ""
+        }
+    }
+}

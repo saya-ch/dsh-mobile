@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 4x1 strip: connection dot, the most urgent task, its state and elapsed time.
+     RemoteViews-supported views only. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_task_compact_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_task_background"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingStart="12dp"
+    android:paddingTop="8dp"
+    android:paddingEnd="12dp"
+    android:paddingBottom="8dp">
+
+    <TextView
+        android:id="@+id/widget_task_compact_dot"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="●"
+        android:textColor="@color/app_success"
+        android:textSize="10sp" />
+
+    <TextView
+        android:id="@+id/widget_task_compact_title"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="6dp"
+        android:layout_weight="1"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:text="@string/widget_task_counts_empty"
+        android:textColor="@color/app_foreground"
+        android:textSize="12sp" />
+
+    <TextView
+        android:id="@+id/widget_task_compact_state"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="6dp"
+        android:maxLines="1"
+        android:textColor="@color/app_accent"
+        android:textSize="11sp" />
+
+    <TextView
+        android:id="@+id/widget_task_compact_time"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="8dp"
+        android:gravity="end"
+        android:maxLines="1"
+        android:minWidth="30dp"
+        android:textColor="@color/app_secondary"
+        android:textSize="11sp" />
+</LinearLayout>

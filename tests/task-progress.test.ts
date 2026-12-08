@@ -1,0 +1,178 @@
+import { describe, expect, it, vi } from 'vitest'
+import {
+  TaskProgressTracker,
+  emptyTaskProgress,
+  type TaskProgressEvent,
+  type TaskProgressOptions,
+  type TaskProgressSession,
+  type TaskProgressSnapshot,
+} from '../src/task-progress.js'
+import { TaskEventHub } from '../src/task-events.js'
+
+const root: TaskProgressSession = { id: 'session-1', header: {} }
+const child: TaskProgressSession = { id: 'session-2', header: { parentSession: 'session-1' } }
+
+function make(overrides: Partial<TaskProgressOptions> = {}) {
+  let now = 1_000
+  const instance = new TaskProgressTracker({ coalesceMs: 0, now: () => now, ...overrides })
+  return { instance, advance: (ms: number) => { now += ms }, now: () => now }
+}
+
+function event(type: string, data?: Record<string, unknown>): TaskProgressEvent {
+  return data === undefined ? { type } : { type, data }
+}
+
+describe('task progress tracker', () => {
+  it('maps one turn through tool activity to completion', () => {
+    const { instance } = make()
+    instance.observe(root, event('turn/start', { turn: 2 }))
+    expect(instance.snapshot().tasks[0]).toMatchObject({ sessionId: 'session-1', state: 'running', turn: 2, step: 0, activity: 'thinking' })
+
+    instance.observe(root, event('tool/call', { turn: 2, step: 1, name: 'bash', arguments: '{"cmd":"secret"}' }))
+    expect(instance.snapshot().tasks[0]).toMatchObject({ state: 'running', activity: 'tool', tool: 'bash', step: 1 })
+
+    instance.observe(root, event('tool/result', { turn: 2, step: 1 }))
+    expect(instance.snapshot().tasks[0]).toMatchObject({ state: 'running', activity: 'thinking' })
+    expect(instance.snapshot().tasks[0]?.tool).toBeUndefined()
+
+    instance.observe(root, event('turn/end', { turn: 2, reason: { kind: 'completed' } }))
+    expect(instance.snapshot().tasks[0]?.state).toBe('completed')
+    expect(instance.snapshot().tasks[0]?.activity).toBeUndefined()
+  })
+
+  it('marks a user-question tool as waiting until its result arrives', () => {
+    const { instance } = make()
+    instance.observe(root, event('turn/start', { turn: 1 }))
+    instance.observe(root, event('tool/call', { turn: 1, step: 1, name: 'ask_user_question' }))
+    expect(instance.snapshot().tasks[0]).toMatchObject({ state: 'waiting', activity: 'waiting', tool: 'ask_user_question' })
+    instance.observe(root, event('tool/result', { turn: 1, step: 1 }))
+    expect(instance.snapshot().tasks[0]?.state).toBe('running')
+  })
+
+  it('classifies terminal reasons without inventing a state', () => {
+    const cases: Array<[unknown, string]> = [
+      [{ kind: 'completed' }, 'completed'],
+      [{ kind: 'error' }, 'failed'],
+      [{ kind: 'max_turns' }, 'failed'],
+      [{ kind: 'aborted' }, 'cancelled'],
+      [{ kind: 'rejected' }, 'cancelled'],
+      [{ kind: 'something-new' }, 'idle'],
+    ]
+    for (const [reason, expected] of cases) {
+      const { instance } = make()
+      instance.observe(root, event('turn/start', { turn: 1 }))
+      instance.observe(root, event('turn/end', { turn: 1, reason }))
+      expect(instance.snapshot().tasks[0]?.state, JSON.stringify(reason)).toBe(expected)
+    }
+  })
+
+  it('attributes a subagent session to its parent', () => {
+    const { instance } = make()
+    instance.observe(child, event('turn/start', { turn: 1 }))
+    expect(instance.snapshot().tasks[0]).toMatchObject({ sessionId: 'session-2', parentSessionId: 'session-1' })
+  })
+
+  it('never regresses a newer turn with a stale event', () => {
+    const { instance } = make()
+    instance.observe(root, event('turn/start', { turn: 5 }))
+    instance.observe(root, event('turn/end', { turn: 4, reason: { kind: 'error' } }))
+    expect(instance.snapshot().tasks[0]).toMatchObject({ turn: 5, state: 'running' })
+  })
+
+  it('keeps only structural metadata, never prompts or tool arguments', () => {
+    const { instance } = make({ readSessionTitle: () => 'Fix login' })
+    instance.observe(root, event('turn/start', { turn: 1 }))
+    instance.observe(root, event('tool/call', {
+      turn: 1, step: 1, name: 'bash', arguments: '{"command":"cat /etc/shadow"}',
+    }))
+    const wire = JSON.stringify(instance.snapshot())
+    expect(wire).toContain('Fix login')
+    expect(wire).toContain('bash')
+    expect(wire).not.toContain('/etc/shadow')
+    expect(wire).not.toContain('command')
+  })
+
+  it('drops a tool name that is not a structural identifier', () => {
+    const { instance } = make()
+    instance.observe(root, event('turn/start', { turn: 1 }))
+    instance.observe(root, event('tool/call', { turn: 1, step: 1, name: 'bash --token=abc' }))
+    expect(instance.snapshot().tasks[0]?.tool).toBeUndefined()
+  })
+
+  it('bounds the retained sessions', () => {
+    const { instance } = make({ maxTasks: 2 })
+    instance.observe({ id: 'a', header: {} }, event('turn/start', { turn: 1 }))
+    instance.observe({ id: 'b', header: {} }, event('turn/start', { turn: 1 }))
+    instance.observe({ id: 'c', header: {} }, event('turn/start', { turn: 1 }))
+    expect(instance.snapshot().tasks.map(task => task.sessionId)).toHaveLength(2)
+  })
+
+  it('expires a settled session after the retention window', () => {
+    const { instance, advance } = make({ retentionMs: 100 })
+    instance.observe(root, event('turn/start', { turn: 1 }))
+    instance.observe(root, event('turn/end', { turn: 1, reason: { kind: 'completed' } }))
+    advance(101)
+    instance.observe({ id: 'other', header: {} }, event('turn/start', { turn: 1 }))
+    expect(instance.snapshot().tasks.map(task => task.sessionId)).toEqual(['other'])
+  })
+
+  it('orders waiting before running before history', () => {
+    const { instance } = make()
+    instance.observe({ id: 'done', header: {} }, event('turn/start', { turn: 1 }))
+    instance.observe({ id: 'done', header: {} }, event('turn/end', { turn: 1, reason: { kind: 'completed' } }))
+    instance.observe({ id: 'run', header: {} }, event('turn/start', { turn: 1 }))
+    instance.observe({ id: 'ask', header: {} }, event('turn/start', { turn: 1 }))
+    instance.observe({ id: 'ask', header: {} }, event('tool/call', { turn: 1, step: 1, name: 'ask_user_question' }))
+    expect(instance.snapshot().tasks.map(task => task.sessionId)).toEqual(['ask', 'run', 'done'])
+  })
+
+  it('coalesces listener fan-out and stops after dispose', async () => {
+    vi.useFakeTimers()
+    try {
+      const { instance } = make({ coalesceMs: 10 })
+      const seen: number[] = []
+      instance.subscribe(snapshot => { seen.push(snapshot.tasks.length) })
+      instance.observe(root, event('turn/start', { turn: 1 }))
+      instance.observe(root, event('tool/call', { turn: 1, step: 1, name: 'bash' }))
+      expect(seen).toEqual([])
+      vi.advanceTimersByTime(10)
+      expect(seen).toEqual([1])
+      instance.dispose()
+      instance.observe(root, event('turn/end', { turn: 1, reason: { kind: 'completed' } }))
+      vi.advanceTimersByTime(10)
+      expect(seen).toEqual([1])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('task progress hub channel', () => {
+  it('fans out and replays the latest snapshot to a late sink', () => {
+    const hub = new TaskEventHub()
+    const first: string[] = []
+    const late: string[] = []
+    const firstSink = {
+      broadcastTaskEvent: () => undefined,
+      broadcastTaskProgress: (snapshot: TaskProgressSnapshot) => { first.push(snapshot.tasks.length.toString()) },
+    }
+    hub.add(firstSink)
+    hub.broadcastProgress(emptyTaskProgress(5))
+    hub.broadcastProgress({ version: 1, generatedAt: 6, tasks: [{
+      sessionId: 'session-1', state: 'running', turn: 1, step: 0, startedAt: 1, updatedAt: 2,
+    }] })
+    const lateSink = {
+      broadcastTaskEvent: () => undefined,
+      broadcastTaskProgress: (snapshot: TaskProgressSnapshot) => { late.push(snapshot.tasks.length.toString()) },
+    }
+    hub.add(lateSink)
+    expect(first).toEqual(['0', '1'])
+    expect(late).toEqual(['1'])
+  })
+
+  it('skips sinks without the progress channel', () => {
+    const hub = new TaskEventHub()
+    hub.add({ broadcastTaskEvent: () => undefined })
+    expect(() => { hub.broadcastProgress(emptyTaskProgress()) }).not.toThrow()
+  })
+})
