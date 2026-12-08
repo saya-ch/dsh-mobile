@@ -43,6 +43,11 @@ export interface FunnelControllerOptions {
   readonly hostname: string
   readonly createGateway: (origin: string) => Promise<MobileAccessGateway>
   readonly onStatus?: (status: FunnelStatus) => void
+  /**
+   * Starts the sidecar. The default spawns the executable; a test supplies its own to reproduce a synchronous
+   * failure, which only happens on Windows otherwise and so could not be covered on every platform.
+   */
+  readonly spawnProcess?: typeof spawn
 }
 
 function publicStatus(status: FunnelStatus): FunnelStatus {
@@ -315,7 +320,7 @@ export class FunnelController implements RemoteProviderController {
     await ensureExecutable(this.options.executable)
     let child: ChildProcessWithoutNullStreams
     try {
-      child = spawn(this.options.executable, [
+      child = (this.options.spawnProcess ?? spawn)(this.options.executable, [
         '--state-dir', resolve(this.options.stateDirectory),
         '--hostname', this.options.hostname,
       ], {

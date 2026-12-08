@@ -1186,6 +1186,11 @@ const REMOTE_ERROR_MESSAGE_KEYS: Readonly<Record<string, MessageKey>> = {
   // Readable, but not an archive: a damaged download, not an antivirus decision. The message must not send the
   // person to change their security software for this one.
   frp_archive_unreadable: 'frpArchiveUnreadable',
+  // The LAN gateway's own bind failures. Their codes are produced by `mapAdminError` in the Host, and the error
+  // objects carry an explanatory hint that the HTTP response does not transmit -- only the code survives -- so
+  // without these entries the panel showed a bare identifier for the most common failures there are.
+  network_address_changed: 'networkAddressChanged',
+  listen_port_in_use: 'listenPortInUse',
   frp_config_verify_failed: 'frpConfigVerifyFailed',
   frp_vhost_publicly_reachable: 'frpVhostPublic',
   frp_vhost_probe_failed: 'frpVhostProbeFailed',
