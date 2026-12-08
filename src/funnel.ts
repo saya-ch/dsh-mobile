@@ -313,15 +313,29 @@ export class FunnelController implements RemoteProviderController {
     this.buffer = ''
     this.publish({ enabled: true, state: 'starting' })
     await ensureExecutable(this.options.executable)
-    const child = spawn(this.options.executable, [
-      '--state-dir', resolve(this.options.stateDirectory),
-      '--hostname', this.options.hostname,
-    ], {
-      env: withoutProvisioningSecrets(process.env),
-      shell: false,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true,
-    })
+    let child: ChildProcessWithoutNullStreams
+    try {
+      child = spawn(this.options.executable, [
+        '--state-dir', resolve(this.options.stateDirectory),
+        '--hostname', this.options.hostname,
+      ], {
+        env: withoutProvisioningSecrets(process.env),
+        shell: false,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+      })
+    } catch (error) {
+      // `spawn` throws synchronously when the file exists but cannot be executed: on Windows that is
+      // `UNKNOWN`, which is what a corrupted or intercepted sidecar binary produces, as distinct from
+      // `ENOENT` for one that is missing. The throw happens before the `error` listener below exists, so
+      // without this it escaped as an uncaught exception instead of a reported state.
+      const code = (error as NodeJS.ErrnoException).code
+      void this.enqueue(() => this.failGeneration(
+        generation,
+        code === 'ENOENT' ? 'sidecar_missing' : 'sidecar_launch_failed',
+      ))
+      return
+    }
     this.child = child
     this.clearStartTimer()
     this.startTimer = setTimeout(() => {
