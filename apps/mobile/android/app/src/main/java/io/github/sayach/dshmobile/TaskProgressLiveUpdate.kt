@@ -148,21 +148,38 @@ internal object TaskProgressLiveUpdate {
             val platform = Notification.Builder.recoverBuilder(context, silent)
             platform.setColorized(true)
             platform.setShortCriticalText(short)
-            platform.addExtras(Bundle().apply { putBoolean("android.requestPromotedOngoing", true) })
+            // Android 17 exposes setRequestPromotedOngoing(); its implementation
+            // may read a builder field rather than the extra, so prefer the
+            // setter by reflection (compileSdk 36 does not declare it) and keep
+            // the documented extra as the Android 16.0 fallback.
+            val applied = runCatching {
+                platform.javaClass
+                    .getMethod("setRequestPromotedOngoing", Boolean::class.javaPrimitiveType)
+                    .invoke(platform, true)
+                true
+            }.getOrDefault(false)
+            if (!applied) {
+                platform.addExtras(Bundle().apply { putBoolean("android.requestPromotedOngoing", true) })
+            }
             platform.build()
         } else {
             silent
         }
         val promotable = aosp && notification.hasPromotableCharacteristics()
         if (aosp) {
-            Log.i(
-                LOG_TAG,
-                "promotable detail: flags=${notification.flags} " +
-                    "title=${notification.extras?.getCharSequence("android.title")} " +
-                    "contentView=${notification.contentView != null} big=${notification.bigContentView != null} " +
-                    "template=${notification.extras?.getString("android.template")} " +
-                    "colorized=${notification.extras?.getBoolean("android.colorized")}",
-            )
+            // Hidden framework methods via reflection: the SDK stubs expose only
+            // hasPromotableCharacteristics(), but the device's implementation
+            // checks each of these, so log which one actually fails.
+            val checks = listOf(
+                "isRequestPromotedOngoing", "isOngoingEvent", "hasTitle",
+                "hasPromotableStyle", "isGroupSummary", "containsCustomViews",
+            ).joinToString(" ") { name ->
+                val value = runCatching {
+                    notification.javaClass.getMethod(name).invoke(notification)
+                }.getOrElse { "err:${it.javaClass.simpleName}" }
+                "$name=$value"
+            }
+            Log.i(LOG_TAG, "promotable checks: $checks")
         }
         if (xiaomi) attachFocusExtras(context, notification, short, top?.title)
         manager.notify(ISLAND_ID, notification)
