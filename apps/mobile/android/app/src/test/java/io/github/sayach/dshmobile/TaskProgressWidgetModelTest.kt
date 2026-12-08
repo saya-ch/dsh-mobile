@@ -11,6 +11,7 @@ import org.junit.Test
 class TaskProgressWidgetModelTest {
     private fun task(
         sessionId: String = "session-1",
+        parentSessionId: String? = null,
         state: String = "running",
         title: String = "Fix login",
         tool: String? = "bash",
@@ -20,6 +21,7 @@ class TaskProgressWidgetModelTest {
         updatedAt: Long = 2_000L,
     ): JSONObject = JSONObject()
         .put("sessionId", sessionId)
+        .put("parentSessionId", parentSessionId ?: JSONObject.NULL)
         .put("state", state)
         .put("title", title)
         .put("tool", tool ?: JSONObject.NULL)
@@ -97,6 +99,16 @@ class TaskProgressWidgetModelTest {
             task(sessionId = "run-new", state = "running", updatedAt = 8_000L),
         ))
         assertEquals(listOf("wait", "run-new", "run-old"), TaskProgressWidgetModel.visibleTasks(progress).map { it.sessionId })
+    }
+
+    @Test
+    fun hidesSubagentSessionsFromRowsAndSummary() {
+        val progress = TaskProgressWidgetModel.parse(snapshot(
+            task(sessionId = "root", state = "running"),
+            task(sessionId = "child", parentSessionId = "root", state = "waiting"),
+        ))!!
+        assertEquals(listOf("root"), TaskProgressWidgetModel.visibleTasks(progress).map { it.sessionId })
+        assertEquals(WidgetSummary(waiting = 0, running = 1, failed = 0, total = 1), TaskProgressWidgetModel.summary(progress))
     }
 
     @Test

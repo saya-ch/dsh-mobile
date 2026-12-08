@@ -90,6 +90,14 @@ internal object TaskProgressWidgetRenderer {
         views.setTextViewText(R.id.widget_task_header_status, context.getString(statusLabel))
         views.setTextColor(R.id.widget_task_header_status, ContextCompat.getColor(context, statusColor))
         views.setTextViewText(R.id.widget_task_header_counts, countsLabel(context, facts.progress))
+        if (large) {
+            // The 4x4 has room for the facts the 4x2 can only hint at.
+            views.setTextViewText(R.id.widget_task_header_detail, headerDetail(context, facts))
+            val summary = TaskProgressWidgetModel.summary(facts.progress)
+            views.setTextViewText(R.id.widget_task_summary_running, context.getString(R.string.widget_task_counts_running, summary.running))
+            views.setTextViewText(R.id.widget_task_summary_waiting, context.getString(R.string.widget_task_counts_waiting, summary.waiting))
+            views.setTextViewText(R.id.widget_task_summary_failed, context.getString(R.string.widget_task_counts_failed, summary.failed))
+        }
 
         val tasks = TaskProgressWidgetModel.visibleTasks(facts.progress, if (large) LARGE_ROWS else BOARD_ROWS)
         views.setViewVisibility(R.id.widget_task_rows, if (tasks.isEmpty()) View.GONE else View.VISIBLE)
@@ -114,7 +122,10 @@ internal object TaskProgressWidgetRenderer {
             )
         }
 
-        views.setTextViewText(R.id.widget_task_footer, footer(context, facts.savedAt, facts.now))
+        views.setTextViewText(
+            R.id.widget_task_footer,
+            if (large) context.getString(R.string.widget_task_footer_hint) else footer(context, facts.savedAt, facts.now),
+        )
         views.setOnClickPendingIntent(R.id.widget_task_root, openApp(context, appWidgetId))
         views.setOnClickPendingIntent(R.id.widget_task_refresh, refreshIntent(context, appWidgetId))
         return views
@@ -171,6 +182,17 @@ internal object TaskProgressWidgetRenderer {
                 .setAction(TaskProgressWidgetProviderBase.ACTION_REFRESH),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+
+    /** Connection plus the time the shown snapshot was stored. */
+    private fun headerDetail(context: Context, facts: Facts): String {
+        val health = context.getString(connectionLabel(facts))
+        val time = if (facts.savedAt > 0L) {
+            SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(facts.savedAt))
+        } else {
+            context.getString(R.string.widget_task_footer_waiting)
+        }
+        return "$health · $time"
+    }
 
     private fun connectionLabel(facts: Facts): Int = when {
         facts.connected -> R.string.widget_task_status_connected

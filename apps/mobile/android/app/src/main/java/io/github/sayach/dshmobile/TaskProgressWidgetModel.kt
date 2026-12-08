@@ -16,6 +16,8 @@ internal enum class WidgetTaskState { WAITING, RUNNING, FAILED, CANCELLED, DONE,
 
 internal data class WidgetTask(
     val sessionId: String,
+    /** Set only for a subagent Session, which the widget and its summary hide. */
+    val parentSessionId: String?,
     val title: String,
     val state: WidgetTaskState,
     val tool: String?,
@@ -82,6 +84,9 @@ internal object TaskProgressWidgetModel {
                 val startedAt = item.optLong("startedAt", 0L).coerceAtLeast(0L)
                 tasks += WidgetTask(
                     sessionId = sessionId,
+                    parentSessionId = if (item.isNull("parentSessionId")) null else bounded(
+                        item.optString("parentSessionId", ""), MAX_SESSION_ID_CHARS,
+                    ),
                     title = bounded(if (item.isNull("title")) null else item.optString("title", ""), MAX_TITLE_CHARS)
                         ?: sessionId.take(8),
                     state = state,
@@ -108,7 +113,9 @@ internal object TaskProgressWidgetModel {
     }
 
     fun summary(progress: WidgetProgress?): WidgetSummary {
-        val tasks = progress?.tasks.orEmpty()
+        // Subagents are part of a root task: counting them would double-report
+        // one run and let a child crowd out its parent on the card.
+        val tasks = progress?.tasks.orEmpty().filter { it.parentSessionId == null }
         return WidgetSummary(
             waiting = tasks.count { it.state == WidgetTaskState.WAITING },
             running = tasks.count { it.state == WidgetTaskState.RUNNING },
@@ -119,7 +126,7 @@ internal object TaskProgressWidgetModel {
 
     /** Attention first, then recency; the API order is a hint, not a contract. */
     fun visibleTasks(progress: WidgetProgress?, max: Int = MAX_ROWS): List<WidgetTask> =
-        progress?.tasks.orEmpty()
+        progress?.tasks.orEmpty().filter { it.parentSessionId == null }
             .sortedWith(compareBy<WidgetTask> { STATE_ORDER[it.state] ?: Int.MAX_VALUE }.thenByDescending { it.updatedAt })
             .take(max.coerceAtLeast(0))
 

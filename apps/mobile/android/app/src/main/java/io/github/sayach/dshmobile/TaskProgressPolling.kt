@@ -63,7 +63,10 @@ internal class TaskProgressWorker(context: Context, params: WorkerParameters) : 
         return try {
             val session = NativeAuthClient.renew(device.origin, device.deviceToken, device.caCertificate, device.instanceId)
             val payload = fetch(device, session) ?: return Result.retry()
-            if (TaskProgressWidgetStore(context).save(payload)) TaskProgressWidgetUpdater.refreshAll(context)
+            if (TaskProgressWidgetStore(context).save(payload)) {
+                TaskProgressWidgetUpdater.refreshAll(context)
+                TaskProgressLiveUpdate.update(context)
+            }
             Result.success()
         } catch (failure: NativeAuthFailure) {
             when (failure.kind) {
