@@ -67,6 +67,14 @@ const guardChainImports = () => [networkGuardPath, transportPath, preflightPath]
 const fileSha256 = async path => createHash('sha256').update(await readFile(path)).digest('hex')
 const webPushPath = createRequire(join(repository, 'package.json')).resolve('web-push')
 const httpEcePath = createRequire(webPushPath).resolve('http_ece')
+/**
+ * The web-push version this repository declares.
+ *
+ * Read from package.json rather than written here: a hardcoded copy said 3.6.7 after the dependency moved to
+ * 4.0.0, so this smoke would have failed for a reason unrelated to what it tests. The assertion is about the
+ * packed install matching the manifest, which is exactly what the literal was standing in for.
+ */
+const declaredWebPushVersion = JSON.parse(await readFile(join(repository, 'package.json'), 'utf8')).dependencies['web-push']
 
 function deferred() {
   let resolvePromise, rejectPromise
@@ -1242,7 +1250,7 @@ async function runFullSmoke({ negativeControl = false, pairDiagnostic = false } 
     const installedWebPushPath = installedRequire.resolve('web-push')
     const installedWebPushIdentity = await traced('resolve-packed-web-push-identity', () => installedPackageIdentity(installedWebPushPath))
     const installedZodIdentity = await traced('resolve-packed-zod-identity', () => installedPackageIdentity(installedRequire.resolve('zod')) )
-    assert.equal(installedWebPushIdentity.version, '3.6.7')
+    assert.equal(installedWebPushIdentity.version, declaredWebPushVersion)
     assert.equal(installedZodIdentity.version, '4.6.7')
     const installedEcePath = createRequire(installedWebPushPath).resolve('http_ece')
     const fixtureRequire = createRequire(join(profile, 'package.json'))

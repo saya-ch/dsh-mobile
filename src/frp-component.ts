@@ -184,6 +184,26 @@ export function isRefusal(error: unknown): boolean {
 }
 
 /**
+ * What a failed `tar` invocation means, or `undefined` when it is not an archive problem at all.
+ *
+ * Measured, because the two binaries disagree: bsdtar (Windows) exits 1 for a rejected archive, while GNU tar
+ * (Linux) exits 2 for anything fatal. Accepting only 1 would leave every Linux failure unclassified, so both
+ * are accepted -- but a spawn failure (a missing tar, a killed process) carries neither, and must stay
+ * unclassified rather than be blamed on the archive.
+ *
+ * `refused` decides between the two explanations: a file nothing may read is an antivirus or permission
+ * decision, while a readable one that tar still rejects is not a usable archive.
+ *
+ * @param exitCode - the process exit code as a string, since `execFile` types it loosely.
+ * @param refused - whether the archive could not be read at all.
+ * @returns the error code to report, or `undefined` to rethrow the original failure.
+ */
+export function classifyArchiveFailure(exitCode: string, refused: boolean): string | undefined {
+  if (exitCode !== '1' && exitCode !== '2') return undefined
+  return refused ? 'frp_archive_blocked' : 'frp_archive_unreadable'
+}
+
+/**
  * Whether something outside this process refuses to read the file.
  *
  * Proven by reading, not by opening: an antivirus that permits `CreateFile` and refuses `ReadFile` would pass
@@ -226,13 +246,12 @@ async function defaultExtractArtifact(archive: string, destination: string, exec
     // refuses reads, surfacing here as a bare `Failed to open`) or its content is not a readable archive. A
     // spawn failure such as a missing tar is neither, so it is rethrown unchanged.
     //
-    // Measured, because the two binaries disagree: bsdtar (Windows) exits 1 for a rejected archive, GNU tar
-    // (Linux) exits 2. Accepting only 1 would leave every Linux failure unclassified. `execFile` types `code` as
-    // a string but a nonzero exit carries the number, so both spellings are accepted.
-    const exitCode = String((error as NodeJS.ErrnoException).code)
-    if (exitCode !== '1' && exitCode !== '2') throw error
-    if (await archiveIsRefused(archive)) throw new Error('frp_archive_blocked', { cause: error })
-    throw new Error('frp_archive_unreadable', { cause: error })
+    const code = classifyArchiveFailure(
+      String((error as NodeJS.ErrnoException).code),
+      await archiveIsRefused(archive),
+    )
+    if (code === undefined) throw error
+    throw new Error(code, { cause: error })
   }
   const entries = listing.split(/\r?\n/u).filter(entry => entry.length > 0)
   const executableEntry = selectFrpExecutableEntry(entries, executableName)
