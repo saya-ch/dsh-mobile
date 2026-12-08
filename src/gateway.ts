@@ -1436,6 +1436,16 @@ export function bindFailureHint(
   }
   // macOS reports EPERM for a privileged port where Linux reports EACCES; both mean the
   // same thing to the reader.
+  if (code === 'EADDRNOTAVAIL') {
+    // The address the gateway was told to bind is no longer assigned to this machine: a VPN
+    // disconnected (Tailscale hands out 100.64.0.0/10 addresses and takes them away when it drops),
+    // Wi-Fi moved to another subnet, or DHCP renewed into a different address. Nothing is listening
+    // and no range is reserved, so neither the port finder nor the reserved-range advice applies.
+    return `The address ${address} is no longer assigned to this machine, so nothing could listen on it. `
+      + 'This usually means the network interface changed: a VPN or Tailscale disconnected, '
+      + 'Wi-Fi moved to another network, or the address was renewed. Reconnect the interface, then '
+      + 'pick the network again in the Mobile panel (Change network).'
+  }
   if (code === 'EACCES' || code === 'EPERM') {
     // The gateway's port is fixed at 3443, already above 1023, so a threshold was never
     // the answer. On Windows a high port needs no privileges at all.

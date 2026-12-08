@@ -3785,6 +3785,21 @@ describe('a refused bind explains itself without duplicating the failure', () =>
     expect(unix).toContain('ss -ltnp')
   })
 
+  it('explains an address that is no longer on this machine', () => {
+    // The address is gone, not the port: Tailscale disconnecting is the common case, and it hands out
+    // 100.64.0.0/10 addresses.
+    const address = '100.104.155.29:3443'
+    const hint = bindFailureHint('EADDRNOTAVAIL', address, 'win32') ?? ''
+    expect(hint).toContain(address)
+    expect(hint).toContain('no longer assigned to this machine')
+    expect(hint).toContain('VPN')
+    expect(hint).toContain('Change network')
+    // Advice about a taken port or a reserved range would send the reader to check something that is
+    // not the cause.
+    expect(hint).not.toContain('already listening')
+    expect(hint).not.toContain('excludedportrange')
+  })
+
   it('leaves a code it cannot explain alone', () => {
     // Unknown errno must reach the caller untouched, not wrapped in generic advice.
     expect(bindFailureHint(undefined, address)).toBeUndefined()
@@ -3804,7 +3819,7 @@ describe('a refused bind explains itself without duplicating the failure', () =>
   it('advises the same entry point for a taken port as for a refused one', () => {
     // Two hints in one function disagreeing about what the reader can do is worse than
     // either being vague.
-    for (const code of ['EADDRINUSE', 'EACCES']) {
+    for (const code of ['EADDRINUSE', 'EACCES', 'EADDRNOTAVAIL']) {
       const hint = bindFailureHint(code, address, 'linux') ?? ''
       expect(hint).toContain('Change network')
       expect(hint).not.toMatch(/set a different listenPort|set a listenPort/u)
