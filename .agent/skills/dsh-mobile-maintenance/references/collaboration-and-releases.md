@@ -51,6 +51,26 @@ Read current values from `package.json`, `package-lock.json`, the Android build 
 
 The Windows release workflow is tag-triggered, derives the version from the tag and refuses to replace an existing release. A retry therefore needs a corrected version and a new tag rather than a re-run under the same name: check whether the earlier attempt published anything before creating another. Public availability is owned by the tag, release and its assets — a merged workflow, a bumped version or a green build publishes nothing, and a track with no release must not be described as a supported download.
 
+## A dependency PR's green CI does not prove the tree can install
+
+`#516` raised `@deepseek-ai/dsh-api-gateway` to `0.2.3-alpha.3`, which declares
+`peer @deepseek-ai/cordis@~4.2.0-alpha.2`, while the workspace still pinned cordis at `4.2.0-alpha.1`. The PR's own
+CI passed and the merge looked clean. It was not: `npm ci` only trusts the committed lock, so nothing re-resolved
+the peer graph, and the next `npm install` or lockfile regeneration failed with `ERESOLVE` — after the merge, on
+`main`.
+
+The check that catches this is not "did the PR's checks pass" but **"can the lockfile be regenerated"**, which no
+pull-request CI exercises. Before merging a dependency bump:
+
+- regenerate the lock (`npm install --package-lock-only`) on the merged tree and confirm it succeeds;
+- when a bumped package declares a peer range, confirm the workspace version satisfies it, and bump the peer too
+  rather than leaving the tree in a state only the old lock supports;
+- prefer the official registry for the regeneration, because a local mirror writes its own URLs into `resolved`
+  and those become part of the committed lock.
+
+The same shape applies to any lockfile ecosystem: a green build against a frozen lock says the lock works, not
+that the declared ranges are satisfiable.
+
 ## Concurrent maintainer edits
 
 More than one Agent can hold this working tree at once, and nothing on disk merges concurrent writes: a shell command, formatter, generator or second Agent replaces whole files or regions. The resulting failures look like product defects — a half-written page, a duplicated member, a missing method — and cost more rounds than the change itself.
