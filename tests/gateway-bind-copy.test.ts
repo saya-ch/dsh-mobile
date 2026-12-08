@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { MOBILE_CONTROL_MESSAGES, type MessageKey } from '../src/client-messages.js'
 
@@ -44,5 +45,21 @@ describe('gateway bind failure copy', () => {
         expect(copy[key], `${locale} ${key}`).toMatch(/Mobile|移动|手機|핸드폰|スマホ|móvil|mobile|Mobil/iu)
       }
     }
+  })
+
+  it('is actually reached by the panel, not only present in the dictionary', () => {
+    // The first version of this file checked the dictionary alone, so deleting the mapping from client.ts left
+    // it green -- it would have "covered" a fix that no longer existed. The table is the thing the panel reads,
+    // so the table is what this asserts.
+    const source = readFileSync(new URL('../src/client.ts', import.meta.url), 'utf8')
+    const table = /const REMOTE_ERROR_MESSAGE_KEYS[^{]*\{([\s\S]*?)\n\}/u.exec(source)?.[1] ?? ''
+    expect(table.length).toBeGreaterThan(0)
+    for (const code of CODES) {
+      expect(table, `${code} has no entry in REMOTE_ERROR_MESSAGE_KEYS`).toContain(code)
+    }
+    // And every handler that shows a failure has to go through the resolving helper rather than stringifying
+    // the error, which is what leaked raw codes to the reader.
+    expect(source).toContain("remoteFailureTextFor(error, 'requestFailed')")
+    expect(source).not.toContain("t('requestFailed', { error: String(error) })")
   })
 })
