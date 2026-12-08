@@ -2,6 +2,39 @@
 
 Notable changes are recorded here. GitHub Releases provide the downloadable packages and generated commit notes.
 
+## Unreleased
+
+### Plugin
+
+- **A LAN gateway that cannot bind now says why, in words.** The two most common failures there -- the address
+  is not usable, or port 3443 is taken -- reached the panel as `Request failed: listen_port_in_use`, because the
+  response carries only the code and no handler resolved it to text. Both now have a sentence in all eight
+  languages, naming port 3443 and the Mobile panel. `listen_port_in_use` was the most frequent failure in the
+  error tracker, at 256 occurrences, so this was the common case rather than an edge.
+
+  The address case does not assert a single cause: `EADDRNOTAVAIL` also covers an interface that is down, IPv6
+  being disabled, and an address that was never assigned here -- not only one that changed.
+
+- **A component whose binary exists but cannot be executed is reported, not thrown.** `spawn` throws
+  synchronously in that case (Windows reports `UNKNOWN`), which happened before the `error` listener was attached
+  in the funnel, cloudflared and cpolar controllers, so the failure escaped as an uncaught exception and the
+  panel never learned why the channel did not start. All three now report their launch error instead. This is
+  the same defect fixed in the update path in 0.9.13.
+
+- **A blocked FRP archive is classified on Linux too, and a permission error is no longer called an antivirus
+  decision.** GNU tar exits 2 for a rejected archive where bsdtar exits 1, so accepting only 1 left every Linux
+  failure unclassified. Separately, `EACCES`/`EPERM` counted as a refusal on every platform, which on POSIX sent
+  people to add an antivirus exclusion for an ordinary permission problem; they count on Windows only now.
+
+- **`web-push` is updated to 4.0.0.** Its default export was removed, so the import changed with it; the request
+  it generates was compared against 3.6.7 for the same subscription, payload and options, and the headers, body
+  length and VAPID claims are identical.
+
+### Documentation
+
+- The self-hosted FRP guides explain what to do when Windows Defender blocks the FRP component, including the
+  two directories to exclude.
+
 ## 0.9.13 - 2026-12-07
 
 ### Plugin
