@@ -281,11 +281,20 @@ export class CpolarController implements RemoteProviderController {
       '-log-level=INFO',
       String(reservation.port),
     ]
-    const child = (this.options.spawnProcess ?? spawnCpolarProcess)(
-      this.options.executable,
-      args,
-      withoutProxyEnvironment(process.env),
-    )
+    let child: ChildProcessWithoutNullStreams
+    try {
+      child = (this.options.spawnProcess ?? spawnCpolarProcess)(
+        this.options.executable,
+        args,
+        withoutProxyEnvironment(process.env),
+      )
+    } catch {
+      // `spawn` throws synchronously when the file exists but cannot be executed (on Windows that is
+      // `UNKNOWN`, which is what a corrupted or intercepted binary produces). That happens before the `error`
+      // listener below exists, so without this it escapes as an uncaught exception rather than a failed state.
+      void this.enqueue(() => this.failGeneration(generation, 'cpolar_launch_failed'))
+      return
+    }
     this.child = child
     child.stdout.setEncoding('utf8')
     child.stderr.setEncoding('utf8')

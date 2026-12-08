@@ -326,14 +326,15 @@ export class FunnelController implements RemoteProviderController {
       })
     } catch (error) {
       // `spawn` throws synchronously when the file exists but cannot be executed: on Windows that is
-      // `UNKNOWN`, which is what a corrupted or intercepted sidecar binary produces, as distinct from
-      // `ENOENT` for one that is missing. The throw happens before the `error` listener below exists, so
-      // without this it escaped as an uncaught exception instead of a reported state.
-      const code = (error as NodeJS.ErrnoException).code
-      void this.enqueue(() => this.failGeneration(
-        generation,
-        code === 'ENOENT' ? 'sidecar_missing' : 'sidecar_launch_failed',
-      ))
+      // `UNKNOWN`, which is what a corrupted or intercepted sidecar binary produces. The throw happens before
+      // the `error` listener below exists, so without this it escaped as an uncaught exception instead of a
+      // reported state.
+      //
+      // One code, not one per errno: the listener path below reports every asynchronous failure as
+      // `sidecar_launch_failed`, and a missing binary is already reported earlier as `component_missing` by
+      // the lstat above. Splitting ENOENT off here would give the same cause two different codes depending on
+      // timing, and `sidecar_missing` has no panel text.
+      void this.enqueue(() => this.failGeneration(generation, 'sidecar_launch_failed'))
       return
     }
     this.child = child
