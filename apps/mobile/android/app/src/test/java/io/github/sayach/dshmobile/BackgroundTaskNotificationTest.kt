@@ -107,12 +107,11 @@ class BackgroundTaskNotificationTest {
     }
 
     @Test
-    fun backgroundTagNeverLooksLikeAPageTag() {
+    fun backgroundTagUsesThePageNamespace() {
+        // Same prefix, digest and turn shape as `taskCompletionTag` in
+        // src/task-notify.ts, so a completion seen by both paths is one record.
         val background = BackgroundTaskNotification.tag("session-a", 3)
-        val page = "dsh-task-done-0123456789abcdef0123456789abcdef-3"
-        assertNotEquals(page, background)
-        assertFalse(background.startsWith("dsh-task-done-"))
-        assertTrue(page.startsWith("dsh-task-done-"))
+        assertTrue(Regex("^dsh-task-done-[0-9a-f]{32}-3$").matches(background))
     }
 
     @Test

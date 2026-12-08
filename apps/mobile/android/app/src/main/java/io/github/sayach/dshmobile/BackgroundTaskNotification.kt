@@ -18,13 +18,14 @@ import java.security.MessageDigest
  */
 internal object BackgroundTaskNotification {
     /**
-     * The background stream keeps its own prefix so the origin of a record stays identifiable; the
-     * page path posts `dsh-task-done-…` and must never collide with this one.
+     * Shared with the page path (`task-notify.ts`): the same Session and turn must resolve to the
+     * same notification key, so a completion seen by both the page and the background stream
+     * replaces one record instead of posting two.
      */
-    const val TAG_PREFIX = "dsh-task-bg-"
+    const val TAG_PREFIX = "dsh-task-done-"
 
     /**
-     * Notification key for one finished turn: `dsh-task-bg-<32 hex digest>-<turn>`.
+     * Notification key for one finished turn: `dsh-task-done-<32 hex digest>-<turn>`.
      *
      * Android keys a notification record by (tag, id) and [TaskNotificationPublisher] always posts
      * with [NativeBridgePolicy.TASK_NOTIFICATION_ID], so two events for the same Session and turn

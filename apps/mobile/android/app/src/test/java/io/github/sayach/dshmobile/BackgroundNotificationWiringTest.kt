@@ -50,9 +50,9 @@ class BackgroundNotificationWiringTest {
         assertTrue(service.contains("\"connected\""))
         assertTrue(service.contains("\"lastEventAt\""))
         assertTrue(service.contains("\"lastError\""))
-        // The page-side completion tag keeps `dsh-task-done-…`; the background key must not collide
-        // and must stay the single record key for one Session+turn (issue #400).
-        assertTrue(notification.contains("dsh-task-bg-"))
+        // The page-side completion tag and the background key share one namespace so the
+        // same Session+turn stays a single record (issue #400).
+        assertTrue(notification.contains("dsh-task-done-"))
         assertTrue(service.contains("BackgroundTaskNotification.tag(sessionId, turn)"))
         // The service is the only delivery decision-maker; the page yields on the published
         // `enabled && connected && canPost` status, and the OS-level gate lives in one helper.

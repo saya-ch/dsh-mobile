@@ -36,7 +36,6 @@ import org.json.JSONObject
 internal object TaskProgressLiveUpdate {
     private const val CHANNEL_ID = "dsh-mobile-live-v2"
     private const val ISLAND_ID = 7101
-    private const val COMPLETION_ID = 7102
     private const val LOG_TAG = "DshMobileBg"
     private const val FOCUS_PARAM = "miui.focus.param"
     private const val FOCUS_PICS = "miui.focus.pics"
@@ -159,7 +158,9 @@ internal object TaskProgressLiveUpdate {
             postCompletion(context, manager, progress)
             return
         }
-        manager.cancel(COMPLETION_ID)
+        preferences(context).getString(KEY_COMPLETION, null)?.let { tag ->
+            manager.cancel(tag, NativeBridgePolicy.TASK_NOTIFICATION_ID)
+        }
         preferences(context).edit().remove(KEY_COMPLETION).apply()
         postIsland(context, manager, progress, summary, active)
     }
@@ -173,7 +174,9 @@ internal object TaskProgressLiveUpdate {
     fun cancelAll(context: Context) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
         manager?.cancel(ISLAND_ID)
-        manager?.cancel(COMPLETION_ID)
+        preferences(context).getString(KEY_COMPLETION, null)?.let { tag ->
+            manager?.cancel(tag, NativeBridgePolicy.TASK_NOTIFICATION_ID)
+        }
         preferences(context).edit().remove(KEY_COMPLETION).apply()
     }
 
@@ -239,7 +242,9 @@ internal object TaskProgressLiveUpdate {
             .filter { it.state == WidgetTaskState.DONE || it.state == WidgetTaskState.FAILED || it.state == WidgetTaskState.CANCELLED }
             .maxByOrNull { it.updatedAt }
             ?: return
-        val key = "${recent.sessionId}:${recent.updatedAt}"
+        // Exactly the key the per-turn task notification uses: the persistent
+        // completion record then replaces it rather than appearing beside it.
+        val key = BackgroundTaskNotification.tag(recent.sessionId, recent.turn)
         val prefs = preferences(context)
         if (prefs.getString(KEY_COMPLETION, null) == key) return
         val resources = LocalePreference.resources(context)
@@ -253,11 +258,11 @@ internal object TaskProgressLiveUpdate {
             .setShowWhen(true)
             .setWhen(recent.updatedAt)
             .setColor(ContextCompat.getColor(context, R.color.app_accent))
-            .setContentIntent(openApp(context, COMPLETION_ID))
+            .setContentIntent(openApp(context, NativeBridgePolicy.TASK_NOTIFICATION_ID))
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .build()
-        manager.notify(COMPLETION_ID, notification)
+        manager.notify(key, NativeBridgePolicy.TASK_NOTIFICATION_ID, notification)
         prefs.edit().putString(KEY_COMPLETION, key).apply()
         Log.i(LOG_TAG, "completion posted for a settled task")
     }
