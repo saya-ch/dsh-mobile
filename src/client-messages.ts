@@ -3989,7 +3989,7 @@ export const MOBILE_CONTROL_MESSAGES = {
     frpInstallBeforeConnect: 'Installez le composant frpc local à l\'étape 3 avant d\'enregistrer et de vérifier la connexion.',
     frpArchiveBlocked: 'Impossible de lire le composant. Sous Windows, l\'antivirus signale souvent le paquet FRP officiel et bloque le fichier. Autorisez le composant dans l\'antivirus, puis réinstallez. Si le problème persiste, relancez l\'installation.',
     frpArchiveUnreadable: 'Impossible de lire le composant téléchargé comme archive, ce qui signifie généralement que le fichier est arrivé endommagé. Réinstallez le composant ; si l\'échec persiste, téléchargez-le manuellement et vérifiez sa somme de contrôle.',
-    networkAddressChanged: 'L\'adresse que DSH Mobile a tenté d\'utiliser ne peut pas être utilisé sur cet ordinateur. Le réseau a peut-être changé : reconnectez le VPN ou le Wi-Fi, puis choisissez à nouveau le réseau dans le panneau Mobile.',
+    networkAddressChanged: 'L\'adresse que DSH Mobile a tenté d\'utiliser ne peut pas être utilisée sur cet ordinateur. Le réseau a peut-être changé : reconnectez le VPN ou le Wi-Fi, puis choisissez à nouveau le réseau dans le panneau Mobile.',
     listenPortInUse: 'Le port 3443 est déjà utilisé, généralement par une seconde instance de DSH ou par une instance qui ne s\'est pas arrêtée. Arrêtez l\'autre processus ou choisissez un autre réseau dans le panneau Mobile.',
     mobileAccess: 'Accès mobile',
     collapseMobileAccess: 'Réduire l\'accès mobile',

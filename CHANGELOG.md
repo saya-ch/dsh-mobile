@@ -6,11 +6,12 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
-- **A LAN gateway that cannot bind now says why, in words.** The two most common failures there -- the address
-  is not usable, or port 3443 is taken -- reached the panel as `Request failed: listen_port_in_use`, because the
-  response carries only the code and no handler resolved it to text. Both now have a sentence in all eight
-  languages, naming port 3443 and the Mobile panel. `listen_port_in_use` was the most frequent failure in the
-  error tracker, at 256 occurrences, so this was the common case rather than an edge.
+- **A LAN gateway that cannot bind now says why, in words.** The two failures that happen there -- the address
+  is not usable, or port 3443 is taken -- reached the panel as `Request failed: Error: listen_port_in_use`,
+  because the response carries only the code and no handler resolved it to text. Both now have a sentence in all
+  eight languages; the port one names 3443 so it matches what the person sees in `netstat`, and both point at the
+  Mobile panel. `listen_port_in_use` was the most frequent failure in the error tracker, at 256 occurrences when
+  this was written, so this was the common case rather than an edge.
 
   The address case does not assert a single cause: `EADDRNOTAVAIL` also covers an interface that is down, IPv6
   being disabled, and an address that was never assigned here -- not only one that changed.
@@ -21,10 +22,10 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
   panel never learned why the channel did not start. All three now report their launch error instead. This is
   the same defect fixed in the update path in 0.9.13.
 
-- **A blocked FRP archive is classified on Linux too, and a permission error is no longer called an antivirus
-  decision.** GNU tar exits 2 for a rejected archive where bsdtar exits 1, so accepting only 1 left every Linux
-  failure unclassified. Separately, `EACCES`/`EPERM` counted as a refusal on every platform, which on POSIX sent
-  people to add an antivirus exclusion for an ordinary permission problem; they count on Windows only now.
+- **The archive-failure classification is now a function a test can call.** It lived inside a private extraction
+  helper that every test bypassed, so restoring `throw error`, accepting only one tar exit code, or falling back
+  to an open-only probe each left the suite green. It is now `classifyArchiveFailure`, and the new cases fail when
+  any of those three is reverted. No behaviour change: the classification itself shipped in 0.9.13.
 
 - **`web-push` is updated to 4.0.0.** Its default export was removed, so the import changed with it. The request
   it generates was compared against 3.6.7 for the same subscription, payload and options: the same header names,
