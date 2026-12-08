@@ -1,6 +1,6 @@
 {
   "name": "dsh-mobile",
-  "version": "0.9.13",
+  "version": "0.9.14",
   "private": false,
   "description": "DeepSeek Harness 移动端适配与安全访问插件，支持局域网、远程连接、Android App 和手机浏览器。",
   "icon": "assets/brand/plugin-icon.png",
@@ -276,7 +276,7 @@
     "qrcode": "^1.5.4",
     "selfsigned": "^5.5.0",
     "web-push": "4.0.0",
-    "ws": "8.22.0",
+    "ws": "8.23.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
@@ -303,10 +303,10 @@
     "@vitest/coverage-v8": "^5.1.2",
     "core-js": "^3.50.0",
     "js-yaml": "^5.4.2",
-    "playwright": "1.64.1",
+    "playwright": "1.65.2",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
-    "rolldown": "~1.2.15",
+    "rolldown": "~1.4.0",
     "tsdown": "^0.23.0",
     "typescript": "^7.0.2",
     "vitest": "^5.0.2"
