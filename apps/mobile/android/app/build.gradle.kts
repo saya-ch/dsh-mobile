@@ -78,6 +78,7 @@ android {
         targetSdk = 36
         versionCode = 101
         versionName = "0.8.8"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("boolean", "IROH_NATIVE_ENABLED", irohNativeEnabled.toString())
         // The UUID of the R8 mapping this build produces. The SDK sends it with
         // a crash, and the server matches the obfuscated names to the mapping
@@ -177,5 +178,7 @@ dependencies {
         implementation("org.rustls:rustls-platform-verifier:${shim.groupValues[1]}")
     }
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
     testImplementation("org.json:json:20260814")
 }

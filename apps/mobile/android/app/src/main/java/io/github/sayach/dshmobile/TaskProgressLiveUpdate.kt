@@ -103,6 +103,39 @@ internal object TaskProgressLiveUpdate {
         return result
     }
 
+    /**
+     * Debug-only differential probe: report which notification shape the current
+     * framework considers promotable. Never called from a release build.
+     */
+    fun probe(context: Context) {
+        if (Build.VERSION.SDK_INT < 36) return
+        fun card(configure: NotificationCompat.Builder.() -> Unit): Notification =
+            NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_task_notification)
+                .setContentTitle("Probe")
+                .setContentText("1 running")
+                .apply(configure)
+                .build()
+        fun report(name: String, notification: Notification) {
+            val decorated = decorate(context, notification, "1 running", "Probe")
+            Log.i(LOG_TAG, "probe $name promotable=${decorated.hasPromotableCharacteristics()}")
+        }
+        report("ongoing", card { setOngoing(true) })
+        report("ongoing+bigtext", card {
+            setOngoing(true)
+            setStyle(NotificationCompat.BigTextStyle().bigText("1 running"))
+        })
+        report("ongoing+progress", card {
+            setOngoing(true)
+            setProgress(3, 1, false)
+        })
+        report("ongoing+silent", card {
+            setOngoing(true)
+            setSilent(true)
+        })
+        report("not-ongoing", card { })
+    }
+
     /** Recompute both records from the stored snapshot. */
     fun update(context: Context) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return

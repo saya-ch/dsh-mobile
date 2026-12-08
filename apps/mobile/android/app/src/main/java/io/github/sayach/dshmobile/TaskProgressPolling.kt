@@ -59,6 +59,8 @@ internal object TaskProgressPolling {
 internal class TaskProgressWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
     override fun doWork(): Result {
         val context = applicationContext
+        // Temporary differential probe (debug only): compare AOSP with HyperOS.
+        if (BuildConfig.DEBUG) TaskProgressLiveUpdate.probe(context)
         val device = BackgroundNotificationService.activeDevice(context)
         if (device == null) {
             Log.i(LOG_TAG, "poll: no paired device")

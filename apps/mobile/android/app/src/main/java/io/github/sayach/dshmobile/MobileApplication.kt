@@ -17,5 +17,7 @@ internal class MobileApplication : Application() {
         CrashReporting.install(this)
         // The widget is passive: this is what keeps it fresh without a service.
         TaskProgressPolling.schedule(this)
+        // Temporary differential probe (debug only): compare AOSP with HyperOS.
+        if (BuildConfig.DEBUG) TaskProgressLiveUpdate.probe(this)
     }
 }
