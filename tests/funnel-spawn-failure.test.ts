@@ -2,8 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { spawn } from 'node:child_process'
-import { FunnelController, type FunnelStatus } from '../src/funnel.js'
+import { FunnelController, type FunnelControllerOptions, type FunnelStatus } from '../src/funnel.js'
 import type { MobileAccessControlState } from '../src/control.js'
 
 const roots: string[] = []
@@ -14,7 +13,7 @@ afterEach(async () => {
 
 /** A controller over a throwaway state root, with a stubbable spawn. */
 async function controllerWith(
-  spawnProcess: typeof spawn | undefined,
+  spawnProcess: FunnelControllerOptions['spawnProcess'],
   statuses: FunnelStatus[],
 ): Promise<FunnelController> {
   const root = await mkdtemp(join(tmpdir(), 'dsh-funnel-spawn-'))
@@ -51,12 +50,21 @@ describe('a sidecar that cannot be spawned', () => {
   it('reports the failure instead of throwing out of setEnabled', async () => {
     const statuses: FunnelStatus[] = []
     const thrown = Object.assign(new Error('spawn UNKNOWN'), { code: 'UNKNOWN' })
-    const controller = await controllerWith((() => { throw thrown }) as unknown as typeof spawn, statuses)
+    const fake = vi.fn(() => { throw thrown })
+    const controller = await controllerWith(fake, statuses)
 
     try {
       await controller.initialize()
       // Before the guard this rejected with the raw spawn error instead of settling.
       await controller.setEnabled(true)
+
+      // The fake must actually have been used: if the injection were silently broken, the real spawn would
+      // take over and on POSIX its asynchronous error would still produce the same final state, so the
+      // assertions below would pass while the guarded branch was never reached.
+      expect(fake).toHaveBeenCalled()
+      const [executable, args] = fake.mock.calls[0] as unknown as [string, string[]]
+      expect(executable).toContain('sidecar.exe')
+      expect(args).toEqual(['--state-dir', expect.any(String), '--hostname', 'fixture'])
 
       // The failure is published through the controller's own queue, so the assertion waits for the reported
       // state rather than assuming it is synchronous.

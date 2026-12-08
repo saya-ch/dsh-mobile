@@ -1,4 +1,8 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import {
+  spawn,
+  type ChildProcessWithoutNullStreams,
+  type SpawnOptionsWithoutStdio,
+} from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { chmod, lstat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
@@ -46,8 +50,16 @@ export interface FunnelControllerOptions {
   /**
    * Starts the sidecar. The default spawns the executable; a test supplies its own to reproduce a synchronous
    * failure, which only happens on Windows otherwise and so could not be covered on every platform.
+   *
+   * The narrow signature matches `cloudflared` and `cpolar` rather than `typeof spawn`: it is everything this
+   * code passes, and it lets a fake be written without casting away the real overload set -- so the fake can also
+   * assert what it was called with.
    */
-  readonly spawnProcess?: typeof spawn
+  readonly spawnProcess?: (
+    executable: string,
+    args: readonly string[],
+    options: SpawnOptionsWithoutStdio,
+  ) => ChildProcessWithoutNullStreams
 }
 
 function publicStatus(status: FunnelStatus): FunnelStatus {
