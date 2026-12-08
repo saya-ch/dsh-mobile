@@ -218,10 +218,21 @@ internal class BackgroundNotificationService : Service() {
     }
 
     private fun refreshForegroundNotification() {
+        Log.i(LOG_TAG, "refresh foreground: running=${running.get()} hosting=$hosting")
         if (!running.get()) return
         runCatching {
-            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            manager.notify(FOREGROUND_ID, foregroundNotification())
+            // An FGS-owned notification is updated by starting the foreground
+            // again; a plain notify() with the same id is ignored on this ROM.
+            val notification = foregroundNotification()
+            Log.i(
+                LOG_TAG,
+                "posting fg: vis=${notification.visibility} " +
+                    "colorized=${notification.extras?.getBoolean("android.colorized")} " +
+                    "promoted=${notification.extras?.getBoolean("android.requestPromotedOngoing")}",
+            )
+            startForeground(FOREGROUND_ID, notification)
+        }.onFailure {
+            Log.i(LOG_TAG, "fg update failed: ${it.javaClass.simpleName}: ${it.message}")
         }
     }
 
@@ -376,6 +387,7 @@ internal class BackgroundNotificationService : Service() {
         val progress = TaskProgressWidgetStore(this).load()
         val summary = TaskProgressWidgetModel.summary(progress)
         val active = summary.waiting + summary.running
+        Log.i(LOG_TAG, "foreground notification: connected=$connected active=$active")
         if (!connected || active == 0) {
             return builder.setVisibility(NotificationCompat.VISIBILITY_SECRET).build()
         }

@@ -170,6 +170,10 @@ internal object TaskProgressLiveUpdate {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setProgress(active, summary.running, false)
+            // An explicit BigTextStyle is as important as the text: HyperOS's
+            // hasPromotableStyle() does not accept the null style that AOSP's
+            // implementation allows, while BigTextStyle is on both lists.
+            .setStyle(NotificationCompat.BigTextStyle().bigText(short))
         val notification = decorate(context, builder.build(), short, top?.title)
         Log.i(LOG_TAG, "island record promotable=${aosp && notification.hasPromotableCharacteristics()}")
         manager.notify(ISLAND_ID, notification)
