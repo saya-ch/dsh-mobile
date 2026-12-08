@@ -26,14 +26,10 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
   failure unclassified. Separately, `EACCES`/`EPERM` counted as a refusal on every platform, which on POSIX sent
   people to add an antivirus exclusion for an ordinary permission problem; they count on Windows only now.
 
-- **`web-push` is updated to 4.0.0.** Its default export was removed, so the import changed with it; the request
-  it generates was compared against 3.6.7 for the same subscription, payload and options, and the headers, body
-  length and VAPID claims are identical.
-
-### Documentation
-
-- The self-hosted FRP guides explain what to do when Windows Defender blocks the FRP component, including the
-  two directories to exclude.
+- **`web-push` is updated to 4.0.0.** Its default export was removed, so the import changed with it. The request
+  it generates was compared against 3.6.7 for the same subscription, payload and options: the same header names,
+  the same body length with the payload decrypting back identically, and the same VAPID JWT header, audience and
+  subject (`exp` differs only by the clock).
 
 ## 0.9.13 - 2026-12-07
 
