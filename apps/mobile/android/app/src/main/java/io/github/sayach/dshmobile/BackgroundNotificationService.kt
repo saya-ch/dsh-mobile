@@ -386,7 +386,12 @@ internal class BackgroundNotificationService : Service() {
     private fun updateLiveUpdate() {
         if (Build.VERSION.SDK_INT < 36) return
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        if (!manager.canPostPromotedNotifications() || !preferences().getBoolean(KEY_CONNECTED, false)) {
+        if (!manager.canPostPromotedNotifications()) {
+            Log.i(LOG_TAG, "live update unavailable: the user has not allowed promoted notifications")
+            manager.cancel(LIVE_NOTIFICATION_ID)
+            return
+        }
+        if (!preferences().getBoolean(KEY_CONNECTED, false)) {
             manager.cancel(LIVE_NOTIFICATION_ID)
             return
         }
@@ -431,6 +436,7 @@ internal class BackgroundNotificationService : Service() {
             .setProgress(active, summary.running, false)
             .build()
         manager.notify(LIVE_NOTIFICATION_ID, notification)
+        Log.i(LOG_TAG, "live update posted for $active active task(s)")
     }
 
     private fun ensureChannel() {
