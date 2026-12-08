@@ -64,6 +64,10 @@ internal object TaskNotificationPublisher {
 
     fun ensureChannel(context: Context, manager: NotificationManager) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        // The v1 channel is retired: it was shared by every task notification
+        // and the user already turned it off once. Remove it so the settings
+        // list shows exactly one live row per purpose.
+        manager.deleteNotificationChannel("dsh_task_completion")
         // The channel name and description appear in Android's own notification settings, so
         // they follow the interface language like every other string. Re-creating an existing
         // channel updates both, which is how a language change reaches them.
