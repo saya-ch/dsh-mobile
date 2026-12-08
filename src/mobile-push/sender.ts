@@ -1,7 +1,10 @@
 import https, { type RequestOptions as HttpsRequestOptions } from 'node:https'
 import type { ClientRequest, IncomingMessage } from 'node:http'
 import type { LookupFunction } from 'node:net'
-import webPush from 'web-push'
+// A namespace import, not the default one: web-push 4.0.0 dropped its default export, so
+// `import webPush from 'web-push'` yields undefined at runtime and every call throws. The type
+// declarations still permit the default form, so this is only caught by running the code.
+import * as webPush from 'web-push'
 import type { RequestOptions as WebPushOptions } from 'web-push'
 import { ATTEMPT_TIMEOUT_MS, MAX_PAYLOAD_BYTES, type PushRegistration, type VapidKeys, isPushLocale } from './contracts.js'
 import { isLoopbackAddress } from '../network.js'
