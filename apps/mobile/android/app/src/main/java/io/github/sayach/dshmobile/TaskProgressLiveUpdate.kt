@@ -120,7 +120,18 @@ internal object TaskProgressLiveUpdate {
             val decorated = decorate(context, notification, "1 running", "Probe")
             Log.i(LOG_TAG, "probe $name promotable=${decorated.hasPromotableCharacteristics()}")
         }
-        report("ongoing", card { setOngoing(true) })
+        val base = card { setOngoing(true) }
+        val decoratedBase = decorate(context, base, "1 running", "Probe")
+        val conditions = listOf(
+            "isRequestPromotedOngoing", "isOngoingEvent", "hasTitle",
+            "hasPromotableStyle", "isGroupSummary", "containsCustomViews",
+        ).joinToString(" ") { name ->
+            val value = runCatching { decoratedBase.javaClass.getMethod(name).invoke(decoratedBase) }
+                .getOrElse { "err:${it.javaClass.simpleName}" }
+            "$name=$value"
+        }
+        Log.i(LOG_TAG, "probe conditions: $conditions promotable=${decoratedBase.hasPromotableCharacteristics()}")
+        report("ongoing", base)
         report("ongoing+bigtext", card {
             setOngoing(true)
             setStyle(NotificationCompat.BigTextStyle().bigText("1 running"))
