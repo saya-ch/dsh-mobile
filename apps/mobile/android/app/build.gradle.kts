@@ -166,7 +166,7 @@ dependencies {
     // which records the screen, and `sentry-android-ndk`, which would add native
     // libraries to the compatibility APK that is documented as shipping none.
     // Neither is acceptable here, so the core artifact is used directly.
-    implementation("io.sentry:sentry-android-core:8.66.0")
+    implementation("io.sentry:sentry-android-core:8.67.0")
     if (irohNativeEnabled) {
         val lockText = providers.fileContents(layout.projectDirectory.file("../../../../native/Cargo.lock")).asText.get()
         val shim = Regex("(?m)^name = \"rustls-platform-verifier-android\"\\r?\\nversion = \"([^\"]+)\"")
