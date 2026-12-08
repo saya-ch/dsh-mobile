@@ -443,6 +443,9 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         activityResumed = true
+        // Opening the App is a natural moment to freshen the widget and the
+        // island snapshot; the worker is bounded and no-ops without a device.
+        TaskProgressPolling.refreshNow(this)
         // A dismissed or expanded floating window must not leave the page marked live.
         if (!isInPictureInPictureMode) pictureInPictureRequested = false
         sameHostGate.resume()

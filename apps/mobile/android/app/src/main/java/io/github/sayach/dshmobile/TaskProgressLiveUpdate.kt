@@ -137,18 +137,33 @@ internal object TaskProgressLiveUpdate {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setProgress(active, summary.running, false)
-        if (aosp) {
-            // Request promotion even before the user grants it: the request is
-            // what makes the system expose the per-app Live Updates switch.
-            // hasPromotableCharacteristics(): ongoing + title + colorized +
-            // a promotable (or absent) style.
-            builder
-                .setShortCriticalText(short)
-                .setRequestPromotedOngoing(true)
-                .setColorized(true)
+        val silent = builder.build()
+        val notification = if (aosp) {
+            // NotificationCompat 1.17 records setColorized()/setShortCriticalText()
+            // but does not apply them to the platform notification, so the
+            // record stayed non-colorized and hasPromotableCharacteristics()
+            // was false. AgentMonitor's approach: recover the platform builder
+            // and set the fields it owns. The promotion request is an extra on
+            // Android 16.0, whose builder does not expose the setter yet.
+            val platform = Notification.Builder.recoverBuilder(context, silent)
+            platform.setColorized(true)
+            platform.setShortCriticalText(short)
+            platform.addExtras(Bundle().apply { putBoolean("android.requestPromotedOngoing", true) })
+            platform.build()
+        } else {
+            silent
         }
-        val notification = builder.build()
         val promotable = aosp && notification.hasPromotableCharacteristics()
+        if (aosp) {
+            Log.i(
+                LOG_TAG,
+                "promotable detail: flags=${notification.flags} " +
+                    "title=${notification.extras?.getCharSequence("android.title")} " +
+                    "contentView=${notification.contentView != null} big=${notification.bigContentView != null} " +
+                    "template=${notification.extras?.getString("android.template")} " +
+                    "colorized=${notification.extras?.getBoolean("android.colorized")}",
+            )
+        }
         if (xiaomi) attachFocusExtras(context, notification, short, top?.title)
         manager.notify(ISLAND_ID, notification)
         Log.i(
@@ -243,7 +258,13 @@ internal object TaskProgressLiveUpdate {
             true
         }.getOrDefault(false)
 
-    /** `param_v2` following Xiaomi's published island template example. */
+    /**
+     * Island payload modeled on the system clock timer's working focus notification.
+     *
+     * Kept intentionally generic: business identity, one image-text block, a
+     * small-island icon and a bounded timeout. Template-specific blocks
+     * (timer/action) are omitted rather than faked.
+     */
     private fun islandParams(context: Context, short: String, top: String?): String {
         val picInfo = JSONObject().put("type", 1).put("pic", FOCUS_PIC_TEXT)
         val textInfo = JSONObject()
@@ -253,26 +274,27 @@ internal object TaskProgressLiveUpdate {
             .put("useHighLight", false)
         val bigIslandArea = JSONObject()
             .put("imageTextInfoLeft", JSONObject().put("type", 1).put("picInfo", picInfo).put("textInfo", textInfo))
-            .put("picInfo", picInfo)
         val paramIsland = JSONObject()
             .put("islandProperty", 1)
+            .put("islandOrder", true)
             .put("bigIslandArea", bigIslandArea)
             .put("smallIslandArea", JSONObject().put("picInfo", picInfo))
-            .put("shareData", JSONObject().put("title", context.getString(R.string.app_name)))
-        val baseInfo = JSONObject()
-            .put("title", top ?: short)
-            .put("content", short)
-            .put("colorTitle", "#2563EB")
-            .put("type", 2)
+            .put("islandTimeout", 3600)
         val paramV2 = JSONObject()
             .put("protocol", 1)
             .put("business", "dsh-mobile")
             .put("enableFloat", false)
             .put("updatable", true)
-            .put("ticker", short)
             .put("aodTitle", short)
+            .put("aodPic", FOCUS_PIC_TEXT)
+            .put("islandFirstFloat", false)
             .put("param_island", paramIsland)
-            .put("baseInfo", baseInfo)
-        return JSONObject().put("param_v2", paramV2).toString()
+        return JSONObject()
+            .put("protocol", 1)
+            .put("scene", "status")
+            .put("ticker", short)
+            .put("content", top ?: short)
+            .put("param_v2", paramV2)
+            .toString()
     }
 }

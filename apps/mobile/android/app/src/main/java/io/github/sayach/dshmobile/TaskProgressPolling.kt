@@ -10,6 +10,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
+import android.util.Log
 import java.net.HttpURLConnection
 import java.util.concurrent.TimeUnit
 
@@ -58,17 +59,31 @@ internal object TaskProgressPolling {
 internal class TaskProgressWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
     override fun doWork(): Result {
         val context = applicationContext
-        val device = BackgroundNotificationService.activeDevice(context) ?: return Result.success()
-        if (device.iroh != null) return Result.success()
+        val device = BackgroundNotificationService.activeDevice(context)
+        if (device == null) {
+            Log.i(LOG_TAG, "poll: no paired device")
+            return Result.success()
+        }
+        if (device.iroh != null) {
+            Log.i(LOG_TAG, "poll: iroh transport is unsupported")
+            return Result.success()
+        }
         return try {
             val session = NativeAuthClient.renew(device.origin, device.deviceToken, device.caCertificate, device.instanceId)
-            val payload = fetch(device, session) ?: return Result.retry()
-            if (TaskProgressWidgetStore(context).save(payload)) {
+            val payload = fetch(device, session)
+            if (payload == null) {
+                Log.i(LOG_TAG, "poll: snapshot unavailable")
+                return Result.retry()
+            }
+            val saved = TaskProgressWidgetStore(context).save(payload)
+            if (saved) {
                 TaskProgressWidgetUpdater.refreshAll(context)
                 TaskProgressLiveUpdate.update(context)
             }
+            Log.i(LOG_TAG, "poll: saved=$saved")
             Result.success()
         } catch (failure: NativeAuthFailure) {
+            Log.i(LOG_TAG, "poll: auth failure ${failure.kind}")
             when (failure.kind) {
                 NativeAuthFailureKind.DEVICE_REVOKED,
                 NativeAuthFailureKind.DEVICE_EXPIRED,
@@ -76,7 +91,8 @@ internal class TaskProgressWorker(context: Context, params: WorkerParameters) : 
                     -> Result.success()
                 else -> Result.retry()
             }
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            Log.i(LOG_TAG, "poll: failed ${error.javaClass.simpleName}")
             Result.retry()
         }
     }
@@ -107,5 +123,6 @@ internal class TaskProgressWorker(context: Context, params: WorkerParameters) : 
 
     private companion object {
         const val TASKS_PATH = "/mobile-access/tasks"
+        const val LOG_TAG = "DshMobilePoll"
     }
 }
