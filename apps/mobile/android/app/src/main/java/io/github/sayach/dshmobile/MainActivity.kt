@@ -11,6 +11,7 @@ import android.content.ClipData
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.PowerManager
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
@@ -5296,7 +5297,24 @@ class MainActivity : Activity() {
         if (gatewayOrigin == null) return false
         val device = pairedDeviceStore.load().firstOrNull { it.key == key } ?: return false
         if (device.iroh != null) return false
-        return runCatching { BackgroundNotificationService.enable(this, key) }.getOrDefault(false)
+        val started = runCatching { BackgroundNotificationService.enable(this, key) }.getOrDefault(false)
+        // A foreground service is not enough on an OEM build that freezes
+        // background apps: ask once for the standard battery exemption so the
+        // stream can keep delivering while the UI is away.
+        if (started) requestBatteryOptimizationExemption()
+        return started
+    }
+
+    /** Ask for the exemption that stops an OEM power policy from freezing the event stream. */
+    private fun requestBatteryOptimizationExemption() {
+        val power = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+        if (power.isIgnoringBatteryOptimizations(packageName)) return
+        runCatching {
+            startActivity(Intent(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:$packageName"),
+            ))
+        }
     }
 
     private fun showFileChooser(
