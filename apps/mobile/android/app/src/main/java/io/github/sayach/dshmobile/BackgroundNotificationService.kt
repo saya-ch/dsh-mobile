@@ -388,14 +388,17 @@ internal class BackgroundNotificationService : Service() {
         val summary = TaskProgressWidgetModel.summary(progress)
         val active = summary.waiting + summary.running
         Log.i(LOG_TAG, "foreground notification: connected=$connected active=$active")
-        if (!connected || active == 0) {
+        if (active == 0) {
             return builder.setVisibility(NotificationCompat.VISIBILITY_SECRET).build()
         }
-        val short = if (summary.waiting > 0) {
+        val counts = if (summary.waiting > 0) {
             localeResources.getString(R.string.widget_task_counts_waiting, summary.waiting)
         } else {
             localeResources.getString(R.string.widget_task_counts_running, summary.running)
         }
+        // The snapshot can be stale while reconnecting; say so instead of
+        // pretending the counts are live.
+        val short = if (connected) counts else "$counts · ${localeResources.getString(R.string.widget_task_status_disconnected)}"
         val top = TaskProgressWidgetModel.visibleTasks(progress, 1).firstOrNull()
         return TaskProgressLiveUpdate.decorate(
             this,
