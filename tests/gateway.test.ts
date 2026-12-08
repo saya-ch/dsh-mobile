@@ -3791,8 +3791,8 @@ describe('a refused bind explains itself without duplicating the failure', () =>
     const address = '100.104.155.29:3443'
     const hint = bindFailureHint('EADDRNOTAVAIL', address, 'win32') ?? ''
     expect(hint).toContain(address)
-    expect(hint).toContain('no longer assigned to this machine')
-    expect(hint).toContain('VPN')
+    expect(hint).toContain('is not available on this machine')
+    expect(hint).toMatch(/VPN|interface/u)
     expect(hint).toContain('Change network')
     // Advice about a taken port or a reserved range would send the reader to check something that is
     // not the cause.

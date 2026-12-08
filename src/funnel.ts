@@ -1,4 +1,8 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import {
+  spawn,
+  type ChildProcessWithoutNullStreams,
+  type SpawnOptionsWithoutStdio,
+} from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { chmod, lstat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
@@ -43,6 +47,19 @@ export interface FunnelControllerOptions {
   readonly hostname: string
   readonly createGateway: (origin: string) => Promise<MobileAccessGateway>
   readonly onStatus?: (status: FunnelStatus) => void
+  /**
+   * Starts the sidecar. The default spawns the executable; a test supplies its own to reproduce a synchronous
+   * failure, which only happens on Windows otherwise and so could not be covered on every platform.
+   *
+   * The narrow signature matches `cloudflared` and `cpolar` rather than `typeof spawn`: it is everything this
+   * code passes, and it lets a fake be written without casting away the real overload set -- so the fake can also
+   * assert what it was called with.
+   */
+  readonly spawnProcess?: (
+    executable: string,
+    args: readonly string[],
+    options: SpawnOptionsWithoutStdio,
+  ) => ChildProcessWithoutNullStreams
 }
 
 function publicStatus(status: FunnelStatus): FunnelStatus {
@@ -315,7 +332,7 @@ export class FunnelController implements RemoteProviderController {
     await ensureExecutable(this.options.executable)
     let child: ChildProcessWithoutNullStreams
     try {
-      child = spawn(this.options.executable, [
+      child = (this.options.spawnProcess ?? spawn)(this.options.executable, [
         '--state-dir', resolve(this.options.stateDirectory),
         '--hostname', this.options.hostname,
       ], {
@@ -326,14 +343,15 @@ export class FunnelController implements RemoteProviderController {
       })
     } catch (error) {
       // `spawn` throws synchronously when the file exists but cannot be executed: on Windows that is
-      // `UNKNOWN`, which is what a corrupted or intercepted sidecar binary produces, as distinct from
-      // `ENOENT` for one that is missing. The throw happens before the `error` listener below exists, so
-      // without this it escaped as an uncaught exception instead of a reported state.
-      const code = (error as NodeJS.ErrnoException).code
-      void this.enqueue(() => this.failGeneration(
-        generation,
-        code === 'ENOENT' ? 'sidecar_missing' : 'sidecar_launch_failed',
-      ))
+      // `UNKNOWN`, which is what a corrupted or intercepted sidecar binary produces. The throw happens before
+      // the `error` listener below exists, so without this it escaped as an uncaught exception instead of a
+      // reported state.
+      //
+      // One code, not one per errno: the listener path below reports every asynchronous failure as
+      // `sidecar_launch_failed`, and a missing binary is already reported earlier as `component_missing` by
+      // the lstat above. Splitting ENOENT off here would give the same cause two different codes depending on
+      // timing, and `sidecar_missing` has no panel text.
+      void this.enqueue(() => this.failGeneration(generation, 'sidecar_launch_failed'))
       return
     }
     this.child = child
