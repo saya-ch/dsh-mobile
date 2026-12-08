@@ -4,6 +4,7 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 
 /**
@@ -23,6 +24,19 @@ abstract class TaskProgressWidgetProviderBase : AppWidgetProvider() {
 
     override fun onAppWidgetOptionsChanged(context: Context, appWidgetManager: AppWidgetManager, appWidgetId: Int, newOptions: Bundle) {
         TaskProgressWidgetUpdater.update(context, appWidgetManager, intArrayOf(appWidgetId), format)
+    }
+
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == ACTION_REFRESH) {
+            TaskProgressPolling.refreshNow(context)
+            return
+        }
+        super.onReceive(context, intent)
+    }
+
+    companion object {
+        /** Sent by the refresh affordance; handled here so no extra receiver is declared. */
+        const val ACTION_REFRESH = "io.github.sayach.dshmobile.action.REFRESH_TASK_PROGRESS"
     }
 }
 

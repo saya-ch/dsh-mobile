@@ -47,10 +47,15 @@
             android:layout_height="wrap_content"
             android:layout_marginStart="8dp"
             android:layout_weight="1"
+            android:background="@drawable/widget_task_chip"
             android:ellipsize="end"
             android:maxLines="1"
+            android:paddingStart="7dp"
+            android:paddingTop="2dp"
+            android:paddingEnd="7dp"
+            android:paddingBottom="2dp"
             android:textColor="@color/app_secondary"
-            android:textSize="11sp" />
+            android:textSize="10sp" />
 
         <TextView
             android:id="@+id/widget_task_header_counts"
@@ -64,6 +69,15 @@
             android:paddingBottom="2dp"
             android:textColor="@color/app_secondary"
             android:textSize="10sp" />
+
+        <ImageView
+            android:id="@+id/widget_task_refresh"
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:layout_marginStart="6dp"
+            android:contentDescription="@string/widget_task_refresh"
+            android:padding="3dp"
+            android:src="@drawable/ic_refresh" />
     </LinearLayout>
 
     <LinearLayout
@@ -89,7 +103,9 @@
             android:id="@+id/widget_task_row_icon_0"
             android:layout_width="14dp"
             android:layout_height="14dp"
+            android:background="@drawable/widget_task_icon_box"
             android:importantForAccessibility="no"
+            android:padding="3dp"
             android:src="@drawable/ic_task_notification" />
 
         <TextView
@@ -143,7 +159,9 @@
             android:id="@+id/widget_task_row_icon_1"
             android:layout_width="14dp"
             android:layout_height="14dp"
+            android:background="@drawable/widget_task_icon_box"
             android:importantForAccessibility="no"
+            android:padding="3dp"
             android:src="@drawable/ic_task_notification" />
 
         <TextView
@@ -197,7 +215,9 @@
             android:id="@+id/widget_task_row_icon_2"
             android:layout_width="14dp"
             android:layout_height="14dp"
+            android:background="@drawable/widget_task_icon_box"
             android:importantForAccessibility="no"
+            android:padding="3dp"
             android:src="@drawable/ic_task_notification" />
 
         <TextView
@@ -237,6 +257,17 @@
     </LinearLayout>
 
     </LinearLayout>
+
+    <TextView
+        android:id="@+id/widget_task_empty"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:gravity="center"
+        android:text="@string/widget_task_empty_hint"
+        android:textColor="@color/app_secondary"
+        android:textSize="11sp"
+        android:visibility="gone" />
 
     <TextView
         android:id="@+id/widget_task_footer"

@@ -269,6 +269,8 @@
     <string name="widget_task_loading">Loading…</string>
     <string name="widget_task_compact_description">One-line summary of the most urgent DSH task.</string>
     <string name="widget_task_large_description">A larger board of running DSH tasks.</string>
+    <string name="widget_task_refresh">Refresh</string>
+    <string name="widget_task_empty_hint">No tasks yet · tap refresh to sync</string>
     <string name="widget_task_status_connected">Connected</string>
     <string name="widget_task_status_disconnected">Not connected</string>
     <string name="widget_task_status_off">Reminders off</string>

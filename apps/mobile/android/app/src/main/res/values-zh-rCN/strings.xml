@@ -268,6 +268,8 @@
     <string name="widget_task_loading">加载中…</string>
     <string name="widget_task_compact_description">单行显示最紧急的 DSH 任务。</string>
     <string name="widget_task_large_description">更大尺寸的 DSH 任务看板。</string>
+    <string name="widget_task_refresh">刷新</string>
+    <string name="widget_task_empty_hint">暂无任务 · 点刷新同步</string>
     <string name="widget_task_status_connected">已连接</string>
     <string name="widget_task_status_disconnected">未连接</string>
     <string name="widget_task_status_off">后台提醒未开启</string>

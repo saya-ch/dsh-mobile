@@ -495,6 +495,20 @@ internal class BackgroundNotificationService : Service() {
          * `canPost` is the OS-level answer (permission and task channel), not just stream health, so
          * the page only yields delivery when a record can actually appear.
          */
+        /**
+         * The paired computer the polling worker should read.
+         *
+         * Prefer the device the background stream was bound to; otherwise the
+         * most recently connected row, so polling works even if the user never
+         * enabled background reminders.
+         */
+        fun activeDevice(context: Context): PairedDeviceRecord? = runCatching {
+            val rows = PairedDeviceStore(context).load()
+            val bound = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+                .getString(KEY_DEVICE, null)
+            rows.firstOrNull { it.key == bound } ?: rows.maxByOrNull { it.lastConnectedAt ?: 0L }
+        }.getOrNull()
+
         fun status(context: Context): JSONObject {
             val prefs = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager

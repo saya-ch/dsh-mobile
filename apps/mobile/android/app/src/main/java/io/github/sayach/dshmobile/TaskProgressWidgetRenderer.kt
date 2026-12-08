@@ -92,6 +92,8 @@ internal object TaskProgressWidgetRenderer {
         views.setTextViewText(R.id.widget_task_header_counts, countsLabel(context, facts.progress))
 
         val tasks = TaskProgressWidgetModel.visibleTasks(facts.progress, if (large) LARGE_ROWS else BOARD_ROWS)
+        views.setViewVisibility(R.id.widget_task_rows, if (tasks.isEmpty()) View.GONE else View.VISIBLE)
+        views.setViewVisibility(R.id.widget_task_empty, if (tasks.isEmpty()) View.VISIBLE else View.GONE)
         for (index in 0 until (if (large) LARGE_ROWS else BOARD_ROWS)) {
             val task = tasks.getOrNull(index)
             if (task == null) {
@@ -103,7 +105,7 @@ internal object TaskProgressWidgetRenderer {
             views.setInt(STATE_IDS[index], "setBackgroundResource", chipBackground(task.state))
             views.setImageViewResource(ICON_IDS[index], stateIcon(task.state))
             views.setTextViewText(TITLE_IDS[index], task.title)
-            views.setTextViewText(STATE_IDS[index], context.getString(stateLabel(task.state)))
+            views.setTextViewText(STATE_IDS[index], stateText(context, task))
             views.setTextColor(STATE_IDS[index], ContextCompat.getColor(context, stateColor(task.state)))
             views.setTextViewText(TIME_IDS[index], TaskProgressWidgetModel.elapsedLabel(elapsedOf(task, facts.now)))
             views.setOnClickPendingIntent(
@@ -114,6 +116,7 @@ internal object TaskProgressWidgetRenderer {
 
         views.setTextViewText(R.id.widget_task_footer, footer(context, facts.savedAt, facts.now))
         views.setOnClickPendingIntent(R.id.widget_task_root, openApp(context, appWidgetId))
+        views.setOnClickPendingIntent(R.id.widget_task_refresh, refreshIntent(context, appWidgetId))
         return views
     }
 
@@ -142,7 +145,7 @@ internal object TaskProgressWidgetRenderer {
             views.setViewVisibility(R.id.widget_task_compact_time, View.GONE)
             views.setOnClickPendingIntent(R.id.widget_task_compact_root, openApp(context, appWidgetId))
         } else {
-            views.setTextViewText(R.id.widget_task_compact_state, context.getString(stateLabel(task.state)))
+            views.setTextViewText(R.id.widget_task_compact_state, stateText(context, task))
             views.setTextColor(R.id.widget_task_compact_state, ContextCompat.getColor(context, stateColor(task.state)))
             views.setInt(R.id.widget_task_compact_state, "setBackgroundResource", chipBackground(task.state))
             views.setTextViewText(
@@ -155,13 +158,35 @@ internal object TaskProgressWidgetRenderer {
                 openSession(context, appWidgetId, 0, task.sessionId) ?: openApp(context, appWidgetId),
             )
         }
+        views.setOnClickPendingIntent(R.id.widget_task_refresh, refreshIntent(context, appWidgetId))
         return views
     }
+
+    /** Tapping refresh runs the same one-shot worker the 15-minute schedule uses. */
+    private fun refreshIntent(context: Context, appWidgetId: Int): PendingIntent =
+        PendingIntent.getBroadcast(
+            context,
+            appWidgetId,
+            Intent(context, TaskProgressWidgetProvider::class.java)
+                .setAction(TaskProgressWidgetProviderBase.ACTION_REFRESH),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
 
     private fun connectionLabel(facts: Facts): Int = when {
         facts.connected -> R.string.widget_task_status_connected
         facts.enabled -> R.string.widget_task_status_disconnected
         else -> R.string.widget_task_status_off
+    }
+
+    /** State plus the tool that is running, bounded so the chip cannot crowd out the title. */
+    private fun stateText(context: Context, task: WidgetTask): String {
+        val label = context.getString(stateLabel(task.state))
+        val tool = task.tool?.take(16)
+        return if (tool != null && (task.state == WidgetTaskState.RUNNING || task.state == WidgetTaskState.WAITING)) {
+            "$label · $tool"
+        } else {
+            label
+        }
     }
 
     private fun elapsedOf(task: WidgetTask, now: Long): Long =

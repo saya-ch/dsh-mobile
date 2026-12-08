@@ -15,5 +15,7 @@ internal class MobileApplication : Application() {
         // Before any Activity, so a failure while opening the first screen is
         // still reported.
         CrashReporting.install(this)
+        // The widget is passive: this is what keeps it fresh without a service.
+        TaskProgressPolling.schedule(this)
     }
 }
