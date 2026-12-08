@@ -268,6 +268,7 @@
     <string name="widget_task_description">Shows what your DSH tasks are doing right now.</string>
     <string name="widget_task_loading">Loading…</string>
     <string name="widget_task_compact_description">One-line summary of the most urgent DSH task.</string>
+    <string name="widget_task_large_description">A larger board of running DSH tasks.</string>
     <string name="widget_task_status_connected">Connected</string>
     <string name="widget_task_status_disconnected">Not connected</string>
     <string name="widget_task_status_off">Reminders off</string>
@@ -285,4 +286,6 @@
     <string name="widget_task_footer_waiting">Waiting for the computer</string>
     <string name="widget_task_footer_updated">Updated %1$s</string>
     <string name="widget_task_footer_stale">Stale · %1$s</string>
+    <string name="notification_channel_live">Live task status</string>
+    <string name="notification_channel_live_description">Shows running task progress in the status bar and Live Updates</string>
 </resources>

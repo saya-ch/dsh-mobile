@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.IOException
@@ -71,6 +72,7 @@ internal class BackgroundNotificationService : Service() {
         connection?.disconnect()
         connection = null
         worker.shutdownNow()
+        (getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.cancel(LIVE_NOTIFICATION_ID)
         super.onDestroy()
     }
 
@@ -185,6 +187,7 @@ internal class BackgroundNotificationService : Service() {
         preferences().edit().putBoolean(KEY_CONNECTED, false).remove(KEY_LAST_ERROR).apply()
         refreshForegroundNotification()
         TaskProgressWidgetUpdater.refreshAll(this)
+        updateLiveUpdate()
     }
 
     private fun markConnected() {
@@ -192,12 +195,14 @@ internal class BackgroundNotificationService : Service() {
         Log.i(LOG_TAG, "background stream connected")
         refreshForegroundNotification()
         TaskProgressWidgetUpdater.refreshAll(this)
+        updateLiveUpdate()
     }
 
     private fun markDisconnected(reason: String) {
         preferences().edit().putBoolean(KEY_CONNECTED, false).putString(KEY_LAST_ERROR, reason).apply()
         refreshForegroundNotification()
         TaskProgressWidgetUpdater.refreshAll(this)
+        updateLiveUpdate()
     }
 
     private fun markEventDelivered() {
@@ -269,6 +274,7 @@ internal class BackgroundNotificationService : Service() {
                             runCatching {
                                 if (TaskProgressWidgetStore(this).save(data.toString())) {
                                     TaskProgressWidgetUpdater.refreshAll(this)
+                                    updateLiveUpdate()
                                 }
                             }
                         }
@@ -368,6 +374,62 @@ internal class BackgroundNotificationService : Service() {
             .build()
     }
 
+    /**
+     * Mirror active task counts into an Android 16 Live Update (the generic
+     * status-chip / "Super Island" surface; HyperOS renders it in its own capsule).
+     *
+     * The system owns promotion. The app only makes the notification eligible:
+     * ongoing, a short critical text, and a progress hint, then asks through the
+     * compat API. On older releases, when Live Updates are disabled for the app,
+     * or when nothing is active, no notification is posted.
+     */
+    private fun updateLiveUpdate() {
+        if (Build.VERSION.SDK_INT < 36) return
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (!manager.canPostPromotedNotifications() || !preferences().getBoolean(KEY_CONNECTED, false)) {
+            manager.cancel(LIVE_NOTIFICATION_ID)
+            return
+        }
+        val progress = TaskProgressWidgetStore(this).load()
+        val summary = TaskProgressWidgetModel.summary(progress)
+        val active = summary.waiting + summary.running
+        if (active == 0) {
+            manager.cancel(LIVE_NOTIFICATION_ID)
+            return
+        }
+        val short = if (summary.waiting > 0) {
+            localeResources.getString(R.string.widget_task_counts_waiting, summary.waiting)
+        } else {
+            localeResources.getString(R.string.widget_task_counts_running, summary.running)
+        }
+        val top = TaskProgressWidgetModel.visibleTasks(progress, 1).firstOrNull()
+        val open = PendingIntent.getActivity(
+            this,
+            LIVE_NOTIFICATION_ID,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(this, LIVE_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_task_notification)
+            .setContentTitle(top?.title ?: localeResources.getString(R.string.app_name))
+            .setContentText(short)
+            .setShortCriticalText(short)
+            .setRequestPromotedOngoing(true)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setShowWhen(false)
+            .setColor(ContextCompat.getColor(this, R.color.app_accent))
+            .setContentIntent(open)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setProgress(active, summary.running, false)
+            .build()
+        manager.notify(LIVE_NOTIFICATION_ID, notification)
+    }
+
     private fun ensureChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -379,6 +441,15 @@ internal class BackgroundNotificationService : Service() {
             ).apply { description = localeResources.getString(R.string.notification_channel_background_description) },
         )
         TaskNotificationPublisher.ensureChannel(this, manager)
+        // The Live Update channel is separate from the foreground one: it is
+        // silent, dismissible by the system, and never carries the service.
+        manager.createNotificationChannel(
+            NotificationChannel(
+                LIVE_CHANNEL_ID,
+                localeResources.getString(R.string.notification_channel_live),
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply { description = localeResources.getString(R.string.notification_channel_live_description) },
+        )
     }
 
     companion object {
@@ -393,7 +464,9 @@ internal class BackgroundNotificationService : Service() {
         private const val ACTION_STOP = "io.github.sayach.dshmobile.BACKGROUND_NOTIFY_STOP"
         private const val EXTRA_DEVICE_KEY = "deviceKey"
         private const val CHANNEL_ID = "dsh-mobile-background"
+        private const val LIVE_CHANNEL_ID = "dsh-mobile-live"
         private const val FOREGROUND_ID = 7100
+        private const val LIVE_NOTIFICATION_ID = 7101
         private const val PREFERENCES = "dsh_mobile_background_notifications"
         private const val KEY_ENABLED = "enabled"
         private const val KEY_DEVICE = "device"
@@ -535,6 +608,8 @@ internal class BackgroundNotificationService : Service() {
             runCatching {
                 TaskProgressWidgetStore(context).clear()
                 TaskProgressWidgetUpdater.refreshAll(context)
+                (context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)
+                    ?.cancel(LIVE_NOTIFICATION_ID)
             }
         }
 

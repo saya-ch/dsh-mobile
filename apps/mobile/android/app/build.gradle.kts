@@ -158,7 +158,7 @@ kotlin {
 }
 
 dependencies {
-    implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.core:core-ktx:1.17.0")
     implementation("androidx.webkit:webkit:1.18.0")
     implementation("com.google.zxing:core:3.5.4")
     // Crash reporting for the Java/Kotlin side only. `io.sentry:sentry-android`

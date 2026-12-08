@@ -35,4 +35,8 @@
     <color name="app_card_edge_bottom">#0AFFFFFF</color>
     <color name="app_dialog_surface">#FFFFFF</color>
     <color name="app_card_fill">#FFFFFF</color>
+    <color name="widget_waiting_fill">#1FF59E0B</color>
+    <color name="widget_waiting_text">#B45309</color>
+    <color name="widget_running_fill">#142563EB</color>
+    <color name="widget_failed_fill">#1FDC2626</color>
 </resources>

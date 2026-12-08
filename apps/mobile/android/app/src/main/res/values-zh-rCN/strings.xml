@@ -267,6 +267,7 @@
     <string name="widget_task_description">实时显示 DSH 任务进度。</string>
     <string name="widget_task_loading">加载中…</string>
     <string name="widget_task_compact_description">单行显示最紧急的 DSH 任务。</string>
+    <string name="widget_task_large_description">更大尺寸的 DSH 任务看板。</string>
     <string name="widget_task_status_connected">已连接</string>
     <string name="widget_task_status_disconnected">未连接</string>
     <string name="widget_task_status_off">后台提醒未开启</string>
@@ -284,4 +285,6 @@
     <string name="widget_task_footer_waiting">等待电脑数据</string>
     <string name="widget_task_footer_updated">更新于 %1$s</string>
     <string name="widget_task_footer_stale">数据已过期 · %1$s</string>
+    <string name="notification_channel_live">任务实时状态</string>
+    <string name="notification_channel_live_description">在状态栏和 Live Updates 中显示运行中的任务进度</string>
 </resources>
