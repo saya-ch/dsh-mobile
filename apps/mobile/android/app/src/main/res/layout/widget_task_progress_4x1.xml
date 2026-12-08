@@ -18,7 +18,7 @@
         android:layout_height="wrap_content"
         android:text="●"
         android:textColor="@color/app_success"
-        android:textSize="10sp" />
+        android:textSize="12sp" />
 
     <TextView
         android:id="@+id/widget_task_compact_title"
@@ -30,7 +30,7 @@
         android:maxLines="1"
         android:text="@string/widget_task_counts_empty"
         android:textColor="@color/app_foreground"
-        android:textSize="12sp" />
+        android:textSize="14sp" />
 
     <TextView
         android:id="@+id/widget_task_compact_state"
@@ -43,7 +43,7 @@
         android:paddingEnd="6dp"
         android:paddingBottom="1dp"
         android:textColor="@color/app_accent"
-        android:textSize="10sp" />
+        android:textSize="12sp" />
 
 
     <ImageView
@@ -63,5 +63,5 @@
         android:maxLines="1"
         android:minWidth="30dp"
         android:textColor="@color/app_secondary"
-        android:textSize="10sp" />
+        android:textSize="12sp" />
 </LinearLayout>

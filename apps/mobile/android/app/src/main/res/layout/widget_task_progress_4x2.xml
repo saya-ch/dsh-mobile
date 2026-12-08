@@ -38,7 +38,7 @@
             android:maxLines="1"
             android:text="@string/widget_task_title"
             android:textColor="@color/app_foreground"
-            android:textSize="13sp"
+            android:textSize="15sp"
             android:textStyle="bold" />
 
         <TextView
@@ -55,7 +55,7 @@
             android:paddingEnd="7dp"
             android:paddingBottom="2dp"
             android:textColor="@color/app_secondary"
-            android:textSize="10sp" />
+            android:textSize="12sp" />
 
         <TextView
             android:id="@+id/widget_task_header_counts"
@@ -68,7 +68,7 @@
             android:paddingEnd="7dp"
             android:paddingBottom="2dp"
             android:textColor="@color/app_secondary"
-            android:textSize="10sp" />
+            android:textSize="12sp" />
 
         <ImageView
             android:id="@+id/widget_task_refresh"
@@ -117,7 +117,7 @@
             android:ellipsize="end"
             android:maxLines="1"
             android:textColor="@color/app_foreground"
-            android:textSize="12sp" />
+            android:textSize="14sp" />
 
         <TextView
             android:id="@+id/widget_task_row_state_0"
@@ -130,7 +130,7 @@
             android:paddingEnd="6dp"
             android:paddingBottom="1dp"
             android:textColor="@color/app_accent"
-            android:textSize="10sp" />
+            android:textSize="12sp" />
 
         <TextView
             android:id="@+id/widget_task_row_time_0"
@@ -141,7 +141,7 @@
             android:maxLines="1"
             android:minWidth="30dp"
             android:textColor="@color/app_secondary"
-            android:textSize="10sp" />
+            android:textSize="12sp" />
     </LinearLayout>
     <LinearLayout
         android:id="@+id/widget_task_row_1"
@@ -173,7 +173,7 @@
             android:ellipsize="end"
             android:maxLines="1"
             android:textColor="@color/app_foreground"
-            android:textSize="12sp" />
+            android:textSize="14sp" />
 
         <TextView
             android:id="@+id/widget_task_row_state_1"
@@ -186,7 +186,7 @@
             android:paddingEnd="6dp"
             android:paddingBottom="1dp"
             android:textColor="@color/app_accent"
-            android:textSize="10sp" />
+            android:textSize="12sp" />
 
         <TextView
             android:id="@+id/widget_task_row_time_1"
@@ -197,7 +197,7 @@
             android:maxLines="1"
             android:minWidth="30dp"
             android:textColor="@color/app_secondary"
-            android:textSize="10sp" />
+            android:textSize="12sp" />
     </LinearLayout>
     <LinearLayout
         android:id="@+id/widget_task_row_2"
@@ -229,7 +229,7 @@
             android:ellipsize="end"
             android:maxLines="1"
             android:textColor="@color/app_foreground"
-            android:textSize="12sp" />
+            android:textSize="14sp" />
 
         <TextView
             android:id="@+id/widget_task_row_state_2"
@@ -242,7 +242,7 @@
             android:paddingEnd="6dp"
             android:paddingBottom="1dp"
             android:textColor="@color/app_accent"
-            android:textSize="10sp" />
+            android:textSize="12sp" />
 
         <TextView
             android:id="@+id/widget_task_row_time_2"
@@ -253,7 +253,7 @@
             android:maxLines="1"
             android:minWidth="30dp"
             android:textColor="@color/app_secondary"
-            android:textSize="10sp" />
+            android:textSize="12sp" />
     </LinearLayout>
 
     </LinearLayout>
@@ -266,7 +266,7 @@
         android:gravity="center"
         android:text="@string/widget_task_empty_hint"
         android:textColor="@color/app_secondary"
-        android:textSize="11sp"
+        android:textSize="13sp"
         android:visibility="gone" />
 
     <TextView
@@ -277,5 +277,5 @@
         android:ellipsize="end"
         android:maxLines="1"
         android:textColor="@color/app_secondary"
-        android:textSize="10sp" />
+        android:textSize="12sp" />
 </LinearLayout>
