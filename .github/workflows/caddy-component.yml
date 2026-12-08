@@ -59,7 +59,7 @@ jobs:
           REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
         run: |
           node --input-type=module -e 'import { publicationRequest } from "./scripts/caddy-component-artifacts.mjs"; publicationRequest({ event: process.env.PUBLICATION_EVENT, repository: process.env.GH_REPO, ref: process.env.PUBLICATION_REF, review: process.env.PUBLISH_REVIEW, official: process.env.PUBLISH_OFFICIAL, nativeResult: process.env.NATIVE_RESULT, repositoryPrivate: process.env.REPOSITORY_PRIVATE });'
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: '1.26.9'
           cache: false
