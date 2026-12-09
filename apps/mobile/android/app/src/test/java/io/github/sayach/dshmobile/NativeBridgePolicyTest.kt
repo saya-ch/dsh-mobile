@@ -235,9 +235,31 @@ class NativeBridgePolicyTest {
         assertEquals("", NativeBridgePolicy.sanitizeNotificationNavigate("/?dsh-session=" + "x".repeat(300)))
     }
 
+    /**
+     * The launch Intent outlives the Activity, so a recreation must not read it again: dark mode,
+     * font scale, locale and display size are outside `configChanges` and recreate `MainActivity`.
+     */
     @Test
-    fun notificationIntentDataSeparatesTagsThatShareARequestCode() {
-        // "Aa" and "BB" are the classic String.hashCode collision pair, and the request code is a
+    fun aRecreationNeverRevivesTheRouteTheLaunchIntentNamed() {
+        val route = "/?dsh-session=YWJj"
+        assertEquals(route, NativeBridgePolicy.resolvePendingNotificationNavigate(route, null, isRecreation = false))
+        assertNull(NativeBridgePolicy.resolvePendingNotificationNavigate(route, null, isRecreation = true))
+        // A recreation that arrives before the browser consumes the route restores it instead.
+        assertEquals(route, NativeBridgePolicy.resolvePendingNotificationNavigate(null, route, isRecreation = true))
+        assertEquals(route, NativeBridgePolicy.resolvePendingNotificationNavigate(route, route, isRecreation = true))
+        // Whatever a bundle claims is validated again, so a damaged restore cannot smuggle a target.
+        assertNull(NativeBridgePolicy.resolvePendingNotificationNavigate(null, "//evil.example/x", isRecreation = true))
+        assertNull(NativeBridgePolicy.resolvePendingNotificationNavigate(null, "https://evil.example", isRecreation = true))
+        assertNull(NativeBridgePolicy.resolvePendingNotificationNavigate(null, "", isRecreation = true))
+        assertNull(NativeBridgePolicy.resolvePendingNotificationNavigate(null, null, isRecreation = true))
+        // A plain launch still carries the route, including the empty-target root route.
+        assertNull(NativeBridgePolicy.resolvePendingNotificationNavigate(null, null, isRecreation = false))
+        assertNull(NativeBridgePolicy.resolvePendingNotificationNavigate("", null, isRecreation = false))
+        assertEquals("/", NativeBridgePolicy.resolvePendingNotificationNavigate("/", null, isRecreation = false))
+    }
+
+    @Test
+    fun notificationIntentDataSeparatesTagsThatShareARequestCode() {        // "Aa" and "BB" are the classic String.hashCode collision pair, and the request code is a
         // masked hash of the tag: a shared request code alone cannot keep their extras apart.
         assertEquals("Aa".hashCode(), "BB".hashCode())
         assertEquals(NativeBridgePolicy.notificationRequestCode("Aa"), NativeBridgePolicy.notificationRequestCode("BB"))

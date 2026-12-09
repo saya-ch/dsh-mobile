@@ -2,6 +2,19 @@
 
 Notable changes are recorded here. GitHub Releases provide the downloadable packages and generated commit notes.
 
+## Unreleased
+
+### Android
+
+- **A task notification no longer keeps pulling the App back to the Session it named.** The tap hands the
+  Session route to `MainActivity` as an Intent extra, and the Activity re-read that extra on every
+  `onCreate`. Rotation and keyboard changes never recreate it, but a system dark-mode switch, a font-size or
+  display-size change and a system language change do, because `configChanges` does not list them: after any
+  of those the App reloaded at the Session the notification had named, however far the user had moved on.
+  Only a launch reads the extra now; a recreation restores the route it has not opened yet, and nothing once
+  it has. The restored route is validated again on the way out of the saved state, so a damaged or edited
+  restore cannot point the App at another origin.
+
 ## 0.9.14 - 2026-12-08
 
 ### Plugin
