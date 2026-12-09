@@ -100,6 +100,10 @@ jobs:
           node scripts/build-android-transport.mjs --verify-apk "dsh-mobile-android-v${version}.apk" --variant compatibility --build-tools "$ANDROID_HOME/build-tools/36.0.0"
           cp apps/mobile/android/app/build/outputs/mapping/release/mapping.txt "$RUNNER_TEMP/dsh-mobile-proguard/mapping-compat.txt"
       - name: Upload the R8 mappings
+        # Bound the time this diagnostic step may spend downloading the CLI: a
+        # hanging download would otherwise hold the job open for its full default
+        # budget (six hours) without failing anything.
+        timeout-minutes: 10
         # Without this a release crash arrives as `a.b.c` and stays that way:
         # the mapping that could name the classes exists only here, and it is
         # gone when the runner is. The upload needs an organization token, not
@@ -119,7 +123,7 @@ jobs:
         # sh` now installs the v4 `sentry` binary, so the old call would fail
         # with "command not found". The v4 spelling is
         # `debug-files proguard upload`, and it is reached through the same
-        # `npx --yes @sentry/cli@latest` the other workflows use, so there is
+        # `npx --yes @sentry/cli@4.7.0` the other workflows use, so there is
         # one CLI source and no install script to drift.
         #
         # `--uuid` is required here and still supported (single file per call):
@@ -153,7 +157,7 @@ jobs:
             fi
             # A failed upload must not gate the release, so each variant warns
             # and the loop continues instead of aborting the job.
-            npx --yes @sentry/cli@latest debug-files proguard upload \
+            npx --yes @sentry/cli@4.7.0 debug-files proguard upload \
               --org dsh-mobile \
               --project dsh-mobile-plugin \
               --uuid "$uuid" \
@@ -161,12 +165,20 @@ jobs:
               || echo "::warning::Sentry R8 mapping upload failed for $variant; the APK is built and unaffected"
           done
       - name: Record the Sentry release and deploy
+        # Bound the time this diagnostic step may spend downloading the CLI: a
+        # hanging download would otherwise hold the job open for its full default
+        # budget (six hours) without failing anything.
+        timeout-minutes: 10
         # Diagnostic metadata, not part of shipping: the signed APKs are built
         # above. A missing token or a failing Sentry call must not stop the App
         # from shipping, so every failure below warns and exits 0, like the R8
-        # entry above. @latest matches the Windows symbol upload; because this
-        # step can never block the release, a future CLI major that renames a
-        # command only costs diagnostic detail, never an APK.
+        # entry above. The CLI is pinned to the version whose subcommands and
+        # flags were checked here, for the reason ci.yml pins every action to a
+        # commit: a floating tag lets an upstream release change what runs
+        # without anything in this repository changing — and once
+        # SENTRY_AUTH_TOKEN exists, that would be handing this token to whatever
+        # is newest in the registry at release time. Because this step can never
+        # block the release, a failed call costs diagnostic detail, never an APK.
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
         run: |
@@ -191,17 +203,17 @@ jobs:
           # authentication first, so the missing-release exit code cannot be
           # observed here. The branch is safe either way: a wrong "absent" only
           # causes a redundant `release create`, whose failure is warned.
-          if view_json="$(npx --yes @sentry/cli@latest release view "$target" --json 2>/dev/null)"; then
+          if view_json="$(npx --yes @sentry/cli@4.7.0 release view "$target" --json 2>/dev/null)"; then
             # Existing release: a rerun, or the SDK created it on first event.
             # `release finalize` is a PUT that sets dateReleased, safe to repeat,
             # but only call it while the date is still unset so a rerun cannot
             # move the recorded release date.
             if printf '%s' "$view_json" | grep -Eq '"dateReleased"[[:space:]]*:[[:space:]]*null'; then
-              npx --yes @sentry/cli@latest release finalize "$target" \
+              npx --yes @sentry/cli@4.7.0 release finalize "$target" \
                 || echo "::warning::Sentry release finalize failed; the release already exists, continuing"
             fi
           else
-            npx --yes @sentry/cli@latest release create "$target" \
+            npx --yes @sentry/cli@4.7.0 release create "$target" \
               --project dsh-mobile-plugin --finalize \
               || { echo "::warning::Sentry release create failed; $GITHUB_REF_NAME is built and unaffected"; exit 0; }
           fi
@@ -223,16 +235,16 @@ jobs:
           # would silently truncate a release that spans more than that. Raising
           # it keeps the recorded range honest; a range longer than this still
           # yields a usable lastCommit, just a short commit list.
-          npx --yes @sentry/cli@latest release set-commits "$target" --local --initial-depth 200 \
+          npx --yes @sentry/cli@4.7.0 release set-commits "$target" --local --initial-depth 200 \
             || echo "::warning::Sentry set-commits failed; the release exists but records no commits"
           # `release deploy` appends a new deploy on every call, so read the
           # recorded deploys first and skip when this environment already has
           # one; otherwise a rerun would stack duplicate deploy records.
-          if npx --yes @sentry/cli@latest release deploys "$target" --json 2>/dev/null \
+          if npx --yes @sentry/cli@4.7.0 release deploys "$target" --json 2>/dev/null \
               | grep -Eq '"environment"[[:space:]]*:[[:space:]]*"android"'; then
             echo "Sentry deploy for environment 'android' already recorded."
           else
-            npx --yes @sentry/cli@latest release deploy "$target" android \
+            npx --yes @sentry/cli@4.7.0 release deploy "$target" android \
               || echo "::warning::Sentry deploy recording failed; $GITHUB_REF_NAME is built and unaffected"
           fi
       - name: Remove signing keystore

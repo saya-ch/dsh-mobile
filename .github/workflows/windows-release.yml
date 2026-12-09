@@ -63,13 +63,20 @@ jobs:
           Copy-Item apps/windows/ARCHITECTURE.md "$target/ARCHITECTURE.md"
           Copy-Item apps/windows/ARCHITECTURE.en.md "$target/ARCHITECTURE.en.md"
       - name: Record the Sentry release and deploy
+        # Bound the time this diagnostic step may spend downloading the CLI: a
+        # hanging download would otherwise hold the job open for its full default
+        # budget (six hours) without failing anything.
+        timeout-minutes: 10
         # Diagnostic metadata, not part of shipping: the client is built and
         # packaged by surrounding steps. A missing token or a failing Sentry
         # call must never block the release, so every failure below warns and
         # exits 0, matching the debug-symbol upload step that follows.
-        # @latest matches that step's existing choice; because nothing here can
-        # block the release, a future CLI major that renames a command only
-        # costs diagnostic detail, never a published client.
+        # The CLI is pinned to the version whose subcommands and flags were
+        # checked here, for the reason ci.yml pins every action to a commit: a
+        # floating tag lets an upstream release change what runs without
+        # anything in this repository changing — and once SENTRY_AUTH_TOKEN
+        # exists, that would be handing this token to whatever is newest in the
+        # registry at release time.
         shell: pwsh
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
@@ -96,18 +103,18 @@ jobs:
           # observed here. The branch is safe either way: if the probe wrongly
           # reports "absent", the worst case is a redundant `release create`,
           # whose failure is warned and does not fail the job.
-          $view = (npx --yes @sentry/cli@latest release view $target --json 2>$null) -join "`n"
+          $view = (npx --yes @sentry/cli@4.7.0 release view $target --json 2>$null) -join "`n"
           if ($LASTEXITCODE -eq 0) {
             # Existing release: a rerun, or the SDK created it on first event.
             # `release finalize` is a PUT that sets dateReleased, safe to
             # repeat, but only call it while the date is still unset so a rerun
             # cannot move the recorded release date.
             if ($view -match '"dateReleased"\s*:\s*null') {
-              npx --yes @sentry/cli@latest release finalize $target
+              npx --yes @sentry/cli@4.7.0 release finalize $target
               if ($LASTEXITCODE -ne 0) { Write-Warning "Sentry release finalize failed; the release already exists, continuing" }
             }
           } else {
-            npx --yes @sentry/cli@latest release create $target --project dsh-mobile-plugin --finalize
+            npx --yes @sentry/cli@4.7.0 release create $target --project dsh-mobile-plugin --finalize
             if ($LASTEXITCODE -ne 0) {
               Write-Warning "Sentry release create failed; the client is built and unaffected"
               exit 0
@@ -131,16 +138,16 @@ jobs:
           # would silently truncate a release that spans more than that. Raising
           # it keeps the recorded range honest; a range longer than this still
           # yields a usable lastCommit, just a short commit list.
-          npx --yes @sentry/cli@latest release set-commits $target --local --initial-depth 200
+          npx --yes @sentry/cli@4.7.0 release set-commits $target --local --initial-depth 200
           if ($LASTEXITCODE -ne 0) { Write-Warning "Sentry set-commits failed; the release exists but records no commits" }
           # `release deploy` appends a new deploy on every call, so read the
           # recorded deploys first and skip when this environment already has
           # one; otherwise a rerun would stack duplicate deploy records.
-          $deploys = (npx --yes @sentry/cli@latest release deploys $target --json 2>$null) -join "`n"
+          $deploys = (npx --yes @sentry/cli@4.7.0 release deploys $target --json 2>$null) -join "`n"
           if ($deploys -match '"environment"\s*:\s*"windows"') {
             Write-Output "Sentry deploy for environment 'windows' already recorded."
           } else {
-            npx --yes @sentry/cli@latest release deploy $target windows
+            npx --yes @sentry/cli@4.7.0 release deploy $target windows
             if ($LASTEXITCODE -ne 0) { Write-Warning "Sentry deploy recording failed; the client is built and unaffected" }
           }
           # This step exists to annotate a release, never to gate it. GitHub runs
@@ -149,6 +156,10 @@ jobs:
           # would still fail the job and block an already-built client.
           exit 0
       - name: Upload the debug symbols
+        # Bound the time this diagnostic step may spend downloading the CLI: a
+        # hanging download would otherwise hold the job open for its full default
+        # budget (six hours) without failing anything.
+        timeout-minutes: 10
         # A published stack carries a method name but no file and no line,
         # because the symbols are not in the package. The PDB is only on this
         # runner, so without the upload that information is lost for good. The
@@ -210,7 +221,7 @@ jobs:
           # argument containing both paths, which sentry-cli reports as a path
           # that does not exist (measured: exit 21), so nothing is ever uploaded.
           $paths = @($files | ForEach-Object { $_.FullName })
-          npx --yes @sentry/cli@latest debug-files upload `
+          npx --yes @sentry/cli@4.7.0 debug-files upload `
             --org dsh-mobile `
             --project dsh-mobile-plugin `
             @paths

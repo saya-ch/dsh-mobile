@@ -155,12 +155,20 @@ jobs:
           npm publish "$package" --provenance --access public
 
       - name: Record the Sentry release and deploy
+        # Bound the time this diagnostic step may spend downloading the CLI: a
+        # hanging download would otherwise hold the job open for its full default
+        # budget (six hours) without failing anything.
+        timeout-minutes: 10
         # Diagnostic metadata, not part of shipping: the npm package is already
         # published above. A missing token or a failing Sentry call must not
         # fail the run or the release, so every failure below warns and exits 0.
-        # @latest matches the existing Windows symbol upload; because nothing
-        # here can block the release, a future CLI major that renames a command
-        # only costs diagnostic detail, never a published package.
+        # The CLI is pinned to the version whose subcommands and flags were
+        # checked here, for the reason ci.yml pins every action to a commit: a
+        # floating tag lets an upstream release change what runs without
+        # anything in this repository changing — and once SENTRY_AUTH_TOKEN
+        # exists, that would be handing this token to whatever is newest in the
+        # registry at release time. Bumping the pin is a deliberate edit that
+        # re-checks the command surface.
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
         run: |
@@ -181,17 +189,17 @@ jobs:
           # authentication first, so the missing-release exit code cannot be
           # observed here. The branch is safe either way: a wrong "absent" only
           # causes a redundant `release create`, whose failure is warned.
-          if view_json="$(npx --yes @sentry/cli@latest release view "$target" --json 2>/dev/null)"; then
+          if view_json="$(npx --yes @sentry/cli@4.7.0 release view "$target" --json 2>/dev/null)"; then
             # Existing release: a rerun, or the SDK created it on first event.
             # `release finalize` is a PUT that sets dateReleased, safe to
             # repeat, but only call it while the date is still unset so a rerun
             # cannot move the recorded release date.
             if printf '%s' "$view_json" | grep -Eq '"dateReleased"[[:space:]]*:[[:space:]]*null'; then
-              npx --yes @sentry/cli@latest release finalize "$target" \
+              npx --yes @sentry/cli@4.7.0 release finalize "$target" \
                 || echo "::warning::Sentry release finalize failed; the release already exists, continuing"
             fi
           else
-            npx --yes @sentry/cli@latest release create "$target" \
+            npx --yes @sentry/cli@4.7.0 release create "$target" \
               --project dsh-mobile-plugin --finalize \
               || { echo "::warning::Sentry release create failed; $GITHUB_REF_NAME is published and unaffected"; exit 0; }
           fi
@@ -214,20 +222,24 @@ jobs:
           # repository's v0.9.13..v0.9.14 range alone is 41). Raising it keeps
           # the recorded range honest; a range longer than this still yields a
           # usable lastCommit, just a short commit list.
-          npx --yes @sentry/cli@latest release set-commits "$target" --local --initial-depth 200 \
+          npx --yes @sentry/cli@4.7.0 release set-commits "$target" --local --initial-depth 200 \
             || echo "::warning::Sentry set-commits failed; the release exists but records no commits"
           # `release deploy` appends a new deploy on every call, so read the
           # recorded deploys first and skip when this environment already has
           # one; otherwise a rerun would stack duplicate deploy records.
-          if npx --yes @sentry/cli@latest release deploys "$target" --json 2>/dev/null \
+          if npx --yes @sentry/cli@4.7.0 release deploys "$target" --json 2>/dev/null \
               | grep -Eq '"environment"[[:space:]]*:[[:space:]]*"plugin"'; then
             echo "Sentry deploy for environment 'plugin' already recorded."
           else
-            npx --yes @sentry/cli@latest release deploy "$target" plugin \
+            npx --yes @sentry/cli@4.7.0 release deploy "$target" plugin \
               || echo "::warning::Sentry deploy recording failed; $GITHUB_REF_NAME is published and unaffected"
           fi
 
       - name: Upload the plugin source maps
+        # Bound the time this diagnostic step may spend downloading the CLI: a
+        # hanging download would otherwise hold the job open for its full default
+        # budget (six hours) without failing anything.
+        timeout-minutes: 10
         # The plugin reports its own frames as package-root-relative paths, so a
         # crash in this package arrives as `lib/index.mjs` with no readable
         # source. The maps that can turn that back into `src/*.ts` line numbers
@@ -287,7 +299,18 @@ jobs:
           # Unpack into a scratch directory so the tarball itself stays intact
           # for the GitHub release assets, and so the upload sees exactly the
           # published files.
-          staging="$(mktemp -d)"
+          #
+          # Guarded like every other step here: `mktemp` is a plain assignment, so
+          # under `set -e` a full disk or an unusable TMPDIR would fail the step.
+          # That would fail this job, and `github-release` is `needs: publish` with
+          # no `always()`, so a published npm version would lose its GitHub release
+          # over a scratch directory — the exact outcome this section promises not
+          # to cause.
+          staging="$(mktemp -d 2>/dev/null || true)"
+          if [ -z "$staging" ]; then
+            echo "::warning::could not create a scratch directory; plugin source maps were not uploaded"
+            exit 0
+          fi
           if ! tar -xzf "$package" -C "$staging" 2>/dev/null; then
             echo "::warning::could not unpack $package; plugin source maps were not uploaded"
             exit 0
@@ -300,7 +323,7 @@ jobs:
           # --org/--project are passed explicitly: a GitHub runner has no
           # SENTRY_DSN, SENTRY_ORG or SENTRY_PROJECT for v4 to auto-detect from.
           # --release takes the bare version; the org comes from --org.
-          npx --yes @sentry/cli@latest sourcemap upload \
+          npx --yes @sentry/cli@4.7.0 sourcemap upload \
             --org dsh-mobile \
             --project dsh-mobile-plugin \
             --release "dsh-mobile@$version" \
