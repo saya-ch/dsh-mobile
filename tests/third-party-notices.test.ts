@@ -167,7 +167,168 @@ describe('third-party notices check for native dependency pins', () => {
     ])
     const result = checker.auditNotices({ manifest, notices: notices('8.67.0', '7.1.0'), gradle: source, csproj: csproj() })
     expect(result.problems).toHaveLength(2)
-    for (const problem of result.problems) expect(problem).toContain('cannot statically read the version')
+    for (const problem of result.problems) expect(problem).toContain('cannot statically read this Android dependency declaration')
+  })
+
+  it('reads an add("configuration", notation) declaration instead of skipping it', () => {
+    // `add(...)` packages the artifact exactly like the direct form. It used to be
+    // skipped because only `configuration("...")` was recognized, so the artifact
+    // shipped uncredited and unmentioned by the check.
+    const source = gradle(
+      'add("implementation", "androidx.webkit:webkit:1.18.0")',
+      'add("releaseImplementation", "com.google.zxing:core:3.5.4")',
+    )
+    expect(checker.gradleDependencies(source)).toEqual([
+      { coordinate: 'androidx.webkit:webkit', group: 'androidx.webkit', artifact: 'webkit', version: '1.18.0', dynamic: false },
+      { coordinate: 'com.google.zxing:core', group: 'com.google.zxing', artifact: 'core', version: '3.5.4', dynamic: false },
+    ])
+    expect(checker.unreadableGradleDeclarations(source)).toEqual([])
+    const result = checker.auditNotices({
+      manifest,
+      notices: notices('8.67.0', '7.1.0'),
+      gradle: source,
+      csproj: csproj(),
+    })
+    expect(result.problems).toEqual([
+      expect.stringContaining('androidx.webkit:webkit'),
+      expect.stringContaining('com.google.zxing:core'),
+    ])
+    expect(result.checked.android).toBe(2)
+    // A version the build resolves itself is dynamic in the `add(...)` form too.
+    expect(checker.gradleDependencies(gradle('add("implementation", "a.b:c:${resolvedVersion}")'))[0]).toMatchObject({ dynamic: true })
+  })
+
+  it('reports an add(...) declaration it cannot read instead of dropping it silently', () => {
+    const source = gradle(
+      'add("implementation", libs.some.catalog)',
+      'add("implementation", platform("a.b:c:1.0.0"))',
+      'add(configurationName, "a.b:c:1.0.0")',
+      'add("implementationn", "a.b:typo:1.0.0")',
+      'add("testImplementation", "junit:junit:4.13.2")',
+    )
+    // The typo names no configuration this check knows, so it is reported
+    // rather than assumed unshipped.
+    expect(checker.gradleDependencies(source)).toEqual([])
+    expect(checker.unreadableGradleDeclarations(source)).toEqual([
+      'add("implementation", libs.some.catalog)',
+      'add("implementation", platform("a.b:c:1.0.0"))',
+      'add(configurationName, "a.b:c:1.0.0")',
+      'add("implementationn", "a.b:typo:1.0.0")',
+    ])
+    const result = checker.auditNotices({ manifest, notices: notices('8.67.0', '7.1.0'), gradle: source, csproj: csproj() })
+    expect(result.problems).toHaveLength(4)
+    for (const problem of result.problems) {
+      expect(problem).toMatch(/cannot statically read this Android dependency declaration|declared in a configuration this check cannot decide on/u)
+    }
+  })
+
+  it('reads every equivalent Kotlin DSL spelling of a dependency declaration', () => {
+    // These are the same API and the same packaging. Only the first spelling
+    // used to be recognized, so the others escaped the check in silence.
+    const spellings = [
+      'implementation("androidx.webkit:webkit:1.18.0")',
+      'dependencies.implementation("androidx.webkit:webkit:1.18.0")',
+      '"implementation"("androidx.webkit:webkit:1.18.0")',
+      'add("implementation", "androidx.webkit:webkit:1.18.0")',
+      'dependencies.add("implementation", "androidx.webkit:webkit:1.18.0")',
+    ]
+    for (const spelling of spellings) {
+      const source = gradle(spelling)
+      expect(checker.gradleDependencies(source).map(dependency => dependency.coordinate), spelling).toEqual(['androidx.webkit:webkit'])
+      expect(checker.unreadableGradleDeclarations(source), spelling).toEqual([])
+      const result = checker.auditNotices({ manifest, notices: notices('8.67.0', '7.1.0'), gradle: source, csproj: csproj() })
+      expect(result.problems, spelling).toEqual([expect.stringContaining('androidx.webkit:webkit')])
+      expect(result.checked.android, spelling).toBe(1)
+    }
+  })
+
+  it('reads a declaration that shares a line with other syntax or with another declaration', () => {
+    // One line as one declaration loses declarations: the second one here used
+    // to be the only one read.
+    const sameLine = gradle('implementation("a.b:c:1.0.0"); implementation("a.b:d:2.0.0")')
+    expect(checker.gradleDependencies(sameLine).map(dependency => dependency.coordinate)).toEqual(['a.b:c', 'a.b:d'])
+    expect(checker.unreadableGradleDeclarations(sameLine)).toEqual([])
+    // A declaration behind other syntax on its line used to be invisible too.
+    const nested = gradle('if (true) { implementation("a.b:c:1.0.0") }')
+    expect(checker.gradleDependencies(nested).map(dependency => dependency.coordinate)).toEqual(['a.b:c'])
+    expect(checker.unreadableGradleDeclarations(nested)).toEqual([])
+  })
+
+  it('reports a dependency declared in a variant that is not the published one', () => {
+    // `freeImplementation` reaches the free flavor's APK, not the release APK
+    // that is published. It must not be counted as shipped, and it must not
+    // vanish either.
+    const source = gradle('freeImplementation("a.b:c:1.0.0")')
+    expect(checker.gradleDependencies(source)).toEqual([])
+    expect(checker.unreadableGradleDeclarations(source)).toEqual(['freeImplementation("a.b:c:1.0.0")'])
+    const result = checker.auditNotices({ manifest, notices: notices('8.67.0', '7.1.0'), gradle: source, csproj: csproj() })
+    expect(result.problems).toEqual([expect.stringContaining('declared in a configuration this check cannot decide on')])
+  })
+
+  it('does not report a call that only looks like a dependency declaration', () => {
+    // `MutableList.add(element)` and `MutableList.add(index, element)` are not
+    // dependency declarations. Reporting them would turn a working build
+    // script red, which is worse than the gap this check closes.
+    const source = [
+      'val extraProguard = buildList {',
+      '    add("proguard-rules.pro")',
+      '}',
+      'add("proguard-android-optimize.txt")',
+      'add(0, "first")',
+      'packaging.jniLibs.keepDebugSymbols.add("**/libdsh_mobile_iroh_android_transport.so")',
+    ].join('\n')
+    expect(checker.gradleDependencies(source)).toEqual([])
+    expect(checker.unreadableGradleDeclarations(source)).toEqual([])
+    const result = checker.auditNotices({ manifest, notices: notices('8.67.0', '7.1.0'), gradle: source, csproj: csproj() })
+    expect(result.problems).toEqual([])
+    expect(result.checked.android).toBe(0)
+  })
+
+  it('reads a dependency declared with a dependencies receiver outside a dependencies block', () => {
+    // `dependencies.add(...)` names the handler, so it is a declaration wherever
+    // it appears. A bare `add(...)` that names no configuration is some other
+    // object's `add` and is not one.
+    const source = 'dependencies.add("implementation", "androidx.webkit:webkit:1.18.0")'
+    expect(checker.gradleDependencies(source).map(dependency => dependency.coordinate)).toEqual(['androidx.webkit:webkit'])
+    expect(checker.unreadableGradleDeclarations(source)).toEqual([])
+    const other = 'add("proguard-rules.pro", "second")'
+    expect(checker.gradleDependencies(other)).toEqual([])
+    expect(checker.unreadableGradleDeclarations(other)).toEqual([])
+  })
+
+  it('counts a release-variant configuration as shipped and still skips test, debug and compile-only ones', () => {
+    // `releaseImplementation`/`releaseApi`/`releaseRuntimeOnly` add to the release
+    // variant, which is the APK that is published; the other variant-only and
+    // compile-time configurations do not reach it.
+    const source = gradle(
+      'releaseImplementation("io.sentry:sentry-android-core:8.67.0")',
+      'releaseApi("a.b:release-api:2.0.0")',
+      'releaseRuntimeOnly("a.b:release-runtime:3.0.0")',
+      'releaseCompileOnly("a.b:release-compile-only:4.0.0")',
+      'debugImplementation("a.b:debug-only:5.0.0")',
+      'testImplementation("a.b:test-only:6.0.0")',
+    )
+    expect(checker.gradleDependencies(source).map(dependency => dependency.coordinate)).toEqual([
+      'io.sentry:sentry-android-core',
+      'a.b:release-api',
+      'a.b:release-runtime',
+    ])
+    expect(checker.unreadableGradleDeclarations(source)).toEqual([])
+    const credited = checker.auditNotices({
+      manifest,
+      notices: notices('8.67.0', '7.1.0'),
+      gradle: gradle('releaseImplementation("io.sentry:sentry-android-core:8.67.0")'),
+      csproj: csproj(),
+    })
+    expect(credited.problems).toEqual([])
+    expect(credited.checked.android).toBe(1)
+    const drifted = checker.auditNotices({
+      manifest,
+      notices: notices('8.66.0', '7.1.0'),
+      gradle: gradle('releaseImplementation("io.sentry:sentry-android-core:8.67.0")'),
+      csproj: csproj(),
+    })
+    expect(drifted.problems).toEqual([expect.stringContaining('io.sentry:sentry-android-core 8.67.0')])
   })
 
   it('accepts a version stated inside the same inline-code span as the artifact', () => {

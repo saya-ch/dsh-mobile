@@ -112,10 +112,30 @@ jobs:
           mapfile -t tarballs < <(find release-assets/platform-packages -maxdepth 1 -type f -name '*.tgz' | sort)
           test "${#tarballs[@]}" -eq 5 || { echo "expected 5 platform tarballs, found ${#tarballs[@]}" >&2; exit 1; }
           published=0
-          staging="$(mktemp -d)"
+          # A fixed path under the runner's own temp directory, not `mktemp`. The platform
+          # packages change far less often than the plugin, so on most releases the loop
+          # below has nothing to publish and only reads each manifest; `mktemp` failing
+          # would turn that no-op into a red job, and `github-release` is `needs: publish`
+          # with no `always()`, so a red job here costs the GitHub release for a version npm
+          # already has. `RUNNER_TEMP` is created by the runner and writable, which removes
+          # that failure mode rather than deciding what to do about it.
+          #
+          # `mkdir` is left to fail on its own: a temp directory that cannot be written
+          # cannot yield a manifest either, so the release genuinely cannot proceed, and
+          # failing before the loop still leaves nothing published.
+          staging="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/dsh-mobile-platform-packages"
+          rm -rf "$staging" || echo "::warning::could not clear $staging; extracting over whatever is left there"
+          mkdir -p "$staging"
           for tarball in "${tarballs[@]}"; do
             # The manifest inside the tarball is the authority on name and version.
-            rm -rf "$staging/pkg" && mkdir -p "$staging/pkg"
+            # Clearing the subdirectory is hygiene, not correctness: the only file
+            # extracted below is package/package.json, which `tar` overwrites, and
+            # a failed extraction fails the step on its own. So a failed `rm` warns
+            # and continues. `mkdir -p` is a separate command on purpose: chained
+            # with `&&`, an `rm` failure silently skipped the directory creation
+            # and surfaced later as a confusing `tar` error instead.
+            rm -rf "$staging/pkg" || echo "::warning::could not clear $staging/pkg; extracting the manifest over whatever is left there"
+            mkdir -p "$staging/pkg"
             tar -xzf "$tarball" -C "$staging/pkg" package/package.json
             name="$(node -p "require('$staging/pkg/package/package.json').name")"
             version="$(node -p "require('$staging/pkg/package/package.json').version")"
@@ -137,7 +157,11 @@ jobs:
             echo "published $name@$version"
             published=$((published + 1))
           done
-          rm -rf "$staging"
+          # Scratch cleanup only: every publish above has already happened, and
+          # the directory sits under the runner's TMPDIR, which is discarded with
+          # the runner. A failure here says nothing about the packages, so it
+          # warns instead of failing a job whose real work is done.
+          rm -rf "$staging" || echo "::warning::could not remove the scratch directory $staging; the runner discards it anyway"
           echo "platform packages handled: ${#tarballs[@]} tarballs"
       - name: Publish npm package
         env:
@@ -157,7 +181,13 @@ jobs:
       - name: Record the Sentry release and deploy
         # Bound the time this diagnostic step may spend downloading the CLI: a
         # hanging download would otherwise hold the job open for its full default
-        # budget (six hours) without failing anything.
+        # budget (six hours). This is not a warn-only guard: GitHub cancels the
+        # step when a step-level timeout expires and fails the job with it. Ten
+        # minutes is the deliberate trade — ample for one `npx` download, and past
+        # that the runner is better released than occupied — so the warn-only
+        # promise below covers the Sentry calls, not this timeout. Because
+        # `github-release` is `needs: publish` with no `always()`, a timeout here
+        # does cost the GitHub release; that is accepted rather than pretended.
         timeout-minutes: 10
         # Diagnostic metadata, not part of shipping: the npm package is already
         # published above. A missing token or a failing Sentry call must not
@@ -181,28 +211,70 @@ jobs:
           target="dsh-mobile/$release"
           # `release create` has no local existence check, so a rerun on an
           # existing release would go straight to the server. Probe first with
-          # a read-only `release view`; only create when it looks absent.
+          # a read-only `release view`, and decide from the response body rather
+          # than from the exit status.
           #
-          # UNVERIFIED: that `release view` exits non-zero for a missing release
-          # is an expectation from the CLI's source and HTTP semantics, not a
-          # measured result. Without SENTRY_AUTH_TOKEN every call fails at
-          # authentication first, so the missing-release exit code cannot be
-          # observed here. The branch is safe either way: a wrong "absent" only
-          # causes a redundant `release create`, whose failure is warned.
-          if view_json="$(npx --yes @sentry/cli@4.7.0 release view "$target" --json 2>/dev/null)"; then
-            # Existing release: a rerun, or the SDK created it on first event.
-            # `release finalize` is a PUT that sets dateReleased, safe to
-            # repeat, but only call it while the date is still unset so a rerun
-            # cannot move the recorded release date.
-            if printf '%s' "$view_json" | grep -Eq '"dateReleased"[[:space:]]*:[[:space:]]*null'; then
+          # The exit status alone is not a safe signal, and the risk runs in both
+          # directions. Whether `release view` exits non-zero for a release that
+          # does not exist is an expectation from the CLI's source and HTTP
+          # semantics, not a measured result. If it exits 0 with an empty body or
+          # `{}` for a missing release, an exit-status test takes the "already
+          # exists" branch: `finalize` fails with only a warning, `create` never
+          # runs, and the version ends up with no Sentry release at all — no
+          # release health, no commit association, no symbolication — while every
+          # step stays green. The other direction (treating an existing release as
+          # absent) costs only a redundant `create` whose failure is warned, so it
+          # is the safe one. Requiring positive evidence — a JSON object that
+          # carries a version — makes both directions safe without depending on
+          # the exit code or on the server's 404 behaviour.
+          #
+          # Parsed with node, which this workflow already depends on; jq is not
+          # guaranteed on the runner. An unparseable or unexpected body is treated
+          # as absent, where the worst case is the warned `create` above.
+          view_json="$(npx --yes @sentry/cli@4.7.0 release view "$target" --json 2>/dev/null || true)"
+          decision="$(printf '%s' "$view_json" | node -e '
+            let raw = "";
+            process.stdin.on("data", (chunk) => { raw += chunk; });
+            process.stdin.on("end", () => {
+              let parsed;
+              try {
+                parsed = JSON.parse(raw);
+              } catch {
+                process.stdout.write("create");
+                return;
+              }
+              const named = parsed !== null && typeof parsed === "object"
+                && ((typeof parsed.version === "string" && parsed.version !== "")
+                  || (typeof parsed.shortVersion === "string" && parsed.shortVersion !== ""));
+              if (!named) {
+                process.stdout.write("create");
+              } else if (parsed.dateReleased) {
+                process.stdout.write("exists");
+              } else {
+                process.stdout.write("finalize");
+              }
+            });
+          ' || echo create)"
+          case "$decision" in
+            exists)
+              # Existing release that already carries a release date. `release
+              # finalize` is a PUT that sets dateReleased and is safe to repeat,
+              # but calling it here could move the recorded date on a rerun, so a
+              # complete release is left alone.
+              echo "Sentry release $release already exists and is finalized."
+              ;;
+            finalize)
+              # Existing release, date still unset: a rerun, or the SDK created
+              # it on first event.
               npx --yes @sentry/cli@4.7.0 release finalize "$target" \
                 || echo "::warning::Sentry release finalize failed; the release already exists, continuing"
-            fi
-          else
-            npx --yes @sentry/cli@4.7.0 release create "$target" \
-              --project dsh-mobile-plugin --finalize \
-              || { echo "::warning::Sentry release create failed; $GITHUB_REF_NAME is published and unaffected"; exit 0; }
-          fi
+              ;;
+            *)
+              npx --yes @sentry/cli@4.7.0 release create "$target" \
+                --project dsh-mobile-plugin --finalize \
+                || { echo "::warning::Sentry release create failed; $GITHUB_REF_NAME is published and unaffected"; exit 0; }
+              ;;
+          esac
           # Associate the commits in this checkout with the release. Without it
           # the release's lastCommit stays null, and suspect commits and
           # regression detection have nothing to compare against.
@@ -238,7 +310,13 @@ jobs:
       - name: Upload the plugin source maps
         # Bound the time this diagnostic step may spend downloading the CLI: a
         # hanging download would otherwise hold the job open for its full default
-        # budget (six hours) without failing anything.
+        # budget (six hours). This is not a warn-only guard: GitHub cancels the
+        # step when a step-level timeout expires and fails the job with it. Ten
+        # minutes is the deliberate trade — ample for one `npx` download, and past
+        # that the runner is better released than occupied — so the warn-only
+        # promise this step makes for its Sentry calls does not extend to the
+        # timeout itself. `github-release` is `needs: publish` with no `always()`,
+        # so a timeout here does cost the GitHub release.
         timeout-minutes: 10
         # The plugin reports its own frames as package-root-relative paths, so a
         # crash in this package arrives as `lib/index.mjs` with no readable
@@ -317,7 +395,7 @@ jobs:
           fi
           if [ ! -d "$staging/package/lib" ]; then
             echo "::warning::the tarball has no lib/ directory; plugin source maps were not uploaded"
-            rm -rf "$staging"
+            rm -rf "$staging" || echo "::warning::could not remove the scratch directory $staging; the runner discards it anyway"
             exit 0
           fi
           # --org/--project are passed explicitly: a GitHub runner has no
@@ -330,7 +408,10 @@ jobs:
             --no-rewrite \
             "$staging/package" \
             || echo "::warning::Sentry plugin source map upload failed; dsh-mobile@$version is published and unaffected"
-          rm -rf "$staging"
+          # Cleanup after the upload, so a failure to remove the scratch directory
+          # must not fail the step: the upload already ran, the directory is under
+          # the runner's TMPDIR, and this job gates `github-release`.
+          rm -rf "$staging" || echo "::warning::could not remove the scratch directory $staging; the runner discards it anyway"
 
   github-release:
     name: GitHub release

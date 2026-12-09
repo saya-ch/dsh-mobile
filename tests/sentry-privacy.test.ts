@@ -710,11 +710,13 @@ describe('failure origin', () => {
     // host faults the project actually received — DSH-MOBILE-PLUGIN-1V and -5 — carry
     // no dsh-mobile frame at all, so every rule puts them in `host`; that is why the
     // reason here is the architecture and the readable frame, not those events.)
-    // The cost of the strict rule is the second stack below: a failure that starts
-    // inside a dependency we called is tagged `host`. That is the correct reading — the
-    // dependency's defect is not ours — and it is cheap to live with, because the frame
-    // list is not truncated: our frames are still in the event for anyone who needs to
-    // see the call path.
+    // The second stack below is where the strict rule used to overreach: a failure that
+    // starts inside a dependency of ours. Whether that is `host` depends on where the
+    // dependency was installed, not on whose source it is. `ws` below `dsh-mobile/` ships
+    // with this package and is upgraded in this repository, so its defect is one this
+    // repository can repair; tagging it `host` would put it behind the alert filter that
+    // hides host faults, which is how a repairable failure stops being reported. A
+    // dependency the host installed stays `host`, because nothing here can fix it.
     const hostFailureThroughOurCallback = [
       'Error: plugin tree failed to load',
       '    at resolve (/opt/dsh/node_modules/semver/semver.js:12:9)',
@@ -727,7 +729,7 @@ describe('failure origin', () => {
       '    at parse (/opt/dsh/node_modules/dsh-mobile/node_modules/ws/index.js:7:2)',
       '    at connect (/opt/dsh/node_modules/dsh-mobile/lib/index.mjs:28219:5)',
     ].join('\n')
-    expect(classifyOrigin('uncaught', ourFailureInsideADependency)).toBe('host')
+    expect(classifyOrigin('uncaught', ourFailureInsideADependency)).toBe('plugin')
 
     // The mirror image: our code is where it broke, the host is only the caller.
     const ourFailureCalledByTheHost = [
@@ -736,6 +738,112 @@ describe('failure origin', () => {
       '    at apply (/opt/dsh/node_modules/@deepseek-ai/dsh/lib/index.js:3:1)',
     ].join('\n')
     expect(classifyOrigin('uncaught', ourFailureCalledByTheHost)).toBe('plugin')
+  })
+
+  it('steps over a frame that names no module position', () => {
+    // V8 prints `at async frp.zip` for a symbol it could not place in a module, and
+    // `<anonymous>`, `native` or `index 0` for code with no file. None of those carries a
+    // position, so none is evidence of a side: stopping at one would tag a stack `host` on
+    // no evidence, and the alert's `-origin:host` query would then drop it. This stack is
+    // built to put such a frame innermost; no production event is known to do that.
+    const fakeFrameOverOurRealFailure = [
+      'Error: frpc install failed',
+      '    at async frp.zip',
+      '    at new Promise (<anonymous>)',
+      '    at async installFunnel (/opt/dsh/node_modules/dsh-mobile/lib/index.mjs:11982:7)',
+    ].join('\n')
+    expect(classifyOrigin('uncaught', fakeFrameOverOurRealFailure)).toBe('plugin')
+
+    // The shipped `frpc` install failure (`DSH-MOBILE-PLUGIN-2X`) is the other way round:
+    // the frame V8 could not place is its **outermost** one, so its innermost module frame
+    // decided the tag before this rule existed as well. Pinned so the event shape that was
+    // actually observed cannot silently start reading as something else.
+    const shippedOutermostFakeFrame = [
+      'Error: frpc component install failed: Error: frp_archive_blocked',
+      '    at FrpComponentManager.defaultExtractArtifact$2 [as extractArtifact] (/opt/dsh/node_modules/dsh-mobile/lib/index.mjs:11982:9)',
+      '    at async frp.zip',
+    ].join('\n')
+    expect(classifyOrigin('logger', shippedOutermostFakeFrame)).toBe('plugin')
+
+    // The direction that costs something: with a host frame below the unplaceable one, the
+    // host frame decides and the tag stays `host`.
+    const fakeFrameOverAHostFailure = [
+      'Error: boom',
+      '    at async frp.zip',
+      '    at resolve (/opt/dsh/node_modules/semver/semver.js:12:9)',
+    ].join('\n')
+    expect(classifyOrigin('uncaught', fakeFrameOverAHostFailure)).toBe('host')
+
+    // And the same skip loses the frame a native addon or a host anonymous callback fails
+    // in, handing the decision to its caller: this reads `plugin` because this package
+    // called it. That over-attribution is the accepted cost of the skip, recorded so it
+    // stays a known trade rather than a surprise.
+    const nativeFailureCalledFromPlugin = [
+      'Error: boom',
+      '    at native',
+      '    at connect (/opt/dsh/node_modules/dsh-mobile/lib/index.mjs:28219:5)',
+    ].join('\n')
+    expect(classifyOrigin('uncaught', nativeFailureCalledFromPlugin)).toBe('plugin')
+
+    // With nothing but such frames there is no module to attribute, and the tag is
+    // withdrawn instead of guessed as `host`: `unknown` is not excluded by the alert's
+    // `-origin:host` query, so the event stays visible.
+    const fakeFramesOnly = [
+      'Error: boom',
+      '    at async frp.zip',
+      '    at Array.forEach (<anonymous>)',
+      '    at <anonymous>',
+      '    at native',
+      '    at async Promise.all (index 0)',
+    ].join('\n')
+    expect(classifyOrigin('uncaught', fakeFramesOnly)).toBe('unknown')
+    expect(classifyOrigin('logger', fakeFramesOnly)).toBe('unknown')
+    expect(classifyOrigin('uncaught', 'Error: boom\n    at <anonymous>')).toBe('unknown')
+    // Attribution steps over them; the report still carries them, because the frame list
+    // is the call path and dropping a frame would hide where the stack came from.
+    expect(parseStack(fakeFramesOnly)).toHaveLength(5)
+  })
+
+  it('attributes a dependency by where it is installed, not by whose source it is', () => {
+    // A dependency installed inside this package's directory travels with the package and
+    // its version is pinned in this repository, so a failure that starts in it is one we
+    // can repair: `plugin`, and the alert filter keeps it. The display rule still refuses
+    // to name `node_modules/ws/index.js` as a path of this package (there is no artifact
+    // for it); only the attribution reads the directory.
+    const bundledDependencyOnly = [
+      'Error: boom',
+      '    at parse (/opt/dsh/node_modules/dsh-mobile/node_modules/ws/index.js:7:2)',
+    ].join('\n')
+    expect(classifyOrigin('uncaught', bundledDependencyOnly)).toBe('plugin')
+    expect(classifyOrigin('uncaught', [
+      'Error: boom',
+      '    at parse (/opt/dsh/node_modules/dsh-mobile/node_modules/ws/index.js:7:2)',
+      '    at connect (/opt/dsh/node_modules/dsh-mobile/lib/index.mjs:28219:5)',
+    ].join('\n'))).toBe('plugin')
+    // The displayed frame is unchanged by that: no artifact exists for the dependency, so
+    // it is not named as a path below the package root and keeps the directory
+    // `redactLocalPaths` leaves it with.
+    expect(parseStack(bundledDependencyOnly)[0]?.filename)
+      .toBe('/opt/dsh/node_modules/dsh-mobile/node_modules/ws/index.js')
+
+    // The same shape installed by the host is outside the package, so nothing here can
+    // repair it and it stays `host`.
+    const hostDependency = [
+      'Error: Cannot find module "../internal/identifiers"',
+      '    at resolve (/opt/dsh/node_modules/semver/semver.js:12:9)',
+      '    at boot (/opt/dsh/node_modules/@deepseek-ai/dsh/lib/index.js:3:1)',
+    ].join('\n')
+    expect(classifyOrigin('uncaught', hostDependency)).toBe('host')
+
+    // A location that carries the package marker and then walks out of the package with
+    // `..` is not this package's code, so it stays out of `plugin` — the encoded form is
+    // decoded first, so `%2F%2E%2E` cannot sneak past the escape check either.
+    expect(classifyOrigin('uncaught', 'Error: x\n    at f (/opt/dsh/node_modules/dsh-mobile/../../../home/alice/x.js:1:1)'))
+      .toBe('host')
+    expect(classifyOrigin(
+      'uncaught',
+      'Error: x\n    at f (file:///home/alice/dsh/node_modules/dsh-mobile/%2E%2E/%2E%2E/home/alice/x.js:1:1)',
+    )).toBe('host')
   })
 
   it('skips a node: frame when looking for the innermost real module', () => {

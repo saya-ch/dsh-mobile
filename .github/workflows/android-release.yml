@@ -99,10 +99,19 @@ jobs:
           cp apps/mobile/android/app/build/outputs/apk/release/app-release.apk "dsh-mobile-android-v${version}.apk"
           node scripts/build-android-transport.mjs --verify-apk "dsh-mobile-android-v${version}.apk" --variant compatibility --build-tools "$ANDROID_HOME/build-tools/36.0.0"
           cp apps/mobile/android/app/build/outputs/mapping/release/mapping.txt "$RUNNER_TEMP/dsh-mobile-proguard/mapping-compat.txt"
+      - name: Remove signing keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/dsh-mobile-release.jks"
       - name: Upload the R8 mappings
         # Bound the time this diagnostic step may spend downloading the CLI: a
         # hanging download would otherwise hold the job open for its full default
-        # budget (six hours) without failing anything.
+        # budget (six hours). This is not a warn-only guard: GitHub cancels the
+        # step when a step-level timeout expires and fails the job with it. Ten
+        # minutes is the deliberate trade — ample for one `npx` download, and past
+        # that the runner is better released than occupied — so the warn-only
+        # promise this step makes for its Sentry calls does not extend to the
+        # timeout itself. The APK upload and `github-release` both come after this
+        # step, so a timeout here does cost the release.
         timeout-minutes: 10
         # Without this a release crash arrives as `a.b.c` and stays that way:
         # the mapping that could name the classes exists only here, and it is
@@ -167,7 +176,13 @@ jobs:
       - name: Record the Sentry release and deploy
         # Bound the time this diagnostic step may spend downloading the CLI: a
         # hanging download would otherwise hold the job open for its full default
-        # budget (six hours) without failing anything.
+        # budget (six hours). This is not a warn-only guard: GitHub cancels the
+        # step when a step-level timeout expires and fails the job with it. Ten
+        # minutes is the deliberate trade — ample for one `npx` download, and past
+        # that the runner is better released than occupied — so the warn-only
+        # promise below covers the Sentry calls, not this timeout. The APK upload
+        # and `github-release` both come after this step, so a timeout here does
+        # cost the release.
         timeout-minutes: 10
         # Diagnostic metadata, not part of shipping: the signed APKs are built
         # above. A missing token or a failing Sentry call must not stop the App
@@ -177,8 +192,9 @@ jobs:
         # commit: a floating tag lets an upstream release change what runs
         # without anything in this repository changing — and once
         # SENTRY_AUTH_TOKEN exists, that would be handing this token to whatever
-        # is newest in the registry at release time. Because this step can never
-        # block the release, a failed call costs diagnostic detail, never an APK.
+        # is newest in the registry at release time. A failed Sentry call costs
+        # diagnostic detail, never an APK; the step-level timeout above is a
+        # different matter, because GitHub fails the step itself when it fires.
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
         run: |
@@ -195,28 +211,70 @@ jobs:
           target="dsh-mobile/$release"
           # `release create` has no local existence check, so a rerun on an
           # existing release would go straight to the server. Probe first with
-          # a read-only `release view`; only create when it looks absent.
+          # a read-only `release view`, and decide from the response body rather
+          # than from the exit status.
           #
-          # UNVERIFIED: that `release view` exits non-zero for a missing release
-          # is an expectation from the CLI's source and HTTP semantics, not a
-          # measured result. Without SENTRY_AUTH_TOKEN every call fails at
-          # authentication first, so the missing-release exit code cannot be
-          # observed here. The branch is safe either way: a wrong "absent" only
-          # causes a redundant `release create`, whose failure is warned.
-          if view_json="$(npx --yes @sentry/cli@4.7.0 release view "$target" --json 2>/dev/null)"; then
-            # Existing release: a rerun, or the SDK created it on first event.
-            # `release finalize` is a PUT that sets dateReleased, safe to repeat,
-            # but only call it while the date is still unset so a rerun cannot
-            # move the recorded release date.
-            if printf '%s' "$view_json" | grep -Eq '"dateReleased"[[:space:]]*:[[:space:]]*null'; then
+          # The exit status alone is not a safe signal, and the risk runs in both
+          # directions. Whether `release view` exits non-zero for a release that
+          # does not exist is an expectation from the CLI's source and HTTP
+          # semantics, not a measured result. If it exits 0 with an empty body or
+          # `{}` for a missing release, an exit-status test takes the "already
+          # exists" branch: `finalize` fails with only a warning, `create` never
+          # runs, and the App's version ends up with no Sentry release at all — no
+          # release health, no commit association, no mapping association — while
+          # every step stays green. The other direction (treating an existing
+          # release as absent) costs only a redundant `create` whose failure is
+          # warned, so it is the safe one. Requiring positive evidence — a JSON
+          # object that carries a version — makes both directions safe without
+          # depending on the exit code or on the server's 404 behaviour.
+          #
+          # Parsed with node, which this workflow already depends on; jq is not
+          # guaranteed on the runner. An unparseable or unexpected body is treated
+          # as absent, where the worst case is the warned `create` above.
+          view_json="$(npx --yes @sentry/cli@4.7.0 release view "$target" --json 2>/dev/null || true)"
+          decision="$(printf '%s' "$view_json" | node -e '
+            let raw = "";
+            process.stdin.on("data", (chunk) => { raw += chunk; });
+            process.stdin.on("end", () => {
+              let parsed;
+              try {
+                parsed = JSON.parse(raw);
+              } catch {
+                process.stdout.write("create");
+                return;
+              }
+              const named = parsed !== null && typeof parsed === "object"
+                && ((typeof parsed.version === "string" && parsed.version !== "")
+                  || (typeof parsed.shortVersion === "string" && parsed.shortVersion !== ""));
+              if (!named) {
+                process.stdout.write("create");
+              } else if (parsed.dateReleased) {
+                process.stdout.write("exists");
+              } else {
+                process.stdout.write("finalize");
+              }
+            });
+          ' || echo create)"
+          case "$decision" in
+            exists)
+              # Existing release that already carries a release date. `release
+              # finalize` is a PUT that sets dateReleased and is safe to repeat,
+              # but calling it here could move the recorded date on a rerun, so a
+              # complete release is left alone.
+              echo "Sentry release $release already exists and is finalized."
+              ;;
+            finalize)
+              # Existing release, date still unset: a rerun, or the SDK created
+              # it on first event.
               npx --yes @sentry/cli@4.7.0 release finalize "$target" \
                 || echo "::warning::Sentry release finalize failed; the release already exists, continuing"
-            fi
-          else
-            npx --yes @sentry/cli@4.7.0 release create "$target" \
-              --project dsh-mobile-plugin --finalize \
-              || { echo "::warning::Sentry release create failed; $GITHUB_REF_NAME is built and unaffected"; exit 0; }
-          fi
+              ;;
+            *)
+              npx --yes @sentry/cli@4.7.0 release create "$target" \
+                --project dsh-mobile-plugin --finalize \
+                || { echo "::warning::Sentry release create failed; $GITHUB_REF_NAME is built and unaffected"; exit 0; }
+              ;;
+          esac
           # Associate the commits in this checkout with the release. Without it
           # the release's lastCommit stays null, and suspect commits and
           # regression detection have nothing to compare against.
@@ -247,9 +305,6 @@ jobs:
             npx --yes @sentry/cli@4.7.0 release deploy "$target" android \
               || echo "::warning::Sentry deploy recording failed; $GITHUB_REF_NAME is built and unaffected"
           fi
-      - name: Remove signing keystore
-        if: always()
-        run: rm -f "$RUNNER_TEMP/dsh-mobile-release.jks"
       - name: Record Android runtime dependencies
         run: |
           bash ./gradlew --no-daemon :app:dependencies --configuration releaseRuntimeClasspath -PirohNative=true > "$GITHUB_WORKSPACE/dsh-mobile-android-v${GITHUB_REF_NAME#android-v}-iroh-dependencies.txt"

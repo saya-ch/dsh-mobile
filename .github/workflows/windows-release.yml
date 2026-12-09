@@ -65,7 +65,12 @@ jobs:
       - name: Record the Sentry release and deploy
         # Bound the time this diagnostic step may spend downloading the CLI: a
         # hanging download would otherwise hold the job open for its full default
-        # budget (six hours) without failing anything.
+        # budget (six hours). This is not a warn-only guard: GitHub cancels the
+        # step when a step-level timeout expires and fails the job with it. Ten
+        # minutes is the deliberate trade — ample for one `npx` download, and past
+        # that the runner is better released than occupied — so the warn-only
+        # promise below covers the Sentry calls, not this timeout. The release is
+        # created by a later step in this same job, so a timeout here does cost it.
         timeout-minutes: 10
         # Diagnostic metadata, not part of shipping: the client is built and
         # packaged by surrounding steps. A missing token or a failing Sentry
@@ -94,31 +99,50 @@ jobs:
           $target = "dsh-mobile/$release"
           # `release create` has no local existence check, so a rerun would go
           # straight to the server with an existing release. Probe first with a
-          # read-only `release view`, and only create when it looks absent.
+          # read-only `release view`, and decide from the response body rather
+          # than from the exit status.
           #
-          # UNVERIFIED: that `release view` exits non-zero for a missing release
-          # is an expectation from the CLI's source and HTTP semantics, not a
-          # measured result. Without SENTRY_AUTH_TOKEN every call fails at
-          # authentication first, so the missing-release exit code cannot be
-          # observed here. The branch is safe either way: if the probe wrongly
-          # reports "absent", the worst case is a redundant `release create`,
-          # whose failure is warned and does not fail the job.
+          # The exit status alone is not a safe signal, and the risk runs in both
+          # directions. Whether `release view` exits non-zero for a release that
+          # does not exist is an expectation from the CLI's source and HTTP
+          # semantics, not a measured result. If it exits 0 with an empty body or
+          # `{}` for a missing release, an exit-status test takes the "already
+          # exists" branch: `finalize` fails with only a warning, `create` never
+          # runs, and the client version ends up with no Sentry release at all —
+          # no release health, no commit association, no symbolication — while
+          # every step stays green. The other direction (treating an existing
+          # release as absent) costs only a redundant `create` whose failure is
+          # warned, so it is the safe one. Requiring positive evidence — a JSON
+          # object that carries a version — makes both directions safe without
+          # depending on the exit code or on the server's 404 behaviour.
+          #
+          # Parsed with ConvertFrom-Json rather than a regex over the raw text, so
+          # an empty, `{}`, or non-JSON body is treated as absent, where the worst
+          # case is the warned `create` below.
           $view = (npx --yes @sentry/cli@4.7.0 release view $target --json 2>$null) -join "`n"
-          if ($LASTEXITCODE -eq 0) {
-            # Existing release: a rerun, or the SDK created it on first event.
-            # `release finalize` is a PUT that sets dateReleased, safe to
-            # repeat, but only call it while the date is still unset so a rerun
-            # cannot move the recorded release date.
-            if ($view -match '"dateReleased"\s*:\s*null') {
-              npx --yes @sentry/cli@4.7.0 release finalize $target
-              if ($LASTEXITCODE -ne 0) { Write-Warning "Sentry release finalize failed; the release already exists, continuing" }
-            }
-          } else {
+          $existing = $null
+          if (-not [string]::IsNullOrWhiteSpace($view)) {
+            try { $existing = $view | ConvertFrom-Json -ErrorAction Stop } catch { $existing = $null }
+          }
+          $named = $false
+          if ($null -ne $existing) {
+            $named = (-not [string]::IsNullOrWhiteSpace([string]$existing.version)) -or (-not [string]::IsNullOrWhiteSpace([string]$existing.shortVersion))
+          }
+          if (-not $named) {
             npx --yes @sentry/cli@4.7.0 release create $target --project dsh-mobile-plugin --finalize
             if ($LASTEXITCODE -ne 0) {
               Write-Warning "Sentry release create failed; the client is built and unaffected"
               exit 0
             }
+          } elseif ([string]::IsNullOrWhiteSpace([string]$existing.dateReleased)) {
+            # Existing release, date still unset: a rerun, or the SDK created it
+            # on first event. `release finalize` is a PUT that sets dateReleased,
+            # safe to repeat, but only call it while the date is still unset so a
+            # rerun cannot move the recorded release date.
+            npx --yes @sentry/cli@4.7.0 release finalize $target
+            if ($LASTEXITCODE -ne 0) { Write-Warning "Sentry release finalize failed; the release already exists, continuing" }
+          } else {
+            Write-Output "Sentry release $release already exists and is finalized."
           }
           # Associate the commits in this checkout with the release. Without it
           # the release's lastCommit stays null, and suspect commits and
@@ -150,15 +174,23 @@ jobs:
             npx --yes @sentry/cli@4.7.0 release deploy $target windows
             if ($LASTEXITCODE -ne 0) { Write-Warning "Sentry deploy recording failed; the client is built and unaffected" }
           }
-          # This step exists to annotate a release, never to gate it. GitHub runs
-          # a pwsh step with the exit code of its last native command, so force a
-          # success exit after the warnings above; otherwise a failed Sentry call
-          # would still fail the job and block an already-built client.
+          # This step exists to annotate a release rather than to gate it. GitHub
+          # runs a pwsh step with the exit code of its last native command, so force
+          # a success exit after the warnings above; otherwise a failed Sentry call
+          # would still fail the job and block an already-built client. That force
+          # covers the calls above, not the step-level timeout, which fails the step
+          # whatever this line returns.
           exit 0
       - name: Upload the debug symbols
         # Bound the time this diagnostic step may spend downloading the CLI: a
         # hanging download would otherwise hold the job open for its full default
-        # budget (six hours) without failing anything.
+        # budget (six hours). This is not a warn-only guard: GitHub cancels the
+        # step when a step-level timeout expires and fails the job with it. Ten
+        # minutes is the deliberate trade — ample for one `npx` download, and past
+        # that the runner is better released than occupied — so the warn-only
+        # promise this step makes for its Sentry calls does not extend to the
+        # timeout itself. The release is created by a later step in this same job,
+        # so a timeout here does cost it.
         timeout-minutes: 10
         # A published stack carries a method name but no file and no line,
         # because the symbols are not in the package. The PDB is only on this

@@ -1,7 +1,18 @@
 package io.github.sayach.dshmobile
 
+import io.sentry.SentryEvent
+import io.sentry.protocol.DebugImage
+import io.sentry.protocol.DebugMeta
+import io.sentry.protocol.Request
+import io.sentry.protocol.SentryException
+import io.sentry.protocol.SentryStackFrame
+import io.sentry.protocol.SentryStackTrace
+import io.sentry.protocol.SentryThread
+import io.sentry.protocol.SentryTransaction
+import io.sentry.protocol.TransactionInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -126,5 +137,210 @@ class CrashReportingRedactionTest {
     @Test
     fun leavesOrdinaryTextAlone() {
         assertEquals("dsh-mobile started", CrashReporting.redactLocalPaths("dsh-mobile started"))
+    }
+
+    @Test
+    fun takesTheCredentialOutOfAUrlThatCarriesUserInfo() {
+        // The authority is the other place a credential travels: `user:pass@`
+        // has to go with the query string, and the endpoint that failed stays
+        // readable. The Windows client strips both in its `RedactUrl`.
+        assertEquals(
+            "pairing failed for https://host:3080/pair",
+            CrashReporting.redactLocalPaths("pairing failed for https://user:pass@host:3080/pair?token=secret#frag"),
+        )
+    }
+
+    @Test
+    fun dropsTheQueryFragmentAndCredentialsFromAUrl() {
+        // The same two shapes the Windows client's `RedactUrl` tests cover.
+        assertEquals(
+            "https://host:3080/pair",
+            CrashReporting.redactUrl("https://host:3080/pair?token=abc#key=dsh2.secret"),
+        )
+        assertEquals("https://host/path", CrashReporting.redactUrl("https://user:pass@host/path?q=1"))
+        // Each cut is pinned on its own, because a cut weakened to `?` alone would keep the
+        // fragment, and the pairing key travels in the fragment as well as in the query.
+        assertEquals("https://host:3080/pair", CrashReporting.redactUrl("https://host:3080/pair#key=dsh2.secret"))
+        assertEquals("https://host:3080/pair", CrashReporting.redactUrl("https://host:3080/pair?token=abc"))
+        // An `@` after the first slash belongs to the path; stripping it would rewrite a
+        // path the endpoint needs in order to say which call failed.
+        assertEquals("https://host/a@b", CrashReporting.redactUrl("https://host/a@b"))
+    }
+
+    @Test
+    fun dropsTheWholeCredentialWhenThePasswordItselfContainsAnAtSign() {
+        // Cutting at the *first* `@` leaves the rest of the password in the host
+        // position — `https://user:p@ss@host` became `https://ss@host`, which
+        // both leaks the tail of the password and produces a malformed URL.
+        // The credentials end at the last `@` of the authority.
+        assertEquals(
+            "https://host:3080/pair",
+            CrashReporting.redactUrl("https://user:p@ss@host:3080/pair?token=dsh2.secret"),
+        )
+        assertEquals(
+            "pairing failed for https://host:3080/pair",
+            CrashReporting.redactLocalPaths("pairing failed for https://user:p@ss@host:3080/pair?token=dsh2.secret"),
+        )
+        // The password's own `@` must not be mistaken for the separator when
+        // the URL has no path.
+        assertEquals("https://host", CrashReporting.redactUrl("https://user:p@ss@host?q=1"))
+    }
+
+    @Test
+    fun scrubsTheMappedFilePathOfANativeFrame() {
+        // A native frame never carries a file name: the SDK puts the mapped
+        // file's *full path* in `package`. On Android that path is
+        // `/data/app/~~<install-id>==/…`, and that hash is generated per
+        // installation, so sending it links every event this device ever
+        // produced — exactly what clearing `user.id` and `device.id` is for.
+        // This App ships a Rust/JNI library, so an ANR in an iroh thread
+        // lands in this field.
+        val nativeFrame = SentryStackFrame().apply {
+            function = "iroh_ffi_call"
+            `package` = "/data/app/~~8XkL2mQq0==/io.github.sayach.dshmobile-XyZ==/lib/arm64/libiroh.so"
+            platform = "native"
+            instructionAddr = "0x1a2b3c"
+            addrMode = "rel:6E3F1C2D-0A1B-3C4D-5E6F-708192A3B4C5"
+        }
+        val thread = SentryThread().apply {
+            stacktrace = SentryStackTrace(listOf(nativeFrame))
+        }
+        val event = SentryEvent().apply { threads = listOf(thread) }
+
+        CrashReporting.scrubEvent(event)
+
+        assertEquals("libiroh.so", nativeFrame.`package`)
+        assertFalse(nativeFrame.`package`!!.contains("8XkL2mQq0"))
+        assertFalse(nativeFrame.`package`!!.contains("/data/app"))
+    }
+
+    @Test
+    fun keepsTheMappingUuidButNotThePathItResolves() {
+        // The release pipeline uploads the R8 mapping under a UUID and the
+        // SDK reports that UUID as a proguard debug image. Without it a
+        // release stack is unreadable obfuscated names, so the image's
+        // identity stays. What goes is the path it names: the APK's, under a
+        // per-installation hash.
+        val proguard = DebugImage().apply {
+            type = "proguard"
+            uuid = "8f0c1f0e-0e3a-4a1b-9d4e-6c2b1f0a7d55"
+        }
+        val elf = DebugImage().apply {
+            type = "elf"
+            debugId = "6E3F1C2D-0A1B-3C4D-5E6F-708192A3B4C5"
+            codeFile = "/data/app/~~8XkL2mQq0==/io.github.sayach.dshmobile-XyZ==/lib/arm64/libiroh.so"
+            codeId = "6E3F1C2D0A1B3C4D5E6F708192A3B4C5"
+        }
+        val debugMeta = DebugMeta().apply { images = listOf(proguard, elf) }
+        val event = SentryEvent().apply { this.debugMeta = debugMeta }
+
+        CrashReporting.scrubEvent(event)
+
+        // The identity that resolves the stack survives.
+        assertEquals("8f0c1f0e-0e3a-4a1b-9d4e-6c2b1f0a7d55", proguard.uuid)
+        assertEquals("proguard", proguard.type)
+        assertEquals("6E3F1C2D-0A1B-3C4D-5E6F-708192A3B4C5", elf.debugId)
+        // The path does not.
+        assertNull(elf.codeFile)
+        assertNull(elf.debugFile)
+        // The block itself is still there, so the server can match the UUID.
+        assertEquals(2, event.debugMeta!!.images!!.size)
+    }
+
+    @Test
+    fun replacesAUrlThatCannotBeReducedToAnEndpoint() {
+        // A half-parsed gateway URL could still carry the token that follows it,
+        // so nothing is passed through as-is.
+        assertEquals("[redacted-url]", CrashReporting.redactUrl("https://"))
+        assertEquals("[redacted-url]", CrashReporting.redactUrl("no scheme here"))
+    }
+
+    @Test
+    fun scrubsTheRequestTheSdkWouldAttach() {
+        // The request triple the promise names, plus the query string, fragment
+        // and URL the SDK would otherwise send verbatim.
+        val request = Request().apply {
+            url = "https://host:3080/pair?token=secret#key=dsh2.secret"
+            queryString = "token=secret"
+            fragment = "key=dsh2.secret"
+            data = "token=secret"
+            cookies = "session=secret"
+            headers = mapOf("Authorization" to "Bearer secret")
+            envs = mapOf("REMOTE_ADDR" to "192.168.1.9")
+            others = mapOf("pairing" to "secret")
+        }
+        val event = SentryEvent().apply { this.request = request }
+
+        CrashReporting.scrubEvent(event)
+
+        assertEquals("https://host:3080/pair", request.url)
+        assertNull(request.queryString)
+        assertNull(request.fragment)
+        assertNull(request.data)
+        assertNull(request.cookies)
+        assertNull(request.headers)
+        assertNull(request.envs)
+        assertNull(request.others)
+    }
+
+    @Test
+    fun scrubsTheThreadStackAnAnrEventCarries() {
+        // An ANR is a thread dump: its frames hang off `threads`, not off an
+        // exception, and each quotes the absolute path it was loaded from. The
+        // Windows client scrubs both lists (`ScrubExceptionPaths`).
+        val exceptionFrame = SentryStackFrame().apply {
+            filename = "/data/data/io.github.sayach.dshmobile/files/exception.kt"
+            absPath = "/data/data/io.github.sayach.dshmobile/files/exception.kt"
+        }
+        val threadFrame = SentryStackFrame().apply {
+            filename = "/data/user/0/io.github.sayach.dshmobile/files/thread.kt"
+            absPath = "/data/user/0/io.github.sayach.dshmobile/files/thread.kt"
+        }
+        val exception = SentryException().apply {
+            value = "failed opening /data/data/io.github.sayach.dshmobile/files/exception.kt"
+            stacktrace = SentryStackTrace(listOf(exceptionFrame))
+        }
+        val thread = SentryThread().apply {
+            stacktrace = SentryStackTrace(listOf(threadFrame))
+        }
+        val event = SentryEvent().apply {
+            exceptions = listOf(exception)
+            threads = listOf(thread)
+        }
+
+        CrashReporting.scrubEvent(event)
+
+        assertEquals("exception.kt", exceptionFrame.filename)
+        assertEquals("exception.kt", exceptionFrame.absPath)
+        assertEquals("thread.kt", threadFrame.filename)
+        assertEquals("thread.kt", threadFrame.absPath)
+        assertEquals("failed opening exception.kt", exception.value)
+    }
+
+    @Test
+    fun clearsTheServerNameEvenWhenTheScopeSetOne() {
+        // `isAttachServerName = false` only stops the SDK from filling the
+        // field; a value set on the scope still arrives, so the event scrub
+        // has to clear it.
+        val event = SentryEvent().apply { serverName = "pixel-7" }
+
+        assertNull(CrashReporting.scrubEvent(event).serverName)
+    }
+
+    @Test
+    fun dropsEveryPerformanceTransactionInsteadOfTrustingTheSampleRate() {
+        // The guard behind `tracesSampleRate = 0.0`: a transaction is named
+        // after the request it measured, so even its name carries the pairing
+        // token. Nothing of it may leave, whatever the rate is set to.
+        val transaction = SentryTransaction(
+            "GET https://host:3080/pair?token=secret",
+            0.0,
+            1.0,
+            emptyList(),
+            emptyMap(),
+            TransactionInfo("url"),
+        )
+
+        assertNull(CrashReporting.scrubTransaction(transaction))
     }
 }
