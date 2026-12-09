@@ -79,6 +79,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The Sentry release step below associates commits with `release
+          # set-commits --local`, which reads this checkout's git history. The
+          # default depth is 1, and a shallow clone makes that command warn and
+          # fall back to the single available commit (exit 0, so it would look
+          # like it worked while recording almost no history).
+          fetch-depth: 0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24.x
@@ -146,6 +153,161 @@ jobs:
           fi
           test "$publication" = "unpublished"
           npm publish "$package" --provenance --access public
+
+      - name: Record the Sentry release and deploy
+        # Diagnostic metadata, not part of shipping: the npm package is already
+        # published above. A missing token or a failing Sentry call must not
+        # fail the run or the release, so every failure below warns and exits 0.
+        # @latest matches the existing Windows symbol upload; because nothing
+        # here can block the release, a future CLI major that renames a command
+        # only costs diagnostic detail, never a published package.
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+        run: |
+          if [ -z "${SENTRY_AUTH_TOKEN:-}" ]; then
+            echo "::warning::SENTRY_AUTH_TOKEN is unset; no Sentry release or deploy was recorded for $GITHUB_REF_NAME"
+            exit 0
+          fi
+          version="${GITHUB_REF_NAME#v}"
+          release="dsh-mobile@$version"
+          target="dsh-mobile/$release"
+          # `release create` has no local existence check, so a rerun on an
+          # existing release would go straight to the server. Probe first with
+          # a read-only `release view`; only create when it looks absent.
+          #
+          # UNVERIFIED: that `release view` exits non-zero for a missing release
+          # is an expectation from the CLI's source and HTTP semantics, not a
+          # measured result. Without SENTRY_AUTH_TOKEN every call fails at
+          # authentication first, so the missing-release exit code cannot be
+          # observed here. The branch is safe either way: a wrong "absent" only
+          # causes a redundant `release create`, whose failure is warned.
+          if view_json="$(npx --yes @sentry/cli@latest release view "$target" --json 2>/dev/null)"; then
+            # Existing release: a rerun, or the SDK created it on first event.
+            # `release finalize` is a PUT that sets dateReleased, safe to
+            # repeat, but only call it while the date is still unset so a rerun
+            # cannot move the recorded release date.
+            if printf '%s' "$view_json" | grep -Eq '"dateReleased"[[:space:]]*:[[:space:]]*null'; then
+              npx --yes @sentry/cli@latest release finalize "$target" \
+                || echo "::warning::Sentry release finalize failed; the release already exists, continuing"
+            fi
+          else
+            npx --yes @sentry/cli@latest release create "$target" \
+              --project dsh-mobile-plugin --finalize \
+              || { echo "::warning::Sentry release create failed; $GITHUB_REF_NAME is published and unaffected"; exit 0; }
+          fi
+          # Associate the commits in this checkout with the release. Without it
+          # the release's lastCommit stays null, and suspect commits and
+          # regression detection have nothing to compare against.
+          #
+          # --local reads this checkout's git history, which is why the checkout
+          # above asks for fetch-depth: 0: on a shallow clone the command warns
+          # and silently falls back to the one available commit (exit 0), which
+          # looks like success but records almost no history. --auto would need
+          # a repository integration matched against the origin remote, which is
+          # an extra account-side dependency for no benefit here.
+          #
+          # Safe to repeat: the call is a PUT that replaces the release's commit
+          # set, so a rerun sends the same body and cannot duplicate commits.
+          #
+          # --initial-depth: v4 reads only the last 20 commits by default, which
+          # would silently truncate a release that spans more than that (this
+          # repository's v0.9.13..v0.9.14 range alone is 41). Raising it keeps
+          # the recorded range honest; a range longer than this still yields a
+          # usable lastCommit, just a short commit list.
+          npx --yes @sentry/cli@latest release set-commits "$target" --local --initial-depth 200 \
+            || echo "::warning::Sentry set-commits failed; the release exists but records no commits"
+          # `release deploy` appends a new deploy on every call, so read the
+          # recorded deploys first and skip when this environment already has
+          # one; otherwise a rerun would stack duplicate deploy records.
+          if npx --yes @sentry/cli@latest release deploys "$target" --json 2>/dev/null \
+              | grep -Eq '"environment"[[:space:]]*:[[:space:]]*"plugin"'; then
+            echo "Sentry deploy for environment 'plugin' already recorded."
+          else
+            npx --yes @sentry/cli@latest release deploy "$target" plugin \
+              || echo "::warning::Sentry deploy recording failed; $GITHUB_REF_NAME is published and unaffected"
+          fi
+
+      - name: Upload the plugin source maps
+        # The plugin reports its own frames as package-root-relative paths, so a
+        # crash in this package arrives as `lib/index.mjs` with no readable
+        # source. The maps that can turn that back into `src/*.ts` line numbers
+        # are in the npm tarball and nowhere else, and the tarball carries no
+        # `src/` directory, so the map's embedded `sourcesContent` is the only
+        # copy of the original source that travels with the release.
+        #
+        # Position: after `npm publish`, deliberately. This is diagnostics, and
+        # a diagnostics failure must never leave a version half-published or
+        # block a package that is already on the registry.
+        #
+        # This step has never actually uploaded anything: the repository has no
+        # SENTRY_AUTH_TOKEN secret, so the branch below warns and exits 0 on
+        # every run. That is not "no maps this time" but "this path has never
+        # run"; making it real needs a maintainer to add SENTRY_AUTH_TOKEN in the
+        # repository settings (an org token with project:releases).
+        # Adding the token is necessary but this step has then still never been
+        # exercised end to end. What was checked locally: the artifact names the
+        # CLI computes (against a fake API on localhost) and that the command
+        # parses and runs with `--no-rewrite`. That a real Sentry instance then
+        # matches these URL-named artifacts to plugin frames without a debug ID
+        # is the one remaining assumption; if symbolication stays unresolved,
+        # the missing piece is build-time debug ID injection in tsdown.config.ts,
+        # which is outside this change.
+        #
+        # The artifact names are derived from the directory passed on the command
+        # line: v4 uses `<url-prefix><path relative to that directory>`, and the
+        # default prefix is `~/`. So the upload must run against the unpacked
+        # `package/` directory, which registers `package/lib/index.mjs` as
+        # `~/lib/index.mjs` and matches the reported frame. Passing the tarball's
+        # parent directory instead would register `~/package/lib/index.mjs` and
+        # never match, which is why the extraction below is explicit.
+        #
+        # --no-rewrite uploads the maps exactly as published. Without it the CLI
+        # injects a debug ID into the local .mjs and .map files it was pointed
+        # at; that would upload a bundle different from the published one and
+        # could not help, because the code that actually runs is the published
+        # bundle and it carries no injected debug ID. URL-based matching is what
+        # makes this work, and it needs no build-time change.
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+        run: |
+          if [ -z "${SENTRY_AUTH_TOKEN:-}" ]; then
+            echo "::warning::SENTRY_AUTH_TOKEN is unset; plugin source maps were not uploaded, so plugin stacks will show lib/*.mjs instead of src/*.ts"
+            exit 0
+          fi
+          # Everything below is diagnostic and runs after the package is already
+          # on the registry, so no local failure here may fail the step: the job
+          # is `needs:`-ed by `github-release`, and failing it would skip the
+          # GitHub release for a version npm has published.
+          package="$(find "$GITHUB_WORKSPACE/release-assets" -maxdepth 1 -type f -name 'dsh-mobile-*.tgz' -print -quit 2>/dev/null || true)"
+          if [ -z "$package" ]; then
+            echo "::warning::no plugin tarball found in release-assets; plugin source maps were not uploaded"
+            exit 0
+          fi
+          version="${GITHUB_REF_NAME#v}"
+          # Unpack into a scratch directory so the tarball itself stays intact
+          # for the GitHub release assets, and so the upload sees exactly the
+          # published files.
+          staging="$(mktemp -d)"
+          if ! tar -xzf "$package" -C "$staging" 2>/dev/null; then
+            echo "::warning::could not unpack $package; plugin source maps were not uploaded"
+            exit 0
+          fi
+          if [ ! -d "$staging/package/lib" ]; then
+            echo "::warning::the tarball has no lib/ directory; plugin source maps were not uploaded"
+            rm -rf "$staging"
+            exit 0
+          fi
+          # --org/--project are passed explicitly: a GitHub runner has no
+          # SENTRY_DSN, SENTRY_ORG or SENTRY_PROJECT for v4 to auto-detect from.
+          # --release takes the bare version; the org comes from --org.
+          npx --yes @sentry/cli@latest sourcemap upload \
+            --org dsh-mobile \
+            --project dsh-mobile-plugin \
+            --release "dsh-mobile@$version" \
+            --no-rewrite \
+            "$staging/package" \
+            || echo "::warning::Sentry plugin source map upload failed; dsh-mobile@$version is published and unaffected"
+          rm -rf "$staging"
 
   github-release:
     name: GitHub release

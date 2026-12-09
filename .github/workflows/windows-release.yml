@@ -15,6 +15,14 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The Sentry release below associates commits with `release
+          # set-commits --local`, which reads this checkout's git history. The
+          # default depth is 1, and a shallow clone makes that command warn and
+          # fall back to the single available commit (exit 0, so it would look
+          # like it worked while recording almost no history). Full history is
+          # what makes suspect commits and regression detection usable.
+          fetch-depth: 0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24.x
@@ -54,16 +62,126 @@ jobs:
           Copy-Item apps/windows/README.en.md "$target/README.en.md"
           Copy-Item apps/windows/ARCHITECTURE.md "$target/ARCHITECTURE.md"
           Copy-Item apps/windows/ARCHITECTURE.en.md "$target/ARCHITECTURE.en.md"
+      - name: Record the Sentry release and deploy
+        # Diagnostic metadata, not part of shipping: the client is built and
+        # packaged by surrounding steps. A missing token or a failing Sentry
+        # call must never block the release, so every failure below warns and
+        # exits 0, matching the debug-symbol upload step that follows.
+        # @latest matches that step's existing choice; because nothing here can
+        # block the release, a future CLI major that renames a command only
+        # costs diagnostic detail, never a published client.
+        shell: pwsh
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+        run: |
+          # See the note in "Upload the debug symbols": pin native-command error
+          # behaviour so a non-zero exit is inspected rather than thrown, and a
+          # failed Sentry call cannot fail the job.
+          $PSNativeCommandUseErrorActionPreference = $false
+          if ([string]::IsNullOrWhiteSpace($env:SENTRY_AUTH_TOKEN)) {
+            Write-Warning "SENTRY_AUTH_TOKEN is unset; no Sentry release or deploy was recorded for ${{ github.ref_name }}"
+            exit 0
+          }
+          $version = "${{ github.ref_name }}".Substring("windows-v".Length)
+          $release = "dsh-mobile-windows@$version"
+          $target = "dsh-mobile/$release"
+          # `release create` has no local existence check, so a rerun would go
+          # straight to the server with an existing release. Probe first with a
+          # read-only `release view`, and only create when it looks absent.
+          #
+          # UNVERIFIED: that `release view` exits non-zero for a missing release
+          # is an expectation from the CLI's source and HTTP semantics, not a
+          # measured result. Without SENTRY_AUTH_TOKEN every call fails at
+          # authentication first, so the missing-release exit code cannot be
+          # observed here. The branch is safe either way: if the probe wrongly
+          # reports "absent", the worst case is a redundant `release create`,
+          # whose failure is warned and does not fail the job.
+          $view = (npx --yes @sentry/cli@latest release view $target --json 2>$null) -join "`n"
+          if ($LASTEXITCODE -eq 0) {
+            # Existing release: a rerun, or the SDK created it on first event.
+            # `release finalize` is a PUT that sets dateReleased, safe to
+            # repeat, but only call it while the date is still unset so a rerun
+            # cannot move the recorded release date.
+            if ($view -match '"dateReleased"\s*:\s*null') {
+              npx --yes @sentry/cli@latest release finalize $target
+              if ($LASTEXITCODE -ne 0) { Write-Warning "Sentry release finalize failed; the release already exists, continuing" }
+            }
+          } else {
+            npx --yes @sentry/cli@latest release create $target --project dsh-mobile-plugin --finalize
+            if ($LASTEXITCODE -ne 0) {
+              Write-Warning "Sentry release create failed; the client is built and unaffected"
+              exit 0
+            }
+          }
+          # Associate the commits in this checkout with the release. Without it
+          # the release's lastCommit stays null, and suspect commits and
+          # regression detection have nothing to compare against.
+          #
+          # --local reads this checkout's git history, which is why the checkout
+          # above asks for fetch-depth: 0: on a shallow clone the command warns
+          # and silently falls back to the one available commit (exit 0), which
+          # looks like success but records almost no history. --auto would need
+          # a repository integration matched against the origin remote, which is
+          # an extra account-side dependency for no benefit here.
+          #
+          # Safe to repeat: the call is a PUT that replaces the release's commit
+          # set, so a rerun sends the same body and cannot duplicate commits.
+          #
+          # --initial-depth: v4 reads only the last 20 commits by default, which
+          # would silently truncate a release that spans more than that. Raising
+          # it keeps the recorded range honest; a range longer than this still
+          # yields a usable lastCommit, just a short commit list.
+          npx --yes @sentry/cli@latest release set-commits $target --local --initial-depth 200
+          if ($LASTEXITCODE -ne 0) { Write-Warning "Sentry set-commits failed; the release exists but records no commits" }
+          # `release deploy` appends a new deploy on every call, so read the
+          # recorded deploys first and skip when this environment already has
+          # one; otherwise a rerun would stack duplicate deploy records.
+          $deploys = (npx --yes @sentry/cli@latest release deploys $target --json 2>$null) -join "`n"
+          if ($deploys -match '"environment"\s*:\s*"windows"') {
+            Write-Output "Sentry deploy for environment 'windows' already recorded."
+          } else {
+            npx --yes @sentry/cli@latest release deploy $target windows
+            if ($LASTEXITCODE -ne 0) { Write-Warning "Sentry deploy recording failed; the client is built and unaffected" }
+          }
+          # This step exists to annotate a release, never to gate it. GitHub runs
+          # a pwsh step with the exit code of its last native command, so force a
+          # success exit after the warnings above; otherwise a failed Sentry call
+          # would still fail the job and block an already-built client.
+          exit 0
       - name: Upload the debug symbols
         # A published stack carries a method name but no file and no line,
         # because the symbols are not in the package. The PDB is only on this
         # runner, so without the upload that information is lost for good. The
         # executable and its PDB go up in one call: the debug identifier is
         # derived from the pair, and two separate calls would diverge.
+        #
+        # This step has never actually uploaded anything: the repository has no
+        # SENTRY_AUTH_TOKEN secret, so the branch below warns and exits 0 on
+        # every run. That is not "no symbols this time" but "this path has
+        # never run"; making it real needs a maintainer to add SENTRY_AUTH_TOKEN
+        # in the repository settings (an org token with project:releases).
+        # Adding the token is necessary but this step has then still never been
+        # exercised end to end: only the argument handling and the v4 command
+        # shape were checked locally (against `--no-upload` and a fake argv
+        # printer), never a real upload.
+        #
+        # @sentry/cli v4 (current: 4.7.0) removed `--release` from
+        # `debug-files upload`: it now fails with "No flag registered for
+        # --release" and exit 1. Debug files are matched by debug ID, not by
+        # release, so dropping the flag loses nothing. --org/--project are still
+        # accepted, and are passed explicitly because a GitHub runner has no
+        # SENTRY_DSN/SENTRY_ORG/SENTRY_PROJECT to auto-detect from.
         shell: pwsh
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
         run: |
+          # GitHub runs a pwsh step with $ErrorActionPreference = 'stop'. That
+          # alone does not make a native command's non-zero exit terminating, but
+          # PowerShell 7.3+ has $PSNativeCommandUseErrorActionPreference, and if a
+          # runner ever sets it, `npx` failing would throw before the exit-code
+          # check below and fail this step. Pin it so the handling is
+          # deterministic instead of dependent on a runner default.
+          $PSNativeCommandUseErrorActionPreference = $false
           if ([string]::IsNullOrWhiteSpace($env:SENTRY_AUTH_TOKEN)) {
             # A missing token costs a line number, not correctness: the release
             # itself is fine. Failing here would block the client from shipping
@@ -71,22 +189,38 @@ jobs:
             Write-Warning "SENTRY_AUTH_TOKEN is unset; symbols were not uploaded, so release stacks will carry no file or line"
             exit 0
           }
-          $version = "${{ github.ref_name }}".Substring("windows-v".Length)
           $publish = "apps/windows/DshMobile.Win/bin/Release/net8.0-windows/win-x64"
           $files = @(
             (Get-ChildItem $publish -Filter "DshMobile.Win.exe" -ErrorAction SilentlyContinue),
             (Get-ChildItem $publish -Filter "DshMobile.Win.pdb" -ErrorAction SilentlyContinue)
           ) | Where-Object { $_ }
           if ($files.Count -eq 0) {
-            Write-Error "No client executable or symbols found in $publish"
-            exit 1
+            # A successful build that produced neither binary is a build
+            # regression, but it is not this step's to report: everything below
+            # ships bytes that are already built and packaged, and "Verify the
+            # package before publishing it" is where a broken package belongs.
+            # Failing here would block a client over a missing diagnostic, which
+            # is exactly what this step promised not to do; a warning still
+            # shows up as an annotation.
+            Write-Warning "No client executable or symbols found in $publish; symbols were not uploaded, so release stacks will carry no file or line"
+            exit 0
           }
-          $paths = ($files | ForEach-Object { $_.FullName }) -join " "
+          # Pass the paths as one array element per path. Joining them into a
+          # single string first makes PowerShell hand the native command ONE
+          # argument containing both paths, which sentry-cli reports as a path
+          # that does not exist (measured: exit 21), so nothing is ever uploaded.
+          $paths = @($files | ForEach-Object { $_.FullName })
           npx --yes @sentry/cli@latest debug-files upload `
             --org dsh-mobile `
             --project dsh-mobile-plugin `
-            --release "dsh-mobile-windows@$version" `
-            $paths
+            @paths
+          # Diagnostics must never gate the release. Report a failed upload as a
+          # warning and keep the job green, like the token branch above; GitHub
+          # runs a pwsh step with the exit code of its last native command.
+          if ($LASTEXITCODE -ne 0) {
+            Write-Warning "Sentry symbol upload failed; the client is built and unaffected"
+          }
+          exit 0
       - name: Verify the package before publishing it
         shell: pwsh
         run: |
