@@ -497,7 +497,7 @@ flowchart LR
 - 移动网关开启时才监听局域网；关闭后 DeepSeek Harness 仍正常在电脑本机运行。
 - 本插件使用 Sentry 收集匿名崩溃与错误信息。上报的是错误堆栈及少量诊断字段（版本、平台、错误类型），发送到 Sentry 的境外服务器。因为没有用户标识，Sentry 上每条 issue 的「受影响用户数」恒为 0——那是「未测量」而不是「无人受影响」，判断优先级请看事件条数与版本。插件不主动采集会话内容、凭据或配对令牌；但错误消息本身除了按上述规则缩减路径与 URL 外不改写，若上游错误信息里含有会话标识或局域网地址，它会随该消息一起上报。
   - 插件端：不使用 Sentry 客户端库，直接组装事件并用 `fetch` 发送，因此上报的字段只有 `src/sentry.ts` 里写的那几个——不采集请求、面包屑、span、设备上下文或任何自动埋点，也不采集性能数据。机器名不上报，不采集局部变量；堆栈里本插件自己的文件只保留包内相对路径（如 `lib/index.mjs`，用来把崩溃对应到发布的源码），其余位置按既有的路径规则缩减（规则只覆盖 home、盘符与 UNC 等会带出账户名的根，其他路径原样保留）。每条上报还带一个 `origin` 标记：故障落在本插件（`plugin`，含装在插件目录内的依赖）、插件目录之外的代码（`host`），还是无法归属（`unknown`，例如只有 Node 内部帧、或栈里没有任何一帧指明模块位置；例外是没有堆栈的本插件 logger 记录，记为 `plugin`）。
-  - Android 与 Windows 客户端（随各自的下一版本提供，当前 App 为 0.8.8、客户端为 0.1.5-alpha）关闭了截屏、视图层级、交互记录、请求体与性能采样，发送前清除身份标识（含持久安装 ID）、设备信息、主机名与本机路径。
+  - Android 与 Windows 客户端（当前 App 为 0.8.8、客户端为 0.1.5-alpha）关闭了截屏、视图层级、交互记录、请求体与性能采样，发送前清除身份标识（含持久安装 ID）、设备信息、主机名与本机路径。
   - 没有任何客户端上报 `user.ip_address` 字段、用户身份或设备、地理位置数据。局域网地址仍可能作为 URL 的 host 出现在保留下来的端点里——这与上一条说的「错误消息按原样记录」是同一回事。Sentry 服务端会从承载上报的请求地址推导粗略位置——国家，有时到城市——即使项目设置为不存储 IP 地址也会发生；它以 `user.geo` 显示在 issue 页面，不是本仓库任何客户端发送的字段。去掉它只需要一样东西：在 Sentry 项目里配置 Advanced Data Scrubbing 规则（`[Remove] [Anything] from [$user.geo.**]`）。Project Settings → Security & Privacy 里的 “Prevent Storing of IP Addresses” 管的是 `ip_address` 字段本身是否被存储，它并不移除由该地址推导出的地理信息，所以两项互不替代、也不互相需要。该规则无法从本仓库强制，只能在该项目本身维护。
   - 测试运行从不上报。可用 `DSH_MOBILE_SENTRY_DSN=`（空值，设在 DSH 宿主进程环境里）关闭插件端上报；Android 端可用 `CrashReporting.setEnabled(context, false)`（设置页暂无入口），Windows 端可在 `data/settings.json` 中设置 `"CrashReportingEnabled": false`，也可用环境变量 `DSH_MOBILE_SENTRY_DISABLE=1` 临时关闭。客户端侧的开关在下次启动生效。
 

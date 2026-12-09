@@ -1,8 +1,11 @@
 package io.github.sayach.dshmobile
 
 import io.sentry.SentryEvent
+import io.sentry.SpanContext
 import io.sentry.protocol.DebugImage
 import io.sentry.protocol.DebugMeta
+import io.sentry.protocol.Mechanism
+import io.sentry.protocol.Message
 import io.sentry.protocol.OperatingSystem
 import io.sentry.protocol.Request
 import io.sentry.protocol.SentryException
@@ -435,6 +438,145 @@ class CrashReportingRedactionTest {
         val event = SentryEvent().apply { serverName = "pixel-7" }
 
         assertNull(CrashReporting.scrubEvent(event).serverName)
+    }
+
+    @Test
+    fun scrubsEveryFreeTextSlotThatUsedToReachTheWireVerbatim() {
+        // The slots `scrubEvent` used to leave alone, each proven to reach the
+        // wire verbatim by serialising an event with the real SDK jar
+        // (`sentry-8.67.0` + `JsonSerializer`): the message that quotes the
+        // failure, the transaction that names the request, the request verb
+        // line, the thread and frame texts, the mechanism and trace bags, and
+        // the extras. The SDK never fills these with a gateway URL on its own,
+        // so this is defence in depth rather than a fix for a default leak —
+        // but an unscrubbed slot is where the next integration would put one.
+        // (`java.lang` identity needs no new test: it is already pinned by
+        // `leavesANonPathNameAloneInEveryFrameField`.)
+        val tokenUrl = "https://host:3080/pair?token=dsh2.secret"
+        val installPath = "/data/data/io.github.sayach.dshmobile/files/devices.json"
+        val event = SentryEvent().apply {
+            message = Message().apply {
+                formatted = "pairing failed for $tokenUrl"
+                message = "pairing failed for %s"
+                params = listOf(tokenUrl, "plain")
+            }
+            transaction = "GET $tokenUrl"
+            request = Request().apply {
+                method = "GET $tokenUrl"
+                apiTarget = tokenUrl
+            }
+            contexts.setOperatingSystem(OperatingSystem().apply {
+                name = "Android"
+                rawDescription = "Android 15 ($tokenUrl)"
+            })
+            // Explicit `setTrace`: the `trace = …` property form does not
+            // resolve against this SDK line even though the setter exists.
+            contexts.setTrace(SpanContext("http.client").apply {
+                description = "GET $tokenUrl"
+                setData("url", tokenUrl)
+                setData("retries", 3)
+            })
+            setExtra("endpoint", tokenUrl)
+            setExtra("attempts", 3)
+            exceptions = listOf(SentryException().apply {
+                value = "boom"
+                mechanism = Mechanism().apply {
+                    type = "generic"
+                    data = mapOf("url" to tokenUrl, "code" to 7)
+                }
+            })
+            threads = listOf(SentryThread().apply {
+                name = "worker $installPath"
+                stacktrace = SentryStackTrace(listOf(SentryStackFrame().apply {
+                    function = "open $installPath"
+                    rawFunction = "open $installPath"
+                    symbol = tokenUrl
+                    contextLine = "fetch $tokenUrl failed"
+                    vars = mapOf("path" to installPath, "fd" to 9)
+                }))
+            })
+        }
+
+        CrashReporting.scrubEvent(event)
+
+        // The token and the per-installation path survive nowhere…
+        val texts = listOfNotNull(
+            event.message?.formatted,
+            event.message?.message,
+            event.message?.params?.joinToString(" "),
+            event.transaction,
+            event.request?.method,
+            event.request?.apiTarget,
+            event.contexts.trace?.description,
+            event.contexts.trace?.data?.get("url") as? String,
+            event.getExtra("endpoint") as? String,
+            event.threads?.firstOrNull()?.name,
+            event.threads?.firstOrNull()?.stacktrace?.frames?.firstOrNull()?.function,
+            event.threads?.firstOrNull()?.stacktrace?.frames?.firstOrNull()?.rawFunction,
+            event.threads?.firstOrNull()?.stacktrace?.frames?.firstOrNull()?.symbol,
+            event.threads?.firstOrNull()?.stacktrace?.frames?.firstOrNull()?.contextLine,
+            event.threads?.firstOrNull()?.stacktrace?.frames?.firstOrNull()?.vars?.get("path") as? String,
+            event.exceptions?.firstOrNull()?.mechanism?.data?.get("url") as? String,
+        )
+        for (text in texts) {
+            assertFalse(text, text.contains("dsh2.secret"))
+            assertFalse(text, text.contains("token="))
+            assertFalse(text, text.contains("sayach"))
+        }
+        // …while the shape around them is preserved.
+        assertEquals("pairing failed for https://host:3080/pair", event.message?.formatted)
+        assertEquals("pairing failed for %s", event.message?.message)
+        assertEquals(listOf("https://host:3080/pair", "plain"), event.message?.params)
+        assertEquals("GET https://host:3080/pair", event.transaction)
+        // The verb survives: only the URL-looking token is cut.
+        assertEquals("GET https://host:3080/pair", event.request?.method)
+        assertEquals("https://host:3080/pair", event.request?.apiTarget)
+        assertNull(event.contexts.operatingSystem?.rawDescription)
+        assertEquals("Android", event.contexts.operatingSystem?.name)
+        assertEquals("GET https://host:3080/pair", event.contexts.trace?.description)
+        assertEquals("https://host:3080/pair", event.contexts.trace?.data?.get("url"))
+        assertEquals("https://host:3080/pair", event.getExtra("endpoint"))
+        assertEquals("worker devices.json", event.threads?.firstOrNull()?.name)
+        val frame = event.threads?.firstOrNull()?.stacktrace?.frames?.firstOrNull()!!
+        assertEquals("open devices.json", frame.function)
+        assertEquals("open devices.json", frame.rawFunction)
+        assertEquals("https://host:3080/pair", frame.symbol)
+        assertEquals("fetch https://host:3080/pair failed", frame.contextLine)
+        assertEquals("devices.json", frame.vars?.get("path"))
+        // Non-String structures travel as they are.
+        assertEquals(3, event.contexts.trace?.data?.get("retries"))
+        assertEquals(3, event.getExtra("attempts"))
+        assertEquals(7, event.exceptions?.firstOrNull()?.mechanism?.data?.get("code"))
+        assertEquals(9, frame.vars?.get("fd"))
+    }
+
+    @Test
+    fun scrubEventToleratesAnEventWithNothingSet() {
+        // Every new slot is nullable, and a crash may carry none of them; the
+        // scrub must not throw on what is absent.
+        CrashReporting.scrubEvent(SentryEvent())
+        val event = SentryEvent().apply {
+            exceptions = listOf(SentryException())
+            threads = listOf(SentryThread())
+        }
+        CrashReporting.scrubEvent(event)
+    }
+
+    @Test
+    fun leavesSystemPathsWithoutAnAccountNameAlone() {
+        // `/system`, `/apex`, `/vendor` and `/product` name the OS image, not
+        // a person: they carry no account name and no per-installation id, so
+        // they are sent as they are. This test locks that in — if a future
+        // rule starts reducing them, it does so deliberately rather than by
+        // accident.
+        for (path in listOf(
+            "/system/fonts/NotoSans.ttf",
+            "/apex/com.android.runtime/lib64/libc.so",
+            "/vendor/lib64/hw/camera.qcom.so",
+            "/product/overlay/NavigationBar/Overlay.apk",
+        )) {
+            assertEquals(path, CrashReporting.redactLocalPaths(path))
+        }
     }
 
     @Test

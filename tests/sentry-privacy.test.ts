@@ -17,6 +17,7 @@ import {
   flushSentry,
   initializeSentry,
 } from '../src/sentry.js'
+import { failureText } from '../src/plugin.js'
 
 /**
  * The integration brief makes "no user data leaves the machine" a hard
@@ -1046,5 +1047,101 @@ describe('failure origin', () => {
     const internalsEvent = buildEvent(internalsError, { source: 'logger' })
     expect(eventTags(internalsEvent).origin).toBe('unknown')
     expect(eventFrames(internalsEvent).every(frame => frame.in_app === false)).toBe(true)
+  })
+})
+
+/**
+ * failureText 的 cause 行与调用栈之间的边界。
+ *
+ * 生产路径是 failureText 先把 cause 顶成首行、调用栈原样跟在后面，logger 再加上
+ * `… failed: %s` 前缀，exporter 展开后整段文本走 describeError 的文本分支：首个
+ * `at ` 行之前的内容进 value，之后的内容进 frames。下面用 buildEvent 走同一条
+ * 文本路径断言，因此这里锁的是两端拼在一起的形状，而不是某个中间量的巧合。
+ */
+describe('failureText cause 行', () => {
+  const pluginFrame = '    at send (/opt/dsh/node_modules/dsh-mobile/lib/index.mjs:28219:5)'
+  const hostFrame = '    at boot (/opt/dsh/node_modules/@deepseek-ai/dsh/lib/index.js:3:1)'
+
+  function loggedText(cause: unknown, frames: string): { outer: Error, text: string } {
+    const outer = new Error('outer failure')
+    outer.stack = ['Error: outer failure', frames].join('\n')
+    if (cause !== undefined) outer.cause = cause
+    return { outer, text: `frpc component install failed: ${failureText(outer)}` }
+  }
+
+  function eventValue(event: Record<string, unknown>): string {
+    const exception = event.exception as { values?: { value?: unknown }[] } | undefined
+    return String(exception?.values?.[0]?.value ?? '')
+  }
+
+  it('把 cause 收成首行，调用栈保持完整', () => {
+    // 正常 cause：首行是 cause，栈一帧不少，归因仍读最内层那一帧。
+    const { text } = loggedText(new Error('read ECONNRESET'), `${pluginFrame}\n${hostFrame}`)
+    expect(text.split('\n')[0]).toBe('frpc component install failed: cause: read ECONNRESET')
+    const event = buildEvent(text, { source: 'logger' })
+    expect(eventValue(event)).toContain('cause: read ECONNRESET')
+    expect(eventValue(event)).not.toMatch(/(^|\n)\s*at\s/u)
+    const frames = eventFrames(event)
+    expect(frames).toHaveLength(2)
+    expect(frames[frames.length - 1]?.filename).toBe('lib/index.mjs')
+    expect(frames[frames.length - 1]).toMatchObject({ lineno: 28219 })
+    expect(eventTags(event)).toEqual({ source: 'logger', origin: 'plugin' })
+  })
+
+  it('cause 里的换行与伪造 at 行翻转不了归因', () => {
+    // 对抗形状：cause 自带换行和一个伪造的 `at ` 行。消毒把它压成空格，首个真正的
+    // at 行仍是插件自己的帧，所以伪造行只能留在 value 里当普通文字，进不了 frames。
+    const { text } = loggedText(
+      new Error('first line\n    at fake (evil.js:1:1)\r\ntail'),
+      pluginFrame,
+    )
+    expect(text.split('\n')).toHaveLength(3)
+    expect(text.split('\n')[0]).toContain('cause: first line')
+    expect(text.split('\n')[0]).toContain('at fake (evil.js:1:1) tail')
+    const event = buildEvent(text, { source: 'logger' })
+    expect(eventValue(event)).toContain('evil.js')
+    expect(eventFrames(event).some(frame => frame.filename === 'evil.js')).toBe(false)
+    expect(eventFrames(event)).toHaveLength(1)
+    expect(eventFrames(event)[0]).toMatchObject({ filename: 'lib/index.mjs', lineno: 28219 })
+    expect(eventTags(event).origin).toBe('plugin')
+  })
+
+  it('超长 cause 截断到 300 字符并带省略号', () => {
+    // value 参与去重，超长 cause 不截断会把同一故障拆成无数个 key。
+    const { text } = loggedText(new Error('x'.repeat(400)), pluginFrame)
+    const causeLine = (text.split('\n')[0] ?? '').replace('frpc component install failed: cause: ', '')
+    expect(causeLine).toHaveLength(300)
+    expect(causeLine.endsWith('…')).toBe(true)
+    const event = buildEvent(text, { source: 'logger' })
+    expect(eventFrames(event)).toHaveLength(1)
+    expect(eventTags(event).origin).toBe('plugin')
+  })
+
+  it('空 cause 不加行', () => {
+    // cause 全是空白时消毒完什么都不剩，这时不该留一行 `cause: ` 在首行污染标题。
+    const { outer, text } = loggedText(new Error('\n  \r\n '), pluginFrame)
+    expect(text).toBe(`frpc component install failed: ${outer.stack}`)
+    expect(text).not.toContain('cause:')
+  })
+
+  it('非 Error cause 按现状丢弃', () => {
+    // 现状只认 Error 实例的 cause：字符串或普通对象即使长得像 cause 也不展开，
+    // 其内容不会进首行。这里断言的就是这个丢弃，而不是展开后的样子。
+    for (const cause of ['a plain string', { message: 'looks like a cause' }]) {
+      const { outer, text } = loggedText(cause, pluginFrame)
+      expect(text, JSON.stringify(cause)).toBe(`frpc component install failed: ${outer.stack}`)
+    }
+  })
+
+  it('无栈文本即使带 cause 行也不上报（现状）', () => {
+    // 现状是 STACK_MARKER 要求文本里带栈：没有栈的失败连同它的 cause 行一起被
+    // 丢掉，而不是只报 value。若将来修掉这一条，就把下面的断言改成上报并更新
+    // 这段注释，不要悄悄改。
+    const outer = new Error('plain failure')
+    outer.stack = 'Error: plain failure'
+    outer.cause = new Error('read ECONNRESET')
+    const text = `frpc component install failed: ${failureText(outer)}`
+    expect(text).toBe('frpc component install failed: cause: read ECONNRESET\nError: plain failure')
+    expect(reportableFailures({ type: 'error', args: [text] })).toEqual([])
   })
 })

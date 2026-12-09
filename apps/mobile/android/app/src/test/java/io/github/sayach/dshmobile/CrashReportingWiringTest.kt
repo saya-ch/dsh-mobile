@@ -181,6 +181,42 @@ class CrashReportingWiringTest {
         }
     }
 
+    @Test
+    fun theProguardUuidChainLinksTheBuildFileToTheManifest() {
+        // A release stack is obfuscated, and only the R8 mapping uploaded
+        // under this build's UUID makes it readable again. The UUID travels
+        // build file → manifest placeholder → SDK, and every link has to name
+        // the same placeholder, or the event carries an empty UUID while the
+        // mapping upload matches nothing.
+        //
+        // This is a link-existence test, not an end-to-end deobfuscation
+        // proof: it cannot show that the uploaded mapping was built from the
+        // same inputs, that the variant file named the right variant, or that
+        // a release stack resolves. Those are release-pipeline facts no JVM
+        // test can reach; what fails here is a rename on one side of the chain
+        // that would silently break the other.
+        val gradle = projectFileText(
+            "build.gradle.kts",
+            "app/build.gradle.kts",
+            "apps/mobile/android/app/build.gradle.kts",
+        )
+        val manifest = projectFileText(
+            "src/main/AndroidManifest.xml",
+            "app/src/main/AndroidManifest.xml",
+            "apps/mobile/android/app/src/main/AndroidManifest.xml",
+        )
+        // The placeholder the build fills and the manifest reads.
+        assertTrue(gradle.contains("manifestPlaceholders[\"sentryProguardUuid\"]"))
+        assertTrue(manifest.contains("android:value=\"\${sentryProguardUuid}\""))
+        // The meta-data name the SDK reads, as `CrashReporting.kt` documents.
+        assertTrue(manifest.contains("android:name=\"io.sentry.proguard-uuid\""))
+        assertTrue(sourceText("CrashReporting.kt").contains("io.sentry.proguard-uuid"))
+        // The UUID file is named after the variant being built, so the two
+        // packages of a release do not share one mapping.
+        assertTrue(gradle.contains("sentry-proguard-uuid-\${proguardUuidVariant.get()}.txt"))
+        assertTrue(gradle.contains("providers.gradleProperty(\"sentryProguardVariant\")"))
+    }
+
     /**
      * The body of the first function after [signature], braces included.
      *
@@ -209,9 +245,16 @@ class CrashReportingWiringTest {
 
     private fun sourceText(file: String): String {
         val relative = "src/main/java/io/github/sayach/dshmobile/$file"
-        val paths = listOf(relative, "app/$relative", "apps/mobile/android/app/$relative")
-        return generateSequence(File(requireNotNull(System.getProperty("user.dir")))) { it.parentFile }
-            .flatMap { base -> paths.asSequence().map { File(base, it) } }
-            .first { it.isFile }.readText()
+        return projectFileText(relative, "app/$relative", "apps/mobile/android/app/$relative")
     }
+
+    /**
+     * The same climb `sourceText` does, for files that do not live under
+     * `src/main/java/...`: the first candidate that exists wins, so the test
+     * runs wherever Gradle sets `user.dir` for the module.
+     */
+    private fun projectFileText(vararg candidates: String): String =
+        generateSequence(File(requireNotNull(System.getProperty("user.dir")))) { it.parentFile }
+            .flatMap { base -> candidates.asSequence().map { File(base, it) } }
+            .first { it.isFile }.readText()
 }

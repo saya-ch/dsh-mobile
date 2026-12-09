@@ -100,6 +100,19 @@ describe('third-party notices check for native dependency pins', () => {
     expect(result.checked.android).toBe(1)
   })
 
+  it('skips androidTestUtil like the other test-only configurations', () => {
+    // `androidTestUtil` drives the orchestrator's utility APK, not the
+    // published one. The old reader had no decision for it and reported it as
+    // undecided, failing the check over a dependency that never ships.
+    for (const configuration of ['androidTestUtil', 'androidtestutil']) {
+      const source = gradle(`${configuration}("a.b:c:1.0.0")`)
+      expect(checker.gradleDependencies(source), configuration).toEqual([])
+      expect(checker.unreadableGradleDeclarations(source), configuration).toEqual([])
+      const result = checker.auditNotices({ manifest, notices: notices('8.67.0', '7.1.0'), gradle: source, csproj: csproj() })
+      expect(result.problems, configuration).toEqual([])
+    }
+  })
+
   it('accepts a build-time version without crashing on the interpolation', () => {
     const source = gradle('implementation("org.rustls:rustls-platform-verifier:${shim.groupValues[1]}")')
     expect(checker.gradleDependencies(source)).toEqual([
@@ -510,6 +523,39 @@ describe('third-party notices check for native dependency pins', () => {
     const project = csproj('<!-- <PackageReference Include="Hidden" Version="1.0.0" /> -->', '<PackageReference Include="Sentry" Version="7.1.0" />')
     expect(checker.packageReferences(project)).toEqual([{ name: 'Sentry', version: '7.1.0', dynamic: false }])
   })
+
+  it('keeps a declaration hidden inside a nested block comment hidden', () => {
+    // Kotlin block comments nest: the `*/` after `inner` closes the inner
+    // comment, not the outer one. Stopping at the first `*/` promoted the
+    // commented-out declaration into a shipped dependency.
+    const nested = [
+      'dependencies {',
+      '    /* outer /* inner */',
+      '    implementation("a.b:c:1.0.0")',
+      '    */',
+      '}',
+    ].join('\r\n')
+    expect(checker.gradleDependencies(nested)).toEqual([])
+    expect(checker.unreadableGradleDeclarations(nested)).toEqual([])
+    const result = checker.auditNotices({ manifest, notices: notices('8.67.0', '7.1.0'), gradle: nested, csproj: csproj() })
+    expect(result.problems).toEqual([])
+  })
+
+  it('reports an unclosed block comment instead of passing over what it hides', () => {
+    // An unclosed comment hides the rest of the file. Passing with whatever
+    // was readable before it would silently drop every declaration after the
+    // opener, so the opener itself is reported and the check fails closed.
+    const source = [
+      'dependencies {',
+      '    implementation("io.sentry:sentry-android-core:8.67.0")',
+      '    /* this comment never closes',
+      '    implementation("a.b:c:1.0.0")',
+    ].join('\r\n')
+    expect(checker.gradleDependencies(source).map(dependency => dependency.coordinate)).toEqual(['io.sentry:sentry-android-core'])
+    expect(checker.unreadableGradleDeclarations(source)).toEqual([expect.stringContaining('never closes')])
+    const result = checker.auditNotices({ manifest, notices: notices('8.67.0', '7.1.0'), gradle: source, csproj: csproj() })
+    expect(result.problems).toEqual([expect.stringContaining('cannot statically read this Android dependency declaration')])
+  })
 })
 
 /**
@@ -681,6 +727,28 @@ describe('Gradle reader reports every coordinate it cannot compare', () => {
     // A dynamic version is not compared, so it is not demanded in the notices.
     expect(result.problems).toEqual([])
   })
+
+  it('treats an escaped `\\$` as a literal dollar, not as interpolation', () => {
+    // In Kotlin `"a.b:c:\$ver"` is a literal `$ver`, not a template: the lexer
+    // already reports it as non-template. The dynamic check must see that too,
+    // or the literal ships uncredited while the audit stays silent.
+    const [escaped] = checker.gradleDependencies(gradle('implementation("a.b:c:\\$ver")'))
+    expect(escaped).toMatchObject({ coordinate: 'a.b:c', dynamic: false })
+    // A `\\` is itself an escaped backslash, so the `$ver` after it still
+    // interpolates and stays dynamic.
+    const [interpolated] = checker.gradleDependencies(gradle('implementation("a.b:c:\\\\$ver")'))
+    expect(interpolated).toMatchObject({ coordinate: 'a.b:c', dynamic: true })
+  })
+
+  it('does not silently skip a literal `$` version the build ships', () => {
+    // End to end for the escaped-dollar gap: the old dynamic test saw the `$`
+    // and skipped the declaration, so the audit passed with no credit.
+    const source = gradle('implementation("a.b:c:\\$ver")')
+    expect(checker.gradleDependencies(source).map(dependency => dependency.coordinate)).toEqual(['a.b:c'])
+    const result = checker.auditNotices({ manifest, notices: notices('8.67.0', '7.1.0'), gradle: source, csproj: csproj() })
+    expect(result.problems).toEqual([expect.stringContaining('a.b:c')])
+    expect(result.checked.android).toBe(1)
+  })
 })
 
 describe('Gradle reader reads every argument and every call form', () => {
@@ -787,5 +855,16 @@ describe('Gradle reader handles the remaining declaration forms', () => {
     const source = 'dependencies {\n    constraints {\n        implementation("a.b:c:1.0.0")\n    }\n}'
     expect(checker.gradleDependencies(source)).toEqual([])
     expect(checker.unreadableGradleDeclarations(source)).toEqual([])
+  })
+
+  it('skips an add(...) declaration in a constraint like the direct form', () => {
+    // `constraints { add("implementation", ...) }` pins a version exactly like
+    // `constraints { implementation(...) }`. Counting the `add` form demanded a
+    // credit for a dependency that adds nothing to any classpath.
+    const source = 'dependencies {\n    constraints {\n        add("implementation", "a.b:c:1.0.0")\n    }\n}'
+    expect(checker.gradleDependencies(source)).toEqual([])
+    expect(checker.unreadableGradleDeclarations(source)).toEqual([])
+    const result = checker.auditNotices({ manifest, notices: notices('8.67.0', '7.1.0'), gradle: source, csproj: csproj() })
+    expect(result.problems).toEqual([])
   })
 })

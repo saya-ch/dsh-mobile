@@ -174,6 +174,27 @@ internal object CrashReporting {
         // Clearing the field is what "the server name is not sent" means, and it
         // is what the Windows client does (`CrashReporting.cs` `Scrub`).
         event.serverName = null
+        // `message.formatted` quotes the same IO failure the exception value
+        // does, and `params` carry its arguments, so a gateway URL quoted in
+        // either would travel with the pairing token intact. Both get the same
+        // path-and-URL rule the exception value uses — one rule for one kind
+        // of information. `redactLocalPaths` already passes every URL it finds
+        // through `redactUrl`, so a single call is the "paths + URLs"
+        // composition: a whole-string `redactUrl` here would replace plain
+        // text with `[redacted-url]` instead of scrubbing it.
+        event.message?.let { message ->
+            message.formatted?.let { message.formatted = redactLocalPaths(it) }
+            // The unformatted template names no URL today, but it is the same
+            // free-text slot on the same wire object, so it gets the same rule
+            // rather than becoming the one slot filled differently tomorrow.
+            message.message?.let { message.message = redactLocalPaths(it) }
+            message.params?.let { params -> message.params = params.map { redactLocalPaths(it) } }
+        }
+        // The transaction name is a route or an operation, but the SDK fills
+        // it from the request when it knows one — `GET https://host/pair?...`
+        // — so it gets the same rule. A plain route or operation name carries
+        // neither a path nor a URL and passes through unchanged.
+        event.transaction?.let { event.transaction = redactLocalPaths(it) }
         // The device block carries the same installation id, plus the model,
         // chipset, screen and locale. `remove` is used rather than an empty
         // `Device` so the payload has no `device` key at all instead of an
@@ -206,6 +227,14 @@ internal object CrashReporting {
             request.queryString = null
             request.fragment = null
             request.url?.let { request.url = redactUrl(it) }
+            // `method` is usually a bare verb, but a client may record
+            // `GET https://host/pair?token=…` here, and `apiTarget` names the
+            // endpoint the same way `url` does. Only the URL-looking tokens
+            // are cut: a whole-string `redactUrl` would replace a bare `GET`
+            // with `[redacted-url]`, and the verb is what says which call
+            // failed.
+            request.method?.let { request.method = scrubUrlTokens(it) }
+            request.apiTarget?.let { request.apiTarget = scrubUrlTokens(it) }
         }
         // An IO failure quotes the whole path, and that path carries the account
         // name of the device's owner. The plugin and the Windows client reduce
@@ -214,6 +243,19 @@ internal object CrashReporting {
         // credentials on the same pass.
         event.exceptions?.forEach { exception ->
             exception.value?.let { exception.value = redactLocalPaths(it) }
+            // `mechanism.data` is a free-form bag describing the failure —
+            // handler names, signal numbers, but also quoted paths or URLs.
+            // Only the String values are scrubbed, with the same path-and-URL
+            // rule; numbers, booleans and nested structures are not text and
+            // travel as they are. The map is replaced rather than mutated so
+            // an immutable map cannot throw.
+            exception.mechanism?.let { mechanism ->
+                mechanism.data?.let { data ->
+                    mechanism.data = data.mapValues { (_, value) ->
+                        if (value is String) redactLocalPaths(value) else value
+                    }
+                }
+            }
             // A crash stack names its source file the same way an ANR thread
             // dump does, and the Windows client scrubs both
             // (`CrashReporting.cs` `ScrubExceptionPaths`).
@@ -222,7 +264,14 @@ internal object CrashReporting {
         // An ANR event carries the failing thread and its dump here rather than
         // in `exceptions`; without this the one event that is nothing but frames
         // would keep their absolute paths.
-        event.threads?.forEach { thread -> scrubFrames(thread.stacktrace?.frames) }
+        event.threads?.forEach { thread ->
+            // An ANR names its threads, and a thread spawned for a download or
+            // a pairing attempt may carry the file or the URL it works on in
+            // that name. A plain `main` or `RenderThread` carries neither and
+            // passes through unchanged.
+            thread.name?.let { thread.name = redactLocalPaths(it) }
+            scrubFrames(thread.stacktrace?.frames)
+        }
         // Device fingerprints the SDK adds regardless of
         // `setCollectAdditionalContext`: the kernel build string, the ROM build
         // (`RMX5061_15.0.1.424(EX01)` names a device model), the installer that
@@ -230,6 +279,30 @@ internal object CrashReporting {
         // arrive as tags, which is why both the context and the tag go.
         event.contexts.operatingSystem?.kernelVersion = null
         event.contexts.operatingSystem?.build = null
+        // `raw_description` is the same device fingerprint in the vendor's own
+        // words (`Android 15 (RMX5061_…)`). The structured `name` and `version`
+        // above stay, because they say what ran without naming the device.
+        event.contexts.operatingSystem?.rawDescription = null
+        // The trace context describes the request the failing span belonged
+        // to. `description` names its endpoint the way `request.url` does, and
+        // `data` is a free-form bag like `mechanism.data`. The description is
+        // cut token-wise so an operation name without a URL survives; each
+        // String data value gets the path-and-URL rule, and anything else
+        // travels as it is.
+        event.contexts.trace?.let { trace ->
+            trace.description?.let { trace.description = scrubUrlTokens(it) }
+            trace.data?.entries?.toList()?.forEach { (key, value) ->
+                if (value is String) trace.setData(key, redactLocalPaths(value))
+            }
+        }
+        // Free-form extras the SDK or the App attached. String values quote
+        // whatever was formatted into them — paths, URLs — so they get the
+        // same rule; anything else is not text and travels as it is. The live
+        // map is written through `setExtra` over a snapshot, so iteration
+        // cannot throw.
+        event.extras?.entries?.toList()?.forEach { (key, value) ->
+            if (value is String) event.setExtra(key, redactLocalPaths(value))
+        }
         event.tags?.remove("installerStore")
         event.tags?.remove("isSideLoaded")
         return event
@@ -263,6 +336,22 @@ internal object CrashReporting {
             // still says which library it is in.
             frame.`package`?.let { frame.`package` = redactLocalPaths(it) }
             frame.module?.let { frame.module = redactLocalPaths(it) }
+            // The remaining text slots quote what the frame ran: the function
+            // and symbol names the SDK resolved, and the source line itself.
+            // A dotted identifier (`java.lang`, `onCreate`) carries no path
+            // and passes through unchanged; a quoted path or URL is reduced
+            // with the same rule as the file name above.
+            frame.function?.let { frame.function = redactLocalPaths(it) }
+            frame.rawFunction?.let { frame.rawFunction = redactLocalPaths(it) }
+            frame.symbol?.let { frame.symbol = redactLocalPaths(it) }
+            frame.contextLine?.let { frame.contextLine = redactLocalPaths(it) }
+            // Locals the runtime captured. Only String values are scrubbed; a
+            // number or a nested structure is not a path and travels as it is.
+            frame.vars?.let { vars ->
+                frame.vars = vars.mapValues { (_, value) ->
+                    if (value is String) redactLocalPaths(value) else value
+                }
+            }
         }
     }
 
@@ -371,10 +460,9 @@ internal object CrashReporting {
      * the first. A password may itself contain an `@` — `user:p@ss@host` — and
      * cutting at the first one leaves the rest of the password in the host
      * position, which both leaks the tail of the password and produces a
-     * malformed URL. The Windows client cuts at the first one
-     * (`CrashReporting.cs` `RedactUrl`, `body.IndexOf('@', authority)`), so
-     * this is deliberately stricter than the reference rather than identical
-     * to it; the Windows client is out of this change's scope.
+     * malformed URL. Both this client and the Windows client
+     * (`CrashReporting.cs` `RedactUrl`) cut at the last one, so the two agree
+     * on where the credentials end.
      */
     internal fun redactUrl(url: String): String {
         // Cut the query and fragment as text. The URL is not parsed: the
@@ -408,6 +496,19 @@ internal object CrashReporting {
      * literal in brackets, and the path may carry brackets or parentheses; a
      * pattern that stopped at those would leave `?token=…` outside the match.
      */
+    /**
+     * Cut the URL out of a slot that also carries non-URL text.
+     *
+     * `request.method` is usually a bare verb (`GET`), `apiTarget` a route,
+     * and a trace description an operation name — none of which `redactUrl`
+     * may see whole, because it replaces anything without a scheme with
+     * `[redacted-url]`. Only whitespace-separated tokens that look like URLs
+     * (contain `://`) are cut, so the verb survives and the token does not.
+     */
+    private fun scrubUrlTokens(value: String): String =
+        value.split(' ').map { token -> if (token.contains("://")) redactUrl(token) else token }
+            .joinToString(" ")
+
     private fun stripQuery(url: String): String = url.substringBefore('?').substringBefore('#')
 
     private fun basename(path: String): String =

@@ -81,6 +81,13 @@ const PLUGIN_LOGGER = 'dsh-mobile'
  * plugin's faults, while `unknown` itself stays visible in the project because
  * `!origin:host` does not exclude it. That split is deliberate: an unattributable failure
  * must not be hidden, and it must not drive a count named after this plugin either.
+ *
+ * Whether `!origin:host` also matches events that carry no `origin` tag at all is a reading
+ * of the Sentry search documentation, not a behaviour verified against a live Sentry query:
+ * on that reading the pre-launch backlog, which predates the tag, is still counted, which
+ * is what the migration expects. No per-field verification has been run on the Sentry side,
+ * so if that reading ever starts to matter, re-check it with a measured query before
+ * relying on it.
  */
 export type FailureOrigin = 'plugin' | 'host' | 'unknown'
 

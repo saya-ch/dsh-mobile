@@ -20,10 +20,12 @@
  *   is the `release` variant, so `implementation`, `api` and `runtimeOnly`, and
  *   their `release`-prefixed forms, are packaged. A configuration of another
  *   variant or flavor (`freeImplementation`) reaches only that variant's APK,
- *   and `testImplementation`, `androidTestImplementation`, `debugImplementation`,
- *   `compileOnly`, `annotationProcessor`, `kapt` and `ksp` never reach a
- *   published APK, so they are skipped. A configuration this check has not
- *   decided on is reported rather than assumed either way.
+ *   and `testImplementation`, `androidTestImplementation`, `androidTestUtil`,
+ *   `debugImplementation`, `compileOnly`, `annotationProcessor`, `kapt` and
+ *   `ksp` never reach a published APK, so they are skipped (`androidTestUtil`
+ *   drives the orchestrator's utility APK, not the published one). A
+ *   configuration this check has not decided on is reported rather than
+ *   assumed either way.
  *   A dependency is read from every equivalent Kotlin DSL spelling:
  *   `implementation("group:artifact:version")`,
  *   `dependencies.implementation("group:artifact:version")`,
@@ -33,14 +35,20 @@
  *   so a dependency declared any other way was passed over in silence while
  *   still packaging the artifact. A call that merely looks like a declaration
  *   outside a `dependencies { }` block — `buildList { add("rules.pro") }` — is
- *   not one, and is not reported.
+ *   not one, and is not reported. A declaration inside a `constraints { }`
+ *   block only pins a version for another declaration in either spelling, so
+ *   it is never counted.
  * - MSBuild: every `PackageReference` in the client project is copied into the
  *   portable package, so all of them are checked. Its version may be the
  *   `Version` or `VersionOverride` attribute or a `<Version>` child element.
  * A version the build resolves itself cannot be compared statically, and the
  * two formats are told apart because their dynamic markers differ. Gradle
- * resolves `${...}` interpolation, `1.+` and `[1.0,2.0)`; NuGet resolves
- * `$(...)` properties and `1.0.*`. A `+` is Gradle's dynamic marker but a
+ * resolves `${...}` and `$name` interpolation, `1.+` and `[1.0,2.0)`; NuGet
+ * resolves `$(...)` properties and `1.0.*`. A Kotlin `\$` is an escape for a
+ * literal dollar, not interpolation, so it never marks a version dynamic.
+ * Block comments nest in Kotlin and are stripped with nesting counted, so a
+ * declaration hidden inside one stays hidden; a block comment that never
+ * closes is reported instead of silently hiding the rest of the file. A `+` is Gradle's dynamic marker but a
  * SemVer 2 exact version's build metadata for NuGet, so treating it as dynamic
  * there would silently stop checking that package. Those versions stay pinned by
  * the check that owns them — `org.rustls:rustls-platform-verifier` comes from
@@ -114,6 +122,7 @@ const KNOWN_UNSHIPPED_CONFIGURATIONS = new Set([
   'androidtestruntimeonly',
   'androidtestcompileonly',
   'androidtestannotationprocessor',
+  'androidtestutil',
   'debugimplementation',
   'debugapi',
   'debugruntimeonly',
@@ -316,16 +325,23 @@ function readCharLiteral(source, start) {
 }
 
 /**
- * The tokens of a Kotlin DSL build script.
+ * The tokens of a Kotlin DSL build script, and where an unclosed block comment
+ * starts when one does.
  *
  * Comments are dropped here, where the lexical state is known, so a `/*`
  * inside a string literal is never a comment and a `//` inside a block comment
- * is never a line comment.
+ * is never a line comment. Block comments nest in Kotlin, so the comment ends
+ * at the delimiter that closes the outermost opener — not at the first
+ * closing delimiter, which may close an inner comment while the outer one
+ * still hides declarations. An unclosed block comment hides the rest of the
+ * file; reporting its start fails closed instead of passing a file with no
+ * readable declarations.
  * @param {string} source Build script text.
- * @returns {Array<{type: string, value: string, template: boolean, start: number, end: number}>} The tokens.
+ * @returns {{tokens: Array<{type: string, value: string, template: boolean, start: number, end: number}>, unclosedCommentStart: number}} The tokens, and the offset of an unclosed block comment opener or -1.
  */
 function kotlinTokens(source) {
   const tokens = []
+  let unclosedCommentStart = -1
   let index = 0
   while (index < source.length) {
     const character = source[index]
@@ -334,9 +350,28 @@ function kotlinTokens(source) {
       continue
     }
     if (character === '/' && source[index + 1] === '*') {
+      const commentStart = index
+      let depth = 1
       index += 2
-      while (index < source.length && !(source[index] === '*' && source[index + 1] === '/')) index += 1
-      index += 2
+      while (index < source.length && depth > 0) {
+        if (source[index] === '/' && source[index + 1] === '*') {
+          depth += 1
+          index += 2
+          continue
+        }
+        if (source[index] === '*' && source[index + 1] === '/') {
+          depth -= 1
+          index += 2
+          continue
+        }
+        index += 1
+      }
+      if (depth > 0) {
+        // The comment never closes: everything after its opener is comment
+        // text, so no later token is readable.
+        unclosedCommentStart = commentStart
+        break
+      }
       continue
     }
     if (character === '"') {
@@ -387,7 +422,7 @@ function kotlinTokens(source) {
     tokens.push({ type: 'punct', value: character, template: false, start: index, end: index + 1 })
     index += 1
   }
-  return tokens
+  return { tokens, unclosedCommentStart }
 }
 
 /** XML comments can contain a reference the project does not actually declare. */
@@ -517,9 +552,19 @@ function creditsPinnedVersion(block, labels, version) {
  * Gradle versions the build resolves itself: `${...}` and `$name` Kotlin
  * interpolation, `1.+` dynamic ranges and `[1.0,2.0)`/`(1.0,)` ranges cannot
  * be compared statically.
+ *
+ * A `\$` is Kotlin's escape for a literal dollar, not interpolation: the
+ * lexer already reports `"a.b:c:\$ver"` as a non-template literal, so testing
+ * the raw text for `$` would call it dynamic and skip it in silence while a
+ * literal `$ver` ships in the coordinate. The escaped dollars are blanked
+ * before the `$` test, so only a real interpolation marker counts as dynamic.
+ * A `\\` is itself an escaped backslash, so it is blanked first: in
+ * `"a.b:c:\\$ver"` the backslash is escaped and the `$ver` still interpolates.
  */
 function isDynamicGradleVersion(version) {
-  return version.includes('$') || version.includes('+') || /^[[(]/u.test(version)
+  const withoutEscapedBackslash = version.replace(/\\\\/gu, '  ')
+  const withoutEscapedDollar = withoutEscapedBackslash.replace(/\\\$/gu, ' ')
+  return withoutEscapedDollar.includes('$') || version.includes('+') || /^[[(]/u.test(version)
 }
 
 /**
@@ -826,8 +871,13 @@ function callConfigurationName(call) {
  * @returns {Array<{configuration: string, notation?: string, reason: string, text: string}>} The declarations.
  */
 function gradleDeclarations(source) {
-  const tokens = kotlinTokens(source)
+  const { tokens, unclosedCommentStart } = kotlinTokens(source)
   const declarations = []
+  if (unclosedCommentStart !== -1) {
+    // Fail closed: the rest of the file is comment text, so a readable
+    // declaration after the opener cannot be trusted to be real code.
+    declarations.push({ configuration: '', reason: 'unreadable', text: source.slice(unclosedCommentStart).trim() })
+  }
   for (const call of gradleCalls(tokens, source)) {
     const inDependencies = call.blocks.includes('dependencies')
     const inBuildscript = call.blocks.includes('buildscript')
@@ -845,6 +895,10 @@ function gradleDeclarations(source) {
       // dependency declaration. A two-argument call whose first argument is a
       // string that names no configuration is not one either: it is a list of
       // files, a map entry, a `buildList { add("proguard-rules.pro") }`.
+      // A constraint states a version for another declaration; it does not add
+      // a dependency to a classpath. This holds for the `add(...)` form exactly
+      // as it does for the direct form below.
+      if (inConstraints) continue
       if (!inScope) continue
       const [configurationArgument, notationArgument] = arguments_
       if (configurationArgument === undefined || notationArgument === undefined) continue

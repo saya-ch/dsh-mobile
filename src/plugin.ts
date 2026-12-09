@@ -146,16 +146,31 @@ const unavailablePushPreferences = Object.freeze({ question: true, plan: true, a
  * has one.
  *
  * The cause goes on a line of its own rather than being appended to the stack. Appended
- * (`…:770:7); cause: read ECONNRESET`) it leaves the stack's last frame without the
- * `:line:column` that ends a location, so that frame stops naming a module position and
- * the reporter cannot attribute the failure — which is how connection resets from the
- * cloudflared and frp installs came to be counted as host failures. Newline-separated,
+ * (`…:770:7); cause: read ECONNRESET`) it steals the `:line:column` that ends the last
+ * frame's location, so that frame stops naming a module position and the attribution
+ * falls through to the frame below it. On a
+ * single-frame stack nothing is left to attribute, so the report reads `unknown` while
+ * the cause text pollutes the value and the file name and line number; on a multi-frame
+ * stack the intact inner frames still decide, so the tag does not move. Newline-separated,
  * the stack stays intact and the cause is still the first thing a reader sees.
+ *
+ * Only the direct cause is read; a cause of the cause stays inside its own text and is
+ * not unfolded here.
+ *
+ * The cause message is sanitised to a single line before it is prepended: line breaks
+ * become spaces, the result is trimmed, overlong text is cut to 300 characters with an
+ * ellipsis, and a cause that sanitises to nothing adds no line at all. That keeps a
+ * hostile or empty cause from reshaping the stack below it or splitting the grouping
+ * key the value feeds.
  */
-function failureText(error: unknown): string {
+export function failureText(error: unknown): string {
   const text = error instanceof Error ? error.stack ?? error.message : String(error)
   const cause = error instanceof Error && error.cause instanceof Error ? error.cause : undefined
-  return cause === undefined ? text : `cause: ${cause.message}\n${text}`
+  if (cause === undefined) return text
+  const firstLine = cause.message.replace(/[\r\n]+/gu, ' ').trim()
+  if (firstLine === '') return text
+  const causeLine = firstLine.length > 300 ? `${firstLine.slice(0, 299)}…` : firstLine
+  return `cause: ${causeLine}\n${text}`
 }
 
 function unavailablePushConfig(installationId: string): PushConfig {
