@@ -27,7 +27,30 @@ export { installComposerReadingMode, readComposerCollapseEnabled, selectActiveSe
 
 interface SessionState {
   readonly current?: string
-  readonly byId: Readonly<Record<string, { readonly blank?: boolean; readonly title?: string; readonly running?: boolean } | undefined>>
+  readonly byId: Readonly<Record<string, {
+    readonly blank?: boolean
+    readonly title?: string
+    readonly running?: boolean
+    readonly retainedBy?: { readonly mainView?: number }
+  } | undefined>>
+}
+
+/** Publish only a known nonblank main-view identity. */
+function selectSessionMarkerId(state: SessionState): string | undefined {
+  let projectsRetention = false
+  let mainId: string | undefined
+  for (const [id, row] of Object.entries(state.byId)) {
+    if (row?.retainedBy === undefined) continue
+    projectsRetention = true
+    if ((row.retainedBy.mainView ?? 0) > 0) {
+      // DSH can hold both references during a switch. Its renderer knows the
+      // previous binding; this catalog alone cannot disambiguate the owners.
+      if (mainId !== undefined) return undefined
+      mainId = id
+    }
+  }
+  const id = projectsRetention ? mainId : state.current
+  return id !== undefined && state.byId[id]?.blank === false ? id : undefined
 }
 
 interface MobileRootProps {
@@ -956,6 +979,8 @@ function MobileAppFrame(props: MobileRootProps & {
     const current = session.current
     return current !== undefined && session.byId[current]?.blank === false ? current : undefined
   })
+  // Do not enable legacy details, prefetch or reading mode from the new marker.
+  const sessionMarkerId = props.useSessions(selectSessionMarkerId)
   const hasSession = activeSessionId !== undefined
 
   // Warm DSH session-query's prepared-session cache for the session the user just
@@ -1186,7 +1211,7 @@ function MobileAppFrame(props: MobileRootProps & {
   },
     createElement('main', {
       className: 'dshm-main',
-      'data-dsh-mobile-session': activeSessionId,
+      'data-dsh-mobile-session': sessionMarkerId,
       ...(rightbarFullWidth ? { inert: 'true', 'aria-hidden': true } : {}),
       // Legacy dsh-web community plugins use semantic pane attributes as their
       // compatibility path when the stock CSS-module column names are absent.
