@@ -914,27 +914,16 @@ describe('dedicated mobile layout boot', () => {
     }
   })
 
-  it('writes the right-panel markers as explicit strings', () => {
-    // React stringifies a boolean on a `data-*` attribute, so a bare boolean is not
-    // broken — but the rendered value then depends on React's coercion rules rather
-    // than on this module, and the selectors read `=true` / `=false` either way. The
-    // markers are written explicitly so the value the CSS matches is the value the
-    // layout resolver decided on. A substring check cannot guard this (both forms
-    // contain the property name), so the source is parsed.
-    //
-    // Scope: only the three right-panel markers are covered. `data-right-modal` and
-    // `data-shell-overlay` stay booleans on purpose and are asserted elsewhere; this
-    // case is about keeping the docked/fullscreen decision and its marker in step,
-    // not about a general attribute convention.
+  it('writes explicit right-panel marker values and omits inactive fullscreen', () => {
+    // Dock and open styles match string values. The fullscreen marker also serves
+    // presence-based selectors written for the stock AppFrame.
     const source = readFileSync(new URL('../src/mobile-layout.ts', import.meta.url), 'utf8')
-    const markers = ['data-open', 'data-rightbar-docked', 'data-rightbar-fullscreen']
-    const assignments = [...source.matchAll(/['"](data-open|data-rightbar-docked|data-rightbar-fullscreen)['"]\s*:\s*([^,\n]+)/gu)]
-    expect(assignments.length).toBeGreaterThanOrEqual(5)
+    const assignments = [...source.matchAll(/['"](data-open|data-rightbar-docked)['"]\s*:\s*([^,\n]+)/gu)]
+    expect(assignments.length).toBeGreaterThanOrEqual(4)
     for (const [, marker, value] of assignments) {
-      expect(markers).toContain(marker)
-      // The value must be a ternary producing the strings 'true'/'false'.
       expect(value, `${marker} must be coerced to a string`).toMatch(/\?\s*'true'\s*:\s*'false'$/u)
     }
+    expect(source).toContain("'data-rightbar-fullscreen': rightbarFullscreen ? 'true' : undefined")
   })
 
   it('suppresses the fixed whale toggle only while the right modal is open', () => {

@@ -15,7 +15,8 @@
  *   - a fullscreen panel spans the whole viewport and its header, body and close
  *     control are reachable by hit test;
  *   - leaving fullscreen restores the docked width;
- *   - the conversation behind a fullscreen panel is inert and needs no scrim.
+ *   - the conversation behind a fullscreen panel is inert and needs no scrim;
+ *   - a skin that checks for the fullscreen marker leaves ordinary chats visible.
  *
  * Scope: built stylesheet plus an owned DOM fixture. Not a real DSH runtime, not a
  * physical device; the PR author's own equivalent-CSS device feedback is not used
@@ -43,11 +44,13 @@ const VIEWPORTS = Object.freeze({
  */
 function fixture({ detailsOpen, fullscreen, docked, rightbarWidth, wide }) {
   return `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body>
-<div id="root"><div data-slot="root"><div class="dshm-shell" data-dshm-wide="${wide ? '1' : '0'}" data-rightbar-docked="${docked}" data-rightbar-fullscreen="${fullscreen}"
+<div id="root"><div data-slot="root"><div class="dshm-shell" data-dshm-wide="${wide ? '1' : '0'}" data-rightbar-docked="${docked}"${fullscreen ? ' data-rightbar-fullscreen="true"' : ''}
   style="--dshm-rightbar-width:${rightbarWidth}px">
   <main class="dshm-main" data-pane="conversation"${fullscreen ? ' inert aria-hidden="true"' : ''}>
     <div class="dshm-mainContent"><div data-slot="main">
-      <button id="conversation-action" type="button" style="width:100%;height:44px">Conversation</button>
+      <div data-slot="main.conversation">
+        <button id="conversation-action" type="button" style="width:100%;height:44px">Conversation</button>
+      </div>
     </div></div>
   </main>
   <button class="dshm-scrim" data-open="false" aria-label="Close panels" type="button"></button>
@@ -110,6 +113,7 @@ try {
           } }
         })
         await page.addScriptTag({ content: client })
+        await page.addStyleTag({ content: 'body:has([data-rightbar-fullscreen]) [data-slot="main.conversation"] { visibility: hidden !important }' })
         await page.evaluate(() => {
           window.layoutClient.apply({
             effect: effect => { effect() },
@@ -143,12 +147,16 @@ try {
             closeHit: hit(close),
             closeRect: rect(close),
             conversationHit: hit(conversation),
+            conversationVisibility: getComputedStyle(conversation).visibility,
             mainInert: main.hasAttribute('inert'),
             scrimOpacity: getComputedStyle(scrim).opacity,
             scrimPointer: getComputedStyle(scrim).pointerEvents,
             dataFullscreen: document.querySelector('.dshm-shell')?.getAttribute('data-rightbar-fullscreen') ?? null,
           }
         })
+
+        assert.equal(probe.dataFullscreen, state.fullscreen ? 'true' : null, `${at}: fullscreen marker must track actual fullscreen`)
+        assert.equal(probe.conversationVisibility, state.fullscreen ? 'hidden' : 'visible', `${at}: skin hid the conversation at the wrong time`)
 
         if (state.name === 'closed') {
           // The panel must not occupy space or intercept hits.
