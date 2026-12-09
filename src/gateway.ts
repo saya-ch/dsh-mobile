@@ -1637,7 +1637,8 @@ export class MobileAccessGateway {
     this.removePushDeviceListener = this.access.onDevicesRemoved(ids => {
       const invalidate = this.pushGateway?.invalidateDevices
       if (invalidate === undefined) return
-      const mutation = Promise.resolve().then(() => invalidate(config.stateFile, ids))
+      // A class-based service implementation needs its receiver to purge the device's references.
+      const mutation = Promise.resolve().then(() => invalidate.call(this.pushGateway, config.stateFile, ids))
         .catch(() => { process.emitWarning('Unable to remove revoked device notification state', { code: 'DSH_MOBILE_PUSH_REVOKE_FAILED' }) })
       this.pushDeviceRevocations.add(mutation)
       void mutation.finally(() => this.pushDeviceRevocations.delete(mutation))
