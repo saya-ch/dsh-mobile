@@ -270,9 +270,13 @@ jobs:
                 || echo "::warning::Sentry release finalize failed; the release already exists, continuing"
               ;;
             *)
+              # A failed `create` must not end this step: `exit 0` here would return
+              # from the whole `run` block, taking the `set-commits` and `deploy`
+              # below with it, so a release that failed to be created would also lose
+              # its commit association — silently, and green.
               npx --yes @sentry/cli@4.7.0 release create "$target" \
                 --project dsh-mobile-plugin --finalize \
-                || { echo "::warning::Sentry release create failed; $GITHUB_REF_NAME is built and unaffected"; exit 0; }
+                || echo "::warning::Sentry release create failed; $GITHUB_REF_NAME is built and unaffected, and the commit association below may report it cannot find the release"
               ;;
           esac
           # Associate the commits in this checkout with the release. Without it

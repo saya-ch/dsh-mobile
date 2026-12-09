@@ -78,47 +78,30 @@ const ANDROID_BUILD_FILE = 'apps/mobile/android/app/build.gradle.kts'
 const WINDOWS_PROJECT_FILE = 'apps/windows/DshMobile.Win/DshMobile.Win.csproj'
 
 /**
- * Gradle configurations whose dependencies reach a runtime classpath that the
- * published APK packages.
+ * The configurations this check has decided reach the published APK.
  *
- * `implementation`, `api` and `runtimeOnly` are on every build's runtime
- * classpath. A variant- or flavor-prefixed form of them adds the same way to
- * that variant, so the rule is the suffix, not a fixed name list: a
- * configuration whose name ends in `Implementation`, `Api` or `RuntimeOnly`
- * puts its dependency on a runtime classpath. The published APK is the
- * `release` variant, so a dependency declared in `releaseImplementation` ships
- * exactly as much as one in `implementation`; a dependency in some other
- * variant or flavor (`freeImplementation`) reaches only that variant's APK, so
- * it is not credited but is reported as undecided.
- *
- * `api` and `releaseApi` exist only in library modules; this repository scans
- * an application module, where such a declaration fails at configuration time.
- * They are listed so that such a declaration is still seen rather than silently
- * skipped: the build cannot accept such a line here, so listing it cannot
- * miscount, and omitting it would drop a library module's dependency behind the
- * same script shape.
+ * The published APK is the `release` variant of the default flavor, so a
+ * runtime configuration of that variant is packaged.
  */
-const SHIPPED_GRADLE_CONFIGURATIONS = new Set([
+const KNOWN_SHIPPED_CONFIGURATIONS = new Set([
   'implementation',
-  'api',
+  'releaseimplementation',
   'runtimeonly',
+  'releaseruntimeonly',
+  'api',
+  'releaseapi',
+  'corelibrarydesugaring',
 ])
 /**
- * Configurations this check has decided never reach a published APK: they are
- * compile-time only, or belong to a test-only or debug-only variant.
+ * The configurations this check has decided never reach the published APK: they
+ * are compile-time only, or belong to a test-only or debug-only variant.
  */
-const UNSHIPPED_GRADLE_CONFIGURATIONS = new Set([
+const KNOWN_UNSHIPPED_CONFIGURATIONS = new Set([
   'compileonly',
   'compileonlyapi',
   'annotationprocessor',
   'kapt',
   'ksp',
-  'debugimplementation',
-  'debugapi',
-  'debugruntimeonly',
-  'debugcompileonly',
-  'releasecompileonly',
-  'releaseannotationprocessor',
   'testimplementation',
   'testapi',
   'testruntimeonly',
@@ -131,23 +114,91 @@ const UNSHIPPED_GRADLE_CONFIGURATIONS = new Set([
   'androidtestruntimeonly',
   'androidtestcompileonly',
   'androidtestannotationprocessor',
+  'debugimplementation',
+  'debugapi',
+  'debugruntimeonly',
+  'debugcompileonly',
+  'classpath',
 ])
-/** The suffix a configuration name ends with when it adds to a runtime classpath. */
-const SHIPPED_CONFIGURATION_SUFFIX = /(?:implementation|api|runtimeonly)$/iu
-/** The suffix a compile-time only configuration name ends with. */
-const COMPILE_CONFIGURATION_SUFFIX = /(?:compileonly|annotationprocessor)$/iu
-/** The suffix a release-variant runtime configuration name ends with. */
-const RELEASE_RUNTIME_SUFFIX = /(?:implementation|runtimeonly|api)$/iu
-/** A configuration name that designates the release variant, which is the APK that ships. */
-const RELEASE_CONFIGURATION = /release/iu
-/** A configuration name of a test-only or debug-only variant. */
-const UNSHIPPED_CONFIGURATION_FAMILY = /(?:test|debug)/iu
+/**
+ * The configurations that only a library module has.
+ *
+ * An application module has no `api` configuration, so a dependency declared
+ * there fails the build at configuration time and cannot be a shipped
+ * dependency of this product. They are skipped rather than reported: the build
+ * cannot accept such a line, so there is nothing for a reader to decide on,
+ * and reporting them would put a permanent false positive in the check.
+ */
+const LIBRARY_ONLY_CONFIGURATIONS = new Set([
+  'runtimeonlyapi',
+  'apiimplementation',
+])
+/**
+ * The configurations that belong to another product form factor or to another
+ * publication target: the lint publication artifact and the wear, television
+ * and automotive applications. They are legitimate Gradle configurations, and
+ * they are not this product's runtime classpath, so they are skipped.
+ */
+const OTHER_PRODUCT_CONFIGURATIONS = new Set([
+  'lintpublishimplementation',
+  'lintpublishapi',
+  'wearappimplementation',
+  'wearappapi',
+  'tvimplementation',
+  'tvapi',
+  'automotiveimplementation',
+  'automotiveapi',
+])
+/**
+ * The configurations this check has decided are not part of this product's
+ * runtime classpath, though they name a real Gradle configuration.
+ */
+const KNOWN_SKIPPED_CONFIGURATIONS = new Set([
+  ...LIBRARY_ONLY_CONFIGURATIONS,
+  ...OTHER_PRODUCT_CONFIGURATIONS,
+])
+/**
+ * A configuration name is matched by its words, never by a substring.
+ *
+ * The variant and flavor prefixes of a configuration are separate words, so
+ * `latestImplementation` does not carry the word `test` inside `latest`, and
+ * `prereleaseImplementation` does not carry the word `release`. A substring
+ * rule got both wrong, and both errors are silent: one skips a shipped
+ * dependency, the other demands a credit for one that never ships.
+ */
+const UNSHIPPED_CONFIGURATION_WORDS = new Set([
+  'test',
+  'androidtest',
+  'debug',
+  'testfixtures',
+])
+/**
+ * The configurations that put a dependency on a runtime classpath, decided by
+ * the last word of the name.
+ */
+const RUNTIME_CONFIGURATION_WORDS = new Set(['implementation', 'api', 'runtimeonly'])
+/**
+ * The configurations that never reach a published APK, decided by the last
+ * word of the name.
+ */
+const COMPILE_CONFIGURATION_WORDS = new Set(['compileonly', 'compileonlyapi', 'annotationprocessor'])
+/**
+ * The word that names the release variant, whose APK is the published one.
+ */
+const RELEASE_VARIANT_WORD = 'release'
+/**
+ * The `buildscript` classpath. A dependency there is a build tool, not a
+ * shipped artifact, and this repository declares none.
+ */
+const BUILDSCRIPT_CLASSPATH_CONFIGURATION = 'classpath'
+/**
+ * The Kotlin DSL's shorthand for a dependency on the Kotlin standard library.
+ * It is a dependency declaration like any other, and it is added to the
+ * implementation configuration.
+ */
+const KOTLIN_SHORTHAND = 'kotlin'
 /** A configuration name: a bare identifier. */
 const CONFIGURATION_NAME = /^[A-Za-z][A-Za-z0-9]*$/u
-/** One string literal, and nothing else, as a call's whole argument. */
-const SINGLE_STRING_ARGUMENT = /^\s*"(?<value>[^"]*)"\s*$/u
-/** An integer literal, the index argument of `MutableList.add(index, element)`. */
-const INTEGER_LITERAL = /^\s*\d+[LlUu]*\s*$/u
 /** A self-closing package element, or one with child elements such as `<Version>`. */
 const PACKAGE_REFERENCE = /<PackageReference\b(?<attributes>[^>]*?)\/>|<PackageReference\b(?<attributes>[^>]*?)>(?<body>[\s\S]*?)<\/PackageReference\s*>/gu
 
@@ -165,52 +216,178 @@ function blankComments(source, pattern) {
   return source.replace(pattern, match => match.replace(/[^\n]/gu, ' '))
 }
 
-/** Gradle allows block comments; a commented-out dependency must not be read as declared. */
-function withoutGradleComments(source) {
-  return blankComments(source, /\/\*[\s\S]*?\*\//gu)
-}
+/**
+ * One token of a Kotlin DSL build script.
+ *
+ * The token stream is what the Gradle scanner reads, because a scanner that
+ * only tracks a double quote cannot tell a comment from a string from a
+ * character literal: a glob pattern such as `**` followed by a slash and a
+ * star holds a block-comment opener that is not a comment, and a character
+ * literal holding a quote does not open a string. Either mistake leaves the
+ * rest of the file in the wrong lexical state, and every declaration after it
+ * disappears without a word.
+ * @typedef {{type: 'ident'|'string'|'char'|'number'|'punct', value: string, template: boolean, start: number, end: number}} Token
+ */
 
 /**
- * A line comment ends at the newline, but a `//` inside a string literal is
- * not one. A `//` that does start a comment is blanked out, keeping the
- * newline, so line numbers and the text of other statements survive.
+ * The value of a string literal, exactly as the script writes it between the
+ * quotes, and whether it interpolates.
+ *
+ * A literal that interpolates is not a plain literal: `"$config"` is not a
+ * configuration name, and `"a.b:c:$ver"` does not state a version but a
+ * template the build resolves. The text is kept as written so the rest of the
+ * coordinate stays comparable, and the template flag says the value is not a
+ * literal.
  * @param {string} source Build script text.
- * @returns {string} The text without its line comments.
+ * @param {number} start The index of the opening quote.
+ * @returns {{token: {type: string, value: string, template: boolean, start: number, end: number}, end: number}} The token and where it ends.
  */
-function withoutGradleLineComments(source) {
-  let result = ''
-  let index = 0
-  let inString = false
+function readStringLiteral(source, start) {
+  let index = start + 1
+  let template = false
   while (index < source.length) {
     const character = source[index]
-    if (inString) {
-      result += character
-      if (character === '\\') {
-        result += source[index + 1] ?? ''
-        index += 2
-        continue
-      }
-      if (character === '"') inString = false
-      index += 1
+    if (character === '\\') {
+      index += 2
       continue
     }
     if (character === '"') {
-      inString = true
-      result += character
+      return {
+        token: {
+          type: 'string',
+          value: source.slice(start + 1, index),
+          template,
+          start,
+          end: index + 1,
+        },
+        end: index + 1,
+      }
+    }
+    if (character === '$' && source[index + 1] !== undefined && /[A-Za-z_{]/u.test(source[index + 1])) {
+      template = true
+      if (source[index + 1] === '{') {
+        let depth = 1
+        let cursor = index + 2
+        while (cursor < source.length && depth > 0) {
+          if (source[cursor] === '{') depth += 1
+          else if (source[cursor] === '}') depth -= 1
+          cursor += 1
+        }
+        index = cursor
+        continue
+      }
+      const identifier = /^[A-Za-z_][A-Za-z0-9_]*/u.exec(source.slice(index + 1))
+      index += 1 + (identifier?.[0].length ?? 0)
+      continue
+    }
+    index += 1
+  }
+  return {
+    token: { type: 'string', value: source.slice(start + 1), template, start, end: index },
+    end: index,
+  }
+}
+
+/**
+ * A character literal. It is its own token, so the quote it holds never
+ * reaches the string state.
+ * @param {string} source Build script text.
+ * @param {number} start The index of the opening quote.
+ * @returns {{token: {type: string, value: string, template: boolean, start: number, end: number}, end: number}} The token and where it ends.
+ */
+function readCharLiteral(source, start) {
+  let index = start + 1
+  let value = ''
+  while (index < source.length) {
+    const character = source[index]
+    if (character === '\\') {
+      value += source[index + 1] ?? ''
+      index += 2
+      continue
+    }
+    if (character === "'") {
+      return { token: { type: 'char', value, template: false, start, end: index + 1 }, end: index + 1 }
+    }
+    if (character === '\n') break
+    value += character
+    index += 1
+  }
+  return { token: { type: 'char', value, template: false, start, end: index }, end: index }
+}
+
+/**
+ * The tokens of a Kotlin DSL build script.
+ *
+ * Comments are dropped here, where the lexical state is known, so a `/*`
+ * inside a string literal is never a comment and a `//` inside a block comment
+ * is never a line comment.
+ * @param {string} source Build script text.
+ * @returns {Array<{type: string, value: string, template: boolean, start: number, end: number}>} The tokens.
+ */
+function kotlinTokens(source) {
+  const tokens = []
+  let index = 0
+  while (index < source.length) {
+    const character = source[index]
+    if (character === '/' && source[index + 1] === '/') {
+      while (index < source.length && source[index] !== '\n') index += 1
+      continue
+    }
+    if (character === '/' && source[index + 1] === '*') {
+      index += 2
+      while (index < source.length && !(source[index] === '*' && source[index + 1] === '/')) index += 1
+      index += 2
+      continue
+    }
+    if (character === '"') {
+      if (source[index + 1] === '"' && source[index + 2] === '"') {
+        const end = source.indexOf('"""', index + 3)
+        const stop = end === -1 ? source.length : end
+        tokens.push({ type: 'string', value: source.slice(index + 3, stop), template: false, start: index, end: stop + 3 })
+        index = stop + 3
+        continue
+      }
+      const literal = readStringLiteral(source, index)
+      tokens.push(literal.token)
+      index = literal.end
+      continue
+    }
+    if (character === "'") {
+      const literal = readCharLiteral(source, index)
+      tokens.push(literal.token)
+      index = literal.end
+      continue
+    }
+    if (character === '`') {
+      const end = source.indexOf('`', index + 1)
+      const stop = end === -1 ? source.length : end
+      tokens.push({ type: 'ident', value: source.slice(index + 1, stop), template: false, start: index, end: stop + 1 })
+      index = stop + 1
+      continue
+    }
+    if (/\s/u.test(character)) {
+      // Whitespace is not a token. A call may be written with a space before
+      // its parenthesis, and a block header may be followed by a space, so
+      // the scanner must not have to see through whitespace to find them.
       index += 1
       continue
     }
-    if (character === '/' && source[index + 1] === '/') {
-      while (index < source.length && source[index] !== '\n') {
-        result += ' '
-        index += 1
-      }
+    if (/[A-Za-z_]/u.test(character)) {
+      const identifier = /^[A-Za-z_][A-Za-z0-9_]*/u.exec(source.slice(index))
+      tokens.push({ type: 'ident', value: identifier[0], template: false, start: index, end: index + identifier[0].length })
+      index += identifier[0].length
       continue
     }
-    result += character
+    if (/[0-9]/u.test(character)) {
+      const number = /^[0-9][0-9A-Za-z_.]*/u.exec(source.slice(index))
+      tokens.push({ type: 'number', value: number[0], template: false, start: index, end: index + number[0].length })
+      index += number[0].length
+      continue
+    }
+    tokens.push({ type: 'punct', value: character, template: false, start: index, end: index + 1 })
     index += 1
   }
-  return result
+  return tokens
 }
 
 /** XML comments can contain a reference the project does not actually declare. */
@@ -337,11 +514,12 @@ function creditsPinnedVersion(block, labels, version) {
 }
 
 /**
- * Gradle versions the build resolves itself: `${...}` interpolation, `1.+`
- * dynamic ranges and `[1.0,2.0)`/`(1.0,)` ranges cannot be compared statically.
+ * Gradle versions the build resolves itself: `${...}` and `$name` Kotlin
+ * interpolation, `1.+` dynamic ranges and `[1.0,2.0)`/`(1.0,)` ranges cannot
+ * be compared statically.
  */
 function isDynamicGradleVersion(version) {
-  return version.includes('${') || version.includes('$(') || version.includes('+') || /^[[(]/u.test(version)
+  return version.includes('$') || version.includes('+') || /^[[(]/u.test(version)
 }
 
 /**
@@ -355,235 +533,279 @@ function isDynamicNuGetVersion(version) {
 }
 
 /**
- * Split a build script into the statements that could each be a dependency
- * declaration.
+ * The words of a configuration name, lowercased.
  *
- * A line can hold more than one declaration — `implementation("a:b:1.0.0");
- * implementation("a:c:2.0.0")` — and a declaration can be buried behind other
- * syntax on its line — `if (true) { implementation("a:b:1.0.0") }`. Reading
- * one line as one declaration therefore loses declarations, and that is how a
- * shipped dependency escapes the check in silence. Each `;` and each `{`/`}`
- * boundary starts a fresh statement.
- *
- * The statements inside a `dependencies { }` block are marked, because that
- * block is where a dependency declaration lives. A call elsewhere in the script
- * that merely looks like one — `buildList { add("proguard-rules.pro") }` — is
- * not a dependency declaration, and treating it as one would turn a working
- * build script red.
- * @param {string} source Build script text, comments already removed.
- * @returns {Array<{text: string, inDependencies: boolean}>} The statements.
- */
-function gradleStatements(source) {
-  const statements = []
-  /** The enclosing blocks, each remembering whether it was a dependencies block. */
-  const blocks = []
-  let start = 0
-  let inString = false
-  let inDependencies = false
-  const emit = (end, dependencyContext) => {
-    const text = source.slice(start, end)
-    if (text.trim() !== '') statements.push({ text, inDependencies: dependencyContext })
-    start = end + 1
-  }
-  for (let index = 0; index < source.length; index += 1) {
-    const character = source[index]
-    if (inString) {
-      if (character === '\\') index += 1
-      else if (character === '"') inString = false
-      continue
-    }
-    if (character === '"') {
-      inString = true
-      continue
-    }
-    if (character === '{') {
-      const header = source.slice(start, index)
-      const opensDependencies = /^\s*(?:[A-Za-z][A-Za-z0-9]*\.)?dependencies\s*$/u.test(header)
-      emit(index, inDependencies)
-      blocks.push(inDependencies)
-      inDependencies = inDependencies || opensDependencies
-      continue
-    }
-    if (character === '}') {
-      emit(index, inDependencies)
-      inDependencies = blocks.pop() ?? false
-      continue
-    }
-    if (character === ';') {
-      emit(index, inDependencies)
-      continue
-    }
-  }
-  emit(source.length, inDependencies)
-  return statements
-}
-
-/**
- * The arguments of one call, from its opening parenthesis to its matching
- * closing one, and whether that closing one was found.
- * @param {string} source Build script text.
- * @param {number} open The index of the opening parenthesis.
- * @returns {{arguments: string, closed: boolean, end: number}} The argument text and where the call ends.
- */
-function gradleCallArguments(source, open) {
-  let depth = 0
-  let inString = false
-  for (let index = open; index < source.length; index += 1) {
-    const character = source[index]
-    if (inString) {
-      if (character === '\\') index += 1
-      else if (character === '"') inString = false
-      continue
-    }
-    if (character === '"') {
-      inString = true
-      continue
-    }
-    if (character === '(') depth += 1
-    else if (character === ')') {
-      depth -= 1
-      if (depth === 0) return { arguments: source.slice(open + 1, index), closed: true, end: index + 1 }
-    }
-  }
-  return { arguments: source.slice(open + 1), closed: false, end: source.length }
-}
-
-/**
- * Split a call's arguments at the top level, so a configuration name and a
- * dependency notation can be told apart.
- * @param {string} arguments The call's argument text.
- * @returns {string[]} The arguments, in order.
- */
-function splitCallArguments(argumentsText) {
-  const parts = []
-  let depth = 0
-  let inString = false
-  let start = 0
-  for (let index = 0; index < argumentsText.length; index += 1) {
-    const character = argumentsText[index]
-    if (inString) {
-      if (character === '\\') index += 1
-      else if (character === '"') inString = false
-      continue
-    }
-    if (character === '"') {
-      inString = true
-      continue
-    }
-    if (character === '(' || character === '[' || character === '{') depth += 1
-    else if (character === ')' || character === ']' || character === '}') depth -= 1
-    else if (character === ',' && depth === 0) {
-      parts.push(argumentsText.slice(start, index))
-      start = index + 1
-    }
-  }
-  parts.push(argumentsText.slice(start))
-  return parts
-}
-
-/**
- * The configuration a dependency declaration targets, and whether that
- * configuration puts the dependency on a runtime classpath the published APK
- * packages.
- *
- * A configuration name ends in `Implementation`, `Api` or `RuntimeOnly` when it
- * adds to a runtime classpath. Which of those reaches the published APK
- * depends on the variant: the published APK is the `release` variant, so a
- * `release`-prefixed runtime configuration ships, and a configuration of some
- * other variant or flavor (`freeImplementation`, `paidImplementation`) reaches
- * only that variant's APK, which is not the one that is published.
+ * A configuration name is written in camel case, so its parts are the words:
+ * `releaseImplementation` is the word `release` and the word `implementation`.
  * @param {string} configuration The configuration name.
- * @returns {'shipped' | 'unshipped' | 'undecided'} How the configuration is treated.
+ * @returns {string[]} The words, lowercased.
  */
-function configurationShips(configuration) {
+/**
+ * The words of a configuration name, lowercased.
+ *
+ * A configuration name is written in camel case, so its parts are the words:
+ * `releaseImplementation` is the word `release` and the word `implementation`.
+ * @param {string} configuration The configuration name.
+ * @returns {string[]} The words, lowercased.
+ */
+function configurationWords(configuration) {
+  return configuration.replace(/([a-z0-9])([A-Z])/gu, '$1 $2').toLowerCase().split(/[^A-Za-z0-9]+/u).filter(word => word !== '')
+}
+/**
+ * The suffix a configuration name ends with, decided on the name itself and
+ * not on its words.
+ *
+ * Splitting into words loses a compound suffix: `releaseCompileOnly` is
+ * written as three words but ends in the one suffix `compileOnly`. Matching
+ * the suffix on the joined name keeps it visible.
+ * @param {string} configuration The configuration name.
+ * @returns {string} The lowercased suffix the name ends with, empty when none.
+ */
+function configurationSuffix(configuration) {
   const lower = configuration.toLowerCase()
-  if (UNSHIPPED_GRADLE_CONFIGURATIONS.has(lower)) return 'unshipped'
-  if (COMPILE_CONFIGURATION_SUFFIX.test(lower)) return 'unshipped'
-  if (UNSHIPPED_CONFIGURATION_FAMILY.test(lower)) return 'unshipped'
-  if (!SHIPPED_CONFIGURATION_SUFFIX.test(lower)) return 'undecided'
-  if (SHIPPED_GRADLE_CONFIGURATIONS.has(lower)) return 'shipped'
-  // A variant- or flavor-prefixed runtime configuration. Only the release
-  // variant's APK is published, so a `release`-prefixed one ships and one of
-  // any other variant or flavor reaches only that variant's APK.
-  if (RELEASE_CONFIGURATION.test(lower) && RELEASE_RUNTIME_SUFFIX.test(lower)) return 'shipped'
-  return 'undecided'
+  for (const suffix of ['compileonlyapi', 'annotationprocessor', 'compileonly', 'implementation', 'runtimeonly', 'api']) {
+    if (lower.length > suffix.length && lower.endsWith(suffix)) return suffix
+  }
+  return ''
+}
+
+/**
+ * Whether a configuration name is one this check has decided on.
+ *
+ * Only a decided name is read as a declaration outside a `dependencies { }`
+ * block, so an unrelated call that happens to end in `Implementation` is not
+ * reported as one.
+ * @param {string} configuration The configuration name.
+ * @returns {boolean} Whether the name is known here.
+ */
+function isKnownConfigurationName(configuration) {
+  const lower = configuration.toLowerCase()
+  return KNOWN_SHIPPED_CONFIGURATIONS.has(lower)
+    || KNOWN_UNSHIPPED_CONFIGURATIONS.has(lower)
+    || KNOWN_SKIPPED_CONFIGURATIONS.has(lower)
 }
 
 /**
  * Whether a name could be a Gradle configuration this check has to judge.
  *
  * A configuration adds a dependency to a classpath, so its name says what
- * classpath: it ends in `Implementation`, `Api`, `RuntimeOnly`,
- * `CompileOnly` or `AnnotationProcessor`, or it is one of the Kotlin-specific
- * ones (`kapt`, `ksp`). Every other call in a build script — `proguardFiles`,
- * `register`, `buildList`, `platform` — is not a dependency declaration and
- * must not be reported as one. The comparison ignores case, because the
- * `String.invoke` spelling writes the configuration name as a literal.
+ * classpath: it ends in a runtime suffix (`implementation`, `runtimeOnly`,
+ * `api`) or a compile-time one (`compileOnly`, `annotationProcessor`), or the
+ * name is `kapt` or `ksp`. Every other call in a build script —
+ * `proguardFiles`, `register`, `buildList`, `platform` — is not a dependency
+ * declaration and must not be reported as one.
  * @param {string} name The called name.
  * @returns {boolean} Whether the name designates a configuration.
  */
 function isConfigurationName(name) {
   if (!CONFIGURATION_NAME.test(name)) return false
-  if (name === 'kapt' || name === 'ksp') return true
-  return /(?:implementation|api|runtimeonly|compileonly|annotationprocessor)$/iu.test(name)
-}
-
-/**
- * Whether a configuration name is one this check has already decided on.
- *
- * Outside a dependency block a call is only read as a declaration when its
- * name is known here, so an unrelated call that happens to end in
- * `Implementation` elsewhere in the script is not reported.
- * @param {string} name The called name.
- * @returns {boolean} Whether the name is a decided configuration.
- */
-function isKnownConfigurationName(name) {
   const lower = name.toLowerCase()
-  return SHIPPED_GRADLE_CONFIGURATIONS.has(lower)
-    || UNSHIPPED_GRADLE_CONFIGURATIONS.has(lower)
-    || lower === 'kapt'
-    || lower === 'ksp'
+  if (lower === 'kapt' || lower === 'ksp') return true
+  return configurationSuffix(name) !== ''
 }
 
 /**
- * The identifier chain that a call is invoked on, for a call whose name starts
- * at `index`: `packaging.jniLibs.keepDebugSymbols` for
- * `packaging.jniLibs.keepDebugSymbols.add(...)`.
- * @param {string} code The statement text.
- * @param {number} index The index of the called name.
- * @returns {string} The receiver chain, empty when the call has no receiver.
+ * How a configuration treats a dependency.
+ *
+ * @typedef {'shipped'|'unshipped'|'undecided'} Shipping
  */
-function gradleReceiver(code, index) {
-  let cursor = index - 1
-  while (cursor >= 0 && /\s/u.test(code[cursor])) cursor -= 1
-  if (cursor < 0 || code[cursor] !== '.') return ''
-  const chain = []
-  cursor -= 1
-  while (cursor >= 0) {
-    while (cursor >= 0 && /\s/u.test(code[cursor])) cursor -= 1
-    const end = cursor + 1
-    while (cursor >= 0 && /[A-Za-z0-9_]/u.test(code[cursor])) cursor -= 1
-    if (end === cursor + 1) break
-    chain.unshift(code.slice(cursor + 1, end))
-    while (cursor >= 0 && /\s/u.test(code[cursor])) cursor -= 1
-    if (cursor >= 0 && code[cursor] === '.') cursor -= 1
-    else break
+
+/**
+ * Whether a configuration puts its dependency on a runtime classpath the
+ * published APK packages.
+ *
+ * The last word of the name says what classpath: `implementation`, `api` and
+ * `runtimeonly` are runtime classpaths. Whether that classpath reaches the
+ * published APK depends on the variant: the published APK is the `release`
+ * variant, so a configuration of that variant ships; a configuration of another
+ * variant or flavor (`freeImplementation`) reaches only that variant's APK,
+ * which is not published, so it is undecided — reported, never counted.
+ *
+ * A configuration that is not a runtime classpath never ships: `compileOnly`,
+ * `annotationProcessor` and the test-only and debug-only variants are
+ * compile-time only or never packaged.
+ * @param {string} configuration The configuration name.
+ * @returns {Shipping} How the configuration is treated.
+ */
+function configurationShips(configuration) {
+  const lower = configuration.toLowerCase()
+  if (lower === BUILDSCRIPT_CLASSPATH_CONFIGURATION) return 'unshipped'
+  if (KNOWN_UNSHIPPED_CONFIGURATIONS.has(lower)) return 'unshipped'
+  if (KNOWN_SKIPPED_CONFIGURATIONS.has(lower)) return 'unshipped'
+  // A configuration this check has decided ships, before the shape rules: the
+  // plain `api` is a real runtime classpath even though an application module
+  // has no such configuration of its own.
+  if (KNOWN_SHIPPED_CONFIGURATIONS.has(lower)) return 'shipped'
+  const words = configurationWords(configuration)
+  if (words.length === 0) return 'undecided'
+  if (lower === 'kapt' || lower === 'ksp') return 'unshipped'
+  const suffix = configurationSuffix(configuration)
+  // A compile-time only configuration never reaches a published APK, whatever
+  // variant prefixes it: `releaseCompileOnlyApi` is compile-time only too.
+  if (suffix === 'compileonly' || suffix === 'compileonlyapi' || suffix === 'annotationprocessor') return 'unshipped'
+  if (suffix === '') return 'undecided'
+  // A library-module configuration named with a variant or flavor prefix. An
+  // application module has no such configuration, so a name carrying the word
+  // `api` — `runtimeOnlyApi`, `apiImplementation` — cannot be declared here and
+  // cannot be a shipped dependency of this product.
+  if (words.includes('api')) return 'unshipped'
+  // A test-only or debug-only variant never reaches a published APK. The
+  // words are matched whole, so `latestImplementation` is not a test
+  // configuration.
+  if (words.some(word => UNSHIPPED_CONFIGURATION_WORDS.has(word))) return 'unshipped'
+  // The plain configuration is on every runtime classpath.
+  if (words.length === 1) return 'shipped'
+  // A variant- or flavor-prefixed configuration. Only the release variant's
+  // APK is published.
+  if (words.includes(RELEASE_VARIANT_WORD)) return 'shipped'
+  return 'undecided'
+}
+
+/**
+ * The calls of a build script, with the name, the arguments, the receiver and
+ * the blocks each one is in.
+ *
+ * The blocks are found by their own header — the identifier before the opening
+ * brace — not by whatever text happens to precede it. A header preceded by
+ * another statement is still a header, because the Kotlin DSL separates
+ * statements by newlines: `dependencies {` is a header whether it is the first
+ * line of the file or the hundredth. Reading the block from the text before
+ * the brace instead would lose every declaration in the block whenever
+ * another statement came first.
+ * @param {Array<object>} tokens The tokens.
+ * @param {string} source The build script text.
+ * @returns {Array<{name: string, arguments: Array<object>, receiver: string, blocks: string[], start: number, end: number}>} The calls.
+ */
+function gradleCalls(tokens, source) {
+  const calls = []
+  /** The names of the blocks each call is inside. */
+  const blocks = []
+  let index = 0
+  while (index < tokens.length) {
+    const token = tokens[index]
+    if (token.type === 'punct' && token.value === '{') {
+      blocks.push(blockHeaderName(tokens, index))
+      index += 1
+      continue
+    }
+    if (token.type === 'punct' && token.value === '}') {
+      blocks.pop()
+      index += 1
+      continue
+    }
+    const isName = token.type === 'ident' || token.type === 'string'
+    if (!isName) {
+      index += 1
+      continue
+    }
+    const next = tokens[index + 1]
+    if (next === undefined || next.type !== 'punct' || next.value !== '(') {
+      index += 1
+      continue
+    }
+    // The receiver is the dotted chain before the name.
+    const receiverParts = []
+    let look = index - 1
+    while (look >= 1 && tokens[look].type === 'punct' && tokens[look].value === '.') {
+      const before = tokens[look - 1]
+      if (before === undefined || before.type !== 'ident') break
+      receiverParts.unshift(before.value)
+      look -= 2
+    }
+    // The arguments, to the matching parenthesis.
+    let depth = 0
+    let close = index + 1
+    for (; close < tokens.length; close += 1) {
+      const candidate = tokens[close]
+      if (candidate.type !== 'punct') continue
+      if (candidate.value === '(') depth += 1
+      else if (candidate.value === ')') {
+        depth -= 1
+        if (depth === 0) break
+      }
+    }
+    const closed = close < tokens.length
+    calls.push({
+      name: token.value,
+      fromString: token.type === 'string',
+      template: token.template,
+      arguments: tokens.slice(index + 2, closed ? close : tokens.length),
+      receiver: receiverParts.join('.'),
+      blocks: [...blocks],
+      start: token.start,
+      end: closed ? tokens[close].end : (tokens.at(-1)?.end ?? token.end),
+    })
+    index = closed ? close + 1 : tokens.length
   }
-  return chain.join('.')
+  return calls
 }
 
 /**
- * The text of one call, from its name to its closing parenthesis, so a
- * declaration is reported with its own source text and not with the whole
- * statement it shares a line with.
- * @param {string} code The statement text.
- * @param {number} open The index of the opening parenthesis.
- * @param {number} nameStart The index of the called name.
- * @returns {string} The call's text.
+ * The name of the block that opens at a brace: the identifier before it.
+ * @param {Array<object>} tokens The tokens.
+ * @param {number} brace The index of the opening brace.
+ * @returns {string} The block's name, empty when it has none.
  */
-function gradleCallText(code, open, nameStart) {
-  const { end } = gradleCallArguments(code, open)
-  return code.slice(nameStart, end).trim()
+function blockHeaderName(tokens, brace) {
+  const before = tokens[brace - 1]
+  if (before === undefined || before.type !== 'ident') return ''
+  return before.value
+}
+
+/**
+ * The arguments of a call, each as the tokens that state it.
+ *
+ * A call's argument list is split at its top-level commas, so a trailing comma
+ * yields no empty argument and a nested call (`platform(...)`, `project(...)`)
+ * stays one argument instead of its tokens leaking into the list.
+ * @param {Array<object>} tokens The call's argument tokens, without the parentheses.
+ * @returns {Array<Array<object>>} The argument token groups.
+ */
+function callArguments(tokens) {
+  const groups = []
+  let current = []
+  let depth = 0
+  for (const token of tokens) {
+    if (token.type === 'punct') {
+      if (token.value === '(' || token.value === '[' || token.value === '{') depth += 1
+      else if (token.value === ')' || token.value === ']' || token.value === '}') depth -= 1
+      else if (token.value === ',' && depth === 0) {
+        if (current.length > 0) groups.push(current)
+        current = []
+        continue
+      }
+    }
+    current.push(token)
+  }
+  if (current.length > 0) groups.push(current)
+  return groups
+}
+
+/**
+ * The coordinate one argument states, when the argument is a single string
+ * literal and nothing else.
+ * @param {Array<object>} argument The argument's tokens.
+ * @returns {{value: string, template: boolean} | null} The literal's value.
+ */
+function stringArgument(argument) {
+  const [token] = argument
+  if (token === undefined || argument.length !== 1 || token.type !== 'string') return null
+  return { value: token.value, template: token.template }
+}
+
+/**
+ * The name of a call, when it names a configuration this check must judge.
+ *
+ * The call may be a plain identifier, a backquoted identifier — the Kotlin DSL
+ * writes a configuration that clashes with a keyword as `` `implementation` `` —
+ * or a string literal that is invoked, which is the `String.invoke` operator.
+ * A string that interpolates names no configuration this check can read.
+ * @param {object} call The call.
+ * @returns {string} The configuration name, empty when the call names none.
+ */
+function callConfigurationName(call) {
+  if (call.template) return ''
+  return call.name
 }
 
 /**
@@ -596,131 +818,120 @@ function gradleCallText(code, open, nameStart) {
  * - `"implementation"("group:artifact:version")` — the `String.invoke` operator
  * - `add("implementation", "group:artifact:version")` and
  *   `dependencies.add("implementation", "group:artifact:version")`
- * Only the first was recognized, so a dependency declared any other way was
- * neither checked nor reported — a shipped artifact escaping the check in
+ * - `kotlin("stdlib")` — the Kotlin standard library shorthand
+ * Only the first used to be recognized, so a dependency declared any other way
+ * was neither checked nor reported — a shipped artifact escaping the check in
  * silence.
- *
- * A declaration whose notation is not a string literal is `unreadable` rather
- * than skipped, so it is reported: a version catalog alias, a `platform(...)`
- * notation, a project coordinate and a multi-line argument list all land there.
- * @param {string} source Build script text, comments already removed.
+ * @param {string} source Build script text.
  * @returns {Array<{configuration: string, notation?: string, reason: string, text: string}>} The declarations.
  */
 function gradleDeclarations(source) {
+  const tokens = kotlinTokens(source)
   const declarations = []
-  for (const statement of gradleStatements(source)) {
-    const code = statement.text
-    // The calls in this statement, outside its string literals.
-    for (const call of gradleCallSites(code)) {
-      const { name, open, receiver, start } = call
-      // A dependency declaration lives in a `dependencies { }` block, or is
-      // invoked on a `dependencies` receiver. A bare `add(...)` elsewhere is
-      // some other object's `add`, not `DependencyHandler.add`.
-      const dependencyReceiver = receiver.endsWith('dependencies')
-      const inScope = statement.inDependencies || dependencyReceiver
-      if (name === 'add') {
-        // `DependencyHandler.add(configuration, notation)` is a dependency
-        // declaration. `MutableList.add(element)` takes one argument and
-        // `MutableList.add(index, element)` takes a number first; neither is a
-        // dependency declaration, so neither is reported. A two-argument call
-        // whose first argument is a string that names no configuration — a
-        // `buildList { add("proguard-rules.pro") }` element, a map entry — is
-        // not one either.
-        const { arguments: argumentText, closed } = gradleCallArguments(code, open)
-        const parts = splitCallArguments(argumentText)
-        if (parts.length !== 2) continue
-        if (INTEGER_LITERAL.test(parts[0])) continue
-        const configuration = SINGLE_STRING_ARGUMENT.exec(parts[0])?.groups.value
-        if (configuration === undefined) {
-          // The configuration is not a literal. Inside a dependency block this
-          // is a dependency declaration whose configuration cannot be read.
-          if (!inScope) continue
-          declarations.push({
-            configuration: '',
-            notation: undefined,
-            reason: 'unreadable',
-            text: gradleCallText(code, open, start),
-          })
-          continue
-        }
-        const namesAConfiguration = isConfigurationName(configuration) || isKnownConfigurationName(configuration)
-        // Outside a dependency context only a call that names a configuration
-        // is a dependency declaration; a two-argument `add` of two unrelated
-        // strings — a map entry, a list of files — is not.
-        if (!namesAConfiguration && !inScope) continue
-        const notation = SINGLE_STRING_ARGUMENT.exec(parts[1])?.groups.value
-        declarations.push({
-          configuration,
-          notation,
-          reason: notation === undefined || !closed ? 'unreadable' : 'readable',
-          text: gradleCallText(code, open, start),
-        })
+  for (const call of gradleCalls(tokens, source)) {
+    const inDependencies = call.blocks.includes('dependencies')
+    const inBuildscript = call.blocks.includes('buildscript')
+    const inConstraints = call.blocks.includes('constraints')
+    const onHandler = call.receiver.endsWith('dependencies')
+    // A dependency declaration lives in a `dependencies { }` block or on a
+    // `dependencies` receiver. A bare call elsewhere is something else.
+    const inScope = inDependencies || onHandler
+    const text = source.slice(call.start, call.end).trim()
+    const arguments_ = callArguments(call.arguments)
+    if (call.name === 'add') {
+      // `DependencyHandler.add(configuration, notation)` is a dependency
+      // declaration. `MutableList.add(element)` takes one argument and
+      // `MutableList.add(index, element)` takes a number first; neither is a
+      // dependency declaration. A two-argument call whose first argument is a
+      // string that names no configuration is not one either: it is a list of
+      // files, a map entry, a `buildList { add("proguard-rules.pro") }`.
+      if (!inScope) continue
+      const [configurationArgument, notationArgument] = arguments_
+      if (configurationArgument === undefined || notationArgument === undefined) continue
+      const configuration = stringArgument(configurationArgument)
+      if (configuration === null) {
+        // A number first is `MutableList.add(index, element)`, not a
+        // declaration. Anything else is a declaration whose configuration
+        // cannot be read, and is reported rather than dropped.
+        if (configurationArgument[0]?.type === 'number') continue
+        declarations.push({ configuration: '', reason: 'unreadable', text })
         continue
       }
-      if (!isConfigurationName(name)) continue
-      // Outside a dependency context only a known configuration is a
-      // declaration; inside one, any configuration-shaped name is.
-      if (!inScope && !isKnownConfigurationName(name)) continue
-      const { arguments: argumentText, closed } = gradleCallArguments(code, open)
-      const notation = SINGLE_STRING_ARGUMENT.exec(splitCallArguments(argumentText)[0])?.groups.value
+      if (!isConfigurationName(configuration.value) && !isKnownConfigurationName(configuration.value)) continue
+      const notation = stringArgument(notationArgument)
+      if (notation === null || arguments_.length !== 2) {
+        declarations.push({ configuration: configuration.value, reason: 'unreadable', text })
+        continue
+      }
       declarations.push({
-        configuration: name,
-        notation,
-        reason: notation === undefined || !closed ? 'unreadable' : 'readable',
-        text: gradleCallText(code, open, start),
+        configuration: configuration.value,
+        notation: notation.value,
+        reason: 'readable',
+        text,
       })
+      continue
+    }
+    if (call.name === KOTLIN_SHORTHAND) {
+      // `kotlin("stdlib")` declares the Kotlin standard library, which is
+      // packaged into the APK. Its notation is not a Maven coordinate but the
+      // name of a Kotlin artifact, so it is reported rather than compared.
+      if (!inScope) continue
+      declarations.push({ configuration: 'implementation', reason: 'unreadable', text })
+      continue
+    }
+    const configuration = callConfigurationName(call)
+    if (configuration === '') {
+      // A call on an interpolated string names no configuration this check can
+      // read. Inside a dependency block it is a declaration that must be
+      // reported.
+      if (!inScope) continue
+      declarations.push({ configuration: '', reason: 'unreadable', text })
+      continue
+    }
+    if (!isConfigurationName(configuration) && !isKnownConfigurationName(configuration)) {
+      // A call whose name is not a configuration this check knows. Inside a
+      // dependency block it is a declaration only when it states Maven
+      // coordinates — a custom configuration created by the build, for
+      // example. Anything else inside the block is ordinary Kotlin: a `Regex`,
+      // a `get()`, an `error(...)`.
+      if (!inScope) continue
+      const coordinates = arguments_
+        .map(argument => stringArgument(argument))
+        .filter(notation => notation !== null && mavenCoordinate(notation.value) !== null)
+      if (coordinates.length === 0) continue
+      for (const coordinate of coordinates) {
+        declarations.push({ configuration: '', notation: coordinate.value, reason: 'undecided', text })
+      }
+      continue
+    }
+    // Outside a dependency context only a decided configuration is a
+    // declaration; inside one, any configuration-shaped name is.
+    if (!inScope && !isKnownConfigurationName(configuration)) continue
+    // A constraint states a version for another declaration; it does not add
+    // a dependency to a classpath.
+    if (inConstraints) continue
+    // The buildscript classpath holds build tools, not shipped artifacts.
+    if (inBuildscript) continue
+    const notations = arguments_
+      .map(argument => stringArgument(argument))
+      .filter(notation => notation !== null)
+    if (notations.length === 0) {
+      declarations.push({ configuration, reason: 'unreadable', text })
+      continue
+    }
+    // A call that also passes an argument this check cannot read — a
+    // `project(...)` dependency next to a coordinate, a version catalog entry —
+    // is reported rather than half-counted.
+    if (notations.length !== arguments_.length) {
+      declarations.push({ configuration, reason: 'unreadable', text })
+      continue
+    }
+    // Every coordinate the call states is a dependency.
+    for (const notation of notations) {
+      declarations.push({ configuration, notation: notation.value, reason: 'readable', text })
     }
   }
   return declarations
-}
-
-/**
- * The calls in a statement, with the name, the opening parenthesis, the
- * receiver each one is invoked on and where its name starts. A string literal
- * that names a configuration is a call too: `"implementation"("group:artifact:version")`
- * invokes the `String.invoke` operator on the configuration name.
- * @param {string} code The statement text.
- * @returns {Array<{name: string, open: number, receiver: string, start: number}>} The calls.
- */
-function gradleCallSites(code) {
-  const calls = []
-  let index = 0
-  while (index < code.length) {
-    const character = code[index]
-    if (character === '"') {
-      // A string literal. When it names a configuration and is immediately
-      // invoked, it is a dependency declaration.
-      const literal = /^"(?<value>[^"\\]*)"/u.exec(code.slice(index))
-      if (literal === null) {
-        index += 1
-        continue
-      }
-      const after = index + literal[0].length
-      const spacing = /^\s*/u.exec(code.slice(after))?.[0] ?? ''
-      if (code[after + spacing.length] === '(') {
-        const open = after + spacing.length
-        calls.push({ name: literal.groups.value, open, receiver: gradleReceiver(code, index), start: index })
-      }
-      index = after
-      continue
-    }
-    if (/[A-Za-z_]/u.test(character)) {
-      const name = /^[A-Za-z][A-Za-z0-9_]*/u.exec(code.slice(index))?.[0]
-      if (name === undefined) {
-        index += 1
-        continue
-      }
-      const after = index + name.length
-      const spacing = /^\s*/u.exec(code.slice(after))?.[0] ?? ''
-      if (code[after + spacing.length] === '(') {
-        calls.push({ name, open: after + spacing.length, receiver: gradleReceiver(code, index), start: index })
-      }
-      index = after
-      continue
-    }
-    index += 1
-  }
-  return calls
 }
 
 /**
@@ -731,22 +942,42 @@ function gradleCallSites(code) {
  */
 export function gradleDependencies(source) {
   const dependencies = []
-  for (const declaration of gradleDeclarations(withoutGradleLineComments(withoutGradleComments(source)))) {
+  for (const declaration of gradleDeclarations(source)) {
     if (configurationShips(declaration.configuration) !== 'shipped') continue
     if (declaration.reason !== 'readable' || declaration.notation === undefined) continue
-    const parts = declaration.notation.split(':')
-    // `platform(...)`/`files(...)` coordinates carry no version, so there is nothing to compare.
-    if (parts.length !== 3) continue
-    const [group, artifact, version] = parts
-    dependencies.push({
-      coordinate: `${group}:${artifact}`,
-      group,
-      artifact,
-      version,
-      dynamic: isDynamicGradleVersion(version),
-    })
+    const dependency = mavenCoordinate(declaration.notation)
+    if (dependency === null) continue
+    dependencies.push(dependency)
   }
   return dependencies
+}
+
+/**
+ * One Maven coordinate, and whether this check can state its version.
+ *
+ * A Gradle coordinate is `group:artifact:version`, and it may carry a
+ * classifier (`group:artifact:version:classifier`) and an artifact type
+ * (`group:artifact:version@aar`). The version is the third part either way;
+ * the classifier and the type are not part of it, so they are stripped before
+ * the version is compared. A coordinate without a version has none to compare,
+ * and is reported instead of dropped.
+ * @param {string} notation The coordinate text.
+ * @returns {{coordinate: string, group: string, artifact: string, version: string, dynamic: boolean} | null} The dependency.
+ */
+function mavenCoordinate(notation) {
+  // The artifact type suffix is not part of the version.
+  const withoutType = notation.split('@')[0]
+  const parts = withoutType.split(':')
+  if (parts.length < 3) return null
+  const [group, artifact, version] = parts
+  if (group === '' || artifact === '' || version === '') return null
+  return {
+    coordinate: `${group}:${artifact}`,
+    group,
+    artifact,
+    version,
+    dynamic: isDynamicGradleVersion(version),
+  }
 }
 
 /**
@@ -775,10 +1006,21 @@ export function unreadableGradleDeclarations(source) {
  */
 export function unreadableGradleDeclarationsWithReason(source) {
   const unreadable = []
-  for (const declaration of gradleDeclarations(withoutGradleLineComments(withoutGradleComments(source)))) {
+  for (const declaration of gradleDeclarations(source)) {
     const ships = configurationShips(declaration.configuration)
     if (ships === 'unshipped') continue
+    // A declaration whose configuration this check cannot read at all.
+    if (declaration.reason === 'undecided') {
+      unreadable.push({ text: declaration.text, reason: 'undecided' })
+      continue
+    }
+    // A coordinate this check cannot state a version for is reported: the
+    // declaration is readable, but there is nothing to compare.
     if (declaration.reason !== 'readable' || declaration.notation === undefined) {
+      unreadable.push({ text: declaration.text, reason: 'unreadable' })
+      continue
+    }
+    if (mavenCoordinate(declaration.notation) === null) {
       unreadable.push({ text: declaration.text, reason: 'unreadable' })
       continue
     }
@@ -788,7 +1030,6 @@ export function unreadableGradleDeclarationsWithReason(source) {
   }
   return unreadable
 }
-
 /** The version a package element states, from its attributes or its `<Version>` child. */
 function packageVersion(attributes, body = '') {
   return /\bVersion\s*=\s*"([^"]+)"/u.exec(attributes)?.[1]

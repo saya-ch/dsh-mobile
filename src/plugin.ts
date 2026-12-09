@@ -141,6 +141,23 @@ export const inject = ['webServer', 'commands', 'connection']
 const pushHostServices = ['userQuestions', 'approval', 'sessionProjections', 'sessionQuery', 'agents'] as const
 const unavailablePushPreferences = Object.freeze({ question: true, plan: true, approval: true, response: true, goal: true, failure: true })
 
+/**
+ * The text a component failure is logged with: its stack, preceded by its cause when it
+ * has one.
+ *
+ * The cause goes on a line of its own rather than being appended to the stack. Appended
+ * (`…:770:7); cause: read ECONNRESET`) it leaves the stack's last frame without the
+ * `:line:column` that ends a location, so that frame stops naming a module position and
+ * the reporter cannot attribute the failure — which is how connection resets from the
+ * cloudflared and frp installs came to be counted as host failures. Newline-separated,
+ * the stack stays intact and the cause is still the first thing a reader sees.
+ */
+function failureText(error: unknown): string {
+  const text = error instanceof Error ? error.stack ?? error.message : String(error)
+  const cause = error instanceof Error && error.cause instanceof Error ? error.cause : undefined
+  return cause === undefined ? text : `cause: ${cause.message}\n${text}`
+}
+
 function unavailablePushConfig(installationId: string): PushConfig {
   return {
     available: false,
@@ -1778,10 +1795,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
             }))
             logger.info('cpolar component install completed')
           } catch (error) {
-            const cause = error instanceof Error && error.cause instanceof Error ? error.cause : undefined
-            logger.error('cpolar component install failed: %s%s',
-              error instanceof Error ? error.stack ?? error.message : String(error),
-              cause === undefined ? '' : `; cause: ${cause.message}`)
+            logger.error('cpolar component install failed: %s', failureText(error))
             throw error
           } finally {
             tracker.finish()
@@ -1842,9 +1856,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
             tracker.reportPhase('verifying')
             logger.info('cloudflared component install completed')
           } catch (error) {
-            const cause = error instanceof Error && error.cause instanceof Error ? error.cause : undefined
-            logger.error('cloudflared component install failed: %s%s', error instanceof Error ? error.stack ?? error.message : String(error),
-              cause === undefined ? '' : `; cause: ${cause.message}`)
+            logger.error('cloudflared component install failed: %s', failureText(error))
             throw error
           } finally {
             tracker.finish()
@@ -1870,9 +1882,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
             await remoteProviders.mutate(async () => caddyComponent.install())
             logger.info('caddy component install completed')
           } catch (error) {
-            const cause = error instanceof Error && error.cause instanceof Error ? error.cause : undefined
-            logger.error('caddy component install failed: %s%s', error instanceof Error ? error.stack ?? error.message : String(error),
-              cause === undefined ? '' : `; cause: ${cause.message}`)
+            logger.error('caddy component install failed: %s', failureText(error))
             throw error
           }
           sendJson(response, 200, remotePayload(), false)
@@ -1956,9 +1966,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
             }))
             logger.info('frpc component install completed')
           } catch (error) {
-            const cause = error instanceof Error && error.cause instanceof Error ? error.cause : undefined
-            logger.error('frpc component install failed: %s%s', error instanceof Error ? error.stack ?? error.message : String(error),
-              cause === undefined ? '' : `; cause: ${cause.message}`)
+            logger.error('frpc component install failed: %s', failureText(error))
             throw error
           } finally {
             tracker.finish()
@@ -1991,9 +1999,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
             }))
             logger.info('iroh component install completed')
           } catch (error) {
-            const cause = error instanceof Error && error.cause instanceof Error ? error.cause : undefined
-            logger.error('iroh component install failed: %s%s', error instanceof Error ? error.stack ?? error.message : String(error),
-              cause === undefined ? '' : `; cause: ${cause.message}`)
+            logger.error('iroh component install failed: %s', failureText(error))
             throw error
           } finally {
             tracker.finish()
@@ -2013,9 +2019,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
             })
             logger.info('iroh component purge completed')
           } catch (error) {
-            const cause = error instanceof Error && error.cause instanceof Error ? error.cause : undefined
-            logger.error('iroh component purge failed: %s%s', error instanceof Error ? error.stack ?? error.message : String(error),
-              cause === undefined ? '' : `; cause: ${cause.message}`)
+            logger.error('iroh component purge failed: %s', failureText(error))
             throw error
           }
           sendJson(response, 200, remotePayload(), false)

@@ -21,6 +21,12 @@ import org.junit.Test
  * So these tests build the options, read the hook back and run it — a change
  * that stops scrubbing, adds a second unsanitised hook or raises the sampling
  * rate all fail here rather than passing a text search.
+ *
+ * Three things cannot be reached from a JVM test and are pinned structurally
+ * instead: that `install` wires the configuration, that `MobileApplication`
+ * calls `install`, and that neither depends on the build type. The structural
+ * checks are the weaker half of this file; their known blind spots are written
+ * next to them.
  */
 class CrashReportingWiringTest {
     private val options: SentryAndroidOptions by lazy {
@@ -76,33 +82,130 @@ class CrashReportingWiringTest {
     }
 
     @Test
-    fun theApplicationInstallsCrashReporting() {
-        // Without this call nothing is reported at all, and every other test
-        // in this file would still pass.
-        val source = sourceText("MobileApplication.kt")
-        assertTrue(source.contains("CrashReporting.install(this)"))
+    fun everyHookIsRegisteredExactlyOnceAndInsideTheConfiguration() {
+        // `SentryOptions.setBeforeSend` is a plain field assignment, so a
+        // second registration — wherever it is written — replaces the scrub
+        // and the event leaves unsanitised. `theRegisteredEventHookActuallyScrubs`
+        // catches a duplicate *inside* `configureOptions`; this catches one
+        // written anywhere else in the file, which the behaviour test cannot
+        // see because it only calls `configureOptions`.
+        val source = sourceText("CrashReporting.kt")
+        val body = bodyOf(source, "internal fun configureOptions(")
+
+        assertEquals(1, source.countOf("options.setBeforeSend {"))
+        assertEquals(1, source.countOf("options.setBeforeSendTransaction {"))
+        assertTrue(body.contains("options.setBeforeSend {"))
+        assertTrue(body.contains("options.setBeforeSendTransaction {"))
+    }
+
+    @Test
+    fun theConfigurationIsStraightLine() {
+        // Every setting has to be applied on every launch. A branch inside
+        // `configureOptions` is how one of them stops being applied in one
+        // build — the shape the build-type test below is looking for, before
+        // it even has to name the condition.
+        val body = bodyOf(sourceText("CrashReporting.kt"), "internal fun configureOptions(")
+        // The release string is the one legitimate use of a generated field:
+        // it names the version, not the build type.
+        val withoutRelease = body.replace("BuildConfig.VERSION_NAME", "")
+        for (token in listOf("if (", "when (", "?:", "&&", "||", "BuildConfig")) {
+            assertFalse(
+                "configureOptions must apply every setting unconditionally; found \"$token\"",
+                withoutRelease.contains(token),
+            )
+        }
     }
 
     @Test
     fun theConfigurationDoesNotDependOnTheBuildType() {
         // A `if (BuildConfig.DEBUG)` around the hooks would register them in
-        // the debug build only, and the behaviour test above would still
+        // the debug build only, and the behaviour tests above would still
         // pass — these unit tests run in the debug variant, where
         // `BuildConfig.DEBUG` is true. What it would not pass is a release
         // build, and a release build is the one whose crash reports have to
-        // be scrubbed. The promise made to users is the same in both builds,
-        // so the configuration may not vary with the build type.
+        // be scrubbed.
         //
-        // This is a text check and it is the weaker half of this file; the
-        // behaviour tests above are what prove the hook scrubs. It is here
-        // because a condition on the build type is the one way to break the
-        // release behaviour without breaking the behaviour test.
+        // The check names the common spellings of "this is a debug build",
+        // because there is more than one: AGP's `BuildConfig` also carries
+        // `BUILD_TYPE`, and the debug flag is also reachable from
+        // `ApplicationInfo.FLAG_DEBUGGABLE`, from a helper such as
+        // `isDebugBuild()`, or from `BuildConfig` in any other field.
+        //
+        // Known blind spots, so the next reader does not over-trust this:
+        // - a condition whose name is spelled some other way entirely (for
+        //   example a boolean read from a generated field this list does not
+        //   name) would pass this check;
+        // - a condition on a numeric literal (`flags and 2`) would pass this
+        //   check — but it would still need a branch in one of the two bodies,
+        //   which `theConfigurationIsStraightLine` and
+        //   `theApplicationInstallsCrashReporting` reject;
+        // - a condition decided in another file and passed in as an argument
+        //   would change the `install(this)` call site, which
+        //   `theApplicationInstallsCrashReporting` pins.
+        // The behaviour tests are what prove the hook scrubs; this test only
+        // narrows the ways the release build can differ.
         val source = sourceText("CrashReporting.kt")
-        assertFalse(
-            "the crash-reporting configuration must not vary with the build type",
-            source.contains("BuildConfig.DEBUG"),
-        )
+        // `options.release` names the version, and that is the only generated
+        // field this file may read.
+        val withoutRelease = source.replace("BuildConfig.VERSION_NAME", "")
+        for (token in listOf(
+            "buildconfig",
+            "build_type",
+            "debuggable",
+            "applicationinfo",
+            "isdebugbuild",
+        )) {
+            assertFalse(
+                "the crash-reporting configuration must not vary with the build type; found \"$token\"",
+                withoutRelease.lowercase().contains(token),
+            )
+        }
     }
+
+    @Test
+    fun theApplicationInstallsCrashReporting() {
+        // Without this call nothing is reported at all, and every other test
+        // in this file would still pass. The call also has to be
+        // unconditional: a guard here turns reporting off in the build that
+        // needs it, and the guard would live outside the file the build-type
+        // test above reads.
+        val source = sourceText("MobileApplication.kt")
+        val onCreate = bodyOf(source, "override fun onCreate()")
+        assertTrue(onCreate.contains("CrashReporting.install(this)"))
+        val lowered = onCreate.lowercase()
+        for (token in listOf("if (", "when (", "?:", "&&", "||", "buildconfig", "debuggable", "applicationinfo")) {
+            assertFalse(
+                "install must be called unconditionally in onCreate; found \"$token\"",
+                lowered.contains(token),
+            )
+        }
+    }
+
+    /**
+     * The body of the first function after [signature], braces included.
+     *
+     * Braces inside string templates are balanced, so counting braces finds
+     * the end of the body without a parser.
+     */
+    private fun bodyOf(source: String, signature: String): String {
+        val start = source.indexOf(signature)
+        assertTrue("$signature not found", start >= 0)
+        val open = source.indexOf('{', start)
+        assertTrue("$signature has no body", open >= 0)
+        var depth = 0
+        for (index in open until source.length) {
+            when (source[index]) {
+                '{' -> depth++
+                '}' -> {
+                    depth--
+                    if (depth == 0) return source.substring(open, index + 1)
+                }
+            }
+        }
+        error("unbalanced braces after $signature")
+    }
+
+    private fun String.countOf(needle: String): Int = split(needle).size - 1
 
     private fun sourceText(file: String): String {
         val relative = "src/main/java/io/github/sayach/dshmobile/$file"

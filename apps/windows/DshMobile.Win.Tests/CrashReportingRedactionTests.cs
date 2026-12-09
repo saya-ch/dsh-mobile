@@ -79,6 +79,12 @@ public sealed class CrashReportingRedactionTests
     [Theory]
     [InlineData("https://host:3080/pair?token=abc#key=dsh2.secret", "https://host:3080/pair")]
     [InlineData("https://user:pass@host/path?q=1", "https://host/path")]
+    // A password may itself contain an `@`. Cutting at the first one would leave the
+    // tail of it in the host position, which leaks that tail and produces a malformed
+    // URL; the cut is at the last `@` of the authority instead.
+    [InlineData("https://user:p@ss@host:3080/pair?token=dsh2.secret", "https://host:3080/pair")]
+    // An `@` after the first slash belongs to the path, not to the authority.
+    [InlineData("https://host/a@b", "https://host/a@b")]
     public void DropsTheQueryFragmentAndCredentialsFromAUrl(string input, string expected)
     {
         Assert.Equal(expected, CrashReporting.RedactUrl(input));

@@ -3,6 +3,7 @@ package io.github.sayach.dshmobile
 import io.sentry.SentryEvent
 import io.sentry.protocol.DebugImage
 import io.sentry.protocol.DebugMeta
+import io.sentry.protocol.OperatingSystem
 import io.sentry.protocol.Request
 import io.sentry.protocol.SentryException
 import io.sentry.protocol.SentryStackFrame
@@ -215,12 +216,64 @@ class CrashReportingRedactionTest {
     }
 
     @Test
-    fun keepsTheMappingUuidButNotThePathItResolves() {
-        // The release pipeline uploads the R8 mapping under a UUID and the
-        // SDK reports that UUID as a proguard debug image. Without it a
-        // release stack is unreadable obfuscated names, so the image's
-        // identity stays. What goes is the path it names: the APK's, under a
-        // per-installation hash.
+    fun reducesAPathInTheModuleFieldToo() {
+        // `module` holds a class name on a Java frame and is null on a native one,
+        // so in practice this field never carries a path today. It is scrubbed
+        // anyway as a guard for the frame the SDK may fill differently tomorrow,
+        // and this test is what keeps that guard from being deleted or weakened
+        // into "clear it" or "take the last dotted segment".
+        val frame = SentryStackFrame().apply {
+            filename = "/data/app/~~8XkL2mQq0==/io.github.sayach.dshmobile-XyZ==/base.apk!/Foo.kt"
+            module = "/data/app/~~8XkL2mQq0==/io.github.sayach.dshmobile-XyZ==/lib/arm64/libiroh.so"
+        }
+        val event = SentryEvent().apply {
+            threads = listOf(SentryThread().apply { stacktrace = SentryStackTrace(listOf(frame)) })
+        }
+
+        CrashReporting.scrubEvent(event)
+
+        assertEquals("libiroh.so", frame.module)
+        assertFalse(frame.module!!.contains("8XkL2mQq0"))
+    }
+
+    @Test
+    fun leavesANonPathNameAloneInEveryFrameField() {
+        // The scrub reduces *paths*. A dotted identifier is not one, and the
+        // rule that reduces a path must not rewrite it: `java.lang` is a package
+        // name the reader needs, and taking its last dotted segment would turn
+        // it into `lang`.
+        for (name in listOf("java.lang", "java.base", "com.example.Foo", "io.github.sayach.dshmobile.MainActivity")) {
+            assertEquals(name, CrashReporting.redactLocalPaths(name))
+        }
+        val frame = SentryStackFrame().apply {
+            filename = "MainActivity.kt"
+            module = "com.example.Foo"
+            `package` = "com.example"
+        }
+        val event = SentryEvent().apply {
+            threads = listOf(SentryThread().apply { stacktrace = SentryStackTrace(listOf(frame)) })
+        }
+
+        CrashReporting.scrubEvent(event)
+
+        assertEquals("com.example.Foo", frame.module)
+        assertEquals("com.example", frame.`package`)
+        assertEquals("MainActivity.kt", frame.filename)
+    }
+
+    @Test
+    fun keepsTheMappingUuidAndReducesTheNativeImagesPathToItsFileName() {
+        // The release pipeline uploads the R8 mapping under a UUID and the SDK
+        // reports that UUID as a proguard debug image. Without it a release
+        // stack is unreadable obfuscated names, so the image's identity stays.
+        //
+        // A native (elf) image is the other kind: its `code_file` is the
+        // loaded library's absolute path under a per-installation hash. That
+        // path is reduced to the file name rather than dropped, because
+        // `code_file` is a required field of a native debug image — an image
+        // without it is a protocol violation the server flags — and because
+        // the file name is the same information the frame scrub keeps for the
+        // frame's `package`.
         val proguard = DebugImage().apply {
             type = "proguard"
             uuid = "8f0c1f0e-0e3a-4a1b-9d4e-6c2b1f0a7d55"
@@ -230,21 +283,78 @@ class CrashReportingRedactionTest {
             debugId = "6E3F1C2D-0A1B-3C4D-5E6F-708192A3B4C5"
             codeFile = "/data/app/~~8XkL2mQq0==/io.github.sayach.dshmobile-XyZ==/lib/arm64/libiroh.so"
             codeId = "6E3F1C2D0A1B3C4D5E6F708192A3B4C5"
+            debugFile = "/home/builder/out/libiroh.so.debug"
         }
         val debugMeta = DebugMeta().apply { images = listOf(proguard, elf) }
         val event = SentryEvent().apply { this.debugMeta = debugMeta }
 
         CrashReporting.scrubEvent(event)
 
-        // The identity that resolves the stack survives.
+        // The identity that resolves the stack survives, on both images.
         assertEquals("8f0c1f0e-0e3a-4a1b-9d4e-6c2b1f0a7d55", proguard.uuid)
         assertEquals("proguard", proguard.type)
         assertEquals("6E3F1C2D-0A1B-3C4D-5E6F-708192A3B4C5", elf.debugId)
-        // The path does not.
-        assertNull(elf.codeFile)
-        assertNull(elf.debugFile)
+        assertEquals("6E3F1C2D0A1B3C4D5E6F708192A3B4C5", elf.codeId)
+        // The proguard image named no path to begin with, and it is not touched.
+        assertNull(proguard.codeFile)
+        assertNull(proguard.debugFile)
+        // The native image keeps the field — it is required — and loses the path.
+        assertEquals("libiroh.so", elf.codeFile)
+        assertFalse(elf.codeFile!!.contains("/data/app"))
+        assertFalse(elf.codeFile!!.contains("8XkL2mQq0"))
+        // `debug_file` is a path too, and it is reduced the same way.
+        assertEquals("libiroh.so.debug", elf.debugFile)
         // The block itself is still there, so the server can match the UUID.
         assertEquals(2, event.debugMeta!!.images!!.size)
+    }
+
+    @Test
+    fun keepsANativeImageCodeFileThatIsAlreadyAFileName() {
+        // The reduction must not invent a change when there is no path: a
+        // required field that the server has to read stays exactly as it was.
+        val elf = DebugImage().apply {
+            type = "elf"
+            codeFile = "libiroh.so"
+        }
+        val event = SentryEvent().apply { debugMeta = DebugMeta().apply { images = listOf(elf) } }
+
+        CrashReporting.scrubEvent(event)
+
+        assertEquals("libiroh.so", elf.codeFile)
+    }
+
+    @Test
+    fun removesTheDeviceFingerprintsTheSdkAddsAnyway() {
+        // `setCollectAdditionalContext` does not stop these. The kernel string and the
+        // ROM build live in the operating-system context, and the ROM build names a
+        // device model — `RMX5061_…` is one. The installer and the side-load flag
+        // arrive as tags as well, so removing only the context fields would leave the
+        // same facts in the event.
+        val event = SentryEvent().apply {
+            contexts.setOperatingSystem(OperatingSystem().apply {
+                name = "Android"
+                version = "15"
+                kernelVersion = "5.15.104-android14-11-g"
+                build = "RMX5061_15.0.1.424(EX01)"
+            })
+            tags = mapOf(
+                "installerStore" to "com.android.vending",
+                "isSideLoaded" to "false",
+                "release" to "dsh-mobile-android@0.8.8",
+            )
+        }
+
+        CrashReporting.scrubEvent(event)
+
+        val os = event.contexts.operatingSystem!!
+        assertNull(os.kernelVersion)
+        assertNull(os.build)
+        assertEquals("Android", os.name)
+        assertEquals("15", os.version)
+        assertNull(event.tags!!["installerStore"])
+        assertNull(event.tags!!["isSideLoaded"])
+        // A tag that says nothing about the device stays.
+        assertEquals("dsh-mobile-android@0.8.8", event.tags!!["release"])
     }
 
     @Test

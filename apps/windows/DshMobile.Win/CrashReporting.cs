@@ -450,9 +450,14 @@ internal static class CrashReporting
         // Nothing after the scheme names no endpoint, so there is nothing left
         // to keep; returning it would only look like a URL.
         if (authority >= body.Length) return "[redacted-url]";
-        var at = body.IndexOf('@', authority);
+        // The authority ends at the first slash. The credentials are cut at the
+        // **last** `@` before it rather than the first: a password may itself
+        // contain an `@` — `user:p@ss@host` — and cutting at the first one leaves
+        // the rest of the password in the host position, which both leaks the
+        // tail of the password and produces a malformed URL.
         var slash = body.IndexOf('/', authority);
-        if (at >= 0 && (slash < 0 || at < slash)) body = string.Concat(body[..authority], body[(at + 1)..]);
+        var at = body.LastIndexOf('@', slash < 0 ? body.Length - 1 : slash - 1);
+        if (at >= authority) body = string.Concat(body[..authority], body[(at + 1)..]);
         return body;
     }
 }

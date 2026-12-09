@@ -72,11 +72,15 @@ const PLUGIN_LOGGER = 'dsh-mobile'
  * produces such a name rather than something the path proves, and it is recorded here so
  * the next reader does not mistake it for a proof.
  *
- * Downstream usage: `origin:host` filters the host's own faults out of the project so
- * they stop being counted against this plugin's release — that is the whole point of
- * the field, because `release` alone cannot separate them. `origin:plugin` is the set
- * of faults to fix here, and `origin:unknown` stays visible on purpose: an unreadable
- * failure is not evidence of a host fault, so it must not be dropped by that filter.
+ * Downstream usage, written in Sentry's own syntax: the exclusion operator is `!`, and a
+ * `-` prefix is read as a tag named `-origin` rather than as a negation — which is how a
+ * monitor first written with `-origin:host` came to match nothing at all and could never
+ * fire. `!origin:host` drops the host's own faults so they stop being counted against this
+ * plugin's release, which is the whole point of the field: `release` alone cannot separate
+ * them. The volume alert adds `!origin:unknown` on top of it, so it counts only this
+ * plugin's faults, while `unknown` itself stays visible in the project because
+ * `!origin:host` does not exclude it. That split is deliberate: an unattributable failure
+ * must not be hidden, and it must not drive a count named after this plugin either.
  */
 export type FailureOrigin = 'plugin' | 'host' | 'unknown'
 
@@ -645,7 +649,7 @@ export function parseStack(stack: string | undefined): Frame[] {
  *   record with no stack at all is this plugin's own report.
  * - `uncaught` / `unhandled-rejection`: nothing ties the failure to this package, so a
  *   report with no stack is left `unknown` rather than guessed as `host`, because a
- *   guess would let the `origin:host` filter hide a failure that was never attributed.
+ *   guess would let `!origin:host` drop a failure that was never attributed.
  *
  * A stack whose frames name no side — only `node:` internals, or only locations without
  * a module position — is `unknown` for both sources, and that is deliberate: `node:`
@@ -656,8 +660,9 @@ export function parseStack(stack: string | undefined): Frame[] {
  * the port". That is the user's environment, not a defect here, and reading it as
  * `plugin` because the logger produced it kept it in this plugin's metrics. Deciding
  * `unknown` for both sources is the rule that can be stated once: no frame names a side,
- * so neither side is named. `unknown` is not excluded by an `origin:host` filter, so such
- * an event stays visible — which is what an unattributed failure should be.
+ * so neither side is named. `!origin:host` keeps such an event visible, because it
+ * excludes only the host; the volume alert excludes `unknown` separately rather than let
+ * an unattributed failure count as this plugin's.
  *
  * Why the innermost frame rather than "any frame of this package": with "any", a host
  * failure that merely passed through a plugin callback (`host boot → plugin callback →

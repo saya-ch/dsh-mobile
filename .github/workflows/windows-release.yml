@@ -131,8 +131,10 @@ jobs:
           if (-not $named) {
             npx --yes @sentry/cli@4.7.0 release create $target --project dsh-mobile-plugin --finalize
             if ($LASTEXITCODE -ne 0) {
-              Write-Warning "Sentry release create failed; the client is built and unaffected"
-              exit 0
+              # Not `exit 0`: that would return from the whole script and take the
+              # `set-commits` and `deploy` below with it, so a release that failed to
+              # be created would also lose its commit association, silently.
+              Write-Warning "Sentry release create failed; the client is built and unaffected, and the commit association below may report it cannot find the release"
             }
           } elseif ([string]::IsNullOrWhiteSpace([string]$existing.dateReleased)) {
             # Existing release, date still unset: a rerun, or the SDK created it

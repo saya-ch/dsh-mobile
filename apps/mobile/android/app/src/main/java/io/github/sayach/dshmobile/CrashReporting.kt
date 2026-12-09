@@ -183,16 +183,13 @@ internal object CrashReporting {
         // the proguard image carries the UUID the release's R8 mapping was
         // uploaded under, and without it a release stack reads as obfuscated
         // names that nobody can resolve. The UUID is not personal data — it
-        // identifies a build, not a person — so it stays. What goes is the
-        // path: each image's `code_file` is the APK's or a loaded library's
+        // identifies a build, not a person — so it stays. What is reduced is
+        // the path: a native image's `code_file` is the loaded library's
         // absolute path under `/data/app/~~<install-id>==`, and that install
         // id is a random per-installation hash, which is exactly the link
-        // between two events that clearing `user.id` and `device.id` is
-        // meant to break. The Windows client drops its debug images outright
-        // (`CrashReporting.cs` `Scrub`), which is right there — its
-        // `code_file` is a DLL path on the user's own machine and its
-        // `debug_file` is the builder's PDB path, neither of which exists on
-        // Android, and it ships no mapping to resolve.
+        // between two events that clearing `user.id` and `device.id` is meant
+        // to break. `scrubDebugMeta` reduces it to the file name and keeps the
+        // image; the proguard image names no path and is left as built.
         scrubDebugMeta(event.debugMeta)
         event.request?.let { request ->
             request.data = null
@@ -227,10 +224,14 @@ internal object CrashReporting {
         // would keep their absolute paths.
         event.threads?.forEach { thread -> scrubFrames(thread.stacktrace?.frames) }
         // Device fingerprints the SDK adds regardless of
-        // `setCollectAdditionalContext`: the kernel build string and the
-        // installer that shipped the App.
+        // `setCollectAdditionalContext`: the kernel build string, the ROM build
+        // (`RMX5061_15.0.1.424(EX01)` names a device model), the installer that
+        // shipped the App, and whether it was side-loaded. The last two also
+        // arrive as tags, which is why both the context and the tag go.
         event.contexts.operatingSystem?.kernelVersion = null
+        event.contexts.operatingSystem?.build = null
         event.tags?.remove("installerStore")
+        event.tags?.remove("isSideLoaded")
         return event
     }
 
@@ -266,31 +267,47 @@ internal object CrashReporting {
     }
 
     /**
-     * Remove the paths from the mapping images and keep the rest.
+     * Reduce the paths the mapping images name, and keep each image's identity.
      *
-     * The images are what make a release stack readable: the proguard image's
-     * `uuid` is the identifier the R8 mapping was uploaded under, and the
-     * release pipeline uploads it under that same UUID (see
-     * `app/build.gradle.kts` and `.github/workflows/android-release.yml`).
-     * Dropping the block would turn every release crash into an unreadable
-     * obfuscated stack.
+     * An event from this client can carry two kinds of image, and they need
+     * different treatment:
      *
-     * What is removed is the path each image names: `code_file` is the
-     * absolute path of the APK or of a loaded native library under
-     * `/data/app/~~<install-id>==`, and `debug_file` is where the build
-     * machine put the symbols. Neither names a person, but the first carries
-     * a hash that is unique to one installation, which would link every
-     * event this device ever sent.
+     * - The **proguard** image is built by the SDK from the manifest's
+     *   `io.sentry.proguard-uuid` and holds only `type` and `uuid`:
+     *   `ApplicationExitInfoEventProcessor.createProguardDebugImage` sets
+     *   nothing else, and `DebugMeta.buildDebugMeta` copies it in. It names no
+     *   path, so there is nothing here to reduce, and it is left exactly as
+     *   the SDK built it. **This function is not what keeps the UUID.** The
+     *   UUID survives because `scrubEvent` no longer drops `debug_meta` as a
+     *   whole; dropping the block was what lost the mapping.
+     * - The **elf** image is built from an ANR thread dump
+     *   (`ThreadDumpParser`), and its `code_file` is the mapped library's
+     *   full path — `/data/app/~~<install-id>==/…/lib/arm64/libiroh.so`. That
+     *   hash is random per installation, so it is the same cross-event link
+     *   that clearing `user.id` and `device.id` exists to break.
      *
-     * `DebugImage` is mutable and each field has its own setter, so the path
-     * fields are cleared on the image itself; the list and the `uuid` and
-     * `type` that identify it are left alone.
+     * The path is reduced to its file name rather than dropped. `code_file`
+     * is a required field of a native debug image, so clearing it would leave
+     * an image the server flags as missing an attribute; the file name still
+     * says which library the image is, and the `debug_id` / `code_id` used to
+     * match it are untouched. This is the same rule `scrubFrames` applies to
+     * a native frame's `package`, which names the same file — one rule for
+     * one kind of information, on both paths.
+     *
+     * `debug_file` is reduced the same way. The SDK does not fill it on
+     * Android, but a value written there by a future integration would be the
+     * build machine's symbol path, and reducing it costs nothing.
+     *
+     * The Windows client drops its debug images outright
+     * (`CrashReporting.cs` `Scrub`). That is right there and wrong here: its
+     * `code_file` is a DLL path on the user's own machine, its `debug_file` is
+     * the builder's PDB path, and it ships no mapping whose UUID must survive.
      */
     private fun scrubDebugMeta(debugMeta: DebugMeta?) {
         val images = debugMeta?.images ?: return
         for (image in images) {
-            image.codeFile = null
-            image.debugFile = null
+            image.codeFile?.let { image.codeFile = redactLocalPaths(it) }
+            image.debugFile?.let { image.debugFile = redactLocalPaths(it) }
         }
     }
 

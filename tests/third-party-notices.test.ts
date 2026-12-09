@@ -203,23 +203,25 @@ describe('third-party notices check for native dependency pins', () => {
       'add("implementation", libs.some.catalog)',
       'add("implementation", platform("a.b:c:1.0.0"))',
       'add(configurationName, "a.b:c:1.0.0")',
-      'add("implementationn", "a.b:typo:1.0.0")',
       'add("testImplementation", "junit:junit:4.13.2")',
     )
-    // The typo names no configuration this check knows, so it is reported
-    // rather than assumed unshipped.
     expect(checker.gradleDependencies(source)).toEqual([])
     expect(checker.unreadableGradleDeclarations(source)).toEqual([
       'add("implementation", libs.some.catalog)',
       'add("implementation", platform("a.b:c:1.0.0"))',
       'add(configurationName, "a.b:c:1.0.0")',
-      'add("implementationn", "a.b:typo:1.0.0")',
     ])
     const result = checker.auditNotices({ manifest, notices: notices('8.67.0', '7.1.0'), gradle: source, csproj: csproj() })
-    expect(result.problems).toHaveLength(4)
+    expect(result.problems).toHaveLength(3)
     for (const problem of result.problems) {
       expect(problem).toMatch(/cannot statically read this Android dependency declaration|declared in a configuration this check cannot decide on/u)
     }
+    // A two-argument `add` whose first argument names no configuration is not a
+    // dependency declaration at all: it is a list of files, a map entry, a
+    // `buildList { add("proguard-rules.pro") }`.
+    const notDeclarations = gradle('add("proguard-rules.pro", "second")', 'add("a.bar", "b.jar")')
+    expect(checker.gradleDependencies(notDeclarations)).toEqual([])
+    expect(checker.unreadableGradleDeclarations(notDeclarations)).toEqual([])
   })
 
   it('reads every equivalent Kotlin DSL spelling of a dependency declaration', () => {
@@ -507,5 +509,283 @@ describe('third-party notices check for native dependency pins', () => {
     expect(checker.unreadableGradleDeclarations(commented)).toEqual([])
     const project = csproj('<!-- <PackageReference Include="Hidden" Version="1.0.0" /> -->', '<PackageReference Include="Sentry" Version="7.1.0" />')
     expect(checker.packageReferences(project)).toEqual([{ name: 'Sentry', version: '7.1.0', dynamic: false }])
+  })
+})
+
+/**
+ * The pre-fix reader, kept as a fixture.
+ *
+ * It is the reader this check shipped before the scanner was rewritten: one
+ * line per declaration, a line-start match and a three-word configuration
+ * allowlist. The new reader must read everything this one read, or a
+ * dependency the old check caught now passes silently — the regression this
+ * fixture exists to catch.
+ * @param {string} source Build script text.
+ * @returns {string[]} The `group:artifact:version` coordinates the old reader counted.
+ */
+function legacyGradleDependencies(source: string): string[] {
+  const shipped = new Set(['implementation', 'api', 'runtimeOnly'])
+  const dependencies: string[] = []
+  const declarationPattern = /^\s*(?<configuration>[A-Za-z][\w.]*)\s*\(\s*"(?<coordinate>[^"]+)"\s*\)/u
+  // The old reader blanked block comments without knowing about strings, which
+  // is the bug the new reader fixes; the fixture keeps that behaviour so it is
+  // a faithful record of what the old check could read.
+  const withoutBlockComments = source.replace(/\/\*[\s\S]*?\*\//gu, match => match.replace(/[^\n]/gu, ' '))
+  for (const rawLine of withoutBlockComments.split(/\r?\n/u)) {
+    const match = declarationPattern.exec(rawLine.replace(/\/\/.*$/u, ''))
+    if (match === null) continue
+    const configuration = match.groups?.configuration
+    const coordinate = match.groups?.coordinate
+    if (configuration === undefined || coordinate === undefined) continue
+    if (!shipped.has(configuration)) continue
+    const parts = coordinate.split(':')
+    if (parts.length !== 3) continue
+    if (parts.some(part => part === '')) continue
+    dependencies.push(coordinate)
+  }
+  return dependencies
+}
+
+const LEGACY_CORPUS: Array<{ source: string, origin: string }> = [
+  {
+    origin: 'one declaration',
+    source: 'dependencies {\r\n    implementation("androidx.core:core-ktx:1.15.0")\r\n}',
+  },
+  {
+    origin: 'three plain configurations',
+    source: 'dependencies {\r\n    implementation("a.b:c:1.0.0")\r\n    api("a.b:d:2.0.0")\r\n    runtimeOnly("a.b:e:3.0.0")\r\n}',
+  },
+  {
+    origin: 'an interpolated version',
+    source: 'dependencies {\r\n    implementation("org.rustls:rustls-platform-verifier:${shim.groupValues[1]}")\r\n}',
+  },
+  {
+    origin: 'a declaration behind other syntax on its line',
+    source: 'dependencies {\r\n    if (true) { implementation("a.b:c:1.0.0") }\r\n}',
+  },
+  {
+    origin: 'two declarations on one line',
+    source: 'dependencies {\r\n    implementation("a.b:c:1.0.0"); implementation("a.b:d:2.0.0")\r\n}',
+  },
+  {
+    origin: 'a declaration after a top-level statement',
+    source: 'val p = 1\ndependencies {\r\n    implementation("a.b:c:1.0.0")\r\n    releaseImplementation("a.b:d:2.0.0")\r\n}',
+  },
+  {
+    origin: 'a block comment before the block',
+    source: '/* note */\ndependencies {\r\n    implementation("a.b:c:1.0.0")\r\n}',
+  },
+]
+
+/** Just the coordinates the new reader counts, for the superset assertion. */
+function coordinatesOf(source: string): string[] {
+  return checker.gradleDependencies(source).map(dependency => `${dependency.coordinate}:${dependency.version}`)
+}
+
+describe('Gradle reader keeps every declaration the old reader found', () => {
+  it.each(LEGACY_CORPUS)('reads a superset of the old reader for $origin', ({ source }) => {
+    const legacy = legacyGradleDependencies(source)
+    const current = coordinatesOf(source)
+    for (const coordinate of legacy) {
+      expect(current, `${coordinate} was read by the old reader`).toContain(coordinate)
+    }
+  })
+
+  it('reads the real Android build script', async () => {
+    const { readFile } = await import('node:fs/promises')
+    const source = await readFile(new URL('../apps/mobile/android/app/build.gradle.kts', import.meta.url), 'utf8')
+    const coordinates = coordinatesOf(source)
+    // The App's runtime dependencies, including the interpolated Rust verifier
+    // pin that comes from `native/Cargo.lock`.
+    expect(coordinates).toEqual([
+      'androidx.core:core-ktx:1.15.0',
+      'androidx.webkit:webkit:1.18.0',
+      'com.google.zxing:core:3.5.4',
+      'io.sentry:sentry-android-core:8.67.0',
+      'org.rustls:rustls-platform-verifier:${shim.groupValues[1]}',
+    ])
+    // The test-only declarations and the unrelated calls in the file are not
+    // read as shipped dependencies, and nothing in the file is unreadable.
+    expect(checker.gradleDependencies(source).filter(dependency => dependency.artifact.startsWith('junit'))).toEqual([])
+    expect(checker.unreadableGradleDeclarations(source)).toEqual([])
+  })
+})
+
+describe('Gradle reader is not fooled by lexical context', () => {
+  it('reads a declaration after a string holding a block-comment opener', () => {
+    const source = 'val g = "**/*.pro"\n/* note */\ndependencies {\n    implementation("a.b:c:1.0.0")\n}'
+    expect(coordinatesOf(source)).toEqual(['a.b:c:1.0.0'])
+    expect(checker.unreadableGradleDeclarations(source)).toEqual([])
+  })
+
+  it('reads a declaration after a character literal holding a quote', () => {
+    const source = 'val q = \'"\'\ndependencies {\n    implementation("a.b:c:1.0.0")\n}'
+    expect(coordinatesOf(source)).toEqual(['a.b:c:1.0.0'])
+    expect(checker.unreadableGradleDeclarations(source)).toEqual([])
+  })
+
+  it('reads a declaration after a string that spells a block header', () => {
+    const source = 'val s = "dependencies {"\ndependencies {\n    implementation("a.b:c:1.0.0")\n}'
+    expect(coordinatesOf(source)).toEqual(['a.b:c:1.0.0'])
+  })
+
+  it('reads the declarations of a block opened after any top-level statement', () => {
+    // The block header is found by the identifier before the brace, so a
+    // statement before it — even on the previous line — cannot hide the block.
+    const source = [
+      'val p = 1',
+      'dependencies {',
+      '    releaseImplementation("a.b:c:1.0.0")',
+      '    freeImplementation("a.b:d:2.0.0")',
+      '}',
+    ].join('\n')
+    expect(coordinatesOf(source)).toEqual(['a.b:c:1.0.0'])
+    expect(checker.unreadableGradleDeclarations(source)).toEqual(['freeImplementation("a.b:d:2.0.0")'])
+  })
+})
+
+describe('Gradle reader reports every coordinate it cannot compare', () => {
+  it('reports a coordinate without a version instead of dropping it', () => {
+    const source = gradle('implementation("a.b:c")')
+    expect(checker.gradleDependencies(source)).toEqual([])
+    expect(checker.unreadableGradleDeclarations(source)).toEqual(['implementation("a.b:c")'])
+  })
+
+  it('compares a coordinate with a classifier on the version part only', () => {
+    const source = gradle('implementation("a.b:c:1.0.0:javadoc")')
+    expect(checker.gradleDependencies(source)).toEqual([
+      { coordinate: 'a.b:c', group: 'a.b', artifact: 'c', version: '1.0.0', dynamic: false },
+    ])
+    expect(checker.unreadableGradleDeclarations(source)).toEqual([])
+  })
+
+  it('strips the artifact type from the version', () => {
+    const source = gradle('implementation("a.b:c:1.0.0@aar")')
+    expect(checker.gradleDependencies(source)).toEqual([
+      { coordinate: 'a.b:c', group: 'a.b', artifact: 'c', version: '1.0.0', dynamic: false },
+    ])
+  })
+
+  it('treats a Kotlin template version as dynamic', () => {
+    const [dependency] = checker.gradleDependencies(gradle('implementation("a.b:c:$ver")'))
+    expect(dependency).toMatchObject({ coordinate: 'a.b:c', dynamic: true })
+  })
+
+  it('reads a leading `$ver` as a template, not as a literal version', () => {
+    const result = checker.auditNotices({
+      manifest,
+      notices: notices('8.67.0', '7.1.0'),
+      gradle: gradle('implementation("a.b:c:$ver")'),
+      csproj: csproj(),
+    })
+    // A dynamic version is not compared, so it is not demanded in the notices.
+    expect(result.problems).toEqual([])
+  })
+})
+
+describe('Gradle reader reads every argument and every call form', () => {
+  it('reads a multi-notation declaration, one dependency per coordinate', () => {
+    const source = gradle('implementation("a.b:first:1.0.0", "c.d:second:2.0.0")')
+    expect(coordinatesOf(source)).toEqual(['a.b:first:1.0.0', 'c.d:second:2.0.0'])
+    expect(checker.unreadableGradleDeclarations(source)).toEqual([])
+  })
+
+  it('reads a declaration whose argument list spans lines or ends in a comma', () => {
+    expect(coordinatesOf('dependencies {\n    add(\n        "implementation",\n        "a.b:c:1.0.0"\n    )\n}')).toEqual(['a.b:c:1.0.0'])
+    expect(coordinatesOf(gradle('add("implementation", "a.b:c:1.0.0",)'))).toEqual(['a.b:c:1.0.0'])
+  })
+
+  it('reports a declaration that mixes a coordinate with an argument it cannot read', () => {
+    const source = gradle('implementation("a.b:c:1.0.0", project(":x"))')
+    expect(checker.gradleDependencies(source)).toEqual([])
+    expect(checker.unreadableGradleDeclarations(source)).toEqual(['implementation("a.b:c:1.0.0", project(":x"))'])
+  })
+
+  it('reports a three-argument add instead of dropping it', () => {
+    const source = gradle('add("implementation", "a.b:c:1.0.0", "extra")')
+    expect(checker.gradleDependencies(source)).toEqual([])
+    expect(checker.unreadableGradleDeclarations(source)).toEqual(['add("implementation", "a.b:c:1.0.0", "extra")'])
+  })
+})
+
+describe('Gradle reader decides configurations by word, not by substring', () => {
+  it('does not skip a shipped variant whose prefix holds a word fragment', () => {
+    // `latest` contains the letters of `test`, and `debuggable` those of
+    // `debug`; neither is a test-only or debug-only variant.
+    for (const configuration of ['latestImplementation', 'debuggableImplementation', 'contestImplementation', 'greatestRuntimeOnly']) {
+      const source = gradle(`${configuration}("a.b:c:1.0.0")`)
+      expect(checker.gradleDependencies(source), configuration).toEqual([])
+      expect(checker.unreadableGradleDeclarations(source), configuration).toEqual([`${configuration}("a.b:c:1.0.0")`])
+    }
+  })
+
+  it('does not count a variant whose prefix only contains the word release', () => {
+    for (const configuration of ['prereleaseImplementation', 'unreleaseImplementation', 'myreleaseImplementation']) {
+      const source = gradle(`${configuration}("a.b:c:1.0.0")`)
+      expect(checker.gradleDependencies(source), configuration).toEqual([])
+      expect(checker.unreadableGradleDeclarations(source), configuration).toEqual([`${configuration}("a.b:c:1.0.0")`])
+    }
+  })
+
+  it('skips a compile-time configuration of any variant instead of counting it', () => {
+    for (const configuration of ['releaseCompileOnlyApi', 'releaseCompileOnly', 'freeCompileOnly']) {
+      const source = gradle(`${configuration}("a.b:c:1.0.0")`)
+      expect(checker.gradleDependencies(source), configuration).toEqual([])
+      expect(checker.unreadableGradleDeclarations(source), configuration).toEqual([])
+    }
+  })
+
+  it('does not report legitimate configurations that are not this product runtime classpath', () => {
+    // The buildscript classpath holds build tools; the lint publication and the
+    // wear, television and automotive applications are other artifacts; `api`
+    // and `runtimeOnlyApi` do not exist in an application module.
+    const source = [
+      'buildscript { dependencies { classpath("com.android.tools.build:gradle:8.0.0") } }',
+      'dependencies {',
+      '    lintPublishImplementation("a.b:c:1.0.0")',
+      '    wearAppImplementation("a.b:d:2.0.0")',
+      '    runtimeOnlyApi("a.b:e:3.0.0")',
+      '    apiImplementation("a.b:f:4.0.0")',
+      '}',
+    ].join('\n')
+    expect(checker.gradleDependencies(source)).toEqual([])
+    expect(checker.unreadableGradleDeclarations(source)).toEqual([])
+  })
+})
+
+describe('Gradle reader handles the remaining declaration forms', () => {
+  it('reads a backquoted configuration name', () => {
+    expect(coordinatesOf(gradle('`implementation`("a.b:c:1.0.0")'))).toEqual(['a.b:c:1.0.0'])
+  })
+
+  it('reports a declaration whose configuration is interpolated', () => {
+    const source = gradle('"$config"("a.b:c:1.0.0")')
+    expect(checker.gradleDependencies(source)).toEqual([])
+    expect(checker.unreadableGradleDeclarations(source)).toEqual(['"$config"("a.b:c:1.0.0")'])
+  })
+
+  it('reports a custom configuration the check has not decided on', () => {
+    const source = gradle('shaded("a.b:c:1.0.0")')
+    expect(checker.gradleDependencies(source)).toEqual([])
+    expect(checker.unreadableGradleDeclarations(source)).toEqual(['shaded("a.b:c:1.0.0")'])
+  })
+
+  it('reports the Kotlin standard library shorthand instead of dropping it', () => {
+    const source = gradle('kotlin("stdlib")')
+    expect(checker.gradleDependencies(source)).toEqual([])
+    expect(checker.unreadableGradleDeclarations(source)).toEqual(['kotlin("stdlib")'])
+  })
+
+  it('counts the desugaring configuration, which is packaged into the APK', () => {
+    const source = gradle('coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")')
+    expect(coordinatesOf(source)).toEqual(['com.android.tools:desugar_jdk_libs:2.1.5'])
+  })
+
+  it('does not count a dependency declared in a constraint', () => {
+    // A constraint states a version for another declaration; it does not add a
+    // dependency to a classpath.
+    const source = 'dependencies {\n    constraints {\n        implementation("a.b:c:1.0.0")\n    }\n}'
+    expect(checker.gradleDependencies(source)).toEqual([])
+    expect(checker.unreadableGradleDeclarations(source)).toEqual([])
   })
 })
