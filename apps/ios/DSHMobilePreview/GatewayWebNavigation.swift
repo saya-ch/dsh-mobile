@@ -15,7 +15,7 @@ final class GatewayWebNavigation: NSObject, WKNavigationDelegate {
     private weak var view: WKWebView?
     private var retired = false
     private var load: MainLoad?
-    private var committedURL: URL?
+    private var hasCommittedDocument = false
     private let obsolete = NSHashTable<WKNavigation>.weakObjects()
 
     private struct MainLoad {
@@ -44,7 +44,7 @@ final class GatewayWebNavigation: NSObject, WKNavigationDelegate {
         view = nil
         retired = true
         endLoad()
-        committedURL = nil
+        hasCommittedDocument = false
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
@@ -53,7 +53,10 @@ final class GatewayWebNavigation: NSObject, WKNavigationDelegate {
         let main = action.targetFrame?.isMainFrame
         let url = action.request.url
         let method = action.request.httpMethod
-        let sameDocument = main == true && url.map { fragmentOnly(url: $0, method: method, type: action.navigationType) } == true
+        // The current history item follows pushState/replaceState, unlike a saved commit URL.
+        // Unlike webView.url, it still identifies the visible document during a native provisional load.
+        let sameDocument = main == true && fragmentOnly(from: webView.backForwardList.currentItem?.url,
+                                                       to: url, method: method, type: action.navigationType)
         let identity: WKNavigation?
         if #available(iOS 27.0, *) { identity = action.mainFrameNavigation } else { identity = nil }
         // WebKit can associate an anchor transition with the already-finished document.
@@ -68,7 +71,6 @@ final class GatewayWebNavigation: NSObject, WKNavigationDelegate {
         }
         guard main == true, let url else { decisionHandler(.allow); return }
         if sameDocument {
-            committedURL = url
             decisionHandler(.allow)
             return
         }
@@ -140,7 +142,7 @@ final class GatewayWebNavigation: NSObject, WKNavigationDelegate {
         if load.awaitingLegacyAssociation, documentURL(url) != documentURL(load.url) { return }
         self.load?.committed = true
         self.load?.awaitingLegacyAssociation = false
-        committedURL = url
+        hasCommittedDocument = true
         onEvent(.committedMainDocument)
     }
 
@@ -160,7 +162,7 @@ final class GatewayWebNavigation: NSObject, WKNavigationDelegate {
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard view === webView else { return }
         endLoad()
-        committedURL = nil
+        hasCommittedDocument = false
         onEvent(.processTerminated)
     }
 
@@ -196,8 +198,8 @@ final class GatewayWebNavigation: NSObject, WKNavigationDelegate {
         return documentURL(load.url) == documentURL(url)
     }
 
-    private func fragmentOnly(url: URL, method: String?, type: WKNavigationType) -> Bool {
-        guard let previous = committedURL, method == "GET", type == .linkActivated || type == .other else { return false }
+    private func fragmentOnly(from previous: URL?, to url: URL?, method: String?, type: WKNavigationType) -> Bool {
+        guard hasCommittedDocument, let previous, let url, method == "GET", type == .linkActivated || type == .other else { return false }
         return previous.fragment != url.fragment && documentURL(previous) == documentURL(url)
     }
 
