@@ -234,6 +234,71 @@ final class GatewayWebNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testFragmentAfterHistoryRewriteKeepsLiveDocument() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        try await canary(fixture)
+        let web = try Browser(fixture, filter: .product)
+        try await visit(fixture.url(.enrolled, "/__preview/local"), expecting: "/__preview/local", in: web)
+        let initialEvents = web.events
+        try await rewriteHistory(in: web)
+
+        let action = web.observe("Observe policy for anchor on rewritten document") {
+            $0.stage == .action && $0.path == "/__preview/history-route" && $0.main == true
+        }
+        let changed = XCTestExpectation(description: "Fragment applies to rewritten document")
+        let observation = web.view.observe(\.url, options: .new) { _, change in
+            if change.newValue??.fragment == "fixture-history-anchor" { changed.fulfill() }
+        }
+        defer { observation.invalidate() }
+        _ = try await web.view.evaluateJavaScript("location.hash = 'fixture-history-anchor'; null")
+        await fulfillment(of: [action], timeout: 8)
+        assertTrace(web, stage: .action, path: "/__preview/history-route", main: true, allowed: true)
+        if web.trace.contains(where: { $0.stage == .action && $0.path == "/__preview/history-route" && $0.allowed }) {
+            await fulfillment(of: [changed], timeout: 8)
+        }
+        let live = try await web.view.evaluateJavaScript("[location.hash, window.fixtureHistoryMarker]") as? [String]
+        XCTAssertEqual(live, ["#fixture-history-anchor", "original document"])
+        XCTAssertEqual(web.events, initialEvents, "History rewrite and anchor replace no document")
+    }
+
+    @MainActor
+    func testReturningToOriginalURLWithFragmentAfterHistoryRewriteReplacesDocument() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        try await canary(fixture)
+        let web = try Browser(fixture, filter: .product)
+        let originalPath = "/__preview/local"
+        try await visit(fixture.url(.enrolled, originalPath), expecting: originalPath, in: web)
+        let initialEvents = web.events.count
+        try await rewriteHistory(in: web)
+        let before = try await fixture.requests(.enrolled, originalPath).count
+
+        try await visit(fixture.url(.enrolled, originalPath + "#fixture-history-replacement"), expecting: originalPath, in: web)
+        let after = try await fixture.requests(.enrolled, originalPath).count
+        XCTAssertEqual(after - before, 1, "A new main document was actually fetched")
+        let oldDocument = try await web.view.evaluateJavaScript("window.fixtureHistoryMarker === 'original document'") as? Bool
+        XCTAssertEqual(oldDocument, false, "The old JavaScript document was replaced")
+        XCTAssertEqual(web.prepareToAllowEvents.last, .acceptedMainDocumentNavigation,
+                       "Replacement must be reported synchronously before allowing the action")
+        XCTAssertEqual(Array(web.events.dropFirst(initialEvents)), [.acceptedMainDocumentNavigation, .committedMainDocument])
+    }
+
+    @MainActor
+    private func rewriteHistory(in web: Browser) async throws {
+        let updated = XCTestExpectation(description: "History API updates the represented URL without a new document")
+        let observation = web.view.observe(\.url, options: .new) { _, change in
+            if change.newValue??.path() == "/__preview/history-route" { updated.fulfill() }
+        }
+        defer { observation.invalidate() }
+        _ = try await web.view.evaluateJavaScript("""
+            window.fixtureHistoryMarker = 'original document';
+            history.replaceState(null, '', '/__preview/history-route?fixture=1');
+            null
+            """)
+        await fulfillment(of: [updated], timeout: 8)
+        XCTAssertEqual(web.view.url?.query(), "fixture=1")
+    }
+
+    @MainActor
     func testFoundationAndWebKitHostRepresentations() async throws {
         let fixture = try LoopbackHTTPSFixture.load()
         let web = try Browser(fixture, filter: .platformDefault)
@@ -347,6 +412,15 @@ private final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         if let navigation {
+            if let requested = action.request.url, requested.fragment?.hasPrefix("fixture-history-") == true {
+                let previous = webView.url
+                let source = action.sourceFrame.request.url
+                let currentItem = webView.backForwardList.currentItem?.url
+                let finishedIdentity: Bool
+                if #available(iOS 27.0, *) { finishedIdentity = action.mainFrameNavigation.map { $0 === lastFinished } ?? false }
+                else { finishedIdentity = false }
+                print("History fixture policy entry: \(requested.path()), viewRewritten=\(previous?.path() == "/__preview/history-route"), viewAtDestination=\(previous == requested), sourceRewritten=\(source?.path() == "/__preview/history-route"), itemRewritten=\(currentItem?.path() == "/__preview/history-route"), loading=\(webView.isLoading), repeatsFinishedIdentity=\(finishedIdentity)")
+            }
             navigation.webView(webView, decidePolicyFor: action) { policy in
                 if #available(iOS 27.0, *), action.request.url?.fragment == "fixture" {
                     let belongedToFinished = action.mainFrameNavigation.map { $0 === self.lastFinished } ?? false
