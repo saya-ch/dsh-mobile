@@ -1,0 +1,209 @@
+import WebKit
+
+enum GatewayNavigationEvent: Equatable {
+    /// A permitted main-frame action can replace the document; a commit is not yet implied.
+    case acceptedMainDocumentNavigation
+    case committedMainDocument
+    case failed(GatewayNavigationFailure, retry: GatewayRetry?)
+    case processTerminated
+}
+
+@MainActor
+final class GatewayWebNavigation: NSObject, WKNavigationDelegate {
+    private let policy: GatewayNavigationPolicy
+    private let onEvent: (GatewayNavigationEvent) -> Void
+    private weak var view: WKWebView?
+    private var retired = false
+    private var load: MainLoad?
+    private var committedURL: URL?
+    private let obsolete = NSHashTable<WKNavigation>.weakObjects()
+
+    private struct MainLoad {
+        var navigation: WKNavigation?
+        var url: URL
+        var method: String?
+        var committed = false
+        var awaitingLegacyAssociation = false
+    }
+
+    init(origin: GatewayOrigin, onEvent: @escaping (GatewayNavigationEvent) -> Void) {
+        self.policy = GatewayNavigationPolicy(origin: origin)
+        self.onEvent = onEvent
+        super.init()
+    }
+
+    /// The owner retains this delegate for just one web view lifetime.
+    func attach(to webView: WKWebView) {
+        precondition(view == nil && !retired)
+        view = webView
+        webView.navigationDelegate = self
+    }
+
+    func detach() {
+        if view?.navigationDelegate === self { view?.navigationDelegate = nil }
+        view = nil
+        retired = true
+        endLoad()
+        committedURL = nil
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard view === webView else { decisionHandler(.cancel); return }
+        let main = action.targetFrame?.isMainFrame
+        let url = action.request.url
+        let method = action.request.httpMethod
+        let sameDocument = main == true && url.map { fragmentOnly(url: $0, method: method, type: action.navigationType) } == true
+        let identity: WKNavigation?
+        if #available(iOS 27.0, *) { identity = action.mainFrameNavigation } else { identity = nil }
+        // WebKit can associate an anchor transition with the already-finished document.
+        if main == true, !sameDocument, let identity, obsolete.contains(identity) { decisionHandler(.cancel); return }
+
+        if let reason = policy.action(url: url, isMainFrame: main, isFormResubmitted: action.navigationType == .formResubmitted,
+                                      shouldPerformDownload: action.shouldPerformDownload) {
+            if let identity, load?.navigation === identity { endLoad() }
+            onEvent(.failed(.refused(reason), retry: nil))
+            decisionHandler(.cancel)
+            return
+        }
+        guard main == true, let url else { decisionHandler(.allow); return }
+        if sameDocument {
+            committedURL = url
+            decisionHandler(.allow)
+            return
+        }
+
+        if let identity, load?.navigation === identity, load?.committed == false {
+            // A redirect is checked again but does not replace the lifetime of the provisional load.
+            load?.url = url
+            load?.method = method
+        } else {
+            if identity == nil, var previous = load, !previous.committed, action.navigationType == .other {
+                // Legacy WebKit does not identify a redirect action. didStart or didReceiveServerRedirect
+                // will identify the live provisional load; until then, prevent an earlier failure from winning.
+                previous.url = url
+                previous.method = method
+                previous.awaitingLegacyAssociation = true
+                load = previous
+            } else {
+                endLoad()
+                load = MainLoad(navigation: identity, url: url, method: method)
+            }
+            onEvent(.acceptedMainDocumentNavigation)
+        }
+        decisionHandler(view === webView ? .allow : .cancel)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        guard view === webView else { decisionHandler(.cancel); return }
+        guard response.isForMainFrame else { decisionHandler(.allow); return }
+        let identity: WKNavigation?
+        if #available(iOS 27.0, *) { identity = response.mainFrameNavigation } else { identity = nil }
+        if let identity, obsolete.contains(identity) { decisionHandler(.cancel); return }
+        let matches = responseMatchesLoad(response.response.url, identity: identity)
+        switch policy.response(response.response, canShowMIMEType: response.canShowMIMEType,
+                               requestMethod: matches ? load?.method : nil) {
+        case .allow:
+            decisionHandler(.allow)
+        case let .failure(failure, retry):
+            // Admission does not depend on correlation: never display a refused response.
+            // A late response must not overwrite the current native state or become a retry target.
+            if matches {
+                endLoad()
+                onEvent(.failed(failure, retry: retry))
+            }
+            decisionHandler(.cancel)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        guard view === webView, let navigation, var load, !obsolete.contains(navigation) else { return }
+        if let previous = load.navigation, previous !== navigation {
+            guard load.awaitingLegacyAssociation else { return }
+            obsolete.add(previous)
+        }
+        load.navigation = navigation
+        load.awaitingLegacyAssociation = false
+        self.load = load
+    }
+
+    func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
+        guard view === webView, let navigation, let load, load.navigation === navigation,
+              let url = webView.url, documentURL(url) == documentURL(load.url) else { return }
+        self.load?.awaitingLegacyAssociation = false
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        guard view === webView, let navigation, let load, load.navigation === navigation, !load.committed,
+              let url = webView.url, policy.origin.admits(url) else { return }
+        if load.awaitingLegacyAssociation, documentURL(url) != documentURL(load.url) { return }
+        self.load?.committed = true
+        self.load?.awaitingLegacyAssociation = false
+        committedURL = url
+        onEvent(.committedMainDocument)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard view === webView, let navigation, load?.navigation === navigation else { return }
+        endLoad()
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+        didFail(webView, navigation, error)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+        didFail(webView, navigation, error)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard view === webView else { return }
+        endLoad()
+        committedURL = nil
+        onEvent(.processTerminated)
+    }
+
+    private func didFail(_ webView: WKWebView, _ navigation: WKNavigation?, _ error: any Error) {
+        guard view === webView, let navigation, let load, load.navigation === navigation, !load.awaitingLegacyAssociation else { return }
+        let error = error as NSError
+        endLoad()
+        // WebKitErrors.h names the legacy NSError value reported on iOS for an interrupted
+        // policy check. It can arrive before the replacement navigation's action callback.
+        if error.domain == "WebKitErrorDomain", error.code == 102 { return }
+        guard error.domain == NSURLErrorDomain else {
+            onEvent(.failed(.load, retry: .root))
+            return
+        }
+        let code = error.code
+        guard code != NSURLErrorCancelled else { return }
+        if (NSURLErrorClientCertificateRequired...NSURLErrorSecureConnectionFailed).contains(code) {
+            onEvent(.failed(.tls(code: code), retry: .root))
+        } else {
+            onEvent(.failed(.network(code: code), retry: .root))
+        }
+    }
+
+    private func endLoad() {
+        if let old = load?.navigation { obsolete.add(old) }
+        load = nil
+    }
+
+    private func responseMatchesLoad(_ url: URL?, identity: WKNavigation?) -> Bool {
+        guard let load else { return false }
+        if let identity { return load.navigation === identity }
+        guard let url, !load.awaitingLegacyAssociation else { return false }
+        return documentURL(load.url) == documentURL(url)
+    }
+
+    private func fragmentOnly(url: URL, method: String?, type: WKNavigationType) -> Bool {
+        guard let previous = committedURL, method == "GET", type == .linkActivated || type == .other else { return false }
+        return previous.fragment != url.fragment && documentURL(previous) == documentURL(url)
+    }
+
+    private func documentURL(_ url: URL) -> URL? {
+        var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        components?.fragment = nil
+        return components?.url
+    }
+}
