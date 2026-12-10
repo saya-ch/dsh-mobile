@@ -28,13 +28,13 @@
   <a href="#compatibility">Compatibility</a> ·
   <a href="docs/README.md">Documentation</a> ·
   <a href="#contributors">Contributors</a> ·
-  <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.14">Release notes</a> ·
+  <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.15">Release notes</a> ·
   <a href="README.md">简体中文</a>
 </p>
 
 > DSH Mobile is a DeepSeek Harness community plugin. The native app currently ships for Android; there is also a **Windows client (alpha preview)** for Windows 10 / 11 x64: [download the installer](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.5-alpha/dsh-mobile-windows-v0.1.5-alpha-win-x64-setup.exe) · [guide](apps/windows/README.en.md). **Using an iPhone or iPad?** Use Safari or [add DSH Mobile to your Home Screen as a web app (PWA)](<#iphone-and-ipad-home-screen-web-app-pwa>)—no native iOS download needed.
 >
-> **Current stable release: 0.9.14**. When security software blocks the FRP component, the install now says so — and how to allow it — instead of looking like a damaged download; a plugin update whose process cannot start is reported as a failed update rather than escaping as raw `spawn` text; and a connection service that is briefly invisible no longer loses the whole diagnostics payload or fails an upstream cookie refresh.
+> **Current stable release: 0.9.15**. When security software blocks the FRP component, the install now says so — and how to allow it — instead of looking like a damaged download; a plugin update whose process cannot start is reported as a failed update rather than escaping as raw `spawn` text; and a connection service that is briefly invisible no longer loses the whole diagnostics payload or fails an upstream cookie refresh.
 >
 > **Not sure which remote channel to pick?** See the [channel selection guide](https://github.com/saya-ch/dsh-mobile/discussions/479) — from "configure nothing" to "I already have a domain and a reverse proxy", with the recommendation, the cost and the platform limits for each.
 >
