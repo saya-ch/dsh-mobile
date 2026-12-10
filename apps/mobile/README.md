@@ -42,7 +42,7 @@ Deleting a local record removes its saved token and pinned CA, not the computer'
 
 ## 0.8.6 update
 
-The App reports an anonymous crash to the same Sentry project as the plugin and the Windows client. Only an error's stack leaves the device: screenshots, view hierarchy, interaction recording, the device block, the server name and the installation id are switched off or removed before sending. The paths inside an error are reduced to file names. On Android the debug metadata block is retained with only each image's `code_file`/`debug_file` cleared, while Windows drops its block entirely, so an ANR cannot carry the mapped path of every native frame, and no performance trace is sampled. The release also carries a mapping UUID, so the obfuscated names CI receives can be read back.
+The App reports an anonymous crash to the same Sentry project as the plugin and the Windows client. Only an error's stack leaves the device: screenshots, view hierarchy, interaction recording, the device block, the server name and the installation id are switched off or removed before sending. The paths inside an error are reduced to file names. On Android the debug metadata block is retained with only each image's `code_file`/`debug_file` reduced to its file name, while Windows drops its block entirely, so an ANR cannot carry the mapped path of every native frame, and no performance trace is sampled. The release also carries a mapping UUID, so the obfuscated names CI receives can be read back.
 
 Reporting can be turned off by calling `CrashReporting.setEnabled(context, false)`; a change takes effect on the next launch. There is no settings entry for it yet. The full statement is in [SECURITY.md](../../SECURITY.md).
 

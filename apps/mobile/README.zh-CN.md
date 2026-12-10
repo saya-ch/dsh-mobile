@@ -42,7 +42,7 @@ DeepSeek Harness 是这个社区维护的 Android WebView App 的显示名称。
 
 ## 0.8.6 更新
 
-App 会把匿名崩溃上报到插件与 Windows 客户端共用的 Sentry 项目。只发送错误堆栈：截屏、视图层级、交互记录、设备信息块、主机名与安装标识均已关闭或移除；错误里的本机路径压成文件名；Android 保留调试元数据整块、仅清空每 image 的 `code_file`/`debug_file`，Windows 则整块丢弃，因此 ANR 事件不会携带每个原生帧的映射路径；也不采样性能数据。本次发布还带上了映射 UUID，CI 收到的混淆类名因此可以被还原。
+App 会把匿名崩溃上报到插件与 Windows 客户端共用的 Sentry 项目。只发送错误堆栈：截屏、视图层级、交互记录、设备信息块、主机名与安装标识均已关闭或移除；错误里的本机路径压成文件名；Android 保留调试元数据整块、仅把每 image 的 `code_file`/`debug_file` 缩减为文件名，Windows 则整块丢弃，因此 ANR 事件不会携带每个原生帧的映射路径；也不采样性能数据。本次发布还带上了映射 UUID，CI 收到的混淆类名因此可以被还原。
 
 可用 `CrashReporting.setEnabled(context, false)` 关闭，改动在下次启动生效；目前设置页暂无入口。完整说明见 [SECURITY.md](../../SECURITY.md)。
 
