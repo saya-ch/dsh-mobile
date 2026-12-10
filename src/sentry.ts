@@ -14,9 +14,14 @@
  *
  * The rules the report obeys:
  *
- * - Only an error's stack. Local paths inside it are reduced to file names,
- *   because an absolute path carries the operating system account name on the
- *   way to the user's home directory.
+ * - Only an error's stack. A path inside this package keeps the part below the
+ *   package root (`lib/index.mjs`), so a frame can be matched to an uploaded
+ *   source map; every other path is reduced to its file name. Both drop the
+ *   directories above, because an absolute path carries the operating system
+ *   account name on the way to the user's home directory.
+ * - Every report says which side of the plugin boundary the failure came from
+ *   (the `origin` tag), because `release` cannot tell them apart: everything this
+ *   reporter sends is stamped with this plugin's version.
  * - The machine name is never sent (`server_name` is omitted).
  * - The user, the device and the request are never described, because this
  *   process holds a user's sessions, pairing credentials and gateway tokens.
@@ -36,6 +41,69 @@ const PLUGIN_ENVIRONMENT = 'plugin'
 
 /** The logger this plugin owns; records from any other logger stay local. */
 const PLUGIN_LOGGER = 'dsh-mobile'
+
+/**
+ * Which side of the plugin boundary a failure came from, carried as the `origin` tag.
+ *
+ * The tag is named `origin` because that is the question it answers: the origin of
+ * the failure, not its severity or its call path. Its values:
+ *
+ * - `plugin`: the innermost frame that names a module position is code this package
+ *   ships — its own bundle, or a dependency installed inside its directory.
+ * - `host`: that frame is anywhere else. That covers the host's own bundle, a
+ *   dependency installed beside this package rather than inside it, and a location
+ *   that names this package and then walks out of it with `..`, which is a virtual
+ *   file name rather than a module the host loaded.
+ * - `unknown`: no frame could be attributed (no stack, only `node:` internals, or
+ *   nothing but frames that do not name a module position).
+ *
+ * The split reads what the location proves, and it proves one thing: whether it sits below
+ * this package's directory. A dependency installed there travels with the package, so a
+ * failure that starts in it is fixed here. A dependency the host hoisted into its own
+ * `node_modules` is not provably this package's — the same package can be installed either
+ * way, and the path cannot say which of the two it is looking at — so that frame reads
+ * `host`. The cost is real and worth naming: a defect in a dependency this repository pins
+ * can still be tagged `host` when the host hoisted it. That is accepted, because the
+ * alternative is claiming every same-named package as this one's.
+ *
+ * The walk-out case is the one approximation in that rule. A virtual file name cannot be
+ * attributed to a side at all, yet it has to land somewhere, and it is read as `host` so
+ * the `origin:host` filter may drop it. That is a judgement about the mechanism that
+ * produces such a name rather than something the path proves, and it is recorded here so
+ * the next reader does not mistake it for a proof.
+ *
+ * Downstream usage, written in Sentry's own syntax: the exclusion operator is `!`, and a
+ * `-` prefix is read as a tag named `-origin` rather than as a negation — which is how a
+ * monitor first written with `-origin:host` came to match nothing at all and could never
+ * fire. `!origin:host` drops the host's own faults so they stop being counted against this
+ * plugin's release, which is the whole point of the field: `release` alone cannot separate
+ * them. The volume alert adds `!origin:unknown` on top of it, so it counts only this
+ * plugin's faults, while `unknown` itself stays visible in the project because
+ * `!origin:host` does not exclude it. That split is deliberate: an unattributable failure
+ * must not be hidden, and it must not drive a count named after this plugin either.
+ *
+ * Whether `!origin:host` also matches events that carry no `origin` tag at all is a reading
+ * of the Sentry search documentation, not a behaviour verified against a live Sentry query:
+ * on that reading the pre-launch backlog, which predates the tag, is still counted, which
+ * is what the migration expects. No per-field verification has been run on the Sentry side,
+ * so if that reading ever starts to matter, re-check it with a measured query before
+ * relying on it.
+ */
+export type FailureOrigin = 'plugin' | 'host' | 'unknown'
+
+/**
+ * Where this package sits inside a plugin tree.
+ *
+ * DSH loads a plugin from its own directory below a `node_modules`, so a frame that
+ * names this package carries `node_modules/dsh-mobile/` before the path below the
+ * package root. Both separators are accepted because a Windows stack prints
+ * backslashes, the comparison is case-insensitive because a Windows path is, and the
+ * trailing separator is required so a sibling package such as
+ * `dsh-mobile-funnel-win32-x64` is not read as this one. The `g` flag is deliberate:
+ * a location is scanned for its last marker, which is what keeps a nested install
+ * (`…/node_modules/dsh-mobile/node_modules/dsh-mobile/…`) on its inner copy.
+ */
+const PLUGIN_PACKAGE_SEGMENT = /node_modules[\\/]dsh-mobile[\\/]/giu
 
 /** How long one delivery may take before it is abandoned. */
 const DELIVERY_TIMEOUT_MS = 10_000
@@ -200,6 +268,148 @@ export function redactLocalPaths(value: string): string {
 
 
 
+/**
+ * The part of a location below this package's root, exactly as it was printed, or null
+ * when the location carries no package marker at all.
+ *
+ * The value is left unnormalised because the display rejection in `packageRemainder` has
+ * to see the separators V8 printed — a trailing one still names a `node_modules`
+ * directory — while both callers start from `normalisedTail` for the rest.
+ */
+function packageTail(location: string): string | null {
+  // A file URL names the module on disk; its query or fragment is not a path.
+  const path = /^file:/iu.test(location) ? stripQuery(location) : location
+  let tail: string | null = null
+  for (const match of path.matchAll(PLUGIN_PACKAGE_SEGMENT)) {
+    tail = path.slice(match.index + match[0].length)
+  }
+  return tail
+}
+
+/**
+ * A package tail with `/` separators and no leading or trailing separator, or null when
+ * nothing is left below the package root.
+ */
+function normalisedTail(tail: string): string | null {
+  const relative = tail.replace(/[\\/]+/gu, '/').replace(/^\/+|\/+$/gu, '')
+  return relative === '' ? null : relative
+}
+
+/**
+ * The part of a location below this package's root that may be *named* as a path in
+ * this package, or null when it must not be.
+ *
+ * A dependency installed inside this package is rejected here because
+ * `node_modules/ws/index.js` is not a file this package publishes under that name, and
+ * the source map the frame would be matched against does not exist. The rejection
+ * decides the displayed name only. Whether such a dependency's failure belongs to this
+ * plugin is decided by `locationInsidePackage`, which is the attribution's own test and
+ * does not read this rejection — otherwise a dependency that ships here and can be
+ * upgraded here would be tagged `host` and filtered out of the alert.
+ */
+function packageRemainder(location: string): string | null {
+  const tail = packageTail(location)
+  if (tail === null) return null
+  // A dependency installed *inside* this package is not a file this package publishes
+  // below its root, so it keeps the file-name rule instead of being claimed as
+  // `node_modules/…`. See above: this is about the name, not about the attribution.
+  if (/(?:^|[\\/])node_modules[\\/]/iu.test(tail)) return null
+  return normalisedTail(tail)
+}
+
+/**
+ * A path with the percent escapes that can hide a separator or a dot decoded.
+ *
+ * `%2F` and `%5C` are separators to anything that decodes the name later, and `%2E` is a
+ * dot, so a name that reads as one harmless segment here can be a `..` to that consumer.
+ * The name is reported in this decoded form, which is also the form an uploaded artifact
+ * would carry.
+ */
+function decodedPath(relative: string): string {
+  return relative.replace(/%2f|%5c/giu, '/').replace(/%2e/giu, '.')
+}
+
+/** A dot segment in a `/`-separated path, which walks above the path it appears in. */
+const ESCAPES_PACKAGE_ROOT = /(?:^|\/)\.\.(?:\/|$)/u
+
+/**
+ * The path of a file below this package's root, or null when the location is not a file
+ * this package ships or does not stay below that root.
+ *
+ * A path that reaches the root and then walks out of it (`…/node_modules/dsh-mobile/../
+ * ../home/alice/x.js`, or the same with `%2F` instead of `/`) is not a path below the
+ * root: quoting it would print the directories the `..` walked into. It is rejected here
+ * so the frame cannot be named as a path below the package root, and the attribution
+ * says the same through `locationInsidePackage`.
+ */
+function pluginRelativePath(location: string): string | null {
+  const remainder = packageRemainder(location)
+  if (remainder === null) return null
+  const relative = decodedPath(remainder)
+  return ESCAPES_PACKAGE_ROOT.test(relative) ? null : relative
+}
+
+/**
+ * Whether a location names code this package ships, for the attribution only.
+ *
+ * This is `pluginRelativePath`'s question with the display rejection removed. A
+ * dependency installed inside this package is still below the package root: it travels
+ * with the package and its version is pinned here, so a failure that starts in it can
+ * be repaired in this repository and belongs to `plugin`. Reading it as `host` would put
+ * it behind the `origin:host` filter, which is how a defect this repository could fix
+ * stopped being reported. What `packageRemainder`'s rejection still guards is the name a
+ * frame is reported under, and that is a different question.
+ *
+ * A path that walks out of the package root with `..` is rejected here as well, because
+ * such a location comes from a virtual file name rather than from a module the host
+ * loaded, so it is not this package's code no matter what prefix it shows.
+ */
+function locationInsidePackage(location: string): boolean {
+  const tail = packageTail(location)
+  if (tail === null) return false
+  const relative = normalisedTail(tail)
+  return relative !== null && !ESCAPES_PACKAGE_ROOT.test(decodedPath(relative))
+}
+
+/**
+ * The file name of a location that names this package and then walks out of it.
+ *
+ * Such a location comes from a virtual file name — `//# sourceURL`, a `vm.Script`
+ * filename, a source map's `sources` — not from a module the host loaded, so it is not
+ * this package's code and must not be reported as a path below the package root. Its
+ * last segment is the only part that is still a name rather than a route, so that is what
+ * survives, and nothing the `..` walked into survives with it.
+ */
+function escapingPluginFilename(location: string): string | null {
+  const remainder = packageRemainder(location)
+  if (remainder === null) return null
+  const relative = decodedPath(remainder)
+  if (!ESCAPES_PACKAGE_ROOT.test(relative)) return null
+  const name = basename(relative)
+  return name === '' || name === '.' || name === '..' ? null : name
+}
+
+/**
+ * The name a stack frame is reported under.
+ *
+ * A frame this package ships keeps its path below the package root, because that is
+ * what the uploaded artifact is called and because a bare `index.mjs` cannot tell
+ * `lib/index.mjs` from `lib/cli.js` or from `packages/question-fixes/lib/index.mjs`.
+ * Every other frame falls through to `redactLocalPaths`, whose rules are narrower
+ * than "file name only": they cut a path to its last segment when it sits under a
+ * root that names a person (`/home`, `/Users`, `/root`, `/tmp`, `/var/folders`, a
+ * drive letter, `/sdcard`, `/data/data`) and otherwise leave the value as the
+ * scrubber found it — so a foreign path such as `/opt/vendor/lib/x.js` keeps its
+ * directory, because nothing in it names a user. That is the pre-existing behaviour
+ * of the scrubber, not a claim made here. `redactLocalPaths` itself is left alone:
+ * it is the scrubber for free text, where the minimal form is the right one.
+ */
+function frameFilename(location: string): string {
+  return pluginRelativePath(location)
+    ?? escapingPluginFilename(location)
+    ?? redactLocalPaths(location)
+}
+
 /** The configured DSN, or an empty string when reporting is switched off. */
 function configuredDsn(): string {
   return (process.env.DSH_MOBILE_SENTRY_DSN ?? DEFAULT_DSN).trim()
@@ -275,15 +485,36 @@ function timestamp(): number {
   return Date.now() / 1000
 }
 
+/** One stack location, kept before redaction so the attribution can read it. */
+interface RawFrame {
+  location: string
+  function?: string
+  lineno?: number
+  colno?: number
+  inApp: boolean
+}
+
+/** One parsed stack: the frames to report, plus the evidence the attribution reads. */
+interface ParsedStack {
+  frames: Frame[]
+  /**
+   * Which side owns the innermost frame that names a module position, or null when the
+   * stack carries no frame that can be attributed — empty, only `node:` internals, or
+   * nothing but frames that do not name a module.
+   */
+  innermostOwner: 'plugin' | 'host' | null
+}
+
 /**
- * Parse a V8 stack into Sentry frames, oldest first.
+ * Split a V8 stack into locations, keeping each one exactly as V8 printed it.
  *
- * V8 prints the innermost call first and Sentry wants the outermost first, so
- * the list is reversed. Every path is reduced to its file name on the way in.
+ * The raw location is what the attribution needs: after redaction a frame is a file
+ * name, and `index.mjs` no longer says whether it came from this plugin, from the
+ * host's own bundle or from a dependency.
  */
-export function parseStack(stack: string | undefined): Frame[] {
+function rawFrames(stack: string | undefined): RawFrame[] {
   if (stack === undefined || stack === '') return []
-  const frames: Frame[] = []
+  const frames: RawFrame[] = []
   for (const line of stack.split('\n')) {
     const trimmed = line.trim()
     if (!trimmed.startsWith('at ')) continue
@@ -298,21 +529,185 @@ export function parseStack(stack: string | undefined): Frame[] {
     // as in-app would point each report at `node:internal/...`.
     const inApp = !/^node:/u.test(location)
     const at = /^(.*):(\d+):(\d+)$/u.exec(location)
-    if (at === null) {
-      if (location !== '') frames.push({ filename: redactLocalPaths(location), in_app: inApp })
-      continue
-    }
-    const frame: Frame = {
-      filename: redactLocalPaths(at[1] ?? ''),
-      lineno: Number(at[2]),
-      colno: Number(at[3]),
-      in_app: inApp,
-    }
+    if (at === null && location === '') continue
+    const frame: RawFrame = at === null
+      ? { location, inApp }
+      : { location: at[1] ?? '', lineno: Number(at[2]), colno: Number(at[3]), inApp }
     if (functionName !== undefined && functionName !== '') frame.function = functionName
     frames.push(frame)
   }
-  // A module specifier such as `node:internal/...` is not a local path and stays.
-  return frames.reverse()
+  return frames
+}
+
+/** Redact and reverse one parsed stack, keeping the attribution evidence beside it. */
+function parseStackDetail(stack: string | undefined): ParsedStack {
+  const raw = rawFrames(stack)
+  const frames = raw.map((entry): Frame => {
+    const frame: Frame = { filename: frameFilename(entry.location), in_app: entry.inApp }
+    if (entry.lineno !== undefined) frame.lineno = entry.lineno
+    if (entry.colno !== undefined) frame.colno = entry.colno
+    if (entry.function !== undefined) frame.function = entry.function
+    return frame
+  })
+  return {
+    // A module specifier such as `node:internal/...` is not a local path and stays.
+    frames: frames.reverse(),
+    innermostOwner: innermostOwner(raw),
+  }
+}
+
+/**
+ * Whether V8 printed a `:line:column` after this frame's location.
+ *
+ * This is a test on the text, not a claim about what the location names, and the
+ * difference matters when reading it. V8 prints a frame for code it cannot place in a
+ * module — `at async frp.zip`, `at <anonymous>`, `at native`, `at new Promise
+ * (<anonymous>)`, `at async Promise.all (index 0)` — and none of those shapes carries a
+ * position, which is what makes the test useful. A `file://` location keeps its
+ * `:line:column` the same way, so it qualifies, and the raw frames have already split the
+ * position off.
+ *
+ * Two consequences follow from it being a shape test, and both are accepted rather than
+ * overlooked. A symbol V8 cannot place but which still carries a position — it would print
+ * as `at async frp.zip:1:1` — passes the test and decides the tag, because nothing in the
+ * text separates it from a real file. And a frame that fails the test hands the decision
+ * to the frame below it, so a failure that starts inside a native addon or a host
+ * anonymous callback is attributed to whoever called it. That is the over-attribution the
+ * innermost-frame rule exists to avoid, accepted here because a frame with no position
+ * says even less about the code than its caller does.
+ */
+function namesModulePosition(entry: RawFrame): boolean {
+  return entry.lineno !== undefined && entry.colno !== undefined
+}
+
+/**
+ * Which side owns the innermost frame that names a module position, or null when no
+ * frame names one.
+ *
+ * V8 prints the innermost call first, so the first frame that is not a Node internal and
+ * does name a module is the module the failure actually happened in. A `node:` frame is
+ * skipped because Node is the mechanism on both sides, not a side: an
+ * `ERR_INVALID_ARG_TYPE` raised by a Node API from this plugin's call is this plugin's
+ * failure, and skipping the internal frame is what keeps it from being read as the
+ * host's. A frame with no position is skipped for the same kind of reason, and what that
+ * skip costs is recorded on `namesModulePosition`. No production event is known to put
+ * one innermost: the `frpc` install failure `DSH-MOBILE-PLUGIN-2X` does carry
+ * `at async frp.zip`, but as its outermost frame with `lib/index.mjs` inside it, so it
+ * was attributed correctly before this rule existed. The rule is therefore a guard
+ * against a way of misreading a stack rather than the repair of a misattribution that
+ * was measured. The tag it feeds has not been observed in production either: `origin` is
+ * added by this branch and no release carries it yet, so no filter has dropped anything
+ * on its behalf.
+ *
+ * The location then decides with `locationInsidePackage`, the attribution's own test.
+ * What that test can and cannot prove is recorded there: a location below this package's
+ * directory is certainly this package's, while a location anywhere else is not provably
+ * so.
+ */
+function innermostOwner(raw: readonly RawFrame[]): 'plugin' | 'host' | null {
+  for (const entry of raw) {
+    if (/^node:/u.test(entry.location)) continue
+    if (!namesModulePosition(entry)) continue
+    return locationInsidePackage(entry.location) ? 'plugin' : 'host'
+  }
+  return null
+}
+
+/**
+ * Parse a V8 stack into Sentry frames, oldest first.
+ *
+ * V8 prints the innermost call first and Sentry wants the outermost first, so
+ * the list is reversed. A frame this package ships keeps its path below the
+ * package root; every other path is reduced to its file name.
+ */
+export function parseStack(stack: string | undefined): Frame[] {
+  return parseStackDetail(stack).frames
+}
+
+/**
+ * Which side of the plugin boundary a failure came from.
+ *
+ * The evidence is the stack, read before any redaction, and the deciding frame is the
+ * **innermost one that names a module position** — V8 prints it first, and it is the
+ * module the failure actually happened in. Two kinds of frame are skipped when looking
+ * for it. A `node:` frame is skipped because Node is the mechanism on both sides rather
+ * than a side of its own. A frame whose location ends in no `:line:column` is skipped
+ * because it names no module: V8 prints `at async frp.zip` for a symbol it could not
+ * place, and `at <anonymous>`, `at native`, `at new Promise (<anonymous>)` or
+ * `at async Promise.all (index 0)` for code with no file. None of those says whose code
+ * ran, so none is evidence of a side. Stopping at one would make a stack read as `host`
+ * on no evidence whenever V8 put an unresolvable frame innermost, which is the shape this
+ * rule removes. It is not a repair for a misattribution that was measured: the `frpc`
+ * install failure `DSH-MOBILE-PLUGIN-2X` carries `at async frp.zip`, but as its
+ * outermost frame with `lib/index.mjs` inside it, so it was attributed correctly before
+ * this change as well.
+ *
+ * - The innermost frame is below `node_modules/dsh-mobile/` → `plugin`, whether it is
+ *   this package's own bundle or a dependency installed inside the package directory,
+ *   because both travel with the package and both are upgraded in this repository.
+ * - The innermost frame is anywhere else → `host`. When the host calls into this plugin
+ *   and the failure starts in host code, the host owns it; that mixed shape is exactly
+ *   what the tag is for.
+ *
+ * `source` only decides when the stack carries **no** frame at all:
+ *
+ * - `logger`: only this plugin's own logger reaches the exporter — its threshold
+ *   admits the `dsh-mobile` logger at ERROR and no other logger anywhere — so a
+ *   record with no stack at all is this plugin's own report.
+ * - `uncaught` / `unhandled-rejection`: nothing ties the failure to this package, so a
+ *   report with no stack is left `unknown` rather than guessed as `host`, because a
+ *   guess would let `!origin:host` drop a failure that was never attributed.
+ *
+ * A stack whose frames name no side — only `node:` internals, or only locations without
+ * a module position — is `unknown` for both sources, and that is deliberate: `node:`
+ * frames prove the call ran inside Node, which is the mechanism on both sides, so they
+ * are evidence of neither side, and a frame that names no module is just as silent. The
+ * distinction is not cosmetic — `DSH-MOBILE-PLUGIN-7` (the project's most frequent
+ * issue) is a `logger` record whose whole stack is `node:net`, i.e. "another process owns
+ * the port". That is the user's environment, not a defect here, and reading it as
+ * `plugin` because the logger produced it kept it in this plugin's metrics. Deciding
+ * `unknown` for both sources is the rule that can be stated once: no frame names a side,
+ * so neither side is named. `!origin:host` keeps such an event visible, because it
+ * excludes only the host; the volume alert excludes `unknown` separately rather than let
+ * an unattributed failure count as this plugin's.
+ *
+ * Why the innermost frame rather than "any frame of this package": with "any", a host
+ * failure that merely passed through a plugin callback (`host boot → plugin callback →
+ * host module resolution`) would be attributed to this plugin, which is the
+ * over-attribution this tag exists to remove. The direction matters for a plugin
+ * architecture: the host drives the plugin, so a host failure reached from a plugin
+ * callback is the ordinary shape of a mixed stack, while the mirror case is rarer. The
+ * stricter rule also keeps a failure that starts inside a dependency this plugin called
+ * from being read as ours just because a plugin frame appears above it; the dependency's
+ * own frame decides. Where that dependency lives then decides the tag: installed inside
+ * this package, it is `plugin`, because the pin is in this repository and so is the
+ * repair; installed outside it, it is `host`, and the frame list still carries our frames
+ * so the call path stays readable. A middle rule ("the majority of frames", or "our frame
+ * is somewhere in the top N") would be a threshold nobody could check against a real
+ * event; "the innermost frame that is not a `node:` internal and names a module position"
+ * reads straight off the stack and can be verified by hand.
+ */
+export function classifyOrigin(source: string | undefined, stack: string | undefined): FailureOrigin {
+  return originFrom(source, parseStackDetail(stack))
+}
+
+/** The attribution rule, on an already parsed stack. */
+function originFrom(source: string | undefined, parsed: ParsedStack): FailureOrigin {
+  if (parsed.innermostOwner !== null) return parsed.innermostOwner
+  // No frame names a side. A stack that is empty says who reported but not where the
+  // failure is; a stack whose frames name no side — only `node:` internals, or only
+  // locations without a module position — says where the call ran but not whose code made
+  // it. Both are "cannot tell", and the logger's report is the same kind of statement
+  // either way, so the logger fallback applies only to the empty stack. A stack with
+  // frames but none that names a side gets no guess.
+  return parsed.frames.length === 0 && source === 'logger' ? 'plugin' : 'unknown'
+}
+
+/** The fields of an error that an event is built from. */
+interface DescribedError {
+  type: string
+  value: string
+  stack?: string
 }
 
 /**
@@ -324,7 +719,7 @@ export function parseStack(stack: string | undefined): Frame[] {
  * leaving them inside the message would put the crash site in the issue title
  * and leave the frame list empty.
  */
-function describeError(error: unknown): { type: string, value: string, stack?: string } {
+function describeError(error: unknown): DescribedError {
   if (error instanceof Error) {
     const stack = typeof error.stack === 'string' ? error.stack : undefined
     return { type: error.name || 'Error', value: scrubErrorText(error.message ?? ''), ...(stack === undefined ? {} : { stack }) }
@@ -372,9 +767,27 @@ function scrubErrorText(value: string): string {
  * unhandled rejection is the failure that ended the work — reporting the first
  * as a crash would inflate the crash-free rate with failures the App recovered
  * from, and hide the ones it did not.
+ *
+ * When the caller names a source, the tag set also carries `origin` (see
+ * `FailureOrigin`). A capture that supplies no tags keeps the shape it had before
+ * that field existed; every entry point supplies `source`, so every report the
+ * reporter actually sends is attributed.
+ *
+ * Exported so the event contract can be asserted without a network round trip.
  */
-function buildEvent(error: unknown, tags: Readonly<Record<string, string>>): Record<string, unknown> {
+export function buildEvent(error: unknown, tags: Readonly<Record<string, string>>): Record<string, unknown> {
   const described = describeError(error)
+  return eventFrom(described, parseStackDetail(described.stack), tags)
+}
+
+/**
+ * The event body for an error that was already described and parsed.
+ *
+ * Split out so the duplicate check and the event are built from **one** description and
+ * **one** parse: the key needs `origin` now, and parsing twice per report would be
+ * wasted work in exactly the failing loop the key exists to damp.
+ */
+function eventFrom(described: DescribedError, parsed: ParsedStack, tags: Readonly<Record<string, string>>): Record<string, unknown> {
   const handled = tags.source === 'logger'
   const event: Record<string, unknown> = {
     event_id: eventId(),
@@ -389,11 +802,11 @@ function buildEvent(error: unknown, tags: Readonly<Record<string, string>>): Rec
         type: described.type,
         value: described.value,
         mechanism: { type: 'generic', handled },
-        stacktrace: { frames: parseStack(described.stack) },
+        stacktrace: { frames: parsed.frames },
       }],
     },
   }
-  if (Object.keys(tags).length > 0) event.tags = { ...tags }
+  if (Object.keys(tags).length > 0) event.tags = { ...tags, origin: originFrom(tags.source, parsed) }
   return event
 }
 
@@ -448,12 +861,16 @@ function isDuplicate(key: string): boolean {
 export function capturePluginError(error: unknown, tags: Readonly<Record<string, string>> = {}): void {
   if (!installed || endpoint === null) return
   const described = describeError(error)
+  const parsed = parseStackDetail(described.stack)
   // A failing loop would otherwise produce one event per iteration; the first
-  // minute of an identical failure is enough to see it.
-  if (isDuplicate(`${described.type}\u0000${described.value}`)) return
+  // minute of an identical failure is enough to see it. `origin` is part of the
+  // identity: the same text can be a plugin fault and a host fault (a host error
+  // this plugin caught and logged), and folding them into one key would drop the
+  // second origin's report for a minute, leaving that side uncounted.
+  if (isDuplicate(`${described.type}\u0000${described.value}\u0000${originFrom(tags.source, parsed)}`)) return
   let body: string
   try {
-    body = buildEnvelope(endpoint, buildEvent(error, tags))
+    body = buildEnvelope(endpoint, eventFrom(described, parsed, tags))
   } catch {
     return
   }
