@@ -42,6 +42,10 @@ Thanks [@sgwyhwt](https://github.com/sgwyhwt) for [#509](https://github.com/saya
 
 Thanks [@chintoleung](https://github.com/chintoleung) for the opt-in Web Push channel for stable Google Chrome on Android in [#501](https://github.com/saya-ch/dsh-mobile/pull/501) — a separately packaged Service Worker, a two-gesture Prepare-then-Enable flow, Repair when a subscription no longer matches, and all eight locales — and for raising and recording two edge cases from its review: in [#502](https://github.com/saya-ch/dsh-mobile/issues/502) a subscription FCM had retired (404/410) showed Enabled but never delivered when re-enabled, and in [#503](https://github.com/saya-ch/dsh-mobile/issues/503) a stalled API request left Settings stuck in pending indefinitely for lack of an application deadline. This release answers both: every request carries a 15-second deadline that reports `request_timeout`, and the Repair he implemented in [#505](https://github.com/saya-ch/dsh-mobile/pull/505) records a retired subscription on the Host — refusing to register it again with a 409 — so Repair removes only the rejected subscription and the next Enable tap builds a fresh one.
 
+感谢 [@novscorhw](https://github.com/novscorhw) 在 [#520](https://github.com/saya-ch/dsh-mobile/pull/520) 让右侧栏 fullscreen marker 只在全屏期间出现——非激活时省略该属性以匹配上游 AppFrame 的存在即全屏约定，并同步调整了单测与冒烟断言。
+
+Thanks [@novscorhw](https://github.com/novscorhw) for omitting the right-sidebar fullscreen marker while inactive in [#520](https://github.com/saya-ch/dsh-mobile/pull/520) — matching the stock AppFrame presence-means-fullscreen contract — with the unit and smoke assertions updated to match.
+
 ## 0.9.6 贡献 / Contributions in 0.9.6
 
 感谢 [@chintoleung](https://github.com/chintoleung) 在 [#476](https://github.com/saya-ch/dsh-mobile/pull/476) 让网关、FRP 与 Funnel 的测试夹具在 macOS 上也成立——不再依赖从回环地址发广播、绑定 `127.0.0.2`，或临时目录的两种写法，断言强度没有降低。

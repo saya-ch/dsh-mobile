@@ -79,6 +79,12 @@ public sealed class CrashReportingRedactionTests
     [Theory]
     [InlineData("https://host:3080/pair?token=abc#key=dsh2.secret", "https://host:3080/pair")]
     [InlineData("https://user:pass@host/path?q=1", "https://host/path")]
+    // A password may itself contain an `@`. Cutting at the first one would leave the
+    // tail of it in the host position, which leaks that tail and produces a malformed
+    // URL; the cut is at the last `@` of the authority instead.
+    [InlineData("https://user:p@ss@host:3080/pair?token=dsh2.secret", "https://host:3080/pair")]
+    // An `@` after the first slash belongs to the path, not to the authority.
+    [InlineData("https://host/a@b", "https://host/a@b")]
     public void DropsTheQueryFragmentAndCredentialsFromAUrl(string input, string expected)
     {
         Assert.Equal(expected, CrashReporting.RedactUrl(input));
@@ -217,5 +223,109 @@ public sealed class CrashReportingRedactionTests
 
         Assert.DoesNotContain("token=abc", sentryException.Value);
         Assert.Contains("wss://host:3080/pair", sentryException.Value);
+    }
+
+    [Theory]
+    [InlineData(@"D:\Alice Smith\work\x.js", "x.js")]
+    [InlineData(@"C:\Program Files\App\x.exe", "x.exe")]
+    [InlineData("//server/share/dir/x.js", "x.js")]
+    public void ReducesANonHomePathWithSpacesOrForwardSlashesToItsFileName(string input, string expected)
+    {
+        // The generic scanner used to stop at the first blank, so a non-home
+        // path only lost up to the drive letter: `D:\Alice Smith\…` kept
+        // `Alice Smith\…` (the account name is exactly what has to go), and a
+        // forward-slash UNC was not recognized at all. Only clearing FileName
+        // leaves these red.
+        Assert.Equal(expected, CrashReporting.RedactLocalPaths(input));
+    }
+
+    [Fact]
+    public void DoesNotTreatSrvUsersAsAHomeDirectory()
+    {
+        // `/srv/users/` only matches `/Users/` case-insensitively; the
+        // `users` here is part of `srv`, not an account directory, so the
+        // whole segment has to survive untouched.
+        const string input = "/srv/users/x.js";
+        Assert.Equal(input, CrashReporting.RedactLocalPaths(input));
+    }
+
+    [Fact]
+    public void ScrubsFreeTextFieldsBeyondFileName()
+    {
+        // Defence in depth: with SendDefaultPii off, no request capture and
+        // nothing writing Extra, these fields are null/empty by default and a
+        // leak was never observed in a real event. Once something writes a
+        // path or a token here, BeforeSend has to wash it the same way.
+        // Clearing only FileName/AbsolutePath leaves this red.
+        var exception = new Sentry.Protocol.SentryException
+        {
+            Module = @"D:\Alice Smith\work\x.dll",
+            Mechanism = new Sentry.Protocol.Mechanism(),
+        };
+        exception.Mechanism.Data["path"] = @"D:\Alice Smith\work\x.dll";
+        var frame = new SentryStackFrame
+        {
+            Module = @"D:\Alice Smith\work\x.dll",
+            Package = @"C:\Program Files\App\x.exe",
+            ContextLine = "open https://host/pair?token=secret",
+            FileName = @"D:\Alice Smith\work\x.cs",
+        };
+        frame.PreContext.Add(@"D:\Alice Smith\work\pre.cs");
+        frame.PostContext.Add(@"C:\Program Files\App\post.cs");
+        frame.Vars["path"] = @"D:\Alice Smith\work\x.js";
+        exception.Stacktrace = new SentryStackTrace { Frames = new[] { frame } };
+        var thread = new SentryThread { Name = "worker https://host/pair?token=secret" };
+        var evt = new SentryEvent
+        {
+            Release = "0.1.5",
+            Message = new SentryMessage { Message = "open https://host/pair?token=secret" },
+            SentryThreads = new[] { thread },
+            SentryExceptions = new[] { exception },
+        };
+        evt.SetTag("note", @"log at C:\Program Files\App\x.log");
+        evt.SetExtra("detail", @"dump //server/share/dir/x.dmp");
+        evt.SetExtra("count", 7);
+        evt.Modules["local"] = @"D:\Alice Smith\work\x.dll";
+
+        var scrubbed = CrashReporting.Scrub(evt, null);
+
+        Assert.NotNull(scrubbed);
+        Assert.DoesNotContain("secret", evt.Message!.Message);
+        Assert.Contains("https://host/pair", evt.Message.Message);
+        Assert.DoesNotContain("secret", thread.Name);
+        Assert.DoesNotContain("Alice Smith", exception.Module);
+        Assert.DoesNotContain("Alice Smith", (string)exception.Mechanism!.Data["path"]!);
+        Assert.DoesNotContain("Alice Smith", frame.Module);
+        Assert.DoesNotContain("Program Files", frame.Package);
+        Assert.DoesNotContain("secret", frame.ContextLine);
+        Assert.DoesNotContain("Alice Smith", frame.PreContext[0]);
+        Assert.DoesNotContain("Program Files", frame.PostContext[0]);
+        Assert.DoesNotContain("Alice Smith", frame.Vars["path"]);
+        Assert.DoesNotContain("Program Files", evt.Tags["note"]);
+        Assert.DoesNotContain("share", (string)evt.Extra["detail"]!);
+        Assert.Equal("x.dll", exception.Module);
+        Assert.Equal("x.dll", (string)exception.Mechanism.Data["path"]!);
+        Assert.Equal("x.js", frame.Vars["path"]);
+        // The release attribute and non-string extras are not scrub targets.
+        Assert.Equal("0.1.5", evt.Release);
+        Assert.Equal(7, evt.Extra["count"]);
+    }
+
+    [Fact]
+    public void ScrubsTransactionNameAndDescription()
+    {
+        // Transactions never leave this client (no tracing), but the
+        // before-send hook washes them anyway; clearing only spans leaves
+        // this red.
+        var transaction = new SentryTransaction("open https://host/pair?token=secret", "op")
+        {
+            Description = @"from D:\Alice Smith\work\x.js",
+        };
+
+        CrashReporting.ScrubTransaction(transaction, new SentryHint());
+
+        Assert.DoesNotContain("secret", transaction.Name);
+        Assert.Contains("https://host/pair", transaction.Name);
+        Assert.DoesNotContain("Alice Smith", transaction.Description);
     }
 }

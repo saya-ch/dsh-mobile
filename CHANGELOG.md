@@ -8,6 +8,14 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 - Fix blank conversations and the missing composer in the dedicated Mobile layout with
   `dsh-plugin-wallpaper-engine` 1.5.2. The right-sidebar fullscreen marker now appears only during fullscreen.
+  Thanks @novscorhw for [#520](https://github.com/saya-ch/dsh-mobile/pull/520).
+
+- **The fullscreen marker is now presence-based, not value-based.** `data-rightbar-fullscreen` is
+  present only while the right sidebar is fullscreen; it no longer toggles between `"true"` and
+  `"false"`. Skins matching `[data-rightbar-fullscreen="false"]` must migrate to
+  `:not([data-rightbar-fullscreen])` or another presence selector.
+
+- Update the `ws` runtime dependency from 8.22.0 to 8.23.1.
 
 ## 0.9.14 - 2026-12-08
 

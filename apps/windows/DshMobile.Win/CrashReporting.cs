@@ -205,15 +205,39 @@ internal static class CrashReporting
         // The list is set to null rather than emptied so the payload has no
         // `debug_meta` key at all instead of an empty object.
         evt.DebugImages = null;
+        // Defence in depth: with SendDefaultPii off, no request capture and
+        // nothing writing Extra, these free-text fields are null or empty by
+        // default — but if anything ever writes a path or a token into them,
+        // the event must be washed the same way as the exception message.
+        // The release attribute is not a scrub target and stays untouched.
+        ScrubMessage(evt.Message);
+        ScrubStringDictionary(evt.Modules);
+        if (evt.Tags is not null)
+        {
+            foreach (var key in evt.Tags.Keys.ToArray())
+            {
+                if (!string.IsNullOrEmpty(evt.Tags[key])) evt.SetTag(key, ScrubFreeText(evt.Tags[key]));
+            }
+        }
+        if (evt.Extra is not null)
+        {
+            foreach (var key in evt.Extra.Keys.ToArray())
+            {
+                if (evt.Extra[key] is string text && !string.IsNullOrEmpty(text)) evt.SetExtra(key, ScrubFreeText(text));
+            }
+        }
         ScrubExceptionPaths(evt);
         return evt;
     }
 
-    private static SentryTransaction? ScrubTransaction(SentryTransaction transaction, SentryHint hint)
+    internal static SentryTransaction? ScrubTransaction(SentryTransaction transaction, SentryHint hint)
     {
         ScrubRequest(transaction.Request);
         transaction.User = null!;
         ScrubContexts(transaction.Contexts);
+        // Never sent (no tracing), but the hook washes them anyway.
+        if (!string.IsNullOrEmpty(transaction.Name)) ScrubTransactionName(transaction, ScrubFreeText(transaction.Name));
+        if (!string.IsNullOrEmpty(transaction.Description)) transaction.Description = ScrubFreeText(transaction.Description);
         foreach (var span in transaction.Spans) ScrubSpan(span);
         return transaction;
     }
@@ -233,12 +257,18 @@ internal static class CrashReporting
             // A URL first: its query string names the credential that reached the
             // endpoint, and a path scrubber leaves a query string untouched.
             if (exception.Value is { } value) exception.Value = RedactLocalPaths(RedactUrlsInText(value));
+            if (!string.IsNullOrEmpty(exception.Module)) exception.Module = ScrubFreeText(exception.Module);
+            ScrubObjectDictionary(exception.Mechanism?.Data);
             ScrubFrames(exception.Stacktrace?.Frames);
         }
         // An event with no managed stack still carries the current thread's, and
         // those frames are described the same way: `filename` and `abs_path`.
         foreach (var thread in evt.SentryThreads ?? (IEnumerable<SentryThread>)Array.Empty<SentryThread>())
+        {
+            // A thread name may carry a `DOMAIN\user` account qualifier.
+            if (!string.IsNullOrEmpty(thread.Name)) thread.Name = ScrubFreeText(thread.Name);
             ScrubFrames(thread.Stacktrace?.Frames);
+        }
     }
 
     private static void ScrubFrames(IList<SentryStackFrame>? frames)
@@ -248,6 +278,79 @@ internal static class CrashReporting
         {
             if (frame.FileName is { } fileName) frame.FileName = RedactLocalPaths(fileName);
             if (frame.AbsolutePath is { } absolute) frame.AbsolutePath = RedactLocalPaths(absolute);
+            if (!string.IsNullOrEmpty(frame.Module)) frame.Module = ScrubFreeText(frame.Module);
+            if (!string.IsNullOrEmpty(frame.Package)) frame.Package = ScrubFreeText(frame.Package);
+            if (!string.IsNullOrEmpty(frame.ContextLine)) frame.ContextLine = ScrubFreeText(frame.ContextLine);
+            ScrubStringList(frame.PreContext);
+            ScrubStringList(frame.PostContext);
+            ScrubStringDictionary(frame.Vars);
+        }
+    }
+
+    /// <summary>
+    /// Remove URL credentials and local paths from free text. Null-safe: an
+    /// empty value has nothing to hide and is returned as is.
+    /// </summary>
+    private static string ScrubFreeText(string value) => RedactLocalPaths(RedactUrlsInText(value));
+
+    /// <summary>
+    /// Wash a transaction name in place through its non-public setter.
+    /// </summary>
+    /// <remarks>
+    /// The SDK exposes <c>Name</c> as read-only outside itself (the setter is
+    /// internal: a transaction is named when it is started), so this is the
+    /// only way to wash it here. If a future SDK drops that setter, the name
+    /// is left alone rather than failing the report.
+    /// </remarks>
+    private static void ScrubTransactionName(SentryTransaction transaction, string name)
+    {
+        try
+        {
+            typeof(SentryTransaction).GetProperty(nameof(SentryTransaction.Name))
+                ?.GetSetMethod(nonPublic: true)
+                ?.Invoke(transaction, new object[] { name });
+        }
+        catch
+        {
+            // A scrub that throws would become a second failure; keep the name.
+        }
+    }
+
+    /// <summary>Wash a free-text message the same way as an exception value.</summary>
+    private static void ScrubMessage(SentryMessage? message)
+    {
+        if (message is null) return;
+        if (!string.IsNullOrEmpty(message.Message)) message.Message = ScrubFreeText(message.Message);
+        if (!string.IsNullOrEmpty(message.Formatted)) message.Formatted = ScrubFreeText(message.Formatted);
+    }
+
+    /// <summary>Wash every string entry of a string map in place.</summary>
+    private static void ScrubStringDictionary(IDictionary<string, string>? map)
+    {
+        if (map is null) return;
+        foreach (var key in map.Keys.ToArray())
+        {
+            if (!string.IsNullOrEmpty(map[key])) map[key] = ScrubFreeText(map[key]);
+        }
+    }
+
+    /// <summary>Wash only the string entries of a mixed map; the rest is kept.</summary>
+    private static void ScrubObjectDictionary(IDictionary<string, object>? map)
+    {
+        if (map is null) return;
+        foreach (var key in map.Keys.ToArray())
+        {
+            if (map[key] is string text && !string.IsNullOrEmpty(text)) map[key] = ScrubFreeText(text);
+        }
+    }
+
+    /// <summary>Wash every line of a context-line list in place.</summary>
+    private static void ScrubStringList(IList<string>? list)
+    {
+        if (list is null) return;
+        for (var index = 0; index < list.Count; index++)
+        {
+            if (!string.IsNullOrEmpty(list[index])) list[index] = ScrubFreeText(list[index]);
         }
     }
 
@@ -278,8 +381,26 @@ internal static class CrashReporting
             var start = FindPathStart(home, index);
             if (start < 0) break;
             var end = start;
-            while (end < home.Length && !char.IsWhiteSpace(home[end]) && home[end] is not '"' and not '\'')
+            while (end < home.Length && home[end] is not '"' and not '\'')
+            {
+                if (char.IsWhiteSpace(home[end]))
+                {
+                    // A space inside a path is followed by more path: peek to
+                    // the next boundary, and only keep the space when that
+                    // segment still holds a separator. Without this,
+                    // `D:\Alice Smith\work\x.js` stops at the blank and keeps
+                    // `Alice Smith\work\x.js` — the account name is exactly
+                    // what this has to remove. A space before surrounding
+                    // text stops the scan instead.
+                    var look = end + 1;
+                    while (look < home.Length && !char.IsWhiteSpace(home[look]) && home[look] is not '"' and not '\'')
+                        look++;
+                    if (home[(end + 1)..look].IndexOfAny(['\\', '/']) < 0) break;
+                    end++;
+                    continue;
+                }
                 end++;
+            }
             result.Append(home, index, start - index);
             result.Append(Path.GetFileName(home[start..end]));
             index = end;
@@ -306,8 +427,13 @@ internal static class CrashReporting
         System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
     /// <summary>A UNC path, where a directory may contain a space.</summary>
+    /// <remarks>
+    /// The forward-slash form (`//server/share/…`) is equivalent and is
+    /// washed the same way. The `(?&lt;!:)` guard keeps a URL scheme's `://`
+    /// out: that half is washed by the URL scrubber instead.
+    /// </remarks>
     private static readonly System.Text.RegularExpressions.Regex UncPath = new(
-        @"\\\\[^\r\n'""()\[\]]*",
+        @"(?:\\\\|(?<!:)//)[^\r\n'""()\[\]]*",
         System.Text.RegularExpressions.RegexOptions.Compiled);
 
     /// <summary>A path under a home directory, where the account name may contain spaces.</summary>
@@ -316,9 +442,12 @@ internal static class CrashReporting
     /// `c:\users\…` is the same account directory as `C:\Users\…`. The Android
     /// roots are included because a message can quote one, and the patterns are
     /// specific enough not to catch a URL path.
+    /// The root has to start at a word boundary: without it, `/srv/users/`
+    /// case-matches `/Users/` and the replacement mangles a path that never
+    /// held an account name.
     /// </remarks>
     private static readonly System.Text.RegularExpressions.Regex HomeDirectoryPath = new(
-        @"(?:[A-Za-z]:[\\/]Users[\\/]|/home/|/Users/|/root/|/data/data/|/storage/emulated/|/sdcard/)([^\r\n'""()\[\]]*)",
+        @"(?<![A-Za-z0-9])(?:[A-Za-z]:[\\/]Users[\\/]|/home/|/Users/|/root/|/data/data/|/storage/emulated/|/sdcard/)([^\r\n'""()\[\]]*)",
         System.Text.RegularExpressions.RegexOptions.Compiled
         | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
@@ -332,6 +461,11 @@ internal static class CrashReporting
             if (index > 0 && char.IsLetterOrDigit(value[index - 1])) continue;
             // `\\server\share\…`
             if (value[index] is '\\' && index + 1 < value.Length && value[index + 1] is '\\')
+                return index;
+            // `//server/share/…` — the forward-slash UNC. `://` is a URL
+            // scheme, not a path, so it is left to the URL scrubber.
+            if (value[index] is '/' && index + 1 < value.Length && value[index + 1] is '/'
+                && (index == 0 || value[index - 1] is not ':'))
                 return index;
             // `C:\…` or `C:/…`
             if (char.IsLetter(value[index]) && index + 2 < value.Length
@@ -450,9 +584,14 @@ internal static class CrashReporting
         // Nothing after the scheme names no endpoint, so there is nothing left
         // to keep; returning it would only look like a URL.
         if (authority >= body.Length) return "[redacted-url]";
-        var at = body.IndexOf('@', authority);
+        // The authority ends at the first slash. The credentials are cut at the
+        // **last** `@` before it rather than the first: a password may itself
+        // contain an `@` — `user:p@ss@host` — and cutting at the first one leaves
+        // the rest of the password in the host position, which both leaks the
+        // tail of the password and produces a malformed URL.
         var slash = body.IndexOf('/', authority);
-        if (at >= 0 && (slash < 0 || at < slash)) body = string.Concat(body[..authority], body[(at + 1)..]);
+        var at = body.LastIndexOf('@', slash < 0 ? body.Length - 1 : slash - 1);
+        if (at >= authority) body = string.Concat(body[..authority], body[(at + 1)..]);
         return body;
     }
 }
