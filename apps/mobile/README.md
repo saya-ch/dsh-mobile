@@ -42,7 +42,7 @@ Deleting a local record removes its saved token and pinned CA, not the computer'
 
 ## 0.8.6 update
 
-The App reports an anonymous crash to the same Sentry project as the plugin and the Windows client. Only an error's stack leaves the device: screenshots, view hierarchy, interaction recording, the device block, the server name and the installation id are switched off or removed before sending. The paths inside an error are reduced to file names, the debug metadata is cleared so an ANR cannot carry the mapped path of every native frame, and no performance trace is sampled. The release also carries a mapping UUID, so the obfuscated names CI receives can be read back.
+The App reports an anonymous crash to the same Sentry project as the plugin and the Windows client. Only an error's stack leaves the device: screenshots, view hierarchy, interaction recording, the device block, the server name and the installation id are switched off or removed before sending. The paths inside an error are reduced to file names. On Android the debug metadata block is retained with only each image's `code_file`/`debug_file` cleared, while Windows drops its block entirely, so an ANR cannot carry the mapped path of every native frame, and no performance trace is sampled. The release also carries a mapping UUID, so the obfuscated names CI receives can be read back.
 
 Reporting can be turned off by calling `CrashReporting.setEnabled(context, false)`; a change takes effect on the next launch. There is no settings entry for it yet. The full statement is in [SECURITY.md](../../SECURITY.md).
 
@@ -233,7 +233,7 @@ Computer-side `host.mjs` extensions are trusted Node.js code, separate from this
 | Downloads | Foreground GET from the exact Origin only; authentication-control paths are excluded. |
 | Storage | Keystore-encrypted pairings and sandboxed web data; cloud backup and device transfer are disabled. Signing/TLS private keys must stay outside the repository. |
 
-**Crash reporting.** The App sends an anonymous error report to Sentry: the error's stack plus a few diagnostic fields (version, platform, error type). Screenshots, view hierarchy, user-interaction recording, the device block and the breadcrumb trail are switched off, and the persistent anonymous installation id, the identity, the server name, the debug metadata and the local paths inside an error are removed before sending. Nothing is collected before a failure, and no performance trace is sampled. Reporting can be turned off with `CrashReporting.setEnabled(context, false)`, which persists across launches; there is no settings entry for it yet. The full statement is in `SECURITY.md` at the repository root.
+**Crash reporting.** The App sends an anonymous error report to Sentry: the error's stack plus a few diagnostic fields (version, platform, error type). Screenshots, view hierarchy, user-interaction recording, the device block and the breadcrumb trail are switched off, and the persistent anonymous installation id, the identity, the server name, the debug metadata and the local paths inside an error are reduced before sending. Nothing is collected before a failure, and no performance trace is sampled. Reporting can be turned off with `CrashReporting.setEnabled(context, false)`, which persists across launches; there is no settings entry for it yet. The full statement is in `SECURITY.md` at the repository root.
 
 ## Build
 
