@@ -208,8 +208,8 @@ const BUILDSCRIPT_CLASSPATH_CONFIGURATION = 'classpath'
 const KOTLIN_SHORTHAND = 'kotlin'
 /** A configuration name: a bare identifier. */
 const CONFIGURATION_NAME = /^[A-Za-z][A-Za-z0-9]*$/u
-/** A self-closing package element, or one with child elements such as `<Version>`. */
-const PACKAGE_REFERENCE = /<PackageReference\b(?<attributes>[^>]*?)\/>|<PackageReference\b(?<attributes>[^>]*?)>(?<body>[\s\S]*?)<\/PackageReference\s*>/gu
+/** A self-closing package element, or one with child elements such as `<Version>`. Single `attributes` group on purpose: duplicate named groups in the two branches need ES2025 (Node 24), while engines pins Node ^22.19.0. */
+const PACKAGE_REFERENCE = /<PackageReference\b(?<attributes>[^>]*?)(?:\/>|>(?<body>[\s\S]*?)<\/PackageReference\s*>)/gu
 
 /** Collapse inline-code markers and whitespace so one declared range compares as a token. */
 function normalize(text) {
