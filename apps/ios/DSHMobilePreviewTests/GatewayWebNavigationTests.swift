@@ -1,0 +1,427 @@
+import WebKit
+import XCTest
+@testable import DSHMobilePreview
+
+final class GatewayWebNavigationTests: XCTestCase {
+    @MainActor
+    func testOnlyEnrolledMainNavigationDispatches() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        try await canary(fixture)
+        let web = try Browser(fixture, filter: .product)
+        try await visit(fixture.url(.enrolled, "/__preview/redirect-local"), expecting: "/__preview/local", in: web)
+        assertTrace(web, stage: .action, path: "/__preview/redirect-local", main: true, allowed: true)
+        assertTrace(web, stage: .action, path: "/__preview/local", main: true, allowed: true)
+        assertTrace(web, stage: .response, path: "/__preview/local", main: true, allowed: true)
+        XCTAssertEqual(web.events, [.acceptedMainDocumentNavigation, .committedMainDocument])
+        let before = try await fixture.requests(.foreign, "/__preview/foreign").count
+        let cancel = web.observe("No dispatch to the other port") {
+            $0.stage == .action && $0.path == "/__preview/foreign" && $0.main == true && !$0.allowed
+        }
+        web.load(fixture.url(.enrolled, "/__preview/redirect-foreign"))
+        await fulfillment(of: [cancel], timeout: 8)
+        let after = try await fixture.requests(.foreign, "/__preview/foreign").count
+        XCTAssertTrue(web.trace.contains { $0.stage == .action && $0.path == "/__preview/redirect-foreign" && $0.main == true && $0.allowed })
+        XCTAssertTrue(web.trace.contains { $0.stage == .action && $0.path == "/__preview/foreign" && $0.main == true && !$0.allowed },
+                      "The redirect must expose a cancellable main-frame action")
+        XCTAssertEqual(after - before, 0, "The foreign main document must not reach the other port")
+        XCTAssertFalse(web.trace.contains { $0.stage == .commit && $0.path == "/__preview/foreign" })
+        XCTAssertEqual(web.events.last, .failed(.refused(.outsideOrigin), retry: nil))
+
+        let frameBefore = try await fixture.requests(.foreign, "/__preview/frame").count
+        try await visit(fixture.url(), expecting: "/", in: web)
+        let frames = try await fixture.requests(.foreign, "/__preview/frame")
+        XCTAssertEqual(frames.count - frameBefore, 1)
+        XCTAssertEqual(frames.dropFirst(frameBefore).first?.destination, "iframe")
+        assertTrace(web, stage: .action, path: "/__preview/frame", main: false, allowed: true)
+        assertTrace(web, stage: .response, path: "/__preview/frame", main: false, allowed: true)
+
+        let topBefore = try await fixture.requests(.foreign, "/__preview/top-target").count
+        let top = web.observe("Subframe's top navigation is still a main-frame action") {
+            $0.stage == .action && $0.path == "/__preview/top-target" && $0.main == true && !$0.allowed
+        }
+        let eventStart = web.events.count
+        _ = try await web.view.evaluateJavaScript("frames['driver'].document.getElementById('go').click(); null")
+        await fulfillment(of: [top], timeout: 8)
+        let tops = try await fixture.requests(.foreign, "/__preview/top-target").count
+        XCTAssertEqual(tops - topBefore, 0)
+        XCTAssertEqual(Array(web.events.dropFirst(eventStart)), [.failed(.refused(.outsideOrigin), retry: nil)])
+        XCTAssertFalse(web.trace.contains { $0.stage == .commit && $0.path == "/__preview/top-target" })
+
+        for url in [fixture.url(.cleartext, "/__preview/canary"), try XCTUnwrap(URL(string: "dsh-fixture-only:/no-handoff"))] {
+            let scheme = web.observe("Non-HTTPS action cancelled without handoff") {
+                $0.stage == .action && $0.path == url.path() && $0.main == true && !$0.allowed
+            }
+            web.load(url)
+            await fulfillment(of: [scheme], timeout: 8)
+            XCTAssertEqual(web.events.last, .failed(.refused(.outsideOrigin), retry: nil))
+        }
+        XCTAssertEqual(web.view.url?.path(), "/")
+    }
+
+    @MainActor
+    func testForeignRedirectResponseOnlyNegativeControl() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        try await canary(fixture)
+        let web = try Browser(fixture, filter: .responseOnly)
+        let before = try await fixture.requests(.foreign, "/__preview/foreign").count
+        let reject = web.observe("Reject foreign response") {
+            $0.stage == .response && $0.path == "/__preview/foreign" && $0.main == true && !$0.allowed
+        }
+        web.load(fixture.url(.enrolled, "/__preview/redirect-foreign"))
+        await fulfillment(of: [reject], timeout: 8)
+        let requests = try await fixture.requests(.foreign, "/__preview/foreign")
+        XCTAssertEqual(requests.count - before, 1, "The negative control must dispatch the foreign document")
+        XCTAssertEqual(requests.dropFirst(before).first?.method, "GET")
+        XCTAssertEqual(requests.dropFirst(before).first?.destination, "document")
+        XCTAssertFalse(web.trace.contains { $0.stage == .commit && $0.path == "/__preview/foreign" })
+    }
+
+    @MainActor
+    func testTLSUsesPlatformTrust() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        try await canary(fixture)
+        for (role, expectedCodes) in [
+            (LoopbackHTTPSFixture.Server.untrusted, Set([-1202, -1203])),
+            (.mismatch, Set([-1202])),
+            (.expired, Set([-1201, -1202])),
+        ] {
+            let web = try Browser(fixture, filter: .product, enrolled: role)
+            let failed = web.observe("Platform certificate error: \(role.rawValue)") { $0.stage == .failure }
+            let before = try await fixture.requests(role, "/__preview/canary").count
+            web.load(fixture.url(role, "/__preview/canary"))
+            await fulfillment(of: [failed], timeout: 8)
+            let error = try XCTUnwrap(web.failure)
+            print("TLS \(role.rawValue): \(error.domain) \(error.code)")
+            XCTAssertEqual(error.domain, NSURLErrorDomain)
+            XCTAssertTrue(expectedCodes.contains(error.code), "Expected a server certificate error for \(role.rawValue), got \(error.code)")
+            XCTAssertEqual(web.events.last, .failed(.tls(code: error.code), retry: .root))
+            XCTAssertFalse(web.trace.contains { $0.stage == .commit }, "A faulty certificate must not commit a document")
+            let after = try await fixture.requests(role, "/__preview/canary").count
+            XCTAssertEqual(after, before, "A faulty certificate must not reach the fixture HTTP handler")
+        }
+    }
+
+    @MainActor
+    func testNetworkFailureAfterValidTLSHasSafeRootRetry() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        try await canary(fixture)
+        let web = try Browser(fixture, filter: .product)
+        let disconnected = web.observe("Loopback fixture closes the transport without an HTTP response") { $0.stage == .failure }
+        web.load(fixture.url(.enrolled, "/__preview/disconnect"))
+        await fulfillment(of: [disconnected], timeout: 8)
+        let error = try XCTUnwrap(web.failure)
+        XCTAssertEqual(error.domain, NSURLErrorDomain)
+        XCTAssertEqual(error.code, NSURLErrorNetworkConnectionLost)
+        XCTAssertEqual(web.events, [.acceptedMainDocumentNavigation, .failed(.network(code: error.code), retry: .root)])
+        let receipts = try await fixture.requests(.enrolled, "/__preview/disconnect")
+        XCTAssertTrue(receipts.contains { $0.method == "GET" && $0.destination == "document" })
+    }
+
+    @MainActor
+    func testRefusalsDoNotReplaceAcceptedDocument() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        try await canary(fixture)
+        let web = try Browser(fixture, filter: .product)
+        try await visit(fixture.url(), expecting: "/", in: web)
+
+        let popup = web.observe("New window has no owning web view and is not handed off") {
+            ($0.stage == .newWindow || $0.stage == .action) && $0.path == "/__preview/window-target" && $0.main == nil && !$0.allowed
+        }
+        web.view.uiDelegate = web
+        _ = try await web.view.evaluateJavaScript("window.open('/__preview/window-target'); null")
+        await fulfillment(of: [popup], timeout: 8)
+        let windows = try await fixture.requests(.enrolled, "/__preview/window-target")
+        XCTAssertTrue(windows.isEmpty)
+
+        let action = web.observe("Download attribute action refused before dispatch") {
+            $0.stage == .action && $0.path == "/__preview/download-target" && $0.main == true && !$0.allowed
+        }
+        _ = try await web.view.evaluateJavaScript("document.getElementById('download').click(); null")
+        await fulfillment(of: [action], timeout: 8)
+        XCTAssertEqual(web.events.last, .failed(.refused(.download), retry: nil))
+        let downloads = try await fixture.requests(.enrolled, "/__preview/download-target")
+        XCTAssertTrue(downloads.isEmpty)
+
+        for path in ["/__preview/attachment", "/__preview/binary"] {
+            let response = web.observe("Download-like response refused") {
+                $0.stage == .response && $0.path == path && $0.main == true && !$0.allowed
+            }
+            web.load(fixture.url(.enrolled, path))
+            await fulfillment(of: [response], timeout: 8)
+            XCTAssertEqual(web.events.last, .failed(.refused(.download), retry: nil))
+        }
+        let notice = try XCTUnwrap(GatewayNavigationRefusal.download.notice)
+        XCTAssertTrue(notice.contains("Safari"))
+        XCTAssertTrue(notice.contains("Home Screen"))
+        let title = try await web.view.evaluateJavaScript("document.title") as? String
+        XCTAssertEqual(title, "Enrolled")
+        XCTAssertEqual(web.events.filter { $0 == .committedMainDocument }.count, 1)
+    }
+
+    @MainActor
+    func testPublishedFixturePairingAndCookieContract() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        try await canary(fixture)
+        try await fixture.setPairingOpen(false)
+        let web = try Browser(fixture, filter: .product)
+        try await visit(fixture.url(), expecting: "/", in: web)
+        let closed = web.observe("Pairing window can be closed") {
+            $0.stage == .response && $0.path == "/mobile-access/pair" && !$0.allowed
+        }
+        let pair = fixture.url(.enrolled, "/mobile-access/pair")
+        let before = try await fixture.requests(.enrolled, "/mobile-access/pair").count
+        web.load(pair)
+        await fulfillment(of: [closed], timeout: 8)
+        XCTAssertEqual(web.events.last, .failed(.http(status: 404), retry: .pairingPage))
+        try await fixture.setPairingOpen(true)
+        try await visit(pair, expecting: "/mobile-access/pair", in: web)
+        let pairingRequests = try await fixture.requests(.enrolled, "/mobile-access/pair")
+        XCTAssertEqual(pairingRequests.dropFirst(before).map(\.method), ["GET", "GET"])
+
+        let echoPath = "/__preview/cookie-echo"
+        let empty = web.observe("Fresh fixture root has not seeded a cookie") {
+            $0.stage == .response && $0.path == echoPath && !$0.allowed
+        }
+        web.load(fixture.url(.enrolled, echoPath))
+        await fulfillment(of: [empty], timeout: 8)
+        XCTAssertEqual(web.events.last, .failed(.http(status: 401), retry: nil))
+        try await visit(fixture.url(.enrolled, "/__preview/set-cookie"), expecting: "/__preview/set-cookie", in: web)
+        try await visit(fixture.url(.enrolled, "/__preview/cookie-echo"), expecting: "/__preview/cookie-echo", in: web)
+        let echo = try await web.view.evaluateJavaScript("document.title") as? String
+        XCTAssertEqual(echo, "Authenticated")
+        try await visit(fixture.url(.enrolled, "/__preview/form"), expecting: "/__preview/form", in: web)
+        let posted = web.observe("Ordinary form POST is not a replay") { $0.stage == .finish && $0.path == "/__preview/form-result" }
+        _ = try await web.view.evaluateJavaScript("document.querySelector('button').click(); null")
+        await fulfillment(of: [posted], timeout: 8)
+        let posts = try await fixture.requests(.enrolled, "/__preview/form-result")
+        XCTAssertEqual(posts.map(\.method), ["POST"])
+    }
+
+    @MainActor
+    func testAcceptedTransitionPrecedesCommitAndLateResponseCannotOfferRetry() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        try await canary(fixture)
+        try await fixture.setPairingOpen(false)
+        let web = try Browser(fixture, filter: .product)
+        try await visit(fixture.url(), expecting: "/", in: web)
+        let initial = web.events.count
+        let changed = XCTestExpectation(description: "Fragment-only transition completes without document replacement")
+        let observation = web.view.observe(\.url, options: .new) { _, change in
+            if change.newValue??.fragment == "fixture" { changed.fulfill() }
+        }
+        _ = try await web.view.evaluateJavaScript("location.hash = 'fixture'; null")
+        await fulfillment(of: [changed], timeout: 8)
+        observation.invalidate()
+        let fragment = try await web.view.evaluateJavaScript("location.hash") as? String
+        XCTAssertEqual(fragment, "#fixture")
+        XCTAssertEqual(web.events.count, initial)
+
+        web.holdResponsePath = "/mobile-access/pair"
+        let held = web.observe("Hold the eligible 404 before production receives it") { $0.stage == .queuedResponse }
+        web.load(fixture.url(.enrolled, "/mobile-access/pair"))
+        await fulfillment(of: [held], timeout: 8)
+        XCTAssertEqual(Array(web.events.dropFirst(initial)), [.acceptedMainDocumentNavigation])
+        XCTAssertEqual(web.prepareToAllowEvents.last, .acceptedMainDocumentNavigation,
+                       "Accepted event is synchronous before the policy decision is delivered to WebKit")
+
+        try await visit(fixture.url(.enrolled, "/__preview/local"), expecting: "/__preview/local", in: web)
+        let accepted = Array(web.events.dropFirst(initial))
+        XCTAssertEqual(accepted, [.acceptedMainDocumentNavigation, .acceptedMainDocumentNavigation, .committedMainDocument])
+        try web.releaseHeldResponse()
+        XCTAssertEqual(Array(web.events.dropFirst(initial)), accepted, "The old pairing 404 must not surface a failure or retry")
+        let title = try await web.view.evaluateJavaScript("document.title") as? String
+        XCTAssertEqual(title, "Same Origin")
+    }
+
+    @MainActor
+    func testFoundationAndWebKitHostRepresentations() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        let web = try Browser(fixture, filter: .platformDefault)
+        try await visit(fixture.url(.enrolled, "/__preview/canary"), expecting: "/__preview/canary", in: web)
+        for (input, expected) in [("https://bücher.example/", "xn--bcher-kva.example"), ("https://example.com./", "example.com.")] {
+            let foundation = try XCTUnwrap(URL(string: input))
+            XCTAssertEqual(URLComponents(url: foundation, resolvingAgainstBaseURL: false)?.encodedHost, expected)
+            let quoted = String(decoding: try JSONEncoder().encode(input), as: UTF8.self)
+            let webKit = try await web.view.evaluateJavaScript("new URL(\(quoted)).hostname") as? String
+            XCTAssertEqual(webKit, expected)
+            XCTAssertNil(GatewayOrigin(rootInput: input), "Refuse ambiguous/raw alias spellings at enrollment")
+        }
+    }
+
+    @MainActor
+    private func canary(_ fixture: LoopbackHTTPSFixture) async throws {
+        let web = try Browser(fixture, filter: .product)
+        try await visit(fixture.url(.enrolled, "/__preview/canary"), expecting: "/__preview/canary", in: web)
+        XCTAssertNil(web.failure)
+        let title = try await web.view.evaluateJavaScript("document.title") as? String
+        _ = try XCTUnwrap(title == "TLS Canary" ? title : nil, "Missing trusted WebKit document; do not make TLS fault claims")
+        XCTAssertEqual(web.events.last, .committedMainDocument)
+    }
+
+    @MainActor
+    private func visit(_ url: URL, expecting path: String, in browser: Browser) async throws {
+        let finished = browser.observe("Finish the known document at \(path)") { $0.stage == .finish && $0.path == path }
+        browser.load(url)
+        await fulfillment(of: [finished], timeout: 8)
+    }
+
+    @MainActor
+    private func assertTrace(_ browser: Browser, stage: Browser.Stage, path: String, main: Bool?, allowed: Bool,
+                             file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(browser.trace.contains { $0.stage == stage && $0.path == path && $0.main == main && $0.allowed == allowed },
+                      "Missing \(stage) for fixture document \(path) (main: \(String(describing: main)), allow: \(allowed))",
+                      file: file, line: line)
+    }
+}
+
+@MainActor
+private final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate {
+    enum Stage { case action, response, queuedResponse, newWindow, commit, finish, failure }
+    enum Filter { case product, responseOnly, platformDefault }
+
+    struct Trace {
+        let stage: Stage
+        let path: String
+        let main: Bool?
+        let allowed: Bool
+    }
+
+    let view: WKWebView
+    private let enrolledPort: Int?
+    private let filter: Filter
+    private var waiters: [(XCTestExpectation, (Trace) -> Bool)] = []
+    private(set) var trace: [Trace] = []
+    private(set) var failure: NSError?
+    private(set) var events: [GatewayNavigationEvent] = []
+    private(set) var prepareToAllowEvents: [GatewayNavigationEvent] = []
+    var holdResponsePath: String?
+    private var heldResponse: (() -> Void)?
+    private var navigation: GatewayWebNavigation?
+    private var lastFinished: WKNavigation?
+
+    init(_ fixture: LoopbackHTTPSFixture, filter: Filter, enrolled: LoopbackHTTPSFixture.Server = .enrolled) throws {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
+        view = WKWebView(frame: .zero, configuration: configuration)
+        enrolledPort = fixture.url().port
+        self.filter = filter
+        super.init()
+        if filter == .product {
+            let origin = try XCTUnwrap(GatewayOrigin(rootInput: fixture.url(enrolled).absoluteString))
+            let navigation = GatewayWebNavigation(origin: origin) { [weak self] in self?.events.append($0) }
+            navigation.attach(to: view)
+            self.navigation = navigation
+        }
+        view.navigationDelegate = self
+    }
+
+    func releaseHeldResponse() throws {
+        let release = try XCTUnwrap(heldResponse)
+        heldResponse = nil
+        release()
+    }
+
+    func load(_ url: URL) {
+        view.load(URLRequest(url: url))
+    }
+
+    func observe(_ description: String, where predicate: @escaping (Trace) -> Bool) -> XCTestExpectation {
+        let expectation = XCTestExpectation(description: description)
+        waiters.append((expectation, predicate))
+        return expectation
+    }
+
+    private func record(_ stage: Stage, _ url: URL?, main: Bool? = true, allowed: Bool = true) {
+        let event = Trace(stage: stage, path: url?.path() ?? "", main: main, allowed: allowed)
+        trace.append(event)
+        waiters.removeAll { expectation, predicate in
+            if predicate(event) {
+                expectation.fulfill()
+                return true
+            }
+            return false
+        }
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if let navigation {
+            navigation.webView(webView, decidePolicyFor: action) { policy in
+                if #available(iOS 27.0, *), action.request.url?.fragment == "fixture" {
+                    let belongedToFinished = action.mainFrameNavigation.map { $0 === self.lastFinished } ?? false
+                    print("Fragment fixture action: main=\(action.targetFrame?.isMainFrame == true), type=\(action.navigationType.rawValue), repeatsFinishedIdentity=\(belongedToFinished), allowed=\(policy == .allow)")
+                }
+                self.record(.action, action.request.url, main: action.targetFrame?.isMainFrame, allowed: policy == .allow)
+                if policy == .allow, action.targetFrame?.isMainFrame == true, let event = self.events.last {
+                    self.prepareToAllowEvents.append(event)
+                }
+                decisionHandler(policy)
+            }
+        } else {
+            record(.action, action.request.url, main: action.targetFrame?.isMainFrame)
+            decisionHandler(.allow)
+        }
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if let path = holdResponsePath, response.response.url?.path() == path {
+            holdResponsePath = nil
+            heldResponse = { [weak self] in
+                guard let self else { decisionHandler(.cancel); return }
+                self.webView(webView, decidePolicyFor: response, decisionHandler: decisionHandler)
+            }
+            record(.queuedResponse, response.response.url)
+            return
+        }
+        if let navigation {
+            navigation.webView(webView, decidePolicyFor: response) { policy in
+                self.record(.response, response.response.url, main: response.isForMainFrame, allowed: policy == .allow)
+                decisionHandler(policy)
+            }
+        } else {
+            let deny = filter == .responseOnly && response.isForMainFrame && response.response.url?.port != enrolledPort
+            record(.response, response.response.url, main: response.isForMainFrame, allowed: !deny)
+            decisionHandler(deny ? .cancel : .allow)
+        }
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        record(.newWindow, navigationAction.request.url, main: navigationAction.targetFrame?.isMainFrame, allowed: false)
+        // Match the production default: the preview has no window-creation delegate.
+        return nil
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        self.navigation?.webView(webView, didStartProvisionalNavigation: navigation)
+    }
+    func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
+        self.navigation?.webView(webView, didReceiveServerRedirectForProvisionalNavigation: navigation)
+    }
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        self.navigation?.webView(webView, didCommit: navigation)
+        record(.commit, webView.url)
+    }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        self.navigation?.webView(webView, didFinish: navigation)
+        lastFinished = navigation
+        record(.finish, webView.url)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+        self.navigation?.webView(webView, didFail: navigation, withError: error)
+        fail(error)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+        self.navigation?.webView(webView, didFailProvisionalNavigation: navigation, withError: error)
+        fail(error)
+    }
+
+    private func fail(_ error: any Error) {
+        failure = error as NSError
+        record(.failure, nil, allowed: false)
+    }
+}
