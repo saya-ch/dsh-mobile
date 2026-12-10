@@ -539,7 +539,7 @@ async function checkDockedPanelAlignment(styles) {
     await withContext({ viewport: { width, height: 900 }, hasTouch: true }, async context => {
       const page = await context.newPage()
       await page.setContent(`<!doctype html><html><head></head><body style="margin:0">
-<div class="dshm-shell" data-dshm-wide="1" data-rightbar-docked="true" data-rightbar-fullscreen="false"
+<div class="dshm-shell" data-dshm-wide="1" data-rightbar-docked="true"
      style="--dshm-rightbar-width:460px;--dshm-sidebar-width:340px">
   <main class="dshm-main" data-dsh-panel="0"><div class="dshm-mainContent">M</div></main>
   <aside class="dshm-drawer" data-open="true"><div>S</div></aside>

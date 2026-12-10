@@ -1180,7 +1180,8 @@ function MobileAppFrame(props: MobileRootProps & {
     // the value the stylesheet matches would depend on React's coercion rather than
     // on the decision made above. Keep the marker and the resolver in step.
     'data-rightbar-docked': rightbarDocked ? 'true' : 'false',
-    'data-rightbar-fullscreen': rightbarFullscreen ? 'true' : 'false',
+    // Match the stock AppFrame contract: a present marker means fullscreen.
+    'data-rightbar-fullscreen': rightbarFullscreen ? 'true' : undefined,
     style: { '--dshm-rightbar-width': `${rightbar.width}px` },
   },
     createElement('main', {

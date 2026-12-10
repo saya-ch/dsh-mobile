@@ -2,6 +2,13 @@
 
 Notable changes are recorded here. GitHub Releases provide the downloadable packages and generated commit notes.
 
+## Unreleased
+
+### Plugin
+
+- Fix blank conversations and the missing composer in the dedicated Mobile layout with
+  `dsh-plugin-wallpaper-engine` 1.5.2. The right-sidebar fullscreen marker now appears only during fullscreen.
+
 ## 0.9.14 - 2026-12-08
 
 ### Plugin
