@@ -389,6 +389,44 @@ final class GatewayWebNavigationTests: XCTestCase {
         XCTAssertEqual(web.events.count, mid, "Same-anchor must emit nothing")
     }
 
+    /// B2 measurement: pushState to another path, then history.back/forward.
+    /// WebKit may or may not allow it; record what the view shows and which
+    /// events fire on both runtimes. The permitted fix is only the fragment-
+    /// only .backForward case (same-document when the destination differs from
+    /// the current item by nothing but its fragment). A different-path
+    /// traversal reported as a replacement is reported, not fixed.
+    @MainActor
+    func testHistoryTraversalMeasurement() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        try await canary(fixture)
+        let web = try Browser(fixture, filter: .product)
+        try await visit(fixture.url(.enrolled, "/__preview/local"), expecting: "/__preview/local", in: web)
+        let startEvents = web.events.count
+        let reloaded = XCTestExpectation(description: "pushState to another path updates URL without a new document")
+        let obs = web.view.observe(\.url, options: .new) { _, c in if c.newValue??.path() == "/__preview/pushed" { reloaded.fulfill() } }
+        defer { obs.invalidate() }
+        _ = try await web.view.evaluateJavaScript("""
+            window.fixtureMarker = 'pushed';
+            history.pushState(null, '', '/__preview/pushed');
+            null
+            """)
+        await fulfillment(of: [reloaded], timeout: 8)
+        // history.back() is a backForward traversal; record events + view.
+        _ = try await web.view.evaluateJavaScript("history.back(); null")
+        await settle(.seconds(2)) { false }
+        print("B2 after back: url=\(web.view.url?.absoluteString ?? "?"), title=\(web.view.title ?? "?"), hash=\(try await web.view.evaluateJavaScript("location.hash") as? String ?? "?") events=\(Array(web.events.dropFirst(startEvents)))")
+        print("B2 marker after back=\(try await web.view.evaluateJavaScript("window.fixtureMarker") as? String ?? "nil")")
+        _ = try await web.view.evaluateJavaScript("history.forward(); null")
+        await settle(.seconds(2)) { false }
+        print("B2 after forward: url=\(web.view.url?.absoluteString ?? "?"), events=\(Array(web.events.dropFirst(startEvents)))")
+        // Fragment-only .backForward pin: hash change via back must not reload.
+        let markerBefore = try await web.view.evaluateJavaScript("window.fixtureMarker") as? String
+        _ = try await web.view.evaluateJavaScript("location.hash = 'b2'; null")
+        await settle(.seconds(1)) { false }
+        let markerAfterBack = try await web.view.evaluateJavaScript("window.fixtureMarker") as? String
+        XCTAssertEqual(markerBefore, markerAfterBack, "Same-document marker must survive a hash back/forward")
+    }
+
     @MainActor
     func testFragmentAfterHistoryRewriteKeepsLiveDocument() async throws {
         let fixture = try LoopbackHTTPSFixture.load()

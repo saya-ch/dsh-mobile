@@ -221,7 +221,11 @@ final class GatewayWebNavigation: NSObject, WKNavigationDelegate {
     }
 
     private func fragmentOnly(from previous: URL?, to url: URL?, method: String?, type: WKNavigationType) -> Bool {
-        guard hasCommittedDocument, let previous, let url, method == "GET", type == .linkActivated || type == .other else { return false }
+        // B2: a fragment-only .backForward traversal (pushState history entry
+        // differing from the current one by nothing but its fragment) is
+        // same-document; a different-path traversal is still a replacement.
+        guard hasCommittedDocument, let previous, let url, method == "GET",
+              type == .linkActivated || type == .other || type == .backForward else { return false }
         // WebKit FrameLoader::shouldReload: reload unless the destination has a
         // fragment and equals the current URL ignoring fragments. Dropping the
         // fragment (destination has none) is a reload; a different fragment on the
