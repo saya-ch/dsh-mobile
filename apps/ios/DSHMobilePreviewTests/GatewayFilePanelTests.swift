@@ -395,10 +395,8 @@ final class GatewayFilePanelTests: XCTestCase {
                 XCTAssertFalse(element.accessibilityElementsHidden,
                                "Activation must restore the alert's own elements to accessibility")
             }
-            // A pending answer is still delivered: assistive-technology activation
-            // of the action's own view. This is not a finger tap (that has to be
-            // synthesised from outside the test), but it runs the real action.
-            XCTAssertTrue(activate(action, in: alert), "The action's own view must accept assistive activation")
+            // Activate the real UIKit button, not the presenter completion.
+            try await activate(action, in: alert)
             try await waitForPreview { controller.presentedViewController == nil }
             // evaluateJavaScript blocks while a dialog is open; read the page after.
             let answer = try await web.evaluateJavaScript("window.confirmAnswer") as? Bool
@@ -444,7 +442,7 @@ final class GatewayFilePanelTests: XCTestCase {
         try await waitForPreview { alert.view.previewSubview("gateway.alertCover", of: UIView.self) == nil }
         XCTAssertFalse(alert.view.subviews.contains { $0.accessibilityElementsHidden },
                        "Activation restores the alert's own elements to accessibility")
-        XCTAssertTrue(activate(String(localized: "Cancel"), in: alert))
+        try await activate(String(localized: "Cancel"), in: alert)
         try await waitForPreview { controller.presentedViewController == nil }
         let answer = try await web.evaluateJavaScript("window.confirmAnswer") as? Bool
         XCTAssertEqual(answer, false)
@@ -472,7 +470,7 @@ final class GatewayFilePanelTests: XCTestCase {
             null
             """)
         let first = try await presentedAlert("B3 first", in: controller)
-        XCTAssertTrue(activate(String(localized: "Continue"), in: first))
+        try await activate(String(localized: "Continue"), in: first)
         // Measurement: right after the action ran, UIKit is still dismissing the
         // alert and it is still the owner's presented controller.
         print("B3 after activating the first confirmation: beingDismissed=\(first.isBeingDismissed), " +
@@ -484,7 +482,7 @@ final class GatewayFilePanelTests: XCTestCase {
         print("B3 the first alert remained the presented controller for \(dismissed.duration(to: .now)) after activation")
         let second = try await presentedAlert("B3 second", in: controller, replacing: first)
         XCTAssertFalse(second === first, "The second confirmation is a new dialog, not the first one lingering")
-        XCTAssertTrue(activate(String(localized: "Cancel"), in: second))
+        try await activate(String(localized: "Cancel"), in: second)
         try await waitForPreview { controller.presentedViewController == nil }
         // evaluateJavaScript blocks while a dialog is open; read the page after,
         // through the bounded reader so an unexpected dialog cannot hang the test.
@@ -512,10 +510,10 @@ final class GatewayFilePanelTests: XCTestCase {
         XCTAssertNil(chooser.title, "The chooser is the shell's own, with no page text")
         XCTAssertNil(chooser.message)
         try await waitForPreview { !chooser.isBeingPresented && chooser.transitionCoordinator == nil }
-        XCTAssertTrue(activate(String(localized: "Cancel"), in: chooser))
+        try await activate(String(localized: "Cancel"), in: chooser)
         let confirmation = try await presentedAlert("B3 after chooser cancel", in: controller, replacing: chooser)
         XCTAssertFalse(confirmation === chooser)
-        XCTAssertTrue(activate(String(localized: "Continue"), in: confirmation))
+        try await activate(String(localized: "Continue"), in: confirmation)
         try await waitForPreview { controller.presentedViewController == nil }
         let result = await answer(from: web, to: "[window.chooserCancels, window.afterChooser]") as? [Any]
         XCTAssertEqual(result?.count, 2)
@@ -542,7 +540,7 @@ final class GatewayFilePanelTests: XCTestCase {
             null
             """)
         let confirmation = try await presentedAlert("B3 before chooser", in: controller)
-        XCTAssertTrue(activate(String(localized: "Continue"), in: confirmation))
+        try await activate(String(localized: "Continue"), in: confirmation)
         // The chooser must be a new presentation after the confirmation is gone.
         try await waitForPreview {
             guard let presented = controller.presentedViewController else { return false }
@@ -553,7 +551,7 @@ final class GatewayFilePanelTests: XCTestCase {
         XCTAssertNil(chooser.message)
         XCTAssertEqual(Set(chooser.actions.compactMap(\.title)), expectedChooserTitles)
         try await waitForPreview { !chooser.isBeingPresented && chooser.transitionCoordinator == nil }
-        XCTAssertTrue(activate(String(localized: "Cancel"), in: chooser))
+        try await activate(String(localized: "Cancel"), in: chooser)
         try await waitForPreview { controller.presentedViewController == nil }
         let result = await answer(from: web, to: "[window.beforeChooser, window.chooserCancels, document.getElementById('files').files.length]") as? [Any]
         XCTAssertEqual(result?.count, 3)
@@ -862,21 +860,29 @@ final class GatewayFilePanelTests: XCTestCase {
         return alert
     }
 
-    /// Assistive-technology activation of an alert action, which runs the action's real
-    /// handler. An action's own view is its accessibility element with the button
-    /// trait, found above the title label; neither the label nor its direct superview
-    /// accepts activation (measured on iOS 27.2: label → UIView → action view →
-    /// representation view, and only the outermost runs the handler), so the
-    /// candidates are tried outermost first. This is not a finger tap: a real touch has
-    /// to be synthesised from outside the hosted test.
-    @discardableResult
-    private func activate(_ title: String, in alert: UIAlertController) -> Bool {
-        func label(in view: UIView) -> UILabel? {
+    /// Run the real UIKit action. On iOS 27+ the outermost accessible button
+    /// above the label accepts AT activation; on 26.5 both returned false.
+    /// On legacy the strict runner synthesizes a tap at the observed label center.
+    private func activate(_ title: String, in alert: UIAlertController) async throws {
+        func findLabel(in view: UIView) -> UILabel? {
             if let label = view as? UILabel, label.text == title { return label }
-            for subview in view.subviews { if let found = label(in: subview) { return found } }
+            for subview in view.subviews { if let found = findLabel(in: subview) { return found } }
             return nil
         }
-        guard let label = label(in: alert.view) else { return false }
+        let label = try XCTUnwrap(findLabel(in: alert.view), "Missing alert action label: \(title)")
+        if #unavailable(iOS 27.0) {
+            let token = try XCTUnwrap(ProcessInfo.processInfo.environment["DSH_PREVIEW_LEGACY_TAP_TOKEN"],
+                                      "Run the legacy hosted tests through the strict runner with idb")
+            let window = try XCTUnwrap(label.window)
+            let localPoint = CGPoint(x: label.bounds.midX, y: label.bounds.midY)
+            let screen = window.screen.coordinateSpace
+            let point = window.convert(label.convert(localPoint, to: window), to: screen)
+            XCTAssertTrue(screen.bounds.contains(point), "The alert action must be on-screen before tapping it")
+            let marker = "\nDSH_PREVIEW_TEST_TAP \(token) \(UUID().uuidString) \(Int(point.x.rounded())) \(Int(point.y.rounded()))\n"
+            FileHandle.standardOutput.write(Data(marker.utf8))
+            try await waitForPreview { alert.isBeingDismissed || alert.presentingViewController == nil }
+            return
+        }
         var candidates: [UIView] = []
         var candidate = label.superview
         while let view = candidate, view !== alert.view {
@@ -886,8 +892,8 @@ final class GatewayFilePanelTests: XCTestCase {
             }
             candidate = view.superview
         }
-        for view in candidates.reversed() where view.accessibilityActivate() { return true }
-        return false
+        _ = try XCTUnwrap(candidates.reversed().first { $0.accessibilityActivate() },
+                          "The action's own view must accept assistive activation")
     }
 
     private func adapters() throws -> (GatewayFilePanel, RecordingFiles, RecordingConfirmations) {

@@ -35,7 +35,7 @@ env:
   # Pinned to what the preview was measured with: an iPhone Simulator on iOS 27.2.
   SIM_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-27-2
   SIM_DEVICE_TYPE: com.apple.CoreSimulator.SimDeviceType.iPhone-17
-  # The 64 hosted tests minus the 43 trust-dependent tests the pure lane excludes.
+  # The 68 hosted tests minus the 47 trust-dependent tests the pure lane excludes.
   PURE_EXPECTED_PASSED: '21'
 
 jobs:
@@ -82,7 +82,7 @@ jobs:
         env:
           SIM_UDID: ${{ steps.simulator.outputs.udid }}
         run: xcrun simctl bootstatus "$SIM_UDID" -b
-      - name: Run the unsigned pure lane (43 trust-dependent tests excluded)
+      - name: Run the unsigned pure lane (47 trust-dependent tests excluded)
         env:
           SIM_UDID: ${{ steps.simulator.outputs.udid }}
         run: |
@@ -121,7 +121,11 @@ jobs:
             -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testProductViewDisablesLinkPreviewAndLinkContextMenu
             -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testRetirementGuardBlocksLoopingForeignNavigations
             -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testShellAlertsAreCoveredWhileInactive
-            -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testConsecutiveShellInteractionsDoNotAutoAnswer
+            -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testShellAlertPresentedWhileInactiveIsCoveredImmediately
+            -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testConsecutiveConfirmationsEachPresentTheirOwnAlert
+            -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testChooserCancelThenConfirmationPresentsTheConfirmation
+            -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testConfirmationThenChooserPresentsTheChooser
+            -skip-testing:DSHMobilePreviewTests/PreviewConfigurationTests/testTestHostLaunchIsIsolatedFromProductionEnrollment
             -skip-testing:DSHMobilePreviewTests/GatewayRecoveryTests/testAcceptedNavigationClearsInformationalStorageNotice
           )
           xcodebuild -project apps/ios/DSHMobilePreview.xcodeproj -scheme DSHMobilePreview \
