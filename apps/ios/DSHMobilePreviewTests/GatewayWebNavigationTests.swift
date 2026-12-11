@@ -351,6 +351,9 @@ final class GatewayWebNavigationTests: XCTestCase {
         let held = web.observe("Hold the eligible 404 before production receives it") { $0.stage == .queuedResponse }
         web.load(fixture.url(.enrolled, "/mobile-access/pair"))
         await fulfillment(of: [held], timeout: 8)
+        // The hold stays armed only until the queued response is released;
+        // disarm so the next same-URL load is not held (single-slot shim).
+        web.holdResponsePath = nil
         XCTAssertEqual(Array(web.events.dropFirst(initial)), [.acceptedMainDocumentNavigation])
         XCTAssertEqual(web.prepareToAllowEvents.last, .acceptedMainDocumentNavigation,
                        "Accepted event is synchronous before the policy decision is delivered to WebKit")
