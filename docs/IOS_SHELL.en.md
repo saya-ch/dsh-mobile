@@ -39,7 +39,7 @@ The general flow is Apple's, described in [Running your app on simulated or phys
 3. Pair the iPhone with your Mac, turn on **Developer Mode** on the phone (**Settings > Privacy & Security**) and select the phone as the run destination. Xcode registers the device and creates the development provisioning profile.
 4. Run.
 
-**Unverified:** nobody has yet built, signed, installed or launched this preview on a physical iPhone. This guide does not describe Apple account types or device limits. According to Apple, with a Personal Team, which is what Xcode calls an Apple Account with no developer program membership, the provisioning profile expires 7 days after it is issued and you then need to rebuild and reinstall the app; other account types have different limits, so see Apple's [Developer account overview](https://developer.apple.com/support/compare-memberships/).
+**Unverified:** nobody has yet built, signed, installed or launched this preview on a physical iPhone. This guide does not describe Apple account types or device limits. According to Apple, with a Personal Team, which is what Xcode calls an Apple Account with no developer program membership, the provisioning profile expires 7 days after it is issued and you then need to rebuild and reinstall the app; other account types have different limits, so see Apple's [Developer account overview](https://developer.apple.com/help/account/basics/about-your-developer-account/).
 
 ### Keep signing changes local
 
@@ -90,7 +90,7 @@ The gateway serves its pairing page only while a pairing window is open on the c
 
 ### Session renewal
 
-Renewal belongs to the gateway page, not to the shell. When the gateway's short session ends, its reconnect page renews it with the existing pairing without your action. If the gateway no longer knows this device because it was revoked or reset, the page says so and offers to open pairing, and you need a fresh pairing code. Revoking or resetting a device is done in the plugin's device list on the computer. This is the gateway's documented behavior for browsers; end to end inside this shell it is unverified.
+When the session expires or the pairing is revoked, the open page keeps its last document, does not renew itself and shows no native notice. The gateway refuses its reconnect attempts. Relaunch the app to load the gateway root: the gateway's reconnect page renews the session using the existing pairing, or offers **Open pairing** if the device was revoked or reset. In that case, open a pairing window on the computer and use a fresh code. You do not need **Forget Gateway**. You can revoke or reset a pairing in the plugin's device list on the computer.
 
 ### Forget gateway
 
@@ -100,19 +100,19 @@ Renewal belongs to the gateway page, not to the shell. When the gateway's short 
 - It does **not** remove the pairing or the device on the gateway. To revoke this phone, do it in the plugin's device list on the computer.
 - Safari, the Home Screen web app and other apps keep their own data. A new enrollment gets fresh, empty website data, so you pair again.
 - If the change cannot be saved, the gateway stays enrolled: "Could not save this change. The gateway is still enrolled."
-- While data is being removed you see "Removing this gateway’s website data…". If the page is still held and cannot finish, you see "Could not remove this gateway’s website data. Try again." **Try Again** repeats the removal, and the app also finishes it the next time it launches (inferred from the resume-on-launch tests; not measured end to end on iOS 26.5); the address screen stays blocked until then.
+- While data is being removed you see "Removing this gateway’s website data…". If WebKit still holds the view and removal cannot finish, you see "Could not remove this gateway’s website data. Try again." **Try Again** repeats the removal. The app also resumes removal at the next launch, as measured in a two-launch test on iOS 26.5. The address screen stays blocked until removal finishes.
 
-**Known limitation before iOS 27:** once a gateway page has asked for location, WebKit keeps that page's view alive for the rest of the app's process, so **Forget Gateway** cannot finish while the app is running. You see the removal-failure notice, the old page is cut off synchronously and replaced asynchronously with the empty page, and the removal completes the next time the app launches (inferred from the resume-on-launch tests; not measured end to end on iOS 26.5). The DSH Mobile page itself does not use location.
+**Known limitation measured on iOS 26.5:** after a gateway page asks for location, WebKit keeps its view alive and **Forget Gateway** cannot finish in that process. The shell shows the removal-failure notice, cuts the old page off from shell features synchronously and replaces it asynchronously with an empty page. In a two-launch test, removal completed at the next launch. iOS 18.4 to 26.4 are unverified. The DSH Mobile page itself does not use location.
 
 ## Route status
 
-The preview opens one HTTPS origin, and the phone itself must trust its certificate. The Android app can pin a private CA; this shell cannot. Every route below is **unverified** end to end in this preview: so far only loopback test fixtures with generated certificates have been exercised, never the real packed gateway.
+The preview opens one HTTPS origin, and the phone itself must trust its certificate. The Android app can pin a private CA; this shell cannot. The real packed gateway was exercised on the iOS 27.2 Simulator through a loopback TLS-terminating reverse proxy in front of the plain loopback gateway. That test does not verify the routes below or gateway-terminated TLS (`provided` mode with `Secure` and `__Host-` cookies and HSTS).
 
 | Route | Certificate the phone sees | In this preview |
 | --- | --- | --- |
 | [Local network](<../README.en.md#local-network>) | The plugin's private CA, which browsers warn about | Not usable by default: the shell can neither pin nor bypass it. No procedure for trusting that CA on an iPhone has been verified. Unverified. |
 | Tailscale Funnel, cpolar, cloudflared quick or named tunnel ([Cloudflare](<CLOUDFLARE_TUNNEL.en.md>), [cpolar](<CPOLAR_SUBDOMAIN.en.md>)) | A public certificate | Expected to be trusted by iOS. Unverified in this preview. |
-| Tailnet-only Tailscale Serve (tailnet members only, no public URL) | Depends on the tailnet's certificate setup | Unverified for this candidate: tailnet-only Serve has the opposite exposure to public Funnel, so it is listed separately and no public route is substituted. |
+| Tailnet-only Tailscale Serve (tailnet members only, no public URL) | Depends on the tailnet's certificate setup | Unverified in this preview. Public Funnel is a separate route. |
 | Self-hosted FRP with the public-certificate entry ([deploy](<SELF_HOSTED_FRP.en.md>), [attach](<ATTACH_EXISTING_FRPS.en.md#choose-the-https-entry>)) | A public certificate | Expected to be trusted by iOS. Unverified in this preview. |
 | Existing frps, self-signed passthrough entry ([attach](<ATTACH_EXISTING_FRPS.en.md#self-signed-passthrough-mode>)) | The gateway's own CA | Not usable: it requires the Android app's CA pinning, and ordinary iPhone browsers do not trust it either. Unverified. |
 | Own reverse proxy, including one in front of your own cloudflared ([guide](<SELF_HOSTED_ORIGIN.en.md>)) | Your public certificate | Expected to be trusted by iOS. Unverified in this preview. |
@@ -140,11 +140,12 @@ When a page asks for files, the shell shows its own small chooser:
 What a page can and cannot get from the shell:
 
 - **Camera, microphone and motion** from page script: always denied.
-- **Location**: on iOS 27 and later the request is denied. Before iOS 27 it is never granted and never answered: no prompt, no data, no crash, and the page stays usable. See the pre-iOS 27 Forget limitation above.
-- **Browser confirmations** (`window.confirm`): shown only for the gateway's main page, titled with the gateway address, with **Cancel** and **Continue**. Text-entry prompts are never shown.
-- **Downloads**: not supported. A download shows "Downloads are not available in this preview. Use Safari or the Home Screen app to download this file."
+- **Location**: on iOS 27 and later the request is denied. On iOS 26.5 it was neither granted nor answered: no prompt, no data, no crash, and the page stayed usable. See the Forget limitation above. iOS 18.4 to 26.4 are unverified.
+- **Browser dialogs**: `window.confirm()` is shown only for the enrolled main frame, titled with the gateway address, with **Cancel** and **Continue**. `window.alert()` is not displayed and text-entry prompts are unavailable.
+- **Downloads**: not supported. The shell can show a download notice; `blob:` and `data:` links instead get the generic refusal notice.
 - **Other sites**: links to other origins, the same host on another port, non-HTTPS addresses and new windows are refused. Nothing is handed to Safari or any other app. Embedded content inside the page follows the page's and WebKit's normal rules; a frame can take the top page only to another address on the enrolled origin.
-- **Privacy**: while the app is not active, for example in the app switcher, an opaque cover hides the page and the gateway address. A system picker you opened stays visible above it.
+- **Link previews and menus**: the shell disables WebKit link previews (`allowsLinkPreview = false`) and suppresses link context menus without disabling plain-text selection or copy. A long press on a link on iOS 27.2 showed neither a preview nor a link menu; it selected the link text and showed the system text menu. An interactive long press on iOS 26.5 is unverified.
+- **Privacy**: while the app is inactive, an opaque cover hides the page, the gateway address and shell-owned alerts (confirmation and chooser). It hides the alerts from accessibility without dismissing them, and restores them on activation. System sheets stay above the cover.
 
 ## Verification status
 
@@ -158,24 +159,26 @@ Everything below was measured at most in the iOS Simulator with Xcode 27.2 (27B5
 | Closed-pairing-window notice with one retry; warm return without reload | Automated tests | Verified (Simulator) |
 | Stopped-page notice with retry | Automated test with an injected termination event | Verified (Simulator) for the injected event; real content-process termination unverified |
 | Forget Gateway removes local website data; a new enrollment gets fresh storage | Automated tests with real WebKit storage removal | Verified (Simulator) |
-| Before iOS 27: after a location request, **Forget Gateway** cannot finish while the app runs, and it finishes on the next launch | While the app runs: on iOS 26.5 a retired view stayed alive after an unanswered location request, and its data could not be removed for the rest of the process; on iOS 27.2 and 26.5 a confirmed Forget with a test-held view kept the saved `retiring` state, the data and **Try Again**. Next launch: the tests only launch with a saved `retiring` state while nothing holds the view, and that completes. No test quit and relaunched after WebKit itself had kept the view alive on iOS 26.5. | Cannot finish while the app runs: Verified (Simulator). Finishes on the next launch before iOS 27: inferred from the resume-on-launch tests; not measured end to end on iOS 26.5 |
+| iOS 26.5: **Forget Gateway** after a location request | Two hosted launches: the first kept the saved `retiring` state with the view still held and the store still registered; the second reached setup with the old identifier gone, no view for the retired enrollment, and a different store on fresh enrollment | Verified (iOS 26.5 Simulator) |
 | Privacy cover while the app is inactive | Automated test | Verified (Simulator); appearance in the app switcher on a device unverified |
-| Location denied on iOS 27 and later, unanswered before iOS 27 | Automated tests on iOS 27.2 and 26.5 | Verified (Simulator) |
-| File chooser policy, copy mode, multiple selection, photo JPEG without location metadata | Automated tests, mostly with a stand-in presenter; the real chooser and the system Files picker were opened and cancelled in the Simulator | Partly verified (Simulator). A real file chosen through the system Files picker and delivered to the page: unverified |
+| Location explicitly denied on iOS 27.2 and unanswered on iOS 26.5 | Automated tests on both runtimes | Verified (Simulator); iOS 18.4 to 26.4 unverified |
+| File chooser policy, copy mode, multiple selection, photo JPEG without location metadata | Automated tests, mostly with a stand-in presenter. Separately, a manual interactive probe on iOS 27.2 opened the real chooser and the system Files picker and tapped the system Cancel; this probe is not a committed test. | Partly verified (Simulator). A real file chosen through the system Files picker and delivered to the page: unverified |
 | Real camera capture | None; the Simulator has no capture device | Unverified |
 | Copy path and share from the mobile file preview | None | Unverified |
 | Native text in the eight languages | String catalogs checked by an automated test; only English was rendered | Layout in the other languages unverified |
 | iOS 18.4 to 26.4 | None | Unverified |
 | Any physical iPhone: signing, install, launch, keyboard, app switching, VoiceOver, Dynamic Type | None | Unverified |
-| Any route with the real packed gateway, including pairing and renewal | None | Unverified |
+| Real packed gateway (`dsh-mobile` 0.9.15, DSH 0.2.3-alpha.4) | iOS 27.2 Simulator through a loopback TLS-terminating reverse proxy: real web pairing, protected page and assets, live `/api/remote.mux`, draft retained through scene inactivation and a WebSocket interruption, renewal on the next root load with fixture-only shortened lifetimes (30 s session, 10 min device), revocation of the fixture's own pairing, closed-window 404 then one retry GET and fresh pairing in the same view, and module-setting confirmation whose Cancel (accessibility activation) left saved preferences byte-identical | Verified for this loopback setup only. Private routes and gateway-terminated TLS (`provided` mode) unverified |
 | Hosted CI workflow | Never run on GitHub; its build and test commands were executed locally only | Unverified |
 
 ## Running the tests
 
 The hosted tests live in `apps/ios/DSHMobilePreviewTests` and run in two lanes.
 
-- **Pure lane** (21 tests, no network): the address rule, the navigation policy, the two project-configuration tests, the eight-locale string catalog test, enrollment state, recovery state and the file-chooser policy with a stand-in presenter. The 43 trust-dependent tests are excluded by name in [ios-preview.yml](../.github/workflows/ios-preview.yml), and the lane fails if anything is skipped. Running the plain `xcodebuild` test action without the fixture reports those 43 tests as skipped, not passed.
-- **Controlled trust lane** (64 tests): every test that loads pages in a real web view. It needs the loopback HTTPS fixture that [`run-preview-trust-tests.mjs`](../apps/ios/scripts/run-preview-trust-tests.mjs) provides.
+- **Pure lane** (21 tests, no network): the address rule, navigation policy, project configuration, eight-locale string catalog, enrollment state, recovery state and file-chooser policy with a stand-in presenter. The 47 trust-dependent tests are excluded in [ios-preview.yml](../.github/workflows/ios-preview.yml), and the lane fails if anything is skipped. Running the plain `xcodebuild` test action without the fixture reports those 47 tests as skipped, not passed.
+- **Controlled trust lane** (68 tests): the full suite, including all 47 trust-dependent tests. It needs the loopback HTTPS fixture that [`run-preview-trust-tests.mjs`](../apps/ios/scripts/run-preview-trust-tests.mjs) provides.
+
+On a Simulator older than iOS 27, the trust runner also needs `idb` on `PATH` to tap real alert buttons on the owned Simulator. On iOS 27 and later, those tests activate the buttons through UIKit accessibility and do not need `idb`.
 
 ```sh
 DSH_PREVIEW_LOCAL_OWNED_SIMULATOR=<DISPOSABLE-SIMULATOR-UDID> \
@@ -183,7 +186,7 @@ DSH_PREVIEW_LOCAL_OWNED_SIMULATOR=<DISPOSABLE-SIMULATOR-UDID> \
   --owned-simulator <DISPOSABLE-SIMULATOR-UDID> --evidence <NEW-directory>
 ```
 
-The trust lane changes the Simulator you name. Use an iPhone Simulator that you created for this purpose and that is already booted, and address it by its exact UDID, never with `booted` or a Simulator you share with other work. The runner generates a throwaway certificate authority, installs it into that Simulator with `xcrun simctl keychain`, and the CA stays there until the Simulator is deleted. It writes logs, build products and the test result bundle into the new directory, which contains local paths and the Simulator's UDID: review it before sharing, and never publish it with a real gateway address, a pairing link or chat content. The runner fails unless every executed test is `Passed`.
+The trust lane changes the Simulator you name. Use an iPhone Simulator that you created for this purpose and that is already booted, and address it by its exact UDID, never with `booted` or a Simulator you share with other work. The runner generates a throwaway certificate authority, installs it into that Simulator with `xcrun simctl keychain`, and the CA stays there until the Simulator is deleted. It writes logs, build products and the test result bundle into the new directory, which contains local paths and the Simulator's UDID: review it before sharing, and never publish it with a real gateway address, a pairing link or chat content. The unfiltered runner requires exactly 68 tests and all required cases: all passed, none skipped.
 
 The workflow runs both lanes on a GitHub-hosted macOS runner, each on a Simulator that the job creates and deletes itself, with Xcode 27.2 selected explicitly. It has not run on GitHub yet.
 

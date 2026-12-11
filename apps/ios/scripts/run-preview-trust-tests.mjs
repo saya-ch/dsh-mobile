@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { X509Certificate, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import { basename, join, resolve } from 'node:path';
@@ -44,8 +44,12 @@ function requireOwnedSimulator() {
     .map(() => runtime));
   assert(matches.length === 1 && matches[0].startsWith('com.apple.CoreSimulator.SimRuntime.iOS-'),
     'The exact owned available iPhone Simulator must already be booted');
+  return Number(matches[0].split('-')[1]);
 }
-requireOwnedSimulator();
+// Older UIKit does not activate these alert buttons through the hosted AT driver.
+// Only the owned legacy Simulator receives HID input; 27+ uses in-process AT.
+const tapToken = requireOwnedSimulator() < 27 ? randomUUID() : '';
+if (tapToken) assert(checked('idb', ['ui', 'tap', '--help']).includes('--udid'), 'Legacy Simulator tests require idb ui tap with --udid');
 
 const evidence = resolve(process.cwd(), evidenceArg);
 mkdirSync(evidence, { mode: 0o700 });
@@ -65,14 +69,26 @@ function interrupt(signal) {
 process.on('SIGINT', interrupt);
 process.on('SIGTERM', interrupt);
 
-async function run(bin, argv, name, maxMs = 300_000) {
+async function run(bin, argv, name, maxMs = 300_000, onLine) {
   if (interrupted) throw new Error(`Interrupted by ${interrupted}`);
   const file = openSync(join(evidence, `${name}.log`), 'wx', 0o600);
   let child;
   try {
-    child = spawn(bin, argv, { cwd: repo, stdio: ['ignore', file, file] });
+    child = spawn(bin, argv, { cwd: repo, stdio: onLine ? ['ignore', 'pipe', 'pipe'] : ['ignore', file, file] });
   } finally {
-    closeSync(file);
+    if (!onLine || !child) closeSync(file);
+  }
+  if (onLine) {
+    for (const stream of [child.stdout, child.stderr]) {
+      let partial = '';
+      stream.setEncoding('utf8');
+      stream.on('data', chunk => {
+        writeSync(file, chunk);
+        const lines = (partial + chunk).split('\n');
+        partial = lines.pop();
+        for (const line of lines) onLine(line);
+      });
+    }
   }
   running.add(child);
   console.log(`$ ${[bin, ...argv].map(arg => JSON.stringify(arg)).join(' ')}`);
@@ -90,12 +106,32 @@ async function run(bin, argv, name, maxMs = 300_000) {
       if (interrupted) child.kill('SIGTERM');
     });
   }).finally(() => {
+    if (onLine) closeSync(file);
     clearTimeout(deadline);
     clearTimeout(killDeadline);
     running.delete(child);
   });
   console.log(`${name}: exit=${code}, signal=${signal ?? 'none'}, timeout=${timedOut}`);
   if (code !== 0 || signal || timedOut || interrupted) throw new Error(`${name} failed; see ${name}.log`);
+}
+
+// The hosted test reports the observed button center on stdout, not via a
+// network endpoint. Only accept this run's token, and dispatch each marker once.
+const tapMarker = new RegExp(`^DSH_PREVIEW_TEST_TAP ${tapToken} ([A-F0-9-]{36}) ([0-9]{1,4}) ([0-9]{1,4})$`);
+const receivedTaps = new Set();
+let pendingTaps = Promise.resolve();
+let tapError;
+function observeLegacyTap(line) {
+  const marker = tapMarker.exec(line.trim());
+  if (!marker || receivedTaps.has(marker[1])) return;
+  const [, request, x, y] = marker;
+  receivedTaps.add(request);
+  pendingTaps = pendingTaps.then(async () => {
+    if (tapError) return;
+    // Explicit UDID on every command. Never let idb choose a device by default.
+    requireOwnedSimulator();
+    await run('idb', ['ui', 'tap', '--udid', udid, x, y], `legacy-tap-${request}`, 8_000);
+  }).catch(error => { tapError = error; });
 }
 
 function openssl(...argv) {
@@ -348,22 +384,21 @@ function resultSummary() {
   writeFileSync(join(evidence, 'test-results.json'), JSON.stringify(json, null, 2));
   const visit = nodes => (nodes ?? []).flatMap(node => [node, ...visit(node.children)]);
   const results = visit(json.testNodes).filter(node => node.nodeType === 'Test Case');
-  // B4: the lane asserts a total. A test that silently never executes among
-  // the others must fail visibly. Keep EXPECTED_TOTAL in step with the suite
-  // (B4 updated it for this wave; see final-fix-report test-count table).
-  const EXPECTED_TOTAL = 64;
+  // Keep the full count in step with the pure-lane exclusions and both iOS shell guides.
+  const EXPECTED_TOTAL = 68;
   const requiredCases = [
     'testOnlyEnrolledMainNavigationDispatches', 'testTLSUsesPlatformTrust', 'testForeignRedirectResponseOnlyNegativeControl',
     // Later regressions named by the wave: History API, file panel, retirement.
     'testFragmentAfterHistoryRewriteKeepsLiveDocument', 'testConfiguredWebViewUsesNativeFileDelegate',
     'testOwnerRetirementEndsThePagesScript', 'testConfirmedForgetRemovesStoreAndReturnsToSetup',
     'testProductionNewWindowShowsRefusalNotice', 'testAcceptedTransitionPrecedesCommitAndLateResponseCannotOfferRetry',
+    'testLiveSameURLNavigationOwnsItsCommitAndFailure', 'testHistoryTraversalMeasurement',
+    'testShellAlertPresentedWhileInactiveIsCoveredImmediately', 'testConsecutiveConfirmationsEachPresentTheirOwnAlert',
+    'testChooserCancelThenConfirmationPresentsTheConfirmation', 'testConfirmationThenChooserPresentsTheChooser',
+    'testTestHostLaunchIsIsolatedFromProductionEnrollment',
   ];
-  // The A8 legacy test skips on iOS 27 by design (pre-27 only); it is the
-  // only allowed skip in the strict lane. Every other test must be Passed.
-  const allowedSkips = ['testLegacySameURLResponseCorrelationFailsClosed()'];
-  const nonPassed = results.filter(node => !(node.result === 'Passed' || (node.result === 'Skipped' && allowedSkips.includes(node.name))));
-  assert(results.length > 0 && nonPassed.length === 0, `Missing or skipped tests in the required fixture lane: ${nonPassed.map(n => n.name).join(', ')}`);
+  const nonPassed = results.filter(node => node.result !== 'Passed');
+  assert(results.length > 0 && nonPassed.length === 0, `No tests found or not all fixture-lane tests passed: ${nonPassed.map(n => `${n.name} (${n.result})`).join(', ')}`);
   if (!only) {
     // A change in the count must fail visibly (B4).
     assert.equal(results.length, EXPECTED_TOTAL, `Expected ${EXPECTED_TOTAL} tests, executed ${results.length}: a new test was added or one silently never executed — update EXPECTED_TOTAL and the guides' counts`);
@@ -407,7 +442,7 @@ try {
   const patched = join(products, 'fixture.xctestrun');
   const written = checked('/usr/bin/python3', ['-c', `
 import json, plistlib, sys
-source, out, endpoints = sys.argv[1:]
+source, out, endpoints, tap_token = sys.argv[1:]
 with open(source, 'rb') as f:
     data = plistlib.load(f)
 targets = [t for c in data['TestConfigurations'] for t in c['TestTargets'] if t['BlueprintName'] == 'DSHMobilePreviewTests']
@@ -416,16 +451,23 @@ env = targets[0].setdefault('EnvironmentVariables', {})
 assert 'DSH_PREVIEW_TRUST_REQUIRED' not in env and 'DSH_PREVIEW_FIXTURE_MAP' not in env
 env['DSH_PREVIEW_TRUST_REQUIRED'] = '1'
 env['DSH_PREVIEW_FIXTURE_MAP'] = json.dumps(json.loads(endpoints))
+if tap_token:
+    env['DSH_PREVIEW_LEGACY_TAP_TOKEN'] = tap_token
 with open(out, 'xb') as f:
     plistlib.dump(data, f)
 print('Required fixture map installed in hosted test target environment')
-`, join(products, testRuns[0]), patched, JSON.stringify(origins)]);
+`, join(products, testRuns[0]), patched, JSON.stringify(origins), tapToken]);
   console.log(written.trim());
-  await run('/usr/bin/xcodebuild', [
-    'test-without-building', '-xctestrun', patched, '-destination', destination,
-    '-parallel-testing-enabled', 'NO', '-resultBundlePath', resultBundle, 'CODE_SIGNING_ALLOWED=NO',
-    ...(only ? [`-only-testing:${only}`] : []),
-  ], 'test-without-building');
+  try {
+    await run('/usr/bin/xcodebuild', [
+      'test-without-building', '-xctestrun', patched, '-destination', destination,
+      '-parallel-testing-enabled', 'NO', '-resultBundlePath', resultBundle, 'CODE_SIGNING_ALLOWED=NO',
+      ...(only ? [`-only-testing:${only}`] : []),
+    ], 'test-without-building', 300_000, tapToken ? observeLegacyTap : undefined);
+  } finally {
+    await pendingTaps;
+    if (tapError) throw tapError;
+  }
   resultSummary();
 } catch (error) {
   process.exitCode = 1;
