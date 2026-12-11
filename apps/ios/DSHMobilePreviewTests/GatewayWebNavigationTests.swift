@@ -28,6 +28,12 @@ final class GatewayWebNavigationTests: XCTestCase {
         }
         web.load(fixture.url(.enrolled, "/__preview/redirect-foreign"))
         await fulfillment(of: [cancel], timeout: 8)
+        // B9: the counter is read at the policy callback; a foreign dispatch
+        // could arrive after it. Read again after a bounded settle (and at the
+        // later unrelated-request barrier below) before asserting zero.
+        let immediate = try await fixture.requests(.foreign, "/__preview/foreign").count
+        XCTAssertEqual(immediate - before, 0, "No immediate foreign dispatch")
+        await settle(.seconds(2)) { false }
         let after = try await fixture.requests(.foreign, "/__preview/foreign").count
         XCTAssertTrue(web.trace.contains { $0.stage == .action && $0.path == "/__preview/redirect-foreign" && $0.main == true && $0.allowed })
         XCTAssertTrue(web.trace.contains { $0.stage == .action && $0.path == "/__preview/foreign" && $0.main == true && !$0.allowed },
