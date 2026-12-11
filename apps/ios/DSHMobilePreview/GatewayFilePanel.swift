@@ -142,9 +142,12 @@ final class GatewayFilePanel: NSObject, WKUIDelegate {
     }
 
     // Suppress the context menu for links only (open / copy-link / open-in-new-window
-    // would leave the shell); returning nil for other elements keeps text menus.
-    // WebKit delivers this callback for link elements via WKContextMenuElementInfo.linkURL;
-    // the interactive probe on the owned Simulator confirms text menus survive.
+    // would leave the shell): an element whose linkURL is nil keeps WebKit's own menu.
+    // The decision is pinned by shouldSuppressContextMenu. Measured on the iOS 27.2
+    // Simulator with a real 1.5 s touch: a long press on a link shows neither a preview
+    // nor a link menu, and selects the link's text with the system text menu (Copy, Look
+    // Up, Translate); a long press on plain text magnifies and selects the word. Whether
+    // WebKit consults this method for anything but links was not measured.
     func webView(_ webView: WKWebView, contextMenuConfigurationForElement elementInfo: WKContextMenuElementInfo,
                  completionHandler: @escaping (UIContextMenuConfiguration?) -> Void) {
         if Self.shouldSuppressContextMenu(linkURL: elementInfo.linkURL) { completionHandler(nil) }
