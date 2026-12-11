@@ -39,7 +39,7 @@ The general flow is Apple's, described in [Running your app on simulated or phys
 3. Pair the iPhone with your Mac, turn on **Developer Mode** on the phone (**Settings > Privacy & Security**) and select the phone as the run destination. Xcode registers the device and creates the development provisioning profile.
 4. Run.
 
-**Unverified:** nobody has yet built, signed, installed or launched this preview on a physical iPhone. This guide does not describe Apple account types, device limits or how long a provisioning profile lasts; for account questions see Apple's [Choosing a Membership](https://developer.apple.com/support/compare-memberships/).
+**Unverified:** nobody has yet built, signed, installed or launched this preview on a physical iPhone. This guide does not describe Apple account types or device limits. According to Apple, with a Personal Team, which is what Xcode calls an Apple Account with no developer program membership, the provisioning profile expires 7 days after it is issued and you then need to rebuild and reinstall the app; other account types have different limits, so see Apple's [Developer account overview](https://developer.apple.com/support/compare-memberships/).
 
 ### Keep signing changes local
 
