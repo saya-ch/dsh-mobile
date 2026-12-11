@@ -312,7 +312,9 @@ describe('authenticated mobile push HTTP protocol', () => {
     await gateway.access.revokeDevice(paired.deviceId)
     await vi.waitFor(() => expect(invalidateDevices).toHaveBeenCalledTimes(1))
     expect(invalidateDevices).toHaveBeenCalledWith(gateway.config.stateFile, [paired.deviceId])
-    expect(receivers).toEqual([push])
+    // The receiver is the service instance itself, not a copy of its method.
+    expect(receivers).toHaveLength(1)
+    expect(receivers[0]).toBe(push)
   })
 
   it('rejects an unsupported push provider with a sanitized enrollment error', async () => {

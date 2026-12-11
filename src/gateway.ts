@@ -1635,10 +1635,11 @@ export class MobileAccessGateway {
     this.probeFailureLimiter = new BoundedRateLimiter(probeLimit, config.rateLimitWindowMs, config.maxRateLimitKeys)
     this.probeDeviceLimiter = new BoundedRateLimiter(probeLimit, config.rateLimitWindowMs, config.maxDevices)
     this.removePushDeviceListener = this.access.onDevicesRemoved(ids => {
-      const invalidate = this.pushGateway?.invalidateDevices
+      const pushGateway = this.pushGateway
+      const invalidate = pushGateway?.invalidateDevices
       if (invalidate === undefined) return
       // A class-based service implementation needs its receiver to purge the device's references.
-      const mutation = Promise.resolve().then(() => invalidate.call(this.pushGateway, config.stateFile, ids))
+      const mutation = Promise.resolve().then(() => invalidate.call(pushGateway, config.stateFile, ids))
         .catch(() => { process.emitWarning('Unable to remove revoked device notification state', { code: 'DSH_MOBILE_PUSH_REVOKE_FAILED' }) })
       this.pushDeviceRevocations.add(mutation)
       void mutation.finally(() => this.pushDeviceRevocations.delete(mutation))
