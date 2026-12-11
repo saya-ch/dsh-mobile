@@ -359,7 +359,11 @@ function resultSummary() {
     'testOwnerRetirementEndsThePagesScript', 'testConfirmedForgetRemovesStoreAndReturnsToSetup',
     'testProductionNewWindowShowsRefusalNotice', 'testAcceptedTransitionPrecedesCommitAndLateResponseCannotOfferRetry',
   ];
-  assert(results.length > 0 && results.every(node => node.result === 'Passed'), 'Missing or skipped tests in the required fixture lane');
+  // The A8 legacy test skips on iOS 27 by design (pre-27 only); it is the
+  // only allowed skip in the strict lane. Every other test must be Passed.
+  const allowedSkips = ['testLegacySameURLResponseCorrelationFailsClosed()'];
+  const nonPassed = results.filter(node => !(node.result === 'Passed' || (node.result === 'Skipped' && allowedSkips.includes(node.name))));
+  assert(results.length > 0 && nonPassed.length === 0, `Missing or skipped tests in the required fixture lane: ${nonPassed.map(n => n.name).join(', ')}`);
   if (!only) {
     // A change in the count must fail visibly (B4).
     assert.equal(results.length, EXPECTED_TOTAL, `Expected ${EXPECTED_TOTAL} tests, executed ${results.length}: a new test was added or one silently never executed — update EXPECTED_TOTAL and the guides' counts`);
