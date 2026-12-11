@@ -39,7 +39,7 @@ xcodebuild -project apps/ios/DSHMobilePreview.xcodeproj -scheme DSHMobilePreview
 3. 将 iPhone 与 Mac 配对，在手机上打开**开发者模式**（**设置 > 隐私与安全性**），再选择手机作为运行目标。Xcode 会注册设备并创建开发描述文件。
 4. 运行。
 
-**未验证：** 目前还没有人在物理 iPhone 上构建、签名、安装或运行过这个预览。本文不描述 Apple 账户类型、设备数量限制或描述文件的有效期；账户问题请参阅 Apple 的[选择会员资格](https://developer.apple.com/support/compare-memberships/)。
+**未验证：** 目前还没有人在物理 iPhone 上构建、签名、安装或运行过这个预览。本文不描述 Apple 账户类型或设备数量限制。据 Apple 说明，使用“个人团队”（Personal Team，即 Xcode 对未加入开发者计划的 Apple 账户的称呼）时，描述文件自签发之日起 7 天后过期，之后需要重新构建 App 并重新安装到设备；其他账户类型的限制不同，请参阅 Apple 的[开发者账户概览](https://developer.apple.com/support/compare-memberships/)。
 
 ### 让签名改动只留在本地
 
