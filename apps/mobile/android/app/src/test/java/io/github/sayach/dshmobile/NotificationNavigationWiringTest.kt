@@ -1,6 +1,7 @@
 package io.github.sayach.dshmobile
 
 import java.io.File
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -14,12 +15,17 @@ class NotificationNavigationWiringTest {
     @Test
     fun theLaunchRouteIsResolvedOnceAndThenCarriedByInstanceState() {
         val activity = activitySource()
-        val create = memberBody(activity, "override fun onCreate(")
+        val create = memberBody(activity, "fun onCreate(")
         assertTrue(create.contains("NativeBridgePolicy.resolvePendingNotificationNavigate("))
         assertTrue(create.contains("isRecreation = savedInstanceState != null"))
-        // The extra must not reach the field through a second, recreation-blind reader.
-        assertFalse(create.contains("sanitizeNotificationNavigate("))
-        val save = memberBody(activity, "override fun onSaveInstanceState(")
+        // The extra reaches the field through that one call and nothing else. Search the bare
+        // identifier, not a call site: a method reference (`NativeBridgePolicy::sanitize…`) is a
+        // second, recreation-blind reader with no `(` after its name.
+        assertFalse(create.contains("sanitizeNotificationNavigate"))
+        assertEquals(1, occurrences(create, "EXTRA_NOTIFICATION_NAVIGATE"))
+        // One assignment, so no later branch can overwrite what the resolver decided.
+        assertEquals(1, occurrences(create, "pendingNotificationNavigate ="))
+        val save = memberBody(activity, "fun onSaveInstanceState(")
         assertTrue(save.contains("pendingNotificationNavigate?.let"))
         assertTrue(save.contains("outState.putString(STATE_PENDING_NOTIFICATION_NAVIGATE, it)"))
         assertTrue(activity.contains("const val STATE_PENDING_NOTIFICATION_NAVIGATE = \"pending_notification_navigate\""))
@@ -27,7 +33,7 @@ class NotificationNavigationWiringTest {
 
     @Test
     fun aRouteIsConsumedByTheBrowserItOpens() {
-        val browser = memberBody(activitySource(), "private fun showBrowser(")
+        val browser = memberBody(activitySource(), "fun showBrowser(")
         val read = browser.indexOf("val initialUrl = pendingNotificationNavigate")
         assertTrue("showBrowser must build its first URL from the pending route", read >= 0)
         assertTrue(
@@ -36,12 +42,30 @@ class NotificationNavigationWiringTest {
         )
     }
 
+    private fun occurrences(haystack: String, needle: String): Int = haystack.windowed(needle.length).count { it == needle }
+
+    /**
+     * The member's body, found by balancing braces from the signature.
+     *
+     * A boundary regex on the next member is not enough: it stops at the wrong place when a member
+     * gains a modifier it does not enumerate, and it drags the following member's KDoc into the body.
+     */
     private fun memberBody(source: String, signature: String): String {
         val start = source.indexOf(signature)
         assertTrue("Missing Activity member $signature", start >= 0)
-        val rest = source.substring(start + signature.length)
-        val boundary = Regex("(?m)^    (?:override|private) fun ").find(rest)
-        return if (boundary == null) rest else rest.substring(0, boundary.range.first)
+        val open = source.indexOf('{', start + signature.length)
+        assertTrue("Missing body for $signature", open >= 0)
+        var depth = 0
+        for (index in open until source.length) {
+            when (source[index]) {
+                '{' -> depth += 1
+                '}' -> {
+                    depth -= 1
+                    if (depth == 0) return source.substring(open, index + 1)
+                }
+            }
+        }
+        throw AssertionError("Unbalanced body for $signature")
     }
 
     private fun activitySource(): String {
