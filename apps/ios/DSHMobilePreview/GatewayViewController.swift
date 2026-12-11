@@ -140,6 +140,69 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     private func updateShield() {
         shield.isHidden = active
         content.accessibilityElementsHidden = !active
+        // Shell-owned alerts (the confirmation and the chooser) are gateway content
+        // in the presentation layer: the inactivity shield lives in the root view and
+        // a presented alert stays legible above it. Cover those alerts too without
+        // dismissing or cancelling them; system sheets keep their own presentation.
+        // No overlay window: the warm-resume gate requires a test-presented controller
+        // to stay above the shield, and only shell alerts need covering.
+        updateAlertCover()
+    }
+
+    /// Opaque cover installed over every shell-owned alert while inactive, so the
+    /// page's confirmation text stops being legible in the app switcher. Restored on
+    /// activation so a pending answer is still delivered. An alert presented while
+    /// inactive is covered at presentation time (see `presentShellAlert`).
+    private let alertCover = UIView()
+    private var coveredAlerts: [UIAlertController] = []
+
+    private func updateAlertCover() {
+        if active {
+            coveredAlerts.removeAll()
+            alertCover.removeFromSuperview()
+            alertCover.isHidden = true
+            return
+        }
+        // Cover the shell-owned alert if one is currently presented.
+        let presented = presentedViewController as? UIAlertController
+        if let presented {
+            coveredAlerts.removeAll { $0 === presented }
+            coveredAlerts.append(presented)
+            coveredAlerts = coveredAlerts.filter { $0.viewIfLoaded?.window != nil }
+            coveredAlerts = Array(Set(coveredAlerts.map(ObjectIdentifier.init))).map { id in coveredAlerts.first { ObjectIdentifier($0) == id }! }
+            // Present an opaque cover as a child of the alert's view (above its
+            // buttons/labels, below nothing else): the page cannot read it over.
+            let alertView = presented.view!
+            alertCover.frame = alertView.bounds
+            alertCover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            alertCover.backgroundColor = .systemBackground
+            alertCover.isOpaque = true
+            alertCover.alpha = 1
+            alertCover.accessibilityIdentifier = "gateway.alertCover"
+            if alertCover.superview !== alertView { alertView.addSubview(alertCover) }
+            alertView.bringSubviewToFront(alertCover)
+            alertCover.isAccessibilityElement = true
+            alertCover.accessibilityElementsHidden = false
+            alertCover.isHidden = false
+            // Hide the alert's own text elements from AssistiveTech while covered:
+            // the cover sits above them and only the cover itself is an accessible element.
+            alertView.accessibilityElementsHidden = false
+            for subview in alertView.subviews { if subview !== alertCover { subview.accessibilityElementsHidden = true } }
+            print("A7 cover installed for alert \(presented.title ?? "?"): cover=\(alertCover.frame) alertView=\(alertView.bounds)")
+        } else {
+            alertCover.removeFromSuperview()
+        }
+    }
+
+    /// Present a shell-owned alert and immediately cover it when the scene is
+    /// inactive. A page can call window.confirm() while the scene is inactive, so
+    /// coverage must also apply at presentation time, not only in `coverForInactivity`.
+    func presentShellAlert(_ alert: UIAlertController, animated: Bool) {
+        present(alert, animated: animated) { [weak self] in
+            guard let self else { return }
+            if !self.active { self.updateAlertCover() }
+        }
+        if !active { updateAlertCover() }
     }
 
     private func restoreEnrollment() {
