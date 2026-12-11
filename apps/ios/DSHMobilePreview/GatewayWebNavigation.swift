@@ -39,6 +39,15 @@ final class GatewayWebNavigation: NSObject, WKNavigationDelegate {
         webView.navigationDelegate = self
     }
 
+    /// A UI-delegate new-window refusal reports its notice through the same event path
+    /// as a policy refusal, so the existing localized notice appears with no retry.
+    /// Only while this delegate's view is still live; a detached delegate is silent.
+    /// Keep one UI delegate per live view (the owner wires it in `showEnrollment`).
+    func refuseNewWindow() {
+        guard view != nil else { return }
+        onEvent(.failed(.refused(.newWindow), retry: nil))
+    }
+
     func detach() {
         if view?.navigationDelegate === self { view?.navigationDelegate = nil }
         view = nil

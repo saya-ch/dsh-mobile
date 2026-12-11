@@ -124,6 +124,9 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         self.filePanel = panel
         navigation.attach(to: browser)
         panel.attach(to: browser)
+        // One UI delegate per live view: a refused new window reports through the
+        // navigation owner so the already-localized refusal notice appears.
+        panel.onNewWindowRefused = { [weak navigation] in navigation?.refuseNewWindow() }
         setup.isHidden = true
         enrolled.isHidden = false
         address.text = enrollment.origin.rootURL.absoluteString

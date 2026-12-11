@@ -36,6 +36,55 @@ final class GatewayFilePanelTests: XCTestCase {
         XCTAssertEqual(results[8], selected)
     }
 
+    /// A page opening a new window must surface the refusal notice. With no UI-delegate
+    /// creation request the tap does nothing, so this test is the RED gate: the production
+    /// view controller must show "This page could not be opened in the preview." for both
+    /// a same-origin `window.open` and a foreign `target="_blank"` link, and the new
+    /// window must never be created or fetched.
+    func testProductionNewWindowShowsRefusalNotice() async throws {
+        let (fixture, controller) = try mount()
+        defer { controller.retireOwner() }
+        let view = try XCTUnwrap(controller.webView)
+        let refusal = "This page could not be opened in the preview."
+
+        func scenario(_ javaScript: String, server: LoopbackHTTPSFixture.Server = .enrolled) async throws {
+            // Re-open the enrolled document so each case starts from a clean notice state.
+            view.load(URLRequest(url: fixture.url(.enrolled, "/__preview/local")))
+            try await waitForPreview { view.title == "Same Origin" && !view.isLoading }
+            // A committed navigation clears the previous notice itself.
+            XCTAssertNil(controller.notice)
+            _ = try await view.evaluateJavaScript(javaScript)
+            // The refusal must arrive as a notice; keep the page intact and fetch nothing.
+            // Bounded settle catches "nothing happens" without an unbounded wait.
+            let deadline = ContinuousClock.now + .seconds(3)
+            while controller.notice != refusal, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertEqual(controller.notice, refusal, "A new window attempt must surface the refusal notice")
+            XCTAssertEqual(view.url?.path(), "/__preview/local")
+        }
+        // Warm the production open-panel path so WebKit's script context is up before any
+        // window-open evaluation runs (the same reason existing tests open the file chooser).
+        _ = try await view.evaluateJavaScript("document.title; null")
+
+        // Same-origin window.open: the destination is admitted in principle, but a new
+        // window is still refused without creating a view or fetching the document.
+        let sameOriginBefore = try await fixture.requests(.enrolled, "/__preview/window-target").count
+        try await scenario("window.open('/__preview/window-target'); null")
+        let sameOriginAfter = try await fixture.requests(.enrolled, "/__preview/window-target").count
+        XCTAssertEqual(sameOriginAfter, sameOriginBefore, "A refused new window must not be fetched")
+
+        // Foreign target=_blank: also refused, also never fetched, also a notice.
+        let foreignURL = fixture.url(.foreign, "/__preview/foreign").absoluteString
+        let foreignBefore = try await fixture.requests(.foreign, "/__preview/foreign").count
+        let quoted = try XCTUnwrap(foreignURL.data(using: .utf8)).base64EncodedString()
+        try await scenario("window.open(atob('\(quoted)'), '_blank'); null")
+        let foreignAfter = try await fixture.requests(.foreign, "/__preview/foreign").count
+        XCTAssertEqual(foreignAfter, foreignBefore, "A refused foreign new window must not be fetched")
+
+        XCTAssertTrue(try controller.button("gateway.retry").isHidden, "A refused new window offers no retry")
+    }
+
     func testStreamingMediaAlwaysDenied() async throws {
         let (fixture, controller) = try mount()
         defer { controller.retireOwner() }
