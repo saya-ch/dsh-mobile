@@ -245,87 +245,55 @@ final class GatewayWebNavigationTests: XCTestCase {
         }
     }
 
-    /// Legacy (pre-27) same-URL response correlation must fail closed: a held
-    /// 404 from an older load must not publish its notice/retry or end the live
-    /// load. The live commit wins; then a held 200 while the live is 404 keeps
-    /// the live failure.
+    /// A held response for an older navigation must not take over a newer
+    /// provisional load of the exact same URL, even on WebKit without response identity.
     @MainActor
-    func testLegacySameURLResponseCorrelationFailsClosed() async throws {
-        if #available(iOS 27.0, *) { throw XCTSkip("Legacy correlation is pre-27 only") }
+    func testLiveSameURLNavigationOwnsItsCommitAndFailure() async throws {
         let fixture = try LoopbackHTTPSFixture.load()
         try await canary(fixture)
         let web = try Browser(fixture, filter: .product)
         try await visit(fixture.url(), expecting: "/", in: web)
+        let path = "/mobile-access/pair"
+        let url = fixture.url(.enrolled, path)
 
-        // Hold the older response for the same URL (pairing 404).
-        try await fixture.setPairingOpen(false)
-        web.holdResponsePath = "/mobile-access/pair"
-        let held = web.observe("Hold older 404 response") { $0.stage == .queuedResponse }
-        web.load(fixture.url(.enrolled, "/mobile-access/pair"))
-        await fulfillment(of: [held], timeout: 8)
-        // Record the older (held) 404 as live-at-the-time, then start the
-        // replacement before releasing it: the replacement is the live load.
-        let staleEventIndex = web.events.count
-        // The old load's action already emitted accepted; its response is held.
-        // Start the replacement navigation (same URL); it becomes the live load.
-        // Use a second hold slot so the replacement's own response can also be
-        // held if needed — here we drive the replacement to completion while the
-        // stale response stays held (the single-slot shim holds only one).
-        // The hold stays armed, so the replacement's own response is held too.
-        // Disarm before driving the replacement to completion: the replacement
-        // must be allowed to commit while the STALE one stays held.
-        web.holdResponsePath = nil
-        try await fixture.setPairingOpen(true)
-        let liveCommit = web.observe("Live replacement commits") { $0.stage == .commit && $0.path == "/mobile-access/pair" }
-        web.load(fixture.url(.enrolled, "/mobile-access/pair"))
-        await fulfillment(of: [liveCommit], timeout: 8)
-        // Release the held stale 404 AFTER the replacement committed.
-        try web.releaseHeldResponse()
-        await settle(.seconds(1)) { false }
-        // Live commit wins: no pairing-404 failure may have been published from
-        // the stale response (the only 404 pairing failure would be stale).
-        let staleFailures = web.events.dropFirst(staleEventIndex).filter {
-            if case let .failed(f, r) = $0 { return f == .http(status: 404) && r == .pairingPage } else { return false }
-        }
-        print("A8 stale-failure count after release: \(staleFailures.count), events=\(web.events)")
-        XCTAssertEqual(staleFailures.count, 0, "Same-URL stale response must not publish its 404 pairing failure")
-        let title = try await web.view.evaluateJavaScript("document.title") as? String
-        XCTAssertEqual(title, "Pairing Open")
+        for (oldStatus, liveStatus) in [(404, 200), (200, 404)] {
+            // Give each status to a real WebKit response and hold both before
+            // forwarding either decision to the production delegate.
+            try await fixture.setPairingOpen(oldStatus == 200)
+            web.holdResponsePath = path
+            let oldHeld = web.observe("Hold older \(oldStatus)") { $0.stage == .queuedResponse && $0.status == oldStatus }
+            web.load(url)
+            await fulfillment(of: [oldHeld], timeout: 8)
 
-        // Reverse: older 200 held while the live response is 404 — the live failure wins.
-        // (Two held responses need the queue: extend the shim to a FIFO.)
-        // The reverse case is observed at the policy-response boundary: the
-        // live 404 action is still accepted, and releasing the stale held 200
-        // must not end the live load or publish a stale notice. The live 404's
-        // failure is recorded by the product delegate's next failed event.
-        web.holdResponsePath = "/mobile-access/pair"
-        try await fixture.setPairingOpen(true)
-        let held2 = web.observe("Hold older 200") { $0.stage == .queuedResponse }
-        web.load(fixture.url(.enrolled, "/mobile-access/pair"))
-        await fulfillment(of: [held2], timeout: 8)
-        // Switch pairing closed and start the live 404 load; the held 200 stays held.
-        web.holdResponsePath = nil
-        try await fixture.setPairingOpen(false)
-        let beforeLive = web.events.count
-        web.load(fixture.url(.enrolled, "/mobile-access/pair"))
-        await settle(.seconds(1)) { false }
-        try web.releaseHeldResponse()
-        await settle(.seconds(1)) { false }
-        let liveEvents = Array(web.events.dropFirst(beforeLive))
-        print("A8 reverse live events=\(liveEvents)")
-        // The stale 200 must not have ended the live load silently: the live
-        // action is accepted and its 404 failure is published by the live
-        // navigation's own identity path (commit/fail), not by the stale response.
-        // The live 404 response is delivered after the stale release; wait for
-        // the live failure to publish.
-        var hasLive404 = false
-        let dl2 = ContinuousClock.now + .seconds(8)
-        while !hasLive404, ContinuousClock.now < dl2 {
-            await settle(.milliseconds(50)) { false }
-            for event in web.events.dropFirst(beforeLive) { if case let .failed(.http(status: 404), _) = event { hasLive404 = true } }
+            try await fixture.setPairingOpen(liveStatus == 200)
+            let beforeLive = web.events.count
+            let liveHeld = web.observe("Hold live \(liveStatus)") { $0.stage == .queuedResponse && $0.status == liveStatus }
+            let live = try XCTUnwrap(web.load(url))
+            let terminal = web.observe("Live navigation finishes or reports its refused response") {
+                ($0.stage == .finish || $0.stage == .failure) && $0.identity == ObjectIdentifier(live)
+            }
+            await fulfillment(of: [liveHeld], timeout: 8)
+            XCTAssertTrue(web.lastStarted === live, "The replacement is already provisionally associated")
+            XCTAssertEqual(Array(web.events.dropFirst(beforeLive)), [.acceptedMainDocumentNavigation])
+
+            let beforeRelease = web.trace.count
+            try web.releaseHeldResponse()
+            let oldDecision = try XCTUnwrap(web.trace.dropFirst(beforeRelease).first { $0.stage == .response })
+            XCTAssertEqual(oldDecision.status, oldStatus, "The older response must reach policy first")
+            if oldStatus == 404 {
+                XCTAssertFalse(oldDecision.allowed, "Even a stale 404 body must be refused")
+            }
+            XCTAssertEqual(Array(web.events.dropFirst(beforeLive)), [.acceptedMainDocumentNavigation],
+                           "The older response must not publish a failure or end the provisional replacement")
+
+            web.holdResponsePath = nil
+            try web.releaseHeldResponse()
+            await fulfillment(of: [terminal], timeout: 8)
+            let title = try await web.view.evaluateJavaScript("document.title") as? String
+            XCTAssertEqual(title, "Pairing Open", "Keep the live 200 document; never display a 404 body")
+            let outcome: GatewayNavigationEvent = liveStatus == 200 ? .committedMainDocument : .failed(.http(status: 404), retry: .pairingPage)
+            XCTAssertEqual(Array(web.events.dropFirst(beforeLive)), [.acceptedMainDocumentNavigation, outcome])
         }
-        print("A8 reverse live events (extended)=\([String(describing: web.events.dropFirst(beforeLive))])")
-        XCTAssertTrue(hasLive404, "Live 404 failure must win over a held stale 200 response")
     }
 
     @MainActor
@@ -351,8 +319,7 @@ final class GatewayWebNavigationTests: XCTestCase {
         let held = web.observe("Hold the eligible 404 before production receives it") { $0.stage == .queuedResponse }
         web.load(fixture.url(.enrolled, "/mobile-access/pair"))
         await fulfillment(of: [held], timeout: 8)
-        // The hold stays armed only until the queued response is released;
-        // disarm so the next same-URL load is not held (single-slot shim).
+        // Do not also hold the replacement's response.
         web.holdResponsePath = nil
         XCTAssertEqual(Array(web.events.dropFirst(initial)), [.acceptedMainDocumentNavigation])
         XCTAssertEqual(web.prepareToAllowEvents.last, .acceptedMainDocumentNavigation,
@@ -399,12 +366,11 @@ final class GatewayWebNavigationTests: XCTestCase {
     }
 
     /// B2 measurement and pin. pushState to another path, then history.back and forward:
-    /// measured on iOS 27.2, WebKit traverses between the pushState entries of the live
+    /// measured on iOS 27.2 and 26.5, WebKit traverses between the pushState entries of the live
     /// document without asking the navigation policy or reporting a navigation event
-    /// (events [], no action in the trace); the empty events were also measured on iOS
-    /// 26.5 in the earlier fix wave, the action trace was not. A different-path entry
+    /// (events [], no action in the trace). A different-path entry
     /// therefore never reaches the product's classifier and needs no fix. The
-    /// fragment-only case is pinned the same way (iOS 27.2): after a hash change (which
+    /// fragment-only case is pinned the same way: after a hash change (which
     /// itself reaches the policy once as a same-document .other action), history.back()
     /// never reaches decidePolicyFor, reports nothing, commits nothing, and leaves the URL
     /// and the document's state intact.
@@ -434,6 +400,7 @@ final class GatewayWebNavigationTests: XCTestCase {
         // The different-path traversal stays in the same document: WebKit allows it, the
         // marker survives and nothing reaches the policy or the delegate.
         XCTAssertEqual(markerAfterBack, "pushed", "A pushState history entry is traversed in the same document")
+        XCTAssertEqual(web.view.url?.path(), "/__preview/local")
         XCTAssertEqual(Array(web.events.dropFirst(startEvents)), [], "A same-document traversal reports no navigation event")
         XCTAssertFalse(web.trace.dropFirst(startTrace).contains { $0.stage == .action || $0.stage == .commit },
                        "A traversal between pushState entries never reaches decidePolicyFor or commits")
@@ -443,6 +410,9 @@ final class GatewayWebNavigationTests: XCTestCase {
 
         let markerBefore = try await web.view.evaluateJavaScript("window.fixtureMarker") as? String
         let urlBefore = web.view.url
+        XCTAssertEqual(urlBefore?.path(), "/__preview/pushed")
+        XCTAssertEqual(markerBefore, "pushed")
+        XCTAssertFalse(web.trace.dropFirst(startTrace).contains { $0.stage == .action || $0.stage == .commit })
         _ = try await web.view.evaluateJavaScript("location.hash = 'b2'; null")
         await settle(.seconds(1)) { false }
         XCTAssertEqual(web.view.url?.fragment, "b2")
@@ -588,6 +558,8 @@ private final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate {
         let allowed: Bool
         /// The action's navigation type; nil for every other stage.
         var type: WKNavigationType? = nil
+        var status: Int? = nil
+        var identity: ObjectIdentifier? = nil
     }
 
     let view: WKWebView
@@ -599,11 +571,11 @@ private final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate {
     private(set) var events: [GatewayNavigationEvent] = []
     private(set) var prepareToAllowEvents: [GatewayNavigationEvent] = []
     var holdResponsePath: String?
-    // FIFO so two held responses for one URL can coexist (A8 legacy case).
+    // FIFO so two held responses for one URL can coexist.
     private var heldResponses: [(() -> Void)] = []
-    private var heldResponse: (() -> Void)? { heldResponses.first }
     private var navigation: GatewayWebNavigation?
     private var lastFinished: WKNavigation?
+    private(set) var lastStarted: WKNavigation?
 
     init(_ fixture: LoopbackHTTPSFixture, filter: Filter, enrolled: LoopbackHTTPSFixture.Server = .enrolled) throws {
         let configuration = WKWebViewConfiguration()
@@ -628,7 +600,8 @@ private final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate {
         release()
     }
 
-    func load(_ url: URL) {
+    @discardableResult
+    func load(_ url: URL) -> WKNavigation? {
         view.load(URLRequest(url: url))
     }
 
@@ -638,8 +611,10 @@ private final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate {
         return expectation
     }
 
-    private func record(_ stage: Stage, _ url: URL?, main: Bool? = true, allowed: Bool = true, type: WKNavigationType? = nil) {
-        let event = Trace(stage: stage, path: url?.path() ?? "", main: main, allowed: allowed, type: type)
+    private func record(_ stage: Stage, _ url: URL?, main: Bool? = true, allowed: Bool = true,
+                        type: WKNavigationType? = nil, status: Int? = nil, navigation: WKNavigation? = nil) {
+        let event = Trace(stage: stage, path: url?.path() ?? "", main: main, allowed: allowed, type: type,
+                          status: status, identity: navigation.map(ObjectIdentifier.init))
         trace.append(event)
         waiters.removeAll { expectation, predicate in
             if predicate(event) {
@@ -682,19 +657,23 @@ private final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
                  decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
-        if let path = holdResponsePath, response.response.url?.path() == path {
-            // Arm stays set until the test disarms it, so two held responses
-            // for one URL (A8) can be queued; disarming lets the live commit.
+        if let path = holdResponsePath, response.isForMainFrame, response.response.url?.path() == path {
             heldResponses.append { [weak self] in
                 guard let self else { decisionHandler(.cancel); return }
-                self.webView(webView, decidePolicyFor: response, decisionHandler: decisionHandler)
+                self.forwardResponse(webView, response, decisionHandler)
             }
-            record(.queuedResponse, response.response.url)
+            record(.queuedResponse, response.response.url, status: (response.response as? HTTPURLResponse)?.statusCode)
             return
         }
+        forwardResponse(webView, response, decisionHandler)
+    }
+
+    private func forwardResponse(_ webView: WKWebView, _ response: WKNavigationResponse,
+                                 _ decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
         if let navigation {
             navigation.webView(webView, decidePolicyFor: response) { policy in
-                self.record(.response, response.response.url, main: response.isForMainFrame, allowed: policy == .allow)
+                self.record(.response, response.response.url, main: response.isForMainFrame, allowed: policy == .allow,
+                            status: (response.response as? HTTPURLResponse)?.statusCode)
                 decisionHandler(policy)
             }
         } else {
@@ -713,6 +692,7 @@ private final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         self.navigation?.webView(webView, didStartProvisionalNavigation: navigation)
+        lastStarted = navigation
     }
     func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
         self.navigation?.webView(webView, didReceiveServerRedirectForProvisionalNavigation: navigation)
@@ -724,21 +704,21 @@ private final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         self.navigation?.webView(webView, didFinish: navigation)
         lastFinished = navigation
-        record(.finish, webView.url)
+        record(.finish, webView.url, navigation: navigation)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
         self.navigation?.webView(webView, didFail: navigation, withError: error)
-        fail(error)
+        fail(error, navigation: navigation)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
         self.navigation?.webView(webView, didFailProvisionalNavigation: navigation, withError: error)
-        fail(error)
+        fail(error, navigation: navigation)
     }
 
-    private func fail(_ error: any Error) {
+    private func fail(_ error: any Error, navigation: WKNavigation?) {
         failure = error as NSError
-        record(.failure, nil, allowed: false)
+        record(.failure, nil, allowed: false, navigation: navigation)
     }
 }

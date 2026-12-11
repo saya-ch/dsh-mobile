@@ -15,6 +15,7 @@ final class GatewayWebNavigation: NSObject, WKNavigationDelegate {
     private weak var view: WKWebView?
     private var retired = false
     private var load: MainLoad?
+    private var interruptedLegacyDocument: URL?
     private var hasCommittedDocument = false
     private let obsolete = NSHashTable<WKNavigation>.weakObjects()
 
@@ -24,6 +25,13 @@ final class GatewayWebNavigation: NSObject, WKNavigationDelegate {
         var method: String?
         var committed = false
         var awaitingLegacyAssociation = false
+        var overlapsLegacySameURL = false
+        var deferredResponseFailure: GatewayNavigationEvent?
+    }
+
+    private var hasMainFrameNavigationIdentity: Bool {
+        if #available(iOS 27.0, *) { return true }
+        return false
     }
 
     init(origin: GatewayOrigin, onEvent: @escaping (GatewayNavigationEvent) -> Void) {
@@ -53,6 +61,7 @@ final class GatewayWebNavigation: NSObject, WKNavigationDelegate {
         view = nil
         retired = true
         endLoad()
+        interruptedLegacyDocument = nil
         hasCommittedDocument = false
     }
 
@@ -74,6 +83,7 @@ final class GatewayWebNavigation: NSObject, WKNavigationDelegate {
         if let reason = policy.action(url: url, isMainFrame: main, isFormResubmitted: action.navigationType == .formResubmitted,
                                       shouldPerformDownload: action.shouldPerformDownload) {
             if let identity, load?.navigation === identity { endLoad() }
+            if !hasMainFrameNavigationIdentity, main == true { load?.deferredResponseFailure = nil }
             onEvent(.failed(.refused(reason), retry: nil))
             decisionHandler(.cancel)
             return
@@ -89,16 +99,27 @@ final class GatewayWebNavigation: NSObject, WKNavigationDelegate {
             load?.url = url
             load?.method = method
         } else {
+            // Legacy WebKit can end the old provisional navigation with 102
+            // before it asks policy about the replacement. Its response may
+            // still be pending, so include that URL for the next action.
+            let document = documentURL(url)
+            let overlapsSameURL = !hasMainFrameNavigationIdentity && (
+                (interruptedLegacyDocument != nil && interruptedLegacyDocument == document) ||
+                load.map { !$0.committed && documentURL($0.url) == document } == true
+            )
+            interruptedLegacyDocument = nil
             if identity == nil, var previous = load, !previous.committed, action.navigationType == .other {
                 // Legacy WebKit does not identify a redirect action. didStart or didReceiveServerRedirect
                 // will identify the live provisional load; until then, prevent an earlier failure from winning.
                 previous.url = url
                 previous.method = method
                 previous.awaitingLegacyAssociation = true
+                previous.overlapsLegacySameURL = overlapsSameURL
+                previous.deferredResponseFailure = nil
                 load = previous
             } else {
                 endLoad()
-                load = MainLoad(navigation: identity, url: url, method: method)
+                load = MainLoad(navigation: identity, url: url, method: method, overlapsLegacySameURL: overlapsSameURL)
             }
             onEvent(.acceptedMainDocumentNavigation)
         }
@@ -112,17 +133,29 @@ final class GatewayWebNavigation: NSObject, WKNavigationDelegate {
         let identity: WKNavigation?
         if #available(iOS 27.0, *) { identity = response.mainFrameNavigation } else { identity = nil }
         if let identity, obsolete.contains(identity) { decisionHandler(.cancel); return }
-        let matches = responseMatchesLoad(response.response.url, identity: identity)
+        let correlation = responseCorrelation(response.response.url, identity: identity)
         switch policy.response(response.response, canShowMIMEType: response.canShowMIMEType,
-                               requestMethod: matches ? load?.method : nil) {
+                               requestMethod: correlation == .unrelated ? nil : load?.method) {
         case .allow:
             decisionHandler(.allow)
         case let .failure(failure, retry):
             // Admission does not depend on correlation: never display a refused response.
             // A late response must not overwrite the current native state or become a retry target.
-            if matches {
+            switch correlation {
+            case .legacyProvisional:
+                // The URL identifies only a candidate. A commit discards it; an
+                // interrupted-policy error for the live identity confirms a refusal.
+                let candidate = GatewayNavigationEvent.failed(failure, retry: retry)
+                if let previous = load?.deferredResponseFailure, previous != candidate {
+                    load?.deferredResponseFailure = .failed(.load, retry: .root)
+                } else {
+                    load?.deferredResponseFailure = candidate
+                }
+            case .live:
                 endLoad()
                 onEvent(.failed(failure, retry: retry))
+            case .unrelated:
+                break
             }
             decisionHandler(.cancel)
         }
@@ -138,7 +171,9 @@ final class GatewayWebNavigation: NSObject, WKNavigationDelegate {
             guard webView.url != nil else { return }
             let url = webView.url!
             guard policy.origin.admits(url) else { return }
-            load = MainLoad(navigation: navigation, url: url)
+            let overlapsSameURL = interruptedLegacyDocument != nil && interruptedLegacyDocument == documentURL(url)
+            interruptedLegacyDocument = nil
+            load = MainLoad(navigation: navigation, url: url, overlapsLegacySameURL: overlapsSameURL)
             onEvent(.acceptedMainDocumentNavigation)
             return
         }
@@ -164,6 +199,7 @@ final class GatewayWebNavigation: NSObject, WKNavigationDelegate {
         if load.awaitingLegacyAssociation, documentURL(url) != documentURL(load.url) { return }
         self.load?.committed = true
         self.load?.awaitingLegacyAssociation = false
+        self.load?.deferredResponseFailure = nil
         hasCommittedDocument = true
         onEvent(.committedMainDocument)
     }
@@ -184,6 +220,7 @@ final class GatewayWebNavigation: NSObject, WKNavigationDelegate {
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard view === webView else { return }
         endLoad()
+        interruptedLegacyDocument = nil
         hasCommittedDocument = false
         onEvent(.processTerminated)
     }
@@ -194,13 +231,21 @@ final class GatewayWebNavigation: NSObject, WKNavigationDelegate {
         endLoad()
         // WebKitErrors.h names the legacy NSError value reported on iOS for an interrupted
         // policy check. It can arrive before the replacement navigation's action callback.
-        if error.domain == "WebKitErrorDomain", error.code == 102 { return }
+        let interruptedPolicy = error.domain == "WebKitErrorDomain" && error.code == 102
+        let cancelled = error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled
+        if interruptedPolicy, let deferred = load.deferredResponseFailure {
+            onEvent(deferred)
+            return
+        }
+        if interruptedPolicy || cancelled {
+            if !hasMainFrameNavigationIdentity, !load.committed { interruptedLegacyDocument = documentURL(load.url) }
+            return
+        }
         guard error.domain == NSURLErrorDomain else {
             onEvent(.failed(.load, retry: .root))
             return
         }
         let code = error.code
-        guard code != NSURLErrorCancelled else { return }
         if (NSURLErrorClientCertificateRequired...NSURLErrorSecureConnectionFailed).contains(code) {
             onEvent(.failed(.tls(code: code), retry: .root))
         } else {
@@ -213,11 +258,19 @@ final class GatewayWebNavigation: NSObject, WKNavigationDelegate {
         load = nil
     }
 
-    private func responseMatchesLoad(_ url: URL?, identity: WKNavigation?) -> Bool {
-        guard let load else { return false }
-        if let identity { return load.navigation === identity }
-        guard let url, !load.awaitingLegacyAssociation else { return false }
-        return documentURL(load.url) == documentURL(url)
+    private enum ResponseCorrelation { case unrelated, live, legacyProvisional }
+
+    private func responseCorrelation(_ url: URL?, identity: WKNavigation?) -> ResponseCorrelation {
+        guard let load else { return .unrelated }
+        if let identity { return load.navigation === identity ? .live : .unrelated }
+        guard let url, let document = documentURL(url), documentURL(load.url) == document else { return .unrelated }
+        if !hasMainFrameNavigationIdentity {
+            guard !load.committed else { return .unrelated }
+            if load.navigation == nil || load.awaitingLegacyAssociation || load.overlapsLegacySameURL {
+                return .legacyProvisional
+            }
+        }
+        return .live
     }
 
     private func fragmentOnly(from previous: URL?, to url: URL?, method: String?, type: WKNavigationType) -> Bool {
