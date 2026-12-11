@@ -52,7 +52,9 @@ nonisolated struct GatewayNavigationPolicy {
             return .failure(.refused(.download), retry: nil)
         }
         if http.statusCode >= 400 {
-            var retry: GatewayRetry?
+            // One fixed root GET, which cannot replay a POST. Only the pairing page's plain 404
+            // offers that page instead. No cause is read out of any other status.
+            var retry: GatewayRetry? = .root
             if http.statusCode == 404, requestMethod == "GET",
                let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
                components.percentEncodedPath == "/mobile-access/pair", components.percentEncodedQuery == nil {

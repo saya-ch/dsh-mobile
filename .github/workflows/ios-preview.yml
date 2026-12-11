@@ -30,7 +30,7 @@ env:
   # Pinned to what the preview was measured with: an iPhone Simulator on iOS 27.2.
   SIM_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-27-2
   SIM_DEVICE_TYPE: com.apple.CoreSimulator.SimDeviceType.iPhone-17
-  # The 48 hosted tests minus the 30 trust-dependent tests the pure lane excludes.
+  # The 52 hosted tests minus the 34 trust-dependent tests the pure lane excludes.
   PURE_EXPECTED_PASSED: '18'
 
 jobs:
@@ -77,7 +77,7 @@ jobs:
         env:
           SIM_UDID: ${{ steps.simulator.outputs.udid }}
         run: xcrun simctl bootstatus "$SIM_UDID" -b
-      - name: Run the unsigned pure lane (30 trust-dependent tests excluded)
+      - name: Run the unsigned pure lane (34 trust-dependent tests excluded)
         env:
           SIM_UDID: ${{ steps.simulator.outputs.udid }}
         run: |
@@ -99,6 +99,9 @@ jobs:
             -skip-testing:DSHMobilePreviewTests/GatewayEnrollmentTests/testSetupOnlyEnrolledAddressCanOpenTheFirstDocument
             -skip-testing:DSHMobilePreviewTests/GatewayEnrollmentTests/testRetiredStoreActuallyDisappears
             -skip-testing:DSHMobilePreviewTests/GatewayRecoveryTests/testRetryReturnsToPairingPageExactlyOnce
+            -skip-testing:DSHMobilePreviewTests/GatewayRecoveryTests/testHTTPFailureOnTheFirstLoadOffersOneRootGETAndNeverReplaysAPost
+            -skip-testing:DSHMobilePreviewTests/GatewayRecoveryTests/testAuthChallengeOnTheFirstLoadOffersTheRootGET
+            -skip-testing:DSHMobilePreviewTests/GatewayRecoveryTests/testRefusedRedirectLeavesTheRefusalAsTheFinalNotice
             -skip-testing:DSHMobilePreviewTests/GatewayRecoveryTests/testWarmResumeDoesNotLoad
             -skip-testing:DSHMobilePreviewTests/GatewayRecoveryTests/testTerminationEventWaitsForExplicitRetry
             -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testStreamingMediaAlwaysDenied

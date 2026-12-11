@@ -45,17 +45,19 @@ final class GatewayOriginTests: XCTestCase {
 
     func testPairingRetryRequiresExactGETAndNeutralHTTPStatus() throws {
         let policy = GatewayNavigationPolicy(origin: try XCTUnwrap(GatewayOrigin(rootInput: "https://example.com")))
+        // Every main-frame HTTP failure offers one fixed root GET, which cannot replay a POST.
+        // Only the pairing page's plain 404 offers that page instead.
         for (path, method, status, retry) in [
             ("/mobile-access/pair", "GET", 404, GatewayRetry.pairingPage),
-            ("/mobile-access/pair?", "GET", 404, nil),
-            ("/mobile-access/pair?fixture=1", "GET", 404, nil),
-            ("/%6dobile-access/pair", "GET", 404, nil),
-            ("/mobile-access/pair", "POST", 404, nil),
-            ("/mobile-access/pair", nil, 404, nil),
-            ("/mobile-access/pair", "GET", 401, nil),
-            ("/", "GET", 403, nil),
-            ("/elsewhere", "GET", 404, nil),
-            ("/", "GET", 503, nil),
+            ("/mobile-access/pair?", "GET", 404, GatewayRetry.root),
+            ("/mobile-access/pair?fixture=1", "GET", 404, GatewayRetry.root),
+            ("/%6dobile-access/pair", "GET", 404, GatewayRetry.root),
+            ("/mobile-access/pair", "POST", 404, GatewayRetry.root),
+            ("/mobile-access/pair", nil, 404, GatewayRetry.root),
+            ("/mobile-access/pair", "GET", 401, GatewayRetry.root),
+            ("/", "GET", 403, GatewayRetry.root),
+            ("/elsewhere", "GET", 404, GatewayRetry.root),
+            ("/", "GET", 503, GatewayRetry.root),
         ] as [(String, String?, Int, GatewayRetry?)] {
             let url = try XCTUnwrap(URL(string: "https://example.com" + path))
             let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil))
