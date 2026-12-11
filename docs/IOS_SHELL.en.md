@@ -21,7 +21,7 @@ You need:
 
 ### Run it in the iOS Simulator (no signing)
 
-Open the project, choose the `DSHMobilePreview` scheme and an iPhone Simulator as the run destination, then run. The repository contains no team, certificate or provisioning profile, and a Simulator build needs none: Xcode signs it ad hoc. Verified with the command-line build below on Xcode 27.2.
+Open the project, choose the `DSHMobilePreview` scheme and an iPhone Simulator as the run destination, then run. The repository contains no team, certificate or provisioning profile, and a Simulator build needs none: Xcode signs it ad hoc. Every committed check runs unsigned `test` or `build-for-testing` on Xcode 27.2; the plain `xcodebuild … build` shown below was run manually once and builds with ad-hoc “Sign to Run Locally” signing, which is not a committed check.
 
 ```sh
 xcodebuild -project apps/ios/DSHMobilePreview.xcodeproj -scheme DSHMobilePreview \
@@ -43,7 +43,7 @@ The general flow is Apple's, described in [Running your app on simulated or phys
 
 ### Keep signing changes local
 
-Selecting a team or changing the bundle identifier writes both into `apps/ios/DSHMobilePreview.xcodeproj/project.pbxproj`, a tracked file. Do not commit that change. Restore the file before you update the source or contribute (`git restore apps/ios/DSHMobilePreview.xcodeproj/project.pbxproj`) and select your team again afterwards. `xcodebuild` also accepts `DEVELOPMENT_TEAM` and `PRODUCT_BUNDLE_IDENTIFIER` as build settings on its command line, which leaves the project file untouched; that route has not been verified on a device. `apps/ios/.gitignore` lists `Local.xcconfig`, but nothing in the project reads that file.
+Selecting a team or changing the bundle identifier writes both into `apps/ios/DSHMobilePreview.xcodeproj/project.pbxproj`, a tracked file. Do not commit that change. Before you update the source or contribute, inspect that file's diff and revert only your signing changes there (do not restore the whole tracked file, which would also discard unrelated local edits); or work in a separate local checkout. Select your team again afterwards. `xcodebuild` also accepts `DEVELOPMENT_TEAM` and `PRODUCT_BUNDLE_IDENTIFIER` as build settings on its command line, which leaves the project file untouched; that route has not been verified on a device. `apps/ios/.gitignore` lists `Local.xcconfig`, but nothing in the project reads that file.
 
 ## Signing, trust and pairing
 
@@ -78,9 +78,9 @@ The shell never reloads the page on its own, never replays a form submission and
 | The gateway cannot be reached or the connection is lost | "Could not reach the gateway. Check your connection and try again." | Check the network and the computer, then tap **Try Again** |
 | The page's content process was stopped | "The gateway page stopped. Try loading it again." | Tap **Try Again** (loads the gateway root once; what was on the page is gone) |
 | The computer's pairing window is closed | "Open pairing on your computer, then try again." | Open pairing on the computer, then tap **Try Again** |
-| The gateway answers another HTTP error, such as 403 or 500 | "Could not load this gateway page." | No **Try Again** is offered. Relaunch the app to load the gateway root again. |
+| The gateway answers another HTTP error, such as 403, 500 or 503 (including while a reverse proxy is still starting) | "Could not load this gateway page." | Tap **Try Again** (loads the gateway root once). A gateway asking for HTTP authentication leaves the page blank with the same notice and **Try Again**; nothing is replayed from the failed form. |
 | The page fails to load for another reason | The same notice, with **Try Again** | Tap **Try Again** (loads the gateway root once) |
-| A link, a download or a new window is refused | "This page could not be opened in the preview." or the download notice | Nothing is sent to another app. Use Safari or the Home Screen app for that. |
+| A link, a download or a new window is refused | "This page could not be opened in the preview." or the download notice | Nothing is sent to another app. Links that open another site or a new window cannot be opened from the preview; same-window links to other sites show the notice. Use Safari or the Home Screen app for that. |
 | The setup cannot be saved after you tap **Connect** | "Could not save the gateway setup." | You stay on the address screen. Try again; if it persists, report it. |
 | The saved setup cannot be read | "Could not read the saved gateway setup." | Tap **Try Again** to read it again. Until it can be read, the app neither connects nor enrolls anything. |
 
@@ -96,13 +96,13 @@ Renewal belongs to the gateway page, not to the shell. When the gateway's short 
 
 **Forget Gateway**, above the page, asks "Remove this gateway and its website data from this app? This does not change your account on the gateway."
 
-- It removes this app's local website data for this gateway only and returns the app to the address screen. The old page is ended immediately.
+- It removes this app's local website data for this gateway only and returns the app to the address screen. Retirement cuts the page off from shell features synchronously and replaces the document asynchronously with an empty page (a deny-all guard admits only the fixed `about:blank` until the view dies).
 - It does **not** remove the pairing or the device on the gateway. To revoke this phone, do it in the plugin's device list on the computer.
 - Safari, the Home Screen web app and other apps keep their own data. A new enrollment gets fresh, empty website data, so you pair again.
 - If the change cannot be saved, the gateway stays enrolled: "Could not save this change. The gateway is still enrolled."
 - While data is being removed you see "Removing this gateway’s website data…". If the page is still held and cannot finish, you see "Could not remove this gateway’s website data. Try again." **Try Again** repeats the removal, and the app also finishes it the next time it launches (inferred from the resume-on-launch tests; not measured end to end on iOS 26.5); the address screen stays blocked until then.
 
-**Known limitation before iOS 27:** once a gateway page has asked for location, WebKit keeps that page's view alive for the rest of the app's process, so **Forget Gateway** cannot finish while the app is running. You see the removal-failure notice, the old page is still ended immediately, and the removal completes the next time the app launches (inferred from the resume-on-launch tests; not measured end to end on iOS 26.5). The DSH Mobile page itself does not use location.
+**Known limitation before iOS 27:** once a gateway page has asked for location, WebKit keeps that page's view alive for the rest of the app's process, so **Forget Gateway** cannot finish while the app is running. You see the removal-failure notice, the old page is cut off synchronously and replaced asynchronously with the empty page, and the removal completes the next time the app launches (inferred from the resume-on-launch tests; not measured end to end on iOS 26.5). The DSH Mobile page itself does not use location.
 
 ## Route status
 
@@ -112,6 +112,7 @@ The preview opens one HTTPS origin, and the phone itself must trust its certific
 | --- | --- | --- |
 | [Local network](<../README.en.md#local-network>) | The plugin's private CA, which browsers warn about | Not usable by default: the shell can neither pin nor bypass it. No procedure for trusting that CA on an iPhone has been verified. Unverified. |
 | Tailscale Funnel, cpolar, cloudflared quick or named tunnel ([Cloudflare](<CLOUDFLARE_TUNNEL.en.md>), [cpolar](<CPOLAR_SUBDOMAIN.en.md>)) | A public certificate | Expected to be trusted by iOS. Unverified in this preview. |
+| Tailnet-only Tailscale Serve (tailnet members only, no public URL) | Depends on the tailnet's certificate setup | Unverified for this candidate: tailnet-only Serve has the opposite exposure to public Funnel, so it is listed separately and no public route is substituted. |
 | Self-hosted FRP with the public-certificate entry ([deploy](<SELF_HOSTED_FRP.en.md>), [attach](<ATTACH_EXISTING_FRPS.en.md#choose-the-https-entry>)) | A public certificate | Expected to be trusted by iOS. Unverified in this preview. |
 | Existing frps, self-signed passthrough entry ([attach](<ATTACH_EXISTING_FRPS.en.md#self-signed-passthrough-mode>)) | The gateway's own CA | Not usable: it requires the Android app's CA pinning, and ordinary iPhone browsers do not trust it either. Unverified. |
 | Own reverse proxy, including one in front of your own cloudflared ([guide](<SELF_HOSTED_ORIGIN.en.md>)) | Your public certificate | Expected to be trusted by iOS. Unverified in this preview. |
@@ -173,8 +174,8 @@ Everything below was measured at most in the iOS Simulator with Xcode 27.2 (27B5
 
 The hosted tests live in `apps/ios/DSHMobilePreviewTests` and run in two lanes.
 
-- **Pure lane** (18 tests, no network): the address rule, the navigation policy, the two project-configuration tests, the eight-locale string catalog test, enrollment state, recovery state and the file-chooser policy with a stand-in presenter. The 30 trust-dependent tests are excluded by name in [ios-preview.yml](../.github/workflows/ios-preview.yml), and the lane fails if anything is skipped. Running the plain `xcodebuild` test action without the fixture reports those 30 tests as skipped, not passed.
-- **Controlled trust lane** (30 tests): every test that loads pages in a real web view. It needs the loopback HTTPS fixture that [`run-preview-trust-tests.mjs`](../apps/ios/scripts/run-preview-trust-tests.mjs) provides.
+- **Pure lane** (19 tests, no network): the address rule, the navigation policy, the two project-configuration tests, the eight-locale string catalog test, enrollment state, recovery state and the file-chooser policy with a stand-in presenter. The 43 trust-dependent tests are excluded by name in [ios-preview.yml](../.github/workflows/ios-preview.yml), and the lane fails if anything is skipped. Running the plain `xcodebuild` test action without the fixture reports those 43 tests as skipped, not passed.
+- **Controlled trust lane** (62 tests): every test that loads pages in a real web view. It needs the loopback HTTPS fixture that [`run-preview-trust-tests.mjs`](../apps/ios/scripts/run-preview-trust-tests.mjs) provides.
 
 ```sh
 DSH_PREVIEW_LOCAL_OWNED_SIMULATOR=<DISPOSABLE-SIMULATOR-UDID> \
