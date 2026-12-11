@@ -1149,6 +1149,14 @@ describe('mobile-control localization', () => {
     expect(selectMobileControlLocale('zh-CN', ['it-IT'])).toBe('zh')
   })
 
+  it('supplies localized pairing-code copy, success, and failure messages', () => {
+    for (const key of ['copyMobilePairingCode', 'mobilePairingCodeCopied', 'mobilePairingCodeCopyFailed']) {
+      const translated = Object.values(MOBILE_CONTROL_MESSAGES).map(catalog => (catalog as Record<string, string>)[key])
+      expect(translated.every(message => typeof message === 'string' && message.trim() !== '' && !message.includes('{'))).toBe(true)
+      expect(new Set(translated).size).toBe(8)
+    }
+  })
+
   it('keeps every catalog in parity including v0.3 diagnostics', () => {
     const englishKeys = Object.keys(MOBILE_CONTROL_MESSAGES.en).sort()
     for (const locale of ['it', 'zh', 'ja', 'ko', 'es', 'fr', 'de'] as const) {
