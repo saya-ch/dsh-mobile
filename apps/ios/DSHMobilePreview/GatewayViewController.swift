@@ -1,0 +1,351 @@
+import UIKit
+import WebKit
+
+@MainActor
+final class GatewayViewController: UIViewController, UITextFieldDelegate {
+    private let store: GatewayEnrollmentStore
+    private(set) var webView: WKWebView?
+    private var navigation: GatewayWebNavigation?
+    private var recovery: GatewayRecovery?
+
+    /// Synchronous retirement of document-scoped native work. Use a weak owner capture.
+    /// A scene cover/uncover does not change the document or retire its work.
+    var onDocumentInvalidated: (() -> Void)?
+
+    private let content = UIView()
+    private let shield = UIView()
+    private let webHost = UIView()
+    private let chromeScroll = UIScrollView()
+    private let chrome = UIStackView()
+    private let setup = UIStackView()
+    private let enrolled = UIStackView()
+    private let confirmation = UIStackView()
+    private let input = UITextField()
+    private let address = UILabel()
+    private let status = UILabel()
+    private lazy var retryButton = button(String(localized: "Try Again"), "gateway.retry", #selector(retry))
+    private var active = false
+    private var retired = false
+    private var cleaning = false
+    private var canRetryStorage = false
+    private var storageNotice: String?
+    private weak var retiringWebView: WKWebView?
+
+    init(store: GatewayEnrollmentStore) {
+        self.store = store
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("Programmatic view only") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        buildInterface()
+        updateShield()
+        if !retired { restoreEnrollment() }
+    }
+
+    func coverForInactivity() {
+        active = false
+        updateShield()
+    }
+
+    func uncoverAfterActivation() {
+        guard !retired else { return }
+        active = true
+        updateShield()
+    }
+
+    /// Ends the scene's view lifetime, not its durable enrollment.
+    func retireOwner() {
+        guard !retired else { return }
+        retired = true
+        coverForInactivity()
+        retireWebView()
+        onDocumentInvalidated = nil
+    }
+
+    private func updateShield() {
+        shield.isHidden = active
+        content.accessibilityElementsHidden = !active
+    }
+
+    private func restoreEnrollment() {
+        storageNotice = nil
+        canRetryStorage = false
+        do {
+            switch try store.state() {
+            case .setup:
+                setup.isHidden = false
+                enrolled.isHidden = true
+            case let .enrolled(enrollment):
+                try showEnrollment(enrollment)
+            case .retiring:
+                setup.isHidden = true
+                enrolled.isHidden = true
+                cleanUpRetirement()
+            }
+        } catch {
+            // Corrupt or inaccessible state is not permission to overwrite an unknown enrollment.
+            setup.isHidden = true
+            enrolled.isHidden = true
+            storageNotice = String(localized: "Could not read the saved gateway setup.")
+            canRetryStorage = true
+        }
+        renderNotice()
+    }
+
+    private func showEnrollment(_ enrollment: GatewayEnrollment) throws {
+        let browser = try store.makeWebView()
+        let recovery = GatewayRecovery(origin: enrollment.origin) { [weak browser] request in
+            browser?.load(request)
+        }
+        let navigation = GatewayWebNavigation(origin: enrollment.origin) { [weak self] event in
+            self?.receive(event)
+        }
+        self.webView = browser
+        self.recovery = recovery
+        self.navigation = navigation
+        navigation.attach(to: browser)
+        setup.isHidden = true
+        enrolled.isHidden = false
+        address.text = enrollment.origin.rootURL.absoluteString
+        pin(browser, inside: webHost)
+        browser.load(URLRequest(url: enrollment.origin.rootURL))
+    }
+
+    private func receive(_ event: GatewayNavigationEvent) {
+        if event == .acceptedMainDocumentNavigation || event == .processTerminated {
+            onDocumentInvalidated?()
+        }
+        recovery?.receive(event)
+        renderNotice()
+    }
+
+    private func retireWebView() {
+        if webView != nil {
+            onDocumentInvalidated?()
+            retiringWebView = webView
+        }
+        recovery?.reset()
+        recovery = nil
+        navigation?.detach()
+        navigation = nil
+        webView?.stopLoading()
+        webView?.removeFromSuperview()
+        webView = nil
+    }
+
+    @objc private func connect() {
+        guard active, !retired, !setup.isHidden, webView == nil else { return }
+        let text = (input.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let origin = GatewayOrigin(rootInput: text) else {
+            storageNotice = String(localized: "Enter an HTTPS gateway address without a path, query, or sign-in details.")
+            renderNotice()
+            return
+        }
+        view.endEditing(true)
+        do {
+            try store.enroll(origin)
+            input.text = nil
+            restoreEnrollment()
+        } catch {
+            storageNotice = String(localized: "Could not save the gateway setup.")
+            renderNotice()
+        }
+    }
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        connect()
+        return false
+    }
+
+    @objc private func askToForget() {
+        guard active, !retired, webView != nil else { return }
+        storageNotice = nil
+        confirmation.isHidden = false
+        renderNotice()
+        UIAccessibility.post(notification: .layoutChanged, argument: confirmation.arrangedSubviews.first)
+    }
+
+    @objc private func cancelForget() {
+        confirmation.isHidden = true
+    }
+
+    @objc private func confirmForget() {
+        guard active, !retired, webView != nil, !confirmation.isHidden else { return }
+        do {
+            try store.beginForget()
+        } catch {
+            confirmation.isHidden = true
+            storageNotice = String(localized: "Could not save this change. The gateway is still enrolled.")
+            renderNotice()
+            return
+        }
+        confirmation.isHidden = true
+        enrolled.isHidden = true
+        address.text = nil
+        retireWebView()
+        cleanUpRetirement()
+    }
+
+    private func cleanUpRetirement() {
+        guard !cleaning else { return }
+        cleaning = true
+        canRetryStorage = false
+        storageNotice = String(localized: "Removing this gateway’s website data…")
+        renderNotice()
+
+        let start: () -> Void = { [weak self, store] in
+            Task { @MainActor in
+                do {
+                    guard self?.retiringWebView == nil else { throw RetirementError.viewStillInUse }
+                    try await store.finishForget()
+                    if let self, !self.retired {
+                        self.cleaning = false
+                        self.restoreEnrollment()
+                    }
+                } catch {
+                    if let self, !self.retired {
+                        self.cleaning = false
+                        self.canRetryStorage = true
+                        self.storageNotice = String(localized: "Could not remove this gateway’s website data. Try again.")
+                        self.renderNotice()
+                    }
+                }
+            }
+        }
+        if presentedViewController != nil {
+            dismiss(animated: false) { start() }
+        } else {
+            start()
+        }
+    }
+
+    private enum RetirementError: Error { case viewStillInUse }
+
+    @objc private func retry() {
+        guard active, !retired else { return }
+        if canRetryStorage {
+            restoreEnrollment()
+        } else if let recovery, let target = recovery.retry {
+            recovery.explicitRetry(target)
+            renderNotice()
+        }
+    }
+
+    private func renderNotice() {
+        let previous = status.text
+        status.text = storageNotice ?? recovery?.notice
+        status.isHidden = status.text == nil
+        retryButton.isHidden = !canRetryStorage && (storageNotice != nil || recovery?.retry == nil)
+        if active, let notice = status.text, notice != previous {
+            UIAccessibility.post(notification: .announcement, argument: notice)
+        }
+    }
+
+    private func buildInterface() {
+        view.backgroundColor = .systemBackground
+        content.accessibilityIdentifier = "gateway.content"
+        pin(content, inside: view)
+
+        let layout = UIStackView(arrangedSubviews: [chromeScroll, webHost])
+        layout.axis = .vertical
+        pin(layout, inside: content, guide: content.safeAreaLayoutGuide)
+        chromeScroll.keyboardDismissMode = .interactive
+        chrome.axis = .vertical
+        chrome.spacing = 8
+        chrome.isLayoutMarginsRelativeArrangement = true
+        chrome.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16)
+        pin(chrome, inside: chromeScroll, guide: chromeScroll.contentLayoutGuide)
+        let naturalHeight = chromeScroll.heightAnchor.constraint(equalTo: chrome.heightAnchor)
+        naturalHeight.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            chrome.widthAnchor.constraint(equalTo: chromeScroll.frameLayoutGuide.widthAnchor),
+            naturalHeight,
+            chromeScroll.heightAnchor.constraint(lessThanOrEqualTo: layout.heightAnchor, multiplier: 0.75),
+        ])
+
+        for group in [setup, enrolled, confirmation] {
+            group.axis = .vertical
+            group.spacing = 6
+            group.isHidden = true
+        }
+        let addressLabel = String(localized: "Gateway address")
+        let title = UILabel()
+        configure(title, style: .headline, text: addressLabel)
+        let help = UILabel()
+        configure(help, style: .body, text: String(localized: "Enter the HTTPS address of your gateway."))
+        input.accessibilityLabel = addressLabel
+        input.accessibilityIdentifier = "gateway.addressInput"
+        input.keyboardType = .URL
+        input.autocapitalizationType = .none
+        input.autocorrectionType = .no
+        input.spellCheckingType = .no
+        input.returnKeyType = .go
+        input.borderStyle = .roundedRect
+        input.font = .preferredFont(forTextStyle: .body)
+        input.adjustsFontForContentSizeCategory = true
+        input.delegate = self
+        [title, help, input, button(String(localized: "Connect"), "gateway.connect", #selector(connect))]
+            .forEach { setup.addArrangedSubview($0) }
+
+        configure(address, style: .footnote)
+        address.accessibilityIdentifier = "gateway.address"
+        address.lineBreakMode = .byCharWrapping
+        let forgetTitle = String(localized: "Forget Gateway")
+        let explanation = UILabel()
+        configure(explanation, style: .body,
+                  text: String(localized: "Remove this gateway and its website data from this app? This does not change your account on the gateway."))
+        [explanation, button(String(localized: "Cancel"), "gateway.cancelForget", #selector(cancelForget)),
+         button(forgetTitle, "gateway.confirmForget", #selector(confirmForget), destructive: true)]
+            .forEach { confirmation.addArrangedSubview($0) }
+        [address, button(forgetTitle, "gateway.forget", #selector(askToForget)), confirmation]
+            .forEach { enrolled.addArrangedSubview($0) }
+
+        configure(status, style: .body)
+        status.accessibilityIdentifier = "gateway.notice"
+        status.isAccessibilityElement = true
+        [setup, enrolled, status, retryButton].forEach { chrome.addArrangedSubview($0) }
+
+        // This is part of the root view, not a window or a modal, so UIKit-presented
+        // controllers stay above it. It covers the URL, notices, and web content.
+        shield.backgroundColor = .systemBackground
+        shield.isOpaque = true
+        shield.accessibilityIdentifier = "gateway.privacyShield"
+        pin(shield, inside: view)
+    }
+
+    private func configure(_ label: UILabel, style: UIFont.TextStyle, text: String? = nil) {
+        label.font = .preferredFont(forTextStyle: style)
+        label.adjustsFontForContentSizeCategory = true
+        label.numberOfLines = 0
+        label.text = text
+    }
+
+    private func button(_ title: String, _ id: String, _ action: Selector, destructive: Bool = false) -> UIButton {
+        var configuration = UIButton.Configuration.tinted()
+        configuration.title = title
+        configuration.titleLineBreakMode = .byWordWrapping
+        if destructive { configuration.baseForegroundColor = .systemRed }
+        let button = UIButton(configuration: configuration)
+        button.accessibilityIdentifier = id
+        button.addTarget(self, action: action, for: .touchUpInside)
+        let hitHeight = button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+        hitHeight.priority = UILayoutPriority(999) // Let a hidden arranged subview collapse.
+        hitHeight.isActive = true
+        return button
+    }
+
+    private func pin(_ child: UIView, inside container: UIView, guide: UILayoutGuide? = nil) {
+        child.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(child)
+        NSLayoutConstraint.activate([
+            child.topAnchor.constraint(equalTo: guide?.topAnchor ?? container.topAnchor),
+            child.leadingAnchor.constraint(equalTo: guide?.leadingAnchor ?? container.leadingAnchor),
+            child.bottomAnchor.constraint(equalTo: guide?.bottomAnchor ?? container.bottomAnchor),
+            child.trailingAnchor.constraint(equalTo: guide?.trailingAnchor ?? container.trailingAnchor),
+        ])
+    }
+}

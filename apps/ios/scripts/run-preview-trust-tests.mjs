@@ -176,6 +176,10 @@ function handle(role, req, res) {
   const redirect = target => send(302, 'text/plain', '', { Location: target });
   if (documents.has(path)) counters.push({ role, path, method, destination: req.headers['sec-fetch-dest'] ?? null });
 
+  if ((role === 'enrolled' || role === 'foreign') && method === 'GET' && path === '/__preview/cookie-echo') {
+    const authenticated = (req.headers.cookie ?? '').split(/;\s*/).includes(cookie);
+    return html(authenticated ? 'Authenticated' : 'Unauthenticated', '', authenticated ? 200 : 401);
+  }
   if (role === 'enrolled') {
     switch (`${method} ${path}`) {
       case 'GET /':
@@ -194,12 +198,8 @@ function handle(role, req, res) {
       case 'GET /__preview/form': return html('Fixture Form', '<form method="post" action="/__preview/form-result"><button>Continue</button></form>');
       case 'POST /__preview/form-result': return html('Posted');
       case 'GET /__preview/set-cookie': return html('Seeded', '', 200,
-        { 'Set-Cookie': `${cookie}; Secure; HttpOnly; SameSite=Strict; Path=/` });
+        { 'Set-Cookie': `${cookie}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=300` });
       case 'GET /__preview/disconnect': return res.destroy();
-      case 'GET /__preview/cookie-echo': {
-        const authenticated = (req.headers.cookie ?? '').split(/;\s*/).includes(cookie);
-        return html(authenticated ? 'Authenticated' : 'Unauthenticated', '', authenticated ? 200 : 401);
-      }
       case 'GET /mobile-access/pair': return html(pairingStatus === 200 ? 'Pairing Open' : 'Pairing Closed', '', pairingStatus);
       case 'GET /__preview/control/counts': return send(200, 'application/json', JSON.stringify(counters));
       case 'POST /__preview/control/pairing/200': pairingStatus = 200; return send(204, 'text/plain', '');

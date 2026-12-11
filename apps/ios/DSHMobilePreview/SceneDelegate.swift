@@ -10,12 +10,22 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     ) {
         guard let windowScene = scene as? UIWindowScene else { return }
 
-        let rootViewController = UIViewController()
-        rootViewController.view.backgroundColor = .systemBackground
-
         let window = UIWindow(windowScene: windowScene)
-        window.rootViewController = rootViewController
+        window.rootViewController = GatewayViewController(store: GatewayEnrollmentStore())
         self.window = window
         window.makeKeyAndVisible()
+    }
+
+    func sceneWillResignActive(_ scene: UIScene) {
+        (window?.rootViewController as? GatewayViewController)?.coverForInactivity()
+    }
+
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        (window?.rootViewController as? GatewayViewController)?.uncoverAfterActivation()
+    }
+
+    func sceneDidDisconnect(_ scene: UIScene) {
+        (window?.rootViewController as? GatewayViewController)?.retireOwner()
+        window = nil
     }
 }
