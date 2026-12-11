@@ -47,6 +47,166 @@ final class GatewayEnrollmentTests: XCTestCase {
     }
 
     @MainActor
+    func testConfirmedForgetWaitsForAViewThatIsStillRetained() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        let state = try PreviewStateFixture(self)
+        let store = GatewayEnrollmentStore(fileURL: state.file) // Real WebKit removal.
+        let enrollment = try store.enroll(state.origin(fixture))
+        state.cleanUp(enrollment.storeID, in: self)
+        let controller = GatewayViewController(store: store)
+        let window = try previewWindow()
+        let previous = window.rootViewController
+        window.rootViewController = controller
+        defer { controller.retireOwner(); window.rootViewController = previous }
+        controller.uncoverAfterActivation()
+        try await waitForPreview { controller.webView?.title == "Enrolled" && controller.webView?.isLoading == false }
+        let connect = try controller.button("gateway.connect")
+
+        // Another owner still holds the old view when Forget is confirmed, and lets go soon after.
+        var held: WKWebView? = try XCTUnwrap(controller.webView)
+        let start = ContinuousClock.now
+        try controller.button("gateway.forget").sendActions(for: .touchUpInside)
+        try controller.button("gateway.confirmForget").sendActions(for: .touchUpInside)
+        XCTAssertEqual(try store.state(), .retiring(enrollment.storeID))
+        XCTAssertNil(controller.webView)
+        try await Task.sleep(for: .milliseconds(300))
+        let during = controller.notice
+        weak let releasing = held
+        held = nil
+        try await waitForPreview { releasing == nil }
+        let released = start.duration(to: .now)
+        try await waitForPreview { connect.previewIsVisible || controller.notice == removalFailure }
+        print("Confirmed Forget, view released 0.3 s after the wait began: released at \(released), terminal UI at \(start.duration(to: .now))")
+        XCTAssertEqual(during, removingNotice, "A view that is still retained is waited for, not reported as a failure")
+        XCTAssertNil(controller.notice, "A view released within the bound must not be reported as a cleanup failure")
+        XCTAssertEqual(try store.state(), .setup)
+        XCTAssertTrue(connect.previewIsVisible)
+        let remaining = await WKWebsiteDataStore.allDataStoreIdentifiers
+        XCTAssertFalse(remaining.contains(enrollment.storeID), "The real identifier is removed once the view is gone")
+    }
+
+    @MainActor
+    func testConfirmedForgetWithANeverReleasedViewKeepsTombstoneAndRetry() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        let state = try PreviewStateFixture(self)
+        let store = GatewayEnrollmentStore(fileURL: state.file)
+        let enrollment = try store.enroll(state.origin(fixture))
+        state.cleanUp(enrollment.storeID, in: self)
+        let controller = GatewayViewController(store: store)
+        let window = try previewWindow()
+        let previous = window.rootViewController
+        window.rootViewController = controller
+        defer { controller.retireOwner(); window.rootViewController = previous }
+        controller.uncoverAfterActivation()
+        try await waitForPreview { controller.webView?.title == "Enrolled" && controller.webView?.isLoading == false }
+        // Held for the whole test, as pre-27 WebKit holds a view after an unanswered location request.
+        let held: WKWebView = try XCTUnwrap(controller.webView)
+        defer { _ = held }
+        let connect = try controller.button("gateway.connect")
+        let retry = try controller.button("gateway.retry")
+        for attempt in 1...2 {
+            let start = ContinuousClock.now
+            if attempt == 1 {
+                try controller.button("gateway.forget").sendActions(for: .touchUpInside)
+                try controller.button("gateway.confirmForget").sendActions(for: .touchUpInside)
+            } else {
+                retry.sendActions(for: .touchUpInside)
+            }
+            XCTAssertEqual(controller.notice, removingNotice)
+            XCTAssertTrue(retry.isHidden, "Nothing can be retried while a cleanup is in flight")
+            try await waitForPreview { controller.notice == removalFailure }
+            let elapsed = start.duration(to: .now)
+            print("Confirmed Forget with a never-released view, attempt \(attempt): failure notice after \(elapsed)")
+            XCTAssertGreaterThanOrEqual(elapsed, retiredViewReleaseBound, "The view is given the whole bound")
+            XCTAssertLessThan(elapsed, retiredViewReleaseBound + .seconds(1), "It must end within the bound, not hang")
+            XCTAssertEqual(try store.state(), .retiring(enrollment.storeID), "The durable tombstone stays")
+            let remaining = await WKWebsiteDataStore.allDataStoreIdentifiers
+            XCTAssertTrue(remaining.contains(enrollment.storeID), "Nothing is removed while the view lives")
+            XCTAssertFalse(retry.isHidden, "Retry stays offered")
+            XCTAssertFalse(connect.previewIsVisible)
+        }
+    }
+
+    @MainActor
+    func testRetryTapsDuringForgetCleanupStartNothing() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        let state = try PreviewStateFixture(self)
+        var removals = 0
+        let store = GatewayEnrollmentStore(fileURL: state.file, removeStore: { id in
+            removals += 1 // The product's own removal path: one call per cleanup attempt.
+            try await GatewayEnrollmentStore.removeRegisteredStore(id, identifiers: { await WKWebsiteDataStore.allDataStoreIdentifiers },
+                remove: { try await WKWebsiteDataStore.remove(forIdentifier: $0) },
+                waitForRelease: { try await Task.sleep(for: .milliseconds(250)) })
+        })
+        let enrollment = try store.enroll(state.origin(fixture))
+        state.cleanUp(enrollment.storeID, in: self)
+        let controller = GatewayViewController(store: store)
+        let window = try previewWindow()
+        let previous = window.rootViewController
+        window.rootViewController = controller
+        defer { controller.retireOwner(); window.rootViewController = previous }
+        controller.uncoverAfterActivation()
+        try await waitForPreview { controller.webView?.title == "Enrolled" && controller.webView?.isLoading == false }
+        let connect = try controller.button("gateway.connect")
+        let retry = try controller.button("gateway.retry")
+
+        var held: WKWebView? = try XCTUnwrap(controller.webView)
+        try controller.button("gateway.forget").sendActions(for: .touchUpInside)
+        try controller.button("gateway.confirmForget").sendActions(for: .touchUpInside)
+        // Taps while the cleanup is in flight: the button is hidden and nothing is retryable yet.
+        for _ in 0..<3 {
+            retry.sendActions(for: .touchUpInside)
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertEqual(controller.notice, removingNotice, "A tap during the wait neither fails nor restarts the cleanup")
+        XCTAssertTrue(retry.isHidden)
+        weak let releasing = held
+        held = nil
+        try await waitForPreview { releasing == nil }
+        try await waitForPreview { connect.previewIsVisible || controller.notice == removalFailure }
+        XCTAssertEqual(removals, 1, "Exactly one cleanup reaches the real removal")
+        XCTAssertNil(controller.notice)
+        XCTAssertEqual(try store.state(), .setup)
+        XCTAssertTrue(connect.previewIsVisible)
+    }
+
+    @MainActor
+    func testOwnerRetiredDuringForgetCleanupRemovesDataWithoutRedrawing() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        let state = try PreviewStateFixture(self)
+        let store = GatewayEnrollmentStore(fileURL: state.file) // Real WebKit removal.
+        let enrollment = try store.enroll(state.origin(fixture))
+        state.cleanUp(enrollment.storeID, in: self)
+        let controller = GatewayViewController(store: store)
+        let window = try previewWindow()
+        let previous = window.rootViewController
+        window.rootViewController = controller
+        defer { controller.retireOwner(); window.rootViewController = previous }
+        controller.uncoverAfterActivation()
+        try await waitForPreview { controller.webView?.title == "Enrolled" && controller.webView?.isLoading == false }
+
+        var held: WKWebView? = try XCTUnwrap(controller.webView)
+        try controller.button("gateway.forget").sendActions(for: .touchUpInside)
+        try controller.button("gateway.confirmForget").sendActions(for: .touchUpInside)
+        XCTAssertEqual(try store.state(), .retiring(enrollment.storeID))
+        // The scene goes away while another owner still holds the view, which lets go a moment later.
+        controller.retireOwner()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(try store.state(), .retiring(enrollment.storeID), "Still waiting while the view is retained")
+        weak let releasing = held
+        held = nil
+        try await waitForPreview { releasing == nil }
+        let deadline = ContinuousClock.now + .seconds(8)
+        while (try store.state()) != .setup && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(try store.state(), .setup, "Removal completes although the scene is gone")
+        let remaining = await WKWebsiteDataStore.allDataStoreIdentifiers
+        XCTAssertFalse(remaining.contains(enrollment.storeID))
+        XCTAssertNil(controller.webView)
+        XCTAssertFalse(try controller.button("gateway.connect").previewIsVisible, "No setup screen is resurrected for a retired owner")
+        XCTAssertEqual(controller.notice, removingNotice, "A retired owner's interface is left exactly as it was")
+    }
+
+    @MainActor
     func testForgetCannotRestoreRetiredEnrollment() async throws {
         let fixture = try LoopbackHTTPSFixture.load()
         let state = try PreviewStateFixture(self)
@@ -420,6 +580,11 @@ private func previewWindow() throws -> UIWindow {
 }
 
 private enum FixtureFailure: Error { case write, unexpectedStatus, expectationTimedOut }
+
+private let removingNotice = "Removing this gateway’s website data…"
+private let removalFailure = "Could not remove this gateway’s website data. Try again."
+/// The product's bound for a retired view to be released before its data is removed.
+private let retiredViewReleaseBound = Duration.seconds(1)
 
 @MainActor
 private final class WeakGatewayView {

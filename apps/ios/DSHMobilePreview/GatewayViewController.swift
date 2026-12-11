@@ -232,7 +232,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         let start: () -> Void = { [weak self, store] in
             Task { @MainActor in
                 do {
-                    guard self?.retiringWebView == nil else { throw RetirementError.viewStillInUse }
+                    try await self?.awaitRetiredViewRelease()
                     try await store.finishForget()
                     if let self, !self.retired {
                         self.cleaning = false
@@ -256,6 +256,25 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     }
 
     private enum RetirementError: Error { case viewStillInUse }
+
+    /// How long a retired view is given to be released before its data is removed. WebKit releases
+    /// it a turn or more after its owner lets go (measured 0.03 s, 0.13 s with two simulators under
+    /// full load). One second is about eight times that, and short enough that a view which never
+    /// releases (pre-27 WebKit after a page's location request is left unanswered) reaches its
+    /// Retry notice promptly instead of hanging.
+    private static let retiredViewReleaseWait = Duration.seconds(1)
+
+    /// Returns at once when the retired view is already gone; otherwise sleeps in short intervals
+    /// until it is, and never past the bound. While this waits the owner may be retired and a
+    /// second cleanup stays a no-op: both are checked by the caller and by `cleanUpRetirement`.
+    private func awaitRetiredViewRelease() async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now + Self.retiredViewReleaseWait
+        while retiringWebView != nil {
+            guard clock.now < deadline else { throw RetirementError.viewStillInUse }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
 
     @objc private func retry() {
         guard active, !retired else { return }
