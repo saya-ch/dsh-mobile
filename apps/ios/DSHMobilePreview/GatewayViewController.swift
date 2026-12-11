@@ -149,55 +149,92 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         updateAlertCover()
     }
 
-    /// Opaque cover installed over every shell-owned alert while inactive, so the
-    /// page's confirmation text stops being legible in the app switcher. Restored on
-    /// activation so a pending answer is still delivered. An alert presented while
-    /// inactive is covered at presentation time (see `presentShellAlert`).
+    /// Opaque cover installed over a shell-owned alert while inactive, so the page's
+    /// confirmation text stops being legible in the app switcher. It goes up when the
+    /// scene becomes inactive and before an alert is presented while inactive (see
+    /// `presentShellAlert`). Activation removes it and restores the alert's own
+    /// accessibility, so a pending answer is still delivered.
     private let alertCover = UIView()
-    private var coveredAlerts: [UIAlertController] = []
+
+    /// One covered alert with the accessibility-hiding state of each of its direct
+    /// subviews as it was before the cover went up, so that activation restores exactly
+    /// that state instead of leaving the alert's buttons hidden from AssistiveTech.
+    private final class CoveredAlert {
+        weak var alert: UIAlertController?
+        /// Weak references: a dismissed alert's views must not be kept alive by this record.
+        var elements: [(view: WeakView, wasHidden: Bool)] = []
+
+        init(alert: UIAlertController) { self.alert = alert }
+    }
+
+    private final class WeakView {
+        weak var view: UIView?
+
+        init(_ view: UIView) { self.view = view }
+    }
+
+    private var coveredAlerts: [CoveredAlert] = []
 
     private func updateAlertCover() {
-        if active {
-            coveredAlerts.removeAll()
-            alertCover.removeFromSuperview()
-            alertCover.isHidden = true
+        guard !active, let presented = presentedViewController as? UIAlertController else {
+            uncoverAlerts()
             return
         }
-        // Cover the shell-owned alert if one is currently presented.
-        let presented = presentedViewController as? UIAlertController
-        if let presented {
-            coveredAlerts.removeAll { $0 === presented }
-            coveredAlerts.append(presented)
-            coveredAlerts = coveredAlerts.filter { $0.viewIfLoaded?.window != nil }
-            coveredAlerts = Array(Set(coveredAlerts.map(ObjectIdentifier.init))).map { id in coveredAlerts.first { ObjectIdentifier($0) == id }! }
-            // Present an opaque cover as a child of the alert's view (above its
-            // buttons/labels, below nothing else): the page cannot read it over.
-            let alertView = presented.view!
-            alertCover.frame = alertView.bounds
-            alertCover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            alertCover.backgroundColor = .systemBackground
-            alertCover.isOpaque = true
-            alertCover.alpha = 1
-            alertCover.accessibilityIdentifier = "gateway.alertCover"
-            if alertCover.superview !== alertView { alertView.addSubview(alertCover) }
-            alertView.bringSubviewToFront(alertCover)
-            alertCover.isAccessibilityElement = true
-            alertCover.accessibilityElementsHidden = false
-            alertCover.isHidden = false
-            // Hide the alert's own text elements from AssistiveTech while covered:
-            // the cover sits above them and only the cover itself is an accessible element.
-            alertView.accessibilityElementsHidden = false
-            for subview in alertView.subviews { if subview !== alertCover { subview.accessibilityElementsHidden = true } }
-            print("A7 cover installed for alert \(presented.title ?? "?"): cover=\(alertCover.frame) alertView=\(alertView.bounds)")
-        } else {
-            alertCover.removeFromSuperview()
+        cover(presented)
+    }
+
+    private func cover(_ alert: UIAlertController) {
+        let alertView = alert.view!
+        // An opaque cover as a child of the alert's view, above its buttons and labels:
+        // the page cannot read it over. It is brought to the front again on every pass
+        // because UIKit can add subviews while the alert is being presented.
+        alertCover.frame = alertView.bounds
+        alertCover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        alertCover.backgroundColor = .systemBackground
+        alertCover.isOpaque = true
+        alertCover.alpha = 1
+        alertCover.accessibilityIdentifier = "gateway.alertCover"
+        if alertCover.superview !== alertView { alertView.addSubview(alertCover) }
+        alertView.bringSubviewToFront(alertCover)
+        alertCover.isAccessibilityElement = true
+        alertCover.accessibilityElementsHidden = false
+        alertCover.isHidden = false
+        // Hide the alert's own elements from AssistiveTech while covered: the cover
+        // sits above them and only the cover itself is an accessible element. Each
+        // element keeps its prior state so activation restores it exactly; elements
+        // UIKit builds after the first pass are recorded by the next one.
+        alertView.accessibilityElementsHidden = false
+        if !coveredAlerts.contains(where: { $0.alert === alert }) {
+            coveredAlerts.append(CoveredAlert(alert: alert))
         }
+        let record = coveredAlerts[coveredAlerts.count - 1]
+        for subview in alertView.subviews where subview !== alertCover {
+            if !record.elements.contains(where: { $0.view.view === subview }) {
+                record.elements.append((WeakView(subview), subview.accessibilityElementsHidden))
+            }
+            subview.accessibilityElementsHidden = true
+        }
+    }
+
+    /// Removes the cover and restores every hidden element to the state it had before
+    /// it was covered, so a still-presented alert is visible and its buttons are
+    /// reachable by AssistiveTech again.
+    private func uncoverAlerts() {
+        for covered in coveredAlerts {
+            for element in covered.elements { element.view.view?.accessibilityElementsHidden = element.wasHidden }
+        }
+        coveredAlerts.removeAll()
+        alertCover.removeFromSuperview()
+        alertCover.isHidden = true
     }
 
     /// Present a shell-owned alert and immediately cover it when the scene is
     /// inactive. A page can call window.confirm() while the scene is inactive, so
     /// coverage must also apply at presentation time, not only in `coverForInactivity`.
+    /// The cover goes up before the presentation starts, so the alert is never seen
+    /// uncovered, not even during its presentation animation.
     func presentShellAlert(_ alert: UIAlertController, animated: Bool) {
+        if !active { cover(alert) }
         present(alert, animated: animated) { [weak self] in
             guard let self else { return }
             if !self.active { self.updateAlertCover() }

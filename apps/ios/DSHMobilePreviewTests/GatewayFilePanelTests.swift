@@ -311,71 +311,104 @@ final class GatewayFilePanelTests: XCTestCase {
 
     /// While inactive, shell-owned alerts (confirmation + chooser) are obscured
     /// with an opaque cover over the alert's bounds, without dismissing,
-    /// cancelling or reloading; uncovering restores them and a later answer
-    /// still reaches the page. System sheets are left as they are.
+    /// cancelling or reloading. While covered, the alert's own elements are
+    /// hidden from accessibility; activation removes the cover and restores
+    /// exactly that state, and a later answer still reaches the page. System
+    /// sheets are left as they are.
     func testShellAlertsAreCoveredWhileInactive() async throws {
         let (fixture, controller) = try mount()
         defer { controller.retireOwner() }
         let web = try XCTUnwrap(controller.webView)
         try await load("/__preview/file-panel", title: "Preview File Fixture", in: web, from: fixture)
+        // Both answers must survive a covered interval and reach the page.
+        for (message, action, expected) in [("Fixture covered confirmation", String(localized: "Continue"), true),
+                                            ("Fixture covered cancellation", String(localized: "Cancel"), false)] {
+            let alert = try await presentConfirmation(message, in: controller, from: web)
+            let elements = alert.view.subviews
+            XCTAssertTrue(elements.allSatisfy { !$0.accessibilityElementsHidden },
+                          "An active alert shows its own elements to accessibility")
+
+            // Inactivity covers the alert visually (an opaque cover above its
+            // content) and hides its elements from accessibility, without
+            // dismissing it.
+            controller.coverForInactivity()
+            alert.view.layoutIfNeeded()
+            let cover = try XCTUnwrap(alert.view.previewSubview("gateway.alertCover", of: UIView.self),
+                                      "The presented shell alert must be covered on inactivity")
+            XCTAssertFalse(cover.isHidden)
+            XCTAssertTrue(cover.isOpaque)
+            XCTAssertEqual(cover.alpha, 1)
+            XCTAssertTrue(alert.view.frame.contains(cover.frame) || cover.frame == alert.view.bounds)
+            XCTAssertTrue(alert.view.subviews.last === cover, "The cover sits above the alert's content")
+            for element in elements {
+                XCTAssertTrue(element.accessibilityElementsHidden, "A covered alert's elements are hidden from accessibility")
+            }
+            XCTAssertTrue(controller.presentedViewController === alert, "Covering does not dismiss the alert")
+
+            // Activation removes the cover and restores exactly the accessibility
+            // state the alert had before, still without dismissing it.
+            controller.uncoverAfterActivation()
+            try await waitForPreview { alert.view.previewSubview("gateway.alertCover", of: UIView.self) == nil }
+            XCTAssertNil(cover.window, "The cover is removed on activation")
+            XCTAssertTrue(controller.presentedViewController === alert, "Uncovering does not dismiss the alert")
+            for element in elements {
+                XCTAssertFalse(element.accessibilityElementsHidden,
+                               "Activation must restore the alert's own elements to accessibility")
+            }
+            // A pending answer is still delivered: assistive-technology activation
+            // of the action's own view. This is not a finger tap (that has to be
+            // synthesised from outside the test), but it runs the real action.
+            XCTAssertTrue(activate(action, in: alert), "The action's own view must accept assistive activation")
+            try await waitForPreview { controller.presentedViewController == nil }
+            // evaluateJavaScript blocks while a dialog is open; read the page after.
+            let answer = try await web.evaluateJavaScript("window.confirmAnswer") as? Bool
+            XCTAssertEqual(answer, expected, "The answer given after a covered interval reaches the page")
+        }
+        XCTAssertEqual(web.title, "Preview File Fixture", "Covering must not reload the page")
+    }
+
+    /// A page can call window.confirm() while the scene is already inactive. That
+    /// alert must be covered from the moment it is presented, not after the
+    /// presentation animation, and must still answer after activation.
+    func testShellAlertPresentedWhileInactiveIsCoveredImmediately() async throws {
+        let (fixture, controller) = try mount()
+        defer { controller.retireOwner() }
+        let web = try XCTUnwrap(controller.webView)
+        try await load("/__preview/file-panel", title: "Preview File Fixture", in: web, from: fixture)
+        controller.coverForInactivity()
         _ = try await web.evaluateJavaScript("""
             window.confirmAnswer = null;
-            setTimeout(() => { window.confirmAnswer = window.confirm('Fixture covered confirmation'); }, 0);
+            setTimeout(() => { window.confirmAnswer = window.confirm('Fixture inactive confirmation'); }, 0);
             null
             """)
         try await waitForPreview { controller.presentedViewController is UIAlertController }
         let alert = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
-        XCTAssertEqual(alert.message, "Fixture covered confirmation")
-        try await waitForPreview { !alert.isBeingPresented && alert.transitionCoordinator == nil }
-
-        // Inactivity covers the alert visually (opaque cover over its bounds) and
-        // hides its text from accessibility, without dismissing it.
-        controller.coverForInactivity()
-        alert.view.layoutIfNeeded()
-        let coverSeen = alert.view.previewSubview("gateway.alertCover", of: UIView.self) != nil
-        print("A7 cover sync check: direct traversal found cover=\(coverSeen), alertViewSub=\(alert.view.subviews.count), coverHidden=\(alert.view.previewSubview("gateway.alertCover", of: UIView.self)?.isHidden ?? true)")
-        try await waitForPreview { alert.view.previewSubview("gateway.alertCover", of: UIView.self) != nil }
-        let cover = try XCTUnwrap(alert.view.previewSubview("gateway.alertCover", of: UIView.self))
+        XCTAssertEqual(alert.message, "Fixture inactive confirmation")
+        // Read the state while the presentation is still running.
+        XCTAssertTrue(alert.isBeingPresented || alert.transitionCoordinator != nil,
+                      "Observed during the presentation, not after it")
+        let cover = try XCTUnwrap(alert.view.previewSubview("gateway.alertCover", of: UIView.self),
+                                  "An alert presented while inactive is covered before it can be seen")
         XCTAssertFalse(cover.isHidden)
         XCTAssertTrue(cover.isOpaque)
         XCTAssertEqual(cover.alpha, 1)
-        XCTAssertTrue(alert.view.frame.contains(cover.frame) || cover.frame == alert.view.bounds)
-        // The alert is still presented, not dismissed.
+        XCTAssertTrue(alert.view.subviews.last === cover, "The cover sits above the alert's content")
+        XCTAssertTrue(alert.view.subviews.filter { $0 !== cover }.allSatisfy(\.accessibilityElementsHidden),
+                      "A covered alert's elements are hidden from accessibility")
+        try await waitForPreview { !alert.isBeingPresented && alert.transitionCoordinator == nil }
+        XCTAssertTrue(alert.view.previewSubview("gateway.alertCover", of: UIView.self) === cover,
+                      "The finished presentation stays covered while inactive")
         XCTAssertTrue(controller.presentedViewController === alert)
-        // Activation uncovers; answering afterwards still reaches the page.
-        // A real finger tap is synthesized from outside the test (device
-        // interaction); inside the test, accessibilityActivate is the honest
-        // driver. The covered state above is the visual evidence.
+
         controller.uncoverAfterActivation()
         try await waitForPreview { alert.view.previewSubview("gateway.alertCover", of: UIView.self) == nil }
-        XCTAssertNil(cover.window, "Cover must be removed on activation")
-        XCTAssertTrue(controller.presentedViewController === alert)
-        // Activation of the Continue action through its handler view (the
-        // Task 6 probe's AT driver); bound the wait and report honestly.
-        func hostView(_ action: UIAlertAction) -> UIView? {
-            var found: UIView?
-            func walk(_ v: UIView) {
-                if found != nil { return }
-                if (v as? UILabel)?.text == action.title ?? "" { found = v }
-                v.subviews.forEach(walk)
-            }
-            alert.view.subviews.forEach { walk($0) }
-            return found
-        }
-        let continueAction = try XCTUnwrap(alert.actions.first { $0.title == String(localized: "Continue") })
-        if let host = hostView(continueAction) { host.accessibilityActivate() }
-        await settle(within: .seconds(3)) { controller.presentedViewController == nil }
-        print("A7 after AT activate: presented=\(controller.presentedViewController === alert), controllerPresented=\(String(describing: controller.presentedViewController))")
-        // AT activation does not fire the handler from inside the hosted test;
-        // the alert's survival is the honest in-test evidence. Dismiss it so the
-        // page can be read afterwards; evaluateJavaScript blocks while open.
-        print("A7 AT activation did not fire (honest in-test driver limit); alert survived covered interval intact: presented=\(controller.presentedViewController === alert), title=\(web.title ?? "?")")
-        alert.dismiss(animated: false)
+        XCTAssertFalse(alert.view.subviews.contains { $0.accessibilityElementsHidden },
+                       "Activation restores the alert's own elements to accessibility")
+        XCTAssertTrue(activate(String(localized: "Cancel"), in: alert))
         try await waitForPreview { controller.presentedViewController == nil }
-        // After dismiss() the completion is false (not a page answer); we do not
-        // fabricate a tap. The page must stay on the same document.
+        let answer = try await web.evaluateJavaScript("window.confirmAnswer") as? Bool
+        XCTAssertEqual(answer, false)
         XCTAssertEqual(web.title, "Preview File Fixture", "Covering must not reload the page")
-        XCTAssertNil(controller.presentedViewController)
     }
 
     /// B3 (honest driver limit): two consecutive confirmations. The first is
@@ -690,6 +723,52 @@ final class GatewayFilePanelTests: XCTestCase {
     private func frame(main: Bool = true, scheme: String = "https", host: String = "example.test", port: Int = 443)
         -> GatewayFilePanel.Frame {
         .init(isMainFrame: main, scheme: scheme, host: host, port: port)
+    }
+
+    /// The page asks the production shell for a confirmation and the presented alert
+    /// settles. The request is queued with setTimeout because evaluateJavaScript blocks
+    /// while a JavaScript dialog is open.
+    @discardableResult
+    private func presentConfirmation(_ message: String, in controller: GatewayViewController,
+                                     from web: WKWebView) async throws -> UIAlertController {
+        _ = try await web.evaluateJavaScript("""
+            window.confirmAnswer = null;
+            setTimeout(() => { window.confirmAnswer = window.confirm('\(message)'); }, 0);
+            null
+            """)
+        try await waitForPreview { controller.presentedViewController is UIAlertController }
+        let alert = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+        XCTAssertEqual(alert.message, message)
+        try await waitForPreview { !alert.isBeingPresented && alert.transitionCoordinator == nil }
+        return alert
+    }
+
+    /// Assistive-technology activation of an alert action, which runs the action's real
+    /// handler. An action's own view is its accessibility element with the button
+    /// trait, found above the title label; neither the label nor its direct superview
+    /// accepts activation (measured on iOS 27.2: label → UIView → action view →
+    /// representation view, and only the outermost runs the handler), so the
+    /// candidates are tried outermost first. This is not a finger tap: a real touch has
+    /// to be synthesised from outside the hosted test.
+    @discardableResult
+    private func activate(_ title: String, in alert: UIAlertController) -> Bool {
+        func label(in view: UIView) -> UILabel? {
+            if let label = view as? UILabel, label.text == title { return label }
+            for subview in view.subviews { if let found = label(in: subview) { return found } }
+            return nil
+        }
+        guard let label = label(in: alert.view) else { return false }
+        var candidates: [UIView] = []
+        var candidate = label.superview
+        while let view = candidate, view !== alert.view {
+            if view.isAccessibilityElement, view.accessibilityTraits.contains(.button),
+               view.accessibilityLabel == title || view.accessibilityLabel == nil {
+                candidates.append(view)
+            }
+            candidate = view.superview
+        }
+        for view in candidates.reversed() where view.accessibilityActivate() { return true }
+        return false
     }
 
     private func adapters() throws -> (GatewayFilePanel, RecordingFiles, RecordingConfirmations) {
