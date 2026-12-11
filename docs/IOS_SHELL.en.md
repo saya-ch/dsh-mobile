@@ -16,7 +16,7 @@
 You need:
 
 - **The repository source.** The iOS project is not part of the npm package. Download or clone the [`saya-ch/dsh-mobile`](https://github.com/saya-ch/dsh-mobile) source and open `apps/ios/DSHMobilePreview.xcodeproj`.
-- **Xcode 27.2.** The project file was written with Xcode 27.2 (build 27B52). Other Xcode versions have not been tried with it (unverified).
+- **Xcode 27.2.** The project file uses object version 110, which needs Xcode 27.2 (build 27B52) to open. Older Xcode versions cannot open it; newer versions are unverified.
 - **Nothing else for the Simulator.** For your own iPhone you also need your own Apple team, see [below](<#sign-it-for-your-own-iphone>).
 
 ### Run it in the iOS Simulator (no signing)
@@ -61,7 +61,7 @@ These are three separate things:
 ## Connect and pair
 
 1. On the computer, install and enable the plugin and set up a channel as described in the [connection guide](<../README.en.md#connection-guide>). Use a channel whose certificate the phone trusts; see [route status](<#route-status>).
-2. In the app, enter the gateway's HTTPS origin, for example `https://dsh.example.com` or `https://dsh.example.com:8815`, then tap **Connect**. Only the scheme, host and port are accepted; a path, query, fragment or sign-in details are refused with "Enter an HTTPS gateway address without a path, query, or sign-in details." IPv4 and bracketed IPv6 addresses are accepted. Unicode domain names are refused; use the ASCII (Punycode) form.
+2. In the app, enter the gateway's HTTPS origin, for example `https://dsh.example.com` or `https://dsh.example.com:8815`, then tap **Connect**. Only the scheme, host and port are accepted; any path other than a bare `/`, a query, a fragment or sign-in details are refused with "Enter an HTTPS gateway address without a path, query, or sign-in details." IPv4 and bracketed IPv6 addresses are accepted. Unicode domain names are refused; use the ASCII (Punycode) form.
 3. The shell loads the gateway root and the gateway's usual pages take over. On the computer, open the pairing window (**Generate pairing QR code** or **Copy pairing link**). On the phone, choose **Open pairing** on the gateway's reconnect page and enter the 43-character pairing code while that window is open. Android keys (`dsh1.` or `dsh2.`) are not browser pairing codes.
 4. On later launches the shell loads the gateway root again and the page signs in with the existing pairing. The app keeps one gateway at a time; to switch, use **Forget Gateway** first.
 
@@ -100,9 +100,9 @@ Renewal belongs to the gateway page, not to the shell. When the gateway's short 
 - It does **not** remove the pairing or the device on the gateway. To revoke this phone, do it in the plugin's device list on the computer.
 - Safari, the Home Screen web app and other apps keep their own data. A new enrollment gets fresh, empty website data, so you pair again.
 - If the change cannot be saved, the gateway stays enrolled: "Could not save this change. The gateway is still enrolled."
-- While data is being removed you see "Removing this gateway’s website data…". If the page is still held and cannot finish, you see "Could not remove this gateway’s website data. Try again." **Try Again** repeats the removal, and the app also finishes it the next time it launches; the address screen stays blocked until then.
+- While data is being removed you see "Removing this gateway’s website data…". If the page is still held and cannot finish, you see "Could not remove this gateway’s website data. Try again." **Try Again** repeats the removal, and the app also finishes it the next time it launches (inferred from the resume-on-launch tests; not measured end to end on iOS 26.5); the address screen stays blocked until then.
 
-**Known limitation before iOS 27:** once a gateway page has asked for location, WebKit keeps that page's view alive for the rest of the app's process, so **Forget Gateway** cannot finish while the app is running. You see the removal-failure notice, the old page is still ended immediately, and the removal completes the next time the app launches. The DSH Mobile page itself does not use location.
+**Known limitation before iOS 27:** once a gateway page has asked for location, WebKit keeps that page's view alive for the rest of the app's process, so **Forget Gateway** cannot finish while the app is running. You see the removal-failure notice, the old page is still ended immediately, and the removal completes the next time the app launches (inferred from the resume-on-launch tests; not measured end to end on iOS 26.5). The DSH Mobile page itself does not use location.
 
 ## Route status
 
@@ -157,6 +157,7 @@ Everything below was measured at most in the iOS Simulator with Xcode 27.2 (27B5
 | Closed-pairing-window notice with one retry; warm return without reload | Automated tests | Verified (Simulator) |
 | Stopped-page notice with retry | Automated test with an injected termination event | Verified (Simulator) for the injected event; real content-process termination unverified |
 | Forget Gateway removes local website data; a new enrollment gets fresh storage | Automated tests with real WebKit storage removal | Verified (Simulator) |
+| Before iOS 27: after a location request, **Forget Gateway** cannot finish while the app runs, and it finishes on the next launch | While the app runs: on iOS 26.5 a retired view stayed alive after an unanswered location request, and its data could not be removed for the rest of the process; on iOS 27.2 and 26.5 a confirmed Forget with a test-held view kept the saved `retiring` state, the data and **Try Again**. Next launch: the tests only launch with a saved `retiring` state while nothing holds the view, and that completes. No test quit and relaunched after WebKit itself had kept the view alive on iOS 26.5. | Cannot finish while the app runs: Verified (Simulator). Finishes on the next launch before iOS 27: inferred from the resume-on-launch tests; not measured end to end on iOS 26.5 |
 | Privacy cover while the app is inactive | Automated test | Verified (Simulator); appearance in the app switcher on a device unverified |
 | Location denied on iOS 27 and later, unanswered before iOS 27 | Automated tests on iOS 27.2 and 26.5 | Verified (Simulator) |
 | File chooser policy, copy mode, multiple selection, photo JPEG without location metadata | Automated tests, mostly with a stand-in presenter; the real chooser and the system Files picker were opened and cancelled in the Simulator | Partly verified (Simulator). A real file chosen through the system Files picker and delivered to the page: unverified |
@@ -172,7 +173,7 @@ Everything below was measured at most in the iOS Simulator with Xcode 27.2 (27B5
 
 The hosted tests live in `apps/ios/DSHMobilePreviewTests` and run in two lanes.
 
-- **Pure lane** (18 tests, no network): the address rule, the navigation policy, enrollment state, recovery state and the file-chooser policy with a stand-in presenter. The 30 trust-dependent tests are excluded by name in [ios-preview.yml](../.github/workflows/ios-preview.yml), and the lane fails if anything is skipped. Running the plain `xcodebuild` test action without the fixture reports those 30 tests as skipped, not passed.
+- **Pure lane** (18 tests, no network): the address rule, the navigation policy, the two project-configuration tests, the eight-locale string catalog test, enrollment state, recovery state and the file-chooser policy with a stand-in presenter. The 30 trust-dependent tests are excluded by name in [ios-preview.yml](../.github/workflows/ios-preview.yml), and the lane fails if anything is skipped. Running the plain `xcodebuild` test action without the fixture reports those 30 tests as skipped, not passed.
 - **Controlled trust lane** (30 tests): every test that loads pages in a real web view. It needs the loopback HTTPS fixture that [`run-preview-trust-tests.mjs`](../apps/ios/scripts/run-preview-trust-tests.mjs) provides.
 
 ```sh
