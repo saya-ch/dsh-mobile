@@ -301,6 +301,20 @@ describe('authenticated mobile push HTTP protocol', () => {
     expect(dial).not.toHaveBeenCalled()
   })
 
+  it('forwards a durable device removal to the push service as a bound method call', async () => {
+    // A class-method service reads `this`; a detached copy would throw and only emit a warning,
+    // leaving the revoked device's notification references in place.
+    const receivers: unknown[] = []
+    const invalidateDevices = vi.fn(async function (this: unknown, _scopeId: string, _deviceIds: readonly string[]) {
+      receivers.push(this)
+    })
+    const { gateway, push, paired } = await fixture({ invalidateDevices })
+    await gateway.access.revokeDevice(paired.deviceId)
+    await vi.waitFor(() => expect(invalidateDevices).toHaveBeenCalledTimes(1))
+    expect(invalidateDevices).toHaveBeenCalledWith(gateway.config.stateFile, [paired.deviceId])
+    expect(receivers).toEqual([push])
+  })
+
   it('rejects an unsupported push provider with a sanitized enrollment error', async () => {
     const { gateway, headers, paired, enrollment, store } = await consentFixture()
     const endpoint = 'https://other-push.example/private-token'
