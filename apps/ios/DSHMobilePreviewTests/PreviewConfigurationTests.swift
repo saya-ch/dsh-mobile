@@ -4,10 +4,7 @@ import XCTest
 
 final class PreviewConfigurationTests: XCTestCase {
     func testTestHostStateLocationResolver() throws {
-        // B8: the throwing validator rejects before any I/O (non-loopback host,
-        // wrong scheme, missing role, duplicate port). Its RED was a compile
-        // failure (the function did not exist); build exit is recorded there.
-        // Without the variable: exactly today's production path.
+        // B7: the resolver. Without the variable: exactly today's production path.
         XCTAssertEqual(PreviewStateLocation.fileURL(stateDir: nil),
                        URL.applicationSupportDirectory.appending(path: "GatewayPreview/enrollment.json"))
         XCTAssertEqual(PreviewStateLocation.fileURL(stateDir: ""),
@@ -17,17 +14,28 @@ final class PreviewConfigurationTests: XCTestCase {
                        URL.applicationSupportDirectory.appending(path: "TestHost/enrollment.json"))
         XCTAssertEqual(PreviewStateLocation.fileURL(stateDir: "a/b/TestHost"),
                        URL.applicationSupportDirectory.appending(path: "TestHost/enrollment.json"))
-        // The scheme carries DSH_PREVIEW_STATE_DIR as a Test action
-        // environment variable (verified by the generated .xctestrun in the
-        // hosted run); the resolver honors it when set.
-        let env = ProcessInfo.processInfo.environment["DSH_PREVIEW_STATE_DIR"]
-        if let env, !env.isEmpty {
-            let host = PreviewStateLocation.testHostFileURL
-            XCTAssertNotEqual(host.path(), PreviewStateLocation.fileURL(stateDir: nil).path())
-        }
+        // B7: the shared scheme's Test action carries DSH_PREVIEW_STATE_DIR for the test
+        // host. The test host is unconditionally isolated from the production enrollment
+        // path: without the variable the resolver answers with that path and this fails.
+        XCTAssertEqual(ProcessInfo.processInfo.environment["DSH_PREVIEW_STATE_DIR"], "TestHost",
+                       "The test host must be launched with its own state directory")
+        XCTAssertNotEqual(PreviewStateLocation.testHostFileURL.path(),
+                          PreviewStateLocation.fileURL(stateDir: nil).path(),
+                          "The test host must not resolve to the production enrollment path")
+        XCTAssertEqual(PreviewStateLocation.testHostFileURL,
+                       URL.applicationSupportDirectory.appending(path: "TestHost/enrollment.json"))
+        // B10: the same Test action pins English, so behavioural tests that wait for
+        // literal English copy do not depend on the Simulator's language.
+        let arguments = ProcessInfo.processInfo.arguments
+        let index = try XCTUnwrap(arguments.firstIndex(of: "-AppleLanguages"), "Launch arguments must pin the language: \(arguments)")
+        XCTAssertEqual(arguments.dropFirst(index + 1).first, "(en)")
+        XCTAssertEqual(Bundle.main.preferredLocalizations.first, "en")
     }
 
     func testFixtureMapValidatorRejectsBeforeIO() throws {
+        // B8: the throwing validator rejects before any I/O (non-loopback host,
+        // wrong scheme, missing role, duplicate port). Its RED was a compile
+        // failure (the function did not exist); build exit is recorded there.
         // Good map: must throw nothing.
         let good: [String: URL] = [
             "enrolled": URL(string: "https://127.0.0.1:60001")!,
@@ -73,6 +81,76 @@ final class PreviewConfigurationTests: XCTestCase {
         XCTAssertEqual(scene.session.role, .windowApplication)
         XCTAssertTrue(scene.delegate is SceneDelegate)
         XCTAssertTrue(scene.windows.contains { !$0.isHidden && $0.rootViewController != nil })
+    }
+
+    /// B7: the test host never touches the production enrollment. At launch its window is
+    /// in setup with no web view, on the state directory the scheme names. A record planted
+    /// at the production path is not read when the scene connects, so no gateway is loaded
+    /// from it; connecting is the same delegate method the launch uses. The production
+    /// record, if one exists, is put back unchanged, and a store the planted record made is
+    /// removed.
+    @MainActor
+    func testTestHostLaunchIsIsolatedFromProductionEnrollment() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let delegate = try XCTUnwrap(scene.delegate as? SceneDelegate)
+        let launchedWindow = try XCTUnwrap(delegate.window)
+        let launched = try XCTUnwrap(launchedWindow.rootViewController as? GatewayViewController)
+        XCTAssertNil(launched.webView, "The test host must not open a gateway at launch")
+        XCTAssertTrue(try launched.button("gateway.connect").previewIsVisible, "The launched window is in setup")
+        XCTAssertEqual(try GatewayEnrollmentStore(fileURL: PreviewStateLocation.testHostFileURL).state(), .setup,
+                       "The test host's own state directory holds no enrollment")
+
+        let production = PreviewStateLocation.fileURL(stateDir: nil)
+        let existed = FileManager.default.fileExists(atPath: production.path())
+        let supportDirectory = production.deletingLastPathComponent().deletingLastPathComponent()
+        let original = existed ? try Data(contentsOf: production) : nil
+        let parentExisted = FileManager.default.fileExists(atPath: supportDirectory.path())
+        addTeardownBlock { @MainActor in
+            // The production record goes back exactly as it was.
+            if let original { try original.write(to: production, options: .atomic) }
+            else { try? FileManager.default.removeItem(at: production) }
+            if !existed { try? FileManager.default.removeItem(at: production.deletingLastPathComponent()) }
+            if !parentExisted { try? FileManager.default.removeItem(at: supportDirectory) }
+        }
+        let foreign = try XCTUnwrap(GatewayOrigin(rootInput: fixture.url(.foreign).absoluteString))
+        try? FileManager.default.removeItem(at: production)
+        let planted = try GatewayEnrollmentStore(fileURL: production).enroll(foreign)
+        XCTAssertEqual(try GatewayEnrollmentStore(fileURL: production).state(), .enrolled(planted),
+                       "The record at the production path is a valid enrollment")
+
+        let before = try await fixture.requests(.foreign, "/").count
+        XCTAssertEqual(before, 0, "No test requests the foreign root, so a load of the planted record would be the first")
+        // UIScene.ConnectionOptions has no public initializer; UIKit only hands it out at
+        // connection time. The delegate does not read it, so an empty instance is enough.
+        let options = try XCTUnwrap(class_createInstance(UIScene.ConnectionOptions.self, 0) as? UIScene.ConnectionOptions)
+        let connecting = SceneDelegate()
+        connecting.scene(scene, willConnectTo: scene.session, options: options)
+        let plantedWindow = try XCTUnwrap(connecting.window)
+        XCTAssertTrue(plantedWindow !== launchedWindow, "The delegate mounted a window for the connection")
+        let root = try XCTUnwrap(plantedWindow.rootViewController as? GatewayViewController)
+        // Leave room for a launch-time load to reach the fixture: on a cold host WebKit's
+        // first content process takes a moment before the request is even sent.
+        try await Task.sleep(for: .seconds(4))
+        let after = try await fixture.requests(.foreign, "/").count
+        XCTAssertEqual(after - before, 0, "The test host must not load a record saved at the production path")
+        XCTAssertNil(root.webView, "The planted production record was not enrolled by the test host")
+        XCTAssertTrue(try root.button("gateway.connect").previewIsVisible, "The connected window stays in setup")
+
+        // Restore the launched window and end the one this connection created. A store is
+        // removed only if the planted record made a web view: enumerating WebKit's stores
+        // in a process that never initialized WebKit crashes (iOS 27.2), and no view means
+        // no store to remove.
+        weak var plantedView = root.webView
+        let madeAStore = plantedView != nil
+        root.retireOwner()
+        plantedWindow.isHidden = true
+        launchedWindow.makeKeyAndVisible()
+        if plantedView != nil { try await waitForPreview { plantedView == nil } }
+        if madeAStore {
+            let state = try PreviewStateFixture(self)
+            state.cleanUp(planted.storeID, in: self)
+        }
     }
 
     func testOnlyCameraPurposeKeyAndAllEightLocales() throws {
