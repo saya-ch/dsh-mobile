@@ -169,6 +169,7 @@ final class GatewayRecoveryTests: XCTestCase {
     func testBuiltCatalogContainsAllNativeStringsInEightLocales() throws {
         let locales = ["it", "en", "zh", "ja", "ko", "es", "fr", "de"]
         let required = ["Gateway address", "Connect", "Forget Gateway", "Try Again",
+                        "Connect only to a gateway whose operator you trust.",
                         "Open pairing on your computer, then try again.",
                         "Downloads are not available in this preview. Use Safari or the Home Screen app to download this file."]
         var keys: Set<String>?

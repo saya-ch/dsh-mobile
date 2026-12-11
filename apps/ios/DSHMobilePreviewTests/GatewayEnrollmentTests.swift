@@ -5,6 +5,48 @@ import XCTest
 
 final class GatewayEnrollmentTests: XCTestCase {
     @MainActor
+    func testConfirmedForgetRemovesStoreAndReturnsToSetup() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        let state = try PreviewStateFixture(self)
+        let store = GatewayEnrollmentStore(fileURL: state.file) // Real WebKit deletion; no injected remover.
+        let enrollment = try store.enroll(state.origin(fixture))
+        state.cleanUp(enrollment.storeID, in: self)
+        let controller = GatewayViewController(store: store)
+        let window = try previewWindow()
+        let previous = window.rootViewController
+        window.rootViewController = controller
+        defer { controller.retireOwner(); window.rootViewController = previous }
+        controller.uncoverAfterActivation()
+        try await waitForPreview { controller.webView?.title == "Enrolled" && controller.webView?.isLoading == false }
+        let before = await WKWebsiteDataStore.allDataStoreIdentifiers
+        XCTAssertTrue(before.contains(enrollment.storeID), "The production browser must have opened the named store")
+        weak let originalView = controller.webView
+        XCTAssertNotNil(originalView)
+        let connect = try controller.button("gateway.connect")
+        XCTAssertFalse(connect.previewIsVisible)
+
+        try controller.button("gateway.forget").sendActions(for: .touchUpInside)
+        let confirmation = try controller.button("gateway.confirmForget")
+        XCTAssertTrue(confirmation.previewIsVisible)
+        let start = ContinuousClock.now
+        confirmation.sendActions(for: .touchUpInside)
+        XCTAssertEqual(try store.state(), .retiring(enrollment.storeID))
+        XCTAssertNil(controller.webView)
+        try await waitForPreview { originalView == nil }
+        let released = start.duration(to: .now)
+        try await waitForPreview {
+            connect.previewIsVisible || controller.notice == "Could not remove this gateway’s website data. Try again."
+        }
+        let finished = start.duration(to: .now)
+        let remaining = await WKWebsiteDataStore.allDataStoreIdentifiers
+        print("Confirmed Forget: view released after \(released), terminal UI after \(finished)")
+        XCTAssertFalse(remaining.contains(enrollment.storeID), "Confirmed Forget must remove the actual WebKit identifier")
+        XCTAssertEqual(try store.state(), .setup)
+        XCTAssertTrue(connect.previewIsVisible)
+        XCTAssertNil(controller.notice, "Normal Forget must finish without a cleanup-failure notice or manual Retry")
+    }
+
+    @MainActor
     func testForgetCannotRestoreRetiredEnrollment() async throws {
         let fixture = try LoopbackHTTPSFixture.load()
         let state = try PreviewStateFixture(self)
@@ -83,6 +125,27 @@ final class GatewayEnrollmentTests: XCTestCase {
         XCTAssertEqual(try GatewayEnrollmentStore(fileURL: state.file).state(), .enrolled(enrollment))
         controller.retireOwner()
         try await waitForPreview { original == nil }
+    }
+
+    @MainActor
+    func testSetupExplainsGatewayOperatorTrust() throws {
+        let state = try PreviewStateFixture(self)
+        let controller = GatewayViewController(store: GatewayEnrollmentStore(fileURL: state.file))
+        let window = try previewWindow()
+        let previous = window.rootViewController
+        window.rootViewController = controller
+        defer { controller.retireOwner(); window.rootViewController = previous }
+        controller.uncoverAfterActivation()
+        window.layoutIfNeeded()
+        controller.view.layoutIfNeeded()
+        let trust = try XCTUnwrap(controller.view.previewSubview("gateway.operatorTrustNotice", of: UILabel.self),
+                                  "The setup must explain whom the user is trusting before connecting")
+        XCTAssertEqual(trust.text, "Connect only to a gateway whose operator you trust.")
+        XCTAssertTrue(trust.previewIsVisible)
+        XCTAssertTrue(trust.isAccessibilityElement)
+        XCTAssertTrue(trust.window === window)
+        let scroll = try XCTUnwrap(trust.superview?.superview?.superview as? UIScrollView)
+        XCTAssertTrue(scroll.bounds.contains(trust.convert(trust.bounds, to: scroll)), "The copy is visible in the initial viewport")
     }
 
     @MainActor
@@ -347,6 +410,13 @@ final class GatewayEnrollmentTests: XCTestCase {
             if status == nil { failed = true }
         }
     }
+}
+
+@MainActor
+private func previewWindow() throws -> UIWindow {
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+    let delegate = try XCTUnwrap(scene.delegate as? SceneDelegate)
+    return try XCTUnwrap(delegate.window)
 }
 
 private enum FixtureFailure: Error { case write, unexpectedStatus, expectationTimedOut }

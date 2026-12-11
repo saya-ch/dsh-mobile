@@ -277,6 +277,10 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         configure(title, style: .headline, text: addressLabel)
         let help = UILabel()
         configure(help, style: .body, text: String(localized: "Enter the HTTPS address of your gateway."))
+        let operatorTrust = UILabel()
+        configure(operatorTrust, style: .body, text: String(localized: "Connect only to a gateway whose operator you trust."))
+        operatorTrust.accessibilityIdentifier = "gateway.operatorTrustNotice"
+        operatorTrust.isAccessibilityElement = true
         input.accessibilityLabel = addressLabel
         input.accessibilityIdentifier = "gateway.addressInput"
         input.keyboardType = .URL
@@ -288,7 +292,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         input.font = .preferredFont(forTextStyle: .body)
         input.adjustsFontForContentSizeCategory = true
         input.delegate = self
-        [title, help, input, button(String(localized: "Connect"), "gateway.connect", #selector(connect))]
+        [title, help, operatorTrust, input, button(String(localized: "Connect"), "gateway.connect", #selector(connect))]
             .forEach { setup.addArrangedSubview($0) }
 
         configure(address, style: .footnote)
