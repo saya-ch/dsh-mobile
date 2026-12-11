@@ -105,6 +105,58 @@
         }
       }
     },
+    "Connect only to a gateway whose operator you trust.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verbinde dich nur mit einem Gateway, dessen Betreiber du vertraust."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect only to a gateway whose operator you trust."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conéctate solo a una pasarela cuyo operador sea de tu confianza."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connectez-vous uniquement à une passerelle dont l’exploitant est digne de votre confiance."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Collegati solo a un gateway il cui gestore è di tua fiducia."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "運営者を信頼できるゲートウェイにのみ接続してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "운영자를 신뢰할 수 있는 게이트웨이에만 연결하세요."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请仅连接由你信任的运营者管理的网关。"
+          }
+        }
+      }
+    },
     "Could not establish a trusted HTTPS connection to the gateway.": {
       "localizations": {
         "de": {
