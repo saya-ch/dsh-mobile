@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreLocation
 import ImageIO
 import UIKit
 import UniformTypeIdentifiers
@@ -284,7 +285,7 @@ final class GatewayFilePanelTests: XCTestCase {
         XCTAssertEqual(result, [1, 0], "WebKit receives one cancel and no files in the retained document")
     }
 
-    func testProductionConfirmationLabelsOriginAndResolvesFalseOnOwnerRetirement() async throws {
+    func testProductionConfirmationLabelsOriginAndRetirementEndsTheDocument() async throws {
         let (fixture, controller) = try mount()
         defer { controller.retireOwner() }
         let web = try XCTUnwrap(controller.webView)
@@ -302,16 +303,15 @@ final class GatewayFilePanelTests: XCTestCase {
         XCTAssertEqual(alert.actions.filter { $0.style == .default }.map(\.title), [String(localized: "Continue")])
         try await waitForPreview { !alert.isBeingPresented && alert.transitionCoordinator == nil }
         // WebKit can queue navigation behind an outstanding JS confirm. Retire the real
-        // scene owner directly and retain only the test's view reference to read its answer.
+        // scene owner directly: the panel is dismissed and the asking document is replaced by
+        // the empty one, so no script of that page survives its owner.
         controller.retireOwner()
         try await waitForPreview { controller.presentedViewController == nil }
         XCTAssertNil(controller.webView)
         XCTAssertNil(web.window)
-        let result = try await web.callAsyncJavaScript("""
-            for (let i = 0; i < 125 && window.confirmAnswer === null; i++) await new Promise(resolve => setTimeout(resolve, 20));
-            return window.confirmAnswer;
-            """, arguments: [:], in: nil, contentWorld: .page) as? Bool
-        XCTAssertEqual(result, false)
+        await settle { web.url?.absoluteString == "about:blank" && !web.isLoading }
+        let document = await answer(from: web, to: "[location.href, document.scripts.length, typeof window.confirmAnswer].join('|')") as? String
+        XCTAssertEqual(document, "about:blank|0|undefined", "Retirement replaces the asking document with the empty one")
     }
 
     func testDocumentCommitCancelsPanelOpenedByTheOldPageDuringProvisionalLoad() async throws {
@@ -364,8 +364,54 @@ final class GatewayFilePanelTests: XCTestCase {
         XCTAssertTrue(controller.webView === web)
     }
 
+    /// Forget's promise is that the old page stops. Stopping a load does not end it: a retired
+    /// view that anything still retains keeps running script and loading from the gateway. This
+    /// test is one such retainer on every runtime; pre-27 WebKit is another, keeping a view alive
+    /// after a page's location request is left unanswered.
+    func testOwnerRetirementEndsThePagesScript() async throws {
+        let (fixture, controller) = try mount(storeMayStayInUse: true)
+        let web = try XCTUnwrap(controller.webView)
+        try await load("/__preview/location", title: "Preview Location Fixture", in: web, from: fixture)
+        _ = try await web.evaluateJavaScript("""
+            window.marker = 'retired document';
+            setInterval(() => fetch('/__preview/retirement-probe', { cache: 'no-store' }), 250);
+            setTimeout(() => { location.href = '/__preview/retirement-navigation'; }, 4000);
+            navigator.geolocation.getCurrentPosition(() => {}, () => {}, { timeout: 5000 });
+            null
+            """)
+        func count(_ path: String) async throws -> Int { try await fixture.requests(.enrolled, path).count }
+        var live = try await count("/__preview/retirement-probe")
+        let deadline = ContinuousClock.now + .seconds(5)
+        while live == 0 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+            live = try await count("/__preview/retirement-probe")
+        }
+        XCTAssertGreaterThan(live, 0, "The page's script must be live before retirement")
+
+        controller.retireOwner()
+        XCTAssertNil(web.window, "Retirement takes the view out of the hierarchy")
+        await settle(within: .seconds(1)) { web.url?.absoluteString == "about:blank" && !web.isLoading }
+        XCTAssertEqual(web.url?.absoluteString, "about:blank", "Retirement leaves the view on the empty document while something still retains it")
+        let document = await answer(from: web, to: "[location.href, document.scripts.length, typeof window.marker].join('|')") as? String
+        XCTAssertEqual(document, "about:blank|0|undefined", "The retired page's script and state must be gone")
+        // Requests already in flight at retirement may still arrive. Then watch past the scripted
+        // navigation, which is due four seconds after the script above ran.
+        try await Task.sleep(for: .seconds(1))
+        let settled = try await count("/__preview/retirement-probe")
+        let navigations = try await count("/__preview/retirement-navigation")
+        try await Task.sleep(for: .seconds(4))
+        let after = try await count("/__preview/retirement-probe")
+        let laterNavigations = try await count("/__preview/retirement-navigation")
+        XCTAssertEqual(after, settled, "A page must not keep loading from the gateway after its owner retires the view")
+        XCTAssertEqual(laterNavigations, navigations, "A retired page's scripted navigation must not start")
+    }
+
+    /// iOS 27+ denies through the public WKUIDelegate method. Older WebKit has no such method: it
+    /// asks CoreLocation inside this host, which deliberately carries no location purpose string,
+    /// so the request is neither granted nor answered. Only iOS 26.5 and 27.2 simulators are measured.
     func testGeolocationReportsPermissionDeniedAndGatewayRemainsUsable() async throws {
-        let (fixture, controller) = try mount()
+        // Pre-27 WebKit keeps the requesting view alive past its owner's retirement.
+        let (fixture, controller) = try mount(storeMayStayInUse: true)
         defer { controller.retireOwner() }
         let web = try XCTUnwrap(controller.webView)
         try await load("/__preview/location", title: "Preview Location Fixture", in: web, from: fixture)
@@ -374,6 +420,8 @@ final class GatewayFilePanelTests: XCTestCase {
             document.getElementById('fixture-ready').textContent === 'Gateway document loaded'
             """) as? Bool
         XCTAssertEqual(supported, true, "Use the real secure gateway page and real browser API")
+        let systemLocation = CLLocationManager()
+        XCTAssertEqual(systemLocation.authorizationStatus, .notDetermined, "The host holds no location authorization")
         _ = try await web.evaluateJavaScript("""
             window.locationResult = null;
             navigator.geolocation.getCurrentPosition(
@@ -383,17 +431,28 @@ final class GatewayFilePanelTests: XCTestCase {
                 { timeout: 5000 });
             null
             """)
+        // Observe for 8 s, past the page's own 5 s timeout: a timeout that had started would be seen.
         let result = try await web.callAsyncJavaScript("""
-            for (let i = 0; i < 125 && !window.locationResult; i++) await new Promise(resolve => setTimeout(resolve, 40));
+            for (let i = 0; i < 200 && !window.locationResult; i++) await new Promise(resolve => setTimeout(resolve, 40));
             return window.locationResult;
             """, arguments: [:], in: nil, contentWorld: .page) as? [String: Any]
         let runtime = UIDevice.current.systemVersion
-        let branch: String
-        if #available(iOS 27.0, *) { branch = "public delegate" } else { branch = "legacy WebKit" }
-        print("Geolocation iOS \(runtime) (\(branch)): outcome=\(result?["outcome"] ?? "no result") code=\(result?["code"] ?? "none") type=\(result?["positionError"] ?? false)")
-        XCTAssertEqual(result?["outcome"] as? String, "error")
-        XCTAssertEqual(result?["code"] as? Int, 1, "Must deny permission, not time out or report unavailable")
-        XCTAssertEqual(result?["positionError"] as? Bool, true)
+        func report(_ branch: String) {
+            print("Geolocation iOS \(runtime) (\(branch)): outcome=\(result?["outcome"] ?? "no result") code=\(result?["code"] ?? "none") type=\(result?["positionError"] ?? false)")
+        }
+        if #available(iOS 27.0, *) {
+            report("public delegate")
+            XCTAssertEqual(result?["outcome"] as? String, "error")
+            XCTAssertEqual(result?["code"] as? Int, 1, "Must deny permission, not time out or report unavailable")
+            XCTAssertEqual(result?["positionError"] as? Bool, true)
+        } else {
+            report("legacy WebKit")
+            // Measured on iOS 26.5: neither a grant nor any callback, not even a timeout.
+            XCTAssertNil(result, "Legacy WebKit must leave a location request unanswered: no grant and no callback")
+            XCTAssertEqual(web.title, "Preview Location Fixture", "The requesting document stays loaded")
+            XCTAssertNotNil(web.window, "The same view stays mounted")
+        }
+        XCTAssertEqual(systemLocation.authorizationStatus, .notDetermined, "No system location authorization was requested or granted")
         XCTAssertNil(controller.presentedViewController)
         XCTAssertNil(controller.notice)
         _ = try await web.evaluateJavaScript("document.querySelector('a').click(); null")
@@ -414,13 +473,13 @@ final class GatewayFilePanelTests: XCTestCase {
         return (GatewayFilePanel(origin: origin, presenter: files, confirmations: confirms), files, confirms)
     }
 
-    private func mount(makeFilePanel: ((GatewayOrigin, UIViewController) -> GatewayFilePanel)? = nil) throws
-        -> (LoopbackHTTPSFixture, GatewayViewController) {
+    private func mount(makeFilePanel: ((GatewayOrigin, UIViewController) -> GatewayFilePanel)? = nil,
+                       storeMayStayInUse: Bool = false) throws -> (LoopbackHTTPSFixture, GatewayViewController) {
         let fixture = try LoopbackHTTPSFixture.load()
         let state = try PreviewStateFixture(self)
         let store = GatewayEnrollmentStore(fileURL: state.file)
         let enrollment = try store.enroll(state.origin(fixture))
-        state.cleanUp(enrollment.storeID, in: self)
+        state.cleanUp(enrollment.storeID, in: self, mayStayInUse: storeMayStayInUse)
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let delegate = try XCTUnwrap(scene.delegate as? SceneDelegate)
         let window = try XCTUnwrap(delegate.window)
@@ -440,6 +499,24 @@ final class GatewayFilePanelTests: XCTestCase {
         try await waitForPreview { web.window != nil && web.title == "Enrolled" && !web.isLoading }
         web.load(URLRequest(url: fixture.url(.enrolled, path)))
         try await waitForPreview { web.title == title && !web.isLoading }
+    }
+
+    /// Bounded wait that reports nothing; assert the state afterwards so a miss names the real expectation.
+    private func settle(within seconds: Duration = .seconds(5), until ready: @escaping @MainActor () -> Bool) async {
+        let deadline = ContinuousClock.now + seconds
+        while !ready() && ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(20)) }
+    }
+
+    /// Evaluates in a view WebKit may have suspended; nil when it gives no answer in time.
+    private func answer(from view: WKWebView, to javaScript: String) async -> Any? {
+        @MainActor final class Reply { var value: Any?; var done = false }
+        let reply = Reply()
+        Task { @MainActor in
+            reply.value = try? await view.evaluateJavaScript(javaScript)
+            reply.done = true
+        }
+        await settle { reply.done }
+        return reply.value
     }
 
     private func rejectPairingNavigation(in web: WKWebView, controller: GatewayViewController,

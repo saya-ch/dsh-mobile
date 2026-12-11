@@ -157,7 +157,7 @@ const documents = new Set([
   '/__preview/foreign', '/__preview/frame', '/__preview/frame-driver', '/__preview/top-target', '/__preview/attachment',
   '/__preview/binary', '/__preview/window-target', '/__preview/download-target', '/__preview/form',
   '/__preview/form-result', '/__preview/set-cookie', '/__preview/cookie-echo', '/__preview/disconnect', '/mobile-access/pair',
-  '/__preview/file-panel-held',
+  '/__preview/file-panel-held', '/__preview/retirement-probe', '/__preview/retirement-navigation',
 ]);
 const counters = [];
 const origins = {};
@@ -223,6 +223,9 @@ function handle(role, req, res) {
       }
       case 'GET /__preview/location': return html('Preview Location Fixture',
         '<p id="fixture-ready">Gateway document loaded</p><a href="/__preview/local">Continue to fixture page</a>');
+      // Dedicated to testOwnerRetirementEndsThePagesScript: counted, requested by no other test.
+      case 'GET /__preview/retirement-probe': return send(204, 'text/plain', '');
+      case 'GET /__preview/retirement-navigation': return html('Retired Navigation');
       case 'GET /__preview/set-cookie': return html('Seeded', '', 200,
         { 'Set-Cookie': `${cookie}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=300` });
       case 'GET /__preview/disconnect': return res.destroy();
