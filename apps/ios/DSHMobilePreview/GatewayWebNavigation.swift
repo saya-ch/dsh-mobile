@@ -129,7 +129,20 @@ final class GatewayWebNavigation: NSObject, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        guard view === webView, let navigation, var load, !obsolete.contains(navigation) else { return }
+        guard view === webView, let navigation, !obsolete.contains(navigation) else { return }
+        // Fallback for a real load that never passed through our action path (e.g. a
+        // same-document classifier edge that WebKit treats as a document load): an
+        // untracked or superseded provisional load is accepted once here, with no
+        // duplicate when the action already accepted it.
+        if load == nil {
+            guard webView.url != nil else { return }
+            let url = webView.url!
+            guard policy.origin.admits(url) else { return }
+            load = MainLoad(navigation: navigation, url: url)
+            onEvent(.acceptedMainDocumentNavigation)
+            return
+        }
+        guard var load else { return }
         if let previous = load.navigation, previous !== navigation {
             guard load.awaitingLegacyAssociation else { return }
             obsolete.add(previous)
@@ -209,7 +222,12 @@ final class GatewayWebNavigation: NSObject, WKNavigationDelegate {
 
     private func fragmentOnly(from previous: URL?, to url: URL?, method: String?, type: WKNavigationType) -> Bool {
         guard hasCommittedDocument, let previous, let url, method == "GET", type == .linkActivated || type == .other else { return false }
-        return previous.fragment != url.fragment && documentURL(previous) == documentURL(url)
+        // WebKit FrameLoader::shouldReload: reload unless the destination has a
+        // fragment and equals the current URL ignoring fragments. Dropping the
+        // fragment (destination has none) is a reload; a different fragment on the
+        // same URL without the destination carrying a fragment edge is also reload.
+        guard url.fragment != nil else { return false }
+        return documentURL(previous) == documentURL(url)
     }
 
     private func documentURL(_ url: URL) -> URL? {
