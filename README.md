@@ -32,7 +32,7 @@
   <a href="README.en.md">English</a>
 </p>
 
-> DSH Mobile 是 DeepSeek Harness 社区插件，原生 App 目前正式支持 Android；另有 **Windows 客户端（alpha 预览）**，支持 Windows 10 / 11 x64：[下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.5-alpha/dsh-mobile-windows-v0.1.5-alpha-win-x64-setup.exe) · [使用说明](apps/windows/README.md)。**使用 iPhone 或 iPad？** 可以用 Safari 访问，或[添加到主屏幕作为 Web App（PWA）使用](<#iphone-与-ipad主屏幕-web-apppwa>)，无需下载原生 iOS App。
+> DSH Mobile 是 DeepSeek Harness 社区插件，原生 App 目前正式支持 Android；另有 **Windows 客户端（alpha 预览）**，支持 Windows 10 / 11 x64：[下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.5-alpha/dsh-mobile-windows-v0.1.5-alpha-win-x64-setup.exe) · [使用说明](apps/windows/README.md)。**使用 iPhone 或 iPad？** 可以用 Safari 访问，或[添加到主屏幕作为 Web App（PWA）使用](<#iphone-与-ipad主屏幕-web-apppwa>)，无需下载原生 iOS App。仓库另有一个可选的 iPhone 外壳，以源码形式提供、需要自行构建（[指南](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md)）；它不是安装包，且大部分尚未验证。
 >
 > **当前正式版本：0.9.16**。会话标签保留 13px 字号，较长的名称能利用行内余量。专用移动布局恢复当前会话识别，阅读模式、会话预取和标签标题可随会话切换。
 >
@@ -160,7 +160,7 @@ dsh plugin --profile web add dshmarket
 
 ### iPhone 与 iPad：主屏幕 Web App（PWA）
 
-插件运行在**电脑**上，Safari 加载其移动界面，无需安装原生 iOS App。
+插件运行在**电脑**上，Safari 加载其移动界面。这是免安装的方式：不需要下载或安装任何原生 iOS App。
 
 1. 按上文在电脑安装并启用插件，在**移动访问**中配置[连接通道](<#连接教程>)；长期主屏幕安装优先使用固定、受信任的 HTTPS 地址。
 2. 留在所选通道的面板：局域网用**复制配对链接**；远程用**生成配对二维码**（与局域网同名，按钮在远程面板内），再**复制远程配对链接**。在 **Safari** 中打开所得浏览器链接并完成配对。须使用专用移动访问链接，而非电脑的普通 DSH 页面；Android 的 `dsh1.`／`dsh2.` 密钥不是浏览器配对码。
@@ -172,6 +172,8 @@ dsh plugin --profile web add dshmarket
 **在 iPhone 或 iPad 上开启网页推送：**从主屏幕图标进入 DSH，打开 **设置 → 通用设置 → 网页推送通知**，点击**启用**并允许通知，再按需选择六类提醒。目标环境为具备页面级推送能力的 iOS/iPadOS **18.4+** 主屏幕 Web App，需要受信任的 HTTPS。普通 Safari 标签页可能显示安装指引或不可用说明，但不能启用网页推送。原生 Android App 不显示网页推送设置项，使用独立的**任务通知**。通知是可选功能，不影响日常访问。[完整指南与排障](docs/WEB_PUSH.md)。
 
 Android 用户可参考 [Android Chrome 网页推送候选功能设置](docs/WEB_PUSH.md#明确启用)，在已配对的 Chrome 普通标签页使用，无需安装主屏幕 App。Android 真机送达和点击仍待验证。
+
+**可选：自行构建的 iPhone 外壳（源码预览）。** 仓库还包含 `DSH Mobile Preview`：一个可选的 iPhone 应用，用原生网页视图包裹同一个网关页面。它只有源码：没有下载、TestFlight 或 App Store 上架，也没有人替你签名，你需要自己在 Xcode 中构建，并用自己的 Apple 团队进行开发签名。它只打开一个网关 Origin，从不绕过证书信任，也不替代上面的主屏幕 Web App。它目前只在 iOS 模拟器中运行过；签名、物理 iPhone 和真实路由均未验证。见 [iOS 外壳指南](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md)（源码仓库文档，不随 npm 包发布）。
 
 ### 其他平台：Windows 客户端（alpha 预览）
 
@@ -441,7 +443,8 @@ excludedClientModules:
 | 方式 | 适合场景 | 说明 |
 | --- | --- | --- |
 | Android App | 日常使用 | 首次配对时分别提供局域网与远程入口；局域网自动发现，公开远程证书由系统验证，自签 FRP 入口由 App 固定 CA |
-| iPhone/iPad Safari 或主屏幕 Web App（PWA） | iOS 日常访问与可选推送 | [用 Safari 配对并添加主屏幕图标](<#iphone-与-ipad主屏幕-web-apppwa>)，无需原生 iOS App；具备能力的主屏幕 App 可开启[网页推送](docs/WEB_PUSH.md) |
+| iPhone/iPad Safari 或主屏幕 Web App（PWA） | iOS 日常访问与可选推送 | [用 Safari 配对并添加主屏幕图标](<#iphone-与-ipad主屏幕-web-apppwa>)，无需下载或安装原生 iOS App；具备能力的主屏幕 App 可开启[网页推送](docs/WEB_PUSH.md) |
+| 可选的 iPhone 外壳（源码预览） | 实验性；适合愿意自己在 Xcode 中构建的用户 | 从仓库源码自行构建，并用自己的 Apple 团队进行开发签名；没有下载、TestFlight 或 App Store。只打开一个受信任的网关 Origin，不增加证书绕过。签名、物理 iPhone 与真实路由均未验证。[指南](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md)（源码仓库文档，不随 npm 包发布） |
 | 手机浏览器 | 日常或跨平台访问 | 打开“移动访问”卡片显示的 HTTPS 地址；局域网私有证书可能需要手动确认，公开远程证书不应出现警告。绕过证书警告不等于满足网页推送条件 |
 | [Windows 客户端（alpha 预览）](apps/windows/README.md) | 在 Windows 电脑上访问 | [下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.5-alpha/dsh-mobile-windows-v0.1.5-alpha-win-x64-setup.exe)；WebView2 外壳，配对时固定电脑证书。支持局域网、远程与 iroh 三种入口，与手机使用同一套配对链接。仍是预览版 |
 
