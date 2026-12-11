@@ -174,8 +174,8 @@ Everything below was measured at most in the iOS Simulator with Xcode 27.2 (27B5
 
 The hosted tests live in `apps/ios/DSHMobilePreviewTests` and run in two lanes.
 
-- **Pure lane** (19 tests, no network): the address rule, the navigation policy, the two project-configuration tests, the eight-locale string catalog test, enrollment state, recovery state and the file-chooser policy with a stand-in presenter. The 43 trust-dependent tests are excluded by name in [ios-preview.yml](../.github/workflows/ios-preview.yml), and the lane fails if anything is skipped. Running the plain `xcodebuild` test action without the fixture reports those 43 tests as skipped, not passed.
-- **Controlled trust lane** (62 tests): every test that loads pages in a real web view. It needs the loopback HTTPS fixture that [`run-preview-trust-tests.mjs`](../apps/ios/scripts/run-preview-trust-tests.mjs) provides.
+- **Pure lane** (21 tests, no network): the address rule, the navigation policy, the two project-configuration tests, the eight-locale string catalog test, enrollment state, recovery state and the file-chooser policy with a stand-in presenter. The 43 trust-dependent tests are excluded by name in [ios-preview.yml](../.github/workflows/ios-preview.yml), and the lane fails if anything is skipped. Running the plain `xcodebuild` test action without the fixture reports those 43 tests as skipped, not passed.
+- **Controlled trust lane** (64 tests): every test that loads pages in a real web view. It needs the loopback HTTPS fixture that [`run-preview-trust-tests.mjs`](../apps/ios/scripts/run-preview-trust-tests.mjs) provides.
 
 ```sh
 DSH_PREVIEW_LOCAL_OWNED_SIMULATOR=<DISPOSABLE-SIMULATOR-UDID> \

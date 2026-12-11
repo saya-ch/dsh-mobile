@@ -351,7 +351,7 @@ function resultSummary() {
   // B4: the lane asserts a total. A test that silently never executes among
   // the others must fail visibly. Keep EXPECTED_TOTAL in step with the suite
   // (B4 updated it for this wave; see final-fix-report test-count table).
-  const EXPECTED_TOTAL = 62;
+  const EXPECTED_TOTAL = 64;
   const requiredCases = [
     'testOnlyEnrolledMainNavigationDispatches', 'testTLSUsesPlatformTrust', 'testForeignRedirectResponseOnlyNegativeControl',
     // Later regressions named by the wave: History API, file panel, retirement.

@@ -174,8 +174,8 @@ xcodebuild -project apps/ios/DSHMobilePreview.xcodeproj -scheme DSHMobilePreview
 
 宿主测试位于 `apps/ios/DSHMobilePreviewTests`，分两条测试通道（lane）运行。
 
-- **纯测试通道（pure lane，19 个测试，无网络）**：地址规则、导航策略、两个项目配置测试、八语言字符串目录测试、注册状态、恢复状态，以及使用替身呈现器的文件选择器策略。43 个依赖信任夹具的测试在 [ios-preview.yml](../.github/workflows/ios-preview.yml) 中按名称排除，并且只要有任何测试被跳过，该通道就失败。在没有夹具的情况下直接运行 `xcodebuild` 的 test 操作，会把这 43 个测试报告为跳过，而不是通过。
-- **受控信任测试通道（controlled trust lane，62 个测试）**：所有在真实网页视图中加载页面的测试。它需要 [`run-preview-trust-tests.mjs`](../apps/ios/scripts/run-preview-trust-tests.mjs) 提供的回环 HTTPS 夹具。
+- **纯测试通道（pure lane，21 个测试，无网络）**：地址规则、导航策略、两个项目配置测试、八语言字符串目录测试、注册状态、恢复状态，以及使用替身呈现器的文件选择器策略。43 个依赖信任夹具的测试在 [ios-preview.yml](../.github/workflows/ios-preview.yml) 中按名称排除，并且只要有任何测试被跳过，该通道就失败。在没有夹具的情况下直接运行 `xcodebuild` 的 test 操作，会把这 43 个测试报告为跳过，而不是通过。
+- **受控信任测试通道（controlled trust lane，64 个测试）**：所有在真实网页视图中加载页面的测试。它需要 [`run-preview-trust-tests.mjs`](../apps/ios/scripts/run-preview-trust-tests.mjs) 提供的回环 HTTPS 夹具。
 
 ```sh
 DSH_PREVIEW_LOCAL_OWNED_SIMULATOR=<一次性模拟器的-UDID> \
