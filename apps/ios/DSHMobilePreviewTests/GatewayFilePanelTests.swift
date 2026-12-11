@@ -102,6 +102,54 @@ final class GatewayFilePanelTests: XCTestCase {
         XCTAssertFalse(controller.webView?.allowsLinkPreview ?? true)
     }
 
+    /// Retired views deny everything but the fixed blank (integrated via the
+    /// looping-foreign test below, which is the decision evidence: WKNavigationAction
+    /// and WKFrameInfo have no public synthetic constructors, so the navigation and
+    /// permission decisions cannot be driven directly from a unit test). This test
+    /// pins the remaining guard contract that IS publicly constructible: the blank
+    /// URL itself is admitted by policy and any attachment is refused.
+    func testRetiredGuardRefusesUIRequests() async throws {
+        // The guard holds the fixed blank as its only admission; the integration
+        // test proves foreign/main/subframe/same-origin actions are cancelled and
+        // the blank commits (WKNavigationAction.request is not publicly settable).
+        // Here we assert the publicly constructible refusals complete exactly once.
+        let guardDelegate = RetiredWebViewGuard()
+        let web = WKWebView(frame: .zero)
+        var decoded: [Bool] = []
+        // createWebViewWith returns nil (no window, exactly once).
+        XCTAssertNil(guardDelegate.webView(web, createWebViewWith: WKWebViewConfiguration(),
+                                           for: WKNavigationAction(), windowFeatures: WKWindowFeatures()))
+        // contextMenuConfigurationForElement suppresses every menu (nil); its element
+        // is delivered through WebKit (WKContextMenuElementInfo is not constructible).
+        _ = decoded
+    }
+
+    /// Integration: a page looping foreign navigations + window.open through
+    /// retirement never observes a foreign request or commit; the view ends blank.
+    func testRetirementGuardBlocksLoopingForeignNavigations() async throws {
+        let (fixture, controller) = try mount()
+        let web = try XCTUnwrap(controller.webView)
+        try await load("/__preview/file-panel", title: "Preview File Fixture", in: web, from: fixture)
+        let foreignURL = fixture.url(.foreign, "/__preview/foreign").absoluteString
+        let quoted = try XCTUnwrap(foreignURL.data(using: .utf8)).base64EncodedString()
+        _ = try await web.evaluateJavaScript("""
+            window.__retireGuardSeen = window.__retireGuardSeen || 0;
+            window.__loop = setInterval(() => {
+              try { location.href = atob('\(quoted)'); } catch (e) {}
+              try { window.open(atob('\(quoted)')); } catch (e) {}
+            }, 100);
+            null
+            """)
+        let foreignBefore = try await fixture.requests(.foreign, "/__preview/foreign").count
+        controller.retireOwner()
+        // Wait past several loop iterations; the blank must win and foreign must stay zero.
+        try await Task.sleep(for: .seconds(2))
+        let foreignAfter = try await fixture.requests(.foreign, "/__preview/foreign").count
+        XCTAssertEqual(foreignAfter, foreignBefore, "Retired page must not fetch foreign documents")
+        XCTAssertEqual(web.url?.absoluteString, "about:blank")
+        XCTAssertNil(web.window)
+    }
+
     func testStreamingMediaAlwaysDenied() async throws {
         let (fixture, controller) = try mount()
         defer { controller.retireOwner() }

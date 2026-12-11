@@ -1,6 +1,72 @@
 import UIKit
 import WebKit
 
+/// Deny-all guard that stays on a retired view from the moment retirement begins until the
+/// view dies. WebKit treats scheduling `about:blank` as not-a-commit: the old document is
+/// still under WebKit's default policy until the blank commits. This guard admits only
+/// the fixed main-frame blank document and refuses every other navigation, response and
+/// UI request without presenting anything; pending work completes exactly once. It is
+/// tied to the view's lifetime (associated object on the view), not to the scene, so it
+/// outlives a scene controller that is never released on pre-27 WebKit.
+@MainActor
+final class RetiredWebViewGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
+    private static let blank = URL(string: "about:blank")!
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        let isBlank = action.targetFrame?.isMainFrame == true && action.request.url == Self.blank
+        decisionHandler(isBlank ? .allow : .cancel)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        decisionHandler(response.response.url == Self.blank ? .allow : .cancel)
+    }
+
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+        completionHandler(nil)
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+        completionHandler(false)
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
+        completionHandler(nil)
+    }
+
+    func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+                 initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
+                 decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+        decisionHandler(.deny)
+    }
+
+    func webView(_ webView: WKWebView, requestDeviceOrientationAndMotionPermissionFor origin: WKSecurityOrigin,
+                 initiatedByFrame frame: WKFrameInfo, decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+        decisionHandler(.deny)
+    }
+
+    @available(iOS 27.0, *)
+    func webView(_ webView: WKWebView, requestGeolocationPermissionFor origin: WKSecurityOrigin,
+                 initiatedByFrame frame: WKFrameInfo, decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+        decisionHandler(.deny)
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        // Retired views never create windows; no notice (the owner is gone).
+        return nil
+    }
+
+    func webView(_ webView: WKWebView, contextMenuConfigurationForElement elementInfo: WKContextMenuElementInfo,
+                 completionHandler: @escaping (UIContextMenuConfiguration?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
 @MainActor
 final class GatewayViewController: UIViewController, UITextFieldDelegate {
     private let store: GatewayEnrollmentStore
@@ -151,7 +217,18 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     private static let emptyDocument = URLRequest(url: URL(string: "about:blank")!)
 
     private func retireWebView() {
-        filePanel?.detach()
+        // Install the deny-all guard BEFORE detaching: each detach() only clears a
+        // delegate that is still itself, so neither removes the guard.
+        if let retiring = webView {
+            let guardDelegate = RetiredWebViewGuard()
+            objc_setAssociatedObject(retiring, "DSHRetiredWebViewGuard", guardDelegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+            retiring.navigationDelegate = guardDelegate
+            // GatewayFilePanel is the UI delegate; keep its single-pending completion
+            // exactly once via invalidate(), then hand the slot to the guard which
+            // refuses everything without presenting anything.
+            filePanel?.invalidate()
+            retiring.uiDelegate = guardDelegate
+        }
         filePanel = nil
         if webView != nil {
             onDocumentInvalidated?()
@@ -164,7 +241,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         // An empty document, not a stopped load. WebKit keeps a retired view alive in some cases
         // (iOS 26.5: after a page's location request is left unanswered), and a view that is
         // still retained would otherwise keep running its page's script and loading from the
-        // gateway. Both delegates are detached by now, so no policy of this app can refuse it.
+        // gateway. The guard denies everything but the fixed blank until the view dies.
         webView?.load(Self.emptyDocument)
         webView?.removeFromSuperview()
         webView = nil
