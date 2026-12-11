@@ -41,6 +41,114 @@ final class GatewayRecoveryTests: XCTestCase {
         XCTAssertEqual(afterRoots, roots, "Pairing retry must not reload the root")
     }
 
+    /// A reverse proxy answers 502 or 503 while the gateway starts. The first document then
+    /// fails at the HTTP layer: the user needs the fixed root GET, not a dead end or Forget.
+    @MainActor
+    func testHTTPFailureOnTheFirstLoadOffersOneRootGETAndNeverReplaysAPost() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        let rootsBefore = try await fixture.requests(.unavailable, "/").count
+        let postsBefore = try await fixture.requests(.unavailable, "/__preview/form-unavailable/result").count
+        let (_, controller) = try enrolledController(at: .unavailable)
+        defer { controller.retireOwner() }
+        let web = try XCTUnwrap(controller.webView)
+        func roots() async throws -> [String] { try await fixture.requests(.unavailable, "/").dropFirst(rootsBefore).map(\.method) }
+        try await awaitRequests(fixture, .unavailable, "/", rootsBefore + 1)
+        // A cold start waits for WebKit's first content process; the refusal arrives after it.
+        await settle(.seconds(2)) { false }
+        let loadFailure = "Could not load this gateway page."
+        let retry = try controller.button("gateway.retry")
+        XCTAssertEqual(controller.notice, loadFailure)
+        XCTAssertFalse(retry.isHidden, "An HTTP failure must offer the fixed root GET")
+        let cold = try await roots()
+        XCTAssertEqual(cold, ["GET"], "One document request before the user acts")
+
+        // The gateway comes up: one tap sequence is one root GET, and the page loads.
+        try await fixture.setRootStatus(200)
+        retry.sendActions(for: .touchUpInside)
+        retry.sendActions(for: .touchUpInside)
+        try await waitForPreview { web.title == "Enrolled" && web.isLoading == false }
+        XCTAssertNil(controller.notice)
+        XCTAssertTrue(retry.isHidden)
+        let recovered = try await roots()
+        XCTAssertEqual(recovered, ["GET", "GET"])
+
+        // A failed form submission retries with the root GET, never with a replay of the POST.
+        web.load(URLRequest(url: fixture.url(.unavailable, "/__preview/form-unavailable")))
+        try await waitForPreview { web.title == "Fixture Form" && web.isLoading == false }
+        _ = try await web.evaluateJavaScript("document.querySelector('button').click(); null")
+        try await waitForPreview { controller.notice == loadFailure }
+        XCTAssertFalse(retry.isHidden)
+        retry.sendActions(for: .touchUpInside)
+        try await waitForPreview { web.title == "Enrolled" && web.isLoading == false }
+        let posts = try await fixture.requests(.unavailable, "/__preview/form-unavailable/result").dropFirst(postsBefore).map(\.method)
+        XCTAssertEqual(posts, ["POST"], "Try Again is one root GET, never a replay of the failed POST")
+        let retried = try await roots()
+        XCTAssertEqual(retried, ["GET", "GET", "GET"])
+        XCTAssertNil(controller.notice)
+        XCTAssertTrue(retry.isHidden)
+    }
+
+    /// A gateway that asks for HTTP authentication answers the first load with 401. Without a
+    /// challenge handler nothing can satisfy it, so the page stays blank: the user must still get
+    /// the notice and the fixed root GET, not a blank area with only Forget.
+    @MainActor
+    func testAuthChallengeOnTheFirstLoadOffersTheRootGET() async throws {
+        let control = try LoopbackHTTPSFixture.load()
+        try await control.setRootStatus(401)
+        addTeardownBlock { @MainActor in try await LoopbackHTTPSFixture.load().setRootStatus(503) }
+        let rootsBefore = try await control.requests(.unavailable, "/").count
+        let (fixture, controller) = try enrolledController(at: .unavailable)
+        defer { controller.retireOwner() }
+        let web = try XCTUnwrap(controller.webView)
+        func roots() async throws -> [String] { try await fixture.requests(.unavailable, "/").dropFirst(rootsBefore).map(\.method) }
+        try await awaitRequests(fixture, .unavailable, "/", rootsBefore + 1)
+        await settle(.seconds(2)) { false }
+        let retry = try controller.button("gateway.retry")
+        print("Challenged first load on \(ProcessInfo.processInfo.operatingSystemVersionString): " +
+              "notice \(controller.notice ?? "nil"), Try Again hidden \(retry.isHidden), " +
+              "title \(web.title ?? "nil"), address \(web.url?.absoluteString ?? "nil")")
+        XCTAssertEqual(controller.notice, "Could not load this gateway page.")
+        XCTAssertFalse(retry.isHidden, "An HTTP authentication request must offer the fixed root GET")
+        // WebKit can send the challenged request more than once before the refusal completes.
+        let cold = try await roots()
+        print("Challenged first load: \(cold.count) root request(s) before the user acts")
+
+        try await fixture.setRootStatus(200)
+        retry.sendActions(for: .touchUpInside)
+        retry.sendActions(for: .touchUpInside)
+        try await waitForPreview { web.title == "Enrolled" && web.isLoading == false }
+        XCTAssertNil(controller.notice)
+        XCTAssertTrue(retry.isHidden)
+        let afterRetry = try await roots()
+        XCTAssertEqual(afterRetry, cold + ["GET"], "One tap sequence is one more root GET")
+
+        // A transport WebKit retries internally ends with its own failure notice, not a stuck cancelled one.
+        let networkFailure = "Could not reach the gateway. Check your connection and try again."
+        web.load(URLRequest(url: fixture.url(.unavailable, "/__preview/disconnect")))
+        try await waitForPreview { controller.notice == networkFailure }
+        await settle(.seconds(2)) { false }
+        XCTAssertEqual(controller.notice, networkFailure)
+        XCTAssertFalse(retry.isHidden)
+    }
+
+    /// WebKit reports the navigation this app refused once that navigation has stopped. The
+    /// report must not overwrite the refusal with a failure and a Retry.
+    @MainActor
+    func testRefusedRedirectLeavesTheRefusalAsTheFinalNotice() async throws {
+        let (fixture, controller) = try enrolledController()
+        defer { controller.retireOwner() }
+        let web = try XCTUnwrap(controller.webView)
+        try await waitForPreview { web.title == "Enrolled" && web.isLoading == false }
+        web.load(URLRequest(url: fixture.url(.enrolled, "/__preview/redirect-foreign")))
+        let refusal = "This page could not be opened in the preview."
+        try await waitForPreview { controller.notice == refusal }
+        // The terminal callback for the refused navigation arrives after the policy decision.
+        await settle(.seconds(2)) { false }
+        XCTAssertEqual(controller.notice, refusal)
+        XCTAssertTrue(try controller.button("gateway.retry").isHidden, "A refused link offers no retry")
+        XCTAssertEqual(web.title, "Enrolled")
+    }
+
     @MainActor
     func testWarmResumeDoesNotLoad() async throws {
         let (fixture, controller) = try enrolledController()
@@ -184,12 +292,32 @@ final class GatewayRecoveryTests: XCTestCase {
         }
     }
 
+    /// Bounded wait until the fixture has recorded `count` requests; assert the count afterwards.
     @MainActor
-    private func enrolledController() throws -> (LoopbackHTTPSFixture, GatewayViewController) {
+    private func awaitRequests(_ fixture: LoopbackHTTPSFixture, _ server: LoopbackHTTPSFixture.Server,
+                               _ path: String, _ count: Int) async throws {
+        let deadline = ContinuousClock.now + .seconds(8)
+        while true {
+            let recorded = try await fixture.requests(server, path).count
+            if recorded >= count { return }
+            guard ContinuousClock.now < deadline else { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    /// Bounded wait that reports nothing; assert the state afterwards so a miss names the real expectation.
+    @MainActor
+    private func settle(_ seconds: Duration = .seconds(1), until ready: @escaping @MainActor () -> Bool) async {
+        let deadline = ContinuousClock.now + seconds
+        while !ready(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(20)) }
+    }
+
+    @MainActor
+    private func enrolledController(at server: LoopbackHTTPSFixture.Server = .enrolled) throws -> (LoopbackHTTPSFixture, GatewayViewController) {
         let fixture = try LoopbackHTTPSFixture.load()
         let state = try PreviewStateFixture(self)
         let store = GatewayEnrollmentStore(fileURL: state.file)
-        let enrollment = try store.enroll(state.origin(fixture))
+        let enrollment = try store.enroll(state.origin(fixture, server))
         state.cleanUp(enrollment.storeID, in: self)
         let controller = GatewayViewController(store: store)
         controller.loadViewIfNeeded()

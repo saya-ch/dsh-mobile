@@ -158,10 +158,14 @@ const documents = new Set([
   '/__preview/binary', '/__preview/window-target', '/__preview/download-target', '/__preview/form',
   '/__preview/form-result', '/__preview/set-cookie', '/__preview/cookie-echo', '/__preview/disconnect', '/mobile-access/pair',
   '/__preview/file-panel-held', '/__preview/retirement-probe', '/__preview/retirement-navigation',
+  '/__preview/basic-auth', '/__preview/form-unavailable', '/__preview/form-unavailable/result',
 ]);
 const counters = [];
 const origins = {};
 let pairingStatus = 404;
+// The `unavailable` role's root: 503, as a reverse proxy answers while the gateway starts,
+// until a test switches it to 200, or to 401 with an HTTP Basic challenge.
+let unavailableRoot = 503;
 const cookie = 'dsh_preview_fixture=' + randomUUID();
 const heldFilePanelResponses = new Set();
 
@@ -178,16 +182,33 @@ function handle(role, req, res) {
   const redirect = target => send(302, 'text/plain', '', { Location: target });
   if (documents.has(path)) counters.push({ role, path, method, destination: req.headers['sec-fetch-dest'] ?? null });
 
+  const enrolledDocument = () => html('Enrolled', `<iframe src="${origins.foreign}/__preview/frame"></iframe>` +
+    '<iframe name="driver" src="/__preview/frame-driver"></iframe>' +
+    '<a id="download" download="fixture.html" href="/__preview/download-target">Download</a>');
+  const basicChallenge = () => html('Unauthorized', '', 401, { 'WWW-Authenticate': 'Basic realm="DSH Preview Fixture"' });
   if ((role === 'enrolled' || role === 'foreign') && method === 'GET' && path === '/__preview/cookie-echo') {
     const authenticated = (req.headers.cookie ?? '').split(/;\s*/).includes(cookie);
     return html(authenticated ? 'Authenticated' : 'Unauthenticated', '', authenticated ? 200 : 401);
   }
-  if (role === 'enrolled') {
+  if (role === 'unavailable') {
+    if (method === 'POST' && /^\/__preview\/control\/root\/(?:200|401|503)$/.test(path)) {
+      unavailableRoot = Number(path.slice(-3));
+      return send(204, 'text/plain', '');
+    }
+  }
+  // Stateless on every role: failures a gateway can answer at the HTTP layer.
+  if (method === 'GET' && path === '/__preview/basic-auth') return basicChallenge();
+  if (method === 'GET' && path === '/__preview/form-unavailable') {
+    return html('Fixture Form', '<form method="post" action="/__preview/form-unavailable/result"><button>Continue</button></form>');
+  }
+  if (method === 'POST' && path === '/__preview/form-unavailable/result') return html('Unavailable', '', 503, { 'Retry-After': '1' });
+  // `unavailable` serves the enrolled documents behind a reverse proxy that fails its root.
+  if (role === 'enrolled' || role === 'unavailable') {
     switch (`${method} ${path}`) {
       case 'GET /':
-        return html('Enrolled', `<iframe src="${origins.foreign}/__preview/frame"></iframe>` +
-          '<iframe name="driver" src="/__preview/frame-driver"></iframe>' +
-          '<a id="download" download="fixture.html" href="/__preview/download-target">Download</a>');
+        if (role === 'unavailable' && unavailableRoot === 401) return basicChallenge();
+        if (role === 'unavailable' && unavailableRoot !== 200) return html('Unavailable', '', unavailableRoot, { 'Retry-After': '1' });
+        return enrolledDocument();
       case 'GET /__preview/frame-driver':
         return html('Frame Driver', `<a id="go" target="_top" href="${origins.foreign}/__preview/top-target">Go</a>`);
       case 'GET /__preview/redirect-local': return redirect('/__preview/local');
@@ -305,10 +326,12 @@ try {
   const identities = issueCertificates();
   for (const [role, certName] of [
     ['enrolled', 'valid'], ['foreign', 'valid'], ['untrusted', 'untrusted'], ['mismatch', 'mismatch'], ['expired', 'expired'], ['cleartext', null],
+    ['unavailable', 'valid'],
   ]) await serve(role, identities, certName);
   assert.equal(await probe(origins.enrolled, identities.cert('trusted')), 200);
   assert.equal(await probe(origins.foreign, identities.cert('trusted')), 200);
   assert.equal(await probe(origins.untrusted, identities.cert('untrusted-root')), 200);
+  assert.equal(await probe(origins.unavailable, identities.cert('trusted')), 200);
   for (const [role, code] of [
     ['untrusted', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE'], ['mismatch', 'ERR_TLS_CERT_ALTNAME_INVALID'], ['expired', 'CERT_HAS_EXPIRED'],
   ]) {

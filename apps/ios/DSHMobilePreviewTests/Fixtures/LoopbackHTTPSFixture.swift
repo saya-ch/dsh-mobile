@@ -3,7 +3,8 @@ import XCTest
 
 struct LoopbackHTTPSFixture {
     enum Server: String, CaseIterable {
-        case enrolled, foreign, untrusted, mismatch, expired, cleartext
+        /// `unavailable`: the enrolled documents, behind a reverse proxy that answers its root with 503.
+        case enrolled, foreign, untrusted, mismatch, expired, cleartext, unavailable
     }
 
     struct Request: Decodable, Equatable {
@@ -56,8 +57,14 @@ struct LoopbackHTTPSFixture {
         _ = try await control("/__preview/control/pairing/\(open ? 200 : 404)", method: "POST", status: 204)
     }
 
-    private func control(_ path: String, method: String, status: Int) async throws -> Data {
-        var request = URLRequest(url: url(.enrolled, path), timeoutInterval: 5)
+    /// What the `unavailable` role's root answers: 503 (its default, which every test restores),
+    /// 200, or 401 with an HTTP Basic challenge.
+    func setRootStatus(_ status: Int) async throws {
+        _ = try await control("/__preview/control/root/\(status)", method: "POST", status: 204, on: .unavailable)
+    }
+
+    private func control(_ path: String, method: String, status: Int, on server: Server = .enrolled) async throws -> Data {
+        var request = URLRequest(url: url(server, path), timeoutInterval: 5)
         request.httpMethod = method
         let (data, response) = try await URLSession.shared.data(for: request)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, status)

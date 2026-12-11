@@ -193,7 +193,7 @@ final class GatewayWebNavigationTests: XCTestCase {
         }
         web.load(fixture.url(.enrolled, echoPath))
         await fulfillment(of: [empty], timeout: 8)
-        XCTAssertEqual(web.events.last, .failed(.http(status: 401), retry: nil))
+        XCTAssertEqual(web.events.last, .failed(.http(status: 401), retry: .root))
         try await visit(fixture.url(.enrolled, "/__preview/set-cookie"), expecting: "/__preview/set-cookie", in: web)
         try await visit(fixture.url(.enrolled, "/__preview/cookie-echo"), expecting: "/__preview/cookie-echo", in: web)
         let echo = try await web.view.evaluateJavaScript("document.title") as? String
@@ -204,6 +204,39 @@ final class GatewayWebNavigationTests: XCTestCase {
         await fulfillment(of: [posted], timeout: 8)
         let posts = try await fixture.requests(.enrolled, "/__preview/form-result")
         XCTAssertEqual(posts.map(\.method), ["POST"])
+    }
+
+    /// An HTTP authentication challenge reaches this delegate as what is on the wire: a 401 main-frame
+    /// response. Without a challenge handler nothing can satisfy it, so the app refuses it like any
+    /// other HTTP failure, with the fixed root GET. WebKit's terminal report of that refusal, the
+    /// policy-change error, is not a new outcome and adds no event.
+    @MainActor
+    func testAuthChallengeIsRefusedAsAnHTTPFailureWithRootRetry() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        try await canary(fixture)
+        let web = try Browser(fixture, filter: .product)
+        let failed = web.observe("WebKit reports the load this app refused") { $0.stage == .failure }
+        web.load(fixture.url(.enrolled, "/__preview/basic-auth"))
+        await fulfillment(of: [failed], timeout: 8)
+        let error = try XCTUnwrap(web.failure)
+        print("HTTP Basic challenge on \(ProcessInfo.processInfo.operatingSystemVersionString): " +
+              "\(error.domain) \(error.code) \(error.localizedDescription); events \(web.events)")
+        await settle { false } // Any later callback about the refused load would have arrived.
+        XCTAssertEqual(error.domain, "WebKitErrorDomain")
+        XCTAssertEqual(error.code, 102, "The load ends by this app's refusal, not by a WebKit cancellation")
+        XCTAssertEqual(web.events, [.acceptedMainDocumentNavigation, .failed(.http(status: 401), retry: .root)])
+        XCTAssertFalse(web.trace.contains { $0.stage == .commit }, "A refused challenge must not commit a document")
+
+        // Silence stays for the loads this app ends itself: each refusal calls endLoad() before
+        // WebKit reports the cancelled navigation, so nothing further may be reported for them.
+        for (path, refusal) in [("/__preview/attachment", GatewayNavigationRefusal.download),
+                                ("/__preview/redirect-foreign", .outsideOrigin)] {
+            let count = web.events.count
+            web.load(fixture.url(.enrolled, path))
+            await settle { web.events.count > count }
+            await settle { false } // Leave room for a late callback about the cancelled load.
+            XCTAssertEqual(Array(web.events.dropFirst(count)), [.acceptedMainDocumentNavigation, .failed(.refused(refusal), retry: nil)])
+        }
     }
 
     @MainActor
@@ -337,6 +370,13 @@ final class GatewayWebNavigationTests: XCTestCase {
         let finished = browser.observe("Finish the known document at \(path)") { $0.stage == .finish && $0.path == path }
         browser.load(url)
         await fulfillment(of: [finished], timeout: 8)
+    }
+
+    /// Bounded wait that reports nothing; assert the state afterwards so a miss names the real expectation.
+    @MainActor
+    private func settle(_ seconds: Duration = .seconds(1), until ready: @escaping @MainActor () -> Bool) async {
+        let deadline = ContinuousClock.now + seconds
+        while !ready(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(20)) }
     }
 
     @MainActor
