@@ -3,6 +3,27 @@ import XCTest
 @testable import DSHMobilePreview
 
 final class PreviewConfigurationTests: XCTestCase {
+    func testTestHostStateLocationResolver() throws {
+        // Without the variable: exactly today's production path.
+        XCTAssertEqual(PreviewStateLocation.fileURL(stateDir: nil),
+                       URL.applicationSupportDirectory.appending(path: "GatewayPreview/enrollment.json"))
+        XCTAssertEqual(PreviewStateLocation.fileURL(stateDir: ""),
+                       URL.applicationSupportDirectory.appending(path: "GatewayPreview/enrollment.json"))
+        // With it: Library/Application Support/<last component>/enrollment.json
+        XCTAssertEqual(PreviewStateLocation.fileURL(stateDir: "TestHost"),
+                       URL.applicationSupportDirectory.appending(path: "TestHost/enrollment.json"))
+        XCTAssertEqual(PreviewStateLocation.fileURL(stateDir: "a/b/TestHost"),
+                       URL.applicationSupportDirectory.appending(path: "TestHost/enrollment.json"))
+        // The scheme carries DSH_PREVIEW_STATE_DIR as a Test action
+        // environment variable (verified by the generated .xctestrun in the
+        // hosted run); the resolver honors it when set.
+        let env = ProcessInfo.processInfo.environment["DSH_PREVIEW_STATE_DIR"]
+        if let env, !env.isEmpty {
+            let host = PreviewStateLocation.testHostFileURL
+            XCTAssertNotEqual(host.path(), PreviewStateLocation.fileURL(stateDir: nil).path())
+        }
+    }
+
     @MainActor
     func testSingleIPhoneSceneWithoutTransportExceptionsOrExternalSchemes() throws {
         let info = try XCTUnwrap(Bundle.main.infoDictionary)
