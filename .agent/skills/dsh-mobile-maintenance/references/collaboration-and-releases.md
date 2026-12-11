@@ -51,6 +51,27 @@ Read current values from `package.json`, `package-lock.json`, the Android build 
 
 The Windows release workflow is tag-triggered, derives the version from the tag and refuses to replace an existing release. A retry therefore needs a corrected version and a new tag rather than a re-run under the same name: check whether the earlier attempt published anything before creating another. Public availability is owned by the tag, release and its assets — a merged workflow, a bumped version or a green build publishes nothing, and a track with no release must not be described as a supported download.
 
+## A pull request's green CI does not cover the merged tree
+
+A PR's checks run on its own head, not on the result of merging it. That gap is invisible while the branch sits on
+the current base, and real once it is behind: one Android PR was sixteen commits behind, its thirty checks were
+green, and the only conflict was the changelog insertion point. Green checks at that head said nothing about the
+merged tree, and the branch could not be merged as-is.
+
+Before integrating a branch that has fallen behind:
+
+- merge the tested head into the current base in a throwaway worktree and resolve the real conflicts there; a
+  changelog-only conflict is the common shape, and it still decides where the entry lands;
+- run that track's checks on the merge result, not on the head — the Android JVM suite, the plugin suite, or the
+  Windows build, whichever owns the changed files;
+- when the resolution has to create a section that the base no longer has (`## Unreleased` disappears at every
+  release), confirm the surrounding version sections survived the edit: replacing a conflict region wholesale can
+  take the released section with it.
+
+Also re-check a claim the head's tests assert. The same PR's wiring test was a source-text whitelist that a
+different spelling of the same defect walked straight through, so its green suite was not evidence for the property
+its comment claimed.
+
 ## A dependency PR's green CI does not prove the tree can install
 
 `#516` raised `@deepseek-ai/dsh-api-gateway` to `0.2.3-alpha.3`, which declares
