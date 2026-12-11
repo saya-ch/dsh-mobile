@@ -256,6 +256,64 @@ final class GatewayFilePanelTests: XCTestCase {
         XCTAssertNil(controller.presentedViewController)
     }
 
+    func testProductionFileChooserCancelsOnProvisionalNavigation() async throws {
+        let (fixture, controller) = try mount()
+        defer { controller.retireOwner() }
+        let web = try XCTUnwrap(controller.webView)
+        try await load("/__preview/file-panel", title: "Preview File Fixture", in: web, from: fixture)
+        _ = try await web.evaluateJavaScript("""
+            window.chooserCancels = 0;
+            const input = document.getElementById('files');
+            input.oncancel = () => window.chooserCancels++;
+            input.click(); null
+            """)
+        try await waitForPreview { controller.presentedViewController is UIAlertController }
+        let chooser = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+        let cameraExists = UIImagePickerController.isSourceTypeAvailable(.camera) && AVCaptureDevice.default(for: .video) != nil
+        var actions = [String(localized: "Choose Files"), String(localized: "Cancel")]
+        if cameraExists { actions.append(String(localized: "Take Photo")) }
+        XCTAssertEqual(Set(chooser.actions.compactMap(\.title)), Set(actions))
+        XCTAssertEqual(chooser.actions.filter { $0.style == .cancel }.map(\.title), [String(localized: "Cancel")])
+        // Don't activate camera or request permission. Only the presented choice is under observation.
+        try await waitForPreview { !chooser.isBeingPresented && chooser.transitionCoordinator == nil }
+        try await rejectPairingNavigation(in: web, controller: controller, fixture: fixture)
+        let result = try await web.callAsyncJavaScript("""
+            for (let i = 0; i < 125 && !window.chooserCancels; i++) await new Promise(resolve => setTimeout(resolve, 20));
+            return [window.chooserCancels, document.getElementById('files').files.length];
+            """, arguments: [:], in: nil, contentWorld: .page) as? [Int]
+        XCTAssertEqual(result, [1, 0], "WebKit receives one cancel and no files in the retained document")
+    }
+
+    func testProductionConfirmationLabelsOriginAndResolvesFalseOnOwnerRetirement() async throws {
+        let (fixture, controller) = try mount()
+        defer { controller.retireOwner() }
+        let web = try XCTUnwrap(controller.webView)
+        try await load("/__preview/file-panel", title: "Preview File Fixture", in: web, from: fixture)
+        _ = try await web.evaluateJavaScript("""
+            window.confirmAnswer = null;
+            setTimeout(() => { window.confirmAnswer = window.confirm('Fixture production confirmation'); }, 0);
+            null
+            """)
+        try await waitForPreview { controller.presentedViewController is UIAlertController }
+        let alert = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+        XCTAssertEqual(alert.title, fixture.url().absoluteString)
+        XCTAssertEqual(alert.message, "Fixture production confirmation")
+        XCTAssertEqual(alert.actions.filter { $0.style == .cancel }.map(\.title), [String(localized: "Cancel")])
+        XCTAssertEqual(alert.actions.filter { $0.style == .default }.map(\.title), [String(localized: "Continue")])
+        try await waitForPreview { !alert.isBeingPresented && alert.transitionCoordinator == nil }
+        // WebKit can queue navigation behind an outstanding JS confirm. Retire the real
+        // scene owner directly and retain only the test's view reference to read its answer.
+        controller.retireOwner()
+        try await waitForPreview { controller.presentedViewController == nil }
+        XCTAssertNil(controller.webView)
+        XCTAssertNil(web.window)
+        let result = try await web.callAsyncJavaScript("""
+            for (let i = 0; i < 125 && window.confirmAnswer === null; i++) await new Promise(resolve => setTimeout(resolve, 20));
+            return window.confirmAnswer;
+            """, arguments: [:], in: nil, contentWorld: .page) as? Bool
+        XCTAssertEqual(result, false)
+    }
+
     func testDocumentCommitCancelsPanelOpenedByTheOldPageDuringProvisionalLoad() async throws {
         let files = RecordingFiles()
         let (fixture, controller) = try mount { origin, _ in
@@ -382,6 +440,15 @@ final class GatewayFilePanelTests: XCTestCase {
         try await waitForPreview { web.window != nil && web.title == "Enrolled" && !web.isLoading }
         web.load(URLRequest(url: fixture.url(.enrolled, path)))
         try await waitForPreview { web.title == title && !web.isLoading }
+    }
+
+    private func rejectPairingNavigation(in web: WKWebView, controller: GatewayViewController,
+                                         fixture: LoopbackHTTPSFixture) async throws {
+        try await fixture.setPairingOpen(false)
+        web.load(URLRequest(url: fixture.url(.enrolled, "/mobile-access/pair")))
+        try await waitForPreview { controller.presentedViewController == nil && controller.notice != nil && !web.isLoading }
+        XCTAssertEqual(web.title, "Preview File Fixture", "The refused provisional response must not replace the document")
+        XCTAssertTrue(controller.webView === web)
     }
 }
 

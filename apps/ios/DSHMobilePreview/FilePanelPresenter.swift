@@ -105,6 +105,7 @@ final class FilePanelPresenter: NSObject, FilePanelPresenting, UIDocumentPickerD
         let id = UUID()
         let multiple: Bool
         let complete: ([URL]?) -> Void
+        var finishingFilePicker = false
     }
 
     init(owner: UIViewController, storage: FilePanelStorage, camera: StillPhotoAuthorization? = nil) {
@@ -136,7 +137,7 @@ final class FilePanelPresenter: NSObject, FilePanelPresenting, UIDocumentPickerD
 
     func cancel() {
         guard let id = flow?.id else { return }
-        dismissModal(animated: false)
+        if modal?.isBeingDismissed != true { dismissModal(animated: false) }
         finish(id, files: nil)
     }
 
@@ -197,14 +198,32 @@ final class FilePanelPresenter: NSObject, FilePanelPresenting, UIDocumentPickerD
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        guard modal === controller, let flow else { return }
-        guard flow.multiple || urls.count == 1 else { finish(flow.id, files: nil); return }
-        finish(flow.id, files: storage.copyFiles(urls))
+        finishDocumentPicker(controller, selected: urls)
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-        guard modal === controller, let flow else { return }
-        finish(flow.id, files: nil)
+        finishDocumentPicker(controller, selected: nil)
+    }
+
+    private func finishDocumentPicker(_ picker: UIDocumentPickerViewController, selected: [URL]?) {
+        guard modal === picker, let current = flow, !current.finishingFilePicker else { return }
+        flow?.finishingFilePicker = true
+        // Copy while the provider URLs are usable, then wait for UIKit to remove the sheet.
+        // WebKit can ask for another modal immediately from the input's change/cancel handler.
+        let files = selected.flatMap { current.multiple || $0.count == 1 ? storage.copyFiles($0) : nil }
+        let id = current.id
+        let reply: () -> Void = { [weak self] in self?.finish(id, files: files) }
+        if picker.isBeingDismissed, let transition = picker.transitionCoordinator,
+           transition.animate(alongsideTransition: nil, completion: { [weak self] context in
+               let cancelled = context.isCancelled
+               Task { @MainActor [weak self] in
+                   // Let UIKit clear presentedViewController after the transition callback.
+                   guard let self, self.flow?.id == id else { return }
+                   if cancelled { self.dismissModal(animated: true, completion: reply) }
+                   else { reply() }
+               }
+           }) { return }
+        dismissModal(animated: true, completion: reply)
     }
 
     func imagePickerController(_ picker: UIImagePickerController,
@@ -221,6 +240,7 @@ final class FilePanelPresenter: NSObject, FilePanelPresenting, UIDocumentPickerD
 
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
         guard modal === presentationController.presentedViewController, let flow else { return }
+        if flow.finishingFilePicker { return }
         finish(flow.id, files: nil)
     }
 }
