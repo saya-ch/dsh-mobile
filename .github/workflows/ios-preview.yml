@@ -2,8 +2,13 @@ name: iOS source preview CI
 
 on:
   pull_request:
+    # Scoped: only apps/ios/** or this workflow feeds the iOS lanes. The
+    # repository's other workflows run everywhere; this one is scoped for
+    # runner cost — nothing else feeds the iOS lanes.
+    paths: [apps/ios/**, .github/workflows/ios-preview.yml]
   push:
     branches: [main]
+    paths: [apps/ios/**, .github/workflows/ios-preview.yml]
 
 permissions:
   contents: read
@@ -30,8 +35,8 @@ env:
   # Pinned to what the preview was measured with: an iPhone Simulator on iOS 27.2.
   SIM_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-27-2
   SIM_DEVICE_TYPE: com.apple.CoreSimulator.SimDeviceType.iPhone-17
-  # The 52 hosted tests minus the 34 trust-dependent tests the pure lane excludes.
-  PURE_EXPECTED_PASSED: '18'
+  # The 62 hosted tests minus the 43 trust-dependent tests the pure lane excludes.
+  PURE_EXPECTED_PASSED: '19'
 
 jobs:
   unsigned-pure-lane:
@@ -77,7 +82,7 @@ jobs:
         env:
           SIM_UDID: ${{ steps.simulator.outputs.udid }}
         run: xcrun simctl bootstatus "$SIM_UDID" -b
-      - name: Run the unsigned pure lane (34 trust-dependent tests excluded)
+      - name: Run the unsigned pure lane (43 trust-dependent tests excluded)
         env:
           SIM_UDID: ${{ steps.simulator.outputs.udid }}
         run: |
@@ -112,6 +117,12 @@ jobs:
             -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testDocumentCommitCancelsPanelOpenedByTheOldPageDuringProvisionalLoad
             -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testOwnerRetirementEndsThePagesScript
             -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testGeolocationReportsPermissionDeniedAndGatewayRemainsUsable
+            -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testProductionNewWindowShowsRefusalNotice
+            -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testProductViewDisablesLinkPreviewAndLinkContextMenu
+            -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testRetirementGuardBlocksLoopingForeignNavigations
+            -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testShellAlertsAreCoveredWhileInactive
+            -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testConsecutiveShellInteractionsDoNotAutoAnswer
+            -skip-testing:DSHMobilePreviewTests/GatewayRecoveryTests/testAcceptedNavigationClearsInformationalStorageNotice
           )
           xcodebuild -project apps/ios/DSHMobilePreview.xcodeproj -scheme DSHMobilePreview \
             -destination "platform=iOS Simulator,id=$SIM_UDID" \
@@ -148,6 +159,8 @@ jobs:
           if counts["passedTests"] != expected or counts["totalTestCount"] != expected:
               problems.append("expected %s passed tests, got %s of %s executed" % (
                   expected, counts["passedTests"], counts["totalTestCount"]))
+          if counts["device"] and not counts["device"].startswith("iOS Simulator 27.2"):
+              problems.append("expected iOS 27.2 simulator, got %s" % counts["device"])
           for problem in problems:
               print("::error::" + problem)
           sys.exit(1 if problems else 0)
