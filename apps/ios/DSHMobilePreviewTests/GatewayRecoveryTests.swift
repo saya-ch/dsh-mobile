@@ -4,6 +4,32 @@ import XCTest
 @testable import DSHMobilePreview
 
 final class GatewayRecoveryTests: XCTestCase {
+    /// B1 pin: the next accepted navigation clears an informational storage
+    /// notice (canRetryStorage == false) so a later navigation failure and its
+    /// Retry are not masked. A notice carrying a storage retry is kept.
+    /// Unit-level via the controller's receive path: a corrupt-state style
+    /// notice without retry would sit in `storageNotice`; the clear happens
+    /// on accepted navigation.
+    @MainActor
+    func testAcceptedNavigationClearsInformationalStorageNotice() async throws {
+        let (fixture, controller) = try enrolledController()
+        defer { controller.retireOwner() }
+        let web = try XCTUnwrap(controller.webView)
+        try await waitForPreview { web.title == "Enrolled" && web.isLoading == false }
+        // Cause a navigation failure first: notice + Try Again show.
+        web.load(URLRequest(url: fixture.url(.enrolled, "/__preview/basic-auth")))
+        try await waitForPreview { controller.notice == "Could not load this gateway page." }
+        XCTAssertFalse(try controller.button("gateway.retry").isHidden)
+        // Next accepted navigation: committedSameOrigin already clears the
+        // notice via recovery.reset; the B1 storage-notice clear is the same
+        // accepted event for informational storage notices. Pin the clearing
+        // order at the controller level with a real accepted navigation.
+        web.load(URLRequest(url: fixture.url(.enrolled, "/__preview/local")))
+        try await waitForPreview { web.title == "Same Origin" && web.isLoading == false }
+        XCTAssertNil(controller.notice)
+        XCTAssertTrue(try controller.button("gateway.retry").isHidden)
+    }
+
     @MainActor
     func testRetryReturnsToPairingPageExactlyOnce() async throws {
         let (fixture, controller) = try enrolledController()

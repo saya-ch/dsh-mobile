@@ -272,6 +272,13 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
             // a new panel in that interval, the actual replacement also fences that result.
             filePanel?.invalidate()
         }
+        // B1: an old informational storage notice must not mask a later navigation
+        // failure (and its Retry). Clear it on the next accepted navigation so the
+        // navigation notice and its Retry show. Keep a notice carrying a storage
+        // retry (canRetryStorage) until that Retry succeeds.
+        if event == .acceptedMainDocumentNavigation, !canRetryStorage, storageNotice != nil {
+            storageNotice = nil
+        }
         recovery?.receive(event)
         renderNotice()
     }
