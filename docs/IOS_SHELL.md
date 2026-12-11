@@ -21,7 +21,7 @@
 
 ### 在 iOS 模拟器中运行（无需签名）
 
-打开项目，选择 `DSHMobilePreview` scheme 和一个 iPhone 模拟器作为运行目标，然后运行。仓库不包含团队、证书或描述文件，模拟器构建也不需要：Xcode 会对其进行 ad hoc 签名。已用下面的命令行构建在 Xcode 27.2 上验证。
+打开项目，选择 `DSHMobilePreview` scheme 和一个 iPhone 模拟器作为运行目标，然后运行。仓库不包含团队、证书或描述文件，模拟器构建也不需要：Xcode 会对其进行 ad hoc 签名。已提交的每项检查都在 Xcode 27.2 上以未签名 `test` 或 `build-for-testing` 运行；下面的普通 `xcodebuild … build` 只手动运行过一次，使用 ad hoc “Sign to Run Locally” 签名，不是已提交的检查。
 
 ```sh
 xcodebuild -project apps/ios/DSHMobilePreview.xcodeproj -scheme DSHMobilePreview \
@@ -43,7 +43,7 @@ xcodebuild -project apps/ios/DSHMobilePreview.xcodeproj -scheme DSHMobilePreview
 
 ### 让签名改动只留在本地
 
-选择团队或修改 Bundle Identifier 会把两者写入 `apps/ios/DSHMobilePreview.xcodeproj/project.pbxproj`，这是一个受版本控制的文件。不要提交这个改动。更新源码或参与贡献之前先还原该文件（`git restore apps/ios/DSHMobilePreview.xcodeproj/project.pbxproj`），之后再重新选择团队。`xcodebuild` 也接受在命令行中以构建设置的形式传入 `DEVELOPMENT_TEAM` 和 `PRODUCT_BUNDLE_IDENTIFIER`，这样不会改动项目文件；这条路径尚未在设备上验证。`apps/ios/.gitignore` 列出了 `Local.xcconfig`，但项目中没有任何地方读取该文件。
+选择团队或修改 Bundle Identifier 会把两者写入 `apps/ios/DSHMobilePreview.xcodeproj/project.pbxproj`，这是一个受版本控制的文件。不要提交这个改动。更新源码或参与贡献之前，先查看该文件的 diff 并只还原其中的签名改动（不要还原整个受控文件，那也会丢弃无关的本地修改），或在单独的本地检出中工作；之后再重新选择团队。`xcodebuild` 也接受在命令行中以构建设置的形式传入 `DEVELOPMENT_TEAM` 和 `PRODUCT_BUNDLE_IDENTIFIER`，这样不会改动项目文件；这条路径尚未在设备上验证。`apps/ios/.gitignore` 列出了 `Local.xcconfig`，但项目中没有任何地方读取该文件。
 
 ## 签名、信任与配对
 
@@ -78,9 +78,9 @@ xcodebuild -project apps/ios/DSHMobilePreview.xcodeproj -scheme DSHMobilePreview
 | 无法连接网关或连接中断 | “无法连接到网关。请检查连接后重试。” | 检查网络和电脑，然后点按**重试** |
 | 页面的内容进程被终止 | “网关页面已停止运行。请尝试重新加载。” | 点按**重试**（加载网关根路径一次；页面上的原有内容已丢失） |
 | 电脑上的配对窗口已关闭 | “请在电脑上打开配对，然后重试。” | 在电脑上打开配对，然后点按**重试** |
-| 网关返回其他 HTTP 错误，如 403 或 500 | “无法加载此网关页面。” | 不提供**重试**。请重新启动 App，以再次加载网关根路径。 |
+| 网关返回其他 HTTP 错误，如 403、500 或 503（包括反向代理尚未启动时） | “无法加载此网关页面。” | 点按**重试**（加载网关根路径一次）。网关若要求 HTTP 认证，页面保持空白并显示同样提示与**重试**；失败的表单不会被重放。 |
 | 页面因其他原因加载失败 | 同样的提示，带**重试** | 点按**重试**（加载网关根路径一次） |
-| 链接、下载或新窗口被拒绝 | “无法在预览版中打开此页面。”或下载提示 | 不会交给其他 App。请使用 Safari 或主屏幕 App。 |
+| 链接、下载或新窗口被拒绝 | “无法在预览版中打开此页面。”或下载提示 | 不会交给其他 App。打开其他站点或新窗口的链接无法从预览中打开；同窗口打开其他站点的链接会显示提示。请使用 Safari 或主屏幕 App。 |
 | 点按**连接**后无法保存设置 | “无法保存网关设置。” | 仍停留在地址界面。请重试；若持续出现，请报告问题。 |
 | 无法读取已保存的设置 | “无法读取已保存的网关设置。” | 点按**重试**重新读取。在能够读取之前，App 既不连接也不注册任何网关。 |
 
@@ -96,13 +96,13 @@ xcodebuild -project apps/ios/DSHMobilePreview.xcodeproj -scheme DSHMobilePreview
 
 页面上方的**忘记网关**会询问：“要从此应用中移除此网关及其网站数据吗？此操作不会更改你的网关账户。”
 
-- 它只移除此 App 中该网关的本地网站数据，并让 App 回到地址界面。旧页面立即结束。
+- 它只移除此 App 中该网关的本地网站数据，并让 App 回到地址界面。退役会同步切断页面与外壳功能的联系，并异步用空页面替换文档（拒绝全部的守卫在视图死亡之前只放行固定的 `about:blank`）。
 - 它**不会**移除网关上的配对或设备。要撤销这台手机，请在电脑上插件的设备列表中操作。
 - Safari、主屏幕 Web App 和其他 App 保留各自的数据。新的注册使用全新的空网站数据，因此需要重新配对。
 - 如果更改无法保存，网关保持注册状态：“无法保存此更改。网关仍处于注册状态。”
 - 移除数据期间会显示“正在移除此网关的网站数据…”。如果页面仍被占用而无法完成，会显示“无法移除此网关的网站数据。请重试。”**重试**会再次移除，App 也会在下次启动时完成（由启动后续做移除的测试推断；未在 iOS 26.5 上端到端实测）；在此之前地址界面一直不可用。
 
-**iOS 27 之前的已知限制：** 一旦网关页面请求过定位，WebKit 会在 App 进程的剩余生命周期内保留该页面的视图，因此**忘记网关**无法在 App 运行期间完成。你会看到移除失败的提示；旧页面仍会立即结束，移除会在下次启动 App 时完成（由启动后续做移除的测试推断；未在 iOS 26.5 上端到端实测）。DSH Mobile 页面本身不使用定位。
+**iOS 27 之前的已知限制：** 一旦网关页面请求过定位，WebKit 会在 App 进程的剩余生命周期内保留该页面的视图，因此**忘记网关**无法在 App 运行期间完成。你会看到移除失败的提示；旧页面会被同步切断并异步替换为空页面，移除会在下次启动 App 时完成（由启动后续做移除的测试推断；未在 iOS 26.5 上端到端实测）。DSH Mobile 页面本身不使用定位。
 
 ## 路由状态
 
@@ -112,6 +112,7 @@ xcodebuild -project apps/ios/DSHMobilePreview.xcodeproj -scheme DSHMobilePreview
 | --- | --- | --- |
 | [局域网](<../README.md#局域网访问>) | 插件的私有 CA，浏览器会对其发出警告 | 默认不可用：外壳既不能固定也不能绕过它。尚未验证任何让 iPhone 信任该 CA 的做法。未验证。 |
 | Tailscale Funnel、cpolar、cloudflared 快速或命名隧道（[Cloudflare](<CLOUDFLARE_TUNNEL.md>)、[cpolar](<CPOLAR_SUBDOMAIN.md>)） | 公开证书 | 预期受 iOS 信任。在本预览中未验证。 |
+| 仅 tailnet 内的 Tailscale Serve（不公开） | 取决于 tailnet 的证书设置 | 本候选未验证：仅 tailnet 的 Serve 与公开 Funnel 的暴露范围相反，因此单独列出，不以公开路由替代。 |
 | 使用公开证书入口的自建 FRP（[部署](<SELF_HOSTED_FRP.md>)、[接入](<ATTACH_EXISTING_FRPS.md#两档入口证书>)） | 公开证书 | 预期受 iOS 信任。在本预览中未验证。 |
 | 接入既有 frps 的自签穿透入口（[接入](<ATTACH_EXISTING_FRPS.md#两档入口证书>)） | 网关自己的 CA | 不可用：它需要 Android App 的 CA 固定，普通 iPhone 浏览器同样不信任它。未验证。 |
 | 自有反向代理，包括架在你自己的 cloudflared 前面的（[指南](<SELF_HOSTED_ORIGIN.md>)） | 你的公开证书 | 预期受 iOS 信任。在本预览中未验证。 |
@@ -173,8 +174,8 @@ xcodebuild -project apps/ios/DSHMobilePreview.xcodeproj -scheme DSHMobilePreview
 
 宿主测试位于 `apps/ios/DSHMobilePreviewTests`，分两条测试通道（lane）运行。
 
-- **纯测试通道（pure lane，18 个测试，无网络）**：地址规则、导航策略、两个项目配置测试、八语言字符串目录测试、注册状态、恢复状态，以及使用替身呈现器的文件选择器策略。30 个依赖信任夹具的测试在 [ios-preview.yml](../.github/workflows/ios-preview.yml) 中按名称排除，并且只要有任何测试被跳过，该通道就失败。在没有夹具的情况下直接运行 `xcodebuild` 的 test 操作，会把这 30 个测试报告为跳过，而不是通过。
-- **受控信任测试通道（controlled trust lane，30 个测试）**：所有在真实网页视图中加载页面的测试。它需要 [`run-preview-trust-tests.mjs`](../apps/ios/scripts/run-preview-trust-tests.mjs) 提供的回环 HTTPS 夹具。
+- **纯测试通道（pure lane，19 个测试，无网络）**：地址规则、导航策略、两个项目配置测试、八语言字符串目录测试、注册状态、恢复状态，以及使用替身呈现器的文件选择器策略。43 个依赖信任夹具的测试在 [ios-preview.yml](../.github/workflows/ios-preview.yml) 中按名称排除，并且只要有任何测试被跳过，该通道就失败。在没有夹具的情况下直接运行 `xcodebuild` 的 test 操作，会把这 43 个测试报告为跳过，而不是通过。
+- **受控信任测试通道（controlled trust lane，62 个测试）**：所有在真实网页视图中加载页面的测试。它需要 [`run-preview-trust-tests.mjs`](../apps/ios/scripts/run-preview-trust-tests.mjs) 提供的回环 HTTPS 夹具。
 
 ```sh
 DSH_PREVIEW_LOCAL_OWNED_SIMULATOR=<一次性模拟器的-UDID> \
