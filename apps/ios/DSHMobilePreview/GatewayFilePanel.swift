@@ -37,6 +37,9 @@ final class GatewayFilePanel: NSObject, WKUIDelegate {
     private let origin: GatewayOrigin
     private let presenter: any FilePanelPresenting
     private let confirmations: any GatewayConfirmationPresenting
+    /// The navigation owner, notified of a refused new-window request. One UI delegate
+    /// always serves one live view; the owner supplies the notice path (recovery).
+    var onNewWindowRefused: (() -> Void)?
     private weak var view: WKWebView?
     private var pending: Pending?
     private var invalidating = false
@@ -56,6 +59,7 @@ final class GatewayFilePanel: NSObject, WKUIDelegate {
     func detach() {
         if view?.uiDelegate === self { view?.uiDelegate = nil }
         view = nil
+        onNewWindowRefused = nil
         invalidate()
     }
 
@@ -110,6 +114,15 @@ final class GatewayFilePanel: NSObject, WKUIDelegate {
     private func attached(_ webView: WKWebView?) -> Bool {
         guard let webView, view === webView, webView.uiDelegate === self else { return false }
         return webView.window != nil
+    }
+
+    // The documented default is silent: window.open / target="_blank" never reach
+    // decidePolicyFor. Returning nil creates no view and loads nothing; the refusal
+    // notice goes through the navigation owner so the localized text still appears.
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if view === webView { onNewWindowRefused?() }
+        return nil
     }
 
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
