@@ -411,17 +411,14 @@ final class GatewayFilePanelTests: XCTestCase {
         XCTAssertEqual(web.title, "Preview File Fixture", "Covering must not reload the page")
     }
 
-    /// B3 (honest driver limit): two consecutive confirmations. The first is
-    /// answered and its continuation immediately calls confirm again. Inside
-    /// the hosted test the only public activation of an alert action is
-    /// `accessibilityActivate()` (assistive-technology activation, not a finger
-    /// tap); a real touch must be synthesised from outside (device interaction/
-    /// idb). Measured 2026-12-11 on 27.2: accessibilityActivate did not dismiss
-    /// the first alert, so the second dialog never appears from inside the test
-    /// (XCTAssertNotNil failed, second message "?"). The product ordering fix
-    /// is therefore NOT implemented without proof; this test pins the AT-driver
-    /// limit rather than claiming a fix.
-    func testConsecutiveShellInteractionsDoNotAutoAnswer() async throws {
+    /// B3: a page that asks for a second confirmation from the first one's
+    /// continuation must get a dialog, not an automatic answer. Measured with a real
+    /// activation of the first action: the alert is still the owner's presented
+    /// controller while UIKit dismisses it, and UIKit runs the action handler only
+    /// once it is gone, so the owner is free when the page asks again. The presenters
+    /// need no ordering change for this; a runtime that ran the handler earlier would
+    /// fail here by auto-answering the second request.
+    func testConsecutiveConfirmationsEachPresentTheirOwnAlert() async throws {
         let (fixture, controller) = try mount()
         defer { controller.retireOwner() }
         let web = try XCTUnwrap(controller.webView)
@@ -429,29 +426,100 @@ final class GatewayFilePanelTests: XCTestCase {
         _ = try await web.evaluateJavaScript("""
             window.firstAnswer = null; window.secondAnswer = null;
             setTimeout(() => {
-              const first = window.confirm('B3 first');
-              window.firstAnswer = first;
-              setTimeout(() => { window.secondAnswer = window.confirm('B3 second'); }, 0);
+              window.firstAnswer = window.confirm('B3 first');
+              window.secondAnswer = window.confirm('B3 second');
             }, 0);
             null
             """)
-        try await waitForPreview { controller.presentedViewController is UIAlertController }
-        let firstAlert = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
-        XCTAssertEqual(firstAlert.message, "B3 first")
-        print("B3: AT driver limit — accessibilityActivate from inside the hosted test did not dismiss the first alert, so the second confirm cannot be reached in-test; product fix not shipped without proof (see final-fix-report).")
-        // The first alert must survive an AT activation attempt (driver limit),
-        // not auto-answer false either.
-        func walk(_ v: UIView, _ title: String) -> UIView? {
-            if (v as? UILabel)?.text == title { return v }
-            for s in v.subviews { if let f = walk(s, title) { return f } }
-            return nil
+        let first = try await presentedAlert("B3 first", in: controller)
+        XCTAssertTrue(activate(String(localized: "Continue"), in: first))
+        // Measurement: right after the action ran, UIKit is still dismissing the
+        // alert and it is still the owner's presented controller.
+        print("B3 after activating the first confirmation: beingDismissed=\(first.isBeingDismissed), " +
+              "stillPresented=\(controller.presentedViewController === first)")
+        let dismissed = ContinuousClock.now
+        while controller.presentedViewController === first, ContinuousClock.now < dismissed + .seconds(5) {
+            try await Task.sleep(for: .milliseconds(20))
         }
-        if let host = walk(firstAlert.view, String(localized: "Continue")) { _ = host.accessibilityActivate() }
-        await settle(within: .seconds(2)) { controller.presentedViewController !== firstAlert }
-        XCTAssertTrue(controller.presentedViewController === firstAlert, "AT activation does not dismiss from inside the hosted test (honest driver limit; real touch needs device interaction)")
-        print("B3: second dialog message=\(controller.presentedViewController?.isKind(of: UIAlertController.self) == true ? "unreached" : "?")")
-        firstAlert.dismiss(animated: false)
+        print("B3 the first alert remained the presented controller for \(dismissed.duration(to: .now)) after activation")
+        let second = try await presentedAlert("B3 second", in: controller, replacing: first)
+        XCTAssertFalse(second === first, "The second confirmation is a new dialog, not the first one lingering")
+        XCTAssertTrue(activate(String(localized: "Cancel"), in: second))
         try await waitForPreview { controller.presentedViewController == nil }
+        // evaluateJavaScript blocks while a dialog is open; read the page after,
+        // through the bounded reader so an unexpected dialog cannot hang the test.
+        let answers = await answer(from: web, to: "[window.firstAnswer, window.secondAnswer]") as? [Bool]
+        XCTAssertEqual(answers, [true, false], "Each confirmation is answered from its own dialog")
+        XCTAssertEqual(web.title, "Preview File Fixture")
+    }
+
+    /// B3: the chooser's Cancel ends the same way as a confirmation's answer, so a
+    /// confirmation the page asks for from its cancel handler must be presented.
+    /// Measured: the cancel handler runs after the chooser is gone.
+    func testChooserCancelThenConfirmationPresentsTheConfirmation() async throws {
+        let (fixture, controller) = try mount()
+        defer { controller.retireOwner() }
+        let web = try XCTUnwrap(controller.webView)
+        try await load("/__preview/file-panel", title: "Preview File Fixture", in: web, from: fixture)
+        _ = try await web.evaluateJavaScript("""
+            window.chooserCancels = 0; window.afterChooser = null;
+            const input = document.getElementById('files');
+            input.oncancel = () => { window.chooserCancels++; window.afterChooser = window.confirm('B3 after chooser cancel'); };
+            input.click(); null
+            """)
+        try await waitForPreview { controller.presentedViewController is UIAlertController }
+        let chooser = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+        XCTAssertNil(chooser.title, "The chooser is the shell's own, with no page text")
+        XCTAssertNil(chooser.message)
+        try await waitForPreview { !chooser.isBeingPresented && chooser.transitionCoordinator == nil }
+        XCTAssertTrue(activate(String(localized: "Cancel"), in: chooser))
+        let confirmation = try await presentedAlert("B3 after chooser cancel", in: controller, replacing: chooser)
+        XCTAssertFalse(confirmation === chooser)
+        XCTAssertTrue(activate(String(localized: "Continue"), in: confirmation))
+        try await waitForPreview { controller.presentedViewController == nil }
+        let result = await answer(from: web, to: "[window.chooserCancels, window.afterChooser]") as? [Any]
+        XCTAssertEqual(result?.count, 2)
+        XCTAssertEqual(result?.first as? Int, 1, "The page's cancel handler ran exactly once")
+        XCTAssertEqual(result?.last as? Bool, true, "The confirmation after the chooser is answered from its own dialog")
+    }
+
+    /// B3: a confirmation's answer must leave the owner free for the chooser the
+    /// page opens from the confirmation's continuation. Measured: the action handler
+    /// runs after the confirmation is gone.
+    func testConfirmationThenChooserPresentsTheChooser() async throws {
+        let (fixture, controller) = try mount()
+        defer { controller.retireOwner() }
+        let web = try XCTUnwrap(controller.webView)
+        try await load("/__preview/file-panel", title: "Preview File Fixture", in: web, from: fixture)
+        _ = try await web.evaluateJavaScript("""
+            window.chooserCancels = 0; window.beforeChooser = null;
+            const input = document.getElementById('files');
+            input.oncancel = () => { window.chooserCancels++; };
+            setTimeout(() => {
+              window.beforeChooser = window.confirm('B3 before chooser');
+              document.getElementById('files').click();
+            }, 0);
+            null
+            """)
+        let confirmation = try await presentedAlert("B3 before chooser", in: controller)
+        XCTAssertTrue(activate(String(localized: "Continue"), in: confirmation))
+        // The chooser must be a new presentation after the confirmation is gone.
+        try await waitForPreview {
+            guard let presented = controller.presentedViewController else { return false }
+            return presented is UIAlertController && presented !== confirmation
+        }
+        let chooser = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+        XCTAssertNil(chooser.title, "The chooser follows the confirmation; it is not the confirmation lingering")
+        XCTAssertNil(chooser.message)
+        XCTAssertEqual(Set(chooser.actions.compactMap(\.title)), expectedChooserTitles)
+        try await waitForPreview { !chooser.isBeingPresented && chooser.transitionCoordinator == nil }
+        XCTAssertTrue(activate(String(localized: "Cancel"), in: chooser))
+        try await waitForPreview { controller.presentedViewController == nil }
+        let result = await answer(from: web, to: "[window.beforeChooser, window.chooserCancels, document.getElementById('files').files.length]") as? [Any]
+        XCTAssertEqual(result?.count, 3)
+        XCTAssertEqual(result?[0] as? Bool, true)
+        XCTAssertEqual(result?[1] as? Int, 1, "The chooser was presented for the page and cancelled once")
+        XCTAssertEqual(result?[2] as? Int, 0)
     }
 
     func testConfiguredWebViewUsesNativeFileDelegate() async throws {
@@ -736,9 +804,20 @@ final class GatewayFilePanelTests: XCTestCase {
             setTimeout(() => { window.confirmAnswer = window.confirm('\(message)'); }, 0);
             null
             """)
-        try await waitForPreview { controller.presentedViewController is UIAlertController }
+        return try await presentedAlert(message, in: controller)
+    }
+
+    /// Waits for the shell's presented alert that carries a page message and lets its
+    /// presentation settle. With `replacing`, an alert that is still being dismissed is
+    /// not the one asked for.
+    private func presentedAlert(_ message: String, in controller: GatewayViewController,
+                                replacing previous: UIAlertController? = nil) async throws -> UIAlertController {
+        // A dismissing alert is still the presented controller: wait for the new one.
+        try await waitForPreview {
+            guard let alert = controller.presentedViewController as? UIAlertController else { return false }
+            return alert !== previous && alert.message == message && !alert.isBeingDismissed
+        }
         let alert = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
-        XCTAssertEqual(alert.message, message)
         try await waitForPreview { !alert.isBeingPresented && alert.transitionCoordinator == nil }
         return alert
     }
@@ -776,6 +855,15 @@ final class GatewayFilePanelTests: XCTestCase {
         let files = RecordingFiles()
         let confirms = RecordingConfirmations()
         return (GatewayFilePanel(origin: origin, presenter: files, confirmations: confirms), files, confirms)
+    }
+
+    /// The titles of the production chooser's actions on this host.
+    private var expectedChooserTitles: Set<String> {
+        var titles = Set([String(localized: "Choose Files"), String(localized: "Cancel")])
+        if UIImagePickerController.isSourceTypeAvailable(.camera) && AVCaptureDevice.default(for: .video) != nil {
+            titles.insert(String(localized: "Take Photo"))
+        }
+        return titles
     }
 
     private func mount(makeFilePanel: ((GatewayOrigin, UIViewController) -> GatewayFilePanel)? = nil,
