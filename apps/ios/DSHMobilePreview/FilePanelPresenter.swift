@@ -132,7 +132,9 @@ final class FilePanelPresenter: NSObject, FilePanelPresenting, UIDocumentPickerD
             self?.finish(id, files: nil)
         })
         modal = chooser
-        owner.present(chooser, animated: true)
+        // Route through the shell owner so inactivity coverage can apply at
+        // presentation time as well as in coverForInactivity.
+        presentedViaShell(owner: owner, alert: chooser)
     }
 
     func cancel() {
@@ -144,6 +146,14 @@ final class FilePanelPresenter: NSObject, FilePanelPresenting, UIDocumentPickerD
     private var availableOwner: UIViewController? {
         guard let owner, owner.viewIfLoaded?.window != nil, owner.presentedViewController == nil else { return nil }
         return owner
+    }
+
+    /// Shell-owned (chooser/confirmation) presentation hook: when the owner is
+    /// inactive the gateway controller covers the alert at presentation time so a
+    /// `window.confirm()` issued while inactive is also obscured.
+    private func presentedViaShell(owner: UIViewController, alert: UIAlertController) {
+        if let shell = owner as? GatewayViewController { shell.presentShellAlert(alert, animated: true) }
+        else { owner.present(alert, animated: true) }
     }
 
     private func leaveChooser(_ id: UUID, next: @escaping (FilePanelPresenter) -> Void) {
@@ -268,7 +278,8 @@ final class GatewayConfirmationPresenter: GatewayConfirmationPresenting {
         })
         self.completion = completion
         self.alert = alert
-        owner.present(alert, animated: true)
+        if let shell = owner as? GatewayViewController { shell.presentShellAlert(alert, animated: true) }
+        else { owner.present(alert, animated: true) }
     }
 
     func cancel() {
