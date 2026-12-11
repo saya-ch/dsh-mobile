@@ -2,6 +2,37 @@
 
 Notable changes are recorded here. GitHub Releases provide the downloadable packages and generated commit notes.
 
+## Unreleased
+
+### Plugin
+
+- **A revoked device's notification references are purged even when the push service is a class.** The
+  gateway detached `invalidateDevices` from its service before calling it, so an implementation that reads
+  its own delivery field failed and only logged a warning. The shipped facade never read that field, so no
+  user-visible failure was observed; the call now stays bound to its service. Thanks @chintoleung for
+  [#522](https://github.com/saya-ch/dsh-mobile/pull/522).
+
+- **The dedicated Mobile layout recognizes the Session DSH actually reports.** The layout read the Session
+  catalog's `current` field, which DSH replaced with a per-Session `retainedBy.mainView` reference count in
+  `0.1.6-alpha.2`. Every version this repository tests therefore looked like "no Session is active": the
+  `data-dsh-mobile-session` marker was absent, session prefetch (#291) never switched, reading mode (#194)
+  never engaged and the tab title never showed a Session name. The main-view owner is now resolved once and
+  shared by the marker, the active Session, the streaming flag and the title; a catalog that publishes no
+  retention at all is older than the rename and keeps the legacy field. Thanks @chintoleung for
+  [#523](https://github.com/saya-ch/dsh-mobile/pull/523).
+
+### Android app
+
+- **A task notification no longer keeps pulling the App back to the Session it named.** The tap hands the
+  Session route to `MainActivity` as an Intent extra, and the Activity re-read that extra on every
+  `onCreate`. Rotation and keyboard changes never recreate it, but a system dark-mode switch, a font-size or
+  display-size change and a system language change do, because `configChanges` does not list them: after any
+  of those the App reloaded at the Session the notification had named, however far the user had moved on.
+  A recreation no longer reads that extra; it restores the route it has not opened yet, and nothing once it
+  has, while a new tap still arrives through `onNewIntent`. The restored route is validated again on the way
+  out of the saved state, so a damaged or edited restore cannot point the App at another origin. The page
+  still reloads on those configuration changes, as it already did; what changes is the address it lands on.
+
 ## 0.9.15 - 2026-12-10
 
 ### Plugin

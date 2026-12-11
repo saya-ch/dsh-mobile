@@ -293,9 +293,11 @@ class MainActivity : Activity() {
         applyStatusBarIconContrast(window, getColor(R.color.app_background))
         nearbyPermissionLimited = preferences.getBoolean(PREFERENCE_NEARBY_PERMISSION_LIMITED, false)
         migrateLegacyDeviceSlots()
-        pendingNotificationNavigate = NativeBridgePolicy.sanitizeNotificationNavigate(
-            intent.getStringExtra(NativeBridgePolicy.EXTRA_NOTIFICATION_NAVIGATE).orEmpty(),
-        ).ifEmpty { null }
+        pendingNotificationNavigate = NativeBridgePolicy.resolvePendingNotificationNavigate(
+            launchExtra = intent.getStringExtra(NativeBridgePolicy.EXTRA_NOTIFICATION_NAVIGATE),
+            restoredPending = savedInstanceState?.getString(STATE_PENDING_NOTIFICATION_NAVIGATE),
+            isRecreation = savedInstanceState != null,
+        )
         val retainedHandoff = lastNonConfigurationInstance as? RetainedBridgeHandoff
         restoredNativeBridgeState = retainedHandoff?.bridgeState
             ?: savedInstanceState?.getBundle(STATE_NATIVE_BRIDGE)
@@ -376,6 +378,9 @@ class MainActivity : Activity() {
         outState.putInt(STATE_NEXT_FILE_CHOOSER_CODE, webFileChooserRequestCodes.nextCode())
         outState.putBoolean(STATE_SHOWING_SETUP, showingSetup)
         outState.putString(STATE_ACCESS_MODE, accessMode.name)
+        // The launch Intent is read once, so a recreation that arrives before the browser consumes
+        // the route has to carry it itself.
+        pendingNotificationNavigate?.let { outState.putString(STATE_PENDING_NOTIFICATION_NAVIGATE, it) }
         (nativeBridge?.saveState() ?: restoredNativeBridgeState)?.let { outState.putBundle(STATE_NATIVE_BRIDGE, it) }
         deferredBridgeResult?.let { result ->
             outState.putInt(STATE_DEFERRED_BRIDGE_REQUEST, result.requestCode)
@@ -5873,6 +5878,7 @@ class MainActivity : Activity() {
         const val STATE_PENDING_UPDATE_VERSION = "pending_update_version"
         const val STATE_PENDING_UPDATE_CODE = "pending_update_code"
         const val STATE_PENDING_UPDATE_TAG = "pending_update_tag"
+        const val STATE_PENDING_NOTIFICATION_NAVIGATE = "pending_notification_navigate"
         private const val STATE_NEXT_FILE_CHOOSER_CODE = "next_file_chooser_request_code"
         private val webFileChooserRequestCodes = WebFileChooserRequestCodes()
         const val DOWNLOAD_DESTINATION_REQUEST = 4102
