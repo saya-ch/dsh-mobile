@@ -28,6 +28,7 @@
 | 你想做什么 | 中文 | English |
 | --- | --- | --- |
 | iroh 加密直连实验通道 | [iroh 实验通道](IROH.md) | [iroh experimental channel](IROH.en.md) |
+| 用自己的 Apple 团队构建并签名可选的 iPhone 原生外壳（多数未验证；指南仅在源码仓库阅读，不随 npm 包发布） | [iPhone 源码预览](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md) | [iPhone source preview](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.en.md) |
 
 在 Android App 中连接公开隧道或自建入口时请选择 **远程访问**。公开受信任证书也可用手机浏览器配对；既有 frps 的自签入口需要 **0.4.6 或更高版本 App** 固定远程 CA。**iroh 则使用完整版 App 0.7.0 的独立配对流程**，不支持兼容版 APK 或手机浏览器。各通道仍要求 DSH Mobile 配对，不能直接暴露普通 DSH 或私有 HTTP 后端。
 
