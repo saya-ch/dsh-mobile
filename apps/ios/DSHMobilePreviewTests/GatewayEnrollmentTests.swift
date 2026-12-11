@@ -5,6 +5,196 @@ import XCTest
 
 final class GatewayEnrollmentTests: XCTestCase {
     @MainActor
+    func testHealthyGatewaySettingsKeepsTheDocumentAndCollapsesChrome() async throws {
+        let (fixture, state, _, _, controller) = try settingsFixture()
+        let installed = try mountPreview(controller)
+        defer { installed.restore() }
+        controller.uncoverAfterActivation()
+        let web = try XCTUnwrap(controller.webView)
+        try await waitForPreview { web.title == "Enrolled" && !web.isLoading }
+        controller.view.layoutIfNeeded()
+        XCTAssertEqual(web.convert(web.bounds, to: controller.view).minY,
+                       controller.view.safeAreaLayoutGuide.layoutFrame.minY, accuracy: 0.5,
+                       "The enrolled page should start at the top safe area, with no residual chrome")
+
+        _ = try await web.evaluateJavaScript("window.fixtureDraft = 'unsent'; null")
+        let requestsBefore = try await fixture.requests(.enrolled, "/").count
+        let bytesBefore = try Data(contentsOf: state.file)
+        requestSettings(controller)
+        let sheet = try settingsSheet(controller)
+        try await waitForPreview { sheet.view.window != nil && !sheet.isBeingPresented }
+        try sheetButton(sheet, "gateway.forget").sendActions(for: .touchUpInside)
+        try sheetButton(sheet, "gateway.cancelForget").sendActions(for: .touchUpInside)
+        try sheetButton(sheet, "gateway.settingsDone").sendActions(for: .touchUpInside)
+        try await waitForPreview { controller.presentedViewController == nil }
+
+        XCTAssertTrue(controller.webView === web)
+        let marker = try await web.evaluateJavaScript("window.fixtureDraft") as? String
+        XCTAssertEqual(marker, "unsent")
+        let requestsAfter = try await fixture.requests(.enrolled, "/").count
+        XCTAssertEqual(requestsAfter, requestsBefore)
+        XCTAssertEqual(try Data(contentsOf: state.file), bytesBefore)
+    }
+
+    @MainActor
+    func testRetryableFailureOffersGatewaySettingsWithTheCanonicalOrigin() async throws {
+        let (fixture, _, store, enrollment, controller) = try settingsFixture()
+        let installed = try mountPreview(controller)
+        defer { installed.restore() }
+        controller.uncoverAfterActivation()
+        let web = try XCTUnwrap(controller.webView)
+        try await waitForPreview { web.title == "Enrolled" && !web.isLoading }
+        try await fixture.setPairingOpen(false)
+        web.load(URLRequest(url: fixture.url(.enrolled, "/mobile-access/pair")))
+        let retry = try controller.button("gateway.retry")
+        try await waitForPreview { retry.previewIsVisible }
+        let open = try controller.button("gateway.settings")
+        XCTAssertTrue(open.previewIsVisible)
+        XCTAssertFalse(open === retry)
+        XCTAssertTrue(controller.notice?.contains("Mobile Access") == true)
+
+        open.sendActions(for: .touchUpInside)
+        let sheet = try settingsSheet(controller)
+        try await waitForPreview { sheet.view.window != nil && !sheet.isBeingPresented }
+        let address = try XCTUnwrap(sheet.view.previewSubview("gateway.address", of: UILabel.self))
+        XCTAssertTrue(address.previewIsVisible)
+        XCTAssertEqual(address.text, fixture.url(.enrolled).absoluteString, "Include the non-default HTTPS port")
+        XCTAssertEqual(address.numberOfLines, 0, "The full address must be able to wrap")
+        XCTAssertEqual(try store.state(), .enrolled(enrollment), "The recovery entry does not confirm Forget")
+    }
+
+    @MainActor
+    func testGatewaySettingsCoalescesDeferredAndWarmRequestsWithoutExposingSetup() async throws {
+        let (_, _, _, enrollment, controller) = try settingsFixture()
+        let installed = try mountPreview(controller)
+        defer { installed.restore() }
+        let scene = try XCTUnwrap(installed.window.windowScene)
+        let delegate = try XCTUnwrap(scene.delegate as? SceneDelegate)
+        let shortcut = try XCTUnwrap(UIApplication.shared.shortcutItems?.first)
+        XCTAssertEqual(UIApplication.shared.shortcutItems?.count, 1)
+        XCTAssertEqual(shortcut.localizedTitle, "Gateway Settings")
+        XCTAssertNil(shortcut.localizedSubtitle)
+        XCTAssertNil(shortcut.userInfo)
+        let unknown = UIApplicationShortcutItem(type: shortcut.type + ".unexpected", localizedTitle: "Unknown")
+        var completions: [Bool] = []
+        delegate.windowScene(scene, performActionFor: unknown) { completions.append($0) }
+        XCTAssertEqual(completions, [false])
+        controller.uncoverAfterActivation()
+        XCTAssertNil(controller.presentedViewController, "Do not queue an unknown shortcut")
+        controller.coverForInactivity()
+        // ConnectionOptions itself is UIKit-owned. Exercise the handler called on connection.
+        XCTAssertTrue(delegate.handleGatewayShortcut(shortcut))
+        XCTAssertTrue(delegate.handleGatewayShortcut(shortcut))
+        XCTAssertNil(controller.presentedViewController, "Never present before activation")
+        controller.uncoverAfterActivation()
+        let sheet = try settingsSheet(controller)
+        // Requests while a presentation is in flight or already visible must not accumulate.
+        delegate.windowScene(scene, performActionFor: shortcut) { completions.append($0) }
+        try await waitForPreview { sheet.view.window != nil && !sheet.isBeingPresented }
+        delegate.windowScene(scene, performActionFor: shortcut) { completions.append($0) }
+        XCTAssertEqual(completions, [false, true, true])
+        XCTAssertTrue(controller.presentedViewController === sheet)
+        XCTAssertNil(sheet.presentedViewController)
+        XCTAssertNil(sheet.view.previewSubview("gateway.confirmForget", of: UIButton.self).flatMap { $0.previewIsVisible ? $0 : nil })
+        try sheetButton(sheet, "gateway.settingsDone").sendActions(for: .touchUpInside)
+        try await waitForPreview { controller.presentedViewController == nil }
+        controller.coverForInactivity()
+        controller.uncoverAfterActivation()
+        XCTAssertNil(controller.presentedViewController, "No duplicate queued behind the dismissed sheet")
+
+        delegate.windowScene(scene, performActionFor: shortcut) { completions.append($0) }
+        let warm = try settingsSheet(controller)
+        XCTAssertFalse(warm === sheet, "A fresh warm request opens exactly one presentation")
+        try await waitForPreview { warm.view.window != nil && !warm.isBeingPresented }
+        try sheetButton(warm, "gateway.settingsDone").sendActions(for: .touchUpInside)
+        try await waitForPreview { controller.presentedViewController == nil }
+        XCTAssertEqual(completions, [false, true, true, true])
+
+        let existing = UIViewController()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            controller.present(existing, animated: false) { continuation.resume() }
+        }
+        requestSettings(controller)
+        XCTAssertTrue(controller.presentedViewController === existing, "Do not replace another modal")
+        XCTAssertNil(existing.presentedViewController)
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            controller.dismiss(animated: false) { continuation.resume() }
+        }
+
+        let state = try PreviewStateFixture(self)
+        let store = GatewayEnrollmentStore(fileURL: state.file)
+        let setup = GatewayViewController(store: store)
+        let setupInstalled = try mountPreview(setup)
+        defer { setupInstalled.restore() }
+        XCTAssertTrue(delegate.handleGatewayShortcut(shortcut))
+        setup.uncoverAfterActivation()
+        delegate.windowScene(scene, performActionFor: shortcut) { completions.append($0) }
+        XCTAssertNil(setup.presentedViewController)
+        XCTAssertTrue(try setup.button("gateway.connect").previewIsVisible)
+        XCTAssertEqual(try store.state(), .setup)
+        XCTAssertEqual(controller.webView?.configuration.websiteDataStore.identifier, enrollment.storeID)
+    }
+
+    @MainActor
+    func testGatewaySettingsAndConfirmationAreCoveredUntilActive() async throws {
+        let (_, _, store, enrollment, controller) = try settingsFixture()
+        let installed = try mountPreview(controller)
+        defer { installed.restore() }
+        controller.uncoverAfterActivation()
+        requestSettings(controller)
+        let sheet = try settingsSheet(controller)
+        try await waitForPreview { sheet.view.window != nil && !sheet.isBeingPresented }
+        let forget = try sheetButton(sheet, "gateway.forget")
+
+        func assertCover(blocks control: UIButton) throws {
+            let cover = try XCTUnwrap(sheet.view.previewSubview("gateway.settingsCover", of: UIView.self))
+            XCTAssertTrue(cover.previewIsVisible && cover.isOpaque)
+            XCTAssertEqual(cover.alpha, 1)
+            XCTAssertEqual(cover.frame, sheet.view.bounds, "The cover cannot wait for a layout pass")
+            let center = control.convert(CGPoint(x: control.bounds.midX, y: control.bounds.midY), to: sheet.view)
+            XCTAssertTrue(sheet.view.hitTest(center, with: nil) === cover, "Cover intercepts input above shell controls")
+            var ancestor: UIView? = control
+            while let current = ancestor, !current.accessibilityElementsHidden { ancestor = current.superview }
+            XCTAssertNotNil(ancestor, "Underlying controls must also be hidden from accessibility")
+        }
+
+        controller.coverForInactivity()
+        try assertCover(blocks: forget)
+        forget.sendActions(for: .touchUpInside)
+        controller.uncoverAfterActivation()
+        XCTAssertTrue(controller.presentedViewController === sheet)
+        XCTAssertNil(sheet.view.previewSubview("gateway.settingsCover", of: UIView.self))
+        XCTAssertFalse(try XCTUnwrap(sheet.view.previewSubview("gateway.confirmForget", of: UIButton.self)).previewIsVisible)
+        forget.sendActions(for: .touchUpInside)
+        let confirm = try sheetButton(sheet, "gateway.confirmForget")
+        sheet.view.layoutIfNeeded()
+        controller.coverForInactivity()
+        try assertCover(blocks: confirm)
+        confirm.sendActions(for: .touchUpInside)
+        XCTAssertEqual(try store.state(), .enrolled(enrollment), "Inactivity must not permit destructive action")
+        controller.uncoverAfterActivation()
+        XCTAssertNil(sheet.view.previewSubview("gateway.settingsCover", of: UIView.self))
+        XCTAssertTrue(confirm.previewIsVisible, "A pending confirmation returns without automatically accepting")
+        var ancestor: UIView? = confirm
+        while let current = ancestor, !current.accessibilityElementsHidden { ancestor = current.superview }
+        XCTAssertNil(ancestor, "The confirmation controls are accessible again")
+        try sheetButton(sheet, "gateway.cancelForget").sendActions(for: .touchUpInside)
+        XCTAssertFalse(confirm.previewIsVisible)
+        XCTAssertTrue(forget.previewIsVisible)
+        XCTAssertEqual(try store.state(), .enrolled(enrollment))
+    }
+
+    @MainActor
+    private func settingsFixture() throws -> (LoopbackHTTPSFixture, PreviewStateFixture, GatewayEnrollmentStore, GatewayEnrollment, GatewayViewController) {
+        let fixture = try LoopbackHTTPSFixture.load()
+        let state = try PreviewStateFixture(self)
+        let store = GatewayEnrollmentStore(fileURL: state.file)
+        let enrollment = try store.enroll(state.origin(fixture))
+        state.cleanUp(enrollment.storeID, in: self)
+        return (fixture, state, store, enrollment, GatewayViewController(store: store))
+    }
+
+    @MainActor
     func testConfirmedForgetRemovesStoreAndReturnsToSetup() async throws {
         let fixture = try LoopbackHTTPSFixture.load()
         let state = try PreviewStateFixture(self)
@@ -25,8 +215,9 @@ final class GatewayEnrollmentTests: XCTestCase {
         let connect = try controller.button("gateway.connect")
         XCTAssertFalse(connect.previewIsVisible)
 
-        try controller.button("gateway.forget").sendActions(for: .touchUpInside)
-        let confirmation = try controller.button("gateway.confirmForget")
+        let sheet = try await controller.openSettingsSheet()
+        try sheetButton(sheet, "gateway.forget").sendActions(for: .touchUpInside)
+        let confirmation = try sheetButton(sheet, "gateway.confirmForget")
         XCTAssertTrue(confirmation.previewIsVisible)
         let start = ContinuousClock.now
         confirmation.sendActions(for: .touchUpInside)
@@ -64,9 +255,9 @@ final class GatewayEnrollmentTests: XCTestCase {
 
         // Another owner still holds the old view when Forget is confirmed, and lets go soon after.
         var held: WKWebView? = try XCTUnwrap(controller.webView)
+        let confirmation = try await controller.forgetConfirmationButton()
         let start = ContinuousClock.now
-        try controller.button("gateway.forget").sendActions(for: .touchUpInside)
-        try controller.button("gateway.confirmForget").sendActions(for: .touchUpInside)
+        confirmation.sendActions(for: .touchUpInside)
         XCTAssertEqual(try store.state(), .retiring(enrollment.storeID))
         XCTAssertNil(controller.webView)
         try await Task.sleep(for: .milliseconds(300))
@@ -105,13 +296,9 @@ final class GatewayEnrollmentTests: XCTestCase {
         let connect = try controller.button("gateway.connect")
         let retry = try controller.button("gateway.retry")
         for attempt in 1...2 {
+            let control = attempt == 1 ? try await controller.forgetConfirmationButton() : retry
             let start = ContinuousClock.now
-            if attempt == 1 {
-                try controller.button("gateway.forget").sendActions(for: .touchUpInside)
-                try controller.button("gateway.confirmForget").sendActions(for: .touchUpInside)
-            } else {
-                retry.sendActions(for: .touchUpInside)
-            }
+            control.sendActions(for: .touchUpInside)
             XCTAssertEqual(controller.notice, removingNotice)
             XCTAssertTrue(retry.isHidden, "Nothing can be retried while a cleanup is in flight")
             try await waitForPreview { controller.notice == removalFailure }
@@ -151,8 +338,7 @@ final class GatewayEnrollmentTests: XCTestCase {
         let retry = try controller.button("gateway.retry")
 
         var held: WKWebView? = try XCTUnwrap(controller.webView)
-        try controller.button("gateway.forget").sendActions(for: .touchUpInside)
-        try controller.button("gateway.confirmForget").sendActions(for: .touchUpInside)
+        try await controller.forgetConfirmationButton().sendActions(for: .touchUpInside)
         // Taps while the cleanup is in flight: the button is hidden and nothing is retryable yet.
         for _ in 0..<3 {
             retry.sendActions(for: .touchUpInside)
@@ -186,8 +372,7 @@ final class GatewayEnrollmentTests: XCTestCase {
         try await waitForPreview { controller.webView?.title == "Enrolled" && controller.webView?.isLoading == false }
 
         var held: WKWebView? = try XCTUnwrap(controller.webView)
-        try controller.button("gateway.forget").sendActions(for: .touchUpInside)
-        try controller.button("gateway.confirmForget").sendActions(for: .touchUpInside)
+        try await controller.forgetConfirmationButton().sendActions(for: .touchUpInside)
         XCTAssertEqual(try store.state(), .retiring(enrollment.storeID))
         // The scene goes away while another owner still holds the view, which lets go a moment later.
         controller.retireOwner()
@@ -218,13 +403,15 @@ final class GatewayEnrollmentTests: XCTestCase {
         let enrollment = try store.enroll(state.origin(fixture))
         state.cleanUp(enrollment.storeID, in: self)
         let controller = GatewayViewController(store: store)
-        controller.loadViewIfNeeded()
+        let installed = try mountPreview(controller)
+        defer { installed.restore() }
         controller.uncoverAfterActivation()
         try await waitForPreview { controller.webView?.title == "Enrolled" }
         released.view = controller.webView
 
-        try controller.button("gateway.forget").sendActions(for: .touchUpInside)
-        try controller.button("gateway.cancelForget").sendActions(for: .touchUpInside)
+        let sheet = try await controller.openSettingsSheet()
+        try sheetButton(sheet, "gateway.forget").sendActions(for: .touchUpInside)
+        try sheetButton(sheet, "gateway.cancelForget").sendActions(for: .touchUpInside)
         XCTAssertEqual(try store.state(), .enrolled(enrollment))
         XCTAssertTrue(controller.webView === released.view, "Cancel preserves the living document")
 
@@ -233,8 +420,8 @@ final class GatewayEnrollmentTests: XCTestCase {
             let currentState = try? store.state()
             if currentState == .retiring(enrollment.storeID) { invalidated = true }
         }
-        try controller.button("gateway.forget").sendActions(for: .touchUpInside)
-        try controller.button("gateway.confirmForget").sendActions(for: .touchUpInside)
+        try sheetButton(sheet, "gateway.forget").sendActions(for: .touchUpInside)
+        try sheetButton(sheet, "gateway.confirmForget").sendActions(for: .touchUpInside)
         XCTAssertNil(controller.webView)
         XCTAssertTrue(invalidated, "Retire document work synchronously after persisting Forget")
         try await waitForPreview { controller.notice == "Could not remove this gateway’s website data. Try again." }
@@ -273,12 +460,12 @@ final class GatewayEnrollmentTests: XCTestCase {
         let failing = GatewayEnrollmentStore(fileURL: state.file, writeState: { _, _ in throw FixtureFailure.write },
                                               removeStore: { _ in XCTFail("No removal after a failed retirement write") })
         let controller = GatewayViewController(store: failing)
-        controller.loadViewIfNeeded()
+        let installed = try mountPreview(controller)
+        defer { installed.restore() }
         controller.uncoverAfterActivation()
         try await waitForPreview { controller.webView?.title == "Enrolled" }
         weak let original = controller.webView
-        try controller.button("gateway.forget").sendActions(for: .touchUpInside)
-        try controller.button("gateway.confirmForget").sendActions(for: .touchUpInside)
+        try await controller.forgetConfirmationButton().sendActions(for: .touchUpInside)
         XCTAssertEqual(controller.notice, "Could not save this change. The gateway is still enrolled.")
         XCTAssertNotNil(original)
         XCTAssertTrue(controller.webView === original)
@@ -315,9 +502,9 @@ final class GatewayEnrollmentTests: XCTestCase {
         let store = GatewayEnrollmentStore(fileURL: state.file)
         let origin = try state.origin(fixture)
         let controller = GatewayViewController(store: store)
-        controller.loadViewIfNeeded()
+        let installed = try mountPreview(controller)
+        defer { installed.restore() }
         controller.uncoverAfterActivation()
-        defer { controller.retireOwner() }
         let input = try XCTUnwrap(controller.view.previewSubview("gateway.addressInput", of: UITextField.self))
         let connect = try controller.button("gateway.connect")
         XCTAssertTrue(connect.previewIsVisible)
@@ -336,7 +523,8 @@ final class GatewayEnrollmentTests: XCTestCase {
         XCTAssertEqual(enrollment.origin, origin)
         XCTAssertEqual(controller.webView?.configuration.websiteDataStore.identifier, enrollment.storeID)
         try await waitForPreview { controller.webView?.title == "Enrolled" }
-        let address = try XCTUnwrap(controller.view.previewSubview("gateway.address", of: UILabel.self))
+        let sheet = try await controller.openSettingsSheet()
+        let address = try XCTUnwrap(sheet.view.previewSubview("gateway.address", of: UILabel.self))
         XCTAssertTrue(address.previewIsVisible)
         XCTAssertEqual(address.text, origin.rootURL.absoluteString)
         XCTAssertFalse(connect.previewIsVisible)
@@ -579,6 +767,36 @@ private func previewWindow() throws -> UIWindow {
     return try XCTUnwrap(delegate.window)
 }
 
+@MainActor
+func mountPreview(_ controller: GatewayViewController) throws -> (window: UIWindow, restore: @MainActor () -> Void) {
+    let window = try previewWindow()
+    let previous = window.rootViewController
+    window.rootViewController = controller
+    controller.view.layoutIfNeeded()
+    return (window, {
+        controller.retireOwner()
+        window.rootViewController = previous
+    })
+}
+
+@MainActor
+private func requestSettings(_ controller: GatewayViewController) {
+    controller.requestGatewaySettings()
+}
+
+@MainActor
+private func settingsSheet(_ controller: GatewayViewController) throws -> UIViewController {
+    try XCTUnwrap(controller.presentedViewController, "Gateway Settings must open a native sheet")
+}
+
+@MainActor
+private func sheetButton(_ sheet: UIViewController, _ id: String) throws -> UIButton {
+    let button = try XCTUnwrap(sheet.view.previewSubview(id, of: UIButton.self), "Missing sheet button \(id)")
+    XCTAssertTrue(button.previewIsVisible, "Hidden sheet button \(id)")
+    XCTAssertTrue(button.isEnabled, "Disabled sheet button \(id)")
+    return button
+}
+
 private enum FixtureFailure: Error { case write, unexpectedStatus, expectationTimedOut }
 
 private let removingNotice = "Removing this gateway’s website data…"
@@ -684,4 +902,19 @@ extension GatewayViewController {
 
     @MainActor
     func button(_ id: String) throws -> UIButton { try XCTUnwrap(view.previewSubview(id, of: UIButton.self)) }
+
+    @MainActor
+    func openSettingsSheet() async throws -> UIViewController {
+        requestSettings(self)
+        let sheet = try settingsSheet(self)
+        try await waitForPreview { sheet.view.window != nil && !sheet.isBeingPresented }
+        return sheet
+    }
+
+    @MainActor
+    func forgetConfirmationButton() async throws -> UIButton {
+        let sheet = try await openSettingsSheet()
+        try sheetButton(sheet, "gateway.forget").sendActions(for: .touchUpInside)
+        return try sheetButton(sheet, "gateway.confirmForget")
+    }
 }

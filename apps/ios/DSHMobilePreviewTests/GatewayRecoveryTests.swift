@@ -20,16 +20,16 @@ final class GatewayRecoveryTests: XCTestCase {
         let failing = GatewayEnrollmentStore(fileURL: state.file, writeState: { _, _ in throw StorageFailure.write },
                                              removeStore: { _ in XCTFail("No removal after a failed retirement write") })
         let controller = GatewayViewController(store: failing)
-        controller.loadViewIfNeeded()
+        let installed = try mountPreview(controller)
+        defer { installed.restore() }
         controller.uncoverAfterActivation()
-        defer { controller.retireOwner() }
         let web = try XCTUnwrap(controller.webView)
         try await waitForPreview { web.title == "Enrolled" && web.isLoading == false }
 
         // Forget cannot be saved: the gateway stays enrolled with an informational notice.
         let retry = try controller.button("gateway.retry")
-        try controller.button("gateway.forget").sendActions(for: .touchUpInside)
-        try controller.button("gateway.confirmForget").sendActions(for: .touchUpInside)
+        try await controller.forgetConfirmationButton().sendActions(for: .touchUpInside)
+        try await waitForPreview { controller.presentedViewController == nil }
         XCTAssertEqual(controller.notice, "Could not save this change. The gateway is still enrolled.")
         XCTAssertTrue(retry.isHidden, "An informational storage notice offers no retry")
         XCTAssertTrue(controller.webView === web, "The live document is kept")
@@ -64,7 +64,7 @@ final class GatewayRecoveryTests: XCTestCase {
         let before = try await fixture.requests(.enrolled, path).count
         let roots = try await fixture.requests(.enrolled, "/").count
         web.load(URLRequest(url: fixture.url(.enrolled, path)))
-        let notice = "Open pairing on your computer, then try again."
+        let notice = "Open Mobile Access on a signed-in computer, then try again."
         try await waitForPreview { controller.notice == notice }
         let label = try XCTUnwrap(controller.view.previewSubview("gateway.notice", of: UILabel.self))
         XCTAssertFalse(label.isHidden)
@@ -324,7 +324,7 @@ final class GatewayRecoveryTests: XCTestCase {
     @MainActor
     func testBuiltCatalogContainsAllNativeStringsInEightLocales() throws {
         let locales = ["it", "en", "zh", "ja", "ko", "es", "fr", "de"]
-        // B5: every key the source uses, pinned here by name (all 24), must exist with a
+        // B5: every key the source uses, pinned here by name, must exist with a
         // non-empty value in every locale. The trust runner's source-versus-catalog audit
         // owns the list's completeness against the Swift sources; this runtime check makes a
         // key that is missing everywhere fail the built product too.
@@ -333,16 +333,17 @@ final class GatewayRecoveryTests: XCTestCase {
             "Continue", "Could not establish a trusted HTTPS connection to the gateway.",
             "Could not load this gateway page.", "Could not reach the gateway. Check your connection and try again.",
             "Could not read the saved gateway setup.", "Could not remove this gateway’s website data. Try again.",
-            "Could not save the gateway setup.", "Could not save this change. The gateway is still enrolled.",
+            "Could not save the gateway setup.", "Could not save this change. The gateway is still enrolled.", "Done",
             "Downloads are not available in this preview. Use Safari or the Home Screen app to download this file.",
             "Enter an HTTPS gateway address without a path, query, or sign-in details.",
-            "Enter the HTTPS address of your gateway.", "Forget Gateway", "Gateway address",
-            "Open pairing on your computer, then try again.",
+            "Enter the HTTPS address of your gateway. Sign-in and pairing happen on the gateway.",
+            "Forget Gateway", "Forget Gateway…", "Gateway address", "Gateway Settings",
+            "Open Mobile Access on a signed-in computer, then try again.",
             "Remove this gateway and its website data from this app? This does not change your account on the gateway.",
             "Removing this gateway’s website data…", "Take Photo", "The gateway page stopped. Try loading it again.",
             "This page could not be opened in the preview.", "Try Again",
         ]
-        XCTAssertEqual(required.count, 24)
+        XCTAssertEqual(required.count, 27)
         var keys: Set<String>?
         var catalogKeys: Set<String> = []
         for locale in locales {
@@ -356,7 +357,7 @@ final class GatewayRecoveryTests: XCTestCase {
             keys = Set(strings.keys)
         }
         // The built catalog holds exactly the keys the source uses: nothing missing, nothing extra.
-        XCTAssertEqual(catalogKeys, Set(required), "The runtime catalog must match the 24 keys the source uses")
+        XCTAssertEqual(catalogKeys, Set(required), "The runtime catalog must match the 27 keys the source uses")
     }
 
     /// Bounded wait until the fixture has recorded `count` requests; assert the count afterwards.

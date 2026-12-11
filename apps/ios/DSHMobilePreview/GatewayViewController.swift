@@ -76,6 +76,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     private var fileStorage: FilePanelStorage?
     private let makeFilePanel: ((GatewayOrigin, UIViewController) -> GatewayFilePanel)?
     private var recovery: GatewayRecovery?
+    private var loadedEnrollment: GatewayEnrollment?
 
     /// Synchronous retirement of document-scoped native work. Use a weak owner capture.
     /// A scene cover/uncover does not change the document or retire its work.
@@ -87,18 +88,19 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     private let chromeScroll = UIScrollView()
     private let chrome = UIStackView()
     private let setup = UIStackView()
-    private let enrolled = UIStackView()
-    private let confirmation = UIStackView()
     private let input = UITextField()
-    private let address = UILabel()
     private let status = UILabel()
-    private lazy var retryButton = button(String(localized: "Try Again"), "gateway.retry", #selector(retry))
+    private let recoveryActions = UIStackView()
+    private lazy var retryButton = gatewayButton(String(localized: "Try Again"), "gateway.retry", self, #selector(retry))
+    private lazy var settingsButton = gatewayButton(String(localized: "Gateway Settings"), "gateway.settings", self, #selector(requestGatewaySettings))
     private var active = false
     private var retired = false
     private var cleaning = false
     private var canRetryStorage = false
     private var storageNotice: String?
     private weak var retiringWebView: WKWebView?
+    private var settingsRequested = false
+    private weak var settings: GatewaySettingsViewController?
 
     init(store: GatewayEnrollmentStore, makeFilePanel: ((GatewayOrigin, UIViewController) -> GatewayFilePanel)? = nil) {
         self.store = store
@@ -126,12 +128,19 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         guard !retired else { return }
         active = true
         updateShield()
+        presentRequestedSettings()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        presentRequestedSettings()
     }
 
     /// Ends the scene's view lifetime, not its durable enrollment.
     func retireOwner() {
         guard !retired else { return }
         retired = true
+        settingsRequested = false
         coverForInactivity()
         retireWebView()
         onDocumentInvalidated = nil
@@ -140,12 +149,9 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     private func updateShield() {
         shield.isHidden = active
         content.accessibilityElementsHidden = !active
-        // Shell-owned alerts (the confirmation and the chooser) are gateway content
-        // in the presentation layer: the inactivity shield lives in the root view and
-        // a presented alert stays legible above it. Cover those alerts too without
-        // dismissing or cancelling them; system sheets keep their own presentation.
-        // No overlay window: the warm-resume gate requires a test-presented controller
-        // to stay above the shield, and only shell alerts need covering.
+        // These shell-owned presentations are above the root shield. Cover them
+        // without dismissing or answering them; system/other presentations are untouched.
+        settings?.setCovered(!active)
         updateAlertCover()
     }
 
@@ -155,6 +161,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     /// `presentShellAlert`). Activation removes it and restores the alert's own
     /// accessibility, so a pending answer is still delivered.
     private let alertCover = UIView()
+    private weak var shellAlert: UIAlertController?
 
     /// One covered alert with the accessibility-hiding state of each of its direct
     /// subviews as it was before the cover went up, so that activation restores exactly
@@ -176,11 +183,11 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     private var coveredAlerts: [CoveredAlert] = []
 
     private func updateAlertCover() {
-        guard !active, let presented = presentedViewController as? UIAlertController else {
+        guard !active, let shellAlert, presentedViewController === shellAlert else {
             uncoverAlerts()
             return
         }
-        cover(presented)
+        cover(shellAlert)
     }
 
     private func cover(_ alert: UIAlertController) {
@@ -234,12 +241,13 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     /// The cover goes up before the presentation starts, so the alert is never seen
     /// uncovered, not even during its presentation animation.
     func presentShellAlert(_ alert: UIAlertController, animated: Bool) {
+        shellAlert = alert
         if !active { cover(alert) }
         present(alert, animated: animated) { [weak self] in
             guard let self else { return }
             if !self.active { self.updateAlertCover() }
         }
-        if !active { updateAlertCover() }
+        if !active, presentedViewController === alert { updateAlertCover() }
     }
 
     private func restoreEnrollment() {
@@ -249,18 +257,15 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
             switch try store.state() {
             case .setup:
                 setup.isHidden = false
-                enrolled.isHidden = true
             case let .enrolled(enrollment):
                 try showEnrollment(enrollment)
             case .retiring:
                 setup.isHidden = true
-                enrolled.isHidden = true
                 cleanUpRetirement()
             }
         } catch {
             // Corrupt or inaccessible state is not permission to overwrite an unknown enrollment.
             setup.isHidden = true
-            enrolled.isHidden = true
             storageNotice = String(localized: "Could not read the saved gateway setup.")
             canRetryStorage = true
         }
@@ -285,6 +290,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
                                      confirmations: GatewayConfirmationPresenter(owner: self))
         }
         self.webView = browser
+        self.loadedEnrollment = enrollment
         self.recovery = recovery
         self.navigation = navigation
         self.filePanel = panel
@@ -294,8 +300,6 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         // navigation owner so the already-localized refusal notice appears.
         panel.onNewWindowRefused = { [weak navigation] in navigation?.refuseNewWindow() }
         setup.isHidden = true
-        enrolled.isHidden = false
-        address.text = enrollment.origin.rootURL.absoluteString
         pin(browser, inside: webHost)
         browser.load(URLRequest(url: enrollment.origin.rootURL))
     }
@@ -352,6 +356,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         webView?.load(Self.emptyDocument)
         webView?.removeFromSuperview()
         webView = nil
+        loadedEnrollment = nil
         fileStorage?.removeOwnedFiles()
         fileStorage = nil
     }
@@ -380,31 +385,40 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         return false
     }
 
-    @objc private func askToForget() {
-        guard active, !retired, webView != nil else { return }
-        storageNotice = nil
-        confirmation.isHidden = false
-        renderNotice()
-        UIAccessibility.post(notification: .layoutChanged, argument: confirmation.arrangedSubviews.first)
+    @objc func requestGatewaySettings() {
+        guard !retired, !cleaning, settings?.presentingViewController == nil,
+              presentedViewController == nil else { return }
+        settingsRequested = true
+        presentRequestedSettings()
     }
 
-    @objc private func cancelForget() {
-        confirmation.isHidden = true
+    private func presentRequestedSettings() {
+        guard settingsRequested, active, viewIfLoaded?.window != nil else { return }
+        settingsRequested = false
+        guard !retired, !cleaning, presentedViewController == nil, let enrollment = loadedEnrollment,
+              (try? store.state()) == .enrolled(enrollment) else { return }
+        let sheet = GatewaySettingsViewController(enrollment: enrollment) { [weak self] sheet in
+            self?.confirmForget(from: sheet)
+        }
+        settings = sheet
+        present(sheet, animated: true)
     }
 
-    @objc private func confirmForget() {
-        guard active, !retired, webView != nil, !confirmation.isHidden else { return }
+    private func confirmForget(from sheet: GatewaySettingsViewController) {
+        guard active, !retired, !cleaning, presentedViewController === sheet,
+              loadedEnrollment == sheet.enrollment else { return }
         do {
+            guard try store.state() == .enrolled(sheet.enrollment) else {
+                sheet.dismiss(animated: true)
+                return
+            }
             try store.beginForget()
         } catch {
-            confirmation.isHidden = true
             storageNotice = String(localized: "Could not save this change. The gateway is still enrolled.")
             renderNotice()
+            sheet.dismiss(animated: true)
             return
         }
-        confirmation.isHidden = true
-        enrolled.isHidden = true
-        address.text = nil
         retireWebView()
         cleanUpRetirement()
     }
@@ -478,6 +492,9 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         status.text = storageNotice ?? recovery?.notice
         status.isHidden = status.text == nil
         retryButton.isHidden = !canRetryStorage && (storageNotice != nil || recovery?.retry == nil)
+        settingsButton.isHidden = cleaning || loadedEnrollment == nil || storageNotice != nil || recovery?.retry == nil
+        recoveryActions.isHidden = retryButton.isHidden && settingsButton.isHidden
+        chromeScroll.isHidden = setup.isHidden && status.isHidden && recoveryActions.isHidden
         if active, let notice = status.text, notice != previous {
             UIAccessibility.post(notification: .announcement, argument: notice)
         }
@@ -505,18 +522,16 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
             chromeScroll.heightAnchor.constraint(lessThanOrEqualTo: layout.heightAnchor, multiplier: 0.75),
         ])
 
-        for group in [setup, enrolled, confirmation] {
-            group.axis = .vertical
-            group.spacing = 6
-            group.isHidden = true
-        }
+        setup.axis = .vertical
+        setup.spacing = 6
+        setup.isHidden = true
         let addressLabel = String(localized: "Gateway address")
         let title = UILabel()
-        configure(title, style: .headline, text: addressLabel)
+        configureGatewayLabel(title, style: .headline, text: addressLabel)
         let help = UILabel()
-        configure(help, style: .body, text: String(localized: "Enter the HTTPS address of your gateway."))
+        configureGatewayLabel(help, style: .body, text: String(localized: "Enter the HTTPS address of your gateway. Sign-in and pairing happen on the gateway."))
         let operatorTrust = UILabel()
-        configure(operatorTrust, style: .body, text: String(localized: "Connect only to a gateway whose operator you trust."))
+        configureGatewayLabel(operatorTrust, style: .body, text: String(localized: "Connect only to a gateway whose operator you trust."))
         operatorTrust.accessibilityIdentifier = "gateway.operatorTrustNotice"
         operatorTrust.isAccessibilityElement = true
         input.accessibilityLabel = addressLabel
@@ -530,26 +545,19 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         input.font = .preferredFont(forTextStyle: .body)
         input.adjustsFontForContentSizeCategory = true
         input.delegate = self
-        [title, help, operatorTrust, input, button(String(localized: "Connect"), "gateway.connect", #selector(connect))]
+        [title, help, operatorTrust, input, gatewayButton(String(localized: "Connect"), "gateway.connect", self, #selector(connect))]
             .forEach { setup.addArrangedSubview($0) }
 
-        configure(address, style: .footnote)
-        address.accessibilityIdentifier = "gateway.address"
-        address.lineBreakMode = .byCharWrapping
-        let forgetTitle = String(localized: "Forget Gateway")
-        let explanation = UILabel()
-        configure(explanation, style: .body,
-                  text: String(localized: "Remove this gateway and its website data from this app? This does not change your account on the gateway."))
-        [explanation, button(String(localized: "Cancel"), "gateway.cancelForget", #selector(cancelForget)),
-         button(forgetTitle, "gateway.confirmForget", #selector(confirmForget), destructive: true)]
-            .forEach { confirmation.addArrangedSubview($0) }
-        [address, button(forgetTitle, "gateway.forget", #selector(askToForget)), confirmation]
-            .forEach { enrolled.addArrangedSubview($0) }
-
-        configure(status, style: .body)
+        recoveryActions.spacing = 8
+        [retryButton, settingsButton].forEach { recoveryActions.addArrangedSubview($0) }
+        updateRecoveryLayout()
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: Self, _) in
+            self.updateRecoveryLayout()
+        }
+        configureGatewayLabel(status, style: .body)
         status.accessibilityIdentifier = "gateway.notice"
         status.isAccessibilityElement = true
-        [setup, enrolled, status, retryButton].forEach { chrome.addArrangedSubview($0) }
+        [setup, status, recoveryActions].forEach { chrome.addArrangedSubview($0) }
 
         // This is part of the root view, not a window or a modal, so UIKit-presented
         // controllers stay above it. It covers the URL, notices, and web content.
@@ -559,35 +567,148 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         pin(shield, inside: view)
     }
 
-    private func configure(_ label: UILabel, style: UIFont.TextStyle, text: String? = nil) {
-        label.font = .preferredFont(forTextStyle: style)
-        label.adjustsFontForContentSizeCategory = true
-        label.numberOfLines = 0
-        label.text = text
+    private func updateRecoveryLayout() {
+        recoveryActions.axis = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? .vertical : .horizontal
+        recoveryActions.distribution = recoveryActions.axis == .horizontal ? .fillEqually : .fill
+    }
+}
+
+@MainActor
+private final class GatewaySettingsViewController: UIViewController {
+    let enrollment: GatewayEnrollment
+    private let onForget: (GatewaySettingsViewController) -> Void
+    private let scroll = UIScrollView()
+    private let cover = UIView()
+    private var isCovered = false
+    private let confirmation = UIStackView()
+    private let explanation = UILabel()
+    private lazy var forget = gatewayButton(String(localized: "Forget Gateway…"), "gateway.forget", self, #selector(askToForget), destructive: true)
+    private lazy var confirm = gatewayButton(String(localized: "Forget Gateway"), "gateway.confirmForget", self, #selector(confirmForget), destructive: true)
+
+    init(enrollment: GatewayEnrollment, onForget: @escaping (GatewaySettingsViewController) -> Void) {
+        self.enrollment = enrollment
+        self.onForget = onForget
+        super.init(nibName: nil, bundle: nil)
+        modalPresentationStyle = .pageSheet
     }
 
-    private func button(_ title: String, _ id: String, _ action: Selector, destructive: Bool = false) -> UIButton {
-        var configuration = UIButton.Configuration.tinted()
-        configuration.title = title
-        configuration.titleLineBreakMode = .byWordWrapping
-        if destructive { configuration.baseForegroundColor = .systemRed }
-        let button = UIButton(configuration: configuration)
-        button.accessibilityIdentifier = id
-        button.addTarget(self, action: action, for: .touchUpInside)
-        let hitHeight = button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
-        hitHeight.priority = UILayoutPriority(999) // Let a hidden arranged subview collapse.
-        hitHeight.isActive = true
-        return button
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("Programmatic view only") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+        view.accessibilityViewIsModal = true
+        let title = UILabel()
+        configureGatewayLabel(title, style: .title2, text: String(localized: "Gateway Settings"))
+        title.accessibilityTraits.insert(.header)
+        let address = UILabel()
+        configureGatewayLabel(address, style: .body, text: enrollment.origin.rootURL.absoluteString)
+        address.accessibilityIdentifier = "gateway.address"
+        address.lineBreakMode = .byCharWrapping
+        configureGatewayLabel(explanation, style: .body,
+            text: String(localized: "Remove this gateway and its website data from this app? This does not change your account on the gateway."))
+        let cancel = gatewayButton(String(localized: "Cancel"), "gateway.cancelForget", self, #selector(cancelForget))
+        let done = gatewayButton(String(localized: "Done"), "gateway.settingsDone", self, #selector(close))
+        confirmation.axis = .vertical
+        confirmation.spacing = 12
+        [explanation, cancel, confirm].forEach { confirmation.addArrangedSubview($0) }
+        confirmation.isHidden = true
+
+        let stack = UIStackView(arrangedSubviews: [title, address, forget, confirmation, done])
+        stack.axis = .vertical
+        stack.spacing = 16
+        stack.isLayoutMarginsRelativeArrangement = true
+        stack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 24, leading: 20, bottom: 20, trailing: 20)
+        pin(scroll, inside: view, guide: view.safeAreaLayoutGuide)
+        pin(stack, inside: scroll, guide: scroll.contentLayoutGuide)
+        stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor).isActive = true
+
+        cover.backgroundColor = .systemBackground
+        cover.isOpaque = true
+        cover.accessibilityIdentifier = "gateway.settingsCover"
+        cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        updateCover()
     }
 
-    private func pin(_ child: UIView, inside container: UIView, guide: UILayoutGuide? = nil) {
-        child.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(child)
-        NSLayoutConstraint.activate([
-            child.topAnchor.constraint(equalTo: guide?.topAnchor ?? container.topAnchor),
-            child.leadingAnchor.constraint(equalTo: guide?.leadingAnchor ?? container.leadingAnchor),
-            child.bottomAnchor.constraint(equalTo: guide?.bottomAnchor ?? container.bottomAnchor),
-            child.trailingAnchor.constraint(equalTo: guide?.trailingAnchor ?? container.trailingAnchor),
-        ])
+    func setCovered(_ covered: Bool) {
+        isCovered = covered
+        guard isViewLoaded else { return }
+        updateCover()
     }
+
+    private func updateCover() {
+        scroll.accessibilityElementsHidden = isCovered
+        if isCovered {
+            // Cover synchronously: a scene snapshot need not wait for Auto Layout.
+            cover.frame = view.bounds
+            if cover.superview == nil { view.addSubview(cover) }
+            view.bringSubviewToFront(cover)
+        } else {
+            cover.removeFromSuperview()
+        }
+    }
+
+    private var acceptsInput: Bool { !isCovered && !isBeingDismissed }
+
+    @objc private func close() {
+        guard acceptsInput else { return }
+        dismiss(animated: true)
+    }
+
+    @objc private func askToForget() {
+        guard acceptsInput, confirmation.isHidden else { return }
+        forget.isHidden = true
+        confirmation.isHidden = false
+        UIAccessibility.post(notification: .layoutChanged, argument: explanation)
+    }
+
+    @objc private func cancelForget() {
+        guard acceptsInput, !confirmation.isHidden, confirm.isEnabled else { return }
+        confirmation.isHidden = true
+        forget.isHidden = false
+        UIAccessibility.post(notification: .layoutChanged, argument: forget)
+    }
+
+    @objc private func confirmForget() {
+        guard acceptsInput, !confirmation.isHidden, confirm.isEnabled else { return }
+        confirm.isEnabled = false
+        onForget(self)
+    }
+}
+
+@MainActor
+private func configureGatewayLabel(_ label: UILabel, style: UIFont.TextStyle, text: String? = nil) {
+    label.font = .preferredFont(forTextStyle: style)
+    label.adjustsFontForContentSizeCategory = true
+    label.numberOfLines = 0
+    label.text = text
+}
+
+@MainActor
+private func gatewayButton(_ title: String, _ id: String, _ target: AnyObject, _ action: Selector, destructive: Bool = false) -> UIButton {
+    var configuration = UIButton.Configuration.tinted()
+    configuration.title = title
+    configuration.titleLineBreakMode = .byWordWrapping
+    if destructive { configuration.baseForegroundColor = .systemRed }
+    let button = UIButton(configuration: configuration)
+    button.titleLabel?.adjustsFontForContentSizeCategory = true
+    button.accessibilityIdentifier = id
+    button.addTarget(target, action: action, for: .touchUpInside)
+    let hitHeight = button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+    hitHeight.priority = UILayoutPriority(999) // Let a hidden arranged subview collapse.
+    hitHeight.isActive = true
+    return button
+}
+
+@MainActor
+private func pin(_ child: UIView, inside container: UIView, guide: UILayoutGuide? = nil) {
+    child.translatesAutoresizingMaskIntoConstraints = false
+    container.addSubview(child)
+    NSLayoutConstraint.activate([
+        child.topAnchor.constraint(equalTo: guide?.topAnchor ?? container.topAnchor),
+        child.leadingAnchor.constraint(equalTo: guide?.leadingAnchor ?? container.leadingAnchor),
+        child.bottomAnchor.constraint(equalTo: guide?.bottomAnchor ?? container.bottomAnchor),
+        child.trailingAnchor.constraint(equalTo: guide?.trailingAnchor ?? container.trailingAnchor),
+    ])
 }

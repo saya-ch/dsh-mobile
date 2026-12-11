@@ -385,7 +385,7 @@ function resultSummary() {
   const visit = nodes => (nodes ?? []).flatMap(node => [node, ...visit(node.children)]);
   const results = visit(json.testNodes).filter(node => node.nodeType === 'Test Case');
   // Keep the full count in step with the pure-lane exclusions and both iOS shell guides.
-  const EXPECTED_TOTAL = 68;
+  const EXPECTED_TOTAL = 72;
   const requiredCases = [
     'testOnlyEnrolledMainNavigationDispatches', 'testTLSUsesPlatformTrust', 'testForeignRedirectResponseOnlyNegativeControl',
     // Later regressions named by the wave: History API, file panel, retirement.
@@ -396,6 +396,8 @@ function resultSummary() {
     'testShellAlertPresentedWhileInactiveIsCoveredImmediately', 'testConsecutiveConfirmationsEachPresentTheirOwnAlert',
     'testChooserCancelThenConfirmationPresentsTheConfirmation', 'testConfirmationThenChooserPresentsTheChooser',
     'testTestHostLaunchIsIsolatedFromProductionEnrollment',
+    'testHealthyGatewaySettingsKeepsTheDocumentAndCollapsesChrome', 'testRetryableFailureOffersGatewaySettingsWithTheCanonicalOrigin',
+    'testGatewaySettingsCoalescesDeferredAndWarmRequestsWithoutExposingSetup', 'testGatewaySettingsAndConfirmationAreCoveredUntilActive',
   ];
   const nonPassed = results.filter(node => node.result !== 'Passed');
   assert(results.length > 0 && nonPassed.length === 0, `No tests found or not all fixture-lane tests passed: ${nonPassed.map(n => `${n.name} (${n.result})`).join(', ')}`);

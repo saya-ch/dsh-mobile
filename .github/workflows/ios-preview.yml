@@ -35,7 +35,7 @@ env:
   # Pinned to what the preview was measured with: an iPhone Simulator on iOS 27.2.
   SIM_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-27-2
   SIM_DEVICE_TYPE: com.apple.CoreSimulator.SimDeviceType.iPhone-17
-  # The 68 hosted tests minus the 47 trust-dependent tests the pure lane excludes.
+  # The 72 hosted tests minus the 51 trust-dependent tests the pure lane excludes.
   PURE_EXPECTED_PASSED: '21'
 
 jobs:
@@ -82,7 +82,7 @@ jobs:
         env:
           SIM_UDID: ${{ steps.simulator.outputs.udid }}
         run: xcrun simctl bootstatus "$SIM_UDID" -b
-      - name: Run the unsigned pure lane (47 trust-dependent tests excluded)
+      - name: Run the unsigned pure lane (51 trust-dependent tests excluded)
         env:
           SIM_UDID: ${{ steps.simulator.outputs.udid }}
         run: |
@@ -103,6 +103,10 @@ jobs:
             -skip-testing:DSHMobilePreviewTests/GatewayEnrollmentTests/testFailedRetirementWriteDoesNotDisposeLiveEnrollment
             -skip-testing:DSHMobilePreviewTests/GatewayEnrollmentTests/testSetupOnlyEnrolledAddressCanOpenTheFirstDocument
             -skip-testing:DSHMobilePreviewTests/GatewayEnrollmentTests/testRetiredStoreActuallyDisappears
+            -skip-testing:DSHMobilePreviewTests/GatewayEnrollmentTests/testHealthyGatewaySettingsKeepsTheDocumentAndCollapsesChrome
+            -skip-testing:DSHMobilePreviewTests/GatewayEnrollmentTests/testRetryableFailureOffersGatewaySettingsWithTheCanonicalOrigin
+            -skip-testing:DSHMobilePreviewTests/GatewayEnrollmentTests/testGatewaySettingsCoalescesDeferredAndWarmRequestsWithoutExposingSetup
+            -skip-testing:DSHMobilePreviewTests/GatewayEnrollmentTests/testGatewaySettingsAndConfirmationAreCoveredUntilActive
             -skip-testing:DSHMobilePreviewTests/GatewayRecoveryTests/testRetryReturnsToPairingPageExactlyOnce
             -skip-testing:DSHMobilePreviewTests/GatewayRecoveryTests/testHTTPFailureOnTheFirstLoadOffersOneRootGETAndNeverReplaysAPost
             -skip-testing:DSHMobilePreviewTests/GatewayRecoveryTests/testAuthChallengeOnTheFirstLoadOffersTheRootGET
