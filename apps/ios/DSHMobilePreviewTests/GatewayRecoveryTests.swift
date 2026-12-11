@@ -324,14 +324,25 @@ final class GatewayRecoveryTests: XCTestCase {
     @MainActor
     func testBuiltCatalogContainsAllNativeStringsInEightLocales() throws {
         let locales = ["it", "en", "zh", "ja", "ko", "es", "fr", "de"]
-        // B5: every key is required in every locale. The source-versus-catalog
-        // audit (trust runner) owns the full key list; here we pin the complete
-        // set discovered from the catalog itself so a key missing everywhere
-        // still fails the runtime test.
-        let required = ["Gateway address", "Connect", "Forget Gateway", "Try Again",
-                        "Connect only to a gateway whose operator you trust.",
-                        "Open pairing on your computer, then try again.",
-                        "Downloads are not available in this preview. Use Safari or the Home Screen app to download this file."]
+        // B5: every key the source uses, pinned here by name (all 24), must exist with a
+        // non-empty value in every locale. The trust runner's source-versus-catalog audit
+        // owns the list's completeness against the Swift sources; this runtime check makes a
+        // key that is missing everywhere fail the built product too.
+        let required = [
+            "Cancel", "Choose Files", "Connect", "Connect only to a gateway whose operator you trust.",
+            "Continue", "Could not establish a trusted HTTPS connection to the gateway.",
+            "Could not load this gateway page.", "Could not reach the gateway. Check your connection and try again.",
+            "Could not read the saved gateway setup.", "Could not remove this gateway’s website data. Try again.",
+            "Could not save the gateway setup.", "Could not save this change. The gateway is still enrolled.",
+            "Downloads are not available in this preview. Use Safari or the Home Screen app to download this file.",
+            "Enter an HTTPS gateway address without a path, query, or sign-in details.",
+            "Enter the HTTPS address of your gateway.", "Forget Gateway", "Gateway address",
+            "Open pairing on your computer, then try again.",
+            "Remove this gateway and its website data from this app? This does not change your account on the gateway.",
+            "Removing this gateway’s website data…", "Take Photo", "The gateway page stopped. Try loading it again.",
+            "This page could not be opened in the preview.", "Try Again",
+        ]
+        XCTAssertEqual(required.count, 24)
         var keys: Set<String>?
         var catalogKeys: Set<String> = []
         for locale in locales {
@@ -344,9 +355,8 @@ final class GatewayRecoveryTests: XCTestCase {
             if let keys { XCTAssertEqual(Set(strings.keys), keys, "Catalog coverage in \(locale)") }
             keys = Set(strings.keys)
         }
-        // Every key the source uses must be in the runtime catalog (B5 audit
-        // is the authority; this guards the visible nine + full key set).
-        for key in required { XCTAssertTrue(catalogKeys.contains(key), "Catalog missing source key \(key)") }
+        // The built catalog holds exactly the keys the source uses: nothing missing, nothing extra.
+        XCTAssertEqual(catalogKeys, Set(required), "The runtime catalog must match the 24 keys the source uses")
     }
 
     /// Bounded wait until the fixture has recorded `count` requests; assert the count afterwards.
