@@ -284,7 +284,7 @@ describe('layout integration contract', () => {
     // layout reads it through the tested selector, and the selector reads the
     // upstream SessionSummary field.
     expect(layout).toContain('props.useSessions(selectActiveSessionRunning)')
-    expect(wiring).toContain('state.byId[current]?.running === true')
+    expect(wiring).toContain('state.byId[id]?.running === true')
     expect(layout).not.toMatch(/\[data-composer-card\]\{display:none/)
   })
 
@@ -316,5 +316,36 @@ describe('selectActiveSessionRunning', () => {
     expect(selectActiveSessionRunning({ byId: {} })).toBe(false)
     expect(selectActiveSessionRunning({ byId: { a: { running: true } } })).toBe(false)
     expect(selectActiveSessionRunning({ current: 'b', byId: { a: { running: true }, b: {} } })).toBe(false)
+  })
+
+  // DSH dropped the `current` field in 0.1.6-alpha.2 and reports the main view as a
+  // per-Session reference count instead, so a reader that still asks for `current` sees
+  // no Session on every supported release and the streaming guard never fires.
+  it('reads the main-view owner when the catalog projects retention', () => {
+    expect(selectActiveSessionRunning({
+      byId: { a: { running: true, retainedBy: { mainView: 1 } } },
+    })).toBe(true)
+    expect(selectActiveSessionRunning({
+      byId: { a: { running: false, retainedBy: { mainView: 1 } } },
+    })).toBe(false)
+    // A Session that is running but does not own the main view is not the active one.
+    expect(selectActiveSessionRunning({
+      byId: {
+        a: { running: true, retainedBy: { mainView: 1 } },
+        b: { running: true, retainedBy: { recentViews: 1 } },
+      },
+    })).toBe(true)
+    expect(selectActiveSessionRunning({
+      byId: { a: { running: true, retainedBy: { recentViews: 1 } } },
+    })).toBe(false)
+  })
+
+  it('omits the streaming guard while two Sessions hold the main view', () => {
+    expect(selectActiveSessionRunning({
+      byId: {
+        a: { running: true, retainedBy: { mainView: 1 } },
+        b: { running: true, retainedBy: { mainView: 1 } },
+      },
+    })).toBe(false)
   })
 })
