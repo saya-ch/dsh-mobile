@@ -223,7 +223,7 @@ The app is optional: select **Copy pairing link** and open it in a mobile browse
 
 Browser pairing and reauthentication pages support Simplified Chinese, English, Italian, Japanese, Korean, Spanish, French and German. Since plugin 0.6.16, they prefer the DSH display language remembered for that gateway hostname, falling back to the browser's `Accept-Language` when no usable preference exists; clearing site data or changing hostname can reset it. Native Android screens follow the system language, while the DSH plugin control panel follows DSH's current language.
 
-For manual browser pairing, enter the 43-character pairing code shown on the computer. Keys starting with `dsh1.` or `dsh2.` belong in the Android app, not the browser field. Prefer the pairing link copied from the computer, which fills the code automatically; generate a new link when it expires.
+For manual browser pairing, choose **Copy Mobile pairing code** in the current LAN or HTTPS remote pairing window if available. Paste just the 43-character code, not a DSH Web sign-in code or an Android `dsh1.` / `dsh2.` key. The browser pairing link fills in the code automatically. Generate a new one if it expires or has already been used.
 
 **HarmonyOS phones and tablets:** If you cannot install the Android APK, try opening the browser pairing link copied from the computer, preferably through a trusted HTTPS entry. There is no native HarmonyOS package, and browser use on physical HarmonyOS devices has not been verified. Check pairing, opening a conversation, and reconnecting. If one of these fails, report the device model, system and browser versions, and the failing step without sharing the original pairing link.
 

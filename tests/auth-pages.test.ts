@@ -104,6 +104,21 @@ describe('browser authentication page localization', () => {
     }
   })
 
+  it('renders the same standalone light and dark card on both auth pages', () => {
+    const pair = renderPairPage('en')
+    const login = renderLoginPage('en')
+    const sheet = (page: string) => page.match(/<style>([\s\S]+?)<\/style>/u)?.[1]
+    expect(sheet(pair)).toContain('prefers-color-scheme:dark')
+    expect(sheet(login)).toBe(sheet(pair))
+    for (const page of [pair, login]) {
+      expect(page).not.toMatch(/<link[^>]*rel="stylesheet"/u)
+      expect(page).toContain('<meta name="color-scheme" content="light dark">')
+      expect(page).toContain('Mobile Access')
+      expect(page).toContain('aria-live="polite"')
+    }
+    expect(login).toContain('<a href="/mobile-access/pair"')
+  })
+
   it('keeps pairing inputs above the Safari 16px focus-zoom threshold', () => {
     // Pre-auth pages load before the mobile client, so no stylesheet floor
     // exists yet; Safari zooms any focused editable under 16px and never
@@ -146,12 +161,36 @@ describe('browser pairing input and recovery feedback', () => {
     expect(form.status.value).toBe('')
   })
 
-  it.each(['', 'A'.repeat(42), 'A'.repeat(44), '/'.repeat(43), 'https://example.invalid/#token=secret'])('rejects a malformed pairing code', async code => {
+  it.each(['', 'A'.repeat(42), 'A'.repeat(44), '/'.repeat(43), 'https://example.invalid/#token=secret',
+    'I0O1 PQR2', 'ABCD  EFGH', 'ABC DEFGH', 'ABCD/EFGH', 'ABCD\tEFGH', 'ABCD-EFG'])('rejects a malformed pairing code', async code => {
     const form = pairingForm()
     form.token.value = code
     await form.submit()
     expect(form.requests).toEqual([])
     expect(form.status.value).toContain('43 位配对码')
+  })
+
+  it.each(['AB23KJYX', 'ab23 kjyx', 'AB23-kjyx'])('distinguishes a DSH Web sign-in code locally: %s', async code => {
+    const form = pairingForm('en')
+    form.token.value = code
+    await form.submit()
+    expect(form.requests).toEqual([])
+    expect(form.status.value).toContain('DSH Web sign-in code')
+    expect(form.status.value).toContain('Mobile Access')
+    expect(form.status.value).not.toContain(code)
+    expect(form.attributes.get('aria-invalid')).toBe('true')
+    expect(form.focused()).toBe(true)
+  })
+
+  it.each([
+    ['zh', '登录码'], ['it', 'codice di accesso'], ['ja', 'サインインコード'], ['ko', '로그인 코드'],
+    ['es', 'código de inicio de sesión'], ['fr', 'code de connexion'], ['de', 'Anmeldecode'],
+  ] as const)('localizes the DSH Web sign-in guidance in %s', async (locale, hint) => {
+    const form = pairingForm(locale)
+    form.token.value = 'WXYZ 2345'
+    await form.submit()
+    expect(form.status.value).toContain(hint)
+    expect(form.requests).toHaveLength(0)
   })
 
   it('trims a copied code and keeps pairing on the current origin', async () => {
