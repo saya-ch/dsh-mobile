@@ -121,11 +121,10 @@ final class PreviewConfigurationTests: XCTestCase {
 
         let before = try await fixture.requests(.foreign, "/").count
         XCTAssertEqual(before, 0, "No test requests the foreign root, so a load of the planted record would be the first")
-        // UIScene.ConnectionOptions has no public initializer; UIKit only hands it out at
-        // connection time. The delegate does not read it, so an empty instance is enough.
-        let options = try XCTUnwrap(class_createInstance(UIScene.ConnectionOptions.self, 0) as? UIScene.ConnectionOptions)
+        // UIKit owns ConnectionOptions. Use the same connection path without inventing an
+        // uninitialized UIKit object for a normal launch with no Home Screen shortcut.
         let connecting = SceneDelegate()
-        connecting.scene(scene, willConnectTo: scene.session, options: options)
+        connecting.connect(scene, shortcut: nil)
         let plantedWindow = try XCTUnwrap(connecting.window)
         XCTAssertTrue(plantedWindow !== launchedWindow, "The delegate mounted a window for the connection")
         let root = try XCTUnwrap(plantedWindow.rootViewController as? GatewayViewController)

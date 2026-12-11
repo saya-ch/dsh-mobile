@@ -781,54 +781,54 @@
         }
       }
     },
-    "Enter the HTTPS address of your gateway.": {
+    "Enter the HTTPS address of your gateway. Sign-in and pairing happen on the gateway.": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Gib die HTTPS-Adresse deines Gateways ein."
+            "value": "Gib die HTTPS-Adresse deines Gateways ein. Anmeldung und Kopplung erfolgen am Gateway."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Enter the HTTPS address of your gateway."
+            "value": "Enter the HTTPS address of your gateway. Sign-in and pairing happen on the gateway."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Introduce la dirección HTTPS de tu pasarela."
+            "value": "Introduce la dirección HTTPS de tu puerta de enlace. El inicio de sesión y la vinculación se realizan en la puerta de enlace."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Saisissez l’adresse HTTPS de votre passerelle."
+            "value": "Saisissez l’adresse HTTPS de votre passerelle. La connexion et l’association se font sur la passerelle."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Inserisci l’indirizzo HTTPS del gateway."
+            "value": "Inserisci l’indirizzo HTTPS del gateway. L’accesso e l’abbinamento avvengono sul gateway."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ゲートウェイの HTTPS アドレスを入力してください。"
+            "value": "ゲートウェイの HTTPS アドレスを入力してください。サインインとペアリングはゲートウェイで行います。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "게이트웨이의 HTTPS 주소를 입력하세요."
+            "value": "게이트웨이의 HTTPS 주소를 입력하세요. 로그인과 페어링은 게이트웨이에서 진행합니다."
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "请输入网关的 HTTPS 地址。"
+            "value": "输入网关的 HTTPS 地址。登录和配对均在网关上完成。"
           }
         }
       }
@@ -937,54 +937,54 @@
         }
       }
     },
-    "Open pairing on your computer, then try again.": {
+    "Open Mobile Access on a signed-in computer, then try again.": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Öffne die Kopplung auf deinem Computer und versuche es erneut."
+            "value": "Öffne „Mobiler Zugriff“ auf einem Computer, auf dem du angemeldet bist, und versuche es erneut."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Open pairing on your computer, then try again."
+            "value": "Open Mobile Access on a signed-in computer, then try again."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Abre el emparejamiento en tu equipo y vuelve a intentarlo."
+            "value": "Abre «Acceso móvil» en un ordenador donde hayas iniciado sesión y vuelve a intentarlo."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ouvrez le jumelage sur votre ordinateur, puis réessayez."
+            "value": "Ouvrez « Accès mobile » sur un ordinateur où vous êtes connecté, puis réessayez."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Apri l’abbinamento sul computer, poi riprova."
+            "value": "Apri «Accesso mobile» su un computer su cui hai effettuato l’accesso, quindi riprova."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "コンピュータでペアリングを開いてから、もう一度試してください。"
+            "value": "サインイン済みのコンピュータで「モバイルアクセス」を開いてから、もう一度お試しください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "컴퓨터에서 페어링을 연 다음 다시 시도하세요."
+            "value": "로그인한 컴퓨터에서 ‘모바일 액세스’를 연 다음 다시 시도하세요."
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "请在电脑上打开配对，然后重试。"
+            "value": "在已登录的电脑上打开“移动访问”，然后重试。"
           }
         }
       }
@@ -1245,6 +1245,162 @@
           "stringUnit": {
             "state": "translated",
             "value": "重试"
+          }
+        }
+      }
+    },
+    "Gateway Settings": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gateway-Einstellungen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gateway Settings"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ajustes de la puerta de enlace"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Réglages de la passerelle"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impostazioni gateway"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ゲートウェイ設定"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "게이트웨이 설정"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网关设置"
+          }
+        }
+      }
+    },
+    "Done": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fertig"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Done"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Listo"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terminé"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fine"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完了"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "완료"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成"
+          }
+        }
+      }
+    },
+    "Forget Gateway…": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gateway vergessen…"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Forget Gateway…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Olvidar pasarela…"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Oublier la passerelle…"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dimentica gateway…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ゲートウェイを削除…"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "게이트웨이 잊기…"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "忘记网关…"
           }
         }
       }

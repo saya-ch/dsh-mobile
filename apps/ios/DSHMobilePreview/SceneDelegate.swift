@@ -22,6 +22,7 @@ nonisolated enum PreviewStateLocation {
 }
 
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
+    private static let gatewaySettingsShortcutType = "io.github.sayach.dshmobile.gateway-settings"
     var window: UIWindow?
 
     func scene(
@@ -30,11 +31,33 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         options connectionOptions: UIScene.ConnectionOptions
     ) {
         guard let windowScene = scene as? UIWindowScene else { return }
+        connect(windowScene, shortcut: connectionOptions.shortcutItem)
+    }
 
+    func connect(_ windowScene: UIWindowScene, shortcut: UIApplicationShortcutItem?) {
         let window = UIWindow(windowScene: windowScene)
         window.rootViewController = GatewayViewController(store: GatewayEnrollmentStore(fileURL: PreviewStateLocation.testHostFileURL))
         self.window = window
         window.makeKeyAndVisible()
+        // A dynamic quick action is available after the app has first launched.
+        UIApplication.shared.shortcutItems = [UIApplicationShortcutItem(
+            type: Self.gatewaySettingsShortcutType, localizedTitle: String(localized: "Gateway Settings"),
+            localizedSubtitle: nil, icon: UIApplicationShortcutIcon(systemImageName: "gearshape"), userInfo: nil
+        )]
+        if let shortcut { _ = handleGatewayShortcut(shortcut) }
+    }
+
+    func windowScene(_ windowScene: UIWindowScene, performActionFor shortcutItem: UIApplicationShortcutItem,
+                     completionHandler: @escaping (Bool) -> Void) {
+        completionHandler(handleGatewayShortcut(shortcutItem))
+    }
+
+    @discardableResult
+    func handleGatewayShortcut(_ shortcutItem: UIApplicationShortcutItem) -> Bool {
+        guard shortcutItem.type == Self.gatewaySettingsShortcutType,
+              let controller = window?.rootViewController as? GatewayViewController else { return false }
+        controller.requestGatewaySettings()
+        return true
     }
 
     func sceneWillResignActive(_ scene: UIScene) {
