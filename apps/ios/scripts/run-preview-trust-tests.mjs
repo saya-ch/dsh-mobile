@@ -157,11 +157,13 @@ const documents = new Set([
   '/__preview/foreign', '/__preview/frame', '/__preview/frame-driver', '/__preview/top-target', '/__preview/attachment',
   '/__preview/binary', '/__preview/window-target', '/__preview/download-target', '/__preview/form',
   '/__preview/form-result', '/__preview/set-cookie', '/__preview/cookie-echo', '/__preview/disconnect', '/mobile-access/pair',
+  '/__preview/file-panel-held',
 ]);
 const counters = [];
 const origins = {};
 let pairingStatus = 404;
 const cookie = 'dsh_preview_fixture=' + randomUUID();
+const heldFilePanelResponses = new Set();
 
 function handle(role, req, res) {
   const path = new URL(req.url, `http://${host}`).pathname;
@@ -197,6 +199,30 @@ function handle(role, req, res) {
       case 'GET /__preview/binary': return send(200, 'application/x-dsh-test-blob', 'fixture only');
       case 'GET /__preview/form': return html('Fixture Form', '<form method="post" action="/__preview/form-result"><button>Continue</button></form>');
       case 'POST /__preview/form-result': return html('Posted');
+      case 'GET /__preview/file-panel': return html('Preview File Fixture',
+        '<meta name="viewport" content="width=device-width, initial-scale=1">' +
+        '<label>Attach fixture file <input id="files" type="file" multiple></label>' +
+        '<iframe src="/__preview/panel-frame"></iframe>');
+      case 'GET /__preview/panel-frame': return html('Preview Frame Fixture',
+        '<input id="frame-file" type="file"><script>' +
+        'window.askFromFrame = () => window.confirm("Fixture subframe confirmation");' +
+        'window.chooseFromFrame = () => document.getElementById("frame-file").click();' +
+        'document.getElementById("frame-file").oncancel = () => { window.fileRefused = true; };' +
+        '</script>');
+      case 'GET /__preview/file-panel-held': {
+        const release = () => html('Preview Replacement Fixture', '<p>Replacement document</p>');
+        heldFilePanelResponses.add(release);
+        res.once('close', () => heldFilePanelResponses.delete(release));
+        return;
+      }
+      case 'POST /__preview/file-panel-release': {
+        if (heldFilePanelResponses.size !== 1) return send(409, 'text/plain', 'Expected one held document');
+        for (const release of heldFilePanelResponses) release();
+        heldFilePanelResponses.clear();
+        return send(204, 'text/plain', '');
+      }
+      case 'GET /__preview/location': return html('Preview Location Fixture',
+        '<p id="fixture-ready">Gateway document loaded</p><a href="/__preview/local">Continue to fixture page</a>');
       case 'GET /__preview/set-cookie': return html('Seeded', '', 200,
         { 'Set-Cookie': `${cookie}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=300` });
       case 'GET /__preview/disconnect': return res.destroy();

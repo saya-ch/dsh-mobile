@@ -1,5 +1,6 @@
 import UIKit
 import XCTest
+@testable import DSHMobilePreview
 
 final class PreviewConfigurationTests: XCTestCase {
     @MainActor
@@ -17,6 +18,33 @@ final class PreviewConfigurationTests: XCTestCase {
         XCTAssertEqual(scenes.count, 1)
         let scene = try XCTUnwrap(scenes.first as? UIWindowScene)
         XCTAssertEqual(scene.session.role, .windowApplication)
+        XCTAssertTrue(scene.delegate is SceneDelegate)
         XCTAssertTrue(scene.windows.contains { !$0.isHidden && $0.rootViewController != nil })
+    }
+
+    func testOnlyCameraPurposeKeyAndAllEightLocales() throws {
+        let key = "NSCameraUsageDescription"
+        let english = "Take a photo to attach to your gateway conversation."
+        let info = try XCTUnwrap(Bundle.main.infoDictionary)
+        XCTAssertEqual(Set(info.keys.filter { $0.contains("UsageDescription") }), [key])
+        XCTAssertEqual(info[key] as? String, english)
+        let locales = ["it", "en", "zh", "ja", "ko", "es", "fr", "de"]
+        let chooser = ["Choose Files", "Take Photo", "Cancel", "Continue"]
+        var purposes = Set<String>()
+        for locale in locales {
+            let directory = try XCTUnwrap(Bundle.main.url(forResource: locale, withExtension: "lproj"), locale)
+            func compiled(_ table: String) throws -> [String: String] {
+                let data = try Data(contentsOf: directory.appending(path: "\(table).strings"))
+                return try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: String])
+            }
+            let purpose = try compiled("InfoPlist")
+            XCTAssertEqual(Set(purpose.keys), [key], locale)
+            let value = try XCTUnwrap(purpose[key], locale)
+            XCTAssertFalse(value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, locale)
+            if locale == "en" { XCTAssertEqual(value, english) }
+            XCTAssertTrue(purposes.insert(value).inserted, "Duplicate or fallback camera purpose: \(locale)")
+            let strings = try compiled("Localizable")
+            for label in chooser { XCTAssertFalse(strings[label, default: ""].isEmpty, "Missing \(label) in \(locale)") }
+        }
     }
 }

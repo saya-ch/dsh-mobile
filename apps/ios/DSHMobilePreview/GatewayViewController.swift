@@ -6,6 +6,9 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     private let store: GatewayEnrollmentStore
     private(set) var webView: WKWebView?
     private var navigation: GatewayWebNavigation?
+    private var filePanel: GatewayFilePanel?
+    private var fileStorage: FilePanelStorage?
+    private let makeFilePanel: ((GatewayOrigin, UIViewController) -> GatewayFilePanel)?
     private var recovery: GatewayRecovery?
 
     /// Synchronous retirement of document-scoped native work. Use a weak owner capture.
@@ -31,8 +34,9 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     private var storageNotice: String?
     private weak var retiringWebView: WKWebView?
 
-    init(store: GatewayEnrollmentStore) {
+    init(store: GatewayEnrollmentStore, makeFilePanel: ((GatewayOrigin, UIViewController) -> GatewayFilePanel)? = nil) {
         self.store = store
+        self.makeFilePanel = makeFilePanel
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -41,6 +45,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        FilePanelStorage.sweepOrphansOnLaunch()
         buildInterface()
         updateShield()
         if !retired { restoreEnrollment() }
@@ -104,10 +109,21 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         let navigation = GatewayWebNavigation(origin: enrollment.origin) { [weak self] event in
             self?.receive(event)
         }
+        let panel: GatewayFilePanel
+        if let makeFilePanel {
+            panel = makeFilePanel(enrollment.origin, self)
+        } else {
+            let storage = FilePanelStorage()
+            fileStorage = storage
+            panel = GatewayFilePanel(origin: enrollment.origin, presenter: FilePanelPresenter(owner: self, storage: storage),
+                                     confirmations: GatewayConfirmationPresenter(owner: self))
+        }
         self.webView = browser
         self.recovery = recovery
         self.navigation = navigation
+        self.filePanel = panel
         navigation.attach(to: browser)
+        panel.attach(to: browser)
         setup.isHidden = true
         enrolled.isHidden = false
         address.text = enrollment.origin.rootURL.absoluteString
@@ -117,13 +133,20 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
 
     private func receive(_ event: GatewayNavigationEvent) {
         if event == .acceptedMainDocumentNavigation || event == .processTerminated {
+            filePanel?.invalidate()
             onDocumentInvalidated?()
+        } else if event == .committedMainDocument {
+            // A provisional navigation can leave the old document live. If it did open
+            // a new panel in that interval, the actual replacement also fences that result.
+            filePanel?.invalidate()
         }
         recovery?.receive(event)
         renderNotice()
     }
 
     private func retireWebView() {
+        filePanel?.detach()
+        filePanel = nil
         if webView != nil {
             onDocumentInvalidated?()
             retiringWebView = webView
@@ -135,6 +158,8 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         webView?.stopLoading()
         webView?.removeFromSuperview()
         webView = nil
+        fileStorage?.removeOwnedFiles()
+        fileStorage = nil
     }
 
     @objc private func connect() {
