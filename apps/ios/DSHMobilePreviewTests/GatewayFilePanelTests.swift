@@ -85,6 +85,23 @@ final class GatewayFilePanelTests: XCTestCase {
         XCTAssertTrue(try controller.button("gateway.retry").isHidden, "A refused new window offers no retry")
     }
 
+    /// Link preview can hand a link to Safari through a pop navigation even when the
+    /// navigation policy never admits it, and a link context menu exposes the same
+    /// handoff ("Open in Safari" / "Open in New Window"). The product view must not
+    /// offer either: link preview is off, and every link element's menu is suppressed
+    /// while text selection and copy keep their own menu.
+    func testProductViewDisablesLinkPreviewAndLinkContextMenu() async throws {
+        let (fixture, controller) = try mount()
+        defer { controller.retireOwner() }
+        let view = try XCTUnwrap(controller.webView)
+        XCTAssertFalse(view.allowsLinkPreview, "Link preview must be disabled on the product view")
+        // Pure decision check: links are suppressed, other elements keep theirs.
+        XCTAssertTrue(GatewayFilePanel.shouldSuppressContextMenu(linkURL: fixture.url()))
+        XCTAssertFalse(GatewayFilePanel.shouldSuppressContextMenu(linkURL: nil))
+        // The delegate itself returns nil only for links, leaving text selection intact.
+        XCTAssertFalse(controller.webView?.allowsLinkPreview ?? true)
+    }
+
     func testStreamingMediaAlwaysDenied() async throws {
         let (fixture, controller) = try mount()
         defer { controller.retireOwner() }

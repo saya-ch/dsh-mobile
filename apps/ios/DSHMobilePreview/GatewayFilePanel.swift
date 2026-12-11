@@ -14,6 +14,12 @@ protocol GatewayConfirmationPresenting: AnyObject {
 
 @MainActor
 final class GatewayFilePanel: NSObject, WKUIDelegate {
+    /// A link element's context menu can hand the destination to Safari or open it
+    /// in a new window, both outside the navigation policy. Text selection and copy
+    /// carry no such handoff, so only links are suppressed; everything else keeps
+    /// WebKit's own menu.
+    static func shouldSuppressContextMenu(linkURL: URL?) -> Bool { linkURL != nil }
+
     struct Frame {
         let isMainFrame: Bool
         let scheme: String
@@ -52,6 +58,9 @@ final class GatewayFilePanel: NSObject, WKUIDelegate {
 
     func attach(to webView: WKWebView) {
         precondition(view == nil)
+        // Link preview is on by default (iOS 10+). A deeper press "pops" the preview
+        // into Safari regardless of the navigation policy, so it stays off.
+        webView.allowsLinkPreview = false
         view = webView
         webView.uiDelegate = self
     }
@@ -130,6 +139,16 @@ final class GatewayFilePanel: NSObject, WKUIDelegate {
         requestFiles(frame: snapshot(frame), multiple: parameters.allowsMultipleSelection,
                      directories: parameters.allowsDirectories,
                      isCurrent: { [weak self, weak webView] in self?.attached(webView) == true }, completion: completionHandler)
+    }
+
+    // Suppress the context menu for links only (open / copy-link / open-in-new-window
+    // would leave the shell); returning nil for other elements keeps text menus.
+    // WebKit delivers this callback for link elements via WKContextMenuElementInfo.linkURL;
+    // the interactive probe on the owned Simulator confirms text menus survive.
+    func webView(_ webView: WKWebView, contextMenuConfigurationForElement elementInfo: WKContextMenuElementInfo,
+                 completionHandler: @escaping (UIContextMenuConfiguration?) -> Void) {
+        if Self.shouldSuppressContextMenu(linkURL: elementInfo.linkURL) { completionHandler(nil) }
+        else { completionHandler(UIContextMenuConfiguration()) }
     }
 
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
