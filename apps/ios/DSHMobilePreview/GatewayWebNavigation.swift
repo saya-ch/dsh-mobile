@@ -224,6 +224,12 @@ final class GatewayWebNavigation: NSObject, WKNavigationDelegate {
         // B2: a fragment-only .backForward traversal (pushState history entry
         // differing from the current one by nothing but its fragment) is
         // same-document; a different-path traversal is still a replacement.
+        // Measured on iOS 27.2: WebKit settles a same-document history traversal
+        // inside the live document without asking the policy (no decidePolicyFor,
+        // no navigation event), for a different-path pushState entry and for a
+        // fragment-only back alike. This rule records how such an action is
+        // classified if a runtime does ask; it is not what keeps the traversal in
+        // the document.
         guard hasCommittedDocument, let previous, let url, method == "GET",
               type == .linkActivated || type == .other || type == .backForward else { return false }
         // WebKit FrameLoader::shouldReload: reload unless the destination has a

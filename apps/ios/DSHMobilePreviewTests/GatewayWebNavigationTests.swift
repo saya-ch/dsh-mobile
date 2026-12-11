@@ -398,12 +398,16 @@ final class GatewayWebNavigationTests: XCTestCase {
         XCTAssertEqual(web.events.count, mid, "Same-anchor must emit nothing")
     }
 
-    /// B2 measurement: pushState to another path, then history.back/forward.
-    /// WebKit may or may not allow it; record what the view shows and which
-    /// events fire on both runtimes. The permitted fix is only the fragment-
-    /// only .backForward case (same-document when the destination differs from
-    /// the current item by nothing but its fragment). A different-path
-    /// traversal reported as a replacement is reported, not fixed.
+    /// B2 measurement and pin. pushState to another path, then history.back and forward:
+    /// measured on iOS 27.2, WebKit traverses between the pushState entries of the live
+    /// document without asking the navigation policy or reporting a navigation event
+    /// (events [], no action in the trace); the empty events were also measured on iOS
+    /// 26.5 in the earlier fix wave, the action trace was not. A different-path entry
+    /// therefore never reaches the product's classifier and needs no fix. The
+    /// fragment-only case is pinned the same way (iOS 27.2): after a hash change (which
+    /// itself reaches the policy once as a same-document .other action), history.back()
+    /// never reaches decidePolicyFor, reports nothing, commits nothing, and leaves the URL
+    /// and the document's state intact.
     @MainActor
     func testHistoryTraversalMeasurement() async throws {
         let fixture = try LoopbackHTTPSFixture.load()
@@ -411,6 +415,7 @@ final class GatewayWebNavigationTests: XCTestCase {
         let web = try Browser(fixture, filter: .product)
         try await visit(fixture.url(.enrolled, "/__preview/local"), expecting: "/__preview/local", in: web)
         let startEvents = web.events.count
+        let startTrace = web.trace.count
         let reloaded = XCTestExpectation(description: "pushState to another path updates URL without a new document")
         let obs = web.view.observe(\.url, options: .new) { _, c in if c.newValue??.path() == "/__preview/pushed" { reloaded.fulfill() } }
         defer { obs.invalidate() }
@@ -424,16 +429,38 @@ final class GatewayWebNavigationTests: XCTestCase {
         _ = try await web.view.evaluateJavaScript("history.back(); null")
         await settle(.seconds(2)) { false }
         print("B2 after back: url=\(web.view.url?.absoluteString ?? "?"), title=\(web.view.title ?? "?"), hash=\(try await web.view.evaluateJavaScript("location.hash") as? String ?? "?") events=\(Array(web.events.dropFirst(startEvents)))")
-        print("B2 marker after back=\(try await web.view.evaluateJavaScript("window.fixtureMarker") as? String ?? "nil")")
+        let markerAfterBack = try await web.view.evaluateJavaScript("window.fixtureMarker") as? String
+        print("B2 marker after back=\(markerAfterBack ?? "nil"), actions=\(web.trace.dropFirst(startTrace).filter { $0.stage == .action }.count)")
+        // The different-path traversal stays in the same document: WebKit allows it, the
+        // marker survives and nothing reaches the policy or the delegate.
+        XCTAssertEqual(markerAfterBack, "pushed", "A pushState history entry is traversed in the same document")
+        XCTAssertEqual(Array(web.events.dropFirst(startEvents)), [], "A same-document traversal reports no navigation event")
+        XCTAssertFalse(web.trace.dropFirst(startTrace).contains { $0.stage == .action || $0.stage == .commit },
+                       "A traversal between pushState entries never reaches decidePolicyFor or commits")
         _ = try await web.view.evaluateJavaScript("history.forward(); null")
         await settle(.seconds(2)) { false }
         print("B2 after forward: url=\(web.view.url?.absoluteString ?? "?"), events=\(Array(web.events.dropFirst(startEvents)))")
-        // Fragment-only .backForward pin: hash change via back must not reload.
+
         let markerBefore = try await web.view.evaluateJavaScript("window.fixtureMarker") as? String
+        let urlBefore = web.view.url
         _ = try await web.view.evaluateJavaScript("location.hash = 'b2'; null")
         await settle(.seconds(1)) { false }
-        let markerAfterBack = try await web.view.evaluateJavaScript("window.fixtureMarker") as? String
-        XCTAssertEqual(markerBefore, markerAfterBack, "Same-document marker must survive a hash back/forward")
+        XCTAssertEqual(web.view.url?.fragment, "b2")
+        XCTAssertEqual(web.events.count, startEvents, "The hash change reports no navigation event")
+        let traceBefore = web.trace.count
+        _ = try await web.view.evaluateJavaScript("history.back(); null")
+        await settle(.seconds(2)) { false }
+        // The traversal differs from the current item by nothing but its fragment. WebKit
+        // performs it inside the document: no policy question, no commit, no event.
+        let fragmentTrace = web.trace.dropFirst(traceBefore)
+        print("B2 fragment-only back: url=\(web.view.url?.absoluteString ?? "?") trace=\(fragmentTrace.count) events=\(web.events.count - startEvents)")
+        let markerAfterFragmentBack = try await web.view.evaluateJavaScript("window.fixtureMarker") as? String
+        XCTAssertEqual(web.view.url, urlBefore, "history.back() returns to the entry before the hash change")
+        XCTAssertEqual(markerAfterFragmentBack, markerBefore,
+                       "Same-document state must survive a fragment-only back traversal")
+        XCTAssertEqual(web.events.count, startEvents, "A fragment-only traversal reports no navigation event")
+        XCTAssertFalse(fragmentTrace.contains { $0.stage == .action || $0.stage == .commit },
+                       "A fragment-only traversal never reaches decidePolicyFor or commits")
     }
 
     @MainActor
@@ -559,6 +586,8 @@ private final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate {
         let path: String
         let main: Bool?
         let allowed: Bool
+        /// The action's navigation type; nil for every other stage.
+        var type: WKNavigationType? = nil
     }
 
     let view: WKWebView
@@ -609,8 +638,8 @@ private final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate {
         return expectation
     }
 
-    private func record(_ stage: Stage, _ url: URL?, main: Bool? = true, allowed: Bool = true) {
-        let event = Trace(stage: stage, path: url?.path() ?? "", main: main, allowed: allowed)
+    private func record(_ stage: Stage, _ url: URL?, main: Bool? = true, allowed: Bool = true, type: WKNavigationType? = nil) {
+        let event = Trace(stage: stage, path: url?.path() ?? "", main: main, allowed: allowed, type: type)
         trace.append(event)
         waiters.removeAll { expectation, predicate in
             if predicate(event) {
@@ -638,7 +667,8 @@ private final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate {
                     let belongedToFinished = action.mainFrameNavigation.map { $0 === self.lastFinished } ?? false
                     print("Fragment fixture action: main=\(action.targetFrame?.isMainFrame == true), type=\(action.navigationType.rawValue), repeatsFinishedIdentity=\(belongedToFinished), allowed=\(policy == .allow)")
                 }
-                self.record(.action, action.request.url, main: action.targetFrame?.isMainFrame, allowed: policy == .allow)
+                self.record(.action, action.request.url, main: action.targetFrame?.isMainFrame, allowed: policy == .allow,
+                            type: action.navigationType)
                 if policy == .allow, action.targetFrame?.isMainFrame == true, let event = self.events.last {
                     self.prepareToAllowEvents.append(event)
                 }
