@@ -275,6 +275,37 @@ final class GatewayWebNavigationTests: XCTestCase {
         XCTAssertEqual(title, "Same Origin")
     }
 
+    /// Same-document is only when the destination carries a fragment and equals the
+    /// current item with fragments removed (WebKit `shouldReload`: no fragment
+    /// means reload; fragment on a different URL means reload). From `/page#one`,
+    /// `/page` must load a new document (accepted then committed) and `/page#one`
+    /// emits nothing.
+    @MainActor
+    func testSameDocumentRequiresDestinationFragment() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        try await canary(fixture)
+        let web = try Browser(fixture, filter: .product)
+        // Land on /__preview/local#one via a real fragment navigation.
+        try await visit(fixture.url(.enrolled, "/__preview/local#one"), expecting: "/__preview/local", in: web)
+        await settle(.seconds(1)) { false }
+        let before = try await fixture.requests(.enrolled, "/__preview/local").count
+
+        // Removing the fragment: no destination fragment, so a new document.
+        let start = web.events.count
+        try await visit(fixture.url(.enrolled, "/__preview/local"), expecting: "/__preview/local", in: web)
+        let after = try await fixture.requests(.enrolled, "/__preview/local").count
+        XCTAssertEqual(after - before, 1, "Dropping the fragment must fetch a new document")
+        XCTAssertEqual(Array(web.events.dropFirst(start)), [.acceptedMainDocumentNavigation, .committedMainDocument])
+
+        // Re-add the same anchor: fragment-only, must emit nothing and fetch nothing.
+        let mid = web.events.count
+        _ = try await web.view.evaluateJavaScript("location.hash = 'one'; null")
+        await settle(.seconds(1)) { false }
+        let afterAnchor = try await fixture.requests(.enrolled, "/__preview/local").count
+        XCTAssertEqual(afterAnchor, after, "Same-anchor must not fetch")
+        XCTAssertEqual(web.events.count, mid, "Same-anchor must emit nothing")
+    }
+
     @MainActor
     func testFragmentAfterHistoryRewriteKeepsLiveDocument() async throws {
         let fixture = try LoopbackHTTPSFixture.load()
