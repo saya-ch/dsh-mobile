@@ -4,30 +4,52 @@ import XCTest
 @testable import DSHMobilePreview
 
 final class GatewayRecoveryTests: XCTestCase {
-    /// B1 pin: the next accepted navigation clears an informational storage
-    /// notice (canRetryStorage == false) so a later navigation failure and its
-    /// Retry are not masked. A notice carrying a storage retry is kept.
-    /// Unit-level via the controller's receive path: a corrupt-state style
-    /// notice without retry would sit in `storageNotice`; the clear happens
-    /// on accepted navigation.
+    /// B1: an old informational storage notice must not mask a later navigation failure and
+    /// its Try Again. The failing retirement write leaves exactly that: "Could not save this
+    /// change. The gateway is still enrolled.", a notice with no storage retry, next to the
+    /// still-enrolled live web view. The next accepted navigation clears it, so the
+    /// navigation failure and its Retry show. A notice that carries a storage Retry is kept
+    /// until that Retry succeeds; it is shown only with the web view gone, so no navigation
+    /// can arrive before it.
     @MainActor
     func testAcceptedNavigationClearsInformationalStorageNotice() async throws {
-        let (fixture, controller) = try enrolledController()
+        let fixture = try LoopbackHTTPSFixture.load()
+        let state = try PreviewStateFixture(self)
+        let enrollment = try GatewayEnrollmentStore(fileURL: state.file).enroll(state.origin(fixture))
+        state.cleanUp(enrollment.storeID, in: self)
+        let failing = GatewayEnrollmentStore(fileURL: state.file, writeState: { _, _ in throw StorageFailure.write },
+                                             removeStore: { _ in XCTFail("No removal after a failed retirement write") })
+        let controller = GatewayViewController(store: failing)
+        controller.loadViewIfNeeded()
+        controller.uncoverAfterActivation()
         defer { controller.retireOwner() }
         let web = try XCTUnwrap(controller.webView)
         try await waitForPreview { web.title == "Enrolled" && web.isLoading == false }
-        // Cause a navigation failure first: notice + Try Again show.
+
+        // Forget cannot be saved: the gateway stays enrolled with an informational notice.
+        let retry = try controller.button("gateway.retry")
+        try controller.button("gateway.forget").sendActions(for: .touchUpInside)
+        try controller.button("gateway.confirmForget").sendActions(for: .touchUpInside)
+        XCTAssertEqual(controller.notice, "Could not save this change. The gateway is still enrolled.")
+        XCTAssertTrue(retry.isHidden, "An informational storage notice offers no retry")
+        XCTAssertTrue(controller.webView === web, "The live document is kept")
+
+        // A navigation failure arrives while that notice is shown.
         web.load(URLRequest(url: fixture.url(.enrolled, "/__preview/basic-auth")))
         try await waitForPreview { controller.notice == "Could not load this gateway page." }
-        XCTAssertFalse(try controller.button("gateway.retry").isHidden)
-        // Next accepted navigation: committedSameOrigin already clears the
-        // notice via recovery.reset; the B1 storage-notice clear is the same
-        // accepted event for informational storage notices. Pin the clearing
-        // order at the controller level with a real accepted navigation.
-        web.load(URLRequest(url: fixture.url(.enrolled, "/__preview/local")))
-        try await waitForPreview { web.title == "Same Origin" && web.isLoading == false }
-        XCTAssertNil(controller.notice)
-        XCTAssertTrue(try controller.button("gateway.retry").isHidden)
+        XCTAssertFalse(retry.isHidden, "The navigation failure must show its own Try Again")
+        // The refused load's terminal report must not replace the failure either.
+        await settle(.seconds(2)) { false }
+        XCTAssertEqual(controller.notice, "Could not load this gateway page.")
+        XCTAssertFalse(retry.isHidden)
+
+        // One tap is one root GET of the gateway, and the page loads.
+        let rootsBefore = try await fixture.requests(.enrolled, "/").count
+        retry.sendActions(for: .touchUpInside)
+        try await waitForPreview { web.title == "Enrolled" && web.isLoading == false && controller.notice == nil }
+        let rootsAfter = try await fixture.requests(.enrolled, "/").count
+        XCTAssertEqual(rootsAfter, rootsBefore + 1)
+        XCTAssertTrue(retry.isHidden)
     }
 
     @MainActor
@@ -360,3 +382,5 @@ final class GatewayRecoveryTests: XCTestCase {
         return (fixture, controller)
     }
 }
+
+private enum StorageFailure: Error { case write }
