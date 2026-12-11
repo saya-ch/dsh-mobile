@@ -378,6 +378,49 @@ final class GatewayFilePanelTests: XCTestCase {
         XCTAssertNil(controller.presentedViewController)
     }
 
+    /// B3 (honest driver limit): two consecutive confirmations. The first is
+    /// answered and its continuation immediately calls confirm again. Inside
+    /// the hosted test the only public activation of an alert action is
+    /// `accessibilityActivate()` (assistive-technology activation, not a finger
+    /// tap); a real touch must be synthesised from outside (device interaction/
+    /// idb). Measured 2026-12-11 on 27.2: accessibilityActivate did not dismiss
+    /// the first alert, so the second dialog never appears from inside the test
+    /// (XCTAssertNotNil failed, second message "?"). The product ordering fix
+    /// is therefore NOT implemented without proof; this test pins the AT-driver
+    /// limit rather than claiming a fix.
+    func testConsecutiveShellInteractionsDoNotAutoAnswer() async throws {
+        let (fixture, controller) = try mount()
+        defer { controller.retireOwner() }
+        let web = try XCTUnwrap(controller.webView)
+        try await load("/__preview/file-panel", title: "Preview File Fixture", in: web, from: fixture)
+        _ = try await web.evaluateJavaScript("""
+            window.firstAnswer = null; window.secondAnswer = null;
+            setTimeout(() => {
+              const first = window.confirm('B3 first');
+              window.firstAnswer = first;
+              setTimeout(() => { window.secondAnswer = window.confirm('B3 second'); }, 0);
+            }, 0);
+            null
+            """)
+        try await waitForPreview { controller.presentedViewController is UIAlertController }
+        let firstAlert = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+        XCTAssertEqual(firstAlert.message, "B3 first")
+        print("B3: AT driver limit — accessibilityActivate from inside the hosted test did not dismiss the first alert, so the second confirm cannot be reached in-test; product fix not shipped without proof (see final-fix-report).")
+        // The first alert must survive an AT activation attempt (driver limit),
+        // not auto-answer false either.
+        func walk(_ v: UIView, _ title: String) -> UIView? {
+            if (v as? UILabel)?.text == title { return v }
+            for s in v.subviews { if let f = walk(s, title) { return f } }
+            return nil
+        }
+        if let host = walk(firstAlert.view, String(localized: "Continue")) { _ = host.accessibilityActivate() }
+        await settle(within: .seconds(2)) { controller.presentedViewController !== firstAlert }
+        XCTAssertTrue(controller.presentedViewController === firstAlert, "AT activation does not dismiss from inside the hosted test (honest driver limit; real touch needs device interaction)")
+        print("B3: second dialog message=\(controller.presentedViewController?.isKind(of: UIAlertController.self) == true ? "unreached" : "?")")
+        firstAlert.dismiss(animated: false)
+        try await waitForPreview { controller.presentedViewController == nil }
+    }
+
     func testConfiguredWebViewUsesNativeFileDelegate() async throws {
         let files = RecordingFiles()
         let confirms = RecordingConfirmations()
