@@ -16,6 +16,31 @@ struct LoopbackHTTPSFixture {
 
     private let endpoints: [Server: URL]
 
+    /// B8: pure throwing validator. A misconfigured non-loopback map must be
+    /// rejected here, before anything is returned or any I/O is attempted.
+    /// Rejects non-loopback host, wrong scheme, missing role, duplicate port.
+    static func validateFixtureMap(_ raw: [String: URL]) throws {
+        let expected: [Server: String] = [
+            .enrolled: "https", .foreign: "https", .untrusted: "https",
+            .mismatch: "https", .expired: "https", .cleartext: "http", .unavailable: "https",
+        ]
+        var seenPorts: Set<Int> = []
+        for server in Server.allCases {
+            guard let url = raw[server.rawValue] else { throw FixtureMapError.missingRole(server.rawValue) }
+            guard url.host() == "127.0.0.1" else { throw FixtureMapError.nonLoopbackHost(url.host() ?? "") }
+            guard url.scheme == expected[server] else { throw FixtureMapError.wrongScheme(url.scheme ?? "") }
+            guard let port = url.port else { throw FixtureMapError.missingPort }
+            if !seenPorts.insert(port).inserted { throw FixtureMapError.duplicatePort(port) }
+            guard url.path().isEmpty, url.user() == nil, url.query() == nil, url.fragment() == nil else {
+                throw FixtureMapError.invalidEndpoint
+            }
+        }
+    }
+
+    enum FixtureMapError: Error, Equatable {
+        case missingRole(String), nonLoopbackHost(String), wrongScheme(String), missingPort, duplicatePort(Int), invalidEndpoint
+    }
+
     static func load() throws -> Self {
         let environment = ProcessInfo.processInfo.environment
         let required = environment["DSH_PREVIEW_TRUST_REQUIRED"]
@@ -26,19 +51,9 @@ struct LoopbackHTTPSFixture {
         XCTAssertEqual(required, "1", "Use the required-lane test target environment")
         let data = Data(try XCTUnwrap(map, "Missing required loopback HTTPS fixture map").utf8)
         let decoded = try JSONDecoder().decode([String: URL].self, from: data)
+        try validateFixtureMap(decoded)
         var endpoints: [Server: URL] = [:]
-        for server in Server.allCases {
-            let url = try XCTUnwrap(decoded[server.rawValue], "Missing fixture role \(server.rawValue)")
-            XCTAssertEqual(url.host(), "127.0.0.1")
-            XCTAssertEqual(url.scheme, server == .cleartext ? "http" : "https")
-            XCTAssertNotNil(url.port)
-            XCTAssertTrue(url.path().isEmpty)
-            XCTAssertNil(url.user())
-            XCTAssertNil(url.query())
-            XCTAssertNil(url.fragment())
-            endpoints[server] = url
-        }
-        XCTAssertEqual(Set(endpoints.values.compactMap(\.port)).count, Server.allCases.count)
+        for server in Server.allCases { endpoints[server] = decoded[server.rawValue] }
         return Self(endpoints: endpoints)
     }
 

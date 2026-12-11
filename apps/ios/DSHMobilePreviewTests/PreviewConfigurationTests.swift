@@ -4,6 +4,9 @@ import XCTest
 
 final class PreviewConfigurationTests: XCTestCase {
     func testTestHostStateLocationResolver() throws {
+        // B8: the throwing validator rejects before any I/O (non-loopback host,
+        // wrong scheme, missing role, duplicate port). Its RED was a compile
+        // failure (the function did not exist); build exit is recorded there.
         // Without the variable: exactly today's production path.
         XCTAssertEqual(PreviewStateLocation.fileURL(stateDir: nil),
                        URL.applicationSupportDirectory.appending(path: "GatewayPreview/enrollment.json"))
@@ -22,6 +25,35 @@ final class PreviewConfigurationTests: XCTestCase {
             let host = PreviewStateLocation.testHostFileURL
             XCTAssertNotEqual(host.path(), PreviewStateLocation.fileURL(stateDir: nil).path())
         }
+    }
+
+    func testFixtureMapValidatorRejectsBeforeIO() throws {
+        // Good map: must throw nothing.
+        let good: [String: URL] = [
+            "enrolled": URL(string: "https://127.0.0.1:60001")!,
+            "foreign": URL(string: "https://127.0.0.1:60002")!,
+            "untrusted": URL(string: "https://127.0.0.1:60003")!,
+            "mismatch": URL(string: "https://127.0.0.1:60004")!,
+            "expired": URL(string: "https://127.0.0.1:60005")!,
+            "cleartext": URL(string: "http://127.0.0.1:60006")!,
+            "unavailable": URL(string: "https://127.0.0.1:60007")!,
+        ]
+        XCTAssertNoThrow(try LoopbackHTTPSFixture.validateFixtureMap(good))
+        // Non-loopback host.
+        var bad = good; bad["enrolled"] = URL(string: "https://192.168.0.1:60001")!
+        XCTAssertThrowsError(try LoopbackHTTPSFixture.validateFixtureMap(bad))
+        // Wrong scheme for a non-cleartext role.
+        bad = good; bad["enrolled"] = URL(string: "http://127.0.0.1:60001")!
+        XCTAssertThrowsError(try LoopbackHTTPSFixture.validateFixtureMap(bad))
+        // Wrong scheme for the cleartext role.
+        bad = good; bad["cleartext"] = URL(string: "https://127.0.0.1:60006")!
+        XCTAssertThrowsError(try LoopbackHTTPSFixture.validateFixtureMap(bad))
+        // Missing role.
+        bad = good; bad.removeValue(forKey: "foreign")
+        XCTAssertThrowsError(try LoopbackHTTPSFixture.validateFixtureMap(bad))
+        // Duplicate port.
+        bad = good; bad["foreign"] = URL(string: "https://127.0.0.1:60001")!
+        XCTAssertThrowsError(try LoopbackHTTPSFixture.validateFixtureMap(bad))
     }
 
     @MainActor
