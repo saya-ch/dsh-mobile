@@ -102,26 +102,66 @@ final class GatewayFilePanelTests: XCTestCase {
         XCTAssertFalse(controller.webView?.allowsLinkPreview ?? true)
     }
 
-    /// Retired views deny everything but the fixed blank (integrated via the
-    /// looping-foreign test below, which is the decision evidence: WKNavigationAction
-    /// and WKFrameInfo have no public synthetic constructors, so the navigation and
-    /// permission decisions cannot be driven directly from a unit test). This test
-    /// pins the remaining guard contract that IS publicly constructible: the blank
-    /// URL itself is admitted by policy and any attachment is refused.
+    /// Retired views deny everything but the fixed blank. This test pins every guard
+    /// refusal that can be constructed from a test, each answered exactly once and
+    /// without presenting anything: no window, no confirmation, no prompt, no camera,
+    /// microphone, motion or location permission. WKNavigationAction, WKNavigationResponse,
+    /// WKOpenPanelParameters and WKContextMenuElementInfo have no public constructors, so
+    /// the navigation and open-panel decisions are proven with a real view by
+    /// testRetirementGuardBlocksLoopingForeignNavigations. A real WKFrameInfo comes from a
+    /// script message of a bare view, which needs no fixture.
     func testRetiredGuardRefusesUIRequests() async throws {
-        // The guard holds the fixed blank as its only admission; the integration
-        // test proves foreign/main/subframe/same-origin actions are cancelled and
-        // the blank commits (WKNavigationAction.request is not publicly settable).
-        // Here we assert the publicly constructible refusals complete exactly once.
         let guardDelegate = RetiredWebViewGuard()
         let web = WKWebView(frame: .zero)
-        var decoded: [Bool] = []
-        // createWebViewWith returns nil (no window, exactly once).
+        let messages = RecordingFrame()
+        web.configuration.userContentController.add(messages, name: "fixtureFrame")
+        web.loadHTMLString("<script>webkit.messageHandlers.fixtureFrame.postMessage(0)</script>", baseURL: nil)
+        try await waitForPreview { messages.frame != nil }
+        let frame = try XCTUnwrap(messages.frame)
+        // WKSecurityOrigin has no public initializer either; the frame carries a real one.
+        let origin = frame.securityOrigin
+        var answers = 0
+
+        // No window is created for a creation request.
         XCTAssertNil(guardDelegate.webView(web, createWebViewWith: WKWebViewConfiguration(),
                                            for: WKNavigationAction(), windowFeatures: WKWindowFeatures()))
-        // contextMenuConfigurationForElement suppresses every menu (nil); its element
-        // is delivered through WebKit (WKContextMenuElementInfo is not constructible).
-        _ = decoded
+        // An action that does not target the main frame, as the bare constructible one does
+        // not, is refused. (The fixed blank is admitted only as a main-frame action.)
+        var policy: WKNavigationActionPolicy?
+        let bareAction = WKNavigationAction()
+        guardDelegate.webView(web, decidePolicyFor: bareAction) { policy = $0 }
+        XCTAssertEqual(policy, .cancel)
+
+        // Script dialogs are answered, never shown.
+        guardDelegate.webView(web, runJavaScriptConfirmPanelWithMessage: "Continue?", initiatedByFrame: frame) {
+            answers += 1
+            XCTAssertFalse($0)
+        }
+        guardDelegate.webView(web, runJavaScriptTextInputPanelWithPrompt: "Name?", defaultText: "text", initiatedByFrame: frame) {
+            answers += 1
+            XCTAssertNil($0)
+        }
+        // Every device permission is denied.
+        for kind: WKMediaCaptureType in [.camera, .microphone, .cameraAndMicrophone] {
+            guardDelegate.webView(web, requestMediaCapturePermissionFor: origin, initiatedByFrame: frame, type: kind) {
+                answers += 1
+                XCTAssertEqual($0, .deny)
+            }
+        }
+        guardDelegate.webView(web, requestDeviceOrientationAndMotionPermissionFor: origin, initiatedByFrame: frame) {
+            answers += 1
+            XCTAssertEqual($0, .deny)
+        }
+        var expected = 6
+        if #available(iOS 27.0, *) {
+            guardDelegate.webView(web, requestGeolocationPermissionFor: origin, initiatedByFrame: frame) {
+                answers += 1
+                XCTAssertEqual($0, .deny)
+            }
+            expected += 1
+        }
+        // Each request completes exactly once.
+        XCTAssertEqual(answers, expected)
     }
 
     /// Integration: a page looping foreign navigations + window.open through
