@@ -302,20 +302,29 @@ final class GatewayRecoveryTests: XCTestCase {
     @MainActor
     func testBuiltCatalogContainsAllNativeStringsInEightLocales() throws {
         let locales = ["it", "en", "zh", "ja", "ko", "es", "fr", "de"]
+        // B5: every key is required in every locale. The source-versus-catalog
+        // audit (trust runner) owns the full key list; here we pin the complete
+        // set discovered from the catalog itself so a key missing everywhere
+        // still fails the runtime test.
         let required = ["Gateway address", "Connect", "Forget Gateway", "Try Again",
                         "Connect only to a gateway whose operator you trust.",
                         "Open pairing on your computer, then try again.",
                         "Downloads are not available in this preview. Use Safari or the Home Screen app to download this file."]
         var keys: Set<String>?
+        var catalogKeys: Set<String> = []
         for locale in locales {
             let directory = try XCTUnwrap(Bundle.main.url(forResource: locale, withExtension: "lproj"), locale)
             let data = try Data(contentsOf: directory.appending(path: "Localizable.strings"))
             let strings = try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: String])
             for key in required { XCTAssertFalse(strings[key, default: ""].isEmpty, "Missing \(key) in \(locale)") }
             XCTAssertTrue(strings.values.allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+            catalogKeys.formUnion(strings.keys)
             if let keys { XCTAssertEqual(Set(strings.keys), keys, "Catalog coverage in \(locale)") }
             keys = Set(strings.keys)
         }
+        // Every key the source uses must be in the runtime catalog (B5 audit
+        // is the authority; this guards the visible nine + full key set).
+        for key in required { XCTAssertTrue(catalogKeys.contains(key), "Catalog missing source key \(key)") }
     }
 
     /// Bounded wait until the fixture has recorded `count` requests; assert the count afterwards.

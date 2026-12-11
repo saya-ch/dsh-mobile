@@ -305,15 +305,67 @@ async function closeServers() {
   await Promise.all([draining, ...sockets]);
 }
 
+function runB5LocaleAudit() {
+  // B5: source-versus-catalog audit. Every String(localized:) key in
+  // apps/ios/DSHMobilePreview/*.swift must exist in Localizable.xcstrings with
+  // a non-empty value in each of the eight locales, and the camera purpose key
+  // must exist in InfoPlist.xcstrings in all eight. Fail the lane on mismatch.
+  const locales = ['it', 'en', 'zh', 'ja', 'ko', 'es', 'fr', 'de'];
+  // Extract source keys with a tolerant quote parser (source uses double quotes).
+  const sourceDir = 'apps/ios/DSHMobilePreview';
+  const sourceKeys = new Set();
+  for (const file of readdirSync(sourceDir).filter(f => f.endsWith('.swift'))) {
+    const text = readFileSync(join(sourceDir, file), 'utf8');
+    for (const match of text.matchAll(/String\(localized:\s*"([^"]+)"/g)) sourceKeys.add(match[1]);
+  }
+  const localizable = JSON.parse(readFileSync(join(sourceDir, 'Localizable.xcstrings'), 'utf8'));
+  const missing = [];
+  for (const key of sourceKeys) {
+    const entry = localizable.strings[key];
+    if (!entry) { missing.push(`key not in catalog: ${key}`); continue; }
+    for (const locale of locales) {
+      const value = entry.localizations?.[locale]?.stringUnit?.value ?? '';
+      if (!String(value).trim()) missing.push(`empty ${locale} value for ${key}`);
+    }
+  }
+  for (const key of Object.keys(localizable.strings)) {
+    if (!sourceKeys.has(key)) missing.push(`catalog key with no source: ${key}`);
+  }
+  const infoPlist = JSON.parse(readFileSync(join(sourceDir, 'InfoPlist.xcstrings'), 'utf8'));
+  const purpose = infoPlist.strings['NSCameraUsageDescription'];
+  if (!purpose) missing.push('camera purpose missing in InfoPlist.xcstrings');
+  else for (const locale of locales) {
+    const value = purpose.localizations?.[locale]?.stringUnit?.value ?? '';
+    if (!String(value).trim()) missing.push(`empty ${locale} camera purpose`);
+  }
+  if (missing.length) throw new Error(`B5 locale audit failed (${missing.length} mismatch/es): ${missing.slice(0, 8).join('; ')}`);
+  console.log(`B5 locale audit: ${sourceKeys.size} source keys verified in all 8 locales`);
+}
+
 function resultSummary() {
+  runB5LocaleAudit();
   const json = JSON.parse(checked('/usr/bin/xcrun', ['xcresulttool', 'get', 'test-results', 'tests', '--path', resultBundle]));
   writeFileSync(join(evidence, 'test-results.json'), JSON.stringify(json, null, 2));
   const visit = nodes => (nodes ?? []).flatMap(node => [node, ...visit(node.children)]);
   const results = visit(json.testNodes).filter(node => node.nodeType === 'Test Case');
-  const requiredCases = ['testOnlyEnrolledMainNavigationDispatches', 'testTLSUsesPlatformTrust', 'testForeignRedirectResponseOnlyNegativeControl'];
+  // B4: the lane asserts a total. A test that silently never executes among
+  // the others must fail visibly. Keep EXPECTED_TOTAL in step with the suite
+  // (B4 updated it for this wave; see final-fix-report test-count table).
+  const EXPECTED_TOTAL = 62;
+  const requiredCases = [
+    'testOnlyEnrolledMainNavigationDispatches', 'testTLSUsesPlatformTrust', 'testForeignRedirectResponseOnlyNegativeControl',
+    // Later regressions named by the wave: History API, file panel, retirement.
+    'testFragmentAfterHistoryRewriteKeepsLiveDocument', 'testConfiguredWebViewUsesNativeFileDelegate',
+    'testOwnerRetirementEndsThePagesScript', 'testConfirmedForgetRemovesStoreAndReturnsToSetup',
+    'testProductionNewWindowShowsRefusalNotice', 'testAcceptedTransitionPrecedesCommitAndLateResponseCannotOfferRetry',
+  ];
   assert(results.length > 0 && results.every(node => node.result === 'Passed'), 'Missing or skipped tests in the required fixture lane');
-  if (!only) for (const name of requiredCases) {
-    assert(results.some(node => node.name === `${name}()` || node.name === name), `Required test not run: ${name}`);
+  if (!only) {
+    // A change in the count must fail visibly (B4).
+    assert.equal(results.length, EXPECTED_TOTAL, `Expected ${EXPECTED_TOTAL} tests, executed ${results.length}: a new test was added or one silently never executed — update EXPECTED_TOTAL and the guides' counts`);
+    for (const name of requiredCases) {
+      assert(results.some(node => node.name === `${name}()` || node.name === name), `Required test not run: ${name}`);
+    }
   }
 }
 
