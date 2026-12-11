@@ -441,18 +441,53 @@ struct PreviewStateFixture {
         try XCTUnwrap(GatewayOrigin(rootInput: fixture.url(server).absoluteString))
     }
 
-    func cleanUp(_ id: UUID, in test: XCTestCase) {
+    /// `mayStayInUse`: the test knows it leaves WebKit holding a view of this store past retirement.
+    func cleanUp(_ id: UUID, in test: XCTestCase, mayStayInUse: Bool = false) {
         test.addTeardownBlock { @MainActor in
-            try await removeFixtureStore(id)
+            try await removeFixtureStore(id, mayStayInUse: mayStayInUse)
         }
     }
 }
 
+/// Pre-27 WebKit alone was measured keeping a retired view alive (iOS 26.5).
+private let legacyWebKit: Bool = {
+    if #available(iOS 27.0, *) { return false }
+    return true
+}()
+
+/// WebKit publishes no error enum for this. Its refusals are "Data store is in use" and
+/// "Data store is in use (by network process)"; only those are waited for below.
+private func storeInUse(_ error: any Error) -> Bool {
+    let error = error as NSError
+    return error.domain == "WKWebSiteDataStore" && error.localizedDescription.hasPrefix("Data store is in use")
+}
+
+/// Test-only removal of a fixture's named WebKit store through the unchanged product path.
+/// A view that used the store must be released first; WebKit can still answer "in use" for a
+/// moment while it tears the session down, so that answer alone gets a bounded wait.
 @MainActor
-private func removeFixtureStore(_ id: UUID) async throws {
-    try await GatewayEnrollmentStore.removeRegisteredStore(id, identifiers: { await WKWebsiteDataStore.allDataStoreIdentifiers },
-        remove: { try await WKWebsiteDataStore.remove(forIdentifier: $0) },
-        waitForRelease: { try await Task.sleep(for: .milliseconds(250)) })
+private func removeFixtureStore(_ id: UUID, mayStayInUse: Bool = false) async throws {
+    let clock = ContinuousClock()
+    let deadline = clock.now + .seconds(8)
+    while true {
+        do {
+            try await GatewayEnrollmentStore.removeRegisteredStore(id, identifiers: { await WKWebsiteDataStore.allDataStoreIdentifiers },
+                remove: { try await WKWebsiteDataStore.remove(forIdentifier: $0) },
+                waitForRelease: { try await Task.sleep(for: .milliseconds(250)) })
+            return
+        } catch {
+            guard storeInUse(error) else { throw error }
+            guard clock.now < deadline else {
+                // Measured on iOS 26.5: a view whose location request is never answered outlives its
+                // owner for the rest of the host process, so its store cannot be removed here. A test
+                // that knows it leaves such a view declares it; the leftover is reported, not hidden.
+                guard mayStayInUse, legacyWebKit else { throw error }
+                print("Fixture store \(id) is still in use after the bounded wait: pre-27 WebKit keeps a retired view alive until the host exits. Its data remains in this Simulator's app container.")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+    }
 }
 
 @MainActor

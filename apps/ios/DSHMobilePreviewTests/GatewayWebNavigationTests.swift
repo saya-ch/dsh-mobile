@@ -12,7 +12,16 @@ final class GatewayWebNavigationTests: XCTestCase {
         assertTrace(web, stage: .action, path: "/__preview/redirect-local", main: true, allowed: true)
         assertTrace(web, stage: .action, path: "/__preview/local", main: true, allowed: true)
         assertTrace(web, stage: .response, path: "/__preview/local", main: true, allowed: true)
-        XCTAssertEqual(web.events, [.acceptedMainDocumentNavigation, .committedMainDocument])
+        // iOS 27+ identifies the redirect's action with the provisional navigation, so it is one
+        // accepted document. Legacy WebKit gives that action no identity: the product cannot prove
+        // it continues the provisional load, so it conservatively reports a second accepted main
+        // document before the commit (fencing again is idempotent).
+        print("Redirect continuation on iOS \(ProcessInfo.processInfo.operatingSystemVersionString): \(web.events)")
+        if #available(iOS 27.0, *) {
+            XCTAssertEqual(web.events, [.acceptedMainDocumentNavigation, .committedMainDocument])
+        } else {
+            XCTAssertEqual(web.events, [.acceptedMainDocumentNavigation, .acceptedMainDocumentNavigation, .committedMainDocument])
+        }
         let before = try await fixture.requests(.foreign, "/__preview/foreign").count
         let cancel = web.observe("No dispatch to the other port") {
             $0.stage == .action && $0.path == "/__preview/foreign" && $0.main == true && !$0.allowed

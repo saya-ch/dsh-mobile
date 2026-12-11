@@ -144,6 +144,9 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         renderNotice()
     }
 
+    /// `about:blank` is a fixed, valid URL, so this literal cannot fail to parse.
+    private static let emptyDocument = URLRequest(url: URL(string: "about:blank")!)
+
     private func retireWebView() {
         filePanel?.detach()
         filePanel = nil
@@ -155,7 +158,11 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         recovery = nil
         navigation?.detach()
         navigation = nil
-        webView?.stopLoading()
+        // An empty document, not a stopped load. WebKit keeps a retired view alive in some cases
+        // (iOS 26.5: after a page's location request is left unanswered), and a view that is
+        // still retained would otherwise keep running its page's script and loading from the
+        // gateway. Both delegates are detached by now, so no policy of this app can refuse it.
+        webView?.load(Self.emptyDocument)
         webView?.removeFromSuperview()
         webView = nil
         fileStorage?.removeOwnedFiles()
