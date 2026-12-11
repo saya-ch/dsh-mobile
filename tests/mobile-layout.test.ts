@@ -1,5 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
+import { createElement, type ComponentType } from 'react'
+// @ts-expect-error - react-dom/server ships no types here; verified at runtime
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { parseMobileBootPlan, rewriteMobileIndex, splitMobileBootBatch } from '../src/gateway.js'
 import { CSRF_COOKIE, CSRF_HEADER } from '../src/http-security.js'
@@ -27,6 +30,17 @@ import {
   resolveMobileLayoutLanguage,
   resolveMobileRightbarLayout,
 } from '../src/mobile-layout.js'
+
+// The dedicated frame is client-only. Let the static render read the real
+// client snapshot for hooks that do not provide an SSR snapshot.
+vi.mock('react', async importOriginal => {
+  const react = await importOriginal<typeof import('react')>()
+  return {
+    ...react,
+    useSyncExternalStore: <T>(subscribe: (listener: () => void) => () => void, getSnapshot: () => T, getServerSnapshot = getSnapshot): T =>
+      react.useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot),
+  }
+})
 
 function index(entries: unknown[]): string {
   return `<!doctype html><html><head><script>window.__DSH_BOOT__ = ${JSON.stringify({ rev: 'stock', entries })};</script></head><body></body></html>`
@@ -80,6 +94,99 @@ function stubClientGlobals(viewport = { wide: false }): () => void {
     }
   }
 }
+
+type MarkerSessions = {
+  readonly current?: string
+  readonly byId: Readonly<Record<string, {
+    readonly blank?: boolean
+    readonly id?: string
+    readonly retainedBy?: Readonly<Record<string, number>>
+  }>>
+}
+
+/** Render the actual registered Mobile root without requiring a browser or DSH server. */
+function renderSessionMarkers(snapshots: readonly MarkerSessions[]): (string | undefined)[] {
+  const restore = stubClientGlobals()
+  const cleanups: Array<() => void> = []
+  type RootProps = {
+    renderSlot: () => null
+    useSessions: <T>(selector: (state: MarkerSessions) => T) => T
+  }
+  let Root: ComponentType<RootProps> | undefined
+  try {
+    applyMobileLayout({
+      effect: (effect: () => void | (() => void)) => {
+        const cleanup = effect()
+        if (typeof cleanup === 'function') cleanups.push(cleanup)
+      },
+      get: () => undefined,
+      on: () => () => {},
+      reflect: { provide: () => () => {} },
+      slots: {
+        register: (options: { name: string }, component: ComponentType<RootProps>) => {
+          if (options.name === 'root') Root = component
+          return () => {}
+        },
+        entries: () => [],
+        subscribe: () => () => {},
+      },
+      theme: { getTheme: () => ({ active: { colorScheme: 'light', tokens: {} } }) },
+    } as never)
+    const Layout = Root
+    if (Layout === undefined) throw new Error('Mobile layout did not register its root')
+    return snapshots.map(state => {
+      const markup = renderToStaticMarkup(createElement(Layout, {
+        renderSlot: () => null,
+        useSessions: selector => selector(state),
+      })) as string
+      const main = /<main\b[^>]*>/u.exec(markup)?.[0]
+      if (main === undefined) throw new Error('Mobile layout did not render its main element')
+      return /\bdata-dsh-mobile-session="([^"]*)"/u.exec(main)?.[1]
+    })
+  } finally {
+    for (const cleanup of cleanups.reverse()) cleanup()
+    restore()
+  }
+}
+
+function retainedSession(id: string, retainedBy: Readonly<Record<string, number>>, blank = false) {
+  return { id, retainedBy, blank, displayTitle: id, running: false, updatedAt: 0 }
+}
+
+describe('dedicated mobile layout session marker', () => {
+  it('renders the exact main-view Session for each selection without a legacy current field', () => {
+    expect(renderSessionMarkers([
+      { byId: { a: retainedSession('a', { mainView: 1 }), b: retainedSession('b', {}) } },
+      { byId: { a: retainedSession('a', { recentViews: 1 }), b: retainedSession('b', { mainView: 2 }) } },
+    ])).toEqual(['a', 'b'])
+  })
+
+  it('does not fall back to legacy current when the list projects main-view ownership', () => {
+    const a = retainedSession('a', { recentViews: 1 })
+    expect(renderSessionMarkers([
+      { current: 'a', byId: { a, b: retainedSession('b', { mainView: 1 }) } },
+      { current: 'a', byId: { a, b: retainedSession('b', {}) } },
+      { current: 'a', byId: { a, b: retainedSession('b', { mainView: 1 }, true) } },
+    ])).toEqual(['b', undefined, undefined])
+  })
+
+  it.each([false, true])('omits the marker while distinct Sessions hold main-view references (one blank: %s)', blank => {
+    expect(renderSessionMarkers([{
+      byId: {
+        b: retainedSession('b', { mainView: 1 }, blank),
+        a: retainedSession('a', { mainView: 1 }),
+      },
+    }])).toEqual([undefined])
+  })
+
+  it('preserves legacy current only for a known nonblank Session', () => {
+    const byId = { a: { blank: false }, b: { blank: true }, c: {} }
+    expect(renderSessionMarkers([
+      { current: 'a', byId }, { current: 'b', byId }, { current: 'c', byId },
+      { current: 'missing', byId }, { byId },
+    ])).toEqual(['a', undefined, undefined, undefined, undefined])
+  })
+})
 
 interface BootEntry {
   id: string
