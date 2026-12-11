@@ -16,7 +16,7 @@ An absolutely positioned element with no positioned ancestor takes its containin
 
 A mounted shell and Workspace stream baseline can legitimately contain no workspaces or open conversation. Before testing editor or draft retention, create an owned Workspace and Session through the real services/actions and observe its exact conversation identity. Do not infer a composer fixture from Landing, inject a substitute editor, or increase waits for a missing setup step. The [customization smoke](../../../../scripts/smoke-mobile-custom-assets.mjs) and [attachment smoke](../../../../scripts/smoke-mobile-attachments.mjs) establish these prerequisites without submitting a model request.
 
-Android JVM gate tests and source-wiring checks do not execute an Activity or physical WebView. Build and lint evidence also does not establish keyboard, system Back, rotation or foreground/background behavior on a device. Follow the [App build guide](../../../../apps/mobile/README.md#build) and the [runtime/device guidance](runtime-ui-android.md#android-and-adb) for the affected native surface; do not replace formal signing or pairings to make a test runnable.
+Android JVM gate tests and source-wiring checks do not execute an Activity or physical WebView. Build and lint evidence also does not establish keyboard, system Back, rotation or foreground/background behavior on a device. Follow the [App build guide](../../../../apps/mobile/README.md#build) and the [runtime/device guidance](android-and-adb.md#android-and-adb) for the affected native surface; do not replace formal signing or pairings to make a test runnable.
 
 Distinguish the webpage's WebSocket recovery from native session renewal. A provisional navigation aborted in CDP need not trigger WebView's native failure callback; require an observed native-renew request before claiming a native-recovery test. A failed main document may already have replaced the live page, so also compare the actual document/editor/draft before claiming retention. First-run notices and credential setup can block interaction with an otherwise mounted shell; settle the owned fixture's onboarding rather than substituting another editor or treating a failed input attempt as lost draft state.
 
@@ -42,8 +42,6 @@ A source-wiring test that forbids one spelling of a defect does not forbid the d
 
 The same failure mode applies to the edit itself. A script that collects substitutions in memory and writes the file once at the end discards all of them when a later substitution raises, while its per-step output has already reported the earlier ones as applied; an import left unused by the aborted edit is not a TypeScript error. Confirm an edit by reading the file or the diff, not by the script's output.
 
-An environment-gated check deserves the same suspicion: a lane that only runs its strict branch when a variable is set proves nothing until you have seen that branch execute. A `browser boot` lane "passed" pinned-tooltip coverage for weeks while never running it — the one green run was a `pull_request` event, which executes the *base* branch's workflow, and that copy predated the variable. The lane's log is the evidence: if the variable does not appear in the `env:` block, the strict branch did not run. Read the log before trusting a green lane that is supposed to be strict.
-
 ## A fixture can be the thing that is wrong
 
 Three times now a browser lane has failed while the product code was correct, because the fixture no longer looked like the DOM it stands in for:
@@ -58,78 +56,15 @@ A fourth shape is quieter than a stale DOM: the fixture supplies a field the ups
 
 Source-text assertions cannot catch this. `expect(styles).toContain('selector')` restates the code and stays green whether or not the selector matches anything; a fixture that drifted and a selector that never worked look identical. [tests/native-mobile-stats-selectors.test.ts](../../../../tests/native-mobile-stats-selectors.test.ts) instead pulls each selector out of the sheet and asks a matcher whether it matches a tree shaped like upstream, and [tests/native-mobile-dead-selectors.test.ts](../../../../tests/native-mobile-dead-selectors.test.ts) does the same for the JS lookups. When a rule is scoped or a marker renamed, update the fixture in the same change and prove the new rule matches the new shape.
 
-## A CI failure that reads like a code fault may be a slow network
-
-A `browser boot` lane failed with `SIGKILL` and `timedOut: true` from
-[scripts/packed-profile.mjs](../../../../scripts/packed-profile.mjs). The install
-had finished — pnpm printed `Done in 8m 9.8s` — but the script's fixed three-minute
-deadline had already killed it: one registry connection reset made pnpm retry with
-a ten-second backoff, and the install resolves and adds 84 packages.
-
-The same failure appeared on a different lane and a different DSH version, which
-is the tell: a code defect does not move between lanes. Read the log for
-`Done in ...` before reading it for the error. When the deadline is the cause,
-size it to the work instead of removing it — a hung command must still fail.
-
-## Before shortening a matrix, measure which number you are shortening
-
-A DSH-version matrix costs two different things, and optimizing the wrong one shows no improvement to the person
-waiting:
-
-- **runner-minutes** is the sum over jobs. It is what a shared build cache would reduce.
-- **wall clock** is the duration of the slowest job, because the jobs already run in parallel.
-
-Measured on this repository's fourteen browser-boot jobs: they were 124 of 172 runner-minutes, the slowest was
-15.1 minutes, and setup (checkout, `npm ci`, build, pack, Playwright) was only 1.3 minutes of it. Sharing the
-build across the matrix would therefore have saved about 18 minutes in total and *nothing* in wall time. The
-steps were the cost, so that is what was changed.
-
-What must stay on every version is the compatibility contract itself: the plugin installs and boots. What can be
-sampled is the UI suite that measures our injection against upstream's DOM, because upstream's DOM changes
-between minor releases rather than patch releases. One representative per era keeps the structural coverage
-while every version still proves it boots.
-
-After the change: browser-boot minutes 124 to 102, slowest job 15.1 to 12.8, and the lightest versions 4.5 to
-1.6 minutes each. Modest, and honestly reported as modest. Reaching a much lower wall clock needs the heavy jobs
-sharded, which is a larger change to the workflow and should be its own task with its own review.
-
-The measurement is a few `gh api .../jobs` calls and the job timestamps; do it before editing the matrix, and
-state which of the two numbers a change is meant to move.
-
-## A workflow edit that parses can still truncate a step
-
-Sharding this repository's browser-boot matrix looked correct by every static measure: the YAML parsed, the
-matrix expanded to 28 jobs with the right names, and each shard's step count was balanced. It failed on the
-first real run, in 30 jobs.
-
-The cause: the script that inserted `if: matrix.shard == N` decided which steps were setup by matching keywords
-against the `run:` line. For a multi-line step that line is just `run: |`, which matches nothing, so the most
-important setup step (`Install DSH and pack the Mobile bundle`) was treated as an ordinary smoke and got a shard
-condition inserted directly after the block opener. A YAML block scalar runs until a line indented no deeper
-than its parent key, so the inserted line **ended the block**: the script became empty, DSH was never installed,
-and every later smoke failed.
-
-Why the static checks missed it: they validated the document, not the steps. Parsing succeeds on a truncated
-block, the job list looks right, and nothing in the YAML is syntactically wrong. The failure only exists when
-the step executes.
-
-Two practices follow:
-
-- When editing a workflow programmatically, identify a step by its whole item, and never insert a sibling key
-  immediately after a `run: |` opener. Locate items first, edit from the end so insertions cannot shift pending
-  indices, and re-read the parsed `run` value afterwards to confirm it is the text you expected, not merely
-  non-empty.
-- Treat a workflow change as unverified until it has run. A local parse plus an expanded matrix is evidence
-  about structure only; say so when reporting, and do not describe the change as working before the jobs do.
-
-The revert is `937a1c6`; the matrix gating that preceded it (`77fef58b`) was measured green and stands.
+A check result, an integration conflict, a workflow edit and a shortened matrix are read against
+[Continuous integration](continuous-integration.md).
 
 ## Isolate acquired resources
 
 - For ordinary network fixtures, bind loopback with `listen(0)` and read the port after the listening event; do not find a free port and claim it later. When a particular port or binding collision is the test subject, retain that input and explicitly own the competing listeners rather than using a user's running service. Literal addresses used only as parser inputs are not listeners.
 - TCP allocation does not reserve the same UDP port, and Gateway startup permits broadcast discovery to degrade. Protocol/credential/CA tests use [an explicitly mapped UDP transport](../../../../tests/udp-discovery-fixture.ts): TCP and UDP each bind their own OS-assigned port and remain held, the production bind request must still name the advertised HTTP port, and the query driver uses the real UDP address. This proves real packet handling and advertised metadata, not a same-number TCP/UDP bind. Keep actual same-port failure and running-socket degradation tests on the normal path. The adapter is instance-local, restores socket/property ownership after startup, and fails on unexpected hooks, binding, notification or cleanup errors; [its tests](../../../../tests/udp-discovery-fixture.test.ts) own these checks. Never mask packet/assertion failure by reallocating, increasing an arbitrary candidate count, skipping the consumer or widening its receive deadline.
 - Allocate private temporary roots and unique per-run namespaces. Register cleanup immediately after acquisition, including a fallback for assertions that fail during setup. Delete only validated owned roots; do not traverse projected links into outside data.
-- Separate profile paths do not necessarily isolate installed files. The shared fixture's copied package files and the [file-metadata guidance](runtime-ui-android.md#connectivity-and-remote-performance) address pnpm hardlinks; do not change a user's package-manager settings as a fixture repair.
+- Separate profile paths do not necessarily isolate installed files. The shared fixture's copied package files and the [file-metadata guidance](runtime-and-connectivity.md#connectivity-and-remote-performance) address pnpm hardlinks; do not change a user's package-manager settings as a fixture repair.
 - Directly constructed `MobileAccessService` fixtures own `startLocal()` themselves: disposing the Cordis context unregisters the service but does not call `stopLocal()`. Stop and drain the local watcher before disposing its context or deleting its files, as the [production plugin](../../../../src/plugin.ts) does; do not add a competing production lifecycle hook solely to repair a test fixture.
 - Restore process environment, global Fetch interception, clocks and other shared mutations to their exact previous state. Limit interception to the owned operation and await its completion before restoring hooks. A serial test runner does not isolate other test processes or host resources.
 
@@ -151,7 +86,7 @@ Use the owning lane's case and hook budgets. A deadline regression needs an oute
 
 ## Clean up and verify failures
 
-Stop new work and detach callbacks before teardown; await the owned close, exit or termination signal before removing its resources. Calling `abort()`, `destroy()` or `kill()` alone does not prove cleanup completed. Cover resources rejected before a consumer takes ownership, as described in [runtime stream cleanup](runtime-ui-android.md#connection-ownership-and-security).
+Stop new work and detach callbacks before teardown; await the owned close, exit or termination signal before removing its resources. Calling `abort()`, `destroy()` or `kill()` alone does not prove cleanup completed. Cover resources rejected before a consumer takes ownership, as described in [runtime stream cleanup](runtime-and-connectivity.md#connection-ownership-and-security).
 
 Adding an owned flow must not turn a synchronous disposer into an async one ahead of cancellation-sensitive cleanup. Awaiting the new removal first defers every existing removal, including a queued native-call cancel, to a later microtask, so a disposed owner can still reach the device. Start the new removal synchronously so no further flow opens, keep the existing removals in the tick they already used, and await the new work last. [The voice-session smoke](../../../../scripts/smoke-voice-session.mjs) separates "the caller observed AbortError" from "no native side effect started"; only the second establishes cancellation.
 

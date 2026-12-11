@@ -1,0 +1,101 @@
+# Continuous integration
+
+Use this reference when reading a check result, integrating a branch, editing a workflow, or shortening the version
+matrix. The commands live in [CONTRIBUTING](../../../../CONTRIBUTING.md#select-behavior-checks) and
+[ci.yml](../../../../.github/workflows/ci.yml); this file is about what a check result proves.
+
+## A green check describes one merge snapshot
+
+`pull_request` checks do not run on the branch head. For a mergeable pull request GitHub builds
+`refs/pull/<n>/merge`, and `actions/checkout` checks that commit out, so the run covers base + head as they were when
+the event fired. Two consequences follow, and both look like "a green pull request":
+
+- The snapshot expires. A branch that was mergeable when its checks ran keeps that green list after the base moves
+  on; nothing re-runs until a new push. One Android pull request showed thirty green checks while being sixteen
+  commits behind with a changelog conflict — the green list described a merge result that no longer existed.
+- A conflicting pull request runs no check at all. GitHub does not create the merge ref while a conflict exists, so
+  its newest green run is by definition older than the conflict.
+
+A green list therefore answers "would this head have merged, with the base it had then"; it does not answer "will
+this land now". Before integrating, merge the tested head into the current base in a throwaway worktree, resolve the
+real conflicts there — a changelog-only conflict is the common shape and it still decides where the entry lands — and
+run that track's checks on the result: the Android JVM suite, the plugin suite, or the Windows build, whichever owns
+the changed files.
+
+When the resolution has to recreate a section the base no longer has, confirm its neighbours survived. Dropping a
+released version section by replacing a conflict region wholesale is silent: the file still parses and every link
+still resolves.
+
+Re-check what the pull request's own tests assert, rather than reading a green suite as evidence for the whole
+change. One Android wiring test forbade a single spelling of the defect it guarded, and the method-reference form of
+the same defect kept every test green; [test and fixture reliability](testing-and-fixtures.md#confirm-the-guard-actually-guards)
+owns that shape.
+
+A dependency bump has a second blind spot, and no pull-request check exercises it. `npm ci` trusts the committed
+lock, so nothing re-resolves the peer graph: regenerate it (`npm install --package-lock-only`) on the merged tree and
+confirm it succeeds. When a bumped package declares a peer range, confirm the workspace version satisfies it and bump
+the peer too, rather than leaving a tree that only the old lock supports. Prefer the official registry, because a
+local mirror writes its own URLs into `resolved` and those become part of the committed lock. The same shape applies
+to any lockfile ecosystem: a green build against a frozen lock says the lock works, not that the declared ranges are
+satisfiable.
+
+A green lane also proves nothing about a branch it never ran. A lane gated behind a variable passes its strict branch
+only when that variable is set: a `browser boot` lane "passed" pinned-tooltip coverage for weeks while never running
+it, because the workflow in that run's merge snapshot predated the variable. The lane's log is the evidence — if the
+variable does not appear in the `env:` block, the strict branch did not run.
+
+## A failure that reads like a code fault may be a slow network
+
+A `browser boot` lane failed with `SIGKILL` and `timedOut: true` from [packed-profile.mjs](../../../../scripts/packed-profile.mjs).
+The install had finished — pnpm printed `Done in ...` well past the script's deadline — because one registry
+connection reset made pnpm retry with a ten-second backoff, and the install resolves and adds dozens of packages. The
+deadline, not the code, was the cause.
+
+The same failure appearing on a different lane and a different DSH version is the tell: a code defect does not move
+between lanes. Read the log for `Done in ...` before reading it for the error, and size a deadline to the work instead
+of removing it — a hung command must still fail.
+
+## A workflow edit that parses can still truncate a step
+
+Sharding this repository's browser-boot matrix looked correct by every static measure: the YAML parsed, the matrix
+expanded to the expected jobs with the right names, and each shard's step count was balanced. It failed on the first
+real run.
+
+The cause: the script that inserted `if: matrix.shard == N` decided which steps were setup by matching keywords
+against the `run:` line. For a multi-line step that line is just `run: |`, which matches nothing, so the most
+important setup step (`Install DSH and pack the Mobile bundle`) was treated as an ordinary smoke and got a shard
+condition inserted directly after the block opener. A YAML block scalar runs until a line indented no deeper than its
+parent key, so the inserted line **ended the block**: the script became empty, DSH was never installed, and every
+later smoke failed.
+
+The static checks validated the document, not the steps. Parsing succeeds on a truncated block, the job list looks
+right, and nothing in the YAML is syntactically wrong; the failure only exists when the step executes. So identify a
+step by its whole item, never insert a sibling key immediately after a `run: |` opener, edit from the end so
+insertions cannot shift pending indices, and re-read the parsed `run` value afterwards to confirm it is the text you
+expected rather than merely non-empty.
+
+Treat a workflow change as unverified until it has run. A local parse plus an expanded matrix is evidence about
+structure only; say so when reporting, and do not describe the change as working before the jobs do.
+
+## Before shortening a matrix, measure which number you are shortening
+
+A DSH-version matrix costs two different things, and optimizing the wrong one shows no improvement to the person
+waiting:
+
+- **runner-minutes** is the sum over jobs, and is what a shared build cache would reduce.
+- **wall clock** is the duration of the slowest job, because the jobs already run in parallel.
+
+On this repository's fourteen browser-boot jobs the slowest job was 15.1 minutes before the matrix was gated by era
+and 12.8 after it, and setup (checkout, `npm ci`, build, pack, Playwright) was 1.3 minutes of it. Sharing the build
+across the matrix would therefore have saved runner-minutes and *nothing* in wall time, so the steps are what changed.
+
+Reaching a much lower wall clock needs the heavy jobs sharded, which is a larger workflow change and should be its own
+task with its own review.
+
+What must stay on every version is the compatibility contract itself: the plugin installs and boots. What can be
+sampled is the UI suite that measures our injection against upstream's DOM, because upstream's DOM changes between
+minor releases rather than patch releases. One representative per era keeps the structural coverage while every
+version still proves it boots.
+
+The measurement is a few `gh api .../jobs` calls and the job timestamps; do it before editing the matrix, and state
+which of the two numbers a change is meant to move.

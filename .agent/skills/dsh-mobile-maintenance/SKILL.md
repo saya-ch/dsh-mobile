@@ -19,11 +19,15 @@ Use [CONTRIBUTING.md](../../../CONTRIBUTING.md) for commands and [package.json](
 
 | Task | Read next |
 | --- | --- |
-| DSH upgrade, hot reload or HMR, startup failure, installation or client discovery | [Compatibility and packaging](references/compatibility-and-packaging.md) |
-| Mobile layout, reconnection, remote providers, Android or ADB | [Runtime, UI and Android](references/runtime-ui-android.md) |
+| DSH upgrade, hot reload or HMR, startup failure, an upstream behavior change or client discovery | [Compatibility and upstream](references/compatibility-and-upstream.md) |
+| Installation, packaging, bundled binaries, components or the deploy and attach tiers | [Packaging and components](references/packaging-and-components.md) |
+| Reconnection, remote providers, upstream auth, or a configuration change that did not take effect | [Runtime and connectivity](references/runtime-and-connectivity.md) |
+| Mobile layout, viewport band, drawer, composer, theme, typography, older WebViews or page extension Workers | [Mobile presentation](references/mobile-presentation.md) |
+| Android build, ADB, device debugging, palette or another native surface | [Android App and device work](references/android-and-adb.md) |
 | Windows client layout, desktop UI review, its settings or packaging | [Windows desktop client](references/windows-client.md) |
 | Test isolation, asynchronous races, fixture teardown or flaky checks | [Test and fixture reliability](references/testing-and-fixtures.md) |
-| PR/issue integration, documentation, versioning or publication | [Collaboration and releases](references/collaboration-and-releases.md) |
+| Reading a check result, integrating a behind branch, a dependency lock, a workflow edit or a shorter version matrix | [Continuous integration](references/continuous-integration.md) |
+| PR/issue integration, documentation, versioning, publication, or several writers on one tree | [Collaboration and releases](references/collaboration-and-releases.md) |
 | Deleting stale worktrees or other on-disk cleanup | [Local workspace hygiene](references/local-workspace.md) |
 
 Read multiple references only when the change crosses those systems. Prefer existing repository scripts and test fixtures to rebuilding an alternative maintenance toolchain.
@@ -50,7 +54,7 @@ Use actual npm tarballs for published loading paths and the real DSH loader/clie
 
 For UI, measure visibility, hit targets, overflow, focus and state retention. A selector assertion or synthetic stylesheet alone is insufficient. For long-running operations, inspect cancellation and late results; a timeout does not stop synchronous code or roll back completed effects.
 
-Hand off with the outcome, affected client/Host/App, relevant checks, limitations and publication state. Do not claim no bugs, full device coverage, cross-platform CI, voice recognition, certificate renewal or public-route readiness without the corresponding evidence. A device check is usually reachable even when the phone and the gateway are on different networks — [loopback forwarding](references/runtime-ui-android.md#android-and-adb) closes that gap — so "the device could not reach it" is a reason to say the check was not made, not a reason to imply it passed.
+Hand off with the outcome, affected client/Host/App, relevant checks, limitations and publication state. Do not claim no bugs, full device coverage, cross-platform CI, voice recognition, certificate renewal or public-route readiness without the corresponding evidence. A device check is usually reachable even when the phone and the gateway are on different networks — [loopback forwarding](references/android-and-adb.md#android-and-adb) closes that gap — so "the device could not reach it" is a reason to say the check was not made, not a reason to imply it passed.
 
 ## Keep this skill useful
 
