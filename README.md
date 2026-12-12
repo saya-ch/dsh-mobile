@@ -173,7 +173,7 @@ dsh plugin --profile web add dshmarket
 
 Android 用户可参考 [Android Chrome 网页推送候选功能设置](docs/WEB_PUSH.md#明确启用)，在已配对的 Chrome 普通标签页使用，无需安装主屏幕 App。Android 真机送达和点击仍待验证。
 
-**可选：自行构建的 iPhone 外壳（源码预览）。** 仓库还包含一个可选的 iPhone 应用（安装后显示名为 **DSH Mobile**，Xcode 工程与 scheme 仍为 `DSHMobilePreview`）：它用原生网页视图包裹同一个网关页面，并通过限定 Origin 的桥接支持可选的直连自托管原生推送通知（APNs）。它只有源码：没有下载、TestFlight、App Store 上架或托管的 APNs 中继服务。不签名的 iOS 模拟器运行不需要 Apple 开发者账号或 `.p8` 密钥；但将这个启用 APNs 的目标签名安装到自己的 iPhone 需要**付费 Apple 开发者计划会员**（免费的个人团队无法签名 `aps-environment` 推送通知权限，也无法签发 APNs `.p8` 密钥），发送推送还需在电脑本机网关（**移动访问 → iOS App 推送（APNs）**）配置匹配的 `.p8` 密钥。（在假设性的 TestFlight 分发中，若分发者用付费账号签名且发送端持有匹配的 APNs 凭据与 topic，测试者本人不需要付费账号；但本仓库不提供此类构建或中继。）它只打开一个受信任的网关 Origin，从不绕过证书信任，也不替代上面的主屏幕 Web App。原生推送与桥接链路仅使用本地合成夹具与不签名的模拟器测试验证过；签名物理 iPhone、真实 Apple APNs 投递、真实路由和 GitHub Actions CI 均未验证。见 [iOS 外壳指南](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md)（源码仓库文档，不随 npm 包发布）。
+**可选：自行构建的 iPhone 外壳（源码预览）。** 仓库还包含一个可选的 iPhone 应用（安装后显示名为 **DSH Mobile**，Xcode 工程与 scheme 仍为 `DSHMobilePreview`）：它用原生网页视图包裹同一个网关页面，并通过限定 Origin 的桥接支持可选的直连自托管原生推送通知（APNs）。它只有源码：没有下载、TestFlight、App Store 上架或托管的 APNs 中继服务。不签名的 iOS 模拟器运行不需要 Apple 开发者账号或 `.p8` 密钥；但将这个启用 APNs 的目标签名安装到自己的 iPhone 需要**付费 Apple 开发者计划会员**（免费的个人团队无法签名 `aps-environment` 推送通知权限，也无法签发 APNs `.p8` 密钥），发送推送还需在电脑本机网关（**移动访问 → iOS App 推送（APNs）**）配置匹配的 `.p8` 密钥。（在假设性的 TestFlight 分发中，若分发者用付费账号签名且发送端持有匹配的 APNs 凭据与 topic，测试者本人不需要付费账号；但本仓库不提供此类构建或中继。）它只打开一个受信任的网关 Origin，从不绕过证书信任，也不替代上面的主屏幕 Web App。原生推送与桥接链路仅使用本地合成夹具与不签名的模拟器测试验证过；签名物理 iPhone、真实 Apple APNs 投递、当前启用 APNs 版本的真实路由和 GitHub Actions CI 均未验证。见 [iOS 外壳指南](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md)（源码仓库文档，不随 npm 包发布）。
 
 **不支付 Apple 开发者费用的替代方式：** 可使用上方的 **Safari 主屏幕 Web App（PWA）与网页推送**（目标为 iOS/iPadOS **18.4+**，无需原生 iOS App 或 Apple 开发者会员），或另行搭配面向 DSH 的外部聊天／机器人集成，如 Telegram（`dsh-notifier`）、微信／企业微信、QQ 或钉钉（属于外部集成，不随 DSH Mobile 捆绑，也不保证免费）。
 
@@ -446,7 +446,7 @@ excludedClientModules:
 | --- | --- | --- |
 | Android App | 日常使用 | 首次配对时分别提供局域网与远程入口；局域网自动发现，公开远程证书由系统验证，自签 FRP 入口由 App 固定 CA |
 | iPhone/iPad Safari 或主屏幕 Web App（PWA） | iOS 日常访问与可选推送 | [用 Safari 配对并添加主屏幕图标](<#iphone-与-ipad主屏幕-web-apppwa>)，无需下载或安装原生 iOS App；具备能力的主屏幕 App 可开启[网页推送](docs/WEB_PUSH.md) |
-| 可选的 iPhone 外壳（**DSH Mobile**，源码预览） | 实验性；适合愿意自己在 Xcode 中构建并签名的用户 | 仅提供源码（`apps/ios`，scheme 仍为 `DSHMobilePreview`）；没有下载、TestFlight、App Store 或 APNs 中继。只打开一个受信任的网关 Origin、不绕过证书校验，并通过限定 Origin 的桥接支持直连自托管 APNs。真机签名安装与 `.p8` APNs 推送需要付费 Apple 开发者会员（免费个人团队无法签名此启用 APNs 的目标）；不签名的模拟器运行两者均不需要。签名真机 APNs、真实路由与 GitHub Actions CI 均未验证。若不想支付 Apple 会员费，可使用上方的 Safari 主屏幕 PWA 或外部聊天／机器人集成。[指南](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md)（源码仓库文档，不随 npm 包发布） |
+| 可选的 iPhone 外壳（**DSH Mobile**，源码预览） | 实验性；适合愿意自己在 Xcode 中构建并签名的用户 | 仅提供源码（`apps/ios`，scheme 仍为 `DSHMobilePreview`）；没有下载、TestFlight、App Store 或 APNs 中继。只打开一个受信任的网关 Origin、不绕过证书校验，并通过限定 Origin 的桥接支持直连自托管 APNs。真机签名安装与 `.p8` APNs 推送需要付费 Apple 开发者会员（免费个人团队无法签名此启用 APNs 的目标）；不签名的模拟器运行两者均不需要。签名真机 APNs、当前启用 APNs 版本的真实路由与 GitHub Actions CI 均未验证。若不想支付 Apple 会员费，可使用上方的 Safari 主屏幕 PWA 或外部聊天／机器人集成。[指南](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md)（源码仓库文档，不随 npm 包发布） |
 | 手机浏览器 | 日常或跨平台访问 | 打开“移动访问”卡片显示的 HTTPS 地址；局域网私有证书可能需要手动确认，公开远程证书不应出现警告。绕过证书警告不等于满足网页推送条件 |
 | [Windows 客户端（alpha 预览）](apps/windows/README.md) | 在 Windows 电脑上访问 | [下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.5-alpha/dsh-mobile-windows-v0.1.5-alpha-win-x64-setup.exe)；WebView2 外壳，配对时固定电脑证书。支持局域网、远程与 iroh 三种入口，与手机使用同一套配对链接。仍是预览版 |
 

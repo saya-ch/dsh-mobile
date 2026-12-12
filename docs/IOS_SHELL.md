@@ -2,7 +2,7 @@
 
 [English](<IOS_SHELL.en.md>) · [文档索引](<README.md>)
 
-> **可选的纯源码预览。** `apps/ios` 中包含一个包裹 Safari 所加载的同一 DSH Mobile 页面的轻量 iPhone 原生外壳。安装后的显示名为 **DSH Mobile**，Xcode 工程、target 和 scheme 仍保持为 `DSHMobilePreview`。没有人提供签名构建、TestFlight、App Store 上架、下载或托管的 APNs 中继服务：你需要自己在 Xcode 中构建，将这个启用 APNs 的目标签名安装到物理 iPhone 需要你自己的**付费 Apple 开发者计划**团队（不签名的 iOS 模拟器运行既不需要付费团队，也不需要 `.p8` 密钥）。它不替代[主屏幕 Web App（PWA）](<../README.md#iphone-与-ipad主屏幕-web-apppwa>)，后者仍是在 iPhone 和 iPad 上使用 DSH Mobile 的免安装方式。真机签名安装、真实 Apple APNs 投递、真实路由和 GitHub Actions CI 均**未验证**；依赖它之前请先阅读[验证状态](<#验证状态>)。
+> **可选的纯源码预览。** `apps/ios` 中包含一个包裹 Safari 所加载的同一 DSH Mobile 页面的轻量 iPhone 原生外壳。安装后的显示名为 **DSH Mobile**，Xcode 工程、target 和 scheme 仍保持为 `DSHMobilePreview`。没有人提供签名构建、TestFlight、App Store 上架、下载或托管的 APNs 中继服务：你需要自己在 Xcode 中构建，将这个启用 APNs 的目标签名安装到物理 iPhone 需要你自己的**付费 Apple 开发者计划**团队（不签名的 iOS 模拟器运行既不需要付费团队，也不需要 `.p8` 密钥）。它不替代[主屏幕 Web App（PWA）](<../README.md#iphone-与-ipad主屏幕-web-apppwa>)，后者仍是在 iPhone 和 iPad 上使用 DSH Mobile 的免安装方式。真机签名安装、真实 Apple APNs 投递、当前启用 APNs 版本的真实路由和 GitHub Actions CI 均**未验证**；依赖它之前请先阅读[验证状态](<#验证状态>)。
 
 ## 这个预览是什么
 
@@ -21,7 +21,7 @@
 
 ### 在 iOS 模拟器中运行（无需签名）
 
-打开项目，选择 `DSHMobilePreview` scheme 和一个 iPhone 模拟器作为运行目标，然后运行。仓库不包含团队、证书、描述文件或 `.p8` 密钥，模拟器构建也不需要：Xcode 会对其进行 ad hoc 签名（自动化模拟器测试以 `CODE_SIGNING_ALLOWED=NO` 运行）。已测试的模拟器构建不包含付费团队描述文件或内嵌的 APNs entitlement（`npm run verify` 中的 `npm run check:ios-preview-entitlements` 仅检查源码 `.entitlements` 文件和 `project.pbxproj` 配置）。下面的普通 `xcodebuild … build` 只手动运行过一次，使用 ad hoc “Sign to Run Locally” 签名，不是已提交的检查。
+打开项目，选择 `DSHMobilePreview` scheme 和一个 iPhone 模拟器作为运行目标，然后运行。仓库不包含团队、证书、描述文件或 `.p8` 密钥，模拟器构建也不需要：Xcode 会对其进行 ad hoc 签名（自动化模拟器测试以 `CODE_SIGNING_ALLOWED=NO` 运行）。已测试的专用模拟器构建不包含付费团队描述文件或内嵌的 APNs entitlement。另有一项纯源码结构检查（`npm run verify` 中的 `npm run check:ios-preview-entitlements`），它只检查 `DSHMobilePreview.entitlements` 与 `project.pbxproj` 配置，不检查构建产物。下面的普通 `xcodebuild … build` 只手动运行过一次，使用 ad hoc “Sign to Run Locally” 签名，不是已提交的检查。
 
 ```sh
 xcodebuild -project apps/ios/DSHMobilePreview.xcodeproj -scheme DSHMobilePreview \
@@ -86,12 +86,12 @@ iPhone 原生推送为可选的直连自托管模式：运行 DSH 的电脑用�
 
 1. 在 Apple Developer 中，使用**签名你 iPhone App 的同一个付费 Apple 开发者计划团队**创建 **APNs Auth Key（`.p8`）**，记下 10 位 **Key ID** 与 10 位 **Team ID**。
 2. 在运行 DSH 的**同一台电脑**本机打开 DSH（本机 DSH Desktop，或本机回环地址 `localhost`、`127.0.0.1`、`[::1]` 上的 DSH Web），进入 **移动访问 → iOS App 推送（APNs）**。
-3. 填入匹配的 **Team ID**、**Key ID**、**Bundle ID**（须与签名后的 iPhone App Bundle ID／APNs topic 一致）、**APNs 环境**（**自动（同时支持 Sandbox 与 Production）**、**Sandbox（开发）** 或 **Production（正式）**）以及由管理员本机持有的 **APNs 认证密钥（.p8）**，然后选择**保存 APNs 设置**。（可用**刷新 APNs 状态**重新读取已保存元数据，或用**移除 APNs 设置**清除配置。）
+3. 填入匹配的 **Team ID**、**Key ID**、**Bundle ID**（须与签名后的 iPhone App Bundle ID／APNs topic 一致）、**APNs 环境**（**自动（按 App 环境匹配）**、**Sandbox（开发）** 或 **Production（正式）**）以及由管理员本机持有的 **APNs 认证密钥（.p8）**，然后选择**保存 APNs 设置**。（可用**刷新 APNs 状态**重新读取已保存元数据，或用**移除 APNs 设置**清除配置。）
 
 **严格的仅限本机密钥约束：**
 
 - `.p8` 密钥**只应存放在匹配的本机管理员网关上**（以仅限当前所有者的私有权限——Unix 上 `0600`／Windows 上受限私有 ACL——保存在 `$DSH_HOME/mobile-access/mobile-push/apns-config.json`，读取接口从不回显私钥）。绝不要把 `.p8` 密钥复制到手机、发到聊天记录、提交进 Git 仓库，或在公网／局域网管理页面中输入。
-- APNs 管理接口（`/api/mobile-access/push/apns`）**仅接受同一 DSH 实例上的本机控制**（严格要求回环对端与回环 Host，或本机 DSH Desktop），拒绝局域网、`adminAllowedCidrs` 和远程管理入口。**不要通过会把远程请求伪装成本机回环来源的反向代理暴露或转发 `/api/mobile-access/push/apns`。**
+- APNs 管理接口（`/api/mobile-access/push/apns`）**仅接受同一 DSH 实例上的本机控制**，严格执行回环对端与回环 Host 守卫（本机 DSH Desktop 同样转发至这一回环与 Host 守卫，并非豁免），并拒绝局域网、`adminAllowedCidrs` 和远程管理入口。**不要通过会把远程请求伪装成本机回环来源的反向代理暴露或转发 `/api/mobile-access/push/apns`。**
 - 后续更新元数据时将 **APNs 认证密钥（.p8）** 留空会保留磁盘上已保存的私钥。更改 **Team ID** 或 **Bundle ID** 会清空已保存的 APNs 注册（`apns-registrations.json`）并回收既有 APNs 连接，避免旧注册继续触发发送；选择**移除 APNs 设置**会移除 `apns-config.json` 并清空 APNs 注册，不会解除手机配对。
 
 ### APNs 密钥作用域与环境
@@ -99,9 +99,9 @@ iPhone 原生推送为可选的直连自托管模式：运行 DSH 的电脑用�
 Apple 在[建立基于令牌的 APNs 连接 — 团队作用域密钥](https://developer.apple.com/documentation/usernotifications/establishing-a-token-based-connection-to-apns#Team-scoped-keys)中说明，**新创建的 APNs 认证密钥可以按环境限定作用域**（仅限 Sandbox 或仅限 Production），而历史双环境密钥仍可能同时适用于两个环境。
 
 - App 会根据内嵌描述文件中的 `aps-environment` 权限识别自身环境（`development` → `sandbox`，`production` → `production`；在模拟器等没有内嵌描述文件的场景下回退到 Debug／Release 构建配置）。
-- 电脑网关上的 **自动（同时支持 Sandbox 与 Production）** 会接受 `sandbox` 和 `production` 两种注册，并按每条注册各自上报的环境选择发往 `api.sandbox.push.apple.com` 或 `api.push.apple.com`。
+- 电脑网关上的 **自动（按 App 环境匹配）** 会接受 `sandbox` 和 `production` 两种注册，并按每条注册各自上报的环境选择发往 `api.sandbox.push.apple.com` 或 `api.push.apple.com`。
 - **重要：** 自动模式**不能**让仅限 Sandbox 的 `.p8` 密钥向 Production 发送（反之亦然）。除非你持有历史双环境密钥，否则不要指望一把新创建的密钥同时发送两个环境。
-- 通过 Xcode 用付费开发者团队默认开发签名并安装到自己 iPhone 的构建携带 `aps-environment = development`（即 `Sandbox`）。对于这种默认的 Xcode 开发签名装机配置，应创建支持 Sandbox 的密钥，并通常选择 **Sandbox（开发）**（或在匹配密钥作用域时选择 **自动（同时支持 Sandbox 与 Production）**）。Distribution／TestFlight／App Store 描述文件会将 `aps-environment` 提升为 `production`，此时需要支持 Production 的密钥。
+- 通过 Xcode 用付费开发者团队默认开发签名并安装到自己 iPhone 的构建携带 `aps-environment = development`（即 `Sandbox`）。对于这种默认的 Xcode 开发签名装机配置，应创建支持 Sandbox 的密钥，并通常选择 **Sandbox（开发）**（或在匹配密钥作用域时选择 **自动（按 App 环境匹配）**）。Distribution／TestFlight／App Store 描述文件会将 `aps-environment` 提升为 `production`，此时需要支持 Production 的密钥。
 - 在网关上明确选择 **Sandbox（开发）** 或 **Production（正式）** 时，环境不匹配的设备注册会被拒绝（`apns_environment_mismatch`），已有不匹配注册也会被标记为需要**修复**。
 
 ### 在 iPhone 上启用、测试、修复与停用
@@ -173,13 +173,13 @@ App 至少启动过一次后，长按 iPhone 主屏幕上的 App 本身图标，
 
 ## 路由状态
 
-预览只打开一个 HTTPS Origin，并且必须由手机自己信任其证书。Android App 可以固定私有 CA，这个外壳不能。真实的打包网关已在 iOS 27.2 模拟器中测试：由终止 TLS 的回环反向代理转发给使用明文的回环网关。这项测试未验证下表中的路由，也未验证由网关终止 TLS（使用 `Secure` 和 `__Host-` Cookie 以及 HSTS 的 `provided` 模式）。
+预览只打开一个 HTTPS Origin，并且必须由手机自己信任其证书。Android App 可以固定私有 CA，这个外壳不能。早期未含 APNs 基线的打包网关曾在 iOS 27.2 模拟器中测试：由终止 TLS 的回环反向代理转发给使用明文的回环网关。这项未含 APNs 的测试未验证下表中的路由、原生 APNs 路由，也未验证由网关终止 TLS（使用 `Secure` 和 `__Host-` Cookie 以及 HSTS 的 `provided` 模式）。
 
 | 路由 | 手机看到的证书 | 在本预览中 |
 | --- | --- | --- |
 | [局域网](<../README.md#局域网访问>) | 插件的私有 CA，浏览器会对其发出警告 | 默认不可用：外壳既不能固定也不能绕过它。尚未验证任何让 iPhone 信任该 CA 的做法。未验证。 |
 | Tailscale Funnel、cpolar、cloudflared 快速或命名隧道（[Cloudflare](<CLOUDFLARE_TUNNEL.md>)、[cpolar](<CPOLAR_SUBDOMAIN.md>)） | 公开证书 | 预期受 iOS 信任。在本预览中未验证。 |
-| 仅限 tailnet 的 Tailscale Serve（仅 tailnet 成员可访问，没有公开 URL） | 取决于 tailnet 的证书设置 | 早期版本已在真机上手测基本配对和对话；更新后的界面未在此路由上测试。公开的 Funnel 是另一条路由。 |
+| 仅限 tailnet 的 Tailscale Serve（仅 tailnet 成员可访问，没有公开 URL） | 取决于 tailnet 的证书设置 | 早期未含 APNs 的版本已在真机上手测基本配对和对话；更新后的界面与当前启用 APNs 的版本均未在此路由上测试。公开的 Funnel 是另一条路由。 |
 | 使用公开证书入口的自建 FRP（[部署](<SELF_HOSTED_FRP.md>)、[接入](<ATTACH_EXISTING_FRPS.md#两档入口证书>)） | 公开证书 | 预期受 iOS 信任。在本预览中未验证。 |
 | 接入既有 frps 的自签穿透入口（[接入](<ATTACH_EXISTING_FRPS.md#两档入口证书>)） | 网关自己的 CA | 不可用：它需要 Android App 的 CA 固定，普通 iPhone 浏览器同样不信任它。未验证。 |
 | 自有反向代理，包括架在你自己的 cloudflared 前面的（[指南](<SELF_HOSTED_ORIGIN.md>)） | 你的公开证书 | 预期受 iOS 信任。在本预览中未验证。 |
@@ -223,12 +223,12 @@ App 至少启动过一次后，长按 iPhone 主屏幕上的 App 本身图标，
 | 领域 | 证据 | 状态 |
 | --- | --- | --- |
 | 不签名构建与宿主测试 | 本地 Xcode 27.2（27B52）运行：专用 iOS 26.5 受控信任通道 **87/87 通过**（零跳过）；专用 iOS 27.2 纯测试通道 **29/29 通过**（排除 58 项，零跳过）；专用 iOS 27.2 完整受控信任通道 **82/87 通过、5 失败**（5 项均为在未含 APNs 基线上同样复现的既有 `GatewayFilePanelTests` 弹窗辅助功能激活失败） | 已在 iOS 26.5 完整通道与 iOS 27.2 纯通道模拟器验证；iOS 27.2 完整通道因 5 项基线弹窗测试失败而未通过（非严格／CI 通过声明） |
-| 显示名（`DSH Mobile`）与源码 `aps-environment` 配置 | 纯 XCTest（`PreviewConfigurationTests`）验证 `CFBundleDisplayName == "DSH Mobile"` 且 `.entitlements` 未作为资源打入包内；`npm run check:ios-preview-entitlements` 验证 `DSHMobilePreview.entitlements`（`aps-environment = development`）及 `project.pbxproj` 中 Debug 与 Release 的 `CODE_SIGN_ENTITLEMENTS` | 仅验证源码元数据与不签名模拟器；签名产物内嵌 entitlement（`codesign -d --entitlements :-`）未验证 |
+| 显示名（`DSH Mobile`）与源码 `aps-environment` 配置 | 两项独立检查：（1）纯源码结构检查 `npm run check:ios-preview-entitlements` 验证 `DSHMobilePreview.entitlements`（`aps-environment = development`）及 `project.pbxproj` 中 Debug 与 Release 的 `CODE_SIGN_ENTITLEMENTS`；（2）专用模拟器构建核对与纯 XCTest（`PreviewConfigurationTests`）验证 `CFBundleDisplayName == "DSH Mobile"`、`.entitlements` 未作为资源打入包内，且已测试的模拟器构建不包含付费团队描述文件或内嵌 `aps-environment` entitlement | 已分别验证源码元数据与专用模拟器构建观测；签名产物内嵌 entitlement（`codesign -d --entitlements :-`）未验证 |
 | 限定 Origin 的 `dshMobilePush` 桥接与退役清理（`GatewayPushBridge`） | 7 项 XCTest（4 项纯测试 + 3 项回环 HTTPS 夹具测试）在专用 iOS 26.5 与 iOS 27.2 模拟器通过，使用注入的原生权限／注册闭包与真实 `WKWebView` 文档 | 仅在注入闭包的不签名模拟器验证；真实 UIKit APNs 回调与签名真机未验证 |
 | 通知点击路由（`GatewayNotificationRouter`，冷／热／非活跃点击） | 8 项 XCTest（4 项纯测试 + 4 项回环 HTTPS 夹具测试）在专用 iOS 26.5 与 iOS 27.2 模拟器通过，使用投影点击夹具（路径校验、去重、冷启动、热点击、非活跃转活跃加载、无效状态丢弃） | 仅在合成点击夹具的不签名模拟器验证；真实系统通知点击未验证 |
-| 网关 APNs 配置／存储、ES256 HTTP/2 发送器、投递分发与已配对手机路由 | macOS 上的 Node／Vitest 套件使用进程内合成 EC 密钥、合成设备令牌与本地回环 HTTP/2 模拟服务端（`0600` 私有配置读写、严格仅限回环的 `/api/mobile-access/push/apns`、保留 `push-state.json` v1 的 `apns-registrations.json` 旁路存储、JWT 与连接失效、HTTP/2 状态处理、`notifyCustom` 分发、点击 `resolve`、退出／撤销清理、带短会话排序的 `/mobile-access/push/apns/*`） | 仅通过本地合成夹具的 Node／网关测试验证；真实 Apple APNs 服务端与 Windows 私有文件 ACL 检查未验证 |
+| 网关 APNs 配置／存储、ES256 HTTP/2 发送器、投递分发与已配对手机路由 | macOS 上的 Node／Vitest 套件使用进程内合成 EC 密钥、合成设备令牌与本地回环 HTTP/2 模拟服务端（`0600` 私有配置读写、严格仅限回环的 `/api/mobile-access/push/apns`、保留 `push-state.json` v1 的 `apns-registrations.json` 旁路存储、JWT 与连接失效、HTTP/2 状态处理、`notifyCustom` 分发、点击 `resolve`、退出／撤销清理、带短会话排序的 `/mobile-access/push/apns/*`），另在隔离的真实 DSH 公共 Host 契约夹具（`0.2.2-rc.2`）上通过 **39/39**（非打包产物或完整运行时声明） | 仅通过 Node／网关与隔离公共 Host 契约夹具验证；真实 Apple APNs 服务端与 Windows 私有文件 ACL 检查未验证 |
 | 手机端**设置 → 通用设置 → iPhone 推送通知**界面与静默刷新 | Vitest 套件（八种语言、控制器状态、修复／停用／测试／刷新守卫）与无服务商 Chromium 挂载设置冒烟（`smoke:push-settings`，320px 与 900px，使用模拟桥接与替身 Switch） | 仅通过 Vitest 与无服务商 Chromium 夹具验证；真实网关与物理 iPhone WebView 未验证 |
-| 桌面端 **移动访问 → iOS App 推送（APNs）** 管理界面 | 构建后本地 Web 的 Chromium 控制面板冒烟（`smoke:control-state`）通过 **57/57**（含 **5** 项 APNs 用例，`en` 1100 浅色与 `zh` 360 深色，使用合成夹具）；Desktop 的 `dsh-app://app` 传输仅通过模拟覆盖（Vitest）。另在隔离的真实 DSH 公共 Host 夹具（`0.2.2-rc.2`）上通过 **39/39**（非打包产物或完整运行时声明）。 | 仅通过构建后本地 Web Chromium 夹具与模拟 Desktop 传输验证；真实 Electron DSH Desktop、真实 profile 与真实 `.p8` 密钥未验证 |
+| 桌面端 **移动访问 → iOS App 推送（APNs）** 管理界面 | 构建后本地 Web 的 Chromium 控制面板冒烟（`smoke:control-state`）通过 **58/58**（含 **6** 项 APNs 用例与 52 项既有检查，`en` 1100 浅色与 `zh` 360 深色，使用合成夹具）；Desktop 的 `dsh-app://app` 传输仅通过模拟覆盖（Vitest） | 仅通过构建后本地 Web Chromium 夹具与模拟 Desktop 传输验证；真实 Electron DSH Desktop、真实 profile 与真实 `.p8` 密钥未验证 |
 | 物理签名真机 APNs（付费 Apple 开发者团队、`.p8`、Apple 实发与点击） | 无 | 未验证 |
 | 只有已注册的 Origin 能替换顶层页面 | 回环测试覆盖 Origin、端口、协议和新窗口限制 | 已在模拟器中验证；真机未验证 |
 | 外部链接确认与拒绝后的恢复 | 策略测试与注入打开回调的 WebKit 回环测试，覆盖拒绝含凭据的网址、重定向与首个页面加载前的拒绝 | 仅模拟器；真实浏览器和通用链接跳转未验证 |
@@ -237,10 +237,10 @@ App 至少启动过一次后，长按 iPhone 主屏幕上的 App 本身图标，
 | 页面停止后的提示与重试 | 注入终止事件的自动化测试 | 注入事件已在模拟器中验证；真实的内容进程终止未验证 |
 | 忘记网关移除本地网站数据；新注册获得全新存储 | 使用真实 WebKit 存储移除的自动化测试 | 已在模拟器中验证 |
 | iOS 26.5：请求定位后的**忘记网关** | 两次宿主启动：第一次保留了已保存的 `retiring` 状态，视图仍被持有，存储仍处于注册状态；第二次回到设置界面，旧标识符已移除，退役的注册项已无视图，重新注册后使用不同的存储 | 已在 iOS 26.5 模拟器中验证 |
-| App 不活跃时的隐私遮罩 | 自动化测试；早期版本在 iPhone 的 App 切换器中手动检查过 | 更新后的网关设置面板未在真机上检查 |
+| App 不活跃时的隐私遮罩 | 自动化测试；早期未含 APNs 版本在 iPhone 的 App 切换器中手动检查过 | 更新后的网关设置面板未在真机上检查 |
 | iOS 27.2 明确拒绝定位，iOS 26.5 不回应 | 在两个运行时上执行的自动化测试 | 已在模拟器中验证；iOS 18.4 至 26.4 未验证 |
-| “文件”原位打开、限额暂存、多选和无位置元数据的照片 JPEG | 模拟器测试使用注入的选择器和文件。早期手测覆盖在模拟器上打开并取消“文件”，以及在早期真机版本上选择文件。 | 当前选择器和文件提供方未在真机验证 |
-| 真实相机拍摄 | 早期版本已在真机上将实拍照片交付给编辑器；模拟器没有拍摄设备 | 更新后的版本及真机首次权限、拒绝和取消流程未检查 |
+| “文件”原位打开、限额暂存、多选和无位置元数据的照片 JPEG | 模拟器测试使用注入的选择器和文件。早期手测覆盖在模拟器上打开并取消“文件”，以及在早期未含 APNs 的真机版本上选择文件。 | 当前选择器和文件提供方未在真机验证 |
+| 真实相机拍摄 | 早期未含 APNs 版本已在真机上将实拍照片交付给编辑器；模拟器没有拍摄设备 | 更新后的版本及真机首次权限、拒绝和取消流程未检查 |
 | 在移动端文件预览中复制路径或分享文件 | 无 | 未验证 |
 | 八种语言的原生文案 | 字符串目录经自动化测试核对；只渲染过英文 | 其他语言的排版未验证 |
 | iOS 18.4 至 26.4 | 无 | 未验证 |
