@@ -1,0 +1,164 @@
+import { randomBytes } from 'node:crypto'
+import { constants, type Stats } from 'node:fs'
+import { lstat, mkdir, open, rename, unlink } from 'node:fs/promises'
+import { basename, dirname, join, parse, relative, resolve, sep, win32 } from 'node:path'
+import { execFileText } from '../exec-file.js'
+import { restrictPrivateFile } from '../private-file.js'
+import { ApnsAdminError } from './apns-contracts.js'
+
+const MAX_PRIVATE_FILE_BYTES = 4 * 1024 * 1024
+const READ_CHUNK_BYTES = 16 * 1024
+const NO_FOLLOW = constants.O_NOFOLLOW ?? 0
+const windows = process.platform === 'win32'
+const uid = process.getuid?.()
+const absent = (error: unknown) => (error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT'
+const unavailable = () => new ApnsAdminError('apns_admin_unavailable')
+
+function checkLimit(maxBytes: number): void {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_PRIVATE_FILE_BYTES) throw unavailable()
+}
+
+async function statEntry(path: string): Promise<Stats | undefined> {
+  try { return await lstat(path) } catch (error) { if (!absent(error)) throw error }
+}
+
+/** Walk ancestors individually; recursive mkdir and realpath would follow an existing directory link. */
+async function parents(file: string, create = false): Promise<boolean> {
+  const root = parse(file).root
+  let current = root
+  for (const part of relative(root, dirname(file)).split(sep).filter(Boolean)) {
+    current = join(current, part)
+    let entry = await statEntry(current)
+    if (!entry && create) {
+      try { await mkdir(current, { mode: 0o700 }) } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      }
+      entry = await lstat(current)
+    }
+    if (!entry) return false
+    // Allow a sticky, trusted-owner parent such as /tmp but not directories another user
+    // can replace during the descriptor/path checks. The operator's own UID is trusted.
+    if (!entry.isDirectory() || entry.isSymbolicLink() || (!windows && (
+      (entry.uid !== uid && entry.uid !== 0) || ((entry.mode & 0o022) !== 0 && (entry.mode & 0o1000) === 0)
+    ))) throw unavailable()
+  }
+  return true
+}
+
+function assertPrivate(entry: Stats): void {
+  if (!entry.isFile() || entry.nlink !== 1 || (!windows && (entry.uid !== uid || (entry.mode & 0o077) !== 0))) throw unavailable()
+}
+
+async function verifyWindowsAcl(path: string): Promise<void> {
+  if (!windows) return
+  // chmod on Windows is not an ACL check, and restrictPrivateFile may degrade on
+  // a locked-down host. Verify the descriptor before reading or writing any key bytes.
+  const root = process.env.SystemRoot ?? process.env.WINDIR
+  if (!root || !win32.isAbsolute(root)) throw unavailable()
+  const check = [
+    "$ErrorActionPreference = 'Stop'",
+    '$sid = [System.Security.Principal.SecurityIdentifier]',
+    '$current = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
+    '$acl = Get-Acl -LiteralPath $env:DSH_APNS_ACL_TARGET',
+    'if (!$acl.AreAccessRulesProtected -or $acl.GetOwner($sid).Value -ne $current) { exit 1 }',
+    'foreach ($rule in $acl.GetAccessRules($true, $true, $sid)) {',
+    "  if ($rule.IsInherited -or @($current, 'S-1-5-18', 'S-1-5-32-544') -notcontains $rule.IdentityReference.Value) { exit 1 }",
+    '}',
+  ].join('\n')
+  await execFileText(win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), [
+    '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(check, 'utf16le').toString('base64'),
+  ], { env: { ...process.env, DSH_APNS_ACL_TARGET: path }, timeout: 10_000, maxBuffer: 8_192 })
+}
+
+function sameEntry(first: Stats, latest: Stats): boolean { return first.dev === latest.dev && first.ino === latest.ino }
+
+async function privateEntry(file: string): Promise<Stats | undefined> {
+  const entry = await statEntry(file)
+  if (entry) {
+    assertPrivate(entry)
+    await verifyWindowsAcl(file)
+  }
+  return entry
+}
+
+async function syncParent(file: string): Promise<void> {
+  // Windows has no POSIX directory fsync. The temporary file itself is flushed on every platform.
+  if (windows) return
+  if (!await parents(file)) throw unavailable()
+  const handle = await open(dirname(file), constants.O_RDONLY | constants.O_DIRECTORY | NO_FOLLOW)
+  try { await handle.sync() } finally { await handle.close() }
+}
+
+export async function readApnsPrivateFile(path: string, maxBytes: number): Promise<string | undefined> {
+  try {
+    checkLimit(maxBytes)
+    const file = resolve(path)
+    if (!await parents(file)) return undefined
+    const entry = await privateEntry(file)
+    if (!entry) return undefined
+    const handle = await open(file, constants.O_RDONLY | NO_FOLLOW | (constants.O_NONBLOCK ?? 0))
+    try {
+      const opened = await handle.stat()
+      assertPrivate(opened)
+      if (!sameEntry(entry, opened) || opened.size > maxBytes) throw unavailable()
+      const buffer = Buffer.alloc(Math.min(READ_CHUNK_BYTES, maxBytes + 1))
+      const decoder = new TextDecoder('utf-8', { fatal: true })
+      let contents = ''
+      let offset = 0
+      for (;;) {
+        const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, maxBytes - offset + 1), offset)
+        if (bytesRead === 0) break
+        offset += bytesRead
+        if (offset > maxBytes) throw unavailable()
+        contents += decoder.decode(buffer.subarray(0, bytesRead), { stream: true })
+      }
+      return contents + decoder.decode()
+    } finally { await handle.close() }
+  } catch { throw unavailable() }
+}
+
+export async function writeApnsPrivateFile(path: string, contents: string, maxBytes: number): Promise<void> {
+  const file = resolve(path)
+  const temporary = join(dirname(file), `.${basename(file)}.${randomBytes(12).toString('hex')}.tmp`)
+  let created = false
+  try {
+    checkLimit(maxBytes)
+    if (Buffer.byteLength(contents) > maxBytes) throw unavailable()
+    await parents(file, true)
+    const prior = await privateEntry(file)
+    const handle = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NO_FOLLOW, 0o600)
+    created = true
+    let entry: Stats
+    try {
+      if (windows) await restrictPrivateFile(temporary)
+      else await handle.chmod(0o600)
+      entry = await handle.stat()
+      assertPrivate(entry)
+      await verifyWindowsAcl(temporary)
+      await handle.writeFile(contents, 'utf8')
+      await handle.sync()
+    } finally { await handle.close() }
+    if (!await parents(file)) throw unavailable()
+    const current = await privateEntry(file)
+    const staged = await lstat(temporary)
+    assertPrivate(staged)
+    if (!sameEntry(entry, staged) || (prior ? !current || !sameEntry(prior, current) : current !== undefined)) throw unavailable()
+    await rename(temporary, file)
+    created = false
+    await syncParent(file)
+  } catch { throw unavailable() } finally {
+    if (created) {
+      // A replaced directory is not ours. Never clean up through an unsafe ancestor.
+      await (async () => { if (await parents(file)) await unlink(temporary) })().catch(() => undefined)
+    }
+  }
+}
+
+export async function deleteApnsPrivateFile(path: string): Promise<void> {
+  try {
+    const file = resolve(path)
+    if (!await parents(file) || !await privateEntry(file)) return
+    await unlink(file)
+    await syncParent(file)
+  } catch { throw unavailable() }
+}
