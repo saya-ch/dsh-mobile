@@ -2,14 +2,14 @@
 
 [简体中文](<IOS_SHELL.md>) · [Documentation](<README.md>)
 
-> **Optional, source-only preview.** `apps/ios` contains **DSH Mobile Preview**, a thin native shell around the same DSH Mobile page that Safari loads. Nobody provides a signed build, a TestFlight, an App Store listing or a download: you build it yourself in Xcode and development-sign it with your own Apple team. It does not replace the [Home Screen web app (PWA)](<../README.en.md#iphone-and-ipad-home-screen-web-app-pwa>), which remains the no-install way to use DSH Mobile on iPhone and iPad. Large parts of this preview are **unverified**; read the [verification status](<#verification-status>) before relying on it.
+> **Optional, source-only preview.** `apps/ios` contains a thin native iPhone shell around the same DSH Mobile page that Safari loads. Its installed display name is **DSH Mobile**, while the Xcode project, target, and scheme remain `DSHMobilePreview`. Nobody provides a signed build, a TestFlight release, an App Store listing, a download, or a hosted APNs relay: you build it yourself in Xcode, and signing this APNs-enabled target for a physical iPhone requires your own **paid Apple Developer Program** team (unsigned iOS Simulator runs need neither a paid team nor a `.p8` key). It does not replace the [Home Screen web app (PWA)](<../README.en.md#iphone-and-ipad-home-screen-web-app-pwa>), which remains the no-install way to use DSH Mobile on iPhone and iPad. Signed-device installation, real Apple APNs delivery, real routes, and GitHub Actions CI are **unverified**; read the [verification status](<#verification-status>) before relying on it.
 
 ## What this preview is
 
-- The plugin still runs on your computer. The shell is an iPhone app (iPhone only, iOS 18.4 or later) with one web view that opens **one** gateway: the HTTPS origin (scheme, host and effective port) you enter. It ships no copy of the page and adds no script or bridge to it. The gateway page has no permanent native header; **Gateway Settings** is separate.
-- It never asks for a pairing code or a password in native UI. Sign-in, pairing, session renewal and chat all happen in the gateway's own pages.
-- It adds no notifications. [Web Push](<WEB_PUSH.en.md#using-dsh-mobile-on-iphone-and-ipad>) is a capability of the Home Screen web app, not of this shell.
-- Like the Home Screen web app, pairing and chat require the computer, DSH and Mobile Gateway to be running and reachable. The app's own **Gateway Settings** is available even when the gateway is unreachable.
+- The plugin still runs on your computer. The shell is an iPhone app (iPhone only, iOS 18.4 or later; installed display name **DSH Mobile**, Xcode project/target/scheme `DSHMobilePreview`) with one web view that opens **one** gateway: the HTTPS origin (scheme, host and effective port) you enter. It ships no copy of the page and injects no general script or Android-style bridge (`window.__DSH_MOBILE_NATIVE__`). Its only page-facing native seam is a narrow, origin-locked `WKScriptMessageHandlerWithReply` (`dshMobilePush`) exposed exclusively to the main frame on the exact enrolled gateway origin for native push setup and token status. The gateway page has no permanent native header; **Gateway Settings** is separate.
+- It never asks for a pairing code, a password, or an APNs `.p8` key in native UI. Sign-in, pairing, session renewal, chat, and iPhone push category switches all happen in the gateway's own pages, while APNs sender credentials live only on the local computer gateway.
+- **Optional native push notifications (APNs):** `WKWebView` does not expose browser [Web Push](<WEB_PUSH.en.md#using-dsh-mobile-on-iphone-and-ipad>) (which remains a capability of the Home Screen web app). Instead, this shell supports direct self-hosted APNs sent from your own computer gateway using your own `.p8` APNs Auth Key, with no external push relay. Because the device target carries the Push Notifications entitlement (`aps-environment`), signing it for a physical iPhone requires a **paid Apple Developer Program membership**; see [Native push notifications (APNs)](<#native-push-notifications-apns>) and [Alternatives without the Apple Developer fee](<#alternatives-without-the-apple-developer-fee>).
+- Like the Home Screen web app, pairing, chat, and sending notifications require the computer, DSH and Mobile Gateway to be running and reachable. The app's own **Gateway Settings** is available even when the gateway is unreachable.
 
 ## Build and prerequisites
 
@@ -17,11 +17,11 @@ You need:
 
 - **The repository source.** The iOS project is not part of the npm package. Download or clone the [`saya-ch/dsh-mobile`](https://github.com/saya-ch/dsh-mobile) source and open `apps/ios/DSHMobilePreview.xcodeproj`.
 - **Xcode 27.2.** The project file uses object version 110, which needs Xcode 27.2 (build 27B52) to open. Older Xcode versions cannot open it; newer versions are unverified.
-- **Nothing else for the Simulator.** For your own iPhone you also need your own Apple team, see [below](<#sign-it-for-your-own-iphone>).
+- **Nothing else for the Simulator.** Unsigned iOS Simulator builds need no Apple Developer membership and no `.p8` key. For your own iPhone, you need a **paid Apple Developer Program membership** to sign this APNs-enabled target; see [below](<#sign-it-for-your-own-iphone>).
 
 ### Run it in the iOS Simulator (no signing)
 
-Open the project, choose the `DSHMobilePreview` scheme and an iPhone Simulator as the run destination, then run. The repository contains no team, certificate or provisioning profile, and a Simulator build needs none: Xcode signs it ad hoc. Every committed check runs unsigned `test` or `build-for-testing` on Xcode 27.2; the plain `xcodebuild … build` shown below was run manually once and builds with ad-hoc “Sign to Run Locally” signing, which is not a committed check.
+Open the project, choose the `DSHMobilePreview` scheme and an iPhone Simulator as the run destination, then run. The repository contains no team, certificate, provisioning profile, or `.p8` key, and a Simulator build needs none: Xcode signs it ad hoc (and automated Simulator test checks run with `CODE_SIGNING_ALLOWED=NO`). No paid-team provisioning or embedded APNs entitlement in the tested Simulator build (`npm run check:ios-preview-entitlements` inside `npm run verify` validates the source `.entitlements` file and `project.pbxproj` wiring only). The plain `xcodebuild … build` shown below was run manually once and builds with ad-hoc “Sign to Run Locally” signing, which is not a committed check.
 
 ```sh
 xcodebuild -project apps/ios/DSHMobilePreview.xcodeproj -scheme DSHMobilePreview \
@@ -32,22 +32,28 @@ Find the Simulator's UDID with `xcrun simctl list devices`.
 
 ### Sign it for your own iPhone
 
+**Paid Apple Developer Program membership required:** The `DSHMobilePreview` app target declares the Push Notifications entitlement (`aps-environment = development` in `apps/ios/DSHMobilePreview/DSHMobilePreview.entitlements`, wired via `CODE_SIGN_ENTITLEMENTS` for both Debug and Release). Apple restricts the Push Notifications capability and APNs Auth Keys (`.p8`) to paid Apple Developer Program teams: a free **Personal Team** (an Apple Account with no paid Developer Program membership) **cannot** sign this APNs-enabled target or generate an APNs `.p8` key.
+
 The general flow is Apple's, described in [Running your app on simulated or physical devices](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices) and [Enabling Developer Mode on a device](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device):
 
-1. In Xcode, sign in with your Apple Account under **Xcode > Settings > Apple Accounts**.
-2. Select the `DSHMobilePreview` target, open **Signing & Capabilities** and choose your Team. Signing is already set to automatic. If Xcode reports that the bundle identifier is not available, change it to one that is unique to you.
+1. In Xcode, sign in with your paid Apple Developer Program account under **Xcode > Settings > Apple Accounts**.
+2. Select the `DSHMobilePreview` target, open **Signing & Capabilities**, and choose your paid Team. Signing is already set to automatic. If Xcode reports that the bundle identifier is not available, change it to one unique to your team, and confirm **Push Notifications** is enabled for that App ID.
 3. Pair the iPhone with your Mac, turn on **Developer Mode** on the phone (**Settings > Privacy & Security**) and select the phone as the run destination. Xcode registers the device and creates the development provisioning profile.
-4. Run.
+4. Run. On a signed device build, you can confirm the embedded entitlement with `codesign -d --entitlements :- <path-to-signed-app>`.
 
-An earlier build was development-signed, installed and launched on an iPhone 17 Pro Max. The icon and Gateway Settings changes described here were not reinstalled on that device. According to Apple, with a Personal Team, which is what Xcode calls an Apple Account with no developer program membership, the provisioning profile expires 7 days after it is issued and you then need to rebuild and reinstall the app; other account types have different limits, so see Apple's [Developer account overview](https://developer.apple.com/help/account/basics/about-your-developer-account/).
+An earlier pre-APNs build (without `aps-environment`, the updated icon, or the Gateway Settings revisions) was development-signed, installed and launched on an iPhone 17 Pro Max. Neither the revised UI nor this APNs-enabled build has been signed or installed on a physical device yet. Even for apps without restricted capabilities, Apple documents that Personal Team provisioning profiles expire 7 days after issuance; for account-type differences and capability limits, see Apple's [Developer account overview](https://developer.apple.com/help/account/basics/about-your-developer-account/).
+
+**No TestFlight release (and how testers differ from self-builders):** This repository ships no signed binary, TestFlight build, App Store listing, or maintainer-hosted APNs relay. In a hypothetical TestFlight distribution where a distributor signs the app with their own paid Apple Developer team and the push sender holds matching APNs credentials and topic (for example through a distributor-operated relay), a **TestFlight tester** does not need a paid Apple Developer account. That is not how this source preview works: here, you build and sign the app with your own paid team and run direct self-hosted APNs on your own local gateway with a matching `.p8` key from that same team.
 
 ### Keep signing changes local
 
-Selecting a team or changing the bundle identifier writes both into `apps/ios/DSHMobilePreview.xcodeproj/project.pbxproj`, a tracked file. Do not commit that change. Before you update the source or contribute, inspect that file's diff and revert only your signing changes there (do not restore the whole tracked file, which would also discard unrelated local edits); or work in a separate local checkout. Select your team again afterwards. `xcodebuild` also accepts `DEVELOPMENT_TEAM` and `PRODUCT_BUNDLE_IDENTIFIER` as build settings on its command line, which leaves the project file untouched. The team-only override was used for the physical test of the earlier build. `apps/ios/.gitignore` lists `Local.xcconfig`, but nothing in the project reads that file.
+Selecting a team or changing the bundle identifier writes both into `apps/ios/DSHMobilePreview.xcodeproj/project.pbxproj`, a tracked file. Do not commit that change, and never commit a Team ID, bundle override, provisioning profile, or `.p8` key. Before you update the source or contribute, inspect that file's diff and revert only your signing changes there (do not restore the whole tracked file, which would also discard unrelated local edits); or work in a separate local checkout. Select your team again afterwards. `xcodebuild` also accepts `DEVELOPMENT_TEAM` and `PRODUCT_BUNDLE_IDENTIFIER` as build settings on its command line, which leaves the project file untouched. The team-only override was used for the physical test of the earlier pre-APNs build. `apps/ios/.gitignore` lists `Local.xcconfig`, but nothing in the project reads that file.
+
+**Preserve the same signed application identifier for in-place updates:** When rebuilding to update an existing installation on your iPhone, keep the exact same signing identity — the original **application identifier** (same signing team / App ID prefix **and** same bundle identifier) — so iOS updates the app in place and preserves your enrolled gateway and website data. Never uninstall the app as a workaround for a signing or bundle mismatch unless you intentionally want to erase its local data and pair again.
 
 ### Customize the app icon for your own build
 
-By default the preview uses the project's default app artwork, the same DSH whale-girl mascot holding a phone as Android's default launcher icon. To use your own artwork, open **Assets → AppIcon** in Xcode and drop an opaque 1024 × 1024 square PNG into the iOS **Any** slot. Fill the square edge to edge and leave the corners square: iOS rounds them. Rebuild and install over your existing app with the same signing team and bundle identifier to retain its data; don't uninstall first. This is a build-time change, not an option in the installed app. Keep personal artwork changes out of contributions.
+The preview uses a dark whale icon by default. To use your own artwork, open **Assets → AppIcon** in Xcode and drop an opaque 1024 × 1024 square PNG into the iOS **Any** slot. Fill the square edge to edge and leave the corners square: iOS rounds them. Rebuild and install over your existing app with the same signed application identifier (same signing team / App ID prefix and bundle identifier) to retain its data; never uninstall first as a workaround. This is a build-time change, not an option in the installed app. Keep personal artwork changes out of contributions.
 
 ## Signing, trust and pairing
 
@@ -61,6 +67,7 @@ These are three separate things:
 
 - **Trust is never bypassed.** The shell uses WebKit's default certificate verification. It offers no way to continue past the error, no certificate pinning, and no way to import a CA or a credential. An untrusted, mismatched or expired certificate produces "Could not establish a trusted HTTPS connection to the gateway." and nothing is loaded.
 - **Pairing is entered in the page, never in native UI.** The only value the app's own interface accepts is the gateway address.
+- **APNs sender credentials are separate again:** sending native push alerts requires a matching `.p8` APNs Auth Key configured locally on your computer gateway (under the same paid team and Bundle ID that signed the iPhone app). Without `.p8` configured on the computer, the signed app still pairs and chats normally; native push simply stays unconfigured.
 
 ## Connect and pair
 
@@ -70,6 +77,62 @@ These are three separate things:
 4. On later launches the shell loads the gateway root again and the page signs in with the existing pairing. The app keeps one gateway at a time; to switch, use **Forget Gateway** first.
 
 A temporary address that changes is a different origin: forget the gateway, then enter and pair the new address. Pairing does not move across origins on its own.
+
+## Native push notifications (APNs)
+
+Native iPhone push is optional and direct self-hosted: the computer running DSH signs short-lived ES256 provider JWTs from your own `.p8` key and sends HTTP/2 requests directly to Apple (`api.sandbox.push.apple.com` or `api.push.apple.com`), with no third-party relay server and no extra inbound port. Outbound HTTPS/HTTP/2 access from the computer to Apple's APNs endpoints is required. Existing browser [Web Push](<WEB_PUSH.en.md>) (`push-state.json`) stays independent and unchanged.
+
+### Computer setup (local-only)
+
+1. In Apple Developer, using the **same paid Apple Developer Program team** that signs your iPhone app, create an **APNs Auth Key (`.p8`)** and note its 10-character **Key ID** and your 10-character **Team ID**.
+2. On the **same computer** running DSH, open DSH locally (local DSH Desktop, or local loopback DSH Web at `localhost`, `127.0.0.1`, or `[::1]`) and go to **Mobile Access → iOS App Push (APNs)**.
+3. Enter the matching **Team ID**, **Key ID**, **Bundle ID** (matching the signed iPhone app's Bundle ID / APNs topic), **APNs environment** (**Auto (Sandbox & Production)**, **Sandbox**, or **Production**), and the operator-held **APNs Auth Key (.p8)**, then select **Save APNs settings**. (Use **Refresh APNs status** to reload saved metadata, or **Remove APNs settings** to clear the configuration.)
+
+**Strict local-only key handling:**
+
+- The `.p8` key **only belongs on the matching local operator gateway** (saved privately under `$DSH_HOME/mobile-access/mobile-push/apns-config.json` with owner-only file permissions — `0600` on Unix / restricted private ACL on Windows — and never echoed back on read). Never copy a `.p8` key to the phone, paste it into chat or a Git repository, or enter it through a public or LAN admin page.
+- The APNs administration endpoint (`/api/mobile-access/push/apns`) accepts **local control on the same DSH instance only** (strict loopback peer + loopback host, or local DSH Desktop) and refuses LAN, `adminAllowedCidrs`, and remote admin links. **Do not expose or forward `/api/mobile-access/push/apns` through a reverse proxy that makes remote requests appear local.**
+- Leaving **APNs Auth Key (.p8)** empty on a later metadata update preserves the stored private key on disk. Changing **Team ID** or **Bundle ID** clears saved APNs registrations (`apns-registrations.json`) and retires existing APNs connections so stale registrations cannot keep firing; selecting **Remove APNs settings** removes `apns-config.json` and clears APNs registrations without unpairing the phone.
+
+### APNs key scope and environment
+
+Apple documents in [Establishing a token-based connection to APNs — Team-scoped keys](https://developer.apple.com/documentation/usernotifications/establishing-a-token-based-connection-to-apns#Team-scoped-keys) that **newly created APNs auth keys can be environment-scoped** (restricted to either Sandbox or Production), while legacy dual-environment keys may still work for both environments.
+
+- The app detects its own APNs environment from its embedded provisioning profile (`aps-environment = development` → `sandbox`, `production` → `production`, falling back to Debug/Release when no profile is embedded, as in the Simulator).
+- On the computer gateway, **Auto (Sandbox & Production)** accepts registrations from both `sandbox` and `production` builds and honors each registration's reported environment when choosing `api.sandbox.push.apple.com` versus `api.push.apple.com`.
+- **Important:** Auto **cannot** let a Sandbox-only `.p8` key send to Production (or a Production-only key send to Sandbox). Do not expect one newly created key to serve both environments unless you hold a legacy dual-environment key.
+- A default paid development-signed build installed from Xcode onto your own iPhone uses a development provisioning profile (`Sandbox`). For that default Xcode development-installed phone setup, create a Sandbox-capable key and normally select **Sandbox** (or **Auto (Sandbox & Production)** when matching your key's scope). Distribution/TestFlight/App Store profiles promote `aps-environment` to `production`, which requires a Production-capable key.
+- Selecting an explicit **Sandbox** or **Production** environment on the gateway rejects mismatched device registrations (`apns_environment_mismatch`) and marks any previously mismatched registration as needing **Repair**.
+
+### Enable, test, repair and disable on the iPhone
+
+1. In the paired **DSH Mobile** iPhone app, open **Settings → General → iPhone push notifications** (inside the DSH page, not iOS Settings).
+2. If the computer has not configured APNs yet, the row instructs you to ask the computer operator to configure APNs in Mobile Access.
+3. Tap **Enable**. Only this explicit user gesture prompts iOS notification permission (`alert`, `sound`, `badge`) and registers the device token with the paired gateway; page loads and status checks never prompt.
+4. Choose from the same **six notification categories** as Web Push (**Questions**, **Plans**, **Approvals**, **Responses**, **Goals**, **Failures**; all six default on after enabling). Default lock-screen text is generic and localized in eight languages with no conversation content; trusted computer-side Host plugins using `mobilePush.notify` can also deliver custom text across both Web Push and APNs (see [Host-plugin custom text](<WEB_PUSH.en.md#host-plugin-custom-text>)).
+5. Tap **Send test** to verify the pipeline (limited to one request per installation per minute with a 60-second TTL). Success means **accepted by Apple's APNs endpoint**, not confirmed lock-screen delivery on the phone.
+6. **Silent startup token refresh:** on later launches of the enrolled app, if iOS notification permission is already allowed, the app silently refreshes its APNs token from iOS and updates the paired gateway in place when the token changes, without prompting or changing your category preferences.
+7. **Repair and Disable:** if the saved registration becomes mismatched (for example after an environment or configuration change) or APNs rejects delivery (`BadDeviceToken`, `DeviceTokenNotForTopic`, `InvalidProviderToken`), the row offers **Repair** (explicit re-registration preserving your category preferences) and **Disable** (stops gateway sends for this installation without unpairing). If notifications are blocked in iOS Settings, allow them there first, then return and tap **Enable** or **Repair**. Push is best effort, not an alarm service, and follows the same freshness/retry bounds as [Web Push](<WEB_PUSH.en.md#limits-and-delivery-failures>) (an Apple `410 Unregistered` removes the dead registration).
+
+### Notification taps, session renewal and switching gateways
+
+- **Validated relative paths only:** the app inspects `userInfo["navigate"]` and admits only `/` or `/?mobile-push=<opaque-reference>` (`[A-Za-z0-9_-]{1,256}`). Any foreign URL or malformed path is ignored.
+- **Test vs. normal notifications:** tapping a **Test** notification opens `/` (the gateway root, not a conversation). Tapping a normal notification opens `/?mobile-push=<ref>` on the currently paired gateway, which authenticates the paired device and resolves the opaque reference to the target session; tapping never bypasses login and never answers or approves a prompt, and expired, deleted, or foreign references fall back neutrally.
+- **Cold and warm taps:**
+  - **Cold tap** (app closed): launches the enrolled app and loads the gateway root plus the validated relative path as the initial `WKWebView` load (deduplicated across scene launch options and `didReceive`).
+  - **Warm tap** (app running and active): immediately loads the validated path in the enrolled `WKWebView`. If a tap arrives while the scene is inactive, it loads once the scene becomes active. Pending taps are discarded when no valid gateway is enrolled or while retiring/forgetting.
+- **Pairing-based session renewal:** if the short login session expired before you tap, the gateway's existing pairing-based renewal flow (`/mobile-access/login?return=...`) renews the session and redirects back to `/?mobile-push=<ref>` so the target session opens without re-pairing.
+- **Switching or forgetting gateways (`Forget Gateway` is local-only):**
+  - **Forget Gateway** removes only this app's local enrollment and website data. It does **not** contact the old gateway, revoke the pairing, or disable remote APNs alerts from that gateway.
+  - Before forgetting or switching gateways, **Disable** native push in **Settings → General** beforehand, or **revoke** the old phone pairing in the computer's **Mobile Access** device list.
+  - Ordinary notification taps always open the **currently paired gateway**. The relative `navigate` path carries no gateway origin or sender identity, so the app cannot identify an old sender from `navigate` alone.
+
+### Alternatives without the Apple Developer fee
+
+If you do not want to pay for an Apple Developer Program membership or build in Xcode:
+
+- **Safari Home Screen web app (PWA) with Web Push (iOS/iPadOS 18.4+):** built into the DSH Mobile plugin on your computer; needs no native iOS app and no Apple Developer membership (requires a stable, trusted HTTPS origin and adding the paired page to your Home Screen). See the [Web Push guide](<WEB_PUSH.en.md>).
+- **Separate external chat / bot integrations:** independent DSH plugins or bots such as Telegram (`dsh-notifier`), WeChat/WeCom, QQ, or DingTalk. These are **external integrations** — they are not bundled with DSH Mobile or this iOS app, and they are **not guaranteed cost-free** (check each platform's own account, API, hosting, or plan terms).
 
 ## Recovery
 
@@ -101,7 +164,7 @@ When the session expires or the pairing is revoked, the open page keeps its last
 After the app has been launched once, touch and hold its own icon on the iPhone Home Screen and choose **Gateway Settings**. If a saved gateway can't load, you can also open **Gateway Settings** from the shell's recovery controls. The sheet shows the full gateway address. Choose **Forget Gateway…**, then confirm with **Forget Gateway**. The confirmation explains that this removes the gateway and its website data from this app, not the account on the gateway.
 
 - It removes this app's local website data for this gateway only and returns the app to the address screen. Retirement cuts the page off from shell features synchronously and replaces the document asynchronously with an empty page (a deny-all guard admits only the fixed `about:blank` until the view dies).
-- It does **not** remove the pairing or the device on the gateway. To revoke this phone, do it in the plugin's device list on the computer.
+- It does **not** remove the pairing, revoke the device, or disable remote APNs alerts on the old gateway. When switching gateways, disable **iPhone push notifications** in **Settings → General** beforehand or revoke the old pairing in the plugin's device list on the computer. Tapping a later alert always opens the currently paired gateway because `navigate` does not identify an old sender.
 - Safari, the Home Screen web app and other apps keep their own data. A new enrollment gets fresh, empty website data, so you pair again.
 - If the app cannot save the removal request, the gateway stays enrolled. Even before the first page loads, you can reopen **Gateway Settings** and try forgetting again. **Try Again**, if shown for a failed load, retries the page, not the removal.
 - While data is being removed you see "Removing this gateway’s website data…". If WebKit still holds the view and removal cannot finish, you see "Could not remove this gateway’s website data. Try again." **Try Again** repeats the removal. The app also resumes removal at the next launch, as measured in a two-launch test on iOS 26.5. The address screen stays blocked until removal finishes.
@@ -145,6 +208,7 @@ When a page asks for files, the shell shows its own small chooser:
 What a page can and cannot get from the shell:
 
 - **Camera, microphone and motion** from page script: always denied.
+- **Notifications and native push bridge**: only `window.webkit.messageHandlers.dshMobilePush` is exposed, and only to the main frame on the exact enrolled gateway origin (subframes, foreign origins, and malformed messages are rejected; the handler detaches synchronously on retirement before the deny-all guard). iOS notification permission is requested only via the user's explicit **Enable** or **Repair** action, never on page load or status polling.
 - **Location**: on iOS 27 and later the request is denied. On iOS 26.5 it was neither granted nor answered: no prompt, no data, no crash, and the page stayed usable. See the Forget limitation above. iOS 18.4 to 26.4 are unverified.
 - **Browser dialogs**: `window.confirm()` is shown only for the enrolled main frame, titled with the gateway address, with **Cancel** and **Continue**. `window.alert()` is not displayed and text-entry prompts are unavailable.
 - **Downloads**: not supported. The shell can show a download notice; `blob:` and `data:` links instead get the generic refusal notice.
@@ -154,11 +218,18 @@ What a page can and cannot get from the shell:
 
 ## Verification status
 
-"Verified (Simulator)" means an automated test exercised it on iOS 27.2 and iOS 26.5 Simulators with Xcode 27.2 (27B52), unless stated otherwise. Physical results below are for the earlier build, not the revised icon, settings or pairing screens.
+"Verified (Simulator)" means an automated test exercised it locally with Xcode 27.2 (27B52) on owned iOS Simulators, as noted per row. On the current APNs-enabled tree: the owned **iOS 26.5** Simulator passed the full controlled trust lane (**87/87**, 0 skipped); the owned **iOS 27.2** Simulator passed the **pure lane (29/29, 58 excluded)** and recorded **82/87** on the full controlled trust lane (all 7 APNs bridge tests and all 8 notification router tests passed; the 5 failures are unchanged pre-existing alert assistive-activation tests in `GatewayFilePanelTests` reproduced identically on the pre-APNs baseline — **not** a passing strict/CI claim). Physical results below are for the earlier pre-APNs build only; signed-device APNs and GitHub Actions CI are **unverified**.
 
 | Area | Evidence | Status |
 | --- | --- | --- |
-| Unsigned build and hosted tests | Local runs with Xcode 27.2 (27B52) on owned Simulators. iOS 26.5 controlled trust lane: 92 of 92 passed, none skipped. iOS 27.2 pure lane: 35 of 35 passed, none skipped. iOS 27.2 controlled trust lane: 92 of 92 passed, none skipped | Verified (Simulator) for all three lanes. Not a passing CI claim |
+| Unsigned build and hosted tests | Local Xcode 27.2 (27B52) runs: owned iOS 26.5 strict **87/87 passed** (0 skipped); owned iOS 27.2 pure **29/29 passed** (58 excluded, 0 skipped); owned iOS 27.2 full strict **82/87 passed, 5 failed** (5 unchanged pre-existing `GatewayFilePanelTests` alert assistive-activation failures reproduced on the pre-APNs baseline) | Verified (iOS 26.5 strict & iOS 27.2 pure Simulator); iOS 27.2 full strict is red on 5 baseline alert tests (not a passing strict/CI claim) |
+| Display name (`DSH Mobile`) and source `aps-environment` wiring | Pure XCTest (`PreviewConfigurationTests`) verified `CFBundleDisplayName == "DSH Mobile"` and `.entitlements` is not copied as a bundle resource; `npm run check:ios-preview-entitlements` verified `DSHMobilePreview.entitlements` (`aps-environment = development`) and `CODE_SIGN_ENTITLEMENTS` on Debug and Release in `project.pbxproj` | Verified (source metadata & unsigned Simulator only); signed embedded entitlement (`codesign -d --entitlements :-`) unverified |
+| Origin-locked `dshMobilePush` bridge & retirement cleanup (`GatewayPushBridge`) | 7 XCTest cases (4 pure + 3 loopback HTTPS fixture) passed on owned iOS 26.5 and iOS 27.2 Simulators using injected native permission/registration closures and real `WKWebView` documents | Verified (unsigned Simulator with injected closures); real UIKit APNs callbacks and signed device unverified |
+| Notification tap routing (`GatewayNotificationRouter`, cold/warm/inactive taps) | 8 XCTest cases (4 pure + 4 loopback HTTPS fixture) passed on owned iOS 26.5 and iOS 27.2 Simulators using projected tap fixtures (path validation, dedup, cold launch, warm active, inactive-to-active handoff, invalid-state discard) | Verified (unsigned Simulator with synthetic tap fixtures); real OS notification taps unverified |
+| Gateway APNs config/storage, ES256 HTTP/2 sender, delivery fan-out & paired phone routes | Node/Vitest suites on macOS with synthetic in-process EC keys, synthetic device tokens, and an owned loopback HTTP/2 mock server (private `0600` config IO, strict loopback-only `/api/mobile-access/push/apns`, `apns-registrations.json` sidecar preserving `push-state.json` v1, JWT & connection invalidation, HTTP/2 status handling, `notifyCustom` fan-out, tap `resolve`, logout/revocation, `/mobile-access/push/apns/*` short-session ordering) | Verified (Node/gateway tests with synthetic local fixtures only); real Apple APNs servers and Windows private-file ACL checks unverified |
+| Phone **Settings → General → iPhone push notifications** UI & silent token refresh | Vitest suites (8 locales, controller states, Repair/Disable/Test/refresh guards) and provider-free Chromium mounted settings smoke (`smoke:push-settings`) at 320px and 900px with a mocked bridge and stand-in Switch | Verified (Vitest & provider-free Chromium fixture only); live gateway and physical iPhone WebView unverified |
+| Desktop **Mobile Access → iOS App Push (APNs)** admin UI | Built local-web Chromium control smoke (`smoke:control-state`) passed **57/57** (**5** APNs cases, `en` 1100 light and `zh` 360 dark, synthetic fixture); Desktop `dsh-app://app` transport exercised via mocks only (Vitest). An isolated actual DSH public Host fixture (`0.2.2-rc.2`) also passed **39/39** (not a packed-package or full-runtime claim). | Verified (built local-web Chromium fixture & mocked Desktop transport only); live Electron DSH Desktop, real profiles, and real `.p8` keys unverified |
+| Physical signed-device APNs (paid Apple Developer team, `.p8`, Apple delivery & taps) | None | Unverified |
 | Only the enrolled origin can replace the top page | Loopback tests for origin, port, scheme and new-window boundaries | Verified (Simulator); physical iPhone unverified |
 | External link confirmation and refusal recovery | Policy tests and loopback WebKit tests with injected opener, including credential rejection, redirects and refusal before the first page loads | Simulator only; real browser and Universal Link handoff unverified |
 | A trusted certificate loads; untrusted, name-mismatched and expired certificates are refused by platform trust | Automated tests with generated certificates | Verified (Simulator) |
@@ -173,16 +244,17 @@ What a page can and cannot get from the shell:
 | Copy path and share from the mobile file preview | None | Unverified |
 | Native text in the eight languages | String catalogs checked by an automated test; only English was rendered | Layout in the other languages unverified |
 | iOS 18.4 to 26.4 | None | Unverified |
-| Earlier build on iPhone 17 Pro Max (iOS 27.2.1) | Development-signed install, live use over private Tailscale Serve, cold relaunch, app-switcher privacy and retained draft, camera and Files, local Forget Gateway | Manual smoke; physical keyboard, VoiceOver, Dynamic Type and revised UI unverified |
-| Real packed gateway (`dsh-mobile` 0.9.15, DSH 0.2.3-alpha.4) | iOS 27.2 Simulator through a loopback TLS-terminating reverse proxy: real web pairing, protected page and assets, live `/api/remote.mux`, draft retained through scene inactivation and a WebSocket interruption, renewal on the next root load with fixture-only shortened lifetimes (30 s session, 10 min device), revocation of the fixture's own pairing, closed-window 404 then one retry GET and fresh pairing in the same view, and module-setting confirmation whose Cancel (accessibility activation) left saved preferences byte-identical | Verified for this loopback setup only. Private routes and gateway-terminated TLS (`provided` mode) unverified |
-| Hosted CI workflow | Never run on GitHub; its build and test commands were executed locally only | Unverified |
+| Earlier pre-APNs build on iPhone 17 Pro Max (iOS 27.2.1) | Development-signed install, live use over private Tailscale Serve, cold relaunch, app-switcher privacy and retained draft, camera and Files, local Forget Gateway | Manual smoke of the pre-APNs build only; APNs, `DSH Mobile` display name, revised icon/settings, physical keyboard, VoiceOver, and Dynamic Type unverified |
+| Real packed gateway (`dsh-mobile` 0.9.15, DSH 0.2.3-alpha.4, pre-APNs baseline) | iOS 27.2 Simulator through a loopback TLS-terminating reverse proxy: real web pairing, protected page and assets, live `/api/remote.mux`, draft retained through scene inactivation and a WebSocket interruption, renewal on the next root load with fixture-only shortened lifetimes (30 s session, 10 min device), revocation of the fixture's own pairing, closed-window 404 then one retry GET and fresh pairing in the same view, and module-setting confirmation whose Cancel (accessibility activation) left saved preferences byte-identical | Verified for this pre-APNs loopback setup only. Native APNs routes, private routes, and gateway-terminated TLS (`provided` mode) unverified |
+| Hosted CI workflow | Never run on GitHub Actions; its pure-lane commands passed locally (29/29) on owned iOS 27.2 Simulator, while full strict on iOS 27.2 hit 5 pre-existing alert assistive-activation failures (82/87) | Unverified (not a passing CI claim) |
 
 ## Running the tests
 
-The hosted tests live in `apps/ios/DSHMobilePreviewTests` and run in two lanes.
+The hosted tests live in `apps/ios/DSHMobilePreviewTests` (**87** tests total) and run in two lanes.
 
-- **Pure lane** (35 tests, no network): the address rule, navigation policy, project configuration, eight-locale string catalog, enrollment state, recovery state and file-chooser policy with a stand-in presenter. The 57 trust-dependent tests are excluded in [ios-preview.yml](../.github/workflows/ios-preview.yml), and the lane fails if anything is skipped. Running the plain `xcodebuild` test action without the fixture reports those 57 tests as skipped, not passed.
-- **Controlled trust lane** (92 tests): the full suite, including all 57 trust-dependent tests. It needs the loopback HTTPS fixture that [`run-preview-trust-tests.mjs`](../apps/ios/scripts/run-preview-trust-tests.mjs) provides.
+- **Pure lane** (**29** tests, no network): the address rule, navigation policy, project configuration (`CFBundleDisplayName == "DSH Mobile"`, `.entitlements` not bundled as a resource), eight-locale string catalog, enrollment state, recovery state, file-chooser policy with a stand-in presenter, **4** pure notification-router tests, and **4** pure push-bridge tests. The **58** trust-dependent tests are excluded in [ios-preview.yml](../.github/workflows/ios-preview.yml), and the lane fails if anything is skipped. Running the plain `xcodebuild` test action without the fixture reports those 58 tests as skipped, not passed.
+- **Controlled trust lane** (**87** tests): the full suite, including all **58** trust-dependent tests (among them **4** notification tap lifecycle tests and **3** `WKWebView` origin-locked bridge tests). It needs the loopback HTTPS fixture that [`run-preview-trust-tests.mjs`](../apps/ios/scripts/run-preview-trust-tests.mjs) provides.
+- **Host / gateway Node checks (synthetic local fixtures):** `npm run check:ios-preview-entitlements` (included in `npm run verify`) checks source entitlement and `project.pbxproj` wiring only; `npm test` covers APNs config/storage, loopback HTTP/2 sender, delivery fan-out, paired phone routes, and settings logic using synthetic local fixtures without contacting Apple; `npm run smoke:push-settings` exercises the mounted APNs settings view in a provider-free Chromium fixture; `npm run smoke:control-state` exercises the built local-web Mobile Access APNs admin section in a synthetic Chromium fixture.
 
 On a Simulator older than iOS 27, the trust runner also needs `idb` on `PATH` to tap real alert buttons on the owned Simulator. On iOS 27 and later, those tests activate the buttons through UIKit accessibility and do not need `idb`.
 
@@ -192,9 +264,9 @@ DSH_PREVIEW_LOCAL_OWNED_SIMULATOR=<DISPOSABLE-SIMULATOR-UDID> \
   --owned-simulator <DISPOSABLE-SIMULATOR-UDID> --evidence <NEW-directory>
 ```
 
-The trust lane changes the Simulator you name. Use an iPhone Simulator that you created for this purpose and that is already booted, and address it by its exact UDID, never with `booted` or a Simulator you share with other work. The runner generates a throwaway certificate authority, installs it into that Simulator with `xcrun simctl keychain`, and the CA stays there until the Simulator is deleted. It writes logs, build products and the test result bundle into the new directory, which contains local paths and the Simulator's UDID: review it before sharing, and never publish it with a real gateway address, a pairing link or chat content. The unfiltered runner requires exactly 92 tests and all required cases: all passed, none skipped.
+The trust lane changes the Simulator you name. Use an iPhone Simulator that you created for this purpose and that is already booted, and address it by its exact UDID, never with `booted` or a Simulator you share with other work. The runner generates a throwaway certificate authority, installs it into that Simulator with `xcrun simctl keychain`, and the CA stays there until the Simulator is deleted. It writes logs, build products and the test result bundle into the new directory, which contains local paths and the Simulator's UDID: review it before sharing, and never publish it with a real gateway address, a pairing link or chat content. The unfiltered runner requires exactly 87 tests and all required cases: all passed, none skipped.
 
-The workflow runs both lanes on a GitHub-hosted macOS runner, each on a Simulator that the job creates and deletes itself, with Xcode 27.2 selected explicitly. It has not run on GitHub yet.
+The workflow runs both lanes on a GitHub-hosted macOS runner, each on a Simulator that the job creates and deletes itself, with Xcode 27.2 and iOS 27.2 selected explicitly. It has not run on GitHub Actions yet; locally on iOS 27.2, the pure lane passed 29/29 while the controlled trust lane recorded 82/87 due to five unchanged pre-existing alert assistive-activation failures in `GatewayFilePanelTests` (the owned iOS 26.5 Simulator passed 87/87).
 
 ## Reporting a problem
 
