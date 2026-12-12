@@ -83,6 +83,8 @@ async function withControl(browser, name, options, run) {
     apnsPostError: options.apnsPostError,
     apnsDeleteError: options.apnsDeleteError,
     apnsRedirectPost: options.apnsRedirectPost === true,
+    apnsPostResponseOverride: options.apnsPostResponseOverride,
+    apnsDeleteResponseOverride: options.apnsDeleteResponseOverride,
   }
   if (options.managedReady) {
     Object.assign(state.remote, {
@@ -155,6 +157,10 @@ async function withControl(browser, name, options, run) {
           json(response, state.apnsPostError.status ?? 400, { error: state.apnsPostError.code ?? state.apnsPostError })
           return
         }
+        if (state.apnsPostResponseOverride !== undefined) {
+          json(response, 200, state.apnsPostResponseOverride)
+          return
+        }
         state.apns = {
           configured: true, teamId: body.teamId, keyId: body.keyId,
           bundleId: body.bundleId, environment: body.environment, hasPrivateKey: true,
@@ -166,6 +172,10 @@ async function withControl(browser, name, options, run) {
         if (state.holdApnsDelete) { hold(entry, response); return }
         if (state.apnsDeleteError !== undefined) {
           json(response, state.apnsDeleteError.status ?? 503, { error: state.apnsDeleteError.code ?? state.apnsDeleteError })
+          return
+        }
+        if (state.apnsDeleteResponseOverride !== undefined) {
+          json(response, 200, state.apnsDeleteResponseOverride)
           return
         }
         state.apns = { configured: false, hasPrivateKey: false }
@@ -1757,6 +1767,12 @@ try {
       }
       assert.equal(await section.evaluate(node => node.scrollWidth <= node.clientWidth + 1), true, 'APNs section overflowed horizontally')
       assert.equal(await remove.isDisabled(), true, 'Unconfigured APNs enabled Remove')
+      assert.equal(await environment.locator('option[value="auto"]').textContent(), copy.apnsEnvironmentAuto)
+      const envHintId = await environment.getAttribute('aria-describedby')
+      assert(envHintId !== null && envHintId.length > 0, 'Environment select missing aria-describedby guidance')
+      const envHint = section.locator(`#${envHintId}`)
+      assert.equal(await envHint.isVisible(), true, 'Environment guidance is not visible')
+      assert.equal(await envHint.textContent(), copy.apnsEnvironmentHint)
 
       await teamId.fill('TEAM000001')
       await keyId.fill('KEY0000001')
@@ -1871,18 +1887,32 @@ try {
     const rawLeakText = await feedback.textContent()
     assert.equal(rawLeakText, copy.apnsSaveFailed)
     assert.equal(rawLeakText.includes('raw_apple_provider_secret_xyz_do_not_leak'), false)
+    assert.equal(await save.isDisabled(), true, 'Ambiguous 500 POST kept Save enabled without refresh')
+    assert.equal(await teamId.inputValue(), 'TEAM000001', 'Ambiguous 500 POST wiped draft')
+    assert.equal(await privateKey.inputValue(), fixtureApnsP8, 'Ambiguous 500 POST wiped typed key draft')
     state.apnsPostError = undefined
+    before = await consumed(apnsPath)
+    await section.getByRole('button', { name: copy.apnsRefresh, exact: true }).click()
+    await settle(apnsPath, before)
+    await waitUntil(() => save.isEnabled(), Boolean, 'Refresh after ambiguous 500 POST')
 
     // 302 redirect must be rejected by redirect:'error' without following or replaying the secret.
     state.apnsRedirectPost = true
     const postsBeforeRedirect = count('POST', apnsPath)
     await save.click()
     await waitRequest('POST', apnsPath, postsBeforeRedirect)
-    await waitUntil(() => save.isEnabled(), Boolean, 'redirect rejection settled')
+    const refreshAfterRedirect = section.getByRole('button', { name: copy.apnsRefresh, exact: true })
+    await refreshAfterRedirect.waitFor({ state: 'visible' })
     assert.equal(await feedback.textContent(), copy.apnsSaveFailed)
+    assert.equal(await save.isDisabled(), true, 'Redirect refusal kept Save enabled without refresh')
     assert.equal(count('POST', '/unexpected-apns-redirect'), 0, 'Redirect replayed POST secret')
     assert.equal(count('GET', '/unexpected-apns-redirect'), 0, 'Redirect followed GET target')
     state.apnsRedirectPost = false
+    before = await consumed(apnsPath)
+    await refreshAfterRedirect.click()
+    await settle(apnsPath, before)
+    await waitUntil(() => save.isEnabled(), Boolean, 'Refresh after redirect refusal')
+    assert.equal(await privateKey.inputValue(), fixtureApnsP8, 'Refresh after redirect wiped typed draft')
 
     // Held POST prevents double submission.
     state.holdApnsPost = true
@@ -1935,6 +1965,114 @@ try {
     assert.equal(await section.locator('input,textarea,select').count(), 0, 'Private-LAN screen mounted APNs inputs')
     assert.equal(await section.getByText(copy.apnsLocalOnlyNotice, { exact: true }).isVisible(), true)
     assert.equal(/127\.0\.0\.1|localhost|::1/iu.test(await section.textContent()), false, 'Remote notice pointed to viewer loopback')
+  })
+  cases++
+
+  await withControl(browser, 'APNs post-write read failure, external change, out-of-band key-required, and contradictory write DTOs', {}, async ({ page, state, count, consumed, settle }) => {
+    const copy = await page.evaluate(() => window.mobileClient.MOBILE_CONTROL_MESSAGES.en)
+    const section = page.locator('.dsh-mobile-control__apns')
+    await section.locator('.dsh-mobile-control__apns-toggle').click()
+    const badge = section.locator('.dsh-mobile-control__apns-badge')
+    const feedback = section.locator('.dsh-mobile-control__apns-feedback')
+    const teamId = section.getByLabel(copy.apnsTeamIdLabel, { exact: true })
+    const keyId = section.getByLabel(copy.apnsKeyIdLabel, { exact: true })
+    const bundleId = section.getByLabel(copy.apnsBundleIdLabel, { exact: true })
+    const privateKey = section.getByLabel(copy.apnsPrivateKeyLabel, { exact: true })
+    const save = section.locator('[data-apns-action="save"]')
+    const remove = section.locator('[data-apns-action="delete"]')
+    const refreshBtn = section.locator('[data-apns-action="refresh"]')
+
+    await waitUntil(() => save.isEnabled(), Boolean, 'APNs ready for initial save')
+    await teamId.fill('TEAM000001')
+    await keyId.fill('KEY0000001')
+    await bundleId.fill('io.example.dshmobile')
+    await privateKey.fill(fixtureApnsP8)
+    let before = await consumed(apnsPath)
+    await save.click()
+    await settle(apnsPath, before)
+    assert.equal(await feedback.textContent(), copy.apnsSaved)
+    assert.equal(await badge.textContent(), copy.apnsBadgeConfigured)
+
+    // F1: Reopening modal while GET fails after prior Save must invalidate Configured, surface error, show Refresh, and retain editable draft.
+    await teamId.fill('TEAM999999')
+    state.apnsGetError = { status: 503, code: 'apns_admin_unavailable' }
+    before = await consumed(apnsPath)
+    await page.locator('.dsh-mobile-control__close').click()
+    await page.locator('.dsh-mobile-control__trigger').click()
+    await settle(apnsPath, before)
+    assert.equal(await badge.textContent(), copy.apnsBadgeUnavailable)
+    assert.equal(await feedback.textContent(), copy.apnsErrorUnavailable)
+    assert.equal(await refreshBtn.isVisible(), true)
+    assert.equal(await save.isDisabled(), true)
+    assert.equal(await remove.isDisabled(), true)
+    assert.equal(await teamId.isDisabled(), false, 'Failed read locked editable draft')
+    assert.equal(await teamId.inputValue(), 'TEAM999999')
+
+    // Explicit Refresh reconciles externally changed server state, clears stale banner, and retains dirty draft.
+    state.apnsGetError = undefined
+    state.apns = { configured: true, teamId: 'TEAM000001', keyId: 'KEY0000001', bundleId: 'io.example.dshmobile', environment: 'sandbox', hasPrivateKey: true }
+    const postsBeforeRefresh = count('POST', apnsPath)
+    before = await consumed(apnsPath)
+    await refreshBtn.click()
+    await settle(apnsPath, before)
+    await waitUntil(() => save.isEnabled(), Boolean, 'Refresh reconciled status')
+    assert.equal(count('POST', apnsPath), postsBeforeRefresh, 'Refresh replayed POST')
+    assert.equal(await badge.textContent(), copy.apnsBadgeConfigured)
+    assert.equal(await feedback.isVisible(), false)
+    assert.equal(await teamId.inputValue(), 'TEAM999999', 'Reconciliation wiped dirty draft')
+
+    // F2: Out-of-band removal causing apns_private_key_required on blank-key POST invalidates stale Configured state and reveals Refresh.
+    state.apnsPostError = { status: 400, code: 'apns_private_key_required' }
+    state.apns = { configured: false, hasPrivateKey: false }
+    before = await consumed(apnsPath)
+    await save.click()
+    await settle(apnsPath, before)
+    assert.equal(await feedback.textContent(), copy.apnsErrorPrivateKeyRequired)
+    assert.equal(await badge.textContent(), copy.apnsBadgeUnavailable)
+    assert.equal(await save.isDisabled(), true)
+    assert.equal(await remove.isDisabled(), true)
+    assert.equal(await refreshBtn.isVisible(), true)
+    assert.equal(await teamId.inputValue(), 'TEAM999999')
+    state.apnsPostError = undefined
+    before = await consumed(apnsPath)
+    await refreshBtn.click()
+    await settle(apnsPath, before)
+    await waitUntil(() => save.isEnabled(), Boolean, 'Reconciled unconfigured after key-required')
+    assert.equal(await badge.textContent(), copy.apnsBadgeNotConfigured)
+    assert.equal(await remove.isDisabled(), true)
+    assert.equal(await teamId.inputValue(), 'TEAM999999')
+
+    // F2: Contradictory POST response ({ configured: false }) fails safely without claiming saved.
+    await privateKey.fill(fixtureApnsP8)
+    state.apnsPostResponseOverride = { configured: false, hasPrivateKey: false }
+    before = await consumed(apnsPath)
+    await save.click()
+    await settle(apnsPath, before)
+    assert.equal(await feedback.textContent(), copy.apnsSaveFailed)
+    assert.equal(await badge.textContent(), copy.apnsBadgeUnavailable)
+    assert.equal(await save.isDisabled(), true)
+    assert.equal(await refreshBtn.isVisible(), true)
+    assert.equal(await privateKey.inputValue(), fixtureApnsP8)
+    state.apnsPostResponseOverride = undefined
+
+    // Recover, perform a valid Save, then test contradictory DELETE response ({ configured: true }).
+    before = await consumed(apnsPath)
+    await refreshBtn.click()
+    await settle(apnsPath, before)
+    await waitUntil(() => save.isEnabled(), Boolean, 'Recovered after contradictory POST')
+    before = await consumed(apnsPath)
+    await save.click()
+    await settle(apnsPath, before)
+    await waitUntil(() => remove.isEnabled(), Boolean, 'Configured before contradictory DELETE')
+    state.apnsDeleteResponseOverride = { configured: true, teamId: 'TEAM999999', keyId: 'KEY0000001', bundleId: 'io.example.dshmobile', environment: 'auto', hasPrivateKey: true }
+    before = await consumed(apnsPath)
+    await remove.click()
+    await settle(apnsPath, before)
+    assert.equal(await feedback.textContent(), copy.apnsDeleteFailed)
+    assert.equal(await badge.textContent(), copy.apnsBadgeUnavailable)
+    assert.equal(await remove.isDisabled(), true)
+    assert.equal(await refreshBtn.isVisible(), true)
+    state.apnsDeleteResponseOverride = undefined
   })
   cases++
   console.log(`Control-state browser smoke passed (${cases} cases; owned HTTP controller fixtures).`)

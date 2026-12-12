@@ -584,6 +584,14 @@ describe('APNs admin form secret handling, updates, delete, and redirects', () =
         return Promise.resolve(response)
       },
     ]) {
+      // Reconcile unknown status explicitly via Refresh (no mutation replay) while retaining the typed draft.
+      const refreshBtn = section.querySelector('[data-apns-action="refresh"]')!
+      expect(refreshBtn.hidden).toBe(false)
+      expect(section.querySelector('[data-apns-action="save"]')?.disabled).toBe(true)
+      refreshBtn.click()
+      await vi.waitFor(() => expect(section.querySelector('[data-apns-action="save"]')?.disabled).toBe(false))
+      expect(section.querySelector('[data-apns-field="p8PrivateKey"]')?.value).toBe(TEST_P8)
+
       const beforeCount = fetchCalls.filter(call => call.path === APNS_ADMIN_PATH && call.init?.method === 'POST').length
       fetchMock.mockImplementationOnce(async (input: string | URL | Request, init?: RequestInit) => {
         const path = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url
@@ -593,9 +601,10 @@ describe('APNs admin form secret handling, updates, delete, and redirects', () =
       section.querySelector('[data-apns-action="save"]')!.click()
       await vi.waitFor(() => {
         expect(fetchCalls.filter(call => call.path === APNS_ADMIN_PATH && call.init?.method === 'POST')).toHaveLength(beforeCount + 1)
-        expect(section.querySelector('[data-apns-action="save"]')?.disabled).toBe(false)
+        expect(section.querySelector('[data-apns-action="refresh"]')?.hidden).toBe(false)
       })
       expect(section.querySelector('.dsh-mobile-control__apns-feedback')?.textContent).toBe(MOBILE_CONTROL_MESSAGES.en.apnsSaveFailed)
+      expect(section.querySelector('[data-apns-action="save"]')?.disabled).toBe(true)
     }
   })
 
@@ -832,12 +841,320 @@ describe('APNs admin form secret handling, updates, delete, and redirects', () =
     await queuedRefresh
     expect(teamId.value).toBe('TEAM000001')
   })
+
+  it('F1: failed read after Save/Delete invalidates status and reveals Refresh while retaining editable draft; external change clears stale write success', async () => {
+    const doc = new FakeDocument()
+    const controller = new AbortController()
+    let getMode: 'configured' | 'fail503' | 'fail401' | 'externalChange' | 'externalDelete' = 'configured'
+    let postCount = 0
+
+    const control = installApnsAdminControl({
+      document: doc as unknown as Document,
+      signal: controller.signal,
+      location: { protocol: 'http:', hostname: '127.0.0.1' },
+      request: async (_path, init) => {
+        const method = (init?.method ?? 'GET').toUpperCase()
+        if (method === 'GET') {
+          if (getMode === 'fail503') throw new ApnsAdminUiError('apns_admin_unavailable')
+          if (getMode === 'fail401') throw new ApnsAdminUiError('admin_authentication_required')
+          if (getMode === 'externalChange') return { ...CONFIGURED_STATUS, environment: 'sandbox' }
+          if (getMode === 'externalDelete') return UNCONFIGURED_STATUS
+          return CONFIGURED_STATUS
+        }
+        if (method === 'POST') {
+          postCount++
+          return CONFIGURED_STATUS
+        }
+        return UNCONFIGURED_STATUS
+      },
+      translate: translator('en'),
+    })
+    const section = control.section as unknown as FakeElement
+    const badge = section.querySelector('.dsh-mobile-control__apns-badge')!
+    const statusLine = section.querySelector('.dsh-mobile-control__apns-status')!
+    const feedback = section.querySelector('.dsh-mobile-control__apns-feedback')!
+    const teamId = section.querySelector('[data-apns-field="teamId"]')!
+    const environment = section.querySelector('[data-apns-field="environment"]')!
+    const privateKey = section.querySelector('[data-apns-field="p8PrivateKey"]')!
+    const save = section.querySelector('[data-apns-action="save"]')!
+    const remove = section.querySelector('[data-apns-action="delete"]')!
+    const refreshBtn = section.querySelector('[data-apns-action="refresh"]')!
+
+    await control.refresh()
+    save.click()
+    await vi.waitFor(() => expect(feedback.textContent).toBe(MOBILE_CONTROL_MESSAGES.en.apnsSaved))
+
+    // Corroborating immediate read with identical authoritative state keeps write success.
+    await control.refresh()
+    expect(feedback.textContent).toBe(MOBILE_CONTROL_MESSAGES.en.apnsSaved)
+    expect(badge.textContent).toBe(MOBILE_CONTROL_MESSAGES.en.apnsBadgeConfigured)
+    expect(refreshBtn.hidden).toBe(true)
+
+    // External removal on a subsequent successful GET clears stale write success and updates status.
+    getMode = 'externalDelete'
+    await control.refresh()
+    expect(feedback.hidden).toBe(true)
+    expect(feedback.textContent).toBe('')
+    expect(badge.textContent).toBe(MOBILE_CONTROL_MESSAGES.en.apnsBadgeNotConfigured)
+    expect(remove.disabled).toBe(true)
+
+    // Save again, then external metadata change clears stale success banner too.
+    teamId.value = 'TEAM000001'
+    section.querySelector('[data-apns-field="keyId"]')!.value = 'KEY0000001'
+    section.querySelector('[data-apns-field="bundleId"]')!.value = 'io.example.dshmobile'
+    privateKey.value = TEST_P8
+    save.click()
+    await vi.waitFor(() => expect(feedback.textContent).toBe(MOBILE_CONTROL_MESSAGES.en.apnsSaved))
+    getMode = 'externalChange'
+    await control.refresh()
+    expect(feedback.hidden).toBe(true)
+    expect(feedback.textContent).toBe('')
+    expect(environment.value).toBe('sandbox')
+
+    // After another Save success, user starts an edited draft and a subsequent GET fails (e.g. reopen/queued):
+    // must NOT swallow error, must invalidate stale Configured state, show Refresh, and retain editable draft.
+    save.click()
+    await vi.waitFor(() => expect(feedback.textContent).toBe(MOBILE_CONTROL_MESSAGES.en.apnsSaved))
+    teamId.value = 'TEAM777777'
+    teamId.dispatchEvent(new Event('input'))
+    privateKey.value = TEST_P8
+    privateKey.dispatchEvent(new Event('input'))
+    getMode = 'fail503'
+    await control.refresh()
+    expect(badge.textContent).toBe(MOBILE_CONTROL_MESSAGES.en.apnsBadgeUnavailable)
+    expect(statusLine.textContent).toBe(MOBILE_CONTROL_MESSAGES.en.apnsStatusUnavailable)
+    expect(feedback.hidden).toBe(false)
+    expect(feedback.textContent).toBe(MOBILE_CONTROL_MESSAGES.en.apnsErrorUnavailable)
+    expect(refreshBtn.hidden).toBe(false)
+    expect(refreshBtn.disabled).toBe(false)
+    expect(save.disabled).toBe(true)
+    expect(remove.disabled).toBe(true)
+    expect(teamId.disabled).toBe(false)
+    expect(privateKey.disabled).toBe(false)
+    expect(teamId.value).toBe('TEAM777777')
+    expect(privateKey.value).toBe(TEST_P8)
+    expect(section.allText()).not.toContain('BEGIN PRIVATE KEY')
+
+    // Explicit Refresh reconciles status while retaining the edited draft and re-enables Save (zero POST replay).
+    const postsBeforeReconcile = postCount
+    getMode = 'configured'
+    refreshBtn.click()
+    await vi.waitFor(() => expect(save.disabled).toBe(false))
+    expect(postCount).toBe(postsBeforeReconcile)
+    expect(badge.textContent).toBe(MOBILE_CONTROL_MESSAGES.en.apnsBadgeConfigured)
+    expect(teamId.value).toBe('TEAM777777')
+    expect(privateKey.value).toBe(TEST_P8)
+    expect(feedback.hidden).toBe(true)
+
+    // Queued GET failing immediately after DELETE also surfaces failure and invalidates stale Delete success.
+    const deleteDone = deferred<ApnsAdminStatus>()
+    const queuedDoc = new FakeDocument()
+    let queuedGets = 0
+    const queuedControl = installApnsAdminControl({
+      document: queuedDoc as unknown as Document,
+      signal: new AbortController().signal,
+      location: { protocol: 'http:', hostname: '127.0.0.1' },
+      request: async (_path, init) => {
+        const method = (init?.method ?? 'GET').toUpperCase()
+        if (method === 'GET') {
+          queuedGets++
+          if (queuedGets === 1) return CONFIGURED_STATUS
+          throw new ApnsAdminUiError('admin_authentication_required')
+        }
+        return deleteDone.promise
+      },
+      translate: translator('en'),
+    })
+    const qSection = queuedControl.section as unknown as FakeElement
+    await queuedControl.refresh()
+    qSection.querySelector('[data-apns-action="delete"]')!.click()
+    void queuedControl.refresh()
+    deleteDone.resolve(UNCONFIGURED_STATUS)
+    await vi.waitFor(() => expect(queuedGets).toBe(2))
+    await vi.waitFor(() => {
+      expect(qSection.querySelector('.dsh-mobile-control__apns-feedback')?.textContent).toBe(MOBILE_CONTROL_MESSAGES.en.apnsErrorAuthRequired)
+    })
+    expect(qSection.querySelector('.dsh-mobile-control__apns-badge')?.textContent).toBe(MOBILE_CONTROL_MESSAGES.en.apnsBadgeUnavailable)
+    expect(qSection.querySelector('[data-apns-action="refresh"]')?.hidden).toBe(false)
+    expect(qSection.querySelector('[data-apns-action="save"]')?.disabled).toBe(true)
+    control.dispose()
+    queuedControl.dispose()
+  })
+
+  it('F2: enforces Save/Delete postconditions and invalidates stale status on ambiguous, unavailable, timeout, and key-required failures', async () => {
+    // 1. Contradictory POST response ({ configured: false }) must fail safely, invalidate status, preserve draft, and offer Refresh.
+    {
+      const doc = new FakeDocument()
+      let posts = 0
+      const control = installApnsAdminControl({
+        document: doc as unknown as Document,
+        signal: new AbortController().signal,
+        location: { protocol: 'http:', hostname: '127.0.0.1' },
+        request: async (_path, init) => {
+          if ((init?.method ?? 'GET') === 'GET') return CONFIGURED_STATUS
+          posts++
+          return UNCONFIGURED_STATUS
+        },
+        translate: translator('en'),
+      })
+      const section = control.section as unknown as FakeElement
+      await control.refresh()
+      const teamId = section.querySelector('[data-apns-field="teamId"]')!
+      const privateKey = section.querySelector('[data-apns-field="p8PrivateKey"]')!
+      const save = section.querySelector('[data-apns-action="save"]')!
+      const remove = section.querySelector('[data-apns-action="delete"]')!
+      const refreshBtn = section.querySelector('[data-apns-action="refresh"]')!
+
+      teamId.value = 'TEAM888888'
+      teamId.dispatchEvent(new Event('input'))
+      privateKey.value = TEST_P8
+      privateKey.dispatchEvent(new Event('input'))
+      save.click()
+      await vi.waitFor(() => expect(section.querySelector('.dsh-mobile-control__apns-feedback')?.textContent).toBe(MOBILE_CONTROL_MESSAGES.en.apnsSaveFailed))
+      expect(posts).toBe(1)
+      expect(section.querySelector('.dsh-mobile-control__apns-badge')?.textContent).toBe(MOBILE_CONTROL_MESSAGES.en.apnsBadgeUnavailable)
+      expect(save.disabled).toBe(true)
+      expect(remove.disabled).toBe(true)
+      expect(refreshBtn.hidden).toBe(false)
+      expect(teamId.value).toBe('TEAM888888')
+      expect(privateKey.value).toBe(TEST_P8)
+      control.dispose()
+    }
+
+    // 2. Contradictory DELETE response ({ configured: true }) must fail safely, invalidate status, never claim deleted, and offer Refresh.
+    {
+      const doc = new FakeDocument()
+      let deletes = 0
+      const control = installApnsAdminControl({
+        document: doc as unknown as Document,
+        signal: new AbortController().signal,
+        location: { protocol: 'http:', hostname: '127.0.0.1' },
+        request: async (_path, init) => {
+          if ((init?.method ?? 'GET') === 'GET') return CONFIGURED_STATUS
+          deletes++
+          return CONFIGURED_STATUS
+        },
+        translate: translator('en'),
+      })
+      const section = control.section as unknown as FakeElement
+      await control.refresh()
+      const save = section.querySelector('[data-apns-action="save"]')!
+      const remove = section.querySelector('[data-apns-action="delete"]')!
+      const refreshBtn = section.querySelector('[data-apns-action="refresh"]')!
+      remove.click()
+      await vi.waitFor(() => expect(section.querySelector('.dsh-mobile-control__apns-feedback')?.textContent).toBe(MOBILE_CONTROL_MESSAGES.en.apnsDeleteFailed))
+      expect(deletes).toBe(1)
+      expect(section.querySelector('.dsh-mobile-control__apns-badge')?.textContent).toBe(MOBILE_CONTROL_MESSAGES.en.apnsBadgeUnavailable)
+      expect(save.disabled).toBe(true)
+      expect(remove.disabled).toBe(true)
+      expect(refreshBtn.hidden).toBe(false)
+      control.dispose()
+    }
+
+    // 3. Ambiguous/unavailable/timeout/key-required-after-removal write failures invalidate stale status,
+    // preserve drafts, offer explicit Refresh without replaying mutation, and reconcile cleanly.
+    for (const [code, expectedKey, reconciledStatus] of [
+      ['request_timeout', 'requestTimeout', CONFIGURED_STATUS],
+      ['apns_admin_unavailable', 'apnsErrorUnavailable', CONFIGURED_STATUS],
+      ['apns_private_key_required', 'apnsErrorPrivateKeyRequired', UNCONFIGURED_STATUS],
+      ['apns_request_failed', 'apnsSaveFailed', CONFIGURED_STATUS],
+    ] as const) {
+      const doc = new FakeDocument()
+      let gets = 0
+      let posts = 0
+      const control = installApnsAdminControl({
+        document: doc as unknown as Document,
+        signal: new AbortController().signal,
+        location: { protocol: 'http:', hostname: '127.0.0.1' },
+        request: async (_path, init) => {
+          const method = (init?.method ?? 'GET').toUpperCase()
+          if (method === 'GET') {
+            gets++
+            return gets === 1 ? CONFIGURED_STATUS : reconciledStatus
+          }
+          posts++
+          throw new ApnsAdminUiError(code)
+        },
+        translate: translator('en'),
+      })
+      const section = control.section as unknown as FakeElement
+      await control.refresh()
+      const teamId = section.querySelector('[data-apns-field="teamId"]')!
+      const privateKey = section.querySelector('[data-apns-field="p8PrivateKey"]')!
+      const save = section.querySelector('[data-apns-action="save"]')!
+      const remove = section.querySelector('[data-apns-action="delete"]')!
+      const refreshBtn = section.querySelector('[data-apns-action="refresh"]')!
+      const keyHintId = privateKey.getAttribute('aria-describedby')
+      const keyHint = section.descendants().find(node => node.getAttribute('id') === keyHintId)!
+
+      teamId.value = 'TEAM654321'
+      teamId.dispatchEvent(new Event('input'))
+      save.click()
+      await vi.waitFor(() => expect(section.querySelector('.dsh-mobile-control__apns-feedback')?.textContent).toBe(MOBILE_CONTROL_MESSAGES.en[expectedKey]))
+
+      expect(posts).toBe(1)
+      expect(section.querySelector('.dsh-mobile-control__apns-badge')?.textContent).toBe(MOBILE_CONTROL_MESSAGES.en.apnsBadgeUnavailable)
+      expect(save.disabled).toBe(true)
+      expect(remove.disabled).toBe(true)
+      expect(refreshBtn.hidden).toBe(false)
+      expect(refreshBtn.disabled).toBe(false)
+      expect(teamId.disabled).toBe(false)
+      expect(teamId.value).toBe('TEAM654321')
+      expect(privateKey.placeholder).toBe(MOBILE_CONTROL_MESSAGES.en.apnsPrivateKeyPlaceholder)
+      expect(keyHint.textContent).not.toBe(MOBILE_CONTROL_MESSAGES.en.apnsPrivateKeyStoredHint)
+
+      // Explicit Refresh reconciles server truth without replaying POST and retains the edited draft.
+      refreshBtn.click()
+      await vi.waitFor(() => expect(save.disabled).toBe(false))
+      expect(posts).toBe(1)
+      expect(gets).toBe(2)
+      expect(teamId.value).toBe('TEAM654321')
+      expect(section.querySelector('.dsh-mobile-control__apns-badge')?.textContent).toBe(
+        reconciledStatus.configured ? MOBILE_CONTROL_MESSAGES.en.apnsBadgeConfigured : MOBILE_CONTROL_MESSAGES.en.apnsBadgeNotConfigured,
+      )
+      control.dispose()
+    }
+
+    // 4. DELETE timeout/unavailable invalidates stale Configured state and offers Refresh without replaying DELETE.
+    {
+      const doc = new FakeDocument()
+      let deletes = 0
+      const control = installApnsAdminControl({
+        document: doc as unknown as Document,
+        signal: new AbortController().signal,
+        location: { protocol: 'http:', hostname: '127.0.0.1' },
+        request: async (_path, init) => {
+          if ((init?.method ?? 'GET') === 'GET') return CONFIGURED_STATUS
+          deletes++
+          throw new ApnsAdminUiError('request_timeout')
+        },
+        translate: translator('en'),
+      })
+      const section = control.section as unknown as FakeElement
+      await control.refresh()
+      const remove = section.querySelector('[data-apns-action="delete"]')!
+      const refreshBtn = section.querySelector('[data-apns-action="refresh"]')!
+      remove.click()
+      await vi.waitFor(() => expect(section.querySelector('.dsh-mobile-control__apns-feedback')?.textContent).toBe(MOBILE_CONTROL_MESSAGES.en.requestTimeout))
+      expect(deletes).toBe(1)
+      expect(section.querySelector('.dsh-mobile-control__apns-badge')?.textContent).toBe(MOBILE_CONTROL_MESSAGES.en.apnsBadgeUnavailable)
+      expect(remove.disabled).toBe(true)
+      expect(refreshBtn.hidden).toBe(false)
+      refreshBtn.click()
+      await vi.waitFor(() => expect(remove.disabled).toBe(false))
+      expect(deletes).toBe(1)
+      control.dispose()
+    }
+  })
 })
 
 describe('APNs admin 8-locale dictionary coverage and styles', () => {
   it('includes every consumed label and allowlisted error across all 8 locales without loopback remote guidance', () => {
     const locales: readonly MobileControlLocale[] = ['en', 'it', 'zh', 'ja', 'ko', 'es', 'fr', 'de']
     expect(APNS_ADMIN_MESSAGE_KEYS.length).toBeGreaterThanOrEqual(35)
+    expect(MOBILE_CONTROL_MESSAGES.en.apnsEnvironmentAuto).toBe('Auto (match app environment)')
+    expect(MOBILE_CONTROL_MESSAGES.zh.apnsEnvironmentAuto).toBe('自动（按 App 环境匹配）')
+    expect(APNS_ADMIN_MESSAGE_KEYS).toContain('apnsEnvironmentHint')
     for (const locale of locales) {
       const catalog = MOBILE_CONTROL_MESSAGES[locale]
       for (const key of APNS_ADMIN_MESSAGE_KEYS) {
@@ -847,7 +1164,26 @@ describe('APNs admin 8-locale dictionary coverage and styles', () => {
         expect(value, `${locale}.${key} must not leave raw placeholders`).not.toContain('{')
       }
       expect(catalog.apnsLocalOnlyNotice, `${locale}.apnsLocalOnlyNotice`).not.toMatch(/127\.0\.0\.1|localhost|::1/iu)
+      expect(catalog.apnsEnvironmentAuto, `${locale}.apnsEnvironmentAuto must not imply dual-environment key`).not.toMatch(/Sandbox\s*[&eと및y]|同时支持/iu)
+      expect((catalog as Record<string, string>).apnsEnvironmentHint, `${locale}.apnsEnvironmentHint`).toBeTruthy()
     }
+
+    // Verify mounted control renders the localized environment inline guidance linked via aria-describedby.
+    const doc = new FakeDocument()
+    const control = installApnsAdminControl({
+      document: doc as unknown as Document,
+      signal: new AbortController().signal,
+      location: { protocol: 'http:', hostname: '127.0.0.1' },
+      request: async () => UNCONFIGURED_STATUS,
+      translate: translator('en'),
+    })
+    const section = control.section as unknown as FakeElement
+    const envSelect = section.querySelector('[data-apns-field="environment"]')!
+    const envHintId = envSelect.getAttribute('aria-describedby')
+    expect(envHintId).toBeTruthy()
+    const envHint = section.descendants().find(node => node.getAttribute('id') === envHintId)
+    expect(envHint?.textContent).toBe((MOBILE_CONTROL_MESSAGES.en as Record<string, string>).apnsEnvironmentHint)
+    control.dispose()
   })
 
   it('includes APNs styles in CONTROL_STYLES with allowed theme rules', () => {

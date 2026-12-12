@@ -31,6 +31,7 @@ export const APNS_ADMIN_MESSAGE_KEYS = [
   'apnsBundleIdLabel',
   'apnsEnvironmentLabel',
   'apnsEnvironmentAuto',
+  'apnsEnvironmentHint',
   'apnsEnvironmentSandbox',
   'apnsEnvironmentProduction',
   'apnsPrivateKeyLabel',
@@ -101,6 +102,16 @@ export function isApnsLocalAdminLocation(
 
 function isApnsEnvironment(value: unknown): value is ApnsAdminEnvironment {
   return value === 'auto' || value === 'sandbox' || value === 'production'
+}
+
+function sameApnsAdminStatus(a: ApnsAdminStatus | undefined, b: ApnsAdminStatus): boolean {
+  if (a === undefined) return false
+  return a.configured === b.configured
+    && a.hasPrivateKey === b.hasPrivateKey
+    && a.teamId === b.teamId
+    && a.keyId === b.keyId
+    && a.bundleId === b.bundleId
+    && a.environment === b.environment
 }
 
 /** Validate and project a redacted APNs admin response; reject any secret-bearing or malformed payload. */
@@ -363,7 +374,15 @@ export function installApnsAdminControl(options: ApnsAdminControlOptions): {
     environmentSelect.append(option)
   }
   environmentSelect.value = 'auto'
+  const environmentHintId = `${idPrefix}-environment-hint`
+  environmentSelect.setAttribute('aria-describedby', environmentHintId)
   const environmentField = buildField('environment', 'apnsEnvironmentLabel', environmentSelect, true)
+  const environmentHint = document.createElement('p')
+  environmentHint.id = environmentHintId
+  environmentHint.setAttribute('id', environmentHintId)
+  environmentHint.className = 'dsh-mobile-control__apns-hint'
+  environmentHint.textContent = t('apnsEnvironmentHint')
+  environmentField.wrapper.append(environmentHint)
 
   const keyHintId = `${idPrefix}-key-hint`
   const p8Input = document.createElement('textarea')
@@ -412,6 +431,7 @@ export function installApnsAdminControl(options: ApnsAdminControlOptions): {
 
   let status: ApnsAdminStatus | undefined
   let loaded = false
+  let hadLoaded = false
   let reading = false
   let busyAction: 'save' | 'delete' | undefined
   let refreshPending = false
@@ -420,6 +440,7 @@ export function installApnsAdminControl(options: ApnsAdminControlOptions): {
   let feedbackText = ''
   let feedbackKind: 'success' | 'error' | undefined
   let feedbackSource: 'load' | 'save' | 'delete' | undefined
+  let keepSuccessOnImmediateRead = false
 
   const clearSecret = (): void => {
     p8Input.value = ''
@@ -465,7 +486,7 @@ export function installApnsAdminControl(options: ApnsAdminControlOptions): {
       statusLine.textContent = t('apnsStatusNotConfigured')
     }
 
-    const inputsLocked = !loaded || busyAction !== undefined || (reading && !dirty)
+    const inputsLocked = busyAction !== undefined || (reading && !dirty) || (!loaded && !dirty && !hadLoaded)
     teamIdInput.disabled = inputsLocked
     keyIdInput.disabled = inputsLocked
     bundleIdInput.disabled = inputsLocked
@@ -497,6 +518,7 @@ export function installApnsAdminControl(options: ApnsAdminControlOptions): {
       feedbackText = ''
       feedbackKind = undefined
       feedbackSource = undefined
+      keepSuccessOnImmediateRead = false
       render()
     }
   }
@@ -521,16 +543,28 @@ export function installApnsAdminControl(options: ApnsAdminControlOptions): {
       if (!live() || current !== revision) return
       const parsed = parseApnsAdminStatus(response)
       if (parsed === undefined) throw new ApnsAdminUiError('apns_request_failed')
+      const previousStatus = status
+      const wasLoaded = loaded
       status = parsed
       loaded = true
+      hadLoaded = true
       if (!dirty) hydrateMetadata(parsed)
-      if (feedbackSource === 'load') {
+      const corroboratedWriteSuccess = keepSuccessOnImmediateRead
+        && feedbackKind === 'success'
+        && (feedbackSource === 'save' || feedbackSource === 'delete')
+        && sameApnsAdminStatus(previousStatus, parsed)
+      keepSuccessOnImmediateRead = false
+      if (!corroboratedWriteSuccess
+        && (feedbackSource === 'load' || feedbackKind === 'success' || !wasLoaded || !sameApnsAdminStatus(previousStatus, parsed))) {
         feedbackText = ''
         feedbackKind = undefined
         feedbackSource = undefined
       }
     } catch (error) {
-      if (live() && current === revision && feedbackSource !== 'save' && feedbackSource !== 'delete') {
+      if (live() && current === revision) {
+        status = undefined
+        loaded = false
+        keepSuccessOnImmediateRead = false
         feedbackText = t(errorKeyFor(error, 'load'))
         feedbackKind = 'error'
         feedbackSource = 'load'
@@ -592,6 +626,7 @@ export function installApnsAdminControl(options: ApnsAdminControlOptions): {
     feedbackText = ''
     feedbackKind = undefined
     feedbackSource = undefined
+    keepSuccessOnImmediateRead = false
     const current = ++revision
     render()
     try {
@@ -601,20 +636,30 @@ export function installApnsAdminControl(options: ApnsAdminControlOptions): {
       })
       if (!live() || current !== revision) return
       const parsed = parseApnsAdminStatus(response)
-      if (parsed === undefined) throw new ApnsAdminUiError('apns_request_failed')
+      if (parsed === undefined || !parsed.configured || !parsed.hasPrivateKey) {
+        throw new ApnsAdminUiError('apns_request_failed')
+      }
       clearSecret()
       status = parsed
       loaded = true
+      hadLoaded = true
       dirty = false
       hydrateMetadata(parsed)
       feedbackText = t('apnsSaved')
       feedbackKind = 'success'
       feedbackSource = 'save'
+      keepSuccessOnImmediateRead = true
     } catch (error) {
       if (live() && current === revision) {
         const safe = toSafeApnsError(error)
         if (safe.code === 'apns_private_key_invalid' || safe.code === 'apns_private_key_required') {
           p8Input.setAttribute('aria-invalid', 'true')
+        }
+        if (safe.code !== 'apns_config_invalid' && safe.code !== 'apns_private_key_invalid') {
+          status = undefined
+          loaded = false
+          keepSuccessOnImmediateRead = false
+          dirty = true
         }
         feedbackText = t(errorKeyFor(safe, 'save'))
         feedbackKind = 'error'
@@ -639,23 +684,31 @@ export function installApnsAdminControl(options: ApnsAdminControlOptions): {
     feedbackText = ''
     feedbackKind = undefined
     feedbackSource = undefined
+    keepSuccessOnImmediateRead = false
     const current = ++revision
     render()
     try {
       const response = await request(APNS_ADMIN_PATH, { method: 'DELETE' })
       if (!live() || current !== revision) return
       const parsed = parseApnsAdminStatus(response)
-      if (parsed === undefined) throw new ApnsAdminUiError('apns_request_failed')
+      if (parsed === undefined || parsed.configured || parsed.hasPrivateKey) {
+        throw new ApnsAdminUiError('apns_request_failed')
+      }
       clearSecret()
       status = parsed
       loaded = true
+      hadLoaded = true
       dirty = false
       hydrateMetadata(parsed)
       feedbackText = t('apnsDeleted')
       feedbackKind = 'success'
       feedbackSource = 'delete'
+      keepSuccessOnImmediateRead = true
     } catch (error) {
       if (live() && current === revision) {
+        status = undefined
+        loaded = false
+        keepSuccessOnImmediateRead = false
         feedbackText = t(errorKeyFor(error, 'delete'))
         feedbackKind = 'error'
         feedbackSource = 'delete'
@@ -679,6 +732,7 @@ export function installApnsAdminControl(options: ApnsAdminControlOptions): {
     feedbackText = ''
     feedbackKind = undefined
     feedbackSource = undefined
+    keepSuccessOnImmediateRead = false
     void refresh()
   })
 
