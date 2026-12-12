@@ -23,14 +23,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: deepseek-ai/deepseek-harness
-          # Track the newest released DSH source, not the upstream default branch:
-          # unreleased work there would fail this contract for changes no user runs yet.
+          # Exercise both renderer contracts on tags from the browser boot matrix.
           ref: dsh-v0.2.2-rc.3
           path: dsh
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: deepseek-ai/deepseek-harness
+          ref: dsh-v0.2.3-alpha.2
+          path: dsh-modules
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24.x
       - run: node mobile/scripts/check-dsh-compatibility.mjs dsh
+      - run: node mobile/scripts/check-dsh-compatibility.mjs dsh-modules
 
   mobile-client-boot:
     name: DSH Mobile browser boot (${{ matrix.dsh }})

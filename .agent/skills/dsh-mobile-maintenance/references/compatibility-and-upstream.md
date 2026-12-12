@@ -90,6 +90,20 @@ claiming the failure was verified.
 
 ## Adapt to upstream behavior
 
+Check both the package graph and the runtime service when the renderer gains an injection.
+The [contract check](../../../../scripts/check-dsh-compatibility.mjs) accepts the module service
+because the immediate web plugin publishes the Loader's own module system without depending
+on another client package. A renderer dependency that reaches Remote or Connection needs a
+separate ordering review. Keep the [rejection cases](../../../../tests/dsh-compatibility-contract.test.ts)
+alongside the positive fixture.
+
+For suspected Session copies, distinguish a fresh client's initial blank Session from a fork.
+Use a completed synthetic Turn like the [history fixture](../../../../scripts/smoke-history-scroll-stability.mjs),
+keep the desktop Session open and record the list after the phone has started. Compare the
+selected ID, the target of `session/prompt` and the Host's events. An explicit `session/fork`
+provides a control with a new ID and inherited history. A count change at startup alone cannot
+establish that a message went to a copy.
+
 Inspect the official release/channel and the exact source or published packages corresponding to it. An npm `latest`, an alpha tag and a source branch may name different releases. Do not upgrade a dirty user checkout with an unconditional pull or replace a running Desktop profile as a diagnostic shortcut.
 
 When an existing installation passes but a fresh install or CI fails at the same DSH version, compare the resolved Cordis, Loader, include and application-boot packages. Semver ranges can admit a changed dependency while the application version stays fixed. Reproduce the affected public operation in an isolated official DSH profile without Mobile and retain an older dependency graph as a separate control. A confirmed upstream failure is not permission to patch installed bundles or global hooks, silently pin older dependencies, or skip the failing compatibility lane. The [packed settings smoke](../../../../scripts/smoke-mobile-settings.mjs) records settings RPC failures separately from HTTP status; a successful HTTP response does not establish that the settings write succeeded.
