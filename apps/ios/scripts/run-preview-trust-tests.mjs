@@ -781,8 +781,8 @@ async function main(argv = process.argv.slice(2), env = process.env) {
     writeFileSync(join(evidence, 'test-results.json'), JSON.stringify(json, null, 2));
     const visit = nodes => (nodes ?? []).flatMap(node => [node, ...visit(node.children)]);
     const results = visit(json.testNodes).filter(node => node.nodeType === 'Test Case');
-    // Keep the full count in step with the pure-lane exclusions and both iOS shell guides.
-    const EXPECTED_TOTAL = 92;
+  // Keep the full count in step with the pure-lane exclusions.
+  const EXPECTED_TOTAL = 100;
     const requiredCases = [
       'testOnlyEnrolledMainNavigationDispatches', 'testTLSUsesPlatformTrust', 'testForeignRedirectResponseOnlyNegativeControl',
       // Later regressions named by the wave: History API, file panel, retirement.
@@ -812,6 +812,8 @@ async function main(argv = process.argv.slice(2), env = process.env) {
       'testSecurityScopedResourceLifetimeAcrossSuccessErrorAndCancellation',
       'testAsyncStagingRunsOffMainActorAndHandlesCancellationAndRetirementCleanly',
       'testAttachmentPickerOpensOriginalDocuments',
+    'testColdTapIsTheFirstLoad', 'testLateWarmTapLoadsOnce',
+    'testInactiveTapLoadsOnlyWhenActive', 'testInvalidEnrollmentStatesDropPendingTap',
     ];
     const nonPassed = results.filter(node => node.result !== 'Passed');
     if (isCI && nonPassed.length > 0) {

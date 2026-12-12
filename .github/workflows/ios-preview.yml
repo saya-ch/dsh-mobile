@@ -35,8 +35,8 @@ env:
   # Pinned to what the preview was measured with: an iPhone Simulator on iOS 27.2.
   SIM_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-27-2
   SIM_DEVICE_TYPE: com.apple.CoreSimulator.SimDeviceType.iPhone-17
-  # The 92 hosted tests minus the 57 trust-dependent tests the pure lane excludes.
-  PURE_EXPECTED_PASSED: '35'
+  # The 100 hosted tests minus the 61 trust-dependent tests the pure lane excludes.
+  PURE_EXPECTED_PASSED: '39'
 
 jobs:
   unsigned-pure-lane:
@@ -82,7 +82,7 @@ jobs:
         env:
           SIM_UDID: ${{ steps.simulator.outputs.udid }}
         run: xcrun simctl bootstatus "$SIM_UDID" -b
-      - name: Run the unsigned pure lane (57 trust-dependent tests excluded)
+      - name: Run the unsigned pure lane (61 trust-dependent tests excluded)
         env:
           SIM_UDID: ${{ steps.simulator.outputs.udid }}
         run: |
@@ -136,6 +136,10 @@ jobs:
             -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testConfirmationThenChooserPresentsTheChooser
             -skip-testing:DSHMobilePreviewTests/PreviewConfigurationTests/testTestHostLaunchIsIsolatedFromProductionEnrollment
             -skip-testing:DSHMobilePreviewTests/GatewayRecoveryTests/testAcceptedNavigationClearsInformationalStorageNotice
+            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testColdTapIsTheFirstLoad
+            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testLateWarmTapLoadsOnce
+            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testInactiveTapLoadsOnlyWhenActive
+            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testInvalidEnrollmentStatesDropPendingTap
           )
           xcodebuild -project apps/ios/DSHMobilePreview.xcodeproj -scheme DSHMobilePreview \
             -destination "platform=iOS Simulator,id=$SIM_UDID" \

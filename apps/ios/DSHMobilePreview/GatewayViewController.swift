@@ -71,6 +71,8 @@ final class RetiredWebViewGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
 @MainActor
 final class GatewayViewController: UIViewController, UITextFieldDelegate {
     private let store: GatewayEnrollmentStore
+    private let notificationRouter: GatewayNotificationRouter
+    private var detachPendingNavigate: (() -> Void)?
     private(set) var webView: WKWebView?
     private var navigation: GatewayWebNavigation?
     private var filePanel: GatewayFilePanel?
@@ -109,11 +111,13 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     private var settingsRequested = false
     private weak var settings: GatewaySettingsViewController?
 
-    init(store: GatewayEnrollmentStore,
+    init(store: GatewayEnrollmentStore, notificationRouter: GatewayNotificationRouter? = nil,
          makeFilePanel: ((GatewayOrigin, UIViewController) -> GatewayFilePanel)? = nil,
          confirmExternalOpen: ((URL) async -> Bool)? = nil,
          openExternalURL: ((URL) -> Void)? = nil) {
+        let notificationRouter = notificationRouter ?? .shared
         self.store = store
+        self.notificationRouter = notificationRouter
         self.makeFilePanel = makeFilePanel
         self.confirmExternalOpen = confirmExternalOpen
         self.openExternalURL = openExternalURL ?? { url in
@@ -122,6 +126,9 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
             }
         }
         super.init(nibName: nil, bundle: nil)
+        detachPendingNavigate = notificationRouter.observePendingNavigate(owner: self) { [weak self] in
+            self?.routePendingNotification()
+        }
     }
 
     @available(*, unavailable)
@@ -138,7 +145,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         FilePanelStorage.sweepOrphansOnLaunch()
         buildInterface()
         updateShield()
-        if !retired { restoreEnrollment() }
+        if !retired { restoreEnrollment(allowColdTap: true) }
     }
 
     func coverForInactivity() {
@@ -150,6 +157,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         guard !retired else { return }
         active = true
         updateShield()
+        routePendingNotification()
         presentRequestedSettings()
     }
 
@@ -176,6 +184,9 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     func retireOwner() {
         guard !retired else { return }
         retired = true
+        discardOwnedPendingNotification()
+        detachPendingNavigate?()
+        detachPendingNavigate = nil
         settingsRequested = false
         privacyOverlay.teardown()
         coverForInactivity()
@@ -222,20 +233,24 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         if !active { updateShield() }
     }
 
-    private func restoreEnrollment() {
+    private func restoreEnrollment(allowColdTap: Bool = false) {
         storageNotice = nil
         canRetryStorage = false
         do {
             switch try store.state() {
             case .setup:
+                discardOwnedPendingNotification()
                 setup.isHidden = false
             case let .enrolled(enrollment):
-                try showEnrollment(enrollment)
+                if !allowColdTap { discardOwnedPendingNotification() }
+                try showEnrollment(enrollment, allowColdTap: allowColdTap)
             case .retiring:
+                discardOwnedPendingNotification()
                 setup.isHidden = true
                 cleanUpRetirement()
             }
         } catch {
+            discardOwnedPendingNotification()
             // Corrupt or inaccessible state is not permission to overwrite an unknown enrollment.
             setup.isHidden = true
             storageNotice = String(localized: "Could not read the saved gateway setup.")
@@ -244,7 +259,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         renderNotice()
     }
 
-    private func showEnrollment(_ enrollment: GatewayEnrollment) throws {
+    private func showEnrollment(_ enrollment: GatewayEnrollment, allowColdTap: Bool) throws {
         let browser = try store.makeWebView()
         let recovery = GatewayRecovery(origin: enrollment.origin) { [weak browser] request in
             browser?.load(request)
@@ -285,7 +300,30 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         panel.onOpenExternalURL = openExternal
         setup.isHidden = true
         pin(browser, inside: webHost)
-        browser.load(URLRequest(url: enrollment.origin.rootURL))
+        let target = allowColdTap ? takePendingNotificationURL(for: enrollment.origin) : nil
+        browser.load(URLRequest(url: target ?? enrollment.origin.rootURL))
+    }
+
+    private func routePendingNotification() {
+        // Before the initial view loads, let restoreEnrollment choose the first document.
+        guard isViewLoaded, notificationRouter.observesPendingNavigate(for: self), notificationRouter.hasPendingNavigate else { return }
+        guard !retired, !cleaning, let enrollment = loadedEnrollment, let webView,
+              (try? store.state()) == .enrolled(enrollment) else {
+            notificationRouter.discardPendingNavigate()
+            return
+        }
+        guard active, let url = takePendingNotificationURL(for: enrollment.origin) else { return }
+        webView.load(URLRequest(url: url))
+    }
+
+    private func takePendingNotificationURL(for origin: GatewayOrigin) -> URL? {
+        guard notificationRouter.observesPendingNavigate(for: self), let path = notificationRouter.takePendingNavigate(),
+              let url = URL(string: path, relativeTo: origin.rootURL)?.absoluteURL, origin.admits(url) else { return nil }
+        return url
+    }
+
+    private func discardOwnedPendingNotification() {
+        if notificationRouter.observesPendingNavigate(for: self) { notificationRouter.discardPendingNavigate() }
     }
 
     private func receive(_ event: GatewayNavigationEvent) {
@@ -418,6 +456,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
             sheet.dismiss(animated: true)
             return
         }
+        discardOwnedPendingNotification()
         retireWebView()
         cleanUpRetirement()
     }
