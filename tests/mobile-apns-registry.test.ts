@@ -175,6 +175,63 @@ describe('APNs registration sidecar', () => {
     expect(reopened.snapshot()).toMatchObject({ pending: [live.intent], receipts: [live.receipt], references: [live.reference] })
   })
 
+  it.each(['another transaction', 'reopen'] as const)('preserves other devices’ pending delivery after revocation and %s', async (next) => {
+    const { file, registry } = await fixture()
+    const sameScope = { ...key, deviceId: 'device-b' }
+    // Revoking device-a in scope-a must not revoke the same device ID in scope-b.
+    const otherScope = { ...key, scopeId: 'scope-b' }
+    await Promise.all([enroll(registry), enroll(registry, sameScope), enroll(registry, otherScope)])
+    await seedLedger(registry, ledger(key, 'revoked'), ledger(sameScope, 'same-scope'), ledger(otherScope, 'other-scope'))
+    expect(registry.snapshot().pending.map(row => row.id)).toEqual(['revoked', 'same-scope', 'other-scope'])
+
+    await registry.invalidateDevices(owner.scopeId, [owner.deviceId])
+    const expectedIds = ['same-scope', 'other-scope']
+    expect(registry.snapshot().pending.map(row => row.id)).toEqual(expectedIds)
+    expect(registry.snapshot().references.map(row => row.reference)).toEqual(['ref:same-scope', 'ref:other-scope'])
+    if (next === 'another transaction') {
+      const updated = await registry.transaction(state => state)
+      expect(updated.pending.map(row => row.id)).toEqual(expectedIds)
+    }
+
+    await registry.close()
+    const reopened = registryFor(file)
+    await reopened.initialize()
+    expect(reopened.snapshot().pending.map(row => row.id)).toEqual(expectedIds)
+    expect(reopened.snapshot().references.map(row => row.reference)).toEqual(['ref:same-scope', 'ref:other-scope'])
+  })
+
+  it('queues fresh consent after clear without admitting the withdrawn generation', async () => {
+    const { file, registry } = await fixture()
+    const first = await enroll(registry)
+    const old = ledger(key, 'withdrawn', first.registration.generation).intent
+    await registry.transaction(state => ({ ...state, pending: [old] }))
+    expect(registry.snapshot().pending.map(row => row.id)).toEqual(['withdrawn'])
+    await registry.clear()
+    expect(registry.snapshot().pending).toEqual([])
+
+    const replacement = await enroll(registry)
+    expect(replacement.ownerGeneration).toBeGreaterThan(first.ownerGeneration)
+    expect(replacement.registration.generation).toBeGreaterThan(first.registration.generation)
+    // The neutral ownerGeneration field remains zero for APNs delivery, independent of the phone/API owner floor.
+    const fresh = ledger(key, 'new-consent', replacement.registration.generation).intent
+    const updated = await registry.transaction(state => ({ ...state, pending: [old, fresh] }))
+    expect(updated.pending.map(row => row.id)).toEqual(['new-consent'])
+    await registry.close()
+    const reopened = registryFor(file)
+    await reopened.initialize()
+    expect(reopened.snapshot().pending.map(row => row.id)).toEqual(['new-consent'])
+  })
+
+  it('rejects queued delivery even with an exact generation match on a disabled recipient', async () => {
+    const { registry } = await fixture()
+    await enroll(registry)
+    await registry.disable(key)
+    const disabled = await registry.config(owner, key.installationId, config)
+    const intent = ledger(key, 'disabled', disabled.registration!.generation, disabled.ownerGeneration).intent
+    const updated = await registry.transaction(state => ({ ...state, pending: [intent] }))
+    expect(updated.pending).toEqual([])
+  })
+
   it('normalizes token refresh without granting consent or bumping the generation', async () => {
     const { file, registry } = await fixture()
     const first = await enroll(registry)

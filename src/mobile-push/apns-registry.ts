@@ -148,12 +148,11 @@ function advanceFloor(state: ApnsSnapshot, removed: readonly PushApnsRegistratio
 /** Drops expired or obsolete delivery rows, without modifying consent. */
 function currentLedger(state: ApnsSnapshot): ApnsSnapshot {
   const clean = boundedSnapshot(state, Date.now())
-  const owners = new Map(clean.ownerGenerations.map(row => [ownerId(row), row.generation]))
   const ready = new Map(clean.registrations.filter(row => row.enabled && row.health === 'ready').map(row => [recipientId(row), row.generation]))
   return {
     ...clean,
-    pending: clean.pending.filter(row => ready.get(recipientId(row.key)) === row.recipientGeneration
-      && row.ownerGeneration === Math.max(clean.ownerGenerationFloor ?? 0, owners.get(ownerId(row.key)) ?? 0)),
+    // The owner floor fences phone mutations, not unrelated recipients' queued work.
+    pending: clean.pending.filter(row => ready.get(recipientId(row.key)) === row.recipientGeneration),
     receipts: clean.receipts.filter(row => ready.get(recipientId(row.key)) === row.recipientGeneration),
     references: clean.references.filter(row => ready.has(recipientId(row.key))),
   }
