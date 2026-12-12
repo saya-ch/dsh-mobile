@@ -6,6 +6,14 @@ GitHub's Contributors graph counts commits on the default branch; issue reports 
 
 ## 未发布 / Unreleased
 
+感谢 [@chintoleung](https://github.com/chintoleung) 修复撤销设备时的推送清理调用和移动布局的当前会话识别（[#522](https://github.com/saya-ch/dsh-mobile/pull/522)、[#523](https://github.com/saya-ch/dsh-mobile/pull/523)）。
+
+Thanks [@chintoleung](https://github.com/chintoleung) for correcting push cleanup on device revocation and active Session detection in the mobile layout ([#522](https://github.com/saya-ch/dsh-mobile/pull/522), [#523](https://github.com/saya-ch/dsh-mobile/pull/523)).
+
+感谢 [@EnochxynL](https://github.com/EnochxynL) 提供 iPhone 标签截断的实机对照（[#524](https://github.com/saya-ch/dsh-mobile/issues/524)），感谢 [@vrobec79-a11y](https://github.com/vrobec79-a11y) 说明用手柄返回时需要保留 Android 页面状态的场景（[#525](https://github.com/saya-ch/dsh-mobile/issues/525)）。
+
+Thanks [@EnochxynL](https://github.com/EnochxynL) for the iPhone tab comparison in [#524](https://github.com/saya-ch/dsh-mobile/issues/524) and [@vrobec79-a11y](https://github.com/vrobec79-a11y) for describing how Android Back affects gamepad users in [#525](https://github.com/saya-ch/dsh-mobile/issues/525).
+
 感谢 [@LzBsA](https://github.com/LzBsA) 在 [#492](https://github.com/saya-ch/dsh-mobile/pull/492) 实现了统计栏显隐控制——工具栏按钮、按自有锚点关闭 DSH 的统计弹窗与上下文面板、同一地址跨标签同步，以及一条覆盖这些路径的浏览器冒烟。该功能以默认关闭的设置项形式发布，实现与测试来自这个 PR。
 
 Thanks [@LzBsA](https://github.com/LzBsA) for the statistics-dock control in [#492](https://github.com/saya-ch/dsh-mobile/pull/492) — the toolbar button, closing DSH's own statistics dialogs and context meter through their anchors, synchronising across tabs at one address, and a browser smoke that covers those paths. It ships as an off-by-default setting; the implementation and its tests come from this PR.

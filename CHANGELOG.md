@@ -6,6 +6,12 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
+- **Session tabs no longer enlarge the font to compensate for zoom.** On iPhone, Safari could shrink each tab's box while
+  leaving its enlarged text at 23.6px, reducing even “Chat” to “C…”. The row still gives DSH room
+  to show plugin views. The tab list and More button now cancel the row's zoom together, keeping
+  labels at 13px and letting longer names use the available space before shortening them.
+  Reported by @EnochxynL in [#524](https://github.com/saya-ch/dsh-mobile/issues/524).
+
 - **A revoked device's notification references are purged even when the push service is a class.** The
   gateway detached `invalidateDevices` from its service before calling it, so an implementation that reads
   its own delivery field failed and only logged a warning. The shipped facade never read that field, so no
@@ -21,7 +27,17 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
   retention at all is older than the rename and keeps the legacy field. Thanks @chintoleung for
   [#523](https://github.com/saya-ch/dsh-mobile/pull/523).
 
-### Android app
+## Android 0.8.9 - 2026-12-12
+
+- **Back at the root moves the App's task to the background.** Reopening the App can now
+  reuse the live WebView, scroll position and draft. Page controls, WebView history and setup
+  navigation still take priority. Android can reclaim a background task. If this Activity is
+  inside another app's task or the system refuses the move, Back still finishes the Activity.
+  Suggested by @vrobec79-a11y in [#525](https://github.com/saya-ch/dsh-mobile/issues/525).
+
+- **Anonymous crash reports redact more local paths and request URLs.** The App keeps the R8
+  mapping identifier needed to decode stack traces while reducing recognized local paths in debug images to file
+  names. The Sentry Android core dependency moves from 8.66.0 to 8.67.0.
 
 - **A task notification no longer keeps pulling the App back to the Session it named.** The tap hands the
   Session route to `MainActivity` as an Intent extra, and the Activity re-read that extra on every
