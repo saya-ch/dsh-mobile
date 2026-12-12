@@ -1,5 +1,5 @@
 import { createHash, generateKeyPairSync } from 'node:crypto'
-import { chmod, link, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { chmod, link, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -222,6 +222,95 @@ describe('private APNs configuration', () => {
     const linkedDirectory = join(root, 'windows-linked-parent')
     await symlink(directory, linkedDirectory)
     await expect(windowsIo.readApnsPrivateFile(join(linkedDirectory, 'missing.json'), 1024)).rejects.toThrow('apns_admin_unavailable')
+  })
+
+  it('aborts private promotion before atomic rename when the synchronous pre-promote fence trips', async () => {
+    await writeApnsPrivateFile(file, 'initial-private-bytes', 16_384)
+    const enteredPrePromote = Promise.withResolvers<void>()
+    const releasePrePromote = Promise.withResolvers<void>()
+    let renameCalls = 0
+    let paused = false
+    vi.resetModules()
+    vi.doMock('node:fs/promises', async importOriginal => {
+      const fs = await importOriginal<typeof import('node:fs/promises')>()
+      return {
+        ...fs,
+        lstat: async (path: Parameters<typeof fs.lstat>[0], opts?: Parameters<typeof fs.lstat>[1]) => {
+          if (!paused && typeof path === 'string' && path.endsWith('.tmp')) {
+            paused = true
+            enteredPrePromote.resolve()
+            await releasePrePromote.promise
+          }
+          return fs.lstat(path, opts as never)
+        },
+        rename: async (from: Parameters<typeof fs.rename>[0], to: Parameters<typeof fs.rename>[1]) => {
+          if (to === file) renameCalls += 1
+          return fs.rename(from, to)
+        },
+      }
+    })
+    try {
+      const io = await import('../src/mobile-push/apns-private-io.js')
+      let allowPromote = true
+      const writePromise = io.writeApnsPrivateFile(file, 'stale-mutation-bytes', 16_384, { beforePromote: () => allowPromote })
+      const outcome = writePromise.then(() => 'fulfilled' as const, (error: unknown) => error)
+      await enteredPrePromote.promise
+      allowPromote = false
+      releasePrePromote.resolve()
+      expect(await outcome).toMatchObject({ code: 'apns_admin_unavailable' })
+      expect(renameCalls).toBe(0)
+      expect(await readFile(file, 'utf8')).toBe('initial-private-bytes')
+      expect((await readdir(dirname(file))).filter(name => name.endsWith('.tmp'))).toEqual([])
+    } finally {
+      releasePrePromote.resolve()
+      vi.doUnmock('node:fs/promises')
+      vi.resetModules()
+    }
+  })
+
+  it('refuses private promotion when the target file changes in place on the same inode before rename', async () => {
+    await writeApnsPrivateFile(file, 'initial-private-bytes', 16_384)
+    const originalInode = (await lstat(file)).ino
+    const enteredPrePromote = Promise.withResolvers<void>()
+    const releasePrePromote = Promise.withResolvers<void>()
+    let renameCalls = 0
+    let paused = false
+    vi.resetModules()
+    vi.doMock('node:fs/promises', async importOriginal => {
+      const fs = await importOriginal<typeof import('node:fs/promises')>()
+      return {
+        ...fs,
+        lstat: async (path: Parameters<typeof fs.lstat>[0], opts?: Parameters<typeof fs.lstat>[1]) => {
+          if (!paused && typeof path === 'string' && path.endsWith('.tmp')) {
+            paused = true
+            enteredPrePromote.resolve()
+            await releasePrePromote.promise
+          }
+          return fs.lstat(path, opts as never)
+        },
+        rename: async (from: Parameters<typeof fs.rename>[0], to: Parameters<typeof fs.rename>[1]) => {
+          if (to === file) renameCalls += 1
+          return fs.rename(from, to)
+        },
+      }
+    })
+    try {
+      const io = await import('../src/mobile-push/apns-private-io.js')
+      const writePromise = io.writeApnsPrivateFile(file, 'stale-mutation-bytes', 16_384)
+      const outcome = writePromise.then(() => 'fulfilled' as const, (error: unknown) => error)
+      await enteredPrePromote.promise
+      await writeFile(file, '{corrupt-in-place-bytes')
+      expect((await lstat(file)).ino).toBe(originalInode)
+      releasePrePromote.resolve()
+      expect(await outcome).toMatchObject({ code: 'apns_admin_unavailable' })
+      expect(renameCalls).toBe(0)
+      expect(await readFile(file, 'utf8')).toBe('{corrupt-in-place-bytes')
+      expect((await readdir(dirname(file))).filter(name => name.endsWith('.tmp'))).toEqual([])
+    } finally {
+      releasePrePromote.resolve()
+      vi.doUnmock('node:fs/promises')
+      vi.resetModules()
+    }
   })
 })
 

@@ -6,6 +6,7 @@ import {
 import type { ApnsConfig } from './apns-config.js'
 import type { ApnsEnvironment } from './apns-contracts.js'
 import { ATTEMPT_TIMEOUT_MS, MAX_PAYLOAD_BYTES, type PushCategory, type PushLocale } from './contracts.js'
+import { isPushInstallationId } from './installation-id.js'
 import { buildPushNotificationCopy, validatePushNavigate } from './payload.js'
 
 const HOST = { sandbox: 'api.sandbox.push.apple.com', production: 'api.push.apple.com' } as const
@@ -33,6 +34,14 @@ interface SendInput {
   readonly category: PushCategory
   readonly locale: PushLocale
   readonly navigate: string
+  /**
+   * Effective recipient installationId (RFC 4122 UUID) emitted under top-level `recipient`
+   * outside `aps.alert`. Gateway HTTP enrollments always supply a valid UUID; omitting
+   * `recipient` is reachable only for explicit legacy callers or non-HTTP non-UUID rows
+   * (direct internal fixtures or structurally-valid historical/imported sidecars). The wire
+   * never emits a non-UUID `recipient`, and iOS drops unbound taps fail-closed.
+   */
+  readonly recipient?: string
   readonly sourceId: string
   readonly expiresAt: number
   readonly custom?: { readonly title: string; readonly body: string }
@@ -149,9 +158,11 @@ export class ApnsSender {
   }
 
   async #send(input: SendInput, signal: AbortSignal, checkDeadline: () => void): Promise<ApnsSendResult> {
-    const { environment, deviceToken, category, navigate, sourceId, expiresAt, locale, custom } = input
+    const { environment, deviceToken, category, navigate, recipient, sourceId, expiresAt, locale, custom } = input
     if ((environment !== 'sandbox' && environment !== 'production') || !/^[0-9a-f]{64,128}$/u.test(deviceToken)
-      || !Number.isSafeInteger(expiresAt) || expiresAt <= 0 || (category === 'test' && navigate !== '/')) return REJECTED
+      || !Number.isSafeInteger(expiresAt) || expiresAt <= 0 || (category === 'test' && navigate !== '/')
+      || (recipient !== undefined && !isPushInstallationId(recipient))) return REJECTED
+    const normalizedRecipient = recipient?.toLowerCase()
     const config = { ...input.config }
     const host = HOST[environment]
     let payload: string
@@ -159,7 +170,11 @@ export class ApnsSender {
     try {
       validatePushNavigate(navigate, category)
       const alert = buildPushNotificationCopy(category, locale, custom)
-      payload = JSON.stringify({ aps: { alert, sound: 'default', 'thread-id': category }, navigate })
+      payload = JSON.stringify({
+        aps: { alert, sound: 'default', 'thread-id': category },
+        navigate,
+        ...(normalizedRecipient !== undefined ? { recipient: normalizedRecipient } : {}),
+      })
       if (Buffer.byteLength(payload) > MAX_PAYLOAD_BYTES) return REJECTED
       headers = {
         ':method': 'POST', ':path': `/3/device/${deviceToken}`, ':authority': host, ':scheme': 'https',

@@ -34,6 +34,11 @@ final class GatewayPushRegistration {
         register()
     }
 
+    fileprivate func registerIfMissingToken() {
+        guard token == nil else { return }
+        register()
+    }
+
     func didRegister(_ token: Data) {
         // Match the wire protocol's supported token range, not a fixed APNs token size.
         guard (32...64).contains(token.count) else { didFailToRegister(); return }
@@ -92,15 +97,93 @@ enum GatewayPushEnvironment: String {
     }
 }
 
+/// Shell-owned per-enrollment confirmation presented before requesting OS permission or persisting a push grant.
+@MainActor
+final class GatewayPushConsentPresenter {
+    private weak var owner: UIViewController?
+    private let canPresent: () -> Bool
+    private weak var alert: UIAlertController?
+    private var completion: ((Bool) -> Void)?
+
+    init(owner: UIViewController, canPresent: @escaping () -> Bool) {
+        self.owner = owner
+        self.canPresent = canPresent
+    }
+
+    func confirm(origin: GatewayOrigin) async -> Bool {
+        await withCheckedContinuation { continuation in
+            present(origin: origin) { allowed in
+                continuation.resume(returning: allowed)
+            }
+        }
+    }
+
+    func present(origin: GatewayOrigin, completion: @escaping (Bool) -> Void) {
+        guard self.completion == nil, canPresent(), let owner, owner.viewIfLoaded?.window != nil,
+              owner.presentedViewController == nil else {
+            completion(false)
+            return
+        }
+        let alert = UIAlertController(
+            title: origin.rootURL.absoluteString,
+            message: String(localized: "Allow push notifications from this gateway?"),
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel) { [weak self, weak alert] _ in
+            guard let alert, self?.alert === alert else { return }
+            self?.finish(false)
+        })
+        alert.addAction(UIAlertAction(title: String(localized: "Continue"), style: .default) { [weak self, weak alert] _ in
+            guard let alert, self?.alert === alert else { return }
+            self?.finish(true)
+        })
+        self.completion = completion
+        self.alert = alert
+        if let shell = owner as? GatewayViewController { shell.presentShellAlert(alert, animated: true) }
+        else { owner.present(alert, animated: true) }
+    }
+
+    func cancel() {
+        let current = alert
+        finish(false)
+        current?.dismiss(animated: false)
+    }
+
+    private func finish(_ answer: Bool) {
+        let handler = completion
+        completion = nil
+        alert = nil
+        handler?(answer)
+    }
+}
+
 @MainActor
 final class GatewayPushBridge: NSObject, WKScriptMessageHandlerWithReply {
     static let handlerName = "dshMobilePush"
     private static let world = WKContentWorld.page
     private static let registrationDeadline = Duration.seconds(15)
 
-    enum Action: String { case status, requestPermissionAndToken }
+    enum Action: String { case status, requestPermissionAndToken, retryRegistration }
     typealias Sleep = (Duration) async throws -> Void
     typealias ReplyHandler = @MainActor (Any?, String?) -> Void
+
+    enum GrantError: Error { case unavailable }
+
+    struct GrantAccess {
+        let isEnrollmentCurrent: @MainActor () -> Bool
+        let currentGrantID: @MainActor () -> UUID?
+        let confirmGrant: @MainActor () async -> Bool
+        let cancelConfirmation: @MainActor () -> Void
+        let persistGrant: @MainActor () throws -> UUID
+
+        static let denied = Self(
+            isEnrollmentCurrent: { false },
+            currentGrantID: { nil },
+            confirmGrant: { false },
+            cancelConfirmation: {},
+            persistGrant: { throw GrantError.unavailable }
+        )
+    }
 
     private enum Permission: String {
         case `default`, granted, denied
@@ -118,11 +201,13 @@ final class GatewayPushBridge: NSObject, WKScriptMessageHandlerWithReply {
     private struct PendingReply {
         let handler: ReplyHandler
         var permission: Permission = .default
+        var installationId: UUID? = nil
         var deadline: Task<Void, Never>?
     }
 
     private let origin: GatewayOrigin
     private let registration: GatewayPushRegistration
+    private let grantAccess: GrantAccess
     private let sleep: Sleep
     private let bundleId = Bundle.main.bundleIdentifier ?? ""
     private let environment = GatewayPushEnvironment.current
@@ -130,10 +215,14 @@ final class GatewayPushBridge: NSObject, WKScriptMessageHandlerWithReply {
     private var generation = UUID()
     private var liveReplies: [UUID: PendingReply] = [:]
     private var permissionRequest: UUID?
+    private var confirmingRequest: UUID?
+    private var awaitingNativeConfirmation = false
 
-    init(origin: GatewayOrigin, registration: GatewayPushRegistration, sleep: Sleep? = nil) {
+    init(origin: GatewayOrigin, registration: GatewayPushRegistration,
+         grantAccess: GrantAccess? = nil, sleep: Sleep? = nil) {
         self.origin = origin
         self.registration = registration
+        self.grantAccess = grantAccess ?? .denied
         self.sleep = sleep ?? { try await Task.sleep(for: $0) }
     }
 
@@ -151,11 +240,17 @@ final class GatewayPushBridge: NSObject, WKScriptMessageHandlerWithReply {
     }
 
     func invalidate() {
+        let hadConfirmation = awaitingNativeConfirmation
+        awaitingNativeConfirmation = false
+        confirmingRequest = nil
         generation = UUID()
         let pending = liveReplies
         liveReplies.removeAll()
         permissionRequest = nil
-        for (id, reply) in pending { settle(id, reply, unavailable: reply.permission == .granted) }
+        if hadConfirmation { grantAccess.cancelConfirmation() }
+        for (id, reply) in pending {
+            settle(id, reply, installationId: reply.installationId, unavailable: reply.permission == .granted)
+        }
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage,
@@ -173,8 +268,8 @@ final class GatewayPushBridge: NSObject, WKScriptMessageHandlerWithReply {
             replyHandler(nil, "Invalid push message")
             return
         }
-        // WebKit does not certify a user gesture here. The enrolled main document owns
-        // the Enable/Repair UI; only that document may request the system consent prompt.
+        // WebKit does not certify a user gesture here. Per-enrollment grant creation
+        // always passes through native UIKit confirmation before OS permission or persistence.
         handle(action, reply: replyHandler)
     }
 
@@ -186,6 +281,11 @@ final class GatewayPushBridge: NSObject, WKScriptMessageHandlerWithReply {
     }
 
     func handle(_ action: Action, reply: @escaping ReplyHandler) {
+        if action == .requestPermissionAndToken, confirmingRequest != nil {
+            // Do not dismiss or stack a second alert while native confirmation is active.
+            settle(UUID(), PendingReply(handler: reply), unavailable: false)
+            return
+        }
         let id = UUID()
         let document = generation
         liveReplies[id] = PendingReply(handler: reply)
@@ -193,59 +293,181 @@ final class GatewayPushBridge: NSObject, WKScriptMessageHandlerWithReply {
             let previous = permissionRequest
             permissionRequest = id
             if let previous, let pending = liveReplies[previous] {
-                finish(previous, unavailable: pending.permission == .granted)
+                finish(previous, installationId: pending.installationId, unavailable: pending.permission == .granted)
             }
         }
         Task { [weak self, registration] in
             guard self?.isLive(id, in: document) == true else { return }
             let status = await registration.authorizationStatus()
-            guard self?.isLive(id, in: document) == true else { return }
-            var permission = Permission(status)
-            if action == .requestPermissionAndToken, permission == .default {
-                let granted = (try? await registration.requestAuthorization([.alert, .sound, .badge])) == true
-                permission = granted ? .granted : .denied
-            }
             guard let self, self.isLive(id, in: document) else { return }
-            self.resolvePermission(permission, for: id, action: action)
+            switch action {
+            case .status:
+                self.finishRead(for: id, osPermission: Permission(status), grantID: self.grantAccess.currentGrantID())
+            case .retryRegistration:
+                let osPermission = Permission(status)
+                let grantID = self.grantAccess.currentGrantID()
+                if osPermission == .granted, grantID != nil, self.registration.token == nil, self.permissionRequest == nil {
+                    self.registration.registerIfMissingToken()
+                }
+                self.finishRead(for: id, osPermission: osPermission, grantID: grantID)
+            case .requestPermissionAndToken:
+                await self.handleRequestPermissionAndToken(id: id, document: document, initialStatus: status)
+            }
         }
+    }
+
+    private func handleRequestPermissionAndToken(id: UUID, document: UUID, initialStatus: UNAuthorizationStatus) async {
+        var osPermission = Permission(initialStatus)
+        if osPermission == .denied {
+            finishRead(for: id, osPermission: .denied, grantID: grantAccess.currentGrantID())
+            return
+        }
+        var grantID = grantAccess.currentGrantID()
+        if grantID == nil {
+            guard grantAccess.isEnrollmentCurrent() else {
+                finishRead(for: id, osPermission: .default, grantID: nil)
+                return
+            }
+            confirmingRequest = id
+            awaitingNativeConfirmation = true
+            let confirmed = await grantAccess.confirmGrant()
+            if confirmingRequest == id { awaitingNativeConfirmation = false }
+            guard isLive(id, in: document) else { return }
+            guard confirmed else {
+                if confirmingRequest == id { confirmingRequest = nil }
+                finishRead(for: id, osPermission: .default, grantID: grantAccess.currentGrantID())
+                return
+            }
+            osPermission = Permission(await registration.authorizationStatus())
+            guard isLive(id, in: document) else { return }
+            guard grantAccess.isEnrollmentCurrent() else {
+                if confirmingRequest == id { confirmingRequest = nil }
+                finishRead(for: id, osPermission: .default, grantID: nil)
+                return
+            }
+            if osPermission == .denied {
+                if confirmingRequest == id { confirmingRequest = nil }
+                finishRead(for: id, osPermission: .denied, grantID: grantAccess.currentGrantID())
+                return
+            }
+            if osPermission == .default {
+                let granted = (try? await registration.requestAuthorization([.alert, .sound, .badge])) == true
+                guard isLive(id, in: document) else { return }
+                osPermission = granted ? .granted : .denied
+                if osPermission != .granted {
+                    if confirmingRequest == id { confirmingRequest = nil }
+                    finishRead(for: id, osPermission: osPermission, grantID: grantAccess.currentGrantID())
+                    return
+                }
+            }
+            if confirmingRequest == id { confirmingRequest = nil }
+            do {
+                grantID = try grantAccess.persistGrant()
+            } catch {
+                liveReplies[id]?.permission = .granted
+                finish(id, unavailable: true)
+                return
+            }
+        } else if osPermission == .default {
+            guard grantAccess.isEnrollmentCurrent(), grantAccess.currentGrantID() == grantID else {
+                finishRead(for: id, osPermission: .default, grantID: nil)
+                return
+            }
+            confirmingRequest = id
+            let granted = (try? await registration.requestAuthorization([.alert, .sound, .badge])) == true
+            if confirmingRequest == id { confirmingRequest = nil }
+            guard isLive(id, in: document) else { return }
+            osPermission = granted ? .granted : .denied
+            if osPermission != .granted {
+                finishRead(for: id, osPermission: osPermission, grantID: grantAccess.currentGrantID())
+                return
+            }
+        }
+        guard let activeGrantID = grantID, grantAccess.currentGrantID() == activeGrantID else {
+            finishRead(for: id, osPermission: .default, grantID: nil)
+            return
+        }
+        resolveGrantedToken(for: id, grantID: activeGrantID)
     }
 
     private func isLive(_ id: UUID, in document: UUID) -> Bool {
         generation == document && liveReplies[id] != nil
     }
 
-    private func resolvePermission(_ permission: Permission, for id: UUID, action: Action) {
-        liveReplies[id]?.permission = permission
-        let token = permission == .granted ? registration.token : nil
-        guard action == .requestPermissionAndToken, permission == .granted, token == nil else {
-            finish(id, token: token)
+    private func finishRead(for id: UUID, osPermission: Permission, grantID: UUID?) {
+        switch osPermission {
+        case .denied:
+            liveReplies[id]?.permission = .denied
+            liveReplies[id]?.installationId = grantID
+            finish(id, installationId: grantID)
+        case .default:
+            liveReplies[id]?.permission = .default
+            liveReplies[id]?.installationId = grantID
+            finish(id, installationId: grantID)
+        case .granted:
+            guard let grantID else {
+                // App-wide OS authorization does not expose a token or grant to an ungranted enrollment.
+                liveReplies[id]?.permission = .default
+                liveReplies[id]?.installationId = nil
+                finish(id)
+                return
+            }
+            liveReplies[id]?.permission = .granted
+            liveReplies[id]?.installationId = grantID
+            finish(id, token: registration.token, installationId: grantID)
+        }
+    }
+
+    private func resolveGrantedToken(for id: UUID, grantID: UUID) {
+        liveReplies[id]?.permission = .granted
+        liveReplies[id]?.installationId = grantID
+        if let token = registration.token {
+            finish(id, token: token, installationId: grantID)
             return
         }
         liveReplies[id]?.deadline = Task { [weak self, sleep] in
             guard !Task.isCancelled else { return }
             do { try await sleep(Self.registrationDeadline) } catch { return }
-            guard !Task.isCancelled else { return }
-            self?.finish(id, unavailable: true)
+            guard !Task.isCancelled, let self else { return }
+            if self.grantAccess.currentGrantID() == grantID {
+                self.finish(id, installationId: grantID, unavailable: true)
+            } else {
+                self.liveReplies[id]?.permission = .default
+                self.liveReplies[id]?.installationId = nil
+                self.finish(id)
+            }
         }
         registration.waitForToken(id) { [weak self] token in
-            self?.finish(id, token: token, unavailable: token == nil)
+            guard let self else { return }
+            if self.grantAccess.currentGrantID() == grantID {
+                self.finish(id, token: token, installationId: grantID, unavailable: token == nil)
+            } else {
+                self.liveReplies[id]?.permission = .default
+                self.liveReplies[id]?.installationId = nil
+                self.finish(id)
+            }
         }
     }
 
-    private func finish(_ id: UUID, token: String? = nil, unavailable: Bool = false) {
+    private func finish(_ id: UUID, token: String? = nil, installationId: UUID? = nil, unavailable: Bool = false) {
         guard let reply = liveReplies.removeValue(forKey: id) else { return }
         if permissionRequest == id { permissionRequest = nil }
-        settle(id, reply, token: token, unavailable: unavailable)
+        if confirmingRequest == id {
+            confirmingRequest = nil
+            awaitingNativeConfirmation = false
+        }
+        settle(id, reply, token: token, installationId: installationId, unavailable: unavailable)
     }
 
-    private func settle(_ id: UUID, _ reply: PendingReply, token: String? = nil, unavailable: Bool) {
+    private func settle(_ id: UUID, _ reply: PendingReply, token: String? = nil, installationId: UUID? = nil, unavailable: Bool) {
         registration.cancel(id)
         reply.deadline?.cancel()
         var payload: [String: Any] = [
             "supported": true, "permission": reply.permission.rawValue, "token": (token as Any?) ?? NSNull(),
             "bundleId": bundleId, "environment": environment.rawValue,
         ]
-        if unavailable { payload["error"] = "token_unavailable" }
+        if let installationId { payload["installationId"] = installationId.uuidString.lowercased() }
+        if unavailable, reply.permission == .granted, token == nil { payload["error"] = "token_unavailable" }
         reply.handler(payload, nil)
     }
 }

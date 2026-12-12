@@ -98,6 +98,10 @@ export class PushGatewayCoordinator implements PushGatewayService {
     private readonly apns?: PushGatewayApnsCoordinator,
   ) {}
 
+  get hasApns(): boolean {
+    return this.apns !== undefined
+  }
+
   attachOrigin(binding: PushGatewayOriginBinding): () => void {
     if (this.closed) return () => undefined
     if (!binding.scopeId || !binding.origin) throw new Error('push_origin_invalid')

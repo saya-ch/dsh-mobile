@@ -4,6 +4,7 @@ import { connect, constants, createServer, type ClientHttp2Session, type Incomin
 import { afterEach, describe, expect, it } from 'vitest'
 import type { ApnsConfig } from '../src/mobile-push/apns-config.js'
 import { ApnsSender, type ApnsSendResult, type ApnsSenderDependencies } from '../src/mobile-push/apns-sender.js'
+import { MAX_PAYLOAD_BYTES } from '../src/mobile-push/contracts.js'
 
 const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
 const config: ApnsConfig = {
@@ -99,6 +100,96 @@ describe('APNs HTTP/2 sender over an owned loopback transport', () => {
       { ...input, category: 'test' as const }, { ...input, custom: { title: 'x', body: 'x'.repeat(201) } },
     ]) await expect(sender.send(invalid)).resolves.toEqual({ kind: 'permanent', reason: 'apns_delivery_rejected' })
     expect(requests).toHaveLength(4)
+  })
+
+  it('emits normalized lowercase UUID recipient outside aps.alert for normal, custom, and root-only test payloads', async () => {
+    const { sender, requests } = await fixture()
+    const upperAlertId = 'A1B2C3D4-E5F6-4789-ABCD-EF0123456789'
+    const lowerCustomId = '11111111-2222-4333-8444-555555555555'
+    const upperTestId = 'F0E1D2C3-B4A5-4678-9ABC-DEF012345678'
+
+    expect(await sender.send({ ...input, recipient: upperAlertId })).toEqual({ kind: 'accepted' })
+    expect(await sender.send({
+      ...input,
+      category: 'question',
+      custom: { title: 'Custom title', body: 'Custom body' },
+      recipient: lowerCustomId,
+    })).toEqual({ kind: 'accepted' })
+    expect(await sender.send({ ...input, category: 'test', navigate: '/', recipient: upperTestId })).toEqual({ kind: 'accepted' })
+    // Explicit optional path (non-HTTP non-UUID sidecar/fixture or legacy caller): omitting recipient emits no recipient field.
+    expect(await sender.send(input)).toEqual({ kind: 'accepted' })
+    // Worst-case valid multibyte alert + 256-char opaque reference + recipient remains within MAX_PAYLOAD_BYTES.
+    expect(await sender.send({
+      ...input,
+      navigate: `/?mobile-push=${'a'.repeat(256)}`,
+      custom: { title: '中'.repeat(80), body: '中'.repeat(200) },
+      recipient: upperAlertId,
+    })).toEqual({ kind: 'accepted' })
+
+    expect(requests).toHaveLength(5)
+    const parsed = requests.map(request => JSON.parse(request.body) as Record<string, unknown>)
+    expect(parsed.slice(0, 4)).toEqual([
+      {
+        aps: { alert: { title: 'Response ready', body: 'A response is ready to view.' }, sound: 'default', 'thread-id': 'response' },
+        navigate: '/?mobile-push=opaque-123',
+        recipient: upperAlertId.toLowerCase(),
+      },
+      {
+        aps: { alert: { title: 'Custom title', body: 'Custom body' }, sound: 'default', 'thread-id': 'question' },
+        navigate: '/?mobile-push=opaque-123',
+        recipient: lowerCustomId,
+      },
+      {
+        aps: { alert: { title: 'Test notification', body: 'Your notification settings are working.' }, sound: 'default', 'thread-id': 'test' },
+        navigate: '/',
+        recipient: upperTestId.toLowerCase(),
+      },
+      {
+        aps: { alert: { title: 'Response ready', body: 'A response is ready to view.' }, sound: 'default', 'thread-id': 'response' },
+        navigate: '/?mobile-push=opaque-123',
+      },
+    ])
+    for (const [index, body] of parsed.slice(0, 3).entries()) {
+      expect(Object.keys(body).sort()).toEqual(['aps', 'navigate', 'recipient'])
+      const aps = body.aps as Record<string, unknown>
+      expect(Object.keys(aps).sort()).toEqual(['alert', 'sound', 'thread-id'])
+      expect(Object.keys(aps.alert as Record<string, unknown>).sort()).toEqual(['body', 'title'])
+      for (const secret of [deviceToken, config.teamId, config.keyId, config.bundleId, input.sourceId]) {
+        expect(requests[index]!.body).not.toContain(secret)
+      }
+    }
+    expect(Object.keys(parsed[3]!).sort()).toEqual(['aps', 'navigate'])
+    expect(Buffer.byteLength(requests[4]!.body, 'utf8')).toBeLessThanOrEqual(MAX_PAYLOAD_BYTES)
+    expect(parsed[4]!.recipient).toBe(upperAlertId.toLowerCase())
+  })
+
+  it('rejects malformed or non-UUID recipient before beforeRequest without loosening payload validation', async () => {
+    const { sender, requests, connections } = await fixture()
+    let beforeRequestCalls = 0
+    const trackedBeforeRequest = async () => { beforeRequestCalls += 1; return true }
+    const validRecipient = '11111111-1111-4111-8111-111111111111'
+
+    for (const badRecipient of [
+      '', 'apns-install-1', '00000000-0000-0000-0000-000000000000', 'ffffffff-ffff-ffff-ffff-ffffffffffff',
+      '11111111-1111-0111-8111-111111111111', '11111111-1111-9111-8111-111111111111',
+      '11111111-1111-4111-0111-111111111111', '11111111-1111-4111-c111-111111111111',
+      ` ${validRecipient} `, `${validRecipient}\n`, 'https://mobile.example.test/',
+      null as unknown as string, 12345 as unknown as string,
+    ]) {
+      await expect(sender.send({ ...input, recipient: badRecipient, beforeRequest: trackedBeforeRequest }), `recipient ${String(badRecipient)}`)
+        .resolves.toEqual({ kind: 'permanent', reason: 'apns_delivery_rejected' })
+    }
+    for (const invalidWithValidRecipient of [
+      { ...input, category: 'test' as const, navigate: '/?mobile-push=opaque-123', recipient: validRecipient, beforeRequest: trackedBeforeRequest },
+      { ...input, navigate: `/?mobile-push=${'a'.repeat(257)}`, recipient: validRecipient, beforeRequest: trackedBeforeRequest },
+      { ...input, custom: { title: 'x'.repeat(81), body: 'ok' }, recipient: validRecipient, beforeRequest: trackedBeforeRequest },
+      { ...input, custom: { title: 'ok', body: 'x'.repeat(201) }, recipient: validRecipient, beforeRequest: trackedBeforeRequest },
+    ]) {
+      await expect(sender.send(invalidWithValidRecipient)).resolves.toEqual({ kind: 'permanent', reason: 'apns_delivery_rejected' })
+    }
+    expect(beforeRequestCalls).toBe(0)
+    expect(requests).toHaveLength(0)
+    expect(connections).toHaveLength(0)
   })
 
   it('signs ES256 in IEEE-P1363 and expires JWTs at fifty minutes or on invalidation', async () => {

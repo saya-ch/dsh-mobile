@@ -14,6 +14,7 @@ export interface MobilePushController {
   start(): void
   stop(): void
   refresh(): void
+  refreshFromGesture?(): void
   prepare(): Promise<void>
   enableFromGesture(): Promise<void>
   disable(): Promise<void>

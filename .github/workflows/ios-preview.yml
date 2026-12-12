@@ -35,8 +35,8 @@ env:
   # Pinned to what the preview was measured with: an iPhone Simulator on iOS 27.2.
   SIM_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-27-2
   SIM_DEVICE_TYPE: com.apple.CoreSimulator.SimDeviceType.iPhone-17
-  # The 108 hosted tests minus the 65 trust-dependent tests the pure lane excludes.
-  PURE_EXPECTED_PASSED: '43'
+  # The 118 hosted tests minus the 70 trust-dependent tests the pure lane excludes.
+  PURE_EXPECTED_PASSED: '48'
 
 jobs:
   unsigned-pure-lane:
@@ -82,7 +82,7 @@ jobs:
         env:
           SIM_UDID: ${{ steps.simulator.outputs.udid }}
         run: xcrun simctl bootstatus "$SIM_UDID" -b
-      - name: Run the unsigned pure lane (65 trust-dependent tests excluded)
+      - name: Run the unsigned pure lane (70 trust-dependent tests excluded)
         env:
           SIM_UDID: ${{ steps.simulator.outputs.udid }}
         run: |
@@ -107,6 +107,7 @@ jobs:
             -skip-testing:DSHMobilePreviewTests/GatewayEnrollmentTests/testRetryableFailureOffersGatewaySettingsWithTheCanonicalOrigin
             -skip-testing:DSHMobilePreviewTests/GatewayEnrollmentTests/testGatewaySettingsCoalescesDeferredAndWarmRequestsWithoutExposingSetup
             -skip-testing:DSHMobilePreviewTests/GatewayEnrollmentTests/testGatewaySettingsAndConfirmationAreCoveredUntilActive
+            -skip-testing:DSHMobilePreviewTests/GatewayEnrollmentTests/testGatewaySettingsAndForgetSucceedAfterPushGrant
             -skip-testing:DSHMobilePreviewTests/GatewayEnrollmentTests/testFailedForgetWhileOfflineKeepsSettingsAndRetryBeforeFirstCommit
             -skip-testing:DSHMobilePreviewTests/GatewayRecoveryTests/testRetryReturnsToPairingPageExactlyOnce
             -skip-testing:DSHMobilePreviewTests/GatewayRecoveryTests/testHTTPFailureOnTheFirstLoadOffersOneRootGETAndNeverReplaysAPost
@@ -140,10 +141,14 @@ jobs:
             -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testLateWarmTapLoadsOnce
             -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testInactiveTapLoadsOnlyWhenActive
             -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testInvalidEnrollmentStatesDropPendingTap
+            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testWrongLegacyAndReenrolledTapsNeverForwardToCurrentGateway
             -skip-testing:DSHMobilePreviewTests/GatewayPushBridgeTests/testWarmActivationRetriesSilentRegistrationOnlyWithoutCachedToken
             -skip-testing:DSHMobilePreviewTests/GatewayPushBridgeTests/testBridgeRejectsSubframesForeignOriginsAndMalformedMessages
             -skip-testing:DSHMobilePreviewTests/GatewayPushBridgeTests/testProvisionalAndCommittedNavigationInvalidateOldReply
             -skip-testing:DSHMobilePreviewTests/GatewayPushBridgeTests/testRetirementRemovesHandlerAndReleasesView
+            -skip-testing:DSHMobilePreviewTests/GatewayPushBridgeTests/testHostedSwitchReenrollRestartAndExplicitRetryRegistration
+            -skip-testing:DSHMobilePreviewTests/GatewayPushBridgeTests/testHostedPushConsentAlertCoveredByScenePrivacyOverlayAndCancelledOnNavigation
+            -skip-testing:DSHMobilePreviewTests/GatewayPushBridgeTests/testStaleOrCorruptEnrollmentRefusesNativeAlertAndOSPrompt
           )
           xcodebuild -project apps/ios/DSHMobilePreview.xcodeproj -scheme DSHMobilePreview \
             -destination "platform=iOS Simulator,id=$SIM_UDID" \

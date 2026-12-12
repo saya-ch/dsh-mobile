@@ -244,6 +244,36 @@ final class GatewayEnrollmentTests: XCTestCase {
     }
 
     @MainActor
+    func testGatewaySettingsAndForgetSucceedAfterPushGrant() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        let state = try PreviewStateFixture(self)
+        let store = GatewayEnrollmentStore(fileURL: state.file)
+        let enrollment = try store.enroll(state.origin(fixture))
+        state.cleanUp(enrollment.storeID, in: self)
+        let controller = GatewayViewController(store: store)
+        let installed = try mountPreview(controller)
+        defer { installed.restore() }
+        controller.uncoverAfterActivation()
+        try await waitForPreview { controller.webView?.title == "Enrolled" && controller.webView?.isLoading == false }
+
+        // Persisting pushGrantID mid-enrollment mutates enrollment.json while preserving origin + storeID identity.
+        let granted = try store.grantPush(for: enrollment)
+        let grantID = try XCTUnwrap(granted.pushGrantID)
+        XCTAssertEqual(store.pushGrantID(for: enrollment), grantID)
+
+        let sheet = try await controller.openSettingsSheet()
+        let address = try XCTUnwrap(sheet.view.previewSubview("gateway.address", of: UILabel.self))
+        XCTAssertEqual(address.text, fixture.url(.enrolled).absoluteString)
+        try sheetButton(sheet, "gateway.forget").sendActions(for: .touchUpInside)
+        try sheetButton(sheet, "gateway.confirmForget").sendActions(for: .touchUpInside)
+        XCTAssertEqual(try store.state(), .retiring(enrollment.storeID))
+        XCTAssertNil(store.pushGrantID(for: granted))
+        try await waitForPreview { (try? store.state()) == .setup }
+        let remaining = await WKWebsiteDataStore.allDataStoreIdentifiers
+        XCTAssertFalse(remaining.contains(enrollment.storeID))
+    }
+
+    @MainActor
     func testConfirmedForgetWaitsForAViewThatIsStillRetained() async throws {
         let fixture = try LoopbackHTTPSFixture.load()
         let state = try PreviewStateFixture(self)

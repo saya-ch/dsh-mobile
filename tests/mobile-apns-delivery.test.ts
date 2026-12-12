@@ -1287,4 +1287,161 @@ describe('ApnsDelivery', () => {
     expect(registry.snapshot().references.some(r => r.reference === oldRef)).toBe(false)
     expect(registry.snapshot().registrations[0]?.health).toBe('ready')
   })
+
+  it('binds validated lowercase UUID recipient on intent, custom, retry, and test payloads without leaking host/token/origin metadata', async () => {
+    const config = makeConfig({ environment: 'auto' })
+    const { registry } = await makeTempRegistry()
+    const { sender, requests, state } = await makeLoopbackSender()
+
+    const upperIdA = 'A1B2C3D4-E5F6-4789-ABCD-EF0123456789'
+    const lowerIdA = upperIdA.toLowerCase()
+    const lowerIdA2 = '33333333-4444-4555-9666-777777777777'
+    const lowerIdB = '22222222-3333-4444-8555-666666666666'
+    const replacementIdA = '44444444-5555-4666-A777-888888888888'
+
+    const recA = await enrollDevice(registry, config, { deviceId: 'device-a', installationId: upperIdA, environment: 'sandbox', locale: 'en' })
+    const recA2 = await enrollDevice(registry, config, { deviceId: 'device-a', installationId: lowerIdA2, environment: 'sandbox', locale: 'en' })
+    const recB = await enrollDevice(registry, config, { deviceId: 'device-b', installationId: lowerIdB, environment: 'production', locale: 'en' })
+
+    const delivery = new ApnsDelivery({ host: hostDouble(), registry, sender, config: () => ({ value: config, epoch: 1 }) })
+    cleanups.push(() => delivery.close())
+    delivery.attachOrigin({
+      scopeId: 'scope-a',
+      origin: 'https://mobile.example.test',
+      authorizedDevices: async () => [
+        { id: 'device-a', expiresAt: Date.now() + 60_000 },
+        { id: 'device-b', expiresAt: Date.now() + 60_000 },
+      ],
+    })
+    await delivery.start()
+
+    // 1. Standard Host alert fanout binds each recipient payload to its own normalized UUID installationId.
+    delivery.observe(makeSource('bound-alert', { category: 'question' }))
+    await vi.waitFor(() => expect(requests).toHaveLength(3))
+    await vi.waitFor(() => expect(registry.snapshot().pending).toHaveLength(0))
+
+    const expectedByPath = new Map<string, { recipient: string; token: string; tokenDigest: string; deviceId: string }>([
+      [`/3/device/${recA.token}`, { recipient: lowerIdA, token: recA.token, tokenDigest: recA.registration.tokenDigest, deviceId: 'device-a' }],
+      [`/3/device/${recA2.token}`, { recipient: lowerIdA2, token: recA2.token, tokenDigest: recA2.registration.tokenDigest, deviceId: 'device-a' }],
+      [`/3/device/${recB.token}`, { recipient: lowerIdB, token: recB.token, tokenDigest: recB.registration.tokenDigest, deviceId: 'device-b' }],
+    ])
+    for (const req of requests.slice(0, 3)) {
+      const target = expectedByPath.get(String(req.headers[':path']))
+      expect(target).toBeDefined()
+      const payload = JSON.parse(req.body) as { aps: { alert: { title: string; body: string }; 'thread-id': string }; navigate: string; recipient?: string }
+      expect(Object.keys(payload).sort()).toEqual(['aps', 'navigate', 'recipient'])
+      expect(Object.keys(payload.aps).sort()).toEqual(['alert', 'sound', 'thread-id'])
+      expect(Object.keys(payload.aps.alert).sort()).toEqual(['body', 'title'])
+      expect(payload.recipient).toBe(target!.recipient)
+      expect(payload.navigate).toMatch(/^\/\?mobile-push=[A-Za-z0-9_-]+$/u)
+      for (const forbidden of [target!.token, target!.tokenDigest, 'mobile.example.test', 'scope-a', target!.deviceId, 'session-a', 'bound-alert']) {
+        expect(req.body).not.toContain(forbidden)
+      }
+    }
+
+    // 2. Custom notification binds exact lowercase recipient alongside normalized alert copy.
+    const custom = await delivery.notifyCustom({ sessionId: 'session-a', title: '  Custom\tBound  ', body: '  Body\nLine  ' })
+    expect(custom.queued).toBe(3)
+    await vi.waitFor(() => expect(requests).toHaveLength(6))
+    for (const req of requests.slice(3, 6)) {
+      const target = expectedByPath.get(String(req.headers[':path']))!
+      const payload = JSON.parse(req.body) as { aps: { alert: { title: string; body: string } }; navigate: string; recipient?: string }
+      expect(Object.keys(payload).sort()).toEqual(['aps', 'navigate', 'recipient'])
+      expect(payload.aps.alert).toEqual({ title: 'Custom Bound', body: 'Body Line' })
+      expect(payload.recipient).toBe(target.recipient)
+      expect(payload.navigate).toMatch(/^\/\?mobile-push=[A-Za-z0-9_-]+$/u)
+    }
+
+    // 3. Test notifications bind exact lowercase recipient on '/' without persisting any tap reference.
+    const refsBeforeTests = registry.snapshot().references.length
+    await delivery.test(recA.key)
+    await delivery.test(recB.key)
+    expect(requests).toHaveLength(8)
+    expect(registry.snapshot().references).toHaveLength(refsBeforeTests)
+    const testA = JSON.parse(requests[6]!.body) as { aps: { 'thread-id': string }; navigate: string; recipient?: string }
+    const testB = JSON.parse(requests[7]!.body) as { aps: { 'thread-id': string }; navigate: string; recipient?: string }
+    expect(Object.keys(testA).sort()).toEqual(['aps', 'navigate', 'recipient'])
+    expect(testA.aps['thread-id']).toBe('test')
+    expect(testA.navigate).toBe('/')
+    expect(testA.recipient).toBe(lowerIdA)
+    expect(Object.keys(testB).sort()).toEqual(['aps', 'navigate', 'recipient'])
+    expect(testB.aps['thread-id']).toBe('test')
+    expect(testB.navigate).toBe('/')
+    expect(testB.recipient).toBe(lowerIdB)
+
+    // 4. Retiring old installationIds and re-enrolling a fresh UUID binds new intent & test deliveries strictly to the new UUID.
+    await registry.disable(recA.key)
+    await registry.disable(recA2.key)
+    await registry.disable(recB.key)
+    const recA3 = await enrollDevice(registry, config, { deviceId: 'device-a', installationId: replacementIdA, environment: 'sandbox', locale: 'en' })
+
+    // Also verify retry preserves the identical normalized recipient across attempts.
+    let replacementAttempts = 0
+    state.respond = stream => {
+      replacementAttempts += 1
+      replyHttp2(stream, replacementAttempts === 1 ? 503 : 200)
+    }
+    delivery.observe(makeSource('after-reenroll', { category: 'response' }))
+    await vi.waitFor(() => expect(requests).toHaveLength(10), { timeout: 5_000 })
+    await vi.waitFor(() => expect(registry.snapshot().pending).toHaveLength(0))
+    const retryPayloads = requests.slice(8, 10).map(req => JSON.parse(req.body) as { navigate: string; recipient?: string })
+    expect(requests[8]!.headers[':path']).toBe(`/3/device/${recA3.token}`)
+    expect(requests[9]!.headers[':path']).toBe(`/3/device/${recA3.token}`)
+    expect(retryPayloads[0]!.recipient).toBe(replacementIdA.toLowerCase())
+    expect(retryPayloads[1]!.recipient).toBe(replacementIdA.toLowerCase())
+    expect(retryPayloads[1]!.navigate).toBe(retryPayloads[0]!.navigate)
+
+    state.respond = stream => replyHttp2(stream, 200)
+    await delivery.test(recA3.key)
+    expect(requests).toHaveLength(11)
+    const replacementTest = JSON.parse(requests[10]!.body) as { navigate: string; recipient?: string }
+    expect(replacementTest.navigate).toBe('/')
+    expect(replacementTest.recipient).toBe(replacementIdA.toLowerCase())
+  })
+
+  it('omits recipient for non-HTTP non-UUID sidecar/fixture rows while binding UUID siblings normally', async () => {
+    const config = makeConfig({ environment: 'auto' })
+    const { registry } = await makeTempRegistry()
+    const { sender, requests } = await makeLoopbackSender()
+
+    const uuidId = '55555555-6666-4777-B888-999999999999'
+    const uuidRec = await enrollDevice(registry, config, { deviceId: 'device-uuid', installationId: uuidId, environment: 'sandbox' })
+    // Direct non-HTTP enrollment (modeling internal fixtures or structurally-valid historical/imported non-UUID sidecars).
+    const legacyFixtureRec = await enrollDevice(registry, config, { deviceId: 'device-fixture', installationId: 'apns-install-fixture-1', environment: 'sandbox' })
+
+    const delivery = new ApnsDelivery({ host: hostDouble(), registry, sender, config: () => ({ value: config, epoch: 1 }) })
+    cleanups.push(() => delivery.close())
+    delivery.attachOrigin({
+      scopeId: 'scope-a',
+      origin: 'https://mobile.example.test',
+      authorizedDevices: async () => [
+        { id: 'device-uuid', expiresAt: Date.now() + 60_000 },
+        { id: 'device-fixture', expiresAt: Date.now() + 60_000 },
+      ],
+    })
+    await delivery.start()
+
+    delivery.observe(makeSource('mixed-fixture-event', { category: 'response' }))
+    await vi.waitFor(() => expect(requests).toHaveLength(2))
+    await vi.waitFor(() => expect(registry.snapshot().pending).toHaveLength(0))
+
+    const uuidIntentReq = requests.find(req => req.headers[':path'] === `/3/device/${uuidRec.token}`)!
+    const fixtureIntentReq = requests.find(req => req.headers[':path'] === `/3/device/${legacyFixtureRec.token}`)!
+    const uuidIntentBody = JSON.parse(uuidIntentReq.body) as Record<string, unknown>
+    const fixtureIntentBody = JSON.parse(fixtureIntentReq.body) as Record<string, unknown>
+    expect(Object.keys(uuidIntentBody).sort()).toEqual(['aps', 'navigate', 'recipient'])
+    expect(uuidIntentBody.recipient).toBe(uuidId.toLowerCase())
+    expect(Object.keys(fixtureIntentBody).sort()).toEqual(['aps', 'navigate'])
+    expect('recipient' in fixtureIntentBody).toBe(false)
+
+    await delivery.test(uuidRec.key)
+    await delivery.test(legacyFixtureRec.key)
+    expect(requests).toHaveLength(4)
+    const uuidTestBody = JSON.parse(requests[2]!.body) as Record<string, unknown>
+    const fixtureTestBody = JSON.parse(requests[3]!.body) as Record<string, unknown>
+    expect(Object.keys(uuidTestBody).sort()).toEqual(['aps', 'navigate', 'recipient'])
+    expect(uuidTestBody.recipient).toBe(uuidId.toLowerCase())
+    expect(Object.keys(fixtureTestBody).sort()).toEqual(['aps', 'navigate'])
+    expect('recipient' in fixtureTestBody).toBe(false)
+  })
 })

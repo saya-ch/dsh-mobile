@@ -31,6 +31,7 @@ import {
   type DeliveryGuard,
 } from './delivery-core.js'
 import type { PushGatewayOriginBinding } from './gateway.js'
+import { isPushInstallationId } from './installation-id.js'
 import { pruneOrphanedDeferrals } from './retention.js'
 
 const RECONCILE_INTERVAL_MS = 30_000
@@ -83,6 +84,17 @@ function keyId(value: PushRecipientKey): string { return JSON.stringify([value.s
 function sameKey(a: PushRecipientKey, b: PushRecipientKey): boolean { return keyId(a) === keyId(b) }
 function keyOf(row: PushRecipientKey): PushRecipientKey {
   return { scopeId: row.scopeId, deviceId: row.deviceId, origin: row.origin, installationId: row.installationId }
+}
+/**
+ * Gateway HTTP routes validate every APNs `installationId` with `isPushInstallationId`
+ * (`src/gateway.ts`), so legitimate HTTP-enrolled registrations always emit a lowercase UUID
+ * `recipient`. Because the v1 sidecar registry schema stays unchanged, non-UUID rows remain
+ * structurally reachable via direct internal fixtures or historical/imported non-HTTP sidecars;
+ * omitting `recipient` ensures the wire never emits a non-UUID value while iOS drops unbound
+ * taps fail-closed.
+ */
+function normalizedRecipient(installationId: string): string | undefined {
+  return isPushInstallationId(installationId) ? installationId.toLowerCase() : undefined
 }
 function isPreferenceEnabled(preferences: PushPreferences, category: PushSource['category']): boolean { return preferences[category] === true }
 function pendingHas(snapshot: ApnsSnapshot, intent: PushIntent): boolean {
@@ -652,6 +664,7 @@ export class ApnsDelivery {
     if (this.#closed || !this.#isAttemptLive(attempt)) controller.abort()
     if (intent.source.expiresAt <= this.#now()) { await this.#removeIntent(intent, attempt.reference); return }
 
+    const recipient = normalizedRecipient(setup.registration.installationId)
     let result: ApnsSendResult
     try {
       result = await this.#sender.send({
@@ -661,6 +674,7 @@ export class ApnsDelivery {
         category: intent.source.category,
         locale: setup.registration.locale,
         navigate: `/?mobile-push=${attempt.reference}`,
+        ...(recipient !== undefined ? { recipient } : {}),
         sourceId: intent.source.sourceId,
         expiresAt: intent.source.expiresAt,
         ...(intent.source.custom !== undefined ? { custom: intent.source.custom } : {}),
@@ -796,6 +810,7 @@ export class ApnsDelivery {
     })
     if (this.#closed || !this.#isAttemptLive(attempt)) controller.abort()
 
+    const recipient = normalizedRecipient(registration.installationId)
     let result: ApnsSendResult
     try {
       result = await this.#sender.send({
@@ -805,6 +820,7 @@ export class ApnsDelivery {
         category: 'test',
         locale: registration.locale,
         navigate: '/',
+        ...(recipient !== undefined ? { recipient } : {}),
         sourceId: `test-${randomUUID()}`,
         expiresAt: fakeSource.expiresAt,
         signal: controller.signal,

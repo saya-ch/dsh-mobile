@@ -527,7 +527,7 @@ try {
       await button('Refresh settings').click()
       await button('Refresh settings').waitFor({ state: 'hidden', timeout: 5_000 })
       const reads = await readKinds()
-      check(caseName, 'manual Refresh recovers with only one status and one Host read', JSON.stringify(reads.slice(lateReads.length)) === JSON.stringify(['status', 'config']), JSON.stringify(reads))
+      check(caseName, 'manual Refresh recovers with explicit retryRegistration and one Host read', JSON.stringify(reads.slice(lateReads.length)) === JSON.stringify(['retryRegistration', 'config']), JSON.stringify(reads))
     } finally { await context.close() }
     console.log(`push-settings fixture: case ${caseName} complete`)
   }

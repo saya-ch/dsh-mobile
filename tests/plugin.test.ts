@@ -3279,7 +3279,8 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
       releaseTeamSave.resolve()
       await expect(failingTeamChange).rejects.toMatchObject({ code: 'apns_admin_unavailable' })
       saveSpy.mockRestore()
-      expect(coordinator2.registry.snapshot().registrations).toEqual([])
+      expect(() => coordinator2.registry.snapshot()).toThrow('apns_admin_unavailable')
+      expect((JSON.parse(await readFile(join(await realpath(root), 'mobile-push', 'apns-registrations.json'), 'utf8')) as { registrations: unknown[] }).registrations).toEqual([])
       detach2()
     } finally {
       if (delivery1 !== undefined) await delivery1.close().catch(() => undefined)
@@ -3930,5 +3931,432 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     expect(postBadRegLeaf.status).toBe(503)
     expect(await readFile(escapedRegLeaf, 'utf8')).toBe('sentinel-reg-untouched')
     await mountedBadRegLeaf.context.fiber.dispose()
+  })
+
+  it('does not drop a second APNs recovery when an earlier recovery attempt fails while in flight', async () => {
+    const ownerPeer = { principal: { kind: 'owner' }, signal: new AbortController().signal }
+    const desktopMarker = { [DESKTOP_ADMIN_HEADER]: DESKTOP_ADMIN_MARKER }
+    const key1 = syntheticApnsKeyPair()
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-mobile-apns-recovery-rerun-'))
+    temporaryDirectories.push(dir)
+    const canonicalDir = await realpath(dir)
+    const pushDir = join(canonicalDir, 'mobile-push')
+    const configFile = join(pushDir, 'apns-config.json')
+    await mkdir(pushDir, { recursive: true, mode: 0o700 })
+    await writeFile(configFile, '{not json', { mode: 0o600 })
+
+    const mounted = await mount(true, 3080, {
+      stateFile: join(dir, 'devices.json'),
+      controlFile: join(dir, 'control.json'),
+      customCssFile: join(dir, 'mobile.css'),
+      customScriptFile: join(dir, 'mobile.js'),
+    }, 'admitted-peer', [], false, false, true)
+
+    const control = await invoke(mounted.route, 'GET', '/api/mobile-access/lan/control', '', '127.0.0.1', {}, '127.0.0.1', ownerPeer)
+    const origin = responseString(JSON.parse(control.body) as Record<string, unknown>, 'origin')
+    const port = Number(new URL(origin).port)
+    const opened = await invoke(mounted.route, 'POST', '/api/mobile-access/lan/pairing/open', '{}', '127.0.0.1', desktopMarker, '127.0.0.1', ownerPeer)
+    const paired = await mobileGatewayRequest(port, origin, '/mobile-access/auth/pair', {
+      method: 'POST', body: { token: responseString(JSON.parse(opened.body) as Record<string, unknown>, 'token') },
+    })
+    expect(paired.status).toBe(201)
+    const cookie = paired.headers['set-cookie']?.map(value => value.split(';', 1)[0]).find(value => value?.startsWith(`${SESSION_COOKIE}=`))
+    if (cookie === undefined) throw new Error('Owned pairing did not issue a short session cookie')
+
+    const provider = await mounted.installPushHostServices()
+    await provider.registered
+    await vi.waitFor(async () => {
+      const before = await mobileGatewayRequest(port, origin, '/mobile-access/push/config?installationId=11111111-1111-4111-8111-111111111111', { cookie })
+      expect(before.status).toBe(200)
+      expect(before.body).toMatchObject({ available: true })
+    })
+
+    // Write a valid APNs config so GET /push/apns triggers onRecovered.
+    await new ApnsConfigStore(configFile).save({
+      version: 1,
+      teamId: 'TEAM000001',
+      keyId: 'KEY0000001',
+      bundleId: 'io.example.dshmobile',
+      environment: 'auto',
+      p8PrivateKey: key1.privateKeyPem,
+    })
+
+    const origStart = ApnsDelivery.prototype.start
+    let startAttempts = 0
+    const start1Entered = deferredSignal<void>()
+    const releaseStart1 = deferredSignal<void>()
+    vi.spyOn(ApnsDelivery.prototype, 'start').mockImplementation(async function (this: ApnsDelivery) {
+      startAttempts += 1
+      if (startAttempts === 1) {
+        start1Entered.resolve()
+        await releaseStart1.promise
+        throw new Error('transient_recovery_start_failure')
+      }
+      return origStart.call(this)
+    })
+
+    const recovery1 = invoke(mounted.route, 'GET', '/api/mobile-access/push/apns', '', '127.0.0.1', {}, '127.0.0.1', ownerPeer)
+    await start1Entered.promise
+
+    // While recovery #1 is blocked in candidate.start(), latch via a real config write fault, restore, and trigger recovery #2.
+    const configHardLink = join(pushDir, 'apns-config-lock.json')
+    await link(configFile, configHardLink)
+    try {
+      const fault = await invoke(mounted.route, 'POST', '/api/mobile-access/push/apns', JSON.stringify({
+        teamId: 'TEAM000001', keyId: 'KEY0000002', bundleId: 'io.example.dshmobile', environment: 'auto',
+      }), '127.0.0.1', desktopMarker, '127.0.0.1', ownerPeer)
+      expect(fault.status).toBe(503)
+    } finally {
+      await unlink(configHardLink).catch(() => undefined)
+    }
+
+    const recovery2 = invoke(mounted.route, 'GET', '/api/mobile-access/push/apns', '', '127.0.0.1', {}, '127.0.0.1', ownerPeer)
+    // A serialized cached status probe runs strictly after recovery #2 exits ApnsOwnerManager's queue
+    // and has invoked onRecovered, proving recovery #2 raced with attempt #1 before we release attempt #1.
+    const probeAfterRecovery2Queued = await invoke(mounted.route, 'GET', '/api/mobile-access/push/apns', '', '127.0.0.1', {}, '127.0.0.1', ownerPeer)
+    expect(probeAfterRecovery2Queued.status).toBe(200)
+    releaseStart1.resolve()
+
+    const [res1, res2] = await Promise.all([recovery1, recovery2])
+    expect(res1.status).toBe(200)
+    expect(res2.status).toBe(200)
+    expect(startAttempts).toBe(2)
+    const phoneApns = await mobileGatewayRequest(port, origin, '/mobile-access/push/apns/config?installationId=11111111-1111-4111-8111-111111111111', { cookie })
+    expect(phoneApns.status).toBe(200)
+    expect(phoneApns.body).toEqual({ available: true, configured: true, ownerGeneration: 0 })
+    await provider.dispose()
+    await mounted.context.fiber.dispose()
+  })
+
+  it('awaits an in-flight APNs recovery candidate before Host teardown and plugin unload complete', async () => {
+    const ownerPeer = { principal: { kind: 'owner' }, signal: new AbortController().signal }
+    const key1 = syntheticApnsKeyPair()
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-mobile-apns-teardown-race-'))
+    temporaryDirectories.push(dir)
+    const canonicalDir = await realpath(dir)
+    const pushDir = join(canonicalDir, 'mobile-push')
+    const configFile = join(pushDir, 'apns-config.json')
+    await mkdir(pushDir, { recursive: true, mode: 0o700 })
+    await writeFile(configFile, '{not json', { mode: 0o600 })
+
+    const mounted = await mount(false, 3080, {
+      stateFile: join(dir, 'devices.json'),
+      controlFile: join(dir, 'control.json'),
+      customCssFile: join(dir, 'mobile.css'),
+      customScriptFile: join(dir, 'mobile.js'),
+    }, 'admitted-peer', [], false, false, true)
+
+    const providerA = await mounted.installPushHostServices()
+    await providerA.registered
+    await vi.waitFor(async () => {
+      expect(JSON.parse(await readFile(join(dir, 'mobile-push', 'push-state.json'), 'utf8'))).toMatchObject({ version: 1 })
+    })
+
+    await new ApnsConfigStore(configFile).save({
+      version: 1,
+      teamId: 'TEAM000001',
+      keyId: 'KEY0000001',
+      bundleId: 'io.example.dshmobile',
+      environment: 'auto',
+      p8PrivateKey: key1.privateKeyPem,
+    })
+
+    const events: string[] = []
+    const origStart = ApnsDelivery.prototype.start
+    const origDeliveryClose = ApnsDelivery.prototype.close
+    const origSenderClose = ApnsSender.prototype.close
+    const origRegistryClose = ApnsRegistry.prototype.close
+    const candidateStartEntered = deferredSignal<void>()
+    const releaseCandidateStart = deferredSignal<void>()
+    vi.spyOn(ApnsDelivery.prototype, 'start').mockImplementation(async function (this: ApnsDelivery) {
+      await origStart.call(this)
+      candidateStartEntered.resolve()
+      await releaseCandidateStart.promise
+    })
+    vi.spyOn(ApnsDelivery.prototype, 'close').mockImplementation(async function (this: ApnsDelivery) {
+      events.push('candidate-close')
+      return origDeliveryClose.call(this)
+    })
+    vi.spyOn(ApnsSender.prototype, 'close').mockImplementation(async function (this: ApnsSender) {
+      events.push('apns-sender-close')
+      return origSenderClose.call(this)
+    })
+    vi.spyOn(ApnsRegistry.prototype, 'close').mockImplementation(async function (this: ApnsRegistry) {
+      events.push('apns-registry-close')
+      return origRegistryClose.call(this)
+    })
+    vi.mocked(providerA.projectionDisposer).mockImplementation(() => {
+      events.push('host-observer-dispose')
+    })
+
+    const recoveryReq = invoke(mounted.route, 'GET', '/api/mobile-access/push/apns', '', '127.0.0.1', {}, '127.0.0.1', ownerPeer)
+    await candidateStartEntered.promise
+
+    let hostDisposed = false
+    const disposingHost = providerA.dispose().then(() => { hostDisposed = true })
+    let unloaded = false
+    let unloading: Promise<void> | undefined
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve))
+      // Host teardown cancels the candidate synchronously while waiting for start() to settle before closing Host or returning.
+      expect(hostDisposed).toBe(false)
+      expect(events).toEqual(['candidate-close'])
+      unloading = mounted.context.fiber.dispose().then(() => { unloaded = true })
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(unloaded).toBe(false)
+      expect(events).toEqual(['candidate-close'])
+    } finally {
+      releaseCandidateStart.resolve()
+    }
+    await disposingHost
+    await unloading
+    await recoveryReq
+
+    expect(events).toContain('candidate-close')
+    expect(events).toContain('host-observer-dispose')
+    expect(events).toContain('apns-sender-close')
+    expect(events).toContain('apns-registry-close')
+    expect(events.indexOf('candidate-close')).toBeLessThan(events.indexOf('host-observer-dispose'))
+    expect(events.indexOf('candidate-close')).toBeLessThan(events.indexOf('apns-sender-close'))
+    expect(events.indexOf('candidate-close')).toBeLessThan(events.indexOf('apns-registry-close'))
+  })
+
+  it('pairs each PushGatewayCoordinator instance with its APNs capability across logout swaps and teardown', async () => {
+    const ownerPeer = { principal: { kind: 'owner' }, signal: new AbortController().signal }
+    const desktopMarker = { [DESKTOP_ADMIN_HEADER]: DESKTOP_ADMIN_MARKER }
+    const key1 = syntheticApnsKeyPair()
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-mobile-apns-logout-swap-'))
+    temporaryDirectories.push(dir)
+    const canonicalDir = await realpath(dir)
+    const pushDir = join(canonicalDir, 'mobile-push')
+    const configFile = join(pushDir, 'apns-config.json')
+    const stateFile = join(pushDir, 'apns-registrations.json')
+    const scope = join(dir, 'devices.json')
+    const apnsCfg: ApnsConfig = {
+      version: 1, teamId: 'TEAM000001', keyId: 'KEY0000001', bundleId: 'io.example.dshmobile', environment: 'auto', p8PrivateKey: key1.privateKeyPem,
+    }
+    await mkdir(pushDir, { recursive: true, mode: 0o700 })
+    await writeFile(configFile, '{not json', { mode: 0o600 })
+
+    let capturedFacade: { logout: (owner: PushOwner) => Promise<void> } | undefined
+    const origGwStart = MobileAccessGateway.prototype.start
+    vi.spyOn(MobileAccessGateway.prototype, 'start').mockImplementation(function (this: MobileAccessGateway) {
+      capturedFacade = (this as unknown as { pushGateway?: typeof capturedFacade }).pushGateway
+      return origGwStart.call(this)
+    })
+    const mounted = await mount(true, 3080, {
+      stateFile: scope,
+      controlFile: join(dir, 'control.json'),
+      customCssFile: join(dir, 'mobile.css'),
+      customScriptFile: join(dir, 'mobile.js'),
+    }, 'admitted-peer', [], false, false, true)
+    expect(capturedFacade).toBeDefined()
+
+    const control = await invoke(mounted.route, 'GET', '/api/mobile-access/lan/control', '', '127.0.0.1', {}, '127.0.0.1', ownerPeer)
+    const origin = responseString(JSON.parse(control.body) as Record<string, unknown>, 'origin')
+    const port = Number(new URL(origin).port)
+    const opened = await invoke(mounted.route, 'POST', '/api/mobile-access/lan/pairing/open', '{}', '127.0.0.1', desktopMarker, '127.0.0.1', ownerPeer)
+    const paired = await mobileGatewayRequest(port, origin, '/mobile-access/auth/pair', {
+      method: 'POST', body: { token: responseString(JSON.parse(opened.body) as Record<string, unknown>, 'token') },
+    })
+    expect(paired.status).toBe(201)
+    const deviceId = responseString(paired.body, 'deviceId')
+    const pushOwner: PushOwner = { scopeId: scope, deviceId, origin }
+
+    // Seed an enabled APNs registration for pushOwner while config is still corrupt so Host starts Web-Push-only (hasApns=false).
+    const seeder = new ApnsRegistry(stateFile)
+    await seeder.initialize()
+    await seeder.upsert(pushOwner, {
+      installationId: 'inst-swap', deviceToken: syntheticDeviceToken('swap'), bundleId: 'io.example.dshmobile',
+      environment: 'sandbox', locale: 'en', preferences: APNS_ALL_PREFERENCES,
+    }, apnsCfg)
+    await seeder.close()
+
+    const provider = await mounted.installPushHostServices()
+    await provider.registered
+    await vi.waitFor(async () => {
+      expect(JSON.parse(await readFile(join(dir, 'mobile-push', 'push-state.json'), 'utf8'))).toMatchObject({ version: 1 })
+    })
+
+    // Hold recovery candidate.start() so we can schedule the coordinator swap into the exact microtask before logout resumes.
+    await new ApnsConfigStore(configFile).save(apnsCfg)
+    const origStart = ApnsDelivery.prototype.start
+    const recoveryStartEntered = deferredSignal<void>()
+    const releaseRecoveryStart = deferredSignal<void>()
+    vi.spyOn(ApnsDelivery.prototype, 'start').mockImplementationOnce(async function (this: ApnsDelivery) {
+      await origStart.call(this)
+      recoveryStartEntered.resolve()
+      await releaseRecoveryStart.promise
+    })
+
+    const recoveryReq = invoke(mounted.route, 'GET', '/api/mobile-access/push/apns', '', '127.0.0.1', {}, '127.0.0.1', ownerPeer)
+    await recoveryStartEntered.promise
+
+    // 1. Swap Web-Push-only coordinator -> APNs coordinator in the microtask between currentPushGatewayService() and logout continuation.
+    releaseRecoveryStart.resolve()
+    await Promise.resolve()
+    const swapLogout = capturedFacade!.logout(pushOwner)
+    await expect(swapLogout).resolves.toBeUndefined()
+    expect((await recoveryReq).status).toBe(200)
+    const persistedAfterSwap = JSON.parse(await readFile(stateFile, 'utf8')) as { registrations: Array<{ enabled: boolean }> }
+    expect(persistedAfterSwap.registrations[0]?.enabled).toBe(false)
+
+    // 2. Re-enroll active APNs consent, then tear down Host (coordinator -> undefined) in the microtask before logout resumes:
+    // MUST NOT retain the detached coordinator; MUST withdraw active APNs consent via plugin-owned apnsOwner while Web Push teardown still fails closed.
+    let liveCoordinator: PushGatewayCoordinator | undefined
+    const origApnsEnroll = PushGatewayCoordinator.prototype.apnsEnroll
+    vi.spyOn(PushGatewayCoordinator.prototype, 'apnsEnroll').mockImplementation(function (this: PushGatewayCoordinator, ...args) {
+      liveCoordinator = this
+      return origApnsEnroll.apply(this, args)
+    })
+    const reenrollRes = await mobileGatewayRequest(port, origin, '/mobile-access/push/apns/enroll', {
+      method: 'POST',
+      body: {
+        installationId: '22222222-2222-4222-8222-222222222222',
+        deviceToken: syntheticDeviceToken('swap-re-enrolled'),
+        bundleId: 'io.example.dshmobile',
+        environment: 'sandbox',
+        locale: 'en',
+        preferences: APNS_ALL_PREFERENCES,
+      },
+      cookie: paired.headers['set-cookie']?.map(value => value.split(';', 1)[0]).find(value => value?.startsWith(`${SESSION_COOKIE}=`)) ?? '',
+      csrf: responseString(paired.body, 'csrfToken'),
+    })
+    expect(reenrollRes.status).toBe(200)
+    expect(liveCoordinator?.hasApns).toBe(true)
+    const beforeTeardown = JSON.parse(await readFile(stateFile, 'utf8')) as { registrations: Array<{ installationId: string; enabled: boolean }> }
+    expect(beforeTeardown.registrations.find(row => row.installationId === '22222222-2222-4222-8222-222222222222')?.enabled).toBe(true)
+
+    const managerLogoutSpy = vi.spyOn(ApnsOwnerManager.prototype, 'logout')
+    const disposing = provider.dispose()
+    const teardownLogout = capturedFacade!.logout(pushOwner)
+    await expect(teardownLogout).rejects.toThrow('push_unavailable')
+    await disposing
+    expect(managerLogoutSpy).toHaveBeenCalledTimes(1)
+    const persistedAfterTeardown = JSON.parse(await readFile(stateFile, 'utf8')) as { registrations: Array<{ installationId: string; enabled: boolean }> }
+    expect(persistedAfterTeardown.registrations.find(row => row.installationId === '22222222-2222-4222-8222-222222222222')?.enabled).toBe(false)
+    await mounted.context.fiber.dispose()
+  })
+
+  it('cancels an unpublished recovery ApnsDelivery candidate synchronously on Host teardown before a held Host reconcile deletes pending intents', async () => {
+    const ownerPeer = { principal: { kind: 'owner' }, signal: new AbortController().signal }
+    const key1 = syntheticApnsKeyPair()
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-mobile-apns-reconcile-cancel-'))
+    temporaryDirectories.push(dir)
+    const canonicalDir = await realpath(dir)
+    const pushDir = join(canonicalDir, 'mobile-push')
+    const configFile = join(pushDir, 'apns-config.json')
+    const stateFile = join(pushDir, 'apns-registrations.json')
+    const scope = join(dir, 'devices.json')
+    const apnsCfg: ApnsConfig = {
+      version: 1, teamId: 'TEAM000001', keyId: 'KEY0000001', bundleId: 'io.example.dshmobile', environment: 'auto', p8PrivateKey: key1.privateKeyPem,
+    }
+    await mkdir(pushDir, { recursive: true, mode: 0o700 })
+    await writeFile(configFile, '{not json', { mode: 0o600 })
+
+    // Seed a valid APNs registration and a pending committed-outcome intent that real #reconcilePending() will reconcile against sessionQuery.
+    const seeder = new ApnsRegistry(stateFile)
+    await seeder.initialize()
+    const pushOwner: PushOwner = { scopeId: scope, deviceId: 'dev-reconcile', origin: 'https://reconcile.example.test' }
+    const enrolled = await seeder.upsert(pushOwner, {
+      installationId: 'inst-reconcile',
+      deviceToken: syntheticDeviceToken('reconcile-tok'),
+      bundleId: 'io.example.dshmobile',
+      environment: 'sandbox',
+      locale: 'en',
+      preferences: APNS_ALL_PREFERENCES,
+    }, apnsCfg)
+    const now = Date.now()
+    await seeder.transaction(state => ({
+      ...state,
+      pending: [{
+        id: 'pending-reconcile-1',
+        key: { ...pushOwner, installationId: 'inst-reconcile' },
+        source: {
+          sourceId: 'src-reconcile-1',
+          sessionId: 'sess-reconcile-target',
+          targetSessionId: 'sess-reconcile-target',
+          category: 'response',
+          createdAt: now,
+          expiresAt: now + 600_000,
+          lifetime: 'committed',
+          turn: 1,
+        },
+        ownerGeneration: enrolled.ownerGeneration,
+        recipientGeneration: enrolled.registration.generation,
+        attempts: 0,
+        nextAttemptAt: now + 600_000,
+      }],
+    }))
+    await seeder.close()
+
+    const mounted = await mount(false, 3080, {
+      stateFile: scope,
+      controlFile: join(dir, 'control.json'),
+      customCssFile: join(dir, 'mobile.css'),
+      customScriptFile: join(dir, 'mobile.js'),
+    }, 'admitted-peer', [], false, false, true)
+
+    // Install scoped PushHost services whose REAL sessionQuery.observeSession holds our pending intent's reconcile and returns SESSION_QUERY_SESSION_NOT_FOUND ('stale').
+    const reconcileEntered = deferredSignal<void>()
+    const releaseReconcile = deferredSignal<void>()
+    const projectionDisposer = vi.fn()
+    const registered = deferredSignal<void>()
+    const providerFiber = mounted.context.plugin({
+      name: 'test-push-host-reconcile-cancel',
+      apply: hostContext => {
+        hostContext.provide('userQuestions', { pending: () => [] } as never)
+        hostContext.provide('approval', {} as never)
+        hostContext.provide('sessionProjections', {
+          stateOf: () => undefined,
+          snapshot: () => ({ asOfSeq: 0, values: {} }),
+          register: () => {
+            registered.resolve()
+            return projectionDisposer
+          },
+        } as never)
+        hostContext.provide('sessionQuery', {
+          observeSession: async (sessionId: string) => {
+            if (sessionId === 'sess-reconcile-target') {
+              reconcileEntered.resolve()
+              await releaseReconcile.promise
+              throw Object.assign(new Error('session gone'), { code: 'SESSION_QUERY_SESSION_NOT_FOUND' })
+            }
+            return { source: 'prepared', [Symbol.dispose]: () => undefined }
+          },
+        } as never)
+        hostContext.provide('agents', { get: () => undefined, list: () => [], roots: () => [], isOwnedBy: () => false } as never)
+      },
+    })
+    await providerFiber
+    await registered.promise
+    await vi.waitFor(async () => {
+      expect(JSON.parse(await readFile(join(dir, 'mobile-push', 'push-state.json'), 'utf8'))).toMatchObject({ version: 1 })
+    })
+
+    // Restore valid APNs config and trigger recovery; real ApnsDelivery.start() -> #reconcilePending() pauses inside observeSession.
+    await new ApnsConfigStore(configFile).save(apnsCfg)
+    const closeSpy = vi.spyOn(ApnsDelivery.prototype, 'close')
+    const recoveryReq = invoke(mounted.route, 'GET', '/api/mobile-access/push/apns', '', '127.0.0.1', {}, '127.0.0.1', ownerPeer)
+    await reconcileEntered.promise
+
+    let hostDisposed = false
+    const disposing = providerFiber.dispose().then(() => { hostDisposed = true })
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve))
+      // Host teardown awaits the non-abortable reconcile proof, but MUST have already closed the candidate synchronously.
+      expect(hostDisposed).toBe(false)
+      expect(closeSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      releaseReconcile.resolve()
+    }
+    await disposing
+    await recoveryReq
+
+    // Single close call (no duplicate unawaited close) and the pending intent MUST NOT have been deleted by the cancelled candidate!
+    expect(closeSpy).toHaveBeenCalledTimes(1)
+    const afterDisk = JSON.parse(await readFile(stateFile, 'utf8')) as { pending: Array<{ id: string }> }
+    expect(afterDisk.pending.map(row => row.id)).toEqual(['pending-reconcile-1'])
+    await mounted.context.fiber.dispose()
   })
 })

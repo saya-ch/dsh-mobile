@@ -982,7 +982,17 @@ describe('authenticated mobile push HTTP protocol', () => {
     expect(tested.status).toBe(200)
     expect(JSON.parse(tested.body)).toEqual({ accepted: true })
     expect(fx.apnsRequests).toHaveLength(1)
-    expect(JSON.parse(fx.apnsRequests[0]!.body).navigate).toBe('/')
+    const testedPayload = JSON.parse(fx.apnsRequests[0]!.body) as {
+      aps: { alert: Record<string, unknown>; 'thread-id': string }
+      navigate: string
+      recipient?: string
+    }
+    expect(Object.keys(testedPayload).sort()).toEqual(['aps', 'navigate', 'recipient'])
+    expect(testedPayload.aps['thread-id']).toBe('test')
+    expect(testedPayload.navigate).toBe('/')
+    expect(testedPayload.recipient).toBe(installationId)
+    expect('recipient' in testedPayload.aps).toBe(false)
+    expect('recipient' in testedPayload.aps.alert).toBe(false)
 
     // Real host notification emits an APNs tap reference resolved through existing /mobile-access/push/resolve.
     const now = Date.now()
@@ -996,7 +1006,15 @@ describe('authenticated mobile push HTTP protocol', () => {
       lifetime: 'live',
     })
     await vi.waitFor(() => expect(fx.apnsRequests).toHaveLength(2))
-    const delivered = JSON.parse(fx.apnsRequests[1]!.body) as { navigate: string }
+    const delivered = JSON.parse(fx.apnsRequests[1]!.body) as {
+      aps: { alert: Record<string, unknown>; 'thread-id': string }
+      navigate: string
+      recipient?: string
+    }
+    expect(Object.keys(delivered).sort()).toEqual(['aps', 'navigate', 'recipient'])
+    expect(delivered.recipient).toBe(installationId)
+    expect('recipient' in delivered.aps).toBe(false)
+    expect('recipient' in delivered.aps.alert).toBe(false)
     const match = /^\/\?mobile-push=([A-Za-z0-9_-]+)$/u.exec(delivered.navigate)
     expect(match?.[1]).toBeTruthy()
     const resolved = await request(port, '/mobile-access/push/resolve', {
@@ -1005,6 +1023,33 @@ describe('authenticated mobile push HTTP protocol', () => {
     })
     expect(resolved.status).toBe(200)
     expect(JSON.parse(resolved.body)).toEqual({ sessionId: 'sess-apns-1', interaction: 'current' })
+
+    // Custom notification over the same HTTP-enrolled registration emits the exact recipient and resolves via /mobile-access/push/resolve.
+    const customQueued = await fx.coordinator.notifyCustom({
+      sessionId: 'sess-apns-custom',
+      title: 'Custom gateway alert',
+      body: 'Recipient bound via HTTP enroll',
+    })
+    expect(customQueued.queued).toBe(1)
+    await vi.waitFor(() => expect(fx.apnsRequests).toHaveLength(3))
+    const customDelivered = JSON.parse(fx.apnsRequests[2]!.body) as {
+      aps: { alert: { title: string; body: string }; 'thread-id': string }
+      navigate: string
+      recipient?: string
+    }
+    expect(Object.keys(customDelivered).sort()).toEqual(['aps', 'navigate', 'recipient'])
+    expect(customDelivered.aps.alert).toEqual({ title: 'Custom gateway alert', body: 'Recipient bound via HTTP enroll' })
+    expect(customDelivered.recipient).toBe(installationId)
+    expect('recipient' in customDelivered.aps).toBe(false)
+    expect('recipient' in customDelivered.aps.alert).toBe(false)
+    const customMatch = /^\/\?mobile-push=([A-Za-z0-9_-]+)$/u.exec(customDelivered.navigate)
+    expect(customMatch?.[1]).toBeTruthy()
+    const customResolved = await request(port, '/mobile-access/push/resolve', {
+      method: 'POST', headers: { ...fx.headers, ...csrf(fx.paired.csrf) },
+      body: JSON.stringify({ reference: customMatch![1] }),
+    })
+    expect(customResolved.status).toBe(200)
+    expect(JSON.parse(customResolved.body)).toEqual({ sessionId: 'sess-apns-custom', interaction: 'current' })
 
     // Conditional disable with stale generation keeps row enabled; unconditional disable disables it.
     const staleDisable = await post('disable', { installationId, ifGeneration: 1 })
@@ -1034,6 +1079,66 @@ describe('authenticated mobile push HTTP protocol', () => {
     const refreshEnvMismatch = await post('token', { ...validApnsTokenInput, installationId: sandboxId, environment: 'production' })
     expect(refreshEnvMismatch.status).toBe(400)
     expect(JSON.parse(refreshEnvMismatch.body)).toEqual({ error: 'apns_environment_mismatch' })
+  })
+
+  it('binds HTTP-enrolled uppercase UUID recipients as lowercase on loopback APNs test, normal, and custom captures', async () => {
+    const fx = await apnsFixture({ initialApnsConfig: makeApnsConfig({ environment: 'auto' }) })
+    const port = fx.gateway.address().port
+    const upperInstallationId = 'A1B2C3D4-E5F6-4789-ABCD-EF0123456789'
+    const expectedRecipient = upperInstallationId.toLowerCase()
+    const post = (route: string, body: unknown) => request(port, `/mobile-access/push/apns/${route}`, {
+      method: 'POST',
+      headers: { ...fx.headers, ...csrf(fx.paired.csrf) },
+      body: JSON.stringify(body),
+    })
+
+    const enrolled = await post('enroll', {
+      ...validApnsEnrollment,
+      installationId: upperInstallationId,
+      environment: 'sandbox',
+    })
+    expect(enrolled.status).toBe(200)
+
+    const tested = await post('test', { installationId: upperInstallationId })
+    expect(tested.status).toBe(200)
+    expect(fx.apnsRequests).toHaveLength(1)
+
+    const now = Date.now()
+    fx.emitSource({
+      sourceId: 'src-apns-upper-1',
+      sessionId: 'sess-apns-upper',
+      targetSessionId: 'sess-apns-upper',
+      category: 'question',
+      createdAt: now,
+      expiresAt: now + 60_000,
+      lifetime: 'live',
+    })
+    await vi.waitFor(() => expect(fx.apnsRequests).toHaveLength(2))
+
+    const custom = await fx.coordinator.notifyCustom({
+      sessionId: 'sess-apns-upper-custom',
+      title: 'Upper UUID custom',
+      body: 'Normalized on wire',
+    })
+    expect(custom.queued).toBe(1)
+    await vi.waitFor(() => expect(fx.apnsRequests).toHaveLength(3))
+
+    for (const [index, req] of fx.apnsRequests.entries()) {
+      const payload = JSON.parse(req.body) as {
+        aps: { alert: Record<string, unknown>; 'thread-id': string }
+        navigate: string
+        recipient?: string
+      }
+      expect(Object.keys(payload).sort()).toEqual(['aps', 'navigate', 'recipient'])
+      expect(payload.recipient).toBe(expectedRecipient)
+      expect('recipient' in payload.aps).toBe(false)
+      expect('recipient' in payload.aps.alert).toBe(false)
+      if (index === 0) expect(payload.navigate).toBe('/')
+      else expect(payload.navigate).toMatch(/^\/\?mobile-push=[A-Za-z0-9_-]+$/u)
+      for (const forbidden of [apnsTokenRaw, apnsTokenLower, fx.paired.deviceId, fx.gateway.address().host, 'sess-apns-upper']) {
+        expect(req.body).not.toContain(forbidden)
+      }
+    }
   })
 
   it('projects digest-only APNs DTOs, maps unavailable/unexpected errors safely, and enforces fresh device authorization', async () => {

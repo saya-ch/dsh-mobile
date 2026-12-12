@@ -78,10 +78,12 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     private var navigation: GatewayWebNavigation?
     private var filePanel: GatewayFilePanel?
     private var pushBridge: GatewayPushBridge?
+    private var pushConsent: GatewayPushConsentPresenter?
     private var externalLinkConfirmation: GatewayExternalLinkConfirmationPresenter?
     private var pendingExternalLink: (id: UUID, task: Task<Void, Never>)?
     private var fileStorage: FilePanelStorage?
     private let makeFilePanel: ((GatewayOrigin, UIViewController) -> GatewayFilePanel)?
+    private let confirmPushGrant: ((GatewayOrigin) async -> Bool)?
     private let confirmExternalOpen: ((URL) async -> Bool)?
     private let openExternalURL: (URL) -> Void
     private var recovery: GatewayRecovery?
@@ -116,6 +118,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     init(store: GatewayEnrollmentStore, notificationRouter: GatewayNotificationRouter? = nil,
          pushRegistration: GatewayPushRegistration? = nil,
          makeFilePanel: ((GatewayOrigin, UIViewController) -> GatewayFilePanel)? = nil,
+         confirmPushGrant: ((GatewayOrigin) async -> Bool)? = nil,
          confirmExternalOpen: ((URL) async -> Bool)? = nil,
          openExternalURL: ((URL) -> Void)? = nil) {
         let notificationRouter = notificationRouter ?? .shared
@@ -123,6 +126,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         self.notificationRouter = notificationRouter
         self.pushRegistration = pushRegistration ?? AppDelegate.pushRegistration
         self.makeFilePanel = makeFilePanel
+        self.confirmPushGrant = confirmPushGrant
         self.confirmExternalOpen = confirmExternalOpen
         self.openExternalURL = openExternalURL ?? { url in
             UIApplication.shared.open(url, options: [:]) { success in
@@ -161,8 +165,8 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         guard !retired else { return }
         active = true
         updateShield()
-        if webView != nil {
-            // Returning from Settings can restore permission after the startup check.
+        if webView != nil, let enrollment = loadedEnrollment, store.pushGrantID(for: enrollment) != nil {
+            // Returning from Settings can restore permission after the startup check for an already-granted enrollment.
             Task { [pushRegistration] in await pushRegistration.refreshIfAuthorized() }
         }
         routePendingNotification()
@@ -269,7 +273,42 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
 
     private func showEnrollment(_ enrollment: GatewayEnrollment, allowColdTap: Bool) throws {
         let browser = try store.makeWebView()
-        let pushBridge = GatewayPushBridge(origin: enrollment.origin, registration: pushRegistration)
+        let pushConsent = GatewayPushConsentPresenter(owner: self) { [weak self] in
+            guard let self else { return false }
+            return self.active && self.hasCurrentEnrollment(enrollment)
+                && self.viewIfLoaded?.window != nil && self.presentedViewController == nil
+        }
+        let grantAccess = GatewayPushBridge.GrantAccess(
+            isEnrollmentCurrent: { [weak self] in
+                self?.hasCurrentEnrollment(enrollment) == true
+            },
+            currentGrantID: { [weak self, store] in
+                guard let self, self.hasCurrentEnrollment(enrollment), let loaded = self.loadedEnrollment else { return nil }
+                return store.pushGrantID(for: loaded)
+            },
+            confirmGrant: { [weak self, pushConsent] in
+                guard let self, self.hasCurrentEnrollment(enrollment) else { return false }
+                if let custom = self.confirmPushGrant { return await custom(enrollment.origin) }
+                return await pushConsent.confirm(origin: enrollment.origin)
+            },
+            cancelConfirmation: { [weak pushConsent] in
+                pushConsent?.cancel()
+            },
+            persistGrant: { [weak self, store] in
+                guard let self, self.hasCurrentEnrollment(enrollment), let loaded = self.loadedEnrollment else {
+                    throw GatewayPushBridge.GrantError.unavailable
+                }
+                let updated = try store.grantPush(for: loaded)
+                guard let grantID = updated.pushGrantID else {
+                    throw GatewayPushBridge.GrantError.unavailable
+                }
+                if self.loadedEnrollment?.matchesIdentity(updated) == true {
+                    self.loadedEnrollment = updated
+                }
+                return grantID
+            }
+        )
+        let pushBridge = GatewayPushBridge(origin: enrollment.origin, registration: pushRegistration, grantAccess: grantAccess)
         let recovery = GatewayRecovery(origin: enrollment.origin) { [weak browser] request in
             browser?.load(request)
         }
@@ -300,37 +339,52 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         self.recovery = recovery
         self.navigation = navigation
         self.filePanel = panel
+        self.pushConsent = pushConsent
         self.externalLinkConfirmation = externalLinkConfirmation
         self.pushBridge = pushBridge
         navigation.attach(to: browser)
         panel.attach(to: browser)
         pushBridge.attach(to: browser)
-        Task { [pushRegistration] in await pushRegistration.refreshIfAuthorized() }
+        if enrollment.pushGrantID != nil {
+            Task { [pushRegistration] in await pushRegistration.refreshIfAuthorized() }
+        }
         // One UI delegate per live view: a refused new window reports through the
         // navigation owner so the already-localized refusal notice appears.
         panel.onNewWindowRefused = { [weak navigation] in navigation?.refuseNewWindow() }
         panel.onOpenExternalURL = openExternal
         setup.isHidden = true
         pin(browser, inside: webHost)
-        let target = allowColdTap ? takePendingNotificationURL(for: enrollment.origin) : nil
+        let target = allowColdTap ? takePendingNotificationURL(for: enrollment) : nil
         browser.load(URLRequest(url: target ?? enrollment.origin.rootURL))
+    }
+
+    private func hasCurrentEnrollment(_ enrollment: GatewayEnrollment) -> Bool {
+        guard !retired, !cleaning, let loaded = loadedEnrollment, loaded.matchesIdentity(enrollment) else { return false }
+        return store.hasCurrentEnrollment(loaded)
     }
 
     private func routePendingNotification() {
         // Before the initial view loads, let restoreEnrollment choose the first document.
         guard isViewLoaded, notificationRouter.observesPendingNavigate(for: self), notificationRouter.hasPendingNavigate else { return }
         guard !retired, !cleaning, let enrollment = loadedEnrollment, let webView,
-              (try? store.state()) == .enrolled(enrollment) else {
+              let grantID = store.pushGrantID(for: enrollment),
+              notificationRouter.pendingRecipient == grantID else {
             notificationRouter.discardPendingNavigate()
             return
         }
-        guard active, let url = takePendingNotificationURL(for: enrollment.origin) else { return }
+        guard active, let url = takePendingNotificationURL(for: enrollment) else { return }
         webView.load(URLRequest(url: url))
     }
 
-    private func takePendingNotificationURL(for origin: GatewayOrigin) -> URL? {
-        guard notificationRouter.observesPendingNavigate(for: self), let path = notificationRouter.takePendingNavigate(),
-              let url = URL(string: path, relativeTo: origin.rootURL)?.absoluteURL, origin.admits(url) else { return nil }
+    private func takePendingNotificationURL(for enrollment: GatewayEnrollment) -> URL? {
+        guard notificationRouter.observesPendingNavigate(for: self) else { return nil }
+        guard let grantID = store.pushGrantID(for: enrollment) else {
+            notificationRouter.discardPendingNavigate()
+            return nil
+        }
+        guard let path = notificationRouter.takePendingNavigate(matching: grantID),
+              let url = URL(string: path, relativeTo: enrollment.origin.rootURL)?.absoluteURL,
+              enrollment.origin.admits(url) else { return nil }
         return url
     }
 
@@ -371,6 +425,8 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         hasCommittedDocument = false
         pushBridge?.detach()
         pushBridge = nil
+        pushConsent?.cancel()
+        pushConsent = nil
         cancelExternalLinkConfirmation()
         externalLinkConfirmation = nil
         // Install the deny-all guard before detaching navigation and the file panel:
@@ -449,7 +505,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         guard settingsRequested, active, viewIfLoaded?.window != nil else { return }
         settingsRequested = false
         guard !retired, !cleaning, presentedViewController == nil, let enrollment = loadedEnrollment,
-              (try? store.state()) == .enrolled(enrollment) else { return }
+              case let .enrolled(current) = try? store.state(), current.matchesIdentity(enrollment) else { return }
         let sheet = GatewaySettingsViewController(enrollment: enrollment) { [weak self] sheet in
             self?.confirmForget(from: sheet)
         }
@@ -459,9 +515,9 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
 
     private func confirmForget(from sheet: GatewaySettingsViewController) {
         guard active, !retired, !cleaning, presentedViewController === sheet,
-              loadedEnrollment == sheet.enrollment else { return }
+              let loaded = loadedEnrollment, loaded.matchesIdentity(sheet.enrollment) else { return }
         do {
-            guard try store.state() == .enrolled(sheet.enrollment) else {
+            guard case let .enrolled(current) = try store.state(), current.matchesIdentity(sheet.enrollment) else {
                 sheet.dismiss(animated: true)
                 return
             }

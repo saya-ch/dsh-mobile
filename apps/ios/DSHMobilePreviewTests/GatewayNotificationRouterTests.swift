@@ -5,79 +5,147 @@ import XCTest
 @testable import DSHMobilePreview
 
 final class GatewayNotificationRouterTests: XCTestCase {
+    private let grantA = UUID(uuidString: "11111111-1111-4111-8111-111111111111")!
+    private let grantB = UUID(uuidString: "22222222-2222-4222-8222-222222222222")!
+
     @MainActor
     func testOnlyExactRelativeNotificationPaths() {
         let router = GatewayNotificationRouter()
         let maxRef = String(repeating: "a", count: 256)
         for path in ["/", "/?mobile-push=a_0-", "/?mobile-push=\(maxRef)"] {
-            router.receive(requestIdentifier: "id", userInfo: ["navigate": path])
-            XCTAssertEqual(router.takePendingNavigate(), path)
+            router.receive(requestIdentifier: "id", userInfo: ["navigate": path, "recipient": grantA.uuidString.lowercased()])
+            XCTAssertEqual(router.pendingRecipient, grantA)
+            XCTAssertEqual(router.takePendingNavigate(matching: grantA), path)
         }
+        // Uppercase canonical UUID normalizes to the same recipient UUID.
+        router.receive(requestIdentifier: "upper", userInfo: ["navigate": "/", "recipient": grantA.uuidString.uppercased()])
+        XCTAssertEqual(router.takePendingNavigate(matching: grantA), "/")
+
         for path in ["https://other.test/", "//other.test/", "/?mobile-push=", "/?mobile-push=\(maxRef)a",
                      "/?mobile-push=a\n", "/\n", "/?mobile-push=a#fragment", "/?mobile-push=a%26other",
                      "/%3Fmobile-push=a", "/?mobile-push=a&other=b", "/?mobile-push=é"] {
-            router.receive(requestIdentifier: "id", userInfo: ["navigate": path])
-            XCTAssertNil(router.takePendingNavigate(), path.debugDescription)
+            router.receive(requestIdentifier: "id", userInfo: ["navigate": path, "recipient": grantA.uuidString.lowercased()])
+            XCTAssertNil(router.takePendingNotification(), path.debugDescription)
         }
-        router.receive(requestIdentifier: "wrong-type", userInfo: ["navigate": 12])
-        XCTAssertNil(router.takePendingNavigate())
+        // Legacy unbound payloads (missing recipient) and malformed/non-RFC-4122 recipients fail closed.
+        router.receive(requestIdentifier: "legacy-root", userInfo: ["navigate": "/"])
+        XCTAssertNil(router.takePendingNotification())
+        router.receive(requestIdentifier: "legacy-ref", userInfo: ["navigate": "/?mobile-push=abc"])
+        XCTAssertNil(router.takePendingNotification())
+        for badRecipient in ["", "not-a-uuid", "00000000-0000-0000-0000-000000000000",
+                             "11111111-1111-0111-8111-111111111111", "11111111-1111-4111-0111-111111111111",
+                             " 11111111-1111-4111-8111-111111111111", "11111111-1111-4111-8111-111111111111\n"] {
+            router.receive(requestIdentifier: "bad-recipient", userInfo: ["navigate": "/?mobile-push=abc", "recipient": badRecipient])
+            XCTAssertNil(router.takePendingNotification(), badRecipient.debugDescription)
+        }
+        router.receive(requestIdentifier: "wrong-type", userInfo: ["navigate": 12, "recipient": grantA.uuidString.lowercased()])
+        XCTAssertNil(router.takePendingNotification())
+        router.receive(requestIdentifier: "wrong-recipient-type", userInfo: ["navigate": "/", "recipient": 12])
+        XCTAssertNil(router.takePendingNotification())
     }
 
     @MainActor
     func testDuplicateDeliveryAfterConsumptionDoesNotRequeue() {
         let router = GatewayNotificationRouter()
-        router.receive(requestIdentifier: "first", userInfo: ["navigate": "/?mobile-push=a"])
-        XCTAssertEqual(router.takePendingNavigate(), "/?mobile-push=a")
-        router.receive(requestIdentifier: "first", userInfo: ["navigate": "/?mobile-push=a"])
-        XCTAssertNil(router.takePendingNavigate())
+        let recA = grantA.uuidString.lowercased()
+        let recB = grantB.uuidString.lowercased()
+        router.receive(requestIdentifier: "first", userInfo: ["navigate": "/?mobile-push=a", "recipient": recA])
+        XCTAssertEqual(router.takePendingNavigate(matching: grantA), "/?mobile-push=a")
+        router.receive(requestIdentifier: "first", userInfo: ["navigate": "/?mobile-push=a", "recipient": recA])
+        XCTAssertNil(router.takePendingNotification())
 
-        router.receive(requestIdentifier: "second", userInfo: ["navigate": "/?mobile-push=a"])
-        XCTAssertEqual(router.takePendingNavigate(), "/?mobile-push=a", "A different request may carry the same path")
-        router.receive(requestIdentifier: "first", userInfo: ["navigate": "/?mobile-push=b"])
-        XCTAssertEqual(router.takePendingNavigate(), "/?mobile-push=b", "The path is part of the identity")
+        router.receive(requestIdentifier: "second", userInfo: ["navigate": "/?mobile-push=a", "recipient": recA])
+        XCTAssertEqual(router.takePendingNavigate(matching: grantA), "/?mobile-push=a", "A different request may carry the same path")
+        router.receive(requestIdentifier: "first", userInfo: ["navigate": "/?mobile-push=b", "recipient": recA])
+        XCTAssertEqual(router.takePendingNavigate(matching: grantA), "/?mobile-push=b", "The path is part of the identity")
+        router.receive(requestIdentifier: "first", userInfo: ["navigate": "/?mobile-push=a", "recipient": recB])
+        XCTAssertEqual(router.takePendingNavigate(matching: grantB), "/?mobile-push=a", "The recipient is part of the identity")
 
         for index in 0..<256 {
-            router.receive(requestIdentifier: "later-\(index)", userInfo: ["navigate": "/"])
+            router.receive(requestIdentifier: "later-\(index)", userInfo: ["navigate": "/", "recipient": recA])
         }
-        router.receive(requestIdentifier: "first", userInfo: ["navigate": "/?mobile-push=a"])
-        XCTAssertEqual(router.takePendingNavigate(), "/?mobile-push=a", "Old pairs age out of the bounded history")
+        router.receive(requestIdentifier: "first", userInfo: ["navigate": "/?mobile-push=a", "recipient": recA])
+        XCTAssertEqual(router.takePendingNavigate(matching: grantA), "/?mobile-push=a", "Old pairs age out of the bounded history")
     }
 
     @MainActor
     func testLatestValidResponseReplacesPendingWithoutInvalidInputErasingIt() {
         let router = GatewayNotificationRouter()
-        router.receive(requestIdentifier: "first", userInfo: ["navigate": "/"])
-        router.receive(requestIdentifier: "latest", userInfo: ["navigate": "/?mobile-push=latest"])
-        router.receive(requestIdentifier: "other", userInfo: ["navigate": "//other.test/"])
-        XCTAssertEqual(router.takePendingNavigate(), "/?mobile-push=latest")
-        router.receive(requestIdentifier: "new", userInfo: ["navigate": "/?mobile-push=new"])
-        router.receive(requestIdentifier: "first", userInfo: ["navigate": "/"])
-        XCTAssertEqual(router.takePendingNavigate(), "/?mobile-push=new")
-        XCTAssertNil(router.takePendingNavigate())
+        let recA = grantA.uuidString.lowercased()
+        router.receive(requestIdentifier: "first", userInfo: ["navigate": "/", "recipient": recA])
+        router.receive(requestIdentifier: "latest", userInfo: ["navigate": "/?mobile-push=latest", "recipient": recA])
+        router.receive(requestIdentifier: "other", userInfo: ["navigate": "//other.test/", "recipient": recA])
+        router.receive(requestIdentifier: "legacy", userInfo: ["navigate": "/?mobile-push=unbound"])
+        router.receive(requestIdentifier: "malformed", userInfo: ["navigate": "/?mobile-push=bad", "recipient": "bad"])
+        XCTAssertEqual(router.takePendingNavigate(matching: grantA), "/?mobile-push=latest")
+        router.receive(requestIdentifier: "new", userInfo: ["navigate": "/?mobile-push=new", "recipient": recA])
+        router.receive(requestIdentifier: "first", userInfo: ["navigate": "/", "recipient": recA])
+        XCTAssertEqual(router.takePendingNavigate(matching: grantA), "/?mobile-push=new")
+        XCTAssertNil(router.takePendingNotification())
     }
 
     @MainActor
     func testDiscardClearsPendingAndDoesNotRearmDuplicate() {
         let router = GatewayNotificationRouter()
+        let recA = grantA.uuidString.lowercased()
         var oldNotifications = 0
         let detachOld = router.observePendingNavigate { oldNotifications += 1 }
-        router.receive(requestIdentifier: "discarded", userInfo: ["navigate": "/"])
+        router.receive(requestIdentifier: "discarded", userInfo: ["navigate": "/", "recipient": recA])
         router.discardPendingNavigate()
-        XCTAssertNil(router.takePendingNavigate())
+        XCTAssertNil(router.takePendingNotification())
 
         var currentNotifications = 0
         let detachCurrent = router.observePendingNavigate { currentNotifications += 1 }
         detachOld()
-        router.receive(requestIdentifier: "discarded", userInfo: ["navigate": "/"])
-        XCTAssertNil(router.takePendingNavigate())
+        router.receive(requestIdentifier: "discarded", userInfo: ["navigate": "/", "recipient": recA])
+        XCTAssertNil(router.takePendingNotification())
         XCTAssertEqual(currentNotifications, 0, "Duplicates do not notify a replacement owner")
 
-        router.receive(requestIdentifier: "new", userInfo: ["navigate": "/"])
+        router.receive(requestIdentifier: "new", userInfo: ["navigate": "/", "recipient": recA])
         XCTAssertEqual(currentNotifications, 1, "An old lease cannot detach the replacement")
         detachCurrent()
-        router.receive(requestIdentifier: "after-detach", userInfo: ["navigate": "/"])
+        router.receive(requestIdentifier: "after-detach", userInfo: ["navigate": "/", "recipient": recA])
         XCTAssertEqual(currentNotifications, 1)
         XCTAssertEqual(oldNotifications, 1)
+    }
+
+    @MainActor
+    func testRecipientMatchingDropsStaleAndLegacyTapsWithoutRetroactiveRevocation() {
+        let router = GatewayNotificationRouter()
+        let recA = grantA.uuidString.lowercased()
+        let recB = grantB.uuidString.lowercased()
+
+        // An unrevoked old gateway (grantA) can still trigger OS-level banners; tapping one
+        // while enrolled under grantB must drop the stale reference instead of forwarding it.
+        router.receive(GatewayNotificationTap(
+            actionIdentifier: UNNotificationDefaultActionIdentifier,
+            requestIdentifier: "stale-ref",
+            navigate: "/?mobile-push=old-gateway-ref",
+            recipient: recA
+        ))
+        XCTAssertEqual(router.pendingRecipient, grantA)
+        XCTAssertNil(router.takePendingNavigate(matching: grantB))
+        XCTAssertFalse(router.hasPendingNavigate, "A mismatched recipient tap is consumed and discarded")
+
+        // Stale root/test notifications from an old enrollment are also dropped.
+        router.receive(requestIdentifier: "stale-test", userInfo: ["navigate": "/", "recipient": recA])
+        XCTAssertNil(router.takePendingNavigate(matching: grantB))
+        XCTAssertFalse(router.hasPendingNavigate)
+
+        // Legacy unbound and non-default actions never queue.
+        router.receive(GatewayNotificationTap(actionIdentifier: UNNotificationDefaultActionIdentifier,
+                                              requestIdentifier: "legacy-tap", navigate: "/?mobile-push=legacy", recipient: nil))
+        XCTAssertFalse(router.hasPendingNavigate)
+        router.receive(GatewayNotificationTap(actionIdentifier: UNNotificationDismissActionIdentifier,
+                                              requestIdentifier: "dismiss-tap", navigate: "/?mobile-push=dismiss", recipient: recB))
+        XCTAssertFalse(router.hasPendingNavigate)
+
+        // Exact current grant recipient dispatches once.
+        router.receive(GatewayNotificationTap(actionIdentifier: UNNotificationDefaultActionIdentifier,
+                                              requestIdentifier: "current-tap", navigate: "/?mobile-push=current-ref", recipient: recB))
+        XCTAssertEqual(router.pendingRecipient, grantB)
+        XCTAssertEqual(router.takePendingNavigate(matching: grantB), "/?mobile-push=current-ref")
+        XCTAssertNil(router.takePendingNavigate(matching: grantB))
     }
 
     @MainActor
@@ -98,6 +166,8 @@ final class GatewayNotificationRouterTests: XCTestCase {
         let prior = FileManager.default.fileExists(atPath: file.path()) ? try Data(contentsOf: file) : nil
         let cleanup = try PreviewStateFixture(self)
         let enrollment = try store.enroll(try fixtureOrigin(fixture))
+        let granted = try store.grantPush(for: enrollment)
+        let grantID = try XCTUnwrap(granted.pushGrantID)
         cleanup.cleanUp(enrollment.storeID, in: self)
         let connecting = SceneDelegate()
         defer {
@@ -115,7 +185,8 @@ final class GatewayNotificationRouterTests: XCTestCase {
         // UserNotifications owns UNNotificationResponse. Pass the same value projection
         // the Scene adapter takes from the system response, before the root view exists.
         connecting.connect(scene, shortcut: nil, notificationTap: GatewayNotificationTap(
-            actionIdentifier: UNNotificationDefaultActionIdentifier, requestIdentifier: "cold-fixture", navigate: "/?mobile-push=abc"))
+            actionIdentifier: UNNotificationDefaultActionIdentifier, requestIdentifier: "cold-fixture",
+            navigate: "/?mobile-push=abc", recipient: grantID.uuidString.lowercased()))
         let root = try XCTUnwrap(connecting.window?.rootViewController as? GatewayViewController)
         let web = try XCTUnwrap(root.webView)
         try await waitForPreview { web.title == "Enrolled" && !web.isLoading }
@@ -128,7 +199,8 @@ final class GatewayNotificationRouterTests: XCTestCase {
         let fixture = try LoopbackHTTPSFixture.load()
         let baseline = try await fixture.requests(.enrolled, "/").count
         let router = GatewayNotificationRouter()
-        let store = try enrolledStore(fixture)
+        let (store, grantID) = try grantedEnrolledStore(fixture)
+        let recipient = grantID.uuidString.lowercased()
         let controller = GatewayViewController(store: store, notificationRouter: router)
         let mounted = try mountPreview(controller)
         defer { mounted.restore() }
@@ -139,17 +211,17 @@ final class GatewayNotificationRouterTests: XCTestCase {
         try await assertGETs(fixture, since: baseline, count: 1)
 
         router.receive(GatewayNotificationTap(actionIdentifier: UNNotificationDismissActionIdentifier,
-            requestIdentifier: "warm", navigate: "/?mobile-push=late"))
+            requestIdentifier: "warm", navigate: "/?mobile-push=late", recipient: recipient))
         XCTAssertEqual(web.url, fixture.url(.enrolled))
         try await assertGETs(fixture, since: baseline, count: 1)
 
         let tap = GatewayNotificationTap(actionIdentifier: UNNotificationDefaultActionIdentifier,
-            requestIdentifier: "warm", navigate: "/?mobile-push=late")
+            requestIdentifier: "warm", navigate: "/?mobile-push=late", recipient: recipient)
         router.receive(tap)
         try await awaitLoad(web, fixture.url(.enrolled, "/?mobile-push=late"))
         try await assertGETs(fixture, since: baseline, count: 2)
         _ = try await web.evaluateJavaScript("window.fixtureWarmTap = true; null")
-        router.receive(requestIdentifier: "warm", userInfo: ["navigate": "/?mobile-push=late"])
+        router.receive(requestIdentifier: "warm", userInfo: ["navigate": "/?mobile-push=late", "recipient": recipient])
         controller.coverForInactivity()
         controller.uncoverAfterActivation()
         let marker = try await web.evaluateJavaScript("window.fixtureWarmTap") as? Bool
@@ -164,14 +236,15 @@ final class GatewayNotificationRouterTests: XCTestCase {
         let fixture = try LoopbackHTTPSFixture.load()
         let baseline = try await fixture.requests(.enrolled, "/").count
         let router = GatewayNotificationRouter()
-        let controller = GatewayViewController(store: try enrolledStore(fixture), notificationRouter: router)
+        let (store, grantID) = try grantedEnrolledStore(fixture)
+        let controller = GatewayViewController(store: store, notificationRouter: router)
         let mounted = try mountPreview(controller)
         defer { mounted.restore() }
         controller.uncoverAfterActivation()
         let web = try XCTUnwrap(controller.webView)
         try await waitForPreview { web.title == "Enrolled" && !web.isLoading }
         controller.coverForInactivity()
-        router.receive(requestIdentifier: "covered", userInfo: ["navigate": "/?mobile-push=covered"])
+        router.receive(requestIdentifier: "covered", userInfo: ["navigate": "/?mobile-push=covered", "recipient": grantID.uuidString.lowercased()])
         let location = try await web.evaluateJavaScript("location.href") as? String
         XCTAssertEqual(location, fixture.url(.enrolled).absoluteString)
         XCTAssertFalse(web.isLoading)
@@ -192,23 +265,25 @@ final class GatewayNotificationRouterTests: XCTestCase {
         let store = GatewayEnrollmentStore(fileURL: state.file, removeStore: { _ in await cleanup.hold() })
         let origin = try fixtureOrigin(fixture)
 
-        func deliver(_ id: String) { router.receive(requestIdentifier: id, userInfo: ["navigate": "/?mobile-push=stale"]) }
+        func deliver(_ id: String, recipient: UUID = grantA) {
+            router.receive(requestIdentifier: id, userInfo: ["navigate": "/?mobile-push=stale", "recipient": recipient.uuidString.lowercased()])
+        }
 
         deliver("setup")
         let setup = GatewayViewController(store: store, notificationRouter: router)
         setup.loadViewIfNeeded()
-        XCTAssertNil(router.takePendingNavigate(), "A launch into setup drops the cold tap")
+        XCTAssertNil(router.takePendingNotification(), "A launch into setup drops the cold tap")
         deliver("still-setup")
-        XCTAssertNil(router.takePendingNavigate(), "Setup drops newly arriving taps even while inactive")
+        XCTAssertNil(router.takePendingNotification(), "Setup drops newly arriving taps even while inactive")
         setup.retireOwner()
 
         try Data("not an enrollment".utf8).write(to: state.file)
         deliver("corrupt")
         let corrupt = GatewayViewController(store: store, notificationRouter: router)
         corrupt.loadViewIfNeeded()
-        XCTAssertNil(router.takePendingNavigate(), "A corrupt record drops the cold tap")
+        XCTAssertNil(router.takePendingNotification(), "A corrupt record drops the cold tap")
         deliver("still-corrupt")
-        XCTAssertNil(router.takePendingNavigate(), "A corrupt record drops newly arriving taps")
+        XCTAssertNil(router.takePendingNotification(), "A corrupt record drops newly arriving taps")
         corrupt.retireOwner()
 
         try Data(#"{"phase":"setup"}"#.utf8).write(to: state.file)
@@ -218,15 +293,16 @@ final class GatewayNotificationRouterTests: XCTestCase {
         let retiring = GatewayViewController(store: store, notificationRouter: router)
         retiring.loadViewIfNeeded()
         defer { cleanup.release(); retiring.retireOwner() }
-        XCTAssertNil(router.takePendingNavigate(), "The tombstone drops the cold tap")
+        XCTAssertNil(router.takePendingNotification(), "The tombstone drops the cold tap")
         try await waitForPreview { cleanup.isHolding }
         deliver("cleaning")
-        XCTAssertNil(router.takePendingNavigate(), "Suspended cleanup drops newly arriving taps")
+        XCTAssertNil(router.takePendingNotification(), "Suspended cleanup drops newly arriving taps")
         cleanup.release()
         try await waitForPreview { (try? store.state()) == .setup }
         retiring.retireOwner()
 
-        let enrollment = try store.enroll(origin)
+        let enrollment = try store.grantPush(for: try store.enroll(origin))
+        let oldGrant = try XCTUnwrap(enrollment.pushGrantID)
         state.cleanUp(enrollment.storeID, in: self)
         let old = GatewayViewController(store: store, notificationRouter: router)
         old.loadViewIfNeeded()
@@ -237,24 +313,25 @@ final class GatewayNotificationRouterTests: XCTestCase {
         let oldRecord = try Data(contentsOf: state.file)
         old.uncoverAfterActivation()
         try store.beginForget()
-        deliver("loaded-but-retiring")
-        XCTAssertNil(router.takePendingNavigate(), "A visible WebView cannot override the current tombstone")
+        deliver("loaded-but-retiring", recipient: oldGrant)
+        XCTAssertNil(router.takePendingNotification(), "A visible WebView cannot override the current tombstone")
         try await store.finishForget()
         _ = try store.enroll(origin)
-        deliver("loaded-but-replaced")
-        XCTAssertNil(router.takePendingNavigate(), "An active view cannot use another enrollment, even at the same origin")
+        deliver("loaded-but-replaced", recipient: oldGrant)
+        XCTAssertNil(router.takePendingNotification(), "An active view cannot use another enrollment, even at the same origin")
         let actual = try await oldWeb.evaluateJavaScript("location.href") as? String
         XCTAssertEqual(actual, fixture.url(.enrolled).absoluteString)
         try await assertGETs(fixture, since: baseline, count: 1)
         old.coverForInactivity()
         try oldRecord.write(to: state.file)
-        deliver("retired-owner")
+        deliver("retired-owner", recipient: oldGrant)
         old.retireOwner()
-        XCTAssertNil(router.takePendingNavigate(), "Retirement synchronously drops a tap held while inactive")
+        XCTAssertNil(router.takePendingNotification(), "Retirement synchronously drops a tap held while inactive")
 
         try store.beginForget()
         try await store.finishForget()
-        let nextEnrollment = try store.enroll(origin)
+        let nextEnrollment = try store.grantPush(for: try store.enroll(origin))
+        let nextGrant = try XCTUnwrap(nextEnrollment.pushGrantID)
         state.cleanUp(nextEnrollment.storeID, in: self)
 
         // A stale owner retiring after replacement must not detach the new consumer.
@@ -266,13 +343,129 @@ final class GatewayNotificationRouterTests: XCTestCase {
         let web = try XCTUnwrap(replacement.webView)
         try await waitForPreview { web.title == "Enrolled" && !web.isLoading }
         stale.retireOwner()
-        for id in ["setup", "still-setup", "corrupt", "still-corrupt", "retiring", "cleaning",
-                   "loaded-but-retiring", "loaded-but-replaced", "retired-owner"] { deliver(id) }
+        for id in ["setup", "still-setup", "corrupt", "still-corrupt", "retiring", "cleaning"] { deliver(id) }
+        for id in ["loaded-but-retiring", "loaded-but-replaced", "retired-owner"] { deliver(id, recipient: oldGrant) }
         XCTAssertEqual(web.url, fixture.url(.enrolled))
         try await assertGETs(fixture, since: baseline, count: 2)
-        router.receive(requestIdentifier: "new-enrollment", userInfo: ["navigate": "/?mobile-push=new"])
+        router.receive(requestIdentifier: "new-enrollment", userInfo: ["navigate": "/?mobile-push=new", "recipient": nextGrant.uuidString.lowercased()])
         try await awaitLoad(web, fixture.url(.enrolled, "/?mobile-push=new"))
         try await assertGETs(fixture, since: baseline, count: 3)
+    }
+
+    @MainActor
+    func testWrongLegacyAndReenrolledTapsNeverForwardToCurrentGateway() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        try await fixture.setRootStatus(200)
+        addTeardownBlock { @MainActor in try await LoopbackHTTPSFixture.load().setRootStatus(503) }
+
+        let router = GatewayNotificationRouter()
+        let state = try PreviewStateFixture(self)
+        let store = GatewayEnrollmentStore(fileURL: state.file)
+        let originA = try XCTUnwrap(GatewayOrigin(rootInput: fixture.url(.enrolled).absoluteString))
+        let originB = try XCTUnwrap(GatewayOrigin(rootInput: fixture.url(.unavailable).absoluteString))
+
+        // Gateway A grants push -> grantA, then user forgets A and enrolls Gateway B (ungranted).
+        let enrollmentA = try store.grantPush(for: try store.enroll(originA))
+        let grantA = try XCTUnwrap(enrollmentA.pushGrantID)
+        state.cleanUp(enrollmentA.storeID, in: self)
+        try store.beginForget()
+        try await store.finishForget()
+
+        let enrollmentB = try store.enroll(originB)
+        state.cleanUp(enrollmentB.storeID, in: self)
+        let baselineB = try await fixture.requests(.unavailable, "/").count
+
+        // Cold stale tap from Gateway A arriving for ungranted Gateway B must be dropped; B loads root only.
+        router.receive(requestIdentifier: "cold-from-a", userInfo: [
+            "navigate": "/?mobile-push=stale-from-a",
+            "recipient": grantA.uuidString.lowercased(),
+        ])
+        let grantB: UUID
+        weak var releasedB: WKWebView?
+        do {
+            let controllerB = GatewayViewController(store: store, notificationRouter: router)
+            let mountedB = try mountPreview(controllerB)
+            defer { mountedB.restore() }
+            controllerB.uncoverAfterActivation()
+            let webB = try XCTUnwrap(controllerB.webView)
+            releasedB = webB
+            try await waitForPreview { webB.title == "Enrolled" && !webB.isLoading }
+            XCTAssertEqual(webB.url, fixture.url(.unavailable))
+            XCTAssertFalse(router.hasPendingNavigate)
+            let coldCount = try await fixture.requests(.unavailable, "/").dropFirst(baselineB).count
+            XCTAssertEqual(coldCount, 1)
+
+            // Grant Gateway B -> grantB != grantA. Wrong-recipient, test, legacy, and inactive wrong taps never load.
+            let grantedB = try store.grantPush(for: enrollmentB)
+            grantB = try XCTUnwrap(grantedB.pushGrantID)
+            XCTAssertNotEqual(grantB, grantA)
+            _ = try await webB.evaluateJavaScript("window.fixtureDraft = 'keep-me'; null")
+
+            router.receive(requestIdentifier: "warm-wrong-ref", userInfo: [
+                "navigate": "/?mobile-push=from-a", "recipient": grantA.uuidString.lowercased(),
+            ])
+            router.receive(requestIdentifier: "warm-wrong-test", userInfo: [
+                "navigate": "/", "recipient": grantA.uuidString.lowercased(),
+            ])
+            router.receive(requestIdentifier: "warm-legacy", userInfo: ["navigate": "/?mobile-push=legacy"])
+            XCTAssertFalse(router.hasPendingNavigate)
+            XCTAssertEqual(webB.url, fixture.url(.unavailable))
+            let draftAfterWarm = try await webB.evaluateJavaScript("window.fixtureDraft") as? String
+            XCTAssertEqual(draftAfterWarm, "keep-me")
+
+            // Inactive wrong-recipient tap is discarded immediately even while covered.
+            controllerB.coverForInactivity()
+            router.receive(requestIdentifier: "inactive-wrong", userInfo: [
+                "navigate": "/?mobile-push=inactive-from-a", "recipient": grantA.uuidString.lowercased(),
+            ])
+            XCTAssertFalse(router.hasPendingNavigate, "Mismatched tap must be discarded immediately while inactive")
+            controllerB.uncoverAfterActivation()
+            XCTAssertEqual(webB.url, fixture.url(.unavailable))
+            let draftAfterInactive = try await webB.evaluateJavaScript("window.fixtureDraft") as? String
+            XCTAssertEqual(draftAfterInactive, "keep-me")
+            let afterInactiveCount = try await fixture.requests(.unavailable, "/").dropFirst(baselineB).count
+            XCTAssertEqual(afterInactiveCount, 1)
+
+            // Matching recipient for B loads once.
+            router.receive(requestIdentifier: "warm-for-b", userInfo: [
+                "navigate": "/?mobile-push=valid-for-b", "recipient": grantB.uuidString.lowercased(),
+            ])
+            try await awaitLoad(webB, fixture.url(.unavailable, "/?mobile-push=valid-for-b"))
+            let matchedCount = try await fixture.requests(.unavailable, "/").dropFirst(baselineB).count
+            XCTAssertEqual(matchedCount, 2)
+        }
+        try await waitForPreview { releasedB == nil }
+
+        // Forget and re-enroll SAME origin B: old grantB taps are dropped both before and after grantB2.
+        try store.beginForget()
+        try await store.finishForget()
+        let reenrolledB = try store.enroll(originB)
+        state.cleanUp(reenrolledB.storeID, in: self)
+        let controllerB2 = GatewayViewController(store: store, notificationRouter: router)
+        let mountedB2 = try mountPreview(controllerB2)
+        defer { mountedB2.restore() }
+        controllerB2.uncoverAfterActivation()
+        let webB2 = try XCTUnwrap(controllerB2.webView)
+        try await waitForPreview { webB2.title == "Enrolled" && !webB2.isLoading }
+        router.receive(requestIdentifier: "same-origin-pre-grant", userInfo: [
+            "navigate": "/?mobile-push=old-b", "recipient": grantB.uuidString.lowercased(),
+        ])
+        XCTAssertFalse(router.hasPendingNavigate)
+        XCTAssertEqual(webB2.url, fixture.url(.unavailable))
+
+        let grantedB2 = try store.grantPush(for: reenrolledB)
+        let grantB2 = try XCTUnwrap(grantedB2.pushGrantID)
+        XCTAssertNotEqual(grantB2, grantB)
+        router.receive(requestIdentifier: "same-origin-post-grant", userInfo: [
+            "navigate": "/?mobile-push=old-b-2", "recipient": grantB.uuidString.lowercased(),
+        ])
+        XCTAssertFalse(router.hasPendingNavigate)
+        XCTAssertEqual(webB2.url, fixture.url(.unavailable))
+
+        router.receive(requestIdentifier: "same-origin-current", userInfo: [
+            "navigate": "/?mobile-push=new-b", "recipient": grantB2.uuidString.lowercased(),
+        ])
+        try await awaitLoad(webB2, fixture.url(.unavailable, "/?mobile-push=new-b"))
     }
 
     @MainActor
@@ -281,12 +474,14 @@ final class GatewayNotificationRouterTests: XCTestCase {
     }
 
     @MainActor
-    private func enrolledStore(_ fixture: LoopbackHTTPSFixture) throws -> GatewayEnrollmentStore {
+    private func grantedEnrolledStore(_ fixture: LoopbackHTTPSFixture) throws -> (GatewayEnrollmentStore, UUID) {
         let state = try PreviewStateFixture(self)
         let store = GatewayEnrollmentStore(fileURL: state.file)
         let enrollment = try store.enroll(fixtureOrigin(fixture))
+        let granted = try store.grantPush(for: enrollment)
+        let grantID = try XCTUnwrap(granted.pushGrantID)
         state.cleanUp(enrollment.storeID, in: self)
-        return store
+        return (store, grantID)
     }
 
     @MainActor

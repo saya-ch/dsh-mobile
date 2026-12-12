@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { constants, type Stats } from 'node:fs'
+import { constants, type BigIntStats, type Stats } from 'node:fs'
 import { lstat, mkdir, open, rename, unlink } from 'node:fs/promises'
 import { basename, dirname, join, parse, relative, resolve, sep, win32 } from 'node:path'
 import { execFileText } from '../exec-file.js'
@@ -14,12 +14,28 @@ const uid = process.getuid?.()
 const absent = (error: unknown) => (error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT'
 const unavailable = () => new ApnsAdminError('apns_admin_unavailable')
 
+type FileEntryStats = Stats | BigIntStats
+
+export interface WriteApnsPrivateFileOptions {
+  /**
+   * Synchronous final fence evaluated immediately before submitting `rename(temporary, file)`.
+   * Linearization boundary: no `await` occurs between `beforePromote()` and `rename()`. Any
+   * invalidation before that check aborts promotion and cleans up the staged temp file; once
+   * `rename()` is submitted to libuv/kernel, JS cannot cancel the in-flight syscall.
+   */
+  readonly beforePromote?: () => boolean
+}
+
 function checkLimit(maxBytes: number): void {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_PRIVATE_FILE_BYTES) throw unavailable()
 }
 
 async function statEntry(path: string): Promise<Stats | undefined> {
   try { return await lstat(path) } catch (error) { if (!absent(error)) throw error }
+}
+
+async function statFileVersion(path: string): Promise<BigIntStats | undefined> {
+  try { return await lstat(path, { bigint: true }) } catch (error) { if (!absent(error)) throw error }
 }
 
 function* ancestorPaths(file: string): Generator<string> {
@@ -58,8 +74,8 @@ async function parents(file: string, create = false): Promise<boolean> {
   return true
 }
 
-function assertPrivate(entry: Stats): void {
-  if (!entry.isFile() || entry.nlink !== 1 || (!windows && (entry.uid !== uid || (entry.mode & 0o077) !== 0))) throw unavailable()
+function assertPrivate(entry: FileEntryStats): void {
+  if (!entry.isFile() || Number(entry.nlink) !== 1 || (!windows && (Number(entry.uid) !== uid || (Number(entry.mode) & 0o077) !== 0))) throw unavailable()
 }
 
 async function verifyWindowsAcl(path: string): Promise<void> {
@@ -85,7 +101,23 @@ async function verifyWindowsAcl(path: string): Promise<void> {
   ], { env: { ...process.env, DSH_APNS_ACL_TARGET: path }, timeout: 10_000, maxBuffer: 8_192 })
 }
 
-function sameEntry(first: Stats, latest: Stats): boolean { return first.dev === latest.dev && first.ino === latest.ino }
+function sameEntry(first: FileEntryStats, latest: FileEntryStats): boolean {
+  return BigInt(first.dev) === BigInt(latest.dev) && BigInt(first.ino) === BigInt(latest.ino)
+}
+
+function sameFileVersion(first: FileEntryStats, latest: FileEntryStats): boolean {
+  if (!sameEntry(first, latest)
+    || BigInt(first.size) !== BigInt(latest.size)
+    || Number(first.mode) !== Number(latest.mode)
+    || Number(first.uid) !== Number(latest.uid)
+    || Number(first.nlink) !== Number(latest.nlink)) {
+    return false
+  }
+  if ('mtimeNs' in first && 'mtimeNs' in latest) {
+    return first.mtimeNs === latest.mtimeNs && first.ctimeNs === latest.ctimeNs
+  }
+  return first.mtimeMs === latest.mtimeMs && first.ctimeMs === latest.ctimeMs
+}
 
 /** Metadata only: allow an absence check through a 0775 state tree, never private I/O. */
 export async function apnsPrivateFilePresence(path: string): Promise<'absent' | 'present' | 'unavailable'> {
@@ -114,8 +146,8 @@ export async function apnsPrivateFilePresence(path: string): Promise<'absent' | 
   }
 }
 
-async function privateEntry(file: string): Promise<Stats | undefined> {
-  const entry = await statEntry(file)
+async function privateEntry(file: string): Promise<BigIntStats | undefined> {
+  const entry = await statFileVersion(file)
   if (entry) {
     assertPrivate(entry)
     await verifyWindowsAcl(file)
@@ -140,9 +172,9 @@ export async function readApnsPrivateFile(path: string, maxBytes: number): Promi
     if (!entry) return undefined
     const handle = await open(file, constants.O_RDONLY | NO_FOLLOW | (constants.O_NONBLOCK ?? 0))
     try {
-      const opened = await handle.stat()
+      const opened = await handle.stat({ bigint: true })
       assertPrivate(opened)
-      if (!sameEntry(entry, opened) || opened.size > maxBytes) throw unavailable()
+      if (!sameEntry(entry, opened) || opened.size > BigInt(maxBytes)) throw unavailable()
       const buffer = Buffer.alloc(Math.min(READ_CHUNK_BYTES, maxBytes + 1))
       const decoder = new TextDecoder('utf-8', { fatal: true })
       let contents = ''
@@ -159,7 +191,12 @@ export async function readApnsPrivateFile(path: string, maxBytes: number): Promi
   } catch { throw unavailable() }
 }
 
-export async function writeApnsPrivateFile(path: string, contents: string, maxBytes: number): Promise<void> {
+export async function writeApnsPrivateFile(
+  path: string,
+  contents: string,
+  maxBytes: number,
+  options?: WriteApnsPrivateFileOptions,
+): Promise<void> {
   const file = resolve(path)
   const temporary = join(dirname(file), `.${basename(file)}.${randomBytes(12).toString('hex')}.tmp`)
   let created = false
@@ -170,21 +207,26 @@ export async function writeApnsPrivateFile(path: string, contents: string, maxBy
     const prior = await privateEntry(file)
     const handle = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NO_FOLLOW, 0o600)
     created = true
-    let entry: Stats
+    let entry: BigIntStats
     try {
       if (windows) await restrictPrivateFile(temporary)
       else await handle.chmod(0o600)
-      entry = await handle.stat()
+      entry = await handle.stat({ bigint: true })
       assertPrivate(entry)
       await verifyWindowsAcl(temporary)
       await handle.writeFile(contents, 'utf8')
       await handle.sync()
+      entry = await handle.stat({ bigint: true })
+      assertPrivate(entry)
     } finally { await handle.close() }
+    const staged = await lstat(temporary, { bigint: true })
+    assertPrivate(staged)
+    if (!sameEntry(entry, staged) || entry.size !== staged.size) throw unavailable()
     if (!await parents(file)) throw unavailable()
     const current = await privateEntry(file)
-    const staged = await lstat(temporary)
-    assertPrivate(staged)
-    if (!sameEntry(entry, staged) || (prior ? !current || !sameEntry(prior, current) : current !== undefined)) throw unavailable()
+    if (prior ? !current || !sameFileVersion(prior, current) : current !== undefined) throw unavailable()
+    // Last synchronous pre-submit fence before atomic rename; no await may occur between this check and rename().
+    if (options?.beforePromote && !options.beforePromote()) throw unavailable()
     await rename(temporary, file)
     created = false
     await syncParent(file)

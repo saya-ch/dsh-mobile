@@ -263,7 +263,12 @@ function apnsSettings(snapshot: MobilePushSnapshot, { controller, locale, switch
   if (state === 'ready' || state === 'disabled') buttons.push(action(copy.enable, () => void controller.enableFromGesture()))
   if (state === 'repair') buttons.push(action(native.repair, () => void controller.enableFromGesture()))
   if (state === 'failed' || error === 'push.apns.refreshFailed' || error === 'push.error.timeout'
-    || (state === 'enabled' && error === 'push.apns.tokenUnavailable')) buttons.push(action(copy.retryRead, () => controller.refresh()))
+    || (state === 'enabled' && error === 'push.apns.tokenUnavailable')) {
+    buttons.push(action(copy.retryRead, () => {
+      if (controller.refreshFromGesture) controller.refreshFromGesture()
+      else controller.refresh()
+    }))
+  }
   if (snapshot.canDisable && state !== 'pending') buttons.push(action(copy.disable, () => void controller.disable()))
   return createElement('div', { className: 'dsh-mobile-settings_row', style: { flexDirection: 'column', alignItems: 'stretch', gap: 12 }, lang },
     createElement('div', { className: 'dsh-mobile-settings_rowText', style: { paddingRight: 0 } },

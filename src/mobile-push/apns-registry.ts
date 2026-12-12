@@ -145,6 +145,45 @@ function advanceFloor(state: ApnsSnapshot, removed: readonly PushApnsRegistratio
   return nextGeneration(mostRecent)
 }
 
+function samePreferences(a: PushPreferences, b: PushPreferences): boolean {
+  return a.question === b.question && a.plan === b.plan && a.approval === b.approval
+    && a.response === b.response && a.goal === b.goal && a.failure === b.failure
+}
+
+/**
+ * In-process monotonic reload guard across store latches and force Refresh.
+ * Fails closed when on-disk state is missing or rolled back below known floor, owner,
+ * or row generations, or mutates consent at an equal generation. Does not claim
+ * cold-restart rollback defense without an independent trusted watermark on disk.
+ */
+function isMonotonicReload(previous: ApnsSnapshot, loaded: ApnsSnapshot): boolean {
+  if ((loaded.ownerGenerationFloor ?? 0) < (previous.ownerGenerationFloor ?? 0)) return false
+  for (const row of previous.ownerGenerations) {
+    if (ownerGeneration(loaded, row) < ownerGeneration(previous, row)) return false
+  }
+  const loadedRows = new Map(loaded.registrations.map(row => [recipientId(row), row]))
+  for (const row of previous.registrations) {
+    const priorOwnerGen = ownerGeneration(previous, row)
+    const loadedOwnerGen = ownerGeneration(loaded, row)
+    if (loadedOwnerGen < priorOwnerGen) return false
+    const next = loadedRows.get(recipientId(row))
+    if (next === undefined) {
+      if (loadedOwnerGen <= row.generation) return false
+      continue
+    }
+    if (next.generation < row.generation) return false
+    if (next.generation === row.generation) {
+      if (next.enabled !== row.enabled || next.health !== row.health || next.error !== row.error
+        || next.bundleId !== row.bundleId || next.environment !== row.environment || next.locale !== row.locale
+        || !samePreferences(next.preferences, row.preferences)) return false
+      // Token refresh at an equal generation is valid only for an already enabled, ready row.
+      if ((!row.enabled || row.health !== 'ready')
+        && (next.deviceToken !== row.deviceToken || next.tokenDigest !== row.tokenDigest)) return false
+    }
+  }
+  return true
+}
+
 /** Drops expired or obsolete delivery rows, without modifying consent. */
 function currentLedger(state: ApnsSnapshot): ApnsSnapshot {
   const clean = boundedSnapshot(state, Date.now())
@@ -204,9 +243,20 @@ export class ApnsRegistry {
   private state = empty()
   private usable = false
   private closed = false
+  private epoch = 0
   private queue: Promise<unknown> = Promise.resolve()
 
   constructor(private readonly file: string) {}
+
+  get isUsable(): boolean {
+    return !this.closed && this.usable
+  }
+
+  /** Synchronously fail-closes reads, queued writes, and in-flight commits without erasing known-owner logout state. */
+  latchUnavailable(): void {
+    this.epoch += 1
+    this.usable = false
+  }
 
   private serialize<T>(operation: () => Promise<T>): Promise<T> {
     if (this.closed) return Promise.reject(unavailable())
@@ -220,18 +270,28 @@ export class ApnsRegistry {
     return this.state
   }
 
-  private async commit(candidate: ApnsSnapshot): Promise<void> {
+  private async commit(candidate: ApnsSnapshot, expectedEpoch = this.epoch): Promise<void> {
     const state = parseSnapshot(candidate)
     validateCaps(state)
     const bytes = `${JSON.stringify(state)}\n`
     if (Buffer.byteLength(bytes) > MAX_STATE_BYTES) throw unavailable()
-    try { await writeApnsPrivateFile(this.file, bytes, MAX_STATE_BYTES) }
+    const canPromote = () => !this.closed && this.epoch === expectedEpoch
+    if (!canPromote()) {
+      this.usable = false
+      throw unavailable()
+    }
+    try { await writeApnsPrivateFile(this.file, bytes, MAX_STATE_BYTES, { beforePromote: canPromote }) }
     catch {
       // A post-rename fsync failure is ambiguous. Do not publish either version until a reopen validates disk.
+      this.epoch += 1
       this.usable = false
       throw unavailable()
     }
     this.state = JSON.parse(bytes) as ApnsSnapshot
+    if (!canPromote()) {
+      this.usable = false
+      throw unavailable()
+    }
   }
 
   initialize({ forceReload = false }: { forceReload?: boolean } = {}): Promise<void> {
@@ -239,17 +299,50 @@ export class ApnsRegistry {
       if (this.usable && !forceReload) return
       // Synchronous readers must not see the old consent during or after a failed reload.
       this.usable = false
+      const expectedEpoch = this.epoch
       try {
         const bytes = await readApnsPrivateFile(this.file, MAX_STATE_BYTES)
+        if (this.closed || this.epoch !== expectedEpoch) throw unavailable()
         const loaded = bytes === undefined ? empty() : parseSnapshot(JSON.parse(bytes))
         validateCaps(loaded)
+        if (!isMonotonicReload(this.state, loaded)) throw unavailable()
         const current = currentLedger(loaded)
         if (current.pending.length !== loaded.pending.length || current.receipts.length !== loaded.receipts.length
-          || current.references.length !== loaded.references.length) await this.commit(current)
+          || current.references.length !== loaded.references.length) await this.commit(current, expectedEpoch)
         else this.state = loaded
+        if (this.closed || this.epoch !== expectedEpoch) throw unavailable()
         this.usable = true
-      } catch { throw unavailable() }
+      } catch {
+        this.usable = false
+        throw unavailable()
+      }
     })
+  }
+
+  /** Reloads strictly from disk, clears registrations with a monotonic floor, and stays latched until paired writes succeed. */
+  clearFromDisk(): Promise<number> {
+    return this.serialize(async () => {
+      this.usable = false
+      const expectedEpoch = this.epoch
+      let loaded: ApnsSnapshot
+      try {
+        const bytes = await readApnsPrivateFile(this.file, MAX_STATE_BYTES)
+        if (this.closed || this.epoch !== expectedEpoch) throw unavailable()
+        loaded = bytes === undefined ? empty() : parseSnapshot(JSON.parse(bytes))
+        validateCaps(loaded)
+      } catch { throw unavailable() }
+      const floor = Math.max(
+        advanceFloor(loaded, loaded.registrations),
+        advanceFloor(this.state, this.state.registrations),
+      )
+      await this.commit({ ...empty(), ownerGenerationFloor: floor }, expectedEpoch)
+      return expectedEpoch
+    })
+  }
+
+  finishRecovery(expectedEpoch: number): void {
+    if (this.closed || this.epoch !== expectedEpoch) throw unavailable()
+    this.usable = true
   }
 
   async close(): Promise<void> {

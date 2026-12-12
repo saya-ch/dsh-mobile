@@ -198,6 +198,7 @@ async function makeTwoChannelFixture(options: {
 describe('PushGatewayCoordinator two-channel coordination', () => {
   it('coordinator_fans_out_without_web_reset_touching_apns', async () => {
     const fx = await makeTwoChannelFixture()
+    expect(fx.coordinator.hasApns).toBe(true)
     const ownerA: PushOwner = { scopeId: 'scope-a', deviceId: 'device-a', origin: 'https://mobile.example.test' }
     let authorized = new Map<string, number>([['device-a', Date.now() + 60_000]])
     const binding: PushGatewayOriginBinding = {
@@ -549,6 +550,7 @@ describe('PushGatewayCoordinator two-channel coordination', () => {
 
     // 3-arg Web Push-only coordinator keeps working cleanly.
     const webOnly = new PushGatewayCoordinator(fx.host, fx.webRegistry, fx.webDelivery)
+    expect(webOnly.hasApns).toBe(false)
     cleanups.push(async () => webOnly.close())
     webOnly.attachOrigin({
       scopeId: 'scope-web-only',

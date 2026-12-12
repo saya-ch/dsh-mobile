@@ -6,13 +6,23 @@ nonisolated struct GatewayNotificationTap: Sendable {
     let actionIdentifier: String
     let requestIdentifier: String
     let navigate: String?
+    let recipient: String?
+
+    nonisolated init(actionIdentifier: String, requestIdentifier: String, navigate: String?, recipient: String? = nil) {
+        self.actionIdentifier = actionIdentifier
+        self.requestIdentifier = requestIdentifier
+        self.navigate = navigate
+        self.recipient = recipient
+    }
 }
 
 extension GatewayNotificationTap {
     nonisolated init(_ response: UNNotificationResponse) {
         let request = response.notification.request
+        let userInfo = request.content.userInfo
         self.init(actionIdentifier: response.actionIdentifier, requestIdentifier: request.identifier,
-                  navigate: request.content.userInfo["navigate"] as? String)
+                  navigate: userInfo["navigate"] as? String,
+                  recipient: userInfo["recipient"] as? String)
     }
 }
 
@@ -20,9 +30,15 @@ extension GatewayNotificationTap {
 final class GatewayNotificationRouter: NSObject, UNUserNotificationCenterDelegate {
     static let shared = GatewayNotificationRouter()
 
+    struct PendingNotification: Equatable {
+        let navigate: String
+        let recipient: UUID
+    }
+
     private struct Delivery: Equatable {
         let identifier: String
         let navigate: String
+        let recipient: UUID
     }
 
     private struct Observation {
@@ -33,28 +49,33 @@ final class GatewayNotificationRouter: NSObject, UNUserNotificationCenterDelegat
 
     private static let recentLimit = 64
     private var recent: [Delivery] = []
-    private var pendingNavigate: String?
+    private var pending: PendingNotification?
     private var observation: Observation?
 
-    var hasPendingNavigate: Bool { pendingNavigate != nil }
+    var hasPendingNavigate: Bool { pending != nil }
+    var pendingRecipient: UUID? { pending?.recipient }
 
     func receive(_ tap: GatewayNotificationTap) {
-        guard tap.actionIdentifier == UNNotificationDefaultActionIdentifier, let navigate = tap.navigate else { return }
-        receive(requestIdentifier: tap.requestIdentifier, navigate: navigate)
+        guard tap.actionIdentifier == UNNotificationDefaultActionIdentifier,
+              let navigate = tap.navigate,
+              let recipient = tap.recipient else { return }
+        receive(requestIdentifier: tap.requestIdentifier, navigate: navigate, recipient: recipient)
     }
 
     func receive(requestIdentifier: String, userInfo: [AnyHashable: Any]) {
-        guard let navigate = userInfo["navigate"] as? String else { return }
-        receive(requestIdentifier: requestIdentifier, navigate: navigate)
+        guard let navigate = userInfo["navigate"] as? String,
+              let recipient = userInfo["recipient"] as? String else { return }
+        receive(requestIdentifier: requestIdentifier, navigate: navigate, recipient: recipient)
     }
 
-    private func receive(requestIdentifier: String, navigate: String) {
-        guard Self.isValidNavigate(navigate) else { return }
-        let delivery = Delivery(identifier: requestIdentifier, navigate: navigate)
+    private func receive(requestIdentifier: String, navigate: String, recipient: String) {
+        guard Self.isValidNavigate(navigate),
+              let recipientID = GatewayEnrollmentStore.parsePushRecipient(recipient) else { return }
+        let delivery = Delivery(identifier: requestIdentifier, navigate: navigate, recipient: recipientID)
         guard !recent.contains(delivery) else { return }
         if recent.count == Self.recentLimit { recent.removeFirst() }
         recent.append(delivery)
-        pendingNavigate = navigate
+        pending = PendingNotification(navigate: navigate, recipient: recipientID)
         observation?.onPending()
     }
 
@@ -71,12 +92,18 @@ final class GatewayNotificationRouter: NSObject, UNUserNotificationCenterDelegat
         }
     }
 
-    func takePendingNavigate() -> String? {
-        defer { pendingNavigate = nil }
-        return pendingNavigate
+    func takePendingNotification() -> PendingNotification? {
+        defer { pending = nil }
+        return pending
     }
 
-    func discardPendingNavigate() { pendingNavigate = nil }
+    func takePendingNavigate(matching recipient: UUID) -> String? {
+        guard let current = pending else { return nil }
+        pending = nil
+        return current.recipient == recipient ? current.navigate : nil
+    }
+
+    func discardPendingNavigate() { pending = nil }
 
     func observePendingNavigate(_ onPending: @escaping @MainActor () -> Void) -> () -> Void {
         observePendingNavigate(owner: nil, onPending)
@@ -95,6 +122,9 @@ final class GatewayNotificationRouter: NSObject, UNUserNotificationCenterDelegat
         observation?.owner == ObjectIdentifier(owner)
     }
 
+    // Foreground presentation remains unchanged without adding global enrollment state.
+    // OS-level delivery from an unrevoked old gateway is separate from tap routing and
+    // continues until push is disabled or the pairing is revoked on that old gateway.
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         [.banner, .list]
