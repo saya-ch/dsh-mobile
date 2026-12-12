@@ -809,30 +809,28 @@ export class ApnsOwnerManager {
       this.configStore = new ApnsConfigStore(join(pushDirectory, 'apns-config.json'))
       this.registry = new ApnsRegistry(join(pushDirectory, 'apns-registrations.json'))
     }
-    const configStore = this.configStore
-    const registry = this.registry
+    this.configUsable = false
+    this.registryUsable = false
+    const [config, registry] = await Promise.allSettled([
+      this.configStore.load(),
+      // A config fault can latch the owner without invalidating the registry's own cache.
+      this.registry.initialize({ forceReload: reload }),
+    ])
+    if (this.closed) return
 
-    let loadedConfig: ApnsConfig | undefined
-    try {
-      loadedConfig = await configStore.load()
-      this.configUsable = true
-    } catch (error) {
-      this.configUsable = false
+    this.configUsable = config.status === 'fulfilled'
+    this.registryUsable = registry.status === 'fulfilled'
+    if (config.status === 'rejected') {
       this.logger?.warn('APNs config unavailable; Web Push and Mobile access remain active (%s)',
-        error instanceof ApnsAdminError ? error.code : 'initialization-failed')
+        config.reason instanceof ApnsAdminError ? config.reason.code : 'initialization-failed')
     }
-
-    try {
-      await registry.initialize()
-      this.registryUsable = true
-    } catch (error) {
-      this.registryUsable = false
+    if (registry.status === 'rejected') {
       this.logger?.warn('APNs registry unavailable; Web Push and Mobile access remain active (%s)',
-        error instanceof ApnsAdminError ? error.code : 'initialization-failed')
+        registry.reason instanceof ApnsAdminError ? registry.reason.code : 'initialization-failed')
     }
 
-    if (this.configUsable && this.registryUsable && loadedConfig !== undefined) {
-      this.activeConfig = loadedConfig
+    if (config.status === 'fulfilled' && this.registryUsable && config.value !== undefined) {
+      this.activeConfig = config.value
       this.epoch += 1
       if (reload) this.delivery?.configurationChanged()
     } else {

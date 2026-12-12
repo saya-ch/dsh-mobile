@@ -1,11 +1,11 @@
 import { createHash, generateKeyPairSync } from 'node:crypto'
-import { chmod, link, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { chmod, link, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { dirname, join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApnsConfigStore, apnsConfigFingerprint, describeApnsConfig, prepareApnsConfig } from '../src/mobile-push/apns-config.js'
 import { ApnsAdminError, type ApnsAdminUpdate } from '../src/mobile-push/apns-contracts.js'
-import { readApnsPrivateFile, writeApnsPrivateFile } from '../src/mobile-push/apns-private-io.js'
+import { apnsPrivateFilePresence, readApnsPrivateFile, writeApnsPrivateFile } from '../src/mobile-push/apns-private-io.js'
 import { boundedSnapshot, createCustomPushSource, guardDeliveryIntent, sourceId } from '../src/mobile-push/delivery-core.js'
 
 const input = { teamId: 'TEAMABC123', keyId: 'KEYABCD123', bundleId: 'io.example.app', environment: 'auto' } as const
@@ -119,26 +119,109 @@ describe('private APNs configuration', () => {
     expect(await readFile(file)).toEqual(original)
   })
 
-  it.skipIf(process.platform === 'win32')('accepts operator-owned group-writable ancestors but keeps the private directory owner-only', async () => {
+  it.skipIf(process.platform === 'win32').each(['read', 'write', 'delete'] as const)('rejects private %s under a nonsticky group-writable ancestor', async operation => {
     const config = prepareApnsConfig({ ...input, p8PrivateKey: p8 })
-    // Linux user-private groups (umask 0002) create 0775 ancestors above the state directory.
-    const home = join(root, 'home')
-    const nested = join(home, 'profiles', 'web', 'mobile-access')
-    await mkdir(nested, { recursive: true })
-    for (const directory of [home, join(home, 'profiles'), join(home, 'profiles', 'web'), nested]) await chmod(directory, 0o775)
-    const privateDirectory = join(nested, 'mobile-push')
-    await mkdir(privateDirectory, { mode: 0o700 })
-    const nestedStore = new ApnsConfigStore(join(privateDirectory, 'apns-config.json'))
-    await nestedStore.save(config)
-    expect(await nestedStore.load()).toEqual(config)
+    await store.save(config)
+    const prior = await readFile(file)
+    await chmod(root, 0o775)
+    const perform = {
+      read: () => store.load().then(() => undefined),
+      write: () => store.save({ ...config, environment: 'sandbox' }),
+      delete: () => store.delete(),
+    }[operation]
+    await expect(perform()).rejects.toThrow('apns_admin_unavailable')
+    expect(await readFile(file)).toEqual(prior)
+  })
 
-    await chmod(privateDirectory, 0o755)
-    await expect(nestedStore.load()).rejects.toThrow('apns_admin_unavailable')
-    await chmod(privateDirectory, 0o700)
-    await chmod(nested, 0o777)
-    await expect(nestedStore.load()).rejects.toThrow('apns_admin_unavailable')
-    await chmod(nested, 0o775)
-    expect(await nestedStore.load()).toEqual(config)
+  it.skipIf(process.platform === 'win32')('allows sticky shared ancestors, not a shared direct private parent', async () => {
+    const config = prepareApnsConfig({ ...input, p8PrivateKey: p8 })
+    await chmod(root, 0o1777)
+    await store.save(config)
+    expect(await store.load()).toEqual(config)
+    await chmod(dirname(file), 0o1755)
+    await expect(store.load()).rejects.toThrow('apns_admin_unavailable')
+  })
+
+  it.skipIf(process.platform === 'win32')('does not treat any existing leaf in a shared directory as absent consent', async () => {
+    await mkdir(dirname(file))
+    await chmod(dirname(file), 0o775)
+    await expect(apnsPrivateFilePresence(file)).resolves.toBe('absent')
+
+    const opaque = join(dirname(file), 'opaque')
+    await writeFile(opaque, 'not valid JSON', { mode: 0o000 })
+    await expect(apnsPrivateFilePresence(opaque)).resolves.toBe('present')
+    await link(opaque, file)
+    await expect(apnsPrivateFilePresence(file)).resolves.toBe('present')
+    await rm(file)
+    await symlink(join(dirname(file), 'missing-target'), file)
+    await expect(apnsPrivateFilePresence(file)).resolves.toBe('present')
+    await expect(apnsPrivateFilePresence(join(file, 'nested'))).resolves.toBe('unavailable')
+    await expect(apnsPrivateFilePresence(join(opaque, 'nested'))).resolves.toBe('unavailable')
+    const folder = join(dirname(file), 'not-a-file')
+    await mkdir(folder)
+    await expect(apnsPrivateFilePresence(folder)).resolves.toBe('present')
+  })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('does not turn a permission failure into absent consent', async () => {
+    const directory = dirname(file)
+    await mkdir(directory)
+    await chmod(directory, 0o000)
+    try {
+      await expect(lstat(file)).rejects.toMatchObject({ code: 'EACCES' })
+      await expect(apnsPrivateFilePresence(file)).resolves.toBe('unavailable')
+    } finally { await chmod(directory, 0o700) }
+  })
+
+  it.skipIf(process.platform === 'win32')('does not infer absent consent when a checked parent disappears during lookup', async () => {
+    const directory = dirname(file)
+    const movedDirectory = join(root, 'moved')
+    await mkdir(directory, { mode: 0o700 })
+    await writeFile(file, 'existing registry bytes', { mode: 0o600 })
+    // Move the real directory immediately after lstat observes it, without racing a timer.
+    let moved = false
+    vi.resetModules()
+    vi.doMock('node:fs/promises', async importOriginal => {
+      const fs = await importOriginal<typeof import('node:fs/promises')>()
+      return { ...fs, lstat: async (path: string) => {
+        const entry = await fs.lstat(path)
+        if (path === directory && !moved) {
+          await rename(directory, movedDirectory)
+          moved = true
+        }
+        return entry
+      } }
+    })
+    try {
+      const io = await import('../src/mobile-push/apns-private-io.js')
+      const presence = await io.apnsPrivateFilePresence(file)
+      expect(await readFile(join(movedDirectory, 'apns-config.json'), 'utf8')).toBe('existing registry bytes')
+      expect(presence).toBe('unavailable')
+    } finally {
+      vi.doUnmock('node:fs/promises')
+      vi.resetModules()
+    }
+  })
+
+  it.skipIf(process.platform === 'win32')('does not reject Windows ancestors for synthetic writable mode bits', async () => {
+    // Simulate only Windows platform selection and normal libuv directory mode bits with
+    // a real missing leaf. This does not simulate or test a Windows ACL.
+    const directory = dirname(file)
+    await mkdir(directory)
+    await chmod(directory, 0o777)
+    expect((await lstat(directory)).mode & 0o1777).toBe(0o777)
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    vi.resetModules()
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    let windowsIo: typeof import('../src/mobile-push/apns-private-io.js')
+    try { windowsIo = await import('../src/mobile-push/apns-private-io.js') } finally {
+      Object.defineProperty(process, 'platform', platform)
+      vi.resetModules()
+    }
+    await expect(windowsIo.readApnsPrivateFile(file, 1024)).resolves.toBeUndefined()
+    await expect(windowsIo.apnsPrivateFilePresence(file)).resolves.toBe('absent')
+    const linkedDirectory = join(root, 'windows-linked-parent')
+    await symlink(directory, linkedDirectory)
+    await expect(windowsIo.readApnsPrivateFile(join(linkedDirectory, 'missing.json'), 1024)).rejects.toThrow('apns_admin_unavailable')
   })
 })
 

@@ -234,9 +234,11 @@ export class ApnsRegistry {
     this.state = JSON.parse(bytes) as ApnsSnapshot
   }
 
-  initialize(): Promise<void> {
+  initialize({ forceReload = false }: { forceReload?: boolean } = {}): Promise<void> {
     return this.serialize(async () => {
-      if (this.usable) return
+      if (this.usable && !forceReload) return
+      // Synchronous readers must not see the old consent during or after a failed reload.
+      this.usable = false
       try {
         const bytes = await readApnsPrivateFile(this.file, MAX_STATE_BYTES)
         const loaded = bytes === undefined ? empty() : parseSnapshot(JSON.parse(bytes))
@@ -325,16 +327,18 @@ export class ApnsRegistry {
   /**
    * Explicit logout withdraws this owner's consent. An owner that never enrolled has nothing to
    * withdraw, so no private file is created for it; unreadable state is only excused when no
-   * consent file can exist at all.
+   * row was last known for this owner and no consent file can exist at all.
    */
   logout(owner: PushOwner): Promise<void> {
     return this.serialize(async () => {
+      const matches = (row: PushOwner) => ownerId(row) === ownerId(owner)
+      const hasKnownRegistration = this.state.registrations.some(matches)
       if (!this.usable) {
-        if (await apnsPrivateFilePresence(this.file) !== 'absent') throw unavailable()
+        if (hasKnownRegistration || await apnsPrivateFilePresence(this.file) !== 'absent') throw unavailable()
         return
       }
-      if (!this.state.registrations.some(row => ownerId(row) === ownerId(owner))) return
-      await this.withdraw(this.committed(), owner, row => ownerId(row) === ownerId(owner))
+      if (!hasKnownRegistration) return
+      await this.withdraw(this.committed(), owner, matches)
     })
   }
 

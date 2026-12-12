@@ -141,7 +141,9 @@ export function createMobileApnsController(api: MobileApnsBrowserApi, bridge: Ap
         if (!mayRefresh(owner) || remaining <= 0) return
         timer = setTimeout(() => {
           timer = undefined
-          if (mayRefresh(owner) && Date.now() <= pollUntil) startRead(owner, true)
+          if (!mayRefresh(owner)) return
+          if (Date.now() > pollUntil) { show('push.apns.tokenUnavailable'); return }
+          startRead(owner, true)
         }, Math.min(POLL_INTERVAL_MS, remaining))
         return
       }

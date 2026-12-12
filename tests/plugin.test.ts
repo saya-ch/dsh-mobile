@@ -3396,24 +3396,29 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     expect(closeOrder.indexOf('apns-registry')).toBeGreaterThan(closeOrder.indexOf('apns-delivery'))
   })
 
-  it.skipIf(process.platform === 'win32')('keeps logout and local APNs status working on operator-owned group-writable state ancestors when APNs was never configured', async () => {
+  it.skipIf(process.platform === 'win32').each([
+    { mode: 0o775, fixture: 'missing parent' },
+    { mode: 0o775, fixture: 'missing leaf' },
+    { mode: 0o775, fixture: 'corrupt leaf' },
+    { mode: 0o777, fixture: 'missing leaf' },
+  ] as const)('checks APNs consent before no-Host logout under a shared state path ($mode, $fixture)', async ({ mode, fixture }) => {
     const ownerPeer = { principal: { kind: 'owner' }, signal: new AbortController().signal }
     const desktopMarker = { [DESKTOP_ADMIN_HEADER]: DESKTOP_ADMIN_MARKER }
     const dir = await mkdtemp(join(tmpdir(), 'dsh-mobile-apns-upg-'))
     temporaryDirectories.push(dir)
-    // Linux user-private groups (umask 0002) create 0775 state ancestors. They must not disable
-    // APNs administration or turn every Mobile Access logout into a 503.
-    await chmod(dir, 0o775)
+    // Neither shared mode allows private APNs I/O. Only the group-writable state
+    // ancestor can support logout via a metadata check when the registry is absent.
+    await chmod(dir, mode)
+    const apnsDirectory = join(dir, 'mobile-push')
+    const apnsRegistry = join(apnsDirectory, 'apns-registrations.json')
+    if (fixture !== 'missing parent') await mkdir(apnsDirectory, { mode: 0o700 })
+    if (fixture === 'corrupt leaf') await writeFile(apnsRegistry, '{not json', { mode: 0o600 })
     const mounted = await mount(true, 3080, {
       stateFile: join(dir, 'devices.json'),
       controlFile: join(dir, 'control.json'),
       customCssFile: join(dir, 'mobile.css'),
       customScriptFile: join(dir, 'mobile.js'),
     }, 'admitted-peer', [], false)
-    const apnsStatus = await invoke(mounted.route, 'GET', '/api/mobile-access/push/apns', '', '127.0.0.1', {}, '127.0.0.1', ownerPeer)
-    expect(apnsStatus.status).toBe(200)
-    expect(JSON.parse(apnsStatus.body)).toEqual({ configured: false, hasPrivateKey: false })
-
     const control = await invoke(mounted.route, 'GET', '/api/mobile-access/lan/control', '', '127.0.0.1', {}, '127.0.0.1', ownerPeer)
     const origin = responseString(JSON.parse(control.body) as Record<string, unknown>, 'origin')
     const port = Number(new URL(origin).port)
@@ -3422,14 +3427,28 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
       method: 'POST', body: { token: responseString(JSON.parse(opened.body) as Record<string, unknown>, 'token') },
     })
     expect(paired.status).toBe(201)
-    const cookie = paired.headers['set-cookie']?.map(value => value.split(';', 1)[0] ?? '').join('; ') ?? ''
+    const cookie = paired.headers['set-cookie']?.map(value => value.split(';', 1)[0]).find(value => value?.startsWith(`${SESSION_COOKIE}=`))
+    if (cookie === undefined) throw new Error('Owned pairing did not issue a short session cookie')
+    const probe = () => mobileGatewayRequest(port, origin, '/mobile-access/push/config?installationId=11111111-1111-4111-8111-111111111111', { cookie })
+    expect((await probe()).status).toBe(200)
     const logout = await mobileGatewayRequest(port, origin, '/mobile-access/auth/logout', {
       method: 'POST', body: {}, cookie, csrf: responseString(paired.body, 'csrfToken'),
     })
-    expect(logout.status).toBe(200)
-    expect(logout.body).toEqual({ loggedOut: true })
-    const ended = await mobileGatewayRequest(port, origin, '/mobile-access/push/config?installationId=11111111-1111-4111-8111-111111111111', { cookie })
-    expect(ended.status).toBe(401)
+    if (fixture === 'corrupt leaf' || mode === 0o777) {
+      expect(logout.status).toBe(503)
+      expect(logout.body).toEqual({ error: 'push_unavailable' })
+      expect(logout.headers['set-cookie']).toBeUndefined()
+      expect((await probe()).status).toBe(200)
+      if (fixture === 'corrupt leaf') expect(await readFile(apnsRegistry, 'utf8')).toBe('{not json')
+    } else {
+      expect(logout.status).toBe(200)
+      expect(logout.body).toEqual({ loggedOut: true })
+      expect((await probe()).status).toBe(401)
+      await expect(lstat(apnsRegistry)).rejects.toMatchObject({ code: 'ENOENT' })
+    }
+    const apnsStatus = await invoke(mounted.route, 'GET', '/api/mobile-access/push/apns', '', '127.0.0.1', {}, '127.0.0.1', ownerPeer)
+    expect(apnsStatus.status).toBe(503)
+    expect(JSON.parse(apnsStatus.body)).toEqual({ error: 'apns_admin_unavailable' })
     await mounted.context.fiber.dispose()
   })
 
@@ -3500,8 +3519,6 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     })
     expect(paired1.status).toBe(201)
     const device1 = responseString(paired1.body, 'deviceId')
-    const cookie1 = paired1.headers['set-cookie']?.map(value => value.split(';', 1)[0] ?? '').join('; ') ?? ''
-    const csrf1 = responseString(paired1.body, 'csrfToken')
     const scope1 = join(dir1, 'devices.json')
     const canonicalDir1 = await realpath(dir1)
     const apnsStateFile1 = join(canonicalDir1, 'mobile-push', 'apns-registrations.json')
@@ -3542,13 +3559,13 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     const deviceCookie1 = paired1.headers['set-cookie']?.map(v => v.split(';', 1)[0] ?? '').find(v => v.startsWith('dsh_ma_device=')) ?? ''
     const renewed1 = await mobileGatewayRequest(port1, origin1, '/mobile-access/auth/renew', { method: 'POST', body: {}, cookie: deviceCookie1 })
     expect(renewed1.status).toBe(200)
-    const freshCookie1 = [deviceCookie1, ...(renewed1.headers['set-cookie']?.map(v => v.split(';', 1)[0] ?? '') ?? [])].join('; ')
+    const freshCookie1 = renewed1.headers['set-cookie']?.map(value => value.split(';', 1)[0]).find(value => value?.startsWith(`${SESSION_COOKIE}=`))
+    if (freshCookie1 === undefined) throw new Error('Owned renewal did not issue a short session cookie')
     const freshCsrf1 = responseString(renewed1.body, 'csrfToken')
-    void cookie1
-    void csrf1
 
     // Case 1A: Physical write refusal (hardlink) on apns-registrations.json -> no-Host logout FAILS CLOSED (503 push_unavailable)!
     const hardLink = join(canonicalDir1, 'mobile-push', 'apns-logout-lock.json')
+    const beforeBlockedLogout = await readFile(apnsStateFile1)
     await link(apnsStateFile1, hardLink)
     try {
       const blockedLogout = await mobileGatewayRequest(port1, origin1, '/mobile-access/auth/logout', {
@@ -3556,9 +3573,11 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
       })
       expect(blockedLogout.status).toBe(503)
       expect(blockedLogout.body).toEqual({ error: 'push_unavailable' })
+      expect(blockedLogout.headers['set-cookie']).toBeUndefined()
       // Session stayed active (fail closed).
       const stillValid = await mobileGatewayRequest(port1, origin1, '/mobile-access/push/config?installationId=11111111-1111-4111-8111-111111111111', { cookie: freshCookie1 })
       expect(stillValid.status).toBe(200)
+      expect(await readFile(apnsStateFile1)).toEqual(beforeBlockedLogout)
     } finally {
       await unlink(hardLink).catch(() => undefined)
     }
@@ -3575,13 +3594,17 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     }, 'admitted-peer', [], false)
     expect(initSpy).toHaveBeenCalledTimes(1)
     const renewed1c = await mobileGatewayRequest(port1, origin1, '/mobile-access/auth/renew', { method: 'POST', body: {}, cookie: deviceCookie1 })
-    const freshCookie1c = [deviceCookie1, ...(renewed1c.headers['set-cookie']?.map(v => v.split(';', 1)[0] ?? '') ?? [])].join('; ')
+    expect(renewed1c.status).toBe(200)
+    const freshCookie1c = renewed1c.headers['set-cookie']?.map(value => value.split(';', 1)[0]).find(value => value?.startsWith(`${SESSION_COOKIE}=`))
+    if (freshCookie1c === undefined) throw new Error('Owned renewal did not issue a short session cookie')
     const freshCsrf1c = responseString(renewed1c.body, 'csrfToken')
     const okLogout = await mobileGatewayRequest(port1, origin1, '/mobile-access/auth/logout', {
       method: 'POST', body: {}, cookie: freshCookie1c, csrf: freshCsrf1c,
     })
     expect(okLogout.status).toBe(200)
     expect(okLogout.body).toEqual({ loggedOut: true })
+    const ended = await mobileGatewayRequest(port1, origin1, '/mobile-access/push/config?installationId=11111111-1111-4111-8111-111111111111', { cookie: freshCookie1c })
+    expect(ended.status).toBe(401)
     // Single writer only — no second ApnsRegistry was constructed or initialized during logout!
     expect(initSpy).toHaveBeenCalledTimes(1)
     const persistedAfterLogout = JSON.parse(await readFile(apnsStateFile1, 'utf8')) as { registrations: Array<{ enabled: boolean }> }

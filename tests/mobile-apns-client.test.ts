@@ -137,6 +137,47 @@ describe('native APNs consent', () => {
     } finally { controller.stop() }
   })
 
+  it.each([
+    ['on time', 0, true, 16, 'push.apns.tokenUnavailable'],
+    ['one millisecond late', 1, true, 15, 'push.apns.tokenUnavailable'],
+    ['one millisecond late while hidden', 1, false, 15, undefined],
+  ] as const)('finishes the silent token poll when its terminal timer runs %s', async (_when, lag, visible, reads, error) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    const { controller, api, bridge, setVisible } = fixture()
+    bridge.status.mockResolvedValue({ ...status, token: null })
+    const startedAt = Date.now()
+    controller.start()
+    try {
+      await vi.advanceTimersByTimeAsync(13_000)
+      // Advance alone dispatches timers on schedule. Delay only the next scheduled
+      // callback (nominally due at 15,000 ms) to model a stalled event loop.
+      const schedule = globalThis.setTimeout
+      const scheduler = vi.spyOn(globalThis, 'setTimeout').mockImplementationOnce(
+        (callback, delay, ...args) => schedule(callback, (delay ?? 0) + lag, ...args),
+      )
+      try { await vi.advanceTimersByTimeAsync(14_999 - 13_000) } finally { scheduler.mockRestore() }
+      expect(bridge.status).toHaveBeenCalledTimes(15)
+      expect(controller.getSnapshot().error).toBeUndefined()
+
+      setVisible(visible)
+      await vi.advanceTimersByTimeAsync(1 + lag)
+      expect(Date.now() - startedAt).toBe(15_000 + lag)
+      expect(bridge.status).toHaveBeenCalledTimes(reads)
+      expect(controller.getSnapshot()).toMatchObject({ channel: 'apns', state: 'enabled', canDisable: true, preferences })
+      expect(controller.getSnapshot().error).toBe(error)
+      expect(vi.getTimerCount()).toBe(0)
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(bridge.status).toHaveBeenCalledTimes(reads)
+      expect(bridge.requestPermissionAndToken).not.toHaveBeenCalled()
+      expect(api.getConfig).toHaveBeenCalledExactlyOnceWith(id)
+      expect(api.enroll).not.toHaveBeenCalled()
+      expect(api.refreshToken).not.toHaveBeenCalled()
+      expect(api.updatePreferences).not.toHaveBeenCalled()
+      expect(api.disable).not.toHaveBeenCalled()
+      expect(api.sendTest).not.toHaveBeenCalled()
+    } finally { controller.stop() }
+  })
+
   it('cancels the 15-second polling window on hide or stop without overlapping a held status', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
     const { controller, api, bridge, setVisible } = fixture()

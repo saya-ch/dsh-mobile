@@ -125,6 +125,7 @@ const painted = async (): Promise<number> => {
   return performance.now()
 }
 let stopApns: (() => void) | undefined
+let supplyApnsToken: (() => void) | undefined
 const fixture = {
   basePreferences: { question: true, plan: true, approval: false, response: true, goal: false, failure: true },
   render(options: { locale: 'en' | 'zh' | 'it'; state: string; preferences: FixturePreferences | null }): Promise<number> {
@@ -132,7 +133,7 @@ const fixture = {
     rootElement.render(createElement(MobilePushSettings, { controller, locale: options.locale, switchComponent: publicSwitchStandIn }))
     return painted()
   },
-  renderApns(mode: 'ready' | 'denied' | 'unconfigured' | 'repair' | 'token-failure' | 'unsupported' | 'read-failure'): Promise<number> {
+  renderApns(mode: 'ready' | 'denied' | 'unconfigured' | 'repair' | 'token-failure' | 'unsupported' | 'read-failure' | 'token-poll'): Promise<number> {
     stopApns?.()
     events.length = 0
     const token = 'ab'.repeat(32)
@@ -141,9 +142,11 @@ const fixture = {
     // SHA-256 of the 64 ASCII characters in token, computed independently of the controller.
     const tokenDigest = '271a413bd339c5709fdceaec41f14f11e9fbfb5042d72d331c65f32b284cd09a'
     let failRead = mode === 'read-failure'
-    let permission = mode === 'denied' ? 'denied' : 'default'
-    let registration = mode === 'repair' || mode === 'denied' ? {
-      enabled: mode === 'denied', generation: 1, preferences: { ...fixture.basePreferences }, health: mode === 'repair' ? 'repair-required' : 'ready',
+    let tokenReady = mode !== 'token-poll'
+    supplyApnsToken = () => { tokenReady = true }
+    let permission = mode === 'denied' ? 'denied' : mode === 'token-poll' ? 'granted' : 'default'
+    let registration = mode === 'repair' || mode === 'denied' || mode === 'token-poll' ? {
+      enabled: mode !== 'repair', generation: 1, preferences: { ...fixture.basePreferences }, health: mode === 'repair' ? 'repair-required' : 'ready',
       ...(mode === 'repair' ? { error: 'apns_bad_device_token' } : {}), tokenDigest, environment,
     } : undefined
     const bridge = detectApnsBridge({ webkit: { messageHandlers: { dshMobilePush: {
@@ -153,7 +156,7 @@ const fixture = {
         if (mode === 'token-failure' && action === 'requestPermissionAndToken') {
           return { supported: true, permission, token: null, bundleId, environment, error: 'token_unavailable' }
         }
-        return { supported: true, permission, token: permission === 'granted' ? token : null, bundleId, environment }
+        return { supported: true, permission, token: permission === 'granted' && tokenReady ? token : null, bundleId, environment }
       },
     } } } } as unknown as Window)!
     const api = createMobileApnsBrowserApi(async (path, init) => {
@@ -181,6 +184,7 @@ const fixture = {
     rootElement.render(createElement(MobilePushSettings, { controller: apns, locale: 'en', switchComponent: publicSwitchStandIn }))
     return painted()
   },
+  supplyApnsToken() { supplyApnsToken?.() },
 }
 ;(window as unknown as Record<string, unknown>).__pushSettingsFixture = fixture
 ;(window as unknown as Record<string, unknown>).__pushSettingsEvents = events
@@ -504,6 +508,26 @@ try {
             && !events.includes('token'), JSON.stringify(events))
         }
       }
+      await page.clock.install({ time: new Date('2026-01-01T12:00:00Z') })
+      await page.clock.pauseAt(new Date('2026-01-01T12:00:01Z'))
+      await page.evaluate(() => { void window.__pushSettingsFixture.renderApns('token-poll') })
+      await page.clock.runFor(100)
+      await button('Send test').waitFor({ timeout: 5_000 })
+      check(caseName, 'token poll initially has no Refresh action', await button('Refresh settings').count() === 0, await row.innerText())
+      const readKinds = () => page.evaluate(() => window.__pushSettingsEvents.map(({ kind }) => kind))
+      const initialReads = await readKinds()
+      // Like a suspended page, skip elapsed timers rather than dispatching them on schedule.
+      await page.clock.fastForward(15_001)
+      await button('Refresh settings').waitFor({ timeout: 5_000 })
+      await reason.filter({ hasText: /could not get a notification token/ }).waitFor({ timeout: 5_000 })
+      const lateReads = await readKinds()
+      check(caseName, 'late timer finishes without another read', JSON.stringify(lateReads) === JSON.stringify(initialReads), JSON.stringify(lateReads))
+      await page.evaluate(() => window.__pushSettingsFixture.supplyApnsToken())
+      await page.clock.resume()
+      await button('Refresh settings').click()
+      await button('Refresh settings').waitFor({ state: 'hidden', timeout: 5_000 })
+      const reads = await readKinds()
+      check(caseName, 'manual Refresh recovers with only one status and one Host read', JSON.stringify(reads.slice(lateReads.length)) === JSON.stringify(['status', 'config']), JSON.stringify(reads))
     } finally { await context.close() }
     console.log(`push-settings fixture: case ${caseName} complete`)
   }
