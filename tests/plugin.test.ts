@@ -8,7 +8,7 @@ import { createTestTlsChain } from './tls-fixtures.js'
 import { createServer, request as requestHttp, type IncomingHttpHeaders, type IncomingMessage } from 'node:http'
 import { connect as connectHttp2, createServer as createHttp2Server, type ServerHttp2Session, type ServerHttp2Stream } from 'node:http2'
 import { request as requestHttps } from 'node:https'
-import { link, lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises'
+import { chmod, link, lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { connect, type AddressInfo } from 'node:net'
 import { checkServerIdentity, connect as connectTls } from 'node:tls'
 import { tmpdir } from 'node:os'
@@ -3205,16 +3205,18 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
       await expect(failingRotation).rejects.toMatchObject({ code: 'apns_admin_unavailable' })
       reconfigureSpy.mockRestore()
 
-      // After cross-file failure: APNs disabled pending correction, status throws safe apns_admin_unavailable,
-      // and omitting p8PrivateKey refuses to reuse the ambiguous cached key.
+      // After a cross-file failure APNs stays latched until an explicit action: omitting p8PrivateKey
+      // never reuses the ambiguous cached key, and an authenticated status read revalidates the
+      // private stores exactly as a restart would (KEY0000002 on disk, old row fingerprints cannot send).
       expect(manager1.activeConfigSnapshot().value).toBeUndefined()
-      await expect(manager1.status()).rejects.toMatchObject({ code: 'apns_admin_unavailable' })
       await expect(manager1.configure({
         teamId: 'TEAM000001',
         keyId: 'KEY0000002',
         bundleId: 'io.example.dshmobile',
         environment: 'auto',
       })).rejects.toMatchObject({ code: 'apns_private_key_required' })
+      expect(await manager1.status()).toMatchObject({ configured: true, keyId: 'KEY0000002' })
+      expect(manager1.activeConfigSnapshot().value?.keyId).toBe('KEY0000002')
 
       detach1()
       manager1.detachDelivery(delivery1)
@@ -3392,6 +3394,84 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     expect(closeOrder.indexOf('apns-sender')).toBeGreaterThan(closeOrder.indexOf('host-observer'))
     expect(closeOrder.indexOf('apns-sender')).toBeGreaterThan(closeOrder.indexOf('apns-delivery'))
     expect(closeOrder.indexOf('apns-registry')).toBeGreaterThan(closeOrder.indexOf('apns-delivery'))
+  })
+
+  it.skipIf(process.platform === 'win32')('keeps logout and local APNs status working on operator-owned group-writable state ancestors when APNs was never configured', async () => {
+    const ownerPeer = { principal: { kind: 'owner' }, signal: new AbortController().signal }
+    const desktopMarker = { [DESKTOP_ADMIN_HEADER]: DESKTOP_ADMIN_MARKER }
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-mobile-apns-upg-'))
+    temporaryDirectories.push(dir)
+    // Linux user-private groups (umask 0002) create 0775 state ancestors. They must not disable
+    // APNs administration or turn every Mobile Access logout into a 503.
+    await chmod(dir, 0o775)
+    const mounted = await mount(true, 3080, {
+      stateFile: join(dir, 'devices.json'),
+      controlFile: join(dir, 'control.json'),
+      customCssFile: join(dir, 'mobile.css'),
+      customScriptFile: join(dir, 'mobile.js'),
+    }, 'admitted-peer', [], false)
+    const apnsStatus = await invoke(mounted.route, 'GET', '/api/mobile-access/push/apns', '', '127.0.0.1', {}, '127.0.0.1', ownerPeer)
+    expect(apnsStatus.status).toBe(200)
+    expect(JSON.parse(apnsStatus.body)).toEqual({ configured: false, hasPrivateKey: false })
+
+    const control = await invoke(mounted.route, 'GET', '/api/mobile-access/lan/control', '', '127.0.0.1', {}, '127.0.0.1', ownerPeer)
+    const origin = responseString(JSON.parse(control.body) as Record<string, unknown>, 'origin')
+    const port = Number(new URL(origin).port)
+    const opened = await invoke(mounted.route, 'POST', '/api/mobile-access/lan/pairing/open', '{}', '127.0.0.1', desktopMarker, '127.0.0.1', ownerPeer)
+    const paired = await mobileGatewayRequest(port, origin, '/mobile-access/auth/pair', {
+      method: 'POST', body: { token: responseString(JSON.parse(opened.body) as Record<string, unknown>, 'token') },
+    })
+    expect(paired.status).toBe(201)
+    const cookie = paired.headers['set-cookie']?.map(value => value.split(';', 1)[0] ?? '').join('; ') ?? ''
+    const logout = await mobileGatewayRequest(port, origin, '/mobile-access/auth/logout', {
+      method: 'POST', body: {}, cookie, csrf: responseString(paired.body, 'csrfToken'),
+    })
+    expect(logout.status).toBe(200)
+    expect(logout.body).toEqual({ loggedOut: true })
+    const ended = await mobileGatewayRequest(port, origin, '/mobile-access/push/config?installationId=11111111-1111-4111-8111-111111111111', { cookie })
+    expect(ended.status).toBe(401)
+    await mounted.context.fiber.dispose()
+  })
+
+  it.skipIf(process.platform === 'win32')('recovers a latched APNs private store on the next authenticated status read once the directory is usable again', async () => {
+    const key = syntheticApnsKeyPair()
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-mobile-apns-recover-'))
+    temporaryDirectories.push(dir)
+    const privateDirectory = join(await realpath(dir), 'mobile-push')
+    await mkdir(privateDirectory, { mode: 0o700 })
+    let recovered = 0
+    const manager = new ApnsOwnerManager(dir, { onRecovered: () => { recovered += 1 } })
+    await manager.initialize()
+    expect(manager.canStartDelivery()).toBe(true)
+    const failSave = async () => {
+      await chmod(privateDirectory, 0o500)
+      try {
+        await expect(manager.configure({
+          teamId: 'TEAM000001', keyId: 'KEY0000001', bundleId: 'io.example.dshmobile', environment: 'auto', p8PrivateKey: key.privateKeyPem,
+        })).rejects.toMatchObject({ code: 'apns_admin_unavailable' })
+      } finally {
+        await chmod(privateDirectory, 0o700)
+      }
+    }
+    // A read-only private directory fails the first save and latches APNs.
+    await failSave()
+    // Nothing usable was left behind, so APNs stays latched until the panel's authenticated
+    // Refresh revalidates the private stores from disk instead of needing a plugin restart.
+    expect(manager.activeConfigSnapshot().value).toBeUndefined()
+    expect(manager.canStartDelivery()).toBe(false)
+    expect(await manager.status()).toEqual({ configured: false, hasPrivateKey: false })
+    expect(recovered).toBe(1)
+    expect(manager.canStartDelivery()).toBe(true)
+    // Once relatched, an invalid on-disk store keeps status unavailable until corrected.
+    await failSave()
+    const configFile = join(privateDirectory, 'apns-config.json')
+    await writeFile(configFile, '{not json', { mode: 0o600 })
+    await expect(manager.status()).rejects.toMatchObject({ code: 'apns_admin_unavailable' })
+    expect(recovered).toBe(1)
+    await rm(configFile)
+    expect(await manager.status()).toEqual({ configured: false, hasPrivateKey: false })
+    expect(recovered).toBe(2)
+    await manager.close()
   })
 
   it('handles no-Host logout by withdrawing APNs consent through the single writer or failing closed', async () => {

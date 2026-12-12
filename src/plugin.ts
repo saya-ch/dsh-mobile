@@ -788,8 +788,13 @@ export class ApnsOwnerManager {
   }
 
   async initialize(): Promise<void> {
-    await this.enqueue(async () => {
-      if (this.configStore !== undefined && this.registry !== undefined) return
+    await this.enqueue(() => this.loadStores(false))
+  }
+
+  /** Runs inside the owner lane. A reload keeps the store objects a mounted coordinator already holds. */
+  private async loadStores(reload: boolean): Promise<void> {
+    if (!reload && this.configStore !== undefined && this.registry !== undefined) return
+    if (this.configStore === undefined || this.registry === undefined) {
       let trustedRoot: string
       try {
         trustedRoot = await resolveTrustedStateDirectory(this.stateDirectory)
@@ -801,37 +806,38 @@ export class ApnsOwnerManager {
         return
       }
       const pushDirectory = join(trustedRoot, 'mobile-push')
-      const configStore = new ApnsConfigStore(join(pushDirectory, 'apns-config.json'))
-      const registry = new ApnsRegistry(join(pushDirectory, 'apns-registrations.json'))
-      this.configStore = configStore
-      this.registry = registry
+      this.configStore = new ApnsConfigStore(join(pushDirectory, 'apns-config.json'))
+      this.registry = new ApnsRegistry(join(pushDirectory, 'apns-registrations.json'))
+    }
+    const configStore = this.configStore
+    const registry = this.registry
 
-      let loadedConfig: ApnsConfig | undefined
-      try {
-        loadedConfig = await configStore.load()
-        this.configUsable = true
-      } catch (error) {
-        this.configUsable = false
-        this.logger?.warn('APNs config unavailable; Web Push and Mobile access remain active (%s)',
-          error instanceof ApnsAdminError ? error.code : 'initialization-failed')
-      }
+    let loadedConfig: ApnsConfig | undefined
+    try {
+      loadedConfig = await configStore.load()
+      this.configUsable = true
+    } catch (error) {
+      this.configUsable = false
+      this.logger?.warn('APNs config unavailable; Web Push and Mobile access remain active (%s)',
+        error instanceof ApnsAdminError ? error.code : 'initialization-failed')
+    }
 
-      try {
-        await registry.initialize()
-        this.registryUsable = true
-      } catch (error) {
-        this.registryUsable = false
-        this.logger?.warn('APNs registry unavailable; Web Push and Mobile access remain active (%s)',
-          error instanceof ApnsAdminError ? error.code : 'initialization-failed')
-      }
+    try {
+      await registry.initialize()
+      this.registryUsable = true
+    } catch (error) {
+      this.registryUsable = false
+      this.logger?.warn('APNs registry unavailable; Web Push and Mobile access remain active (%s)',
+        error instanceof ApnsAdminError ? error.code : 'initialization-failed')
+    }
 
-      if (this.configUsable && this.registryUsable && loadedConfig !== undefined) {
-        this.activeConfig = loadedConfig
-        this.epoch += 1
-      } else {
-        this.activeConfig = undefined
-      }
-    })
+    if (this.configUsable && this.registryUsable && loadedConfig !== undefined) {
+      this.activeConfig = loadedConfig
+      this.epoch += 1
+      if (reload) this.delivery?.configurationChanged()
+    } else {
+      this.activeConfig = undefined
+    }
   }
 
   activeConfigSnapshot(): ApnsActiveConfig {
@@ -887,13 +893,20 @@ export class ApnsOwnerManager {
     })
   }
 
-  status(): Promise<ApnsAdminStatus> {
-    return this.enqueue(async () => {
+  async status(): Promise<ApnsAdminStatus> {
+    let recovered = false
+    const status = await this.enqueue(async () => {
       if (!this.configUsable || !this.isRegistryHealthy()) {
-        throw new ApnsAdminError('apns_admin_unavailable')
+        // The panel's Refresh is an authenticated local read: revalidate the private stores the same
+        // way a restart would, so a corrected directory needs neither a plugin restart nor a bare key POST.
+        await this.loadStores(true)
+        if (!this.configUsable || !this.isRegistryHealthy()) throw new ApnsAdminError('apns_admin_unavailable')
+        recovered = true
       }
       return describeApnsConfig(this.activeConfig)
     })
+    if (recovered && !this.closed) await this.onRecovered?.()
+    return status
   }
 
   async configure(input: unknown): Promise<ApnsAdminStatus> {
@@ -1021,17 +1034,10 @@ export class ApnsOwnerManager {
   logout(owner: PushOwner): Promise<void> {
     if (this.closed) return Promise.reject(new Error('push_unavailable'))
     return this.enqueue(async () => {
-      if (this.registry === undefined || !this.isRegistryHealthy()) {
-        throw new Error('push_unavailable')
-      }
-      const snap = this.registry.snapshot()
-      const hasOwnerRegistration = snap.registrations.some(row =>
-        row.scopeId === owner.scopeId && row.deviceId === owner.deviceId && row.origin === owner.origin)
-      if (!hasOwnerRegistration && this.activeConfig === undefined && this.delivery === undefined) {
-        return
-      }
+      if (this.registry === undefined) throw new Error('push_unavailable')
       try {
-        await this.registry.disableOwner(owner)
+        // Withdraws only consent that exists; an owner that never used APNs must still be able to log out.
+        await this.registry.logout(owner)
       } catch {
         this.isRegistryHealthy()
         throw new Error('push_unavailable')

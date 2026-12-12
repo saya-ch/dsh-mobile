@@ -32,6 +32,8 @@ final class GatewayPushBridgeTests: XCTestCase {
         XCTAssertEqual(system.registrations, 1, "Status must not start registration")
         registration.didRegister(token)
         assertReply(try await call(bridge, .status), permission: "granted", token: tokenHex)
+        await registration.refreshIfAuthorized()
+        XCTAssertEqual(system.registrations, 1, "A silent refresh must not re-register a cached token")
         system.status = .denied
         assertReply(try await call(bridge, .status), permission: "denied")
         XCTAssertEqual(system.authorizationOptions, [])
@@ -158,6 +160,40 @@ final class GatewayPushBridgeTests: XCTestCase {
         }
     }
 
+    func testWarmActivationRetriesSilentRegistrationOnlyWithoutCachedToken() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        let system = SystemPush()
+        system.status = .denied
+        let registration = system.registration()
+        let controller = try enrolled(fixture, registration)
+        defer { controller.retireOwner() }
+        let web = try XCTUnwrap(controller.webView)
+        try await ready(web)
+        try await waitForPreview { system.settingsReads == 1 }
+        XCTAssertEqual(system.registrations, 0)
+        let originalURL = try XCTUnwrap(web.url)
+        _ = try await web.evaluateJavaScript("window.activationMarker = 'same document'")
+
+        controller.coverForInactivity()
+        system.status = .authorized
+        controller.uncoverAfterActivation()
+        try await waitForPreview { system.registrations == 1 }
+        assertReply(try await jsReply(web, "{action:'status'}"), permission: "granted")
+
+        registration.didRegister(token)
+        for _ in 0..<2 {
+            controller.coverForInactivity()
+            controller.uncoverAfterActivation()
+            assertReply(try await jsReply(web, "{action:'status'}"), permission: "granted", token: tokenHex)
+        }
+        XCTAssertEqual(system.registrations, 1, "Warm activation does not re-register a cached token")
+        XCTAssertEqual(system.authorizationOptions, [], "Warm activation never prompts for consent")
+        XCTAssertIdentical(controller.webView, web)
+        XCTAssertEqual(web.url, originalURL)
+        let marker = try await web.evaluateJavaScript("window.activationMarker") as? String
+        XCTAssertEqual(marker, "same document", "Retry must keep the current document, not reload its URL")
+    }
+
     func testBridgeRejectsSubframesForeignOriginsAndMalformedMessages() async throws {
         let fixture = try LoopbackHTTPSFixture.load()
         let system = SystemPush()
@@ -168,7 +204,7 @@ final class GatewayPushBridgeTests: XCTestCase {
         defer { controller.retireOwner() }
         let web = try XCTUnwrap(controller.webView)
         try await ready(web)
-        XCTAssertEqual(system.registrations, 1, "showEnrollment silently refreshes authorized registration")
+        XCTAssertEqual(system.registrations, 0, "showEnrollment does not re-register a cached token")
         assertReply(try await jsReply(web, "{action:'status'}"), permission: "granted", token: tokenHex)
         assertReply(try await jsReply(web, "{action:'requestPermissionAndToken'}"), permission: "granted", token: tokenHex)
         for body in ["null", "[]", "'status'", "{}", "{action:1}", "{action:'unknown'}", "{action:'status', extra:null}"] {
@@ -225,7 +261,7 @@ final class GatewayPushBridgeTests: XCTestCase {
         try await ready(unrelated)
         try await assertUntrustedMainPage(unrelated)
         XCTAssertEqual(system.authorizationOptions, [])
-        XCTAssertEqual(system.registrations, 1, "Rejected frames and malformed calls cannot have push side effects")
+        XCTAssertEqual(system.registrations, 0, "Rejected frames and malformed calls cannot have push side effects")
     }
 
     func testProvisionalAndCommittedNavigationInvalidateOldReply() async throws {
@@ -436,6 +472,7 @@ private final class SystemPush {
     var grantAuthorization = true
     var holdSettings = false
     var holdAuthorization = false
+    private(set) var settingsReads = 0
     private(set) var registrations = 0
     private(set) var authorizationOptions: [UNAuthorizationOptions] = []
     private(set) var heldSettings: [CheckedContinuation<UNAuthorizationStatus, Never>] = []
@@ -443,6 +480,7 @@ private final class SystemPush {
 
     func registration() -> GatewayPushRegistration {
         GatewayPushRegistration(authorizationStatus: { [self] in
+            settingsReads += 1
             if holdSettings { return await withCheckedContinuation { heldSettings.append($0) } }
             return status
         }, requestAuthorization: { [self] options in

@@ -1,6 +1,6 @@
 import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { link, mkdtemp, readFile, realpath, rm, unlink } from 'node:fs/promises'
+import { link, mkdtemp, readFile, realpath, rm, stat, unlink } from 'node:fs/promises'
 import { connect, createServer, type ServerHttp2Session, type ServerHttp2Stream } from 'node:http2'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -458,7 +458,7 @@ describe('PushGatewayCoordinator two-channel coordination', () => {
     webDisableOwnerSpy.mockRestore()
 
     // Logout: APNs errors -> Web Push still disables ownerA, and logout rejects (fail closed).
-    const apnsDisableOwnerSpy = vi.spyOn(fx.apnsRegistry, 'disableOwner').mockRejectedValueOnce(new Error('apns_logout_failed'))
+    const apnsDisableOwnerSpy = vi.spyOn(fx.apnsRegistry, 'logout').mockRejectedValueOnce(new Error('apns_logout_failed'))
     await expect(fx.coordinator.logout(ownerA)).rejects.toThrow('apns_logout_failed')
     expect(fx.webRegistry.snapshot().registrations.find(r => r.deviceId === 'device-a')?.enabled).toBe(false)
     apnsDisableOwnerSpy.mockRestore()
@@ -474,6 +474,44 @@ describe('PushGatewayCoordinator two-channel coordination', () => {
     await expect(fx.coordinator.invalidateDevices('scope-a', ['device-b'])).rejects.toThrow('apns_inv_failed')
     expect(fx.webRegistry.snapshot().registrations.some(r => r.deviceId === 'device-b')).toBe(false)
     apnsInvSpy.mockRestore()
+  })
+
+  it('leaves no APNs state behind when an owner without APNs consent logs out', async () => {
+    const fx = await makeTwoChannelFixture()
+    const origin = 'https://mobile.example.test'
+    fx.coordinator.attachOrigin({
+      scopeId: 'scope-a',
+      origin,
+      authorizedDevices: async () => [{ id: 'device-a', expiresAt: Date.now() + 60_000 }],
+    })
+    await fx.coordinator.logout({ scopeId: 'scope-a', deviceId: 'device-a', origin })
+    await expect(stat(fx.apnsStateFile)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('refuses preference changes for an unconfigured or mismatched APNs registration instead of reporting it ready', async () => {
+    const fx = await makeTwoChannelFixture()
+    const origin = 'https://mobile.example.test'
+    const owner: PushOwner = { scopeId: 'scope-a', deviceId: 'device-a', origin }
+    fx.coordinator.attachOrigin({
+      scopeId: 'scope-a',
+      origin,
+      authorizedDevices: async () => [{ id: 'device-a', expiresAt: Date.now() + 60_000 }],
+    })
+    await fx.coordinator.apnsEnroll(owner, {
+      installationId: 'apns-a',
+      deviceToken: tokenHex('a'),
+      bundleId: 'io.example.dshmobile',
+      environment: 'sandbox',
+      locale: 'en',
+      preferences: ALL_PREFERENCES,
+    })
+    const view = await fx.coordinator.apnsConfig(owner, 'apns-a')
+    const guard = { ownerGeneration: view.ownerGeneration, registrationGeneration: view.registration!.generation }
+    fx.setApnsConfig(undefined)
+    await expect(fx.coordinator.apnsPreferences(owner, 'apns-a', ALL_PREFERENCES, guard)).rejects.toThrow('push_unavailable')
+    fx.setApnsConfig(makeApnsConfig({ keyId: 'KEY0000002' }))
+    await expect(fx.coordinator.apnsPreferences(owner, 'apns-a', ALL_PREFERENCES, guard)).rejects.toThrow('push_conflict')
+    expect((await fx.coordinator.apnsConfig(owner, 'apns-a')).registration).toMatchObject({ enabled: false, health: 'repair-required' })
   })
 
   it('serializes APNs consent mutations through runWithConfiguration and stays backward-compatible without apns', async () => {

@@ -187,7 +187,7 @@ export class PushGatewayCoordinator implements PushGatewayService {
     const tasks: Promise<void>[] = [Promise.resolve().then(() => this.registry.disableOwner(owner))]
     if (this.apns) {
       const apns = this.apns
-      tasks.push(Promise.resolve().then(() => apns.runWithConfiguration(() => apns.registry.disableOwner(owner))))
+      tasks.push(Promise.resolve().then(() => apns.runWithConfiguration(() => apns.registry.logout(owner))))
     }
     const results = await Promise.allSettled(tasks)
     const rejected = results.find((item): item is PromiseRejectedResult => item.status === 'rejected')
@@ -268,9 +268,10 @@ export class PushGatewayCoordinator implements PushGatewayService {
     await this.authorize(owner)
     if (!this.apns) throw new Error('push_unavailable')
     const apns = this.apns
-    return apns.runWithConfiguration(async () => {
+    return apns.runWithConfiguration(async activeConfig => {
+      if (!this.host.available || !activeConfig) throw new Error('push_unavailable')
       await this.authorize(owner)
-      return apns.registry.preferences({ ...owner, installationId }, value, guard)
+      return apns.registry.preferences({ ...owner, installationId }, value, guard, activeConfig)
     })
   }
 

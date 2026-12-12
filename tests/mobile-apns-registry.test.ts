@@ -126,7 +126,7 @@ describe('APNs registration sidecar', () => {
     const first = await enroll(registry)
     for (const recipient of [otherDevice, otherOrigin, otherInstallation]) {
       expect(await registry.config(recipient, recipient.installationId, config)).toEqual(emptyProjection)
-      await expect(registry.preferences(recipient, preferences, { ownerGeneration: 0, registrationGeneration: 1 }))
+      await expect(registry.preferences(recipient, preferences, { ownerGeneration: 0, registrationGeneration: 1 }, config))
         .rejects.toThrow('push_conflict')
       await enroll(registry, recipient) // The same token must not transfer the original row.
     }
@@ -136,16 +136,16 @@ describe('APNs registration sidecar', () => {
     expect(second.registration.generation).toBeGreaterThan(first.registration.generation)
     await registry.disable(key, first.registration.generation)
     expect((await registry.config(owner, key.installationId, config)).registration?.enabled).toBe(true)
-    await expect(registry.preferences(key, preferences, { ownerGeneration: 0, registrationGeneration: first.registration.generation }))
+    await expect(registry.preferences(key, preferences, { ownerGeneration: 0, registrationGeneration: first.registration.generation }, config))
       .rejects.toThrow('push_conflict')
-    const updated = await registry.preferences(key, { ...preferences, plan: true }, { ownerGeneration: 0, registrationGeneration: second.registration.generation })
+    const updated = await registry.preferences(key, { ...preferences, plan: true }, { ownerGeneration: 0, registrationGeneration: second.registration.generation }, config)
     expect(updated.preferences.plan).toBe(true)
     expect(updated.generation).toBeGreaterThan(second.registration.generation)
 
     await seedLedger(registry, ledger(key, 'own', updated.generation), ledger(otherOrigin, 'foreign'), ledger(otherInstallation, 'second-installation'))
     await registry.disable(key, updated.generation)
     expect(registry.snapshot().references.map(row => row.reference)).toEqual(['ref:foreign', 'ref:second-installation'])
-    await expect(registry.preferences(otherInstallation, preferences, { ownerGeneration: 0, registrationGeneration: 1 }))
+    await expect(registry.preferences(otherInstallation, preferences, { ownerGeneration: 0, registrationGeneration: 1 }, config))
       .rejects.toThrow('push_conflict')
     await registry.disableOwner(owner)
     expect(registry.snapshot().pending.map(row => row.id)).toEqual(['foreign'])
@@ -349,7 +349,7 @@ describe('APNs registration sidecar', () => {
     expect(enrolled.registration.preferences.question).toBe(true)
 
     const update = { ...preferences, plan: true }
-    const changing = registry.preferences(key, update, { ownerGeneration: enrolled.ownerGeneration, registrationGeneration: enrolled.registration.generation })
+    const changing = registry.preferences(key, update, { ownerGeneration: enrolled.ownerGeneration, registrationGeneration: enrolled.registration.generation }, config)
     await Promise.resolve()
     update.plan = false
     expect((await changing).preferences.plan).toBe(true)
@@ -413,6 +413,38 @@ describe('APNs registration sidecar', () => {
     const reopened = registryFor(file)
     await expect(reopened.initialize()).rejects.toThrow('apns_admin_unavailable')
     expect(() => reopened.snapshot()).toThrow('apns_admin_unavailable')
+  })
+
+  it('logs out in place and never creates state for an owner without APNs consent', async () => {
+    const { file, registry } = await fixture()
+    await registry.logout({ ...owner, deviceId: 'never-enrolled' })
+    await expect(stat(file)).rejects.toMatchObject({ code: 'ENOENT' })
+    await enroll(registry)
+    await registry.logout(owner)
+    expect(registry.snapshot().registrations.find(row => row.deviceId === owner.deviceId)?.enabled).toBe(false)
+  })
+
+  it('keeps logout fail-closed only while unreadable consent state exists', async () => {
+    const root = await mkdtemp(join(await realpath(tmpdir()), 'dsh-apns-registry-'))
+    roots.push(root)
+    const file = join(root, 'apns-registrations.json')
+    const registry = registryFor(file)
+    await writeFile(file, 'not valid private state', { mode: 0o600 })
+    await expect(registry.initialize()).rejects.toMatchObject({ code: 'apns_admin_unavailable' })
+    await expect(registry.logout(owner)).rejects.toMatchObject({ code: 'apns_admin_unavailable' })
+    await rm(file)
+    // No consent file can exist, so an unreadable registry has nothing to withdraw.
+    await expect(registry.logout(owner)).resolves.toBeUndefined()
+  })
+
+  it('rejects preference changes while the active configuration does not match the row', async () => {
+    const { registry } = await fixture()
+    const enrolled = await enroll(registry)
+    const guard = { ownerGeneration: enrolled.ownerGeneration, registrationGeneration: enrolled.registration.generation }
+    const update = { ...preferences, plan: true }
+    await expect(registry.preferences(key, update, guard, undefined)).rejects.toThrow('push_conflict')
+    await expect(registry.preferences(key, update, guard, { ...config, keyId: 'KEY0000002' })).rejects.toThrow('push_conflict')
+    expect(registry.snapshot().registrations[0]?.preferences.plan).toBe(false)
   })
 
   it('rejects sidecars larger than 4 MiB', async () => {

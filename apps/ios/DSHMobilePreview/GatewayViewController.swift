@@ -161,6 +161,10 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         guard !retired else { return }
         active = true
         updateShield()
+        if webView != nil {
+            // Returning from Settings can restore permission after the startup check.
+            Task { [pushRegistration] in await pushRegistration.refreshIfAuthorized() }
+        }
         routePendingNotification()
         presentRequestedSettings()
     }

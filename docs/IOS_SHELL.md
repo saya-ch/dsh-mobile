@@ -112,7 +112,7 @@ Apple 在[建立基于令牌的 APNs 连接 — 团队作用域密钥](https://d
 4. 开启后可按需调整与网页推送相同的**六类提醒**（**问题**、**计划**、**审批**、**回复**、**目标**、**失败**，启用后默认全开）。默认锁屏文案通用且支持八种语言，不含会话正文；受信电脑端 Host 插件通过 `mobilePush.notify` 提交的自定义文案也会同时分发至网页推送与 APNs（参见 [Host 插件自定义文案](<WEB_PUSH.md#host-插件自定义文案>)）。
 5. 点按**发送测试**验证链路（每个安装每分钟限一次，TTL 60 秒）。提示成功只代表 **Apple APNs 端点已接受请求**，不代表手机锁屏一定已送达或显示。
 6. **启动静默刷新令牌：** 以后启动已注册网关的 App 时，若 iOS 通知权限已经处于允许状态，App 会静默向 iOS 刷新设备令牌，并在令牌变化时就地更新到已配对网关，不会弹窗也不会改动分类开关。
-7. **修复与停用：** 若已保存注册出现不匹配（例如环境或配置变更）或被 APNs 拒绝投递（`BadDeviceToken`、`DeviceTokenNotForTopic`、`InvalidProviderToken`），该行会提供**修复**（显式重新注册并保留原有分类开关）和**停用**（停止向该安装发送，不解除配对）。若通知已在 iOS 系统设置中被阻止，须先在系统设置中允许通知，再返回点按**启用**或**修复**。推送为尽力而为而非警报服务，遵循与[网页推送](<WEB_PUSH.md#数量时效与失败处理>)相同的时效与重试上限（收到 Apple `410 Unregistered` 会移除失效注册）。
+7. **修复与停用：** 若已保存注册出现不匹配（例如环境或配置变更）或被 APNs 拒绝投递（`BadDeviceToken`、`DeviceTokenNotForTopic`、`InvalidProviderToken`），该行会提供**修复**（显式重新注册并保留原有分类开关）和**停用**（停止向该安装发送，不解除配对）。若通知已在 iOS 系统设置中被阻止，请先在系统设置中允许通知，再返回 App。如果 App 还没有令牌，就会静默向 iOS 重试注册。取得令牌后，原本已启用且正常的注册会在该设置行下次刷新时恢复。尚未注册或已停用时请点按**启用**；若该行仍显示**修复**，则须主动点按。推送为尽力而为而非警报服务，遵循与[网页推送](<WEB_PUSH.md#数量时效与失败处理>)相同的时效与重试上限（收到 Apple `410 Unregistered` 会移除失效注册）。
 
 ### 通知点击、会话续期与切换网关
 
@@ -218,13 +218,13 @@ App 至少启动过一次后，长按 iPhone 主屏幕上的 App 本身图标，
 
 ## 验证状态
 
-“已在模拟器中验证”表示使用 Xcode 27.2（27B52）在专用本地 iOS 模拟器上执行过自动化测试，具体范围见各行说明。在当前启用 APNs 的代码树上：专用 **iOS 26.5** 模拟器通过完整受控信任测试通道（**87/87**，零跳过）；专用 **iOS 27.2** 模拟器通过**纯测试通道（29/29，排除 58 项）**，完整受控信任测试通道结果为 **82/87**（全部 7 项 APNs 桥接测试与全部 8 项通知路由测试均通过；其余 5 项失败为 `GatewayFilePanelTests` 中未改动的既有弹窗辅助功能激活测试，在加入 APNs 前的基线上同样复现——这**不是**完整严格通道或 CI 通过的声明）。下表真机结果仅来自早期未含 APNs 的版本；真机签名 APNs 与 GitHub Actions CI 均**未验证**。
+“已在模拟器中验证”表示使用 Xcode 27.2（27B52）在专用本地 iOS 模拟器上执行过自动化测试，具体范围见各行说明。在当前启用 APNs 的代码树上：专用 **iOS 26.5** 模拟器通过完整受控信任测试通道（**88/88**，零跳过）；专用 **iOS 27.2** 模拟器通过**纯测试通道（29/29，排除 59 项）**，完整受控信任测试通道结果为 **83/88**（全部 8 项 APNs 桥接测试与全部 8 项通知路由测试均通过；其余 5 项失败为 `GatewayFilePanelTests` 中未改动的既有弹窗辅助功能激活测试，在加入 APNs 前的基线上同样复现——这**不是**完整严格通道或 CI 通过的声明）。下表真机结果仅来自早期未含 APNs 的版本；真机签名 APNs 与 GitHub Actions CI 均**未验证**。
 
 | 领域 | 证据 | 状态 |
 | --- | --- | --- |
-| 不签名构建与宿主测试 | 本地 Xcode 27.2（27B52）运行：专用 iOS 26.5 受控信任通道 **87/87 通过**（零跳过）；专用 iOS 27.2 纯测试通道 **29/29 通过**（排除 58 项，零跳过）；专用 iOS 27.2 完整受控信任通道 **82/87 通过、5 失败**（5 项均为在未含 APNs 基线上同样复现的既有 `GatewayFilePanelTests` 弹窗辅助功能激活失败） | 已在 iOS 26.5 完整通道与 iOS 27.2 纯通道模拟器验证；iOS 27.2 完整通道因 5 项基线弹窗测试失败而未通过（非严格／CI 通过声明） |
+| 不签名构建与宿主测试 | 本地 Xcode 27.2（27B52）运行：专用 iOS 26.5 受控信任通道 **88/88 通过**（零跳过）；专用 iOS 27.2 纯测试通道 **29/29 通过**（排除 59 项，零跳过）；专用 iOS 27.2 完整受控信任通道 **83/88 通过、5 失败**（5 项均为在未含 APNs 基线上同样复现的既有 `GatewayFilePanelTests` 弹窗辅助功能激活失败） | 已在 iOS 26.5 完整通道与 iOS 27.2 纯通道模拟器验证；iOS 27.2 完整通道因 5 项基线弹窗测试失败而未通过（非严格／CI 通过声明） |
 | 显示名（`DSH Mobile`）与源码 `aps-environment` 配置 | 两项独立检查：（1）纯源码结构检查 `npm run check:ios-preview-entitlements` 验证 `DSHMobilePreview.entitlements`（`aps-environment = development`）及 `project.pbxproj` 中 Debug 与 Release 的 `CODE_SIGN_ENTITLEMENTS`；（2）专用模拟器构建核对与纯 XCTest（`PreviewConfigurationTests`）验证 `CFBundleDisplayName == "DSH Mobile"`、`.entitlements` 未作为资源打入包内，且已测试的模拟器构建不包含付费团队描述文件或内嵌 `aps-environment` entitlement | 已分别验证源码元数据与专用模拟器构建观测；签名产物内嵌 entitlement（`codesign -d --entitlements :-`）未验证 |
-| 限定 Origin 的 `dshMobilePush` 桥接与退役清理（`GatewayPushBridge`） | 7 项 XCTest（4 项纯测试 + 3 项回环 HTTPS 夹具测试）在专用 iOS 26.5 与 iOS 27.2 模拟器通过，使用注入的原生权限／注册闭包与真实 `WKWebView` 文档 | 仅在注入闭包的不签名模拟器验证；真实 UIKit APNs 回调与签名真机未验证 |
+| 限定 Origin 的 `dshMobilePush` 桥接、恢复活跃与退役清理（`GatewayPushBridge`） | 8 项 XCTest（4 项纯测试 + 4 项回环 HTTPS 夹具测试）在专用 iOS 26.5 与 iOS 27.2 模拟器通过，使用注入的原生权限／注册闭包与真实 `WKWebView` 文档 | 仅在注入闭包的不签名模拟器验证；真实 UIKit APNs 回调与签名真机未验证 |
 | 通知点击路由（`GatewayNotificationRouter`，冷／热／非活跃点击） | 8 项 XCTest（4 项纯测试 + 4 项回环 HTTPS 夹具测试）在专用 iOS 26.5 与 iOS 27.2 模拟器通过，使用投影点击夹具（路径校验、去重、冷启动、热点击、非活跃转活跃加载、无效状态丢弃） | 仅在合成点击夹具的不签名模拟器验证；真实系统通知点击未验证 |
 | 网关 APNs 配置／存储、ES256 HTTP/2 发送器、投递分发与已配对手机路由 | macOS 上的 Node／Vitest 套件使用进程内合成 EC 密钥、合成设备令牌与本地回环 HTTP/2 模拟服务端（`0600` 私有配置读写、严格仅限回环的 `/api/mobile-access/push/apns`、保留 `push-state.json` v1 的 `apns-registrations.json` 旁路存储、JWT 与连接失效、HTTP/2 状态处理、`notifyCustom` 分发、点击 `resolve`、退出／撤销清理、带短会话排序的 `/mobile-access/push/apns/*`），另在隔离的真实 DSH 公共 Host 契约夹具（`0.2.2-rc.2`）上通过 **39/39**（非打包产物或完整运行时声明） | 仅通过 Node／网关与隔离公共 Host 契约夹具验证；真实 Apple APNs 服务端与 Windows 私有文件 ACL 检查未验证 |
 | 手机端**设置 → 通用设置 → iPhone 推送通知**界面与静默刷新 | Vitest 套件（八种语言、控制器状态、修复／停用／测试／刷新守卫）与无服务商 Chromium 挂载设置冒烟（`smoke:push-settings`，320px 与 900px，使用模拟桥接与替身 Switch） | 仅通过 Vitest 与无服务商 Chromium 夹具验证；真实网关与物理 iPhone WebView 未验证 |
@@ -246,14 +246,14 @@ App 至少启动过一次后，长按 iPhone 主屏幕上的 App 本身图标，
 | iOS 18.4 至 26.4 | 无 | 未验证 |
 | iPhone 17 Pro Max（iOS 27.2.1）上的早期未含 APNs 版本 | 开发签名和安装、通过私有 Tailscale Serve 使用对话、冷启动、App 切换隐私和草稿保留、相机和文件、本地忘记网关 | 仅限早期未含 APNs 版本的手测；APNs、`DSH Mobile` 显示名、更新后的图标与设置、真机键盘、VoiceOver 和动态字体未验证 |
 | 真实的打包网关（`dsh-mobile` 0.9.15，DSH 0.2.3-alpha.4，加入 APNs 前的基线） | iOS 27.2 模拟器经终止 TLS 的回环反向代理：真实网页配对、受保护的页面和资源、活跃的 `/api/remote.mux`、场景失活和 WebSocket 中断时保留草稿、使用仅限夹具的短有效期（会话 30 秒、设备 10 分钟）在下次加载根路径时续期、撤销夹具自己的配对、配对窗口关闭时的 404 后仅重试一次 GET 并在同一视图中重新配对，以及通过辅助功能激活模块设置确认框的取消操作后，已保存的偏好设置逐字节不变 | 仅验证加入 APNs 前的此回环配置。原生 APNs 路由、私有路由与网关终止 TLS（`provided` 模式）未验证 |
-| 托管 CI 工作流 | 从未在 GitHub Actions 上运行；其纯测试通道命令在本地专用 iOS 27.2 模拟器通过（29/29），而完整受控信任通道在 iOS 27.2 上遇到 5 项既有弹窗辅助功能激活失败（82/87） | 未验证（非 CI 通过声明） |
+| 托管 CI 工作流 | 从未在 GitHub Actions 上运行；其纯测试通道命令在本地专用 iOS 27.2 模拟器通过（29/29），而完整受控信任通道在 iOS 27.2 上遇到 5 项既有弹窗辅助功能激活失败（83/88） | 未验证（非 CI 通过声明） |
 
 ## 运行测试
 
-宿主测试位于 `apps/ios/DSHMobilePreviewTests`（共 **87** 个测试），分两条测试通道（lane）运行。
+宿主测试位于 `apps/ios/DSHMobilePreviewTests`（共 **88** 个测试），分两条测试通道（lane）运行。
 
-- **纯测试通道（pure lane，29 个测试，无网络）**：地址规则、导航策略、项目配置（`CFBundleDisplayName == "DSH Mobile"`、`.entitlements` 不作为资源打包）、八语言字符串目录、注册状态、恢复状态、使用替身呈现器的文件选择器策略，以及 **4** 个纯通知路由测试和 **4** 个纯推送桥接测试。**58** 个依赖信任夹具的测试在 [ios-preview.yml](../.github/workflows/ios-preview.yml) 中排除，并且只要有任何测试被跳过，该通道就失败。在没有夹具的情况下直接运行 `xcodebuild` 的 test 操作，会把这 58 个测试报告为跳过，而不是通过。
-- **受控信任测试通道（controlled trust lane，87 个测试）**：完整测试套件，包括全部 **58** 个依赖信任夹具的测试（含 **4** 个通知点击生命周期测试与 **3** 个 `WKWebView` 限定 Origin 桥接测试）。它需要 [`run-preview-trust-tests.mjs`](../apps/ios/scripts/run-preview-trust-tests.mjs) 提供的回环 HTTPS 夹具。
+- **纯测试通道（pure lane，29 个测试，无网络）**：地址规则、导航策略、项目配置（`CFBundleDisplayName == "DSH Mobile"`、`.entitlements` 不作为资源打包）、八语言字符串目录、注册状态、恢复状态、使用替身呈现器的文件选择器策略，以及 **4** 个纯通知路由测试和 **4** 个纯推送桥接测试。**59** 个依赖信任夹具的测试在 [ios-preview.yml](../.github/workflows/ios-preview.yml) 中排除，并且只要有任何测试被跳过，该通道就失败。在没有夹具的情况下直接运行 `xcodebuild` 的 test 操作，会把这 59 个测试报告为跳过，而不是通过。
+- **受控信任测试通道（controlled trust lane，88 个测试）**：完整测试套件，包括全部 **59** 个依赖信任夹具的测试（含 **4** 个通知点击生命周期测试与 **4** 个 `WKWebView` 推送桥接测试）。它需要 [`run-preview-trust-tests.mjs`](../apps/ios/scripts/run-preview-trust-tests.mjs) 提供的回环 HTTPS 夹具。
 - **主机／网关 Node 检查（本地合成夹具）**：`npm run check:ios-preview-entitlements`（包含在 `npm run verify` 中）仅校验源码 entitlement 与 `project.pbxproj` 配置；`npm test` 使用本地合成夹具覆盖 APNs 配置／存储、回环 HTTP/2 发送器、投递分发、已配对手机路由与设置逻辑，不连接 Apple；`npm run smoke:push-settings` 在无服务商 Chromium 夹具中验证挂载后的 APNs 设置界面；`npm run smoke:control-state` 在合成 Chromium 夹具中验证构建后本地 Web 的「移动访问」APNs 管理区。
 
 在低于 iOS 27 的模拟器上，信任测试运行器还需要在 `PATH` 中找到 `idb`，以点按专用模拟器上的真实对话框按钮。在 iOS 27 及更高版本上，这些测试通过 UIKit 辅助功能激活按钮，不需要 `idb`。
@@ -264,9 +264,9 @@ DSH_PREVIEW_LOCAL_OWNED_SIMULATOR=<一次性模拟器的-UDID> \
   --owned-simulator <一次性模拟器的-UDID> --evidence <新目录>
 ```
 
-信任测试通道会更改你所指定的模拟器。请使用一个专为此目的创建、且已经启动的 iPhone 模拟器，并用它的确切 UDID 指定它，绝不要用 `booted`，也不要用与其他工作共用的模拟器。运行器会生成一个一次性证书颁发机构，用 `xcrun simctl keychain` 把它安装到该模拟器中，该 CA 会一直留在那里，直到模拟器被删除。它会把日志、构建产物和测试结果包写入这个新目录，其中包含本地路径和模拟器的 UDID：分享前先检查，并且绝不要连同真实网关地址、配对链接或对话内容一起发布。不加筛选时，运行器要求恰好执行 87 个测试并覆盖全部必需用例：全部通过，零跳过。
+信任测试通道会更改你所指定的模拟器。请使用一个专为此目的创建、且已经启动的 iPhone 模拟器，并用它的确切 UDID 指定它，绝不要用 `booted`，也不要用与其他工作共用的模拟器。运行器会生成一个一次性证书颁发机构，用 `xcrun simctl keychain` 把它安装到该模拟器中，该 CA 会一直留在那里，直到模拟器被删除。它会把日志、构建产物和测试结果包写入这个新目录，其中包含本地路径和模拟器的 UDID：分享前先检查，并且绝不要连同真实网关地址、配对链接或对话内容一起发布。不加筛选时，运行器要求恰好执行 88 个测试并覆盖全部必需用例：全部通过，零跳过。
 
-该工作流在 GitHub 托管的 macOS 运行器上运行两条通道，每条通道使用作业自己创建并删除的模拟器，并显式选择 Xcode 27.2 与 iOS 27.2。它尚未在 GitHub Actions 上运行过；本地 iOS 27.2 上纯测试通道通过 29/29，完整受控信任通道因 `GatewayFilePanelTests` 中 5 项未改动的既有弹窗辅助功能激活失败而为 82/87（专用 iOS 26.5 模拟器通过 87/87）。
+该工作流在 GitHub 托管的 macOS 运行器上运行两条通道，每条通道使用作业自己创建并删除的模拟器，并显式选择 Xcode 27.2 与 iOS 27.2。它尚未在 GitHub Actions 上运行过；本地 iOS 27.2 上纯测试通道通过 29/29，完整受控信任通道因 `GatewayFilePanelTests` 中 5 项未改动的既有弹窗辅助功能激活失败而为 83/88（专用 iOS 26.5 模拟器通过 88/88）。
 
 ## 报告问题
 

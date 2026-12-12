@@ -118,6 +118,28 @@ describe('private APNs configuration', () => {
     await rejectAll(new ApnsConfigStore(folder))
     expect(await readFile(file)).toEqual(original)
   })
+
+  it.skipIf(process.platform === 'win32')('accepts operator-owned group-writable ancestors but keeps the private directory owner-only', async () => {
+    const config = prepareApnsConfig({ ...input, p8PrivateKey: p8 })
+    // Linux user-private groups (umask 0002) create 0775 ancestors above the state directory.
+    const home = join(root, 'home')
+    const nested = join(home, 'profiles', 'web', 'mobile-access')
+    await mkdir(nested, { recursive: true })
+    for (const directory of [home, join(home, 'profiles'), join(home, 'profiles', 'web'), nested]) await chmod(directory, 0o775)
+    const privateDirectory = join(nested, 'mobile-push')
+    await mkdir(privateDirectory, { mode: 0o700 })
+    const nestedStore = new ApnsConfigStore(join(privateDirectory, 'apns-config.json'))
+    await nestedStore.save(config)
+    expect(await nestedStore.load()).toEqual(config)
+
+    await chmod(privateDirectory, 0o755)
+    await expect(nestedStore.load()).rejects.toThrow('apns_admin_unavailable')
+    await chmod(privateDirectory, 0o700)
+    await chmod(nested, 0o777)
+    await expect(nestedStore.load()).rejects.toThrow('apns_admin_unavailable')
+    await chmod(nested, 0o775)
+    expect(await nestedStore.load()).toEqual(config)
+  })
 })
 
 describe('shared push delivery core', () => {

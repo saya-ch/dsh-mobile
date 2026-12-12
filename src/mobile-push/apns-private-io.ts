@@ -36,11 +36,14 @@ async function parents(file: string, create = false): Promise<boolean> {
       entry = await lstat(current)
     }
     if (!entry) return false
-    // Allow a sticky, trusted-owner parent such as /tmp but not directories another user
-    // can replace during the descriptor/path checks. The operator's own UID is trusted.
-    if (!entry.isDirectory() || entry.isSymbolicLink() || (!windows && (
-      (entry.uid !== uid && entry.uid !== 0) || ((entry.mode & 0o022) !== 0 && (entry.mode & 0o1000) === 0)
-    ))) throw unavailable()
+    // Ancestors belong to the operator's trusted state tree (its root is canonicalized by the
+    // caller), so a user-private-group umask of 0002 making them 0775 on Linux is not a fault.
+    // Still refuse links, foreign owners and world-writable non-sticky directories, and keep the
+    // directory that holds the secret owner-only exactly like the Web Push store's parent.
+    const untrustedOwner = !windows && entry.uid !== uid && entry.uid !== 0
+    const worldWritable = (entry.mode & 0o002) !== 0 && (entry.mode & 0o1000) === 0
+    const sharedPrivateDirectory = !windows && current === dirname(file) && (entry.mode & 0o077) !== 0
+    if (!entry.isDirectory() || entry.isSymbolicLink() || untrustedOwner || worldWritable || sharedPrivateDirectory) throw unavailable()
   }
   return true
 }
@@ -60,7 +63,9 @@ async function verifyWindowsAcl(path: string): Promise<void> {
     '$sid = [System.Security.Principal.SecurityIdentifier]',
     '$current = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
     '$acl = Get-Acl -LiteralPath $env:DSH_APNS_ACL_TARGET',
-    'if (!$acl.AreAccessRulesProtected -or $acl.GetOwner($sid).Value -ne $current) { exit 1 }',
+    // An elevated token makes new objects owned by BUILTIN\Administrators; the owner must still be
+    // one of the identities whose access rules are accepted below.
+    'if (!$acl.AreAccessRulesProtected -or @($current, \'S-1-5-18\', \'S-1-5-32-544\') -notcontains $acl.GetOwner($sid).Value) { exit 1 }',
     'foreach ($rule in $acl.GetAccessRules($true, $true, $sid)) {',
     "  if ($rule.IsInherited -or @($current, 'S-1-5-18', 'S-1-5-32-544') -notcontains $rule.IdentityReference.Value) { exit 1 }",
     '}',
@@ -71,6 +76,17 @@ async function verifyWindowsAcl(path: string): Promise<void> {
 }
 
 function sameEntry(first: Stats, latest: Stats): boolean { return first.dev === latest.dev && first.ino === latest.ino }
+
+/** Whether private state can exist at this path; never follows a link or trusts an unsafe ancestor. */
+export async function apnsPrivateFilePresence(path: string): Promise<'absent' | 'present' | 'unavailable'> {
+  try {
+    const file = resolve(path)
+    if (!await parents(file)) return 'absent'
+    return await statEntry(file) === undefined ? 'absent' : 'present'
+  } catch {
+    return 'unavailable'
+  }
+}
 
 async function privateEntry(file: string): Promise<Stats | undefined> {
   const entry = await statEntry(file)

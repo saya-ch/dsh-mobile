@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { apnsConfigFingerprint, type ApnsConfig } from './apns-config.js'
 import { ApnsAdminError } from './apns-contracts.js'
 import type { ApnsConfigView, ApnsEnrollment, ApnsEnrollmentResult, ApnsEnvironment, ApnsRegistrationView, ApnsRepairReason, ApnsTokenInput } from './apns-contracts.js'
-import { readApnsPrivateFile, writeApnsPrivateFile } from './apns-private-io.js'
+import { apnsPrivateFilePresence, readApnsPrivateFile, writeApnsPrivateFile } from './apns-private-io.js'
 import { MAX_ATTEMPTS, MAX_PENDING_PER_SCOPE, MAX_REGISTRATIONS_PER_DEVICE, MAX_REGISTRATIONS_PER_SCOPE, PUSH_LOCALES } from './contracts.js'
 import type { PushIntent, PushMutationGuard, PushOwner, PushPreferences, PushReceipt, PushRecipientKey, PushTapReference } from './contracts.js'
 import { boundedSnapshot, MAX_RECEIPTS_PER_SCOPE, MAX_REFERENCES_PER_SCOPE } from './delivery-core.js'
@@ -322,13 +322,36 @@ export class ApnsRegistry {
     })
   }
 
-  preferences(key: PushRecipientKey, value: PushPreferences, guard: PushMutationGuard): Promise<ApnsRegistrationView> {
+  /**
+   * Explicit logout withdraws this owner's consent. An owner that never enrolled has nothing to
+   * withdraw, so no private file is created for it; unreadable state is only excused when no
+   * consent file can exist at all.
+   */
+  logout(owner: PushOwner): Promise<void> {
+    return this.serialize(async () => {
+      if (!this.usable) {
+        if (await apnsPrivateFilePresence(this.file) !== 'absent') throw unavailable()
+        return
+      }
+      if (!this.state.registrations.some(row => ownerId(row) === ownerId(owner))) return
+      await this.withdraw(this.committed(), owner, row => ownerId(row) === ownerId(owner))
+    })
+  }
+
+  preferences(
+    key: PushRecipientKey,
+    value: PushPreferences,
+    guard: PushMutationGuard,
+    config: ApnsConfig | undefined,
+  ): Promise<ApnsRegistrationView> {
     return this.serialize(async () => {
       const state = this.committed()
       const id = recipientId(key)
       const row = state.registrations.find(row => recipientId(row) === id)
       const ownerEpoch = ownerGeneration(state, key)
       if (!row || guard.ownerGeneration !== ownerEpoch || guard.registrationGeneration !== row.generation) throw conflict()
+      // Never confirm a usable registration while the active configuration cannot send to it.
+      if (configMismatch(row, config)) throw conflict()
       const changed = { ...row, generation: nextGeneration(Math.max(ownerEpoch, row.generation)), preferences: value }
       await this.commit(currentLedger({ ...state, registrations: state.registrations.map(row => recipientId(row) === id ? changed : row) }))
       return view(this.state.registrations.find(row => recipientId(row) === id)!)

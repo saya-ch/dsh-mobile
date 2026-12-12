@@ -29,7 +29,9 @@ final class GatewayPushRegistration {
     }
 
     func refreshIfAuthorized() async {
-        if await authorizationStatus() == .authorized { register() }
+        // The process may receive a token while the system settings read is suspended.
+        guard token == nil, await authorizationStatus() == .authorized, token == nil else { return }
+        register()
     }
 
     func didRegister(_ token: Data) {

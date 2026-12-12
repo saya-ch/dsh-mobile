@@ -819,7 +819,7 @@ async function main(argv = process.argv.slice(2), env = process.env) {
     const visit = nodes => (nodes ?? []).flatMap(node => [node, ...visit(node.children)]);
     const results = visit(json.testNodes).filter(node => node.nodeType === 'Test Case');
     // Keep the full count in step with the pure-lane exclusions.
-    const EXPECTED_TOTAL = 107;
+  const EXPECTED_TOTAL = 108;
     const requiredCases = [
       'testOnlyEnrolledMainNavigationDispatches', 'testTLSUsesPlatformTrust', 'testForeignRedirectResponseOnlyNegativeControl',
       // Later regressions named by the wave: History API, file panel, retirement.
@@ -853,6 +853,7 @@ async function main(argv = process.argv.slice(2), env = process.env) {
       'testInactiveTapLoadsOnlyWhenActive', 'testInvalidEnrollmentStatesDropPendingTap',
       'testStatusAndStartupNeverRequestAuthorization', 'testRequestPermissionDenialAndCachedSuccess',
       'testSingleWaitingReplyTimeoutFailureAndInvalidation', 'testProfileEnvironmentUsesEntitlementThenBuildFallback',
+    'testWarmActivationRetriesSilentRegistrationOnlyWithoutCachedToken',
       'testBridgeRejectsSubframesForeignOriginsAndMalformedMessages',
       'testProvisionalAndCommittedNavigationInvalidateOldReply', 'testRetirementRemovesHandlerAndReleasesView',
     ];
