@@ -193,6 +193,7 @@ function fixture(search = '') {
     const view = new EventTarget() as Window & { location: Location; history: History }
     Object.defineProperty(view, 'location', { value: { search, pathname: '/', hash: '' }, writable: true, configurable: true })
     Object.defineProperty(view, 'history', { value: history })
+    Object.assign(view, { self: view, top: view })
     view.__DSH_MOBILE_FRONTEND__ = 'dedicated'
     const slotRegistrations: Array<{ options: unknown; component: (props: unknown) => unknown }> = []
     const serviceQueries: string[] = []
@@ -233,17 +234,105 @@ function fixture(search = '') {
     return { api, manager, environment, page, view, history, context, slotRegistrations, serviceQueries, navigationInjections }
   }
 
+function nativePushFixture(test: ReturnType<typeof fixture>, reject = false) {
+  const location = { href: 'https://example.test/', origin: 'https://example.test' }
+  const lang = { lang: 'unavailable' }
+  const navigator = { language: 'zh-Hant-TW', languages: ['zh-Hant-TW'], get serviceWorker() { throw new Error('APNs must not read serviceWorker') } }
+  const reply = { supported: true, permission: 'granted', token: 'ab'.repeat(32), bundleId: 'com.example.preview', environment: 'sandbox' }
+  const postMessage = vi.fn(async (_input: { action: string }) => {
+    if (reject) throw new Error('native private error')
+    return reply
+  })
+  Object.defineProperties(test.view, {
+    webkit: { value: { messageHandlers: { dshMobilePush: { postMessage } } } },
+    pushManager: { get: () => { throw new Error('APNs must not read PushManager') } },
+    navigator: { value: navigator },
+    isSecureContext: { value: true },
+    crypto: { value: { randomUUID: () => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' } },
+  })
+  Object.assign(test.view.location, location)
+  Object.defineProperty(test.page, 'documentElement', { value: lang })
+  Object.defineProperty(test.page, 'cookie', { value: 'dsh_ma_csrf=csrf-token' })
+  vi.stubGlobal('document', test.page)
+  vi.stubGlobal('navigator', navigator)
+  vi.stubGlobal('location', location)
+  const fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const ownerGeneration = 1
+    if (init?.method === 'POST') return Response.json({ ownerGeneration, registration: {
+      generation: 1, preferences: JSON.parse(String(init.body)).preferences, enabled: true, health: 'ready', tokenDigest: 'a'.repeat(64), environment: 'sandbox',
+    } })
+    return Response.json({ available: true, configured: true, ownerGeneration })
+  })
+  vi.stubGlobal('fetch', fetch)
+  return { postMessage, fetch, lang }
+}
+
 describe('dedicated browser push client entry', () => {
-  it.each(['stock', 'native', 'unauthenticated'] as const)('leaves %s contexts inert', contextKind => {
+  it.each(['stock', 'native', 'unauthenticated', 'iframe'] as const)('leaves %s contexts inert even with a native handler', contextKind => {
     const test = fixture()
+    const native = nativePushFixture(test)
     if (contextKind === 'native') test.view.__DSH_MOBILE_NATIVE__ = { capabilities: () => [], invoke: async () => undefined }
     if (contextKind === 'stock') delete test.view.__DSH_MOBILE_FRONTEND__
     if (contextKind === 'unauthenticated') test.page.querySelector = () => null
+    if (contextKind === 'iframe') Object.defineProperty(test.view, 'top', { value: {} })
     const dispose = installMobilePushBrowserClient(test.context as never, { view: test.view, page: test.page, api: test.api as never, environment: test.environment })
     expect(test.api.getConfig).not.toHaveBeenCalled()
+    expect(native.postMessage).not.toHaveBeenCalled()
     expect(test.slotRegistrations).toHaveLength(0)
     expect(test.manager.subscribe).not.toHaveBeenCalled()
     dispose()
+  })
+
+  it('keeps_one_authenticated_slot_and_shared_tap_resolution with real APNs transport and no browser PushManager', async () => {
+    const test = fixture()
+    const native = nativePushFixture(test)
+    let reconnect = () => undefined as void
+    const unbind = vi.fn()
+    test.context.get = name => name === 'connection' ? { state: { getSnapshot: () => 'connected', subscribe: (cb: () => void) => { reconnect = cb; return unbind } } } : undefined
+    const dispose = installMobilePushBrowserClient(test.context as never, { view: test.view, page: test.page, api: test.api as never })
+    try {
+      expect(test.slotRegistrations).toHaveLength(1)
+      expect(test.slotRegistrations[0]?.options).toMatchObject({ id: 'dsh-mobile-push-browser', order: 120 })
+      const row = test.slotRegistrations[0]!.component({}) as { props: { controller: import('../src/mobile-push/client.js').MobilePushController } }
+      const controller = row.props.controller
+      await vi.waitFor(() => expect(controller.getSnapshot()).toMatchObject({ channel: 'apns', state: 'ready' }))
+      expect(test.manager.getSubscription).not.toHaveBeenCalled()
+      expect(test.api.resolve).not.toHaveBeenCalled() // A Test push navigates to '/'.
+      expect(native.postMessage).toHaveBeenCalledExactlyOnceWith({ action: 'status' })
+      expect(String(native.fetch.mock.calls[0]?.[0])).toBe('https://example.test/mobile-access/push/apns/config?installationId=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
+      for (const [index, signal] of [() => test.view.dispatchEvent(new Event('focus')), () => test.page.dispatchEvent(new Event('visibilitychange')), reconnect].entries()) {
+        const before = controller.getSnapshot()
+        signal()
+        await vi.waitFor(() => expect(controller.getSnapshot()).not.toBe(before))
+        await vi.waitFor(() => expect(native.fetch).toHaveBeenCalledTimes(index + 2))
+      }
+      expect(native.postMessage.mock.calls).toEqual(Array.from({ length: 4 }, () => [{ action: 'status' }]))
+      await controller.enableFromGesture()
+      const writes = native.fetch.mock.calls.filter(([, init]) => init?.method === 'POST')
+      expect(writes).toHaveLength(1)
+      const [route, post] = writes[0]!
+      expect(String(route)).toBe('https://example.test/mobile-access/push/apns/enroll')
+      expect(JSON.parse(String(post?.body))).toMatchObject({ locale: 'zh-CN' })
+      expect(new Headers(post?.headers).get('x-dsh-mobile-csrf')).toBe('csrf-token')
+      expect(post).toMatchObject({ credentials: 'same-origin', cache: 'no-store', redirect: 'error' })
+    } finally { dispose() }
+    const calls = native.postMessage.mock.calls.length
+    test.view.dispatchEvent(new Event('focus'))
+    expect(native.postMessage).toHaveBeenCalledTimes(calls)
+    expect(unbind).toHaveBeenCalledOnce()
+  })
+
+  it('does not fall back to Web Push when the APNs handler refuses the call', async () => {
+    const test = fixture()
+    const native = nativePushFixture(test, true)
+    const dispose = installMobilePushBrowserClient(test.context as never, { view: test.view, page: test.page, api: test.api as never })
+    try {
+      expect(test.slotRegistrations).toHaveLength(1)
+      const row = test.slotRegistrations[0]!.component({}) as { props: { controller: import('../src/mobile-push/client.js').MobilePushController } }
+      await vi.waitFor(() => expect(row.props.controller.getSnapshot()).toMatchObject({ channel: 'apns', state: 'unsupported' }))
+      expect(native.postMessage).toHaveBeenCalledExactlyOnceWith({ action: 'status' })
+      expect(test.api.getConfig).not.toHaveBeenCalled()
+    } finally { dispose() }
   })
 
   it('starts without prompting, mounts the separate order-120 row, refreshes on focus and disposes without opting out', async () => {
@@ -387,7 +476,7 @@ describe('cold push tap navigation across real scoped public providers', () => {
   })
 
   /** Mount the push client exactly as the packed web client does: a plugin activated by `slots` alone, before any navigation service exists. */
-  function mountColdTapClient(search: string): {
+  function mountColdTapClient(search: string, native = false): {
     test: ReturnType<typeof fixture>
     location: MutableLocation
     notices: string[]
@@ -401,6 +490,7 @@ describe('cold push tap navigation across real scoped public providers', () => {
     const test = fixture(search)
     const location: MutableLocation = { search, pathname: '/', hash: '' }
     Object.defineProperty(test.view, 'location', { value: location, writable: true })
+    if (native) nativePushFixture(test)
     test.history.replaceState = vi.fn((_data: unknown, _title: string, url: string) => {
       const at = String(url).indexOf('?')
       location.search = at >= 0 ? String(url).slice(at) : ''
@@ -453,8 +543,8 @@ describe('cold push tap navigation across real scoped public providers', () => {
     }
   }
 
-  it('consumes a cold tap reference once public navigation services activate after the push client', async () => {
-    const mounted = mountColdTapClient('?mobile-push=opaque-ref')
+  it.each([false, true])('consumes a cold tap reference once public navigation services activate (native=%s)', async native => {
+    const mounted = mountColdTapClient('?mobile-push=opaque-ref', native)
     await mounted.clientReady
     // Cold boundary: the push client is live while the public navigation
     // services have not activated yet — nothing may be consumed here.

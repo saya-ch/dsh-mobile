@@ -43,9 +43,10 @@ import { installCustomizationNotice } from './mobile-customization-notice.js'
 import { EXTENSION_LIMITS, LEGACY_CUSTOM_ASSET_LIMIT } from './extension-limits.js'
 import { installMobileConnectionRecovery, type MobileConnectionState } from './client-recovery.js'
 import { installMobileUiLocalePersistence } from './mobile-ui-locale.js'
-import { createMobilePushBrowserApi, type MobilePushBrowserApi } from './mobile-push/browser-api.js'
+import { createMobileApnsBrowserApi, createMobilePushBrowserApi, type MobilePushBrowserApi } from './mobile-push/browser-api.js'
+import { createMobileApnsController, detectApnsBridge } from './mobile-push/apns-client.js'
 import { browserPushEnvironment, createMobilePushController, type MobilePushEnvironment } from './mobile-push/client.js'
-import { MobilePushSettings } from './mobile-push/settings.js'
+import { MOBILE_PUSH_SETTINGS_ORDER, MobilePushSettings } from './mobile-push/settings.js'
 import { SESSION_PREFETCH_SETTINGS_ORDER, SessionPrefetchSettings } from './session-prefetch-settings.js'
 import { installPushNavigation } from './mobile-push/navigation.js'
 import { dismissMobileDirectoryPicker, hasUpstreamBrowsePicker, installMobileDirectoryPicker } from './mobile-directory-picker.js'
@@ -6407,21 +6408,33 @@ export function installNativeNotificationNavigation(ctx: ClientContext, view: Wi
   }
 }
 
-/** Own the browser-only push controller, settings row, and optional authenticated tap navigation. */
+/** Own one push channel, settings row, and optional authenticated tap navigation. */
 export function installMobilePushBrowserClient(ctx: ClientContext, runtime: MobilePushEntryRuntime): () => void {
   const { page, view } = runtime
   if (view.__DSH_MOBILE_FRONTEND__ !== 'dedicated' || view.__DSH_MOBILE_NATIVE__ !== undefined
-    || page.querySelector('meta[name="dsh-mobile-gateway"][content="authenticated"]') === null) return () => undefined
+    || view.top !== view.self || page.querySelector('meta[name="dsh-mobile-gateway"][content="authenticated"]') === null) return () => undefined
 
   const api = runtime.api ?? createMobilePushBrowserApi(mobileRequest)
-  const controller = createMobilePushController(api, runtime.environment ?? browserPushEnvironment(view))
+  const bridge = detectApnsBridge(view)
+  const controller = bridge === undefined ? createMobilePushController(api, runtime.environment ?? browserPushEnvironment(view))
+    : createMobileApnsController(createMobileApnsBrowserApi(mobileRequest), bridge, {
+      secureContext: view.isSecureContext, isTopLevel: true, standalone: false, permission: 'unsupported', origin: view.location.origin,
+      get storage() { return view.localStorage },
+      randomUUID: () => view.crypto.randomUUID(),
+      isVisible: () => page.visibilityState === 'visible',
+      get locale() {
+        const nav = view.navigator
+        const locale = selectMobileControlLocale(page.documentElement.lang, nav.languages?.length ? nav.languages : [nav.language])
+        return locale === 'zh' ? 'zh-CN' : locale
+      },
+    })
   controller.start()
   const removeSettings = ctx.slots.inject('settings.general.item', () => ctx.slots.register({
-    name: 'settings.general.item', id: 'dsh-mobile-push-browser', order: 120,
+    name: 'settings.general.item', id: 'dsh-mobile-push-browser', order: MOBILE_PUSH_SETTINGS_ORDER,
   }, () => createElement(MobilePushSettings, { controller, locale: selectedMobileControlLocale() })))
 
   const refresh = (): void => { controller.refresh() }
-  const onVisible = (): void => { if (page.visibilityState === 'visible') refresh() }
+  const onVisible = (): void => { if (bridge !== undefined || page.visibilityState === 'visible') refresh() }
   view.addEventListener('focus', refresh)
   page.addEventListener('visibilitychange', onVisible)
   const connection = ctx.get('connection')

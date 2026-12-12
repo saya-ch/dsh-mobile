@@ -106,6 +106,90 @@ export const MOBILE_PUSH_SETTINGS_COPY = {
   ko: { ...copyByLocale.ko, ...workerCopy.ko }, es: { ...copyByLocale.es, ...workerCopy.es },
   fr: { ...copyByLocale.fr, ...workerCopy.fr }, de: { ...copyByLocale.de, ...workerCopy.de },
 }
+
+export const MOBILE_APNS_SETTINGS_COPY = {
+  en: {
+    title: 'iPhone push notifications', description: 'Receive notifications on this iPhone even when this page is closed.',
+    unconfigured: 'Ask the computer operator to configure APNs in Mobile Access.', unsupported: 'iPhone push notifications are not available on this device or setup.',
+    denied: 'Notifications are blocked in iOS Settings. You can allow them there.', repair: 'Repair',
+    repairHint: 'The saved iPhone registration needs repair. Repair it here or disable sends.',
+    tokenUnavailable: 'The app could not get a notification token from iOS. Try again.',
+    mismatch: 'The app no longer matches the saved APNs settings. If repair fails, ask the computer operator to check the APNs configuration.',
+    refreshFailed: 'Could not read or refresh iPhone push settings. Refresh settings to try again.',
+    permission: { granted: 'iOS permission: allowed.', default: 'iOS permission: not decided.', denied: 'iOS permission: blocked.', unknown: 'iOS permission: unavailable.' },
+  },
+  zh: {
+    title: 'iPhone 推送通知', description: '关闭此页面后，仍可在此 iPhone 上接收通知。',
+    unconfigured: '请让电脑管理员在「移动访问」中配置 APNs。', unsupported: '此设备或当前环境无法使用 iPhone 推送通知。',
+    denied: 'iOS 设置已阻止通知。您可以前往设置允许通知。', repair: '修复',
+    repairHint: '已保存的 iPhone 注册需要修复。您可在此修复或停用发送。',
+    tokenUnavailable: 'App 无法从 iOS 获取通知令牌，请重试。',
+    mismatch: 'App 与已保存的 APNs 设置不再匹配。如果修复失败，请让电脑管理员检查 APNs 配置。',
+    refreshFailed: '无法读取或刷新 iPhone 推送设置。请刷新设置后重试。',
+    permission: { granted: 'iOS 权限：已允许。', default: 'iOS 权限：尚未选择。', denied: 'iOS 权限：已阻止。', unknown: 'iOS 权限：不可读取。' },
+  },
+  it: {
+    title: 'Notifiche push su iPhone', description: 'Ricevi notifiche su questo iPhone anche quando la pagina è chiusa.',
+    unconfigured: 'Chiedi all’operatore del computer di configurare APNs in Accesso mobile.', unsupported: 'Le notifiche push su iPhone non sono disponibili su questo dispositivo o con questa configurazione.',
+    denied: 'Le notifiche sono bloccate nelle impostazioni di iOS. Puoi consentirle da lì.', repair: 'Ripristina',
+    repairHint: 'La registrazione salvata per iPhone deve essere ripristinata. Ripristinala qui o disattiva gli invii.',
+    tokenUnavailable: 'L’app non è riuscita a ottenere un token per le notifiche da iOS. Riprova.',
+    mismatch: 'L’app non corrisponde più alle impostazioni APNs salvate. Se il ripristino non riesce, chiedi all’operatore del computer di controllare la configurazione APNs.',
+    refreshFailed: 'Impossibile leggere o aggiornare le impostazioni push di iPhone. Aggiorna le impostazioni per riprovare.',
+    permission: { granted: 'Permesso iOS: concesso.', default: 'Permesso iOS: non ancora scelto.', denied: 'Permesso iOS: bloccato.', unknown: 'Permesso iOS: non disponibile.' },
+  },
+  ja: {
+    title: 'iPhone のプッシュ通知', description: 'このページを閉じていても、この iPhone で通知を受け取れます。',
+    unconfigured: 'コンピューターの管理者に「モバイルアクセス」で APNs を設定するよう依頼してください。', unsupported: 'このデバイスまたは構成では iPhone のプッシュ通知を利用できません。',
+    denied: 'iOS の設定で通知がブロックされています。設定から通知を許可できます。', repair: '修復',
+    repairHint: '保存済みの iPhone の登録を修復する必要があります。ここで修復するか、送信を無効にしてください。',
+    tokenUnavailable: 'アプリが iOS から通知トークンを取得できませんでした。もう一度お試しください。',
+    mismatch: 'アプリと保存済みの APNs 設定が一致しません。修復できない場合は、コンピューターの管理者に APNs 設定の確認を依頼してください。',
+    refreshFailed: 'iPhone のプッシュ設定を読み込み、または更新できませんでした。設定を再読み込みしてください。',
+    permission: { granted: 'iOS の権限：許可済み。', default: 'iOS の権限：未選択。', denied: 'iOS の権限：ブロック済み。', unknown: 'iOS の権限：取得できません。' },
+  },
+  ko: {
+    title: 'iPhone 푸시 알림', description: '이 페이지를 닫아도 이 iPhone에서 알림을 받을 수 있습니다.',
+    unconfigured: '컴퓨터 관리자에게 모바일 액세스에서 APNs를 구성하도록 요청하세요.', unsupported: '이 기기 또는 구성에서는 iPhone 푸시 알림을 사용할 수 없습니다.',
+    denied: 'iOS 설정에서 알림이 차단되었습니다. 설정에서 알림을 허용할 수 있습니다.', repair: '복구',
+    repairHint: '저장된 iPhone 등록을 복구해야 합니다. 여기에서 복구하거나 전송을 끄세요.',
+    tokenUnavailable: '앱이 iOS에서 알림 토큰을 가져오지 못했습니다. 다시 시도하세요.',
+    mismatch: '앱이 저장된 APNs 설정과 일치하지 않습니다. 복구에 실패하면 컴퓨터 관리자에게 APNs 구성을 확인하도록 요청하세요.',
+    refreshFailed: 'iPhone 푸시 설정을 읽거나 갱신하지 못했습니다. 설정을 새로고침한 후 다시 시도하세요.',
+    permission: { granted: 'iOS 권한: 허용됨.', default: 'iOS 권한: 아직 선택되지 않음.', denied: 'iOS 권한: 차단됨.', unknown: 'iOS 권한: 확인할 수 없음.' },
+  },
+  es: {
+    title: 'Notificaciones push del iPhone', description: 'Recibe notificaciones en este iPhone aunque cierres esta página.',
+    unconfigured: 'Pide a la persona que administra el equipo que configure APNs en Acceso móvil.', unsupported: 'Las notificaciones push del iPhone no están disponibles en este dispositivo o con esta configuración.',
+    denied: 'Las notificaciones están bloqueadas en los ajustes de iOS. Puedes permitirlas allí.', repair: 'Reparar',
+    repairHint: 'Hay que reparar el registro guardado del iPhone. Repáralo aquí o desactiva los envíos.',
+    tokenUnavailable: 'La app no pudo obtener un token de notificaciones de iOS. Inténtalo de nuevo.',
+    mismatch: 'La app ya no coincide con los ajustes de APNs guardados. Si no se puede reparar, pide a la persona que administra el equipo que revise la configuración de APNs.',
+    refreshFailed: 'No se pudieron leer o actualizar los ajustes de notificaciones del iPhone. Actualiza los ajustes para volver a intentarlo.',
+    permission: { granted: 'Permiso de iOS: concedido.', default: 'Permiso de iOS: sin decidir.', denied: 'Permiso de iOS: bloqueado.', unknown: 'Permiso de iOS: no disponible.' },
+  },
+  fr: {
+    title: 'Notifications push sur iPhone', description: 'Recevez des notifications sur cet iPhone même lorsque cette page est fermée.',
+    unconfigured: 'Demandez à la personne qui administre l’ordinateur de configurer APNs dans Accès mobile.', unsupported: 'Les notifications push sur iPhone ne sont pas disponibles sur cet appareil ou avec cette configuration.',
+    denied: 'Les notifications sont bloquées dans les réglages iOS. Vous pouvez les y autoriser.', repair: 'Réparer',
+    repairHint: 'L’inscription enregistrée pour cet iPhone doit être réparée. Réparez-la ici ou désactivez les envois.',
+    tokenUnavailable: 'L’app n’a pas pu obtenir de jeton de notification auprès d’iOS. Réessayez.',
+    mismatch: 'L’app ne correspond plus aux réglages APNs enregistrés. Si la réparation échoue, demandez à la personne qui administre l’ordinateur de vérifier la configuration APNs.',
+    refreshFailed: 'Impossible de lire ou d’actualiser les réglages push de l’iPhone. Actualisez les réglages pour réessayer.',
+    permission: { granted: 'Autorisation iOS : accordée.', default: 'Autorisation iOS : non choisie.', denied: 'Autorisation iOS : bloquée.', unknown: 'Autorisation iOS : indisponible.' },
+  },
+  de: {
+    title: 'iPhone-Push-Benachrichtigungen', description: 'Empfangen Sie Benachrichtigungen auf diesem iPhone, auch wenn diese Seite geschlossen ist.',
+    unconfigured: 'Bitten Sie den Computeradministrator, APNs unter „Mobiler Zugriff“ einzurichten.', unsupported: 'iPhone-Push-Benachrichtigungen sind auf diesem Gerät oder mit dieser Konfiguration nicht verfügbar.',
+    denied: 'Benachrichtigungen sind in den iOS-Einstellungen blockiert. Sie können sie dort erlauben.', repair: 'Reparieren',
+    repairHint: 'Die gespeicherte iPhone-Registrierung muss repariert werden. Reparieren Sie sie hier oder deaktivieren Sie den Versand.',
+    tokenUnavailable: 'Die App konnte keinen Benachrichtigungstoken von iOS abrufen. Versuchen Sie es erneut.',
+    mismatch: 'Die App passt nicht mehr zu den gespeicherten APNs-Einstellungen. Falls die Reparatur fehlschlägt, bitten Sie den Computeradministrator, die APNs-Konfiguration zu prüfen.',
+    refreshFailed: 'Die iPhone-Push-Einstellungen konnten nicht gelesen oder aktualisiert werden. Aktualisieren Sie die Einstellungen und versuchen Sie es erneut.',
+    permission: { granted: 'iOS-Berechtigung: erteilt.', default: 'iOS-Berechtigung: noch nicht entschieden.', denied: 'iOS-Berechtigung: blockiert.', unknown: 'iOS-Berechtigung: nicht verfügbar.' },
+  },
+} as const
+
 const KEYS = ['question', 'plan', 'approval', 'response', 'goal', 'failure'] as const
 function message(snapshot: MobilePushSnapshot, copy: (typeof MOBILE_PUSH_SETTINGS_COPY)[keyof typeof MOBILE_PUSH_SETTINGS_COPY]): string {
   if (snapshot.channel === 'worker') {
@@ -130,6 +214,67 @@ function message(snapshot: MobilePushSnapshot, copy: (typeof MOBILE_PUSH_SETTING
   if (snapshot.state === 'failed' && snapshot.error === 'push.error.subscriptionConflict') return copy.conflict
   return snapshot.state === 'failed' ? copy.error : copy.desc
 }
+
+type SettingsCopy = (typeof MOBILE_PUSH_SETTINGS_COPY)[MobileControlLocale]
+type ApnsCopy = (typeof MOBILE_APNS_SETTINGS_COPY)[MobileControlLocale]
+const action = (label: string, invoke?: () => void) => createElement('button', {
+  type: 'button', className: 'dsh-mobile-settings_selector', disabled: invoke === undefined, onClick: invoke,
+}, label)
+function testAction(snapshot: MobilePushSnapshot, copy: SettingsCopy, controller: MobilePushController) {
+  return snapshot.state === 'enabled' ? createElement('button', {
+    type: 'button', className: 'dsh-mobile-settings_selector', disabled: snapshot.testInFlight === true,
+    'aria-busy': snapshot.testInFlight === true ? 'true' : undefined, onClick: () => void controller.sendTest(),
+  }, snapshot.testInFlight ? copy.testBusy : copy.test) : null
+}
+function categoryGroup(prefs: PushPreferences | undefined, Switch: MobilePushSwitchComponent | undefined, copy: SettingsCopy, controller: MobilePushController) {
+  return prefs && Switch !== undefined ? createElement('div', { className: 'dsh-mobile-push-categories' }, ...KEYS.map((key, index) => {
+    const name = copy.categories[index]
+    if (name === undefined) return null
+    return createElement('label', { key, className: 'dsh-mobile-push-category' },
+      createElement('span', { className: 'dsh-mobile-push-categoryName' }, name),
+      createElement(Switch, { checked: prefs[key], label: name, onChange: (checked: boolean) => { void controller.updatePreferences({ ...prefs, [key]: checked }) } }))
+  })) : null
+}
+function apnsFeedback(error: string | undefined, copy: SettingsCopy, native: ApnsCopy): string | undefined {
+  switch (error) {
+    case 'push.apns.tokenUnavailable': return native.tokenUnavailable
+    case 'push.apns.mismatch': return native.mismatch
+    case 'push.apns.refreshFailed': return native.refreshFailed
+    case 'push.error.timeout': return copy.timeout
+    case 'push.error.generic': return copy.error
+    case 'push.test.accepted': return copy.accepted
+    case 'push.test.rateLimited': return copy.testRateLimited
+    case 'push.test.failed': return copy.testFailed
+  }
+}
+function apnsMessage(snapshot: MobilePushSnapshot, copy: SettingsCopy, native: ApnsCopy): string {
+  const blocked = snapshot.state === 'unsupported' ? native.unsupported : snapshot.state === 'unconfigured' ? native.unconfigured
+    : snapshot.state === 'denied' ? native.denied : undefined
+  const feedback = apnsFeedback(snapshot.error, copy, native)
+  if (blocked !== undefined) return feedback === undefined ? blocked : `${blocked} ${feedback}`
+  return feedback ?? (snapshot.state === 'repair' ? native.repairHint : native.description)
+}
+function apnsSettings(snapshot: MobilePushSnapshot, { controller, locale, switchComponent }: MobilePushSettingsProps, copy: SettingsCopy, lang: string) {
+  const native = MOBILE_APNS_SETTINGS_COPY[locale]
+  const { state, error } = snapshot
+  const categories = state === 'enabled' || snapshot.preferencesPending === true
+  const buttons: Array<ReturnType<typeof createElement> | null> = [testAction(snapshot, copy, controller)]
+  if (state === 'pending') buttons.push(action(copy.busy))
+  if (state === 'ready' || state === 'disabled') buttons.push(action(copy.enable, () => void controller.enableFromGesture()))
+  if (state === 'repair') buttons.push(action(native.repair, () => void controller.enableFromGesture()))
+  if (state === 'failed' || error === 'push.apns.refreshFailed' || error === 'push.error.timeout'
+    || (state === 'enabled' && error === 'push.apns.tokenUnavailable')) buttons.push(action(copy.retryRead, () => controller.refresh()))
+  if (snapshot.canDisable && state !== 'pending') buttons.push(action(copy.disable, () => void controller.disable()))
+  return createElement('div', { className: 'dsh-mobile-settings_row', style: { flexDirection: 'column', alignItems: 'stretch', gap: 12 }, lang },
+    createElement('div', { className: 'dsh-mobile-settings_rowText', style: { paddingRight: 0 } },
+      createElement('div', { className: 'dsh-mobile-settings_title' }, native.title),
+      createElement('div', { className: 'dsh-mobile-settings_desc', 'aria-live': 'polite' }, apnsMessage(snapshot, copy, native)),
+      createElement('div', { className: 'dsh-mobile-settings_desc' }, native.permission[snapshot.permission ?? 'unknown']),
+      categories ? categoryGroup(snapshot.preferences, switchComponent ?? requirePublicMobilePushSwitch(), copy, controller) : null,
+    ),
+    buttons.some(button => button !== null) ? createElement('div', { className: 'dsh-mobile-push-actions', style: { display: 'flex', flexWrap: 'wrap', gap: 8 } }, ...buttons) : null,
+  )
+}
 /**
  * Browser-only settings row; mounting it never requests permission or creates a subscription.
  *
@@ -141,6 +286,7 @@ export function MobilePushSettings({ controller, locale, switchComponent }: Mobi
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot)
   const copy = MOBILE_PUSH_SETTINGS_COPY[locale]
   const lang = locale === 'zh' ? 'zh-CN' : locale
+  if (snapshot.channel === 'apns') return apnsSettings(snapshot, { controller, locale, ...(switchComponent === undefined ? {} : { switchComponent }) }, copy, lang)
   if (snapshot.state === 'unsupported' && !snapshot.canDisable) {
     // No capability means no honest control: never paint a Switch or action that cannot work.
     // `preferences` may still be present (host push disabled), which is why this branch is
@@ -161,13 +307,6 @@ export function MobilePushSettings({ controller, locale, switchComponent }: Mobi
   // rather than replaced with a painted approximation.
   const Switch = switchComponent ?? requirePublicMobilePushSwitch()
   const permission = typeof Notification === 'undefined' ? 'unknown' : Notification.permission
-  const toggle = (key: typeof KEYS[number], checked: boolean): void => {
-    if (!prefs) return
-    void controller.updatePreferences({ ...prefs, [key]: checked } as PushPreferences)
-  }
-  const action = (label: string, invoke?: () => void) => createElement('button', {
-    type: 'button', className: 'dsh-mobile-settings_selector', disabled: invoke === undefined, onClick: invoke,
-  }, label)
   const workerAction = (): ReturnType<typeof createElement> | null => {
     switch (snapshot.state) {
       case 'prepare': return action(copy.prepare, () => void controller.prepare())
@@ -187,16 +326,10 @@ export function MobilePushSettings({ controller, locale, switchComponent }: Mobi
       createElement('div', { className: 'dsh-mobile-settings_title' }, copy.title),
       createElement('div', { className: 'dsh-mobile-settings_desc', 'aria-live': 'polite' }, message(snapshot, copy)),
       createElement('div', { className: 'dsh-mobile-settings_desc' }, worker && permission === 'granted' ? copy.workerGranted : copy.permission[permission]),
-      prefs && Switch !== undefined && (!worker || snapshot.state === 'enabled' || snapshot.preferencesPending === true) ? createElement('div', { className: 'dsh-mobile-push-categories' }, ...KEYS.map((key, index) => {
-        const name = copy.categories[index]
-        if (name === undefined) return null
-        return createElement('label', { key, className: 'dsh-mobile-push-category' },
-          createElement('span', { className: 'dsh-mobile-push-categoryName' }, name),
-          createElement(Switch, { checked: prefs[key], label: name, onChange: (next: boolean): void => { toggle(key, next) } }))
-      })) : null,
+      !worker || snapshot.state === 'enabled' || snapshot.preferencesPending === true ? categoryGroup(prefs, Switch, copy, controller) : null,
     ),
     createElement('div', { className: 'dsh-mobile-push-actions', style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
-      snapshot.state === 'enabled' ? createElement('button', { type: 'button', className: 'dsh-mobile-settings_selector', disabled: snapshot.testInFlight === true, 'aria-busy': snapshot.testInFlight === true ? 'true' : undefined, onClick: () => void controller.sendTest() }, snapshot.testInFlight ? copy.testBusy : copy.test) : null,
+      testAction(snapshot, copy, controller),
       worker ? workerAction() : snapshot.state === 'enabled' || snapshot.state === 'suspended' ? action(copy.disable, () => void controller.disable()) : snapshot.state === 'ready' || snapshot.state === 'failed' || snapshot.state === 'disabled' ? action(copy.enable, () => void controller.enableFromGesture()) : action(copy.busy),
       worker && snapshot.canDisable && snapshot.state !== 'pending' && snapshot.state !== 'preparing' ? action(copy.disable, () => void controller.disable()) : null,
     ),

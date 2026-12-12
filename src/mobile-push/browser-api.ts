@@ -1,10 +1,20 @@
 import type { MobilePushApiAdapter } from './client.js'
-import type { PushEnrollment, PushEnrollmentResult, PushTarget } from './contracts.js'
+import type { PushEnrollment, PushEnrollmentResult, PushMutationGuard, PushPreferences, PushTarget } from './contracts.js'
+import type { ApnsConfigView, ApnsEnrollment, ApnsEnrollmentResult, ApnsRegistrationView, ApnsTokenInput } from './apns-contracts.js'
 
 export interface MobilePushBrowserApi extends MobilePushApiAdapter {
   resolve(reference: string): Promise<PushTarget | undefined>
 }
 export type MobilePushRequest = (path: string, init?: RequestInit) => Promise<Response>
+
+export interface MobileApnsBrowserApi {
+  getConfig(installationId: string): Promise<ApnsConfigView>
+  enroll(value: ApnsEnrollment): Promise<ApnsEnrollmentResult>
+  refreshToken(value: ApnsTokenInput): Promise<{ readonly registration: ApnsRegistrationView }>
+  updatePreferences(value: { readonly installationId: string; readonly preferences: PushPreferences; readonly guard: PushMutationGuard }): Promise<ApnsRegistrationView>
+  disable(value: { readonly installationId: string; readonly ifGeneration?: number }): Promise<{ readonly disabled: true }>
+  sendTest(value: { readonly installationId: string }): Promise<{ readonly accepted: true }>
+}
 
 /** Marks the errors this module builds, so only they may reach the page with their own code and message. */
 const safeApiErrors = new WeakSet<object>()
@@ -151,5 +161,72 @@ export function createMobilePushBrowserApi(request: MobilePushRequest): MobilePu
         return value as PushTarget
       })
     },
+  }
+}
+
+function apnsRecord(value: unknown): Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw apiError('request_failed')
+  return value as Record<string, unknown>
+}
+function apnsGeneration(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw apiError('request_failed')
+  return value
+}
+function apnsPreferences(value: unknown): PushPreferences {
+  const { question, plan, approval, response, goal, failure } = apnsRecord(value)
+  if (typeof question !== 'boolean' || typeof plan !== 'boolean' || typeof approval !== 'boolean'
+    || typeof response !== 'boolean' || typeof goal !== 'boolean' || typeof failure !== 'boolean') throw apiError('request_failed')
+  return { question, plan, approval, response, goal, failure }
+}
+function apnsRegistration(value: unknown): ApnsRegistrationView {
+  const { generation, enabled, health, tokenDigest, environment, error, preferences } = apnsRecord(value)
+  if (typeof enabled !== 'boolean' || (health !== 'ready' && health !== 'repair-required')
+    || typeof tokenDigest !== 'string' || !/^[a-f0-9]{64}$/u.test(tokenDigest)
+    || (environment !== 'sandbox' && environment !== 'production')
+    || (error !== undefined && error !== 'apns_configuration_changed' && error !== 'apns_environment_mismatch'
+      && error !== 'apns_bad_device_token' && error !== 'apns_token_not_for_topic' && error !== 'apns_provider_token_invalid')) throw apiError('request_failed')
+  return { generation: apnsGeneration(generation), enabled, health, tokenDigest, environment,
+    preferences: apnsPreferences(preferences), ...(error === undefined ? {} : { error }) }
+}
+const apnsTokenFields = ({ installationId, deviceToken, bundleId, environment }: ApnsTokenInput): ApnsTokenInput => ({ installationId, deviceToken, bundleId, environment })
+
+/** Phone-only API. Rebuild responses from public fields rather than carrying provider or Host internals. */
+export function createMobileApnsBrowserApi(request: MobilePushRequest): MobileApnsBrowserApi {
+  const prefix = '/mobile-access/push/apns/'
+  const post = <T>(route: 'enroll' | 'token' | 'preferences' | 'disable' | 'test', input: unknown, parse: (body: unknown) => T): Promise<T> =>
+    postJson(request, prefix + route, input, async response => {
+      if (route === 'test' && response.status === 429) throw apiError('rate_limited')
+      if (route === 'token' && [400, 404, 409].includes(response.status)) throw apiError('apns_token_stale')
+      if (route === 'enroll' && response.status === 400) {
+        const body = await json<{ readonly error?: unknown } | null>(response)
+        if (body?.error === 'apns_bundle_mismatch' || body?.error === 'apns_environment_mismatch') throw apiError(body.error)
+      }
+      await check(response)
+      return parse(await json(response))
+    }, route === 'test' ? PUSH_TEST_TIMEOUT_MS : PUSH_REQUEST_TIMEOUT_MS)
+  return {
+    getConfig: installationId => requestOnce(request, `${prefix}config?installationId=${encodeURIComponent(installationId)}`, { method: 'GET' }, PUSH_REQUEST_TIMEOUT_MS,
+      async response => {
+        await check(response)
+        const { available, configured, ownerGeneration, registration } = apnsRecord(await json(response))
+        if (typeof available !== 'boolean' || typeof configured !== 'boolean') throw apiError('request_failed')
+        return { available, configured, ownerGeneration: apnsGeneration(ownerGeneration),
+          ...(registration === undefined ? {} : { registration: apnsRegistration(registration) }) }
+      }),
+    enroll: value => post('enroll', { ...apnsTokenFields(value), locale: value.locale, preferences: apnsPreferences(value.preferences) }, body => {
+      const { ownerGeneration, registration } = apnsRecord(body)
+      return { ownerGeneration: apnsGeneration(ownerGeneration), registration: apnsRegistration(registration) }
+    }),
+    refreshToken: value => post('token', apnsTokenFields(value), body => ({ registration: apnsRegistration(apnsRecord(body).registration) })),
+    updatePreferences: ({ installationId, preferences, guard: { ownerGeneration, registrationGeneration } }) =>
+      post('preferences', { installationId, preferences: apnsPreferences(preferences), guard: { ownerGeneration, registrationGeneration } }, apnsRegistration),
+    disable: ({ installationId, ifGeneration }) => post('disable', { installationId, ifGeneration }, body => {
+      if (apnsRecord(body).disabled !== true) throw apiError('request_failed')
+      return { disabled: true }
+    }),
+    sendTest: ({ installationId }) => post('test', { installationId }, body => {
+      if (apnsRecord(body).accepted !== true) throw apiError('request_failed')
+      return { accepted: true }
+    }),
   }
 }
