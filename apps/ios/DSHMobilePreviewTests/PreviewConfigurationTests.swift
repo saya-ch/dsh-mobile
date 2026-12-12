@@ -68,6 +68,8 @@ final class PreviewConfigurationTests: XCTestCase {
     func testSingleIPhoneSceneWithoutTransportExceptionsOrExternalSchemes() throws {
         let info = try XCTUnwrap(Bundle.main.infoDictionary)
 
+        XCTAssertEqual(Bundle.main.infoDictionary?["CFBundleDisplayName"] as? String, "DSH Mobile")
+        XCTAssertNil(Bundle.main.url(forResource: "DSHMobilePreview", withExtension: "entitlements"))
         XCTAssertEqual(info["UIDeviceFamily"] as? [Int], [1], "Target iPhone only")
         XCTAssertEqual(info["MinimumOSVersion"] as? String, "18.4", "Deploy to iOS 18.4")
         XCTAssertNil(info["NSAppTransportSecurity"], "Use the system's default transport security")
