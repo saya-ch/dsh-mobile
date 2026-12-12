@@ -1,0 +1,1290 @@
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { link, mkdtemp, realpath, rm, unlink } from 'node:fs/promises'
+import { connect, createServer, type ClientHttp2Session, type IncomingHttpHeaders, type ServerHttp2Session, type ServerHttp2Stream } from 'node:http2'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { AccessController, type AccessControllerOptions } from '../src/access.js'
+import type { ApnsConfig } from '../src/mobile-push/apns-config.js'
+import { ApnsDelivery } from '../src/mobile-push/apns-delivery.js'
+import { ApnsRegistry, type PushApnsRegistration } from '../src/mobile-push/apns-registry.js'
+import { ApnsSender, type ApnsSendResult, type ApnsSenderDependencies } from '../src/mobile-push/apns-sender.js'
+import type { ContextLike, PushCategory, PushHost, PushOwner, PushPreferences, PushRecipientKey, PushSource } from '../src/mobile-push/contracts.js'
+import { createPushHost } from '../src/mobile-push/host.js'
+import { MemoryDeviceStore } from '../src/storage.js'
+
+const ALL_CATEGORIES = ['question', 'plan', 'approval', 'response', 'goal', 'failure'] as const satisfies readonly Exclude<PushCategory, 'test'>[]
+const ALL_PREFERENCES: PushPreferences = { question: true, plan: true, approval: true, response: true, goal: true, failure: true }
+
+function makePrivateKeyPem(): string {
+  const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+  return String(privateKey.export({ type: 'pkcs8', format: 'pem' }))
+}
+
+function makeConfig(overrides: Partial<ApnsConfig> = {}): ApnsConfig {
+  return {
+    version: 1,
+    teamId: 'TEAM000001',
+    keyId: 'KEY0000001',
+    bundleId: 'io.example.dshmobile',
+    environment: 'auto',
+    p8PrivateKey: makePrivateKeyPem(),
+    ...overrides,
+  }
+}
+
+function tokenHex(seed: string): string {
+  return createHash('sha256').update(seed, 'utf8').digest('hex')
+}
+
+function tokenDigest(token: string): string {
+  return createHash('sha256').update(token.toLowerCase(), 'utf8').digest('hex')
+}
+
+function owner(deviceId = 'device-a', origin = 'https://mobile.example.test', scopeId = 'scope-a'): PushOwner {
+  return { scopeId, deviceId, origin }
+}
+
+function recipientKey(deviceId = 'device-a', installationId = `install-${deviceId}`, origin = 'https://mobile.example.test', scopeId = 'scope-a'): PushRecipientKey {
+  return { scopeId, deviceId, origin, installationId }
+}
+
+function makeSource(sourceId: string, overrides: Partial<PushSource> = {}): PushSource {
+  const now = Date.now()
+  return {
+    sourceId,
+    sessionId: 'session-a',
+    targetSessionId: 'session-a',
+    category: 'response',
+    createdAt: now,
+    expiresAt: now + 60_000,
+    lifetime: 'committed',
+    turn: 1,
+    ...overrides,
+  }
+}
+
+function deferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej })
+  return { promise, resolve, reject }
+}
+
+function hostDouble(overrides: Partial<PushHost> = {}): PushHost {
+  return {
+    available: true,
+    subscribe: () => () => undefined,
+    reconcile: async () => 'eligible',
+    eligible: async () => true,
+    sessionExists: async () => true,
+    resolveTarget: async item => ({ sessionId: item.targetSessionId, interaction: 'current' }),
+    close: async () => undefined,
+    ...overrides,
+  }
+}
+
+function accessOptions(now: () => number = Date.now): AccessControllerOptions {
+  return {
+    pairingTtlMs: 60_000,
+    deviceTtlMs: 86_400_000,
+    sessionTtlMs: 60_000,
+    maxDevices: 16,
+    maxSessions: 16,
+    rateLimitWindowMs: 10_000,
+    maxPairingAttempts: 5,
+    maxRateLimitKeys: 64,
+    now,
+  }
+}
+
+function senderDouble(send: ApnsSender['send']): ApnsSender {
+  return {
+    send,
+    invalidateJwt: () => undefined,
+    close: async () => undefined,
+  } as unknown as ApnsSender
+}
+
+function replyHttp2(stream: ServerHttp2Stream, status: number, body?: string): void {
+  stream.respond({ ':status': status })
+  stream.end(body)
+}
+
+const cleanups: Array<() => Promise<void>> = []
+
+afterEach(async () => {
+  vi.useRealTimers()
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+})
+
+async function makeTempRegistry() {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'dsh-apns-delivery-'))
+  const file = join(root, 'apns-registrations.json')
+  const registry = new ApnsRegistry(file)
+  cleanups.push(async () => {
+    await registry.close()
+    await rm(root, { recursive: true, force: true })
+  })
+  await registry.initialize()
+  return { root, file, registry }
+}
+
+async function makeLoopbackSender(deps: Omit<ApnsSenderDependencies, 'connect'> = {}) {
+  const server = createServer()
+  const sessions = new Set<ServerHttp2Session>()
+  const connections: Array<{ authority: string; session: ClientHttp2Session }> = []
+  const requests: Array<{ headers: IncomingHttpHeaders; body: string; stream: ServerHttp2Stream }> = []
+  const state: { respond: (stream: ServerHttp2Stream, index: number, req: { headers: IncomingHttpHeaders; body: string }) => void } = {
+    respond: stream => replyHttp2(stream, 200),
+  }
+  server.on('session', session => {
+    sessions.add(session)
+    session.on('error', () => undefined)
+    session.once('close', () => sessions.delete(session))
+  })
+  server.on('stream', (http2Stream, headers) => {
+    const stream = http2Stream as ServerHttp2Stream
+    stream.on('error', () => undefined)
+    stream.setEncoding('utf8')
+    let body = ''
+    stream.on('data', chunk => { body += chunk })
+    stream.on('end', () => {
+      const req = { headers, body, stream }
+      requests.push(req)
+      state.respond(stream, requests.length - 1, { headers, body })
+    })
+  })
+  let sender: ApnsSender | undefined
+  cleanups.push(async () => {
+    await sender?.close()
+    for (const session of sessions) session.destroy()
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('loopback server did not allocate TCP port')
+  sender = new ApnsSender({
+    ...deps,
+    connect: authority => {
+      const session = connect(`http://127.0.0.1:${address.port}`)
+      connections.push({ authority, session })
+      return session
+    },
+  })
+  return { sender, requests, connections, state }
+}
+
+async function enrollDevice(
+  registry: ApnsRegistry,
+  config: ApnsConfig,
+  options: {
+    readonly deviceId?: string
+    readonly installationId?: string
+    readonly origin?: string
+    readonly scopeId?: string
+    readonly token?: string
+    readonly environment?: 'sandbox' | 'production'
+    readonly locale?: 'en' | 'zh-CN' | 'ja'
+    readonly preferences?: PushPreferences
+  } = {},
+): Promise<{ readonly key: PushRecipientKey; readonly token: string; readonly registration: PushApnsRegistration }> {
+  const deviceId = options.deviceId ?? 'device-a'
+  const installationId = options.installationId ?? `install-${deviceId}`
+  const origin = options.origin ?? 'https://mobile.example.test'
+  const scopeId = options.scopeId ?? 'scope-a'
+  const token = options.token ?? tokenHex(`${scopeId}:${origin}:${deviceId}:${installationId}`)
+  const key: PushRecipientKey = { scopeId, deviceId, origin, installationId }
+  await registry.upsert(
+    { scopeId, deviceId, origin },
+    {
+      installationId,
+      deviceToken: token,
+      bundleId: config.bundleId,
+      environment: options.environment ?? 'sandbox',
+      locale: options.locale ?? 'en',
+      preferences: options.preferences ?? ALL_PREFERENCES,
+    },
+    config,
+  )
+  const registration = registry.snapshot().registrations.find(
+    row => row.scopeId === scopeId && row.deviceId === deviceId && row.origin === origin && row.installationId === installationId,
+  )!
+  return { key, token, registration }
+}
+
+const emptyInbox = { inbox: { 'next-turn': [], 'next-step': [] } }
+
+function realHostHarness(initial: { values?: Record<string, unknown>; sessionExists?: boolean } = {}) {
+  const state: {
+    live: boolean
+    values: Record<string, unknown> | undefined
+    sessionExists: boolean
+    questionAnswerers: Array<() => void>
+  } = {
+    live: false,
+    values: initial.values,
+    sessionExists: initial.sessionExists ?? true,
+    questionAnswerers: [],
+  }
+  const listeners = new Map<string, Array<(...args: any[]) => unknown>>()
+  const agent = { id: 'session-a', session: { id: 'session-a' }, inbox: { nextTurn: [], nextStep: [] } }
+  const ctx = {
+    on(event: string, listener: (...args: any[]) => unknown) {
+      const rows = listeners.get(event) ?? []
+      rows.push(listener)
+      listeners.set(event, rows)
+      return () => listeners.set(event, (listeners.get(event) ?? []).filter(item => item !== listener))
+    },
+    userQuestions: {},
+    approval: {},
+    agents: {
+      get: (id: string) => state.live && id === agent.id ? agent : undefined,
+      list: () => state.live ? [agent] : [],
+      roots: () => state.live ? [agent] : [],
+      isOwnedBy: () => false,
+    },
+    sessionProjections: {
+      stateOf: () => undefined,
+      snapshot: () => ({ asOfSeq: 10, values: state.values ?? {} }),
+      register: () => () => undefined,
+    },
+    sessionQuery: {
+      observeSession: async () => {
+        if (!state.sessionExists) return undefined as never
+        return {
+          source: 'prepared',
+          projections: { asOfSeq: 10, values: state.values ?? {} },
+          [Symbol.dispose]: () => undefined,
+        }
+      },
+    },
+  } as unknown as ContextLike
+  return {
+    ctx,
+    setLive: (live: boolean) => { state.live = live },
+    setValues: (values: Record<string, unknown>) => { state.values = values },
+    setSessionExists: (exists: boolean) => { state.sessionExists = exists },
+    emitSessionEvent: (event: unknown) => {
+      for (const listener of [...(listeners.get('session/event') ?? [])]) listener.apply(agent, [agent, event])
+    },
+    emitGoalChanged: (payload: unknown) => {
+      for (const listener of [...(listeners.get('goal/changed') ?? [])]) listener(payload)
+    },
+  }
+}
+
+describe('ApnsDelivery', () => {
+  it('sends_and_resolves_only_for_current_owned_origin', async () => {
+    const config = makeConfig({ environment: 'auto' })
+    const { registry } = await makeTempRegistry()
+    const { sender, requests, connections, state } = await makeLoopbackSender()
+
+    // Ready sandbox device opted into all six categories
+    const sandbox = await enrollDevice(registry, config, { deviceId: 'device-sandbox', environment: 'sandbox', locale: 'en' })
+    // Ready production device opted only into response + goal
+    const prodPrefs: PushPreferences = { question: false, plan: false, approval: false, response: true, goal: true, failure: false }
+    const prod = await enrollDevice(registry, config, { deviceId: 'device-prod', environment: 'production', locale: 'zh-CN', preferences: prodPrefs })
+    // Disabled device (must never receive)
+    const disabled = await enrollDevice(registry, config, { deviceId: 'device-disabled', environment: 'sandbox' })
+    await registry.disable(disabled.key)
+    // Repair-required device (must never receive)
+    const broken = await enrollDevice(registry, config, { deviceId: 'device-repair', environment: 'sandbox' })
+    await registry.settleRecipient(
+      broken.key,
+      { generation: broken.registration.generation, tokenDigest: broken.registration.tokenDigest, configFingerprint: broken.registration.configFingerprint, isConfigCurrent: () => true },
+      { kind: 'repair-required', reason: 'apns_bad_device_token' },
+    )
+    // Foreign origin device (not attached, must never receive)
+    await enrollDevice(registry, config, { deviceId: 'device-foreign', origin: 'https://foreign.example.test', environment: 'sandbox' })
+    // Unauthorized device (not returned by authorizedDevices, must never receive)
+    await enrollDevice(registry, config, { deviceId: 'device-unauth', environment: 'sandbox' })
+
+    const activeDevices = new Map<string, number>([
+      ['device-sandbox', Date.now() + 60_000],
+      ['device-prod', Date.now() + 60_000],
+      ['device-disabled', Date.now() + 60_000],
+      ['device-repair', Date.now() + 60_000],
+    ])
+    let observedRefPersistedBeforeSend = false
+    state.respond = (stream, _idx, req) => {
+      const payload = JSON.parse(req.body) as { navigate: string }
+      if (payload.navigate.startsWith('/?mobile-push=')) {
+        const ref = payload.navigate.slice('/?mobile-push='.length)
+        if (registry.snapshot().references.some(item => item.reference === ref)) {
+          observedRefPersistedBeforeSend = true
+        }
+      }
+      replyHttp2(stream, 200)
+    }
+
+    let hostAvailable = true
+    let sessionExists = true
+    const host: PushHost = {
+      ...hostDouble({
+        sessionExists: async id => sessionExists && id === 'session-a',
+        resolveTarget: async item => ({ sessionId: item.targetSessionId, interaction: 'current' }),
+      }),
+      get available() { return hostAvailable },
+    }
+
+    const activeConfig: { value: ApnsConfig | undefined; epoch: number } = { value: config, epoch: 1 }
+    const delivery = new ApnsDelivery({ host, registry, sender, config: () => activeConfig })
+    cleanups.push(() => delivery.close())
+    const detach = delivery.attachOrigin({
+      scopeId: 'scope-a',
+      origin: 'https://mobile.example.test',
+      authorizedDevices: async () => [...activeDevices.entries()].map(([id, expiresAt]) => ({ id, expiresAt })),
+    })
+    await delivery.start()
+
+    // Emit one Host event for each of the six categories.
+    for (const category of ALL_CATEGORIES) {
+      delivery.observe(makeSource(`cat-${category}`, { category }))
+    }
+
+    // Expect 6 deliveries to sandbox + 2 (response, goal) to prod = 8 total.
+    await vi.waitFor(() => expect(requests).toHaveLength(8))
+    await vi.waitFor(() => expect(registry.snapshot().pending).toHaveLength(0))
+    expect(observedRefPersistedBeforeSend).toBe(true)
+
+    // Mixed auto environment routed to both Apple authorities.
+    expect(connections.map(row => row.authority).sort()).toEqual([
+      'https://api.push.apple.com',
+      'https://api.sandbox.push.apple.com',
+    ])
+    const sandboxRequests = requests.filter(req => req.headers[':path'] === `/3/device/${sandbox.token}`)
+    const prodRequests = requests.filter(req => req.headers[':path'] === `/3/device/${prod.token}`)
+    expect(sandboxRequests).toHaveLength(6)
+    expect(prodRequests).toHaveLength(2)
+    expect(sandboxRequests.map(req => (JSON.parse(req.body) as { aps: { 'thread-id': string } }).aps['thread-id']).sort())
+      .toEqual([...ALL_CATEGORIES].sort())
+    expect(prodRequests.map(req => (JSON.parse(req.body) as { aps: { 'thread-id': string } }).aps['thread-id']).sort())
+      .toEqual(['goal', 'response'])
+
+    // Test emits '/' without persisting any tap reference.
+    const refCountBeforeTest = registry.snapshot().references.length
+    await delivery.test(sandbox.key)
+    const testRequest = requests[requests.length - 1]!
+    const testPayload = JSON.parse(testRequest.body) as { aps: { 'thread-id': string; alert: { title: string; body: string } }; navigate: string }
+    expect(testPayload.aps['thread-id']).toBe('test')
+    expect(testPayload.navigate).toBe('/')
+    expect(registry.snapshot().references).toHaveLength(refCountBeforeTest)
+
+    // Custom notification normalizes text and reports committed queued count (sandbox + prod = 2).
+    const customResult = await delivery.notifyCustom({
+      sessionId: 'session-a',
+      title: '  Custom\u0007Title  ',
+      body: '  Line\nBody  ',
+      category: 'response',
+    })
+    expect(customResult.queued).toBe(2)
+    await vi.waitFor(() => expect(requests).toHaveLength(11))
+    const customPayloads = requests.slice(9).map(req => JSON.parse(req.body) as { aps: { alert: { title: string; body: string } }; navigate: string })
+    for (const payload of customPayloads) {
+      expect(payload.aps.alert).toEqual({ title: 'Custom Title', body: 'Line Body' })
+      expect(payload.navigate).toMatch(/^\/\?mobile-push=[A-Za-z0-9_-]+$/u)
+    }
+
+    // Negative control on committed-row admission count: if transaction() drops an already-expired
+    // custom source on wall-clock check, admitCustom counts 0 instead of pre-commit candidates.
+    const expiredCustom = makeSource('already-expired-custom', {
+      expiresAt: Date.now() - 10,
+      custom: { title: 'Expired', body: 'Dropped' },
+    })
+    const expiredResult = await delivery.admitCustom(expiredCustom)
+    expect(expiredResult.queued).toBe(0)
+
+    // Same-owner reference resolves to its live target.
+    const sandboxRef = customPayloads.find((_, idx) => requests[9 + idx]!.headers[':path'] === `/3/device/${sandbox.token}`)!.navigate.slice('/?mobile-push='.length)
+    await expect(delivery.resolve(owner('device-sandbox'), sandboxRef)).resolves.toEqual({ sessionId: 'session-a', interaction: 'current' })
+
+    // Wrong owner / wrong origin / unknown reference never resolve.
+    await expect(delivery.resolve(owner('device-prod'), sandboxRef)).resolves.toBeUndefined()
+    await expect(delivery.resolve(owner('device-sandbox', 'https://other.example.test'), sandboxRef)).resolves.toBeUndefined()
+    await expect(delivery.resolve(owner('device-sandbox'), 'missing-ref')).resolves.toBeUndefined()
+
+    // Missing target session never resolves.
+    sessionExists = false
+    await expect(delivery.resolve(owner('device-sandbox'), sandboxRef)).resolves.toBeUndefined()
+    sessionExists = true
+
+    // Missing APNs config fails resolve closed.
+    activeConfig.value = undefined
+    activeConfig.epoch += 1
+    await expect(delivery.resolve(owner('device-sandbox'), sandboxRef)).resolves.toBeUndefined()
+    activeConfig.value = config
+    activeConfig.epoch += 1
+
+    // Expired device authorization never resolves.
+    activeDevices.set('device-sandbox', Date.now() - 1_000)
+    await expect(delivery.resolve(owner('device-sandbox'), sandboxRef)).resolves.toBeUndefined()
+
+    // Revoked device never resolves.
+    activeDevices.delete('device-sandbox')
+    await expect(delivery.resolve(owner('device-sandbox'), sandboxRef)).resolves.toBeUndefined()
+
+    // Detached origin never resolves even for valid device.
+    const prodRef = customPayloads.find((_, idx) => requests[9 + idx]!.headers[':path'] === `/3/device/${prod.token}`)!.navigate.slice('/?mobile-push='.length)
+    await expect(delivery.resolve(owner('device-prod'), prodRef)).resolves.toEqual({ sessionId: 'session-a', interaction: 'current' })
+    detach()
+    await expect(delivery.resolve(owner('device-prod'), prodRef)).resolves.toBeUndefined()
+
+    // Consent removal makes reference unresolvable even after re-attach.
+    delivery.attachOrigin({
+      scopeId: 'scope-a',
+      origin: 'https://mobile.example.test',
+      authorizedDevices: async () => [...activeDevices.entries()].map(([id, expiresAt]) => ({ id, expiresAt })),
+    })
+    await registry.disable(prod.key)
+    await expect(delivery.resolve(owner('device-prod'), prodRef)).resolves.toBeUndefined()
+    hostAvailable = false
+    await expect(delivery.notifyCustom({ sessionId: 'session-a', title: 'X', body: 'Y' })).rejects.toThrow('push_unavailable')
+  })
+
+  it.each([
+    ['silent token refresh', 'gone'] as const,
+    ['silent token refresh', 'permanent'] as const,
+    ['silent token refresh', 'accepted'] as const,
+    ['key rotation', 'gone'] as const,
+    ['key rotation', 'permanent'] as const,
+    ['key rotation', 'accepted'] as const,
+  ])('late_old_token_or_config_result_cannot_mutate_ready_row: %s then %s', async (mutation, lateOutcome) => {
+    let currentConfig = makeConfig({ keyId: 'KEY0000001' })
+    let epoch = 1
+    const { registry } = await makeTempRegistry()
+    const enrolled = await enrollDevice(registry, currentConfig, { deviceId: 'device-a' })
+    const initialGeneration = enrolled.registration.generation
+
+    const firstEntered = deferred<void>()
+    const releaseFirst = deferred<ApnsSendResult>()
+    const sentTokens: string[] = []
+    const sentRefs: string[] = []
+    let calls = 0
+
+    const sender = senderDouble(async input => {
+      calls += 1
+      sentTokens.push(input.deviceToken)
+      if (input.navigate.startsWith('/?mobile-push=')) sentRefs.push(input.navigate.slice('/?mobile-push='.length))
+      if (calls === 1) {
+        firstEntered.resolve()
+        return await releaseFirst.promise
+      }
+      return { kind: 'accepted' }
+    })
+
+    const delivery = new ApnsDelivery({ host: hostDouble(), registry, sender, config: () => ({ value: currentConfig, epoch }) })
+    cleanups.push(() => delivery.close())
+    delivery.attachOrigin({
+      scopeId: 'scope-a',
+      origin: 'https://mobile.example.test',
+      authorizedDevices: async () => [{ id: 'device-a', expiresAt: Date.now() + 60_000 }],
+    })
+    await delivery.start()
+
+    delivery.observe(makeSource('stale-event'))
+    await firstEntered.promise
+    const staleRef = sentRefs[0]!
+    expect(registry.snapshot().references.some(row => row.reference === staleRef)).toBe(true)
+
+    let expectedToken = enrolled.token
+    if (mutation === 'silent token refresh') {
+      expectedToken = tokenHex('refreshed-token-v2')
+      const refreshed = await registry.refreshToken(
+        owner('device-a'),
+        { installationId: enrolled.key.installationId, deviceToken: expectedToken, bundleId: currentConfig.bundleId, environment: 'sandbox' },
+        currentConfig,
+      )
+      expect(refreshed.generation).toBe(initialGeneration)
+      expect(refreshed.tokenDigest).toBe(tokenDigest(expectedToken))
+    } else {
+      currentConfig = makeConfig({ teamId: currentConfig.teamId, keyId: 'KEY0000002', bundleId: currentConfig.bundleId, environment: 'auto' })
+      epoch += 1
+      await registry.reconfigure(currentConfig)
+      delivery.configurationChanged()
+    }
+
+    // Release the stale provider response for the old token / old config.
+    if (lateOutcome === 'gone') releaseFirst.resolve({ kind: 'gone' })
+    else if (lateOutcome === 'permanent') releaseFirst.resolve({ kind: 'permanent', reason: 'apns_bad_device_token' })
+    else releaseFirst.resolve({ kind: 'accepted' })
+
+    await vi.waitFor(() => expect(registry.snapshot().pending).toHaveLength(0))
+    // New row remains enabled & ready without mutation.
+    const row = registry.snapshot().registrations[0]!
+    expect(row.enabled).toBe(true)
+    expect(row.health).toBe('ready')
+    expect(row.tokenDigest).toBe(tokenDigest(expectedToken))
+    expect(row.generation).toBe(initialGeneration)
+    // No stale receipt, no stale reference, no stale retry survives.
+    expect(registry.snapshot().receipts).toHaveLength(0)
+    expect(registry.snapshot().references.some(item => item.reference === staleRef)).toBe(false)
+    await expect(delivery.resolve(owner('device-a'), staleRef)).resolves.toBeUndefined()
+
+    // Replacement can deliver and resolve cleanly.
+    delivery.observe(makeSource('replacement-event'))
+    await vi.waitFor(() => expect(registry.snapshot().receipts.map(item => item.sourceId)).toEqual(['replacement-event']))
+    expect(sentTokens[1]).toBe(expectedToken)
+    const freshRef = sentRefs[1]!
+    await expect(delivery.resolve(owner('device-a'), freshRef)).resolves.toEqual({ sessionId: 'session-a', interaction: 'current' })
+  })
+
+  it('stale response after re-enrollment cannot remove a replacement reference for the same sourceId', async () => {
+    const config = makeConfig()
+    const { registry } = await makeTempRegistry()
+    const enrolled = await enrollDevice(registry, config, { deviceId: 'device-a' })
+
+    const firstEntered = deferred<void>()
+    const releaseFirst = deferred<ApnsSendResult>()
+    const refs: string[] = []
+    let calls = 0
+
+    const sender = senderDouble(async input => {
+      calls += 1
+      refs.push(input.navigate.slice('/?mobile-push='.length))
+      if (calls === 1) {
+        firstEntered.resolve()
+        return await releaseFirst.promise
+      }
+      return { kind: 'accepted' }
+    })
+
+    const delivery = new ApnsDelivery({ host: hostDouble(), registry, sender, config: () => ({ value: config, epoch: 1 }) })
+    cleanups.push(() => delivery.close())
+    delivery.attachOrigin({
+      scopeId: 'scope-a',
+      origin: 'https://mobile.example.test',
+      authorizedDevices: async () => [{ id: 'device-a', expiresAt: Date.now() + 60_000 }],
+    })
+    await delivery.start()
+
+    const sharedSource = makeSource('same-source-across-reenroll')
+    delivery.observe(sharedSource)
+    await firstEntered.promise
+    const oldRef = refs[0]!
+
+    // Re-enroll same installation with a fresh token (generation bumps, old ledger wiped).
+    await enrollDevice(registry, config, { deviceId: 'device-a', token: tokenHex('replacement-token') })
+    // Deliver the exact same sourceId on the replacement registration before the stale response returns.
+    delivery.observe(sharedSource)
+    await vi.waitFor(() => expect(registry.snapshot().receipts.map(r => r.sourceId)).toEqual(['same-source-across-reenroll']))
+    const replacementRef = refs[1]!
+    expect(replacementRef).not.toBe(oldRef)
+
+    // Release stale gone/accepted from generation 1: must NOT remove replacementRef!
+    releaseFirst.resolve({ kind: 'gone' })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(registry.snapshot().registrations[0]?.health).toBe('ready')
+    expect(registry.snapshot().references.map(r => r.reference)).toEqual([replacementRef])
+    await expect(delivery.resolve(owner('device-a'), replacementRef)).resolves.toEqual({ sessionId: 'session-a', interaction: 'current' })
+  })
+
+  it('guards right before send and inside queued settlement when token refreshes or epoch bumps', async () => {
+    let config = makeConfig({ keyId: 'KEY0000001' })
+    let epoch = 1
+    const { registry } = await makeTempRegistry()
+    const enrolled = await enrollDevice(registry, config, { deviceId: 'device-a' })
+
+    // Part 1: beforeRequest guard cancels right before HTTP/2 send if token refreshes during async check.
+    const { sender: realSender, requests } = await makeLoopbackSender()
+    let refreshDuringBeforeRequest = false
+    let triggeredInBeforeRequest = false
+    const delivery = new ApnsDelivery({ host: hostDouble(), registry, sender: realSender, config: () => ({ value: config, epoch }) })
+    cleanups.push(() => delivery.close())
+    delivery.attachOrigin({
+      scopeId: 'scope-a',
+      origin: 'https://mobile.example.test',
+      authorizedDevices: async () => {
+        // Once the tap reference is persisted, the very next authorization read is inside ApnsSender.beforeRequest!
+        if (refreshDuringBeforeRequest && !triggeredInBeforeRequest && registry.snapshot().references.length === 1) {
+          triggeredInBeforeRequest = true
+          await registry.refreshToken(
+            owner('device-a'),
+            { installationId: enrolled.key.installationId, deviceToken: tokenHex('refreshed-in-before-request'), bundleId: config.bundleId, environment: 'sandbox' },
+            config,
+          )
+        }
+        return [{ id: 'device-a', expiresAt: Date.now() + 60_000 }]
+      },
+    })
+    await delivery.start()
+
+    refreshDuringBeforeRequest = true
+    delivery.observe(makeSource('cancelled-in-before-request'))
+    await vi.waitFor(() => expect(triggeredInBeforeRequest).toBe(true))
+    await vi.waitFor(() => expect(registry.snapshot().pending).toHaveLength(0))
+    expect(requests).toHaveLength(0)
+    expect(registry.snapshot().references).toHaveLength(0)
+    expect(registry.snapshot().registrations[0]?.health).toBe('ready')
+    await delivery.close()
+
+    // Part 2: Queued settlement race — hold registry serialization queue with a blocked transaction
+    // so settleRecipient's synchronous isConfigCurrent() runs AFTER epoch increments inside the queue!
+    const { registry: raceRegistry } = await makeTempRegistry()
+    const raceRow = await enrollDevice(raceRegistry, config, { deviceId: 'device-a' })
+    const raceHold = deferred<void>()
+    const queueBlocked = deferred<void>()
+    const releaseProvider = deferred<ApnsSendResult>()
+    const providerEntered = deferred<void>()
+    const raceSender = senderDouble(async () => {
+      providerEntered.resolve()
+      return await releaseProvider.promise
+    })
+    const raceDelivery = new ApnsDelivery({ host: hostDouble(), registry: raceRegistry, sender: raceSender, config: () => ({ value: config, epoch }) })
+    cleanups.push(() => raceDelivery.close())
+    raceDelivery.attachOrigin({
+      scopeId: 'scope-a',
+      origin: 'https://mobile.example.test',
+      authorizedDevices: async () => [{ id: 'device-a', expiresAt: Date.now() + 60_000 }],
+    })
+    await raceDelivery.start()
+
+    // Use Test so post-send path calls settleRecipient directly without an extra async guard ahead of it.
+    const testPromise = raceDelivery.test(raceRow.key)
+    await providerEntered.promise
+
+    // Queue a held registry transaction to block settleRecipient at the registry queue entrance.
+    const blocker = raceRegistry.transaction(snapshot => {
+      queueBlocked.resolve()
+      return snapshot
+    })
+    await blocker
+
+    // Now block the registry by intercepting settleRecipient timing: bump epoch right after
+    // releaseProvider resolves, before the serialized settleRecipient callback runs!
+    const origSettle = raceRegistry.settleRecipient.bind(raceRegistry)
+    const settleEntered = deferred<void>()
+    const settleSpy = vi.spyOn(raceRegistry, 'settleRecipient').mockImplementation((key, expected, outcome) => {
+      // Simulate an epoch bump racing ahead of the queued settleRecipient transaction.
+      epoch += 1
+      config = makeConfig({ keyId: 'KEY0000001', p8PrivateKey: makePrivateKeyPem() })
+      settleEntered.resolve()
+      return origSettle(key, expected, outcome)
+    })
+    releaseProvider.resolve({ kind: 'gone' })
+    await settleEntered.promise
+    await expect(testPromise).rejects.toThrow('push_test_unavailable')
+    raceHold.resolve()
+    settleSpy.mockRestore()
+
+    // Because isConfigCurrent() ran inside the serialized settleRecipient transaction, the row survived!
+    expect(raceRegistry.snapshot().registrations).toHaveLength(1)
+    expect(raceRegistry.snapshot().registrations[0]?.health).toBe('ready')
+  })
+
+  it('bounds_attempts_and_closes_both_lanes', async () => {
+    // 1. Concurrency cap <= 4, capacity-aware wake scheduling, Test priority + rate limiting, close draining.
+    const config = makeConfig()
+    const { registry } = await makeTempRegistry()
+    const devices = ['d1', 'd2', 'd3', 'd4', 'd5']
+    const enrolled = await Promise.all(devices.map(id => enrollDevice(registry, config, { deviceId: id })))
+
+    const holds: Array<ReturnType<typeof deferred<ApnsSendResult>>> = []
+    const entries: Array<{ token: string; category: PushCategory }> = []
+    let concurrent = 0
+    let maxConcurrent = 0
+    const fourStarted = deferred<void>()
+    const fifthStarted = deferred<void>()
+
+    const poolSender = senderDouble(async input => {
+      concurrent += 1
+      maxConcurrent = Math.max(maxConcurrent, concurrent)
+      entries.push({ token: input.deviceToken, category: input.category })
+      const hold = deferred<ApnsSendResult>()
+      holds.push(hold)
+      if (entries.length === 4) fourStarted.resolve()
+      if (entries.length === 5) fifthStarted.resolve()
+      try {
+        return await hold.promise
+      } finally {
+        concurrent -= 1
+      }
+    })
+
+    const delivery = new ApnsDelivery({ host: hostDouble(), registry, sender: poolSender, config: () => ({ value: config, epoch: 1 }) })
+    cleanups.push(() => delivery.close())
+    delivery.attachOrigin({
+      scopeId: 'scope-a',
+      origin: 'https://mobile.example.test',
+      authorizedDevices: async () => devices.map(id => ({ id, expiresAt: Date.now() + 60_000 })),
+    })
+    await delivery.start()
+
+    delivery.observe(makeSource('pool-fanout'))
+    await fourStarted.promise
+    expect(maxConcurrent).toBe(4)
+    expect(entries).toHaveLength(4)
+
+    // Queue a Test while saturated — Test must take priority when a slot frees, and 2nd Test rate-limits.
+    const test1 = delivery.test(enrolled[0]!.key)
+    await expect(delivery.test(enrolled[0]!.key)).rejects.toThrow('push_test_rate_limited')
+
+    holds[0]!.resolve({ kind: 'accepted' })
+    await fifthStarted.promise
+    expect(entries[4]!.category).toBe('test')
+    expect(maxConcurrent).toBe(4)
+
+    holds[4]!.resolve({ kind: 'accepted' })
+    await test1
+
+    // Once the Test slot frees, the 5th pending device starts in the freed slot without exceeding 4 concurrent sends.
+    await vi.waitFor(() => expect(entries).toHaveLength(6))
+    expect(maxConcurrent).toBe(4)
+
+    // Close drains held sends and aborts remaining in-flight controllers.
+    const closing = delivery.close()
+    for (const hold of [holds[1]!, holds[2]!, holds[3]!, holds[5]!]) hold.resolve({ kind: 'cancelled' })
+    await closing
+    // Late Host event after close is ignored.
+    delivery.observe(makeSource('after-close'))
+    expect(entries).toHaveLength(6) // 4 initial + 1 test + 1 freed slot for d5
+  })
+
+  it('enforces 10s deadline, 1s/5s retry backoffs, max 3 attempts, and preserves normalized custom source and TTL', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    const config = makeConfig()
+    const { registry } = await makeTempRegistry()
+    await enrollDevice(registry, config, { deviceId: 'device-a' })
+
+    const { sender, requests, state } = await makeLoopbackSender()
+    const attemptTimestamps: number[] = []
+    state.respond = (stream, index) => {
+      attemptTimestamps.push(Date.now())
+      // Attempt 0 stalls past the 10s deadline; Attempt 1 returns 503 retry; Attempt 2 returns 503 retry (max 3).
+      if (index === 0) return
+      replyHttp2(stream, 503)
+    }
+
+    const delivery = new ApnsDelivery({ host: hostDouble(), registry, sender, config: () => ({ value: config, epoch: 1 }) })
+    cleanups.push(() => delivery.close())
+    delivery.attachOrigin({
+      scopeId: 'scope-a',
+      origin: 'https://mobile.example.test',
+      authorizedDevices: async () => [{ id: 'device-a', expiresAt: Date.now() + 120_000 }],
+    })
+    await delivery.start()
+
+    const fixedExpiry = Date.now() + 60_000
+    const admitted = await delivery.notifyCustom({
+      sessionId: 'session-a',
+      title: '  Retry\tTitle  ',
+      body: '  Retry\nBody  ',
+      expiresAt: fixedExpiry,
+    })
+    expect(admitted).toEqual({ queued: 1, expiresAt: fixedExpiry })
+
+    // Wait for attempt 1 to arrive at server.
+    await vi.waitFor(() => expect(requests).toHaveLength(1))
+    // Advance 9_999ms: still within 10s deadline.
+    await vi.advanceTimersByTimeAsync(9_999)
+    expect(requests).toHaveLength(1)
+    // Cross 10s deadline -> sender times out with retry -> backoff 1_000ms.
+    await vi.advanceTimersByTimeAsync(1)
+    await vi.advanceTimersByTimeAsync(999)
+    expect(requests).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    await vi.waitFor(() => expect(requests).toHaveLength(2))
+    // Attempt 2 got 503 -> backoff 5_000ms.
+    await vi.advanceTimersByTimeAsync(4_999)
+    expect(requests).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(1)
+    await vi.waitFor(() => expect(requests).toHaveLength(3))
+    // Attempt 3 got 503 -> exhausted max 3 attempts -> dropped along with its reference!
+    await vi.waitFor(() => expect(registry.snapshot().pending).toHaveLength(0))
+    expect(registry.snapshot().references).toHaveLength(0)
+    expect(registry.snapshot().receipts).toHaveLength(0)
+
+    // All three attempts preserved identical normalized custom text, collapse id, and original TTL!
+    const bodies = requests.map(req => JSON.parse(req.body) as { aps: { alert: { title: string; body: string } } })
+    for (const body of bodies) expect(body.aps.alert).toEqual({ title: 'Retry Title', body: 'Retry Body' })
+    const expectedExpiration = String(Math.floor(fixedExpiry / 1000))
+    for (const req of requests) {
+      expect(req.headers['apns-expiration']).toBe(expectedExpiration)
+      expect(req.headers['apns-collapse-id']).toBe(requests[0]!.headers['apns-collapse-id'])
+    }
+    expect(attemptTimestamps[1]! - attemptTimestamps[0]!).toBeGreaterThanOrEqual(11_000)
+    expect(attemptTimestamps[2]! - attemptTimestamps[1]!).toBeGreaterThanOrEqual(5_000)
+  })
+
+  it('handles gone, explicit repair reasons, config environment mismatch, and rejected payload cleanly', async () => {
+    let config = makeConfig({ environment: 'auto' })
+    let epoch = 1
+    const { registry } = await makeTempRegistry()
+    const goneRow = await enrollDevice(registry, config, { deviceId: 'device-gone', environment: 'sandbox' })
+    const badTokenRow = await enrollDevice(registry, config, { deviceId: 'device-bad-token', environment: 'sandbox' })
+    const topicRow = await enrollDevice(registry, config, { deviceId: 'device-topic', environment: 'sandbox' })
+    const providerRow = await enrollDevice(registry, config, { deviceId: 'device-provider', environment: 'sandbox' })
+    const rejectedRow = await enrollDevice(registry, config, { deviceId: 'device-rejected', environment: 'sandbox' })
+    const survivorRow = await enrollDevice(registry, config, { deviceId: 'device-survivor', environment: 'production' })
+
+    const outcomeByToken = new Map<string, ApnsSendResult>([
+      [goneRow.token, { kind: 'gone' }],
+      [badTokenRow.token, { kind: 'permanent', reason: 'apns_bad_device_token' }],
+      [topicRow.token, { kind: 'permanent', reason: 'apns_token_not_for_topic' }],
+      [providerRow.token, { kind: 'permanent', reason: 'apns_provider_token_invalid' }],
+      [rejectedRow.token, { kind: 'permanent', reason: 'apns_delivery_rejected' }],
+      [survivorRow.token, { kind: 'accepted' }],
+    ])
+
+    const sender = senderDouble(async input => outcomeByToken.get(input.deviceToken) ?? { kind: 'accepted' })
+    const delivery = new ApnsDelivery({ host: hostDouble(), registry, sender, config: () => ({ value: config, epoch }) })
+    cleanups.push(() => delivery.close())
+    delivery.attachOrigin({
+      scopeId: 'scope-a',
+      origin: 'https://mobile.example.test',
+      authorizedDevices: async () => [goneRow, badTokenRow, topicRow, providerRow, rejectedRow, survivorRow].map(row => ({
+        id: row.key.deviceId,
+        expiresAt: Date.now() + 60_000,
+      })),
+    })
+    await delivery.start()
+
+    delivery.observe(makeSource('classification-check'))
+    await vi.waitFor(() => {
+      expect(registry.snapshot().receipts.map(row => row.key.deviceId)).toEqual(['device-survivor'])
+      expect(registry.snapshot().pending).toHaveLength(0)
+    })
+
+    const byDevice = new Map(registry.snapshot().registrations.map(row => [row.deviceId, row]))
+    // 410 gone deletes ONLY that channel row.
+    expect(byDevice.has('device-gone')).toBe(false)
+    // Explicit device/topic/provider reasons mark repair-required without deleting.
+    expect(byDevice.get('device-bad-token')).toMatchObject({ enabled: false, health: 'repair-required', error: 'apns_bad_device_token' })
+    expect(byDevice.get('device-topic')).toMatchObject({ enabled: false, health: 'repair-required', error: 'apns_token_not_for_topic' })
+    expect(byDevice.get('device-provider')).toMatchObject({ enabled: false, health: 'repair-required', error: 'apns_provider_token_invalid' })
+    // Rejected individual payload ends that intent & ref while leaving registration ready & intact!
+    expect(byDevice.get('device-rejected')).toMatchObject({ enabled: true, health: 'ready' })
+    expect(registry.snapshot().references.some(row => row.key.deviceId === 'device-rejected')).toBe(false)
+    // Survivor accepted cleanly and kept its reference.
+    expect(byDevice.get('device-survivor')).toMatchObject({ enabled: true, health: 'ready' })
+    expect(registry.snapshot().receipts.map(row => row.key.deviceId)).toEqual(['device-survivor'])
+
+    // Explicit config environment mismatch marks incompatible sandbox row repair-required without touching production survivor.
+    config = { ...config, environment: 'production' }
+    epoch += 1
+    delivery.configurationChanged()
+    await vi.waitFor(() => expect(registry.snapshot().registrations.find(r => r.deviceId === 'device-rejected')?.health).toBe('repair-required'))
+    expect(registry.snapshot().registrations.find(r => r.deviceId === 'device-rejected')).toMatchObject({
+      enabled: false,
+      health: 'repair-required',
+      error: 'apns_environment_mismatch',
+    })
+    expect(registry.snapshot().registrations.find(r => r.deviceId === 'device-survivor')).toMatchObject({
+      enabled: true,
+      health: 'ready',
+    })
+  })
+
+  it('rechecks stop obsolete question, turn, and goal intents via real PushHost and PushReconciler', async () => {
+    const config = makeConfig()
+    const { registry } = await makeTempRegistry()
+    const enrolled = await enrollDevice(registry, config, { deviceId: 'device-a' })
+    const harness = realHostHarness({
+      values: {
+        ...emptyInbox,
+        userQuestions: { active: [], settled: [{ callId: 'q-settled' }] },
+        mobilePushLifecycle: {
+          latestTurn: 3,
+          openTurn: null,
+          lastTurnEnd: { turn: 3, reason: 'completed' },
+          latestGoalChange: { id: 'goal-1', revision: 4, phase: 'complete', operation: 'complete', turn: 3, openTurn: false },
+        },
+        goal: { goal: { id: 'goal-1', revision: 4, phase: 'complete' } },
+      },
+    })
+    const host = createPushHost(harness.ctx)
+    cleanups.push(() => host.close())
+
+    const send = vi.fn(async () => ({ kind: 'accepted' as const }))
+    const delivery = new ApnsDelivery({ host, registry, sender: senderDouble(send), config: () => ({ value: config, epoch: 1 }) })
+    cleanups.push(() => delivery.close())
+    delivery.attachOrigin({
+      scopeId: 'scope-a',
+      origin: 'https://mobile.example.test',
+      authorizedDevices: async () => [{ id: 'device-a', expiresAt: Date.now() + 60_000 }],
+    })
+
+    // Seed obsolete pending intents for question (settled), response (older turn 1 < 3), and goal (older revision 2 < 4).
+    const now = Date.now()
+    await registry.transaction(snapshot => ({
+      ...snapshot,
+      pending: [
+        {
+          id: `q-${randomUUID()}`, key: enrolled.key, ownerGeneration: 0, recipientGeneration: enrolled.registration.generation,
+          attempts: 0, nextAttemptAt: now,
+          source: makeSource('obsolete-question', { category: 'question', callId: 'q-settled', lifetime: 'live' }),
+        },
+        {
+          id: `t-${randomUUID()}`, key: enrolled.key, ownerGeneration: 0, recipientGeneration: enrolled.registration.generation,
+          attempts: 0, nextAttemptAt: now,
+          source: makeSource('obsolete-turn', { category: 'response', turn: 1, lifetime: 'committed' }),
+        },
+        {
+          id: `g-${randomUUID()}`, key: enrolled.key, ownerGeneration: 0, recipientGeneration: enrolled.registration.generation,
+          attempts: 0, nextAttemptAt: now,
+          source: makeSource('obsolete-goal', { category: 'goal', goal: { id: 'goal-1', revision: 2 }, lifetime: 'committed' }),
+        },
+      ],
+    }))
+
+    await delivery.start()
+    await vi.waitFor(() => expect(registry.snapshot().pending).toHaveLength(0))
+    expect(send).not.toHaveBeenCalled()
+    expect(registry.snapshot().references).toHaveLength(0)
+  })
+
+  it('defers on origin detach, redelivers on re-attach, and fails closed if registry latches unusable', async () => {
+    const config = makeConfig()
+    const { root, file, registry } = await makeTempRegistry()
+    const enrolled = await enrollDevice(registry, config, { deviceId: 'device-a' })
+
+    const inFlight = deferred<void>()
+    const release = deferred<ApnsSendResult>()
+    let calls = 0
+    const refs: string[] = []
+    const sender = senderDouble(async input => {
+      calls += 1
+      refs.push(input.navigate.slice('/?mobile-push='.length))
+      if (calls === 1) {
+        inFlight.resolve()
+        return await release.promise
+      }
+      return { kind: 'accepted' }
+    })
+
+    const delivery = new ApnsDelivery({ host: hostDouble(), registry, sender, config: () => ({ value: config, epoch: 1 }) })
+    cleanups.push(() => delivery.close())
+    const originBinding = () => ({
+      scopeId: 'scope-a',
+      origin: 'https://mobile.example.test',
+      authorizedDevices: async () => [{ id: 'device-a', expiresAt: Date.now() + 60_000 }],
+    })
+    const detach = delivery.attachOrigin(originBinding())
+    await delivery.start()
+
+    delivery.observe(makeSource('detach-redeliver'))
+    await inFlight.promise
+    const cancelledRef = refs[0]!
+    detach()
+    release.resolve({ kind: 'cancelled' })
+
+    // Cancelled send removed its stale reference while retaining the deferred pending intent.
+    await vi.waitFor(() => expect(registry.snapshot().references.some(r => r.reference === cancelledRef)).toBe(false))
+    expect(registry.snapshot().pending).toHaveLength(1)
+
+    // Re-attaching origin wakes the deferred intent and delivers with a fresh reference.
+    delivery.attachOrigin(originBinding())
+    await vi.waitFor(() => expect(registry.snapshot().receipts.map(r => r.sourceId)).toEqual(['detach-redeliver']))
+    expect(calls).toBe(2)
+    expect(refs[1]).not.toBe(cancelledRef)
+    await expect(delivery.resolve(owner('device-a'), cancelledRef)).resolves.toBeUndefined()
+    await expect(delivery.resolve(owner('device-a'), refs[1]!)).resolves.toEqual({ sessionId: 'session-a', interaction: 'current' })
+
+    // Latch registry unusable via a physical hard-link refusal on the private file.
+    const shadow = join(root, 'hard-link-latch.json')
+    await link(file, shadow)
+    cleanups.push(async () => { await unlink(shadow).catch(() => undefined) })
+    await expect(registry.disable(enrolled.key)).rejects.toThrow('apns_admin_unavailable')
+
+    // Delivery fails closed cleanly on resolve, test, admitCustom, and invalidateDevices.
+    await expect(delivery.resolve(owner('device-a'), refs[1]!)).resolves.toBeUndefined()
+    await expect(delivery.test(enrolled.key)).rejects.toThrow('push_test_unavailable')
+    await expect(delivery.notifyCustom({ sessionId: 'session-a', title: 'X', body: 'Y' })).rejects.toThrow('apns_admin_unavailable')
+    await expect(delivery.invalidateDevices('scope-a', ['device-a'])).rejects.toThrow('apns_admin_unavailable')
+  })
+
+  it('revokes across real AccessController instances and purges only the revoked device', async () => {
+    const config = makeConfig()
+    const { registry } = await makeTempRegistry()
+    const deviceA = 'a'.repeat(32)
+    const deviceB = 'b'.repeat(32)
+    const now = Date.now()
+    const deviceStore = new MemoryDeviceStore({
+      version: 2,
+      devices: [
+        { id: deviceA, label: 'Phone A', tokenDigest: '1'.repeat(64), createdAt: now - 1_000, expiresAt: now + 60_000, lastSeenAt: now },
+        { id: deviceB, label: 'Phone B', tokenDigest: '2'.repeat(64), createdAt: now - 1_000, expiresAt: now + 60_000, lastSeenAt: now },
+      ],
+    })
+    const reader = new AccessController(deviceStore, accessOptions())
+    const revoker = new AccessController(deviceStore, accessOptions())
+    await Promise.all([reader.initialize(), revoker.initialize()])
+    cleanups.push(async () => { await Promise.all([reader.close(), revoker.close()]) })
+
+    await enrollDevice(registry, config, { deviceId: deviceA })
+    const rowB = await enrollDevice(registry, config, { deviceId: deviceB })
+    const sentTo: string[] = []
+    const delivery = new ApnsDelivery({
+      host: hostDouble(),
+      registry,
+      sender: senderDouble(async input => { sentTo.push(input.deviceToken); return { kind: 'accepted' } }),
+      config: () => ({ value: config, epoch: 1 }),
+    })
+    cleanups.push(() => delivery.close())
+    delivery.attachOrigin({ scopeId: 'scope-a', origin: 'https://mobile.example.test', authorizedDevices: () => reader.authorizedDevices() })
+    const detachRemoval = revoker.onDevicesRemoved(ids => { void delivery.invalidateDevices('scope-a', ids) })
+    cleanups.push(async () => detachRemoval())
+    await delivery.start()
+
+    await expect(revoker.revokeDevice(deviceA)).resolves.toBe(true)
+    await vi.waitFor(() => expect(registry.snapshot().registrations.map(r => r.deviceId)).toEqual([deviceB]))
+    delivery.observe(makeSource('after-revoke'))
+    await vi.waitFor(() => expect(sentTo).toEqual([rowB.token]))
+  })
+
+  it('counts only newly admitted rows actually present in transaction() committed snapshot', async () => {
+    const config = makeConfig()
+    const { registry } = await makeTempRegistry()
+    await enrollDevice(registry, config, { deviceId: 'device-a' })
+    const wallNow = Date.now()
+    // Delivery clock is 5s behind wall clock: delivery sees source as unexpired,
+    // while ApnsRegistry.transaction()'s wall-clock currentLedger drops it before commit.
+    const delivery = new ApnsDelivery({
+      host: hostDouble(),
+      registry,
+      sender: senderDouble(async () => ({ kind: 'accepted' })),
+      config: () => ({ value: config, epoch: 1 }),
+      now: () => wallNow - 5_000,
+    })
+    cleanups.push(() => delivery.close())
+    delivery.attachOrigin({
+      scopeId: 'scope-a',
+      origin: 'https://mobile.example.test',
+      authorizedDevices: async () => [{ id: 'device-a', expiresAt: wallNow + 60_000 }],
+    })
+    await delivery.start()
+
+    const droppedByWallClock = makeSource('dropped-by-transaction-wall-clock', {
+      createdAt: wallNow - 6_000,
+      expiresAt: wallNow - 1_000,
+      custom: { title: 'Wall', body: 'Expired' },
+    })
+    const result = await delivery.admitCustom(droppedByWallClock)
+    expect(result).toEqual({ queued: 0, expiresAt: droppedByWallClock.expiresAt })
+    expect(registry.snapshot().pending).toHaveLength(0)
+  })
+
+  it('settles Test gone, repair, environment mismatch, rejected payload, and fences stale Test results', async () => {
+    let config = makeConfig({ environment: 'auto' })
+    let epoch = 1
+    const { registry } = await makeTempRegistry()
+    const goneRow = await enrollDevice(registry, config, { deviceId: 'test-gone', environment: 'sandbox' })
+    const badTokenRow = await enrollDevice(registry, config, { deviceId: 'test-bad', environment: 'sandbox' })
+    const rejectedRow = await enrollDevice(registry, config, { deviceId: 'test-rejected', environment: 'sandbox' })
+    const staleRow = await enrollDevice(registry, config, { deviceId: 'test-stale', environment: 'sandbox' })
+    const mismatchRow = await enrollDevice(registry, config, { deviceId: 'test-mismatch', environment: 'sandbox' })
+
+    const staleEntered = deferred<void>()
+    const releaseStale = deferred<ApnsSendResult>()
+    const outcomeByToken = new Map<string, ApnsSendResult>([
+      [goneRow.token, { kind: 'gone' }],
+      [badTokenRow.token, { kind: 'permanent', reason: 'apns_bad_device_token' }],
+      [rejectedRow.token, { kind: 'permanent', reason: 'apns_delivery_rejected' }],
+    ])
+
+    const sender = senderDouble(async input => {
+      if (input.deviceToken === staleRow.token) {
+        staleEntered.resolve()
+        return await releaseStale.promise
+      }
+      return outcomeByToken.get(input.deviceToken) ?? { kind: 'accepted' }
+    })
+
+    const delivery = new ApnsDelivery({ host: hostDouble(), registry, sender, config: () => ({ value: config, epoch }) })
+    cleanups.push(() => delivery.close())
+    delivery.attachOrigin({
+      scopeId: 'scope-a',
+      origin: 'https://mobile.example.test',
+      authorizedDevices: async () => [goneRow, badTokenRow, rejectedRow, staleRow, mismatchRow].map(row => ({
+        id: row.key.deviceId,
+        expiresAt: Date.now() + 60_000,
+      })),
+    })
+    await delivery.start()
+
+    await expect(delivery.test(goneRow.key)).rejects.toThrow('push_test_unavailable')
+    expect(registry.snapshot().registrations.some(r => r.deviceId === 'test-gone')).toBe(false)
+
+    await expect(delivery.test(badTokenRow.key)).rejects.toThrow('push_test_unavailable')
+    expect(registry.snapshot().registrations.find(r => r.deviceId === 'test-bad')).toMatchObject({
+      enabled: false,
+      health: 'repair-required',
+      error: 'apns_bad_device_token',
+    })
+
+    await expect(delivery.test(rejectedRow.key)).rejects.toThrow('push_test_unavailable')
+    expect(registry.snapshot().registrations.find(r => r.deviceId === 'test-rejected')).toMatchObject({
+      enabled: true,
+      health: 'ready',
+    })
+
+    // Hold a Test send, silently refresh token without generation bump, release gone -> replacement row stays ready!
+    const staleTest = delivery.test(staleRow.key)
+    await staleEntered.promise
+    const freshToken = tokenHex('test-stale-refreshed')
+    await registry.refreshToken(
+      owner('test-stale'),
+      { installationId: staleRow.key.installationId, deviceToken: freshToken, bundleId: config.bundleId, environment: 'sandbox' },
+      config,
+    )
+    releaseStale.resolve({ kind: 'gone' })
+    await expect(staleTest).rejects.toThrow('push_test_unavailable')
+    expect(registry.snapshot().registrations.find(r => r.deviceId === 'test-stale')).toMatchObject({
+      enabled: true,
+      health: 'ready',
+      tokenDigest: tokenDigest(freshToken),
+    })
+
+    // Test against an environment mismatch marks repair-required without invoking provider.
+    config = { ...config, environment: 'production' }
+    epoch += 1
+    await expect(delivery.test(mismatchRow.key)).rejects.toThrow('push_test_unavailable')
+    expect(registry.snapshot().registrations.find(r => r.deviceId === 'test-mismatch')).toMatchObject({
+      enabled: false,
+      health: 'repair-required',
+      error: 'apns_environment_mismatch',
+    })
+  })
+
+  it('reconciles live Host session changes before queued retry and delivers unverifiable outcomes once eligible', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    const config = makeConfig()
+    const { registry } = await makeTempRegistry()
+    const enrolled = await enrollDevice(registry, config, { deviceId: 'device-a' })
+
+    // Part 1: Host session-change callback drops a queued retry once the question becomes stale.
+    const harness = realHostHarness({
+      values: {
+        ...emptyInbox,
+        userQuestions: { active: [{ callId: 'q-live', state: 'open' }], settled: [] },
+        mobilePushLifecycle: { latestTurn: 1, openTurn: 1, lastTurnEnd: null, latestGoalChange: null },
+      },
+    })
+    const host = createPushHost(harness.ctx)
+    cleanups.push(() => host.close())
+    let sendCalls = 0
+    const delivery = new ApnsDelivery({
+      host,
+      registry,
+      sender: senderDouble(async () => {
+        sendCalls += 1
+        return sendCalls === 1 ? { kind: 'retry' } : { kind: 'accepted' }
+      }),
+      config: () => ({ value: config, epoch: 1 }),
+    })
+    cleanups.push(() => delivery.close())
+    delivery.attachOrigin({
+      scopeId: 'scope-a',
+      origin: 'https://mobile.example.test',
+      authorizedDevices: async () => [{ id: 'device-a', expiresAt: Date.now() + 120_000 }],
+    })
+    await delivery.start()
+
+    delivery.observe(makeSource('live-q', { category: 'question', callId: 'q-live', turn: 1, lifetime: 'live' }))
+    await vi.waitFor(() => expect(sendCalls).toBe(1))
+    expect(registry.snapshot().pending).toHaveLength(1)
+
+    // Answer settles the question and fires session/event -> onChange drops the queued retry before 1s backoff!
+    harness.setValues({
+      ...emptyInbox,
+      userQuestions: { active: [], settled: [{ callId: 'q-live' }] },
+      mobilePushLifecycle: { latestTurn: 1, openTurn: 1, lastTurnEnd: null, latestGoalChange: null },
+    })
+    harness.emitSessionEvent({ type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+    await vi.waitFor(() => expect(registry.snapshot().pending).toHaveLength(0))
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(sendCalls).toBe(1)
+    expect(registry.snapshot().references).toHaveLength(0)
+
+    // Part 2: Transiently unverifiable outcome is deferred (not dropped) and delivers once projection becomes eligible.
+    harness.setValues({
+      ...emptyInbox,
+      mobilePushLifecycle: { latestTurn: 0, openTurn: null, lastTurnEnd: null, latestGoalChange: null },
+    })
+    const now = Date.now()
+    await registry.transaction(snapshot => ({
+      ...snapshot,
+      pending: [{
+        id: `unverifiable-${randomUUID()}`,
+        key: enrolled.key,
+        ownerGeneration: 0,
+        recipientGeneration: enrolled.registration.generation,
+        attempts: 0,
+        nextAttemptAt: now,
+        source: makeSource('deferred-outcome', { category: 'response', turn: 1, createdAt: now, expiresAt: now + 120_000 }),
+      }],
+    }))
+    // Trigger periodic reconcile while unverifiable -> remains pending (deferred), no send.
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(sendCalls).toBe(1)
+    expect(registry.snapshot().pending).toHaveLength(1)
+
+    // Projection catches up -> periodic recheck delivers once!
+    harness.setValues({
+      ...emptyInbox,
+      mobilePushLifecycle: { latestTurn: 1, openTurn: null, lastTurnEnd: { turn: 1, reason: 'completed' }, latestGoalChange: null },
+      goal: {},
+    })
+    await vi.advanceTimersByTimeAsync(30_000)
+    await vi.waitFor(() => expect(registry.snapshot().receipts.map(r => r.sourceId)).toEqual(['deferred-outcome']))
+    expect(sendCalls).toBe(2)
+  })
+
+  it('drops retry when remaining TTL is shorter than backoff and fences queued retry settlement on token refresh', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    const config = makeConfig()
+    const { registry } = await makeTempRegistry()
+    const enrolled = await enrollDevice(registry, config, { deviceId: 'device-a' })
+
+    // Part 1: Remaining TTL (500ms) < first retry backoff (1000ms) -> drops without scheduling retry.
+    const shortSend = vi.fn<() => Promise<ApnsSendResult>>(async () => ({ kind: 'retry' }))
+    const delivery = new ApnsDelivery({
+      host: hostDouble(),
+      registry,
+      sender: senderDouble(shortSend),
+      config: () => ({ value: config, epoch: 1 }),
+    })
+    cleanups.push(() => delivery.close())
+    delivery.attachOrigin({
+      scopeId: 'scope-a',
+      origin: 'https://mobile.example.test',
+      authorizedDevices: async () => [{ id: 'device-a', expiresAt: Date.now() + 60_000 }],
+    })
+    await delivery.start()
+
+    delivery.observe(makeSource('short-ttl', { expiresAt: Date.now() + 500 }))
+    await vi.waitFor(() => expect(shortSend).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(registry.snapshot().pending).toHaveLength(0))
+    expect(registry.snapshot().references).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(shortSend).toHaveBeenCalledTimes(1)
+
+    // Part 2: Silent token refresh racing ahead of queued retry transaction drops stale intent & ref instead of scheduling retry.
+    const retryEntered = deferred<void>()
+    const releaseRetry = deferred<ApnsSendResult>()
+    shortSend.mockImplementationOnce(async () => {
+      retryEntered.resolve()
+      return await releaseRetry.promise
+    })
+    delivery.observe(makeSource('stale-retry-race', { expiresAt: Date.now() + 60_000 }))
+    await retryEntered.promise
+    const oldRef = registry.snapshot().references[0]!.reference
+    const origTx = registry.transaction.bind(registry)
+    const txSpy = vi.spyOn(registry, 'transaction').mockImplementationOnce(update => {
+      // Queue refreshToken ahead of retry settlement's transaction!
+      void registry.refreshToken(
+        owner('device-a'),
+        { installationId: enrolled.key.installationId, deviceToken: tokenHex('retry-race-new-token'), bundleId: config.bundleId, environment: 'sandbox' },
+        config,
+      )
+      return origTx(update)
+    })
+    releaseRetry.resolve({ kind: 'retry' })
+    await vi.waitFor(() => expect(registry.snapshot().pending).toHaveLength(0))
+    txSpy.mockRestore()
+    expect(registry.snapshot().references.some(r => r.reference === oldRef)).toBe(false)
+    expect(registry.snapshot().registrations[0]?.health).toBe('ready')
+  })
+})
