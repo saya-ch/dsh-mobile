@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { generateKeyPairSync } from 'node:crypto'
 import { mkdir, readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { resolve } from 'node:path'
@@ -17,6 +18,9 @@ const caddyPath = `${prefix}/remote/caddy/settings`
 const hostsPath = `${prefix}/extensions/hosts`
 const recoverPath = `${prefix}/extensions/recover`
 const lanResetPath = `${prefix}/lan/devices/reset`
+const apnsPath = `${prefix}/push/apns`
+const onlyApns = process.argv.includes('--only-apns')
+const fixtureApnsP8 = String(generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey.export({ type: 'pkcs8', format: 'pem' }))
 const fixtureHtml = '<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><section id="fixture-settings"></section><footer id="fixture-sidebar"></footer></body></html>'
 const fixturePairToken = 'Aa0_-bB9'.repeat(5) + 'Zx8'
 const fixturePairDeadline = Date.parse('2026-01-01T12:02:01Z')
@@ -71,6 +75,14 @@ async function withControl(browser, name, options, run) {
     holdCloudflared: false, holdProvider: false,
     lanRunning: options.lanRunning !== false, lanOrigin: 'https://192.168.50.20:3443', lanInterface: 'fixture0',
     holdRebind: false, rebindError: undefined, lanRecoveryRequired: false,
+    apns: options.apns ? { ...options.apns } : { configured: false, hasPrivateKey: false },
+    holdApnsGet: options.holdApnsGet === true,
+    holdApnsPost: options.holdApnsPost === true,
+    holdApnsDelete: options.holdApnsDelete === true,
+    apnsGetError: options.apnsGetError,
+    apnsPostError: options.apnsPostError,
+    apnsDeleteError: options.apnsDeleteError,
+    apnsRedirectPost: options.apnsRedirectPost === true,
   }
   if (options.managedReady) {
     Object.assign(state.remote, {
@@ -114,12 +126,53 @@ async function withControl(browser, name, options, run) {
     const chunks = []
     for await (const chunk of request) chunks.push(chunk)
     const body = chunks.length === 0 ? undefined : JSON.parse(Buffer.concat(chunks).toString())
-    const entry = { method: request.method, pathname, body }
+    const entry = { method: request.method, pathname, body, headers: { ...request.headers } }
     requests.push(entry)
     if (pathname === `${prefix}/release`) { json(response, 200, {}); return }
     if (pathname === `${prefix}/diagnostics`) {
       if (state.diagnostics === undefined) json(response, 503, { error: 'diagnostic_fixture_unavailable' })
       else json(response, 200, state.diagnostics)
+      return
+    }
+    if (pathname === apnsPath) {
+      if (request.method === 'GET') {
+        if (state.holdApnsGet) { hold(entry, response); return }
+        if (state.apnsGetError !== undefined) {
+          json(response, state.apnsGetError.status ?? 503, { error: state.apnsGetError.code ?? state.apnsGetError })
+          return
+        }
+        json(response, 200, state.apns)
+        return
+      }
+      if (request.method === 'POST') {
+        if (state.holdApnsPost) { hold(entry, response); return }
+        if (state.apnsRedirectPost) {
+          response.writeHead(302, { location: '/unexpected-apns-redirect', 'cache-control': 'no-store' })
+          response.end()
+          return
+        }
+        if (state.apnsPostError !== undefined) {
+          json(response, state.apnsPostError.status ?? 400, { error: state.apnsPostError.code ?? state.apnsPostError })
+          return
+        }
+        state.apns = {
+          configured: true, teamId: body.teamId, keyId: body.keyId,
+          bundleId: body.bundleId, environment: body.environment, hasPrivateKey: true,
+        }
+        json(response, 200, state.apns)
+        return
+      }
+      if (request.method === 'DELETE') {
+        if (state.holdApnsDelete) { hold(entry, response); return }
+        if (state.apnsDeleteError !== undefined) {
+          json(response, state.apnsDeleteError.status ?? 503, { error: state.apnsDeleteError.code ?? state.apnsDeleteError })
+          return
+        }
+        state.apns = { configured: false, hasPrivateKey: false }
+        json(response, 200, state.apns)
+        return
+      }
+      json(response, 405, { error: 'method_not_allowed' })
       return
     }
     if (pathname === hostsPath) {
@@ -251,23 +304,36 @@ async function withControl(browser, name, options, run) {
     const address = server.address()
     assert(address !== null && typeof address !== 'string', `${name}: fixture has no TCP address`)
     const origin = `http://127.0.0.1:${address.port}`
+    const pageOrigin = options.pageOrigin ?? origin
     context = await browser.newContext({ viewport: { width: options.width ?? 1100, height: 900 }, locale: options.locale ?? 'en-US', reducedMotion: 'reduce', hasTouch: options.touch === true, isMobile: options.touch === true })
     const page = await context.newPage()
     page.setDefaultTimeout(10_000)
     page.on('pageerror', error => { errors.push(error.message) })
     page.on('dialog', dialog => { void (options.cancelDialogs ? dialog.dismiss() : dialog.accept()) })
-    await page.route('**/*', route => {
+    await page.route('**/*', async route => {
       const url = new URL(route.request().url())
       // Own the document as well as the controller fixture: local HTTP filters
       // must not inject unrelated scripts into this browser regression.
-      if (url.origin === origin && url.pathname === '/' && route.request().isNavigationRequest()) {
+      if (url.origin === pageOrigin && url.pathname === '/' && route.request().isNavigationRequest()) {
         return route.fulfill({ contentType: 'text/html', body: fixtureHtml.replace('lang="en"', `lang="${options.language ?? 'en'}"`) })
       }
-      if (url.origin === origin) return route.continue()
+      if (url.origin === pageOrigin) {
+        if (pageOrigin === origin) return route.continue()
+        // Proxy owned non-loopback fixture requests locally without touching any external network.
+        const response = await fetch(`${origin}${url.pathname}${url.search}`, {
+          method: route.request().method(),
+          headers: route.request().headers(),
+          body: route.request().postDataBuffer() ?? undefined,
+          redirect: 'manual',
+        })
+        const payload = Buffer.from(await response.arrayBuffer())
+        const headers = Object.fromEntries(response.headers.entries())
+        return route.fulfill({ status: response.status, headers, body: payload })
+      }
       errors.push(`Unexpected external request: ${route.request().url()}`)
       return route.abort()
     })
-    await page.goto(origin)
+    await page.goto(pageOrigin)
     await page.clock.install({ time: new Date('2026-01-01T12:00:00Z') })
     await page.clock.pauseAt(new Date('2026-01-01T12:00:01Z'))
     await page.evaluate(() => {
@@ -394,6 +460,7 @@ async function withControl(browser, name, options, run) {
 const browser = await chromium.launch({ headless: true })
 let cases = 0
 try {
+  if (!onlyApns) {
   for (const lanRunning of [false, true]) {
     await withControl(browser, `LAN rebind state and confirmed refresh (${lanRunning})`, { lanRunning }, async ({ page, state, count, waitRequest }) => {
       await page.locator('.dsh-mobile-control__provider.is-lan').click()
@@ -1639,6 +1706,235 @@ try {
     assert.equal(await page.locator('.dsh-mobile-control').count(), 0)
     assert.equal(await page.evaluate(() => window.detachedRecovery.textContent), await page.evaluate(() => window.detachedRecoveryText), 'Late data rewrote a disposed section')
     assert.equal(await page.evaluate(() => window.detachedRecovery.hidden), false, 'Late data hid the detached section')
+  })
+  cases++
+  }
+
+  for (const [language, width, dark] of [['en', 1100, false], ['zh', 360, true]]) {
+    await withControl(browser, `APNs admin fields, geometry, save/update/delete, and unmount clear (${language} ${width}px)`, {
+      layoutFixture: language !== 'en', language, locale: language === 'zh' ? 'zh-CN' : 'en-US', width,
+    }, async ({ page, count, waitRequest, consumed, settle }) => {
+      if (dark) await page.evaluate(() => {
+        document.documentElement.style.colorScheme = 'dark'
+        for (const [key, value] of Object.entries({
+          'bg-layer-1': '#222', 'bg-layer-2': '#292929', 'bg-layer-3': '#303030',
+          'label-primary': '#eee', 'label-secondary': '#bbb', 'border-l2': '#444', 'border-l3': '#555',
+          'state-error-primary': '#ff9494', 'state-success-tertiary': '#16382b',
+        })) document.documentElement.style.setProperty(`--dsw-alias-${key}`, value)
+      })
+      const copy = await page.evaluate(locale => window.mobileClient.MOBILE_CONTROL_MESSAGES[locale], language)
+      const section = page.locator('.dsh-mobile-control__apns')
+      await section.waitFor({ state: 'visible' })
+      await waitUntil(() => count('GET', apnsPath), value => value >= 1, 'initial APNs GET')
+      const toggle = section.locator('.dsh-mobile-control__apns-toggle')
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+      const toggleBox = await toggle.boundingBox()
+      assert(toggleBox !== null && toggleBox.height >= 44, 'APNs toggle lost its 44px touch target')
+      await toggle.focus()
+      await page.keyboard.press('Enter')
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
+
+      const teamId = section.getByLabel(copy.apnsTeamIdLabel, { exact: true })
+      const keyId = section.getByLabel(copy.apnsKeyIdLabel, { exact: true })
+      const bundleId = section.getByLabel(copy.apnsBundleIdLabel, { exact: true })
+      const environment = section.getByLabel(copy.apnsEnvironmentLabel, { exact: true })
+      const privateKey = section.getByLabel(copy.apnsPrivateKeyLabel, { exact: true })
+      const save = section.getByRole('button', { name: copy.apnsSave, exact: true })
+      const remove = section.getByRole('button', { name: copy.apnsDelete, exact: true })
+      await waitUntil(() => save.isEnabled(), Boolean, 'APNs form idle after initial GET')
+
+      for (const [label, control] of [
+        ['Team ID', teamId], ['Key ID', keyId], ['Bundle ID', bundleId],
+        ['Environment', environment], ['Private Key', privateKey], ['Save', save], ['Delete', remove],
+      ]) {
+        assert.equal(await control.isVisible(), true, `${label} is not visible`)
+        const box = await control.boundingBox()
+        assert(box !== null && box.height >= 44, `${label} height below 44px`)
+      }
+      for (const control of [teamId, keyId, bundleId, environment, privateKey]) {
+        await control.focus()
+        assert.equal(await control.evaluate(node => document.activeElement === node), true, 'Labeled APNs field is not focusable')
+      }
+      assert.equal(await section.evaluate(node => node.scrollWidth <= node.clientWidth + 1), true, 'APNs section overflowed horizontally')
+      assert.equal(await remove.isDisabled(), true, 'Unconfigured APNs enabled Remove')
+
+      await teamId.fill('TEAM000001')
+      await keyId.fill('KEY0000001')
+      await bundleId.fill('io.example.dshmobile')
+      await environment.selectOption('auto')
+      await privateKey.fill(fixtureApnsP8)
+      const beforeSave = await consumed(apnsPath)
+      await save.click()
+      const savedReq = await waitRequest('POST', apnsPath)
+      await settle(apnsPath, beforeSave)
+      await waitUntil(() => save.isEnabled(), Boolean, 'APNs save settled')
+      assert.equal(savedReq.headers['x-dsh-mobile-web-admin'], 'same-origin-json')
+      assert.equal(savedReq.headers['x-dsh-mobile-desktop-admin'], undefined)
+      assert.equal(savedReq.body.p8PrivateKey, fixtureApnsP8.trim())
+      assert.equal(await privateKey.inputValue(), '', 'Saved .p8 key was not cleared from the form')
+      assert.equal((await section.textContent()).includes('BEGIN PRIVATE KEY'), false, 'Saved .p8 key leaked into section text')
+      assert.equal(await remove.isDisabled(), false, 'Configured APNs kept Remove disabled')
+
+      // Metadata-only update omits p8PrivateKey so server keeps the stored key.
+      await environment.selectOption('production')
+      const beforeUpdate = await consumed(apnsPath)
+      await save.click()
+      const updatedReq = await waitRequest('POST', apnsPath, 1)
+      await settle(apnsPath, beforeUpdate)
+      await waitUntil(() => save.isEnabled(), Boolean, 'APNs metadata update settled')
+      assert.equal(Object.prototype.hasOwnProperty.call(updatedReq.body, 'p8PrivateKey'), false, 'Blank key update sent p8PrivateKey')
+      assert.equal(updatedReq.body.environment, 'production')
+      assert.equal(await privateKey.inputValue(), '')
+
+      // DELETE clears metadata and resets form.
+      const beforeDelete = await consumed(apnsPath)
+      await remove.click()
+      const deletedReq = await waitRequest('DELETE', apnsPath)
+      await settle(apnsPath, beforeDelete)
+      await waitUntil(() => save.isEnabled(), Boolean, 'APNs delete settled')
+      assert.equal(deletedReq.headers['x-dsh-mobile-web-admin'], 'same-origin-json')
+      assert.equal(deletedReq.body, undefined)
+      assert.equal(await teamId.inputValue(), '')
+      assert.equal(await keyId.inputValue(), '')
+      assert.equal(await bundleId.inputValue(), '')
+      assert.equal(await environment.inputValue(), 'auto')
+      assert.equal(await privateKey.inputValue(), '')
+      assert.equal(await remove.isDisabled(), true)
+
+      // Unmount clears an unsaved .p8 key on the detached node.
+      await privateKey.fill(fixtureApnsP8)
+      await page.evaluate(() => {
+        window.detachedApnsKey = document.querySelector('[data-apns-field="p8PrivateKey"]')
+        window.disposeClient()
+      })
+      assert.equal(await page.evaluate(() => window.detachedApnsKey.value), '', 'Unmount retained unsaved .p8 key')
+    })
+    cases++
+  }
+
+  await withControl(browser, 'APNs held refresh, double submission, failed update, redirect refusal, and no raw provider leak', {
+    holdApnsGet: true,
+  }, async ({ page, state, count, waitRequest, consumed, settle }) => {
+    const copy = await page.evaluate(() => window.mobileClient.MOBILE_CONTROL_MESSAGES.en)
+    const section = page.locator('.dsh-mobile-control__apns')
+    const toggle = section.locator('.dsh-mobile-control__apns-toggle')
+    await toggle.click()
+    const initialGet = await waitRequest('GET', apnsPath)
+    const save = section.locator('[data-apns-action="save"]')
+    const remove = section.locator('[data-apns-action="delete"]')
+    assert.equal(await save.textContent(), copy.apnsSave)
+    assert.equal(await remove.textContent(), copy.apnsDelete)
+    const teamId = section.getByLabel(copy.apnsTeamIdLabel, { exact: true })
+    const keyId = section.getByLabel(copy.apnsKeyIdLabel, { exact: true })
+    const bundleId = section.getByLabel(copy.apnsBundleIdLabel, { exact: true })
+    const privateKey = section.getByLabel(copy.apnsPrivateKeyLabel, { exact: true })
+    const feedback = section.locator('.dsh-mobile-control__apns-feedback')
+
+    // Held initial refresh locks inputs and actions and blocks premature writes.
+    assert.equal(await section.getAttribute('aria-busy'), 'true')
+    assert.equal(await save.isDisabled(), true)
+    assert.equal(await remove.isDisabled(), true)
+    assert.equal(await teamId.isDisabled(), true)
+    await save.evaluate(node => node.click())
+    assert.equal(count('POST', apnsPath), 0, 'Held refresh allowed a POST')
+
+    // Release initial GET with a 503 failure -> Refresh button recovers cleanly.
+    const firstRead = await consumed(apnsPath)
+    initialGet.release(503, { error: 'apns_admin_unavailable' })
+    await settle(apnsPath, firstRead)
+    assert.equal(await feedback.textContent(), copy.apnsErrorUnavailable)
+    assert.equal(await save.isDisabled(), true, 'Failed initial GET unlocked Save')
+    state.holdApnsGet = false
+    const retryRead = await consumed(apnsPath)
+    await section.getByRole('button', { name: copy.apnsRefresh, exact: true }).click()
+    await settle(apnsPath, retryRead)
+    await waitUntil(() => save.isEnabled(), Boolean, 'APNs recovery GET')
+
+    await teamId.fill('TEAM000001')
+    await keyId.fill('KEY0000001')
+    await bundleId.fill('io.example.dshmobile')
+    await privateKey.fill(fixtureApnsP8)
+
+    // Failed update with allowlisted code.
+    state.apnsPostError = { status: 400, code: 'apns_private_key_invalid' }
+    let before = await consumed(apnsPath)
+    await save.click()
+    await settle(apnsPath, before)
+    assert.equal(await feedback.textContent(), copy.apnsErrorPrivateKeyInvalid)
+    assert.equal(await save.isEnabled(), true)
+
+    // Failed update with raw provider secret/detail must NOT echo raw text.
+    state.apnsPostError = { status: 500, code: 'raw_apple_provider_secret_xyz_do_not_leak' }
+    before = await consumed(apnsPath)
+    await save.click()
+    await settle(apnsPath, before)
+    const rawLeakText = await feedback.textContent()
+    assert.equal(rawLeakText, copy.apnsSaveFailed)
+    assert.equal(rawLeakText.includes('raw_apple_provider_secret_xyz_do_not_leak'), false)
+    state.apnsPostError = undefined
+
+    // 302 redirect must be rejected by redirect:'error' without following or replaying the secret.
+    state.apnsRedirectPost = true
+    const postsBeforeRedirect = count('POST', apnsPath)
+    await save.click()
+    await waitRequest('POST', apnsPath, postsBeforeRedirect)
+    await waitUntil(() => save.isEnabled(), Boolean, 'redirect rejection settled')
+    assert.equal(await feedback.textContent(), copy.apnsSaveFailed)
+    assert.equal(count('POST', '/unexpected-apns-redirect'), 0, 'Redirect replayed POST secret')
+    assert.equal(count('GET', '/unexpected-apns-redirect'), 0, 'Redirect followed GET target')
+    state.apnsRedirectPost = false
+
+    // Held POST prevents double submission.
+    state.holdApnsPost = true
+    const postsBeforeHold = count('POST', apnsPath)
+    before = await consumed(apnsPath)
+    await save.click()
+    const heldPost = await waitRequest('POST', apnsPath, postsBeforeHold)
+    assert.equal(await section.getAttribute('aria-busy'), 'true')
+    assert.equal(await save.textContent(), copy.saving)
+    assert.equal(await save.isDisabled(), true)
+    await save.evaluate(node => node.click())
+    assert.equal(count('POST', apnsPath), postsBeforeHold + 1, 'Double click sent a second POST')
+    heldPost.release(200, { configured: true, teamId: 'TEAM000001', keyId: 'KEY0000001', bundleId: 'io.example.dshmobile', environment: 'auto', hasPrivateKey: true })
+    await settle(apnsPath, before)
+    await waitUntil(() => save.isEnabled(), Boolean, 'held POST completed')
+    assert.equal(await privateKey.inputValue(), '')
+  })
+  cases++
+
+  await withControl(browser, 'APNs section stays mounted across channel/panel switching without losing edits', {}, async ({ page, count, openRemote }) => {
+    const copy = await page.evaluate(() => window.mobileClient.MOBILE_CONTROL_MESSAGES.en)
+    const section = page.locator('.dsh-mobile-control__apns')
+    await section.locator('.dsh-mobile-control__apns-toggle').click()
+    const teamId = section.getByLabel(copy.apnsTeamIdLabel, { exact: true })
+    await waitUntil(() => teamId.isEnabled(), Boolean, 'APNs idle before switching')
+    await teamId.fill('TEAM999999')
+    await openRemote()
+    assert.equal(await section.isVisible(), true, 'Remote view hid APNs section')
+    assert.equal(await teamId.inputValue(), 'TEAM999999', 'Switching to Remote wiped dirty APNs draft')
+    await page.getByRole('button', { name: copy.openDiagnostics, exact: true }).click()
+    assert.equal(await section.isVisible(), true, 'Diagnostics hid APNs section')
+    assert.equal(await teamId.inputValue(), 'TEAM999999', 'Switching to Diagnostics wiped dirty APNs draft')
+    await page.getByRole('button', { name: copy.managePairedDevices, exact: true }).click()
+    assert.equal(await section.isVisible(), true, 'Devices view hid APNs section')
+    assert.equal(await teamId.inputValue(), 'TEAM999999', 'Switching to Devices wiped dirty APNs draft')
+    assert.equal(count('POST', apnsPath), 0, 'Panel switching sent an unintended APNs write')
+  })
+  cases++
+
+  await withControl(browser, 'private-LAN Mobile Access opens without fetching or mounting APNs secret input', {
+    pageOrigin: 'http://192.168.50.23:3080',
+  }, async ({ page, count }) => {
+    const copy = await page.evaluate(() => window.mobileClient.MOBILE_CONTROL_MESSAGES.en)
+    const section = page.locator('.dsh-mobile-control__apns')
+    await section.waitFor({ state: 'visible' })
+    await section.locator('.dsh-mobile-control__apns-toggle').click()
+    assert.equal(count('GET', apnsPath), 0, 'Private-LAN Mobile Access fetched APNs status')
+    assert.equal(count('POST', apnsPath), 0)
+    assert.equal(count('DELETE', apnsPath), 0)
+    assert.equal(await section.locator('input,textarea,select').count(), 0, 'Private-LAN screen mounted APNs inputs')
+    assert.equal(await section.getByText(copy.apnsLocalOnlyNotice, { exact: true }).isVisible(), true)
+    assert.equal(/127\.0\.0\.1|localhost|::1/iu.test(await section.textContent()), false, 'Remote notice pointed to viewer loopback')
   })
   cases++
   console.log(`Control-state browser smoke passed (${cases} cases; owned HTTP controller fixtures).`)

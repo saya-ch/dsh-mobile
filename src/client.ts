@@ -36,6 +36,7 @@ import {
   taskNotificationNavigate,
 } from './task-notify.js'
 import { EXTENSION_RECOVERY_STYLES, installExtensionRecoveryControl } from './extension-recovery-ui.js'
+import { APNS_ADMIN_STYLES, createApnsAdminRequest, installApnsAdminControl } from './mobile-push/apns-admin-ui.js'
 import { invokeBoundNativeCapability } from './native-capability.js'
 import { pickBrowserFiles } from './browser-file-picker.js'
 import { createMobileAssetLoadReporter, fetchMobileExtensionManifest, ownsMobileCustomization, readMobileAssetText, type MobileAssetLoadFailure } from './mobile-custom-assets.js'
@@ -943,6 +944,9 @@ async function requestJson(
       signal: controller.signal,
       headers: localAdminRequestHeaders(init, location),
     })
+    if (init?.redirect === 'error' && (response.redirected || response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400))) {
+      throw Object.assign(new Error('redirect_rejected'), { code: 'redirect_rejected' })
+    }
     // Read the text first: a proxy, an older host, or a non-plugin route can answer
     // with a plain-text body, and response.json() would surface a raw SyntaxError.
     const text = await response.text()
@@ -967,7 +971,7 @@ async function requestJson(
     return body
   } catch (error) {
     if (controller.signal.aborted && upstreamSignal?.aborted !== true) {
-      throw new Error(controlTranslator()('requestTimeout'))
+      throw Object.assign(new Error(controlTranslator()('requestTimeout')), { code: 'request_timeout' })
     }
     throw error
   } finally {
@@ -1370,6 +1374,13 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const lifecycle = new AbortController()
   const controlRequestJson = (path: string, init?: RequestInit, timeoutMs?: number): Promise<Record<string, unknown>> => requestJson(path, { ...init, signal: lifecycle.signal }, timeoutMs)
   const extensionRecovery = installExtensionRecoveryControl({ document, signal: lifecycle.signal, request: controlRequestJson, confirm: message => window.confirm(message), translate: t })
+  const apnsAdmin = installApnsAdminControl({
+    document,
+    signal: lifecycle.signal,
+    location,
+    request: createApnsAdminRequest({ requestJson: controlRequestJson, location, signal: lifecycle.signal }),
+    translate: t,
+  })
   const root = element('div', 'dsh-mobile-control'); root.lang = locale
   const mask = element('div', 'dsh-mobile-control__mask'); mask.hidden = true
   const panel = element('section', 'dsh-mobile-control__panel'); panel.id = CONTROL_PANEL_ID; panel.hidden = true; panel.lang = locale
@@ -2367,7 +2378,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   remoteColumns.append(providerSection, channelPane)
   remoteView.append(remoteIntro, httpFrameWarning, remoteColumns)
   diagnosticsView.append(diagnosticsIntro, diagnosticsSummary, diagnosticsToolbar, diagnosticsFeedback, diagnosticsChecks, wsPathsSection, diagnosticsDetails)
-  panel.append(header, releaseNotice, updateCard, appDownloads, extensionRecovery.section, remoteView, diagnosticsView, devicesView); root.append(mask, panel); document.body.append(root)
+  panel.append(header, releaseNotice, updateCard, appDownloads, extensionRecovery.section, remoteView, diagnosticsView, devicesView, apnsAdmin.section); root.append(mask, panel); document.body.append(root)
   let running = false
   let origin = ''
   let lanConfigured = true
@@ -2548,7 +2559,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     remotePairCode.refresh()
     if (open) { panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-modal', 'true') }
     else { panel.removeAttribute('role'); panel.removeAttribute('aria-modal') }
-    if (open) void extensionRecovery.refresh()
+    if (open) { void extensionRecovery.refresh(); void apnsAdmin.refresh() }
     if (open && changed) void controlRequestJson('/api/mobile-access/release').then(renderRelease, () => {})
     if (changed) {
       if (open) close.focus()
@@ -4934,7 +4945,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     }, () => { /* gateway unreachable; dot keeps its last state */ })
   }
   const wsBlockedPoll = window.setInterval(() => { pollWsBlocked(); if (!panel.hidden) void extensionRecovery.refresh() }, 20_000)
-  return { remove: () => { lifecycle.abort(); extensionRecovery.dispose(); window.clearInterval(remotePoll); window.clearInterval(wsBlockedPoll); window.removeEventListener('focus', retryAfterSetup); document.removeEventListener('visibilitychange', retryAfterSetup); document.removeEventListener('pointerdown', dismiss); root.remove() }, toggle: () => { setOpen(panel.hidden !== false) }, isOpen: () => !panel.hidden }
+  return { remove: () => { lifecycle.abort(); extensionRecovery.dispose(); apnsAdmin.dispose(); window.clearInterval(remotePoll); window.clearInterval(wsBlockedPoll); window.removeEventListener('focus', retryAfterSetup); document.removeEventListener('visibilitychange', retryAfterSetup); document.removeEventListener('pointerdown', dismiss); root.remove() }, toggle: () => { setOpen(panel.hidden !== false) }, isOpen: () => !panel.hidden }
 }
 
 function mobileRequest(path: string, init: RequestInit = {}): Promise<Response> {
@@ -6288,7 +6299,7 @@ html[data-platform='darwin'] body > .dsh-mobile-control:not(#root){-webkit-app-r
 .dsh-mobile-control__remote-workspace section:first-child{border-top:0}
 .dsh-mobile-control__remote-workspace .dsh-mobile-control__details{border:0;border-radius:0;background:transparent;box-shadow:none}
 .dsh-mobile-control__self-hosted{border:0;border-radius:0;background:transparent;box-shadow:none}
-` + EXTENSION_RECOVERY_STYLES
+` + EXTENSION_RECOVERY_STYLES + APNS_ADMIN_STYLES
 
 interface MobilePushEntryRuntime {
   readonly page: Document
