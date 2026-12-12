@@ -92,7 +92,7 @@ export class ApnsSender {
   readonly #sessions = new Map<string, Session>()
   readonly #owned = new Set<Session>()
   readonly #active = new Set<AbortController>()
-  #credential: string | undefined
+  #configStamp: string | undefined
   #epoch = 0
   #jwt: Jwt | undefined
   #closing?: Promise<void>
@@ -106,6 +106,9 @@ export class ApnsSender {
   invalidateJwt(): void {
     this.#epoch++
     this.#jwt = undefined
+    // APNs binds an authenticated connection to its team/topic scope. Retire
+    // both authorities for this config, but drain already-issued streams.
+    for (const session of this.#sessions.values()) this.#discard(session, false)
   }
 
   async close(): Promise<void> {
@@ -113,7 +116,7 @@ export class ApnsSender {
       const owned = [...this.#owned]
       this.#closing = Promise.all(owned.map(session => session.closed)).then(() => undefined)
       this.invalidateJwt()
-      this.#credential = undefined
+      this.#configStamp = undefined
       for (const controller of this.#active) controller.abort()
       for (const session of owned) this.#discard(session, true)
     }
@@ -166,10 +169,10 @@ export class ApnsSender {
       }
     } catch { return REJECTED }
 
-    const credential = createHash('sha256').update(JSON.stringify([config.teamId, config.keyId, config.p8PrivateKey])).digest('hex')
-    if (this.#credential !== credential) {
+    const configStamp = createHash('sha256').update(JSON.stringify([config.teamId, config.keyId, config.bundleId, config.p8PrivateKey])).digest('hex')
+    if (this.#configStamp !== configStamp) {
       this.invalidateJwt()
-      this.#credential = credential
+      this.#configStamp = configStamp
     }
     const epoch = this.#epoch
     for (let attempt = 0; attempt < 2; attempt++) {

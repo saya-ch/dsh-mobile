@@ -104,7 +104,7 @@ describe('APNs HTTP/2 sender over an owned loopback transport', () => {
   it('signs ES256 in IEEE-P1363 and expires JWTs at fifty minutes or on invalidation', async () => {
     const initial = 1_800_000_000_500
     let now = initial
-    const { sender, requests } = await fixture({ now: () => now })
+    const { sender, requests, connections } = await fixture({ now: () => now })
     const token = (i: number) => String(requests[i]!.headers.authorization).replace(/^bearer /iu, '')
     await sender.send(input)
     const [header, claims, signature] = token(0).split('.') as [string, string, string]
@@ -118,6 +118,7 @@ describe('APNs HTTP/2 sender over an owned loopback transport', () => {
     now = initial + 50 * 60_000
     await sender.send(input)
     expect(token(2)).not.toBe(token(0))
+    expect(connections).toHaveLength(1)
     sender.invalidateJwt()
     await sender.send(input)
     expect(token(3)).not.toBe(token(2))
@@ -125,6 +126,25 @@ describe('APNs HTTP/2 sender over an owned loopback transport', () => {
     await sender.send({ ...input, config: { ...config, p8PrivateKey: String(rotated.privateKey.export({ type: 'pkcs8', format: 'pem' })) } })
     const [rotatedHeader, rotatedClaims, rotatedSignature] = token(4).split('.') as [string, string, string]
     expect(verify('sha256', Buffer.from(`${rotatedHeader}.${rotatedClaims}`), { key: rotated.publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(rotatedSignature, 'base64url'))).toBe(true)
+  })
+
+  it.each([
+    ['a team change', { teamId: 'TEAMXYZ123' }],
+    ['a key change', { keyId: 'KEYXYZ1234' }],
+    ['a topic-only change', { bundleId: 'io.example.other' }],
+    ['explicit invalidation', undefined],
+  ] as const)('opens a fresh connection after %s', async (_name, patch) => {
+    const { sender, connections } = await fixture()
+    expect(await sender.send(input)).toEqual({ kind: 'accepted' })
+    const old = connections[0]!.session
+    if (!patch) sender.invalidateJwt()
+    const next = { ...input, config: { ...config, ...patch } }
+    expect(await sender.send(next)).toEqual({ kind: 'accepted' })
+    expect(connections).toHaveLength(2)
+    expect(old.closed).toBe(true)
+    expect(connections[1]!.session === old).toBe(false)
+    expect(await sender.send(next)).toEqual({ kind: 'accepted' })
+    expect(connections).toHaveLength(2)
   })
 
   it('maps provider statuses to safe results without reflecting provider content', async () => {
@@ -149,12 +169,13 @@ describe('APNs HTTP/2 sender over an owned loopback transport', () => {
   })
 
   it('checks admission before one provider-expiry retry and respects denial', async () => {
-    const { sender, state, requests } = await fixture()
+    const { sender, state, requests, connections } = await fixture()
     state.respond = (stream, index) => index === 1 ? reply(stream, 200) : reply(stream, 403, '{"reason":"ExpiredProviderToken"}')
     let checked = 0
     expect(await sender.send({ ...input, beforeRequest: async () => { checked++; return true } })).toEqual({ kind: 'accepted' })
     expect(checked).toBe(2)
     expect(requests[1]!.headers.authorization).not.toBe(requests[0]!.headers.authorization)
+    expect(connections).toHaveLength(1)
     checked = 0
     expect(await sender.send({ ...input, beforeRequest: async () => ++checked === 1 })).toEqual({ kind: 'cancelled' })
     expect(checked).toBe(2)
@@ -166,16 +187,23 @@ describe('APNs HTTP/2 sender over an owned loopback transport', () => {
   })
 
   it('fences retries during invalidation and keeps a newer JWT when an old response arrives', async () => {
-    const { sender, state, requests } = await fixture()
+    const { sender, state, requests, connections } = await fixture()
     const held = latch()
     state.respond = (stream, index) => { if (index === 0) held.release(); else reply(stream, 200) }
     const old = sender.send(input)
     await held.ready
     const rotated = { ...input, config: { ...config, keyId: 'KEYXYZ1234' } }
     expect(await sender.send(rotated)).toEqual({ kind: 'accepted' })
+    expect(connections).toHaveLength(2)
+    const oldSession = connections[0]!.session
+    expect(oldSession.closed).toBe(true)
+    expect(oldSession.destroyed).toBe(false)
+    const oldClosed = once(oldSession, 'close')
     reply(requests[0]!.stream, 403, '{"reason":"InvalidProviderToken"}')
     expect(await old).toEqual({ kind: 'permanent', reason: 'apns_provider_token_invalid' })
+    await oldClosed
     expect(await sender.send(rotated)).toEqual({ kind: 'accepted' })
+    expect(connections).toHaveLength(2)
     expect(requests[2]!.headers.authorization).toBe(requests[1]!.headers.authorization)
 
     const checkingRetry = latch()
