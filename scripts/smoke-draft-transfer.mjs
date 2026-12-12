@@ -150,12 +150,24 @@ try {
   assert.equal(await source.evaluate(value => window.__dshMobileDraftTransfer.validate(value), snapshot), false)
   await release(source, snapshot)
   const targetEditor = target.locator('[data-composer-card] [data-composer-input][contenteditable="true"]').first()
-  await targetEditor.fill('Do not overwrite target conflict')
+  // Lexical can reconcile a contenteditable fill after Playwright returns.
+  // Establish the edit in both the public input and the visible editor before
+  // checking whether a repeated import changes either of them.
+  const waitForTargetDraft = expected => target.waitForFunction(({ sessionId, expected }) =>
+    window.__smokeInput?.(sessionId)?.draft === expected &&
+    document.querySelector('[data-composer-card] [data-composer-input][contenteditable="true"]')?.textContent === expected,
+  { sessionId, expected }, { timeout: CLIENT_TIMEOUT_MS })
+  const conflict = 'Do not overwrite target conflict'
+  await targetEditor.fill(conflict)
+  await waitForTargetDraft(conflict)
   assert.equal(await target.evaluate(value => window.__dshMobileDraftTransfer.restore(value), snapshot), false)
-  assert.equal(await targetEditor.textContent(), 'Do not overwrite target conflict')
-  await targetEditor.fill('')
+  assert.equal(await targetEditor.textContent(), conflict)
+  await targetEditor.press('ControlOrMeta+A')
+  await targetEditor.press('Backspace')
+  await waitForTargetDraft('')
   assert.equal(await target.evaluate(value => window.__dshMobileDraftTransfer.verify(value), snapshot), false)
   assert.equal(await target.evaluate(value => window.__dshMobileDraftTransfer.restore(value), snapshot), false)
+  assert.equal(await target.evaluate(id => window.__smokeInput(id).draft, sessionId), '')
   assert.equal(await targetEditor.textContent(), '', 'A repeated import must not restore text over a cleared target')
 
   // A fresh owned target import is conditionally rolled back after source change.
