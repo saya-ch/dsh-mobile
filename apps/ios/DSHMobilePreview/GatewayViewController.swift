@@ -72,10 +72,12 @@ final class RetiredWebViewGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
 final class GatewayViewController: UIViewController, UITextFieldDelegate {
     private let store: GatewayEnrollmentStore
     private let notificationRouter: GatewayNotificationRouter
+    private let pushRegistration: GatewayPushRegistration
     private var detachPendingNavigate: (() -> Void)?
     private(set) var webView: WKWebView?
     private var navigation: GatewayWebNavigation?
     private var filePanel: GatewayFilePanel?
+    private var pushBridge: GatewayPushBridge?
     private var externalLinkConfirmation: GatewayExternalLinkConfirmationPresenter?
     private var pendingExternalLink: (id: UUID, task: Task<Void, Never>)?
     private var fileStorage: FilePanelStorage?
@@ -112,12 +114,14 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     private weak var settings: GatewaySettingsViewController?
 
     init(store: GatewayEnrollmentStore, notificationRouter: GatewayNotificationRouter? = nil,
+         pushRegistration: GatewayPushRegistration? = nil,
          makeFilePanel: ((GatewayOrigin, UIViewController) -> GatewayFilePanel)? = nil,
          confirmExternalOpen: ((URL) async -> Bool)? = nil,
          openExternalURL: ((URL) -> Void)? = nil) {
         let notificationRouter = notificationRouter ?? .shared
         self.store = store
         self.notificationRouter = notificationRouter
+        self.pushRegistration = pushRegistration ?? AppDelegate.pushRegistration
         self.makeFilePanel = makeFilePanel
         self.confirmExternalOpen = confirmExternalOpen
         self.openExternalURL = openExternalURL ?? { url in
@@ -261,6 +265,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
 
     private func showEnrollment(_ enrollment: GatewayEnrollment, allowColdTap: Bool) throws {
         let browser = try store.makeWebView()
+        let pushBridge = GatewayPushBridge(origin: enrollment.origin, registration: pushRegistration)
         let recovery = GatewayRecovery(origin: enrollment.origin) { [weak browser] request in
             browser?.load(request)
         }
@@ -292,8 +297,11 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         self.navigation = navigation
         self.filePanel = panel
         self.externalLinkConfirmation = externalLinkConfirmation
+        self.pushBridge = pushBridge
         navigation.attach(to: browser)
         panel.attach(to: browser)
+        pushBridge.attach(to: browser)
+        Task { [pushRegistration] in await pushRegistration.refreshIfAuthorized() }
         // One UI delegate per live view: a refused new window reports through the
         // navigation owner so the already-localized refusal notice appears.
         panel.onNewWindowRefused = { [weak navigation] in navigation?.refuseNewWindow() }
@@ -329,6 +337,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     private func receive(_ event: GatewayNavigationEvent) {
         if event == .processTerminated { hasCommittedDocument = false }
         if event == .acceptedMainDocumentNavigation || event == .processTerminated {
+            pushBridge?.invalidate()
             filePanel?.invalidate()
             cancelExternalLinkConfirmation()
             onDocumentInvalidated?()
@@ -336,6 +345,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
             hasCommittedDocument = true
             // A provisional navigation can leave the old document live. If it did open
             // a new panel in that interval, the actual replacement also fences that result.
+            pushBridge?.invalidate()
             filePanel?.invalidate()
             cancelExternalLinkConfirmation()
         }
@@ -355,10 +365,12 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
 
     private func retireWebView() {
         hasCommittedDocument = false
+        pushBridge?.detach()
+        pushBridge = nil
         cancelExternalLinkConfirmation()
         externalLinkConfirmation = nil
-        // Install the deny-all guard BEFORE detaching: each detach() only clears a
-        // delegate that is still itself, so neither removes the guard.
+        // Install the deny-all guard before detaching navigation and the file panel:
+        // a detach only clears a delegate that is still itself, not the new guard.
         if let retiring = webView {
             let guardDelegate = RetiredWebViewGuard()
             objc_setAssociatedObject(retiring, "DSHRetiredWebViewGuard", guardDelegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
