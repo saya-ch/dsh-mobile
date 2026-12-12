@@ -1,6 +1,13 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { addressAllowed, isLoopbackAddress, RequestTrustPolicy, type ParsedCidr } from './network.js'
-import { DESKTOP_ADMIN_HEADER, DESKTOP_ADMIN_MARKER, WEB_ADMIN_HEADER, WEB_ADMIN_MARKER, isLocalAdminHostname } from './local-admin-host.js'
+import {
+  DESKTOP_ADMIN_HEADER,
+  DESKTOP_ADMIN_MARKER,
+  WEB_ADMIN_HEADER,
+  WEB_ADMIN_MARKER,
+  isLocalAdminHostname,
+  isLoopbackAdminHostname,
+} from './local-admin-host.js'
 
 export const DEVICE_COOKIE = 'dsh_ma_device'
 export const SESSION_COOKIE = 'dsh_ma_session'
@@ -233,20 +240,27 @@ function localAuthority(header: string | undefined): { hostname: string; authori
   }
 }
 
+/** Optional stricter trust constraints for computer-local secret management routes. */
+export interface LocalAdminTrustOptions {
+  readonly loopbackOnly?: boolean
+}
+
 /** Protect management with direct-peer, Host, browser-source and optional authenticated-network admission. */
 export function assertLocalAdminTrust(
   request: IncomingMessage,
   requireBrowserOrigin: boolean,
   authenticateDesktop: () => boolean = () => false,
   adminAllowedCidrs: readonly ParsedCidr[] = [],
+  options?: LocalAdminTrustOptions,
 ): void {
+  const loopbackOnly = options?.loopbackOnly === true
   const peer = request.socket.remoteAddress
   const loopback = peer !== undefined && isLoopbackAddress(peer)
-  if (!loopback && !addressAllowed(peer, adminAllowedCidrs)) {
+  if (!loopback && (loopbackOnly || !addressAllowed(peer, adminAllowedCidrs))) {
     throw new HttpError(403, 'forbidden')
   }
   const host = localAuthority(request.headers.host)
-  if (host === undefined || !isLocalAdminHostname(host.hostname)) {
+  if (host === undefined || !(loopbackOnly ? isLoopbackAdminHostname(host.hostname) : isLocalAdminHostname(host.hostname))) {
     throw new HttpError(403, 'forbidden')
   }
   // This prefix never grants a cross-origin preflight permission for management actions.
@@ -268,11 +282,13 @@ export function assertLocalAdminTrust(
   // Desktop strips Origin and Sec-Fetch-Site before forwarding, but preserves
   // this plugin's non-simple request header. An unrelated browser origin cannot
   // send that header through CORS; a local process could already forge Origin.
-  const desktopForward = site === undefined && request.headers[DESKTOP_ADMIN_HEADER] === DESKTOP_ADMIN_MARKER
+  const desktopForward = site === undefined
+    && request.headers[DESKTOP_ADMIN_HEADER] === DESKTOP_ADMIN_MARKER
+    && request.headers[WEB_ADMIN_HEADER] === undefined
   const contentType = request.headers['content-type']
   // A browser cannot attach this non-simple JSON marker across origins without
   // a successful preflight. This management prefix must remain CORS-disabled.
-  const webRequest = request.method === 'POST'
+  const webRequest = (request.method === 'POST' || request.method === 'DELETE')
     && (site === undefined || site === 'same-origin')
     && request.headers[WEB_ADMIN_HEADER] === WEB_ADMIN_MARKER
     && request.headers[DESKTOP_ADMIN_HEADER] === undefined

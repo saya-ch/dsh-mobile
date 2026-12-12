@@ -5,6 +5,7 @@ import {
   WEB_ADMIN_HEADER,
   WEB_ADMIN_MARKER,
   isDesktopAdminSurface,
+  isLoopbackAdminHostname,
   isLocalAdminHostname,
   localAdminRequestHeaders,
 } from '../src/local-admin-host.js'
@@ -54,6 +55,46 @@ describe('desktop admin hostnames', () => {
   })
 })
 
+describe('loopback-only admin hostnames', () => {
+  it.each([
+    'localhost',
+    'LOCALHOST',
+    '  localhost  ',
+    '127.0.0.1',
+    '127.0.0.0',
+    '127.42.0.9',
+    '127.255.255.255',
+    '::1',
+    '[::1]',
+  ])('accepts loopback hostname %s', (hostname) => {
+    expect(isLoopbackAdminHostname(hostname)).toBe(true)
+  })
+
+  it.each([
+    '',
+    '10.0.0.1',
+    '172.16.0.1',
+    '172.31.255.255',
+    '192.168.0.1',
+    '192.168.50.23',
+    '169.254.1.1',
+    '8.8.8.8',
+    '100.64.0.1',
+    '0.0.0.0',
+    '::',
+    '::ffff:127.0.0.1',
+    '[::ffff:127.0.0.1]',
+    '127.000.0.1',
+    '127.1',
+    'localhost.example',
+    'evil.localhost',
+    'localhost.',
+    'evil.example',
+  ])('rejects non-loopback or ambiguous hostname %s', (hostname) => {
+    expect(isLoopbackAdminHostname(hostname)).toBe(false)
+  })
+})
+
 describe('desktop admin surface', () => {
   it('treats private LAN DSH Web as the desktop admin surface', () => {
     expect(isDesktopAdminSurface('localhost')).toBe(true)
@@ -96,9 +137,14 @@ describe('local admin request headers', () => {
     const headers = localAdminRequestHeaders({ method: 'POST' }, new URL('dsh-app://app/'))
     expect(headers.get(DESKTOP_ADMIN_HEADER)).toBe(DESKTOP_ADMIN_MARKER)
     expect(headers.get('content-type')).toBe('application/json')
+    const deleted = localAdminRequestHeaders({ method: 'delete' }, new URL('dsh-app://app/'))
+    expect(deleted.get(DESKTOP_ADMIN_HEADER)).toBe(DESKTOP_ADMIN_MARKER)
+    expect(deleted.has(WEB_ADMIN_HEADER)).toBe(false)
     for (const [method, url] of [
       ['GET', 'dsh-app://app/'], ['POST', 'dsh-app://other/'],
       ['POST', 'http://127.0.0.1:3080/'], ['POST', 'https://app/'],
+      ['DELETE', 'dsh-app://other/'], ['DELETE', 'http://127.0.0.1:3080/'],
+      ['PUT', 'dsh-app://app/'], ['PATCH', 'dsh-app://app/'],
     ] as const) {
       expect(localAdminRequestHeaders({ method }, new URL(url)).has(DESKTOP_ADMIN_HEADER)).toBe(false)
     }
@@ -121,10 +167,23 @@ describe('local admin request headers', () => {
     expect(headers.get('content-type')).toBe('application/json')
   })
 
+  it.each(['http://127.0.0.1:3080/', 'http://192.168.50.23:3080/', 'https://localhost:3080/'])('marks a JSON DELETE on the trusted Web admin surface %s', url => {
+    const headers = localAdminRequestHeaders({ method: 'delete' }, new URL(url))
+    expect(headers.get(WEB_ADMIN_HEADER)).toBe(WEB_ADMIN_MARKER)
+    expect(headers.has(DESKTOP_ADMIN_HEADER)).toBe(false)
+    expect(headers.get('content-type')).toBe('application/json')
+  })
+
   it.each([
     ['GET', 'http://127.0.0.1:3080/', 'application/json'],
+    ['PUT', 'http://127.0.0.1:3080/', 'application/json'],
+    ['PATCH', 'http://127.0.0.1:3080/', 'application/json'],
     ['POST', 'http://127.0.0.1:3080/', 'text/plain'],
     ['POST', 'http://127.0.0.1:3080/', 'application/problem+json'],
+    ['DELETE', 'http://127.0.0.1:3080/', 'text/plain'],
+    ['DELETE', 'http://127.0.0.1:3080/', 'application/problem+json'],
+    ['DELETE', 'https://evil.example/', 'application/json'],
+    ['DELETE', 'https://8.8.8.8/', 'application/json'],
     ['POST', 'https://evil.example/', 'application/json'],
     ['POST', 'https://8.8.8.8/', 'application/json'],
     ['POST', 'file:///owned.html', 'application/json'],
@@ -142,6 +201,9 @@ describe('local admin request headers', () => {
     const headers = localAdminRequestHeaders({ method: 'POST', headers: { [WEB_ADMIN_HEADER]: WEB_ADMIN_MARKER } }, new URL('dsh-app://app/'))
     expect(headers.has(WEB_ADMIN_HEADER)).toBe(false)
     expect(headers.get(DESKTOP_ADMIN_HEADER)).toBe(DESKTOP_ADMIN_MARKER)
+    const deleted = localAdminRequestHeaders({ method: 'DELETE', headers: { [WEB_ADMIN_HEADER]: WEB_ADMIN_MARKER } }, new URL('dsh-app://app/'))
+    expect(deleted.has(WEB_ADMIN_HEADER)).toBe(false)
+    expect(deleted.get(DESKTOP_ADMIN_HEADER)).toBe(DESKTOP_ADMIN_MARKER)
   })
 
   it('recognizes a case-insensitive JSON media type with parameters', () => {

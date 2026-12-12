@@ -68,6 +68,8 @@ function fakeRequest(init: {
   readonly mode?: string
   readonly dest?: string
   readonly forwardedFor?: string
+  readonly forwarded?: string
+  readonly forwardedHost?: string
 }): IncomingMessage {
   const headers: Record<string, string | readonly string[]> = {}
   if (init.host !== undefined) headers.host = init.host
@@ -79,6 +81,8 @@ function fakeRequest(init: {
   if (init.mode !== undefined) headers['sec-fetch-mode'] = init.mode
   if (init.dest !== undefined) headers['sec-fetch-dest'] = init.dest
   if (init.forwardedFor !== undefined) headers['x-forwarded-for'] = init.forwardedFor
+  if (init.forwarded !== undefined) headers.forwarded = init.forwarded
+  if (init.forwardedHost !== undefined) headers['x-forwarded-host'] = init.forwardedHost
   return {
     ...(init.method === undefined ? {} : { method: init.method }),
     socket: {
@@ -299,6 +303,94 @@ describe('assertLocalAdminTrust', () => {
     for (const source of [{}, { origin: 'http://192.168.50.23:3080', site: 'same-origin' }]) {
       reject({ host: '192.168.50.23:3080', method: 'OPTIONS', webMarker: WEB_ADMIN_MARKER, ...source })
     }
+  })
+
+  it.each([undefined, 'same-origin'])('accepts marked JSON Web DELETE without Origin and site %s', site => {
+    expect(() => assertLocalAdminTrust(fakeRequest({
+      host: '127.0.0.1:3080',
+      method: 'DELETE',
+      ...(site === undefined ? {} : { site }),
+      webMarker: WEB_ADMIN_MARKER,
+      contentType: 'application/json; charset=utf-8',
+    }), true)).not.toThrow()
+  })
+
+  it('accepts Desktop-forwarded DELETE and same-origin Origin DELETE without a body media type', () => {
+    expect(() => assertLocalAdminTrust(fakeRequest({
+      host: '127.0.0.1:3080',
+      method: 'DELETE',
+      desktopMarker: DESKTOP_ADMIN_MARKER,
+    }), true, () => true)).not.toThrow()
+    expect(() => assertLocalAdminTrust(fakeRequest({
+      host: '127.0.0.1:3080',
+      method: 'DELETE',
+      origin: 'http://127.0.0.1:3080',
+      site: 'same-origin',
+    }), true)).not.toThrow()
+  })
+
+  it.each([
+    { method: 'DELETE' },
+    { method: 'DELETE', contentType: 'text/plain' },
+    { method: 'DELETE', contentType: 'application/json', site: 'cross-site' },
+    { method: 'DELETE', contentType: 'application/json', site: 'same-site' },
+    { method: 'DELETE', contentType: 'application/json', site: 'none' },
+    { method: 'DELETE', contentType: 'application/json', origin: 'http://evil.example' },
+    { method: 'DELETE', contentType: 'application/json', desktopMarker: DESKTOP_ADMIN_MARKER },
+    { method: 'PUT', contentType: 'application/json' },
+    { method: 'PATCH', contentType: 'application/json' },
+  ])('rejects DELETE/non-POST Web markers outside their strict JSON scope: %j', init => {
+    reject({ host: '127.0.0.1:3080', webMarker: WEB_ADMIN_MARKER, ...init }, true)
+  })
+
+  it('rejects Desktop forward combined with Web marker even when authenticated', () => {
+    reject({
+      host: '127.0.0.1:3080',
+      method: 'DELETE',
+      desktopMarker: DESKTOP_ADMIN_MARKER,
+      webMarker: WEB_ADMIN_MARKER,
+    }, true, () => true)
+  })
+
+  it('enforces strict loopback socket and loopback Host when loopbackOnly is enabled', () => {
+    const cidrs = [parseCidr('192.168.50.23/32')]
+    for (const host of ['127.0.0.1:3080', 'localhost:3080', '[::1]:3080', '127.9.8.7:3080']) {
+      for (const remoteAddress of ['127.0.0.1', '::1', '::ffff:127.0.0.1']) {
+        expect(() => assertLocalAdminTrust(
+          fakeRequest({ remoteAddress, host, method: 'GET' }),
+          false,
+          () => true,
+          cidrs,
+          { loopbackOnly: true },
+        )).not.toThrow()
+      }
+    }
+    // Private LAN Host through a local loopback proxy must still be rejected.
+    for (const host of ['192.168.50.23:3080', '10.0.0.8:3080', '172.16.1.9:3080', '169.254.12.4:3080', 'evil.example:3080']) {
+      expect(() => assertLocalAdminTrust(
+        fakeRequest({ remoteAddress: '127.0.0.1', host, method: 'GET', forwardedHost: '127.0.0.1:3080', forwarded: 'for=127.0.0.1;host=127.0.0.1:3080' }),
+        false,
+        () => true,
+        cidrs,
+        { loopbackOnly: true },
+      )).toThrowError(expect.objectContaining({ status: 403, code: 'forbidden' }))
+    }
+    // Non-loopback peer in adminAllowedCidrs with Forwarded loopback claim must still be rejected.
+    expect(() => assertLocalAdminTrust(
+      fakeRequest({
+        remoteAddress: '192.168.50.23',
+        host: '127.0.0.1:3080',
+        method: 'POST',
+        origin: 'http://127.0.0.1:3080',
+        site: 'same-origin',
+        forwardedFor: '127.0.0.1',
+        forwarded: 'for=127.0.0.1;host=127.0.0.1:3080',
+      }),
+      true,
+      () => true,
+      cidrs,
+      { loopbackOnly: true },
+    )).toThrowError(expect.objectContaining({ status: 403, code: 'forbidden' }))
   })
 })
 
