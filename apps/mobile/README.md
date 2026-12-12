@@ -195,7 +195,7 @@ DSH keeps its file action in **Add**; Mobile adds **Take photo** and **Gallery**
 
 ### Keyboard and page space
 
-System Back first dismisses supported webpage layers, then handles same-origin WebView history, and exits at the root. Model submenus return to their parent before closing. No extra native toolbar is shown above the WebView.
+System Back first dismisses supported webpage layers, then handles same-origin WebView history and setup navigation. Model submenus return to their parent before closing. Starting with 0.8.9, Back at the root moves the App's task to the background. Reopening it can preserve the page, scroll position and draft while Android keeps the Activity and WebView alive. If the App opened inside another task or Android refuses the move, Back exits the Activity. No extra native toolbar is shown above the WebView.
 
 The native soft-keyboard adapter uses plain Enter for a line break only with a visible inset-backed keyboard, no reported hardware keyboard, and a focused active-session composer. The plugin's separate touch-browser rule also uses Enter for draft line breaks, including external keyboards on touch-primary browsers. Menus, composition and modified shortcuts remain DSH-owned; non-touch desktop behavior is unchanged. Use Send for multiline messages or Shift+Enter where DSH's normal keyboard policy applies.
 
@@ -237,7 +237,7 @@ Computer-side `host.mjs` extensions are trusted Node.js code, separate from this
 
 ## Build
 
-Use Android Studio or Android SDK 36 and JDK 17. The repository includes the Gradle 9.8.2 Wrapper.
+Use Android Studio or Android SDK 36 and JDK 17. The repository includes the Gradle 9.9.3 Wrapper.
 
 ```powershell
 Set-Location apps/mobile/android

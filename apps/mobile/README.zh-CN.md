@@ -195,7 +195,7 @@ DSH 的文件入口仍在 **添加** 组；当前附件 owner 支持图片时，
 
 ### 键盘与页面空间
 
-系统返回键先关闭支持的网页层级，再处理同源 WebView 历史，根页面退出；模型子菜单先退回上一级再关闭。WebView 上方不显示额外原生工具栏。
+系统返回键先关闭支持的网页层级，再处理同源 WebView 历史和设置页导航。模型子菜单先退回上一级再关闭。从 0.8.9 起，在根页面返回会将 App 自己的任务移到后台。只要 Android 仍保留 Activity 和 WebView，重新打开时就能继续使用原页面，保留滚动位置和草稿。如果 App 在其他应用的任务中打开，或系统拒绝将任务移到后台，返回键会退出当前 Activity。WebView 上方不显示额外原生工具栏。
 
 原生软键盘适配只在屏幕键盘占据窗口、未报告实体键盘且活动会话输入框聚焦时，把普通 Enter 用作换行。插件另有触屏浏览器规则，也将 Enter 用于草稿换行，触屏设备的外置键盘同样可能使用该规则。菜单、输入法组合和组合键仍交给 DSH，非触屏桌面行为不变；多行消息请点发送，DSH 常规键盘策略下也可用 Shift+Enter 换行。
 
@@ -237,7 +237,7 @@ Bridge 文件／相机操作串行执行，最长等待五分钟。取消、文�
 
 ## 构建
 
-使用 Android Studio 或 Android SDK 36 与 JDK 17；仓库包含 Gradle 9.8.2 Wrapper。
+使用 Android Studio 或 Android SDK 36 与 JDK 17。仓库包含 Gradle 9.9.3 Wrapper。
 
 ```powershell
 Set-Location apps/mobile/android

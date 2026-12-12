@@ -614,7 +614,9 @@ class MainActivity : Activity() {
             browser.goBack()
         } else if (setupBackAction != null) {
             setupBackAction?.invoke()
-        } else {
+        } else if (!moveTaskToBack(false)) {
+            // A shortcut may open us inside another app's task. Leave that
+            // task in front and return to the caller if we are not its root.
             finish()
         }
     }

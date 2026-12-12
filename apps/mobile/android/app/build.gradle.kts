@@ -76,8 +76,8 @@ android {
         applicationId = "io.github.sayach.dshmobile"
         minSdk = 29
         targetSdk = 36
-        versionCode = 101
-        versionName = "0.8.8"
+        versionCode = 102
+        versionName = "0.8.9"
         buildConfigField("boolean", "IROH_NATIVE_ENABLED", irohNativeEnabled.toString())
         // The UUID of the R8 mapping this build produces. The SDK sends it with
         // a crash, and the server matches the obfuscated names to the mapping
