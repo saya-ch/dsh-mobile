@@ -7,6 +7,12 @@ faults — older WebViews, the App's palette, and page extension Workers. Connec
 
 ## Layout, theming and page behaviour
 
+For the [session tab row](../../../../src/native-mobile.ts), check the host's measured width and the
+rendered text separately. Multiplying the computed font size by the row's zoom assumed text and boxes
+scaled together, hiding the enlarged labels reported on iPhone (#524). The [session tab smoke](../../../../scripts/smoke-session-tab-budget.mjs)
+compares the text range with the unstyled label and checks clipping at phone width. Keep the host's
+view count and More target in that check too. Playwright WebKit does not establish physical iOS behavior.
+
 Missing APIs and unsupported JavaScript syntax require different handling. Inspect the actual published frontend: an API shim cannot repair a parser failure in DSH's bundle. Keep the early diagnostic script parseable on its intended old engine without claiming that engine can run the application. Fixed error categories avoid reflecting sensitive messages/URLs; preserve CSP nonces through the DOM nonce property, leave mounted DSH and its loader alone, and offer explicit recovery without automatic reload. [Boot-feedback smoke](../../../../scripts/smoke-mobile-boot-feedback.mjs) checks these controls, not a physical old WebView or Android Activity.
 
 Reuse DSH's existing frontend semantics and theme tokens. Keep plugin-owned selectors narrow, preserve desktop behavior and support light/dark modes. The Android top native toolbar stays hidden; computer switching belongs in the DSH web page's General settings, not in the native device-list settings where it is redundant.

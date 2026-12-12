@@ -2,16 +2,17 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { chromium } from 'playwright'
+import { chromium, webkit } from 'playwright'
 
 const mobileRoot = process.env.DSH_BOOT_SMOKE_MOBILE_ROOT === undefined
   ? fileURLToPath(new URL('..', import.meta.url)) : resolve(process.env.DSH_BOOT_SMOKE_MOBILE_ROOT)
 const client = await readFile(resolve(mobileRoot, 'lib/client.js'), 'utf8')
+const engine = process.argv.includes('--webkit') ? webkit : chromium
 const launchOptions = { headless: true }
-if (process.env.DSH_SMOKE_BROWSER_EXECUTABLE !== undefined) {
+if (engine === chromium && process.env.DSH_SMOKE_BROWSER_EXECUTABLE !== undefined) {
   launchOptions.executablePath = resolve(process.env.DSH_SMOKE_BROWSER_EXECUTABLE)
 }
-const browser = await chromium.launch(launchOptions)
+const browser = await engine.launch(launchOptions)
 
 async function extractNativeStyles() {
   const context = await browser.newContext()
@@ -56,16 +57,10 @@ const fixtureStyles = `
   .ConversationRoot_tab_fixture { --dsh-tab-hit-inline:10px; position:relative; box-sizing:border-box; min-height:35px; margin:-10px calc(-1 * var(--dsh-tab-hit-inline)) 0; padding:10px var(--dsh-tab-hit-inline) 9px; border:0; background:transparent; font:500 13px/16px Arial,sans-serif; white-space:nowrap; cursor:pointer }
   .ConversationRoot_tab_fixture::after { content:''; position:absolute; right:var(--dsh-tab-hit-inline); bottom:-1px; left:var(--dsh-tab-hit-inline); height:2px; background:transparent }
   .ConversationRoot_tab_fixture[aria-selected="true"]::after { background:#3274df }
-  .ConversationRoot_tabLabel_fixture { display:block; max-width:54px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
-  .Tooltip_anchor_fixture { display:inline-flex; min-width:0 }
+  .ConversationRoot_tabLabel_fixture { display:block; max-width:88px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
   .ConversationRoot_viewsMoreAnchor_fixture { display:flex; flex:none; align-items:center }
   .ConversationRoot_viewsMore_fixture { width:22px; height:22px; margin-top:-3px; padding:0; border:0; background:#eee }
   .ConversationRoot_viewsMore_fixture svg { width:14px; height:14px }
-  /* dsh-mobile 0.9.11 applies its bottom padding to both the button and label. */
-  @media (max-width:768px) {
-    .ConversationRoot_tabs_fixture { min-height:28px; margin-top:0 }
-    [data-dsh-mobile-session-header] [class*="_tab"] { padding-bottom:5px !important }
-  }
 `
 
 const views = [
@@ -82,12 +77,12 @@ const longViews = [
   { id: 'context', label: 'Context monitor' },
   { id: 'extra', label: 'Additional tool view' },
 ]
-const markup = `<!doctype html><html class="dsh-native-mobile-active"><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>${fixtureStyles}</style></head><body><main data-dsh-mobile-center><header id="session-header" data-dsh-mobile-header data-dsh-mobile-session-header><div class="ConversationRoot_tabs_fixture" id="tab-row"><div class="ConversationRoot_viewTabs_fixture" id="view-tabs" role="tablist" data-conversation-tabs></div><div class="ConversationRoot_viewsMoreAnchor_fixture" id="more-anchor"><span class="Tooltip_anchor_fixture"><button class="ConversationRoot_viewsMore_fixture" id="more-button" type="button" aria-haspopup="menu" aria-label="More views"><svg aria-hidden="true" viewBox="0 0 14 14"><circle cx="7" cy="7" r="1"/><circle cx="2" cy="7" r="1"/><circle cx="12" cy="7" r="1"/></svg></button></span></div></div></header></main><script>
+const markup = `<!doctype html><html class="dsh-native-mobile-active"><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>${fixtureStyles}</style></head><body><main data-dsh-mobile-center><header id="session-header" data-dsh-mobile-header data-dsh-mobile-session-header><div class="ConversationRoot_tabs_fixture" id="tab-row"><div class="ConversationRoot_viewTabs_fixture" id="view-tabs" role="tablist" data-conversation-tabs></div><div class="ConversationRoot_viewsMoreAnchor_fixture" id="more-anchor"><button class="ConversationRoot_viewsMore_fixture" id="more-button" type="button" aria-haspopup="menu" aria-label="More views"><svg aria-hidden="true" viewBox="0 0 14 14"><circle cx="7" cy="7" r="1"/><circle cx="2" cy="7" r="1"/><circle cx="12" cy="7" r="1"/></svg></button></div></div></header></main><script>
   window.__views = ${JSON.stringify(views)}
-  window.renderTabs = () => {
+  window.renderTabs = width => {
     const row = document.querySelector('#tab-row')
     const list = document.querySelector('#view-tabs')
-    const limit = Math.max(1, Math.floor((row.clientWidth - 48) / 120))
+    const limit = Math.max(1, Math.floor(((width ?? row.clientWidth) - 48) / 120))
     const visible = window.__views.slice(0, limit)
     list.replaceChildren(...visible.map((view, index) => {
       const button = document.createElement('button')
@@ -99,11 +94,9 @@ const markup = `<!doctype html><html class="dsh-native-mobile-active"><head><met
       })
       const label = document.createElement('span')
       label.className = 'ConversationRoot_tabLabel_fixture'
-      const tooltip = document.createElement('span')
-      tooltip.className = 'Tooltip_anchor_fixture'
+      // DSH's Tooltip clones its anchor without inserting a wrapper.
       label.textContent = view.label
-      tooltip.append(label)
-      button.append(tooltip)
+      button.append(label)
       return button
     }))
     return { limit, visible: visible.map(view => view.label) }
@@ -145,15 +138,9 @@ try {
           const rect = element.getBoundingClientRect()
           return { left:rect.left, right:rect.right, top:rect.top, bottom:rect.bottom, width:rect.width, height:rect.height }
         }
-        const visualFontSize = element => {
-          const style = getComputedStyle(element)
-          const size = Number.parseFloat(style.fontSize)
-          const zoom = Number.parseFloat(getComputedStyle(element.closest('#tab-row')).zoom || '1')
-          return Number.isFinite(size) ? size * zoom : size
-        }
         return {
           clientWidth:row.clientWidth, scrollWidth:row.scrollWidth, zoom:getComputedStyle(row).zoom,
-          tabFontSize:visualFontSize(list.querySelector('[role="tab"] [class*="_tabLabel"]')),
+          tabFontSize:getComputedStyle(list.querySelector('[role="tab"] [class*="_tabLabel"]')).fontSize,
           tabMaxWidth:getComputedStyle(list.querySelector('[role="tab"]')).maxWidth,
           listOverflow:getComputedStyle(list).overflow,
           moreVisualWidth:more.getBoundingClientRect().width,
@@ -180,10 +167,8 @@ try {
       else assert.deepEqual(afterRender.visible, baseline.visible, `${width}px: unnecessary tab selection changed`)
       if (mobile) {
         assert(Math.abs(geometry.moreGap - 6) < 1, `${width}px: More did not follow the last tab ${JSON.stringify(geometry)}`)
-        // The compensation rules are only visible in what a person sees, not in the declarations: a short
-        // Chinese label is held open by min-width, so shrinking the font size leaves the box unchanged and
-        // every other assertion still passes.
-        assert(Math.abs(geometry.tabFontSize - 13) < 0.6, `${width}px: tab text is ${geometry.tabFontSize}px, not the stock 13px ${JSON.stringify(geometry)}`)
+        // Multiplying by row.zoom hid #524 on engines that zoom boxes but not text.
+        assert.equal(geometry.tabFontSize, '13px', `${width}px: the label must retain the unscaled host font`)
         assert(geometry.moreVisualWidth >= 22, `${width}px: More button is ${geometry.moreVisualWidth}px wide, below the stock 22px ${JSON.stringify(geometry)}`)
         assert(geometry.moreVisualHeight >= 22, `${width}px: More button is ${geometry.moreVisualHeight}px tall, below the stock 22px ${JSON.stringify(geometry)}`)
         assert(geometry.listOverflow === 'visible', `${width}px: the tab list must not clip its own content, got overflow ${geometry.listOverflow}`)
@@ -214,8 +199,7 @@ try {
         assert.equal(await gallery.getAttribute('aria-selected'), 'true', 'native tab activation changed')
         const activeBar = await gallery.evaluate(tab => {
           const bar = getComputedStyle(tab, '::after')
-          const zoom = Number.parseFloat(getComputedStyle(tab.closest('#tab-row')).zoom)
-          return { color: bar.backgroundColor, height: parseFloat(bar.height) * zoom, bottom: parseFloat(bar.bottom) * zoom }
+          return { color: bar.backgroundColor, height: parseFloat(bar.height), bottom: parseFloat(bar.bottom) }
         })
         assert.notEqual(activeBar.color, 'rgba(0, 0, 0, 0)', 'active indicator disappeared')
         assert(Math.abs(activeBar.height - 2) < 0.1, 'active indicator thickness differs from the host')
@@ -225,6 +209,46 @@ try {
       cases++
     } finally { await context.close() }
   }
+
+  // Measure the rendered text itself as well as the CSS font. A 44px minimum
+  // button can conceal a shrunken label, and a fixed line-height can hide enlarged text.
+  const phone = await browser.newContext({ viewport:{ width:393, height:852 }, deviceScaleFactor:3, hasTouch:true, isMobile:true })
+  try {
+    const page = await phone.newPage()
+    await page.setContent(markup)
+    await page.evaluate(() => {
+      window.__views = ['Chat', 'Trajectory', 'Context', 'Files', 'Tools'].map(label => ({ label }))
+      window.renderTabs()
+    })
+    const textWidths = () => page.locator('#view-tabs [class*="_tabLabel"]').evaluateAll(labels => labels.map(label => {
+      const range = document.createRange()
+      range.selectNodeContents(label)
+      return { label:label.textContent, text:range.getBoundingClientRect().width, box:label.getBoundingClientRect().width }
+    }))
+    const stock = await textWidths()
+    await page.addStyleTag({ content:candidateStyles })
+    const render = await page.evaluate(() => window.renderTabs())
+    assert.deepEqual(render.visible, ['Chat', 'Trajectory', 'Context', 'Files'])
+    // ConversationSession updates the initial clientWidth budget from the observed border box.
+    const resized = await page.evaluate(() => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('No tab row border box delivered')), 3000)
+      const observer = new ResizeObserver(([entry]) => {
+        observer.disconnect()
+        clearTimeout(timer)
+        if (!entry.borderBoxSize?.length) return reject(new Error('Missing tab row border box'))
+        resolve(window.renderTabs(Math.round(entry.borderBoxSize[0].inlineSize)))
+      })
+      observer.observe(document.querySelector('#tab-row'), { box:'border-box' })
+    }))
+    assert.deepEqual(resized.visible, render.visible, 'observed row width lost plugin views')
+    const measured = await textWidths()
+    for (const [i, original] of stock.entries()) {
+      assert(Math.abs(measured[i].text - original.text) < 1, `393px: ${original.label} glyph width changed ${JSON.stringify({original, measured})}`)
+    }
+    for (const item of measured) assert(item.text <= item.box + 1, `393px: clipped ${JSON.stringify(item)}`)
+    await page.getByRole('button', { name:'More views' }).tap()
+    cases++
+  } finally { await phone.close() }
 
   // Longer English labels are ellipsized inside a bounded tab box so the full
   // host budget still fits; More remains immediately after the final tab.
@@ -244,6 +268,7 @@ try {
     })
     assert(render.visible.includes('Gallery'), 'plugin view was absent from the English visible prefix')
     assert(geometry.labelOverflow, 'long English label should ellipsize inside its tab')
+    assert(geometry.moreRight <= geometry.rowRight + 1, 'long English labels pushed More off screen')
     assert(Math.abs(geometry.moreLeft - geometry.lastTabRight - 6) < 1, `More did not follow the long labels: ${JSON.stringify(geometry)}`)
     cases++
   } finally { await context.close() }
@@ -260,6 +285,6 @@ try {
     cases++
   } finally { await stockContext.close() }
 
-  console.log(`PASS ${cases} session-tab budget/layout cases on ${browser.version()}`)
+  console.log(`PASS ${cases} session-tab budget/layout cases on ${engine.name()} ${browser.version()}`)
   for (const row of measurements) console.log(`${row.width}px: ${row.baseline} -> ${row.after} tabs, row ${row.row}px, budget ${row.budget}, inner-scroll=${row.listOverflow}`)
 } finally { await browser.close() }

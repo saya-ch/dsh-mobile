@@ -164,12 +164,9 @@ export const NATIVE_MOBILE_STYLES = `
      clientWidth would be the enlarged one and the row would try to show more tabs than fit. The upstream
      repository has issues disabled, so a Discussion is the channel.
 
-     Two dependencies worth knowing: clientWidth reporting the unzoomed layout width under zoom is a
-     Chromium implementation detail rather than a guarantee, so a browser that returned the visual width
-     would make this quietly ineffective — it would not break anything, the row would simply show as many
-     views as it did before. And every size below is multiplied by 1/zoom, so the compensation depends on
-     the upstream geometry (tab min-height, gap, hit padding) staying as it is; a change upstream moves
-     these numbers, and they are derived from the zoom value so the two cannot drift apart. */
+     Keep the zoom on the measured row and cancel it at both child boxes. In iPhone Safari the
+     row scaled while its text stayed unscaled (#524), so increasing the font by 1/zoom turned
+     13px into 23.6px. The controls now use ordinary pixels even when text ignores zoom. */
   [data-dsh-mobile-session-header] [class*="_tabs"] { box-sizing:border-box !important; width:100% !important; min-height:28px !important; margin-top:0 !important; padding-left:6px !important; padding-right:6px !important; overflow-x:auto; scrollbar-width:none; }
   /* Keep the tabs on one line and reachable: upstream lets the list wrap and then the
      header clips the extra line, while a horizontally scrollable list keeps every
@@ -182,11 +179,9 @@ export const NATIVE_MOBILE_STYLES = `
   @media (max-width: 768px) {
     @supports (zoom: 0.55) and selector(:has(> [data-conversation-tabs])) {
       [data-dsh-mobile-session-header] [class*="_tabs"]:has(> [data-conversation-tabs]) {
-        /* One number, not two: the compensation multiplier is derived from the zoom below, so changing the
-           zoom cannot leave the two out of step. Measured in Chromium, the visual font size lands on 13px. */
         --dsh-mobile-session-tab-zoom: 0.55;
         --dsh-mobile-session-tab-unit: calc(1 / var(--dsh-mobile-session-tab-zoom));
-        --dsh-mobile-session-tab-content-offset: calc(-6px * var(--dsh-mobile-session-tab-unit));
+        --dsh-mobile-session-tab-content-offset: -6px;
         zoom: var(--dsh-mobile-session-tab-zoom);
         align-items: center !important;
         justify-content: flex-start !important;
@@ -195,38 +190,36 @@ export const NATIVE_MOBILE_STYLES = `
         padding: 0 calc(6px * var(--dsh-mobile-session-tab-unit)) !important;
         column-gap: calc(6px * var(--dsh-mobile-session-tab-unit)) !important;
       }
+      [data-dsh-mobile-session-header] [class*="_tabs"] > [data-conversation-tabs],
+      [data-dsh-mobile-session-header] [class*="_tabs"] > [data-conversation-tabs] + [class*="_viewsMoreAnchor"] {
+        zoom: var(--dsh-mobile-session-tab-unit);
+      }
       [data-dsh-mobile-session-header] [data-conversation-tabs] {
         flex: 0 1 auto !important;
         width: max-content !important;
         min-width: 0 !important;
-        min-height: calc(28px * var(--dsh-mobile-session-tab-unit)) !important;
-        gap: calc(10px * var(--dsh-mobile-session-tab-unit)) !important;
+        min-height: 28px !important;
+        gap: 10px !important;
         overflow: visible !important;
       }
       [data-dsh-mobile-session-header] [data-conversation-tabs] > [role="tab"] {
-        --dsh-tab-hit-inline: calc(5px * var(--dsh-mobile-session-tab-unit));
+        --dsh-tab-hit-inline: 5px;
         box-sizing: border-box !important;
-        flex: 0 0 auto !important;
-        min-width: calc(44px * var(--dsh-mobile-session-tab-unit)) !important;
-        max-width: calc(52px * var(--dsh-mobile-session-tab-unit)) !important;
-        min-height: calc(28px * var(--dsh-mobile-session-tab-unit)) !important;
+        flex: 0 1 auto !important;
+        min-width: 44px !important;
+        min-height: 28px !important;
         margin: 0 !important;
         padding: 0 var(--dsh-tab-hit-inline) !important;
-        font-size: calc(13px * var(--dsh-mobile-session-tab-unit)) !important;
-        line-height: calc(16px * var(--dsh-mobile-session-tab-unit)) !important;
+        font-size: 13px !important;
+        line-height: 16px !important;
         display: flex !important;
         align-items: center !important;
         justify-content: center !important;
         white-space: nowrap !important;
       }
-      [data-dsh-mobile-session-header] [data-conversation-tabs] > [role="tab"]::after {
-        /* Preserve the host indicator geometry under the row's zoom. */
-        height: calc(2px * var(--dsh-mobile-session-tab-unit)) !important;
-        border-radius: calc(2px * var(--dsh-mobile-session-tab-unit)) !important;
-        bottom: calc(-1px * var(--dsh-mobile-session-tab-unit)) !important;
-      }
       [data-dsh-mobile-session-header] [data-conversation-tabs] > [role="tab"] [class*="_tabLabel"] {
-        max-width: calc(42px * var(--dsh-mobile-session-tab-unit)) !important;
+        /* Keep the host's label cap and ellipsize only when the row runs out of room. */
+        min-width: 0 !important;
         /* Match the original mobile text at the top of the strip. */
         padding-bottom: 0 !important;
         position: relative;
@@ -243,16 +236,16 @@ export const NATIVE_MOBILE_STYLES = `
         display: inline-flex !important;
         align-items: center !important;
         justify-content: center !important;
-        width: calc(28px * var(--dsh-mobile-session-tab-unit)) !important;
-        height: calc(28px * var(--dsh-mobile-session-tab-unit)) !important;
+        width: 28px !important;
+        height: 28px !important;
         min-width: 0 !important;
         min-height: 0 !important;
         margin: 0 !important;
         padding: 0 !important;
       }
       [data-dsh-mobile-session-header] [data-conversation-tabs] + [class*="_viewsMoreAnchor"] button[aria-haspopup="menu"] > svg {
-        width: calc(13px * var(--dsh-mobile-session-tab-unit)) !important;
-        height: calc(13px * var(--dsh-mobile-session-tab-unit)) !important;
+        width: 13px !important;
+        height: 13px !important;
         position: relative;
         inset-block-start: var(--dsh-mobile-session-tab-content-offset);
       }

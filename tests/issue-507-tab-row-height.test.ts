@@ -7,8 +7,7 @@ import { NATIVE_MOBILE_STYLES } from '../src/native-mobile.js'
  * height then clipped the second line with no way to scroll to it — the plugin views disappeared from
  * the visible row while the space beside them was still empty.
  *
- * This is measured rather than read: the source-text assertions in the sibling suite can only see that a
- * declaration is present, not that the row grows.
+ * These are stylesheet guards. The session-tabs smoke measures the rendered labels, buttons and budget.
  */
 const source = NATIVE_MOBILE_STYLES
 
@@ -39,13 +38,12 @@ describe('the session tab row can hold more than the budget counted', () => {
     expect(tabRowRule).not.toContain('width:max-content')
   })
 
-  it('only expands the session-header measurement and compensates the visual controls', () => {
+  it('keeps the budget workaround on the session row without enlarging the font (#524)', () => {
     expect(source).toContain('@supports (zoom: 0.55)')
     expect(source).toContain('[class*="_tabs"]:has(> [data-conversation-tabs])')
     expect(source).toContain('zoom: 0.55;')
     expect(source).toContain('min-height: calc(28px * var(--dsh-mobile-session-tab-unit)) !important')
-    expect(source).toContain('font-size: calc(13px * var(--dsh-mobile-session-tab-unit)) !important')
-    expect(source).toContain('height: calc(2px * var(--dsh-mobile-session-tab-unit)) !important')
+    expect(source).not.toMatch(/font-size\s*:[^;{}]*--dsh-mobile-session-tab-unit/)
     expect(source).not.toContain('data-dsh-mobile-tabs-full')
     expect(source).not.toContain('[data-dsh-mobile-header] [class*="_tabs"] {')
   })
