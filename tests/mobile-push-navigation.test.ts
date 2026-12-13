@@ -30,6 +30,31 @@ function fixture(search: string) {
     addSession: (id: string) => { sessionState.byId[id] = { id }; sessionState.ids.push(id) } }
 }
 
+/**
+ * Stores that report to their listener inside `subscribe`, as some do, and count the
+ * subscriptions they hand out and take back. Both lists are ready at once unless
+ * `workspacesLast` is set: then the Workspace list turns ready as it is subscribed,
+ * so the first complete check runs inside that call and not the Session one.
+ */
+function synchronousFixture(workspacesLast = false) {
+  const f = fixture('')
+  const taken = { sessions: 0, workspaces: 0 }
+  const released = { sessions: 0, workspaces: 0 }
+  const listeners: Record<'sessions' | 'workspaces', () => void> = { sessions: () => {}, workspaces: () => {} }
+  f.ready(workspacesLast ? 'sessions' : 'both')
+  f.addSession('s1')
+  for (const name of ['sessions', 'workspaces'] as const) {
+    (name === 'sessions' ? f.ctx.sessions : f.ctx.workspaces).list.subscribe = (listener: () => void) => {
+      taken[name] += 1
+      listeners[name] = listener
+      if (name === 'workspaces' && workspacesLast) f.ready('workspaces')
+      listener()
+      return () => { released[name] += 1; listeners[name] = () => {} }
+    }
+  }
+  return { ...f, taken, released, report: () => { listeners.sessions(); listeners.workspaces() } }
+}
+
 describe('authenticated mobile push navigation', () => {
   afterEach(() => vi.useRealTimers())
 
@@ -394,5 +419,53 @@ describe('authenticated mobile push navigation', () => {
     expect(f.opened).toEqual([])
     expect(onDeferred).not.toHaveBeenCalled()
     cancel()
+  })
+
+  it.each(['sessions', 'workspaces'] as const)('releases every readiness subscription exactly once when the attempt defers inside the %s subscribe, and never resolves', async last => {
+    const f = synchronousFixture(last === 'workspaces')
+    const isConnected = vi.fn(() => false)
+    const resolve = vi.fn(async (): Promise<PushTarget> => ({ sessionId: 's1', interaction: 'current' }))
+    const onDeferred = vi.fn()
+    const onSettled = vi.fn()
+    const cancel = startPushNavigation(f.ctx as never, { resolve, notify: key => f.notices.push(key), isConnected, onDeferred, onSettled }, 'held-ref')
+    expect(onDeferred).toHaveBeenCalledOnce()
+    expect(onSettled).not.toHaveBeenCalled()
+    expect(resolve).not.toHaveBeenCalled()
+    // The fence answered inside a subscribe call, before that call could return its unsubscriber.
+    expect(isConnected).toHaveBeenCalledOnce()
+    // Nothing taken outlives the attempt, and nothing more is taken.
+    expect(f.released).toEqual(f.taken)
+    expect(f.taken).toEqual({ sessions: 1, workspaces: last === 'workspaces' ? 1 : 0 })
+    // Stopped for good: a later report and a later cancel revive nothing and release nothing twice.
+    f.report()
+    cancel()
+    await new Promise(done => setTimeout(done, 0))
+    expect(resolve).not.toHaveBeenCalled()
+    expect(f.released).toEqual(f.taken)
+    expect(f.opened).toEqual([])
+    expect(f.notices).toEqual([])
+  })
+
+  it('opens once and still releases every readiness subscription exactly once when both stores report synchronously and the fence answers true', async () => {
+    const f = synchronousFixture()
+    const resolve = vi.fn(async (): Promise<PushTarget> => ({ sessionId: 's1', interaction: 'current' }))
+    const onSettled = vi.fn()
+    const onDeferred = vi.fn()
+    const cancel = startPushNavigation(f.ctx as never, { resolve, notify: key => f.notices.push(key), isConnected: () => true, onSettled, onDeferred }, 'opaque-ref')
+    expect(f.taken).toEqual({ sessions: 1, workspaces: 1 })
+    expect(resolve).toHaveBeenCalledExactlyOnceWith('opaque-ref')
+    await vi.waitFor(() => expect(f.opened).toEqual(['s1']))
+    expect(onSettled).toHaveBeenCalledExactlyOnceWith('opened')
+    expect(onDeferred).not.toHaveBeenCalled()
+    expect(f.notices).toEqual([])
+    // A live attempt keeps its subscriptions: each goes once, when the attempt is cancelled.
+    expect(f.released).toEqual({ sessions: 0, workspaces: 0 })
+    cancel()
+    expect(f.released).toEqual({ sessions: 1, workspaces: 1 })
+    f.report()
+    await new Promise(done => setTimeout(done, 0))
+    expect(f.opened).toEqual(['s1'])
+    expect(resolve).toHaveBeenCalledOnce()
+    expect(f.released).toEqual({ sessions: 1, workspaces: 1 })
   })
 })

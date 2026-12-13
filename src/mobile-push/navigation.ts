@@ -133,8 +133,15 @@ export function startPushNavigation(ctx: Context, options: PushNavigationOptions
     })
   }
 
+  // A store may report inside `subscribe`, before the call returns its unsubscriber: an
+  // attempt that deferred there ran the placeholders above, so the subscription just
+  // taken is released here, and no other is taken.
   unsubscribeSessions = context.sessions.list.subscribe(check)
-  unsubscribeWorkspaces = context.workspaces.list.subscribe(check)
+  if (disposed) unsubscribeSessions()
+  else {
+    unsubscribeWorkspaces = context.workspaces.list.subscribe(check)
+    if (disposed) unsubscribeWorkspaces()
+  }
   check()
   return () => {
     if (disposed) return
