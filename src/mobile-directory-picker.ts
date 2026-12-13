@@ -220,8 +220,15 @@ export function hasUpstreamBrowsePicker(view: object): boolean {
   if (!('__DSH_BOOT__' in view)) return false
   const graph = view.__DSH_BOOT__
   if (typeof graph !== 'object' || graph === null || !('entries' in graph) || !Array.isArray(graph.entries)) return false
-  return graph.entries.some((entry: unknown) => typeof entry === 'object' && entry !== null
-    && 'id' in entry && entry.id === '@deepseek-ai/dsh-client-ui-directory-picker-browse')
+  const entries = graph.entries
+  const has = (id: string): boolean => entries.some((entry: unknown) => typeof entry === 'object'
+    && entry !== null && 'id' in entry && entry.id === id)
+  if (!has('@deepseek-ai/dsh-client-ui-directory-picker-browse')) return false
+  // 0.3.0-rc.1 publishes both factories, even when the Host selected the
+  // native OS chooser. Only the selected web surface can serve the phone.
+  if (!has('@deepseek-ai/dsh-host-directory-picker-auto')) return true
+  const backend = '__DSH_DIRECTORY_PICKER_BACKEND__' in view ? view.__DSH_DIRECTORY_PICKER_BACKEND__ : undefined
+  return typeof backend === 'object' && backend !== null && 'kind' in backend && backend.kind === 'browse'
 }
 
 function openDirectoryDialog(doc: Document, getProps: () => DirectoryFlowProps, trackDisposal: (task: Promise<void>) => void): DirectoryDialogOwner {

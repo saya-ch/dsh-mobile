@@ -16,10 +16,22 @@
  * machine is a native one.
  */
 
-/** Whether the page's boot manifest includes DSH's browse directory picker. */
+/** Check one selected interaction, not the number of available factories. */
 export async function browsePickerOwnsFlow(page) {
   return page.evaluate(() => {
     const entries = globalThis.__DSH_BOOT__?.entries
-    return Array.isArray(entries) && entries.some(entry => entry?.id === '@deepseek-ai/dsh-client-ui-directory-picker-browse')
+    if (!Array.isArray(entries)) return false
+    const browse = '@deepseek-ai/dsh-client-ui-directory-picker-browse'
+    const native = '@deepseek-ai/dsh-client-ui-directory-picker-native'
+    const adaptive = '@deepseek-ai/dsh-host-directory-picker-auto'
+    const pickerIds = entries.map(entry => entry?.id).filter(id => [native, browse, adaptive].includes(id))
+    if (pickerIds.includes(adaptive)) {
+      const kind = globalThis.__DSH_DIRECTORY_PICKER_BACKEND__?.kind
+      if (pickerIds.length !== 3 || !pickerIds.includes(native) || !pickerIds.includes(browse)
+        || !['browse', 'native'].includes(kind)) throw new Error('Invalid adaptive picker composition')
+      return kind === 'browse'
+    }
+    if (pickerIds.length > 1) throw new Error('Expected one legacy picker')
+    return pickerIds[0] === browse
   })
 }

@@ -158,7 +158,11 @@ if (previewFrameSource !== undefined) {
   if (!deliverablesSources.some(source => source.includes('data-changes-review'))) {
     throw new Error('DSH deliverables contract changed: missing data-changes-review')
   }
-  const pathLabelSource = await text('packages/client/ui-primitives/src/PathLabel.tsx')
+  // The rc.1 client entry moved PathLabel under src/client. Check the
+  // implementation used by PreviewFrame, not a stale copy at the old path.
+  const pathLabelSource = await text(previewFrameSource.includes('@deepseek-ai/dsh-client-ui-primitives/client')
+    ? 'packages/client/ui-primitives/src/client/PathLabel.tsx'
+    : 'packages/client/ui-primitives/src/PathLabel.tsx')
   if (!/<span\b(?=[^>]*\btitle=\{path\})(?=[^>]*\bdata-path-label\b)[^>]*>/u.test(pathLabelSource)) {
     throw new Error('DSH PathLabel no longer binds its title to the displayed path')
   }
