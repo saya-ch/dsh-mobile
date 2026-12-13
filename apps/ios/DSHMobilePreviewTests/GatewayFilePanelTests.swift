@@ -39,13 +39,14 @@ final class GatewayFilePanelTests: XCTestCase {
         XCTAssertEqual(results[8], selected)
     }
 
-    /// A page opening a new window must surface the refusal notice. With no UI-delegate
-    /// creation request the tap does nothing, so this test is the RED gate: the production
-    /// view controller must show "This page could not be opened in the preview." for both
-    /// a same-origin `window.open` and a foreign `target="_blank"` link, and the new
-    /// window must never be created or fetched.
+    /// New-window requests never create a second WKWebView or fetch the destination:
+    /// a same-origin `window.open` shows the refusal notice ("This page could not be opened in the preview."),
+    /// while an external http(s) `window.open(..., '_blank')` from the enrolled main frame presents the
+    /// native "Open external link?" confirmation alert without opening externally until confirmed.
     func testProductionNewWindowShowsRefusalNotice() async throws {
-        let (fixture, controller) = try mount()
+        let (fixture, controller) = try mount(openExternalURL: { url in
+            XCTFail("Unconfirmed new-window request must not invoke openExternalURL: \(url)")
+        })
         defer { controller.retireOwner() }
         let view = try XCTUnwrap(controller.webView)
         let refusal = "This page could not be opened in the preview."
@@ -76,16 +77,367 @@ final class GatewayFilePanelTests: XCTestCase {
         try await scenario("window.open('/__preview/window-target'); null")
         let sameOriginAfter = try await fixture.requests(.enrolled, "/__preview/window-target").count
         XCTAssertEqual(sameOriginAfter, sameOriginBefore, "A refused new window must not be fetched")
+        XCTAssertTrue(try controller.button("gateway.retry").isHidden, "A refused new window offers no retry")
+        XCTAssertFalse(try controller.button("gateway.dismiss").isHidden, "A refused new window offers Dismiss")
 
-        // Foreign target=_blank: also refused, also never fetched, also a notice.
+        // Foreign http(s) window.open(..., '_blank'): presents the native confirmation alert
+        // instead of the refusal notice, creates no view, and fetches nothing.
+        view.load(URLRequest(url: fixture.url(.enrolled, "/__preview/local")))
+        try await waitForPreview { view.title == "Same Origin" && !view.isLoading }
+        XCTAssertNil(controller.notice)
         let foreignURL = fixture.url(.foreign, "/__preview/foreign").absoluteString
         let foreignBefore = try await fixture.requests(.foreign, "/__preview/foreign").count
         let quoted = try XCTUnwrap(foreignURL.data(using: .utf8)).base64EncodedString()
-        try await scenario("window.open(atob('\(quoted)'), '_blank'); null")
+        _ = try await view.evaluateJavaScript("window.open(atob('\(quoted)'), '_blank'); null")
+        try await waitForPreview { controller.presentedViewController is UIAlertController }
+        let alert = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+        try await waitForPreview { !alert.isBeingPresented && alert.transitionCoordinator == nil }
+        XCTAssertEqual(alert.title, "Open external link?")
+        let parsedForeign = try XCTUnwrap(URL(string: foreignURL))
+        let foreignComponents = try XCTUnwrap(URLComponents(url: parsedForeign, resolvingAgainstBaseURL: false))
+        let foreignAddress = try XCTUnwrap(foreignComponents.string)
+        let foreignHostRange = try XCTUnwrap(foreignComponents.rangeOfHost)
+        let foreignHost = foreignAddress[foreignHostRange].lowercased()
+        let foreignHostPort = foreignComponents.port.flatMap { $0 == 443 ? nil : "\(foreignHost):\($0)" } ?? foreignHost
+        XCTAssertEqual(alert.message, "\(foreignHostPort)\n\n\(foreignURL)")
+        XCTAssertEqual(alert.actions.map(\.title), ["Cancel", "Open"])
+        XCTAssertNil(controller.notice, "An external new window prompts for confirmation instead of showing a refusal notice")
+        XCTAssertEqual(view.url?.path(), "/__preview/local")
         let foreignAfter = try await fixture.requests(.foreign, "/__preview/foreign").count
-        XCTAssertEqual(foreignAfter, foreignBefore, "A refused foreign new window must not be fetched")
+        XCTAssertEqual(foreignAfter, foreignBefore, "An external new window must not be fetched in WKWebView")
 
-        XCTAssertTrue(try controller.button("gateway.retry").isHidden, "A refused new window offers no retry")
+        // Cancel/dismiss the open confirmation cleanly via navigation.
+        view.load(URLRequest(url: fixture.url(.enrolled, "/__preview/local")))
+        try await waitForPreview { controller.presentedViewController == nil && view.title == "Same Origin" && !view.isLoading }
+    }
+
+    func testExternalLinkConfirmationPresenterRefusesInactiveBusyOrOffWindowOwner() async throws {
+        let external = try XCTUnwrap(URL(string: "https://developer.apple.com/account/resources/authkeys/list"))
+        let offWindowOwner = UIViewController()
+        let presenter = GatewayExternalLinkConfirmationPresenter(owner: offWindowOwner, canPresent: { true })
+        let offWindowAllowed = await presenter.confirm(url: external)
+        XCTAssertFalse(offWindowAllowed)
+
+        let inactivePresenter = GatewayExternalLinkConfirmationPresenter(owner: offWindowOwner, canPresent: { false })
+        let inactiveAllowed = await inactivePresenter.confirm(url: external)
+        XCTAssertFalse(inactiveAllowed)
+        inactivePresenter.cancel()
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let delegate = try XCTUnwrap(scene.delegate as? SceneDelegate)
+        let window = try XCTUnwrap(delegate.window)
+        let previous = window.rootViewController
+        let host = UIViewController()
+        window.rootViewController = host
+        window.layoutIfNeeded()
+        defer {
+            host.dismiss(animated: false)
+            window.rootViewController = previous
+        }
+        let livePresenter = GatewayExternalLinkConfirmationPresenter(owner: host, canPresent: { true })
+        var answers: [Bool] = []
+        livePresenter.present(url: external) { answers.append($0) }
+        let alert = try XCTUnwrap(host.presentedViewController as? UIAlertController)
+        XCTAssertEqual(alert.title, "Open external link?")
+        XCTAssertEqual(alert.message, "developer.apple.com\n\n\(external.absoluteString)")
+        XCTAssertEqual(alert.actions.map(\.title), ["Cancel", "Open"])
+        XCTAssertEqual(alert.actions.map(\.style), [.cancel, .default])
+        // Overlapping presentation while the confirmation alert is open fails closed without disturbing it.
+        let secondAllowed = await GatewayExternalLinkConfirmationPresenter(owner: host, canPresent: { true }).confirm(url: external)
+        XCTAssertFalse(secondAllowed)
+        XCTAssertTrue(host.presentedViewController === alert)
+        livePresenter.cancel()
+        try await waitForPreview { host.presentedViewController == nil }
+        XCTAssertEqual(answers, [false])
+    }
+
+    /// External http(s) link activations and enrolled main-frame external new-window requests
+    /// (`window.open(..., '_blank', 'noopener,noreferrer')`) pass through a native shell confirmation alert
+    /// (covered by ScenePrivacyOverlay while inactive) before calling the injected external opener
+    /// (`UIApplication.shared.open` in production, which hands off to iOS's default browser or linked app).
+    /// Neither scripted `a.click()` nor `window.open` ever opens an external URL without confirmation,
+    /// while same-window programmatic `location.href`, same-origin new windows, and non-http(s) schemes
+    /// still refuse directly.
+    func testProductionExternalLinksHandOffToSafariWhileProgrammaticAndNonWebRefuse() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        let refusal = "This page could not be opened in the preview."
+
+        func clickLink(in view: WKWebView, _ urlString: String, target: String? = nil, rel: String? = nil) async throws {
+            let quotedURL = String(decoding: try JSONEncoder().encode(urlString), as: UTF8.self)
+            let quotedTarget = try target.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) } ?? "null"
+            let quotedRel = try rel.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) } ?? "null"
+            _ = try await view.evaluateJavaScript("""
+                (() => {
+                    const a = document.createElement('a');
+                    a.href = \(quotedURL);
+                    const target = \(quotedTarget);
+                    if (target) { a.target = target; }
+                    const rel = \(quotedRel);
+                    if (rel) { a.rel = rel; }
+                    document.body.appendChild(a);
+                    a.click();
+                })();
+                null
+                """)
+        }
+
+        let sameWindowURL = fixture.url(.foreign, "/__preview/foreign?case=same")
+        let blankURL = fixture.url(.foreign, "/__preview/foreign?case=blank")
+        let windowOpenURL = fixture.url(.foreign, "/__preview/foreign?case=window-open")
+        let httpBlankURL = fixture.url(.cleartext, "/__preview/canary?case=http-blank")
+        let foreignBefore = try await fixture.requests(.foreign, "/__preview/foreign").count
+        let cleartextBefore = try await fixture.requests(.cleartext, "/__preview/canary").count
+        let windowBefore = try await fixture.requests(.enrolled, "/__preview/window-target").count
+        let quotedWindowOpen = String(decoding: try JSONEncoder().encode(windowOpenURL.absoluteString), as: UTF8.self)
+
+        // Part A: Production GatewayExternalLinkConfirmationPresenter (no injected confirmExternalOpen).
+        // Scripted `a.click()` (same-window and target=_blank) presents the native confirmation alert,
+        // is covered by ScenePrivacyOverlay while inactive, cancels on navigation/retirement, and
+        // never invokes openExternalURL without confirmation.
+        do {
+            var realOpened: [URL] = []
+            let state = try PreviewStateFixture(self)
+            let store = GatewayEnrollmentStore(fileURL: state.file)
+            let enrollment = try store.enroll(state.origin(fixture))
+            state.cleanUp(enrollment.storeID, in: self)
+            let controller = GatewayViewController(store: store, openExternalURL: { realOpened.append($0) })
+            let installed = try mountPreview(controller)
+            defer { installed.restore() }
+            let scene = try XCTUnwrap(installed.window.windowScene)
+            controller.uncoverAfterActivation()
+            let view = try XCTUnwrap(controller.webView)
+            try await load("/__preview/local", title: "Same Origin", in: view, from: fixture)
+
+            try await clickLink(in: view, sameWindowURL.absoluteString)
+            try await waitForPreview { controller.presentedViewController is UIAlertController }
+            let alert = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+            try await waitForPreview { !alert.isBeingPresented && alert.transitionCoordinator == nil }
+            XCTAssertEqual(alert.title, "Open external link?")
+            XCTAssertEqual(alert.message, "127.0.0.1:\(try XCTUnwrap(sameWindowURL.port))\n\n\(sameWindowURL.absoluteString)")
+            XCTAssertEqual(alert.actions.map(\.title), ["Cancel", "Open"])
+            XCTAssertEqual(alert.actions.map(\.style), [.cancel, .default])
+            XCTAssertTrue(realOpened.isEmpty, "Scripted a.click() must never open externally without confirmation")
+            XCTAssertNil(controller.notice)
+
+            // ScenePrivacyOverlay covers the external-link alert during inactivity without mutating its hierarchy.
+            controller.coverForInactivity()
+            let overlay = try XCTUnwrap(scenePrivacyOverlayWindow(in: scene),
+                                        "ScenePrivacyOverlay must cover an open external-link confirmation alert")
+            XCTAssertGreaterThan(overlay.windowLevel.rawValue, installed.window.windowLevel.rawValue)
+            XCTAssertTrue(installed.window.accessibilityElementsHidden)
+            XCTAssertTrue(controller.presentedViewController === alert)
+            XCTAssertNil(alert.view.previewSubview("gateway.alertCover", of: UIView.self))
+
+            controller.uncoverAfterActivation()
+            XCTAssertNil(scenePrivacyOverlayWindow(in: scene))
+            XCTAssertFalse(installed.window.accessibilityElementsHidden)
+            XCTAssertTrue(controller.presentedViewController === alert)
+            XCTAssertTrue(realOpened.isEmpty)
+
+            // Overlapping external link click while an alert is already up does not stack or open.
+            try await clickLink(in: view, blankURL.absoluteString, target: "_blank", rel: "noopener noreferrer")
+            await settle(within: .milliseconds(300)) { false }
+            XCTAssertTrue(controller.presentedViewController === alert)
+            XCTAssertTrue(realOpened.isEmpty)
+
+            // Main-frame navigation cancels the open external-link alert without opening.
+            view.load(URLRequest(url: fixture.url(.enrolled, "/__preview/local")))
+            try await waitForPreview { controller.presentedViewController == nil && view.title == "Same Origin" && !view.isLoading }
+            XCTAssertTrue(realOpened.isEmpty)
+
+            // External window.open(..., '_blank', 'noopener,noreferrer') (DSH Chat Markdown link pattern)
+            // presents the same native shell confirmation alert and cancels cleanly on navigation.
+            _ = try await view.evaluateJavaScript("window.open(\(quotedWindowOpen), '_blank', 'noopener,noreferrer'); null")
+            try await waitForPreview { controller.presentedViewController is UIAlertController }
+            let windowOpenAlert = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+            try await waitForPreview { !windowOpenAlert.isBeingPresented && windowOpenAlert.transitionCoordinator == nil }
+            XCTAssertEqual(windowOpenAlert.title, "Open external link?")
+            XCTAssertEqual(windowOpenAlert.message, "127.0.0.1:\(try XCTUnwrap(windowOpenURL.port))\n\n\(windowOpenURL.absoluteString)")
+            XCTAssertEqual(windowOpenAlert.actions.map(\.title), ["Cancel", "Open"])
+            XCTAssertTrue(realOpened.isEmpty)
+            XCTAssertNil(controller.notice)
+            view.load(URLRequest(url: fixture.url(.enrolled, "/__preview/local")))
+            try await waitForPreview { controller.presentedViewController == nil && view.title == "Same Origin" && !view.isLoading }
+            XCTAssertTrue(realOpened.isEmpty)
+
+            // target=_blank external link also presents the native shell confirmation alert, and retirement cancels it.
+            try await clickLink(in: view, blankURL.absoluteString, target: "_blank", rel: "noopener noreferrer")
+            try await waitForPreview { controller.presentedViewController is UIAlertController }
+            let blankAlert = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+            try await waitForPreview { !blankAlert.isBeingPresented && blankAlert.transitionCoordinator == nil }
+            XCTAssertEqual(blankAlert.title, "Open external link?")
+            XCTAssertEqual(blankAlert.message, "127.0.0.1:\(try XCTUnwrap(blankURL.port))\n\n\(blankURL.absoluteString)")
+            XCTAssertEqual(blankAlert.actions.map(\.title), ["Cancel", "Open"])
+            XCTAssertTrue(realOpened.isEmpty)
+
+            controller.retireOwner()
+            try await waitForPreview { controller.presentedViewController == nil }
+            XCTAssertTrue(realOpened.isEmpty, "Retiring while confirmation is open must not open externally")
+        }
+
+        // Part B: Confirmed vs cancelled external handoff via confirmExternalOpen test seam,
+        // plus refusal boundaries and mid-confirmation retirement.
+        var opened: [URL] = []
+        var prompted: [URL] = []
+        var shouldApprove = false
+        var pendingConfirmation: CheckedContinuation<Bool, Never>?
+        var suspendNextConfirmation = false
+        let (_, controller) = try mount(openExternalURL: { opened.append($0) }, confirmExternalOpen: { url in
+            prompted.append(url)
+            if suspendNextConfirmation {
+                suspendNextConfirmation = false
+                return await withCheckedContinuation { pendingConfirmation = $0 }
+            }
+            return shouldApprove
+        })
+        defer { controller.retireOwner() }
+        let view = try XCTUnwrap(controller.webView)
+        try await load("/__preview/local", title: "Same Origin", in: view, from: fixture)
+        _ = try await view.evaluateJavaScript("window.fixtureMarker = 'stay-enrolled'; null")
+
+        // 1. Cancelled confirmation (same-window, target=_blank, and window.open) never invokes openExternalURL.
+        try await clickLink(in: view, sameWindowURL.absoluteString)
+        try await waitForPreview { prompted == [sameWindowURL] }
+        await settle(within: .milliseconds(400)) { false }
+        XCTAssertTrue(opened.isEmpty, "Cancelled same-window external link must not call openExternalURL")
+        XCTAssertNil(controller.notice)
+
+        try await clickLink(in: view, blankURL.absoluteString, target: "_blank", rel: "noopener noreferrer")
+        try await waitForPreview { prompted == [sameWindowURL, blankURL] }
+        await settle(within: .milliseconds(400)) { false }
+        XCTAssertTrue(opened.isEmpty, "Cancelled target=_blank external link must not call openExternalURL")
+        XCTAssertNil(controller.notice)
+
+        _ = try await view.evaluateJavaScript("window.open(\(quotedWindowOpen), '_blank', 'noopener,noreferrer'); null")
+        try await waitForPreview { prompted == [sameWindowURL, blankURL, windowOpenURL] }
+        await settle(within: .milliseconds(400)) { false }
+        XCTAssertTrue(opened.isEmpty, "Cancelled external window.open must not call openExternalURL")
+        XCTAssertNil(controller.notice)
+
+        // 2. Confirmed same-window external HTTPS link hands off with no fetch and no notice.
+        shouldApprove = true
+        try await clickLink(in: view, sameWindowURL.absoluteString)
+        try await waitForPreview { opened == [sameWindowURL] }
+        await settle(within: .milliseconds(500)) { false }
+        XCTAssertEqual(opened, [sameWindowURL])
+        XCTAssertNil(controller.notice)
+        XCTAssertTrue(try controller.button("gateway.dismiss").isHidden)
+        let foreignAfterSame = try await fixture.requests(.foreign, "/__preview/foreign").count
+        XCTAssertEqual(foreignAfterSame, foreignBefore)
+
+        // 3. Confirmed target=_blank external HTTPS link hands off with no fetch and no notice.
+        try await clickLink(in: view, blankURL.absoluteString, target: "_blank", rel: "noopener noreferrer")
+        try await waitForPreview { opened == [sameWindowURL, blankURL] }
+        await settle(within: .milliseconds(500)) { false }
+        XCTAssertEqual(opened, [sameWindowURL, blankURL])
+        XCTAssertNil(controller.notice)
+        XCTAssertTrue(try controller.button("gateway.dismiss").isHidden)
+        let foreignAfterBlank = try await fixture.requests(.foreign, "/__preview/foreign").count
+        XCTAssertEqual(foreignAfterBlank, foreignBefore)
+
+        // 4. Confirmed target=_blank external HTTP link hands off with no fetch and no notice.
+        try await clickLink(in: view, httpBlankURL.absoluteString, target: "_blank")
+        try await waitForPreview { opened == [sameWindowURL, blankURL, httpBlankURL] }
+        await settle(within: .milliseconds(500)) { false }
+        XCTAssertEqual(opened, [sameWindowURL, blankURL, httpBlankURL])
+        XCTAssertNil(controller.notice)
+        let cleartextAfter = try await fixture.requests(.cleartext, "/__preview/canary").count
+        XCTAssertEqual(cleartextAfter, cleartextBefore)
+
+        // 5. Confirmed external window.open(..., '_blank', 'noopener,noreferrer') hands off with no fetch and no notice.
+        _ = try await view.evaluateJavaScript("window.open(\(quotedWindowOpen), '_blank', 'noopener,noreferrer'); null")
+        try await waitForPreview { opened == [sameWindowURL, blankURL, httpBlankURL, windowOpenURL] }
+        await settle(within: .milliseconds(500)) { false }
+        XCTAssertEqual(opened, [sameWindowURL, blankURL, httpBlankURL, windowOpenURL])
+        XCTAssertNil(controller.notice)
+        let foreignAfterWindowOpen = try await fixture.requests(.foreign, "/__preview/foreign").count
+        XCTAssertEqual(foreignAfterWindowOpen, foreignBefore)
+
+        let expectedOpened = [sameWindowURL, blankURL, httpBlankURL, windowOpenURL]
+        let expectedPrompted = [sameWindowURL, blankURL, windowOpenURL, sameWindowURL, blankURL, httpBlankURL, windowOpenURL]
+        XCTAssertEqual(prompted, expectedPrompted)
+        let retry = try controller.button("gateway.retry")
+        let dismiss = try controller.button("gateway.dismiss")
+
+        // 6. Same-origin target=_blank link and window.open still refuse without prompting or handing off.
+        try await clickLink(in: view, fixture.url(.enrolled, "/__preview/window-target").absoluteString, target: "_blank")
+        try await waitForPreview { controller.notice == refusal }
+        XCTAssertEqual(prompted, expectedPrompted)
+        XCTAssertEqual(opened, expectedOpened)
+        XCTAssertTrue(retry.isHidden)
+        XCTAssertFalse(dismiss.isHidden)
+        let windowAfter = try await fixture.requests(.enrolled, "/__preview/window-target").count
+        XCTAssertEqual(windowAfter, windowBefore)
+        dismiss.sendActions(for: .touchUpInside)
+        XCTAssertNil(controller.notice)
+
+        _ = try await view.evaluateJavaScript("window.open('/__preview/window-target', '_blank'); null")
+        try await waitForPreview { controller.notice == refusal }
+        XCTAssertEqual(prompted, expectedPrompted)
+        XCTAssertEqual(opened, expectedOpened)
+        XCTAssertTrue(retry.isHidden)
+        XCTAssertFalse(dismiss.isHidden)
+        let windowAfterScript = try await fixture.requests(.enrolled, "/__preview/window-target").count
+        XCTAssertEqual(windowAfterScript, windowBefore)
+        dismiss.sendActions(for: .touchUpInside)
+        XCTAssertNil(controller.notice)
+
+        // 7. Non-http(s) links and window.open refuse without prompting or calling openExternalURL.
+        for (raw, target) in [("mailto:user@example.test", nil), ("dsh-fixture-only:/no-handoff", "_blank")] as [(String, String?)] {
+            try await clickLink(in: view, raw, target: target)
+            try await waitForPreview { controller.notice == refusal }
+            XCTAssertEqual(prompted, expectedPrompted, "Non-http(s) link \(raw) must not prompt")
+            XCTAssertEqual(opened, expectedOpened, "Non-http(s) link \(raw) must not call openExternalURL")
+            XCTAssertTrue(retry.isHidden)
+            XCTAssertFalse(dismiss.isHidden)
+            dismiss.sendActions(for: .touchUpInside)
+            XCTAssertNil(controller.notice)
+        }
+        _ = try await view.evaluateJavaScript("window.open('mailto:user@example.test', '_blank'); null")
+        try await waitForPreview { controller.notice == refusal }
+        XCTAssertEqual(prompted, expectedPrompted)
+        XCTAssertEqual(opened, expectedOpened)
+        XCTAssertTrue(retry.isHidden)
+        XCTAssertFalse(dismiss.isHidden)
+        dismiss.sendActions(for: .touchUpInside)
+        XCTAssertNil(controller.notice)
+
+        // 8. Programmatic same-window location.href still refuses without prompting or calling openExternalURL.
+        let quotedForeign = String(decoding: try JSONEncoder().encode(sameWindowURL.absoluteString), as: UTF8.self)
+        _ = try await view.evaluateJavaScript("location.href = \(quotedForeign); null")
+        try await waitForPreview { controller.notice == refusal }
+        XCTAssertEqual(prompted, expectedPrompted)
+        XCTAssertEqual(opened, expectedOpened)
+        XCTAssertTrue(retry.isHidden)
+        XCTAssertFalse(dismiss.isHidden)
+        dismiss.sendActions(for: .touchUpInside)
+        XCTAssertNil(controller.notice)
+
+        // 9. Inactive shell ignores external link and window.open requests without prompting or opening.
+        controller.coverForInactivity()
+        try await clickLink(in: view, fixture.url(.foreign, "/__preview/foreign?case=inactive").absoluteString, target: "_blank")
+        _ = try await view.evaluateJavaScript("window.open(\(quotedWindowOpen), '_blank', 'noopener,noreferrer'); null")
+        await settle(within: .milliseconds(500)) { false }
+        XCTAssertEqual(prompted, expectedPrompted, "Inactive shell must not prompt for external links")
+        XCTAssertEqual(opened, expectedOpened, "Inactive shell must not hand off external links")
+        controller.uncoverAfterActivation()
+
+        let marker = try await view.evaluateJavaScript("window.fixtureMarker") as? String
+        XCTAssertEqual(marker, "stay-enrolled", "External handoffs and dismissed refusals must not reload the page")
+        XCTAssertEqual(view.url?.path(), "/__preview/local")
+
+        // 10. Mid-confirmation retirement blocks handoff even if confirmation resolves true afterward.
+        let retiredURL = fixture.url(.foreign, "/__preview/foreign?case=mid-retire")
+        suspendNextConfirmation = true
+        try await clickLink(in: view, retiredURL.absoluteString, target: "_blank")
+        try await waitForPreview { pendingConfirmation != nil }
+        controller.retireOwner()
+        pendingConfirmation?.resume(returning: true)
+        pendingConfirmation = nil
+        await settle(within: .milliseconds(300)) { false }
+        XCTAssertEqual(opened, expectedOpened, "Late confirmation after retirement must not call openExternalURL")
+        let foreignAfterAll = try await fixture.requests(.foreign, "/__preview/foreign").count
+        XCTAssertEqual(foreignAfterAll, foreignBefore)
     }
 
     /// Link preview can hand a link to Safari through a pop navigation even when the
@@ -828,6 +1180,19 @@ final class GatewayFilePanelTests: XCTestCase {
         XCTAssertEqual(storage.currentStagedFiles, 2)
     }
 
+    func testAttachmentPickerOpensOriginalDocuments() {
+        let host = UIViewController()
+        let presenter = FilePanelPresenter(owner: host, storage: FilePanelStorage())
+        var requestedCopy: Bool?
+        let picker = presenter.makeDocumentPicker(allowsMultipleSelection: true) { types, asCopy in
+            requestedCopy = asCopy
+            return UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: asCopy)
+        }
+        XCTAssertEqual(requestedCopy, false, "Budget checks must run before the preview creates any copies")
+        XCTAssertTrue(picker.allowsMultipleSelection)
+        XCTAssertTrue(picker.delegate === presenter)
+    }
+
     func testSecurityScopedResourceLifetimeAcrossSuccessErrorAndCancellation() async throws {
         let workspace = try PreviewStateFixture(self).file.deletingLastPathComponent()
         let fileA = workspace.appending(path: "scoped-a.txt")
@@ -850,11 +1215,11 @@ final class GatewayFilePanelTests: XCTestCase {
             }
         )
 
-        // 1. Success: start before read, active during chunk streaming, stop after finish.
+        let copyRoot = workspace.appending(path: "scope-copies")
         let storage = FilePanelStorage(
-            root: workspace.appending(path: "scope-success"),
+            root: copyRoot,
             limits: FilePanelStorage.Limits(
-                maxFileBytes: 128, maxBatchFiles: 2, maxBatchBytes: 256,
+                maxFileBytes: 128, maxBatchFiles: 2, maxBatchBytes: 96,
                 maxTotalFiles: 8, maxTotalBytes: 512,
                 maxPhotoDimension: 64, maxPhotoPixels: 4_096, maxPhotoBytes: 4_096
             ),
@@ -865,6 +1230,19 @@ final class GatewayFilePanelTests: XCTestCase {
             }
         )
         defer { storage.removeOwnedFiles() }
+
+        // Two individually valid files exceed the aggregate budget (128 > 96 bytes).
+        let overBudget = await storage.stageFiles([fileA, fileB])
+        XCTAssertNil(overBudget)
+        XCTAssertEqual(events.withLock { $0 }, [
+            "start:scoped-a.txt:true", "start:scoped-b.txt:true", "stop:scoped-a.txt", "stop:scoped-b.txt",
+        ])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copyRoot.path()), "A rejected batch must leave no owned copies")
+        XCTAssertEqual(storage.currentStagedFiles, 0)
+        XCTAssertEqual(storage.currentStagedBytes, 0)
+
+        // 1. Success: start before read, active during chunk streaming, stop after finish.
+        events.withLock { $0.removeAll() }
         let stagedResult = await storage.stageFiles([fileA])
         let staged = try XCTUnwrap(stagedResult)
         XCTAssertEqual(staged.urls.count, 1)
@@ -1258,9 +1636,7 @@ final class GatewayFilePanelTests: XCTestCase {
         defer { cancelStorage.removeOwnedFiles() }
         let cancelPresenter = FilePanelPresenter(owner: host, storage: cancelStorage, camera: noCamera)
         var cancelResults: [[URL]?] = []
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: true)
-        picker.allowsMultipleSelection = true
-        picker.delegate = cancelPresenter
+        let picker = cancelPresenter.makeDocumentPicker(allowsMultipleSelection: true)
         cancelPresenter.presentPickerDirectly(picker, allowsMultipleSelection: true) { cancelResults.append($0) }
         try await waitForPreview { host.presentedViewController === picker && !picker.isBeingPresented && picker.transitionCoordinator == nil }
 
@@ -1286,9 +1662,7 @@ final class GatewayFilePanelTests: XCTestCase {
         let okPresenter = FilePanelPresenter(owner: host, storage: okStorage, camera: noCamera)
         var okResults: [[URL]?] = []
         var okPresentedAtCallback: UIViewController?
-        let picker2 = UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: true)
-        picker2.allowsMultipleSelection = true
-        picker2.delegate = okPresenter
+        let picker2 = okPresenter.makeDocumentPicker(allowsMultipleSelection: true)
         okPresenter.presentPickerDirectly(picker2, allowsMultipleSelection: true) { files in
             okPresentedAtCallback = host.presentedViewController
             okResults.append(files)
@@ -1311,9 +1685,7 @@ final class GatewayFilePanelTests: XCTestCase {
         defer { singleStorage.removeOwnedFiles() }
         let singlePresenter = FilePanelPresenter(owner: host, storage: singleStorage, camera: noCamera)
         var singleResults: [[URL]?] = []
-        let picker3 = UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: true)
-        picker3.allowsMultipleSelection = false
-        picker3.delegate = singlePresenter
+        let picker3 = singlePresenter.makeDocumentPicker(allowsMultipleSelection: false)
         singlePresenter.presentPickerDirectly(picker3, allowsMultipleSelection: false) { singleResults.append($0) }
         try await waitForPreview { host.presentedViewController === picker3 && !picker3.isBeingPresented && picker3.transitionCoordinator == nil }
         singlePresenter.documentPicker(picker3, didPickDocumentsAt: [fileA, fileB])
@@ -1397,9 +1769,7 @@ final class GatewayFilePanelTests: XCTestCase {
         defer { postCommitStorage.removeOwnedFiles() }
         let postCommitPresenter = FilePanelPresenter(owner: host, storage: postCommitStorage, camera: noCamera)
         var postCommitResults: [[URL]?] = []
-        let picker4 = UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: true)
-        picker4.allowsMultipleSelection = false
-        picker4.delegate = postCommitPresenter
+        let picker4 = postCommitPresenter.makeDocumentPicker(allowsMultipleSelection: false)
         postCommitPresenter.presentPickerDirectly(picker4, allowsMultipleSelection: false) { postCommitResults.append($0) }
         try await waitForPreview { host.presentedViewController === picker4 && !picker4.isBeingPresented && picker4.transitionCoordinator == nil }
         postCommitPresenter.documentPicker(picker4, didPickDocumentsAt: [fileA])
@@ -2013,6 +2383,8 @@ final class GatewayFilePanelTests: XCTestCase {
     }
 
     private func mount(makeFilePanel: ((GatewayOrigin, UIViewController) -> GatewayFilePanel)? = nil,
+                       openExternalURL: ((URL) -> Void)? = nil,
+                       confirmExternalOpen: ((URL) async -> Bool)? = nil,
                        storeMayStayInUse: Bool = false) throws -> (LoopbackHTTPSFixture, GatewayViewController) {
         let fixture = try LoopbackHTTPSFixture.load()
         let state = try PreviewStateFixture(self)
@@ -2023,7 +2395,8 @@ final class GatewayFilePanelTests: XCTestCase {
         let delegate = try XCTUnwrap(scene.delegate as? SceneDelegate)
         let window = try XCTUnwrap(delegate.window)
         let original = window.rootViewController
-        let controller = GatewayViewController(store: store, makeFilePanel: makeFilePanel)
+        let controller = GatewayViewController(store: store, makeFilePanel: makeFilePanel,
+                                               confirmExternalOpen: confirmExternalOpen, openExternalURL: openExternalURL)
         window.rootViewController = controller
         window.makeKeyAndVisible()
         controller.uncoverAfterActivation()

@@ -295,6 +295,7 @@ final class FilePanelStorage {
         case ioFailed
     }
 
+    private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "DSHMobilePreview", category: "FilePanelStorage")
     private static let launchRoot = URL.temporaryDirectory.appending(path: "DSHPreviewUploads", directoryHint: .isDirectory)
     private static let swept: Void = { try? FileManager.default.removeItem(at: launchRoot) }()
     private static let gates = GateRegistry()
@@ -578,13 +579,23 @@ final class FilePanelStorage {
     }
 
     func removeOwnedFiles() {
+        // Invalidate pending work before deleting only this owner's directory. A draining
+        // worker still attempts its own batch cleanup before releasing the shared staging gate.
         generationCancel.cancel()
         generation &+= 1
         generationCancel = CancelFlag()
         activeBatches.removeAll()
         stagedFiles = 0
         stagedBytes = 0
-        try? FileManager.default.removeItem(at: directory)
+        do {
+            try FileManager.default.removeItem(at: directory)
+        } catch {
+            // A missing directory is normal. The next launch retries removal under the
+            // production staging root if files remain after best-effort teardown.
+            if !Self.pathIsAbsent(directory) {
+                Self.logger.error("Could not remove owned upload staging files.")
+            }
+        }
     }
 
     private func commitStaged(
@@ -1138,10 +1149,18 @@ final class FilePanelPresenter: NSObject, FilePanelPresenting, UIDocumentPickerD
     private func openFiles(_ id: UUID) {
         guard let flow, flow.id == id else { return }
         guard let owner = availableOwner else { finish(id, files: nil); return }
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: true)
-        picker.allowsMultipleSelection = flow.multiple
+        present(makeDocumentPicker(allowsMultipleSelection: flow.multiple), from: owner)
+    }
+
+    func makeDocumentPicker(
+        allowsMultipleSelection: Bool,
+        build: @MainActor ([UTType], Bool) -> UIDocumentPickerViewController = UIDocumentPickerViewController.init(forOpeningContentTypes:asCopy:)
+    ) -> UIDocumentPickerViewController {
+        // Open in place so UIKit does not copy selections into the app before storage enforces its quotas.
+        let picker = build([.data], false)
+        picker.allowsMultipleSelection = allowsMultipleSelection
         picker.delegate = self
-        present(picker, from: owner)
+        return picker
     }
 
     private func askForCamera(_ id: UUID) {

@@ -1,5 +1,6 @@
 import UIKit
 import WebKit
+import os
 
 /// Deny-all guard that stays on a retired view from the moment retirement begins until the
 /// view dies. WebKit treats scheduling `about:blank` as not-a-commit: the old document is
@@ -73,10 +74,15 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     private(set) var webView: WKWebView?
     private var navigation: GatewayWebNavigation?
     private var filePanel: GatewayFilePanel?
+    private var externalLinkConfirmation: GatewayExternalLinkConfirmationPresenter?
+    private var pendingExternalLink: (id: UUID, task: Task<Void, Never>)?
     private var fileStorage: FilePanelStorage?
     private let makeFilePanel: ((GatewayOrigin, UIViewController) -> GatewayFilePanel)?
+    private let confirmExternalOpen: ((URL) async -> Bool)?
+    private let openExternalURL: (URL) -> Void
     private var recovery: GatewayRecovery?
     private var loadedEnrollment: GatewayEnrollment?
+    private var hasCommittedDocument = false
 
     /// Synchronous retirement of document-scoped native work. Use a weak owner capture.
     /// A scene cover/uncover does not change the document or retire its work.
@@ -93,6 +99,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     private let recoveryActions = UIStackView()
     private lazy var retryButton = gatewayButton(String(localized: "Try Again"), "gateway.retry", self, #selector(retry))
     private lazy var settingsButton = gatewayButton(String(localized: "Gateway Settings"), "gateway.settings", self, #selector(requestGatewaySettings))
+    private lazy var dismissButton = gatewayButton(String(localized: "Dismiss"), "gateway.dismiss", self, #selector(dismissNotice))
     private var active = false
     private var retired = false
     private var cleaning = false
@@ -102,9 +109,18 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     private var settingsRequested = false
     private weak var settings: GatewaySettingsViewController?
 
-    init(store: GatewayEnrollmentStore, makeFilePanel: ((GatewayOrigin, UIViewController) -> GatewayFilePanel)? = nil) {
+    init(store: GatewayEnrollmentStore,
+         makeFilePanel: ((GatewayOrigin, UIViewController) -> GatewayFilePanel)? = nil,
+         confirmExternalOpen: ((URL) async -> Bool)? = nil,
+         openExternalURL: ((URL) -> Void)? = nil) {
         self.store = store
         self.makeFilePanel = makeFilePanel
+        self.confirmExternalOpen = confirmExternalOpen
+        self.openExternalURL = openExternalURL ?? { url in
+            UIApplication.shared.open(url, options: [:]) { success in
+                if !success { Logger().warning("The system declined to open an external link.") }
+            }
+        }
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -233,7 +249,17 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         let recovery = GatewayRecovery(origin: enrollment.origin) { [weak browser] request in
             browser?.load(request)
         }
-        let navigation = GatewayWebNavigation(origin: enrollment.origin) { [weak self] event in
+        let externalLinkConfirmation = GatewayExternalLinkConfirmationPresenter(owner: self) { [weak self, weak browser] in
+            guard let self, let browser else { return false }
+            return self.active && !self.retired && !self.cleaning
+                && self.webView === browser
+                && self.viewIfLoaded?.window != nil && self.presentedViewController == nil
+        }
+        let openExternal: (URL) -> Void = { [weak self, weak browser] url in
+            guard let self, let browser else { return }
+            self.requestExternalLinkOpen(url, from: browser)
+        }
+        let navigation = GatewayWebNavigation(origin: enrollment.origin, openExternalURL: openExternal) { [weak self] event in
             self?.receive(event)
         }
         let panel: GatewayFilePanel
@@ -250,24 +276,30 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         self.recovery = recovery
         self.navigation = navigation
         self.filePanel = panel
+        self.externalLinkConfirmation = externalLinkConfirmation
         navigation.attach(to: browser)
         panel.attach(to: browser)
         // One UI delegate per live view: a refused new window reports through the
         // navigation owner so the already-localized refusal notice appears.
         panel.onNewWindowRefused = { [weak navigation] in navigation?.refuseNewWindow() }
+        panel.onOpenExternalURL = openExternal
         setup.isHidden = true
         pin(browser, inside: webHost)
         browser.load(URLRequest(url: enrollment.origin.rootURL))
     }
 
     private func receive(_ event: GatewayNavigationEvent) {
+        if event == .processTerminated { hasCommittedDocument = false }
         if event == .acceptedMainDocumentNavigation || event == .processTerminated {
             filePanel?.invalidate()
+            cancelExternalLinkConfirmation()
             onDocumentInvalidated?()
         } else if event == .committedMainDocument {
+            hasCommittedDocument = true
             // A provisional navigation can leave the old document live. If it did open
             // a new panel in that interval, the actual replacement also fences that result.
             filePanel?.invalidate()
+            cancelExternalLinkConfirmation()
         }
         // B1: an old informational storage notice must not mask a later navigation
         // failure (and its Retry). Clear it on the next accepted navigation so the
@@ -284,6 +316,9 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     private static let emptyDocument = URLRequest(url: URL(string: "about:blank")!)
 
     private func retireWebView() {
+        hasCommittedDocument = false
+        cancelExternalLinkConfirmation()
+        externalLinkConfirmation = nil
         // Install the deny-all guard BEFORE detaching: each detach() only clears a
         // delegate that is still itself, so neither removes the guard.
         if let retiring = webView {
@@ -295,6 +330,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
             // refuses everything without presenting anything.
             filePanel?.invalidate()
             retiring.uiDelegate = guardDelegate
+            filePanel?.detach()
         }
         filePanel = nil
         if webView != nil {
@@ -438,18 +474,67 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         if canRetryStorage {
             restoreEnrollment()
         } else if let recovery, let target = recovery.retry {
+            storageNotice = nil
             recovery.explicitRetry(target)
             renderNotice()
         }
+    }
+
+    @objc private func dismissNotice() {
+        guard active, !retired, !cleaning, hasCommittedDocument, !dismissButton.isHidden,
+              storageNotice == nil, recovery?.isRefusal == true else { return }
+        recovery?.reset()
+        renderNotice()
+    }
+
+    private func requestExternalLinkOpen(_ url: URL, from browser: WKWebView) {
+        guard pendingExternalLink == nil, active, !retired, !cleaning,
+              webView === browser, viewIfLoaded?.window != nil,
+              presentedViewController == nil else { return }
+        let id = UUID()
+        let presenter = externalLinkConfirmation
+        let task = Task { @MainActor [weak self, weak browser] in
+            defer {
+                if self?.pendingExternalLink?.id == id {
+                    self?.pendingExternalLink = nil
+                }
+            }
+            guard !Task.isCancelled, self?.pendingExternalLink?.id == id else { return }
+            let confirmed: Bool
+            if let custom = self?.confirmExternalOpen {
+                confirmed = await custom(url)
+            } else if let presenter {
+                confirmed = await presenter.confirm(url: url)
+            } else {
+                confirmed = false
+            }
+            guard !Task.isCancelled, confirmed, let self, let browser,
+                  self.pendingExternalLink?.id == id,
+                  self.active, !self.retired, !self.cleaning,
+                  self.webView === browser else { return }
+            self.openExternalURL(url)
+        }
+        pendingExternalLink = (id, task)
+    }
+
+    private func cancelExternalLinkConfirmation() {
+        pendingExternalLink?.task.cancel()
+        pendingExternalLink = nil
+        externalLinkConfirmation?.cancel()
     }
 
     private func renderNotice() {
         let previous = status.text
         status.text = storageNotice ?? recovery?.notice
         status.isHidden = status.text == nil
-        retryButton.isHidden = !canRetryStorage && (storageNotice != nil || recovery?.retry == nil)
-        settingsButton.isHidden = cleaning || loadedEnrollment == nil || storageNotice != nil || recovery?.retry == nil
-        recoveryActions.isHidden = retryButton.isHidden && settingsButton.isHidden
+        let hasNavigationRetry = recovery?.retry != nil
+        let canUseEnrollmentControls = !cleaning && loadedEnrollment != nil
+        retryButton.isHidden = !(canRetryStorage || hasNavigationRetry)
+        settingsButton.isHidden = !(canUseEnrollmentControls &&
+            (!hasCommittedDocument || (storageNotice == nil && hasNavigationRetry)))
+        dismissButton.isHidden = !(canUseEnrollmentControls && hasCommittedDocument && storageNotice == nil &&
+            retryButton.isHidden && recovery?.isRefusal == true && setup.isHidden)
+        recoveryActions.isHidden = retryButton.isHidden && settingsButton.isHidden && dismissButton.isHidden
         chromeScroll.isHidden = setup.isHidden && status.isHidden && recoveryActions.isHidden
         if active, let notice = status.text, notice != previous {
             UIAccessibility.post(notification: .announcement, argument: notice)
@@ -505,7 +590,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
             .forEach { setup.addArrangedSubview($0) }
 
         recoveryActions.spacing = 8
-        [retryButton, settingsButton].forEach { recoveryActions.addArrangedSubview($0) }
+        [retryButton, settingsButton, dismissButton].forEach { recoveryActions.addArrangedSubview($0) }
         updateRecoveryLayout()
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: Self, _) in
             self.updateRecoveryLayout()
@@ -526,6 +611,71 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     private func updateRecoveryLayout() {
         recoveryActions.axis = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? .vertical : .horizontal
         recoveryActions.distribution = recoveryActions.axis == .horizontal ? .fillEqually : .fill
+    }
+}
+
+@MainActor
+final class GatewayExternalLinkConfirmationPresenter {
+    private weak var owner: UIViewController?
+    private let canPresent: () -> Bool
+    private weak var alert: UIAlertController?
+    private var completion: ((Bool) -> Void)?
+
+    init(owner: UIViewController, canPresent: @escaping () -> Bool) {
+        self.owner = owner
+        self.canPresent = canPresent
+    }
+
+    func confirm(url: URL) async -> Bool {
+        await withCheckedContinuation { continuation in
+            present(url: url) { allowed in
+                continuation.resume(returning: allowed)
+            }
+        }
+    }
+
+    func present(url: URL, completion: @escaping (Bool) -> Void) {
+        guard self.completion == nil, canPresent(), let owner, owner.viewIfLoaded?.window != nil,
+              owner.presentedViewController == nil,
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let address = components.string, let hostRange = components.rangeOfHost, !hostRange.isEmpty else {
+            completion(false)
+            return
+        }
+        // Use the serialized host (including IPv6 brackets and IDN A-labels), not decoded text.
+        let host = address[hostRange].lowercased()
+        let defaultPort = components.scheme?.lowercased() == "https" ? 443 : 80
+        let hostPort = components.port.flatMap { $0 == defaultPort ? nil : "\(host):\($0)" } ?? host
+        let alert = UIAlertController(
+            title: String(localized: "Open external link?"),
+            message: "\(hostPort)\n\n\(url.absoluteString)",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel) { [weak self, weak alert] _ in
+            guard let alert, self?.alert === alert else { return }
+            self?.finish(false)
+        })
+        alert.addAction(UIAlertAction(title: String(localized: "Open"), style: .default) { [weak self, weak alert] _ in
+            guard let alert, self?.alert === alert else { return }
+            self?.finish(true)
+        })
+        self.completion = completion
+        self.alert = alert
+        if let shell = owner as? GatewayViewController { shell.presentShellAlert(alert, animated: true) }
+        else { owner.present(alert, animated: true) }
+    }
+
+    func cancel() {
+        let current = alert
+        finish(false)
+        current?.dismiss(animated: false)
+    }
+
+    private func finish(_ answer: Bool) {
+        let handler = completion
+        completion = nil
+        alert = nil
+        handler?(answer)
     }
 }
 

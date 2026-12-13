@@ -72,12 +72,190 @@ final class GatewayOriginTests: XCTestCase {
     func testRefusesAmbiguityAndResubmissionButPreservesInFrameNavigation() throws {
         let origin = try XCTUnwrap(GatewayOrigin(rootInput: "https://example.com"))
         let policy = GatewayNavigationPolicy(origin: origin)
-        XCTAssertEqual(policy.action(url: origin.rootURL, isMainFrame: nil, isFormResubmitted: false, shouldPerformDownload: false), .newWindow)
-        XCTAssertEqual(policy.action(url: nil, isMainFrame: true, isFormResubmitted: false, shouldPerformDownload: false), .ambiguousDestination)
-        XCTAssertEqual(policy.action(url: origin.rootURL, isMainFrame: true, isFormResubmitted: true, shouldPerformDownload: false), .formResubmission)
-        XCTAssertNil(policy.action(url: origin.rootURL, isMainFrame: true, isFormResubmitted: false, shouldPerformDownload: false))
-        XCTAssertEqual(policy.action(url: origin.rootURL, isMainFrame: true, isFormResubmitted: false, shouldPerformDownload: true), .download)
+        XCTAssertEqual(policy.action(url: origin.rootURL, isMainFrame: nil, isFormResubmitted: false, shouldPerformDownload: false), .refuse(.newWindow))
+        XCTAssertEqual(policy.action(url: nil, isMainFrame: true, isFormResubmitted: false, shouldPerformDownload: false), .refuse(.ambiguousDestination))
+        XCTAssertEqual(policy.action(url: origin.rootURL, isMainFrame: true, isFormResubmitted: true, shouldPerformDownload: false), .refuse(.formResubmission))
+        XCTAssertEqual(policy.action(url: origin.rootURL, isMainFrame: true, isFormResubmitted: false, shouldPerformDownload: false), .allow)
+        XCTAssertEqual(policy.action(url: origin.rootURL, isMainFrame: true, isFormResubmitted: false, shouldPerformDownload: true), .refuse(.download))
         let foreign = try XCTUnwrap(URL(string: "https://example.com:8443/"))
-        XCTAssertNil(policy.action(url: foreign, isMainFrame: false, isFormResubmitted: false, shouldPerformDownload: false))
+        XCTAssertEqual(policy.action(url: foreign, isMainFrame: false, isFormResubmitted: false, shouldPerformDownload: false), .allow)
+    }
+
+    func testExternalHandoffRefusesURLsWithUserInfo() throws {
+        let origin = try XCTUnwrap(GatewayOrigin(rootInput: "https://gateway.example/"))
+        let policy = GatewayNavigationPolicy(origin: origin)
+        for raw in ["https://user@gateway.example/", "https://gateway.example@other.example/",
+                    "https://user:pass@other.example/", "https://@other.example/"] {
+            let url = try XCTUnwrap(URL(string: raw))
+            XCTAssertEqual(
+                policy.action(url: url, isMainFrame: true, isLinkActivated: true,
+                              isFormResubmitted: false, shouldPerformDownload: false),
+                .refuse(.outsideOrigin), raw
+            )
+            XCTAssertEqual(
+                policy.action(url: url, isMainFrame: nil, allowExternalNewWindow: true,
+                              isFormResubmitted: false, shouldPerformDownload: false),
+                .refuse(.newWindow), raw
+            )
+        }
+    }
+
+    func testExternalLinkPolicyHandoffAndRefusalBoundaries() throws {
+        let origin = try XCTUnwrap(GatewayOrigin(rootInput: "https://example.com"))
+        let policy = GatewayNavigationPolicy(origin: origin)
+        let externalHTTPS = try XCTUnwrap(URL(string: "https://developer.apple.com/account/resources/authkeys/list"))
+        let externalHTTP = try XCTUnwrap(URL(string: "http://example.org/docs"))
+        let otherPort = try XCTUnwrap(URL(string: "https://example.com:8443/path"))
+        let sameOrigin = try XCTUnwrap(URL(string: "https://example.com/sessions/1"))
+
+        // User-tapped external http/https links from the enrolled main frame hand off in both same-window and target=_blank.
+        for url in [externalHTTPS, externalHTTP, otherPort] {
+            for isMainFrame: Bool? in [true, nil] {
+                XCTAssertEqual(
+                    policy.action(url: url, isMainFrame: isMainFrame, isLinkActivated: true, isSourceMainFrame: true,
+                                  isFormResubmitted: false, shouldPerformDownload: false),
+                    .openExternal(url),
+                    "Expected external handoff for \(url) main=\(String(describing: isMainFrame))"
+                )
+            }
+        }
+
+        // Same-origin links stay inside WKWebView (same window) or refuse new windows (target=_blank).
+        XCTAssertEqual(
+            policy.action(url: sameOrigin, isMainFrame: true, isLinkActivated: true, isSourceMainFrame: true,
+                          isFormResubmitted: false, shouldPerformDownload: false),
+            .allow
+        )
+        XCTAssertEqual(
+            policy.action(url: sameOrigin, isMainFrame: nil, isLinkActivated: true, isSourceMainFrame: true,
+                          isFormResubmitted: false, shouldPerformDownload: false),
+            .refuse(.newWindow)
+        )
+
+        // External new-window requests (window.open) from the enrolled main frame qualify when
+        // allowExternalNewWindow is enabled, while same-window programmatic navigation stays refused.
+        for url in [externalHTTPS, externalHTTP, otherPort] {
+            XCTAssertEqual(
+                policy.action(url: url, isMainFrame: nil, isLinkActivated: false, isSourceMainFrame: true,
+                              allowExternalNewWindow: true, isFormResubmitted: false, shouldPerformDownload: false),
+                .openExternal(url),
+                "Expected external new-window confirmation handoff for \(url)"
+            )
+        }
+        XCTAssertEqual(
+            policy.action(url: externalHTTPS, isMainFrame: true, isLinkActivated: false, isSourceMainFrame: true,
+                          allowExternalNewWindow: true, isFormResubmitted: false, shouldPerformDownload: false),
+            .refuse(.outsideOrigin),
+            "allowExternalNewWindow must never permit same-window programmatic navigation"
+        )
+        XCTAssertEqual(
+            policy.action(url: sameOrigin, isMainFrame: nil, isLinkActivated: false, isSourceMainFrame: true,
+                          allowExternalNewWindow: true, isFormResubmitted: false, shouldPerformDownload: false),
+            .refuse(.newWindow),
+            "Same-origin window.open stays refused"
+        )
+        XCTAssertEqual(
+            policy.action(url: externalHTTPS, isMainFrame: nil, isLinkActivated: false, isSourceMainFrame: false,
+                          allowExternalNewWindow: true, isFormResubmitted: false, shouldPerformDownload: false),
+            .refuse(.newWindow),
+            "Subframe window.open stays refused"
+        )
+        XCTAssertEqual(
+            policy.action(url: externalHTTPS, isMainFrame: nil, isLinkActivated: false, isSourceMainFrame: true,
+                          allowExternalNewWindow: true, isFormResubmitted: true, shouldPerformDownload: false),
+            .refuse(.newWindow)
+        )
+        XCTAssertEqual(
+            policy.action(url: externalHTTPS, isMainFrame: nil, isLinkActivated: false, isSourceMainFrame: true,
+                          allowExternalNewWindow: true, isFormResubmitted: false, shouldPerformDownload: true),
+            .refuse(.newWindow)
+        )
+
+        // Without allowExternalNewWindow, programmatic foreign navigations and new windows stay refused.
+        XCTAssertEqual(
+            policy.action(url: externalHTTPS, isMainFrame: true, isLinkActivated: false, isSourceMainFrame: true,
+                          isFormResubmitted: false, shouldPerformDownload: false),
+            .refuse(.outsideOrigin)
+        )
+        XCTAssertEqual(
+            policy.action(url: externalHTTPS, isMainFrame: nil, isLinkActivated: false, isSourceMainFrame: true,
+                          isFormResubmitted: false, shouldPerformDownload: false),
+            .refuse(.newWindow)
+        )
+
+        // Subframe-initiated link activations targeting top or a new window stay refused; in-frame stays allowed.
+        XCTAssertEqual(
+            policy.action(url: externalHTTPS, isMainFrame: true, isLinkActivated: true, isSourceMainFrame: false,
+                          isFormResubmitted: false, shouldPerformDownload: false),
+            .refuse(.outsideOrigin)
+        )
+        XCTAssertEqual(
+            policy.action(url: externalHTTPS, isMainFrame: nil, isLinkActivated: true, isSourceMainFrame: false,
+                          isFormResubmitted: false, shouldPerformDownload: false),
+            .refuse(.newWindow)
+        )
+        XCTAssertEqual(
+            policy.action(url: externalHTTPS, isMainFrame: false, isLinkActivated: true, isSourceMainFrame: false,
+                          isFormResubmitted: false, shouldPerformDownload: false),
+            .allow
+        )
+
+        // Download-flagged external links refuse rather than opening externally.
+        XCTAssertEqual(
+            policy.action(url: externalHTTPS, isMainFrame: true, isLinkActivated: true, isSourceMainFrame: true,
+                          isFormResubmitted: false, shouldPerformDownload: true),
+            .refuse(.outsideOrigin)
+        )
+        XCTAssertEqual(
+            policy.action(url: externalHTTPS, isMainFrame: nil, isLinkActivated: true, isSourceMainFrame: true,
+                          isFormResubmitted: false, shouldPerformDownload: true),
+            .refuse(.newWindow)
+        )
+
+        // Non-http(s) schemes and empty/missing hosts always refuse without external handoff.
+        for raw in [
+            "mailto:user@example.com", "tel:+15551234", "file:///etc/hosts", "javascript:alert(1)",
+            "dsh-custom:/open", "blob:https://example.com/1", "data:text/html,hi", "about:blank",
+            "https:///no-host", "http:///", "https://%20/", "https://",
+        ] {
+            let url = try XCTUnwrap(URL(string: raw), raw)
+            XCTAssertEqual(
+                policy.action(url: url, isMainFrame: true, isLinkActivated: true, isSourceMainFrame: true,
+                              isFormResubmitted: false, shouldPerformDownload: false),
+                .refuse(.outsideOrigin),
+                "Expected same-window refusal for \(raw)"
+            )
+            XCTAssertEqual(
+                policy.action(url: url, isMainFrame: nil, isLinkActivated: true, isSourceMainFrame: true,
+                              isFormResubmitted: false, shouldPerformDownload: false),
+                .refuse(.newWindow),
+                "Expected new-window refusal for \(raw)"
+            )
+            XCTAssertEqual(
+                policy.action(url: url, isMainFrame: nil, isLinkActivated: false, isSourceMainFrame: true,
+                              allowExternalNewWindow: true, isFormResubmitted: false, shouldPerformDownload: false),
+                .refuse(.newWindow),
+                "Expected external new-window refusal for \(raw)"
+            )
+        }
+
+        // Relative URLs with a baseURL are never treated as external handoffs.
+        let relative = try XCTUnwrap(URL(string: "/path", relativeTo: origin.rootURL))
+        XCTAssertEqual(
+            policy.action(url: relative, isMainFrame: true, isLinkActivated: true, isSourceMainFrame: true,
+                          isFormResubmitted: false, shouldPerformDownload: false),
+            .refuse(.outsideOrigin)
+        )
+
+        // Security-origin tuple matching (WebKit reports default HTTPS port as 0 and IPv6 without brackets).
+        XCTAssertTrue(origin.admits(scheme: "https", host: "EXAMPLE.COM", port: 0))
+        XCTAssertTrue(origin.admits(scheme: "https", host: "example.com", port: 443))
+        XCTAssertFalse(origin.admits(scheme: "http", host: "example.com", port: 443))
+        XCTAssertFalse(origin.admits(scheme: "https", host: "example.com", port: 8443))
+        XCTAssertFalse(origin.admits(scheme: "https", host: "", port: 443))
+        XCTAssertFalse(origin.admits(scheme: "https", host: "example.com/injected", port: 443))
+        let ipv6 = try XCTUnwrap(GatewayOrigin(rootInput: "https://[::1]:8443/"))
+        XCTAssertTrue(ipv6.admits(scheme: "https", host: "::1", port: 8443))
+        XCTAssertFalse(ipv6.admits(scheme: "https", host: "::1", port: 0))
     }
 }
