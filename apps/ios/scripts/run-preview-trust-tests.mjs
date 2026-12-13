@@ -819,7 +819,7 @@ async function main(argv = process.argv.slice(2), env = process.env) {
     const visit = nodes => (nodes ?? []).flatMap(node => [node, ...visit(node.children)]);
     const results = visit(json.testNodes).filter(node => node.nodeType === 'Test Case');
     // Keep the full count in step with the pure-lane exclusions.
-  const EXPECTED_TOTAL = 148;
+    const EXPECTED_TOTAL = 150;
     const requiredCases = [
       'testOnlyEnrolledMainNavigationDispatches', 'testTLSUsesPlatformTrust', 'testForeignRedirectResponseOnlyNegativeControl',
       // Later regressions named by the wave: History API, file panel, retirement.
@@ -876,6 +876,8 @@ async function main(argv = process.argv.slice(2), env = process.env) {
       'testNewerMatchingTapQueuedWhileCoveredStopsTheOlderFallback', 'testPendingTapForAnotherGrantDoesNotStopTheFallback',
       'testReplacedOwnerNeverLoadsFromAStaleReply', 'testColdTapQueuedBeforeTheFirstLoadNeverAsksThePage',
       'testNotificationTapProjectionReadsARealRequest', 'testNotificationDelegateSelectorsAreImplemented',
+      // The delegate completion runs on the main thread: inline, and from another thread through a hop.
+      'testMainThreadAnswerRunsInlineOnTheMainThread', 'testMainThreadAnswerRunsOnTheMainQueueFromAnotherThread',
       'testBothIngressOrdersProduceOneNavigation',
       // A declined reply loads nothing while a forget cleanup runs or after the enrollment was replaced.
       'testDeclinedReplyDuringForgetCleanupNeverLoads', 'testDeclinedReplyForAReplacedEnrollmentNeverLoads',

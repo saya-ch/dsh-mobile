@@ -63,6 +63,19 @@ extension GatewayNotificationTap {
     }
 }
 
+/// Runs a delegate callback's answer on the main thread: inline when the calling thread already is
+/// the main thread, otherwise from a main-actor task. An Objective-C delegate callback's completion
+/// handler must run on the main thread, because frameworks' handlers may touch UIKit.
+nonisolated enum MainThreadAnswer {
+    static func run(_ answer: @escaping @MainActor () -> Void) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { answer() }
+        } else {
+            Task { @MainActor in answer() }
+        }
+    }
+}
+
 @MainActor
 final class GatewayNotificationRouter: NSObject, UNUserNotificationCenterDelegate {
     static let shared = GatewayNotificationRouter()
@@ -178,7 +191,9 @@ final class GatewayNotificationRouter: NSObject, UNUserNotificationCenterDelegat
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             willPresent notification: UNNotification,
                                             withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        completionHandler([.banner, .list])
+        MainThreadAnswer.run {
+            completionHandler([.banner, .list])
+        }
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
@@ -186,16 +201,9 @@ final class GatewayNotificationRouter: NSObject, UNUserNotificationCenterDelegat
                                             withCompletionHandler completionHandler: @escaping () -> Void) {
         LaunchTrace.log(.didReceive)
         let tap = GatewayNotificationTap(response)
-        if Thread.isMainThread {
-            MainActor.assumeIsolated {
-                GatewayNotificationRouter.shared.receive(tap)
-            }
+        MainThreadAnswer.run {
+            GatewayNotificationRouter.shared.receive(tap)
             completionHandler()
-        } else {
-            Task { @MainActor in
-                GatewayNotificationRouter.shared.receive(tap)
-                completionHandler()
-            }
         }
     }
 }

@@ -1,3 +1,4 @@
+import os
 import UIKit
 import UserNotifications
 import WebKit
@@ -1153,6 +1154,61 @@ final class GatewayNotificationRouterTests: XCTestCase {
         // The system reaches the delegate through these two selectors alone.
         XCTAssertTrue(delegate.responds(to: #selector(UNUserNotificationCenterDelegate.userNotificationCenter(_:willPresent:withCompletionHandler:))))
         XCTAssertTrue(delegate.responds(to: #selector(UNUserNotificationCenterDelegate.userNotificationCenter(_:didReceive:withCompletionHandler:))))
+    }
+
+    @MainActor
+    func testMainThreadAnswerRunsInlineOnTheMainThread() {
+        XCTAssertTrue(Thread.isMainThread)
+        var ran = false
+        var observedMainThread = false
+        MainThreadAnswer.run {
+            observedMainThread = Thread.isMainThread
+            ran = true
+        }
+        XCTAssertTrue(ran, "MainThreadAnswer.run must execute inline on the main thread")
+        XCTAssertTrue(observedMainThread, "The inline body must observe Thread.isMainThread")
+    }
+
+    func testMainThreadAnswerRunsOnTheMainQueueFromAnotherThread() {
+        XCTAssertTrue(Thread.isMainThread)
+        let helperReturned = DispatchSemaphore(value: 0)
+        let answered = XCTestExpectation(description: "MainThreadAnswer body ran on the main thread")
+        let state = OSAllocatedUnfairLock(initialState: (
+            callerWasMain: true,
+            ranBeforeReturn: true,
+            bodyHasRun: false,
+            bodyObservedMain: false
+        ))
+
+        DispatchQueue.global().async {
+            let callerWasMain = Thread.isMainThread
+            MainThreadAnswer.run {
+                let observedMain = Thread.isMainThread
+                state.withLock {
+                    $0.bodyHasRun = true
+                    $0.bodyObservedMain = observedMain
+                }
+                answered.fulfill()
+            }
+            state.withLock {
+                $0.callerWasMain = callerWasMain
+                $0.ranBeforeReturn = $0.bodyHasRun
+            }
+            helperReturned.signal()
+        }
+
+        XCTAssertEqual(helperReturned.wait(timeout: .now() + 5), .success,
+                       "MainThreadAnswer.run must return without blocking the calling thread")
+        XCTAssertEqual(XCTWaiter.wait(for: [answered], timeout: 5), .completed)
+
+        let observed = state.withLock { $0 }
+        XCTAssertFalse(observed.callerWasMain, "The call under test must originate off the main thread")
+        // The main thread is held until the caller has returned, so this shows that a background
+        // caller does not wait for the main thread and that the body then runs there. It does not
+        // claim the body cannot run before `run` returns when the main thread is free.
+        XCTAssertFalse(observed.ranBeforeReturn, "With the main thread held by this test, the body cannot run before MainThreadAnswer.run returns on the calling thread")
+        XCTAssertTrue(observed.bodyHasRun, "The scheduled body must run")
+        XCTAssertTrue(observed.bodyObservedMain, "The scheduled body must run on the main thread")
     }
 
     @MainActor
