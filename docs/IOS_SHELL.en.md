@@ -158,7 +158,7 @@ What a page can and cannot get from the shell:
 
 | Area | Evidence | Status |
 | --- | --- | --- |
-| Unsigned build and hosted tests | Local runs with Xcode 27.2 (27B52) on owned Simulators. iOS 26.5 controlled trust lane: 92 of 92 passed, none skipped. iOS 27.2 pure lane: 35 of 35 passed, none skipped. iOS 27.2 controlled trust lane: 87 of 92 passed | Verified (Simulator) for the iOS 26.5 controlled trust lane and the iOS 27.2 pure lane. Five `GatewayFilePanelTests` alert activation tests fail on iOS 27.2 and are the known baseline there; they pass on iOS 26.5. Not a passing CI claim |
+| Unsigned build and hosted tests | Local runs with Xcode 27.2 (27B52) on owned Simulators. iOS 26.5 controlled trust lane: 92 of 92 passed, none skipped. iOS 27.2 pure lane: 35 of 35 passed, none skipped. iOS 27.2 controlled trust lane: 92 of 92 passed, none skipped | Verified (Simulator) for all three lanes. Not a passing CI claim |
 | Only the enrolled origin can replace the top page | Loopback tests for origin, port, scheme and new-window boundaries | Verified (Simulator); physical iPhone unverified |
 | External link confirmation and refusal recovery | Policy tests and loopback WebKit tests with injected opener, including credential rejection, redirects and refusal before the first page loads | Simulator only; real browser and Universal Link handoff unverified |
 | A trusted certificate loads; untrusted, name-mismatched and expired certificates are refused by platform trust | Automated tests with generated certificates | Verified (Simulator) |
