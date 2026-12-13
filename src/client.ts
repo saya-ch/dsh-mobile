@@ -6453,14 +6453,36 @@ export function installMobilePushBrowserClient(ctx: ClientContext, runtime: Mobi
     if (connection.state?.getSnapshot() === 'connected') refresh()
   }) ?? (() => undefined)
 
+  const notifyNavigation = (key: string): void => {
+    if (key !== 'session-unavailable' && key !== 'session-resolved') return
+    if (runtime.notify) runtime.notify(key)
+    else showMobilePushNavigationNotice(page, view, key)
+  }
+
   // A warm APNs tap asks the live page to open its reference without a reload.
+  // An accepted reference is kept until its attempt settles: losing the
+  // navigation services cancels the attempt only, and the next provision
+  // resumes it once. A newer accepted reference, or disposal, ends it.
   const appNavigation = view as unknown as { __dshMobileOpenNotification?: (reference: unknown) => boolean }
   let cancelAppAttempt: (() => void) | undefined
   let appContext: PushNavigationContext | undefined
+  let appReference: string | undefined
   let disposed = false
+  // The page's own load-time attempt (installed below) is closed for good by an
+  // accepted App tap, so an older reference can never open after a newer one.
+  let removeNavigation: () => void = () => undefined
+  let disposeNavigationLifecycle: () => void = () => undefined
+  const startAppAttempt = (reference: string): void => {
+    cancelAppAttempt?.()
+    cancelAppAttempt = startPushNavigation(appContext as unknown as Parameters<typeof startPushNavigation>[0], {
+      resolve: value => api.resolve(value), notify: notifyNavigation,
+      onSettled: () => { if (appReference === reference) appReference = undefined },
+    }, reference)
+  }
   const appNavigationFiber = ctx.inject === undefined ? undefined : ctx.inject(mobilePushNavigationServices, navigationContext => {
     if (disposed) return () => undefined
     appContext = navigationContext as unknown as PushNavigationContext
+    if (appReference !== undefined) startAppAttempt(appReference)
     return () => {
       if (appContext as unknown === navigationContext) {
         appContext = undefined
@@ -6469,18 +6491,21 @@ export function installMobilePushBrowserClient(ctx: ClientContext, runtime: Mobi
       }
     }
   })
-  const notifyNavigation = (key: string): void => {
-    if (key !== 'session-unavailable' && key !== 'session-resolved') return
-    if (runtime.notify) runtime.notify(key)
-    else showMobilePushNavigationNotice(page, view, key)
-  }
   const openAppNotification = (appNavigation.__dshMobileOpenNotification = reference => {
     const target = parsePushReference(reference)
     if (disposed || target === undefined || appContext === undefined) return false
-    const state = connection?.state?.getSnapshot()
-    if (state !== undefined && state !== 'connected') return false
-    cancelAppAttempt?.()
-    cancelAppAttempt = startPushNavigation(appContext as unknown as Parameters<typeof startPushNavigation>[0], { resolve: value => api.resolve(value), notify: notifyNavigation }, target)
+    if (ctx.get('connection')?.state?.getSnapshot() !== 'connected') return false
+    // The newer tap supersedes the page's own load-time reference.
+    removeNavigation()
+    disposeNavigationLifecycle()
+    const params = new URLSearchParams(view.location.search)
+    if (params.has('mobile-push')) {
+      params.delete('mobile-push')
+      const query = params.toString()
+      view.history.replaceState(null, '', `${view.location.pathname}${query ? `?${query}` : ''}${view.location.hash}`)
+    }
+    appReference = target
+    startAppAttempt(target)
     return true
   })
 
@@ -6492,8 +6517,6 @@ export function installMobilePushBrowserClient(ctx: ClientContext, runtime: Mobi
   // are active, disposes on provider loss or plugin teardown, and re-runs on
   // re-provision; each activation re-checks the one-time reference so a
   // consumed URL can never resolve or notify twice.
-  let removeNavigation: () => void = () => undefined
-  let disposeNavigationLifecycle: () => void = () => undefined
   const reference = new URLSearchParams(view.location.search).get('mobile-push')
   if (reference !== null && reference !== '' && ctx.inject !== undefined) {
     let navigationClosed = false
@@ -6528,6 +6551,7 @@ export function installMobilePushBrowserClient(ctx: ClientContext, runtime: Mobi
     unbindConnection()
     disposeNavigationLifecycle()
     if (appNavigation.__dshMobileOpenNotification === openAppNotification) delete appNavigation.__dshMobileOpenNotification
+    appReference = undefined
     cancelAppAttempt?.()
     void appNavigationFiber?.dispose()
     removeSettings()
