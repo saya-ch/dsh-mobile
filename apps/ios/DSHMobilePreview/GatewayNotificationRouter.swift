@@ -1,6 +1,37 @@
 import Foundation
 import UserNotifications
 
+nonisolated enum GatewayPushReference {
+    static func reference(in url: URL) -> String? {
+        guard url.fragment == nil,
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: true),
+              components.fragment == nil,
+              components.path == "/",
+              let items = components.percentEncodedQueryItems,
+              items.count == 1,
+              let item = items.first,
+              item.name == "mobile-push",
+              let value = item.value,
+              isValid(value) else { return nil }
+        return value
+    }
+
+    static func jsonLiteral(_ value: String) -> String {
+        guard let data = try? JSONEncoder().encode(value) else { return "\"\"" }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private static func isValid(_ value: String) -> Bool {
+        let bytes = value.utf8
+        return (1...256).contains(bytes.count) && bytes.allSatisfy {
+            switch $0 {
+            case 45, 48...57, 65...90, 95, 97...122: true // -, 0-9, A-Z, _, a-z
+            default: false
+            }
+        }
+    }
+}
+
 /// Project the system response to Sendable values before crossing to the main actor.
 nonisolated struct GatewayNotificationTap: Sendable {
     let actionIdentifier: String

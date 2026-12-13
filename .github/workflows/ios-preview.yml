@@ -35,8 +35,8 @@ env:
   # Pinned to what the preview was measured with: an iPhone Simulator on iOS 27.2.
   SIM_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-27-2
   SIM_DEVICE_TYPE: com.apple.CoreSimulator.SimDeviceType.iPhone-17
-  # The 123 hosted tests minus the 71 trust-dependent tests the pure lane excludes.
-  PURE_EXPECTED_PASSED: '52'
+  # The 131 hosted tests minus the 78 trust-dependent tests the pure lane excludes.
+  PURE_EXPECTED_PASSED: '53'
 
 jobs:
   unsigned-pure-lane:
@@ -82,7 +82,7 @@ jobs:
         env:
           SIM_UDID: ${{ steps.simulator.outputs.udid }}
         run: xcrun simctl bootstatus "$SIM_UDID" -b
-      - name: Run the unsigned pure lane (71 trust-dependent tests excluded)
+      - name: Run the unsigned pure lane (78 trust-dependent tests excluded)
         env:
           SIM_UDID: ${{ steps.simulator.outputs.udid }}
         run: |
@@ -143,6 +143,13 @@ jobs:
             -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testInvalidEnrollmentStatesDropPendingTap
             -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testWrongLegacyAndReenrolledTapsNeverForwardToCurrentGateway
             -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testActivationLoadsMatchingTapQueuedBehindStaleRecipient
+            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testWarmTapOpensInPlaceWithoutLoading
+            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testWarmTapFallsBackToOneLoadWhenThePageDeclines
+            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testTestNotificationAlwaysLoadsTheRoot
+            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testWarmTapDoesNotCallThePageWhileASheetIsPresented
+            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testNewerWarmTapSupersedesAnOlderReply
+            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testDeclinedWarmTapStillFallsBackAfterTheSceneBecomesInactive
+            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testDeclinedWarmTapDoesNotLoadARetiredView
             -skip-testing:DSHMobilePreviewTests/GatewayPushBridgeTests/testWarmActivationRetriesSilentRegistrationOnlyWithoutCachedToken
             -skip-testing:DSHMobilePreviewTests/GatewayPushBridgeTests/testBridgeRejectsSubframesForeignOriginsAndMalformedMessages
             -skip-testing:DSHMobilePreviewTests/GatewayPushBridgeTests/testProvisionalAndCommittedNavigationInvalidateOldReply

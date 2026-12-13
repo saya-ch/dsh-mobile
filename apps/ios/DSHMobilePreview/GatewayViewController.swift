@@ -89,6 +89,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     private var recovery: GatewayRecovery?
     private var loadedEnrollment: GatewayEnrollment?
     private var hasCommittedDocument = false
+    private var warmTapSequence: UInt = 0
 
     /// Synchronous retirement of document-scoped native work. Use a weak owner capture.
     /// A scene cover/uncover does not change the document or retire its work.
@@ -373,7 +374,30 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         }
         // When active, match against the whole queue; its first tap may be stale.
         guard active, let webView, let url = takePendingNotificationURL(for: enrollment) else { return }
-        webView.load(URLRequest(url: url))
+        warmTapSequence &+= 1
+        guard let reference = GatewayPushReference.reference(in: url),
+              canOpenNotificationInPlace(webView, enrollment: enrollment) else {
+            webView.load(URLRequest(url: url))
+            return
+        }
+        let sequence = warmTapSequence
+        webView.evaluateJavaScript(
+            "Boolean(window.__dshMobileOpenNotification && window.__dshMobileOpenNotification(\(GatewayPushReference.jsonLiteral(reference))))"
+        ) { result, error in
+            let accepted = error == nil && (result as? Bool) == true
+            Task { @MainActor [weak self, weak webView] in
+                guard let self, sequence == self.warmTapSequence else { return }
+                if accepted { return }
+                guard !self.retired, !self.cleaning, let webView, self.webView === webView,
+                      self.hasCurrentEnrollment(enrollment) else { return }
+                webView.load(URLRequest(url: url))
+            }
+        }
+    }
+
+    private func canOpenNotificationInPlace(_ webView: WKWebView, enrollment: GatewayEnrollment) -> Bool {
+        hasCommittedDocument && !webView.isLoading && recovery?.retry == nil
+            && presentedViewController == nil && webView.url.map(enrollment.origin.admits) == true
     }
 
     private func takePendingNotificationURL(for enrollment: GatewayEnrollment) -> URL? {

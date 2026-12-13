@@ -519,6 +519,180 @@ final class GatewayNotificationRouterTests: XCTestCase {
     }
 
     @MainActor
+    func testWarmTapOpensInPlaceWithoutLoading() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        let baseline = try await fixture.requests(.enrolled, "/").count
+        let router = GatewayNotificationRouter()
+        let (store, grantID) = try grantedEnrolledStore(fixture)
+        let controller = GatewayViewController(store: store, notificationRouter: router)
+        let mounted = try mountPreview(controller)
+        defer { mounted.restore() }
+        controller.uncoverAfterActivation()
+        let web = try XCTUnwrap(controller.webView)
+        try await waitForPreview { web.title == "Enrolled" && !web.isLoading }
+        try await installOpenStub(web)
+
+        router.receive(GatewayNotificationTap(actionIdentifier: UNNotificationDismissActionIdentifier,
+            requestIdentifier: "warm", navigate: "/?mobile-push=late", recipient: grantID.uuidString.lowercased()))
+        router.receive(GatewayNotificationTap(actionIdentifier: UNNotificationDefaultActionIdentifier,
+            requestIdentifier: "warm", navigate: "/?mobile-push=late", recipient: grantID.uuidString.lowercased()))
+        let opened = try await awaitJavaScript(web, "window.opened") { ($0 as? String) == "late," }
+        XCTAssertEqual(opened as? String, "late,", "Only the default action reaches the page, once")
+        XCTAssertEqual(web.url, fixture.url(.enrolled), "No document loads")
+        try await assertGETs(fixture, since: baseline, count: 1)
+
+        router.receive(requestIdentifier: "warm", userInfo: ["navigate": "/?mobile-push=late", "recipient": grantID.uuidString.lowercased()])
+        controller.coverForInactivity()
+        controller.uncoverAfterActivation()
+        try await Task.sleep(for: .milliseconds(200))
+        let afterDuplicate = try await web.evaluateJavaScript("window.opened") as? String
+        XCTAssertEqual(afterDuplicate, "late,", "A duplicate tap is not forwarded")
+        try await assertGETs(fixture, since: baseline, count: 1)
+    }
+
+    @MainActor
+    func testWarmTapFallsBackToOneLoadWhenThePageDeclines() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        let baseline = try await fixture.requests(.enrolled, "/").count
+        let router = GatewayNotificationRouter()
+        let (store, grantID) = try grantedEnrolledStore(fixture)
+        let controller = GatewayViewController(store: store, notificationRouter: router)
+        let mounted = try mountPreview(controller)
+        defer { mounted.restore() }
+        controller.uncoverAfterActivation()
+        let web = try XCTUnwrap(controller.webView)
+        try await waitForPreview { web.title == "Enrolled" && !web.isLoading }
+        try await installOpenStub(web, reply: "false")
+
+        router.receive(requestIdentifier: "declined", userInfo: [
+            "navigate": "/?mobile-push=declined", "recipient": grantID.uuidString.lowercased(),
+        ])
+        try await awaitLoad(web, fixture.url(.enrolled, "/?mobile-push=declined"))
+        try await assertGETs(fixture, since: baseline, count: 2)
+    }
+
+    @MainActor
+    func testTestNotificationAlwaysLoadsTheRoot() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        let baseline = try await fixture.requests(.enrolled, "/").count
+        let router = GatewayNotificationRouter()
+        let (store, grantID) = try grantedEnrolledStore(fixture)
+        let controller = GatewayViewController(store: store, notificationRouter: router)
+        let mounted = try mountPreview(controller)
+        defer { mounted.restore() }
+        controller.uncoverAfterActivation()
+        let web = try XCTUnwrap(controller.webView)
+        try await waitForPreview { web.title == "Enrolled" && !web.isLoading }
+        try await installOpenStub(web)
+
+        router.receive(requestIdentifier: "test", userInfo: ["navigate": "/", "recipient": grantID.uuidString.lowercased()])
+        try await awaitLoad(web, fixture.url(.enrolled, "/"))
+        try await assertGETs(fixture, since: baseline, count: 2)
+    }
+
+    @MainActor
+    func testWarmTapDoesNotCallThePageWhileASheetIsPresented() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        let baseline = try await fixture.requests(.enrolled, "/").count
+        let router = GatewayNotificationRouter()
+        let (store, grantID) = try grantedEnrolledStore(fixture)
+        let controller = GatewayViewController(store: store, notificationRouter: router)
+        let mounted = try mountPreview(controller)
+        defer { mounted.restore() }
+        controller.uncoverAfterActivation()
+        let web = try XCTUnwrap(controller.webView)
+        try await waitForPreview { web.title == "Enrolled" && !web.isLoading }
+        try await installOpenStub(web)
+        controller.present(UIViewController(nibName: nil, bundle: nil), animated: false)
+        try await waitForPreview { controller.presentedViewController != nil }
+        addTeardownBlock { @MainActor in controller.dismiss(animated: false) }
+
+        router.receive(requestIdentifier: "busy", userInfo: [
+            "navigate": "/?mobile-push=busy", "recipient": grantID.uuidString.lowercased(),
+        ])
+        try await awaitLoad(web, fixture.url(.enrolled, "/?mobile-push=busy"))
+        try await assertGETs(fixture, since: baseline, count: 2)
+    }
+
+    @MainActor
+    func testNewerWarmTapSupersedesAnOlderReply() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        let baseline = try await fixture.requests(.enrolled, "/").count
+        let router = GatewayNotificationRouter()
+        let (store, grantID) = try grantedEnrolledStore(fixture)
+        let controller = GatewayViewController(store: store, notificationRouter: router)
+        let mounted = try mountPreview(controller)
+        defer { mounted.restore() }
+        controller.uncoverAfterActivation()
+        let web = try XCTUnwrap(controller.webView)
+        try await waitForPreview { web.title == "Enrolled" && !web.isLoading }
+        try await installOpenStub(web, reply: "window.calls > 1")
+        let recipient = grantID.uuidString.lowercased()
+
+        router.receive(requestIdentifier: "older", userInfo: ["navigate": "/?mobile-push=older", "recipient": recipient])
+        router.receive(requestIdentifier: "newer", userInfo: ["navigate": "/?mobile-push=newer", "recipient": recipient])
+        let opened = try await awaitJavaScript(web, "window.opened") { $0 as? String == "older,newer," }
+        XCTAssertEqual(opened as? String, "older,newer,")
+        XCTAssertEqual(web.url, fixture.url(.enrolled))
+        try await assertGETs(fixture, since: baseline, count: 1)
+    }
+
+    @MainActor
+    func testDeclinedWarmTapStillFallsBackAfterTheSceneBecomesInactive() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        let baseline = try await fixture.requests(.enrolled, "/").count
+        let router = GatewayNotificationRouter()
+        let (store, grantID) = try grantedEnrolledStore(fixture)
+        let controller = GatewayViewController(store: store, notificationRouter: router)
+        let mounted = try mountPreview(controller)
+        defer { mounted.restore() }
+        controller.uncoverAfterActivation()
+        let web = try XCTUnwrap(controller.webView)
+        try await waitForPreview { web.title == "Enrolled" && !web.isLoading }
+        try await installOpenStub(web, reply: "false")
+
+        router.receive(requestIdentifier: "covered", userInfo: [
+            "navigate": "/?mobile-push=covered", "recipient": grantID.uuidString.lowercased(),
+        ])
+        controller.coverForInactivity()
+        try await awaitLoad(web, fixture.url(.enrolled, "/?mobile-push=covered"))
+        try await assertGETs(fixture, since: baseline, count: 2)
+    }
+
+    @MainActor
+    func testDeclinedWarmTapDoesNotLoadARetiredView() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        let baseline = try await fixture.requests(.enrolled, "/").count
+        let router = GatewayNotificationRouter()
+        let (store, grantID) = try grantedEnrolledStore(fixture)
+        let controller = GatewayViewController(store: store, notificationRouter: router)
+        let mounted = try mountPreview(controller)
+        defer { mounted.restore() }
+        controller.uncoverAfterActivation()
+        let web = try XCTUnwrap(controller.webView)
+        try await waitForPreview { web.title == "Enrolled" && !web.isLoading }
+        try await installOpenStub(web, reply: "false")
+
+        router.receive(requestIdentifier: "retired", userInfo: [
+            "navigate": "/?mobile-push=retired", "recipient": grantID.uuidString.lowercased(),
+        ])
+        controller.retireOwner()
+        try await waitForPreview { controller.webView == nil }
+        try await Task.sleep(for: .milliseconds(300))
+        try await assertGETs(fixture, since: baseline, count: 1)
+    }
+
+    func testPushReferenceAndLiteralAreStrict() {
+        func ref(_ query: String) -> String? { GatewayPushReference.reference(in: URL(string: "https://gateway.example\(query)")!) }
+        XCTAssertEqual(ref("/?mobile-push=aZ09_-"), "aZ09_-")
+        XCTAssertEqual(ref("/?mobile-push=\(String(repeating: "a", count: 256))"), String(repeating: "a", count: 256))
+        for query in ["/", "/?mobile-push=", "/?mobile-push=\(String(repeating: "a", count: 257))", "/?mobile-push=a.b", "/?mobile-push=a&mobile-push=b", "/?mobile-push=a#x", "/?other=a"] {
+            XCTAssertNil(ref(query), query)
+        }
+        XCTAssertEqual(GatewayPushReference.jsonLiteral("a-b_c"), "\"a-b_c\"")
+    }
+
+    @MainActor
     private func fixtureOrigin(_ fixture: LoopbackHTTPSFixture) throws -> GatewayOrigin {
         try XCTUnwrap(GatewayOrigin(rootInput: fixture.url(.enrolled).absoluteString))
     }
@@ -549,6 +723,24 @@ final class GatewayNotificationRouterTests: XCTestCase {
         }
         XCTAssertEqual(web.url, expected, file: file, line: line)
         XCTAssertFalse(web.isLoading, file: file, line: line)
+    }
+
+    @MainActor
+    private func awaitJavaScript(_ web: WKWebView, _ script: String, until satisfied: (Any?) -> Bool) async throws -> Any? {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while true {
+            let value = try await web.evaluateJavaScript(script)
+            if satisfied(value) || ContinuousClock.now >= deadline { return value }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    /// The loopback page has no App call. Stand in for it, record what the shell hands over,
+    /// and answer with the given JavaScript expression.
+    @MainActor
+    private func installOpenStub(_ web: WKWebView, reply: String = "true") async throws {
+        _ = try await web.evaluateJavaScript(
+            "window.opened = ''; window.calls = 0; window.__dshMobileOpenNotification = r => { window.opened += r + ','; window.calls += 1; return \(reply) }; null")
     }
 }
 
