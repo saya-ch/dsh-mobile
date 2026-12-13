@@ -48,12 +48,13 @@ final class GatewayNotificationRouter: NSObject, UNUserNotificationCenterDelegat
     }
 
     private static let recentLimit = 64
+    private static let pendingRecipientLimit = 8
     private var recent: [Delivery] = []
-    private var pending: PendingNotification?
+    private var pending: [PendingNotification] = []
     private var observation: Observation?
 
-    var hasPendingNavigate: Bool { pending != nil }
-    var pendingRecipient: UUID? { pending?.recipient }
+    var hasPendingNavigate: Bool { !pending.isEmpty }
+    var pendingRecipient: UUID? { pending.first?.recipient }
 
     func receive(_ tap: GatewayNotificationTap) {
         guard tap.actionIdentifier == UNNotificationDefaultActionIdentifier,
@@ -75,7 +76,15 @@ final class GatewayNotificationRouter: NSObject, UNUserNotificationCenterDelegat
         guard !recent.contains(delivery) else { return }
         if recent.count == Self.recentLimit { recent.removeFirst() }
         recent.append(delivery)
-        pending = PendingNotification(navigate: navigate, recipient: recipientID)
+        let notification = PendingNotification(navigate: navigate, recipient: recipientID)
+        // Keep the first pending recipient stable for the current owner. A newer tap
+        // may replace that recipient's path, but not a different recipient's slot.
+        if let index = pending.firstIndex(where: { $0.recipient == recipientID }) {
+            pending[index] = notification
+        } else {
+            guard pending.count < Self.pendingRecipientLimit else { return }
+            pending.append(notification)
+        }
         observation?.onPending()
     }
 
@@ -93,17 +102,16 @@ final class GatewayNotificationRouter: NSObject, UNUserNotificationCenterDelegat
     }
 
     func takePendingNotification() -> PendingNotification? {
-        defer { pending = nil }
-        return pending
+        pending.isEmpty ? nil : pending.removeFirst()
     }
 
     func takePendingNavigate(matching recipient: UUID) -> String? {
-        guard let current = pending else { return nil }
-        pending = nil
-        return current.recipient == recipient ? current.navigate : nil
+        // There is one current enrollment. Once it supplies its grant, drop stale taps.
+        defer { discardPendingNavigate() }
+        return pending.first(where: { $0.recipient == recipient })?.navigate
     }
 
-    func discardPendingNavigate() { pending = nil }
+    func discardPendingNavigate() { pending.removeAll() }
 
     func observePendingNavigate(_ onPending: @escaping @MainActor () -> Void) -> () -> Void {
         observePendingNavigate(owner: nil, onPending)

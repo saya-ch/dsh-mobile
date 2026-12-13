@@ -94,6 +94,27 @@ final class GatewayPushBridgeTests: XCTestCase {
         XCTAssertEqual(system.registrations, 0, "Denied and cached-token replies both avoid registration")
     }
 
+    func testRevokedOSAuthorizationWhileWaitingForTokenReturnsDenied() async throws {
+        let system = SystemPush()
+        system.status = .authorized
+        let registration = system.registration()
+        let (store, rawEnrollment) = try makeStore()
+        let enrollment = try store.grantPush(for: rawEnrollment)
+        let grantID = try XCTUnwrap(enrollment.pushGrantID)
+        let bridge = try makeBridge(registration, store: store, enrollment: enrollment, consent: PushConsentDouble())
+        defer { bridge.invalidate() }
+
+        let reply = Reply()
+        bridge.handle(.requestPermissionAndToken, reply: reply.record)
+        try await waitForPreview { system.registrations == 1 }
+        XCTAssertEqual(reply.count, 0)
+
+        system.status = .denied
+        registration.didRegister(token)
+        try await waitForPreview { reply.count == 1 }
+        assertReply(try reply.value(), permission: "denied", installationId: grantID)
+    }
+
     func testSingleWaitingReplyTimeoutFailureAndInvalidation() async throws {
         let system = SystemPush()
         system.status = .authorized
@@ -124,6 +145,7 @@ final class GatewayPushBridgeTests: XCTestCase {
         bridge.handle(.requestPermissionAndToken, reply: failed.record)
         try await waitForPreview { clock.durations.count == 3 }
         registration.didFailToRegister()
+        try await waitForPreview { failed.count == 1 }
         assertReply(try failed.value(), permission: "granted", installationId: grantID, unavailable: true)
         clock.expire(2)
         try await waitForPreview { clock.finished[2] == true }
@@ -199,9 +221,11 @@ final class GatewayPushBridgeTests: XCTestCase {
         try await waitForPreview { sharedSystem.registrations == 1 }
         newBridge.handle(.requestPermissionAndToken, reply: newReply.record)
         try await waitForPreview { sharedSystem.registrations == 2 }
+        try await waitForPreview { oldReply.count == 1 }
         assertReply(try oldReply.value(), permission: "granted", installationId: oldGrantID, unavailable: true)
         oldBridge.invalidate()
         sharedRegistration.didRegister(token)
+        try await waitForPreview { newReply.count == 1 }
         assertReply(try newReply.value(), permission: "granted", token: tokenHex, installationId: newGrantID)
         XCTAssertEqual([oldReply.count, newReply.count], [1, 1])
 
@@ -222,6 +246,26 @@ final class GatewayPushBridgeTests: XCTestCase {
         expiringClock.expire(0)
         try await waitForPreview { expiringReply.count == 1 }
         assertReply(try expiringReply.value(), permission: "default")
+    }
+
+    func testEnrollmentStoreExcludesWrittenGrantFromBackup() throws {
+        let state = try PreviewStateFixture(self)
+        let store = GatewayEnrollmentStore(fileURL: state.file, removeStore: { _ in })
+        let origin = try XCTUnwrap(GatewayOrigin(rootInput: "https://gateway.test/"))
+        let granted = try store.grantPush(for: store.enroll(origin))
+        XCTAssertNotNil(granted.pushGrantID)
+        // The fixture directory is not marked, so this checks the file's own exclusion.
+        XCTAssertEqual(try state.file.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+    }
+
+    func testEnrollmentStoreExcludesCreatedGatewayPreviewDirectoryFromBackup() throws {
+        let state = try PreviewStateFixture(self)
+        let directory = state.file.deletingLastPathComponent().appending(path: "GatewayPreview", directoryHint: .isDirectory)
+        let file = directory.appending(path: "enrollment.json")
+        let store = GatewayEnrollmentStore(fileURL: file, removeStore: { _ in })
+        let origin = try XCTUnwrap(GatewayOrigin(rootInput: "https://gateway.test/"))
+        try store.enroll(origin)
+        XCTAssertEqual(try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
     }
 
     func testEnrollmentStorePushGrantLifecycleValidationAndLegacyDecode() async throws {
@@ -408,6 +452,7 @@ final class GatewayPushBridgeTests: XCTestCase {
         XCTAssertEqual(waitingSystem.registrations, 1, "retryRegistration must not re-register while permissionRequest is waiting")
         XCTAssertEqual(activeRequest.count, 0)
         waitingRegistration.didRegister(token)
+        try await waitForPreview { activeRequest.count == 1 }
         assertReply(try activeRequest.value(), permission: "granted", token: tokenHex, installationId: grantID)
     }
 
@@ -1101,6 +1146,7 @@ private final class SystemPush {
         }, requestAuthorization: { [self] options in
             authorizationOptions.append(options)
             if holdAuthorization { return await withCheckedContinuation { heldAuthorization = $0 } }
+            if grantAuthorization { status = .authorized }
             return grantAuthorization
         }, register: { [self] in registrations += 1 })
     }

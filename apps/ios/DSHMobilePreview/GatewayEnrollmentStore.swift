@@ -47,6 +47,11 @@ final class GatewayEnrollmentStore {
         self.fileURL = fileURL
         self.writeState = writeState
         self.removeStore = removeStore
+        // Apply to existing records too, including grants created before this flag was set.
+        if FileManager.default.fileExists(atPath: fileURL.path()) {
+            Self.excludeEnrollmentDirectoryFromBackup(fileURL.deletingLastPathComponent())
+            Self.excludeFromBackup(fileURL)
+        }
     }
 
     func state() throws -> State {
@@ -162,11 +167,27 @@ final class GatewayEnrollmentStore {
 
     private func save(_ record: Record) throws {
         try writeState(JSONEncoder().encode(record), fileURL)
+        // Reapply after each atomic replacement; the metadata belongs to the written file.
+        Self.excludeFromBackup(fileURL)
     }
 
     private static func atomicWrite(_ data: Data, to file: URL) throws {
-        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let directory = file.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        excludeEnrollmentDirectoryFromBackup(directory)
         try data.write(to: file, options: .atomic)
+    }
+
+    private static func excludeEnrollmentDirectoryFromBackup(_ directory: URL) {
+        // Never mark a caller-supplied shared parent such as Application Support itself.
+        if directory.lastPathComponent == "GatewayPreview" { excludeFromBackup(directory) }
+    }
+
+    private static func excludeFromBackup(_ url: URL) {
+        var target = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? target.setResourceValues(values)
     }
 
     private static func removeWebsiteDataStore(_ id: UUID) async throws {

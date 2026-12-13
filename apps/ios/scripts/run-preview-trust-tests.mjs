@@ -819,7 +819,7 @@ async function main(argv = process.argv.slice(2), env = process.env) {
     const visit = nodes => (nodes ?? []).flatMap(node => [node, ...visit(node.children)]);
     const results = visit(json.testNodes).filter(node => node.nodeType === 'Test Case');
     // Keep the full count in step with the pure-lane exclusions.
-  const EXPECTED_TOTAL = 118;
+  const EXPECTED_TOTAL = 123;
     const requiredCases = [
       'testOnlyEnrolledMainNavigationDispatches', 'testTLSUsesPlatformTrust', 'testForeignRedirectResponseOnlyNegativeControl',
       // Later regressions named by the wave: History API, file panel, retirement.
@@ -852,9 +852,14 @@ async function main(argv = process.argv.slice(2), env = process.env) {
       'testAttachmentPickerOpensOriginalDocuments',
       'testColdTapIsTheFirstLoad', 'testLateWarmTapLoadsOnce',
       'testInactiveTapLoadsOnlyWhenActive', 'testInvalidEnrollmentStatesDropPendingTap',
+      'testWrongRecipientDoesNotReplaceQueuedMatchingTap',
       'testWrongLegacyAndReenrolledTapsNeverForwardToCurrentGateway',
+      'testActivationLoadsMatchingTapQueuedBehindStaleRecipient',
       'testStatusAndStartupNeverRequestAuthorization', 'testRequestPermissionDenialAndCachedSuccess',
       'testSingleWaitingReplyTimeoutFailureAndInvalidation', 'testProfileEnvironmentUsesEntitlementThenBuildFallback',
+      'testRevokedOSAuthorizationWhileWaitingForTokenReturnsDenied',
+      'testEnrollmentStoreExcludesWrittenGrantFromBackup',
+      'testEnrollmentStoreExcludesCreatedGatewayPreviewDirectoryFromBackup',
       'testWarmActivationRetriesSilentRegistrationOnlyWithoutCachedToken',
       'testBridgeRejectsSubframesForeignOriginsAndMalformedMessages',
       'testProvisionalAndCommittedNavigationInvalidateOldReply', 'testRetirementRemovesHandlerAndReleasesView',

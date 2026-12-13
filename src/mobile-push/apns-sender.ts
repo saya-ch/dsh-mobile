@@ -59,10 +59,9 @@ type Session = {
   readonly closed: Promise<void>
 }
 
-function collapseId(source: string): string {
-  const sanitized = source.replace(/[^A-Za-z0-9._:-]/gu, '_') || 'push'
-  if (sanitized.length <= 64) return sanitized
-  return `${sanitized.slice(0, 47)}-${createHash('sha256').update(source).digest('hex').slice(0, 16)}`
+function collapseId(sourceId: string): string {
+  // The full hex digest fits APNs's 64-byte limit without exposing source ID text.
+  return createHash('sha256').update(sourceId, 'utf8').digest('hex')
 }
 
 function encodeJson(value: object): string { return Buffer.from(JSON.stringify(value)).toString('base64url') }

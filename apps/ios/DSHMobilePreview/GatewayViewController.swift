@@ -366,13 +366,13 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     private func routePendingNotification() {
         // Before the initial view loads, let restoreEnrollment choose the first document.
         guard isViewLoaded, notificationRouter.observesPendingNavigate(for: self), notificationRouter.hasPendingNavigate else { return }
-        guard !retired, !cleaning, let enrollment = loadedEnrollment, let webView,
-              let grantID = store.pushGrantID(for: enrollment),
-              notificationRouter.pendingRecipient == grantID else {
+        guard !retired, !cleaning, let enrollment = loadedEnrollment,
+              store.pushGrantID(for: enrollment) != nil else {
             notificationRouter.discardPendingNavigate()
             return
         }
-        guard active, let url = takePendingNotificationURL(for: enrollment) else { return }
+        // When active, match against the whole queue; its first tap may be stale.
+        guard active, let webView, let url = takePendingNotificationURL(for: enrollment) else { return }
         webView.load(URLRequest(url: url))
     }
 

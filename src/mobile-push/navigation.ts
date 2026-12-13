@@ -15,6 +15,8 @@ export interface PushNavigationOptions {
   readonly notify: (key: string) => void
   /** Query parameter owned by this consumer. */
   readonly parameter?: string
+  /** Maximum wait for pending Workspace or Session baselines (default: 15 seconds). */
+  readonly pendingTimeoutMs?: number
   /** Browser adapters are injectable for tests/embedded hosts; defaults to public Window APIs. */
   readonly browser?: {
     readonly location: Pick<Location, 'search' | 'pathname' | 'hash'>
@@ -36,6 +38,7 @@ export function installPushNavigation(ctx: Context, options: PushNavigationOptio
   let consumed = false
   let resolving = false
   let opened = false
+  let pendingTimeout: ReturnType<typeof setTimeout> | undefined
 
   const clearReference = (): void => {
     if (!params.has(refParameter)) return
@@ -44,11 +47,20 @@ export function installPushNavigation(ctx: Context, options: PushNavigationOptio
     const url = `${browser.location.pathname}${query ? `?${query}` : ''}${browser.location.hash}`
     browser.history.replaceState(null, '', url)
   }
-  const neutral = (key = 'session-unavailable'): void => {
-    if (disposed || consumed) return
+  const clearPendingTimeout = (): void => {
+    if (pendingTimeout === undefined) return
+    clearTimeout(pendingTimeout)
+    pendingTimeout = undefined
+  }
+  const consume = (): boolean => {
+    if (disposed || consumed) return false
     consumed = true
+    clearPendingTimeout()
     clearReference()
-    options.notify(key)
+    return true
+  }
+  const neutral = (): void => {
+    if (consume()) options.notify('session-unavailable')
   }
 
   const check = (): void => {
@@ -60,13 +72,17 @@ export function installPushNavigation(ctx: Context, options: PushNavigationOptio
       neutral()
       return
     }
-    if (sessions.phase !== 'ready' || workspaces.phase !== 'ready') return
-    if (!reference) { neutral(); return }
+    if (sessions.phase !== 'ready' || workspaces.phase !== 'ready') {
+      pendingTimeout ??= setTimeout(() => {
+        if (!disposed && !consumed && !resolving) neutral()
+      }, options.pendingTimeoutMs ?? 15_000)
+      return
+    }
     resolving = true
-    consumed = true
-    clearReference()
+    clearPendingTimeout()
+    // A replacement listener can retry the same reference if this one is disposed mid-request.
     void options.resolve(reference).then(target => {
-      if (disposed) return
+      if (!consume()) return
       if (!target || (target.interaction !== 'current' && target.interaction !== 'resolved') ||
           !sessionsAvailable(context, target.sessionId)) {
         options.notify('session-unavailable')
@@ -77,7 +93,9 @@ export function installPushNavigation(ctx: Context, options: PushNavigationOptio
       context.uiWorkspace.openSession(target.sessionId)
       if (target.interaction === 'resolved') options.notify('session-resolved')
     }).catch(() => {
-      if (!disposed) options.notify('session-unavailable')
+      if (disposed) return
+      consume()
+      options.notify('session-unavailable')
     })
   }
 
@@ -87,6 +105,7 @@ export function installPushNavigation(ctx: Context, options: PushNavigationOptio
   return () => {
     if (disposed) return
     disposed = true
+    clearPendingTimeout()
     unsubscribeSessions()
     unsubscribeWorkspaces()
   }

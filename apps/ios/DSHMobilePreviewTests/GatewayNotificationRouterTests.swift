@@ -85,6 +85,21 @@ final class GatewayNotificationRouterTests: XCTestCase {
     }
 
     @MainActor
+    func testWrongRecipientDoesNotReplaceQueuedMatchingTap() {
+        let router = GatewayNotificationRouter()
+        for validArrivesFirst in [true, false] {
+            let matching = ("valid-\(validArrivesFirst)", "/?mobile-push=valid", grantA)
+            let wrong = ("wrong-\(validArrivesFirst)", "/?mobile-push=wrong", grantB)
+            for (id, path, recipient) in validArrivesFirst ? [matching, wrong] : [wrong, matching] {
+                router.receive(requestIdentifier: id, userInfo: ["navigate": path, "recipient": recipient.uuidString])
+            }
+            XCTAssertEqual(router.pendingRecipient, validArrivesFirst ? grantA : grantB)
+            XCTAssertEqual(router.takePendingNavigate(matching: grantA), "/?mobile-push=valid")
+            XCTAssertFalse(router.hasPendingNavigate, "The active grant decision discards nonmatching taps")
+        }
+    }
+
+    @MainActor
     func testDiscardClearsPendingAndDoesNotRearmDuplicate() {
         let router = GatewayNotificationRouter()
         let recA = grantA.uuidString.lowercased()
@@ -245,6 +260,7 @@ final class GatewayNotificationRouterTests: XCTestCase {
         try await waitForPreview { web.title == "Enrolled" && !web.isLoading }
         controller.coverForInactivity()
         router.receive(requestIdentifier: "covered", userInfo: ["navigate": "/?mobile-push=covered", "recipient": grantID.uuidString.lowercased()])
+        router.receive(requestIdentifier: "wrong-while-covered", userInfo: ["navigate": "/?mobile-push=wrong", "recipient": grantB.uuidString])
         let location = try await web.evaluateJavaScript("location.href") as? String
         XCTAssertEqual(location, fixture.url(.enrolled).absoluteString)
         XCTAssertFalse(web.isLoading)
@@ -252,6 +268,39 @@ final class GatewayNotificationRouterTests: XCTestCase {
 
         controller.uncoverAfterActivation()
         try await awaitLoad(web, fixture.url(.enrolled, "/?mobile-push=covered"))
+        try await assertGETs(fixture, since: baseline, count: 2)
+    }
+
+    @MainActor
+    func testActivationLoadsMatchingTapQueuedBehindStaleRecipient() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        let baseline = try await fixture.requests(.enrolled, "/").count
+        let router = GatewayNotificationRouter()
+        let (store, grantID) = try grantedEnrolledStore(fixture)
+        let controller = GatewayViewController(store: store, notificationRouter: router)
+        let mounted = try mountPreview(controller)
+        defer { mounted.restore() }
+        controller.uncoverAfterActivation()
+        let web = try XCTUnwrap(controller.webView)
+        try await awaitLoad(web, fixture.url(.enrolled))
+
+        controller.coverForInactivity()
+        // Keep the existing owner but defer delivery callbacks so activation must
+        // drain both queued taps together, with the stale recipient first.
+        let detach = router.observePendingNavigate(owner: controller) {}
+        defer { detach() }
+        router.receive(requestIdentifier: "stale-first", userInfo: [
+            "navigate": "/?mobile-push=stale-first", "recipient": grantB.uuidString,
+        ])
+        router.receive(requestIdentifier: "matching-second", userInfo: [
+            "navigate": "/?mobile-push=matching-second", "recipient": grantID.uuidString,
+        ])
+        XCTAssertEqual(router.pendingRecipient, grantB)
+        try await assertGETs(fixture, since: baseline, count: 1)
+
+        controller.uncoverAfterActivation()
+        try await awaitLoad(web, fixture.url(.enrolled, "/?mobile-push=matching-second"))
+        XCTAssertFalse(router.hasPendingNavigate)
         try await assertGETs(fixture, since: baseline, count: 2)
     }
 
@@ -413,13 +462,14 @@ final class GatewayNotificationRouterTests: XCTestCase {
             let draftAfterWarm = try await webB.evaluateJavaScript("window.fixtureDraft") as? String
             XCTAssertEqual(draftAfterWarm, "keep-me")
 
-            // Inactive wrong-recipient tap is discarded immediately even while covered.
+            // Inactive wrong-recipient taps are held for the active grant decision, not forwarded.
             controllerB.coverForInactivity()
             router.receive(requestIdentifier: "inactive-wrong", userInfo: [
                 "navigate": "/?mobile-push=inactive-from-a", "recipient": grantA.uuidString.lowercased(),
             ])
-            XCTAssertFalse(router.hasPendingNavigate, "Mismatched tap must be discarded immediately while inactive")
+            XCTAssertTrue(router.hasPendingNavigate, "A covered controller defers recipient matching until activation")
             controllerB.uncoverAfterActivation()
+            XCTAssertFalse(router.hasPendingNavigate, "Activation discards a queued tap for the wrong recipient")
             XCTAssertEqual(webB.url, fixture.url(.unavailable))
             let draftAfterInactive = try await webB.evaluateJavaScript("window.fixtureDraft") as? String
             XCTAssertEqual(draftAfterInactive, "keep-me")

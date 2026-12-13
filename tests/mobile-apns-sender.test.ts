@@ -85,12 +85,7 @@ describe('APNs HTTP/2 sender over an owned loopback transport', () => {
       'apns-topic': 'io.example.app', 'apns-push-type': 'alert', 'apns-priority': '10', 'apns-expiration': '1800000060',
     })
     expect(requests[1]!.headers[':authority']).toBe('api.push.apple.com')
-    const collapse = String(requests[0]!.headers['apns-collapse-id'])
-    expect(collapse).toMatch(/^[A-Za-z0-9._:-]{1,64}$/u)
-    expect(requests[1]!.headers['apns-collapse-id']).toBe(collapse)
-    await sender.send({ ...input, sourceId: `${input.sourceId}y` })
-    expect(requests[3]!.headers['apns-collapse-id']).not.toBe(collapse)
-    expect(requests.slice(0, 3).map(request => JSON.parse(request.body))).toEqual([
+    expect(requests.map(request => JSON.parse(request.body))).toEqual([
       { aps: { alert: { title: 'Response ready', body: 'A response is ready to view.' }, sound: 'default', 'thread-id': 'response' }, navigate: '/?mobile-push=opaque-123' },
       { aps: { alert: { title: 'Custom title', body: 'Custom body' }, sound: 'default', 'thread-id': 'response' }, navigate: '/?mobile-push=opaque-123' },
       { aps: { alert: { title: 'Test notification', body: 'Your notification settings are working.' }, sound: 'default', 'thread-id': 'test' }, navigate: '/' },
@@ -99,7 +94,34 @@ describe('APNs HTTP/2 sender over an owned loopback transport', () => {
       { ...input, navigate: 'https://example.invalid/' }, { ...input, deviceToken: '../device' },
       { ...input, category: 'test' as const }, { ...input, custom: { title: 'x', body: 'x'.repeat(201) } },
     ]) await expect(sender.send(invalid)).resolves.toEqual({ kind: 'permanent', reason: 'apns_delivery_rejected' })
-    expect(requests).toHaveLength(4)
+    expect(requests).toHaveLength(3)
+  })
+
+  it('derives stable collapse IDs from the full, unsanitized source ID', async () => {
+    const { sender, requests } = await fixture()
+    const sharedPrefix = `source:${'x'.repeat(43)}`
+    const sourceIds = [`${sharedPrefix}😺`, `${sharedPrefix}😺`, `${sharedPrefix}😸`, input.sourceId, `${input.sourceId}y`]
+    for (const [index, sourceId] of sourceIds.entries()) {
+      expect(await sender.send({ ...input, sourceId, environment: index === 1 ? 'production' : 'sandbox' })).toEqual({ kind: 'accepted' })
+    }
+    const collapseIds = requests.map(({ headers }) => headers['apns-collapse-id'])
+    expect(collapseIds[0]).toBe(collapseIds[1])
+    expect(new Set(collapseIds).size).toBe(4)
+    for (const collapseId of collapseIds) {
+      expect(collapseId).toMatch(/^[A-Za-z0-9._:-]+$/u)
+      expect(Buffer.byteLength(String(collapseId), 'utf8')).toBeLessThanOrEqual(64)
+    }
+  })
+
+  it.each([
+    { kind: 'session', sourceId: 'request:session-private:question:source-key', rawIdentifier: 'session-private' },
+    { kind: 'agent', sourceId: `response:agent-private:${'x'.repeat(80)}`, rawIdentifier: 'agent-private' },
+  ])('omits the raw source key and $kind ID from the collapse ID', async ({ sourceId, rawIdentifier }) => {
+    const { sender, requests } = await fixture()
+    expect(await sender.send({ ...input, sourceId })).toEqual({ kind: 'accepted' })
+    const collapseId = requests[0]!.headers['apns-collapse-id']
+    expect(collapseId).not.toContain(rawIdentifier)
+    expect(collapseId).not.toContain(sourceId)
   })
 
   it('emits normalized lowercase UUID recipient outside aps.alert for normal, custom, and root-only test payloads', async () => {

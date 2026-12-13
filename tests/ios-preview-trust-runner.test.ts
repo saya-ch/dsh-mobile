@@ -505,7 +505,7 @@ describe('parseArgs(), CLI entrypoint guard, and wiring invariants', () => {
     expect(source).toContain('timeoutMs + SIGKILL_GRACE_MS')
     expect(source).toContain('LEGACY_TAP_TIMEOUT_MS')
     expect(source).toContain('TLS_PROBE_TIMEOUT_MS')
-    expect(source).toContain('const EXPECTED_TOTAL = 118;')
+    expect(source).toContain('const EXPECTED_TOTAL = 123;')
   })
 
   it('wires DSH_PREVIEW_HOSTED_CI into fixture.xctestrun only when CI=true', () => {

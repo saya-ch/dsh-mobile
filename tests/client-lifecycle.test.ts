@@ -582,13 +582,14 @@ describe('cold push tap navigation across real scoped public providers', () => {
       expect(mounted.test.api.resolve).toHaveBeenCalledExactlyOnceWith('opaque-ref')
       expect(mounted.subscribeCalls).toEqual({ sessions: 1, workspaces: 1 })
     })
-    expect(mounted.location.search).toBe('')
+    expect(mounted.location.search).toBe('?mobile-push=opaque-ref')
     // The exported outer disposer is synchronous: list listeners must be gone
     // immediately even though the underlying child Fiber disposal is async.
     mounted.disposePushClient()
     expect(mounted.unsubscribeCalls).toEqual({ sessions: 1, workspaces: 1 })
     releaseResolve({ sessionId: 's1', interaction: 'resolved' })
     await Promise.resolve(); await Promise.resolve(); await Promise.resolve()
+    expect(mounted.location.search).toBe('?mobile-push=opaque-ref')
     expect(mounted.opened).toEqual([])
     expect(mounted.notices).toEqual([])
   })

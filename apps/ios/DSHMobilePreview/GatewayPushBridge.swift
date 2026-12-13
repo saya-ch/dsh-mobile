@@ -351,9 +351,8 @@ final class GatewayPushBridge: NSObject, WKScriptMessageHandlerWithReply {
                 return
             }
             if osPermission == .default {
-                let granted = (try? await registration.requestAuthorization([.alert, .sound, .badge])) == true
+                osPermission = await requestOSPermission()
                 guard isLive(id, in: document) else { return }
-                osPermission = granted ? .granted : .denied
                 if osPermission != .granted {
                     if confirmingRequest == id { confirmingRequest = nil }
                     finishRead(for: id, osPermission: osPermission, grantID: grantAccess.currentGrantID())
@@ -374,10 +373,9 @@ final class GatewayPushBridge: NSObject, WKScriptMessageHandlerWithReply {
                 return
             }
             confirmingRequest = id
-            let granted = (try? await registration.requestAuthorization([.alert, .sound, .badge])) == true
+            osPermission = await requestOSPermission()
             if confirmingRequest == id { confirmingRequest = nil }
             guard isLive(id, in: document) else { return }
-            osPermission = granted ? .granted : .denied
             if osPermission != .granted {
                 finishRead(for: id, osPermission: osPermission, grantID: grantAccess.currentGrantID())
                 return
@@ -388,6 +386,11 @@ final class GatewayPushBridge: NSObject, WKScriptMessageHandlerWithReply {
             return
         }
         resolveGrantedToken(for: id, grantID: activeGrantID)
+    }
+
+    private func requestOSPermission() async -> Permission {
+        guard (try? await registration.requestAuthorization([.alert, .sound, .badge])) == true else { return .denied }
+        return await registration.authorizationStatus() == .authorized ? .granted : .denied
     }
 
     private func isLive(_ id: UUID, in document: UUID) -> Bool {
@@ -425,28 +428,30 @@ final class GatewayPushBridge: NSObject, WKScriptMessageHandlerWithReply {
             finish(id, token: token, installationId: grantID)
             return
         }
-        liveReplies[id]?.deadline = Task { [weak self, sleep] in
+        let complete: (String?) -> Void = { [weak self, weak registration] token in
+            Task {
+                guard let registration, self?.liveReplies[id] != nil else { return }
+                // OS permission may have changed during APNs registration or its timeout.
+                let status = await registration.authorizationStatus()
+                guard let self, self.liveReplies[id] != nil else { return }
+                guard self.grantAccess.currentGrantID() == grantID else {
+                    self.finishRead(for: id, osPermission: .default, grantID: nil)
+                    return
+                }
+                guard status == .authorized else {
+                    self.finishRead(for: id, osPermission: .denied, grantID: grantID)
+                    return
+                }
+                self.finish(id, token: token, installationId: grantID, unavailable: token == nil)
+            }
+        }
+        liveReplies[id]?.deadline = Task { [sleep] in
             guard !Task.isCancelled else { return }
             do { try await sleep(Self.registrationDeadline) } catch { return }
-            guard !Task.isCancelled, let self else { return }
-            if self.grantAccess.currentGrantID() == grantID {
-                self.finish(id, installationId: grantID, unavailable: true)
-            } else {
-                self.liveReplies[id]?.permission = .default
-                self.liveReplies[id]?.installationId = nil
-                self.finish(id)
-            }
+            guard !Task.isCancelled else { return }
+            complete(nil)
         }
-        registration.waitForToken(id) { [weak self] token in
-            guard let self else { return }
-            if self.grantAccess.currentGrantID() == grantID {
-                self.finish(id, token: token, installationId: grantID, unavailable: token == nil)
-            } else {
-                self.liveReplies[id]?.permission = .default
-                self.liveReplies[id]?.installationId = nil
-                self.finish(id)
-            }
-        }
+        registration.waitForToken(id, complete: complete)
     }
 
     private func finish(_ id: UUID, token: String? = nil, installationId: UUID? = nil, unavailable: Bool = false) {
