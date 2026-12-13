@@ -23,6 +23,10 @@ export interface PushNavigationOptions {
   readonly onConsumed?: () => void
   /** Invoked once per attempt when it settles; never after a cancel or a disposal without an outcome. */
   readonly onSettled?: (outcome: 'opened' | 'unavailable') => void
+  /** Connection fence, read before the first resolve and again at settlement; absent means no fence. */
+  readonly isConnected?: () => boolean
+  /** Invoked once when a fence answers false: the attempt has stopped and left the reference to its owner. */
+  readonly onDeferred?: () => void
   /** Browser adapters are injectable for tests/embedded hosts; defaults to public Window APIs. */
   readonly browser?: {
     readonly location: Pick<Location, 'search' | 'pathname' | 'hash'>
@@ -46,6 +50,9 @@ export function startPushNavigation(ctx: Context, options: PushNavigationOptions
   let opened = false
   let settled = false
   let pendingTimeout: ReturnType<typeof setTimeout> | undefined
+  // A store may call its listener as it is subscribed, before these are assigned.
+  let unsubscribeSessions = (): void => {}
+  let unsubscribeWorkspaces = (): void => {}
 
   const clearPendingTimeout = (): void => {
     if (pendingTimeout === undefined) return
@@ -64,7 +71,22 @@ export function startPushNavigation(ctx: Context, options: PushNavigationOptions
     settled = true
     options.onSettled?.(outcome)
   }
+  /**
+   * Connection fence. An attempt acts only while connected: when a check answers
+   * false the attempt stops as a cancel would, hands the reference back through
+   * `onDeferred` once, and never opens, notifies or settles.
+   */
+  const connected = (): boolean => {
+    if (options.isConnected?.() !== false) return true
+    disposed = true
+    clearPendingTimeout()
+    unsubscribeSessions()
+    unsubscribeWorkspaces()
+    options.onDeferred?.()
+    return false
+  }
   const unavailable = (): void => {
+    if (!connected()) return
     options.notify('session-unavailable')
     settle('unavailable')
   }
@@ -87,6 +109,7 @@ export function startPushNavigation(ctx: Context, options: PushNavigationOptions
       }, options.pendingTimeoutMs ?? 15_000)
       return
     }
+    if (!connected()) return
     resolving = true
     clearPendingTimeout()
     // A replacement listener can retry the same reference if this one is disposed mid-request.
@@ -98,6 +121,7 @@ export function startPushNavigation(ctx: Context, options: PushNavigationOptions
         return
       }
       if (opened) return
+      if (!connected()) return
       opened = true
       context.uiWorkspace.openSession(target.sessionId)
       settle('opened')
@@ -109,8 +133,8 @@ export function startPushNavigation(ctx: Context, options: PushNavigationOptions
     })
   }
 
-  const unsubscribeSessions = context.sessions.list.subscribe(check)
-  const unsubscribeWorkspaces = context.workspaces.list.subscribe(check)
+  unsubscribeSessions = context.sessions.list.subscribe(check)
+  unsubscribeWorkspaces = context.workspaces.list.subscribe(check)
   check()
   return () => {
     if (disposed) return

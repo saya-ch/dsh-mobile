@@ -6448,10 +6448,6 @@ export function installMobilePushBrowserClient(ctx: ClientContext, runtime: Mobi
   const onVisible = (): void => { if (bridge !== undefined || page.visibilityState === 'visible') refresh() }
   view.addEventListener('focus', refresh)
   page.addEventListener('visibilitychange', onVisible)
-  const connection = ctx.get('connection')
-  const unbindConnection = connection?.state?.subscribe(() => {
-    if (connection.state?.getSnapshot() === 'connected') refresh()
-  }) ?? (() => undefined)
 
   const notifyNavigation = (key: string): void => {
     if (key !== 'session-unavailable' && key !== 'session-resolved') return
@@ -6460,9 +6456,12 @@ export function installMobilePushBrowserClient(ctx: ClientContext, runtime: Mobi
   }
 
   // A warm APNs tap asks the live page to open its reference without a reload.
-  // An accepted reference is kept until its attempt settles: losing the
-  // navigation services cancels the attempt only, and the next provision
-  // resumes it once. A newer accepted reference, or disposal, ends it.
+  // One owner per tap: a well-formed call ends the attempt before it, accepted
+  // or not, so no older reference can open after it. An accepted reference is
+  // kept until its attempt settles, and its attempt proceeds only while the
+  // current connection service reports `connected`: losing the navigation
+  // services or the connection cancels the attempt only, and the next provision
+  // or `connected` report resumes it once. An explicit cancel, or disposal, ends it.
   const appNavigation = view as unknown as { __dshMobileOpenNotification?: (reference: unknown) => boolean }
   let cancelAppAttempt: (() => void) | undefined
   let appContext: PushNavigationContext | undefined
@@ -6473,16 +6472,34 @@ export function installMobilePushBrowserClient(ctx: ClientContext, runtime: Mobi
   let removeNavigation: () => void = () => undefined
   let disposeNavigationLifecycle: () => void = () => undefined
   const startAppAttempt = (reference: string): void => {
+    let deferred = false
     cancelAppAttempt?.()
     cancelAppAttempt = startPushNavigation(appContext as unknown as Parameters<typeof startPushNavigation>[0], {
       resolve: value => api.resolve(value), notify: notifyNavigation,
       onSettled: () => { if (appReference === reference) appReference = undefined },
+      // The current service decides at every fence, not the one that accepted the tap.
+      isConnected: () => ctx.get('connection')?.state?.getSnapshot() === 'connected',
+      // A deferred attempt has stopped: the reference stays for a later resume, its handle goes.
+      onDeferred: () => { deferred = true; cancelAppAttempt = undefined },
     }, reference)
+    // The first fence runs before the handle above is assigned.
+    if (deferred) cancelAppAttempt = undefined
+  }
+  // The one resume gate, run at every navigation provision and connection report:
+  // a retained reference resumes once, and only while the current service reports `connected`.
+  const syncAppAttempt = (): void => {
+    if (disposed || appReference === undefined) return
+    if (ctx.get('connection')?.state?.getSnapshot() !== 'connected') {
+      cancelAppAttempt?.()
+      cancelAppAttempt = undefined
+      return
+    }
+    if (appContext !== undefined && cancelAppAttempt === undefined) startAppAttempt(appReference)
   }
   const appNavigationFiber = ctx.inject === undefined ? undefined : ctx.inject(mobilePushNavigationServices, navigationContext => {
     if (disposed) return () => undefined
     appContext = navigationContext as unknown as PushNavigationContext
-    if (appReference !== undefined) startAppAttempt(appReference)
+    syncAppAttempt()
     return () => {
       if (appContext as unknown === navigationContext) {
         appContext = undefined
@@ -6491,9 +6508,45 @@ export function installMobilePushBrowserClient(ctx: ClientContext, runtime: Mobi
       }
     }
   })
+  // Every connection report passes the same gate: the push channel refreshes
+  // when the connection returns, and the App attempt follows the connection.
+  const onConnectionReport = (): void => {
+    if (disposed) return
+    if (ctx.get('connection')?.state?.getSnapshot() === 'connected') refresh()
+    syncAppAttempt()
+  }
+  // The connection service is followed like the navigation services, through an
+  // injection that declares it: the watch is re-taken when the provider is
+  // replaced or lost, which a subscription taken once at install never was.
+  // `ClientContext.inject` types the two injections above it only, hence the local shape.
+  const injectConnection = ctx.inject as unknown as (undefined | ((services: readonly ['connection'], callback: (context: { readonly connection?: MobileConnectionHandle }) => (() => void) | undefined) => { dispose(): unknown }))
+  let releaseConnection = (): void => {}
+  const connectionFiber = injectConnection === undefined ? undefined : injectConnection(['connection'], connectionContext => {
+    if (disposed) return () => undefined
+    let unbind = connectionContext.connection?.state?.subscribe(onConnectionReport)
+    // Releasing is idempotent: disposal runs it at once and the injection's own end runs it again.
+    const release = (): void => { unbind?.(); unbind = undefined }
+    releaseConnection = release
+    // A provision is a change too: a replacement can arrive already connected, without a report of its own.
+    syncAppAttempt()
+    return release
+  })
   const openAppNotification = (appNavigation.__dshMobileOpenNotification = reference => {
+    // An explicit cancel: the shell takes the tap over without asking the page for more.
+    if (reference === null) {
+      cancelAppAttempt?.()
+      cancelAppAttempt = undefined
+      appReference = undefined
+      return false
+    }
     const target = parsePushReference(reference)
-    if (disposed || target === undefined || appContext === undefined) return false
+    // Any other value that is not a well-formed reference changes nothing.
+    if (target === undefined) return false
+    // One owner per tap: the well-formed call ends the attempt before it, whether or not it is accepted.
+    cancelAppAttempt?.()
+    cancelAppAttempt = undefined
+    appReference = undefined
+    if (disposed || appContext === undefined) return false
     if (ctx.get('connection')?.state?.getSnapshot() !== 'connected') return false
     // The newer tap supersedes the page's own load-time reference.
     removeNavigation()
@@ -6548,11 +6601,13 @@ export function installMobilePushBrowserClient(ctx: ClientContext, runtime: Mobi
     disposed = true
     view.removeEventListener('focus', refresh)
     page.removeEventListener('visibilitychange', onVisible)
-    unbindConnection()
+    releaseConnection()
+    void connectionFiber?.dispose()
     disposeNavigationLifecycle()
     if (appNavigation.__dshMobileOpenNotification === openAppNotification) delete appNavigation.__dshMobileOpenNotification
     appReference = undefined
     cancelAppAttempt?.()
+    cancelAppAttempt = undefined
     void appNavigationFiber?.dispose()
     removeSettings()
     controller.stop()

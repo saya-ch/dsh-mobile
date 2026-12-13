@@ -297,4 +297,102 @@ describe('authenticated mobile push navigation', () => {
     expect(f.opened).toEqual([])
     expect(f.notices).toEqual([])
   })
+
+  it('defers before it first resolves while its connection fence answers false: no resolve, no settlement, onDeferred once', async () => {
+    const f = fixture('')
+    f.addSession('session-1'); f.ready()
+    let connected = false
+    const resolve = vi.fn(async (): Promise<PushTarget> => ({ sessionId: 'session-1', interaction: 'current' }))
+    const onSettled = vi.fn()
+    const onDeferred = vi.fn()
+    const cancel = startPushNavigation(f.ctx as never, { resolve, notify: key => f.notices.push(key), onSettled, isConnected: () => connected, onDeferred }, 'held-ref')
+    expect(resolve).not.toHaveBeenCalled()
+    expect(onDeferred).toHaveBeenCalledOnce()
+    expect(onSettled).not.toHaveBeenCalled()
+    expect(f.notices).toEqual([])
+    // The attempt has stopped for good: a connection that returns and a readiness that repeats revive nothing.
+    connected = true
+    f.ready()
+    await new Promise(done => setTimeout(done, 0))
+    expect(resolve).not.toHaveBeenCalled()
+    expect(onDeferred).toHaveBeenCalledOnce()
+    expect(f.opened).toEqual([])
+    cancel()
+  })
+
+  it('defers at the boundary after resolve while its connection fence answers false: nothing opens, nothing settles, onDeferred once', async () => {
+    const f = fixture('')
+    f.addSession('session-1'); f.ready()
+    let connected = true
+    const isConnected = vi.fn(() => connected)
+    const resolve = vi.fn(async (): Promise<PushTarget> => ({ sessionId: 'session-1', interaction: 'resolved' }))
+    const onSettled = vi.fn()
+    const onDeferred = vi.fn()
+    const cancel = startPushNavigation(f.ctx as never, { resolve, notify: key => f.notices.push(key), onSettled, isConnected, onDeferred }, 'held-ref')
+    expect(resolve).toHaveBeenCalledExactlyOnceWith('held-ref')
+    connected = false
+    await vi.waitFor(() => expect(onDeferred).toHaveBeenCalledOnce())
+    // Fenced once before the resolve and once more at the settlement boundary.
+    expect(isConnected).toHaveBeenCalledTimes(2)
+    expect(f.opened).toEqual([])
+    expect(f.notices).toEqual([])
+    expect(onSettled).not.toHaveBeenCalled()
+    cancel()
+  })
+
+  it.each([
+    ['an unresolvable target', async (): Promise<PushTarget | undefined> => undefined, true],
+    ['a Session missing from the list', async (): Promise<PushTarget> => ({ sessionId: 'gone', interaction: 'current' }), true],
+    ['a rejected resolve', async (): Promise<PushTarget> => { throw new Error('request failed') }, true],
+    ['the readiness wait timing out', vi.fn<() => Promise<PushTarget>>(), false],
+  ])('defers instead of reporting unavailable for %s while its connection fence answers false', async (_label, resolve, ready) => {
+    vi.useFakeTimers()
+    const f = fixture('')
+    f.addSession('session-1')
+    const isConnected = vi.fn(() => true)
+    const onSettled = vi.fn()
+    const onDeferred = vi.fn()
+    const cancel = startPushNavigation(f.ctx as never, { resolve, notify: key => f.notices.push(key), onSettled, isConnected, onDeferred, pendingTimeoutMs: 100 }, 'gone-ref')
+    if (ready) f.ready()
+    // The connection drops after the start fence and before the outcome.
+    isConnected.mockReturnValue(false)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(onDeferred).toHaveBeenCalledOnce()
+    expect(onSettled).not.toHaveBeenCalled()
+    expect(f.notices).toEqual([])
+    expect(f.opened).toEqual([])
+    if (!ready) expect(resolve).not.toHaveBeenCalled()
+    cancel()
+  })
+
+  it('opens and settles opened while its connection fence answers true: read before the resolve and immediately before the open', async () => {
+    const f = fixture('')
+    f.addSession('session-1'); f.ready()
+    const order: string[] = []
+    const resolve = vi.fn(async (): Promise<PushTarget> => { order.push('resolve'); return { sessionId: 'session-1', interaction: 'current' } })
+    const isConnected = vi.fn((): boolean => { order.push('fence'); return true })
+    const openSession = f.ctx.uiWorkspace.openSession
+    f.ctx.uiWorkspace.openSession = (id: string): number => { order.push('open'); return openSession(id) }
+    const onSettled = vi.fn()
+    const onDeferred = vi.fn()
+    const cancel = startPushNavigation(f.ctx as never, { resolve, notify: key => f.notices.push(key), onSettled, isConnected, onDeferred }, 'opaque-ref')
+    await vi.waitFor(() => expect(onSettled).toHaveBeenCalledExactlyOnceWith('opened'))
+    expect(order).toEqual(['fence', 'resolve', 'fence', 'open'])
+    expect(f.notices).toEqual([])
+    expect(onDeferred).not.toHaveBeenCalled()
+    cancel()
+  })
+
+  it('reports unavailable exactly as before when no connection fence is given', async () => {
+    const f = fixture('')
+    f.addSession('session-1'); f.ready()
+    const onSettled = vi.fn()
+    const onDeferred = vi.fn()
+    const cancel = startPushNavigation(f.ctx as never, { resolve: async () => undefined, notify: key => f.notices.push(key), onSettled, onDeferred }, 'gone-ref')
+    await vi.waitFor(() => expect(onSettled).toHaveBeenCalledExactlyOnceWith('unavailable'))
+    expect(f.notices).toEqual(['session-unavailable'])
+    expect(f.opened).toEqual([])
+    expect(onDeferred).not.toHaveBeenCalled()
+    cancel()
+  })
 })

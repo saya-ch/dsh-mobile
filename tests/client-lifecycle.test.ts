@@ -178,6 +178,9 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+/** One `inject` call as Cordis would run it: the callback, then the cleanup a provider loss runs. */
+type InjectionRecord = { services: string[]; childDisposers: Array<() => void>; dispose: ReturnType<typeof vi.fn> }
+
 function fixture(search = '') {
   const config = { available: true, installationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', publicKey: 'AQID', keyFingerprint: 'fp', ownerGeneration: 1, registrationGeneration: 0, status: 'disabled' as const, preferences: { question: true, plan: true, approval: true, response: true, goal: true, failure: true } }
   const api = {
@@ -198,7 +201,10 @@ function fixture(search = '') {
     view.__DSH_MOBILE_FRONTEND__ = 'dedicated'
     const slotRegistrations: Array<{ options: unknown; component: (props: unknown) => unknown }> = []
     const serviceQueries: string[] = []
-    const navigationInjections: Array<{ services: string[]; childDisposers: Array<() => void>; dispose: ReturnType<typeof vi.fn> }> = []
+    const navigationInjections: InjectionRecord[] = []
+    // The push client also declares `connection`, so its watch can follow a replaced provider.
+    // That service is whatever `get('connection')` answers at the time, as it is for a warm tap.
+    const connectionInjections: InjectionRecord[] = []
     const sessions = { list: { getSnapshot: () => ({ phase: 'ready', byId: { s1: {} }, ids: ['s1'] }), subscribe: () => () => undefined } }
     const workspaces = { list: { getSnapshot: () => ({ phase: 'ready', items: [] }), subscribe: () => () => undefined } }
     const uiWorkspace = { openSession: vi.fn() }
@@ -222,8 +228,14 @@ function fixture(search = '') {
       },
       inject(services: readonly string[], callback: (child: unknown) => (() => void) | undefined) {
         const record = { services: [...services], childDisposers: [] as Array<() => void>, dispose: vi.fn() }
-        navigationInjections.push(record)
-        const childDisposer = callback({ sessions, workspaces, uiWorkspace })
+        // `connection` is a provider like any other: its watch waits until `get` answers with one.
+        const watchesConnection = services.includes('connection')
+        const connection = watchesConnection ? context.get('connection') : undefined
+        if (watchesConnection) connectionInjections.push(record)
+        else navigationInjections.push(record)
+        const childDisposer = watchesConnection
+          ? (connection === undefined ? undefined : callback({ connection }))
+          : callback({ sessions, workspaces, uiWorkspace })
         if (childDisposer !== undefined) record.childDisposers.push(childDisposer)
         return { dispose: () => { record.dispose(); for (const dispose of record.childDisposers.splice(0)) dispose() } }
       },
@@ -232,7 +244,7 @@ function fixture(search = '') {
         register(options: unknown, component: (props: unknown) => unknown) { slotRegistrations.push({ options, component }); return vi.fn() },
       },
     }
-    return { api, manager, environment, page, view, history, context, slotRegistrations, serviceQueries, navigationInjections }
+    return { api, manager, environment, page, view, history, context, slotRegistrations, serviceQueries, navigationInjections, connectionInjections }
   }
 
 function nativePushFixture(test: ReturnType<typeof fixture>, reject = false) {
@@ -282,6 +294,25 @@ function trackNavigationProvisions(test: ReturnType<typeof fixture>): { lose(ind
     provide: index => {
       const childDisposer = callbacks[index]?.({ sessions: test.context.sessions, workspaces: test.context.workspaces, uiWorkspace: test.context.uiWorkspace })
       if (childDisposer !== undefined) test.navigationInjections[index]?.childDisposers.push(childDisposer)
+    },
+  }
+}
+
+/**
+ * The same replay for the push client's connection watch: a replaced provider is a loss, which runs the
+ * watch's own cleanup, followed by a provision of whatever `get('connection')` answers by then.
+ */
+function trackConnectionProvisions(test: ReturnType<typeof fixture>): { lose(): void; provide(): void } {
+  const callbacks: Array<(child: unknown) => (() => void) | undefined> = []
+  const inject = test.context.inject.bind(test.context)
+  test.context.inject = (services, callback) => { if (services.includes('connection')) callbacks.push(callback); return inject(services, callback) }
+  return {
+    lose: () => { for (const childDispose of test.connectionInjections[0]?.childDisposers.splice(0) ?? []) childDispose() },
+    provide: () => {
+      const connection = test.context.get('connection')
+      if (connection === undefined) return
+      const childDisposer = callbacks[0]?.({ connection })
+      if (childDisposer !== undefined) test.connectionInjections[0]?.childDisposers.push(childDisposer)
     },
   }
 }
@@ -537,7 +568,7 @@ describe('dedicated browser push client entry', () => {
     dispose()
   })
 
-  it('a superseding App tap replaces a lost one', async () => {
+  it('ends a lost App tap at the next well-formed call even when that call is declined, and an accepted one replaces a lost one', async () => {
     const test = fixture()
     let connectionState = 'connected'
     const get = test.context.get.bind(test.context)
@@ -549,30 +580,43 @@ describe('dedicated browser push client entry', () => {
     const provisions = trackNavigationProvisions(test)
     const notices: string[] = []
     const dispose = installMobilePushBrowserClient(test.context as never, { view: test.view, page: test.page, api: test.api as never, environment: test.environment, notify: key => notices.push(key) })
-    const open = (reference: string): boolean => (test.view as unknown as { __dshMobileOpenNotification: (reference: unknown) => boolean }).__dshMobileOpenNotification(reference)
+    const open = (reference: unknown): boolean => (test.view as unknown as { __dshMobileOpenNotification: (reference: unknown) => boolean }).__dshMobileOpenNotification(reference)
     const resolved = (): unknown[] => resolve.mock.calls.map(call => call[0])
     const openSession = test.context.uiWorkspace.openSession
-    // A is accepted and held; the loss cancels its attempt but keeps it, and the return resumes it.
+    // A is accepted and held; the loss cancels its attempt but keeps it.
     expect(open('ref-a')).toBe(true)
     provisions.lose(0)
-    // While the services are lost the page declines: there is no navigation context to open with.
+    // While the services are lost the page declines B for the missing navigation context.
+    // B's call still ends A first: a tap has one owner, so A can no longer replay on the old document.
     expect(open('ref-b')).toBe(false)
     expect(resolved()).toEqual(['ref-a'])
     provisions.provide(0)
-    expect(resolved()).toEqual(['ref-a', 'ref-a'])
-    // B can only be accepted once the services are back; it replaces A and cancels its replay.
-    expect(open('ref-b')).toBe(true)
-    expect(resolved()).toEqual(['ref-a', 'ref-a', 'ref-b'])
     provisions.lose(0)
     provisions.provide(0)
-    expect(resolved()).toEqual(['ref-a', 'ref-a', 'ref-b', 'ref-b'])
+    expect(resolved()).toEqual(['ref-a'])
+    completions[0]?.({ sessionId: 'session-a', interaction: 'resolved' })
+    await Promise.resolve(); await Promise.resolve()
+    expect(openSession).not.toHaveBeenCalled()
+    expect(notices).toEqual([])
+    // An accepted newer tap replaces a lost one as before: C is kept across a loss and resumed,
+    // then B, once the services are back, replaces it and cancels its replay.
+    expect(open('ref-c')).toBe(true)
+    provisions.lose(0)
+    provisions.provide(0)
+    expect(resolved()).toEqual(['ref-a', 'ref-c', 'ref-c'])
+    expect(open('ref-b')).toBe(true)
+    expect(resolved()).toEqual(['ref-a', 'ref-c', 'ref-c', 'ref-b'])
+    provisions.lose(0)
+    provisions.provide(0)
+    expect(resolved()).toEqual(['ref-a', 'ref-c', 'ref-c', 'ref-b', 'ref-b'])
     // Every stale completion opens nothing; only B's own does, once.
     completions[0]?.({ sessionId: 'session-a', interaction: 'resolved' })
     completions[1]?.({ sessionId: 'session-a', interaction: 'resolved' })
-    completions[2]?.({ sessionId: 'session-b', interaction: 'resolved' })
+    completions[2]?.({ sessionId: 'session-a', interaction: 'resolved' })
+    completions[3]?.({ sessionId: 'session-b', interaction: 'resolved' })
     await Promise.resolve(); await Promise.resolve()
     expect(openSession).not.toHaveBeenCalled()
-    completions[3]?.({ sessionId: 'session-b', interaction: 'resolved' })
+    completions[4]?.({ sessionId: 'session-b', interaction: 'resolved' })
     await Promise.resolve(); await Promise.resolve()
     expect(openSession).toHaveBeenCalledExactlyOnceWith('session-b')
     expect(notices).toEqual(['session-resolved'])
@@ -638,6 +682,232 @@ describe('dedicated browser push client entry', () => {
     // A re-provision of the load-time lifecycle cannot re-arm the superseded reference.
     provisions.provide(1)
     expect(resolved()).toEqual(['cold-a', 'warm-b'])
+    dispose()
+  })
+
+  it('resumes a lost App tap only once the current connection reports connected', async () => {
+    const test = fixture()
+    let connectionState = 'connected'
+    let report = () => undefined as void
+    const connection = { state: { getSnapshot: () => connectionState, subscribe: (listener: () => void) => { report = listener; return () => undefined } } }
+    const get = test.context.get.bind(test.context)
+    test.context.get = (name: string) => name === 'connection' ? connection : get(name)
+    let complete!: (target: PushTarget) => void
+    test.api.resolve = vi.fn(() => new Promise<PushTarget>(resolve => { complete = resolve })) as never
+    const provisions = trackNavigationProvisions(test)
+    const notices: string[] = []
+    const dispose = installMobilePushBrowserClient(test.context as never, { view: test.view, page: test.page, api: test.api as never, environment: test.environment, notify: key => notices.push(key) })
+    const appNavigation = test.view as unknown as { __dshMobileOpenNotification: (reference: unknown) => boolean }
+    expect(appNavigation.__dshMobileOpenNotification('warm-ref')).toBe(true)
+    expect(test.api.resolve).toHaveBeenCalledExactlyOnceWith('warm-ref')
+    provisions.lose(0)
+    // The navigation services return while the connection says disconnected: the retained reference does not resume.
+    connectionState = 'disconnected'
+    provisions.provide(0)
+    expect(test.api.resolve).toHaveBeenCalledOnce()
+    // Only the current service reporting connected resumes it: the reference resolves again and opens exactly once.
+    connectionState = 'connected'
+    report()
+    expect(test.api.resolve).toHaveBeenCalledTimes(2)
+    complete({ sessionId: 's1', interaction: 'resolved' })
+    await Promise.resolve(); await Promise.resolve()
+    expect(test.context.uiWorkspace.openSession).toHaveBeenCalledExactlyOnceWith('s1')
+    expect(notices).toEqual(['session-resolved'])
+    dispose()
+  })
+
+  it('follows a replaced connection provider: a retained App tap resumes exactly once, and the replacement is the service reported afterwards', async () => {
+    const test = fixture()
+    let connectionState = 'connected'
+    let report = () => undefined as void
+    const unbind = vi.fn()
+    let connection: unknown = { state: { getSnapshot: () => connectionState, subscribe: (listener: () => void) => { report = listener; return unbind } } }
+    const get = test.context.get.bind(test.context)
+    test.context.get = (name: string) => name === 'connection' ? connection : get(name)
+    const completions: Array<(target: PushTarget) => void> = []
+    const resolve = vi.fn((_reference: string) => new Promise<PushTarget>(settle => { completions.push(settle) }))
+    test.api.resolve = resolve as never
+    const connectionProvisions = trackConnectionProvisions(test)
+    const notices: string[] = []
+    const dispose = installMobilePushBrowserClient(test.context as never, { view: test.view, page: test.page, api: test.api as never, environment: test.environment, notify: key => notices.push(key) })
+    const open = (reference: unknown): boolean => (test.view as unknown as { __dshMobileOpenNotification: (reference: unknown) => boolean }).__dshMobileOpenNotification(reference)
+    const openSession = test.context.uiWorkspace.openSession
+    // The connection drops: the attempt is cancelled and its reference kept.
+    expect(open('warm-ref')).toBe(true)
+    connectionState = 'disconnected'
+    report()
+    // The provider is replaced by one reporting connected, with no report of its own: the watch
+    // leaves the old service for the replacement and the retained reference resumes exactly once.
+    let replacementState = 'connected'
+    let replacementReport = () => undefined as void
+    const unbindReplacement = vi.fn()
+    connection = { state: { getSnapshot: () => replacementState, subscribe: (listener: () => void) => { replacementReport = listener; return unbindReplacement } } }
+    connectionProvisions.lose()
+    connectionProvisions.provide()
+    expect(resolve).toHaveBeenCalledTimes(2)
+    expect(unbind).toHaveBeenCalledOnce()
+    // A repeated connected report resumes nothing more, and the cancelled attempt's late answer opens nothing.
+    replacementReport()
+    expect(resolve).toHaveBeenCalledTimes(2)
+    completions[0]?.({ sessionId: 's1', interaction: 'resolved' })
+    completions[1]?.({ sessionId: 's1', interaction: 'resolved' })
+    await Promise.resolve(); await Promise.resolve()
+    expect(openSession).toHaveBeenCalledExactlyOnceWith('s1')
+    expect(notices).toEqual(['session-resolved'])
+    // The replacement is the service watched now: its own reports cancel a later tap and resume it.
+    expect(open('warm-2')).toBe(true)
+    replacementState = 'disconnected'
+    replacementReport()
+    completions[2]?.({ sessionId: 's1', interaction: 'resolved' })
+    await Promise.resolve(); await Promise.resolve()
+    expect(openSession).toHaveBeenCalledOnce()
+    replacementState = 'connected'
+    replacementReport()
+    expect(resolve).toHaveBeenCalledTimes(4)
+    completions[3]?.({ sessionId: 's1', interaction: 'resolved' })
+    await Promise.resolve(); await Promise.resolve()
+    expect(openSession).toHaveBeenCalledTimes(2)
+    dispose()
+    expect(unbindReplacement).toHaveBeenCalledOnce()
+  })
+
+  it('an in-flight App tap resolve that outlives a connection drop opens nothing and reports nothing, and the return resolves it again exactly once', async () => {
+    const test = fixture()
+    let connectionState = 'connected'
+    let report = () => undefined as void
+    const connection = { state: { getSnapshot: () => connectionState, subscribe: (listener: () => void) => { report = listener; return () => undefined } } }
+    const get = test.context.get.bind(test.context)
+    test.context.get = (name: string) => name === 'connection' ? connection : get(name)
+    const completions: Array<(target: PushTarget) => void> = []
+    const resolve = vi.fn((_reference: string) => new Promise<PushTarget>(settle => { completions.push(settle) }))
+    test.api.resolve = resolve as never
+    const notices: string[] = []
+    const dispose = installMobilePushBrowserClient(test.context as never, { view: test.view, page: test.page, api: test.api as never, environment: test.environment, notify: key => notices.push(key) })
+    const appNavigation = test.view as unknown as { __dshMobileOpenNotification: (reference: unknown) => boolean }
+    const openSession = test.context.uiWorkspace.openSession
+    expect(appNavigation.__dshMobileOpenNotification('warm-ref')).toBe(true)
+    expect(resolve).toHaveBeenCalledOnce()
+    // The connection drops: the attempt is cancelled and its reference kept, so the late answer counts for nothing.
+    connectionState = 'disconnected'
+    report()
+    completions[0]?.({ sessionId: 's1', interaction: 'resolved' })
+    await Promise.resolve(); await Promise.resolve()
+    expect(openSession).not.toHaveBeenCalled()
+    expect(notices).toEqual([])
+    expect(resolve).toHaveBeenCalledOnce()
+    // The connection returns: the reference resolves again and opens exactly once.
+    connectionState = 'connected'
+    report()
+    expect(resolve).toHaveBeenCalledTimes(2)
+    completions[1]?.({ sessionId: 's1', interaction: 'resolved' })
+    await Promise.resolve(); await Promise.resolve()
+    expect(openSession).toHaveBeenCalledExactlyOnceWith('s1')
+    expect(notices).toEqual(['session-resolved'])
+    dispose()
+  })
+
+  it('a null App call cancels an in-flight or a retained tap, answers false, and nothing replays afterwards', async () => {
+    const test = fixture()
+    let connectionState = 'connected'
+    let report = () => undefined as void
+    const connection = { state: { getSnapshot: () => connectionState, subscribe: (listener: () => void) => { report = listener; return () => undefined } } }
+    const get = test.context.get.bind(test.context)
+    test.context.get = (name: string) => name === 'connection' ? connection : get(name)
+    const completions: Array<(target: PushTarget) => void> = []
+    const resolve = vi.fn((_reference: string) => new Promise<PushTarget>(settle => { completions.push(settle) }))
+    test.api.resolve = resolve as never
+    const provisions = trackNavigationProvisions(test)
+    const notices: string[] = []
+    const dispose = installMobilePushBrowserClient(test.context as never, { view: test.view, page: test.page, api: test.api as never, environment: test.environment, notify: key => notices.push(key) })
+    const open = (reference: unknown): boolean => (test.view as unknown as { __dshMobileOpenNotification: (reference: unknown) => boolean }).__dshMobileOpenNotification(reference)
+    const openSession = test.context.uiWorkspace.openSession
+    // In flight: the cancel ends the attempt, and a later provision replays nothing.
+    expect(open('warm-a')).toBe(true)
+    expect(open(null)).toBe(false)
+    provisions.lose(0)
+    provisions.provide(0)
+    expect(resolve).toHaveBeenCalledOnce()
+    completions[0]?.({ sessionId: 's1', interaction: 'resolved' })
+    await Promise.resolve(); await Promise.resolve()
+    expect(openSession).not.toHaveBeenCalled()
+    // Retained: the cancel drops the reference, and neither a provision nor a connection report resumes it.
+    expect(open('warm-b')).toBe(true)
+    provisions.lose(0)
+    expect(open(null)).toBe(false)
+    provisions.provide(0)
+    connectionState = 'disconnected'
+    report()
+    connectionState = 'connected'
+    report()
+    expect(resolve).toHaveBeenCalledTimes(2)
+    completions[1]?.({ sessionId: 's1', interaction: 'resolved' })
+    await Promise.resolve(); await Promise.resolve()
+    expect(openSession).not.toHaveBeenCalled()
+    expect(notices).toEqual([])
+    dispose()
+  })
+
+  it('an App call that is not a well-formed reference, other than null, answers false and leaves a retained tap untouched', async () => {
+    const test = fixture()
+    let connectionState = 'connected'
+    const get = test.context.get.bind(test.context)
+    test.context.get = (name: string) => name === 'connection' ? { state: { getSnapshot: () => connectionState, subscribe: () => () => undefined } } : get(name)
+    const completions: Array<(target: PushTarget) => void> = []
+    const resolve = vi.fn((_reference: string) => new Promise<PushTarget>(settle => { completions.push(settle) }))
+    test.api.resolve = resolve as never
+    const provisions = trackNavigationProvisions(test)
+    const dispose = installMobilePushBrowserClient(test.context as never, { view: test.view, page: test.page, api: test.api as never, environment: test.environment, notify: () => undefined })
+    const open = (reference: unknown): boolean => (test.view as unknown as { __dshMobileOpenNotification: (reference: unknown) => boolean }).__dshMobileOpenNotification(reference)
+    expect(open('warm-a')).toBe(true)
+    provisions.lose(0)
+    for (const value of [undefined, 0, false, true, {}, ['warm-b'], '', 'has space', 'x?y', 'a'.repeat(257)]) {
+      expect(open(value)).toBe(false)
+    }
+    provisions.provide(0)
+    expect(resolve).toHaveBeenCalledTimes(2)
+    expect(resolve).toHaveBeenLastCalledWith('warm-a')
+    completions[1]?.({ sessionId: 's1', interaction: 'resolved' })
+    await Promise.resolve(); await Promise.resolve()
+    expect(test.context.uiWorkspace.openSession).toHaveBeenCalledExactlyOnceWith('s1')
+    dispose()
+  })
+
+  it("pins the App attempt's own connected fence against a state change its watch has not reported", async () => {
+    const test = fixture()
+    // One connection object the test controls: the snapshot and the notification are moved separately.
+    let snapshot = 'connected'
+    let report = () => undefined as void
+    const connection = { state: { getSnapshot: () => snapshot, subscribe: (listener: () => void) => { report = listener; return () => undefined } } }
+    const get = test.context.get.bind(test.context)
+    test.context.get = (name: string) => name === 'connection' ? connection : get(name)
+    let fulfil!: (target: PushTarget) => void
+    let fail!: (reason: Error) => void
+    const resolve = vi.fn((_reference: string) => new Promise<PushTarget>((fulfilTarget, reject) => { fulfil = fulfilTarget; fail = reject }))
+    test.api.resolve = resolve as never
+    const notices: string[] = []
+    const dispose = installMobilePushBrowserClient(test.context as never, { view: test.view, page: test.page, api: test.api as never, environment: test.environment, notify: key => notices.push(key) })
+    const open = (reference: unknown): boolean => (test.view as unknown as { __dshMobileOpenNotification: (reference: unknown) => boolean }).__dshMobileOpenNotification(reference)
+    const openSession = test.context.uiWorkspace.openSession
+    // The attempt starts while the snapshot says connected.
+    expect(open('warm-ref')).toBe(true)
+    expect(resolve).toHaveBeenCalledExactlyOnceWith('warm-ref')
+    // The snapshot flips to disconnected with no notification, so the watch has not cancelled the
+    // attempt: its late rejection meets only the attempt's own fence.
+    snapshot = 'disconnected'
+    fail(new Error('request failed'))
+    await new Promise(done => setTimeout(done, 0))
+    expect(notices).toEqual([])
+    expect(openSession).not.toHaveBeenCalled()
+    expect(resolve).toHaveBeenCalledOnce()
+    // The reference was retained, not consumed: a connected report resolves it again and it opens exactly once.
+    snapshot = 'connected'
+    report()
+    expect(resolve).toHaveBeenCalledTimes(2)
+    expect(resolve).toHaveBeenLastCalledWith('warm-ref')
+    fulfil({ sessionId: 's1', interaction: 'resolved' })
+    await Promise.resolve(); await Promise.resolve()
+    expect(openSession).toHaveBeenCalledExactlyOnceWith('s1')
+    expect(notices).toEqual(['session-resolved'])
     dispose()
   })
 })
