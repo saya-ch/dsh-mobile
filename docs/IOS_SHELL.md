@@ -121,7 +121,7 @@ Apple 在[建立基于令牌的 APNs 连接 — 团队作用域密钥](https://d
 - **测试通知与常规提醒：** 点击匹配的**测试**通知会打开 `/`（网关根路径，而非某个会话）。点击匹配的常规通知会在当前已配对网关打开 `/?mobile-push=<ref>`，由网关校验配对设备后将不透明引用解析到目标会话；点击不会绕过登录，也绝不会代为回答或批准提示，过期、已删除或属于其他设备的引用会中性回退。
 - **冷点击与热点击：**
   - **冷点击**（App 未运行）：启动已注册 App，仅当 `recipient` 匹配当前持久化注册项授权 ID 时，才在首次 `WKWebView` 加载中请求网关根路径加校验后的相对路径（同时对场景启动参数与 `didReceive` 去重）。
-  - **热点击**（App 已运行且处于活跃状态）：仅当 `recipient` 匹配当前持久化注册项授权 ID 时，才在已注册的 `WKWebView` 中加载校验后的路径；若场景非活跃时收到匹配点击，则在恢复活跃后加载；不匹配的点击以及未注册有效网关或正在退役／忘记期间收到的点击都会立即丢弃。
+  - **热点击**（App 已运行）：当打开的页面是已注册网关的页面、已登录、处于空闲状态且未显示面板或对话框时，外壳会请求该页面原位打开通知对应的会话，不重新加载。其他情况则与此前一样，在已注册的 `WKWebView` 中加载校验后的路径：较旧的网关页面、会话已过期的页面（该次加载会续期），或拒绝请求的页面。只有匹配当前持久化注册项授权 ID 的 `recipient` 才会被使用。场景非活跃时收到的匹配点击会在恢复活跃后处理；不匹配的点击，以及未注册有效网关或正在退役／忘记期间收到的点击，都会立即丢弃。较新的点击会取代仍在打开中的点击。**测试**通知始终加载网关根路径。
 - **会话续期：** 如果仅短会话过期，网关可通过 `/mobile-access/login?return=...` 用仍有效的配对续期，再返回通知路径。已撤销或过期的配对需要新配对码。
 - **本地存储：** 外壳请求 iOS 将 `GatewayPreview/enrollment.json`（含授权 ID）及其目录排除在备份之外，并对已有记录及每次原子写入后的文件重新设置标记。此操作不保证备份结果，也不涵盖 WebKit 存储。
 - **切换网关：** [忘记网关](<#忘记网关>)不会撤销旧配对，也不能阻止旧网关发来的系统横幅。
@@ -221,10 +221,10 @@ App 至少启动过一次后，长按 iPhone 主屏幕上的 App 本身图标，
 
 | 领域 | 证据 | 状态 |
 | --- | --- | --- |
-| 不签名模拟器测试 | iOS 26.5 受控信任通道 **122/122**；iOS 27.2 纯测试通道 **52/52**（排除 70 项）。两次均无跳过或运行时警告。 | 本套测试在 iOS 27.2 的完整结果**未验证**。早期完整测试通过 **103/108**，`GatewayFilePanelTests` 有 5 项弹窗激活失败。 |
+| 不签名模拟器测试 | iOS 26.5 受控信任通道（完整套件） **131/131**；iOS 27.2 受控信任通道（完整套件） **126/131**（失败 5 项），5 项失败均为既有的 `GatewayFilePanelTests` 弹窗激活测试 `testChooserCancelThenConfirmationPresentsTheConfirmation`、`testConfirmationThenChooserPresentsTheChooser`、`testConsecutiveConfirmationsEachPresentTheirOwnAlert`、`testShellAlertPresentedWhileInactiveIsCoveredImmediately`、`testShellAlertsAreCoveredWhileInactive`，它们在未改动的基线提交上同样失败；iOS 27.2 纯测试通道 **53/53**（排除 78 项依赖信任的测试）。三条通道均无跳过。 | 本套测试在 iOS 27.2 的完整结果**未验证**：其仅有的失败是这 5 项已知的 iOS 27.2 基线失败，并非回归。 |
 | 显示名（`DSH Mobile`）与源码 `aps-environment` 配置 | 两项独立检查：（1）纯源码结构检查 `npm run check:ios-preview-entitlements` 验证 `DSHMobilePreview.entitlements`（`aps-environment = development`）及 `project.pbxproj` 中 Debug 与 Release 的 `CODE_SIGN_ENTITLEMENTS`；（2）专用模拟器构建核对与纯 XCTest（`PreviewConfigurationTests`）验证 `CFBundleDisplayName == "DSH Mobile"`、`.entitlements` 未作为资源打入包内，且已测试的模拟器构建不包含付费团队描述文件或内嵌 `aps-environment` entitlement | 已分别验证源码元数据与专用模拟器构建观测；签名产物内嵌 entitlement（`codesign -d --entitlements :-`）未验证 |
 | 推送桥接与按注册项授权 | 注入权限和注册回调，含等待令牌期间撤销权限；检查备份标记与回环 `WKWebView` 页面 | 仅模拟器；真实 APNs 回调和备份／恢复未验证 |
-| 通知点击路由 | 模拟冷启动、热启动和非活跃状态点击，覆盖重复通知、接收方缺失或已过期 | 仅模拟器；真实系统通知点击未验证 |
+| 通知点击路由 | 模拟冷启动、热启动和非活跃状态点击；通过注入回环夹具页面的替身页面调用实现的原位打开（该夹具页面并非真实网关页面）；调用缺失、页面拒绝或忙碌、App 进入后台时的重新加载回退；重复、缺失和已过期的接收方情形 | 仅模拟器通道与 Vitest。真实页面的调用在运行时由 Vitest 套件（`tests/client-lifecycle.test.ts`、`tests/mobile-push-navigation.test.ts`）覆盖，而非模拟器通道；物理 iPhone 上的真实系统通知点击未验证 |
 | 网关 APNs 配置／存储、ES256 HTTP/2 发送器、投递分发与已配对手机路由 | macOS 上的 Node／Vitest 套件使用进程内合成 EC 密钥、合成设备令牌与本地回环 HTTP/2 模拟服务端（`0600` 私有配置读写、严格仅限回环的 `/api/mobile-access/push/apns`、保留 `push-state.json` v1 的 `apns-registrations.json` 旁路存储、JWT 与连接失效、HTTP/2 状态处理、`notifyCustom` 分发、点击 `resolve`、退出／撤销清理、带短会话排序的 `/mobile-access/push/apns/*`），另在隔离的真实 DSH 公共 Host 契约夹具（`0.2.2-rc.2`）上通过 **39/39**（非打包产物或完整运行时声明） | 仅通过 Node／网关与隔离公共 Host 契约夹具验证；真实 Apple APNs 服务端与 Windows 私有文件 ACL 检查未验证 |
 | 手机端**设置 → 通用设置 → iPhone 推送通知**界面与静默刷新 | Vitest 套件（八种语言、控制器状态、修复／停用／测试／刷新守卫）与无服务商 Chromium 挂载设置冒烟（`smoke:push-settings`，320px 与 900px，使用模拟桥接与替身 Switch） | 仅通过 Vitest 与无服务商 Chromium 夹具验证；真实网关与物理 iPhone WebView 未验证 |
 | 桌面端 **移动访问 → iOS App 推送（APNs）** 管理界面 | 构建后本地 Web 的 Chromium 控制面板冒烟（`smoke:control-state`）通过 **58/58**（含 **6** 项 APNs 用例与 52 项既有检查，`en` 1100 浅色与 `zh` 360 深色，使用合成夹具）；Desktop 的 `dsh-app://app` 传输仅通过模拟覆盖（Vitest） | 仅通过构建后本地 Web Chromium 夹具与模拟 Desktop 传输验证；真实 Electron DSH Desktop、真实 profile 与真实 `.p8` 密钥未验证 |
