@@ -47,7 +47,7 @@ xcodebuild -project apps/ios/DSHMobilePreview.xcodeproj -scheme DSHMobilePreview
 
 ### 自定义个人构建的 App 图标
 
-预览版默认使用深色鲸鱼图标。要换成自己的图案，请在 Xcode 中打开 **Assets → AppIcon**，将一张不透明的 1024 × 1024 像素正方形 PNG 拖入 iOS 的 **Any** 槽位。让图案背景铺满整个正方形，不要预先裁成圆角；iOS 会处理圆角。使用相同的签名团队和 Bundle Identifier 重新构建并覆盖安装，以保留原有 App 数据；不要先卸载。这是构建时的修改，不能在已安装的 App 内更换。请勿在贡献中提交个人图案的修改。
+预览版默认使用项目自带的默认应用图案，与 Android 默认启动器图标相同：拿着手机的 DSH 鲸鱼娘。要换成自己的图案，请在 Xcode 中打开 **Assets → AppIcon**，将一张不透明的 1024 × 1024 像素正方形 PNG 拖入 iOS 的 **Any** 槽位。让图案背景铺满整个正方形，不要预先裁成圆角；iOS 会处理圆角。使用相同的签名团队和 Bundle Identifier 重新构建并覆盖安装，以保留原有 App 数据；不要先卸载。这是构建时的修改，不能在已安装的 App 内更换。请勿在贡献中提交个人图案的修改。
 
 ## 签名、信任与配对
 

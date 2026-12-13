@@ -47,7 +47,7 @@ Selecting a team or changing the bundle identifier writes both into `apps/ios/DS
 
 ### Customize the app icon for your own build
 
-The preview uses a dark whale icon by default. To use your own artwork, open **Assets → AppIcon** in Xcode and drop an opaque 1024 × 1024 square PNG into the iOS **Any** slot. Fill the square edge to edge and leave the corners square: iOS rounds them. Rebuild and install over your existing app with the same signing team and bundle identifier to retain its data; don't uninstall first. This is a build-time change, not an option in the installed app. Keep personal artwork changes out of contributions.
+By default the preview uses the project's default app artwork, the same DSH whale-girl mascot holding a phone as Android's default launcher icon. To use your own artwork, open **Assets → AppIcon** in Xcode and drop an opaque 1024 × 1024 square PNG into the iOS **Any** slot. Fill the square edge to edge and leave the corners square: iOS rounds them. Rebuild and install over your existing app with the same signing team and bundle identifier to retain its data; don't uninstall first. This is a build-time change, not an option in the installed app. Keep personal artwork changes out of contributions.
 
 ## Signing, trust and pairing
 
