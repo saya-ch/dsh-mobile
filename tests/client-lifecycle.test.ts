@@ -3,6 +3,7 @@ import postcss from 'postcss'
 import { Context } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { collectConnectionDiagnostics, type DiagnosticSnapshot } from '../src/diagnostics.js'
+import type { PushTarget } from '../src/mobile-push/contracts.js'
 import {
   apply,
   bindClientResponseLifetime,
@@ -439,29 +440,63 @@ describe('dedicated browser push client entry', () => {
     expect(configFetch).toHaveBeenCalledTimes(1)
   })
 
-  it('installs tap resolution only for a non-empty query through the scoped navigation-services lifecycle', async () => {
+  it('starts tap resolution only for a non-empty query and tracks the navigation services once more for App taps', async () => {
     const test = fixture('?mobile-push=opaque-ref')
     const opened: string[] = []
     test.context.uiWorkspace.openSession = (id: string) => { opened.push(id) }
     const notices: string[] = []
     const dispose = installMobilePushBrowserClient(test.context as never, { view: test.view, page: test.page, api: test.api as never, environment: test.environment, notify: key => notices.push(key) })
-    expect(test.navigationInjections).toHaveLength(1)
-    expect(test.navigationInjections[0]?.services).toEqual(['sessions', 'workspaces', 'uiWorkspace'])
+    // One injection tracks the navigation services for a warm App tap; one consumes the tap in the address.
+    expect(test.navigationInjections).toHaveLength(2)
+    for (const injection of test.navigationInjections) {
+      expect(injection.services).toEqual(['sessions', 'workspaces', 'uiWorkspace'])
+      expect(injection.childDisposers).toHaveLength(1)
+    }
     await Promise.resolve(); await Promise.resolve()
     expect(test.api.resolve).toHaveBeenCalledExactlyOnceWith('opaque-ref')
     expect(opened).toEqual(['s1'])
     expect(notices).toEqual(['session-resolved'])
     expect(test.history.replaceState).toHaveBeenCalledOnce()
-    expect(test.navigationInjections[0]?.childDisposers).toHaveLength(1)
     dispose()
-    expect(test.navigationInjections[0]?.dispose).toHaveBeenCalledOnce()
+    for (const injection of test.navigationInjections) expect(injection.dispose).toHaveBeenCalledOnce()
   })
 
-  it('does not start the navigation-services lifecycle or install neutral navigation without a tap reference', () => {
+  it('starts no tap resolution without a tap reference, and lets the App open one only while connected', async () => {
     const test = fixture()
-    const dispose = installMobilePushBrowserClient(test.context as never, { view: test.view, page: test.page, api: test.api as never, environment: test.environment })
-    expect(test.navigationInjections).toHaveLength(0)
+    let connectionState = 'disconnected'
+    const get = test.context.get.bind(test.context)
+    test.context.get = (name: string) => name === 'connection' ? { state: { getSnapshot: () => connectionState, subscribe: () => () => undefined } } : get(name)
+    const dispose = installMobilePushBrowserClient(test.context as never, { view: test.view, page: test.page, api: test.api as never, environment: test.environment, notify: () => undefined })
+    const appNavigation = test.view as unknown as { __dshMobileOpenNotification?: (reference: unknown) => boolean }
+    expect(test.navigationInjections).toHaveLength(1)
+    expect(typeof appNavigation.__dshMobileOpenNotification).toBe('function')
+    expect(appNavigation.__dshMobileOpenNotification?.('has space')).toBe(false)
+    expect(appNavigation.__dshMobileOpenNotification?.('warm-ref')).toBe(false)
     expect(test.api.resolve).not.toHaveBeenCalled()
+    connectionState = 'connected'
+    expect(appNavigation.__dshMobileOpenNotification?.('warm-ref')).toBe(true)
+    await Promise.resolve(); await Promise.resolve()
+    expect(test.api.resolve).toHaveBeenCalledExactlyOnceWith('warm-ref')
+    expect(test.context.uiWorkspace.openSession).toHaveBeenCalledWith('s1')
+    dispose()
+    expect(appNavigation.__dshMobileOpenNotification).toBeUndefined()
+  })
+
+  it('cancels an App tap attempt still resolving when the navigation services are lost', async () => {
+    const test = fixture()
+    let connectionState = 'connected'
+    const get = test.context.get.bind(test.context)
+    test.context.get = (name: string) => name === 'connection' ? { state: { getSnapshot: () => connectionState, subscribe: () => () => undefined } } : get(name)
+    let complete!: (target: PushTarget) => void
+    test.api.resolve = vi.fn(() => new Promise<PushTarget>(resolve => { complete = resolve })) as never
+    const dispose = installMobilePushBrowserClient(test.context as never, { view: test.view, page: test.page, api: test.api as never, environment: test.environment, notify: () => undefined })
+    const appNavigation = test.view as unknown as { __dshMobileOpenNotification?: (reference: unknown) => boolean }
+    expect(appNavigation.__dshMobileOpenNotification?.('warm-ref')).toBe(true)
+    expect(test.api.resolve).toHaveBeenCalledExactlyOnceWith('warm-ref')
+    for (const childDispose of test.navigationInjections[0]?.childDisposers ?? []) childDispose()
+    complete({ sessionId: 's1', interaction: 'resolved' })
+    await Promise.resolve(); await Promise.resolve()
+    expect(test.context.uiWorkspace.openSession).not.toHaveBeenCalled()
     dispose()
   })
 })
@@ -1718,6 +1753,19 @@ describe('mobile-control localization', () => {
     expect(activity).toContain('bridge.onGetBackgroundNotificationStatus')
     expect(activity).toContain('__dshMobileOpenSession')
     expect(activity).toContain('BackgroundNotificationService.resumeIfEnabled(this, record.key)')
+  })
+
+  it('offers the in-place notification call only from the signed-in push client and withdraws it on disposal', () => {
+    const source = readFileSync(new URL('../src/client.ts', import.meta.url), 'utf8')
+    const start = source.indexOf('export function installMobilePushBrowserClient')
+    const body = source.slice(start, source.indexOf('\nexport ', start + 1))
+    expect(start).toBeGreaterThan(-1)
+    expect(source.match(/__dshMobileOpenNotification = /g)).toHaveLength(1)
+    expect(body).toContain('__dshMobileOpenNotification = reference => {')
+    expect(body).toContain('parsePushReference(reference)')
+    expect(body).toContain("if (state !== undefined && state !== 'connected') return false")
+    expect(body).toMatch(/cancel[A-Za-z]*\?\.\(\)\s*\n\s*cancel[A-Za-z]* = startPushNavigation\(/)
+    expect(body).toMatch(/delete [A-Za-z.]*__dshMobileOpenNotification/)
   })
 
   it('owns locale persistence as an independent disposable client effect', () => {

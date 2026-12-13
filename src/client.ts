@@ -49,7 +49,7 @@ import { createMobileApnsController, detectApnsBridge } from './mobile-push/apns
 import { browserPushEnvironment, createMobilePushController, type MobilePushEnvironment } from './mobile-push/client.js'
 import { MOBILE_PUSH_SETTINGS_ORDER, MobilePushSettings } from './mobile-push/settings.js'
 import { SESSION_PREFETCH_SETTINGS_ORDER, SessionPrefetchSettings } from './session-prefetch-settings.js'
-import { installPushNavigation } from './mobile-push/navigation.js'
+import { installPushNavigation, parsePushReference, startPushNavigation, type PushNavigationContext } from './mobile-push/navigation.js'
 import { dismissMobileDirectoryPicker, hasUpstreamBrowsePicker, installMobileDirectoryPicker } from './mobile-directory-picker.js'
 import { footerFormFor, measureFooterSeat } from './footer-form.js'
 import { browserPairingCode } from './browser-pairing-code.js'
@@ -6453,6 +6453,37 @@ export function installMobilePushBrowserClient(ctx: ClientContext, runtime: Mobi
     if (connection.state?.getSnapshot() === 'connected') refresh()
   }) ?? (() => undefined)
 
+  // A warm APNs tap asks the live page to open its reference without a reload.
+  const appNavigation = view as unknown as { __dshMobileOpenNotification?: (reference: unknown) => boolean }
+  let cancelAppAttempt: (() => void) | undefined
+  let appContext: PushNavigationContext | undefined
+  let disposed = false
+  const appNavigationFiber = ctx.inject === undefined ? undefined : ctx.inject(mobilePushNavigationServices, navigationContext => {
+    if (disposed) return () => undefined
+    appContext = navigationContext as unknown as PushNavigationContext
+    return () => {
+      if (appContext as unknown === navigationContext) {
+        appContext = undefined
+        cancelAppAttempt?.()
+        cancelAppAttempt = undefined
+      }
+    }
+  })
+  const notifyNavigation = (key: string): void => {
+    if (key !== 'session-unavailable' && key !== 'session-resolved') return
+    if (runtime.notify) runtime.notify(key)
+    else showMobilePushNavigationNotice(page, view, key)
+  }
+  const openAppNotification = (appNavigation.__dshMobileOpenNotification = reference => {
+    const target = parsePushReference(reference)
+    if (disposed || target === undefined || appContext === undefined) return false
+    const state = connection?.state?.getSnapshot()
+    if (state !== undefined && state !== 'connected') return false
+    cancelAppAttempt?.()
+    cancelAppAttempt = startPushNavigation(appContext as unknown as Parameters<typeof startPushNavigation>[0], { resolve: value => api.resolve(value), notify: notifyNavigation }, target)
+    return true
+  })
+
   // The tap consumer follows the public navigation services through a scoped
   // child lifecycle: on a cold load the plugin activates with `slots` before
   // sessions/workspaces/uiWorkspace are provided, and a plain effect never
@@ -6472,11 +6503,7 @@ export function installMobilePushBrowserClient(ctx: ClientContext, runtime: Mobi
       if (pending === null || pending === '') return () => undefined
       const remove = installPushNavigation(navigationContext as unknown as Parameters<typeof installPushNavigation>[0], {
         resolve: value => api.resolve(value),
-        notify: key => {
-          if (key !== 'session-unavailable' && key !== 'session-resolved') return
-          if (runtime.notify) runtime.notify(key)
-          else showMobilePushNavigationNotice(page, view, key)
-        },
+        notify: notifyNavigation,
         browser: { location: view.location, history: view.history },
       })
       removeNavigation = remove
@@ -6493,7 +6520,6 @@ export function installMobilePushBrowserClient(ctx: ClientContext, runtime: Mobi
     }
   }
 
-  let disposed = false
   return () => {
     if (disposed) return
     disposed = true
@@ -6501,6 +6527,9 @@ export function installMobilePushBrowserClient(ctx: ClientContext, runtime: Mobi
     page.removeEventListener('visibilitychange', onVisible)
     unbindConnection()
     disposeNavigationLifecycle()
+    if (appNavigation.__dshMobileOpenNotification === openAppNotification) delete appNavigation.__dshMobileOpenNotification
+    cancelAppAttempt?.()
+    void appNavigationFiber?.dispose()
     removeSettings()
     controller.stop()
   }
