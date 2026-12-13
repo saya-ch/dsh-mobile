@@ -45,7 +45,7 @@ DSH 加载器会整体替换条目的 `config`，不是逐键合并。因此不�
     cpolarRegion: cn_vip
 ```
 
-已有自定义路径、监听、TLS 或其他设置时，**保留你当前的完整 `config`，只在其中添加这两个字段**；不要用示例覆盖它。遗漏任何原有字段会让该条目被加载器拒绝（`invalid config` / `missing required value`），**结果是 DSH Mobile 整个插件不加载**——面板打不开，局域网和远程一起消失（DSH 本体仍会启动）。改回完整 `config` 并完整退出重开即可恢复，配对记录不受影响。无需在配置中填写 Authtoken，它仍通过面板保存。
+已有自定义路径、监听、TLS 或其他设置时，**保留你当前的完整 `config`，只在其中添加这两个字段**；不要用示例覆盖它。遗漏 `stateFile` 或 `controlFile` 会让该条目被加载器拒绝（`invalid config` / `missing required value`），**结果是 DSH Mobile 整个插件不加载**——面板打不开，局域网和远程一起消失（DSH 本体仍会启动）。改回完整 `config` 并完整退出重开即可恢复，配对记录不受影响。缺少 `initiallyEnabled` 时，尚无控制文件的新安装默认关闭；已有控制文件仍以保存的开关为准。无需在配置中填写 Authtoken，它仍通过面板保存。
 
 | 字段 | 填写内容 |
 | --- | --- |

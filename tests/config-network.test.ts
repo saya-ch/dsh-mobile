@@ -201,11 +201,14 @@ describe('gateway configuration', () => {
       controlFile: undefined as never,
       initiallyEnabled: false,
     })).toThrow(/controlFile missing required value/)
-    expect(() => Config({
-      stateFile,
-      controlFile,
-      initiallyEnabled: undefined as never,
-    })).toThrow(/initiallyEnabled missing required value/)
+  })
+
+  it('defaults a missing first-run switch to off while preserving explicit choices', () => {
+    const base = { stateFile, controlFile }
+    expect(Config({ ...base, initiallyEnabled: undefined as never }).initiallyEnabled).toBe(false)
+    expect(Config({ ...base, initiallyEnabled: false }).initiallyEnabled).toBe(false)
+    expect(Config({ ...base, initiallyEnabled: true }).initiallyEnabled).toBe(true)
+    expect(() => Config({ ...base, initiallyEnabled: 'on' as never })).toThrow()
   })
 
   it('derives the listener port and sole authority from a public HTTPS origin', () => {

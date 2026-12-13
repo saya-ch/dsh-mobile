@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { combineSignals, disposeLateExtensionResponse, EXTENSION_LIMITS, MobileAccessService, MobileExtensionError, parseExtensionManifest } from '../src/extensions.js'
+import { combineSignals, createMobileAccessService, disposeLateExtensionResponse, EXTENSION_LIMITS, MobileAccessService, MobileExtensionError, parseExtensionManifest } from '../src/extensions.js'
 
 const contexts: Context[] = []
 const directories: string[] = []
@@ -52,6 +52,36 @@ async function createExtension(root: string, host: string, script = 'window.dshM
 }
 
 describe('mobile extension registry', () => {
+  it('rejects an overlapping owner but permits a new service after the old fiber stops', async () => {
+    const context = new Context(); contexts.push(context)
+    const mount = (id: string) => context.plugin({
+      name: 'mobile-service-fixture',
+      apply: owner => {
+        const service = createMobileAccessService(owner)
+        service.registerExtension({ schemaVersion: 1, id, name: 'Fixture', version: '1' })
+        // The owner is still activating: strict lookup alone would miss this overlap.
+        expect(() => createMobileAccessService(context)).toThrow(/duplicate DSH Mobile/i)
+      },
+    })
+    const first = mount('first-owner')
+    await first.await()
+    expect(() => createMobileAccessService(context)).toThrow(/duplicate DSH Mobile/i)
+    expect(context.get('mobileAccess')?.extension('first-owner')).toBeDefined()
+    // Exercise Cordis Fiber._unload -> _reload as well as a new fiber mount.
+    // Re-registering first-owner would fail if a previous generation survived.
+    for (let i = 0; i < 3; i++) {
+      await first.restart()
+      expect(context.get('mobileAccess')?.extension('first-owner')).toBeDefined()
+    }
+    await first.dispose()
+    expect(context.get('mobileAccess', false)).toBeUndefined()
+    const second = mount('second-owner')
+    await second.await()
+    expect(context.get('mobileAccess')?.extension('first-owner')).toBeUndefined()
+    expect(context.get('mobileAccess')?.extension('second-owner')).toBeDefined()
+    await second.dispose()
+  })
+
   it('matches a root prefix while keeping other prefixes within their path segments', async () => {
     const context = new Context(); contexts.push(context)
     const service = createService(context)

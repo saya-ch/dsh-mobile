@@ -43,7 +43,7 @@ The DSH loader replaces an entry's entire `config`, rather than merging individu
     cpolarRegion: cn_vip
 ```
 
-If you already customize paths, listeners, TLS or other settings, **keep your current complete `config` and add only these two fields inside it**. Replacing it with the example can change data locations or access settings. Do not add the Authtoken here; save it through the panel as before.
+If you already customize paths, listeners, TLS or other settings, **keep your current complete `config` and add only these two fields inside it**. Replacing it with the example can change data locations or access settings. The loader still requires `stateFile` and `controlFile`. If `initiallyEnabled` is omitted, a new installation starts with LAN access off; an existing control file still supplies the saved choice. Do not add the Authtoken here; save it through the panel as before.
 
 | Field | Value |
 | --- | --- |
