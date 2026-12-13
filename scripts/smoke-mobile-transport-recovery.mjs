@@ -21,6 +21,8 @@ const dshBin = process.env.DSH_BOOT_SMOKE_BIN
 const prefix = 'dsh-mobile-recovery-smoke-'
 const blockedRecovery = process.argv.includes('--negative-control-mux')
 const interactions = process.argv.includes('--interactions')
+const stalled = process.argv.includes('--stalled')
+const heldDraft = 'Held draft during actual socket loss; do not submit'.repeat(stalled ? 40 : 1)
 const failedClientEvaluation = process.argv.includes('--negative-control-import')
 const fixtureModuleId = 'dsh-mobile-recovery-fixture'
 const evaluationMarker = `owned-client-evaluation-failure:${fixtureModuleId}`
@@ -38,6 +40,7 @@ async function createProxy(targetOrigin) {
   assert.equal(target.hostname, '127.0.0.1', 'Recovery proxy may forward only to its isolated loopback Gateway')
   const sockets = new Set()
   const muxSockets = new Set()
+  const inbound = new Set()
   const state = { blocked: false, rejectedUpgrades: 0 }
   // The Gateway remains the real authentication/WS implementation. Only this
   // fixture's outer Origin is translated to the already paired loopback Origin.
@@ -76,6 +79,8 @@ async function createProxy(targetOrigin) {
     sockets.add(upstream)
     muxSockets.add(client)
     muxSockets.add(upstream)
+    inbound.add(upstream)
+    upstream.once('close', () => inbound.delete(upstream))
     const closeBoth = () => { client.destroy(); upstream.destroy() }
     client.once('error', closeBoth)
     upstream.once('error', closeBoth)
@@ -100,6 +105,11 @@ async function createProxy(targetOrigin) {
   const origin = `http://127.0.0.1:${server.address().port}`
   return {
     origin, state,
+    stall() {
+      assert(inbound.size > 0)
+      for (const socket of inbound) socket.pause()
+    },
+    buffered() { return [...inbound].some(socket => socket.readableLength > 0) },
     interrupt() { state.blocked = true; for (const socket of muxSockets) socket.destroy() },
     resume() { state.blocked = false },
     close: async () => {
@@ -261,7 +271,20 @@ try {
     stage = 'real Session composer readiness'
     await openSession(phone, createdSession.sessionId)
     const editor = phone.locator('[data-composer-input][contenteditable="true"]').first()
-    await editor.fill('Held draft during actual socket loss; do not submit')
+    await editor.fill(heldDraft)
+    if (stalled) {
+      await editor.evaluate(async node => {
+        node.blur()
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+        for (let box = node; box && box !== document.body; box = box.parentElement) {
+          if (!/auto|scroll/u.test(getComputedStyle(box).overflowY) || box.scrollHeight - box.clientHeight < 40) continue
+          box.scrollTop = 30
+          window.__heldScroll = { box, top: box.scrollTop }
+          return
+        }
+        throw new Error('No real scrollable composer in the long draft fixture')
+      })
+    }
     const identity = await phone.evaluate(() => {
       window.__recoveryOriginalEditor = document.querySelector('[data-composer-input]')
       return performance.timeOrigin
@@ -270,6 +293,24 @@ try {
     const oldUpgradeCount = upgrades.upgrades.filter(upgrade => upgrade.status === 101).length
     const pluginGraphOpens = pluginEvents.state.opens
     const pluginGraphLegacy = pluginEvents.state.legacyStreams
+    let queuedWorkspaceId
+    if (stalled) {
+      stage = 'live HTTP while Workspace updates stall on the open mux'
+      proxy.stall()
+      const queuedPath = join(root, 'workspace-while-stalled')
+      await mkdir(queuedPath)
+      const queued = await rpc(desktop, 'workspace/create', { path: queuedPath })
+      await eventually(() => proxy.buffered(), () => 'No data backed up on the paused mux')
+      const health = await phone.evaluate(async () => (await fetch('/mobile-access/health', { signal: AbortSignal.timeout(5000) })).status)
+      assert.equal(health, 200)
+      assert(Array.isArray((await rpc(phone, 'session/list', {}, '_request')).items))
+      assert(!initial.socket.isClosed(), 'Stall was actually a disconnect')
+      assert(proxy.buffered(), 'The stalled mux drained before the HTTP checks')
+      assert(await phone.evaluate(() => window.__heldScroll.top > 0 && window.__heldScroll.box.scrollTop === window.__heldScroll.top))
+      console.log('Open mux buffered data during HTTP 200 and Session catalog reads; composer scroll retained.')
+      queuedWorkspaceId = queued.workspace.workspaceId
+      assert(queuedWorkspaceId)
+    }
     stage = 'actual mux interruption and recovery'
     proxy.interrupt()
     await eventually(() => initial.socket.isClosed(), () => 'Proxy interruption did not close the original browser mux')
@@ -292,6 +333,8 @@ try {
           && upgrades.upgrades.filter(upgrade => upgrade.status === 101).length === oldUpgradeCount
         return `No fresh Workspace baseline after mux loss; HTTP remained 200. ${sanitized(JSON.stringify(recoveredStream.state))}`
       })
+    if (stalled) assert(restored.value.items.some(item => item.workspaceId === queuedWorkspaceId),
+      'Fresh baseline omitted a Workspace created while the socket was stalled')
     assert.notEqual(restored.socket, initial.socket, 'Recovery reused the closed mux')
     assert(!restored.socket.isClosed(), 'Recovered mux closed after its baseline')
     assert(restored.value.items.some(item => item.workspaceId === added.workspace.workspaceId), 'Recovery returned a stale Workspace baseline')
@@ -299,7 +342,11 @@ try {
       () => 'Recovered actual mux did not complete a fresh HTTP 101 handshake')
     assert.equal(await phone.evaluate(() => performance.timeOrigin), identity, 'Mux recovery reloaded the document')
     assert(await editor.evaluate(node => node === window.__recoveryOriginalEditor), 'Mux recovery remounted the stock editor')
-    assert.equal(await editor.textContent(), 'Held draft during actual socket loss; do not submit', 'Mux recovery lost the draft')
+    assert.equal(await editor.textContent(), heldDraft, 'Mux recovery lost the draft')
+    if (stalled) {
+      assert(await phone.evaluate(() => window.__heldScroll.box.isConnected && window.__heldScroll.box.scrollTop === window.__heldScroll.top),
+        'Mux recovery changed the scrolled composer position')
+    }
     console.log('Actual packed DSH: mux-only outage retained HTTP 200; a new HTTP 101 and fresh Workspace baseline restored the unchanged document/editor/draft.')
     // DSH 0.2.3+ hosts deliver plugin graph changes on the same mux, and the follower
     // must reopen that stream after recovery. Its new baseline carries the full Host
@@ -381,7 +428,7 @@ try {
       assert.deepEqual(answered.answer, { answers: [{ id: asked.body.id, selected: ['Keep the answer'] }] })
       await question(phone).waitFor({ state: 'detached', timeout: CLIENT_TIMEOUT_MS })
       await question(desktop).waitFor({ state: 'detached', timeout: CLIENT_TIMEOUT_MS })
-      assert.equal(await editor.textContent(), 'Held draft during actual socket loss; do not submit', 'Question handoff lost the underlying composer draft')
+      assert.equal(await editor.textContent(), heldDraft, 'Question handoff lost the underlying composer draft')
       console.log('Real Host question: desktop/mobile pending delivery, mux-loss replay, failed result remaining pending and explicit successful answer retry passed. No approval/tool/model request was simulated.')
       await fixtureRequest(desktop, 'cancel')
     }

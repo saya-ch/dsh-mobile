@@ -250,6 +250,11 @@ describe('production recovery effect ownership', () => {
     response.resolve({ renewed: true })
     await flush()
     expect(mounted.connection.reconnect).toHaveBeenCalledTimes(1)
+    // A visibility event during the reconnect started by cookie installation
+    // must not immediately cancel and replace that same transport attempt.
+    mounted.visibility('hidden')
+    mounted.visibility('visible')
+    expect(mounted.connection.reconnect).toHaveBeenCalledTimes(1)
     expect(mounted.document.cookie).toBe('dsh_ma_csrf=after')
     await vi.advanceTimersByTimeAsync(60_000)
     expect(invoke).toHaveBeenCalledTimes(1)
@@ -427,6 +432,32 @@ describe('native renewal after disconnection or Gateway rejection', () => {
     }
   }
 
+  it('coalesces foreground bursts during an outage without delaying a new outage (#500)', async () => {
+    const mounted = owner(undefined, 'disconnected')
+    const resume = (): void => {
+      mounted.setVisibility('hidden')
+      mounted.setVisibility('visible')
+    }
+    resume()
+    mounted.setState('connecting')
+    resume()
+    mounted.setState('disconnected')
+    await vi.advanceTimersByTimeAsync(1_999)
+    resume()
+    expect(mounted.reconnect).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    resume()
+    expect(mounted.reconnect).toHaveBeenCalledTimes(2)
+    mounted.setState('connected')
+    resume()
+    expect(mounted.reconnect).toHaveBeenCalledTimes(2)
+    mounted.setState('disconnected')
+    resume()
+    expect(mounted.reconnect).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(mounted.reconnect).toHaveBeenCalledTimes(3)
+  })
+
   it('automatically renews once more after a transient native failure during a disconnect', async () => {
     const first = deferred<{ renewed: boolean }>()
     const invoke = vi.fn<MobileRecoveryBridge['invoke']>()
@@ -455,6 +486,14 @@ describe('native renewal after disconnection or Gateway rejection', () => {
     await vi.advanceTimersByTimeAsync(60_000)
     expect(invoke).toHaveBeenCalledTimes(2)
     expect(mounted.renewed).not.toHaveBeenCalled()
+    // Foreground churn must not grant an exhausted outage another renewal budget.
+    for (let i = 0; i < 8; i++) {
+      mounted.setVisibility('hidden')
+      mounted.setVisibility('visible')
+    }
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(invoke).toHaveBeenCalledTimes(2)
+    expect(mounted.reconnect).toHaveBeenCalledTimes(1)
     expect(mounted.retry()).toBe(true)
     await vi.advanceTimersByTimeAsync(60_000)
     expect(invoke).toHaveBeenCalledTimes(3)
