@@ -86,10 +86,15 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     private let confirmPushGrant: ((GatewayOrigin) async -> Bool)?
     private let confirmExternalOpen: ((URL) async -> Bool)?
     private let openExternalURL: (URL) -> Void
+    private let askPage: (WKWebView, String, @escaping (Any?, (any Error)?) -> Void) -> Void
     private var recovery: GatewayRecovery?
     private var loadedEnrollment: GatewayEnrollment?
     private var hasCommittedDocument = false
     private var warmTapSequence: UInt = 0
+    /// Every fallback load of a validated path that `routePendingNotification` started, and every
+    /// page reply its completion handler processed on the main actor, superseded ones included.
+    private(set) var notificationFallbackLoads: [URL] = []
+    private(set) var warmTapRepliesHandled = 0
 
     /// Synchronous retirement of document-scoped native work. Use a weak owner capture.
     /// A scene cover/uncover does not change the document or retire its work.
@@ -121,7 +126,8 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
          makeFilePanel: ((GatewayOrigin, UIViewController) -> GatewayFilePanel)? = nil,
          confirmPushGrant: ((GatewayOrigin) async -> Bool)? = nil,
          confirmExternalOpen: ((URL) async -> Bool)? = nil,
-         openExternalURL: ((URL) -> Void)? = nil) {
+         openExternalURL: ((URL) -> Void)? = nil,
+         askPage: ((WKWebView, String, @escaping (Any?, (any Error)?) -> Void) -> Void)? = nil) {
         let notificationRouter = notificationRouter ?? .shared
         self.store = store
         self.notificationRouter = notificationRouter
@@ -133,6 +139,9 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
             UIApplication.shared.open(url, options: [:]) { success in
                 if !success { Logger().warning("The system declined to open an external link.") }
             }
+        }
+        self.askPage = askPage ?? { webView, script, completion in
+            webView.evaluateJavaScript(script) { result, error in completion(result, error) }
         }
         super.init(nibName: nil, bundle: nil)
         detachPendingNavigate = notificationRouter.observePendingNavigate(owner: self) { [weak self] in
@@ -368,7 +377,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         // Before the initial view loads, let restoreEnrollment choose the first document.
         guard isViewLoaded, notificationRouter.observesPendingNavigate(for: self), notificationRouter.hasPendingNavigate else { return }
         guard !retired, !cleaning, let enrollment = loadedEnrollment,
-              store.pushGrantID(for: enrollment) != nil else {
+              let grantID = store.pushGrantID(for: enrollment) else {
             notificationRouter.discardPendingNavigate()
             return
         }
@@ -377,19 +386,26 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         warmTapSequence &+= 1
         guard let reference = GatewayPushReference.reference(in: url),
               canOpenNotificationInPlace(webView, enrollment: enrollment) else {
+            notificationFallbackLoads.append(url)
             webView.load(URLRequest(url: url))
             return
         }
         let sequence = warmTapSequence
-        webView.evaluateJavaScript(
-            "Boolean(window.__dshMobileOpenNotification && window.__dshMobileOpenNotification(\(GatewayPushReference.jsonLiteral(reference))))"
-        ) { result, error in
+        // The script itself must answer the boolean `true`: a missing call, any other value
+        // (truthy non-Booleans included) or a thrown error is a decline.
+        askPage(webView, "typeof window.__dshMobileOpenNotification === 'function' && window.__dshMobileOpenNotification(\(GatewayPushReference.jsonLiteral(reference))) === true") { result, error in
             let accepted = error == nil && (result as? Bool) == true
             Task { @MainActor [weak self, weak webView] in
-                guard let self, sequence == self.warmTapSequence else { return }
+                guard let self else { return }
+                self.warmTapRepliesHandled += 1
+                guard sequence == self.warmTapSequence else { return }
                 if accepted { return }
-                guard !self.retired, !self.cleaning, let webView, self.webView === webView,
-                      self.hasCurrentEnrollment(enrollment) else { return }
+                // The fallback needs a live enrolled view of the owner that still observes the
+                // router, and never runs over a newer validated tap waiting for the same grant.
+                guard self.notificationRouter.observesPendingNavigate(for: self), !self.retired, !self.cleaning,
+                      let webView, self.webView === webView, self.hasCurrentEnrollment(enrollment),
+                      !self.notificationRouter.hasPendingNavigate(matching: grantID) else { return }
+                self.notificationFallbackLoads.append(url)
                 webView.load(URLRequest(url: url))
             }
         }

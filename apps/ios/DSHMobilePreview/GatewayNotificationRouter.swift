@@ -48,12 +48,17 @@ nonisolated struct GatewayNotificationTap: Sendable {
 }
 
 extension GatewayNotificationTap {
-    nonisolated init(_ response: UNNotificationResponse) {
-        let request = response.notification.request
+    /// `UNNotificationResponse` has no public initialiser, so a hosted test feeds a real
+    /// `UNNotificationRequest` through the same projection the system response takes.
+    nonisolated init(actionIdentifier: String, request: UNNotificationRequest) {
         let userInfo = request.content.userInfo
-        self.init(actionIdentifier: response.actionIdentifier, requestIdentifier: request.identifier,
+        self.init(actionIdentifier: actionIdentifier, requestIdentifier: request.identifier,
                   navigate: userInfo["navigate"] as? String,
                   recipient: userInfo["recipient"] as? String)
+    }
+
+    nonisolated init(_ response: UNNotificationResponse) {
+        self.init(actionIdentifier: response.actionIdentifier, request: response.notification.request)
     }
 }
 
@@ -86,6 +91,11 @@ final class GatewayNotificationRouter: NSObject, UNUserNotificationCenterDelegat
 
     var hasPendingNavigate: Bool { !pending.isEmpty }
     var pendingRecipient: UUID? { pending.first?.recipient }
+
+    /// A validated tap carrying this recipient is waiting, even while the scene is inactive.
+    func hasPendingNavigate(matching recipient: UUID) -> Bool {
+        pending.contains { $0.recipient == recipient }
+    }
 
     func receive(_ tap: GatewayNotificationTap) {
         guard tap.actionIdentifier == UNNotificationDefaultActionIdentifier,
