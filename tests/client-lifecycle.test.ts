@@ -771,6 +771,54 @@ describe('dedicated browser push client entry', () => {
     expect(unbindReplacement).toHaveBeenCalledOnce()
   })
 
+  it('cancels an in-flight App tap resolve when its connection provider is lost without a report, and the next provider resumes the reference', async () => {
+    const test = fixture()
+    test.context.sessions.list.getSnapshot = (() => ({ phase: 'ready', byId: { s1: {}, 'session-b': {} }, ids: ['s1', 'session-b'] })) as typeof test.context.sessions.list.getSnapshot
+    const unbind = vi.fn()
+    // C1 is connected and never reports again after the tap is accepted.
+    const first: unknown = { state: { getSnapshot: () => 'connected', subscribe: (_listener: () => void) => unbind } }
+    let connection: unknown = first
+    const get = test.context.get.bind(test.context)
+    test.context.get = (name: string) => name === 'connection' ? connection : get(name)
+    // Each resolve records the provider it was issued under.
+    const issuedUnder: unknown[] = []
+    const completions: Array<(target: PushTarget) => void> = []
+    const resolve = vi.fn((_reference: string) => {
+      issuedUnder.push(test.context.get('connection'))
+      return new Promise<PushTarget>(settle => { completions.push(settle) })
+    })
+    test.api.resolve = resolve as never
+    const connectionProvisions = trackConnectionProvisions(test)
+    const notices: string[] = []
+    const dispose = installMobilePushBrowserClient(test.context as never, { view: test.view, page: test.page, api: test.api as never, environment: test.environment, notify: key => notices.push(key) })
+    const open = (reference: unknown): boolean => (test.view as unknown as { __dshMobileOpenNotification: (reference: unknown) => boolean }).__dshMobileOpenNotification(reference)
+    const openSession = test.context.uiWorkspace.openSession
+    expect(open('warm-ref')).toBe(true)
+    expect(resolve).toHaveBeenCalledOnce()
+    expect(issuedUnder).toEqual([first])
+    // C1's lease ends with no report of its own; C2 is provided at once, already connected.
+    const second: unknown = { state: { getSnapshot: () => 'connected', subscribe: () => () => undefined } }
+    connection = second
+    connectionProvisions.lose()
+    expect(unbind).toHaveBeenCalledOnce()
+    connectionProvisions.provide()
+    // The resolve in flight was issued under C1's connection: it is cancelled and the reference resolves again under C2.
+    expect(resolve).toHaveBeenCalledTimes(2)
+    expect(resolve).toHaveBeenLastCalledWith('warm-ref')
+    expect(issuedUnder).toEqual([first, second])
+    // C1's late answer opens nothing and reports nothing, though the current provider reports connected.
+    completions[0]?.({ sessionId: 's1', interaction: 'resolved' })
+    await Promise.resolve(); await Promise.resolve()
+    expect(openSession).not.toHaveBeenCalled()
+    expect(notices).toEqual([])
+    // C2's own answer opens exactly once.
+    completions[1]?.({ sessionId: 'session-b', interaction: 'resolved' })
+    await Promise.resolve(); await Promise.resolve()
+    expect(openSession).toHaveBeenCalledExactlyOnceWith('session-b')
+    expect(notices).toEqual(['session-resolved'])
+    dispose()
+  })
+
   it('an in-flight App tap resolve that outlives a connection drop opens nothing and reports nothing, and the return resolves it again exactly once', async () => {
     const test = fixture()
     let connectionState = 'connected'

@@ -6526,7 +6526,16 @@ export function installMobilePushBrowserClient(ctx: ClientContext, runtime: Mobi
     if (disposed) return () => undefined
     let unbind = connectionContext.connection?.state?.subscribe(onConnectionReport)
     // Releasing is idempotent: disposal runs it at once and the injection's own end runs it again.
-    const release = (): void => { unbind?.(); unbind = undefined }
+    // A lease can also end with no `disconnected` report, so the attempt in flight is
+    // cancelled here as well: its resolve was issued under the provider that is going,
+    // and its answer may name a Session the next one does not represent. The reference
+    // is kept, and the next provision resumes it under the provider it finds.
+    const release = (): void => {
+      unbind?.()
+      unbind = undefined
+      cancelAppAttempt?.()
+      cancelAppAttempt = undefined
+    }
     releaseConnection = release
     // A provision is a change too: a replacement can arrive already connected, without a report of its own.
     syncAppAttempt()
