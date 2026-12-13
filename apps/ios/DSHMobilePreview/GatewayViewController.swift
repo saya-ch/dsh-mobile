@@ -401,6 +401,14 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         warmTapSequence &+= 1
         guard let reference = GatewayPushReference.reference(in: url),
               canOpenNotificationInPlace(webView, enrollment: enrollment) else {
+            // The shell takes this tap over without asking the page to open it. That page may still
+            // hold an older accepted tap, so a committed, idle document on the enrolled origin is first
+            // asked to drop it. Best effort: the reply is not awaited and never delays the load. A
+            // script queued just before a load is not proven to run; it matters only if the load fails
+            // and the old document stays alive.
+            if hasCommittedDocument, !webView.isLoading, webView.url.map(enrollment.origin.admits) == true {
+                askPage(webView, "window.__dshMobileOpenNotification && window.__dshMobileOpenNotification(null)") { _, _ in }
+            }
             onFallbackLoad?(url)
             webView.load(URLRequest(url: url))
             return

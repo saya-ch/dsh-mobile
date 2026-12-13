@@ -819,7 +819,7 @@ async function main(argv = process.argv.slice(2), env = process.env) {
     const visit = nodes => (nodes ?? []).flatMap(node => [node, ...visit(node.children)]);
     const results = visit(json.testNodes).filter(node => node.nodeType === 'Test Case');
     // Keep the full count in step with the pure-lane exclusions.
-  const EXPECTED_TOTAL = 145;
+  const EXPECTED_TOTAL = 148;
     const requiredCases = [
       'testOnlyEnrolledMainNavigationDispatches', 'testTLSUsesPlatformTrust', 'testForeignRedirectResponseOnlyNegativeControl',
       // Later regressions named by the wave: History API, file panel, retirement.
@@ -868,7 +868,7 @@ async function main(argv = process.argv.slice(2), env = process.env) {
       'testStaleOrCorruptEnrollmentRefusesNativeAlertAndOSPrompt',
       // Warm tap opens in place through the page's call; the reload stays as the fallback.
       'testWarmTapOpensInPlaceWithoutLoading', 'testWarmTapFallsBackToOneLoadWhenThePageDeclines',
-      'testTestNotificationAlwaysLoadsTheRoot', 'testWarmTapDoesNotCallThePageWhileASheetIsPresented',
+      'testTestNotificationAlwaysLoadsTheRoot', 'testWarmTapWithASheetPresentedLoadsTheRootAndOnlyAsksThePageToDropItsTap',
       'testNewerWarmTapSupersedesAnOlderReply', 'testDeclinedWarmTapStillFallsBackAfterTheSceneBecomesInactive',
       'testDeclinedWarmTapDoesNotLoadARetiredView', 'testPushReferenceAndLiteralAreStrict',
       // Only a true reply opens in place; the fallback is guarded and observed, not slept for.
@@ -879,6 +879,9 @@ async function main(argv = process.argv.slice(2), env = process.env) {
       'testBothIngressOrdersProduceOneNavigation',
       // A declined reply loads nothing while a forget cleanup runs or after the enrollment was replaced.
       'testDeclinedReplyDuringForgetCleanupNeverLoads', 'testDeclinedReplyForAReplacedEnrollmentNeverLoads',
+      // Before a fallback the shell takes without asking, a live enrolled page is told to drop its tap.
+      'testFallbackStartsWhileTheCancelReplyIsHeld', 'testFailedFallbackLoadLeavesTheOldPageAskedToDropItsTap',
+      'testNoCommittedDocumentMeansNoEvaluation',
       // A cold launch from a tap leaves a redacted phase trace in the unified log.
       'testEveryPhaseAndRestoreRawValueIsALowercaseReasonCode', 'testRestoreLineIsThePhaseAndOneReasonCode',
       'testLoggerUsesTheBundleIdentifierAndNotificationLaunchCategory',

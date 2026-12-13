@@ -35,7 +35,7 @@ env:
   # Pinned to what the preview was measured with: an iPhone Simulator on iOS 27.2.
   SIM_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-27-2
   SIM_DEVICE_TYPE: com.apple.CoreSimulator.SimDeviceType.iPhone-17
-  # The 145 hosted tests minus the 87 trust-dependent tests the pure lane excludes.
+  # The 148 hosted tests minus the 90 trust-dependent tests the pure lane excludes.
   PURE_EXPECTED_PASSED: '58'
 
 jobs:
@@ -82,7 +82,7 @@ jobs:
         env:
           SIM_UDID: ${{ steps.simulator.outputs.udid }}
         run: xcrun simctl bootstatus "$SIM_UDID" -b
-      - name: Run the unsigned pure lane (87 trust-dependent tests excluded)
+      - name: Run the unsigned pure lane (90 trust-dependent tests excluded)
         env:
           SIM_UDID: ${{ steps.simulator.outputs.udid }}
         run: |
@@ -146,12 +146,15 @@ jobs:
             -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testWarmTapOpensInPlaceWithoutLoading
             -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testWarmTapFallsBackToOneLoadWhenThePageDeclines
             -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testTestNotificationAlwaysLoadsTheRoot
-            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testWarmTapDoesNotCallThePageWhileASheetIsPresented
+            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testWarmTapWithASheetPresentedLoadsTheRootAndOnlyAsksThePageToDropItsTap
             -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testNewerWarmTapSupersedesAnOlderReply
             -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testDeclinedWarmTapStillFallsBackAfterTheSceneBecomesInactive
             -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testDeclinedWarmTapDoesNotLoadARetiredView
             -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testDeclinedReplyDuringForgetCleanupNeverLoads
             -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testDeclinedReplyForAReplacedEnrollmentNeverLoads
+            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testFallbackStartsWhileTheCancelReplyIsHeld
+            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testFailedFallbackLoadLeavesTheOldPageAskedToDropItsTap
+            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testNoCommittedDocumentMeansNoEvaluation
             -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testWarmTapDeclinesTruthyNonBooleanReplies
             -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testWarmTapDeclinesWhenThePageCallThrows
             -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testNewerMatchingTapQueuedWhileCoveredStopsTheOlderFallback

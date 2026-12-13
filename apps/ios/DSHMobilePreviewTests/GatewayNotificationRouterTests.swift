@@ -605,12 +605,19 @@ final class GatewayNotificationRouterTests: XCTestCase {
     }
 
     @MainActor
-    func testWarmTapDoesNotCallThePageWhileASheetIsPresented() async throws {
+    func testWarmTapWithASheetPresentedLoadsTheRootAndOnlyAsksThePageToDropItsTap() async throws {
         let fixture = try LoopbackHTTPSFixture.load()
         let baseline = try await fixture.requests(.enrolled, "/").count
         let router = GatewayNotificationRouter()
         let (store, grantID) = try grantedEnrolledStore(fixture)
-        let controller = GatewayViewController(store: store, notificationRouter: router)
+        var asked: [String] = []
+        var fallbackLoads: [URL] = []
+        let controller = GatewayViewController(store: store, notificationRouter: router,
+            askPage: { webView, script, completion in
+                asked.append(script)
+                webView.evaluateJavaScript(script) { result, error in completion(result, error) }
+            },
+            onFallbackLoad: { fallbackLoads.append($0) })
         let mounted = try mountPreview(controller)
         defer { mounted.restore() }
         controller.uncoverAfterActivation()
@@ -625,7 +632,115 @@ final class GatewayNotificationRouterTests: XCTestCase {
             "navigate": "/?mobile-push=busy", "recipient": grantID.uuidString.lowercased(),
         ])
         try await awaitLoad(web, fixture.url(.enrolled, "/?mobile-push=busy"))
+        XCTAssertEqual(asked.count, 1, "Only the cancel script is evaluated while a sheet is presented")
+        XCTAssertTrue(asked.first?.contains("__dshMobileOpenNotification(null)") == true,
+                      "The single evaluation only asks the page to drop any tap it still holds")
+        XCTAssertFalse(asked.contains { $0.contains("typeof window.__dshMobileOpenNotification === 'function'") },
+                       "The page is never asked to open the tap in place while a sheet is presented")
+        XCTAssertEqual(fallbackLoads, [fixture.url(.enrolled, "/?mobile-push=busy")],
+                       "The validated path loads once through the fallback")
         try await assertGETs(fixture, since: baseline, count: 2)
+    }
+
+    @MainActor
+    func testFallbackStartsWhileTheCancelReplyIsHeld() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        let baseline = try await fixture.requests(.enrolled, "/").count
+        let router = GatewayNotificationRouter()
+        let (store, grantID) = try grantedEnrolledStore(fixture)
+        var asked: [String] = []
+        var held: [((Any?, (any Error)?) -> Void)] = []
+        var fallbackLoads: [URL] = []
+        let controller = GatewayViewController(store: store, notificationRouter: router,
+            askPage: { _, script, completion in
+                asked.append(script)
+                held.append(completion)
+            },
+            onFallbackLoad: { fallbackLoads.append($0) })
+        let mounted = try mountPreview(controller)
+        defer { mounted.restore() }
+        controller.uncoverAfterActivation()
+        let web = try XCTUnwrap(controller.webView)
+        try await waitForPreview { web.title == "Enrolled" && !web.isLoading }
+
+        // A Test notification carries no reference, so the page is not asked to open it in place.
+        router.receive(requestIdentifier: "held", userInfo: ["navigate": "/", "recipient": grantID.uuidString.lowercased()])
+        XCTAssertEqual(asked, ["window.__dshMobileOpenNotification && window.__dshMobileOpenNotification(null)"],
+                       "The live page is first asked to drop any tap it still holds")
+        XCTAssertEqual(fallbackLoads, [fixture.url(.enrolled, "/")], "The fallback does not wait for that reply")
+        XCTAssertEqual(held.count, 1, "The cancel call's reply is never released")
+        // The root is also the page's current address, so wait for the fixture, not for the URL.
+        let deadline = ContinuousClock.now + .seconds(5)
+        while (try await fixture.requests(.enrolled, "/").count) <= baseline, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try await awaitLoad(web, fixture.url(.enrolled, "/"))
+        try await assertGETs(fixture, since: baseline, count: 2)
+        XCTAssertEqual(held.count, 1)
+    }
+
+    @MainActor
+    func testFailedFallbackLoadLeavesTheOldPageAskedToDropItsTap() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        try await fixture.setRootStatus(200)
+        addTeardownBlock { @MainActor in try await LoopbackHTTPSFixture.load().setRootStatus(503) }
+        let router = GatewayNotificationRouter()
+        let state = try PreviewStateFixture(self)
+        let store = GatewayEnrollmentStore(fileURL: state.file)
+        let origin = try XCTUnwrap(GatewayOrigin(rootInput: fixture.url(.unavailable).absoluteString))
+        let enrollment = try store.enroll(origin)
+        let grantID = try XCTUnwrap(try store.grantPush(for: enrollment).pushGrantID)
+        state.cleanUp(enrollment.storeID, in: self)
+        var fallbackLoads: [URL] = []
+        let controller = GatewayViewController(store: store, notificationRouter: router,
+                                               onFallbackLoad: { fallbackLoads.append($0) })
+        let mounted = try mountPreview(controller)
+        defer { mounted.restore() }
+        controller.uncoverAfterActivation()
+        let web = try XCTUnwrap(controller.webView)
+        try await waitForPreview { web.title == "Enrolled" && !web.isLoading }
+        let baseline = try await fixture.requests(.unavailable, "/").count
+        // The stand-in hook records on the old document what the shell hands it.
+        _ = try await web.evaluateJavaScript(
+            "window.dropped = ''; window.__dshMobileOpenNotification = r => { window.dropped += r + ';'; return false; }; null")
+
+        // The fixture root now fails, so the fallback load cannot replace the old document.
+        try await fixture.setRootStatus(503)
+        router.receive(requestIdentifier: "failed", userInfo: ["navigate": "/", "recipient": grantID.uuidString.lowercased()])
+        XCTAssertEqual(fallbackLoads, [fixture.url(.unavailable, "/")])
+        try await waitForPreview { controller.notice == "Could not load this gateway page." && !web.isLoading }
+        // One ordering, not a WebKit guarantee: the cancel script was queued before a load that then
+        // failed, and it ran on the document that stayed alive.
+        XCTAssertEqual(web.url, fixture.url(.unavailable, "/"))
+        let dropped = try await web.evaluateJavaScript("window.dropped") as? String
+        XCTAssertEqual(dropped, "null;", "The old page was asked to drop its tap")
+        let roots = try await fixture.requests(.unavailable, "/").dropFirst(baseline).map(\.method)
+        XCTAssertEqual(roots, ["GET"], "One failed fallback request beyond the first load")
+    }
+
+    @MainActor
+    func testNoCommittedDocumentMeansNoEvaluation() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        let router = GatewayNotificationRouter()
+        let (store, grantID) = try grantedEnrolledStore(fixture)
+        var asked = 0
+        var fallbackLoads: [URL] = []
+        let controller = GatewayViewController(store: store, notificationRouter: router,
+            askPage: { _, _, _ in asked += 1 },
+            onFallbackLoad: { fallbackLoads.append($0) })
+        let mounted = try mountPreview(controller)
+        defer { mounted.restore() }
+        // Nothing has yielded since the view was mounted, so no navigation callback has run and no
+        // document has committed. The tap waits under the cover and is handled on activation.
+        router.receive(requestIdentifier: "uncommitted", userInfo: [
+            "navigate": "/?mobile-push=uncommitted", "recipient": grantID.uuidString.lowercased(),
+        ])
+        XCTAssertTrue(router.hasPendingNavigate)
+        controller.uncoverAfterActivation()
+        XCTAssertEqual(fallbackLoads, [fixture.url(.enrolled, "/?mobile-push=uncommitted")], "The tap is handled by a fallback load")
+        XCTAssertEqual(asked, 0, "Nothing is evaluated while no document has committed")
+        let web = try XCTUnwrap(controller.webView)
+        try await awaitLoad(web, fixture.url(.enrolled, "/?mobile-push=uncommitted"))
     }
 
     @MainActor
