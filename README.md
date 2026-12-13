@@ -173,9 +173,9 @@ dsh plugin --profile web add dshmarket
 
 Android 用户可参考 [Android Chrome 网页推送候选功能设置](docs/WEB_PUSH.md#明确启用)，在已配对的 Chrome 普通标签页使用，无需安装主屏幕 App。Android 真机送达和点击仍待验证。
 
-**可选：[自行构建的 iPhone 外壳](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md)（iOS 18.4+）。** 源码预览通过原生网页视图打开一个受信任的 HTTPS 网关，不绕过证书校验。不提供签名安装包、TestFlight 版本、App Store 下载或托管推送中继。模拟器无需付费团队或 `.p8` 密钥。由于项目已声明推送通知权限，即使不开启通知，真机签名也需要**付费 Apple 开发者计划团队**。
+**可选：[自行构建的 iPhone 外壳](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md)（iOS 18.4+）。** 源码预览通过原生网页视图打开一个受信任的 HTTPS 网关，不绕过证书校验。不提供签名安装包、TestFlight 版本、App Store 下载或托管推送中继。TestFlight 版本计划在后续发布中提供，而非本次发布。模拟器无需付费团队或 `.p8` 密钥。由于项目已声明推送通知权限，即使不开启通知，真机签名也需要**付费 Apple 开发者计划团队**。
 
-**原生推送与网页推送相互独立。** 请使用支持 APNs 的网关版本，在电脑本机的**移动访问 → iOS App 推送（APNs）**中配置匹配的 `.p8` 密钥，再在已配对 App 的 **DSH 设置 → 通用设置**中启用 **iPhone 推送通知**。电脑直接向 Apple 发送通知，签名真机投递尚未验证。如不想支付 Apple 开发者费用，请使用上方的主屏幕 Web App 与网页推送。
+**原生推送与网页推送相互独立。** 请使用支持 APNs 的网关版本，在电脑本机的**移动访问 → iOS App 推送（APNs）**中配置匹配的 `.p8` 密钥，再在已配对 App 的 **DSH 设置 → 通用设置**中启用 **iPhone 推送通知**。电脑直接向 Apple 发送通知。已在开发签名构建上验证 Sandbox 投递以及热点击和冷点击；Production、TestFlight 与 App Store 构建仍未验证。如不想支付 Apple 开发者费用，请使用上方的主屏幕 Web App 与网页推送。
 
 ### 其他平台：Windows 客户端（alpha 预览）
 
@@ -285,7 +285,7 @@ Windows 上也可以用 DSH Mobile：[Windows 客户端](apps/windows/README.md)
 <details>
 <summary>远程通知、服务器运维与安全限制</summary>
 
-> **远程通知说明**：Android App 的任务提醒使用独立的页面／SSE 路径。[浏览器网页推送](docs/WEB_PUSH.md)可在具备能力的 Apple 主屏幕 App 主动启用，也提供 Android Chrome 普通标签页候选功能。可选的自建 [iPhone 外壳](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md)使用可选的直连 APNs 而非网页推送（签名真机投递尚未验证）。电脑端 DSH 须保持运行，通知可能受网络、专注模式和系统调度影响；独立配置的 dsh-ping 或外部聊天／机器人集成不受影响。
+> **远程通知说明**：Android App 的任务提醒使用独立的页面／SSE 路径。[浏览器网页推送](docs/WEB_PUSH.md)可在具备能力的 Apple 主屏幕 App 主动启用，也提供 Android Chrome 普通标签页候选功能。可选的自建 [iPhone 外壳](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md)使用可选的直连 APNs 而非网页推送（已在开发签名构建上验证 Sandbox 投递与点击；Production、TestFlight 与 App Store 构建未验证）。电脑端 DSH 须保持运行，通知可能受网络、专注模式和系统调度影响；独立配置的 dsh-ping 或外部聊天／机器人集成不受影响。
 
 Funnel 的运行组件把公开监听生命周期绑定到父进程和受限控制通道；父进程退出、控制通道关闭或显式停止时会结束当前代次并清理资源。中国大陆 VPS 上的未备案域名可能被云厂商拦截，此时可使用公网 IPv4 模式。插件会校验按需下载的固定版本组件；本机托管的配置与程序保存在 `$DSH_HOME/mobile-access/`，可在面板中清理。VPS 侧的文件须按自建连接指南单独清理。
 
@@ -446,7 +446,7 @@ excludedClientModules:
 | --- | --- | --- |
 | Android App | 日常使用 | 首次配对时分别提供局域网与远程入口；局域网自动发现，公开远程证书由系统验证，自签 FRP 入口由 App 固定 CA |
 | iPhone/iPad Safari 或主屏幕 Web App（PWA） | iOS 日常访问与可选推送 | [用 Safari 配对并添加主屏幕图标](<#iphone-与-ipad主屏幕-web-apppwa>)，无需下载或安装原生 iOS App；具备能力的主屏幕 App 可开启[网页推送](docs/WEB_PUSH.md) |
-| [iPhone 外壳（源码预览）](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md) | 在 Xcode 中构建 **DSH Mobile**（`apps/ios`，scheme 为 `DSHMobilePreview`） | 不提供安装包，真机签名需付费 Apple 开发者计划团队。原生 APNs 可选，签名真机尚未验证。项目与指南不随 npm 包发布 |
+| [iPhone 外壳（源码预览）](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md) | 在 Xcode 中构建 **DSH Mobile**（`apps/ios`，scheme 为 `DSHMobilePreview`） | 不提供安装包，真机签名需付费 Apple 开发者计划团队。原生 APNs 可选：已在开发签名构建上验证 Sandbox 投递与点击；Production、TestFlight 与 App Store 构建未验证。项目与指南不随 npm 包发布 |
 | 手机浏览器 | 日常或跨平台访问 | 打开“移动访问”卡片显示的 HTTPS 地址；局域网私有证书可能需要手动确认，公开远程证书不应出现警告。绕过证书警告不等于满足网页推送条件 |
 | [Windows 客户端（alpha 预览）](apps/windows/README.md) | 在 Windows 电脑上访问 | [下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.5-alpha/dsh-mobile-windows-v0.1.5-alpha-win-x64-setup.exe)；WebView2 外壳，配对时固定电脑证书。支持局域网、远程与 iroh 三种入口，与手机使用同一套配对链接。仍是预览版 |
 

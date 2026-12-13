@@ -2,7 +2,7 @@
 
 [English](<IOS_SHELL.en.md>) · [文档索引](<README.md>)
 
-> **可选的纯源码预览。** 需要在 Xcode 中自行构建 iPhone 外壳。本项目不提供签名安装包、TestFlight 版本、App Store 下载或托管 APNs 中继。iPhone 和 iPad 用户仍可优先使用[主屏幕 Web App（PWA）](<../README.md#iphone-与-ipad主屏幕-web-apppwa>)。模拟器与早期真机测试的范围见[验证状态](<#验证状态>)。
+> **可选的纯源码预览。** 需要在 Xcode 中自行构建 iPhone 外壳。本项目不提供签名安装包、TestFlight 版本、App Store 下载或托管 APNs 中继。iPhone 和 iPad 用户仍可优先使用[主屏幕 Web App（PWA）](<../README.md#iphone-与-ipad主屏幕-web-apppwa>)。模拟器与真机测试的范围见[验证状态](<#验证状态>)。
 
 ## 这个预览是什么
 
@@ -41,9 +41,9 @@ xcodebuild -project apps/ios/DSHMobilePreview.xcodeproj -scheme DSHMobilePreview
 3. 将 iPhone 与 Mac 配对，在手机上打开**开发者模式**（**设置 > 隐私与安全性**），再选择手机作为运行目标。Xcode 会注册设备并创建开发描述文件。
 4. 运行。对于签名后的真机产物，可用 `codesign -d --entitlements :- <签名后的-app-路径>` 确认内嵌的 entitlement。
 
-早期未含 APNs 的版本（无 `aps-environment`、图标更新和网关设置改动）曾在一部 iPhone 17 Pro Max 上完成开发签名、安装和启动。更新后的界面以及当前启用 APNs 的版本尚未在真机上签名或安装验证。即便对不含受限能力的 App，据 Apple 说明个人团队的描述文件也会在签发 7 天后过期；不同账户类型的能力与限制请参阅 Apple 的[开发者账户概览](https://developer.apple.com/help/account/basics/about-your-developer-account/)。
+早期未含 APNs 的版本（无 `aps-environment`、默认应用图案图标和网关设置改动）曾在一部 iPhone 17 Pro Max 上完成开发签名、安装和启动。复制路径与分享面板后来已在已安装的开发构建上检查过，如[验证状态](<#验证状态>)表所记录。替换后的图标与更新后的设置界面尚未在真机上验证；经 Apple 的 Sandbox APNs 进行的通知投递，以及一次热点击与一次冷点击，已于 2026-12-14 使用开发签名构建验证，如验证状态表所记录。即便对不含受限能力的 App，据 Apple 说明个人团队的描述文件也会在签发 7 天后过期；不同账户类型的能力与限制请参阅 Apple 的[开发者账户概览](https://developer.apple.com/help/account/basics/about-your-developer-account/)。
 
-**自行构建与 TestFlight 的区别：** TestFlight 测试者本人不需要付费账号，但本预览未通过 TestFlight 分发。切勿与测试者共享 APNs 私钥。
+**自行构建与 TestFlight 的区别：** TestFlight 测试者本人不需要付费账号，但本预览未通过 TestFlight 分发。TestFlight 版本计划在后续发布中提供，而非本次发布；在此之前，外壳需自行构建。切勿与测试者共享 APNs 私钥。
 
 ### 让签名改动只留在本地
 
@@ -53,7 +53,7 @@ xcodebuild -project apps/ios/DSHMobilePreview.xcodeproj -scheme DSHMobilePreview
 
 ### 自定义个人构建的 App 图标
 
-预览版默认使用深色鲸鱼图标。要换成自己的图案，请在 Xcode 中打开 **Assets → AppIcon**，将一张不透明的 1024 × 1024 像素正方形 PNG 拖入 iOS 的 **Any** 槽位。让图案背景铺满整个正方形，不要预先裁成圆角；iOS 会处理圆角。使用相同的签名应用标识（相同的签名团队／App ID 前缀与 Bundle Identifier）重新构建并覆盖安装，以保留原有 App 数据；不要先卸载作为变通办法。这是构建时的修改，不能在已安装的 App 内更换。请勿在贡献中提交个人图案的修改。
+预览版默认使用项目自带的默认应用图案，与 Android 默认启动器图标相同：拿着手机的 DSH 鲸鱼娘。要换成自己的图案，请在 Xcode 中打开 **Assets → AppIcon**，将一张不透明的 1024 × 1024 像素正方形 PNG 拖入 iOS 的 **Any** 槽位。让图案背景铺满整个正方形，不要预先裁成圆角；iOS 会处理圆角。使用相同的签名应用标识（相同的签名团队／App ID 前缀与 Bundle Identifier）重新构建并覆盖安装，以保留原有 App 数据；不要先卸载作为变通办法。这是构建时的修改，不能在已安装的 App 内更换。请勿在贡献中提交个人图案的修改。
 
 ## 签名、信任与配对
 
@@ -115,13 +115,15 @@ Apple 在[建立基于令牌的 APNs 连接 — 团队作用域密钥](https://d
 6. **刷新设置：** 已获得系统和网关授权但没有缓存令牌时，启动或返回 App 可静默重试 APNs 注册。已启用且状态正常的注册若仍未取得令牌，可点按**刷新设置**重试并轮询。已配对页面可更新变更后的令牌，而不改动分类偏好。单纯读取状态不会请求权限或启动 APNs 注册。
 7. **修复或停用：** 如密钥、topic 或环境不匹配，先修正配置，再点按**修复**，沿用已保存的分类偏好重新注册。网关上的注册仍处于启用状态时，即使 iOS 权限已变更，也可点按**停用**停止发送，无需解除配对。如果注册已被移除（如收到 `410 Unregistered`），请点按**启用**。与[网页推送](<WEB_PUSH.md#数量时效与失败处理>)一样，不保证每条通知都能送达。
 
+**与主屏幕 Web App 共用显示名称：** 本原生 App 与网关的 Safari 主屏幕 Web App（PWA）都可能以 **DSH Mobile** 的显示名称出现在 iPhone 上，但两者的 iOS 通知权限和推送注册彼此独立。为避免重复横幅或分不清通知来源，请停用不需要的那一条：若使用原生 APNs，请在主屏幕 Web App 内关闭**网页推送**（或移除该主屏幕图标）；若使用网页推送，请在原生 App 的**设置 → 通用设置**中关闭 **iPhone 推送通知**（或在 iOS **设置 → 通知**中关闭原生 App 的通知）。
+
 ### 通知点击、会话续期与切换网关
 
 - **Apple 收到的数据：** 包括通知文案（含自定义内容）、标识本次注册授权的随机 `recipient` UUID（`installationId`）和相对路径 `navigate`。`apns-collapse-id` 请求头是来源 ID 的 SHA-256 十六进制摘要（64 个字符），而非原始会话或 Agent ID。外壳仅接受 `/` 或 `/?mobile-push=<ref>`（`[A-Za-z0-9_-]{1,256}`），且接收方必须与当前保存的授权 ID 匹配。接收方缺失、格式错误或已过期时会丢弃点击，不会把旧注册项的引用转发给新网关。
 - **测试通知与常规提醒：** 点击匹配的**测试**通知会打开 `/`（网关根路径，而非某个会话）。点击匹配的常规通知会在当前已配对网关打开 `/?mobile-push=<ref>`，由网关校验配对设备后将不透明引用解析到目标会话；点击不会绕过登录，也绝不会代为回答或批准提示，过期、已删除或属于其他设备的引用会中性回退。
 - **冷点击与热点击：**
   - **冷点击**（App 未运行）：启动已注册 App，仅当 `recipient` 匹配当前持久化注册项授权 ID 时，才在首次 `WKWebView` 加载中请求网关根路径加校验后的相对路径（同时对场景启动参数与 `didReceive` 去重）。
-  - **热点击**（App 已运行）：当打开的页面是已注册网关的页面、已登录、处于空闲状态且未显示面板或对话框时，外壳会请求该页面原位打开通知对应的会话，不重新加载。其他情况则与此前一样，在已注册的 `WKWebView` 中加载校验后的路径：较旧的网关页面、会话已过期的页面（该次加载会续期），或拒绝请求的页面。只有匹配当前持久化注册项授权 ID 的 `recipient` 才会被使用。场景非活跃时收到的匹配点击会在恢复活跃后处理；不匹配的点击，以及未注册有效网关或正在退役／忘记期间收到的点击，都会立即丢弃。较新的点击会取代仍在打开中的点击。**测试**通知始终加载网关根路径。
+  - **热点击**（App 已运行）：当打开的页面是已注册网关的页面、已登录、处于空闲状态且未显示面板或对话框时，外壳会请求该页面原位打开通知对应的会话，不重新加载。只有页面返回布尔值 `true` 才表示接受该点击；如果页面没有该入口（例如较旧的网关页面或登录／重新连接页面）、调用失败，或页面拒绝请求（例如当前未连接），只要该点击仍是其授权下最新的一次、且视图仍是观察路由器的所有者所持有的存活已注册视图，外壳就会像此前一样回退到在已注册的 `WKWebView` 中加载校验后的路径。如果页面当时仍报告为已连接，它可能会接受点击，随后在解析引用失败时（例如服务端会话刚过期或引用已失效）显示“此会话已不可用”提示，而不会触发重新加载。页面会保留已接受的点击，只在已连接时才推进它，并在连接恢复后继续打开它；被页面拒绝的点击绝不会被页面保留。当打开的文档是已注册网关的文档、已提交且空闲时，外壳会先发起一次尽力而为的调用，请求该页面丢弃其仍持有的任何点击；该调用绝不会拖延加载。只有匹配当前持久化注册项授权 ID 的 `recipient` 才会被使用。场景非活跃时收到的匹配点击会等待恢复活跃，而它一旦进入队列，就会阻止较早点击的拒绝回复开始回退。较新的点击若是由外壳请求页面打开，就会取代页面上仍在打开中的点击；而由外壳自行接手的较新点击，则依靠那次尽力而为的调用。不匹配的点击，以及未注册有效网关或正在退役／忘记期间收到的点击，会被丢弃，不会加载任何内容。**测试**通知始终加载网关根路径。
 - **启动跟踪：** 点击通知启动或唤醒 App 时，外壳会向统一日志（类别 `NotificationLaunch`）为每个启动阶段写入一行脱敏记录：一个阶段名称，以及恢复步骤的一个原因代码。其中不包含引用、接收方、令牌或网关地址。这些记录以 notice 级别写入，只保留在系统保留 notice 级别日志的位置；启动跟踪是尽力而为的。点击后 App 未按预期打开时，请与崩溃报告一同从设备读取。
 - **会话续期：** 如果仅短会话过期，网关可通过 `/mobile-access/login?return=...` 用仍有效的配对续期，再返回通知路径。已撤销或过期的配对需要新配对码。
 - **本地存储：** 外壳请求 iOS 将 `GatewayPreview/enrollment.json`（含授权 ID）及其目录排除在备份之外，并对已有记录及每次原子写入后的文件重新设置标记。此操作不保证备份结果，也不涵盖 WebKit 存储。
@@ -179,7 +181,7 @@ App 至少启动过一次后，长按 iPhone 主屏幕上的 App 本身图标，
 | --- | --- | --- |
 | [局域网](<../README.md#局域网访问>) | 插件的私有 CA，浏览器会对其发出警告 | 默认不可用：外壳既不能固定也不能绕过它。尚未验证任何让 iPhone 信任该 CA 的做法。未验证。 |
 | Tailscale Funnel、cpolar、cloudflared 快速或命名隧道（[Cloudflare](<CLOUDFLARE_TUNNEL.md>)、[cpolar](<CPOLAR_SUBDOMAIN.md>)） | 公开证书 | 预期受 iOS 信任。在本预览中未验证。 |
-| 仅限 tailnet 的 Tailscale Serve（仅 tailnet 成员可访问，没有公开 URL） | 取决于 tailnet 的证书设置 | 早期未含 APNs 的版本已在真机上手测基本配对和对话；更新后的界面与当前启用 APNs 的版本均未在此路由上测试。公开的 Funnel 是另一条路由。 |
+| 仅限 tailnet 的 Tailscale Serve（仅 tailnet 成员可访问，没有公开 URL） | 取决于 tailnet 的证书设置 | 早期未含 APNs 的版本已在真机上手测基本配对和对话。更新后的界面尚未在此路由上检查；启用 APNs 的版本已于 2026-12-14 经私有 Tailscale Serve 路由通过通知点击打开了目标会话。公开的 Funnel 是另一条路由。 |
 | 使用公开证书入口的自建 FRP（[部署](<SELF_HOSTED_FRP.md>)、[接入](<ATTACH_EXISTING_FRPS.md#两档入口证书>)） | 公开证书 | 预期受 iOS 信任。在本预览中未验证。 |
 | 接入既有 frps 的自签穿透入口（[接入](<ATTACH_EXISTING_FRPS.md#两档入口证书>)） | 网关自己的 CA | 不可用：它需要 Android App 的 CA 固定，普通 iPhone 浏览器同样不信任它。未验证。 |
 | 自有反向代理，包括架在你自己的 cloudflared 前面的（[指南](<SELF_HOSTED_ORIGIN.md>)） | 你的公开证书 | 预期受 iOS 信任。在本预览中未验证。 |
@@ -218,19 +220,19 @@ App 至少启动过一次后，长按 iPhone 主屏幕上的 App 本身图标，
 
 ## 验证状态
 
-以下为**本地测试记录**，不代表签名真机版本或托管 CI 已通过验收。模拟器测试使用 Xcode 27.2（27B52）。真机观测仅来自早期**不含 APNs** 的构建。
+以下为**本地测试记录**，不代表正式版构建或托管 CI 已通过验收。模拟器测试使用 Xcode 27.2（27B52）。在物理 iPhone 17 Pro Max（iOS 27.2.1）上的观测涵盖：（1）早期**不含 APNs** 的构建经私有 Tailscale Serve 的使用（冷启动、App 切换隐私遮罩、草稿保留、相机、文件与本地忘记网关）；（2）已安装的开发构建上移动端文件预览中的复制路径与分享面板；以及（3）2026-12-14 的开发签名 APNs 构建上内嵌开发 entitlement 核验、经私有 Tailscale Serve 的 Apple Sandbox 通知投递，以及一次热点击和一次冷点击。替换后的默认应用图案图标、更新后的设置界面、Production／TestFlight／App Store 构建、锁屏文案、各分类选项，以及原位热点击时未发送草稿是否保留，仍未在设备上验证，如下表所记录。
 
 | 领域 | 证据 | 状态 |
 | --- | --- | --- |
-| 不签名模拟器测试 | iOS 26.5 受控信任通道（完整套件） **148/148**；iOS 27.2 受控信任通道（完整套件） **143/148**（失败 5 项），5 项失败均为既有的 `GatewayFilePanelTests` 弹窗激活测试 `testChooserCancelThenConfirmationPresentsTheConfirmation`、`testConfirmationThenChooserPresentsTheChooser`、`testConsecutiveConfirmationsEachPresentTheirOwnAlert`、`testShellAlertPresentedWhileInactiveIsCoveredImmediately`、`testShellAlertsAreCoveredWhileInactive`，它们在未改动的基线提交上同样失败；iOS 27.2 纯测试通道 **58/58**（排除 90 项依赖信任的测试）。三条通道均无跳过。 | 本套测试在 iOS 27.2 的完整结果**未验证**：其仅有的失败是这 5 项已知的 iOS 27.2 基线失败，并非回归。 |
-| 显示名（`DSH Mobile`）与源码 `aps-environment` 配置 | 两项独立检查：（1）纯源码结构检查 `npm run check:ios-preview-entitlements` 验证 `DSHMobilePreview.entitlements`（`aps-environment = development`）及 `project.pbxproj` 中 Debug 与 Release 的 `CODE_SIGN_ENTITLEMENTS`；（2）专用模拟器构建核对与纯 XCTest（`PreviewConfigurationTests`）验证 `CFBundleDisplayName == "DSH Mobile"`、`.entitlements` 未作为资源打入包内，且已测试的模拟器构建不包含付费团队描述文件或内嵌 `aps-environment` entitlement | 已分别验证源码元数据与专用模拟器构建观测；签名产物内嵌 entitlement（`codesign -d --entitlements :-`）未验证 |
+| 不签名模拟器测试 | 使用 Xcode 27.2（27B52）在自有模拟器上本地运行。iOS 26.5 受控信任通道（完整套件）：**150/150**，无跳过。iOS 27.2 纯测试通道：**60/60**（排除 90 项依赖信任的测试），无跳过。iOS 27.2 受控信任通道（完整套件）：**150/150**，无跳过。 | 三条通道均已在模拟器中验证。不构成 CI 通过的声明 |
+| 显示名（`DSH Mobile`）与源码 `aps-environment` 配置 | 三项检查：（1）纯源码结构检查 `npm run check:ios-preview-entitlements` 验证 `DSHMobilePreview.entitlements`（`aps-environment = development`）及 `project.pbxproj` 中 Debug 与 Release 的 `CODE_SIGN_ENTITLEMENTS`；（2）专用模拟器构建核对与纯 XCTest（`PreviewConfigurationTests`）验证 `CFBundleDisplayName == "DSH Mobile"`、`.entitlements` 未作为资源打入包内，且已测试的模拟器构建不包含付费团队描述文件或内嵌 `aps-environment` entitlement；（3）对 2026-12-14 开发签名真机产物执行 `codesign -d --entitlements :-` 确认内嵌 `aps-environment = development` | 已验证源码元数据、专用模拟器构建及开发签名构建；正式签名产物内嵌 entitlement 未验证 |
 | 推送桥接与按注册项授权 | 注入权限和注册回调，含等待令牌期间撤销权限；检查备份标记与回环 `WKWebView` 页面 | 仅模拟器；真实 APNs 回调和备份／恢复未验证 |
-| 通知点击路由 | 模拟冷启动、热启动和非活跃状态点击；通过注入回环夹具页面的替身页面调用实现的原位打开（该夹具页面并非真实网关页面）；调用缺失、页面拒绝或忙碌、App 进入后台时的重新加载回退；严格回复：只有页面返回布尔值 `true` 才原位打开，非布尔的真值回复或抛出错误都会回退；在外壳未询问页面就直接回退加载之前，会先请求已注册 Origin 上已提交且空闲的页面丢弃其仍持有的点击，该请求为尽力而为，不等待回复，也不会拖延加载；文档提交前不执行任何脚本；被取代的回复，或在遮罩下到达且同一授权有更新点击在等待的旧回复，都不会加载，而另一授权的待处理点击不会阻止回退；不再观察路由器的所有者绝不会从过期回复加载；在已确认的“忘记网关”清理被挂起期间到达的拒绝回复，或在被询问的视图仍存活时持久化注册项已被替换后的拒绝回复，都不会加载；冷点击经场景与委托两条入口以任意顺序送达时只产生一次导航；重复、缺失和已过期的接收方情形 | 仅模拟器通道与 Vitest。真实页面的调用在运行时由 Vitest 套件（`tests/client-lifecycle.test.ts`、`tests/mobile-push-navigation.test.ts`）覆盖，而非模拟器通道；物理 iPhone 上的真实系统通知点击未验证 |
-| 网关 APNs 配置／存储、ES256 HTTP/2 发送器、投递分发与已配对手机路由 | macOS 上的 Node／Vitest 套件使用进程内合成 EC 密钥、合成设备令牌与本地回环 HTTP/2 模拟服务端（`0600` 私有配置读写、严格仅限回环的 `/api/mobile-access/push/apns`、保留 `push-state.json` v1 的 `apns-registrations.json` 旁路存储、JWT 与连接失效、HTTP/2 状态处理、`notifyCustom` 分发、点击 `resolve`、退出／撤销清理、带短会话排序的 `/mobile-access/push/apns/*`），另在隔离的真实 DSH 公共 Host 契约夹具（`0.2.2-rc.2`）上通过 **39/39**（非打包产物或完整运行时声明） | 仅通过 Node／网关与隔离公共 Host 契约夹具验证；真实 Apple APNs 服务端与 Windows 私有文件 ACL 检查未验证 |
+| 通知点击路由 | 模拟冷启动、热启动和非活跃状态点击；通过注入回环夹具页面的替身页面调用实现的原位打开（该夹具页面并非真实网关页面）；调用缺失、页面拒绝或忙碌、App 进入后台时的重新加载回退；严格回复：只有页面返回布尔值 `true` 才原位打开，非布尔的真值回复或抛出错误都会回退；在外壳未询问页面就直接回退加载之前，会先请求已注册 Origin 上已提交且空闲的页面丢弃其仍持有的点击，该请求为尽力而为，不等待回复，也不会拖延加载；文档提交前不执行任何脚本；被取代的回复，或在遮罩下到达且同一授权有更新点击在等待的旧回复，都不会加载，而另一授权的待处理点击不会阻止回退；不再观察路由器的所有者绝不会从过期回复加载；在已确认的“忘记网关”清理被挂起期间到达的拒绝回复，或在被询问的视图仍存活时持久化注册项已被替换后的拒绝回复，都不会加载；冷点击经场景与委托两条入口以任意顺序送达时只产生一次导航；重复、缺失和已过期的接收方情形 | 自动化检查：模拟器通道与 Vitest。真实页面的调用在运行时由 Vitest 套件（`tests/client-lifecycle.test.ts`、`tests/mobile-push-navigation.test.ts`）覆盖，而非模拟器通道。真实系统通知点击已于 2026-12-14 在物理 iPhone 17 Pro Max（iOS 27.2.1）上经 Apple 的 Sandbox APNs 验证，开发签名外壳与网关页面来自同一提交：热点击原位打开了目标会话，冷点击启动 App 并进入了该会话；两者均未崩溃（此前的异步通知委托在改为同步前每次点击都会崩溃）。 |
+| 网关 APNs 配置／存储、ES256 HTTP/2 发送器、投递分发与已配对手机路由 | macOS 上的 Node／Vitest 套件使用进程内合成 EC 密钥、合成设备令牌与本地回环 HTTP/2 模拟服务端（`0600` 私有配置读写、严格仅限回环的 `/api/mobile-access/push/apns`、保留 `push-state.json` v1 的 `apns-registrations.json` 旁路存储、JWT 与连接失效、HTTP/2 状态处理、`notifyCustom` 分发、点击 `resolve`、退出／撤销清理、带短会话排序的 `/mobile-access/push/apns/*`），另在隔离的真实 DSH 公共 Host 契约夹具（`0.2.2-rc.2`）上通过 **39/39**（非打包产物或完整运行时声明） | 自动化套件仅通过 Node／网关与隔离公共 Host 契约夹具验证；经 Apple Sandbox APNs 服务器的真实投递已在开发签名构建上单独验证（见下方真机行）。Apple Production APNs 服务器与 Windows 私有文件 ACL 检查仍未验证 |
 | 手机端**设置 → 通用设置 → iPhone 推送通知**界面与静默刷新 | Vitest 套件（八种语言、控制器状态、修复／停用／测试／刷新守卫）与无服务商 Chromium 挂载设置冒烟（`smoke:push-settings`，320px 与 900px，使用模拟桥接与替身 Switch） | 仅通过 Vitest 与无服务商 Chromium 夹具验证；真实网关与物理 iPhone WebView 未验证 |
 | 桌面端 **移动访问 → iOS App 推送（APNs）** 管理界面 | 构建后本地 Web 的 Chromium 控制面板冒烟（`smoke:control-state`）通过 **58/58**（含 **6** 项 APNs 用例与 52 项既有检查，`en` 1100 浅色与 `zh` 360 深色，使用合成夹具）；Desktop 的 `dsh-app://app` 传输仅通过模拟覆盖（Vitest） | 仅通过构建后本地 Web Chromium 夹具与模拟 Desktop 传输验证；真实 Electron DSH Desktop、真实 profile 与真实 `.p8` 密钥未验证 |
-| 物理签名真机 APNs（付费 Apple 开发者团队、`.p8`、Apple 实发与点击） | 无 | 未验证 |
-| 只有已注册的 Origin 能替换顶层页面 | 回环测试覆盖 Origin、端口、协议和新窗口限制 | 已在 iOS 26.5 模拟器中验证；真机未验证 |
+| 物理签名真机 APNs（付费 Apple 开发者团队、`.p8`、Apple 实发与点击） | 2026-12-14 在 iPhone 17 Pro Max（iOS 27.2.1）上使用开发签名构建、管理员提供的 `.p8` 密钥与 Apple 的 Sandbox 投递，包含一次热点击与一次冷点击 | 已在开发签名构建上验证 Sandbox 投递与点击；Production 环境、TestFlight 或 App Store 构建、锁屏文案与各分类选项未验证 |
+| 只有已注册的 Origin 能替换顶层页面 | 回环测试覆盖 Origin、端口、协议和新窗口限制 | 已在模拟器中验证；真机未验证 |
 | 外部链接确认与拒绝后的恢复 | 策略测试与注入打开回调的 WebKit 回环测试，覆盖拒绝含凭据的网址、重定向与首个页面加载前的拒绝 | 仅模拟器；真实浏览器和通用链接跳转未验证 |
 | 受信任的证书可加载；不受信任、名称不匹配和过期的证书被平台信任机制拒绝 | 使用生成证书的自动化测试 | 已在模拟器中验证 |
 | 配对窗口关闭时的提示与一次重试；返回 App 时不重新加载 | 自动化测试 | 已在模拟器中验证 |
@@ -241,10 +243,10 @@ App 至少启动过一次后，长按 iPhone 主屏幕上的 App 本身图标，
 | iOS 27.2 明确拒绝定位，iOS 26.5 不回应 | 在两个运行时上执行的自动化测试 | 已在模拟器中验证；iOS 18.4 至 26.4 未验证 |
 | “文件”原位打开、限额暂存、多选和无位置元数据的照片 JPEG | 模拟器测试使用注入的选择器和文件。早期手测覆盖在模拟器上打开并取消“文件”，以及在不含 APNs 的真机版本上选择文件。 | 当前选择器和文件提供方未在真机验证 |
 | 真实相机拍摄 | 早期未含 APNs 版本已在真机上将实拍照片交付给编辑器；模拟器没有拍摄设备 | 更新后的版本及真机首次权限、拒绝和取消流程未检查 |
-| 在移动端文件预览中复制路径或分享文件 | 无 | 未验证 |
+| 在移动端文件预览中复制路径或分享文件 | 维护者在物理 iPhone 17 Pro Max（iOS 27.2.1）上手动检查：复制路径与分享面板均可用 | 已在物理 iPhone 的已安装开发构建上验证 |
 | 八种语言的原生文案 | 字符串目录经自动化测试核对；只渲染过英文 | 其他语言的排版未验证 |
 | iOS 18.4 至 26.4 | 无 | 未验证 |
-| iPhone 17 Pro Max（iOS 27.2.1）上的早期未含 APNs 版本 | 开发签名和安装、通过私有 Tailscale Serve 使用对话、冷启动、App 切换隐私和草稿保留、相机和文件、本地忘记网关 | 仅限早期未含 APNs 版本的手测；APNs、`DSH Mobile` 显示名、更新后的图标与设置、真机键盘、VoiceOver 和动态字体未验证 |
+| iPhone 17 Pro Max（iOS 27.2.1）上的早期未含 APNs 版本 | 开发签名和安装、通过私有 Tailscale Serve 使用对话、冷启动、App 切换隐私和草稿保留、相机和文件、本地忘记网关 | 仅限早期未含 APNs 版本的手测；更新后的图标与设置、真机键盘、VoiceOver 和动态字体未验证 |
 | 真实的打包网关（`dsh-mobile` 0.9.15，DSH 0.2.3-alpha.4，加入 APNs 前的基线） | iOS 27.2 模拟器经终止 TLS 的回环反向代理：真实网页配对、受保护的页面和资源、活跃的 `/api/remote.mux`、场景失活和 WebSocket 中断时保留草稿、使用仅限夹具的短有效期（会话 30 秒、设备 10 分钟）在下次加载根路径时续期、撤销夹具自己的配对、配对窗口关闭时的 404 后仅重试一次 GET 并在同一视图中重新配对，以及通过辅助功能激活模块设置确认框的取消操作后，已保存的偏好设置逐字节不变 | 仅验证加入 APNs 前的此回环配置。原生 APNs 路由、私有路由与网关终止 TLS（`provided` 模式）未验证 |
 | 托管 CI | 两条通道均指定 Xcode 27.2 和 iOS 27.2。 | GitHub Actions 未验证；本地运行不代表 CI 结果 |
 
