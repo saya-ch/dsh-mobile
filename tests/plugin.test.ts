@@ -44,6 +44,7 @@ import { createVapidKeys } from '../src/mobile-push/sender.js'
 import { ApnsConfigStore, apnsConfigFingerprint, type ApnsConfig } from '../src/mobile-push/apns-config.js'
 import { ApnsAdminError } from '../src/mobile-push/apns-contracts.js'
 import { ApnsDelivery } from '../src/mobile-push/apns-delivery.js'
+import { writeApnsPrivateFile } from '../src/mobile-push/apns-private-io.js'
 import { ApnsRegistry } from '../src/mobile-push/apns-registry.js'
 import { ApnsSender } from '../src/mobile-push/apns-sender.js'
 import type { PushHost, PushOwner, PushPreferences } from '../src/mobile-push/contracts.js'
@@ -2565,6 +2566,10 @@ const APNS_ALL_PREFERENCES: PushPreferences = {
   goal: true,
   failure: true,
 }
+const APNS_WIN_WAIT_TIMEOUT_MS = process.platform === 'win32' ? 30_000 : 1_000
+const APNS_WIN_TEST_TIMEOUT_MS = process.platform === 'win32' ? 45_000 : undefined
+const APNS_WIN_LONG_TEST_TIMEOUT_MS = process.platform === 'win32' ? 90_000 : undefined
+const APNS_WIN_ROTATE_TEST_TIMEOUT_MS = process.platform === 'win32' ? 120_000 : undefined
 
 function syntheticApnsKeyPair(): { readonly privateKeyPem: string; readonly publicKeyPem: string } {
   const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
@@ -2753,7 +2758,7 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     expect((await invoke(legacy.route, 'GET', path, '', '127.0.0.1', { cookie: 'dsh-session=valid' }, '127.0.0.1')).status).toBe(200)
     expect((await invoke(legacy.route, 'POST', path, validBody, '127.0.0.1', { ...desktopMarker, cookie: 'dsh-session=valid' }, '127.0.0.1')).status).toBe(200)
     expect((await invoke(legacy.route, 'DELETE', path, '', '127.0.0.1', { ...desktopMarker, cookie: 'dsh-session=valid' }, '127.0.0.1')).status).toBe(200)
-  })
+  }, APNS_WIN_TEST_TIMEOUT_MS)
 
   it('apns_admin_rotates_and_removes_without_unpairing', async () => {
     const owner = { principal: { kind: 'owner' }, signal: new AbortController().signal }
@@ -2841,7 +2846,7 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     const afterSetupState = JSON.parse(await readFile(apnsStateFile, 'utf8')) as { registrations: unknown[]; ownerGenerationFloor?: number }
     expect(afterSetupState.registrations).toEqual([])
     expect((afterSetupState.ownerGenerationFloor ?? 0)).toBeGreaterThanOrEqual(2)
-    expect((await lstat(apnsConfigFile)).mode & 0o077).toBe(0)
+    if (process.platform !== 'win32') expect((await lstat(apnsConfigFile)).mode & 0o077).toBe(0)
 
     const prodInstallId = '22222222-2222-4222-8222-222222222222'
     // Enroll sandbox, production, and one explicitly repair-required registration through the live coordinator.
@@ -3054,7 +3059,7 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     expect(webReset.status).toBe(200)
     expect(await readFile(apnsConfigFile)).toEqual(apnsConfigBytesBeforeWebReset)
     expect(await readFile(apnsStateFile)).toEqual(apnsStateBytesBeforeWebReset)
-  })
+  }, APNS_WIN_ROTATE_TEST_TIMEOUT_MS)
 
   it('aborts in-flight APNs send, reconnects HTTP/2 on p8-only save, and fails closed across held/failed second file write and restart', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-mobile-apns-h2-'))
@@ -3175,7 +3180,7 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
         body: 'Fresh session',
       })
       expect(queuedAfterRotate.queued).toBe(1)
-      await vi.waitFor(() => expect(received).toHaveLength(2))
+      await vi.waitFor(() => expect(received).toHaveLength(2), { timeout: APNS_WIN_WAIT_TIMEOUT_MS })
       expect(received[1]!.sessionIndex).toBeGreaterThan(received[0]!.sessionIndex)
       const jwt = received[1]!.auth.replace(/^bearer /u, '')
       const [hdr, pay, sig] = jwt.split('.')
@@ -3291,15 +3296,15 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
       for (const session of sessions) session.destroy()
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
     }
-  })
+  }, APNS_WIN_LONG_TEST_TIMEOUT_MS)
 
   it('isolates APNs startup and delivery failures from Web Push and leaves no live subscription on disposal', async () => {
     const owner = { principal: { kind: 'owner' }, signal: new AbortController().signal }
     const dir = await mkdtemp(join(tmpdir(), 'dsh-mobile-apns-isolated-'))
     temporaryDirectories.push(dir)
-    await mkdir(join(dir, 'mobile-push'), { recursive: true, mode: 0o700 })
+    const canonicalDir = await realpath(dir)
     // Write corrupt apns-config.json beside Web Push state directory.
-    await writeFile(join(dir, 'mobile-push', 'apns-config.json'), '{not-valid-json', { mode: 0o600 })
+    await writeApnsPrivateFile(join(canonicalDir, 'mobile-push', 'apns-config.json'), '{not-valid-json', 16_384)
 
     const mounted = await mount(true, 3080, {
       stateFile: join(dir, 'devices.json'),
@@ -3328,7 +3333,7 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     expect(closeApnsDeliverySpy).toHaveBeenCalledTimes(1)
     await mounted2.context.fiber.dispose()
     expect(mounted2.pushProjectionDisposer).toHaveBeenCalledTimes(1)
-  })
+  }, APNS_WIN_TEST_TIMEOUT_MS)
 
   it('keeps ApnsSender and ApnsRegistry plugin-owned across optional Host remounts and drains observers/delivery before sender/store on unload', async () => {
     const closeOrder: string[] = []
@@ -3362,11 +3367,11 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     const mounted = await mount(false, 3080, {}, 'admitted-peer', [], false, false, true)
     const providerA = await mounted.installPushHostServices()
     await providerA.registered
-    await vi.waitFor(() => expect(mounted.pushProjectionDisposer).toBeDefined())
+    await vi.waitFor(() => expect(mounted.pushProjectionDisposer).toBeDefined(), { timeout: APNS_WIN_WAIT_TIMEOUT_MS })
     const webStatePath = join(mounted.directory, 'mobile-push', 'push-state.json')
     await vi.waitFor(async () => {
       expect(JSON.parse(await readFile(webStatePath, 'utf8'))).toMatchObject({ version: 1 })
-    })
+    }, { timeout: APNS_WIN_WAIT_TIMEOUT_MS })
 
     // Remount Host: dispose providerA, mount providerB.
     await providerA.dispose()
@@ -3377,7 +3382,7 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
 
     const providerB = await mounted.installPushHostServices()
     await providerB.registered
-    await vi.waitFor(() => expect(startDeliverySpy).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(startDeliverySpy).toHaveBeenCalledTimes(2), { timeout: APNS_WIN_WAIT_TIMEOUT_MS })
     expect(initRegistrySpy).toHaveBeenCalledTimes(1)
     expect(registryInstances.size).toBe(1)
 
@@ -3395,7 +3400,7 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     expect(closeOrder.indexOf('apns-sender')).toBeGreaterThan(closeOrder.indexOf('host-observer'))
     expect(closeOrder.indexOf('apns-sender')).toBeGreaterThan(closeOrder.indexOf('apns-delivery'))
     expect(closeOrder.indexOf('apns-registry')).toBeGreaterThan(closeOrder.indexOf('apns-delivery'))
-  })
+  }, APNS_WIN_TEST_TIMEOUT_MS)
 
   it.skipIf(process.platform === 'win32').each([
     { mode: 0o775, fixture: 'missing parent' },
@@ -3717,7 +3722,7 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     })
     const providerA = await mounted.installPushHostServices()
     await providerA.registered
-    await vi.waitFor(() => expect(liveCoordinator).toBeDefined())
+    await vi.waitFor(() => expect(liveCoordinator).toBeDefined(), { timeout: APNS_WIN_WAIT_TIMEOUT_MS })
     for (const id of [dev1, dev2]) {
       await liveCoordinator!.apnsEnroll({ scopeId: scopeA, deviceId: id, origin }, {
         installationId: `inst-${id}`,
@@ -3743,7 +3748,7 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     // Revoke dev1 -> APNs fails once, so dev1 MUST be retained for retry!
     const revoke1 = await invoke(mounted.route, 'POST', '/api/mobile-access/lan/devices/revoke', JSON.stringify({ deviceId: dev1 }), '127.0.0.1', desktopMarker, '127.0.0.1', owner)
     expect(revoke1.status).toBe(200)
-    await vi.waitFor(() => expect(failedOnce).toBe(true))
+    await vi.waitFor(() => expect(failedOnce).toBe(true), { timeout: APNS_WIN_WAIT_TIMEOUT_MS })
     expect((JSON.parse(await readFile(apnsStateFile, 'utf8')) as { registrations: Array<{ deviceId: string }> }).registrations.map(r => r.deviceId)).toContain(dev1)
 
     // Revoke dev2 later -> BOTH the previously retained dev1 AND the new dev2 MUST be purged from APNs!
@@ -3752,7 +3757,7 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     await vi.waitFor(async () => {
       const persisted = JSON.parse(await readFile(apnsStateFile, 'utf8')) as { registrations: Array<{ deviceId: string }> }
       expect(persisted.registrations).toEqual([])
-    })
+    }, { timeout: APNS_WIN_WAIT_TIMEOUT_MS })
     expect(apnsInvalidateSpy).toHaveBeenCalled()
 
     // Also verify Web Push remained working throughout!
@@ -3818,9 +3823,9 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
       expect(webMulti.keys?.fingerprint).toMatch(/^[0-9a-f]{64}$/u)
       const finalApns = JSON.parse(await readFile(multiStateFile, 'utf8')) as { registrations: unknown[] }
       expect(finalApns.registrations).toEqual([])
-    })
+    }, { timeout: APNS_WIN_WAIT_TIMEOUT_MS })
     await providerMulti.dispose()
-  })
+  }, APNS_WIN_LONG_TEST_TIMEOUT_MS)
 
   it('resolves an operator-trusted symlinked state root parent while refusing symlinked mobile-push subdirs and leaves', async () => {
     const owner = { principal: { kind: 'owner' }, signal: new AbortController().signal }
@@ -3833,7 +3838,7 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     const realStateDir = join(realProfile, 'mobile-access')
     const stateDirViaSymlinkedProfile = join(symlinkedProfile, 'mobile-access')
     await mkdir(realStateDir, { recursive: true, mode: 0o700 })
-    await symlink(realProfile, symlinkedProfile)
+    await symlink(realProfile, symlinkedProfile, process.platform === 'win32' ? 'junction' : 'dir')
 
     // 1. Operator-trusted symlinked DSH profile parent resolves cleanly so APNs works!
     expect(await resolveTrustedStateDirectory(stateDirViaSymlinkedProfile)).toBe(await realpath(realStateDir))
@@ -3858,7 +3863,7 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     const escapedTarget = join(outer, 'escaped-subdir')
     await mkdir(badSubdirRoot, { recursive: true, mode: 0o700 })
     await mkdir(escapedTarget, { recursive: true, mode: 0o700 })
-    await symlink(escapedTarget, join(badSubdirRoot, 'mobile-push'))
+    await symlink(escapedTarget, join(badSubdirRoot, 'mobile-push'), process.platform === 'win32' ? 'junction' : 'dir')
     const mountedBadSubdir = await mount(false, 3080, {
       stateFile: join(badSubdirRoot, 'devices.json'),
       controlFile: join(badSubdirRoot, 'control.json'),
@@ -3881,57 +3886,69 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     await mountedBadSubdir.context.fiber.dispose()
 
     // 3. Symlinked apns-config.json leaf MUST be refused without reading or overwriting its target!
+    const tryFileSymlink = async (target: string, linkPath: string): Promise<boolean> => {
+      try {
+        await symlink(target, linkPath)
+        return true
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES')) return false
+        throw error
+      }
+    }
     const badLeafRoot = join(outer, 'bad-leaf-state')
     const escapedLeaf = join(outer, 'escaped-leaf.json')
     await mkdir(join(badLeafRoot, 'mobile-push'), { recursive: true, mode: 0o700 })
     await writeFile(escapedLeaf, 'sentinel-untouched', { mode: 0o600 })
-    await symlink(escapedLeaf, join(badLeafRoot, 'mobile-push', 'apns-config.json'))
-    const mountedBadLeaf = await mount(false, 3080, {
-      stateFile: join(badLeafRoot, 'devices.json'),
-      controlFile: join(badLeafRoot, 'control.json'),
-      customCssFile: join(badLeafRoot, 'mobile.css'),
-      customScriptFile: join(badLeafRoot, 'mobile.js'),
-    }, 'admitted-peer')
-    const getBadLeaf = await invoke(mountedBadLeaf.route, 'GET', '/api/mobile-access/push/apns', '', '127.0.0.1', {}, '127.0.0.1', owner)
-    expect(getBadLeaf.status).toBe(503)
-    expect(JSON.parse(getBadLeaf.body)).toEqual({ error: 'apns_admin_unavailable' })
-    const postBadLeaf = await invoke(mountedBadLeaf.route, 'POST', '/api/mobile-access/push/apns', JSON.stringify({
-      teamId: 'TEAM000001',
-      keyId: 'KEY0000001',
-      bundleId: 'io.example.dshmobile',
-      environment: 'auto',
-      p8PrivateKey: key1.privateKeyPem,
-    }), '127.0.0.1', desktopMarker, '127.0.0.1', owner)
-    expect(postBadLeaf.status).toBe(503)
-    expect(await readFile(escapedLeaf, 'utf8')).toBe('sentinel-untouched')
-    await mountedBadLeaf.context.fiber.dispose()
+    if (await tryFileSymlink(escapedLeaf, join(badLeafRoot, 'mobile-push', 'apns-config.json'))) {
+      const mountedBadLeaf = await mount(false, 3080, {
+        stateFile: join(badLeafRoot, 'devices.json'),
+        controlFile: join(badLeafRoot, 'control.json'),
+        customCssFile: join(badLeafRoot, 'mobile.css'),
+        customScriptFile: join(badLeafRoot, 'mobile.js'),
+      }, 'admitted-peer')
+      const getBadLeaf = await invoke(mountedBadLeaf.route, 'GET', '/api/mobile-access/push/apns', '', '127.0.0.1', {}, '127.0.0.1', owner)
+      expect(getBadLeaf.status).toBe(503)
+      expect(JSON.parse(getBadLeaf.body)).toEqual({ error: 'apns_admin_unavailable' })
+      const postBadLeaf = await invoke(mountedBadLeaf.route, 'POST', '/api/mobile-access/push/apns', JSON.stringify({
+        teamId: 'TEAM000001',
+        keyId: 'KEY0000001',
+        bundleId: 'io.example.dshmobile',
+        environment: 'auto',
+        p8PrivateKey: key1.privateKeyPem,
+      }), '127.0.0.1', desktopMarker, '127.0.0.1', owner)
+      expect(postBadLeaf.status).toBe(503)
+      expect(await readFile(escapedLeaf, 'utf8')).toBe('sentinel-untouched')
+      await mountedBadLeaf.context.fiber.dispose()
+    }
 
     // 4. Symlinked apns-registrations.json leaf MUST also be refused without reading or overwriting its target!
     const badRegLeafRoot = join(outer, 'bad-reg-leaf-state')
     const escapedRegLeaf = join(outer, 'escaped-reg-leaf.json')
     await mkdir(join(badRegLeafRoot, 'mobile-push'), { recursive: true, mode: 0o700 })
     await writeFile(escapedRegLeaf, 'sentinel-reg-untouched', { mode: 0o600 })
-    await symlink(escapedRegLeaf, join(badRegLeafRoot, 'mobile-push', 'apns-registrations.json'))
-    const mountedBadRegLeaf = await mount(false, 3080, {
-      stateFile: join(badRegLeafRoot, 'devices.json'),
-      controlFile: join(badRegLeafRoot, 'control.json'),
-      customCssFile: join(badRegLeafRoot, 'mobile.css'),
-      customScriptFile: join(badRegLeafRoot, 'mobile.js'),
-    }, 'admitted-peer')
-    const getBadRegLeaf = await invoke(mountedBadRegLeaf.route, 'GET', '/api/mobile-access/push/apns', '', '127.0.0.1', {}, '127.0.0.1', owner)
-    expect(getBadRegLeaf.status).toBe(503)
-    expect(JSON.parse(getBadRegLeaf.body)).toEqual({ error: 'apns_admin_unavailable' })
-    const postBadRegLeaf = await invoke(mountedBadRegLeaf.route, 'POST', '/api/mobile-access/push/apns', JSON.stringify({
-      teamId: 'TEAM000001',
-      keyId: 'KEY0000001',
-      bundleId: 'io.example.dshmobile',
-      environment: 'auto',
-      p8PrivateKey: key1.privateKeyPem,
-    }), '127.0.0.1', desktopMarker, '127.0.0.1', owner)
-    expect(postBadRegLeaf.status).toBe(503)
-    expect(await readFile(escapedRegLeaf, 'utf8')).toBe('sentinel-reg-untouched')
-    await mountedBadRegLeaf.context.fiber.dispose()
-  })
+    if (await tryFileSymlink(escapedRegLeaf, join(badRegLeafRoot, 'mobile-push', 'apns-registrations.json'))) {
+      const mountedBadRegLeaf = await mount(false, 3080, {
+        stateFile: join(badRegLeafRoot, 'devices.json'),
+        controlFile: join(badRegLeafRoot, 'control.json'),
+        customCssFile: join(badRegLeafRoot, 'mobile.css'),
+        customScriptFile: join(badRegLeafRoot, 'mobile.js'),
+      }, 'admitted-peer')
+      const getBadRegLeaf = await invoke(mountedBadRegLeaf.route, 'GET', '/api/mobile-access/push/apns', '', '127.0.0.1', {}, '127.0.0.1', owner)
+      expect(getBadRegLeaf.status).toBe(503)
+      expect(JSON.parse(getBadRegLeaf.body)).toEqual({ error: 'apns_admin_unavailable' })
+      const postBadRegLeaf = await invoke(mountedBadRegLeaf.route, 'POST', '/api/mobile-access/push/apns', JSON.stringify({
+        teamId: 'TEAM000001',
+        keyId: 'KEY0000001',
+        bundleId: 'io.example.dshmobile',
+        environment: 'auto',
+        p8PrivateKey: key1.privateKeyPem,
+      }), '127.0.0.1', desktopMarker, '127.0.0.1', owner)
+      expect(postBadRegLeaf.status).toBe(503)
+      expect(await readFile(escapedRegLeaf, 'utf8')).toBe('sentinel-reg-untouched')
+      await mountedBadRegLeaf.context.fiber.dispose()
+    }
+  }, APNS_WIN_TEST_TIMEOUT_MS)
 
   it('does not drop a second APNs recovery when an earlier recovery attempt fails while in flight', async () => {
     const ownerPeer = { principal: { kind: 'owner' }, signal: new AbortController().signal }
@@ -3942,8 +3959,7 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     const canonicalDir = await realpath(dir)
     const pushDir = join(canonicalDir, 'mobile-push')
     const configFile = join(pushDir, 'apns-config.json')
-    await mkdir(pushDir, { recursive: true, mode: 0o700 })
-    await writeFile(configFile, '{not json', { mode: 0o600 })
+    await writeApnsPrivateFile(configFile, '{not json', 16_384)
 
     const mounted = await mount(true, 3080, {
       stateFile: join(dir, 'devices.json'),
@@ -3969,7 +3985,7 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
       const before = await mobileGatewayRequest(port, origin, '/mobile-access/push/config?installationId=11111111-1111-4111-8111-111111111111', { cookie })
       expect(before.status).toBe(200)
       expect(before.body).toMatchObject({ available: true })
-    })
+    }, { timeout: APNS_WIN_WAIT_TIMEOUT_MS })
 
     // Write a valid APNs config so GET /push/apns triggers onRecovered.
     await new ApnsConfigStore(configFile).save({
@@ -4026,7 +4042,7 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     expect(phoneApns.body).toEqual({ available: true, configured: true, ownerGeneration: 0 })
     await provider.dispose()
     await mounted.context.fiber.dispose()
-  })
+  }, APNS_WIN_TEST_TIMEOUT_MS)
 
   it('awaits an in-flight APNs recovery candidate before Host teardown and plugin unload complete', async () => {
     const ownerPeer = { principal: { kind: 'owner' }, signal: new AbortController().signal }
@@ -4036,8 +4052,7 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     const canonicalDir = await realpath(dir)
     const pushDir = join(canonicalDir, 'mobile-push')
     const configFile = join(pushDir, 'apns-config.json')
-    await mkdir(pushDir, { recursive: true, mode: 0o700 })
-    await writeFile(configFile, '{not json', { mode: 0o600 })
+    await writeApnsPrivateFile(configFile, '{not json', 16_384)
 
     const mounted = await mount(false, 3080, {
       stateFile: join(dir, 'devices.json'),
@@ -4050,7 +4065,7 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     await providerA.registered
     await vi.waitFor(async () => {
       expect(JSON.parse(await readFile(join(dir, 'mobile-push', 'push-state.json'), 'utf8'))).toMatchObject({ version: 1 })
-    })
+    }, { timeout: APNS_WIN_WAIT_TIMEOUT_MS })
 
     await new ApnsConfigStore(configFile).save({
       version: 1,
@@ -4119,7 +4134,7 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     expect(events.indexOf('candidate-close')).toBeLessThan(events.indexOf('host-observer-dispose'))
     expect(events.indexOf('candidate-close')).toBeLessThan(events.indexOf('apns-sender-close'))
     expect(events.indexOf('candidate-close')).toBeLessThan(events.indexOf('apns-registry-close'))
-  })
+  }, APNS_WIN_TEST_TIMEOUT_MS)
 
   it('pairs each PushGatewayCoordinator instance with its APNs capability across logout swaps and teardown', async () => {
     const ownerPeer = { principal: { kind: 'owner' }, signal: new AbortController().signal }
@@ -4135,8 +4150,7 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     const apnsCfg: ApnsConfig = {
       version: 1, teamId: 'TEAM000001', keyId: 'KEY0000001', bundleId: 'io.example.dshmobile', environment: 'auto', p8PrivateKey: key1.privateKeyPem,
     }
-    await mkdir(pushDir, { recursive: true, mode: 0o700 })
-    await writeFile(configFile, '{not json', { mode: 0o600 })
+    await writeApnsPrivateFile(configFile, '{not json', 16_384)
 
     let capturedFacade: { logout: (owner: PushOwner) => Promise<void> } | undefined
     const origGwStart = MobileAccessGateway.prototype.start
@@ -4176,7 +4190,7 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     await provider.registered
     await vi.waitFor(async () => {
       expect(JSON.parse(await readFile(join(dir, 'mobile-push', 'push-state.json'), 'utf8'))).toMatchObject({ version: 1 })
-    })
+    }, { timeout: APNS_WIN_WAIT_TIMEOUT_MS })
 
     // Hold recovery candidate.start() so we can schedule the coordinator swap into the exact microtask before logout resumes.
     await new ApnsConfigStore(configFile).save(apnsCfg)
@@ -4236,7 +4250,7 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     const persistedAfterTeardown = JSON.parse(await readFile(stateFile, 'utf8')) as { registrations: Array<{ installationId: string; enabled: boolean }> }
     expect(persistedAfterTeardown.registrations.find(row => row.installationId === '22222222-2222-4222-8222-222222222222')?.enabled).toBe(false)
     await mounted.context.fiber.dispose()
-  })
+  }, APNS_WIN_TEST_TIMEOUT_MS)
 
   it('cancels an unpublished recovery ApnsDelivery candidate synchronously on Host teardown before a held Host reconcile deletes pending intents', async () => {
     const ownerPeer = { principal: { kind: 'owner' }, signal: new AbortController().signal }
@@ -4251,8 +4265,7 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     const apnsCfg: ApnsConfig = {
       version: 1, teamId: 'TEAM000001', keyId: 'KEY0000001', bundleId: 'io.example.dshmobile', environment: 'auto', p8PrivateKey: key1.privateKeyPem,
     }
-    await mkdir(pushDir, { recursive: true, mode: 0o700 })
-    await writeFile(configFile, '{not json', { mode: 0o600 })
+    await writeApnsPrivateFile(configFile, '{not json', 16_384)
 
     // Seed a valid APNs registration and a pending committed-outcome intent that real #reconcilePending() will reconcile against sessionQuery.
     const seeder = new ApnsRegistry(stateFile)
@@ -4332,7 +4345,7 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     await registered.promise
     await vi.waitFor(async () => {
       expect(JSON.parse(await readFile(join(dir, 'mobile-push', 'push-state.json'), 'utf8'))).toMatchObject({ version: 1 })
-    })
+    }, { timeout: APNS_WIN_WAIT_TIMEOUT_MS })
 
     // Restore valid APNs config and trigger recovery; real ApnsDelivery.start() -> #reconcilePending() pauses inside observeSession.
     await new ApnsConfigStore(configFile).save(apnsCfg)
@@ -4358,5 +4371,5 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     const afterDisk = JSON.parse(await readFile(stateFile, 'utf8')) as { pending: Array<{ id: string }> }
     expect(afterDisk.pending.map(row => row.id)).toEqual(['pending-reconcile-1'])
     await mounted.context.fiber.dispose()
-  })
+  }, APNS_WIN_TEST_TIMEOUT_MS)
 })

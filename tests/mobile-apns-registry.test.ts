@@ -21,6 +21,7 @@ const enrollment = {
   environment: 'sandbox', locale: 'en', preferences,
 } as const
 const stateLimit = 4 * 1024 * 1024
+const winMultiCommitTimeout = process.platform === 'win32' ? 60_000 : undefined
 const roots: string[] = []
 const registries: ApnsRegistry[] = []
 
@@ -98,7 +99,7 @@ describe('APNs registration sidecar', () => {
       tokenDigest: createHash('sha256').update('ab'.repeat(32), 'utf8').digest('hex'), environment: 'sandbox',
     })
     expect(JSON.stringify(view)).not.toMatch(/device-a|private-target|app\.example|configFingerprint|deviceToken/u)
-  })
+  }, winMultiCommitTimeout)
 
   it('fails closed on a physical write failure without committing the candidate', async () => {
     const { root, file, registry } = await fixture()
@@ -115,7 +116,7 @@ describe('APNs registration sidecar', () => {
     await unlink(shadow)
     await registry.initialize()
     expect((await registry.config(owner, key.installationId, config)).registration?.enabled).toBe(true)
-  })
+  }, winMultiCommitTimeout)
 
   it('guards by installation, exact Owner and both mutation generations', async () => {
     const { registry } = await fixture()
@@ -154,7 +155,7 @@ describe('APNs registration sidecar', () => {
     expect(registry.snapshot().registrations.map(row => row.deviceId)).toEqual(['device-b'])
     const rebound = await enroll(registry)
     expect(rebound.registration.generation).toBeGreaterThan(updated.generation)
-  })
+  }, winMultiCommitTimeout)
 
   it('drops expired and non-current queued delivery state on reopen', async () => {
     const { file, registry } = await fixture()
@@ -173,7 +174,7 @@ describe('APNs registration sidecar', () => {
     const reopened = registryFor(file)
     await reopened.initialize()
     expect(reopened.snapshot()).toMatchObject({ pending: [live.intent], receipts: [live.receipt], references: [live.reference] })
-  })
+  }, winMultiCommitTimeout)
 
   it.each(['another transaction', 'reopen'] as const)('preserves other devices’ pending delivery after revocation and %s', async (next) => {
     const { file, registry } = await fixture()
@@ -198,7 +199,7 @@ describe('APNs registration sidecar', () => {
     await reopened.initialize()
     expect(reopened.snapshot().pending.map(row => row.id)).toEqual(expectedIds)
     expect(reopened.snapshot().references.map(row => row.reference)).toEqual(['ref:same-scope', 'ref:other-scope'])
-  })
+  }, winMultiCommitTimeout)
 
   it('queues fresh consent after clear without admitting the withdrawn generation', async () => {
     const { file, registry } = await fixture()
@@ -220,7 +221,7 @@ describe('APNs registration sidecar', () => {
     const reopened = registryFor(file)
     await reopened.initialize()
     expect(reopened.snapshot().pending.map(row => row.id)).toEqual(['new-consent'])
-  })
+  }, winMultiCommitTimeout)
 
   it('rejects queued delivery even with an exact generation match on a disabled recipient', async () => {
     const { registry } = await fixture()
@@ -230,7 +231,7 @@ describe('APNs registration sidecar', () => {
     const intent = ledger(key, 'disabled', disabled.registration!.generation, disabled.ownerGeneration).intent
     const updated = await registry.transaction(state => ({ ...state, pending: [intent] }))
     expect(updated.pending).toEqual([])
-  })
+  }, winMultiCommitTimeout)
 
   it('normalizes token refresh without granting consent or bumping the generation', async () => {
     const { file, registry } = await fixture()
@@ -251,7 +252,7 @@ describe('APNs registration sidecar', () => {
     await enroll(registry)
     await registry.disable(key)
     await expect(registry.refreshToken(owner, enrollment, config)).rejects.toThrow('push_conflict')
-  })
+  }, winMultiCommitTimeout)
 
   it('fails closed for missing and incompatible config, preserving explicit repair across changes', async () => {
     const { file, registry } = await fixture()
@@ -287,7 +288,7 @@ describe('APNs registration sidecar', () => {
     await reopened.reconfigure({ ...rotated, p8PrivateKey: 'replacement key' })
     expect((await reopened.config(owner, prod.installationId, rotated)).registration).toMatchObject({ enabled: false, health: 'repair-required', error: 'apns_provider_token_invalid' })
     expect((await reopened.upsert(owner, prod, rotated)).registration).toMatchObject({ enabled: true, health: 'ready' })
-  })
+  }, winMultiCommitTimeout)
 
   it('settles only an owned matching generation, digest, fingerprint and current configuration epoch', async () => {
     const { registry } = await fixture()
@@ -320,7 +321,7 @@ describe('APNs registration sidecar', () => {
     const afterClear = await enroll(registry)
     expect(afterClear.ownerGeneration).toBeGreaterThan(reenrolled.ownerGeneration)
     expect(afterClear.registration.generation).toBeGreaterThan(reenrolled.registration.generation)
-  })
+  }, winMultiCommitTimeout)
 
   it('rejects non-ledger changes and malformed candidate rows without persisting them', async () => {
     const { registry, file } = await fixture()
@@ -336,7 +337,7 @@ describe('APNs registration sidecar', () => {
     const result = await seedLedger(registry, ledger())
     Object.assign(result.registrations[0]!.preferences, { question: false })
     expect((await registry.config(owner, key.installationId, config)).registration?.preferences.question).toBe(true)
-  })
+  }, winMultiCommitTimeout)
 
   it('responds with the committed preferences even if the caller changes its input during I/O', async () => {
     const { registry } = await fixture()
@@ -354,7 +355,7 @@ describe('APNs registration sidecar', () => {
     update.plan = false
     expect((await changing).preferences.plan).toBe(true)
     expect((await registry.config(owner, key.installationId, config)).registration?.preferences.plan).toBe(true)
-  })
+  }, winMultiCommitTimeout)
 
   it('enforces registration caps across Origins and independently per scope', async () => {
     const { file, registry } = await fixture()
@@ -372,7 +373,7 @@ describe('APNs registration sidecar', () => {
     await expect(enroll(reopened)).rejects.toThrow('push_conflict')
     await enroll(reopened, { ...key, scopeId: 'scope-b' })
     expect(reopened.snapshot().registrations).toHaveLength(257)
-  })
+  }, winMultiCommitTimeout)
 
   it('rejects pending overflow while evicting old receipts and references within each full scope only', async () => {
     const { registry } = await fixture()
@@ -393,7 +394,7 @@ describe('APNs registration sidecar', () => {
     expect(full.references.slice(-2).map(row => row.reference)).toEqual(['ref:a-1024', 'ref:b-0'])
     await expect(registry.transaction(state => ({ ...state, pending: [...state.pending, rows[256]!.intent] }))).rejects.toThrow()
     expect(registry.snapshot()).toEqual(full)
-  })
+  }, winMultiCommitTimeout)
 
   it.each([
     ['unrecognized root key', (state: ApnsSnapshot) => ({ ...state, keys: {} })],
@@ -413,7 +414,7 @@ describe('APNs registration sidecar', () => {
     const reopened = registryFor(file)
     await expect(reopened.initialize()).rejects.toThrow('apns_admin_unavailable')
     expect(() => reopened.snapshot()).toThrow('apns_admin_unavailable')
-  })
+  }, winMultiCommitTimeout)
 
   it('logs out in place and never creates state for an owner without APNs consent', async () => {
     const { file, registry } = await fixture()
@@ -422,20 +423,20 @@ describe('APNs registration sidecar', () => {
     await enroll(registry)
     await registry.logout(owner)
     expect(registry.snapshot().registrations.find(row => row.deviceId === owner.deviceId)?.enabled).toBe(false)
-  })
+  }, winMultiCommitTimeout)
 
   it('keeps logout fail-closed only while unreadable consent state exists', async () => {
     const root = await mkdtemp(join(await realpath(tmpdir()), 'dsh-apns-registry-'))
     roots.push(root)
     const file = join(root, 'apns-registrations.json')
     const registry = registryFor(file)
-    await writeFile(file, 'not valid private state', { mode: 0o600 })
+    await writeApnsPrivateFile(file, 'not valid private state', stateLimit)
     await expect(registry.initialize()).rejects.toMatchObject({ code: 'apns_admin_unavailable' })
     await expect(registry.logout(owner)).rejects.toMatchObject({ code: 'apns_admin_unavailable' })
     await rm(file)
     // No consent file can exist, so an unreadable registry has nothing to withdraw.
     await expect(registry.logout(owner)).resolves.toBeUndefined()
-  })
+  }, winMultiCommitTimeout)
 
   it('rejects preference changes while the active configuration does not match the row', async () => {
     const { registry } = await fixture()
@@ -445,7 +446,7 @@ describe('APNs registration sidecar', () => {
     await expect(registry.preferences(key, update, guard, undefined)).rejects.toThrow('push_conflict')
     await expect(registry.preferences(key, update, guard, { ...config, keyId: 'KEY0000002' })).rejects.toThrow('push_conflict')
     expect(registry.snapshot().registrations[0]?.preferences.plan).toBe(false)
-  })
+  }, winMultiCommitTimeout)
 
   it('rejects sidecars larger than 4 MiB', async () => {
     const { registry, file } = await fixture()
@@ -453,5 +454,5 @@ describe('APNs registration sidecar', () => {
     await registry.close()
     await truncate(file, stateLimit + 1)
     await expect(registryFor(file).initialize()).rejects.toThrow('apns_admin_unavailable')
-  })
+  }, winMultiCommitTimeout)
 })

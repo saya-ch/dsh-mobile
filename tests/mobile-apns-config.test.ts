@@ -1,14 +1,16 @@
 import { createHash, generateKeyPairSync } from 'node:crypto'
 import { chmod, link, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, win32 } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { execFileText } from '../src/exec-file.js'
 import { ApnsConfigStore, apnsConfigFingerprint, describeApnsConfig, prepareApnsConfig } from '../src/mobile-push/apns-config.js'
 import { ApnsAdminError, type ApnsAdminUpdate } from '../src/mobile-push/apns-contracts.js'
-import { apnsPrivateFilePresence, readApnsPrivateFile, writeApnsPrivateFile } from '../src/mobile-push/apns-private-io.js'
+import { apnsPrivateFilePresence, deleteApnsPrivateFile, readApnsPrivateFile, writeApnsPrivateFile } from '../src/mobile-push/apns-private-io.js'
 import { boundedSnapshot, createCustomPushSource, guardDeliveryIntent, sourceId } from '../src/mobile-push/delivery-core.js'
 
 const input = { teamId: 'TEAMABC123', keyId: 'KEYABCD123', bundleId: 'io.example.app', environment: 'auto' } as const
+const winConfigTimeout = process.platform === 'win32' ? 45_000 : undefined
 const fixtureKey = (namedCurve: string) => String(generateKeyPairSync('ec', { namedCurve }).privateKey.export({ type: 'pkcs8', format: 'pem' }))
 const p8 = fixtureKey('prime256v1')
 
@@ -40,7 +42,7 @@ describe('private APNs configuration', () => {
     await store.delete()
     await store.delete()
     expect(await store.load()).toBeUndefined()
-  })
+  }, winConfigTimeout)
 
   it('rejects unknown, malformed, and wrong-format credentials without overwriting prior bytes', async () => {
     const config = prepareApnsConfig({ ...input, p8PrivateKey: p8 })
@@ -60,7 +62,7 @@ describe('private APNs configuration', () => {
     ]) expect(() => prepareApnsConfig(invalid as ApnsAdminUpdate, config)).toThrow('apns_config_invalid')
     await expect(store.save({ ...config, extra: 'ignored?' } as typeof config)).rejects.toMatchObject({ code: 'apns_config_invalid' })
     expect(await readFile(file)).toEqual(prior)
-  })
+  }, winConfigTimeout)
 
   it('distinguishes malformed or oversized private files from absence without echoing data', async () => {
     const config = prepareApnsConfig({ ...input, p8PrivateKey: p8 })
@@ -69,7 +71,7 @@ describe('private APNs configuration', () => {
       await writeFile(file, bytes)
       await expect(store.load()).rejects.toEqual(new ApnsAdminError('apns_admin_unavailable'))
     }
-  })
+  }, winConfigTimeout)
 
   it('permits a larger private ledger without raising the credential file limit', async () => {
     const config = prepareApnsConfig({ ...input, p8PrivateKey: p8 })
@@ -89,7 +91,7 @@ describe('private APNs configuration', () => {
     // This would parse as a valid configuration if the store used the registry's ceiling.
     await writeApnsPrivateFile(file, `${JSON.stringify(config)}${' '.repeat(16 * 1024)}`, limit)
     await expect(store.load()).rejects.toThrow('apns_admin_unavailable')
-  })
+  }, winConfigTimeout)
 
   it.skipIf(process.platform === 'win32')('rejects linked ancestors, linked targets, broad modes and nonfiles', async () => {
     const config = prepareApnsConfig({ ...input, p8PrivateKey: p8 })
@@ -224,6 +226,163 @@ describe('private APNs configuration', () => {
     await expect(windowsIo.readApnsPrivateFile(join(linkedDirectory, 'missing.json'), 1024)).rejects.toThrow('apns_admin_unavailable')
   })
 
+  it('verifies Windows ACLs via .NET GetAccessControl with module autoload disabled and stripped PSModulePath', async () => {
+    const isWindows = process.platform === 'win32'
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    const savedSystemRoot = process.env.SystemRoot
+    const savedModulePaths = Object.entries(process.env).filter(([key]) => key.toLowerCase() === 'psmodulepath')
+    const expectedRoot = isWindows
+      ? (process.env.SystemRoot ?? process.env.WINDIR ?? 'C:\\Windows')
+      : 'C:\\Windows'
+    const expectedExe = win32.join(expectedRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    const poisonedPrimary = 'C:\\Program Files\\PowerShell\\7\\Modules;C:\\Users\\test\\Documents\\PowerShell\\Modules'
+    const poisonedMixed = 'C:\\Program Files\\PowerShell\\7\\Modules\\MixedCase'
+    const execCalls: Array<{
+      file: string
+      args: readonly string[]
+      options: { env?: NodeJS.ProcessEnv; timeout?: number; maxBuffer?: number } | undefined
+    }> = []
+    const restrictCalls: string[] = []
+    const execMock = vi.fn(async (
+      execFile: string,
+      args: readonly string[],
+      options?: { env?: NodeJS.ProcessEnv; timeout?: number; maxBuffer?: number },
+    ) => {
+      execCalls.push({ file: execFile, args, options })
+      return { stdout: '', stderr: '' }
+    })
+    const restrictMock = vi.fn(async (target: string) => {
+      restrictCalls.push(target)
+    })
+
+    const restoreEnv = () => {
+      for (const key of Object.keys(process.env)) {
+        if (key.toLowerCase() === 'psmodulepath') delete process.env[key]
+      }
+      for (const [key, value] of savedModulePaths) {
+        if (value !== undefined) process.env[key] = value
+      }
+      if (!isWindows) {
+        if (savedSystemRoot === undefined) delete process.env.SystemRoot
+        else process.env.SystemRoot = savedSystemRoot
+      }
+    }
+
+    vi.resetModules()
+    if (!isWindows) process.env.SystemRoot = expectedRoot
+    for (const key of Object.keys(process.env)) {
+      if (key.toLowerCase() === 'psmodulepath') delete process.env[key]
+    }
+    process.env.PSModulePath = poisonedPrimary
+    if (!isWindows) process.env.PsModulePath = poisonedMixed
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    vi.doMock('../src/exec-file.js', () => ({ execFileText: execMock }))
+    vi.doMock('../src/private-file.js', () => ({ restrictPrivateFile: restrictMock }))
+    try {
+      const windowsIo = await import('../src/mobile-push/apns-private-io.js')
+      await windowsIo.writeApnsPrivateFile(file, '{"state":"initial"}', 16_384)
+      expect(restrictCalls).toHaveLength(1)
+      expect(execCalls).toHaveLength(1)
+      expect(execCalls[0]!.options?.env?.DSH_APNS_ACL_TARGET).toBe(restrictCalls[0])
+      expect(process.env.PSModulePath).toBe(poisonedPrimary)
+      if (!isWindows) expect(process.env.PsModulePath).toBe(poisonedMixed)
+
+      // Updating an existing file verifies prior, temporary before byte write, and current before rename.
+      await windowsIo.writeApnsPrivateFile(file, '{"state":"updated"}', 16_384)
+      expect(execCalls).toHaveLength(4)
+      expect(execCalls[1]!.options?.env?.DSH_APNS_ACL_TARGET).toBe(file)
+      expect(execCalls[2]!.options?.env?.DSH_APNS_ACL_TARGET).toBe(restrictCalls[1])
+      expect(execCalls[3]!.options?.env?.DSH_APNS_ACL_TARGET).toBe(file)
+
+      // Also verify mixed-case PsModulePath is stripped on case-insensitive Windows hosts too.
+      for (const key of Object.keys(process.env)) {
+        if (key.toLowerCase() === 'psmodulepath') delete process.env[key]
+      }
+      process.env.PsModulePath = poisonedMixed
+      expect(await windowsIo.readApnsPrivateFile(file, 16_384)).toBe('{"state":"updated"}')
+      expect(process.env.PsModulePath).toBe(poisonedMixed)
+      await windowsIo.deleteApnsPrivateFile(file)
+      expect(execCalls).toHaveLength(6)
+      expect(execCalls[4]!.options?.env?.DSH_APNS_ACL_TARGET).toBe(file)
+      expect(execCalls[5]!.options?.env?.DSH_APNS_ACL_TARGET).toBe(file)
+
+      // A non-zero exit from ACL verification must fail closed without exposing or mutating data.
+      await windowsIo.writeApnsPrivateFile(file, '{"state":"guarded"}', 16_384)
+      execMock.mockRejectedValueOnce(new Error('acl_check_failed'))
+      await expect(windowsIo.readApnsPrivateFile(file, 16_384)).rejects.toMatchObject({ code: 'apns_admin_unavailable' })
+      execMock.mockRejectedValueOnce(new Error('acl_check_failed'))
+      await expect(windowsIo.writeApnsPrivateFile(file, '{"state":"overwrite"}', 16_384)).rejects.toMatchObject({ code: 'apns_admin_unavailable' })
+      execMock.mockRejectedValueOnce(new Error('acl_check_failed'))
+      await expect(windowsIo.deleteApnsPrivateFile(file)).rejects.toMatchObject({ code: 'apns_admin_unavailable' })
+      expect(await readFile(file, 'utf8')).toBe('{"state":"guarded"}')
+
+      for (const call of execCalls) {
+        expect(call.file).toBe(expectedExe)
+        expect(call.args.slice(0, 3)).toEqual(['-NoProfile', '-NonInteractive', '-EncodedCommand'])
+        expect(call.args).toHaveLength(4)
+        const script = Buffer.from(call.args[3]!, 'base64').toString('utf16le')
+        expect(script).toContain("$ErrorActionPreference = 'Stop'")
+        expect(script).toContain("$PSModuleAutoloadingPreference = 'None'")
+        expect(script.indexOf("$PSModuleAutoloadingPreference = 'None'"))
+          .toBeGreaterThan(script.indexOf("$ErrorActionPreference = 'Stop'"))
+        expect(script).toContain('[System.IO.File]::GetAccessControl($env:DSH_APNS_ACL_TARGET)')
+        expect(script).not.toContain('Get-Acl')
+        expect(script).toContain('$acl.AreAccessRulesProtected')
+        expect(script).toContain('$acl.GetOwner($sid).Value')
+        expect(script).toContain('$acl.GetAccessRules($true, $true, $sid)')
+        expect(script).toContain('$rule.IsInherited')
+        expect(script).toContain("$current, 'S-1-5-18', 'S-1-5-32-544'")
+        expect(Object.keys(call.options?.env ?? {}).filter(key => /^psmodulepath$/i.test(key))).toEqual([])
+      }
+    } finally {
+      restoreEnv()
+      Object.defineProperty(process, 'platform', platform)
+      vi.doUnmock('../src/exec-file.js')
+      vi.doUnmock('../src/private-file.js')
+      vi.resetModules()
+    }
+  })
+
+  it.runIf(process.platform === 'win32')('enforces Windows NTFS ACLs under a poisoned PSModulePath and fails closed on inherited or broad ACEs', async () => {
+    const savedModulePaths = Object.entries(process.env).filter(([key]) => key.toLowerCase() === 'psmodulepath')
+    const systemRoot = process.env.SystemRoot ?? process.env.WINDIR ?? 'C:\\Windows'
+    const icacls = win32.join(systemRoot, 'System32', 'icacls.exe')
+    process.env.PSModulePath = 'C:\\Program Files\\PowerShell\\7\\Modules;C:\\Nonexistent\\PowerShell\\7\\Modules'
+    try {
+      await writeApnsPrivateFile(file, '{"ok":1}', 16_384)
+      expect(await readApnsPrivateFile(file, 16_384)).toBe('{"ok":1}')
+      await writeApnsPrivateFile(file, '{"ok":2}', 16_384)
+      expect(await readApnsPrivateFile(file, 16_384)).toBe('{"ok":2}')
+      await deleteApnsPrivateFile(file)
+      expect(await readApnsPrivateFile(file, 16_384)).toBeUndefined()
+
+      // Negative control 1: raw writeFile inherits an unprotected NTFS DACL and must fail closed.
+      const inheritedFile = join(root, 'mobile-push', 'inherited-apns.json')
+      await mkdir(dirname(inheritedFile), { recursive: true })
+      await writeFile(inheritedFile, 'inherited-secret', { mode: 0o600 })
+      await expect(readApnsPrivateFile(inheritedFile, 16_384)).rejects.toMatchObject({ code: 'apns_admin_unavailable' })
+      await expect(writeApnsPrivateFile(inheritedFile, 'replacement', 16_384)).rejects.toMatchObject({ code: 'apns_admin_unavailable' })
+      await expect(deleteApnsPrivateFile(inheritedFile)).rejects.toMatchObject({ code: 'apns_admin_unavailable' })
+      expect(await readFile(inheritedFile, 'utf8')).toBe('inherited-secret')
+
+      // Negative control 2: granting Everyone read access on a restricted file must fail closed.
+      const broadenedFile = join(root, 'mobile-push', 'broadened-apns.json')
+      await writeApnsPrivateFile(broadenedFile, 'restricted-secret', 16_384)
+      await execFileText(icacls, [broadenedFile, '/grant', '*S-1-1-0:(R)'], { timeout: 10_000 })
+      await expect(readApnsPrivateFile(broadenedFile, 16_384)).rejects.toMatchObject({ code: 'apns_admin_unavailable' })
+      await expect(writeApnsPrivateFile(broadenedFile, 'replacement', 16_384)).rejects.toMatchObject({ code: 'apns_admin_unavailable' })
+      await expect(deleteApnsPrivateFile(broadenedFile)).rejects.toMatchObject({ code: 'apns_admin_unavailable' })
+      expect(await readFile(broadenedFile, 'utf8')).toBe('restricted-secret')
+    } finally {
+      for (const key of Object.keys(process.env)) {
+        if (key.toLowerCase() === 'psmodulepath') delete process.env[key]
+      }
+      for (const [key, value] of savedModulePaths) {
+        if (value !== undefined) process.env[key] = value
+      }
+    }
+  }, 60_000)
+
   it('aborts private promotion before atomic rename when the synchronous pre-promote fence trips', async () => {
     await writeApnsPrivateFile(file, 'initial-private-bytes', 16_384)
     const enteredPrePromote = Promise.withResolvers<void>()
@@ -266,7 +425,7 @@ describe('private APNs configuration', () => {
       vi.doUnmock('node:fs/promises')
       vi.resetModules()
     }
-  })
+  }, winConfigTimeout)
 
   it('refuses private promotion when the target file changes in place on the same inode before rename', async () => {
     await writeApnsPrivateFile(file, 'initial-private-bytes', 16_384)
@@ -311,7 +470,7 @@ describe('private APNs configuration', () => {
       vi.doUnmock('node:fs/promises')
       vi.resetModules()
     }
-  })
+  }, winConfigTimeout)
 })
 
 describe('shared push delivery core', () => {

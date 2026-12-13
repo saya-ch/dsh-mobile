@@ -17,6 +17,9 @@ import type { PushSender } from '../src/mobile-push/sender.js'
 import { MemoryPushStore } from '../src/mobile-push/store.js'
 
 const ALL_PREFERENCES: PushPreferences = { question: true, plan: true, approval: true, response: true, goal: true, failure: true }
+const WIN_WAIT_OPTIONS = process.platform === 'win32' ? { timeout: 30_000 } : undefined
+const WIN_TEST_TIMEOUT_MS = process.platform === 'win32' ? 60_000 : undefined
+const WIN_LONG_TEST_TIMEOUT_MS = process.platform === 'win32' ? 90_000 : undefined
 
 function makePrivateKeyPem(): string {
   const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
@@ -277,8 +280,8 @@ describe('PushGatewayCoordinator two-channel coordination', () => {
     expect(webSource.expiresAt).toBe(customResult.expiresAt)
     expect(webSource.custom).toEqual({ title: 'Shared Title', body: 'Shared Body' })
 
-    await vi.waitFor(() => expect(fx.webPayloads).toHaveLength(1))
-    await vi.waitFor(() => expect(fx.apnsRequests).toHaveLength(2))
+    await vi.waitFor(() => expect(fx.webPayloads).toHaveLength(1), WIN_WAIT_OPTIONS)
+    await vi.waitFor(() => expect(fx.apnsRequests).toHaveLength(2), WIN_WAIT_OPTIONS)
 
     // Resolve checks Web Push FIRST, then APNs!
     const webRef = (JSON.parse(fx.webPayloads[0]!.payload) as { notification: { navigate: string } }).notification.navigate.slice('/?mobile-push='.length)
@@ -304,7 +307,7 @@ describe('PushGatewayCoordinator two-channel coordination', () => {
     await expect(fx.coordinator.resolve(ownerA, apnsRef)).resolves.toEqual({ sessionId: 'session-shared', interaction: 'current' })
     const postReset = await fx.coordinator.notifyCustom({ sessionId: 'session-after-reset', title: 'APNs still live', body: 'Works' })
     expect(postReset.queued).toBe(1)
-    await vi.waitFor(() => expect(fx.apnsRequests).toHaveLength(3))
+    await vi.waitFor(() => expect(fx.apnsRequests).toHaveLength(3), WIN_WAIT_OPTIONS)
 
     // Standalone PushDelivery.notifyCustom wrapper keeps working independently.
     await expect(fx.webDelivery.notifyCustom({ sessionId: 'session-standalone', title: 'Standalone', body: 'Web' })).resolves.toMatchObject({ queued: 0 })
@@ -329,7 +332,7 @@ describe('PushGatewayCoordinator two-channel coordination', () => {
       preferences: ALL_PREFERENCES,
     })).rejects.toThrow('push_unauthorized')
     await expect(fx.coordinator.apnsTest(ownerA, 'apns-install-1')).rejects.toThrow('push_unauthorized')
-  })
+  }, WIN_LONG_TEST_TIMEOUT_MS)
 
   it('unwinds only acquired attachment when one channel attachOrigin throws', async () => {
     const fx = await makeTwoChannelFixture()
@@ -357,7 +360,7 @@ describe('PushGatewayCoordinator two-channel coordination', () => {
     await expect(fx.coordinator.apnsConfig({ scopeId: 'scope-unwind', deviceId: 'device-a', origin: 'https://unwind.example.test' }, 'inst-1'))
       .resolves.toMatchObject({ available: true, configured: true })
     detach()
-  })
+  }, WIN_TEST_TIMEOUT_MS)
 
   it('isolates one-sided notifyCustom failures without suppressing committed Web Push admission', async () => {
     const fx = await makeTwoChannelFixture()
@@ -395,7 +398,7 @@ describe('PushGatewayCoordinator two-channel coordination', () => {
 
     const resultWhenApnsFailed = await fx.coordinator.notifyCustom({ sessionId: 'session-1', title: 'Web survives', body: 'APNs down' })
     expect(resultWhenApnsFailed.queued).toBe(1)
-    await vi.waitFor(() => expect(fx.webPayloads).toHaveLength(1))
+    await vi.waitFor(() => expect(fx.webPayloads).toHaveLength(1), WIN_WAIT_OPTIONS)
 
     // 2. Transient one-channel session denial on APNs still preserves Web Push admission.
     await unlink(shadow)
@@ -416,7 +419,7 @@ describe('PushGatewayCoordinator two-channel coordination', () => {
     webSpy.mockRejectedValueOnce(new Error('push_session_unavailable'))
     apnsSpy.mockRejectedValueOnce(new Error('apns_admin_unavailable'))
     await expect(fx.coordinator.notifyCustom({ sessionId: 'missing', title: 'Both', body: 'Fail' })).rejects.toThrow('push_session_unavailable')
-  })
+  }, WIN_TEST_TIMEOUT_MS)
 
   it('attempts both logout and invalidateDevices cleanups even when one channel throws', async () => {
     const fx = await makeTwoChannelFixture()
@@ -475,7 +478,7 @@ describe('PushGatewayCoordinator two-channel coordination', () => {
     await expect(fx.coordinator.invalidateDevices('scope-a', ['device-b'])).rejects.toThrow('apns_inv_failed')
     expect(fx.webRegistry.snapshot().registrations.some(r => r.deviceId === 'device-b')).toBe(false)
     apnsInvSpy.mockRestore()
-  })
+  }, WIN_TEST_TIMEOUT_MS)
 
   it('leaves no APNs state behind when an owner without APNs consent logs out', async () => {
     const fx = await makeTwoChannelFixture()
@@ -487,7 +490,7 @@ describe('PushGatewayCoordinator two-channel coordination', () => {
     })
     await fx.coordinator.logout({ scopeId: 'scope-a', deviceId: 'device-a', origin })
     await expect(stat(fx.apnsStateFile)).rejects.toMatchObject({ code: 'ENOENT' })
-  })
+  }, WIN_TEST_TIMEOUT_MS)
 
   it('refuses preference changes for an unconfigured or mismatched APNs registration instead of reporting it ready', async () => {
     const fx = await makeTwoChannelFixture()
@@ -513,7 +516,7 @@ describe('PushGatewayCoordinator two-channel coordination', () => {
     fx.setApnsConfig(makeApnsConfig({ keyId: 'KEY0000002' }))
     await expect(fx.coordinator.apnsPreferences(owner, 'apns-a', ALL_PREFERENCES, guard)).rejects.toThrow('push_conflict')
     expect((await fx.coordinator.apnsConfig(owner, 'apns-a')).registration).toMatchObject({ enabled: false, health: 'repair-required' })
-  })
+  }, WIN_TEST_TIMEOUT_MS)
 
   it('serializes APNs consent mutations through runWithConfiguration and stays backward-compatible without apns', async () => {
     const fx = await makeTwoChannelFixture()
@@ -561,7 +564,7 @@ describe('PushGatewayCoordinator two-channel coordination', () => {
     await expect(webOnly.apnsConfig(webOwner, 'inst-1')).resolves.toEqual({ available: false, configured: false, ownerGeneration: 0 })
     await expect(webOnly.apnsDisable(webOwner, 'inst-1')).rejects.toThrow('push_unavailable')
     await expect(webOnly.notifyCustom({ sessionId: 'session-w', title: 'Web Only', body: 'Still works' })).resolves.toMatchObject({ queued: 0 })
-  })
+  }, WIN_TEST_TIMEOUT_MS)
 
   it('handles host unavailability, apnsDisable ifGeneration, resolve Web-error fallback, and one-sided Web failure', async () => {
     let hostAvailable = true
@@ -591,7 +594,7 @@ describe('PushGatewayCoordinator two-channel coordination', () => {
     const apnsOnlyCustom = await fx.coordinator.notifyCustom({ sessionId: 'session-apns', title: 'APNs', body: 'Survives web error' })
     expect(apnsOnlyCustom.queued).toBe(1)
     webFail.mockRestore()
-    await vi.waitFor(() => expect(fx.apnsRequests).toHaveLength(1))
+    await vi.waitFor(() => expect(fx.apnsRequests).toHaveLength(1), WIN_WAIT_OPTIONS)
     const apnsRef = (JSON.parse(fx.apnsRequests[0]!.body) as { navigate: string }).navigate.slice('/?mobile-push='.length)
 
     // resolve falls through to APNs even if Web Push resolve throws.
@@ -622,5 +625,5 @@ describe('PushGatewayCoordinator two-channel coordination', () => {
     expect(fx.apnsRegistry.snapshot().registrations[0]?.enabled).toBe(true)
     await fx.coordinator.apnsDisable(ownerA, 'apns-1', enrolled.registration.generation)
     expect(fx.apnsRegistry.snapshot().registrations[0]?.enabled).toBe(false)
-  })
+  }, WIN_TEST_TIMEOUT_MS)
 })

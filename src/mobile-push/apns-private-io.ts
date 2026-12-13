@@ -86,9 +86,10 @@ async function verifyWindowsAcl(path: string): Promise<void> {
   if (!root || !win32.isAbsolute(root)) throw unavailable()
   const check = [
     "$ErrorActionPreference = 'Stop'",
+    "$PSModuleAutoloadingPreference = 'None'",
     '$sid = [System.Security.Principal.SecurityIdentifier]',
     '$current = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
-    '$acl = Get-Acl -LiteralPath $env:DSH_APNS_ACL_TARGET',
+    '$acl = [System.IO.File]::GetAccessControl($env:DSH_APNS_ACL_TARGET)',
     // An elevated token makes new objects owned by BUILTIN\Administrators; the owner must still be
     // one of the identities whose access rules are accepted below.
     'if (!$acl.AreAccessRulesProtected -or @($current, \'S-1-5-18\', \'S-1-5-32-544\') -notcontains $acl.GetOwner($sid).Value) { exit 1 }',
@@ -96,9 +97,18 @@ async function verifyWindowsAcl(path: string): Promise<void> {
     "  if ($rule.IsInherited -or @($current, 'S-1-5-18', 'S-1-5-32-544') -notcontains $rule.IdentityReference.Value) { exit 1 }",
     '}',
   ].join('\n')
+  // Strip PSModulePath case-insensitively so a PowerShell 7 host environment cannot collide
+  // with Windows PowerShell 5.1 module autoloading, without mutating process.env.
+  const env: NodeJS.ProcessEnv = {}
+  for (const [key, value] of Object.entries(process.env)) {
+    const lower = key.toLowerCase()
+    if (lower === 'psmodulepath' || lower === 'dsh_apns_acl_target') continue
+    if (value !== undefined) env[key] = value
+  }
+  env.DSH_APNS_ACL_TARGET = path
   await execFileText(win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), [
     '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(check, 'utf16le').toString('base64'),
-  ], { env: { ...process.env, DSH_APNS_ACL_TARGET: path }, timeout: 10_000, maxBuffer: 8_192 })
+  ], { env, timeout: 10_000, maxBuffer: 8_192 })
 }
 
 function sameEntry(first: FileEntryStats, latest: FileEntryStats): boolean {

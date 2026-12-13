@@ -16,6 +16,33 @@ import { MemoryDeviceStore } from '../src/storage.js'
 
 const ALL_CATEGORIES = ['question', 'plan', 'approval', 'response', 'goal', 'failure'] as const satisfies readonly Exclude<PushCategory, 'test'>[]
 const ALL_PREFERENCES: PushPreferences = { question: true, plan: true, approval: true, response: true, goal: true, failure: true }
+const realDateNow = Date.now
+const realSetTimeout = globalThis.setTimeout
+const WAIT_TIMEOUT_MS = process.platform === 'win32' ? 30_000 : 1_000
+const BATCH_WAIT_TIMEOUT_MS = process.platform === 'win32' ? 90_000 : 1_000
+const RETRY_WAIT_TIMEOUT_MS = process.platform === 'win32' ? 30_000 : 5_000
+const WIN_TEST_TIMEOUT_MS = process.platform === 'win32' ? 30_000 : undefined
+const WIN_MEDIUM_TEST_TIMEOUT_MS = process.platform === 'win32' ? 60_000 : undefined
+const WIN_HEAVY_TEST_TIMEOUT_MS = process.platform === 'win32' ? 90_000 : undefined
+const WIN_BATCH_TEST_TIMEOUT_MS = process.platform === 'win32' ? 180_000 : undefined
+
+/**
+ * Poll on real wall-clock time without advancing Vitest fake timers.
+ * `vi.waitFor` advances fake timers on every poll tick, which causes Windows ACL subprocess
+ * latency inside `writeApnsPrivateFile` to consume fake deadlines and TTL budgets mid-commit.
+ */
+async function waitForCondition(assertion: () => void, timeoutMs = process.platform === 'win32' ? 30_000 : 5_000): Promise<void> {
+  const deadline = realDateNow() + timeoutMs
+  for (;;) {
+    try {
+      assertion()
+      return
+    } catch (error) {
+      if (realDateNow() >= deadline) throw error
+      await new Promise<void>(resolve => { realSetTimeout(resolve, 10) })
+    }
+  }
+}
 
 function makePrivateKeyPem(): string {
   const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
@@ -346,8 +373,8 @@ describe('ApnsDelivery', () => {
     }
 
     // Expect 6 deliveries to sandbox + 2 (response, goal) to prod = 8 total.
-    await vi.waitFor(() => expect(requests).toHaveLength(8))
-    await vi.waitFor(() => expect(registry.snapshot().pending).toHaveLength(0))
+    await vi.waitFor(() => expect(requests).toHaveLength(8), { timeout: BATCH_WAIT_TIMEOUT_MS })
+    await vi.waitFor(() => expect(registry.snapshot().pending).toHaveLength(0), { timeout: BATCH_WAIT_TIMEOUT_MS })
     expect(observedRefPersistedBeforeSend).toBe(true)
 
     // Mixed auto environment routed to both Apple authorities.
@@ -381,7 +408,7 @@ describe('ApnsDelivery', () => {
       category: 'response',
     })
     expect(customResult.queued).toBe(2)
-    await vi.waitFor(() => expect(requests).toHaveLength(11))
+    await vi.waitFor(() => expect(requests).toHaveLength(11), { timeout: WAIT_TIMEOUT_MS })
     const customPayloads = requests.slice(9).map(req => JSON.parse(req.body) as { aps: { alert: { title: string; body: string } }; navigate: string })
     for (const payload of customPayloads) {
       expect(payload.aps.alert).toEqual({ title: 'Custom Title', body: 'Line Body' })
@@ -442,7 +469,7 @@ describe('ApnsDelivery', () => {
     await expect(delivery.resolve(owner('device-prod'), prodRef)).resolves.toBeUndefined()
     hostAvailable = false
     await expect(delivery.notifyCustom({ sessionId: 'session-a', title: 'X', body: 'Y' })).rejects.toThrow('push_unavailable')
-  })
+  }, WIN_BATCH_TEST_TIMEOUT_MS)
 
   it.each([
     ['silent token refresh', 'gone'] as const,
@@ -511,7 +538,7 @@ describe('ApnsDelivery', () => {
     else if (lateOutcome === 'permanent') releaseFirst.resolve({ kind: 'permanent', reason: 'apns_bad_device_token' })
     else releaseFirst.resolve({ kind: 'accepted' })
 
-    await vi.waitFor(() => expect(registry.snapshot().pending).toHaveLength(0))
+    await vi.waitFor(() => expect(registry.snapshot().pending).toHaveLength(0), { timeout: WAIT_TIMEOUT_MS })
     // New row remains enabled & ready without mutation.
     const row = registry.snapshot().registrations[0]!
     expect(row.enabled).toBe(true)
@@ -525,11 +552,11 @@ describe('ApnsDelivery', () => {
 
     // Replacement can deliver and resolve cleanly.
     delivery.observe(makeSource('replacement-event'))
-    await vi.waitFor(() => expect(registry.snapshot().receipts.map(item => item.sourceId)).toEqual(['replacement-event']))
+    await vi.waitFor(() => expect(registry.snapshot().receipts.map(item => item.sourceId)).toEqual(['replacement-event']), { timeout: WAIT_TIMEOUT_MS })
     expect(sentTokens[1]).toBe(expectedToken)
     const freshRef = sentRefs[1]!
     await expect(delivery.resolve(owner('device-a'), freshRef)).resolves.toEqual({ sessionId: 'session-a', interaction: 'current' })
-  })
+  }, WIN_TEST_TIMEOUT_MS)
 
   it('stale response after re-enrollment cannot remove a replacement reference for the same sourceId', async () => {
     const config = makeConfig()
@@ -569,7 +596,7 @@ describe('ApnsDelivery', () => {
     await enrollDevice(registry, config, { deviceId: 'device-a', token: tokenHex('replacement-token') })
     // Deliver the exact same sourceId on the replacement registration before the stale response returns.
     delivery.observe(sharedSource)
-    await vi.waitFor(() => expect(registry.snapshot().receipts.map(r => r.sourceId)).toEqual(['same-source-across-reenroll']))
+    await vi.waitFor(() => expect(registry.snapshot().receipts.map(r => r.sourceId)).toEqual(['same-source-across-reenroll']), { timeout: WAIT_TIMEOUT_MS })
     const replacementRef = refs[1]!
     expect(replacementRef).not.toBe(oldRef)
 
@@ -579,7 +606,7 @@ describe('ApnsDelivery', () => {
     expect(registry.snapshot().registrations[0]?.health).toBe('ready')
     expect(registry.snapshot().references.map(r => r.reference)).toEqual([replacementRef])
     await expect(delivery.resolve(owner('device-a'), replacementRef)).resolves.toEqual({ sessionId: 'session-a', interaction: 'current' })
-  })
+  }, WIN_TEST_TIMEOUT_MS)
 
   it('guards right before send and inside queued settlement when token refreshes or epoch bumps', async () => {
     let config = makeConfig({ keyId: 'KEY0000001' })
@@ -613,8 +640,8 @@ describe('ApnsDelivery', () => {
 
     refreshDuringBeforeRequest = true
     delivery.observe(makeSource('cancelled-in-before-request'))
-    await vi.waitFor(() => expect(triggeredInBeforeRequest).toBe(true))
-    await vi.waitFor(() => expect(registry.snapshot().pending).toHaveLength(0))
+    await vi.waitFor(() => expect(triggeredInBeforeRequest).toBe(true), { timeout: WAIT_TIMEOUT_MS })
+    await vi.waitFor(() => expect(registry.snapshot().pending).toHaveLength(0), { timeout: WAIT_TIMEOUT_MS })
     expect(requests).toHaveLength(0)
     expect(registry.snapshot().references).toHaveLength(0)
     expect(registry.snapshot().registrations[0]?.health).toBe('ready')
@@ -672,7 +699,7 @@ describe('ApnsDelivery', () => {
     // Because isConfigCurrent() ran inside the serialized settleRecipient transaction, the row survived!
     expect(raceRegistry.snapshot().registrations).toHaveLength(1)
     expect(raceRegistry.snapshot().registrations[0]?.health).toBe('ready')
-  })
+  }, WIN_TEST_TIMEOUT_MS)
 
   it('bounds_attempts_and_closes_both_lanes', async () => {
     // 1. Concurrency cap <= 4, capacity-aware wake scheduling, Test priority + rate limiting, close draining.
@@ -730,7 +757,7 @@ describe('ApnsDelivery', () => {
     await test1
 
     // Once the Test slot frees, the 5th pending device starts in the freed slot without exceeding 4 concurrent sends.
-    await vi.waitFor(() => expect(entries).toHaveLength(6))
+    await vi.waitFor(() => expect(entries).toHaveLength(6), { timeout: WAIT_TIMEOUT_MS })
     expect(maxConcurrent).toBe(4)
 
     // Close drains held sends and aborts remaining in-flight controllers.
@@ -740,7 +767,7 @@ describe('ApnsDelivery', () => {
     // Late Host event after close is ignored.
     delivery.observe(makeSource('after-close'))
     expect(entries).toHaveLength(6) // 4 initial + 1 test + 1 freed slot for d5
-  })
+  }, WIN_MEDIUM_TEST_TIMEOUT_MS)
 
   it('enforces 10s deadline, 1s/5s retry backoffs, max 3 attempts, and preserves normalized custom source and TTL', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
@@ -776,23 +803,27 @@ describe('ApnsDelivery', () => {
     expect(admitted).toEqual({ queued: 1, expiresAt: fixedExpiry })
 
     // Wait for attempt 1 to arrive at server.
-    await vi.waitFor(() => expect(requests).toHaveLength(1))
+    await waitForCondition(() => expect(requests).toHaveLength(1))
     // Advance 9_999ms: still within 10s deadline.
     await vi.advanceTimersByTimeAsync(9_999)
     expect(requests).toHaveLength(1)
     // Cross 10s deadline -> sender times out with retry -> backoff 1_000ms.
     await vi.advanceTimersByTimeAsync(1)
+    await waitForCondition(() => expect(registry.snapshot().pending[0]?.attempts).toBe(1))
+    await vi.advanceTimersByTimeAsync(0)
     await vi.advanceTimersByTimeAsync(999)
     expect(requests).toHaveLength(1)
     await vi.advanceTimersByTimeAsync(1)
-    await vi.waitFor(() => expect(requests).toHaveLength(2))
+    await waitForCondition(() => expect(requests).toHaveLength(2))
     // Attempt 2 got 503 -> backoff 5_000ms.
+    await waitForCondition(() => expect(registry.snapshot().pending[0]?.attempts).toBe(2))
+    await vi.advanceTimersByTimeAsync(0)
     await vi.advanceTimersByTimeAsync(4_999)
     expect(requests).toHaveLength(2)
     await vi.advanceTimersByTimeAsync(1)
-    await vi.waitFor(() => expect(requests).toHaveLength(3))
+    await waitForCondition(() => expect(requests).toHaveLength(3))
     // Attempt 3 got 503 -> exhausted max 3 attempts -> dropped along with its reference!
-    await vi.waitFor(() => expect(registry.snapshot().pending).toHaveLength(0))
+    await waitForCondition(() => expect(registry.snapshot().pending).toHaveLength(0))
     expect(registry.snapshot().references).toHaveLength(0)
     expect(registry.snapshot().receipts).toHaveLength(0)
 
@@ -806,7 +837,7 @@ describe('ApnsDelivery', () => {
     }
     expect(attemptTimestamps[1]! - attemptTimestamps[0]!).toBeGreaterThanOrEqual(11_000)
     expect(attemptTimestamps[2]! - attemptTimestamps[1]!).toBeGreaterThanOrEqual(5_000)
-  })
+  }, WIN_MEDIUM_TEST_TIMEOUT_MS)
 
   it('handles gone, explicit repair reasons, config environment mismatch, and rejected payload cleanly', async () => {
     let config = makeConfig({ environment: 'auto' })
@@ -845,7 +876,7 @@ describe('ApnsDelivery', () => {
     await vi.waitFor(() => {
       expect(registry.snapshot().receipts.map(row => row.key.deviceId)).toEqual(['device-survivor'])
       expect(registry.snapshot().pending).toHaveLength(0)
-    })
+    }, { timeout: BATCH_WAIT_TIMEOUT_MS })
 
     const byDevice = new Map(registry.snapshot().registrations.map(row => [row.deviceId, row]))
     // 410 gone deletes ONLY that channel row.
@@ -865,7 +896,7 @@ describe('ApnsDelivery', () => {
     config = { ...config, environment: 'production' }
     epoch += 1
     delivery.configurationChanged()
-    await vi.waitFor(() => expect(registry.snapshot().registrations.find(r => r.deviceId === 'device-rejected')?.health).toBe('repair-required'))
+    await vi.waitFor(() => expect(registry.snapshot().registrations.find(r => r.deviceId === 'device-rejected')?.health).toBe('repair-required'), { timeout: WAIT_TIMEOUT_MS })
     expect(registry.snapshot().registrations.find(r => r.deviceId === 'device-rejected')).toMatchObject({
       enabled: false,
       health: 'repair-required',
@@ -875,7 +906,7 @@ describe('ApnsDelivery', () => {
       enabled: true,
       health: 'ready',
     })
-  })
+  }, WIN_HEAVY_TEST_TIMEOUT_MS)
 
   it('rechecks stop obsolete question, turn, and goal intents via real PushHost and PushReconciler', async () => {
     const config = makeConfig()
@@ -930,10 +961,10 @@ describe('ApnsDelivery', () => {
     }))
 
     await delivery.start()
-    await vi.waitFor(() => expect(registry.snapshot().pending).toHaveLength(0))
+    await vi.waitFor(() => expect(registry.snapshot().pending).toHaveLength(0), { timeout: WAIT_TIMEOUT_MS })
     expect(send).not.toHaveBeenCalled()
     expect(registry.snapshot().references).toHaveLength(0)
-  })
+  }, WIN_TEST_TIMEOUT_MS)
 
   it('defers on origin detach, redelivers on re-attach, and fails closed if registry latches unusable', async () => {
     const config = makeConfig()
@@ -971,12 +1002,12 @@ describe('ApnsDelivery', () => {
     release.resolve({ kind: 'cancelled' })
 
     // Cancelled send removed its stale reference while retaining the deferred pending intent.
-    await vi.waitFor(() => expect(registry.snapshot().references.some(r => r.reference === cancelledRef)).toBe(false))
+    await vi.waitFor(() => expect(registry.snapshot().references.some(r => r.reference === cancelledRef)).toBe(false), { timeout: WAIT_TIMEOUT_MS })
     expect(registry.snapshot().pending).toHaveLength(1)
 
     // Re-attaching origin wakes the deferred intent and delivers with a fresh reference.
     delivery.attachOrigin(originBinding())
-    await vi.waitFor(() => expect(registry.snapshot().receipts.map(r => r.sourceId)).toEqual(['detach-redeliver']))
+    await vi.waitFor(() => expect(registry.snapshot().receipts.map(r => r.sourceId)).toEqual(['detach-redeliver']), { timeout: WAIT_TIMEOUT_MS })
     expect(calls).toBe(2)
     expect(refs[1]).not.toBe(cancelledRef)
     await expect(delivery.resolve(owner('device-a'), cancelledRef)).resolves.toBeUndefined()
@@ -993,7 +1024,7 @@ describe('ApnsDelivery', () => {
     await expect(delivery.test(enrolled.key)).rejects.toThrow('push_test_unavailable')
     await expect(delivery.notifyCustom({ sessionId: 'session-a', title: 'X', body: 'Y' })).rejects.toThrow('apns_admin_unavailable')
     await expect(delivery.invalidateDevices('scope-a', ['device-a'])).rejects.toThrow('apns_admin_unavailable')
-  })
+  }, WIN_TEST_TIMEOUT_MS)
 
   it('revokes across real AccessController instances and purges only the revoked device', async () => {
     const config = makeConfig()
@@ -1029,10 +1060,10 @@ describe('ApnsDelivery', () => {
     await delivery.start()
 
     await expect(revoker.revokeDevice(deviceA)).resolves.toBe(true)
-    await vi.waitFor(() => expect(registry.snapshot().registrations.map(r => r.deviceId)).toEqual([deviceB]))
+    await vi.waitFor(() => expect(registry.snapshot().registrations.map(r => r.deviceId)).toEqual([deviceB]), { timeout: WAIT_TIMEOUT_MS })
     delivery.observe(makeSource('after-revoke'))
-    await vi.waitFor(() => expect(sentTo).toEqual([rowB.token]))
-  })
+    await vi.waitFor(() => expect(sentTo).toEqual([rowB.token]), { timeout: WAIT_TIMEOUT_MS })
+  }, WIN_TEST_TIMEOUT_MS)
 
   it('counts only newly admitted rows actually present in transaction() committed snapshot', async () => {
     const config = makeConfig()
@@ -1064,7 +1095,7 @@ describe('ApnsDelivery', () => {
     const result = await delivery.admitCustom(droppedByWallClock)
     expect(result).toEqual({ queued: 0, expiresAt: droppedByWallClock.expiresAt })
     expect(registry.snapshot().pending).toHaveLength(0)
-  })
+  }, WIN_TEST_TIMEOUT_MS)
 
   it('settles Test gone, repair, environment mismatch, rejected payload, and fences stale Test results', async () => {
     let config = makeConfig({ environment: 'auto' })
@@ -1146,7 +1177,7 @@ describe('ApnsDelivery', () => {
       health: 'repair-required',
       error: 'apns_environment_mismatch',
     })
-  })
+  }, WIN_TEST_TIMEOUT_MS)
 
   it('reconciles live Host session changes before queued retry and delivers unverifiable outcomes once eligible', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
@@ -1183,7 +1214,10 @@ describe('ApnsDelivery', () => {
     await delivery.start()
 
     delivery.observe(makeSource('live-q', { category: 'question', callId: 'q-live', turn: 1, lifetime: 'live' }))
-    await vi.waitFor(() => expect(sendCalls).toBe(1))
+    await waitForCondition(() => {
+      expect(sendCalls).toBe(1)
+      expect(registry.snapshot().pending[0]?.attempts).toBe(1)
+    })
     expect(registry.snapshot().pending).toHaveLength(1)
 
     // Answer settles the question and fires session/event -> onChange drops the queued retry before 1s backoff!
@@ -1193,7 +1227,7 @@ describe('ApnsDelivery', () => {
       mobilePushLifecycle: { latestTurn: 1, openTurn: 1, lastTurnEnd: null, latestGoalChange: null },
     })
     harness.emitSessionEvent({ type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
-    await vi.waitFor(() => expect(registry.snapshot().pending).toHaveLength(0))
+    await waitForCondition(() => expect(registry.snapshot().pending).toHaveLength(0))
     await vi.advanceTimersByTimeAsync(5_000)
     expect(sendCalls).toBe(1)
     expect(registry.snapshot().references).toHaveLength(0)
@@ -1228,9 +1262,9 @@ describe('ApnsDelivery', () => {
       goal: {},
     })
     await vi.advanceTimersByTimeAsync(30_000)
-    await vi.waitFor(() => expect(registry.snapshot().receipts.map(r => r.sourceId)).toEqual(['deferred-outcome']))
+    await waitForCondition(() => expect(registry.snapshot().receipts.map(r => r.sourceId)).toEqual(['deferred-outcome']))
     expect(sendCalls).toBe(2)
-  })
+  }, WIN_MEDIUM_TEST_TIMEOUT_MS)
 
   it('drops retry when remaining TTL is shorter than backoff and fences queued retry settlement on token refresh', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
@@ -1255,8 +1289,8 @@ describe('ApnsDelivery', () => {
     await delivery.start()
 
     delivery.observe(makeSource('short-ttl', { expiresAt: Date.now() + 500 }))
-    await vi.waitFor(() => expect(shortSend).toHaveBeenCalledTimes(1))
-    await vi.waitFor(() => expect(registry.snapshot().pending).toHaveLength(0))
+    await waitForCondition(() => expect(shortSend).toHaveBeenCalledTimes(1))
+    await waitForCondition(() => expect(registry.snapshot().pending).toHaveLength(0))
     expect(registry.snapshot().references).toHaveLength(0)
     await vi.advanceTimersByTimeAsync(5_000)
     expect(shortSend).toHaveBeenCalledTimes(1)
@@ -1282,11 +1316,11 @@ describe('ApnsDelivery', () => {
       return origTx(update)
     })
     releaseRetry.resolve({ kind: 'retry' })
-    await vi.waitFor(() => expect(registry.snapshot().pending).toHaveLength(0))
+    await waitForCondition(() => expect(registry.snapshot().pending).toHaveLength(0))
     txSpy.mockRestore()
     expect(registry.snapshot().references.some(r => r.reference === oldRef)).toBe(false)
     expect(registry.snapshot().registrations[0]?.health).toBe('ready')
-  })
+  }, WIN_MEDIUM_TEST_TIMEOUT_MS)
 
   it('binds validated lowercase UUID recipient on intent, custom, retry, and test payloads without leaking host/token/origin metadata', async () => {
     const config = makeConfig({ environment: 'auto' })
@@ -1317,8 +1351,8 @@ describe('ApnsDelivery', () => {
 
     // 1. Standard Host alert fanout binds each recipient payload to its own normalized UUID installationId.
     delivery.observe(makeSource('bound-alert', { category: 'question' }))
-    await vi.waitFor(() => expect(requests).toHaveLength(3))
-    await vi.waitFor(() => expect(registry.snapshot().pending).toHaveLength(0))
+    await vi.waitFor(() => expect(requests).toHaveLength(3), { timeout: WAIT_TIMEOUT_MS })
+    await vi.waitFor(() => expect(registry.snapshot().pending).toHaveLength(0), { timeout: WAIT_TIMEOUT_MS })
 
     const expectedByPath = new Map<string, { recipient: string; token: string; tokenDigest: string; deviceId: string }>([
       [`/3/device/${recA.token}`, { recipient: lowerIdA, token: recA.token, tokenDigest: recA.registration.tokenDigest, deviceId: 'device-a' }],
@@ -1342,7 +1376,7 @@ describe('ApnsDelivery', () => {
     // 2. Custom notification binds exact lowercase recipient alongside normalized alert copy.
     const custom = await delivery.notifyCustom({ sessionId: 'session-a', title: '  Custom\tBound  ', body: '  Body\nLine  ' })
     expect(custom.queued).toBe(3)
-    await vi.waitFor(() => expect(requests).toHaveLength(6))
+    await vi.waitFor(() => expect(requests).toHaveLength(6), { timeout: WAIT_TIMEOUT_MS })
     for (const req of requests.slice(3, 6)) {
       const target = expectedByPath.get(String(req.headers[':path']))!
       const payload = JSON.parse(req.body) as { aps: { alert: { title: string; body: string } }; navigate: string; recipient?: string }
@@ -1382,8 +1416,8 @@ describe('ApnsDelivery', () => {
       replyHttp2(stream, replacementAttempts === 1 ? 503 : 200)
     }
     delivery.observe(makeSource('after-reenroll', { category: 'response' }))
-    await vi.waitFor(() => expect(requests).toHaveLength(10), { timeout: 5_000 })
-    await vi.waitFor(() => expect(registry.snapshot().pending).toHaveLength(0))
+    await vi.waitFor(() => expect(requests).toHaveLength(10), { timeout: RETRY_WAIT_TIMEOUT_MS })
+    await vi.waitFor(() => expect(registry.snapshot().pending).toHaveLength(0), { timeout: WAIT_TIMEOUT_MS })
     const retryPayloads = requests.slice(8, 10).map(req => JSON.parse(req.body) as { navigate: string; recipient?: string })
     expect(requests[8]!.headers[':path']).toBe(`/3/device/${recA3.token}`)
     expect(requests[9]!.headers[':path']).toBe(`/3/device/${recA3.token}`)
@@ -1397,7 +1431,7 @@ describe('ApnsDelivery', () => {
     const replacementTest = JSON.parse(requests[10]!.body) as { navigate: string; recipient?: string }
     expect(replacementTest.navigate).toBe('/')
     expect(replacementTest.recipient).toBe(replacementIdA.toLowerCase())
-  })
+  }, WIN_HEAVY_TEST_TIMEOUT_MS)
 
   it('omits recipient for non-HTTP non-UUID sidecar/fixture rows while binding UUID siblings normally', async () => {
     const config = makeConfig({ environment: 'auto' })
@@ -1422,8 +1456,8 @@ describe('ApnsDelivery', () => {
     await delivery.start()
 
     delivery.observe(makeSource('mixed-fixture-event', { category: 'response' }))
-    await vi.waitFor(() => expect(requests).toHaveLength(2))
-    await vi.waitFor(() => expect(registry.snapshot().pending).toHaveLength(0))
+    await vi.waitFor(() => expect(requests).toHaveLength(2), { timeout: WAIT_TIMEOUT_MS })
+    await vi.waitFor(() => expect(registry.snapshot().pending).toHaveLength(0), { timeout: WAIT_TIMEOUT_MS })
 
     const uuidIntentReq = requests.find(req => req.headers[':path'] === `/3/device/${uuidRec.token}`)!
     const fixtureIntentReq = requests.find(req => req.headers[':path'] === `/3/device/${legacyFixtureRec.token}`)!
@@ -1443,5 +1477,5 @@ describe('ApnsDelivery', () => {
     expect(uuidTestBody.recipient).toBe(uuidId.toLowerCase())
     expect(Object.keys(fixtureTestBody).sort()).toEqual(['aps', 'navigate'])
     expect('recipient' in fixtureTestBody).toBe(false)
-  })
+  }, WIN_TEST_TIMEOUT_MS)
 })

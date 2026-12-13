@@ -20,6 +20,8 @@ const key = { ...owner, installationId: 'installation-a' }
 const preferences = { question: true, plan: true, approval: true, response: true, goal: true, failure: true }
 const originalToken = 'ab'.repeat(32)
 const changedToken = 'cd'.repeat(32)
+const registryStateLimit = 4 * 1024 * 1024
+const winRecoveryTimeout = process.platform === 'win32' ? 60_000 : undefined
 function makeHost(reconcile: PushHost['reconcile'] = async () => 'eligible') {
   const sessionListeners = new Set<(sessionId: string) => void>()
   const host: PushHost = {
@@ -163,7 +165,7 @@ it('keeps a mounted APNs owner fail-closed until both restored stores validate',
   expect(manager.activeConfigSnapshot().epoch).toBeGreaterThan(latchedEpoch)
   await expect(delivery.test(key)).resolves.toBeUndefined()
   expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ deviceToken: changedToken, category: 'test' }))
-})
+}, winRecoveryTimeout)
 
 it('does not reload a healthy APNs owner on status or repeated initialization', async context => {
   const { manager, registry, registryFile, recovered } = await fixture(context)
@@ -177,7 +179,7 @@ it('does not reload a healthy APNs owner on status or repeated initialization', 
   expect(manager.activeConfigSnapshot().epoch).toBe(initialEpoch)
   expect(registry.snapshot().registrations[0]?.deviceToken).toBe(originalToken)
   expect(recovered).not.toHaveBeenCalled()
-})
+}, winRecoveryTimeout)
 
 it('hides APNs snapshots while re-reading registrations and does not rebind an offline key change', async context => {
   const { manager, delivery, registry, configFile, registryFile, recovered, send, latchConfigWriteFailure } = await fixture(context)
@@ -217,7 +219,7 @@ it('hides APNs snapshots while re-reading registrations and does not rebind an o
   expect(send).not.toHaveBeenCalled()
   expect(await readFile(registryFile, 'utf8')).toBe(registryBytes)
   expect(recovered).toHaveBeenCalledTimes(1)
-})
+}, winRecoveryTimeout)
 
 it('does not treat a missing sidecar as absent consent for a known owner after a write fault', async context => {
   const { root, manager, registry, registryFile } = await fixture(context)
@@ -242,7 +244,7 @@ it('does not treat a missing sidecar as absent consent for a known owner after a
   expect(JSON.parse(await readFile(registryFile, 'utf8'))).toMatchObject({
     registrations: [{ ...key, enabled: false }],
   })
-})
+}, winRecoveryTimeout)
 
 it('fails closed immediately at the registry on a config write fault across stale reads, direct, queued, and background writes', async context => {
   const { manager, delivery, registry, coordinator, configFile, registryFile, bundleId, recovered, send, latchConfigWriteFailure, emitSessionChange, setReconcileResult } = await fixture(context)
@@ -378,7 +380,7 @@ it('fails closed immediately at the registry on a config write fault across stal
   await expect(manager.logout({ ...owner, deviceId: 'never-enrolled' })).resolves.toBeUndefined()
   await expect(readFile(registryFile)).rejects.toMatchObject({ code: 'ENOENT' })
   await expect(manager.logout(owner)).rejects.toThrow('push_unavailable')
-})
+}, winRecoveryTimeout)
 
 it('reloads and validates disk before latched Save without prior Refresh, preserving corrupt disk and higher generations', async context => {
   const { manager, registry, configFile, registryFile, bundleId, recovered, latchConfigWriteFailure } = await fixture(context)
@@ -438,7 +440,7 @@ it('reloads and validates disk before latched Save without prior Refresh, preser
   } finally {
     await unlink(configHardLink).catch(() => undefined)
   }
-})
+}, winRecoveryTimeout)
 
 it('validates and reloads disk before latched Remove without prior Refresh and before deleting config', async context => {
   const { root, manager, registry, configFile, registryFile, recovered, latchConfigWriteFailure } = await fixture(context)
@@ -487,7 +489,7 @@ it('validates and reloads disk before latched Remove without prior Refresh and b
   expect(recovered).toHaveBeenCalledTimes(1)
   expect(manager.canStartDelivery()).toBe(true)
   expect(manager.activeConfigSnapshot().value).toBeUndefined()
-})
+}, winRecoveryTimeout)
 
 it('fails closed on Refresh when disk is missing, rolled back to older consent/generations, or mutates consent at equal generation', async context => {
   const { manager, registry, registryFile, bundleId, recovered, latchConfigWriteFailure } = await fixture(context)
@@ -540,7 +542,7 @@ it('fails closed on Refresh when disk is missing, rolled back to older consent/g
   expect(recovered).not.toHaveBeenCalled()
 
   // 4. Valid non-regressed restoration (exact logged-out gen-2 snapshot) recovers cleanly.
-  await writeFile(registryFile, loggedOutText, { mode: 0o600 })
+  await privateIo.writeApnsPrivateFile(registryFile, loggedOutText, registryStateLimit)
   await expect(manager.status()).resolves.toMatchObject({ configured: true, keyId: 'KEY0000001' })
   expect(recovered).toHaveBeenCalledTimes(1)
   expect(registry.snapshot().registrations[0]).toMatchObject({ enabled: false, generation: 3 })
@@ -551,7 +553,7 @@ it('fails closed on Refresh when disk is missing, rolled back to older consent/g
   await latchConfigWriteFailure()
   await rm(registryFile)
   await expect(manager.status()).rejects.toMatchObject({ code: 'apns_admin_unavailable' })
-  await writeFile(registryFile, JSON.stringify({ version: 1, ownerGenerations: [], ownerGenerationFloor: 3, registrations: [], pending: [], receipts: [], references: [] }), { mode: 0o600 })
+  await privateIo.writeApnsPrivateFile(registryFile, JSON.stringify({ version: 1, ownerGenerations: [], ownerGenerationFloor: 3, registrations: [], pending: [], receipts: [], references: [] }), registryStateLimit)
   await expect(manager.status()).rejects.toMatchObject({ code: 'apns_admin_unavailable' })
   expect(recovered).toHaveBeenCalledTimes(1)
 
@@ -573,7 +575,7 @@ it('fails closed on Refresh when disk is missing, rolled back to older consent/g
     receipts: [],
     references: [],
   }
-  await writeFile(registryFile, JSON.stringify(repairedSnapshot), { mode: 0o600 })
+  await privateIo.writeApnsPrivateFile(registryFile, JSON.stringify(repairedSnapshot), registryStateLimit)
   await expect(manager.status()).resolves.toMatchObject({ configured: true, keyId: 'KEY0000001' })
   expect(recovered).toHaveBeenCalledTimes(2)
   expect(registry.snapshot().ownerGenerationFloor).toBe(4)
@@ -583,7 +585,7 @@ it('fails closed on Refresh when disk is missing, rolled back to older consent/g
   }, manager.activeConfigSnapshot().value!)
   expect(nextEnrolled.ownerGeneration).toBe(4)
   expect(nextEnrolled.registration.generation).toBe(6)
-})
+}, winRecoveryTimeout)
 
 it('aborts an in-flight mutating registry write before rename when a config fault latches or disk changes in place', async ({ onTestFinished }) => {
   const root = await mkdtemp(join(await realpath(tmpdir()), 'dsh-apns-prepromote-'))
@@ -711,7 +713,7 @@ it('aborts an in-flight mutating registry write before rename when a config faul
   expect(() => registry.snapshot()).toThrow('apns_admin_unavailable')
   expect((await readdir(dirname(registryFile))).filter(name => name.endsWith('.tmp'))).toEqual([])
   await delivery.close()
-})
+}, winRecoveryTimeout)
 
 it('fails closed in healthy remove() without deleting apns-config.json when apns-registrations.json is corrupt on disk', async context => {
   const { manager, registry, configFile, registryFile, recovered } = await fixture(context)
@@ -724,4 +726,4 @@ it('fails closed in healthy remove() without deleting apns-config.json when apns
   expect(() => registry.snapshot()).toThrow('apns_admin_unavailable')
   expect(manager.canStartDelivery()).toBe(false)
   expect(recovered).not.toHaveBeenCalled()
-})
+}, winRecoveryTimeout)

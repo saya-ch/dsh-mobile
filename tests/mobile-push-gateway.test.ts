@@ -160,6 +160,9 @@ async function fixture(
 }
 
 const installationId = '11111111-1111-4111-8111-111111111111'
+const APNS_WIN_WAIT_OPTIONS = process.platform === 'win32' ? { timeout: 30_000 } : undefined
+const APNS_WIN_TEST_TIMEOUT_MS = process.platform === 'win32' ? 60_000 : undefined
+const APNS_WIN_LONG_TEST_TIMEOUT_MS = process.platform === 'win32' ? 90_000 : undefined
 const csrf = (token: string): Record<string, string> => ({ [CSRF_HEADER]: token })
 const pushPreferences: PushPreferences = {
   question: true, plan: false, approval: true, response: true, goal: false, failure: true,
@@ -1005,7 +1008,7 @@ describe('authenticated mobile push HTTP protocol', () => {
       expiresAt: now + 60_000,
       lifetime: 'live',
     })
-    await vi.waitFor(() => expect(fx.apnsRequests).toHaveLength(2))
+    await vi.waitFor(() => expect(fx.apnsRequests).toHaveLength(2), APNS_WIN_WAIT_OPTIONS)
     const delivered = JSON.parse(fx.apnsRequests[1]!.body) as {
       aps: { alert: Record<string, unknown>; 'thread-id': string }
       navigate: string
@@ -1031,7 +1034,7 @@ describe('authenticated mobile push HTTP protocol', () => {
       body: 'Recipient bound via HTTP enroll',
     })
     expect(customQueued.queued).toBe(1)
-    await vi.waitFor(() => expect(fx.apnsRequests).toHaveLength(3))
+    await vi.waitFor(() => expect(fx.apnsRequests).toHaveLength(3), APNS_WIN_WAIT_OPTIONS)
     const customDelivered = JSON.parse(fx.apnsRequests[2]!.body) as {
       aps: { alert: { title: string; body: string }; 'thread-id': string }
       navigate: string
@@ -1079,7 +1082,7 @@ describe('authenticated mobile push HTTP protocol', () => {
     const refreshEnvMismatch = await post('token', { ...validApnsTokenInput, installationId: sandboxId, environment: 'production' })
     expect(refreshEnvMismatch.status).toBe(400)
     expect(JSON.parse(refreshEnvMismatch.body)).toEqual({ error: 'apns_environment_mismatch' })
-  })
+  }, APNS_WIN_LONG_TEST_TIMEOUT_MS)
 
   it('binds HTTP-enrolled uppercase UUID recipients as lowercase on loopback APNs test, normal, and custom captures', async () => {
     const fx = await apnsFixture({ initialApnsConfig: makeApnsConfig({ environment: 'auto' }) })
@@ -1113,7 +1116,7 @@ describe('authenticated mobile push HTTP protocol', () => {
       expiresAt: now + 60_000,
       lifetime: 'live',
     })
-    await vi.waitFor(() => expect(fx.apnsRequests).toHaveLength(2))
+    await vi.waitFor(() => expect(fx.apnsRequests).toHaveLength(2), APNS_WIN_WAIT_OPTIONS)
 
     const custom = await fx.coordinator.notifyCustom({
       sessionId: 'sess-apns-upper-custom',
@@ -1121,7 +1124,7 @@ describe('authenticated mobile push HTTP protocol', () => {
       body: 'Normalized on wire',
     })
     expect(custom.queued).toBe(1)
-    await vi.waitFor(() => expect(fx.apnsRequests).toHaveLength(3))
+    await vi.waitFor(() => expect(fx.apnsRequests).toHaveLength(3), APNS_WIN_WAIT_OPTIONS)
 
     for (const [index, req] of fx.apnsRequests.entries()) {
       const payload = JSON.parse(req.body) as {
@@ -1139,7 +1142,7 @@ describe('authenticated mobile push HTTP protocol', () => {
         expect(req.body).not.toContain(forbidden)
       }
     }
-  })
+  }, APNS_WIN_TEST_TIMEOUT_MS)
 
   it('projects digest-only APNs DTOs, maps unavailable/unexpected errors safely, and enforces fresh device authorization', async () => {
     // 1. No push service: GET config returns unavailable defaults and POSTs return 503.
@@ -1267,7 +1270,7 @@ describe('authenticated mobile push HTTP protocol', () => {
       method: 'POST', headers: { ...leaky.headers, ...csrf(leaky.paired.csrf) }, body: JSON.stringify(validApnsEnrollment),
     })
     expect(revokedEnroll.status).toBe(401)
-  })
+  }, APNS_WIN_TEST_TIMEOUT_MS)
 
   it('coalesces overlapping APNs Test requests separately from Web Push Test requests', async () => {
     const webGate = deferred<void>()
@@ -1347,7 +1350,7 @@ describe('authenticated mobile push HTTP protocol', () => {
     void heldEnroll.response.catch(() => undefined)
     cleanups.push(async () => { heldEnroll.release(); await heldEnroll.response.catch(() => undefined) })
     await heldEnroll.sentPrefix
-    await vi.waitFor(() => expect(csrfSpy).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(csrfSpy).toHaveBeenCalledTimes(1), APNS_WIN_WAIT_OPTIONS)
 
     // Complete explicit short-session logout while persistent device pairing remains active.
     const logout = await request(port, '/mobile-access/auth/logout', {
@@ -1401,7 +1404,7 @@ describe('authenticated mobile push HTTP protocol', () => {
     void heldPrefs.response.catch(() => undefined)
     cleanups.push(async () => { heldPrefs.release(); await heldPrefs.response.catch(() => undefined) })
     await heldPrefs.sentPrefix
-    await vi.waitFor(() => expect(csrfAttempt).toBe(1))
+    await vi.waitFor(() => expect(csrfAttempt).toBe(1), APNS_WIN_WAIT_OPTIONS)
     heldPrefs.release()
     const prefsResponse = await heldPrefs.response
     expect(prefsResponse.status).toBe(403)
@@ -1418,12 +1421,12 @@ describe('authenticated mobile push HTTP protocol', () => {
     void heldPrefsLogout.response.catch(() => undefined)
     cleanups.push(async () => { heldPrefsLogout.release(); await heldPrefsLogout.response.catch(() => undefined) })
     await heldPrefsLogout.sentPrefix
-    await vi.waitFor(() => expect(csrfSpyFresh).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(csrfSpyFresh).toHaveBeenCalledTimes(1), APNS_WIN_WAIT_OPTIONS)
     expect((await request(port, '/mobile-access/auth/logout', { method: 'POST', headers: freshHeaders, body: '{}' })).status).toBe(200)
     heldPrefsLogout.release()
     expect((await heldPrefsLogout.response).status).toBe(401)
     expect(preferencesCalls).toBe(0)
-  })
+  }, APNS_WIN_TEST_TIMEOUT_MS)
 
   it('serializes concurrent logout and APNs enroll in both lane orderings with zero enabled rows or deliveries', async () => {
     // Ordering 1: logout enters the lane first and holds in persistent withdrawal while enroll queues behind it.
@@ -1465,7 +1468,7 @@ describe('authenticated mobile push HTTP protocol', () => {
       method: 'POST', headers: { ...fx1.headers, ...csrf(fx1.paired.csrf) }, body: JSON.stringify(validApnsEnrollment),
     })
     void enroll1.catch(() => undefined)
-    await vi.waitFor(() => expect(csrfSpy1.mock.calls.length).toBeGreaterThan(csrfBeforeEnroll1))
+    await vi.waitFor(() => expect(csrfSpy1.mock.calls.length).toBeGreaterThan(csrfBeforeEnroll1), APNS_WIN_WAIT_OPTIONS)
     expect(enrollCallsOrder1).toBe(0)
     releaseLogout.resolve()
     expect((await logout1).status).toBe(200)
@@ -1515,7 +1518,7 @@ describe('authenticated mobile push HTTP protocol', () => {
       method: 'POST', headers: { ...fx2.headers, ...csrf(fx2.paired.csrf) }, body: '{}',
     })
     void logout2.catch(() => undefined)
-    await vi.waitFor(() => expect(csrfSpy2.mock.calls.length).toBeGreaterThan(csrfBeforeLogout2))
+    await vi.waitFor(() => expect(csrfSpy2.mock.calls.length).toBeGreaterThan(csrfBeforeLogout2), APNS_WIN_WAIT_OPTIONS)
     // Logout must wait in the same per-owner lane until the active enroll completes.
     expect(logoutEnteredOrder2).toBe(false)
     releaseEnroll.resolve()
@@ -1535,7 +1538,7 @@ describe('authenticated mobile push HTTP protocol', () => {
     })
     expect((await fx2.apnsDelivery.notifyCustom({ sessionId: 'sess-2', title: 'Check', body: 'No recipient' })).queued).toBe(0)
     expect(fx2.apnsRequests).toHaveLength(0)
-  })
+  }, APNS_WIN_TEST_TIMEOUT_MS)
 
   it('bounds per-owner pending serialized APNs work without starving logout or other paired devices', async () => {
     const firstEntered = deferred<void>()
@@ -1601,7 +1604,7 @@ describe('authenticated mobile push HTTP protocol', () => {
       void next.then(result => { if (result.status === 429) rejected.push(result) }, () => undefined)
       pending.push(next)
     }
-    await vi.waitFor(() => expect(rejected.length).toBe(4))
+    await vi.waitFor(() => expect(rejected.length).toBe(4), APNS_WIN_WAIT_OPTIONS)
     for (const item of rejected) expect(JSON.parse(item.body)).toEqual({ error: 'busy' })
 
     // Second device is unaffected by owner A's saturated lane.
@@ -1616,7 +1619,7 @@ describe('authenticated mobile push HTTP protocol', () => {
       method: 'POST', headers: { ...fx.headers, ...csrf(fx.paired.csrf) }, body: '{}',
     })
     void logout.catch(() => undefined)
-    await vi.waitFor(() => expect(csrfSpy).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(csrfSpy).toHaveBeenCalledTimes(1), APNS_WIN_WAIT_OPTIONS)
     releaseFirst.resolve()
     const settledPending = await Promise.all(pending)
     expect(settledPending.filter(result => result.status === 200)).toHaveLength(8)
@@ -1624,5 +1627,5 @@ describe('authenticated mobile push HTTP protocol', () => {
     expect((await logout).status).toBe(200)
     expect(fx.apnsRegistry.snapshot().registrations.filter(row => row.deviceId === fx.paired.deviceId && row.enabled)).toEqual([])
     expect(fx.apnsRegistry.snapshot().registrations.filter(row => row.deviceId !== fx.paired.deviceId && row.enabled)).toHaveLength(1)
-  })
+  }, APNS_WIN_LONG_TEST_TIMEOUT_MS)
 })
