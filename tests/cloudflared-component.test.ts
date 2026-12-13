@@ -7,6 +7,7 @@ import { CLOUDFLARED_COMPONENT_RELEASE, CLOUDFLARED_COMPONENT_RELEASES, Cloudfla
 const temporaryDirectories: string[] = []
 
 afterEach(async () => {
+  vi.unstubAllGlobals()
   await Promise.all(temporaryDirectories.splice(0).map(directory => rm(directory, { recursive: true, force: true })))
 })
 
@@ -31,6 +32,25 @@ async function missing(path: string): Promise<boolean> {
 }
 
 describe('managed cloudflared component', () => {
+  it.each([false, true])('preserves a denied HTTP status and discards the body (redirected=%s)', async redirected => {
+    const directory = await stateDirectory()
+    const manager = new CloudflaredComponentManager({ stateDirectory: directory, platform: 'win32', arch: 'x64' })
+    const cancel = vi.fn(async () => undefined)
+    const body = new ReadableStream<Uint8Array>({ cancel })
+    const fetch = vi.fn()
+    if (redirected) fetch.mockResolvedValueOnce(new Response(null, { status: 302, headers: {
+      location: 'https://release-assets.githubusercontent.com/fixture?sig=private',
+    } }))
+    fetch.mockResolvedValueOnce(new Response(body, { status: 403 }))
+    vi.stubGlobal('fetch', fetch)
+
+    await expect(manager.install()).rejects.toMatchObject({ message: 'cloudflared_download_http_403' })
+    expect(fetch).toHaveBeenCalledTimes(redirected ? 2 : 1)
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(await readdir(stagingRoot(manager))).toEqual([])
+    expect(await missing(manager.executable)).toBe(true)
+  })
+
   it('pins the official release per platform', () => {
     expect(CLOUDFLARED_COMPONENT_RELEASE.version).toMatch(/^\d{4}\.\d+\.\d+$/u)
     expect(CLOUDFLARED_COMPONENT_RELEASE.platform).toBe('win32')

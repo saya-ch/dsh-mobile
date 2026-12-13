@@ -1113,6 +1113,7 @@ const REMOTE_ERROR_MESSAGE_KEYS: Readonly<Record<string, MessageKey>> = {
   funnel_certificate_failed: 'funnelCertificate',
   funnel_start_timeout: 'funnelTimeout',
   funnel_state_invalid: 'funnelStateInvalid',
+  component_launch_failed: 'componentLaunchFailed',
   cpolar_path_invalid: 'componentPathUnsafe',
   cloudflared_path_invalid: 'componentPathUnsafe',
   cloudflared_tunnel_path_invalid: 'componentPathUnsafe',
@@ -1180,12 +1181,14 @@ const REMOTE_ERROR_MESSAGE_KEYS: Readonly<Record<string, MessageKey>> = {
   frp_component_missing: 'frpMissing',
   frp_component_invalid: 'frpInvalid',
   frp_config_missing: 'frpConfigMissing',
-  // The archive was downloaded and verified against its pin, then refused. On Windows that is an antivirus
-  // decision far more often than a damaged file, so the message points there instead of at a reinstall.
+  // The FRP download passed its hash check before these local installation steps.
   frp_archive_blocked: 'frpArchiveBlocked',
-  // Readable, but not an archive: a damaged download, not an antivirus decision. The message must not send the
-  // person to change their security software for this one.
   frp_archive_unreadable: 'frpArchiveUnreadable',
+  frp_archive_tool_failed: 'frpArchiveToolFailed',
+  frp_archive_extract_failed: 'frpArchiveExtractFailed',
+  frp_component_launch_failed: 'frpComponentLaunchFailed',
+  frp_component_verify_failed: 'frpComponentVerifyFailed',
+  frp_component_version_mismatch: 'frpComponentVerifyFailed',
   // The LAN gateway's own bind failures. Their codes are produced by `mapAdminError` in the Host, and the error
   // objects carry an explanatory hint that the HTTP response does not transmit -- only the code survives -- so
   // without these entries the panel showed a bare identifier for the most common failures there are.
@@ -1342,27 +1345,29 @@ export function localizedDiagnosticEntryCopy(
   return { detail, action }
 }
 
+/** Translate the error code from a failed control request, retaining unknown codes for diagnosis. */
+export function localizedRemoteFailure(error: unknown, fallbackKey: MessageKey, locale: MobileControlLocale): string {
+  const t = controlTranslator(locale)
+  const message = error instanceof Error ? error.message : String(error)
+  const cpolarHttpStatus = /^cpolar_download_http_(\d{3})$/u.exec(message)?.[1]
+  if (cpolarHttpStatus !== undefined) return t('cpolarDownloadHttp', { status: cpolarHttpStatus })
+  const download = /^(cloudflared|frp)_download_http_(\d{3})$/u.exec(message)
+  if (download?.[2] !== undefined) {
+    return t('githubComponentDownloadHttp', { component: download[1] === 'frp' ? 'FRP' : 'cloudflared', status: download[2] })
+  }
+  const key = REMOTE_ERROR_MESSAGE_KEYS[message]
+  return key === undefined ? t(fallbackKey, { error: message }) : t(key)
+}
+
 function installControl(): { remove: () => void; toggle: () => void; isOpen: () => boolean } {
 
   /** The table above, translated, for the status repaint. */
   const translatedRemoteErrors = (): Record<string, string> =>
     Object.fromEntries(Object.entries(REMOTE_ERROR_MESSAGE_KEYS).map(([code, key]) => [code, t(key)]))
 
-  /**
-   * Text for a failed control request.
-   *
-   * A rejection carries its code in `error.message`, so a known code renders its
-   * translated sentence; only an unrecognized one falls back to the generic message,
-   * and it shows the bare message rather than a stringified Error.
-   */
-  const remoteFailureTextFor = (error: unknown, fallbackKey: MessageKey): string => {
-    const message = error instanceof Error ? error.message : String(error)
-    const cpolarHttpStatus = /^cpolar_download_http_(\d{3})$/u.exec(message)?.[1]
-    if (cpolarHttpStatus !== undefined) return t('cpolarDownloadHttp', { status: cpolarHttpStatus })
-    const key = REMOTE_ERROR_MESSAGE_KEYS[message]
-    return key === undefined ? t(fallbackKey, { error: message }) : t(key)
-  }
   const locale = selectedMobileControlLocale()
+  const remoteFailureTextFor = (error: unknown, fallbackKey: MessageKey): string =>
+    localizedRemoteFailure(error, fallbackKey, locale)
   const localeTag = mobileControlLocaleTag(locale)
   const t = controlTranslator(locale)
   const lifecycle = new AbortController()
