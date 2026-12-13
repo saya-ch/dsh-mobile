@@ -176,14 +176,27 @@ final class GatewayNotificationRouter: NSObject, UNUserNotificationCenterDelegat
     // OS-level delivery from an unrevoked old gateway is separate from tap routing and
     // continues until push is disabled or the pairing is revoked on that old gateway.
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
-                                            willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        [.banner, .list]
+                                            willPresent notification: UNNotification,
+                                            withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .list])
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
-                                            didReceive response: UNNotificationResponse) async {
+                                            didReceive response: UNNotificationResponse,
+                                            withCompletionHandler completionHandler: @escaping () -> Void) {
         LaunchTrace.log(.didReceive)
-        await receive(GatewayNotificationTap(response))
+        let tap = GatewayNotificationTap(response)
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                GatewayNotificationRouter.shared.receive(tap)
+            }
+            completionHandler()
+        } else {
+            Task { @MainActor in
+                GatewayNotificationRouter.shared.receive(tap)
+                completionHandler()
+            }
+        }
     }
 }
 
