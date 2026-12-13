@@ -1,6 +1,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { PushTarget } from './contracts.js'
 
+const PUSH_REFERENCE = /^[A-Za-z0-9_-]{1,256}$/
+
 /** Public frontend services used by this adapter (no private Workspace/UI hooks). */
 export type PushNavigationContext = Omit<Context, 'sessions' | 'workspaces' | 'uiWorkspace'> & {
   readonly sessions: { readonly list: { getSnapshot(): { readonly phase: string; readonly byId: Readonly<Record<string, unknown>>; readonly ids: readonly string[] }; subscribe(listener: () => void): () => void } }
@@ -17,6 +19,8 @@ export interface PushNavigationOptions {
   readonly parameter?: string
   /** Maximum wait for pending Workspace or Session baselines (default: 15 seconds). */
   readonly pendingTimeoutMs?: number
+  /** Invoked once when the reference is consumed. */
+  readonly onConsumed?: () => void
   /** Browser adapters are injectable for tests/embedded hosts; defaults to public Window APIs. */
   readonly browser?: {
     readonly location: Pick<Location, 'search' | 'pathname' | 'hash'>
@@ -24,29 +28,22 @@ export interface PushNavigationOptions {
   }
 }
 
+export function parsePushReference(value: unknown): string | undefined {
+  return typeof value === 'string' && PUSH_REFERENCE.test(value) ? value : undefined
+}
+
 /**
- * Consume one authenticated tap reference after the public Workspace and Session
- * list baselines are ready. Return the disposal function for list subscriptions.
+ * Consume one explicit authenticated tap reference after the public Workspace
+ * and Session list baselines are ready. Return a cancel function for the attempt.
  */
-export function installPushNavigation(ctx: Context, options: PushNavigationOptions): () => void {
+export function startPushNavigation(ctx: Context, options: PushNavigationOptions, reference: string): () => void {
   const context = ctx as unknown as PushNavigationContext
-  const browser = options.browser ?? { location: window.location, history: window.history }
-  const refParameter = options.parameter ?? 'mobile-push'
-  const params = new URLSearchParams(browser.location.search)
-  const reference = params.get(refParameter)
   let disposed = false
   let consumed = false
   let resolving = false
   let opened = false
   let pendingTimeout: ReturnType<typeof setTimeout> | undefined
 
-  const clearReference = (): void => {
-    if (!params.has(refParameter)) return
-    params.delete(refParameter)
-    const query = params.toString()
-    const url = `${browser.location.pathname}${query ? `?${query}` : ''}${browser.location.hash}`
-    browser.history.replaceState(null, '', url)
-  }
   const clearPendingTimeout = (): void => {
     if (pendingTimeout === undefined) return
     clearTimeout(pendingTimeout)
@@ -56,7 +53,7 @@ export function installPushNavigation(ctx: Context, options: PushNavigationOptio
     if (disposed || consumed) return false
     consumed = true
     clearPendingTimeout()
-    clearReference()
+    options.onConsumed?.()
     return true
   }
   const neutral = (): void => {
@@ -109,6 +106,35 @@ export function installPushNavigation(ctx: Context, options: PushNavigationOptio
     unsubscribeSessions()
     unsubscribeWorkspaces()
   }
+}
+
+/**
+ * Consume one authenticated tap reference after the public Workspace and Session
+ * list baselines are ready. Return the disposal function for list subscriptions.
+ */
+export function installPushNavigation(ctx: Context, options: PushNavigationOptions): () => void {
+  const browser = options.browser ?? { location: window.location, history: window.history }
+  const refParameter = options.parameter ?? 'mobile-push'
+  const params = new URLSearchParams(browser.location.search)
+  const reference = params.get(refParameter)
+
+  const clearReference = (): void => {
+    if (!params.has(refParameter)) return
+    params.delete(refParameter)
+    const query = params.toString()
+    const url = `${browser.location.pathname}${query ? `?${query}` : ''}${browser.location.hash}`
+    browser.history.replaceState(null, '', url)
+  }
+  const neutral = (): void => {
+    clearReference()
+    options.notify('session-unavailable')
+  }
+
+  if (!reference) {
+    neutral()
+    return () => {}
+  }
+  return startPushNavigation(ctx, { ...options, onConsumed: clearReference }, reference)
 }
 
 function sessionsAvailable(ctx: PushNavigationContext, sessionId: string): boolean {

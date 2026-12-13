@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { PushTarget } from '../src/mobile-push/contracts.js'
-import { installPushNavigation } from '../src/mobile-push/navigation.js'
+import { installPushNavigation, parsePushReference, startPushNavigation } from '../src/mobile-push/navigation.js'
 
 function fixture(search: string) {
   let sessionListener = () => {}
@@ -173,5 +173,69 @@ describe('authenticated mobile push navigation', () => {
     expect(f.location.search).toBe('?keep=1')
     expect(f.history.replaceState).toHaveBeenCalledOnce()
     stop()
+  })
+
+  it('starts on demand for an explicit reference, opens the target and leaves the address alone', async () => {
+    const f = fixture('?other=1')
+    f.addSession('session-1'); f.ready()
+    const resolve = vi.fn(async (): Promise<PushTarget | undefined> => ({ sessionId: 'session-1', interaction: 'current' }))
+    const cancel = startPushNavigation(f.ctx as never, { resolve, notify: key => f.notices.push(key) }, 'opaque-ref')
+    await vi.waitFor(() => expect(f.opened).toEqual(['session-1']))
+    expect(resolve).toHaveBeenCalledExactlyOnceWith('opaque-ref')
+    expect(f.notices).toEqual([])
+    expect(f.history.replaceState).not.toHaveBeenCalled()
+    expect(f.location.search).toBe('?other=1')
+    cancel()
+  })
+
+  it('lets a newer attempt supersede an older one that is still resolving', async () => {
+    const f = fixture('')
+    f.addSession('session-1'); f.addSession('session-2'); f.ready()
+    let completeFirst!: (target: PushTarget) => void
+    const first = new Promise<PushTarget>(resolve => { completeFirst = resolve })
+    const resolve = vi.fn((reference: string): Promise<PushTarget> => reference === 'older' ? first : Promise.resolve({ sessionId: 'session-2', interaction: 'current' }))
+    const cancelOlder = startPushNavigation(f.ctx as never, { resolve, notify: key => f.notices.push(key) }, 'older')
+    expect(resolve).toHaveBeenCalledExactlyOnceWith('older')
+    cancelOlder()
+    const cancelNewer = startPushNavigation(f.ctx as never, { resolve, notify: key => f.notices.push(key) }, 'newer')
+    await vi.waitFor(() => expect(f.opened).toEqual(['session-2']))
+    completeFirst({ sessionId: 'session-1', interaction: 'resolved' })
+    await first
+    expect(f.opened).toEqual(['session-2'])
+    expect(f.notices).toEqual([])
+    cancelNewer()
+  })
+
+  it('cancelling a pending attempt opens nothing and shows no notice', async () => {
+    const f = fixture('')
+    f.addSession('session-1')
+    const resolve = vi.fn(async (): Promise<PushTarget | undefined> => ({ sessionId: 'session-1', interaction: 'current' }))
+    const cancel = startPushNavigation(f.ctx as never, { resolve, notify: key => f.notices.push(key) }, 'opaque-ref')
+    expect(resolve).not.toHaveBeenCalled()
+    cancel()
+    f.ready()
+    await new Promise(done => setTimeout(done, 0))
+    expect(resolve).not.toHaveBeenCalled()
+    expect(f.opened).toEqual([])
+    expect(f.notices).toEqual([])
+  })
+
+  it('accepts only a well-formed opaque reference', () => {
+    expect(parsePushReference('aZ09_-')).toBe('aZ09_-')
+    expect(parsePushReference('a'.repeat(256))).toBe('a'.repeat(256))
+    for (const bad of ['a'.repeat(257), '', 'has space', 'x/y', 'x?y', '"', 'é', 7, null, undefined]) {
+      expect(parsePushReference(bad)).toBeUndefined()
+    }
+  })
+
+  it('shows the neutral notice and opens nothing when a reference cannot be opened', async () => {
+    const f = fixture('')
+    f.addSession('session-1'); f.ready()
+    const resolve = vi.fn(async (): Promise<PushTarget | undefined> => undefined)
+    const cancel = startPushNavigation(f.ctx as never, { resolve, notify: key => f.notices.push(key) }, 'gone-ref')
+    await vi.waitFor(() => expect(f.notices).toEqual(['session-unavailable']))
+    expect(resolve).toHaveBeenCalledExactlyOnceWith('gone-ref')
+    expect(f.opened).toEqual([])
+    cancel()
   })
 })
