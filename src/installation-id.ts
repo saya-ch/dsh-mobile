@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import type { Stats } from 'node:fs'
 import { link, lstat, open, readFile, unlink } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { assertManagedParents, ensureManagedDirectory } from './managed-files.js'
@@ -16,13 +17,20 @@ const INSTALLATION_ID_BYTES = 65
  */
 const LINK_UNSUPPORTED = new Set(['EACCES', 'EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EMLINK'])
 
-async function readInstallationId(file: string): Promise<string> {
-  const entry = await lstat(file)
-  if (!entry.isFile() || entry.isSymbolicLink() || entry.size !== INSTALLATION_ID_BYTES) {
-    throw new Error('installation_id_invalid')
+async function readInstallationId(file: string, initial?: Stats): Promise<string> {
+  let entry = initial ?? await lstat(file)
+  // Exclusive creation on a filesystem without hard links exposes the marker
+  // before its first write. Only a short regular file may still be in progress.
+  for (const delay of [10, 20, 40, 80, 160]) {
+    if (!entry.isFile() || entry.isSymbolicLink() || entry.size >= INSTALLATION_ID_BYTES) break
+    await new Promise<void>(resolve => setTimeout(resolve, delay))
+    await assertManagedParents(dirname(file), file, 'installation_id')
+    entry = await lstat(file)
   }
+  if (!entry.isFile() || entry.isSymbolicLink()) throw new Error('installation_id_invalid (expected a regular file)')
+  if (entry.size !== INSTALLATION_ID_BYTES) throw new Error('installation_id_invalid (unexpected length)')
   const contents = await readFile(file, 'utf8')
-  if (!INSTALLATION_ID_PATTERN.test(contents)) throw new Error('installation_id_invalid')
+  if (!INSTALLATION_ID_PATTERN.test(contents)) throw new Error('installation_id_invalid (unexpected format)')
   await restrictPrivateFile(file)
   return contents.slice(0, -1)
 }
@@ -45,6 +53,7 @@ async function publishWithoutLink(temporary: string, target: string): Promise<vo
   }
   try {
     await handle.writeFile(contents)
+    await handle.sync()
   } finally {
     await handle.close()
   }
@@ -57,11 +66,15 @@ export async function loadOrCreateInstallationId(file: string): Promise<string> 
   const target = resolve(file)
   const directory = dirname(target)
   await ensureManagedDirectory(directory, directory, 'installation_id')
+  // Only an initially absent marker permits creation. Failure after a marker
+  // was observed must not rotate the installation identity.
+  let existing
   try {
-    return await readInstallationId(target)
+    existing = await lstat(target)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
   }
+  if (existing !== undefined) return readInstallationId(target, existing)
   const temporary = join(directory, `.${basename(target)}.${randomBytes(12).toString('hex')}.tmp`)
   let created = false
   let failure: unknown
@@ -72,6 +85,7 @@ export async function loadOrCreateInstallationId(file: string): Promise<string> 
     let writeFailure: unknown
     try {
       await handle.writeFile(`${randomBytes(32).toString('hex')}\n`, 'utf8')
+      await handle.sync()
     } catch (error) {
       writeFailure = error
       throw error

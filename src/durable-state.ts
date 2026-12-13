@@ -60,7 +60,7 @@ async function syncDirectory(directory: string): Promise<boolean> {
  */
 export async function writePrivateStateDurably(
   file: string,
-  contents: string,
+  contents: string | Uint8Array,
   restrict: (temporary: string) => Promise<void>,
 ): Promise<{ readonly directorySynced: boolean }> {
   const directory = dirname(file)
