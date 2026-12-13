@@ -111,6 +111,12 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("Programmatic view only") }
 
+    override func loadView() {
+        let root = WindowObservingView()
+        root.onWindowChange = { [weak self] in self?.windowDidChange() }
+        view = root
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         FilePanelStorage.sweepOrphansOnLaunch()
@@ -134,6 +140,20 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         presentRequestedSettings()
+        updateShield()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        privacyOverlay.layoutIfNeeded()
+    }
+
+    private func windowDidChange() {
+        if viewIfLoaded?.window == nil {
+            privacyOverlay.teardown()
+        } else {
+            updateShield()
+        }
     }
 
     /// Ends the scene's view lifetime, not its durable enrollment.
@@ -141,9 +161,24 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         guard !retired else { return }
         retired = true
         settingsRequested = false
+        privacyOverlay.teardown()
         coverForInactivity()
         retireWebView()
         onDocumentInvalidated = nil
+    }
+
+    /// Public, scene/window-owned overlay covering the browser, settings, and
+    /// shell-owned alerts during inactivity without touching UIKit-private
+    /// alert subviews or dismissing/answering pending modals.
+    private let privacyOverlay = ScenePrivacyOverlay()
+    private weak var shellAlert: UIAlertController?
+
+    private var shouldCoverWithOverlay: Bool {
+        guard !active, !retired else { return false }
+        guard let presented = presentedViewController else { return true }
+        if let shellAlert, presented === shellAlert { return true }
+        if let settings, presented === settings { return true }
+        return false
     }
 
     private func updateShield() {
@@ -152,102 +187,23 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         // These shell-owned presentations are above the root shield. Cover them
         // without dismissing or answering them; system/other presentations are untouched.
         settings?.setCovered(!active)
-        updateAlertCover()
-    }
-
-    /// Opaque cover installed over a shell-owned alert while inactive, so the page's
-    /// confirmation text stops being legible in the app switcher. It goes up when the
-    /// scene becomes inactive and before an alert is presented while inactive (see
-    /// `presentShellAlert`). Activation removes it and restores the alert's own
-    /// accessibility, so a pending answer is still delivered.
-    private let alertCover = UIView()
-    private weak var shellAlert: UIAlertController?
-
-    /// One covered alert with the accessibility-hiding state of each of its direct
-    /// subviews as it was before the cover went up, so that activation restores exactly
-    /// that state instead of leaving the alert's buttons hidden from AssistiveTech.
-    private final class CoveredAlert {
-        weak var alert: UIAlertController?
-        /// Weak references: a dismissed alert's views must not be kept alive by this record.
-        var elements: [(view: WeakView, wasHidden: Bool)] = []
-
-        init(alert: UIAlertController) { self.alert = alert }
-    }
-
-    private final class WeakView {
-        weak var view: UIView?
-
-        init(_ view: UIView) { self.view = view }
-    }
-
-    private var coveredAlerts: [CoveredAlert] = []
-
-    private func updateAlertCover() {
-        guard !active, let shellAlert, presentedViewController === shellAlert else {
-            uncoverAlerts()
-            return
-        }
-        cover(shellAlert)
-    }
-
-    private func cover(_ alert: UIAlertController) {
-        let alertView = alert.view!
-        // An opaque cover as a child of the alert's view, above its buttons and labels:
-        // the page cannot read it over. It is brought to the front again on every pass
-        // because UIKit can add subviews while the alert is being presented.
-        alertCover.frame = alertView.bounds
-        alertCover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        alertCover.backgroundColor = .systemBackground
-        alertCover.isOpaque = true
-        alertCover.alpha = 1
-        alertCover.accessibilityIdentifier = "gateway.alertCover"
-        if alertCover.superview !== alertView { alertView.addSubview(alertCover) }
-        alertView.bringSubviewToFront(alertCover)
-        alertCover.isAccessibilityElement = true
-        alertCover.accessibilityElementsHidden = false
-        alertCover.isHidden = false
-        // Hide the alert's own elements from AssistiveTech while covered: the cover
-        // sits above them and only the cover itself is an accessible element. Each
-        // element keeps its prior state so activation restores it exactly; elements
-        // UIKit builds after the first pass are recorded by the next one.
-        alertView.accessibilityElementsHidden = false
-        if !coveredAlerts.contains(where: { $0.alert === alert }) {
-            coveredAlerts.append(CoveredAlert(alert: alert))
-        }
-        let record = coveredAlerts[coveredAlerts.count - 1]
-        for subview in alertView.subviews where subview !== alertCover {
-            if !record.elements.contains(where: { $0.view.view === subview }) {
-                record.elements.append((WeakView(subview), subview.accessibilityElementsHidden))
-            }
-            subview.accessibilityElementsHidden = true
-        }
-    }
-
-    /// Removes the cover and restores every hidden element to the state it had before
-    /// it was covered, so a still-presented alert is visible and its buttons are
-    /// reachable by AssistiveTech again.
-    private func uncoverAlerts() {
-        for covered in coveredAlerts {
-            for element in covered.elements { element.view.view?.accessibilityElementsHidden = element.wasHidden }
-        }
-        coveredAlerts.removeAll()
-        alertCover.removeFromSuperview()
-        alertCover.isHidden = true
+        privacyOverlay.update(covered: shouldCoverWithOverlay, hostWindow: viewIfLoaded?.window)
     }
 
     /// Present a shell-owned alert and immediately cover it when the scene is
     /// inactive. A page can call window.confirm() while the scene is inactive, so
     /// coverage must also apply at presentation time, not only in `coverForInactivity`.
-    /// The cover goes up before the presentation starts, so the alert is never seen
-    /// uncovered, not even during its presentation animation.
+    /// The scene/window overlay is installed before presentation starts, so the alert
+    /// is never seen uncovered and UIAlertController's view hierarchy is never modified.
     func presentShellAlert(_ alert: UIAlertController, animated: Bool) {
+        guard presentedViewController == nil else { return }
         shellAlert = alert
-        if !active { cover(alert) }
+        if !active { updateShield() }
         present(alert, animated: animated) { [weak self] in
             guard let self else { return }
-            if !self.active { self.updateAlertCover() }
+            if !self.active { self.updateShield() }
         }
-        if !active, presentedViewController === alert { updateAlertCover() }
+        if !active { updateShield() }
     }
 
     private func restoreEnrollment() {
@@ -711,4 +667,180 @@ private func pin(_ child: UIView, inside container: UIView, guide: UILayoutGuide
         child.bottomAnchor.constraint(equalTo: guide?.bottomAnchor ?? container.bottomAnchor),
         child.trailingAnchor.constraint(equalTo: guide?.trailingAnchor ?? container.trailingAnchor),
     ])
+}
+
+@MainActor
+private final class WindowObservingView: UIView {
+    var onWindowChange: (() -> Void)?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        onWindowChange?()
+    }
+}
+
+/// Public, scene/window-owned privacy overlay for inactive intervals.
+/// Uses a separate `UIWindow` on the host's `UIWindowScene` (above `.alert`, never key)
+/// and hides the host window from AssistiveTech; falls back to a frontmost modal-accessibility
+/// subview on the host window itself when unsigned hosted tests mount a window without a scene.
+@MainActor
+private final class ScenePrivacyOverlay {
+    private static let overlayIdentifier = "gateway.privacyOverlay"
+
+    private final class OverlayViewController: UIViewController {
+        override func loadView() {
+            let shield = UIView()
+            shield.backgroundColor = .systemBackground
+            shield.isOpaque = true
+            shield.alpha = 1
+            shield.isUserInteractionEnabled = true
+            shield.accessibilityIdentifier = ScenePrivacyOverlay.overlayIdentifier
+            shield.isAccessibilityElement = true
+            shield.accessibilityViewIsModal = true
+            view = shield
+        }
+    }
+
+    private var overlayWindow: UIWindow?
+    private var fallbackView: UIView?
+    private weak var coveredWindow: UIWindow?
+    private var priorAccessibilityElementsHidden: Bool?
+    private var isCovering = false
+
+    func update(covered: Bool, hostWindow: UIWindow?) {
+        guard covered, let hostWindow else {
+            let wasCovering = isCovering
+            if let hostWindow {
+                hide(for: hostWindow)
+            } else {
+                teardown()
+            }
+            if wasCovering {
+                UIAccessibility.post(notification: .screenChanged, argument: nil)
+            }
+            return
+        }
+
+        let wasCovering = isCovering
+        if coveredWindow !== hostWindow {
+            teardown()
+        }
+
+        if let scene = hostWindow.windowScene {
+            removeFallback()
+            installWindowOverlay(in: scene, covering: hostWindow)
+        } else {
+            removeWindowOverlay()
+            restoreHostWindowAccessibility()
+            installFallbackOverlay(in: hostWindow)
+        }
+        coveredWindow = hostWindow
+        isCovering = true
+        if !wasCovering {
+            let focusTarget: Any? = overlayWindow?.rootViewController?.view ?? fallbackView
+            UIAccessibility.post(notification: .screenChanged, argument: focusTarget)
+        }
+    }
+
+    func layoutIfNeeded() {
+        guard isCovering, let hostWindow = coveredWindow else { return }
+        if let overlayWindow, let scene = hostWindow.windowScene {
+            let targetLevel = overlayLevel(for: hostWindow)
+            if overlayWindow.windowLevel != targetLevel { overlayWindow.windowLevel = targetLevel }
+            if overlayWindow.bounds.isEmpty { overlayWindow.frame = scene.coordinateSpace.bounds }
+        }
+        if let fallbackView {
+            fallbackView.frame = hostWindow.bounds
+            hostWindow.bringSubviewToFront(fallbackView)
+        }
+    }
+
+    func teardown() {
+        removeWindowOverlay()
+        removeFallback()
+        restoreHostWindowAccessibility()
+        coveredWindow = nil
+        isCovering = false
+    }
+
+    private func hide(for hostWindow: UIWindow) {
+        if coveredWindow !== hostWindow {
+            teardown()
+            return
+        }
+        overlayWindow?.isHidden = true
+        removeFallback()
+        restoreHostWindowAccessibility()
+        isCovering = false
+    }
+
+    private func overlayLevel(for hostWindow: UIWindow) -> UIWindow.Level {
+        UIWindow.Level(rawValue: max(hostWindow.windowLevel.rawValue, UIWindow.Level.alert.rawValue) + 1)
+    }
+
+    private func installWindowOverlay(in scene: UIWindowScene, covering hostWindow: UIWindow) {
+        let window: UIWindow
+        if let existing = overlayWindow, existing.windowScene === scene {
+            window = existing
+        } else {
+            removeWindowOverlay()
+            let created = UIWindow(windowScene: scene)
+            created.backgroundColor = .systemBackground
+            created.isOpaque = true
+            created.alpha = 1
+            let root = OverlayViewController()
+            root.loadViewIfNeeded()
+            created.rootViewController = root
+            overlayWindow = created
+            window = created
+        }
+        window.windowLevel = overlayLevel(for: hostWindow)
+        if window.bounds.isEmpty { window.frame = scene.coordinateSpace.bounds }
+        if priorAccessibilityElementsHidden == nil {
+            priorAccessibilityElementsHidden = hostWindow.accessibilityElementsHidden
+        }
+        hostWindow.accessibilityElementsHidden = true
+        // Show without making key so the host window retains key-window focus.
+        window.isHidden = false
+        window.layoutIfNeeded()
+    }
+
+    private func installFallbackOverlay(in hostWindow: UIWindow) {
+        let view = fallbackView ?? {
+            let cover = UIView()
+            cover.backgroundColor = .systemBackground
+            cover.isOpaque = true
+            cover.alpha = 1
+            cover.isUserInteractionEnabled = true
+            cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            cover.accessibilityIdentifier = Self.overlayIdentifier
+            cover.isAccessibilityElement = true
+            cover.accessibilityViewIsModal = true
+            fallbackView = cover
+            return cover
+        }()
+        view.frame = hostWindow.bounds
+        if view.superview !== hostWindow { hostWindow.addSubview(view) }
+        hostWindow.bringSubviewToFront(view)
+        view.isHidden = false
+    }
+
+    private func removeWindowOverlay() {
+        guard let overlayWindow else { return }
+        overlayWindow.isHidden = true
+        overlayWindow.windowScene = nil
+        self.overlayWindow = nil
+    }
+
+    private func removeFallback() {
+        fallbackView?.removeFromSuperview()
+        fallbackView = nil
+    }
+
+    private func restoreHostWindowAccessibility() {
+        if let prior = priorAccessibilityElementsHidden {
+            coveredWindow?.accessibilityElementsHidden = prior
+            priorAccessibilityElementsHidden = nil
+        }
+    }
 }

@@ -360,6 +360,367 @@ final class GatewayRecoveryTests: XCTestCase {
         XCTAssertEqual(catalogKeys, Set(required), "The runtime catalog must match the 27 keys the source uses")
     }
 
+    @MainActor
+    func testScenePrivacyOverlayCoversShellAlertsWithoutMutatingAlertHierarchy() async throws {
+        let state = try PreviewStateFixture(self)
+        let store = GatewayEnrollmentStore(fileURL: state.file)
+        let controller = GatewayViewController(store: store)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let delegate = try XCTUnwrap(scene.delegate as? SceneDelegate)
+        let window = try XCTUnwrap(delegate.window)
+        let previous = window.rootViewController
+        defer {
+            controller.retireOwner()
+            window.rootViewController = previous
+            window.makeKeyAndVisible()
+        }
+
+        // Before first attach, no scene overlay exists for the off-window controller.
+        controller.loadViewIfNeeded()
+        XCTAssertNil(privacyOverlayWindow(in: scene), "An off-window controller must not create a scene overlay before attach")
+
+        // First attach while inactive must immediately cover the scene without stealing key focus.
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        controller.view.layoutIfNeeded()
+        let firstOverlay = try XCTUnwrap(privacyOverlayWindow(in: scene),
+                                         "First attach while inactive must install a scene-owned privacy overlay window")
+        try assertOverlayWindow(firstOverlay, covers: window)
+
+        // Activation removes the scene overlay and restores window accessibility and focus.
+        controller.uncoverAfterActivation()
+        XCTAssertNil(privacyOverlayWindow(in: scene), "Activation must remove the scene privacy overlay window")
+        XCTAssertFalse(window.accessibilityElementsHidden)
+        XCTAssertTrue(window.isKeyWindow)
+
+        // Already-presented sensitive alert: cover without touching UIAlertController's hierarchy,
+        // preserve the alert without dismissing or answering, then restore touch and accessibility.
+        var answered = false
+        let alert = UIAlertController(title: "https://gateway.test/",
+                                      message: "Fixture sensitive confirmation",
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel) { _ in answered = true })
+        alert.addAction(UIAlertAction(title: String(localized: "Continue"), style: .default) { _ in answered = true })
+        controller.presentShellAlert(alert, animated: false)
+        try await waitForPreview { controller.presentedViewController === alert && !alert.isBeingPresented && alert.transitionCoordinator == nil }
+        XCTAssertNil(privacyOverlayWindow(in: scene))
+        let alertCenter = alert.view.convert(CGPoint(x: alert.view.bounds.midX, y: alert.view.bounds.midY), to: window)
+        XCTAssertTrue(window.hitTest(alertCenter, with: nil)?.isDescendant(of: alert.view) == true,
+                      "Active touch must reach the presented alert")
+
+        controller.coverForInactivity()
+        let alertOverlay = try XCTUnwrap(privacyOverlayWindow(in: scene),
+                                         "An already-presented shell alert must be covered by a scene-owned overlay window")
+        try assertOverlayWindow(alertOverlay, covers: window, interceptingWindowPoint: alertCenter)
+        XCTAssertTrue(controller.presentedViewController === alert && !alert.isBeingDismissed,
+                      "Covering must preserve the alert without dismissing it")
+        XCTAssertFalse(answered, "Covering must not answer the alert")
+        XCTAssertNil(alert.view.previewSubview("gateway.alertCover", of: UIView.self),
+                     "Privacy shielding must not inject views into UIAlertController's private hierarchy")
+        XCTAssertFalse(alert.view.accessibilityElementsHidden,
+                       "Privacy shielding must not mutate UIAlertController's own view accessibility")
+
+        controller.uncoverAfterActivation()
+        XCTAssertNil(privacyOverlayWindow(in: scene), "Activation must remove the scene overlay over a presented alert")
+        XCTAssertFalse(window.accessibilityElementsHidden, "Activation must restore underlying window accessibility")
+        XCTAssertTrue(window.isKeyWindow, "Activation must preserve key window focus")
+        XCTAssertTrue(controller.presentedViewController === alert && !alert.isBeingDismissed)
+        XCTAssertFalse(answered)
+        XCTAssertTrue(alert.actions.allSatisfy(\.isEnabled))
+        XCTAssertTrue(window.hitTest(alertCenter, with: nil)?.isDescendant(of: alert.view) == true,
+                      "Active touch must reach the alert again after activation")
+
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            alert.dismiss(animated: false) { continuation.resume() }
+        }
+
+        // Late-presented sensitive alert while already inactive: overlay stays up before,
+        // during, and after presentation, survives cancellation, and tears down on retirement.
+        controller.coverForInactivity()
+        let prePresentOverlay = try XCTUnwrap(privacyOverlayWindow(in: scene))
+        var lateAnswered = false
+        let lateAlert = UIAlertController(title: "https://gateway.test/",
+                                          message: "Fixture late inactive confirmation",
+                                          preferredStyle: .alert)
+        lateAlert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel) { _ in lateAnswered = true })
+        lateAlert.addAction(UIAlertAction(title: String(localized: "Continue"), style: .default) { _ in lateAnswered = true })
+        controller.presentShellAlert(lateAlert, animated: true)
+
+        let duringOverlay = try XCTUnwrap(privacyOverlayWindow(in: scene),
+                                          "Late shell alert presentation must stay covered throughout transition")
+        XCTAssertTrue(duringOverlay === prePresentOverlay)
+        try assertOverlayWindow(duringOverlay, covers: window)
+        XCTAssertNil(lateAlert.view.previewSubview("gateway.alertCover", of: UIView.self))
+        try await waitForPreview { controller.presentedViewController === lateAlert && !lateAlert.isBeingPresented && lateAlert.transitionCoordinator == nil }
+        let settledOverlay = try XCTUnwrap(privacyOverlayWindow(in: scene),
+                                           "Late shell alert must remain covered after presentation finishes")
+        let lateCenter = lateAlert.view.convert(CGPoint(x: lateAlert.view.bounds.midX, y: lateAlert.view.bounds.midY), to: window)
+        try assertOverlayWindow(settledOverlay, covers: window, interceptingWindowPoint: lateCenter)
+        XCTAssertFalse(lateAnswered)
+        XCTAssertNil(lateAlert.view.previewSubview("gateway.alertCover", of: UIView.self))
+
+        // Cancellation/dismissal while still inactive keeps the scene covered until active or retired.
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            lateAlert.dismiss(animated: false) { continuation.resume() }
+        }
+        XCTAssertNil(controller.presentedViewController)
+        XCTAssertNotNil(privacyOverlayWindow(in: scene), "Dismissing an alert while inactive must keep the underlying UI covered")
+        XCTAssertTrue(window.accessibilityElementsHidden)
+
+        // Retiring the owner while covered tears down the scene overlay and restores host window AT state.
+        controller.retireOwner()
+        XCTAssertNil(privacyOverlayWindow(in: scene), "Retiring the owner must tear down the scene overlay window")
+        XCTAssertTrue(scene.windows.allSatisfy { $0.previewSubview("gateway.privacyOverlay", of: UIView.self) == nil },
+                      "Retiring the owner must detach any scene privacy overlay window from the scene")
+        XCTAssertFalse(window.accessibilityElementsHidden, "Retiring the owner must restore host window accessibility")
+        XCTAssertTrue(window.isKeyWindow)
+        XCTAssertEqual(controller.view.previewSubview("gateway.privacyShield", of: UIView.self)?.isHidden, false)
+    }
+
+    @MainActor
+    func testWindowFallbackOverlayCoversAlertsWhenNoWindowSceneExists() async throws {
+        let state = try PreviewStateFixture(self)
+        let store = GatewayEnrollmentStore(fileURL: state.file)
+        let controller = GatewayViewController(store: store)
+        let detachedWindow = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        XCTAssertNil(detachedWindow.windowScene, "Fallback coverage test requires a host window with no UIWindowScene")
+        defer {
+            controller.retireOwner()
+            detachedWindow.isHidden = true
+            detachedWindow.rootViewController = nil
+        }
+
+        // First attach while inactive installs the window-owned fallback overlay.
+        detachedWindow.rootViewController = controller
+        detachedWindow.isHidden = false
+        detachedWindow.layoutIfNeeded()
+        let firstFallback = try XCTUnwrap(detachedWindow.previewSubview("gateway.privacyOverlay", of: UIView.self),
+                                          "Detached window without a scene must install a window-owned fallback overlay")
+        try assertFallbackOverlay(firstFallback, in: detachedWindow)
+
+        controller.uncoverAfterActivation()
+        XCTAssertNil(detachedWindow.previewSubview("gateway.privacyOverlay", of: UIView.self))
+
+        // Already-presented shell alert on a scene-less host window.
+        let alert = UIAlertController(title: "https://gateway.test/",
+                                      message: "Detached alert",
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+        controller.presentShellAlert(alert, animated: false)
+        try await waitForPreview { controller.presentedViewController === alert && !alert.isBeingPresented && alert.transitionCoordinator == nil }
+        let alertCenter = alert.view.convert(CGPoint(x: alert.view.bounds.midX, y: alert.view.bounds.midY), to: detachedWindow)
+
+        controller.coverForInactivity()
+        let coveredFallback = try XCTUnwrap(detachedWindow.previewSubview("gateway.privacyOverlay", of: UIView.self))
+        try assertFallbackOverlay(coveredFallback, in: detachedWindow, interceptingPoint: alertCenter)
+        XCTAssertTrue(controller.presentedViewController === alert)
+        XCTAssertNil(alert.view.previewSubview("gateway.alertCover", of: UIView.self))
+
+        controller.uncoverAfterActivation()
+        XCTAssertNil(detachedWindow.previewSubview("gateway.privacyOverlay", of: UIView.self))
+        XCTAssertTrue(detachedWindow.hitTest(alertCenter, with: nil)?.isDescendant(of: alert.view) == true)
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            alert.dismiss(animated: false) { continuation.resume() }
+        }
+
+        // Late alert presented while inactive stays behind the frontmost fallback overlay.
+        controller.coverForInactivity()
+        let lateAlert = UIAlertController(title: "https://gateway.test/",
+                                          message: "Detached late alert",
+                                          preferredStyle: .alert)
+        lateAlert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+        controller.presentShellAlert(lateAlert, animated: true)
+        let duringFallback = try XCTUnwrap(detachedWindow.previewSubview("gateway.privacyOverlay", of: UIView.self))
+        try assertFallbackOverlay(duringFallback, in: detachedWindow)
+        try await waitForPreview { controller.presentedViewController === lateAlert && !lateAlert.isBeingPresented && lateAlert.transitionCoordinator == nil }
+        let settledFallback = try XCTUnwrap(detachedWindow.previewSubview("gateway.privacyOverlay", of: UIView.self))
+        let lateCenter = lateAlert.view.convert(CGPoint(x: lateAlert.view.bounds.midX, y: lateAlert.view.bounds.midY), to: detachedWindow)
+        try assertFallbackOverlay(settledFallback, in: detachedWindow, interceptingPoint: lateCenter)
+        XCTAssertNil(lateAlert.view.previewSubview("gateway.alertCover", of: UIView.self))
+
+        // Teardown removes the fallback overlay cleanly.
+        controller.retireOwner()
+        XCTAssertNil(detachedWindow.previewSubview("gateway.privacyOverlay", of: UIView.self))
+    }
+
+    @MainActor
+    func testScenePrivacyOverlayCoversLivePageConfirmationAndSettingsWithoutReloading() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        let state = try PreviewStateFixture(self)
+        let store = GatewayEnrollmentStore(fileURL: state.file)
+        let enrollment = try store.enroll(state.origin(fixture))
+        state.cleanUp(enrollment.storeID, in: self)
+        let controller = GatewayViewController(store: store)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let delegate = try XCTUnwrap(scene.delegate as? SceneDelegate)
+        let window = try XCTUnwrap(delegate.window)
+        let previous = window.rootViewController
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            controller.retireOwner()
+            window.rootViewController = previous
+            delegate.window = window
+            window.makeKeyAndVisible()
+        }
+        delegate.sceneDidBecomeActive(scene)
+        let web = try XCTUnwrap(controller.webView)
+        try await waitForPreview { web.title == "Enrolled" && !web.isLoading }
+        web.load(URLRequest(url: fixture.url(.enrolled, "/__preview/file-panel")))
+        try await waitForPreview { web.title == "Preview File Fixture" && !web.isLoading }
+        _ = try await web.evaluateJavaScript("window.fixtureDraft = 'live-confirm-draft'; window.confirmAnswer = null; null")
+
+        // Already-presented live window.confirm(): cover via scene deactivation, restore via activation.
+        _ = try await web.evaluateJavaScript("""
+            setTimeout(() => { window.confirmAnswer = window.confirm('Fixture live confirmation'); }, 0);
+            null
+            """)
+        try await waitForPreview {
+            guard let alert = controller.presentedViewController as? UIAlertController else { return false }
+            return !alert.isBeingPresented && alert.transitionCoordinator == nil
+        }
+        let alert = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+        XCTAssertEqual(alert.message, "Fixture live confirmation")
+        let alertCenter = alert.view.convert(CGPoint(x: alert.view.bounds.midX, y: alert.view.bounds.midY), to: window)
+
+        delegate.sceneWillResignActive(scene)
+        let liveOverlay = try XCTUnwrap(privacyOverlayWindow(in: scene),
+                                        "Live page confirmation must be covered by the scene overlay on deactivation")
+        try assertOverlayWindow(liveOverlay, covers: window, interceptingWindowPoint: alertCenter)
+        XCTAssertTrue(controller.presentedViewController === alert && !alert.isBeingDismissed)
+        XCTAssertNil(alert.view.previewSubview("gateway.alertCover", of: UIView.self))
+
+        delegate.sceneDidBecomeActive(scene)
+        XCTAssertNil(privacyOverlayWindow(in: scene))
+        XCTAssertFalse(window.accessibilityElementsHidden)
+        XCTAssertTrue(window.isKeyWindow)
+        XCTAssertTrue(controller.presentedViewController === alert && !alert.isBeingDismissed)
+        XCTAssertTrue(window.hitTest(alertCenter, with: nil)?.isDescendant(of: alert.view) == true)
+
+        // Real process-termination invalidation while covered cancels the alert and keeps the browser covered until active.
+        delegate.sceneWillResignActive(scene)
+        XCTAssertNotNil(privacyOverlayWindow(in: scene))
+        web.navigationDelegate?.webViewWebContentProcessDidTerminate?(web)
+        try await waitForPreview { controller.presentedViewController == nil }
+        XCTAssertNotNil(privacyOverlayWindow(in: scene), "Scene must stay covered after cancellation while still inactive")
+        XCTAssertTrue(window.accessibilityElementsHidden)
+        delegate.sceneDidBecomeActive(scene)
+        XCTAssertNil(privacyOverlayWindow(in: scene))
+        XCTAssertFalse(window.accessibilityElementsHidden)
+        XCTAssertEqual(controller.notice, "The gateway page stopped. Try loading it again.")
+        try controller.button("gateway.retry").sendActions(for: .touchUpInside)
+        try await waitForPreview { web.title == "Enrolled" && controller.notice == nil && !web.isLoading }
+
+        // Background cover/uncover and Settings cover/uncover preserve the document without reloading.
+        let rootsBefore = try await fixture.requests(.enrolled, "/").count
+        _ = try await web.evaluateJavaScript("window.fixtureBackgroundMarker = 'preserved'; null")
+        (delegate as any UISceneDelegate).sceneDidEnterBackground?(scene)
+        try assertOverlayWindow(try XCTUnwrap(privacyOverlayWindow(in: scene)), covers: window)
+        delegate.sceneDidBecomeActive(scene)
+        XCTAssertNil(privacyOverlayWindow(in: scene))
+        let backgroundMarker = try await web.evaluateJavaScript("window.fixtureBackgroundMarker") as? String
+        XCTAssertEqual(backgroundMarker, "preserved", "Background cover/uncover must not reload the document")
+        let rootsAfter = try await fixture.requests(.enrolled, "/").count
+        XCTAssertEqual(rootsAfter, rootsBefore)
+
+        let sheet = try await controller.openSettingsSheet()
+        let sheetCenter = sheet.view.convert(CGPoint(x: sheet.view.bounds.midX, y: sheet.view.bounds.midY), to: window)
+        delegate.sceneWillResignActive(scene)
+        try assertOverlayWindow(try XCTUnwrap(privacyOverlayWindow(in: scene)), covers: window, interceptingWindowPoint: sheetCenter)
+        XCTAssertTrue(controller.presentedViewController === sheet)
+        delegate.sceneDidBecomeActive(scene)
+        XCTAssertNil(privacyOverlayWindow(in: scene))
+        XCTAssertFalse(window.accessibilityElementsHidden)
+        XCTAssertTrue(controller.presentedViewController === sheet)
+        try XCTUnwrap(sheet.view.previewSubview("gateway.settingsDone", of: UIButton.self)).sendActions(for: .touchUpInside)
+        try await waitForPreview { controller.presentedViewController == nil }
+
+        // Late window.confirm() triggered while the scene is already inactive.
+        web.load(URLRequest(url: fixture.url(.enrolled, "/__preview/file-panel")))
+        try await waitForPreview { web.title == "Preview File Fixture" && !web.isLoading }
+        delegate.sceneWillResignActive(scene)
+        let preLateOverlay = try XCTUnwrap(privacyOverlayWindow(in: scene))
+        _ = try await web.evaluateJavaScript("""
+            window.confirmAnswer = null;
+            setTimeout(() => { window.confirmAnswer = window.confirm('Fixture late live confirmation'); }, 0);
+            null
+            """)
+        try await waitForPreview { controller.presentedViewController is UIAlertController }
+        let lateAlert = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+        XCTAssertEqual(lateAlert.message, "Fixture late live confirmation")
+        let duringLateOverlay = try XCTUnwrap(privacyOverlayWindow(in: scene))
+        XCTAssertTrue(duringLateOverlay === preLateOverlay)
+        try assertOverlayWindow(duringLateOverlay, covers: window)
+        XCTAssertNil(lateAlert.view.previewSubview("gateway.alertCover", of: UIView.self))
+        try await waitForPreview { !lateAlert.isBeingPresented && lateAlert.transitionCoordinator == nil }
+        let lateCenter = lateAlert.view.convert(CGPoint(x: lateAlert.view.bounds.midX, y: lateAlert.view.bounds.midY), to: window)
+        try assertOverlayWindow(try XCTUnwrap(privacyOverlayWindow(in: scene)), covers: window, interceptingWindowPoint: lateCenter)
+        XCTAssertNil(lateAlert.view.previewSubview("gateway.alertCover", of: UIView.self))
+
+        delegate.sceneDidBecomeActive(scene)
+        XCTAssertNil(privacyOverlayWindow(in: scene))
+        XCTAssertFalse(window.accessibilityElementsHidden)
+        XCTAssertTrue(window.isKeyWindow)
+        XCTAssertTrue(controller.presentedViewController === lateAlert)
+        XCTAssertTrue(window.hitTest(lateCenter, with: nil)?.isDescendant(of: lateAlert.view) == true)
+
+        // Disconnecting while a confirmation is covered cancels the alert and detaches the overlay window.
+        delegate.sceneWillResignActive(scene)
+        XCTAssertNotNil(privacyOverlayWindow(in: scene))
+        delegate.sceneDidDisconnect(scene)
+        try await waitForPreview { controller.presentedViewController == nil }
+        XCTAssertNil(privacyOverlayWindow(in: scene), "Scene disconnect must tear down any privacy overlay window")
+        XCTAssertTrue(scene.windows.allSatisfy { $0.previewSubview("gateway.privacyOverlay", of: UIView.self) == nil },
+                      "Scene disconnect must detach any privacy overlay window from the scene")
+        XCTAssertFalse(window.accessibilityElementsHidden)
+        XCTAssertNil(controller.webView)
+    }
+
+    @MainActor
+    private func privacyOverlayWindow(in scene: UIWindowScene) -> UIWindow? {
+        scene.windows.first { !$0.isHidden && $0.previewSubview("gateway.privacyOverlay", of: UIView.self) != nil }
+    }
+
+    @MainActor
+    private func assertOverlayWindow(_ overlayWindow: UIWindow, covers hostWindow: UIWindow,
+                                     interceptingWindowPoint point: CGPoint? = nil,
+                                     file: StaticString = #filePath, line: UInt = #line) throws {
+        XCTAssertFalse(overlayWindow === hostWindow, "Overlay must be a separate scene-owned window", file: file, line: line)
+        XCTAssertFalse(overlayWindow.isHidden, file: file, line: line)
+        XCTAssertGreaterThan(overlayWindow.windowLevel.rawValue, hostWindow.windowLevel.rawValue, file: file, line: line)
+        XCTAssertGreaterThanOrEqual(overlayWindow.windowLevel.rawValue, UIWindow.Level.alert.rawValue, file: file, line: line)
+        XCTAssertTrue(overlayWindow.isOpaque, file: file, line: line)
+        XCTAssertEqual(overlayWindow.alpha, 1, file: file, line: line)
+        XCTAssertTrue(hostWindow.isKeyWindow, "Privacy overlay must not steal key window focus", file: file, line: line)
+        XCTAssertFalse(overlayWindow.isKeyWindow, file: file, line: line)
+        XCTAssertTrue(hostWindow.accessibilityElementsHidden, "Underlying window must be hidden from AssistiveTech while covered", file: file, line: line)
+        let overlayView = try XCTUnwrap(overlayWindow.previewSubview("gateway.privacyOverlay", of: UIView.self), file: file, line: line)
+        XCTAssertTrue(overlayView.previewIsVisible && overlayView.isOpaque, file: file, line: line)
+        XCTAssertEqual(overlayView.alpha, 1, file: file, line: line)
+        XCTAssertTrue(overlayView.isAccessibilityElement, file: file, line: line)
+        XCTAssertTrue(overlayView.accessibilityViewIsModal, file: file, line: line)
+        let target = point.map { overlayWindow.convert($0, from: hostWindow) }
+            ?? CGPoint(x: overlayWindow.bounds.midX, y: overlayWindow.bounds.midY)
+        XCTAssertTrue(overlayWindow.bounds.contains(target), file: file, line: line)
+        XCTAssertTrue(overlayWindow.hitTest(target, with: nil) === overlayView,
+                      "Scene overlay must intercept touches at the covered coordinates", file: file, line: line)
+    }
+
+    @MainActor
+    private func assertFallbackOverlay(_ overlayView: UIView, in hostWindow: UIWindow,
+                                       interceptingPoint point: CGPoint? = nil,
+                                       file: StaticString = #filePath, line: UInt = #line) throws {
+        XCTAssertTrue(overlayView.superview === hostWindow, file: file, line: line)
+        XCTAssertTrue(hostWindow.subviews.last === overlayView, "Fallback overlay must sit above presented content in hostWindow", file: file, line: line)
+        XCTAssertTrue(overlayView.previewIsVisible && overlayView.isOpaque, file: file, line: line)
+        XCTAssertEqual(overlayView.alpha, 1, file: file, line: line)
+        XCTAssertEqual(overlayView.frame, hostWindow.bounds, file: file, line: line)
+        XCTAssertTrue(overlayView.isAccessibilityElement, file: file, line: line)
+        XCTAssertTrue(overlayView.accessibilityViewIsModal, file: file, line: line)
+        let target = point ?? CGPoint(x: hostWindow.bounds.midX, y: hostWindow.bounds.midY)
+        XCTAssertTrue(hostWindow.hitTest(target, with: nil) === overlayView, file: file, line: line)
+    }
+
     /// Bounded wait until the fixture has recorded `count` requests; assert the count afterwards.
     @MainActor
     private func awaitRequests(_ fixture: LoopbackHTTPSFixture, _ server: LoopbackHTTPSFixture.Server,

@@ -64,6 +64,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         (window?.rootViewController as? GatewayViewController)?.coverForInactivity()
     }
 
+    func sceneDidEnterBackground(_ scene: UIScene) {
+        (window?.rootViewController as? GatewayViewController)?.coverForInactivity()
+    }
+
     func sceneDidBecomeActive(_ scene: UIScene) {
         (window?.rootViewController as? GatewayViewController)?.uncoverAfterActivation()
     }

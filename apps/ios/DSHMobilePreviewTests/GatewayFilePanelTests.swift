@@ -1,6 +1,9 @@
 import AVFoundation
+import CoreImage
 import CoreLocation
+import Darwin
 import ImageIO
+import os
 import UIKit
 import UniformTypeIdentifiers
 import WebKit
@@ -349,52 +352,1131 @@ final class GatewayFilePanelTests: XCTestCase {
         XCTAssertNil(normalized[kCGImagePropertyGPSDictionary])
     }
 
+    func testStorageDefaultLimitsRejectOutOfBudgetFilesCountsAndPixelsWithoutResidue() throws {
+        let workspace = try PreviewStateFixture(self).file.deletingLastPathComponent()
+        let copyRoot = workspace.appending(path: "copies")
+        let storage = FilePanelStorage(root: copyRoot)
+        defer { storage.removeOwnedFiles() }
+
+        func makeRegularFile(_ name: String, byteCount: UInt64) throws -> URL {
+            let url = workspace.appending(path: name)
+            XCTAssertTrue(FileManager.default.createFile(atPath: url.path(), contents: nil))
+            let handle = try FileHandle(forWritingTo: url)
+            defer { try? handle.close() }
+            try handle.truncate(atOffset: byteCount)
+            return url
+        }
+
+        func makeMonochromeImage(width: Int, height: Int) throws -> UIImage {
+            let bytesPerRow = (width + 7) / 8
+            let data = Data(count: bytesPerRow * height)
+            let provider = try XCTUnwrap(CGDataProvider(data: data as CFData))
+            let cgImage = try XCTUnwrap(CGImage(
+                width: width,
+                height: height,
+                bitsPerComponent: 1,
+                bitsPerPixel: 1,
+                bytesPerRow: bytesPerRow,
+                space: CGColorSpaceCreateDeviceGray(),
+                bitmapInfo: CGBitmapInfo(rawValue: 0),
+                provider: provider,
+                decode: nil,
+                shouldInterpolate: false,
+                intent: .defaultIntent
+            ))
+            return UIImage(cgImage: cgImage, scale: 1, orientation: .up)
+        }
+
+        func stagedRegularFiles() -> [URL] {
+            guard let enumerator = FileManager.default.enumerator(at: copyRoot, includingPropertiesForKeys: [.isRegularFileKey]) else {
+                return []
+            }
+            var found: [URL] = []
+            for case let url as URL in enumerator {
+                if (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+                    found.append(url)
+                }
+            }
+            return found
+        }
+
+        let good = workspace.appending(path: "good.txt")
+        try Data("small valid file".utf8).write(to: good)
+
+        // 1. Single file above gateway default maxBodyBytes (160 MiB + 1 byte) must be rejected.
+        let oversizedFile = try makeRegularFile("oversized.bin", byteCount: 160 * 1024 * 1024 + 1)
+        XCTAssertNil(storage.copyFiles([oversizedFile]), "Files larger than 160 MiB must be rejected")
+        XCTAssertTrue(stagedRegularFiles().isEmpty, "Rejected oversized file must leave no temp copy")
+
+        // 2. Incomplete batch (one valid file + one oversized file) must reject whole batch with no residue.
+        XCTAssertNil(storage.copyFiles([good, oversizedFile]), "A batch containing an oversized file must fail as a whole")
+        XCTAssertTrue(stagedRegularFiles().isEmpty, "Rejected incomplete batch must leave no temp copy")
+
+        // 3. Batch file count above limit (33 files > 32) must be rejected with no residue.
+        let manyFiles = try (0..<33).map { index -> URL in
+            let url = workspace.appending(path: "item-\(index).txt")
+            try Data("item \(index)".utf8).write(to: url)
+            return url
+        }
+        XCTAssertNil(storage.copyFiles(manyFiles), "Batches above 32 files must be rejected")
+        XCTAssertTrue(stagedRegularFiles().isEmpty, "Rejected over-count batch must leave no temp copy")
+
+        // 4. Batch aggregate bytes above limit (2 x 110 MiB = 220 MiB > 200 MiB) must be rejected.
+        let mediumA = try makeRegularFile("medium-a.bin", byteCount: 110 * 1024 * 1024)
+        let mediumB = try makeRegularFile("medium-b.bin", byteCount: 110 * 1024 * 1024)
+        XCTAssertNil(storage.copyFiles([mediumA, mediumB]), "Batches exceeding aggregate byte budget must be rejected")
+        XCTAssertTrue(stagedRegularFiles().isEmpty, "Rejected aggregate-oversized batch must leave no temp copy")
+
+        // 5. Symlink in batch must be rejected without following and without residue.
+        let link = workspace.appending(path: "link-to-good.txt")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: good)
+        XCTAssertNil(storage.copyFiles([good, link]), "Symlinks must be rejected without leaving earlier copies")
+        XCTAssertTrue(stagedRegularFiles().isEmpty, "Rejected symlink batch must leave no temp copy")
+
+        // 6. Photo exceeding per-side dimension limit (> 16,384 px) must be rejected with no residue.
+        let widePhoto = try makeMonochromeImage(width: 16_385, height: 2)
+        XCTAssertNil(storage.writePhoto(widePhoto), "Photos wider than 16,384 px must be rejected")
+        XCTAssertTrue(stagedRegularFiles().isEmpty, "Rejected wide photo must leave no temp copy")
+
+        // 7. Photo exceeding total pixel limit (> 64,000,000 px) must be rejected with no residue.
+        let hugePhoto = try makeMonochromeImage(width: 8_008, height: 8_008)
+        XCTAssertNil(storage.writePhoto(hugePhoto), "Photos exceeding 64 MP must be rejected")
+        XCTAssertTrue(stagedRegularFiles().isEmpty, "Rejected huge-pixel photo must leave no temp copy")
+        XCTAssertEqual(storage.currentStagedFiles, 0)
+        XCTAssertEqual(storage.currentStagedBytes, 0)
+    }
+
+    func testStorageEnforcesExactBoundariesCumulativeBudgetGrowthAndNoFollow() throws {
+        let workspace = try PreviewStateFixture(self).file.deletingLastPathComponent()
+        let copyRoot = workspace.appending(path: "copies")
+
+        // Verify production default constants stay aligned with gateway/DSH ceilings.
+        XCTAssertEqual(FilePanelStorage.Limits.default.maxFileBytes, 160 * 1024 * 1024)
+        XCTAssertEqual(FilePanelStorage.Limits.default.maxBatchFiles, 32)
+        XCTAssertEqual(FilePanelStorage.Limits.default.maxBatchBytes, 200 * 1024 * 1024)
+        XCTAssertEqual(FilePanelStorage.Limits.default.maxTotalFiles, 128)
+        XCTAssertEqual(FilePanelStorage.Limits.default.maxTotalBytes, 256 * 1024 * 1024)
+        XCTAssertEqual(FilePanelStorage.Limits.default.maxPhotoDimension, 16_384)
+        XCTAssertEqual(FilePanelStorage.Limits.default.maxPhotoPixels, 64_000_000)
+        XCTAssertEqual(FilePanelStorage.Limits.default.maxPhotoBytes, 50 * 1024 * 1024)
+
+        let limits = FilePanelStorage.Limits(
+            maxFileBytes: 64,
+            maxBatchFiles: 2,
+            maxBatchBytes: 96,
+            maxTotalFiles: 3,
+            maxTotalBytes: 128,
+            maxPhotoDimension: 64,
+            maxPhotoPixels: 2_048,
+            maxPhotoBytes: 100
+        )
+        let storage = FilePanelStorage(root: copyRoot, limits: limits, chunkSize: 16)
+        defer { storage.removeOwnedFiles() }
+
+        func stagedFiles() -> [URL] {
+            guard let enumerator = FileManager.default.enumerator(at: copyRoot, includingPropertiesForKeys: [.isRegularFileKey]) else {
+                return []
+            }
+            var found: [URL] = []
+            for case let url as URL in enumerator {
+                if (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true { found.append(url) }
+            }
+            return found
+        }
+
+        // Exact boundary file with spaces and Unicode plus empty 0-byte file both succeed.
+        let exactFile = workspace.appending(path: "my report 测试.txt")
+        let exactBytes = Data(repeating: 0x41, count: 64)
+        try exactBytes.write(to: exactFile)
+        let emptyFile = workspace.appending(path: "empty.txt")
+        try Data().write(to: emptyFile)
+
+        let firstBatch = try XCTUnwrap(storage.copyFiles([exactFile, emptyFile]))
+        XCTAssertEqual(firstBatch.map(\.lastPathComponent), ["my report 测试.txt", "empty.txt"])
+        XCTAssertEqual(try Data(contentsOf: firstBatch[0]), exactBytes)
+        XCTAssertEqual(try Data(contentsOf: firstBatch[1]), Data())
+        XCTAssertEqual(storage.currentStagedFiles, 2)
+        XCTAssertEqual(storage.currentStagedBytes, 64)
+
+        // Over single-file limit (65 > 64) rejects without affecting prior staged files.
+        let tooBigFile = workspace.appending(path: "sixty-five.bin")
+        try Data(repeating: 0x42, count: 65).write(to: tooBigFile)
+        XCTAssertNil(storage.copyFiles([tooBigFile]))
+        XCTAssertEqual(stagedFiles().count, 2)
+        XCTAssertEqual(storage.currentStagedFiles, 2)
+        XCTAssertEqual(storage.currentStagedBytes, 64)
+
+        // Cumulative maxTotalFiles (2 + 2 = 4 > 3) rejects with no new residue.
+        let small = workspace.appending(path: "small.bin")
+        try Data(repeating: 0x43, count: 32).write(to: small)
+        XCTAssertNil(storage.copyFiles([small, small]))
+        XCTAssertEqual(stagedFiles().count, 2)
+
+        // Cumulative maxTotalBytes (64 + 64 = 128 == limit) succeeds for the 3rd file.
+        let exactThird = try XCTUnwrap(storage.copyFiles([exactFile]))
+        XCTAssertEqual(exactThird.count, 1)
+        XCTAssertEqual(storage.currentStagedFiles, 3)
+        XCTAssertEqual(storage.currentStagedBytes, 128)
+        // Now at total file and byte cap: another file or photo is rejected cleanly.
+        XCTAssertNil(storage.copyFiles([emptyFile]))
+        XCTAssertEqual(stagedFiles().count, 3)
+
+        // Non-regular FIFO, non-file URL, and traversal leaf are rejected without blocking or residue.
+        let cleanRoot = workspace.appending(path: "clean-copies")
+        let cleanStorage = FilePanelStorage(root: cleanRoot, limits: limits, chunkSize: 16)
+        defer { cleanStorage.removeOwnedFiles() }
+        let fifoURL = workspace.appending(path: "named-pipe.fifo")
+        let fifoResult = fifoURL.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { return -1 }
+            return Darwin.mkfifo(path, S_IRUSR | S_IWUSR)
+        }
+        XCTAssertEqual(fifoResult, 0)
+        XCTAssertNil(cleanStorage.copyFiles([fifoURL]), "FIFOs must be rejected without blocking")
+        XCTAssertNil(cleanStorage.copyFiles([URL(string: "https://example.test/file.txt")!]), "Non-file URLs must be rejected")
+        XCTAssertNil(cleanStorage.copyFiles([workspace.appending(path: "..")]), "Parent-directory traversal must be rejected")
+
+        // Photo whose encoded JPEG exceeds maxPhotoBytes (100 bytes) is rejected with zero residue.
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let photo = UIGraphicsImageRenderer(size: CGSize(width: 32, height: 32), format: format).image { context in
+            UIColor.blue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 32, height: 32))
+        }
+        XCTAssertNil(cleanStorage.writePhoto(photo), "Photos whose encoded JPEG exceeds maxPhotoBytes must be rejected")
+        XCTAssertEqual(cleanStorage.currentStagedFiles, 0)
+        XCTAssertEqual(cleanStorage.currentStagedBytes, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cleanRoot.path()))
+
+        // Mid-stream source growth past maxFileBytes AFTER the growing file's own fstat + first chunk
+        // must be caught by the streaming guard (not pass-2 fstat) and delete the whole batch.
+        let growingRoot = workspace.appending(path: "growing-copies")
+        let growingFile = workspace.appending(path: "growing.bin")
+        try Data(repeating: 0x55, count: 48).write(to: growingFile)
+        let growthState = OSAllocatedUnfairLock(initialState: (grew: false, growingFileChunks: 0))
+        let growthStorage = FilePanelStorage(
+            root: growingRoot,
+            limits: FilePanelStorage.Limits(
+                maxFileBytes: 64, maxBatchFiles: 4, maxBatchBytes: 128,
+                maxTotalFiles: 8, maxTotalBytes: 256,
+                maxPhotoDimension: 64, maxPhotoPixels: 2_048, maxPhotoBytes: 1024
+            ),
+            chunkSize: 16,
+            onStreamChunk: { sourceURL, writtenForFile in
+                guard sourceURL == growingFile else { return }
+                let shouldGrow = growthState.withLock { state -> Bool in
+                    state.growingFileChunks += 1
+                    guard !state.grew, writtenForFile == 16 else { return false }
+                    state.grew = true
+                    return true
+                }
+                if shouldGrow, let handle = try? FileHandle(forWritingTo: growingFile) {
+                    defer { try? handle.close() }
+                    _ = try? handle.seekToEnd()
+                    try? handle.write(contentsOf: Data(repeating: 0x66, count: 48))
+                }
+            }
+        )
+        defer { growthStorage.removeOwnedFiles() }
+        XCTAssertNil(growthStorage.copyFiles([small, growingFile]), "Source growing past maxFileBytes mid-stream must reject whole batch")
+        let finalGrowthState = growthState.withLock { $0 }
+        XCTAssertTrue(finalGrowthState.grew, "Growth must trigger while streaming growing.bin itself")
+        XCTAssertEqual(finalGrowthState.growingFileChunks, 4, "Streaming guard must stop after writing 64 bytes (4 x 16B chunks), not at pre-stream fstat")
+        XCTAssertEqual(growthStorage.currentStagedFiles, 0)
+        XCTAssertEqual(growthStorage.currentStagedBytes, 0)
+        let remainingAfterGrowth = FileManager.default.enumerator(at: growingRoot, includingPropertiesForKeys: nil)?.allObjects ?? []
+        XCTAssertTrue(remainingAfterGrowth.isEmpty, "Mid-stream rejection must leave zero temp files or directories")
+
+        // Early EOF / mid-stream shrink after fstat + first chunk must reject the incomplete batch.
+        let shrinkRoot = workspace.appending(path: "shrink-copies")
+        let shrinkingFile = workspace.appending(path: "shrinking.bin")
+        try Data(repeating: 0x77, count: 64).write(to: shrinkingFile)
+        let shrinkState = OSAllocatedUnfairLock(initialState: (shrank: false, shrinkingFileChunks: 0))
+        let shrinkStorage = FilePanelStorage(
+            root: shrinkRoot,
+            limits: FilePanelStorage.Limits(
+                maxFileBytes: 64, maxBatchFiles: 4, maxBatchBytes: 128,
+                maxTotalFiles: 8, maxTotalBytes: 256,
+                maxPhotoDimension: 64, maxPhotoPixels: 2_048, maxPhotoBytes: 1024
+            ),
+            chunkSize: 16,
+            onStreamChunk: { sourceURL, writtenForFile in
+                guard sourceURL == shrinkingFile else { return }
+                let shouldShrink = shrinkState.withLock { state -> Bool in
+                    state.shrinkingFileChunks += 1
+                    guard !state.shrank, writtenForFile == 16 else { return false }
+                    state.shrank = true
+                    return true
+                }
+                if shouldShrink, let handle = try? FileHandle(forWritingTo: shrinkingFile) {
+                    defer { try? handle.close() }
+                    try? handle.truncate(atOffset: 24)
+                }
+            }
+        )
+        defer { shrinkStorage.removeOwnedFiles() }
+        XCTAssertNil(shrinkStorage.copyFiles([small, shrinkingFile]), "Source shrinking mid-stream must be rejected rather than returning a partial copy")
+        let finalShrinkState = shrinkState.withLock { $0 }
+        XCTAssertTrue(finalShrinkState.shrank, "Shrink must trigger while streaming shrinking.bin itself")
+        XCTAssertEqual(finalShrinkState.shrinkingFileChunks, 2, "Only 24 bytes (16B + 8B) could be read before early EOF")
+        XCTAssertEqual(shrinkStorage.currentStagedFiles, 0)
+        XCTAssertEqual(shrinkStorage.currentStagedBytes, 0)
+        let remainingAfterShrink = FileManager.default.enumerator(at: shrinkRoot, includingPropertiesForKeys: nil)?.allObjects ?? []
+        XCTAssertTrue(remainingAfterShrink.isEmpty, "Early-EOF rejection must leave zero temp files or directories")
+    }
+
+    func testStillPhotoNormalizesAllEightOrientationsAndStripsMetadata() async throws {
+        let workspace = try PreviewStateFixture(self).file.deletingLastPathComponent()
+        let storage = FilePanelStorage(root: workspace.appending(path: "orientations"))
+        defer { storage.removeOwnedFiles() }
+
+        // Build an asymmetric 16x8 raw raster with distinct quadrant colors:
+        // top-left = red, top-right = green, bottom-left = blue, bottom-right = yellow.
+        let rawWidth = 16
+        let rawHeight = 8
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let rawRaster = UIGraphicsImageRenderer(size: CGSize(width: rawWidth, height: rawHeight), format: format).image { ctx in
+            UIColor.red.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 8, height: 4))
+            UIColor.green.setFill()
+            ctx.fill(CGRect(x: 8, y: 0, width: 8, height: 4))
+            UIColor.blue.setFill()
+            ctx.fill(CGRect(x: 0, y: 4, width: 8, height: 4))
+            UIColor.yellow.setFill()
+            ctx.fill(CGRect(x: 8, y: 4, width: 8, height: 4))
+        }
+        let rawCG = try XCTUnwrap(rawRaster.cgImage)
+
+        func samplePixel(_ cgImage: CGImage, x: Int, y: Int) throws -> (r: UInt8, g: UInt8, b: UInt8) {
+            var bytes = [UInt8](repeating: 0, count: 4)
+            let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+            try bytes.withUnsafeMutableBytes { raw in
+                let ctx = try XCTUnwrap(CGContext(
+                    data: raw.baseAddress,
+                    width: 1,
+                    height: 1,
+                    bitsPerComponent: 8,
+                    bytesPerRow: 4,
+                    space: space,
+                    bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.noneSkipLast.rawValue
+                ))
+                // Draw shifted so (x, y) in top-left image coordinates lands at (0, 0).
+                ctx.draw(cgImage, in: CGRect(x: -x, y: -(cgImage.height - 1 - y), width: cgImage.width, height: cgImage.height))
+            }
+            return (bytes[0], bytes[1], bytes[2])
+        }
+
+        for exifOrientation in 1...8 {
+            let sourceData = NSMutableData()
+            let destination = try XCTUnwrap(CGImageDestinationCreateWithData(sourceData, UTType.jpeg.identifier as CFString, 1, nil))
+            CGImageDestinationAddImage(destination, rawCG, [
+                kCGImageDestinationLossyCompressionQuality: 1.0,
+                kCGImagePropertyOrientation: exifOrientation,
+                kCGImagePropertyGPSDictionary: [
+                    kCGImagePropertyGPSLatitude: 37.3346, kCGImagePropertyGPSLatitudeRef: "N",
+                    kCGImagePropertyGPSLongitude: 122.0090, kCGImagePropertyGPSLongitudeRef: "W",
+                ],
+                kCGImagePropertyExifDictionary: [
+                    kCGImagePropertyExifUserComment: "camera-secret-note",
+                ],
+                kCGImagePropertyTIFFDictionary: [
+                    kCGImagePropertyTIFFMake: "FixtureCamera",
+                    kCGImagePropertyTIFFModel: "ModelX",
+                ],
+            ] as CFDictionary)
+            XCTAssertTrue(CGImageDestinationFinalize(destination))
+
+            // Confirm the source fixture actually retained every sensitive tag before cleaning.
+            let inputSource = try XCTUnwrap(CGImageSourceCreateWithData(sourceData, nil))
+            let inputProps = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(inputSource, 0, nil) as? [CFString: Any])
+            XCTAssertNotNil(inputProps[kCGImagePropertyGPSDictionary], "Source fixture must contain GPS metadata")
+            let inputExif = try XCTUnwrap(inputProps[kCGImagePropertyExifDictionary] as? [CFString: Any])
+            XCTAssertEqual(inputExif[kCGImagePropertyExifUserComment] as? String, "camera-secret-note")
+            let inputTiff = try XCTUnwrap(inputProps[kCGImagePropertyTIFFDictionary] as? [CFString: Any])
+            XCTAssertEqual(inputTiff[kCGImagePropertyTIFFMake] as? String, "FixtureCamera")
+            XCTAssertEqual(inputTiff[kCGImagePropertyTIFFModel] as? String, "ModelX")
+
+            let sourceImage = try XCTUnwrap(UIImage(data: sourceData as Data))
+            let stagedResult = await storage.stagePhoto(sourceImage)
+            let staged = try XCTUnwrap(stagedResult, "Orientation \(exifOrientation) must stage")
+            let url = try XCTUnwrap(staged.urls.first)
+            let outputSource = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+            let props = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(outputSource, 0, nil) as? [CFString: Any])
+            let expectedW = exifOrientation >= 5 ? rawHeight : rawWidth
+            let expectedH = exifOrientation >= 5 ? rawWidth : rawHeight
+            XCTAssertEqual(props[kCGImagePropertyOrientation] as? Int ?? 1, 1, "Orientation \(exifOrientation) must bake to .up")
+            XCTAssertEqual(props[kCGImagePropertyPixelWidth] as? Int, expectedW, "Orientation \(exifOrientation) width")
+            XCTAssertEqual(props[kCGImagePropertyPixelHeight] as? Int, expectedH, "Orientation \(exifOrientation) height")
+            XCTAssertNil(props[kCGImagePropertyGPSDictionary], "GPS must be stripped for orientation \(exifOrientation)")
+            let exifOut = props[kCGImagePropertyExifDictionary] as? [CFString: Any]
+            XCTAssertNil(exifOut?[kCGImagePropertyExifUserComment], "EXIF UserComment must be stripped")
+            let tiffOut = props[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
+            XCTAssertNil(tiffOut?[kCGImagePropertyTIFFMake], "TIFF camera make must be stripped")
+            XCTAssertNil(tiffOut?[kCGImagePropertyTIFFModel], "TIFF camera model must be stripped")
+
+            // Compare quadrant centers against UIKit's own rendered reference image.
+            let refSize = CGSize(width: expectedW, height: expectedH)
+            let reference = UIGraphicsImageRenderer(size: refSize, format: format).image { _ in
+                sourceImage.draw(in: CGRect(origin: .zero, size: refSize))
+            }
+            let refCG = try XCTUnwrap(reference.cgImage)
+            let outCG = try XCTUnwrap(CGImageSourceCreateImageAtIndex(outputSource, 0, nil))
+            for (px, py) in [
+                (expectedW / 4, expectedH / 4),
+                (expectedW * 3 / 4, expectedH / 4),
+                (expectedW / 4, expectedH * 3 / 4),
+                (expectedW * 3 / 4, expectedH * 3 / 4),
+            ] {
+                let got = try samplePixel(outCG, x: px, y: py)
+                let want = try samplePixel(refCG, x: px, y: py)
+                XCTAssertLessThanOrEqual(abs(Int(got.r) - Int(want.r)), 15, "R mismatch at (\(px),\(py)) for orientation \(exifOrientation)")
+                XCTAssertLessThanOrEqual(abs(Int(got.g) - Int(want.g)), 15, "G mismatch at (\(px),\(py)) for orientation \(exifOrientation)")
+                XCTAssertLessThanOrEqual(abs(Int(got.b) - Int(want.b)), 15, "B mismatch at (\(px),\(py)) for orientation \(exifOrientation)")
+            }
+        }
+    }
+
+    func testCIImageBackedPhotoRendersOffMainNormalizesOrientationStripsMetadataAndEnforcesBounds() async throws {
+        let workspace = try PreviewStateFixture(self).file.deletingLastPathComponent()
+        let ciRoot = workspace.appending(path: "ci-photos")
+        let ciRenderThreads = OSAllocatedUnfairLock(initialState: [Bool]())
+        let storage = FilePanelStorage(
+            root: ciRoot,
+            onBeforeCIRender: { ciRenderThreads.withLock { $0.append(Thread.isMainThread) } }
+        )
+        defer { storage.removeOwnedFiles() }
+
+        // Build a 16x8 raster JPEG with orientation 6 (.right) and GPS/EXIF/TIFF metadata.
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let rawRaster = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 8), format: format).image { ctx in
+            UIColor.red.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 8, height: 4))
+            UIColor.green.setFill()
+            ctx.fill(CGRect(x: 8, y: 0, width: 8, height: 4))
+            UIColor.blue.setFill()
+            ctx.fill(CGRect(x: 0, y: 4, width: 8, height: 4))
+            UIColor.yellow.setFill()
+            ctx.fill(CGRect(x: 8, y: 4, width: 8, height: 4))
+        }
+        let jpegWithMetadata = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(jpegWithMetadata, UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try XCTUnwrap(rawRaster.cgImage), [
+            kCGImageDestinationLossyCompressionQuality: 1.0,
+            kCGImagePropertyOrientation: 6,
+            kCGImagePropertyGPSDictionary: [
+                kCGImagePropertyGPSLatitude: 37.3346, kCGImagePropertyGPSLatitudeRef: "N",
+                kCGImagePropertyGPSLongitude: 122.0090, kCGImagePropertyGPSLongitudeRef: "W",
+            ],
+            kCGImagePropertyExifDictionary: [kCGImagePropertyExifUserComment: "ci-secret-note"],
+            kCGImagePropertyTIFFDictionary: [
+                kCGImagePropertyTIFFMake: "FixtureCamera",
+                kCGImagePropertyTIFFModel: "ModelCI",
+            ],
+        ] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+
+        // Verify the CIImage source actually carries GPS/EXIF/TIFF metadata.
+        let ciOriented = try XCTUnwrap(CIImage(data: jpegWithMetadata as Data, options: [.applyOrientationProperty: true]))
+        XCTAssertNotNil(ciOriented.properties[kCGImagePropertyGPSDictionary as String])
+        let ciBackedOrientedUI = UIImage(ciImage: ciOriented, scale: 1, orientation: .up)
+        XCTAssertNil(ciBackedOrientedUI.cgImage, "Test fixture must exercise the CIImage-backed path")
+        XCTAssertNotNil(ciBackedOrientedUI.ciImage)
+
+        let staged1Result = await storage.stagePhoto(ciBackedOrientedUI)
+        let staged1 = try XCTUnwrap(staged1Result, "CIImage-backed photo must stage off-main")
+        let out1 = try XCTUnwrap(staged1.urls.first)
+        let src1 = try XCTUnwrap(CGImageSourceCreateWithURL(out1 as CFURL, nil))
+        let props1 = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(src1, 0, nil) as? [CFString: Any])
+        XCTAssertEqual(props1[kCGImagePropertyOrientation] as? Int ?? 1, 1)
+        XCTAssertEqual(props1[kCGImagePropertyPixelWidth] as? Int, 8)
+        XCTAssertEqual(props1[kCGImagePropertyPixelHeight] as? Int, 16)
+        XCTAssertNil(props1[kCGImagePropertyGPSDictionary])
+        XCTAssertNil((props1[kCGImagePropertyExifDictionary] as? [CFString: Any])?[kCGImagePropertyExifUserComment])
+        XCTAssertNil((props1[kCGImagePropertyTIFFDictionary] as? [CFString: Any])?[kCGImagePropertyTIFFMake])
+
+        // CIImage with explicit UIImage.Orientation.right + non-zero origin crop also renders off-main.
+        let ciRaw = CIImage(cgImage: try XCTUnwrap(rawRaster.cgImage)).transformed(by: CGAffineTransform(translationX: 10, y: 20))
+        let ciBackedRightUI = UIImage(ciImage: ciRaw, scale: 1, orientation: .right)
+        XCTAssertNil(ciBackedRightUI.cgImage)
+        let staged2Result = await storage.stagePhoto(ciBackedRightUI)
+        let staged2 = try XCTUnwrap(staged2Result)
+        let out2 = try XCTUnwrap(staged2.urls.first)
+        let src2 = try XCTUnwrap(CGImageSourceCreateWithURL(out2 as CFURL, nil))
+        let props2 = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(src2, 0, nil) as? [CFString: Any])
+        XCTAssertEqual(props2[kCGImagePropertyOrientation] as? Int ?? 1, 1)
+        XCTAssertEqual(props2[kCGImagePropertyPixelWidth] as? Int, 8)
+        XCTAssertEqual(props2[kCGImagePropertyPixelHeight] as? Int, 16)
+        XCTAssertEqual(ciRenderThreads.withLock { $0 }, [false, false], "CIContext rendering must execute off @MainActor")
+
+        // Infinite and out-of-budget CIImages must be rejected before CIContext rendering with zero residue.
+        ciRenderThreads.withLock { $0.removeAll() }
+        let infiniteUI = UIImage(ciImage: CIImage(color: .red))
+        let infiniteResult = await storage.stagePhoto(infiniteUI)
+        XCTAssertNil(infiniteResult, "Infinite-extent CIImage must be rejected")
+
+        let wideCI = CIImage(color: .red).cropped(to: CGRect(x: 0, y: 0, width: 16_385, height: 2))
+        let wideResult = await storage.stagePhoto(UIImage(ciImage: wideCI))
+        XCTAssertNil(wideResult, "CIImage exceeding maxPhotoDimension must be rejected")
+
+        let hugeCI = CIImage(color: .red).cropped(to: CGRect(x: 0, y: 0, width: 8_008, height: 8_008))
+        let hugeResult = await storage.stagePhoto(UIImage(ciImage: hugeCI))
+        XCTAssertNil(hugeResult, "CIImage exceeding maxPhotoPixels must be rejected")
+        XCTAssertTrue(ciRenderThreads.withLock { $0 }.isEmpty, "Out-of-budget or infinite CIImages must fail before CIContext rendering")
+        XCTAssertEqual(storage.currentStagedFiles, 2)
+    }
+
+    func testSecurityScopedResourceLifetimeAcrossSuccessErrorAndCancellation() async throws {
+        let workspace = try PreviewStateFixture(self).file.deletingLastPathComponent()
+        let fileA = workspace.appending(path: "scoped-a.txt")
+        let fileB = workspace.appending(path: "scoped-b.txt")
+        try Data(repeating: 0x31, count: 64).write(to: fileA)
+        try Data(repeating: 0x32, count: 64).write(to: fileB)
+        let link = workspace.appending(path: "scoped-link.txt")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: fileA)
+
+        let events = OSAllocatedUnfairLock(initialState: [String]())
+        let grantScope = OSAllocatedUnfairLock(initialState: true)
+        let access = SecurityScopeAccess(
+            start: { url in
+                let granted = grantScope.withLock { $0 }
+                events.withLock { $0.append("start:\(url.lastPathComponent):\(granted)") }
+                return granted
+            },
+            stop: { url in
+                events.withLock { $0.append("stop:\(url.lastPathComponent)") }
+            }
+        )
+
+        // 1. Success: start before read, active during chunk streaming, stop after finish.
+        let storage = FilePanelStorage(
+            root: workspace.appending(path: "scope-success"),
+            limits: FilePanelStorage.Limits(
+                maxFileBytes: 128, maxBatchFiles: 2, maxBatchBytes: 256,
+                maxTotalFiles: 8, maxTotalBytes: 512,
+                maxPhotoDimension: 64, maxPhotoPixels: 4_096, maxPhotoBytes: 4_096
+            ),
+            securityScope: access,
+            chunkSize: 32,
+            onStreamChunk: { _, _ in
+                events.withLock { $0.append("chunk") }
+            }
+        )
+        defer { storage.removeOwnedFiles() }
+        let stagedResult = await storage.stageFiles([fileA])
+        let staged = try XCTUnwrap(stagedResult)
+        XCTAssertEqual(staged.urls.count, 1)
+        let log1 = events.withLock { $0 }
+        XCTAssertEqual(log1, ["start:scoped-a.txt:true", "chunk", "chunk", "stop:scoped-a.txt"])
+
+        // 2. When start returns false, stop must never be called.
+        events.withLock { $0.removeAll() }
+        grantScope.withLock { $0 = false }
+        let ungrantedResult = await storage.stageFiles([fileA])
+        let ungranted = try XCTUnwrap(ungrantedResult)
+        XCTAssertEqual(ungranted.urls.count, 1)
+        XCTAssertEqual(events.withLock { $0 }, ["start:scoped-a.txt:false", "chunk", "chunk"])
+
+        // 3. Rejection (symlink in batch): every acquired scope is released.
+        events.withLock { $0.removeAll() }
+        grantScope.withLock { $0 = true }
+        let rejected = await storage.stageFiles([fileA, link])
+        XCTAssertNil(rejected)
+        let log3 = events.withLock { $0 }
+        XCTAssertEqual(log3.filter { $0.hasPrefix("start:") }.count, 2)
+        XCTAssertEqual(log3.filter { $0.hasPrefix("stop:") }.count, 2)
+
+        // 4. Pre-flight over-count rejection (3 > maxBatchFiles 2): never calls start at all.
+        events.withLock { $0.removeAll() }
+        let overCount = await storage.stageFiles([fileA, fileB, fileA])
+        XCTAssertNil(overCount)
+        XCTAssertTrue(events.withLock { $0 }.isEmpty, "Pre-flight rejection must not acquire security scopes")
+
+        // 5. Mid-stream cancellation releases ALL acquired scopes including unvisited trailing files.
+        events.withLock { $0.removeAll() }
+        let chunkEntered = AsyncStream<Void>.makeStream()
+        let allowContinue = DispatchSemaphore(value: 0)
+        let pausedOnce = OSAllocatedUnfairLock(initialState: false)
+        let cancelStorage = FilePanelStorage(
+            root: workspace.appending(path: "scope-cancel"),
+            securityScope: access,
+            chunkSize: 16,
+            onStreamChunk: { _, _ in
+                let shouldSignal = pausedOnce.withLock { done -> Bool in
+                    guard !done else { return false }
+                    done = true
+                    return true
+                }
+                if shouldSignal {
+                    chunkEntered.continuation.yield()
+                    _ = allowContinue.wait(timeout: .now() + .seconds(5))
+                }
+            }
+        )
+        defer { cancelStorage.removeOwnedFiles() }
+        let task = Task { @MainActor in
+            await cancelStorage.stageFiles([fileA, fileB])
+        }
+        for await _ in chunkEntered.stream { break }
+        task.cancel()
+        allowContinue.signal()
+        let cancelledResult = await task.value
+        XCTAssertNil(cancelledResult)
+        let log5 = events.withLock { $0 }
+        XCTAssertEqual(log5.filter { $0.hasPrefix("start:") }.count, 2)
+        XCTAssertEqual(log5.filter { $0.hasPrefix("stop:") }.count, 2, "Cancellation must release every acquired scope")
+    }
+
+    func testAsyncStagingRunsOffMainActorAndHandlesCancellationAndRetirementCleanly() async throws {
+        let workspace = try PreviewStateFixture(self).file.deletingLastPathComponent()
+        let source = workspace.appending(path: "offmain.bin")
+        try Data(repeating: 0x7A, count: 128).write(to: source)
+
+        // 1. Verify file streaming and photo rendering actually execute off the main thread.
+        let fileObservedMain = OSAllocatedUnfairLock(initialState: [Bool]())
+        let fileRoot = workspace.appending(path: "offmain-files")
+        let fileStorage = FilePanelStorage(
+            root: fileRoot,
+            chunkSize: 32,
+            onStreamChunk: { _, _ in fileObservedMain.withLock { $0.append(Thread.isMainThread) } }
+        )
+        defer { fileStorage.removeOwnedFiles() }
+        let stagedFileResult = await fileStorage.stageFiles([source])
+        let stagedFile = try XCTUnwrap(stagedFileResult)
+        XCTAssertEqual(stagedFile.urls.count, 1)
+        let fileThreadSamples = fileObservedMain.withLock { $0 }
+        XCTAssertEqual(fileThreadSamples.count, 4)
+        XCTAssertTrue(fileThreadSamples.allSatisfy { !$0 }, "File streaming must execute off the main thread")
+
+        let photoObservedMain = OSAllocatedUnfairLock(initialState: [Bool]())
+        let photoRoot = workspace.appending(path: "offmain-photo")
+        let photoStorage = FilePanelStorage(
+            root: photoRoot,
+            onBeforePhotoEncode: { photoObservedMain.withLock { $0.append(Thread.isMainThread) } }
+        )
+        defer { photoStorage.removeOwnedFiles() }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let sampleImage = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 16), format: format).image { ctx in
+            UIColor.green.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 24, height: 16))
+        }
+        let stagedPhotoResult = await photoStorage.stagePhoto(sampleImage)
+        let stagedPhoto = try XCTUnwrap(stagedPhotoResult)
+        XCTAssertEqual(stagedPhoto.urls.count, 1)
+        XCTAssertEqual(photoObservedMain.withLock { $0 }, [false], "Photo rendering/encoding must execute off the main thread")
+
+        // 2. Late completion after removeOwnedFiles() must leave zero orphan residue.
+        let enteredReturn = AsyncStream<Void>.makeStream()
+        let resumeReturn = AsyncStream<Void>.makeStream()
+        let retireRoot = workspace.appending(path: "retire-race")
+        let retireStorage = FilePanelStorage(
+            root: retireRoot,
+            chunkSize: 32,
+            onBeforeOffMainReturn: {
+                enteredReturn.continuation.yield()
+                for await _ in resumeReturn.stream { break }
+            }
+        )
+        defer { retireStorage.removeOwnedFiles() }
+        let lateTask = Task { @MainActor in
+            await retireStorage.stageFiles([source])
+        }
+        for await _ in enteredReturn.stream { break }
+        retireStorage.removeOwnedFiles()
+        resumeReturn.continuation.yield()
+        resumeReturn.continuation.finish()
+        let lateResult = await lateTask.value
+        XCTAssertNil(lateResult, "Staged files finishing after removeOwnedFiles must be discarded")
+        XCTAssertEqual(retireStorage.currentStagedFiles, 0)
+        XCTAssertEqual(retireStorage.currentStagedBytes, 0)
+        let survivors = FileManager.default.enumerator(at: retireRoot, includingPropertiesForKeys: nil)?.allObjects ?? []
+        XCTAssertTrue(survivors.isEmpty, "Late completion after retirement must leave no temp files or directories")
+
+        // 3. Concurrent staging on the same storage serializes via the staging gate and never overruns budget.
+        let totalRegularFileBytes: @Sendable (URL) -> Int64 = { root in
+            guard let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey]) else {
+                return 0
+            }
+            var sum: Int64 = 0
+            for case let url as URL in enumerator {
+                guard let vals = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                      vals.isRegularFile == true else { continue }
+                sum += Int64(vals.fileSize ?? 0)
+            }
+            return sum
+        }
+
+        let file96 = workspace.appending(path: "ninety-six.bin")
+        try Data(repeating: 0x5B, count: 96).write(to: file96)
+        let tightLimits = FilePanelStorage.Limits(
+            maxFileBytes: 128, maxBatchFiles: 4, maxBatchBytes: 128,
+            maxTotalFiles: 4, maxTotalBytes: 128,
+            maxPhotoDimension: 64, maxPhotoPixels: 4_096, maxPhotoBytes: 4_096
+        )
+        let concurrentRoot = workspace.appending(path: "concurrent-gate")
+        let concurrentEntered = AsyncStream<Void>.makeStream()
+        let concurrentRelease = AsyncStream<Void>.makeStream()
+        let concurrentGateOnce = OSAllocatedUnfairLock(initialState: false)
+        let concurrentChunks = OSAllocatedUnfairLock(initialState: 0)
+        let concurrentPeakBytes = OSAllocatedUnfairLock(initialState: Int64(0))
+        let concurrentStorage = FilePanelStorage(
+            root: concurrentRoot,
+            limits: tightLimits,
+            chunkSize: 32,
+            onStreamChunk: { _, _ in
+                concurrentChunks.withLock { $0 += 1 }
+                let live = totalRegularFileBytes(concurrentRoot)
+                concurrentPeakBytes.withLock { $0 = max($0, live) }
+            },
+            onBeforeOffMainReturn: {
+                let shouldPause = concurrentGateOnce.withLock { done -> Bool in
+                    guard !done else { return false }
+                    done = true
+                    return true
+                }
+                if shouldPause {
+                    concurrentEntered.continuation.yield()
+                    for await _ in concurrentRelease.stream { break }
+                }
+            }
+        )
+        defer { concurrentStorage.removeOwnedFiles() }
+        let firstConcurrent = Task { @MainActor in await concurrentStorage.stageFiles([file96]) }
+        for await _ in concurrentEntered.stream { break }
+        XCTAssertEqual(concurrentChunks.withLock { $0 }, 3, "Worker 1 wrote 96B (3 x 32B) and holds the gate")
+        // Sync copy while gate is held must fail closed without writing any bytes.
+        XCTAssertNil(concurrentStorage.copyFiles([file96]), "Sync copy must fail closed while async staging holds gate")
+        // Second concurrent async worker queues behind Worker 1 and must not start streaming yet.
+        let secondConcurrent = Task { @MainActor in await concurrentStorage.stageFiles([file96]) }
+        await Task.yield()
+        XCTAssertEqual(concurrentChunks.withLock { $0 }, 3, "Queued Worker 2 must not stream before Worker 1 finishes")
+        concurrentRelease.continuation.yield()
+        concurrentRelease.continuation.finish()
+        let firstRes = await firstConcurrent.value
+        let secondRes = await secondConcurrent.value
+        XCTAssertNotNil(firstRes, "Worker 1 must commit 96B")
+        XCTAssertNil(secondRes, "Worker 2 must observe remaining 32B after Worker 1 commits and reject 96B without writing")
+        XCTAssertEqual(concurrentChunks.withLock { $0 }, 3, "Rejected Worker 2 must write zero bytes")
+        XCTAssertLessThanOrEqual(concurrentPeakBytes.withLock { $0 }, tightLimits.maxTotalBytes, "Live disk usage must never overrun maxTotalBytes")
+        XCTAssertEqual(concurrentStorage.currentStagedFiles, 1)
+        XCTAssertEqual(concurrentStorage.currentStagedBytes, 96)
+
+        // 4. Cancelled-then-restarted staging waits until the draining worker deletes its temp copy before writing.
+        let restartRoot = workspace.appending(path: "cancel-restart-gate")
+        let restartEntered = AsyncStream<Void>.makeStream()
+        let restartRelease = AsyncStream<Void>.makeStream()
+        let restartPauseOnce = OSAllocatedUnfairLock(initialState: false)
+        let restartChunks = OSAllocatedUnfairLock(initialState: 0)
+        let restartPeakBytes = OSAllocatedUnfairLock(initialState: Int64(0))
+        let restartStorage = FilePanelStorage(
+            root: restartRoot,
+            limits: tightLimits,
+            chunkSize: 32,
+            onStreamChunk: { _, _ in
+                restartChunks.withLock { $0 += 1 }
+                let live = totalRegularFileBytes(restartRoot)
+                restartPeakBytes.withLock { $0 = max($0, live) }
+            },
+            onBeforeOffMainReturn: {
+                let shouldPause = restartPauseOnce.withLock { done -> Bool in
+                    guard !done else { return false }
+                    done = true
+                    return true
+                }
+                if shouldPause {
+                    restartEntered.continuation.yield()
+                    for await _ in restartRelease.stream { break }
+                }
+            }
+        )
+        defer { restartStorage.removeOwnedFiles() }
+        let drainingTask = Task { @MainActor in await restartStorage.stageFiles([file96]) }
+        for await _ in restartEntered.stream { break }
+        drainingTask.cancel()
+        let restartedTask = Task { @MainActor in await restartStorage.stageFiles([file96]) }
+        await Task.yield()
+        XCTAssertEqual(restartChunks.withLock { $0 }, 3, "Restarted worker must not start writing while cancelled worker still holds temp bytes")
+        restartRelease.continuation.yield()
+        restartRelease.continuation.finish()
+        let drainedResult = await drainingTask.value
+        let restartedResult = await restartedTask.value
+        XCTAssertNil(drainedResult)
+        let committedRestart = try XCTUnwrap(restartedResult)
+        XCTAssertEqual(committedRestart.urls.count, 1)
+        XCTAssertLessThanOrEqual(restartPeakBytes.withLock { $0 }, tightLimits.maxTotalBytes, "Restarted worker must never coexist on disk over maxTotalBytes")
+        XCTAssertEqual(restartStorage.currentStagedFiles, 1)
+        XCTAssertEqual(restartStorage.currentStagedBytes, 96)
+        let restartFiles = (FileManager.default.enumerator(at: restartRoot, includingPropertiesForKeys: [.isRegularFileKey])?.allObjects as? [URL] ?? [])
+            .filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
+        XCTAssertEqual(restartFiles.count, 1, "Only the restarted batch's file may exist on disk")
+
+        // 5. Cross-owner turnover sharing one staging root waits until the retired owner's draining worker finishes cleanup,
+        // even when Owner 1 was instantiated before `sharedRoot` existed on disk and Owner 2 is created post-mkdir (or with trailing `/`).
+        let sharedRoot = workspace.appending(path: "shared-owner-root")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sharedRoot.path(percentEncoded: false)))
+        let owner1Entered = AsyncStream<Void>.makeStream()
+        let owner1Release = AsyncStream<Void>.makeStream()
+        let owner2Chunks = OSAllocatedUnfairLock(initialState: 0)
+        let sharedPeakBytes = OSAllocatedUnfairLock(initialState: Int64(0))
+        let owner1Storage = FilePanelStorage(
+            root: sharedRoot,
+            limits: tightLimits,
+            chunkSize: 32,
+            onBeforeOffMainReturn: {
+                owner1Entered.continuation.yield()
+                for await _ in owner1Release.stream { break }
+            }
+        )
+        defer { owner1Storage.removeOwnedFiles() }
+        let owner1Task = Task { @MainActor in await owner1Storage.stageFiles([file96]) }
+        for await _ in owner1Entered.stream { break }
+        owner1Storage.removeOwnedFiles()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sharedRoot.path(percentEncoded: false)), "sharedRoot now exists on disk after Owner 1 mkdir")
+        // Instantiate Owner 2 AFTER sharedRoot exists on disk (and check trailing-slash URL variant too).
+        let owner2Storage = FilePanelStorage(
+            root: sharedRoot,
+            limits: tightLimits,
+            chunkSize: 32,
+            onStreamChunk: { _, _ in
+                owner2Chunks.withLock { $0 += 1 }
+                let live = totalRegularFileBytes(sharedRoot)
+                sharedPeakBytes.withLock { $0 = max($0, live) }
+            }
+        )
+        defer { owner2Storage.removeOwnedFiles() }
+        let trailingSlashRoot = URL(filePath: sharedRoot.path(percentEncoded: false) + "/", directoryHint: .isDirectory)
+        let trailingSlashStorage = FilePanelStorage(root: trailingSlashRoot, limits: tightLimits)
+        defer { trailingSlashStorage.removeOwnedFiles() }
+        XCTAssertNil(owner2Storage.copyFiles([file96]), "Post-mkdir Owner 2 must share Owner 1's held staging gate")
+        XCTAssertNil(trailingSlashStorage.copyFiles([file96]), "Trailing-slash root URL must share the exact same staging gate")
+        let owner2Task = Task { @MainActor in await owner2Storage.stageFiles([file96]) }
+        await Task.yield()
+        XCTAssertEqual(owner2Chunks.withLock { $0 }, 0, "New owner must not begin writing until retired owner's draining worker releases shared root gate")
+        owner1Release.continuation.yield()
+        owner1Release.continuation.finish()
+        let owner1Result = await owner1Task.value
+        let owner2Result = await owner2Task.value
+        XCTAssertNil(owner1Result)
+        XCTAssertNotNil(owner2Result)
+        XCTAssertEqual(owner2Chunks.withLock { $0 }, 3)
+        XCTAssertLessThanOrEqual(sharedPeakBytes.withLock { $0 }, tightLimits.maxTotalBytes, "Cross-owner turnover must never overlap writes over maxTotalBytes")
+        XCTAssertEqual(owner2Storage.currentStagedFiles, 1)
+        XCTAssertEqual(owner2Storage.currentStagedBytes, 96)
+
+        // 6. discard(_:) is once-only and must not refund budget when deletion fails on disk.
+        let discardRoot = workspace.appending(path: "discard-accounting")
+        let discardStorage = FilePanelStorage(root: discardRoot, limits: tightLimits)
+        defer { discardStorage.removeOwnedFiles() }
+        let firstDiscardableRaw = await discardStorage.stageFiles([file96])
+        let firstDiscardable = try XCTUnwrap(firstDiscardableRaw)
+        let leafDir = firstDiscardable.urls[0].deletingLastPathComponent()
+        let batchDir = leafDir.deletingLastPathComponent()
+        let stagedParent = batchDir.deletingLastPathComponent()
+        // Make leaf, batch, and storage directories read-only so unlinking both the file and batch fails.
+        for dir in [leafDir, batchDir, stagedParent] {
+            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dir.path(percentEncoded: false))
+        }
+        defer {
+            for dir in [stagedParent, batchDir, leafDir] {
+                try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path(percentEncoded: false))
+            }
+        }
+        discardStorage.discard(firstDiscardable)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: firstDiscardable.urls[0].path(percentEncoded: false)))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: batchDir.path(percentEncoded: false)))
+        XCTAssertEqual(discardStorage.currentStagedFiles, 1, "Failed delete must keep file count debited")
+        XCTAssertEqual(discardStorage.currentStagedBytes, 96, "Failed delete must keep bytes debited")
+        // Restore write permission; retry discard now deletes and refunds once.
+        for dir in [stagedParent, batchDir, leafDir] {
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path(percentEncoded: false))
+        }
+        discardStorage.discard(firstDiscardable)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: firstDiscardable.urls[0].path(percentEncoded: false)))
+        XCTAssertEqual(discardStorage.currentStagedFiles, 0)
+        XCTAssertEqual(discardStorage.currentStagedBytes, 0)
+        // Stage a fresh batch and replay the already-consumed first token: must not double-refund.
+        let secondDiscardableRaw = await discardStorage.stageFiles([file96])
+        let secondDiscardable = try XCTUnwrap(secondDiscardableRaw)
+        discardStorage.discard(firstDiscardable)
+        XCTAssertEqual(discardStorage.currentStagedFiles, 1, "Replaying a consumed discard token must not undercount")
+        XCTAssertEqual(discardStorage.currentStagedBytes, 96)
+        discardStorage.discard(secondDiscardable)
+        XCTAssertEqual(discardStorage.currentStagedFiles, 0)
+        XCTAssertEqual(discardStorage.currentStagedBytes, 0)
+    }
+
+    func testFilePanelPresenterAsyncStagingAndCancellationLeaveNoResidue() async throws {
+        let workspace = try PreviewStateFixture(self).file.deletingLastPathComponent()
+        let fileA = workspace.appending(path: "picked-a.txt")
+        let fileB = workspace.appending(path: "picked-b.txt")
+        try Data("picked payload A".utf8).write(to: fileA)
+        try Data("picked payload B".utf8).write(to: fileB)
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let delegate = try XCTUnwrap(scene.delegate as? SceneDelegate)
+        let window = try XCTUnwrap(delegate.window)
+        let originalRoot = window.rootViewController
+        let host = UIViewController()
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        addTeardownBlock { @MainActor in
+            host.dismiss(animated: false)
+            window.rootViewController = originalRoot
+        }
+
+        func stagedRegularFiles(under root: URL) -> [URL] {
+            guard let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey]) else {
+                return []
+            }
+            var found: [URL] = []
+            for case let url as URL in enumerator {
+                if (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true { found.append(url) }
+            }
+            return found
+        }
+
+        let noCamera = StillPhotoAuthorization(isAvailable: { false }, status: { .denied }, request: { $0(false) })
+
+        // 1. Cancel while off-main file staging is in flight: completes once with nil and leaves zero temp copies.
+        let cancelRoot = workspace.appending(path: "presenter-cancel")
+        let enteredOffMain = AsyncStream<Void>.makeStream()
+        let releaseOffMain = AsyncStream<Void>.makeStream()
+        let cancelWorkerExited = AsyncStream<Void>.makeStream()
+        let cancelStorage = FilePanelStorage(
+            root: cancelRoot,
+            onBeforeOffMainReturn: {
+                enteredOffMain.continuation.yield()
+                for await _ in releaseOffMain.stream { break }
+            },
+            onStagingComplete: {
+                cancelWorkerExited.continuation.yield()
+            }
+        )
+        defer { cancelStorage.removeOwnedFiles() }
+        let cancelPresenter = FilePanelPresenter(owner: host, storage: cancelStorage, camera: noCamera)
+        var cancelResults: [[URL]?] = []
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: true)
+        picker.allowsMultipleSelection = true
+        picker.delegate = cancelPresenter
+        cancelPresenter.presentPickerDirectly(picker, allowsMultipleSelection: true) { cancelResults.append($0) }
+        try await waitForPreview { host.presentedViewController === picker && !picker.isBeingPresented && picker.transitionCoordinator == nil }
+
+        cancelPresenter.documentPicker(picker, didPickDocumentsAt: [fileA, fileB])
+        for await _ in enteredOffMain.stream { break }
+        cancelPresenter.cancel()
+        XCTAssertEqual(cancelResults.count, 1, "Cancel must complete synchronously exactly once")
+        XCTAssertNil(cancelResults[0], "Cancelled selection must deliver nil")
+        releaseOffMain.continuation.yield()
+        releaseOffMain.continuation.finish()
+        // Wait on actual worker + cleanup completion instead of a sleep heuristic.
+        for await _ in cancelWorkerExited.stream { break }
+        try await waitForPreview { host.presentedViewController == nil }
+        XCTAssertEqual(cancelResults.count, 1, "Late off-main staging result must be discarded after cancel")
+        XCTAssertTrue(stagedRegularFiles(under: cancelRoot).isEmpty, "Cancelled async staging must leave zero temp residue")
+        XCTAssertEqual(cancelStorage.currentStagedFiles, 0)
+        XCTAssertEqual(cancelStorage.currentStagedBytes, 0)
+
+        // 2. Normal async file selection delivers staged copies only AFTER picker dismissal.
+        let okRoot = workspace.appending(path: "presenter-ok")
+        let okStorage = FilePanelStorage(root: okRoot)
+        defer { okStorage.removeOwnedFiles() }
+        let okPresenter = FilePanelPresenter(owner: host, storage: okStorage, camera: noCamera)
+        var okResults: [[URL]?] = []
+        var okPresentedAtCallback: UIViewController?
+        let picker2 = UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: true)
+        picker2.allowsMultipleSelection = true
+        picker2.delegate = okPresenter
+        okPresenter.presentPickerDirectly(picker2, allowsMultipleSelection: true) { files in
+            okPresentedAtCallback = host.presentedViewController
+            okResults.append(files)
+        }
+        try await waitForPreview { host.presentedViewController === picker2 && !picker2.isBeingPresented && picker2.transitionCoordinator == nil }
+
+        okPresenter.documentPicker(picker2, didPickDocumentsAt: [fileA, fileB])
+        try await waitForPreview { okResults.count == 1 && host.presentedViewController == nil }
+        XCTAssertNil(okPresentedAtCallback, "Completion must not run while picker is still presented")
+        let delivered = try XCTUnwrap(okResults[0])
+        XCTAssertEqual(delivered.map(\.lastPathComponent), ["picked-a.txt", "picked-b.txt"])
+        XCTAssertEqual(try Data(contentsOf: delivered[0]), Data("picked payload A".utf8))
+        XCTAssertEqual(try Data(contentsOf: delivered[1]), Data("picked payload B".utf8))
+        XCTAssertEqual(okStorage.currentStagedFiles, 2)
+        XCTAssertEqual(okStorage.currentStagedBytes, Int64("picked payload A".utf8.count + "picked payload B".utf8.count))
+
+        // 3. Single-selection mode rejects multiple URLs without staging anything.
+        let singleRoot = workspace.appending(path: "presenter-single")
+        let singleStorage = FilePanelStorage(root: singleRoot)
+        defer { singleStorage.removeOwnedFiles() }
+        let singlePresenter = FilePanelPresenter(owner: host, storage: singleStorage, camera: noCamera)
+        var singleResults: [[URL]?] = []
+        let picker3 = UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: true)
+        picker3.allowsMultipleSelection = false
+        picker3.delegate = singlePresenter
+        singlePresenter.presentPickerDirectly(picker3, allowsMultipleSelection: false) { singleResults.append($0) }
+        try await waitForPreview { host.presentedViewController === picker3 && !picker3.isBeingPresented && picker3.transitionCoordinator == nil }
+        singlePresenter.documentPicker(picker3, didPickDocumentsAt: [fileA, fileB])
+        try await waitForPreview { singleResults.count == 1 && host.presentedViewController == nil }
+        XCTAssertNil(singleResults[0])
+        XCTAssertTrue(stagedRegularFiles(under: singleRoot).isEmpty)
+
+        // 4. Async photo staging and mid-staging cancellation via UIImagePickerController delegate.
+        let photoRoot = workspace.appending(path: "presenter-photo-cancel")
+        let enteredPhotoOffMain = AsyncStream<Void>.makeStream()
+        let releasePhotoOffMain = AsyncStream<Void>.makeStream()
+        let photoWorkerExited = AsyncStream<Void>.makeStream()
+        let photoStorage = FilePanelStorage(
+            root: photoRoot,
+            onBeforeOffMainReturn: {
+                enteredPhotoOffMain.continuation.yield()
+                for await _ in releasePhotoOffMain.stream { break }
+            },
+            onStagingComplete: {
+                photoWorkerExited.continuation.yield()
+            }
+        )
+        defer { photoStorage.removeOwnedFiles() }
+        let photoPresenter = FilePanelPresenter(owner: host, storage: photoStorage, camera: noCamera)
+        var photoResults: [[URL]?] = []
+        let imagePicker = UIImagePickerController()
+        imagePicker.delegate = photoPresenter
+        photoPresenter.presentPickerDirectly(imagePicker, allowsMultipleSelection: false) { photoResults.append($0) }
+        try await waitForPreview { host.presentedViewController === imagePicker && !imagePicker.isBeingPresented && imagePicker.transitionCoordinator == nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let captured = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 16), format: format).image { ctx in
+            UIColor.orange.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 24, height: 16))
+        }
+        photoPresenter.imagePickerController(imagePicker, didFinishPickingMediaWithInfo: [.originalImage: captured])
+        for await _ in enteredPhotoOffMain.stream { break }
+        photoPresenter.cancel()
+        XCTAssertEqual(photoResults.count, 1)
+        XCTAssertNil(photoResults[0])
+        releasePhotoOffMain.continuation.yield()
+        releasePhotoOffMain.continuation.finish()
+        for await _ in photoWorkerExited.stream { break }
+        try await waitForPreview { host.presentedViewController == nil }
+        XCTAssertEqual(photoResults.count, 1, "Late off-main photo staging result must be discarded after cancel")
+        XCTAssertTrue(stagedRegularFiles(under: photoRoot).isEmpty, "Cancelled async photo staging must leave zero temp residue")
+        XCTAssertEqual(photoStorage.currentStagedFiles, 0)
+        XCTAssertEqual(photoStorage.currentStagedBytes, 0)
+
+        // 5. Normal async photo staging via UIImagePickerController delegate delivers metadata-free JPEG after dismissal.
+        let photoOkRoot = workspace.appending(path: "presenter-photo-ok")
+        let photoOkStorage = FilePanelStorage(root: photoOkRoot)
+        defer { photoOkStorage.removeOwnedFiles() }
+        let photoOkPresenter = FilePanelPresenter(owner: host, storage: photoOkStorage, camera: noCamera)
+        var photoOkResults: [[URL]?] = []
+        var photoPresentedAtCallback: UIViewController?
+        let imagePicker2 = UIImagePickerController()
+        imagePicker2.delegate = photoOkPresenter
+        photoOkPresenter.presentPickerDirectly(imagePicker2, allowsMultipleSelection: false) { files in
+            photoPresentedAtCallback = host.presentedViewController
+            photoOkResults.append(files)
+        }
+        try await waitForPreview { host.presentedViewController === imagePicker2 && !imagePicker2.isBeingPresented && imagePicker2.transitionCoordinator == nil }
+        photoOkPresenter.imagePickerController(imagePicker2, didFinishPickingMediaWithInfo: [.originalImage: captured])
+        try await waitForPreview { photoOkResults.count == 1 && host.presentedViewController == nil }
+        XCTAssertNil(photoPresentedAtCallback, "Photo completion must not run while image picker is still presented")
+        let deliveredPhoto = try XCTUnwrap(photoOkResults[0]?.first)
+        XCTAssertEqual(deliveredPhoto.pathExtension, "jpg")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: deliveredPhoto.path()))
+        XCTAssertEqual(photoOkStorage.currentStagedFiles, 1)
+        XCTAssertGreaterThan(photoOkStorage.currentStagedBytes, 0)
+
+        // 6. Cancel AFTER off-main staging has committed into Flow.staged but BEFORE picker dismissal finishes
+        // must discard the committed batch on disk and refund its storage budget.
+        let postCommitRoot = workspace.appending(path: "presenter-cancel-after-commit")
+        let postCommitDone = AsyncStream<Void>.makeStream()
+        let postCommitStorage = FilePanelStorage(
+            root: postCommitRoot,
+            onStagingComplete: { postCommitDone.continuation.yield() }
+        )
+        defer { postCommitStorage.removeOwnedFiles() }
+        let postCommitPresenter = FilePanelPresenter(owner: host, storage: postCommitStorage, camera: noCamera)
+        var postCommitResults: [[URL]?] = []
+        let picker4 = UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: true)
+        picker4.allowsMultipleSelection = false
+        picker4.delegate = postCommitPresenter
+        postCommitPresenter.presentPickerDirectly(picker4, allowsMultipleSelection: false) { postCommitResults.append($0) }
+        try await waitForPreview { host.presentedViewController === picker4 && !picker4.isBeingPresented && picker4.transitionCoordinator == nil }
+        postCommitPresenter.documentPicker(picker4, didPickDocumentsAt: [fileA])
+        for await _ in postCommitDone.stream { break }
+        // Staging committed on @MainActor while the animated UIKit sheet dismissal is still running.
+        XCTAssertEqual(postCommitStorage.currentStagedFiles, 1, "Staging must commit before dismissal completes")
+        XCTAssertTrue(picker4.isBeingDismissed || host.presentedViewController === picker4, "Picker dismissal must still be in flight")
+        XCTAssertTrue(postCommitResults.isEmpty, "Completion must still be waiting for picker dismissal")
+        postCommitPresenter.cancel()
+        XCTAssertEqual(postCommitResults.count, 1)
+        XCTAssertNil(postCommitResults[0])
+        try await waitForPreview { host.presentedViewController == nil }
+        XCTAssertTrue(stagedRegularFiles(under: postCommitRoot).isEmpty, "Cancel after commit and before dismissal must discard committed files")
+        XCTAssertEqual(postCommitStorage.currentStagedFiles, 0)
+        XCTAssertEqual(postCommitStorage.currentStagedBytes, 0)
+    }
+
     /// While inactive, shell-owned alerts (confirmation + chooser) are obscured
-    /// with an opaque cover over the alert's bounds, without dismissing,
-    /// cancelling or reloading. While covered, the alert's own elements are
-    /// hidden from accessibility; activation removes the cover and restores
-    /// exactly that state, and a later answer still reaches the page. System
-    /// sheets are left as they are.
+    /// by a scene-owned public privacy overlay window above the host window,
+    /// without mutating UIAlertController's private view hierarchy, dismissing,
+    /// cancelling or reloading. While covered, the host window is hidden from
+    /// AssistiveTech and retains key-window focus; activation removes the cover
+    /// and restores touch and accessibility so a later answer reaches the page.
     func testShellAlertsAreCoveredWhileInactive() async throws {
         let (fixture, controller) = try mount()
         defer { controller.retireOwner() }
         let web = try XCTUnwrap(controller.webView)
+        let hostWindow = try XCTUnwrap(controller.view.window)
+        let scene = try XCTUnwrap(hostWindow.windowScene)
         try await load("/__preview/file-panel", title: "Preview File Fixture", in: web, from: fixture)
         // Both answers must survive a covered interval and reach the page.
         for (message, action, expected) in [("Fixture covered confirmation", String(localized: "Continue"), true),
                                             ("Fixture covered cancellation", String(localized: "Cancel"), false)] {
             let alert = try await presentConfirmation(message, in: controller, from: web)
-            let elements = alert.view.subviews
-            XCTAssertTrue(elements.allSatisfy { !$0.accessibilityElementsHidden },
-                          "An active alert shows its own elements to accessibility")
+            XCTAssertFalse(hostWindow.accessibilityElementsHidden,
+                           "An active alert's host window remains exposed to accessibility")
+            XCTAssertNil(scenePrivacyOverlayWindow(in: scene))
+            let alertCenter = alert.view.convert(CGPoint(x: alert.view.bounds.midX, y: alert.view.bounds.midY), to: hostWindow)
 
-            // Inactivity covers the alert visually (an opaque cover above its
-            // content) and hides its elements from accessibility, without
-            // dismissing it.
+            // Inactivity covers the alert via a scene-owned overlay window above the host
+            // window and hides the host window from accessibility, without touching
+            // UIAlertController's private subviews or dismissing it.
             controller.coverForInactivity()
-            alert.view.layoutIfNeeded()
-            let cover = try XCTUnwrap(alert.view.previewSubview("gateway.alertCover", of: UIView.self),
-                                      "The presented shell alert must be covered on inactivity")
-            XCTAssertFalse(cover.isHidden)
-            XCTAssertTrue(cover.isOpaque)
-            XCTAssertEqual(cover.alpha, 1)
-            XCTAssertTrue(alert.view.frame.contains(cover.frame) || cover.frame == alert.view.bounds)
-            XCTAssertTrue(alert.view.subviews.last === cover, "The cover sits above the alert's content")
-            for element in elements {
-                XCTAssertTrue(element.accessibilityElementsHidden, "A covered alert's elements are hidden from accessibility")
-            }
+            let overlayWindow = try XCTUnwrap(scenePrivacyOverlayWindow(in: scene),
+                                              "The presented shell alert must be covered by a scene-owned overlay window on inactivity")
+            let overlayView = try XCTUnwrap(overlayWindow.previewSubview("gateway.privacyOverlay", of: UIView.self))
+            XCTAssertFalse(overlayWindow === hostWindow)
+            XCTAssertFalse(overlayWindow.isHidden)
+            XCTAssertTrue(overlayWindow.isOpaque && overlayView.isOpaque)
+            XCTAssertEqual(overlayWindow.alpha, 1)
+            XCTAssertEqual(overlayView.alpha, 1)
+            XCTAssertGreaterThan(overlayWindow.windowLevel.rawValue, hostWindow.windowLevel.rawValue)
+            XCTAssertGreaterThanOrEqual(overlayWindow.windowLevel.rawValue, UIWindow.Level.alert.rawValue)
+            XCTAssertTrue(hostWindow.isKeyWindow && !overlayWindow.isKeyWindow, "Overlay must not steal key window focus")
+            XCTAssertTrue(hostWindow.accessibilityElementsHidden, "Host window must be hidden from accessibility while covered")
+            XCTAssertTrue(overlayView.isAccessibilityElement && overlayView.accessibilityViewIsModal)
+            let centerInOverlay = overlayWindow.convert(alertCenter, from: hostWindow)
+            XCTAssertTrue(overlayWindow.bounds.contains(centerInOverlay))
+            XCTAssertTrue(overlayWindow.hitTest(centerInOverlay, with: nil) === overlayView,
+                          "The scene overlay sits above and intercepts input over the alert")
+            XCTAssertNil(alert.view.previewSubview("gateway.alertCover", of: UIView.self),
+                         "Privacy cover must not inject subviews into UIAlertController")
+            XCTAssertFalse(alert.view.accessibilityElementsHidden,
+                           "Privacy cover must not mutate UIAlertController's view accessibility")
             XCTAssertTrue(controller.presentedViewController === alert, "Covering does not dismiss the alert")
 
-            // Activation removes the cover and restores exactly the accessibility
-            // state the alert had before, still without dismissing it.
+            // Activation hides the overlay and restores the host window's accessibility
+            // and active touch routing, still without dismissing the alert.
             controller.uncoverAfterActivation()
-            try await waitForPreview { alert.view.previewSubview("gateway.alertCover", of: UIView.self) == nil }
-            XCTAssertNil(cover.window, "The cover is removed on activation")
+            try await waitForPreview { self.scenePrivacyOverlayWindow(in: scene) == nil }
+            XCTAssertTrue(overlayWindow.isHidden, "The overlay is hidden on activation")
+            XCTAssertFalse(hostWindow.accessibilityElementsHidden,
+                           "Activation must restore host window accessibility")
+            XCTAssertTrue(hostWindow.isKeyWindow, "Activation must keep key window focus on the host window")
             XCTAssertTrue(controller.presentedViewController === alert, "Uncovering does not dismiss the alert")
-            for element in elements {
-                XCTAssertFalse(element.accessibilityElementsHidden,
-                               "Activation must restore the alert's own elements to accessibility")
-            }
+            XCTAssertTrue(hostWindow.hitTest(alertCenter, with: nil)?.isDescendant(of: alert.view) == true,
+                          "Active touch must reach the restored alert")
             // Activate the real UIKit button, not the presenter completion.
             try await activate(action, in: alert)
             try await waitForPreview { controller.presentedViewController == nil }
@@ -406,14 +1488,19 @@ final class GatewayFilePanelTests: XCTestCase {
     }
 
     /// A page can call window.confirm() while the scene is already inactive. That
-    /// alert must be covered from the moment it is presented, not after the
-    /// presentation animation, and must still answer after activation.
+    /// alert must be covered from the moment it is presented by the scene-owned
+    /// overlay window, without touching UIAlertController's view hierarchy, and
+    /// must still answer after activation.
     func testShellAlertPresentedWhileInactiveIsCoveredImmediately() async throws {
         let (fixture, controller) = try mount()
         defer { controller.retireOwner() }
         let web = try XCTUnwrap(controller.webView)
+        let hostWindow = try XCTUnwrap(controller.view.window)
+        let scene = try XCTUnwrap(hostWindow.windowScene)
         try await load("/__preview/file-panel", title: "Preview File Fixture", in: web, from: fixture)
         controller.coverForInactivity()
+        let initialOverlay = try XCTUnwrap(scenePrivacyOverlayWindow(in: scene),
+                                           "Inactivity must already have the scene overlay up before a late alert arrives")
         _ = try await web.evaluateJavaScript("""
             window.confirmAnswer = null;
             setTimeout(() => { window.confirmAnswer = window.confirm('Fixture inactive confirmation'); }, 0);
@@ -425,28 +1512,41 @@ final class GatewayFilePanelTests: XCTestCase {
         // Read the state while the presentation is still running.
         XCTAssertTrue(alert.isBeingPresented || alert.transitionCoordinator != nil,
                       "Observed during the presentation, not after it")
-        let cover = try XCTUnwrap(alert.view.previewSubview("gateway.alertCover", of: UIView.self),
-                                  "An alert presented while inactive is covered before it can be seen")
-        XCTAssertFalse(cover.isHidden)
-        XCTAssertTrue(cover.isOpaque)
-        XCTAssertEqual(cover.alpha, 1)
-        XCTAssertTrue(alert.view.subviews.last === cover, "The cover sits above the alert's content")
-        XCTAssertTrue(alert.view.subviews.filter { $0 !== cover }.allSatisfy(\.accessibilityElementsHidden),
-                      "A covered alert's elements are hidden from accessibility")
+        let duringOverlay = try XCTUnwrap(scenePrivacyOverlayWindow(in: scene),
+                                          "An alert presented while inactive is covered before it can be seen")
+        XCTAssertTrue(duringOverlay === initialOverlay)
+        XCTAssertFalse(duringOverlay.isHidden)
+        XCTAssertTrue(duringOverlay.isOpaque)
+        XCTAssertEqual(duringOverlay.alpha, 1)
+        XCTAssertGreaterThan(duringOverlay.windowLevel.rawValue, hostWindow.windowLevel.rawValue)
+        XCTAssertTrue(hostWindow.isKeyWindow && !duringOverlay.isKeyWindow)
+        XCTAssertTrue(hostWindow.accessibilityElementsHidden,
+                      "Host window remains hidden from accessibility while a late alert presents")
+        XCTAssertNil(alert.view.previewSubview("gateway.alertCover", of: UIView.self),
+                     "Privacy cover must not inject subviews into UIAlertController")
         try await waitForPreview { !alert.isBeingPresented && alert.transitionCoordinator == nil }
-        XCTAssertTrue(alert.view.previewSubview("gateway.alertCover", of: UIView.self) === cover,
+        XCTAssertTrue(scenePrivacyOverlayWindow(in: scene) === initialOverlay,
                       "The finished presentation stays covered while inactive")
+        let alertCenter = alert.view.convert(CGPoint(x: alert.view.bounds.midX, y: alert.view.bounds.midY), to: hostWindow)
+        let overlayView = try XCTUnwrap(initialOverlay.previewSubview("gateway.privacyOverlay", of: UIView.self))
+        XCTAssertTrue(initialOverlay.hitTest(initialOverlay.convert(alertCenter, from: hostWindow), with: nil) === overlayView)
         XCTAssertTrue(controller.presentedViewController === alert)
 
         controller.uncoverAfterActivation()
-        try await waitForPreview { alert.view.previewSubview("gateway.alertCover", of: UIView.self) == nil }
-        XCTAssertFalse(alert.view.subviews.contains { $0.accessibilityElementsHidden },
-                       "Activation restores the alert's own elements to accessibility")
+        try await waitForPreview { self.scenePrivacyOverlayWindow(in: scene) == nil }
+        XCTAssertFalse(hostWindow.accessibilityElementsHidden,
+                       "Activation restores host window accessibility")
+        XCTAssertTrue(hostWindow.isKeyWindow)
+        XCTAssertTrue(hostWindow.hitTest(alertCenter, with: nil)?.isDescendant(of: alert.view) == true)
         try await activate(String(localized: "Cancel"), in: alert)
         try await waitForPreview { controller.presentedViewController == nil }
         let answer = try await web.evaluateJavaScript("window.confirmAnswer") as? Bool
         XCTAssertEqual(answer, false)
         XCTAssertEqual(web.title, "Preview File Fixture", "Covering must not reload the page")
+    }
+
+    private func scenePrivacyOverlayWindow(in scene: UIWindowScene) -> UIWindow? {
+        scene.windows.first { !$0.isHidden && $0.previewSubview("gateway.privacyOverlay", of: UIView.self) != nil }
     }
 
     /// B3: a page that asks for a second confirmation from the first one's
