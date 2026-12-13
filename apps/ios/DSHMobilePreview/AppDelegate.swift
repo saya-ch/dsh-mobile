@@ -17,7 +17,10 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        let fromNotification = launchOptions?[.remoteNotification] != nil
+        LaunchTrace.log(fromNotification ? .appDelegateEntryWithNotification : .appDelegateEntry)
         UNUserNotificationCenter.current().delegate = GatewayNotificationRouter.shared
+        LaunchTrace.log(fromNotification ? .appDelegateReturnWithNotification : .appDelegateReturn)
         return true
     }
 

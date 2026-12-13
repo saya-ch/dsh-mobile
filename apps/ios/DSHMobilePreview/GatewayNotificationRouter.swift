@@ -1,4 +1,5 @@
 import Foundation
+import os
 import UserNotifications
 
 nonisolated enum GatewayPushReference {
@@ -181,6 +182,56 @@ final class GatewayNotificationRouter: NSObject, UNUserNotificationCenterDelegat
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             didReceive response: UNNotificationResponse) async {
+        LaunchTrace.log(.didReceive)
         await receive(GatewayNotificationTap(response))
+    }
+}
+
+/// Redacted trace of a launch from a notification tap: one line per phase in the unified log.
+/// Every event is one closed phase with at most one closed reason code, and no entry point takes
+/// free text, a reference, a recipient, a token or an origin, so nothing sensitive can be logged.
+nonisolated enum LaunchTrace {
+    // `os.Logger` publishes no subsystem or category, so they are named here and build the logger.
+    // Only the typed emitters below may log through it.
+    static let subsystem = Bundle.main.bundleIdentifier ?? "DSHMobilePreview"
+    static let category = "NotificationLaunch"
+    private static let logger = Logger(subsystem: subsystem, category: category)
+
+    enum Phase: String, CaseIterable {
+        case appDelegateEntry = "app-delegate-entry"
+        case appDelegateEntryWithNotification = "app-delegate-entry-with-notification"
+        case appDelegateReturn = "app-delegate-return"
+        case appDelegateReturnWithNotification = "app-delegate-return-with-notification"
+        case sceneConnect = "scene-connect"
+        case sceneConnectWithResponse = "scene-connect-with-response"
+        case didReceive = "did-receive"
+        case restore = "restore"
+        case firstLoad = "first-load"
+        case uncover = "uncover"
+    }
+
+    /// Why a restore did, or did not, load a notification's path as the first document.
+    enum Restore: String, CaseIterable {
+        case matchedTap = "matched-tap"
+        case noTap = "no-tap"
+        case setup = "setup"
+        case storageRetry = "storage-retry"
+        case retiring = "retiring"
+        case discarded = "discarded"
+    }
+
+    // Default level: iOS keeps info-level lines in memory only, and this trace is read
+    // from the device after the launch, next to the crash report.
+    static func log(_ phase: Phase) {
+        logger.notice("\(phase.rawValue, privacy: .public)")
+    }
+
+    /// The whole line of a restore outcome: the phase and its one reason code.
+    static func line(_ code: Restore) -> String {
+        "\(Phase.restore.rawValue) \(code.rawValue)"
+    }
+
+    static func restore(_ code: Restore) {
+        logger.notice("\(line(code), privacy: .public)")
     }
 }

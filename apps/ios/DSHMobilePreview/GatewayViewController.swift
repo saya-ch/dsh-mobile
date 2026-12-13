@@ -173,6 +173,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
 
     func uncoverAfterActivation() {
         guard !retired else { return }
+        LaunchTrace.log(.uncover)
         active = true
         updateShield()
         if webView != nil, let enrollment = loadedEnrollment, store.pushGrantID(for: enrollment) != nil {
@@ -262,17 +263,23 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
             switch try store.state() {
             case .setup:
                 discardOwnedPendingNotification()
+                LaunchTrace.restore(.setup)
                 setup.isHidden = false
             case let .enrolled(enrollment):
+                // Only a launch's first document takes a cold tap; a reconnect or retry discards a waiting one.
+                let waiting = notificationRouter.hasPendingNavigate
                 if !allowColdTap { discardOwnedPendingNotification() }
-                try showEnrollment(enrollment, allowColdTap: allowColdTap)
+                let outcome = try showEnrollment(enrollment, allowColdTap: allowColdTap)
+                LaunchTrace.restore(waiting && outcome == .noTap ? .discarded : outcome)
             case .retiring:
                 discardOwnedPendingNotification()
+                LaunchTrace.restore(.retiring)
                 setup.isHidden = true
                 cleanUpRetirement()
             }
         } catch {
             discardOwnedPendingNotification()
+            LaunchTrace.restore(.storageRetry)
             // Corrupt or inaccessible state is not permission to overwrite an unknown enrollment.
             setup.isHidden = true
             storageNotice = String(localized: "Could not read the saved gateway setup.")
@@ -281,7 +288,8 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         renderNotice()
     }
 
-    private func showEnrollment(_ enrollment: GatewayEnrollment, allowColdTap: Bool) throws {
+    /// Returns the launch trace's restore outcome: whether the first document is a matched tap.
+    private func showEnrollment(_ enrollment: GatewayEnrollment, allowColdTap: Bool) throws -> LaunchTrace.Restore {
         let browser = try store.makeWebView()
         let pushConsent = GatewayPushConsentPresenter(owner: self) { [weak self] in
             guard let self else { return false }
@@ -365,7 +373,9 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         setup.isHidden = true
         pin(browser, inside: webHost)
         let target = allowColdTap ? takePendingNotificationURL(for: enrollment) : nil
+        LaunchTrace.log(.firstLoad)
         browser.load(URLRequest(url: target ?? enrollment.origin.rootURL))
+        return target == nil ? .noTap : .matchedTap
     }
 
     private func hasCurrentEnrollment(_ enrollment: GatewayEnrollment) -> Bool {

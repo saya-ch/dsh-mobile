@@ -31,6 +31,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         willConnectTo session: UISceneSession,
         options connectionOptions: UIScene.ConnectionOptions
     ) {
+        LaunchTrace.log(connectionOptions.notificationResponse == nil ? .sceneConnect : .sceneConnectWithResponse)
         guard let windowScene = scene as? UIWindowScene else { return }
         connect(windowScene, shortcut: connectionOptions.shortcutItem, notificationResponse: connectionOptions.notificationResponse)
     }

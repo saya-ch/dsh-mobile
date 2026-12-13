@@ -35,8 +35,8 @@ env:
   # Pinned to what the preview was measured with: an iPhone Simulator on iOS 27.2.
   SIM_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-27-2
   SIM_DEVICE_TYPE: com.apple.CoreSimulator.SimDeviceType.iPhone-17
-  # The 140 hosted tests minus the 85 trust-dependent tests the pure lane excludes.
-  PURE_EXPECTED_PASSED: '55'
+  # The 143 hosted tests minus the 85 trust-dependent tests the pure lane excludes.
+  PURE_EXPECTED_PASSED: '58'
 
 jobs:
   unsigned-pure-lane:
