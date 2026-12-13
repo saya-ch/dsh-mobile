@@ -6456,19 +6456,20 @@ export function installMobilePushBrowserClient(ctx: ClientContext, runtime: Mobi
   }
 
   // A warm APNs tap asks the live page to open its reference without a reload.
-  // One owner per tap: a well-formed call ends the attempt before it, accepted
-  // or not, so no older reference can open after it. An accepted reference is
-  // kept until its attempt settles, and its attempt proceeds only while the
-  // current connection service reports `connected`: losing the navigation
-  // services or the connection cancels the attempt only, and the next provision
-  // or `connected` report resumes it once. An explicit cancel, or disposal, ends it.
+  // One owner per tap: a well-formed or `null` call ends the attempt before it
+  // and the page's own load-time reference, accepted or not, so no older
+  // reference can open after it. An accepted reference is kept until its
+  // attempt settles, and its attempt proceeds only while the current
+  // connection service reports `connected`: losing the navigation services or
+  // the connection cancels the attempt only, and the next provision or
+  // `connected` report resumes it once. Disposal ends it.
   const appNavigation = view as unknown as { __dshMobileOpenNotification?: (reference: unknown) => boolean }
   let cancelAppAttempt: (() => void) | undefined
   let appContext: PushNavigationContext | undefined
   let appReference: string | undefined
   let disposed = false
-  // The page's own load-time attempt (installed below) is closed for good by an
-  // accepted App tap, so an older reference can never open after a newer one.
+  // The page's own load-time attempt (installed below) is closed for good by the
+  // next well-formed or `null` App call, so an older reference can never open after a newer one.
   let removeNavigation: () => void = () => undefined
   let disposeNavigationLifecycle: () => void = () => undefined
   const startAppAttempt = (reference: string): void => {
@@ -6532,23 +6533,19 @@ export function installMobilePushBrowserClient(ctx: ClientContext, runtime: Mobi
     return release
   })
   const openAppNotification = (appNavigation.__dshMobileOpenNotification = reference => {
-    // An explicit cancel: the shell takes the tap over without asking the page for more.
-    if (reference === null) {
-      cancelAppAttempt?.()
-      cancelAppAttempt = undefined
-      appReference = undefined
-      return false
-    }
+    if (disposed) return false
     const target = parsePushReference(reference)
-    // Any other value that is not a well-formed reference changes nothing.
-    if (target === undefined) return false
-    // One owner per tap: the well-formed call ends the attempt before it, whether or not it is accepted.
+    // Exactly null is an explicit cancel, by which the shell takes the tap over
+    // without asking the page for more. Any other value that is not a well-formed
+    // reference changes nothing.
+    if (target === undefined && reference !== null) return false
+    // One owner per tap: the call ends the App attempt before it and supersedes
+    // the page's own load-time reference, accepted or not. Neither older
+    // reference can then open on this document, which matters when the shell's
+    // fallback load fails and the document survives.
     cancelAppAttempt?.()
     cancelAppAttempt = undefined
     appReference = undefined
-    if (disposed || appContext === undefined) return false
-    if (ctx.get('connection')?.state?.getSnapshot() !== 'connected') return false
-    // The newer tap supersedes the page's own load-time reference.
     removeNavigation()
     disposeNavigationLifecycle()
     const params = new URLSearchParams(view.location.search)
@@ -6557,6 +6554,9 @@ export function installMobilePushBrowserClient(ctx: ClientContext, runtime: Mobi
       const query = params.toString()
       view.history.replaceState(null, '', `${view.location.pathname}${query ? `?${query}` : ''}${view.location.hash}`)
     }
+    // The explicit cancel only ends what came before it.
+    if (target === undefined || appContext === undefined) return false
+    if (ctx.get('connection')?.state?.getSnapshot() !== 'connected') return false
     appReference = target
     startAppAttempt(target)
     return true

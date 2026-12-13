@@ -910,6 +910,86 @@ describe('dedicated browser push client entry', () => {
     expect(notices).toEqual(['session-resolved'])
     dispose()
   })
+
+  it("lets a well-formed App tap that is declined supersede the page's load-time reference", async () => {
+    const test = fixture('?mobile-push=cold-a&keep=1')
+    test.view.location.hash = '#frag'
+    const get = test.context.get.bind(test.context)
+    // The page is disconnected, so a well-formed tap is declined.
+    test.context.get = (name: string) => name === 'connection' ? { state: { getSnapshot: () => 'disconnected', subscribe: () => () => undefined } } : get(name)
+    test.context.sessions.list.getSnapshot = (() => ({ phase: 'ready', byId: { s1: {}, 'session-a': {} }, ids: ['s1', 'session-a'] })) as typeof test.context.sessions.list.getSnapshot
+    let releaseCold!: (target: PushTarget) => void
+    const resolve = vi.fn((reference: string): Promise<PushTarget> => reference === 'cold-a'
+      ? new Promise<PushTarget>(settle => { releaseCold = settle })
+      : Promise.resolve({ sessionId: 's1', interaction: 'resolved' }))
+    test.api.resolve = resolve as never
+    const provisions = trackNavigationProvisions(test)
+    const notices: string[] = []
+    const dispose = installMobilePushBrowserClient(test.context as never, { view: test.view, page: test.page, api: test.api as never, environment: test.environment, notify: key => notices.push(key) })
+    // Injection 0 tracks the navigation services for the App call; injection 1 consumes the reference in the address.
+    expect(test.navigationInjections).toHaveLength(2)
+    const resolved = (): unknown[] => resolve.mock.calls.map(call => call[0])
+    expect(resolved()).toEqual(['cold-a'])
+    const open = (reference: unknown): boolean => (test.view as unknown as { __dshMobileOpenNotification: (reference: unknown) => boolean }).__dshMobileOpenNotification(reference)
+    const loadTimeLifecycle = test.navigationInjections[1]?.dispose
+    // A malformed value still changes nothing.
+    expect(open('has space')).toBe(false)
+    expect(loadTimeLifecycle).not.toHaveBeenCalled()
+    expect(test.history.replaceState).not.toHaveBeenCalled()
+    // The declined tap supersedes the load-time reference exactly as an acceptance does: that
+    // attempt is cancelled, its lifecycle disposed and its reference removed from the address.
+    expect(open('warm-b')).toBe(false)
+    expect(loadTimeLifecycle).toHaveBeenCalledOnce()
+    expect(test.history.replaceState).toHaveBeenCalledExactlyOnceWith(null, '', '/?keep=1#frag')
+    // A's late answer opens nothing and names nothing.
+    releaseCold({ sessionId: 'session-a', interaction: 'resolved' })
+    await Promise.resolve(); await Promise.resolve()
+    expect(test.context.uiWorkspace.openSession).not.toHaveBeenCalled()
+    expect(notices).toEqual([])
+    expect(resolved()).toEqual(['cold-a'])
+    // A re-provision of the load-time lifecycle cannot re-arm the superseded reference.
+    provisions.provide(1)
+    await new Promise(done => setTimeout(done, 0))
+    expect(resolved()).toEqual(['cold-a'])
+    expect(test.context.uiWorkspace.openSession).not.toHaveBeenCalled()
+    dispose()
+  })
+
+  it("lets a null App call supersede the page's load-time reference", async () => {
+    const test = fixture('?mobile-push=cold-a&keep=1')
+    test.view.location.hash = '#frag'
+    const get = test.context.get.bind(test.context)
+    // An explicit cancel supersedes whatever the connection says: the shell makes it before its own fallback load.
+    test.context.get = (name: string) => name === 'connection' ? { state: { getSnapshot: () => 'connected', subscribe: () => () => undefined } } : get(name)
+    test.context.sessions.list.getSnapshot = (() => ({ phase: 'ready', byId: { s1: {}, 'session-a': {} }, ids: ['s1', 'session-a'] })) as typeof test.context.sessions.list.getSnapshot
+    let releaseCold!: (target: PushTarget) => void
+    const resolve = vi.fn((_reference: string) => new Promise<PushTarget>(settle => { releaseCold = settle }))
+    test.api.resolve = resolve as never
+    const provisions = trackNavigationProvisions(test)
+    const notices: string[] = []
+    const dispose = installMobilePushBrowserClient(test.context as never, { view: test.view, page: test.page, api: test.api as never, environment: test.environment, notify: key => notices.push(key) })
+    expect(test.navigationInjections).toHaveLength(2)
+    const resolved = (): unknown[] => resolve.mock.calls.map(call => call[0])
+    expect(resolved()).toEqual(['cold-a'])
+    const open = (reference: unknown): boolean => (test.view as unknown as { __dshMobileOpenNotification: (reference: unknown) => boolean }).__dshMobileOpenNotification(reference)
+    expect(open(null)).toBe(false)
+    expect(test.navigationInjections[1]?.dispose).toHaveBeenCalledOnce()
+    expect(test.history.replaceState).toHaveBeenCalledExactlyOnceWith(null, '', '/?keep=1#frag')
+    // A's late answer opens nothing and names nothing.
+    releaseCold({ sessionId: 'session-a', interaction: 'resolved' })
+    await Promise.resolve(); await Promise.resolve()
+    expect(test.context.uiWorkspace.openSession).not.toHaveBeenCalled()
+    expect(notices).toEqual([])
+    // Neither lifecycle re-arms: the load-time one is closed, and the App call retained no reference.
+    provisions.provide(1)
+    provisions.lose(0)
+    provisions.provide(0)
+    await new Promise(done => setTimeout(done, 0))
+    expect(resolved()).toEqual(['cold-a'])
+    expect(test.context.uiWorkspace.openSession).not.toHaveBeenCalled()
+    expect(notices).toEqual([])
+    dispose()
+  })
 })
 
 describe('cold push tap navigation across real scoped public providers', () => {
