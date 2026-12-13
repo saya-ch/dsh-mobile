@@ -173,7 +173,7 @@ dsh plugin --profile web add dshmarket
 
 Android 用户可参考 [Android Chrome 网页推送候选功能设置](docs/WEB_PUSH.md#明确启用)，在已配对的 Chrome 普通标签页使用，无需安装主屏幕 App。Android 真机送达和点击仍待验证。
 
-**可选：自行构建的 iPhone 外壳（源码预览）。** 仓库还包含 `DSH Mobile Preview`：一个可选的 iPhone 应用，用原生网页视图包裹同一个网关页面。它只有源码：没有下载、TestFlight 或 App Store 上架，也没有人替你签名，你需要自己在 Xcode 中构建，并用自己的 Apple 团队进行开发签名。它只打开一个网关 Origin，从不绕过证书信任，也不替代上面的主屏幕 Web App。它目前只在 iOS 模拟器中运行过；签名、物理 iPhone 和真实路由均未验证。见 [iOS 外壳指南](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md)（源码仓库文档，不随 npm 包发布）。
+**可选：自行构建的 iPhone 外壳（源码预览）。** 仓库还包含 `DSH Mobile Preview`：一个可选的 iPhone 应用，用原生网页视图包裹同一个网关页面。它只有源码：没有下载、TestFlight 或 App Store 上架，也没有人替你签名，你需要自己在 Xcode 中构建，并用自己的 Apple 团队进行开发签名。它只打开一个网关 Origin，从不绕过证书信任，也不替代上面的主屏幕 Web App。它已在 iOS 模拟器中验证；一个更早的构建也曾完成开发签名，并通过私有 Tailscale Serve 路由在物理 iPhone 上使用。更新后的图标、设置和配对界面尚未在设备上验证。见 [iOS 外壳指南](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md)（源码仓库文档，不随 npm 包发布）。
 
 ### 其他平台：Windows 客户端（alpha 预览）
 
@@ -444,7 +444,7 @@ excludedClientModules:
 | --- | --- | --- |
 | Android App | 日常使用 | 首次配对时分别提供局域网与远程入口；局域网自动发现，公开远程证书由系统验证，自签 FRP 入口由 App 固定 CA |
 | iPhone/iPad Safari 或主屏幕 Web App（PWA） | iOS 日常访问与可选推送 | [用 Safari 配对并添加主屏幕图标](<#iphone-与-ipad主屏幕-web-apppwa>)，无需下载或安装原生 iOS App；具备能力的主屏幕 App 可开启[网页推送](docs/WEB_PUSH.md) |
-| 可选的 iPhone 外壳（源码预览） | 实验性；适合愿意自己在 Xcode 中构建的用户 | 从仓库源码自行构建，并用自己的 Apple 团队进行开发签名；没有下载、TestFlight 或 App Store。只打开一个受信任的网关 Origin，不增加证书绕过。签名、物理 iPhone 与真实路由均未验证。[指南](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md)（源码仓库文档，不随 npm 包发布） |
+| 可选的 iPhone 外壳（源码预览） | 实验性；适合愿意自己在 Xcode 中构建的用户 | 从仓库源码自行构建，并用自己的 Apple 团队进行开发签名；没有下载、TestFlight 或 App Store。只打开一个受信任的网关 Origin，不增加证书绕过。已在 iOS 模拟器中验证；一个更早的构建也曾完成开发签名，并通过私有 Tailscale Serve 路由在物理 iPhone 上使用；更新后的图标、设置和配对界面未在设备上验证。[指南](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md)（源码仓库文档，不随 npm 包发布） |
 | 手机浏览器 | 日常或跨平台访问 | 打开“移动访问”卡片显示的 HTTPS 地址；局域网私有证书可能需要手动确认，公开远程证书不应出现警告。绕过证书警告不等于满足网页推送条件 |
 | [Windows 客户端（alpha 预览）](apps/windows/README.md) | 在 Windows 电脑上访问 | [下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.5-alpha/dsh-mobile-windows-v0.1.5-alpha-win-x64-setup.exe)；WebView2 外壳，配对时固定电脑证书。支持局域网、远程与 iroh 三种入口，与手机使用同一套配对链接。仍是预览版 |
 
