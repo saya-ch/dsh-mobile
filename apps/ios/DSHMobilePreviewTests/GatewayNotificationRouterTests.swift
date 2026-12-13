@@ -524,7 +524,10 @@ final class GatewayNotificationRouterTests: XCTestCase {
         let baseline = try await fixture.requests(.enrolled, "/").count
         let router = GatewayNotificationRouter()
         let (store, grantID) = try grantedEnrolledStore(fixture)
-        let controller = GatewayViewController(store: store, notificationRouter: router)
+        var fallbackLoads: [URL] = []
+        var repliesHandled = 0
+        let controller = GatewayViewController(store: store, notificationRouter: router,
+            onFallbackLoad: { fallbackLoads.append($0) }, onReplyHandled: { repliesHandled += 1 })
         let mounted = try mountPreview(controller)
         defer { mounted.restore() }
         controller.uncoverAfterActivation()
@@ -544,9 +547,11 @@ final class GatewayNotificationRouterTests: XCTestCase {
         router.receive(requestIdentifier: "warm", userInfo: ["navigate": "/?mobile-push=late", "recipient": grantID.uuidString.lowercased()])
         controller.coverForInactivity()
         controller.uncoverAfterActivation()
-        try await Task.sleep(for: .milliseconds(200))
+        // No clock: the first tap's reply has been handled, and it loaded nothing.
+        try await waitForPreview { repliesHandled == 1 }
         let afterDuplicate = try await web.evaluateJavaScript("window.opened") as? String
         XCTAssertEqual(afterDuplicate, "late,", "A duplicate tap is not forwarded")
+        XCTAssertEqual(fallbackLoads, [], "An accepted reply loads nothing")
         try await assertGETs(fixture, since: baseline, count: 1)
     }
 
@@ -577,7 +582,9 @@ final class GatewayNotificationRouterTests: XCTestCase {
         let baseline = try await fixture.requests(.enrolled, "/").count
         let router = GatewayNotificationRouter()
         let (store, grantID) = try grantedEnrolledStore(fixture)
-        let controller = GatewayViewController(store: store, notificationRouter: router)
+        var fallbackLoads: [URL] = []
+        let controller = GatewayViewController(store: store, notificationRouter: router,
+                                               onFallbackLoad: { fallbackLoads.append($0) })
         let mounted = try mountPreview(controller)
         defer { mounted.restore() }
         controller.uncoverAfterActivation()
@@ -586,9 +593,14 @@ final class GatewayNotificationRouterTests: XCTestCase {
         try await installOpenStub(web)
 
         router.receive(requestIdentifier: "test", userInfo: ["navigate": "/", "recipient": grantID.uuidString.lowercased()])
-        try await awaitLoad(web, fixture.url(.enrolled, "/"))
-        XCTAssertEqual(controller.notificationFallbackLoads, [fixture.url(.enrolled, "/")],
+        XCTAssertEqual(fallbackLoads, [fixture.url(.enrolled, "/")],
                        "The root is loaded again although the page is already at that address")
+        // The page is already at this address, so a URL-and-idle wait can return on the old load.
+        let deadline = ContinuousClock.now + .seconds(5)
+        while (try await fixture.requests(.enrolled, "/").count) <= baseline, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try await awaitLoad(web, fixture.url(.enrolled, "/"))
         try await assertGETs(fixture, since: baseline, count: 2)
     }
 
@@ -667,7 +679,10 @@ final class GatewayNotificationRouterTests: XCTestCase {
         let baseline = try await fixture.requests(.enrolled, "/").count
         let router = GatewayNotificationRouter()
         let (store, grantID) = try grantedEnrolledStore(fixture)
-        let controller = GatewayViewController(store: store, notificationRouter: router)
+        var fallbackLoads: [URL] = []
+        var repliesHandled = 0
+        let controller = GatewayViewController(store: store, notificationRouter: router,
+            onFallbackLoad: { fallbackLoads.append($0) }, onReplyHandled: { repliesHandled += 1 })
         let mounted = try mountPreview(controller)
         defer { mounted.restore() }
         controller.uncoverAfterActivation()
@@ -681,9 +696,92 @@ final class GatewayNotificationRouterTests: XCTestCase {
         controller.retireOwner()
         // The reply still arrives. What must not follow it is a load attempt: the retired view's
         // deny-all guard would cancel the request before any count could show it.
-        try await waitForPreview { controller.warmTapRepliesHandled == 1 }
+        try await waitForPreview { repliesHandled == 1 }
         XCTAssertNil(controller.webView)
-        XCTAssertEqual(controller.notificationFallbackLoads, [], "A retired owner never loads from a reply")
+        XCTAssertEqual(fallbackLoads, [], "A retired owner never loads from a reply")
+        try await assertGETs(fixture, since: baseline, count: 1)
+    }
+
+    @MainActor
+    func testDeclinedReplyDuringForgetCleanupNeverLoads() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        let baseline = try await fixture.requests(.enrolled, "/").count
+        let router = GatewayNotificationRouter()
+        let state = try PreviewStateFixture(self)
+        let cleanup = RetirementGate()
+        let store = GatewayEnrollmentStore(fileURL: state.file, removeStore: { _ in await cleanup.hold() })
+        let enrollment = try store.enroll(try fixtureOrigin(fixture))
+        let grantID = try XCTUnwrap(try store.grantPush(for: enrollment).pushGrantID)
+        state.cleanUp(enrollment.storeID, in: self)
+        var held: [((Any?, (any Error)?) -> Void)] = []
+        var fallbackLoads: [URL] = []
+        var repliesHandled = 0
+        let controller = GatewayViewController(store: store, notificationRouter: router,
+            askPage: { _, _, completion in held.append(completion) },
+            onFallbackLoad: { fallbackLoads.append($0) }, onReplyHandled: { repliesHandled += 1 })
+        let mounted = try mountPreview(controller)
+        defer { cleanup.release(); mounted.restore() }
+        controller.uncoverAfterActivation()
+        try await waitForPreview { controller.webView?.title == "Enrolled" && controller.webView?.isLoading == false }
+
+        router.receive(requestIdentifier: "cleaning", userInfo: [
+            "navigate": "/?mobile-push=cleaning", "recipient": grantID.uuidString.lowercased(),
+        ])
+        try await waitForPreview { held.count == 1 }
+        // Forget is confirmed while the reply is held. The held completion retains the retired view,
+        // so the cleanup first waits for that view; releasing the reply lets it go, and the cleanup
+        // is then held in the remover for the rest of the test.
+        let confirmation = try await controller.forgetConfirmationButton()
+        confirmation.sendActions(for: .touchUpInside)
+        XCTAssertEqual(try store.state(), .retiring(enrollment.storeID))
+        XCTAssertNil(controller.webView)
+        held.removeFirst()(false, nil)
+        try await waitForPreview { cleanup.isHolding }
+        try await waitForPreview { repliesHandled == 1 }
+        XCTAssertEqual(controller.notice, "Removing this gateway’s website data…", "The cleanup is still in progress")
+        XCTAssertEqual(fallbackLoads, [], "A reply released during forget cleanup never loads")
+        XCTAssertNil(controller.webView)
+        try await assertGETs(fixture, since: baseline, count: 1)
+    }
+
+    @MainActor
+    func testDeclinedReplyForAReplacedEnrollmentNeverLoads() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        let baseline = try await fixture.requests(.enrolled, "/").count
+        let router = GatewayNotificationRouter()
+        let state = try PreviewStateFixture(self)
+        // The live view keeps using its store, so the replacement forgets through an injected remover.
+        let store = GatewayEnrollmentStore(fileURL: state.file, removeStore: { _ in })
+        let origin = try fixtureOrigin(fixture)
+        let enrollment = try store.enroll(origin)
+        let grantID = try XCTUnwrap(try store.grantPush(for: enrollment).pushGrantID)
+        state.cleanUp(enrollment.storeID, in: self)
+        var held: [((Any?, (any Error)?) -> Void)] = []
+        var fallbackLoads: [URL] = []
+        var repliesHandled = 0
+        let controller = GatewayViewController(store: store, notificationRouter: router,
+            askPage: { _, _, completion in held.append(completion) },
+            onFallbackLoad: { fallbackLoads.append($0) }, onReplyHandled: { repliesHandled += 1 })
+        let mounted = try mountPreview(controller)
+        defer { mounted.restore() }
+        controller.uncoverAfterActivation()
+        let web = try XCTUnwrap(controller.webView)
+        try await waitForPreview { web.title == "Enrolled" && !web.isLoading }
+
+        router.receive(requestIdentifier: "replaced", userInfo: [
+            "navigate": "/?mobile-push=replaced", "recipient": grantID.uuidString.lowercased(),
+        ])
+        try await waitForPreview { held.count == 1 }
+        // The durable record now names a different store for the same origin.
+        try store.beginForget()
+        try await store.finishForget()
+        let replacement = try store.enroll(origin)
+        XCTAssertFalse(replacement.matchesIdentity(enrollment))
+        XCTAssertNil(store.pushGrantID(for: enrollment), "The asked enrollment no longer has a grant")
+        held.removeFirst()(false, nil)
+        try await waitForPreview { repliesHandled == 1 }
+        XCTAssertEqual(fallbackLoads, [], "A reply for an enrollment that was replaced never loads")
+        XCTAssertEqual(web.url, fixture.url(.enrolled))
         try await assertGETs(fixture, since: baseline, count: 1)
     }
 
@@ -693,7 +791,10 @@ final class GatewayNotificationRouterTests: XCTestCase {
         let baseline = try await fixture.requests(.enrolled, "/").count
         let router = GatewayNotificationRouter()
         let (store, grantID) = try grantedEnrolledStore(fixture)
-        let controller = GatewayViewController(store: store, notificationRouter: router)
+        var fallbackLoads: [URL] = []
+        var repliesHandled = 0
+        let controller = GatewayViewController(store: store, notificationRouter: router,
+            onFallbackLoad: { fallbackLoads.append($0) }, onReplyHandled: { repliesHandled += 1 })
         let mounted = try mountPreview(controller)
         defer { mounted.restore() }
         controller.uncoverAfterActivation()
@@ -709,15 +810,15 @@ final class GatewayNotificationRouterTests: XCTestCase {
             router.receive(requestIdentifier: "truthy-\(reference)", userInfo: [
                 "navigate": "/?mobile-push=\(reference)", "recipient": grantID.uuidString.lowercased(),
             ])
-            try await waitForPreview { controller.warmTapRepliesHandled == loads.count + 1 }
+            try await waitForPreview { repliesHandled == loads.count + 1 }
             let expected = fixture.url(.enrolled, "/?mobile-push=\(reference)")
             loads.append(expected)
-            XCTAssertEqual(controller.notificationFallbackLoads, loads, "\(reply) is a decline, not an acceptance")
+            XCTAssertEqual(fallbackLoads, loads, "\(reply) is a decline, not an acceptance")
             try await awaitLoad(web, expected)
         }
         let log = try await web.evaluateJavaScript("window.name") as? String
         XCTAssertEqual(log, "ask:string;ask:number;ask:object;", "The page was asked each time and opened nothing")
-        XCTAssertEqual(controller.warmTapRepliesHandled, 3)
+        XCTAssertEqual(repliesHandled, 3)
         try await assertGETs(fixture, since: baseline, count: 4)
     }
 
@@ -727,9 +828,13 @@ final class GatewayNotificationRouterTests: XCTestCase {
         let baseline = try await fixture.requests(.enrolled, "/").count
         let router = GatewayNotificationRouter()
         let (store, grantID) = try grantedEnrolledStore(fixture)
-        let controller = GatewayViewController(store: store, notificationRouter: router, askPage: { _, _, completion in
-            completion(nil, NSError(domain: "GatewayNotificationRouterTests.pageCall", code: 1))
-        })
+        var fallbackLoads: [URL] = []
+        var repliesHandled = 0
+        let controller = GatewayViewController(store: store, notificationRouter: router,
+            askPage: { _, _, completion in
+                completion(nil, NSError(domain: "GatewayNotificationRouterTests.pageCall", code: 1))
+            },
+            onFallbackLoad: { fallbackLoads.append($0) }, onReplyHandled: { repliesHandled += 1 })
         let mounted = try mountPreview(controller)
         defer { mounted.restore() }
         controller.uncoverAfterActivation()
@@ -739,8 +844,8 @@ final class GatewayNotificationRouterTests: XCTestCase {
         router.receive(requestIdentifier: "throws", userInfo: [
             "navigate": "/?mobile-push=throws", "recipient": grantID.uuidString.lowercased(),
         ])
-        try await waitForPreview { controller.warmTapRepliesHandled == 1 }
-        XCTAssertEqual(controller.notificationFallbackLoads, [fixture.url(.enrolled, "/?mobile-push=throws")])
+        try await waitForPreview { repliesHandled == 1 }
+        XCTAssertEqual(fallbackLoads, [fixture.url(.enrolled, "/?mobile-push=throws")])
         try await awaitLoad(web, fixture.url(.enrolled, "/?mobile-push=throws"))
         try await assertGETs(fixture, since: baseline, count: 2)
     }
@@ -753,10 +858,14 @@ final class GatewayNotificationRouterTests: XCTestCase {
         let (store, grantID) = try grantedEnrolledStore(fixture)
         var held: [((Any?, (any Error)?) -> Void)] = []
         var asked: [String] = []
-        let controller = GatewayViewController(store: store, notificationRouter: router, askPage: { _, script, completion in
-            asked.append(script)
-            held.append(completion)
-        })
+        var fallbackLoads: [URL] = []
+        var repliesHandled = 0
+        let controller = GatewayViewController(store: store, notificationRouter: router,
+            askPage: { _, script, completion in
+                asked.append(script)
+                held.append(completion)
+            },
+            onFallbackLoad: { fallbackLoads.append($0) }, onReplyHandled: { repliesHandled += 1 })
         let mounted = try mountPreview(controller)
         defer { mounted.restore() }
         controller.uncoverAfterActivation()
@@ -771,15 +880,15 @@ final class GatewayNotificationRouterTests: XCTestCase {
         router.receive(requestIdentifier: "newer", userInfo: ["navigate": "/?mobile-push=newer", "recipient": recipient])
         XCTAssertTrue(router.hasPendingNavigate(matching: grantID))
         held.removeFirst()(false, nil)
-        try await waitForPreview { controller.warmTapRepliesHandled == 1 }
-        XCTAssertEqual(controller.notificationFallbackLoads, [], "A newer validated tap for the same grant is waiting")
+        try await waitForPreview { repliesHandled == 1 }
+        XCTAssertEqual(fallbackLoads, [], "A newer validated tap for the same grant is waiting")
         try await assertGETs(fixture, since: baseline, count: 1)
 
         controller.uncoverAfterActivation()
         try await waitForPreview { held.count == 1 }
         held.removeFirst()(true, nil)
-        try await waitForPreview { controller.warmTapRepliesHandled == 2 }
-        XCTAssertEqual(controller.notificationFallbackLoads, [])
+        try await waitForPreview { repliesHandled == 2 }
+        XCTAssertEqual(fallbackLoads, [])
         XCTAssertEqual(asked.count, 2, "The page was asked exactly twice")
         XCTAssertTrue(asked[0].contains(GatewayPushReference.jsonLiteral("older")), "The older reference was asked first")
         XCTAssertTrue(asked[1].contains(GatewayPushReference.jsonLiteral("newer")), "The newer reference was asked second")
@@ -794,9 +903,11 @@ final class GatewayNotificationRouterTests: XCTestCase {
         let router = GatewayNotificationRouter()
         let (store, grantID) = try grantedEnrolledStore(fixture)
         var held: [((Any?, (any Error)?) -> Void)] = []
-        let controller = GatewayViewController(store: store, notificationRouter: router, askPage: { _, _, completion in
-            held.append(completion)
-        })
+        var fallbackLoads: [URL] = []
+        var repliesHandled = 0
+        let controller = GatewayViewController(store: store, notificationRouter: router,
+            askPage: { _, _, completion in held.append(completion) },
+            onFallbackLoad: { fallbackLoads.append($0) }, onReplyHandled: { repliesHandled += 1 })
         let mounted = try mountPreview(controller)
         defer { mounted.restore() }
         controller.uncoverAfterActivation()
@@ -815,8 +926,8 @@ final class GatewayNotificationRouterTests: XCTestCase {
         XCTAssertTrue(router.hasPendingNavigate(matching: grantB))
         XCTAssertFalse(router.hasPendingNavigate(matching: grantID))
         held.removeFirst()(false, nil)
-        try await waitForPreview { controller.warmTapRepliesHandled == 1 }
-        XCTAssertEqual(controller.notificationFallbackLoads, [fixture.url(.enrolled, "/?mobile-push=older")])
+        try await waitForPreview { repliesHandled == 1 }
+        XCTAssertEqual(fallbackLoads, [fixture.url(.enrolled, "/?mobile-push=older")])
         try await awaitLoad(web, fixture.url(.enrolled, "/?mobile-push=older"))
         try await assertGETs(fixture, since: baseline, count: 2)
 
@@ -824,7 +935,7 @@ final class GatewayNotificationRouterTests: XCTestCase {
         controller.uncoverAfterActivation()
         XCTAssertFalse(router.hasPendingNavigate)
         XCTAssertTrue(held.isEmpty)
-        XCTAssertEqual(controller.warmTapRepliesHandled, 1)
+        XCTAssertEqual(repliesHandled, 1)
     }
 
     @MainActor
@@ -834,9 +945,11 @@ final class GatewayNotificationRouterTests: XCTestCase {
         let router = GatewayNotificationRouter()
         let (store, grantID) = try grantedEnrolledStore(fixture)
         var held: [((Any?, (any Error)?) -> Void)] = []
-        let controller = GatewayViewController(store: store, notificationRouter: router, askPage: { _, _, completion in
-            held.append(completion)
-        })
+        var fallbackLoads: [URL] = []
+        var repliesHandled = 0
+        let controller = GatewayViewController(store: store, notificationRouter: router,
+            askPage: { _, _, completion in held.append(completion) },
+            onFallbackLoad: { fallbackLoads.append($0) }, onReplyHandled: { repliesHandled += 1 })
         let mounted = try mountPreview(controller)
         defer { mounted.restore() }
         controller.uncoverAfterActivation()
@@ -852,9 +965,9 @@ final class GatewayNotificationRouterTests: XCTestCase {
         defer { replacement.retireOwner() }
         XCTAssertTrue(router.observesPendingNavigate(for: replacement))
         held.removeFirst()(false, nil)
-        try await waitForPreview { controller.warmTapRepliesHandled == 1 }
-        XCTAssertEqual(controller.notificationFallbackLoads, [],
-                       "An owner that no longer observes the router never loads from a reply")
+        try await waitForPreview { repliesHandled == 1 }
+        XCTAssertEqual(fallbackLoads, [],
+                        "An owner that no longer observes the router never loads from a reply")
         XCTAssertEqual(web.url, fixture.url(.enrolled))
         try await assertGETs(fixture, since: baseline, count: 1)
     }
@@ -866,10 +979,14 @@ final class GatewayNotificationRouterTests: XCTestCase {
         let router = GatewayNotificationRouter()
         let (store, grantID) = try grantedEnrolledStore(fixture)
         var asked = 0
-        let controller = GatewayViewController(store: store, notificationRouter: router, askPage: { _, _, completion in
-            asked += 1
-            completion(false, nil)
-        })
+        var fallbackLoads: [URL] = []
+        var repliesHandled = 0
+        let controller = GatewayViewController(store: store, notificationRouter: router,
+            askPage: { _, _, completion in
+                asked += 1
+                completion(false, nil)
+            },
+            onFallbackLoad: { fallbackLoads.append($0) }, onReplyHandled: { repliesHandled += 1 })
         // Queued before the root view exists: the first document takes it, as today.
         router.receive(requestIdentifier: "cold", userInfo: [
             "navigate": "/?mobile-push=cold", "recipient": grantID.uuidString.lowercased(),
@@ -882,8 +999,8 @@ final class GatewayNotificationRouterTests: XCTestCase {
         try await waitForPreview { web.title == "Enrolled" && !web.isLoading }
         XCTAssertEqual(web.url, fixture.url(.enrolled, "/?mobile-push=cold"), "The first document is the exact notification URL")
         XCTAssertEqual(asked, 0, "A cold tap is the first document; the page is never asked")
-        XCTAssertEqual(controller.warmTapRepliesHandled, 0)
-        XCTAssertEqual(controller.notificationFallbackLoads, [])
+        XCTAssertEqual(repliesHandled, 0)
+        XCTAssertEqual(fallbackLoads, [])
         try await assertGETs(fixture, since: baseline, count: 1)
     }
 
@@ -952,6 +1069,9 @@ final class GatewayNotificationRouterTests: XCTestCase {
         // A cold launch receives one response twice: through the scene connection and through the
         // notification delegate. UserNotifications owns UNNotificationResponse, so each ingress is
         // the projection of the same real request, in either order.
+        // The deduplication negative control exists for the scene-first order only: there the cold
+        // load has already taken the tap, so a duplicate that queued would show as a second navigation.
+        // Delegate-first order replaces the same recipient slot, so it cannot distinguish.
         for (order, sceneFirst) in [true, false].enumerated() {
             let content = UNMutableNotificationContent()
             content.userInfo = ["navigate": "/?mobile-push=both\(order)", "recipient": grantID.uuidString.lowercased()]
@@ -967,8 +1087,6 @@ final class GatewayNotificationRouterTests: XCTestCase {
             XCTAssertFalse(GatewayNotificationRouter.shared.hasPendingNavigate, "The second ingress of one response is not a second tap")
             try await waitForPreview { web.title == "Enrolled" && !web.isLoading }
             XCTAssertEqual(web.url, fixture.url(.enrolled, "/?mobile-push=both\(order)"), "The first document is the exact notification URL")
-            XCTAssertEqual(root.warmTapRepliesHandled, 0)
-            XCTAssertEqual(root.notificationFallbackLoads, [])
             try await assertGETs(fixture, since: baseline, count: 1)
             connecting.window?.isHidden = true
             connecting.sceneDidDisconnect(scene)

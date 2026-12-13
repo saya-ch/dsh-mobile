@@ -819,7 +819,7 @@ async function main(argv = process.argv.slice(2), env = process.env) {
     const visit = nodes => (nodes ?? []).flatMap(node => [node, ...visit(node.children)]);
     const results = visit(json.testNodes).filter(node => node.nodeType === 'Test Case');
     // Keep the full count in step with the pure-lane exclusions.
-  const EXPECTED_TOTAL = 143;
+  const EXPECTED_TOTAL = 145;
     const requiredCases = [
       'testOnlyEnrolledMainNavigationDispatches', 'testTLSUsesPlatformTrust', 'testForeignRedirectResponseOnlyNegativeControl',
       // Later regressions named by the wave: History API, file panel, retirement.
@@ -877,6 +877,8 @@ async function main(argv = process.argv.slice(2), env = process.env) {
       'testReplacedOwnerNeverLoadsFromAStaleReply', 'testColdTapQueuedBeforeTheFirstLoadNeverAsksThePage',
       'testNotificationTapProjectionReadsARealRequest', 'testNotificationDelegateSelectorsAreImplemented',
       'testBothIngressOrdersProduceOneNavigation',
+      // A declined reply loads nothing while a forget cleanup runs or after the enrollment was replaced.
+      'testDeclinedReplyDuringForgetCleanupNeverLoads', 'testDeclinedReplyForAReplacedEnrollmentNeverLoads',
       // A cold launch from a tap leaves a redacted phase trace in the unified log.
       'testEveryPhaseAndRestoreRawValueIsALowercaseReasonCode', 'testRestoreLineIsThePhaseAndOneReasonCode',
       'testLoggerUsesTheBundleIdentifierAndNotificationLaunchCategory',

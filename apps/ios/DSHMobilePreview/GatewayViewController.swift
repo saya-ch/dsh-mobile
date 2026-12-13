@@ -87,14 +87,15 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     private let confirmExternalOpen: ((URL) async -> Bool)?
     private let openExternalURL: (URL) -> Void
     private let askPage: (WKWebView, String, @escaping (Any?, (any Error)?) -> Void) -> Void
+    /// Observers a hosted test injects; production passes neither and retains neither. The first sees
+    /// every fallback load of a validated path that `routePendingNotification` starts, the second every
+    /// page reply its completion handler handles on the main actor, superseded ones included.
+    private let onFallbackLoad: ((URL) -> Void)?
+    private let onReplyHandled: (() -> Void)?
     private var recovery: GatewayRecovery?
     private var loadedEnrollment: GatewayEnrollment?
     private var hasCommittedDocument = false
     private var warmTapSequence: UInt = 0
-    /// Every fallback load of a validated path that `routePendingNotification` started, and every
-    /// page reply its completion handler processed on the main actor, superseded ones included.
-    private(set) var notificationFallbackLoads: [URL] = []
-    private(set) var warmTapRepliesHandled = 0
 
     /// Synchronous retirement of document-scoped native work. Use a weak owner capture.
     /// A scene cover/uncover does not change the document or retire its work.
@@ -127,7 +128,9 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
          confirmPushGrant: ((GatewayOrigin) async -> Bool)? = nil,
          confirmExternalOpen: ((URL) async -> Bool)? = nil,
          openExternalURL: ((URL) -> Void)? = nil,
-         askPage: ((WKWebView, String, @escaping (Any?, (any Error)?) -> Void) -> Void)? = nil) {
+         askPage: ((WKWebView, String, @escaping (Any?, (any Error)?) -> Void) -> Void)? = nil,
+         onFallbackLoad: ((URL) -> Void)? = nil,
+         onReplyHandled: (() -> Void)? = nil) {
         let notificationRouter = notificationRouter ?? .shared
         self.store = store
         self.notificationRouter = notificationRouter
@@ -135,6 +138,8 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         self.makeFilePanel = makeFilePanel
         self.confirmPushGrant = confirmPushGrant
         self.confirmExternalOpen = confirmExternalOpen
+        self.onFallbackLoad = onFallbackLoad
+        self.onReplyHandled = onReplyHandled
         self.openExternalURL = openExternalURL ?? { url in
             UIApplication.shared.open(url, options: [:]) { success in
                 if !success { Logger().warning("The system declined to open an external link.") }
@@ -396,7 +401,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         warmTapSequence &+= 1
         guard let reference = GatewayPushReference.reference(in: url),
               canOpenNotificationInPlace(webView, enrollment: enrollment) else {
-            notificationFallbackLoads.append(url)
+            onFallbackLoad?(url)
             webView.load(URLRequest(url: url))
             return
         }
@@ -407,15 +412,18 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
             let accepted = error == nil && (result as? Bool) == true
             Task { @MainActor [weak self, weak webView] in
                 guard let self else { return }
-                self.warmTapRepliesHandled += 1
+                self.onReplyHandled?()
                 guard sequence == self.warmTapSequence else { return }
                 if accepted { return }
                 // The fallback needs a live enrolled view of the owner that still observes the
                 // router, and never runs over a newer validated tap waiting for the same grant.
-                guard self.notificationRouter.observesPendingNavigate(for: self), !self.retired, !self.cleaning,
-                      let webView, self.webView === webView, self.hasCurrentEnrollment(enrollment),
+                // `webView` is the view that was asked, so while it is still this owner's view the
+                // retirement, cleaning and identity requirements of `hasCurrentEnrollment` hold as
+                // well; the durable record is the one that can change while that view lives.
+                guard self.notificationRouter.observesPendingNavigate(for: self), let webView, self.webView === webView,
+                      self.hasCurrentEnrollment(enrollment),
                       !self.notificationRouter.hasPendingNavigate(matching: grantID) else { return }
-                self.notificationFallbackLoads.append(url)
+                self.onFallbackLoad?(url)
                 webView.load(URLRequest(url: url))
             }
         }
