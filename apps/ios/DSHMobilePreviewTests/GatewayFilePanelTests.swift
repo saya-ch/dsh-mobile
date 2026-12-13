@@ -2330,16 +2330,17 @@ final class GatewayFilePanelTests: XCTestCase {
         return alert
     }
 
-    /// Run the real UIKit action. On iOS 27+ the outermost accessible button
-    /// above the label accepts AT activation; on 26.5 both returned false.
+    /// Run the real UIKit action. On iOS 27.2 the action's wrapper accepts AT
+    /// activation even when it is not an accessibility element and has no button trait.
     /// On legacy the strict runner synthesizes a tap at the observed label center.
     private func activate(_ title: String, in alert: UIAlertController) async throws {
-        func findLabel(in view: UIView) -> UILabel? {
-            if let label = view as? UILabel, label.text == title { return label }
-            for subview in view.subviews { if let found = findLabel(in: subview) { return found } }
+        func findLabel(in view: UIView, matching matches: (UILabel) -> Bool) -> UILabel? {
+            if let label = view as? UILabel, matches(label) { return label }
+            for subview in view.subviews { if let found = findLabel(in: subview, matching: matches) { return found } }
             return nil
         }
-        let label = try XCTUnwrap(findLabel(in: alert.view), "Missing alert action label: \(title)")
+        let label = try XCTUnwrap(findLabel(in: alert.view, matching: { $0.text == title }),
+                                  "Missing alert action label: \(title)")
         if #unavailable(iOS 27.0) {
             let token = try XCTUnwrap(ProcessInfo.processInfo.environment["DSH_PREVIEW_LEGACY_TAP_TOKEN"],
                                       "Run the legacy hosted tests through the strict runner with idb")
@@ -2353,16 +2354,17 @@ final class GatewayFilePanelTests: XCTestCase {
             try await waitForPreview { alert.isBeingDismissed || alert.presentingViewController == nil }
             return
         }
+        let actionTitles = Set(alert.actions.compactMap(\.title))
         var candidates: [UIView] = []
         var candidate = label.superview
         while let view = candidate, view !== alert.view {
-            if view.isAccessibilityElement, view.accessibilityTraits.contains(.button),
-               view.accessibilityLabel == title || view.accessibilityLabel == nil {
-                candidates.append(view)
-            }
+            // Stop before an ancestor containing a second action-title label.
+            let otherActionLabel = findLabel(in: view) { $0 !== label && $0.text.map(actionTitles.contains) == true }
+            if otherActionLabel != nil { break }
+            candidates.append(view)
             candidate = view.superview
         }
-        _ = try XCTUnwrap(candidates.reversed().first { $0.accessibilityActivate() },
+        _ = try XCTUnwrap(candidates.first { $0.accessibilityActivate() },
                           "The action's own view must accept assistive activation")
     }
 
