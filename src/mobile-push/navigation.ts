@@ -21,6 +21,8 @@ export interface PushNavigationOptions {
   readonly pendingTimeoutMs?: number
   /** Invoked once when the reference is consumed. */
   readonly onConsumed?: () => void
+  /** Invoked once per attempt when it settles; never after a cancel or a disposal without an outcome. */
+  readonly onSettled?: (outcome: 'opened' | 'unavailable') => void
   /** Browser adapters are injectable for tests/embedded hosts; defaults to public Window APIs. */
   readonly browser?: {
     readonly location: Pick<Location, 'search' | 'pathname' | 'hash'>
@@ -42,6 +44,7 @@ export function startPushNavigation(ctx: Context, options: PushNavigationOptions
   let consumed = false
   let resolving = false
   let opened = false
+  let settled = false
   let pendingTimeout: ReturnType<typeof setTimeout> | undefined
 
   const clearPendingTimeout = (): void => {
@@ -56,8 +59,17 @@ export function startPushNavigation(ctx: Context, options: PushNavigationOptions
     options.onConsumed?.()
     return true
   }
+  const settle = (outcome: 'opened' | 'unavailable'): void => {
+    if (settled) return
+    settled = true
+    options.onSettled?.(outcome)
+  }
+  const unavailable = (): void => {
+    options.notify('session-unavailable')
+    settle('unavailable')
+  }
   const neutral = (): void => {
-    if (consume()) options.notify('session-unavailable')
+    if (consume()) unavailable()
   }
 
   const check = (): void => {
@@ -82,17 +94,18 @@ export function startPushNavigation(ctx: Context, options: PushNavigationOptions
       if (!consume()) return
       if (!target || (target.interaction !== 'current' && target.interaction !== 'resolved') ||
           !sessionsAvailable(context, target.sessionId)) {
-        options.notify('session-unavailable')
+        unavailable()
         return
       }
       if (opened) return
       opened = true
       context.uiWorkspace.openSession(target.sessionId)
+      settle('opened')
       if (target.interaction === 'resolved') options.notify('session-resolved')
     }).catch(() => {
       if (disposed) return
       consume()
-      options.notify('session-unavailable')
+      unavailable()
     })
   }
 

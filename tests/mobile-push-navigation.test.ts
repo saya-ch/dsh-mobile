@@ -238,4 +238,63 @@ describe('authenticated mobile push navigation', () => {
     expect(f.opened).toEqual([])
     cancel()
   })
+
+  it('settles opened exactly once when the target opens', async () => {
+    const f = fixture('')
+    f.addSession('session-1'); f.ready()
+    const settled: Array<[string, string[]]> = []
+    const cancel = startPushNavigation(f.ctx as never, {
+      resolve: async () => ({ sessionId: 'session-1', interaction: 'resolved' }),
+      notify: key => f.notices.push(key),
+      onSettled: outcome => { settled.push([outcome, [...f.opened]]) },
+    }, 'opaque-ref')
+    // The signal follows the open: the Session is already open when it arrives.
+    await vi.waitFor(() => expect(settled).toEqual([['opened', ['session-1']]]))
+    expect(f.notices).toEqual(['session-resolved'])
+    f.ready(); await new Promise(done => setTimeout(done, 0))
+    expect(settled).toEqual([['opened', ['session-1']]])
+    expect(f.opened).toEqual(['session-1'])
+    cancel()
+  })
+
+  it.each([
+    ['cannot be resolved', async (): Promise<PushTarget | undefined> => undefined],
+    ['rejects', async (): Promise<PushTarget> => { throw new Error('request failed') }],
+  ])('settles unavailable exactly once when the resolver %s', async (_label, resolve) => {
+    const f = fixture('')
+    f.addSession('session-1'); f.ready()
+    const onSettled = vi.fn()
+    const cancel = startPushNavigation(f.ctx as never, { resolve, notify: key => f.notices.push(key), onSettled }, 'gone-ref')
+    await vi.waitFor(() => expect(onSettled).toHaveBeenCalledExactlyOnceWith('unavailable'))
+    expect(f.notices).toEqual(['session-unavailable'])
+    expect(f.opened).toEqual([])
+    cancel()
+    expect(onSettled).toHaveBeenCalledOnce()
+  })
+
+  it.each(['resolves', 'rejects'] as const)('never settles after the attempt is cancelled, nor after disposal mid-resolution when it later %s', async late => {
+    const f = fixture('')
+    f.addSession('session-1')
+    const onSettled = vi.fn()
+    const notify = (key: string): void => { f.notices.push(key) }
+    // Cancelled before resolution: readiness arrives for an attempt that no longer listens.
+    const pending = startPushNavigation(f.ctx as never, { resolve: vi.fn(async (): Promise<PushTarget | undefined> => ({ sessionId: 'session-1', interaction: 'current' })), notify, onSettled }, 'pending-ref')
+    pending()
+    f.ready()
+    // Cancelled mid-resolution: a late answer, either way, must not settle it.
+    let settle!: () => void
+    const inFlight = new Promise<PushTarget>((resolve, reject) => {
+      settle = () => { if (late === 'resolves') resolve({ sessionId: 'session-1', interaction: 'resolved' }); else reject(new Error('request failed')) }
+    })
+    const resolve = vi.fn(() => inFlight)
+    const held = startPushNavigation(f.ctx as never, { resolve, notify, onSettled }, 'held-ref')
+    expect(resolve).toHaveBeenCalledExactlyOnceWith('held-ref')
+    held()
+    settle()
+    await inFlight.catch(() => undefined)
+    await new Promise(done => setTimeout(done, 0))
+    expect(onSettled).not.toHaveBeenCalled()
+    expect(f.opened).toEqual([])
+    expect(f.notices).toEqual([])
+  })
 })
