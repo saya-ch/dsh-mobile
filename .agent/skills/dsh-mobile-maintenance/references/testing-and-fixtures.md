@@ -59,6 +59,15 @@ Source-text assertions cannot catch this. `expect(styles).toContain('selector')`
 A check result, an integration conflict, a workflow edit and a shortened matrix are read against
 [Continuous integration](continuous-integration.md).
 
+## Keep Objective-C delegate callbacks synchronous
+
+A `nonisolated async` Objective-C delegate method resumed the framework's response completion on a
+background cooperative thread, and the handler aborted in UIKit's main-thread check. Implement such
+delegates synchronously with their completion handler, route the completion through a tested helper
+that runs it on the main thread, and use `MainActor.assumeIsolated` only after checking that the
+thread is the main thread; not every `async` delegate resumes off-main.
+See [the notification router](../../../../apps/ios/DSHMobilePreview/GatewayNotificationRouter.swift) and [the delegate check](../../../../scripts/check-ios-notification-delegate.mjs).
+
 ## Isolate acquired resources
 
 - For ordinary network fixtures, bind loopback with `listen(0)` and read the port after the listening event; do not find a free port and claim it later. When a particular port or binding collision is the test subject, retain that input and explicitly own the competing listeners rather than using a user's running service. Literal addresses used only as parser inputs are not listeners.
