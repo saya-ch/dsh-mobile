@@ -138,6 +138,7 @@ When a page asks for files, the shell shows its own small chooser:
 | **Cancel** | Nothing is attached. |
 
 - A captured photo is attached as a JPEG named `photo-<random>.jpg`, with its orientation normalized and without location metadata.
+- Attachment staging is bounded per gateway view: up to **160 MiB** per picked file (intentionally stricter than gateways raised to a **256 MiB** server ceiling), **32 files** / **200 MiB** per batch, **128 files** / **256 MiB** cumulative across the view's lifetime, and **16,384 px** / **64 MP** / **50 MiB** JPEG for still photos. Out-of-budget or interrupted batches are rejected cleanly with no leftover temp files.
 - There is no photo-library picker, no video and no microphone.
 - A file or photo whose result arrives too late, after the page navigated or the gateway was forgotten, is dropped and never delivered to a new page.
 
@@ -179,8 +180,8 @@ What a page can and cannot get from the shell:
 
 The hosted tests live in `apps/ios/DSHMobilePreviewTests` and run in two lanes.
 
-- **Pure lane** (21 tests, no network): the address rule, navigation policy, project configuration, eight-locale string catalog, enrollment state, recovery state and file-chooser policy with a stand-in presenter. The 51 trust-dependent tests are excluded in [ios-preview.yml](../.github/workflows/ios-preview.yml), and the lane fails if anything is skipped. Running the plain `xcodebuild` test action without the fixture reports those 51 tests as skipped, not passed.
-- **Controlled trust lane** (72 tests): the full suite, including all 51 trust-dependent tests. It needs the loopback HTTPS fixture that [`run-preview-trust-tests.mjs`](../apps/ios/scripts/run-preview-trust-tests.mjs) provides.
+- **Pure lane** (30 tests, no network): the address rule, navigation policy, project configuration, eight-locale string catalog, enrollment state, recovery state and file-chooser policy with a stand-in presenter. The 52 trust-dependent tests are excluded in [ios-preview.yml](../.github/workflows/ios-preview.yml), and the lane fails if anything is skipped. Running the plain `xcodebuild` test action without the fixture reports those 52 tests as skipped, not passed.
+- **Controlled trust lane** (82 tests): the full suite, including all 52 trust-dependent tests. It needs the loopback HTTPS fixture that [`run-preview-trust-tests.mjs`](../apps/ios/scripts/run-preview-trust-tests.mjs) provides.
 
 On a Simulator older than iOS 27, the trust runner also needs `idb` on `PATH` to tap real alert buttons on the owned Simulator. On iOS 27 and later, those tests activate the buttons through UIKit accessibility and do not need `idb`.
 
@@ -190,7 +191,7 @@ DSH_PREVIEW_LOCAL_OWNED_SIMULATOR=<DISPOSABLE-SIMULATOR-UDID> \
   --owned-simulator <DISPOSABLE-SIMULATOR-UDID> --evidence <NEW-directory>
 ```
 
-The trust lane changes the Simulator you name. Use an iPhone Simulator that you created for this purpose and that is already booted, and address it by its exact UDID, never with `booted` or a Simulator you share with other work. The runner generates a throwaway certificate authority, installs it into that Simulator with `xcrun simctl keychain`, and the CA stays there until the Simulator is deleted. It writes logs, build products and the test result bundle into the new directory, which contains local paths and the Simulator's UDID: review it before sharing, and never publish it with a real gateway address, a pairing link or chat content. The unfiltered runner requires exactly 72 tests and all required cases: all passed, none skipped.
+The trust lane changes the Simulator you name. Use an iPhone Simulator that you created for this purpose and that is already booted, and address it by its exact UDID, never with `booted` or a Simulator you share with other work. The runner generates a throwaway certificate authority, installs it into that Simulator with `xcrun simctl keychain`, and the CA stays there until the Simulator is deleted. It writes logs, build products and the test result bundle into the new directory, which contains local paths and the Simulator's UDID: review it before sharing, and never publish it with a real gateway address, a pairing link or chat content. The unfiltered runner requires exactly 82 tests and all required cases: all passed, none skipped.
 
 The workflow runs both lanes on a GitHub-hosted macOS runner, each on a Simulator that the job creates and deletes itself, with Xcode 27.2 selected explicitly. It has not run on GitHub yet.
 
