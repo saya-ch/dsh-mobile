@@ -18,6 +18,8 @@ import { runInNewContext, Script } from 'node:vm'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parseGatewayConfig } from '../src/config.js'
+import { MobileAccessGatewayController } from '../src/control.js'
+import { assertPortReleased } from './helpers/loopback-lifecycle.js'
 import {
   bindFailureHint,
   explainBindFailure,
@@ -761,6 +763,34 @@ async function collectWebSocketStream(socket: Socket, remainder: Buffer): Promis
 }
 
 describe('HTTP gateway', () => {
+  it('rebinds the same loopback LAN port across rapid toggles and controller reload (#493)', async () => {
+    const inner = await upstream()
+    let port = 0
+    let enabled = true
+    const create = () => new MobileAccessGatewayController({
+      load: async () => ({ version: 1, enabled }),
+      save: async state => { enabled = state.enabled },
+    }, async () => {
+      const instance = await gateway(inner.port, { listenPort: port })
+      port = instance.address().port
+      return instance
+    })
+    for (let generation = 0; generation < 2; generation++) {
+      const owner = create()
+      try {
+        await owner.initialize()
+        expect(owner.isRunning()).toBe(true)
+        const assigned = port
+        for (let cycle = 0; cycle < 4; cycle++) {
+          await Promise.all([owner.setRunning(false), owner.setRunning(true)])
+          expect(port).toBe(assigned)
+          expect((await request(port, '/mobile-access/health')).status).toBe(200)
+        }
+      } finally { await owner.close() }
+      await assertPortReleased(port)
+    }
+  })
+
   it('passes through modules with zero-byte size probes instead of collapsing them into one batch', () => {
     const entries = Array.from({ length: 12 }, (_, index) => ({
       id: `module-${String(index)}`,
