@@ -232,12 +232,19 @@ async function profileDependencySpec(profileDirectory: string): Promise<string |
   }
 }
 
+/** Do not leave an unconsumed error page paused on the shared HTTP connection. */
+async function releaseResponseOk(response: Response): Promise<boolean> {
+  if (response.ok) return true
+  try { await response.body?.cancel() } catch { /* preserve the lookup's fallback */ }
+  return false
+}
+
 async function fetchNpmVersion(fetcher: typeof globalThis.fetch): Promise<string | undefined> {
   const response = await fetcher(NPM_LATEST_URL, {
     headers: { accept: 'application/json', 'user-agent': 'dsh-mobile-release-check' },
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   })
-  if (!response.ok) return undefined
+  if (!await releaseResponseOk(response)) return undefined
   const payload = await response.json() as { readonly version?: unknown }
   return typeof payload.version === 'string' && parseSemver(payload.version) !== undefined
     ? payload.version
@@ -272,7 +279,7 @@ async function fetchAndroidAssetSizes(
       headers: { accept: 'application/vnd.github+json', 'user-agent': 'dsh-mobile-release-check' },
       signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
     })
-    if (!response.ok) return {}
+    if (!await releaseResponseOk(response)) return {}
     const payload: unknown = await response.json()
     if (payload === null || typeof payload !== 'object' || !('assets' in payload) || !Array.isArray(payload.assets)) return {}
     const assets: unknown[] = payload.assets
@@ -310,7 +317,7 @@ async function fetchAndroidRelease(fetcher: typeof globalThis.fetch): Promise<An
       headers: { accept: 'application/json', 'user-agent': 'dsh-mobile-release-check' },
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     })
-    if (response.ok) {
+    if (await releaseResponseOk(response)) {
       const release = androidReleaseDescriptor(await response.json())
       if (release !== undefined) {
         return fallback !== undefined && comparePluginVersions(release.version, fallback.version) === -1 ? fallback : release
@@ -328,7 +335,7 @@ async function fetchReleaseNotes(fetcher: typeof globalThis.fetch, version: stri
     headers: { accept: 'application/vnd.github+json', 'user-agent': 'dsh-mobile-release-check' },
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   })
-  if (!response.ok) return undefined
+  if (!await releaseResponseOk(response)) return undefined
   const payload = await response.json() as { readonly body?: unknown }
   if (typeof payload.body !== 'string') return undefined
   const notes = payload.body.trim()

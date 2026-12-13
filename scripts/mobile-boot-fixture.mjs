@@ -231,6 +231,9 @@ export function launchDsh(root, home, dshBin, extraArgs = [], childEnvironment =
       DSH_HOME: home,
       DSH_AGENTS_HOME: join(root, '.agents'),
       DSH_TELEMETRY_DISABLED: '1',
+      // This process runs a packed production plugin, outside Vitest. Its
+      // intentional failure cases must not reach the public Sentry project.
+      DSH_MOBILE_SENTRY_DSN: '',
       DEEPSEEK_API_KEY: '',
       HTTP_PROXY: '', HTTPS_PROXY: '', ALL_PROXY: '',
       http_proxy: '', https_proxy: '', all_proxy: '',

@@ -614,6 +614,7 @@ function eventFrames(event: Record<string, unknown>): { filename?: string, in_ap
  */
 async function withFreshReporter(
   body: (reporter: typeof import('../src/sentry.js'), posted: string[]) => Promise<void>,
+  hostVersion?: string,
 ): Promise<string[]> {
   const posted: string[] = []
   const savedVitest = process.env.VITEST
@@ -634,7 +635,7 @@ async function withFreshReporter(
   const staticEnabledBefore = sentryEnabled()
   try {
     const reporter = await import('../src/sentry.js')
-    await reporter.initializeSentry()
+    await reporter.initializeSentry(hostVersion)
     await body(reporter, posted)
     await reporter.flushSentry()
   } finally {
@@ -660,6 +661,52 @@ async function withFreshReporter(
   for (const listener of process.listeners('unhandledRejection')) expect(rejectionBefore.has(listener)).toBe(true)
   return posted
 }
+
+describe('runtime reporting boundaries', () => {
+  it('releases unused ingest responses even when the endpoint returns an error', async () => {
+    const cancel = vi.fn()
+    await withFreshReporter(async reporter => {
+      vi.stubGlobal('fetch', async () => new Response(new ReadableStream({ cancel }), { status: 503 }))
+      reporter.capturePluginError(new Error('failed upload'))
+    })
+    expect(cancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports a listener or firewall retry once per cooldown, without suppressing an uncaught error', async () => {
+    const bodies = await withFreshReporter(async reporter => {
+      const now = vi.spyOn(Date, 'now').mockReturnValue(1000)
+      const log = (message: string) => reporter.capturePluginError(new Error(message), { source: 'logger' })
+      const listen = 'Another process is already listening on 127.0.0.1:3443. This is usually a second DSH instance.'
+      const firewall = 'managed LAN setup failed: Windows firewall operation failed (EPERM)'
+      try {
+        log(listen)
+        log(firewall)
+        now.mockReturnValue(121_000)
+        log(listen)
+        log(firewall)
+        reporter.capturePluginError(new Error(listen), { source: 'uncaught' })
+        log('managed LAN setup failed: Windows firewall operation failed (5)')
+        now.mockReturnValue(901_001)
+        log(listen)
+        log(firewall)
+      } finally { now.mockRestore() }
+    })
+    expect(bodies.map(body => JSON.parse(body.split('\n')[2]!).tags.source))
+      .toEqual(['logger', 'logger', 'uncaught', 'logger', 'logger', 'logger'])
+  })
+
+  it('identifies the embedded entry separately from the loader resolution base', async () => {
+    const bodies = await withFreshReporter(async reporter => {
+      reporter.capturePluginError(new Error("failed to import loader entry dsh-ui-fixes (./packages/question-fixes/lib/index.mjs): Cannot find module 'index.mjs' imported from web"), { source: 'uncaught' })
+      reporter.capturePluginError(new Error("Cannot find module 'index.mjs' imported from web"), { source: 'uncaught' })
+    }, '0.2.3-alpha.2')
+    const [loader, other] = bodies.map(body => JSON.parse(body.split('\n')[2]!).tags)
+    expect(loader.dsh_version).toBe('0.2.3-alpha.2')
+    expect(['present', 'missing']).toContain(loader.question_fixes_entry)
+    expect(other).not.toHaveProperty('question_fixes_entry')
+    expect(other).not.toHaveProperty('dsh_version')
+  })
+})
 
 /**
  * `origin` separates this plugin's faults from the host's.

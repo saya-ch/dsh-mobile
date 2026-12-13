@@ -66,6 +66,26 @@ function notesFetch(version: string): typeof globalThis.fetch {
 }
 
 describe('profile-local release updates', () => {
+  it.each([false, true])('releases rejected metadata bodies while preserving fallback (npm available: %s)', async available => {
+    const cancelled: string[] = []
+    const requests: string[] = []
+    const manager = new PluginReleaseManager({
+      profileDirectory: undefined,
+      fetch: async input => {
+        const url = String(input)
+        if (available && url.includes('registry.npmjs.org')) return Response.json({ version: '0.9.16' })
+        requests.push(url)
+        return new Response(new ReadableStream({ cancel() { cancelled.push(url) } }), { status: 503 })
+      },
+    })
+    try {
+      const status = await manager.status()
+      expect(status.androidDownloadUrl).toBe(bundledApkUrl)
+      expect(requests).toHaveLength(3)
+      expect(cancelled.sort()).toEqual(requests.sort())
+    } finally { await manager.dispose() }
+  })
+
   it('does not wait for optional APK sizes and attaches only positive integer asset sizes', async () => {
     let finishAssets!: (response: Response) => void
     let requested = false
