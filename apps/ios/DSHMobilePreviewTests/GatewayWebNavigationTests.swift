@@ -71,6 +71,110 @@ final class GatewayWebNavigationTests: XCTestCase {
             XCTAssertEqual(web.events.last, .failed(.refused(.outsideOrigin), retry: nil))
         }
         XCTAssertEqual(web.view.url?.path(), "/")
+        XCTAssertTrue(web.openedExternalURLs.isEmpty, "A subframe link to a foreign top navigation must never hand off")
+    }
+
+    /// `GatewayWebNavigation` delegates `.linkActivated` external http(s) URLs from the enrolled
+    /// main frame to its `openExternalURL` handler without fetching them or emitting a refusal;
+    /// `GatewayViewController` enforces the native shell confirmation alert gate before calling
+    /// `UIApplication.shared.open` (which hands off to iOS's default browser or linked app).
+    @MainActor
+    func testUserTappedExternalLinksOpenExternallyWhileProgrammaticAndNonWebSchemesRefuse() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        try await canary(fixture)
+        let web = try Browser(fixture, filter: .product)
+        try await visit(fixture.url(.enrolled, "/__preview/local"), expecting: "/__preview/local", in: web)
+
+        func clickAnchor(_ urlString: String) async throws {
+            let quoted = String(decoding: try JSONEncoder().encode(urlString), as: UTF8.self)
+            _ = try await web.view.evaluateJavaScript("""
+                (() => {
+                    const a = document.createElement('a');
+                    a.href = \(quoted);
+                    document.body.appendChild(a);
+                    a.click();
+                })();
+                null
+                """)
+        }
+
+        let foreignURL = fixture.url(.foreign, "/__preview/foreign?case=nav-https")
+        let foreignBefore = try await fixture.requests(.foreign, "/__preview/foreign").count
+        let eventsBeforeHTTPS = web.events.count
+        let externalHTTPSAction = web.observe("User-tapped external HTTPS link cancels in WKWebView") {
+            $0.stage == .action && $0.url == foreignURL && $0.main == true && !$0.allowed && $0.type == .linkActivated
+        }
+        try await clickAnchor(foreignURL.absoluteString)
+        await fulfillment(of: [externalHTTPSAction], timeout: 8)
+        await settle(.seconds(1)) { false }
+        XCTAssertEqual(web.openedExternalURLs, [foreignURL])
+        XCTAssertEqual(web.events.count, eventsBeforeHTTPS, "External HTTPS handoff must not emit a refusal event")
+        let foreignAfterHTTPS = try await fixture.requests(.foreign, "/__preview/foreign").count
+        XCTAssertEqual(foreignAfterHTTPS, foreignBefore, "External HTTPS link must not be fetched in WKWebView")
+        XCTAssertEqual(web.view.url?.path(), "/__preview/local")
+
+        let cleartextURL = fixture.url(.cleartext, "/__preview/canary?case=nav-http")
+        let cleartextBefore = try await fixture.requests(.cleartext, "/__preview/canary").count
+        let eventsBeforeHTTP = web.events.count
+        let externalHTTPAction = web.observe("User-tapped external HTTP link cancels in WKWebView") {
+            $0.stage == .action && $0.url == cleartextURL && $0.main == true && !$0.allowed && $0.type == .linkActivated
+        }
+        try await clickAnchor(cleartextURL.absoluteString)
+        await fulfillment(of: [externalHTTPAction], timeout: 8)
+        await settle(.seconds(1)) { false }
+        XCTAssertEqual(web.openedExternalURLs, [foreignURL, cleartextURL])
+        XCTAssertEqual(web.events.count, eventsBeforeHTTP, "External HTTP handoff must not emit a refusal event")
+        let cleartextAfter = try await fixture.requests(.cleartext, "/__preview/canary").count
+        XCTAssertEqual(cleartextAfter, cleartextBefore, "External HTTP link must not be fetched in WKWebView")
+
+        for raw in ["mailto:user@example.test", "dsh-fixture-only:/no-handoff"] {
+            let nonWebURL = try XCTUnwrap(URL(string: raw))
+            let beforeCount = web.events.count
+            let nonWebAction = web.observe("Non-http(s) link refused without handoff: \(raw)") {
+                $0.stage == .action && $0.url == nonWebURL && $0.main == true && !$0.allowed && $0.type == .linkActivated
+            }
+            try await clickAnchor(raw)
+            await fulfillment(of: [nonWebAction], timeout: 8)
+            XCTAssertEqual(web.openedExternalURLs, [foreignURL, cleartextURL],
+                           "Non-http(s) scheme \(raw) must never call openExternalURL")
+            XCTAssertEqual(Array(web.events.dropFirst(beforeCount)), [.failed(.refused(.outsideOrigin), retry: nil)])
+        }
+
+        let eventsBeforeScript = web.events.count
+        let scriptAction = web.observe("Programmatic location.href refuses without handoff") {
+            $0.stage == .action && $0.url == foreignURL && $0.main == true && !$0.allowed && $0.type == .other
+        }
+        let quotedForeign = String(decoding: try JSONEncoder().encode(foreignURL.absoluteString), as: UTF8.self)
+        _ = try await web.view.evaluateJavaScript("location.href = \(quotedForeign); null")
+        await fulfillment(of: [scriptAction], timeout: 8)
+        XCTAssertEqual(web.openedExternalURLs, [foreignURL, cleartextURL], "Programmatic navigation must never call openExternalURL")
+        XCTAssertEqual(Array(web.events.dropFirst(eventsBeforeScript)), [.failed(.refused(.outsideOrigin), retry: nil)])
+
+        let eventsBeforeRedirect = web.events.count
+        let redirectAction = web.observe("Foreign redirect refuses without handoff") {
+            $0.stage == .action && $0.path == "/__preview/foreign" && $0.main == true && !$0.allowed
+        }
+        web.load(fixture.url(.enrolled, "/__preview/redirect-foreign"))
+        await fulfillment(of: [redirectAction], timeout: 8)
+        await settle(.seconds(1)) { false } // Leave room for a late callback about the refused load.
+        XCTAssertEqual(web.openedExternalURLs, [foreignURL, cleartextURL], "Foreign redirect must never call openExternalURL")
+        XCTAssertEqual(Array(web.events.dropFirst(eventsBeforeRedirect)),
+                       [.acceptedMainDocumentNavigation, .failed(.refused(.outsideOrigin), retry: nil)])
+
+        // Even a link-activated same-origin URL that 302-redirects to a foreign origin must refuse without external handoff.
+        let eventsBeforeLinkRedirect = web.events.count
+        let linkRedirectAction = web.observe("Tapped link redirecting to foreign origin refuses without handoff") {
+            $0.stage == .action && $0.path == "/__preview/foreign" && $0.main == true && !$0.allowed
+        }
+        try await clickAnchor(fixture.url(.enrolled, "/__preview/redirect-foreign").absoluteString)
+        await fulfillment(of: [linkRedirectAction], timeout: 8)
+        await settle(.seconds(1)) { false }
+        XCTAssertEqual(web.openedExternalURLs, [foreignURL, cleartextURL],
+                       "A server redirect after a tapped link must never call openExternalURL")
+        XCTAssertEqual(Array(web.events.dropFirst(eventsBeforeLinkRedirect)),
+                       [.acceptedMainDocumentNavigation, .failed(.refused(.outsideOrigin), retry: nil)])
+        let foreignAfterRedirect = try await fixture.requests(.foreign, "/__preview/foreign").count
+        XCTAssertEqual(foreignAfterRedirect, foreignBefore)
     }
 
     @MainActor
@@ -556,6 +660,7 @@ private final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate {
         let path: String
         let main: Bool?
         let allowed: Bool
+        var url: URL? = nil
         /// The action's navigation type; nil for every other stage.
         var type: WKNavigationType? = nil
         var status: Int? = nil
@@ -570,6 +675,7 @@ private final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate {
     private(set) var failure: NSError?
     private(set) var events: [GatewayNavigationEvent] = []
     private(set) var prepareToAllowEvents: [GatewayNavigationEvent] = []
+    private(set) var openedExternalURLs: [URL] = []
     var holdResponsePath: String?
     // FIFO so two held responses for one URL can coexist.
     private var heldResponses: [(() -> Void)] = []
@@ -587,7 +693,11 @@ private final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate {
         super.init()
         if filter == .product {
             let origin = try XCTUnwrap(GatewayOrigin(rootInput: fixture.url(enrolled).absoluteString))
-            let navigation = GatewayWebNavigation(origin: origin) { [weak self] in self?.events.append($0) }
+            let navigation = GatewayWebNavigation(origin: origin, openExternalURL: { [weak self] in
+                self?.openedExternalURLs.append($0)
+            }) { [weak self] in
+                self?.events.append($0)
+            }
             navigation.attach(to: view)
             self.navigation = navigation
         }
@@ -613,7 +723,7 @@ private final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     private func record(_ stage: Stage, _ url: URL?, main: Bool? = true, allowed: Bool = true,
                         type: WKNavigationType? = nil, status: Int? = nil, navigation: WKNavigation? = nil) {
-        let event = Trace(stage: stage, path: url?.path() ?? "", main: main, allowed: allowed, type: type,
+        let event = Trace(stage: stage, path: url?.path() ?? "", main: main, allowed: allowed, url: url, type: type,
                           status: status, identity: navigation.map(ObjectIdentifier.init))
         trace.append(event)
         waiters.removeAll { expectation, predicate in

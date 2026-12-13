@@ -84,7 +84,7 @@ The shell never reloads the page on its own, never replays a form submission and
 | The computer's pairing window is closed | "Open Mobile Access on a signed-in computer, then try again." | Open a pairing window in **Mobile Access** on the computer, then tap **Try Again** |
 | The gateway answers another HTTP error, such as 403, 500 or 503 (including while a reverse proxy is still starting) | "Could not load this gateway page." | Tap **Try Again** (loads the gateway root once). A gateway asking for HTTP authentication leaves the page blank with the same notice and **Try Again**; nothing is replayed from the failed form. |
 | The page fails to load for another reason | The same notice, with **Try Again** | Tap **Try Again** (loads the gateway root once) |
-| A link, a download or a new window is refused | "This page could not be opened in the preview." or the download notice | Nothing is sent to another app. Links that open another site or a new window cannot be opened from the preview; same-window links to other sites show the notice. Use Safari or the Home Screen app for that. |
+| A link, download or new window is refused | “This page could not be opened in the preview.” or a download notice | If a page has loaded, **Dismiss** hides the refusal without reloading. Before the first page loads, use **Gateway Settings** instead. Storage and retry notices cannot be dismissed. |
 | The setup cannot be saved after you tap **Connect** | "Could not save the gateway setup." | You stay on the address screen. Try again; if it persists, report it. |
 | The saved setup cannot be read | "Could not read the saved gateway setup." | Tap **Try Again** to read it again. Until it can be read, the app neither connects nor enrolls anything. |
 
@@ -103,7 +103,7 @@ After the app has been launched once, touch and hold its own icon on the iPhone 
 - It removes this app's local website data for this gateway only and returns the app to the address screen. Retirement cuts the page off from shell features synchronously and replaces the document asynchronously with an empty page (a deny-all guard admits only the fixed `about:blank` until the view dies).
 - It does **not** remove the pairing or the device on the gateway. To revoke this phone, do it in the plugin's device list on the computer.
 - Safari, the Home Screen web app and other apps keep their own data. A new enrollment gets fresh, empty website data, so you pair again.
-- If the change cannot be saved, the gateway stays enrolled: "Could not save this change. The gateway is still enrolled."
+- If the app cannot save the removal request, the gateway stays enrolled. Even before the first page loads, you can reopen **Gateway Settings** and try forgetting again. **Try Again**, if shown for a failed load, retries the page, not the removal.
 - While data is being removed you see "Removing this gateway’s website data…". If WebKit still holds the view and removal cannot finish, you see "Could not remove this gateway’s website data. Try again." **Try Again** repeats the removal. The app also resumes removal at the next launch, as measured in a two-launch test on iOS 26.5. The address screen stays blocked until removal finishes.
 
 **Known limitation measured on iOS 26.5:** after a gateway page asks for location, WebKit keeps its view alive and **Forget Gateway** cannot finish in that process. The shell shows the removal-failure notice, cuts the old page off from shell features synchronously and replaces it asynchronously with an empty page. In a two-launch test, removal completed at the next launch. iOS 18.4 to 26.4 are unverified. The DSH Mobile page itself does not use location.
@@ -133,12 +133,12 @@ When a page asks for files, the shell shows its own small chooser:
 
 | Choice | What happens |
 | --- | --- |
-| **Choose Files** | The system Files picker in copy mode. Several files can be picked when the page's own input allows it; folders cannot be picked. |
+| **Choose Files** | The system picker opens files in place (`asCopy: false`). The shell checks limits and stages temporary copies for upload without editing the originals. Multiple files are allowed if the page requests them; folders are not. |
 | **Take Photo** | Shown only when the device has a camera. It takes one still photo; there is no video. The camera permission is requested only after you choose this option. |
 | **Cancel** | Nothing is attached. |
 
 - A captured photo is attached as a JPEG named `photo-<random>.jpg`, with its orientation normalized and without location metadata.
-- Attachment staging is bounded per gateway view: up to **160 MiB** per picked file (intentionally stricter than gateways raised to a **256 MiB** server ceiling), **32 files** / **200 MiB** per batch, **128 files** / **256 MiB** cumulative across the view's lifetime, and **16,384 px** / **64 MP** / **50 MiB** JPEG for still photos. Out-of-budget or interrupted batches are rejected cleanly with no leftover temp files.
+- Limits: **160 MiB** per file, **32 files / 200 MiB** per selection, **128 files / 256 MiB** retained per gateway view. Still photos are limited to **16,384 px** per side, **64 MP** and **50 MiB** per JPEG. The shell rejects an interrupted or over-limit batch and attempts to remove partial copies.
 - There is no photo-library picker, no video and no microphone.
 - A file or photo whose result arrives too late, after the page navigated or the gateway was forgotten, is dropped and never delivered to a new page.
 
@@ -148,7 +148,7 @@ What a page can and cannot get from the shell:
 - **Location**: on iOS 27 and later the request is denied. On iOS 26.5 it was neither granted nor answered: no prompt, no data, no crash, and the page stayed usable. See the Forget limitation above. iOS 18.4 to 26.4 are unverified.
 - **Browser dialogs**: `window.confirm()` is shown only for the enrolled main frame, titled with the gateway address, with **Cancel** and **Continue**. `window.alert()` is not displayed and text-entry prompts are unavailable.
 - **Downloads**: not supported. The shell can show a download notice; `blob:` and `data:` links instead get the generic refusal notice.
-- **Other sites**: links to other origins, the same host on another port, non-HTTPS addresses and new windows are refused. Nothing is handed to Safari or any other app. Embedded content inside the page follows the page's and WebKit's normal rules; a frame can take the top page only to another address on the enrolled origin.
+- **Other sites:** only the enrolled top page can request an external handoff. For an external HTTP(S) link or new window (`target="_blank"` or `window.open`), check the full URL in **Open external link?** Scripts can also trigger this prompt. Only **Open** passes the URL to iOS for the default browser or a linked app. The gateway page stays in place. URLs with a username or password, off-origin redirects or `location.href` changes, same-origin popups, form-submitted new windows and non-web schemes are not handed off. Embedded frames cannot trigger handoff; their own content follows normal WebKit rules.
 - **Link previews and menus**: the shell disables WebKit link previews (`allowsLinkPreview = false`) and suppresses link context menus without disabling plain-text selection or copy. A long press on a link on iOS 27.2 showed neither a preview nor a link menu; it selected the link text and showed the system text menu. An interactive long press on iOS 26.5 is unverified.
 - **Privacy**: while the app is inactive, an opaque cover hides the page, Gateway Settings (including the address), and shell-owned alerts. It hides them from accessibility without dismissing them, and restores them on activation. System sheets stay above the cover.
 
@@ -158,8 +158,9 @@ What a page can and cannot get from the shell:
 
 | Area | Evidence | Status |
 | --- | --- | --- |
-| Unsigned build and hosted tests | Local runs with Xcode 27.2 (27B52) on iOS 27.2 and 26.5 Simulators | Verified (Simulator) |
-| Only the enrolled origin can replace the page; other origins, other ports, non-HTTPS addresses and new windows are refused | Automated tests against loopback fixtures | Verified (Simulator); physical iPhone unverified |
+| Unsigned build and hosted tests | Local runs with Xcode 27.2 (27B52) on owned Simulators. iOS 26.5 controlled trust lane: 92 of 92 passed, none skipped. iOS 27.2 pure lane: 35 of 35 passed, none skipped. iOS 27.2 controlled trust lane: 87 of 92 passed | Verified (Simulator) for the iOS 26.5 controlled trust lane and the iOS 27.2 pure lane. Five `GatewayFilePanelTests` alert activation tests fail on iOS 27.2 and are the known baseline there; they pass on iOS 26.5. Not a passing CI claim |
+| Only the enrolled origin can replace the top page | Loopback tests for origin, port, scheme and new-window boundaries | Verified (Simulator); physical iPhone unverified |
+| External link confirmation and refusal recovery | Policy tests and loopback WebKit tests with injected opener, including credential rejection, redirects and refusal before the first page loads | Simulator only; real browser and Universal Link handoff unverified |
 | A trusted certificate loads; untrusted, name-mismatched and expired certificates are refused by platform trust | Automated tests with generated certificates | Verified (Simulator) |
 | Closed-pairing-window notice with one retry; warm return without reload | Automated tests | Verified (Simulator) |
 | Stopped-page notice with retry | Automated test with an injected termination event | Verified (Simulator) for the injected event; real content-process termination unverified |
@@ -167,7 +168,7 @@ What a page can and cannot get from the shell:
 | iOS 26.5: **Forget Gateway** after a location request | Two hosted launches: the first kept the saved `retiring` state with the view still held and the store still registered; the second reached setup with the old identifier gone, no view for the retired enrollment, and a different store on fresh enrollment | Verified (iOS 26.5 Simulator) |
 | Privacy cover while the app is inactive | Automated tests; earlier build manually checked in the iPhone app switcher | Revised settings sheet not checked on a physical device |
 | Location explicitly denied on iOS 27.2 and unanswered on iOS 26.5 | Automated tests on both runtimes | Verified (Simulator); iOS 18.4 to 26.4 unverified |
-| File chooser policy, copy mode, multiple selection, photo JPEG without location metadata | Automated tests, mostly with a stand-in presenter. A manual iOS 27.2 Simulator probe opened and cancelled the real Files picker. The earlier physical build delivered a selected file. | Revised build not checked with real Files selection on the phone |
+| Open-in-place Files picker, bounded staging, multiple selection and photo JPEG without location metadata | Simulator tests with injected picker and file inputs. Earlier manual checks covered opening and cancelling Files on the Simulator and selecting a file on the earlier physical build. | Current picker and file providers unverified on a phone |
 | Real camera capture | A captured photo was delivered to the composer on the earlier physical build; the Simulator has no capture device | Revised build and first-permission, denial and cancellation paths not checked on the phone |
 | Copy path and share from the mobile file preview | None | Unverified |
 | Native text in the eight languages | String catalogs checked by an automated test; only English was rendered | Layout in the other languages unverified |
@@ -180,8 +181,8 @@ What a page can and cannot get from the shell:
 
 The hosted tests live in `apps/ios/DSHMobilePreviewTests` and run in two lanes.
 
-- **Pure lane** (30 tests, no network): the address rule, navigation policy, project configuration, eight-locale string catalog, enrollment state, recovery state and file-chooser policy with a stand-in presenter. The 52 trust-dependent tests are excluded in [ios-preview.yml](../.github/workflows/ios-preview.yml), and the lane fails if anything is skipped. Running the plain `xcodebuild` test action without the fixture reports those 52 tests as skipped, not passed.
-- **Controlled trust lane** (82 tests): the full suite, including all 52 trust-dependent tests. It needs the loopback HTTPS fixture that [`run-preview-trust-tests.mjs`](../apps/ios/scripts/run-preview-trust-tests.mjs) provides.
+- **Pure lane** (35 tests, no network): the address rule, navigation policy, project configuration, eight-locale string catalog, enrollment state, recovery state and file-chooser policy with a stand-in presenter. The 57 trust-dependent tests are excluded in [ios-preview.yml](../.github/workflows/ios-preview.yml), and the lane fails if anything is skipped. Running the plain `xcodebuild` test action without the fixture reports those 57 tests as skipped, not passed.
+- **Controlled trust lane** (92 tests): the full suite, including all 57 trust-dependent tests. It needs the loopback HTTPS fixture that [`run-preview-trust-tests.mjs`](../apps/ios/scripts/run-preview-trust-tests.mjs) provides.
 
 On a Simulator older than iOS 27, the trust runner also needs `idb` on `PATH` to tap real alert buttons on the owned Simulator. On iOS 27 and later, those tests activate the buttons through UIKit accessibility and do not need `idb`.
 
@@ -191,7 +192,7 @@ DSH_PREVIEW_LOCAL_OWNED_SIMULATOR=<DISPOSABLE-SIMULATOR-UDID> \
   --owned-simulator <DISPOSABLE-SIMULATOR-UDID> --evidence <NEW-directory>
 ```
 
-The trust lane changes the Simulator you name. Use an iPhone Simulator that you created for this purpose and that is already booted, and address it by its exact UDID, never with `booted` or a Simulator you share with other work. The runner generates a throwaway certificate authority, installs it into that Simulator with `xcrun simctl keychain`, and the CA stays there until the Simulator is deleted. It writes logs, build products and the test result bundle into the new directory, which contains local paths and the Simulator's UDID: review it before sharing, and never publish it with a real gateway address, a pairing link or chat content. The unfiltered runner requires exactly 82 tests and all required cases: all passed, none skipped.
+The trust lane changes the Simulator you name. Use an iPhone Simulator that you created for this purpose and that is already booted, and address it by its exact UDID, never with `booted` or a Simulator you share with other work. The runner generates a throwaway certificate authority, installs it into that Simulator with `xcrun simctl keychain`, and the CA stays there until the Simulator is deleted. It writes logs, build products and the test result bundle into the new directory, which contains local paths and the Simulator's UDID: review it before sharing, and never publish it with a real gateway address, a pairing link or chat content. The unfiltered runner requires exactly 92 tests and all required cases: all passed, none skipped.
 
 The workflow runs both lanes on a GitHub-hosted macOS runner, each on a Simulator that the job creates and deletes itself, with Xcode 27.2 selected explicitly. It has not run on GitHub yet.
 

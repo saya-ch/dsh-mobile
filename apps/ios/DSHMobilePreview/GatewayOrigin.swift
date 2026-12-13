@@ -17,6 +17,14 @@ nonisolated struct GatewayOrigin: Equatable {
         return authority == candidate
     }
 
+    func admits(scheme: String, host: String, port: Int) -> Bool {
+        // WebKit can report the default HTTPS port as zero and an IPv6 host without brackets.
+        guard scheme.lowercased() == "https", (0...65535).contains(port),
+              !host.isEmpty, !host.contains(where: { "/?#@\\".contains($0) }) else { return false }
+        let authority = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
+        return GatewayOrigin(rootInput: "https://\(authority):\(port == 0 ? 443 : port)/") == self
+    }
+
     private struct Authority: Equatable {
         let host: String  // IPv6 includes brackets, so it cannot be mistaken for DNS.
         let port: Int

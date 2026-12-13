@@ -46,6 +46,10 @@ final class GatewayFilePanel: NSObject, WKUIDelegate {
     /// The navigation owner, notified of a refused new-window request. One UI delegate
     /// always serves one live view; the owner supplies the notice path (recovery).
     var onNewWindowRefused: (() -> Void)?
+    /// External http(s) new-window requests (target="_blank" links or window.open from the
+    /// enrolled main frame) delegate to the shell's confirmation-gated external opener
+    /// instead of creating a new WKWebView or refusal notice.
+    var onOpenExternalURL: ((URL) -> Void)?
     private weak var view: WKWebView?
     private var pending: Pending?
     private var invalidating = false
@@ -69,6 +73,7 @@ final class GatewayFilePanel: NSObject, WKUIDelegate {
         if view?.uiDelegate === self { view?.uiDelegate = nil }
         view = nil
         onNewWindowRefused = nil
+        onOpenExternalURL = nil
         invalidate()
     }
 
@@ -126,11 +131,34 @@ final class GatewayFilePanel: NSObject, WKUIDelegate {
     }
 
     // The documented default is silent: window.open / target="_blank" never reach
-    // decidePolicyFor. Returning nil creates no view and loads nothing; the refusal
-    // notice goes through the navigation owner so the localized text still appears.
+    // decidePolicyFor. Returning nil creates no view and loads nothing; external
+    // http(s) new-window requests (target="_blank" links or window.open from the
+    // enrolled main frame) delegate to the shell's confirmation-gated external opener
+    // (iOS default browser or linked app), while same-origin, subframe, form-submitted,
+    // or non-http(s) new windows report through the refusal notice path.
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if view === webView { onNewWindowRefused?() }
+        guard view === webView else { return nil }
+        let isLinkActivated = navigationAction.navigationType == .linkActivated
+        let allowExternalNewWindow = navigationAction.navigationType == .other
+        let sourceIsEnrolledMain = (isLinkActivated || allowExternalNewWindow) && {
+            let source = snapshot(navigationAction.sourceFrame)
+            return source.isMainFrame && source.origin == origin
+        }()
+        if let onOpenExternalURL,
+           case let .openExternal(externalURL) = GatewayNavigationPolicy(origin: origin).action(
+               url: navigationAction.request.url,
+               isMainFrame: navigationAction.targetFrame?.isMainFrame,
+               isLinkActivated: isLinkActivated,
+               isSourceMainFrame: sourceIsEnrolledMain,
+               allowExternalNewWindow: allowExternalNewWindow,
+               isFormResubmitted: navigationAction.navigationType == .formResubmitted,
+               shouldPerformDownload: navigationAction.shouldPerformDownload
+           ) {
+            onOpenExternalURL(externalURL)
+            return nil
+        }
+        onNewWindowRefused?()
         return nil
     }
 

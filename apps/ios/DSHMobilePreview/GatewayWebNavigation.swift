@@ -12,6 +12,7 @@ enum GatewayNavigationEvent: Equatable {
 final class GatewayWebNavigation: NSObject, WKNavigationDelegate {
     private let policy: GatewayNavigationPolicy
     private let onEvent: (GatewayNavigationEvent) -> Void
+    private let openExternalURL: (URL) -> Void
     private weak var view: WKWebView?
     private var retired = false
     private var load: MainLoad?
@@ -34,8 +35,11 @@ final class GatewayWebNavigation: NSObject, WKNavigationDelegate {
         return false
     }
 
-    init(origin: GatewayOrigin, onEvent: @escaping (GatewayNavigationEvent) -> Void) {
+    init(origin: GatewayOrigin,
+         openExternalURL: @escaping (URL) -> Void = { _ in },
+         onEvent: @escaping (GatewayNavigationEvent) -> Void) {
         self.policy = GatewayNavigationPolicy(origin: origin)
+        self.openExternalURL = openExternalURL
         self.onEvent = onEvent
         super.init()
     }
@@ -80,13 +84,34 @@ final class GatewayWebNavigation: NSObject, WKNavigationDelegate {
         // WebKit can associate an anchor transition with the already-finished document.
         if main == true, !sameDocument, let identity, obsolete.contains(identity) { decisionHandler(.cancel); return }
 
-        if let reason = policy.action(url: url, isMainFrame: main, isFormResubmitted: action.navigationType == .formResubmitted,
-                                      shouldPerformDownload: action.shouldPerformDownload) {
+        let isLinkActivated = action.navigationType == .linkActivated
+        // On iOS 27+, a server redirect reuses the live provisional load's mainFrameNavigation identity.
+        // On legacy WebKit (no action identity), a server redirect from a tapped link can preserve
+        // .linkActivated while the provisional main-frame load is uncommitted, so fail closed.
+        let isServerRedirect: Bool
+        if let identity {
+            isServerRedirect = load?.navigation === identity && load?.committed == false
+        } else {
+            isServerRedirect = main == true && load?.committed == false
+        }
+        let linkFromEnrolledMain = isLinkActivated && !isServerRedirect && isEnrolledMainFrame(action.sourceFrame)
+
+        switch policy.action(url: url, isMainFrame: main, isLinkActivated: isLinkActivated && !isServerRedirect,
+                             isSourceMainFrame: linkFromEnrolledMain,
+                             isFormResubmitted: action.navigationType == .formResubmitted,
+                             shouldPerformDownload: action.shouldPerformDownload) {
+        case let .openExternal(externalURL):
+            decisionHandler(.cancel)
+            openExternalURL(externalURL)
+            return
+        case let .refuse(reason):
             if let identity, load?.navigation === identity { endLoad() }
             if !hasMainFrameNavigationIdentity, main == true { load?.deferredResponseFailure = nil }
             onEvent(.failed(.refused(reason), retry: nil))
             decisionHandler(.cancel)
             return
+        case .allow:
+            break
         }
         guard main == true, let url else { decisionHandler(.allow); return }
         if sameDocument {
@@ -297,5 +322,11 @@ final class GatewayWebNavigation: NSObject, WKNavigationDelegate {
         var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         components?.fragment = nil
         return components?.url
+    }
+
+    private func isEnrolledMainFrame(_ frame: WKFrameInfo) -> Bool {
+        guard frame.isMainFrame else { return false }
+        let securityOrigin = frame.securityOrigin
+        return policy.origin.admits(scheme: securityOrigin.protocol, host: securityOrigin.host, port: securityOrigin.port)
     }
 }

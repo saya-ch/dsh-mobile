@@ -28,10 +28,12 @@ final class GatewayRecoveryTests: XCTestCase {
 
         // Forget cannot be saved: the gateway stays enrolled with an informational notice.
         let retry = try controller.button("gateway.retry")
+        let dismiss = try controller.button("gateway.dismiss")
         try await controller.forgetConfirmationButton().sendActions(for: .touchUpInside)
         try await waitForPreview { controller.presentedViewController == nil }
         XCTAssertEqual(controller.notice, "Could not save this change. The gateway is still enrolled.")
         XCTAssertTrue(retry.isHidden, "An informational storage notice offers no retry")
+        XCTAssertTrue(dismiss.isHidden, "An informational storage notice must not show Dismiss")
         XCTAssertTrue(controller.webView === web, "The live document is kept")
 
         // A navigation failure arrives while that notice is shown.
@@ -50,6 +52,25 @@ final class GatewayRecoveryTests: XCTestCase {
         let rootsAfter = try await fixture.requests(.enrolled, "/").count
         XCTAssertEqual(rootsAfter, rootsBefore + 1)
         XCTAssertTrue(retry.isHidden)
+
+        // A failed-Forget notice must not hide Try Again or make a retryable failure dismissible.
+        web.load(URLRequest(url: fixture.url(.enrolled, "/__preview/basic-auth")))
+        try await waitForPreview { controller.notice == "Could not load this gateway page." }
+        XCTAssertFalse(retry.isHidden)
+        XCTAssertTrue(dismiss.isHidden)
+        try await controller.forgetConfirmationButton().sendActions(for: .touchUpInside)
+        try await waitForPreview { controller.presentedViewController == nil }
+        XCTAssertEqual(controller.notice, "Could not save this change. The gateway is still enrolled.")
+        XCTAssertTrue(retry.previewIsVisible, "A failed Forget must not hide the navigation retry")
+        XCTAssertTrue(dismiss.isHidden, "A failed Forget must keep Dismiss hidden")
+        dismiss.sendActions(for: .touchUpInside)
+        XCTAssertEqual(controller.notice, "Could not save this change. The gateway is still enrolled.")
+        let rootsBeforeMasked = try await fixture.requests(.enrolled, "/").count
+        retry.sendActions(for: .touchUpInside)
+        XCTAssertNil(controller.notice, "Retry clears the storage notice synchronously")
+        try await waitForPreview { web.title == "Enrolled" && web.isLoading == false && controller.notice == nil }
+        let rootsAfterMasked = try await fixture.requests(.enrolled, "/").count
+        XCTAssertEqual(rootsAfterMasked, rootsBeforeMasked + 1, "Hidden Dismiss must not erase masked retryable recovery")
     }
 
     @MainActor
@@ -198,6 +219,153 @@ final class GatewayRecoveryTests: XCTestCase {
     }
 
     @MainActor
+    func testRefusalBeforeAnyDocumentCommitsOffersGatewaySettingsInsteadOfDismiss() async throws {
+        try await LoopbackHTTPSFixture.load().setRootStatus(503)
+        let (fixture, controller) = try enrolledController(at: .unavailable)
+        let installed = try mountPreview(controller)
+        defer { installed.restore() }
+        controller.uncoverAfterActivation()
+        let web = try XCTUnwrap(controller.webView)
+        // The unavailable root returns 503 without committing. The next attempt is refused
+        // for leaving the origin, so there is still no document to dismiss the notice onto.
+        try await waitForPreview { controller.notice == "Could not load this gateway page." && !web.isLoading }
+        web.load(URLRequest(url: fixture.url(.unavailable, "/__preview/redirect-foreign")))
+        let refusal = "This page could not be opened in the preview."
+        try await waitForPreview { controller.notice == refusal && !web.isLoading }
+
+        let settings = try controller.button("gateway.settings")
+        XCTAssertTrue(settings.previewIsVisible, "Settings is the in-app escape from a refused initial document")
+        XCTAssertFalse(try controller.button("gateway.retry").previewIsVisible)
+        let dismiss = try controller.button("gateway.dismiss")
+        XCTAssertFalse(dismiss.previewIsVisible)
+        dismiss.sendActions(for: .touchUpInside)
+        XCTAssertEqual(controller.notice, refusal)
+
+        settings.sendActions(for: .touchUpInside)
+        let sheet = try XCTUnwrap(controller.presentedViewController, "The visible Settings button opens the sheet")
+        try await waitForPreview { sheet.viewIfLoaded?.window != nil && !sheet.isBeingPresented }
+        try XCTUnwrap(sheet.view.previewSubview("gateway.settingsDone", of: UIButton.self)).sendActions(for: .touchUpInside)
+        try await waitForPreview { controller.presentedViewController == nil }
+    }
+
+    @MainActor
+    func testRefusalNoticeShowsDismissAndClearsWithoutReloading() async throws {
+        let (fixture, controller) = try enrolledController()
+        let installed = try mountPreview(controller)
+        defer { installed.restore() }
+        controller.uncoverAfterActivation()
+        let web = try XCTUnwrap(controller.webView)
+        try await waitForPreview { web.title == "Enrolled" && !web.isLoading }
+        _ = try await web.evaluateJavaScript("window.fixtureMarker = 'before-refusal'; null")
+        let rootsBefore = try await fixture.requests(.enrolled, "/").count
+
+        let retry = try controller.button("gateway.retry")
+        let settings = try controller.button("gateway.settings")
+        let dismiss = try controller.button("gateway.dismiss")
+        XCTAssertTrue(dismiss.isHidden)
+
+        // Foreign redirect refusal shows Dismiss with Retry and Gateway Settings hidden.
+        web.load(URLRequest(url: fixture.url(.enrolled, "/__preview/redirect-foreign")))
+        let refusal = "This page could not be opened in the preview."
+        try await waitForPreview { controller.notice == refusal }
+        controller.view.layoutIfNeeded()
+        XCTAssertTrue(retry.isHidden, "A refusal notice offers no Retry")
+        XCTAssertTrue(settings.isHidden, "A refusal notice does not show Gateway Settings")
+        XCTAssertFalse(dismiss.isHidden, "A refusal notice must show Dismiss")
+        XCTAssertTrue(dismiss.previewIsVisible)
+        XCTAssertEqual(dismiss.configuration?.title, "Dismiss")
+        controller.view.layoutIfNeeded()
+        XCTAssertGreaterThan(web.convert(web.bounds, to: controller.view).minY,
+                             controller.view.safeAreaLayoutGuide.layoutFrame.minY,
+                             "The refusal banner sits above the page until it is dismissed")
+
+        // Inactive shell ignores Dismiss taps.
+        controller.coverForInactivity()
+        dismiss.sendActions(for: .touchUpInside)
+        XCTAssertEqual(controller.notice, refusal, "Inactive shell must ignore Dismiss")
+        controller.uncoverAfterActivation()
+
+        // Tapping Dismiss hides the notice and collapses chrome without reloading the page.
+        dismiss.sendActions(for: .touchUpInside)
+        XCTAssertNil(controller.notice)
+        XCTAssertTrue(dismiss.isHidden)
+        XCTAssertTrue(retry.isHidden)
+        XCTAssertTrue(settings.isHidden)
+        controller.view.layoutIfNeeded()
+        XCTAssertEqual(web.convert(web.bounds, to: controller.view).minY,
+                       controller.view.safeAreaLayoutGuide.layoutFrame.minY, accuracy: 0.5,
+                       "Dismissing the notice should collapse chrome back to the top safe area")
+        let markerAfterRefusal = try await web.evaluateJavaScript("window.fixtureMarker") as? String
+        XCTAssertEqual(markerAfterRefusal, "before-refusal", "Dismissing must not reload the page")
+        let rootsAfterDismiss = try await fixture.requests(.enrolled, "/").count
+        XCTAssertEqual(rootsAfterDismiss, rootsBefore, "Dismissing must not load the gateway root")
+
+        // Download refusal is also dismissible without reloading.
+        web.load(URLRequest(url: fixture.url(.enrolled, "/__preview/attachment")))
+        let downloadNotice = "Downloads are not available in this preview. Use Safari or the Home Screen app to download this file."
+        try await waitForPreview { controller.notice == downloadNotice }
+        XCTAssertTrue(retry.isHidden)
+        XCTAssertFalse(dismiss.isHidden)
+        dismiss.sendActions(for: .touchUpInside)
+        XCTAssertNil(controller.notice)
+        XCTAssertTrue(dismiss.isHidden)
+        let markerAfterDownload = try await web.evaluateJavaScript("window.fixtureMarker") as? String
+        XCTAssertEqual(markerAfterDownload, "before-refusal")
+        let rootsAfterDownload = try await fixture.requests(.enrolled, "/").count
+        XCTAssertEqual(rootsAfterDownload, rootsBefore, "Dismissing must not load the gateway root")
+
+        // Retryable failures show Retry and Gateway Settings while keeping Dismiss hidden.
+        web.load(URLRequest(url: fixture.url(.enrolled, "/__preview/basic-auth")))
+        try await waitForPreview { controller.notice == "Could not load this gateway page." }
+        XCTAssertFalse(retry.isHidden)
+        XCTAssertFalse(settings.isHidden)
+        XCTAssertTrue(dismiss.isHidden, "Retryable failures must not show Dismiss")
+        dismiss.sendActions(for: .touchUpInside)
+        XCTAssertEqual(controller.notice, "Could not load this gateway page.", "Hidden Dismiss must not clear a retryable notice")
+    }
+
+    @MainActor
+    func testSetupValidationNoticeDoesNotShowDismissButton() throws {
+        let state = try PreviewStateFixture(self)
+        do {
+            let store = GatewayEnrollmentStore(fileURL: state.file)
+            let controller = GatewayViewController(store: store)
+            let installed = try mountPreview(controller)
+            defer { installed.restore() }
+            controller.uncoverAfterActivation()
+
+            let input = try XCTUnwrap(controller.view.previewSubview("gateway.addressInput", of: UITextField.self))
+            let connect = try controller.button("gateway.connect")
+            let dismiss = try controller.button("gateway.dismiss")
+            let retry = try controller.button("gateway.retry")
+            let settings = try controller.button("gateway.settings")
+
+            input.text = "http://insecure.example/"
+            connect.sendActions(for: .touchUpInside)
+            let validationNotice = "Enter an HTTPS gateway address without a path, query, or sign-in details."
+            XCTAssertEqual(controller.notice, validationNotice)
+            XCTAssertTrue(dismiss.isHidden, "Setup validation notices must not show Dismiss")
+            XCTAssertTrue(retry.isHidden)
+            XCTAssertTrue(settings.isHidden)
+
+            // Programmatic tap on hidden Dismiss must not clear setup validation.
+            dismiss.sendActions(for: .touchUpInside)
+            XCTAssertEqual(controller.notice, validationNotice)
+        }
+
+        // Corrupt enrollment state shows Retry, never Dismiss.
+        try Data("{\"phase\":\"enrolled\",\"storeID\":\"not-a-uuid\"}".utf8).write(to: state.file, options: .atomic)
+        let corrupt = GatewayViewController(store: GatewayEnrollmentStore(fileURL: state.file))
+        let corruptInstalled = try mountPreview(corrupt)
+        defer { corruptInstalled.restore() }
+        corrupt.uncoverAfterActivation()
+        XCTAssertEqual(corrupt.notice, "Could not read the saved gateway setup.")
+        XCTAssertFalse(try corrupt.button("gateway.retry").isHidden)
+        XCTAssertTrue(try corrupt.button("gateway.dismiss").isHidden, "Retryable storage error must not show Dismiss")
+        XCTAssertTrue(try corrupt.button("gateway.settings").isHidden)
+    }
+
+    @MainActor
     func testWarmResumeDoesNotLoad() async throws {
         let (fixture, controller) = try enrolledController()
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
@@ -299,13 +467,17 @@ final class GatewayRecoveryTests: XCTestCase {
         let origin = try XCTUnwrap(GatewayOrigin(rootInput: "https://example.test:9443/"))
         var requests: [URLRequest] = []
         let recovery = GatewayRecovery(origin: origin) { requests.append($0) }
+        XCTAssertFalse(recovery.isRefusal)
         recovery.receive(.failed(.http(status: 404), retry: .pairingPage))
+        XCTAssertFalse(recovery.isRefusal)
         recovery.explicitRetry(.root)
         XCTAssertTrue(requests.isEmpty, "An unrelated or stale target cannot borrow the current retry")
         recovery.receive(.committedMainDocument)
+        XCTAssertFalse(recovery.isRefusal)
         recovery.explicitRetry(.pairingPage)
         XCTAssertTrue(requests.isEmpty)
         recovery.receive(.failed(.load, retry: .root))
+        XCTAssertFalse(recovery.isRefusal)
         recovery.reset()
         recovery.explicitRetry(.root)
         XCTAssertTrue(requests.isEmpty)
@@ -313,7 +485,16 @@ final class GatewayRecoveryTests: XCTestCase {
         recovery.receive(.acceptedMainDocumentNavigation) // May not be followed by any callback.
         recovery.explicitRetry(.pairingPage)
         XCTAssertNil(recovery.notice)
+        XCTAssertFalse(recovery.isRefusal)
         XCTAssertTrue(requests.isEmpty)
+        recovery.receive(.processTerminated)
+        XCTAssertFalse(recovery.isRefusal)
+        recovery.receive(.failed(.refused(.outsideOrigin), retry: nil))
+        XCTAssertTrue(recovery.isRefusal)
+        recovery.receive(.failed(.refused(.download), retry: nil))
+        XCTAssertTrue(recovery.isRefusal)
+        recovery.reset()
+        XCTAssertFalse(recovery.isRefusal)
         recovery.receive(.failed(.load, retry: .root))
         recovery.explicitRetry(.root)
         recovery.explicitRetry(.root)
@@ -333,17 +514,17 @@ final class GatewayRecoveryTests: XCTestCase {
             "Continue", "Could not establish a trusted HTTPS connection to the gateway.",
             "Could not load this gateway page.", "Could not reach the gateway. Check your connection and try again.",
             "Could not read the saved gateway setup.", "Could not remove this gateway’s website data. Try again.",
-            "Could not save the gateway setup.", "Could not save this change. The gateway is still enrolled.", "Done",
+            "Could not save the gateway setup.", "Could not save this change. The gateway is still enrolled.", "Dismiss", "Done",
             "Downloads are not available in this preview. Use Safari or the Home Screen app to download this file.",
             "Enter an HTTPS gateway address without a path, query, or sign-in details.",
             "Enter the HTTPS address of your gateway. Sign-in and pairing happen on the gateway.",
             "Forget Gateway", "Forget Gateway…", "Gateway address", "Gateway Settings",
-            "Open Mobile Access on a signed-in computer, then try again.",
+            "Open", "Open external link?", "Open Mobile Access on a signed-in computer, then try again.",
             "Remove this gateway and its website data from this app? This does not change your account on the gateway.",
             "Removing this gateway’s website data…", "Take Photo", "The gateway page stopped. Try loading it again.",
             "This page could not be opened in the preview.", "Try Again",
         ]
-        XCTAssertEqual(required.count, 27)
+        XCTAssertEqual(required.count, 30)
         var keys: Set<String>?
         var catalogKeys: Set<String> = []
         for locale in locales {
@@ -357,7 +538,7 @@ final class GatewayRecoveryTests: XCTestCase {
             keys = Set(strings.keys)
         }
         // The built catalog holds exactly the keys the source uses: nothing missing, nothing extra.
-        XCTAssertEqual(catalogKeys, Set(required), "The runtime catalog must match the 27 keys the source uses")
+        XCTAssertEqual(catalogKeys, Set(required), "The runtime catalog must match the 30 keys the source uses")
     }
 
     @MainActor

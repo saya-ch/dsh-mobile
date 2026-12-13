@@ -467,11 +467,67 @@ final class GatewayEnrollmentTests: XCTestCase {
         weak let original = controller.webView
         try await controller.forgetConfirmationButton().sendActions(for: .touchUpInside)
         XCTAssertEqual(controller.notice, "Could not save this change. The gateway is still enrolled.")
+        let dismiss = try controller.button("gateway.dismiss")
+        XCTAssertTrue(dismiss.isHidden, "Failed Forget storage notice must not show Dismiss")
+        dismiss.sendActions(for: .touchUpInside)
+        XCTAssertEqual(controller.notice, "Could not save this change. The gateway is still enrolled.")
         XCTAssertNotNil(original)
         XCTAssertTrue(controller.webView === original)
         XCTAssertEqual(try GatewayEnrollmentStore(fileURL: state.file).state(), .enrolled(enrollment))
         controller.retireOwner()
         try await waitForPreview { original == nil }
+    }
+
+    @MainActor
+    func testFailedForgetWhileOfflineKeepsSettingsAndRetryBeforeFirstCommit() async throws {
+        let fixture = try LoopbackHTTPSFixture.load()
+        try await fixture.setRootStatus(503)
+        let state = try PreviewStateFixture(self)
+        let initial = GatewayEnrollmentStore(fileURL: state.file)
+        let enrollment = try initial.enroll(state.origin(fixture, .unavailable))
+        state.cleanUp(enrollment.storeID, in: self)
+        let failing = GatewayEnrollmentStore(fileURL: state.file, writeState: { _, _ in throw FixtureFailure.write },
+                                              removeStore: { _ in XCTFail("No removal after a failed retirement write") })
+        let controller = GatewayViewController(store: failing)
+        let installed = try mountPreview(controller)
+        defer { installed.restore() }
+        controller.uncoverAfterActivation()
+        let web = try XCTUnwrap(controller.webView)
+        // A 503 prevents a root commit; then a real transport failure brings up offline recovery.
+        try await waitForPreview { controller.notice == "Could not load this gateway page." && !web.isLoading }
+        web.load(URLRequest(url: fixture.url(.unavailable, "/__preview/disconnect")))
+        try await waitForPreview {
+            controller.notice == "Could not reach the gateway. Check your connection and try again." && !web.isLoading
+        }
+
+        let settings = try controller.button("gateway.settings")
+        let retry = try controller.button("gateway.retry")
+        XCTAssertTrue(settings.previewIsVisible)
+        XCTAssertTrue(retry.previewIsVisible)
+        settings.sendActions(for: .touchUpInside)
+        let sheet = try settingsSheet(controller)
+        try await waitForPreview { sheet.view.window != nil && !sheet.isBeingPresented }
+        try sheetButton(sheet, "gateway.forget").sendActions(for: .touchUpInside)
+        try sheetButton(sheet, "gateway.confirmForget").sendActions(for: .touchUpInside)
+        try await waitForPreview { controller.presentedViewController == nil }
+
+        XCTAssertEqual(controller.notice, "Could not save this change. The gateway is still enrolled.")
+        XCTAssertEqual(try initial.state(), .enrolled(enrollment))
+        XCTAssertTrue(settings.previewIsVisible, "A failed Forget must leave in-app Settings accessible")
+        XCTAssertTrue(retry.previewIsVisible, "A failed Forget must not hide offline retry")
+        XCTAssertFalse(try controller.button("gateway.dismiss").previewIsVisible)
+
+        addTeardownBlock { @MainActor in try await LoopbackHTTPSFixture.load().setRootStatus(503) }
+        try await fixture.setRootStatus(200)
+        let rootsBefore = try await fixture.requests(.unavailable, "/").count
+        retry.sendActions(for: .touchUpInside)
+        XCTAssertNil(controller.notice, "Retry clears the failed-Forget notice immediately")
+        XCTAssertTrue(settings.previewIsVisible, "Settings stays accessible until a document commits")
+        try await waitForPreview { web.title == "Enrolled" && !web.isLoading }
+        let requests = try await fixture.requests(.unavailable, "/")
+        XCTAssertEqual(requests.dropFirst(rootsBefore).map(\.method), ["GET"])
+        XCTAssertFalse(settings.previewIsVisible)
+        XCTAssertFalse(retry.previewIsVisible)
     }
 
     @MainActor
@@ -741,9 +797,9 @@ final class GatewayEnrollmentTests: XCTestCase {
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            let refusal = policy?.action(url: action.request.url, isMainFrame: action.targetFrame?.isMainFrame,
+            let verdict = policy?.action(url: action.request.url, isMainFrame: action.targetFrame?.isMainFrame,
                                          isFormResubmitted: false, shouldPerformDownload: false)
-            decisionHandler(refusal == nil ? .allow : .cancel)
+            decisionHandler(verdict == nil || verdict == .allow ? .allow : .cancel)
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,

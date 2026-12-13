@@ -29,18 +29,43 @@ nonisolated enum GatewayNavigationFailure: Equatable {
 nonisolated struct GatewayNavigationPolicy {
     let origin: GatewayOrigin
 
+    enum Action: Equatable {
+        case allow
+        case openExternal(URL)
+        case refuse(GatewayNavigationRefusal)
+    }
+
     enum Response: Equatable {
         case allow
         case failure(GatewayNavigationFailure, retry: GatewayRetry?)
     }
 
-    func action(url: URL?, isMainFrame: Bool?, isFormResubmitted: Bool, shouldPerformDownload: Bool) -> GatewayNavigationRefusal? {
-        guard let isMainFrame else { return .newWindow }
-        guard isMainFrame else { return nil }
-        guard let url else { return .ambiguousDestination }
-        guard origin.admits(url) else { return .outsideOrigin }
-        if isFormResubmitted { return .formResubmission }
-        return shouldPerformDownload ? .download : nil
+    func action(url: URL?, isMainFrame: Bool?, isLinkActivated: Bool = false, isSourceMainFrame: Bool = true,
+                allowExternalNewWindow: Bool = false,
+                isFormResubmitted: Bool, shouldPerformDownload: Bool) -> Action {
+        if isMainFrame == false { return .allow }
+        let qualifiesForExternal = isLinkActivated || (isMainFrame == nil && allowExternalNewWindow)
+        if qualifiesForExternal, isSourceMainFrame, !isFormResubmitted, !shouldPerformDownload, let url, isExternalWebURL(url) {
+            return .openExternal(url)
+        }
+        guard isMainFrame == true else { return .refuse(.newWindow) }
+        guard let url else { return .refuse(.ambiguousDestination) }
+        guard origin.admits(url) else { return .refuse(.outsideOrigin) }
+        if isFormResubmitted { return .refuse(.formResubmission) }
+        return shouldPerformDownload ? .refuse(.download) : .allow
+    }
+
+    private func isExternalWebURL(_ url: URL) -> Bool {
+        guard url.baseURL == nil, url.user == nil, url.password == nil,
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.user == nil, components.password == nil,
+              !origin.admits(url),
+              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = url.host(percentEncoded: false),
+              !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return false
+        }
+        return true
     }
 
     func response(_ response: URLResponse, canShowMIMEType: Bool, requestMethod: String?) -> Response {

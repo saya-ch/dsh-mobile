@@ -8,6 +8,7 @@ final class GatewayRecovery {
     private let load: (URLRequest) -> Void
     private(set) var notice: String?
     private(set) var retry: GatewayRetry?
+    private(set) var isRefusal = false
 
     init(origin: GatewayOrigin, load: @escaping (URLRequest) -> Void) {
         self.origin = origin
@@ -21,8 +22,10 @@ final class GatewayRecovery {
         case .processTerminated:
             notice = String(localized: "The gateway page stopped. Try loading it again.")
             retry = .root
+            isRefusal = false
         case let .failed(failure, retry):
             self.retry = retry
+            isRefusal = false
             switch failure {
             case .http(status: 404) where retry == .pairingPage:
                 notice = String(localized: "Open Mobile Access on a signed-in computer, then try again.")
@@ -34,6 +37,7 @@ final class GatewayRecovery {
                 notice = String(localized: "Could not load this gateway page.")
             case let .refused(reason):
                 notice = reason.notice ?? String(localized: "This page could not be opened in the preview.")
+                isRefusal = true
             }
         }
     }
@@ -53,5 +57,6 @@ final class GatewayRecovery {
     func reset() {
         notice = nil
         retry = nil
+        isRefusal = false
     }
 }
