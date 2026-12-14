@@ -288,12 +288,23 @@ function nativePushFixture(test: ReturnType<typeof fixture>, reject = false) {
 function trackNavigationProvisions(test: ReturnType<typeof fixture>): { lose(index: number): void; provide(index: number): void } {
   const callbacks: Array<(child: unknown) => (() => void) | undefined> = []
   const inject = test.context.inject.bind(test.context)
-  test.context.inject = (services, callback) => { callbacks.push(callback); return inject(services, callback) }
+  test.context.inject = (services, callback) => {
+    // Keep the same index space as navigationInjections, excluding the separate connection lease.
+    if (!services.includes('connection')) callbacks.push(callback)
+    return inject(services, callback)
+  }
+  const at = (index: number) => {
+    const record = test.navigationInjections[index]
+    const callback = callbacks[index]
+    if (record === undefined || callback === undefined) throw new Error(`Missing navigation provision at index ${index}`)
+    return { record, callback }
+  }
   return {
-    lose: index => { for (const childDispose of test.navigationInjections[index]?.childDisposers.splice(0) ?? []) childDispose() },
+    lose: index => { for (const childDispose of at(index).record.childDisposers.splice(0)) childDispose() },
     provide: index => {
-      const childDisposer = callbacks[index]?.({ sessions: test.context.sessions, workspaces: test.context.workspaces, uiWorkspace: test.context.uiWorkspace })
-      if (childDisposer !== undefined) test.navigationInjections[index]?.childDisposers.push(childDisposer)
+      const { record, callback } = at(index)
+      const childDisposer = callback({ sessions: test.context.sessions, workspaces: test.context.workspaces, uiWorkspace: test.context.uiWorkspace })
+      if (childDisposer !== undefined) record.childDisposers.push(childDisposer)
     },
   }
 }
@@ -817,6 +828,27 @@ describe('dedicated browser push client entry', () => {
     expect(openSession).toHaveBeenCalledExactlyOnceWith('session-b')
     expect(notices).toEqual(['session-resolved'])
     dispose()
+  })
+
+  it('does not replay a warm tap if opening its session synchronously drops and restores the connection', async () => {
+    const test = fixture()
+    let connectionState = 'connected'
+    let report = () => undefined as void
+    const connection = { state: { getSnapshot: () => connectionState, subscribe: (listener: () => void) => { report = listener; return () => undefined } } }
+    const get = test.context.get.bind(test.context)
+    test.context.get = (name: string) => name === 'connection' ? connection : get(name)
+    vi.mocked(test.context.uiWorkspace.openSession).mockImplementationOnce(() => {
+      connectionState = 'disconnected'; report()
+      connectionState = 'connected'; report()
+    })
+    const dispose = installMobilePushBrowserClient(test.context as never, { view: test.view, page: test.page, api: test.api as never, environment: test.environment, notify: () => undefined })
+    const appNavigation = test.view as unknown as { __dshMobileOpenNotification: (reference: unknown) => boolean }
+    try {
+      expect(appNavigation.__dshMobileOpenNotification('warm-ref')).toBe(true)
+      await vi.waitFor(() => expect(test.context.uiWorkspace.openSession).toHaveBeenCalled())
+      expect(test.api.resolve).toHaveBeenCalledExactlyOnceWith('warm-ref')
+      expect(test.context.uiWorkspace.openSession).toHaveBeenCalledExactlyOnceWith('s1')
+    } finally { dispose() }
   })
 
   it('an in-flight App tap resolve that outlives a connection drop opens nothing and reports nothing, and the return resolves it again exactly once', async () => {

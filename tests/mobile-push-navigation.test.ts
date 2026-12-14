@@ -71,6 +71,105 @@ describe('authenticated mobile push navigation', () => {
     stop()
   })
 
+  it.each(['resolves', 'rejects', 'times out'] as const)('leaves a disconnected browser reference for its next owner when it %s', async outcome => {
+    vi.useFakeTimers()
+    const f = fixture('?mobile-push=opaque-ref&keep=1')
+    f.location.hash = '#fragment'
+    f.addSession('s1')
+    let connected = true
+    let finish!: () => void
+    const resolve = vi.fn(() => new Promise<PushTarget>((accept, reject) => {
+      finish = () => outcome === 'rejects' ? reject(new Error('request failed')) : accept({ sessionId: 's1', interaction: 'current' })
+    }))
+    const notify = vi.fn()
+    const onDeferred = vi.fn()
+    const onSettled = vi.fn()
+    const onConsumed = vi.fn(() => f.location.search)
+    const options = { resolve, notify, onConsumed, onDeferred, onSettled, isConnected: () => connected, browser: f, pendingTimeoutMs: 100 }
+    const stop = installPushNavigation(f.ctx as never, options)
+    try {
+      if (outcome !== 'times out') {
+        f.ready()
+        expect(resolve).toHaveBeenCalledExactlyOnceWith('opaque-ref')
+      }
+      connected = false
+      if (outcome !== 'times out') finish()
+      await vi.advanceTimersByTimeAsync(100)
+      expect(onDeferred).toHaveBeenCalledOnce()
+      expect(onConsumed).not.toHaveBeenCalled()
+      expect(f.history.replaceState).not.toHaveBeenCalled()
+      expect(f.location.search).toBe('?mobile-push=opaque-ref&keep=1')
+      expect(f.opened).toEqual([])
+      expect(onSettled).not.toHaveBeenCalled()
+      expect(notify).not.toHaveBeenCalled()
+
+      connected = true
+      f.ready()
+      const retry = vi.fn(async (): Promise<PushTarget> => ({ sessionId: 's1', interaction: 'current' }))
+      const stopRetry = installPushNavigation(f.ctx as never, { ...options, resolve: retry })
+      try {
+        await vi.advanceTimersByTimeAsync(100)
+        expect(retry).toHaveBeenCalledExactlyOnceWith('opaque-ref')
+        expect(f.history.replaceState).toHaveBeenCalledExactlyOnceWith(null, '', '/?keep=1#fragment')
+        // The callback observes the already-cleaned URL and only the successful consumption.
+        expect(onConsumed.mock.results).toEqual([{ type: 'return', value: '?keep=1' }])
+        expect(onDeferred).toHaveBeenCalledOnce()
+        expect(onSettled).toHaveBeenCalledExactlyOnceWith('opened')
+        expect(f.opened).toEqual(['s1'])
+      } finally { stopRetry() }
+    } finally { stop() }
+  })
+
+  it.each(['disconnect', 'throw', 'cancel'] as const)('runs the browser consume callback once even if it reenters and may %s', async action => {
+    const f = fixture('?mobile-push=opaque-ref&keep=1'); f.addSession('s1'); f.ready()
+    let connected = true
+    const onDeferred = vi.fn()
+    const onSettled = vi.fn()
+    const resolve = vi.fn(async (): Promise<PushTarget> => ({ sessionId: 's1', interaction: 'current' }))
+    const observed: string[] = []
+    const onConsumed = vi.fn(() => {
+      observed.push(f.location.search)
+      connected = false
+      f.ready()
+      if (action === 'throw') throw new Error('consumer failed')
+      if (action === 'cancel') stop()
+    })
+    const stop = installPushNavigation(f.ctx as never, { resolve, isConnected: () => connected, onConsumed, onDeferred, onSettled, notify: key => f.notices.push(key), browser: f })
+    try {
+      // Cross the promise continuations, including the reject fallback if used.
+      await new Promise(done => setTimeout(done, 0))
+      expect(resolve).toHaveBeenCalledExactlyOnceWith('opaque-ref')
+      expect(observed).toEqual(['?keep=1'])
+      expect(f.history.replaceState).toHaveBeenCalledOnce()
+      expect(onDeferred).not.toHaveBeenCalled()
+      expect(onSettled.mock.calls).toEqual(action === 'cancel' ? [] : [[action === 'throw' ? 'unavailable' : 'opened']])
+      expect(f.opened).toEqual(action === 'disconnect' ? ['s1'] : [])
+      expect(f.notices).toEqual(action === 'throw' ? ['session-unavailable'] : [])
+    } finally { stop() }
+  })
+
+  it('reports one neutral outcome when the admitted workspace open throws', async () => {
+    const f = fixture('?mobile-push=opaque-ref'); f.addSession('s1'); f.ready()
+    let connected = true
+    const open = vi.spyOn(f.ctx.uiWorkspace, 'openSession').mockImplementation(() => {
+      connected = false
+      throw new Error('workspace refused open')
+    })
+    const onDeferred = vi.fn()
+    const onSettled = vi.fn()
+    const stop = installPushNavigation(f.ctx as never, {
+      resolve: async () => ({ sessionId: 's1', interaction: 'current' }), isConnected: () => connected, onDeferred, onSettled,
+      notify: key => f.notices.push(key), browser: f,
+    })
+    try {
+      await vi.waitFor(() => expect(open).toHaveBeenCalledExactlyOnceWith('s1'))
+      expect(f.history.replaceState).toHaveBeenCalledOnce()
+      expect(onDeferred).not.toHaveBeenCalled()
+      expect(onSettled).toHaveBeenCalledExactlyOnceWith('unavailable')
+      expect(f.notices).toEqual(['session-unavailable'])
+    } finally { stop() }
+  })
+
   it('preserves the ref when disposed during resolution so a replacement listener can open it', async () => {
     const f = fixture('?mobile-push=opaque-ref')
     f.addSession('session-1')
@@ -180,10 +279,16 @@ describe('authenticated mobile push navigation', () => {
     stop()
   })
 
-  it('uses the session-list fallback for a URL without a ref', () => {
-    const f = fixture('')
-    const stop = installPushNavigation(f.ctx as never, { resolve: vi.fn(), notify: key => f.notices.push(key), browser: { location: f.location as never, history: f.history as never } })
-    expect(f.notices).toEqual(['session-unavailable']); expect(f.opened).toEqual([]); stop()
+  it.each(['', '?mobile-push='])('uses the session-list fallback without a consume callback for %j', search => {
+    const f = fixture(search)
+    const onConsumed = vi.fn()
+    const stop = installPushNavigation(f.ctx as never, { resolve: vi.fn(), onConsumed, notify: key => f.notices.push(key), browser: f })
+    try {
+      expect(f.notices).toEqual(['session-unavailable'])
+      expect(f.opened).toEqual([])
+      expect(f.location.search).toBe('')
+      expect(onConsumed).not.toHaveBeenCalled()
+    } finally { stop() }
   })
 
   it('supports the native task-session parameter without removing unrelated query state', async () => {

@@ -47,7 +47,7 @@ export function startPushNavigation(ctx: Context, options: PushNavigationOptions
   let disposed = false
   let consumed = false
   let resolving = false
-  let opened = false
+  let checkingConnection = false
   let settled = false
   let pendingTimeout: ReturnType<typeof setTimeout> | undefined
   // A store may call its listener as it is subscribed, before these are assigned.
@@ -58,13 +58,6 @@ export function startPushNavigation(ctx: Context, options: PushNavigationOptions
     if (pendingTimeout === undefined) return
     clearTimeout(pendingTimeout)
     pendingTimeout = undefined
-  }
-  const consume = (): boolean => {
-    if (disposed || consumed) return false
-    consumed = true
-    clearPendingTimeout()
-    options.onConsumed?.()
-    return true
   }
   const settle = (outcome: 'opened' | 'unavailable'): void => {
     if (settled) return
@@ -77,7 +70,12 @@ export function startPushNavigation(ctx: Context, options: PushNavigationOptions
    * `onDeferred` once, and never opens, notifies or settles.
    */
   const connected = (): boolean => {
-    if (options.isConnected?.() !== false) return true
+    if (disposed || checkingConnection) return false
+    checkingConnection = true
+    let online: boolean
+    try { online = options.isConnected?.() !== false } finally { checkingConnection = false }
+    if (disposed) return false
+    if (online) return true
     disposed = true
     clearPendingTimeout()
     unsubscribeSessions()
@@ -85,27 +83,43 @@ export function startPushNavigation(ctx: Context, options: PushNavigationOptions
     options.onDeferred?.()
     return false
   }
-  const unavailable = (): void => {
-    if (!connected()) return
-    options.notify('session-unavailable')
-    settle('unavailable')
-  }
-  const neutral = (): void => {
-    if (consume()) unavailable()
+  const complete = (target?: PushTarget): void => {
+    if (disposed || consumed || !connected()) return
+    // Admission is the last fence: once the reference has been consumed, even
+    // a reentrant connection change or failed open cannot return it to its owner.
+    consumed = true
+    clearPendingTimeout()
+    let opened = false
+    try {
+      options.onConsumed?.()
+      if (disposed) return
+      if (target && (target.interaction === 'current' || target.interaction === 'resolved') && sessionsAvailable(context, target.sessionId)) {
+        context.uiWorkspace.openSession(target.sessionId)
+        opened = true
+      }
+    } catch { /* An admitted attempt that cannot open uses the neutral fallback. */ }
+    if (disposed) return
+    if (!opened) {
+      options.notify('session-unavailable')
+      if (!disposed) settle('unavailable')
+    } else {
+      settle('opened')
+      if (!disposed && target?.interaction === 'resolved') options.notify('session-resolved')
+    }
   }
 
   const check = (): void => {
     if (disposed || consumed || resolving) return
-    if (!reference) { neutral(); return }
+    if (!reference) { complete(); return }
     const sessions = context.sessions.list.getSnapshot()
     const workspaces = context.workspaces.list.getSnapshot()
     if (sessions.phase !== 'pending' && sessions.phase !== 'ready' || workspaces.phase !== 'pending' && workspaces.phase !== 'ready') {
-      neutral()
+      complete()
       return
     }
     if (sessions.phase !== 'ready' || workspaces.phase !== 'ready') {
       pendingTimeout ??= setTimeout(() => {
-        if (!disposed && !consumed && !resolving) neutral()
+        if (!resolving) complete()
       }, options.pendingTimeoutMs ?? 15_000)
       return
     }
@@ -113,24 +127,7 @@ export function startPushNavigation(ctx: Context, options: PushNavigationOptions
     resolving = true
     clearPendingTimeout()
     // A replacement listener can retry the same reference if this one is disposed mid-request.
-    void options.resolve(reference).then(target => {
-      if (!consume()) return
-      if (!target || (target.interaction !== 'current' && target.interaction !== 'resolved') ||
-          !sessionsAvailable(context, target.sessionId)) {
-        unavailable()
-        return
-      }
-      if (opened) return
-      if (!connected()) return
-      opened = true
-      context.uiWorkspace.openSession(target.sessionId)
-      settle('opened')
-      if (target.interaction === 'resolved') options.notify('session-resolved')
-    }).catch(() => {
-      if (disposed) return
-      consume()
-      unavailable()
-    })
+    void options.resolve(reference).then(complete).catch(() => complete())
   }
 
   // A store may report inside `subscribe`, before the call returns its unsubscriber: an
@@ -178,7 +175,10 @@ export function installPushNavigation(ctx: Context, options: PushNavigationOptio
     neutral()
     return () => {}
   }
-  return startPushNavigation(ctx, { ...options, onConsumed: clearReference }, reference)
+  return startPushNavigation(ctx, {
+    ...options,
+    onConsumed: () => { clearReference(); options.onConsumed?.() },
+  }, reference)
 }
 
 function sessionsAvailable(ctx: PushNavigationContext, sessionId: string): boolean {

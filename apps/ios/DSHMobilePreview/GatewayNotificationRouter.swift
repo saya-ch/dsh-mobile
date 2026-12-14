@@ -94,6 +94,7 @@ final class GatewayNotificationRouter: NSObject, UNUserNotificationCenterDelegat
     private struct Observation {
         let id = UUID()
         let owner: ObjectIdentifier?
+        let currentRecipient: @MainActor () -> UUID?
         let onPending: @MainActor () -> Void
     }
 
@@ -132,13 +133,16 @@ final class GatewayNotificationRouter: NSObject, UNUserNotificationCenterDelegat
         if recent.count == Self.recentLimit { recent.removeFirst() }
         recent.append(delivery)
         let notification = PendingNotification(navigate: navigate, recipient: recipientID)
-        // Keep the first pending recipient stable for the current owner. A newer tap
-        // may replace that recipient's path, but not a different recipient's slot.
         if let index = pending.firstIndex(where: { $0.recipient == recipientID }) {
             pending[index] = notification
-        } else {
-            guard pending.count < Self.pendingRecipientLimit else { return }
+        } else if pending.count < Self.pendingRecipientLimit {
             pending.append(notification)
+        } else {
+            // Only the observing owner can identify the current durable grant. Do not evict
+            // for an unproven recipient, including taps received before cold restore.
+            guard let observation, observation.owner != nil, observation.currentRecipient() == recipientID,
+                  let stale = pending.lastIndex(where: { $0.recipient != recipientID }) else { return }
+            pending[stale] = notification
         }
         observation?.onPending()
     }
@@ -172,8 +176,9 @@ final class GatewayNotificationRouter: NSObject, UNUserNotificationCenterDelegat
         observePendingNavigate(owner: nil, onPending)
     }
 
-    func observePendingNavigate(owner: AnyObject?, _ onPending: @escaping @MainActor () -> Void) -> () -> Void {
-        let next = Observation(owner: owner.map(ObjectIdentifier.init), onPending: onPending)
+    func observePendingNavigate(owner: AnyObject?, currentRecipient: @escaping @MainActor () -> UUID? = { nil },
+                                _ onPending: @escaping @MainActor () -> Void) -> () -> Void {
+        let next = Observation(owner: owner.map(ObjectIdentifier.init), currentRecipient: currentRecipient, onPending: onPending)
         observation = next
         return { [weak self, id = next.id] in
             guard let self, self.observation?.id == id else { return }

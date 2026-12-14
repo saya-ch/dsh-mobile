@@ -98,6 +98,12 @@ final class GatewayNotificationRouterTests: XCTestCase {
             XCTAssertEqual(router.takePendingNavigate(matching: grantA), "/?mobile-push=valid")
             XCTAssertFalse(router.hasPendingNavigate, "The active grant decision discards nonmatching taps")
         }
+
+        let stale = fillPendingWithStaleRecipients(router, prefix: "ownerless")
+        router.receive(requestIdentifier: "ownerless-overflow", userInfo: ["navigate": "/", "recipient": grantA.uuidString])
+        XCTAssertFalse(router.hasPendingNavigate(matching: grantA), "Without an owner, a ninth recipient cannot displace queued taps")
+        XCTAssertEqual((0..<8).compactMap { _ in router.takePendingNotification()?.recipient }, stale)
+        XCTAssertNil(router.takePendingNotification())
     }
 
     @MainActor
@@ -754,10 +760,8 @@ final class GatewayNotificationRouterTests: XCTestCase {
         XCTAssertEqual(fallbackLoads, [fixture.url(.enrolled, "/")],
                        "The root is loaded again although the page is already at that address")
         // The page is already at this address, so a URL-and-idle wait can return on the old load.
-        let deadline = ContinuousClock.now + .seconds(5)
-        while (try await fixture.requests(.enrolled, "/").count) <= baseline, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await waitForPreviewAsync({ try await fixture.requests(.enrolled, "/").count >= baseline + 2 },
+                                      message: { "The root GET after the Test notification must reach the fixture" })
         try await awaitLoad(web, fixture.url(.enrolled, "/"))
         try await assertGETs(fixture, since: baseline, count: 2)
     }
@@ -828,10 +832,8 @@ final class GatewayNotificationRouterTests: XCTestCase {
         XCTAssertEqual(fallbackLoads, [fixture.url(.enrolled, "/")], "The fallback does not wait for that reply")
         XCTAssertEqual(held.count, 1, "The cancel call's reply is never released")
         // The root is also the page's current address, so wait for the fixture, not for the URL.
-        let deadline = ContinuousClock.now + .seconds(5)
-        while (try await fixture.requests(.enrolled, "/").count) <= baseline, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await waitForPreviewAsync({ try await fixture.requests(.enrolled, "/").count >= baseline + 2 },
+                                      message: { "The fallback root GET must arrive while the cancel reply is held" })
         try await awaitLoad(web, fixture.url(.enrolled, "/"))
         try await assertGETs(fixture, since: baseline, count: 2)
         XCTAssertEqual(held.count, 1)
@@ -1198,13 +1200,26 @@ final class GatewayNotificationRouterTests: XCTestCase {
 
         router.receive(requestIdentifier: "older", userInfo: ["navigate": "/?mobile-push=older", "recipient": recipient])
         try await waitForPreview { held.count == 1 }
-        // Under the cover the newer tap for the same grant is received and waits.
+        // Under the cover eight old recipients can arrive without any of them loading.
         controller.coverForInactivity()
+        let stale = fillPendingWithStaleRecipients(router, prefix: "background")
+        XCTAssertTrue(stale.allSatisfy { router.hasPendingNavigate(matching: $0) })
+        let anotherStale = UUID()
+        router.receive(requestIdentifier: "background-overflow", userInfo: ["navigate": "/", "recipient": anotherStale.uuidString])
+        XCTAssertFalse(router.hasPendingNavigate(matching: anotherStale), "An unmatched tap must not evict from a full queue")
+
+        // The ninth distinct recipient can replace a stale slot only when its grant matches.
         router.receive(requestIdentifier: "newer", userInfo: ["navigate": "/?mobile-push=newer", "recipient": recipient])
-        XCTAssertTrue(router.hasPendingNavigate(matching: grantID))
+        let matchingTapQueued = router.hasPendingNavigate(matching: grantID)
+        XCTAssertTrue(matchingTapQueued, "The current grant must be admitted even when stale recipients fill the queue")
+        XCTAssertEqual(router.pendingRecipient, stale.first, "The first stale entry stays stable while there is another slot to evict")
+        if matchingTapQueued {
+            XCTAssertEqual(stale.filter { router.hasPendingNavigate(matching: $0) }.count, 7, "Exactly one stale slot is replaced")
+        }
         held.removeFirst()(false, nil)
         try await waitForPreview { repliesHandled == 1 }
         XCTAssertEqual(fallbackLoads, [], "A newer validated tap for the same grant is waiting")
+        guard matchingTapQueued, fallbackLoads.isEmpty else { return }
         try await assertGETs(fixture, since: baseline, count: 1)
 
         controller.uncoverAfterActivation()
@@ -1217,6 +1232,27 @@ final class GatewayNotificationRouterTests: XCTestCase {
         XCTAssertTrue(asked[1].contains(GatewayPushReference.jsonLiteral("newer")), "The newer reference was asked second")
         XCTAssertEqual(web.url, fixture.url(.enrolled))
         try await assertGETs(fixture, since: baseline, count: 1)
+
+        router.receive(requestIdentifier: "newer", userInfo: ["navigate": "/?mobile-push=newer", "recipient": recipient])
+        XCTAssertEqual(asked.count, 2, "Admitting the current recipient at capacity still deduplicates its tap")
+        XCTAssertFalse(router.hasPendingNavigate)
+
+        controller.retireOwner()
+        let afterRetirement = fillPendingWithStaleRecipients(router, prefix: "retired")
+        router.receive(requestIdentifier: "after-retirement", userInfo: ["navigate": "/", "recipient": recipient])
+        XCTAssertFalse(router.hasPendingNavigate(matching: grantID), "A retired owner cannot prioritize even its former durable grant")
+        XCTAssertEqual((0..<8).compactMap { _ in router.takePendingNotification()?.recipient }, afterRetirement)
+        XCTAssertNil(router.takePendingNotification())
+        XCTAssertEqual(asked.count, 2)
+    }
+
+    @MainActor
+    private func fillPendingWithStaleRecipients(_ router: GatewayNotificationRouter, prefix: String) -> [UUID] {
+        (0..<8).map { index in
+            let recipient = UUID()
+            router.receive(requestIdentifier: "\(prefix)-\(index)", userInfo: ["navigate": "/", "recipient": recipient.uuidString])
+            return recipient
+        }
     }
 
     @MainActor

@@ -6463,7 +6463,7 @@ export function installMobilePushBrowserClient(ctx: ClientContext, runtime: Mobi
   // One owner per tap: a well-formed or `null` call ends the attempt before it
   // and the page's own load-time reference, accepted or not, so no older
   // reference can open after it. An accepted reference is kept until its
-  // attempt settles, and its attempt proceeds only while the current
+  // attempt consumes it, and its attempt proceeds only while the current
   // connection service reports `connected`: losing the navigation services or
   // the connection cancels the attempt only, and the next provision or
   // `connected` report resumes it once. Disposal ends it.
@@ -6481,7 +6481,9 @@ export function installMobilePushBrowserClient(ctx: ClientContext, runtime: Mobi
     cancelAppAttempt?.()
     cancelAppAttempt = startPushNavigation(appContext as unknown as Parameters<typeof startPushNavigation>[0], {
       resolve: value => api.resolve(value), notify: notifyNavigation,
-      onSettled: () => { if (appReference === reference) appReference = undefined },
+      // Opening a Session can synchronously replace services. Release ownership
+      // after the last connection fence, before any open or notice can reenter.
+      onConsumed: () => { if (appReference === reference) appReference = undefined },
       // The current service decides at every fence, not the one that accepted the tap.
       isConnected: () => ctx.get('connection')?.state?.getSnapshot() === 'connected',
       // A deferred attempt has stopped: the reference stays for a later resume, its handle goes.

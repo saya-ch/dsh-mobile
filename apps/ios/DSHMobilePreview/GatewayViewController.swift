@@ -182,7 +182,10 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
             webView.evaluateJavaScript(script) { result, error in completion(result, error) }
         }
         super.init(nibName: nil, bundle: nil)
-        detachPendingNavigate = notificationRouter.observePendingNavigate(owner: self) { [weak self] in
+        detachPendingNavigate = notificationRouter.observePendingNavigate(owner: self, currentRecipient: { [weak self] in
+            guard let self, !self.retired, !self.cleaning, let enrollment = self.loadedEnrollment else { return nil }
+            return self.store.pushGrantID(for: enrollment)
+        }) { [weak self] in
             self?.routePendingNotification()
         }
     }
