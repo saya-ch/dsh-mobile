@@ -989,54 +989,54 @@
         }
       }
     },
-    "Open Mobile Access on a signed-in computer, then try again.": {
+    "Open a pairing window in Mobile Access on a signed-in computer, then try again.": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Öffne „Mobiler Zugriff“ auf einem Computer, auf dem du angemeldet bist, und versuche es erneut."
+            "value": "Öffne auf einem Computer, auf dem du angemeldet bist, unter „Mobiler Zugriff“ ein Kopplungsfenster und versuche es erneut."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Open Mobile Access on a signed-in computer, then try again."
+            "value": "Open a pairing window in Mobile Access on a signed-in computer, then try again."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Abre «Acceso móvil» en un ordenador donde hayas iniciado sesión y vuelve a intentarlo."
+            "value": "Abre una ventana de emparejamiento en «Acceso móvil» en un ordenador donde hayas iniciado sesión y vuelve a intentarlo."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ouvrez « Accès mobile » sur un ordinateur où vous êtes connecté, puis réessayez."
+            "value": "Ouvrez une fenêtre de jumelage dans « Accès mobile » sur un ordinateur où vous êtes connecté, puis réessayez."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Apri «Accesso mobile» su un computer su cui hai effettuato l’accesso, quindi riprova."
+            "value": "Apri una finestra di abbinamento in «Accesso mobile» su un computer su cui hai effettuato l’accesso, quindi riprova."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "サインイン済みのコンピュータで「モバイルアクセス」を開いてから、もう一度お試しください。"
+            "value": "サインイン済みのコンピュータの「モバイルアクセス」でペアリングウインドウを開いてから、もう一度お試しください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "로그인한 컴퓨터에서 ‘모바일 액세스’를 연 다음 다시 시도하세요."
+            "value": "로그인한 컴퓨터의 ‘모바일 액세스’에서 페어링 창을 연 다음 다시 시도하세요."
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "在已登录的电脑上打开“移动访问”，然后重试。"
+            "value": "请在已登录的电脑上进入“移动访问”，开启配对窗口后重试。"
           }
         }
       }

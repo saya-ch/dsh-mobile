@@ -267,7 +267,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
             case let .retiring(id):
                 setup.isHidden = true
                 retiringStoreID = id
-                cleanUpRetirement()
+                cleanUpRetirement(for: id)
             }
         } catch {
             // Corrupt or inaccessible state is not permission to overwrite an unknown enrollment.
@@ -338,11 +338,9 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
             filePanel?.invalidate()
             cancelExternalLinkConfirmation()
         }
-        // B1: an old informational storage notice must not mask a later navigation
-        // failure (and its Retry). Clear it on the next accepted navigation so the
-        // navigation notice and its Retry show. Keep a notice carrying a storage
-        // retry (canRetryStorage) until that Retry succeeds.
-        if event == .acceptedMainDocumentNavigation, !canRetryStorage, storageNotice != nil {
+        // Discard informational storage notices when navigation starts or the page stops.
+        // A notice carrying a storage retry must still take precedence.
+        if (event == .acceptedMainDocumentNavigation || event == .processTerminated), !canRetryStorage {
             storageNotice = nil
         }
         if event == .acceptedMainDocumentNavigation {
@@ -481,37 +479,43 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
             return
         }
         retireWebView()
-        cleanUpRetirement()
+        cleanUpRetirement(for: sheet.enrollment.storeID)
     }
 
-    private func cleanUpRetirement() {
+    private func cleanUpRetirement(for targetStoreID: UUID) {
         guard !cleaning else { return }
         cleaning = true
         canRetryStorage = false
         storageNotice = String(localized: "Removing this gateway’s website data…")
         renderNotice()
 
-        let targetStoreID = retiringStoreID ?? loadedEnrollment?.storeID
         let start: () -> Void = { [weak self, store, targetStoreID] in
             Task { @MainActor in
                 do {
-                    try await Self.awaitRetiredViewRelease(
-                        hasLiveLocalView: { [weak self] in self?.retiringWebView != nil },
-                        storeID: targetStoreID
-                    )
-                    try await store.finishForget()
-                    if let self, !self.retired {
-                        self.cleaning = false
-                        self.retiringStoreID = nil
-                        self.restoreEnrollment()
+                    if try store.state() == .retiring(targetStoreID) {
+                        try await Self.awaitRetiredViewRelease(
+                            hasLiveLocalView: { [weak self] in self?.retiringWebView != nil },
+                            storeID: targetStoreID
+                        )
+                        try await store.finishForget(for: targetStoreID)
                     }
                 } catch {
-                    if let self, !self.retired {
-                        self.cleaning = false
-                        self.canRetryStorage = true
-                        self.storageNotice = String(localized: "Could not remove this gateway’s website data. Try again.")
-                        self.renderNotice()
+                    // A different owner may have completed this Forget during the wait or removal.
+                    // Do not assume completion if the record is unchanged or cannot be read.
+                    guard let current = try? store.state(), current != .retiring(targetStoreID) else {
+                        if let self, !self.retired {
+                            self.cleaning = false
+                            self.canRetryStorage = true
+                            self.storageNotice = String(localized: "Could not remove this gateway’s website data. Try again.")
+                            self.renderNotice()
+                        }
+                        return
                     }
+                }
+                if let self, !self.retired {
+                    self.cleaning = false
+                    self.retiringStoreID = nil
+                    self.restoreEnrollment()
                 }
             }
         }

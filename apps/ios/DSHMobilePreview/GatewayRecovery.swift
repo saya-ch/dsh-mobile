@@ -28,7 +28,7 @@ final class GatewayRecovery {
             isRefusal = false
             switch failure {
             case .http(status: 404) where retry == .pairingPage:
-                notice = String(localized: "Open Mobile Access on a signed-in computer, then try again.")
+                notice = String(localized: "Open a pairing window in Mobile Access on a signed-in computer, then try again.")
             case .tls:
                 notice = String(localized: "Could not establish a trusted HTTPS connection to the gateway.")
             case .network:
