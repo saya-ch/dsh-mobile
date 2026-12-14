@@ -293,14 +293,24 @@ final class GatewayWebNavigationTests: XCTestCase {
     @MainActor
     func testPublishedFixturePairingAndCookieContract() async throws {
         let fixture = try LoopbackHTTPSFixture.load()
-        // An unknown control value returns 404 without changing the root. Do not
-        // let a fixture error masquerade as a later page-load timeout.
-        do {
-            try await fixture.setRootStatus(418)
-            XCTFail("Unexpected control status must throw")
-        } catch let error as LoopbackHTTPSFixture.UnexpectedControlStatus {
-            XCTAssertEqual(error.expected, 204)
-            XCTAssertEqual(error.actual, 404)
+        // A rejected control must neither open the unavailable root nor reset it to its default.
+        addTeardownBlock { @MainActor in try await LoopbackHTTPSFixture.load().setRootStatus(503) }
+        let root = URLRequest(url: fixture.url(.unavailable), cachePolicy: .reloadIgnoringLocalCacheData,
+                              timeoutInterval: hostedConditionTimeoutSeconds)
+        for status in [503, 200] {
+            try await fixture.setRootStatus(status)
+            let (_, beforeRejection) = try await URLSession.shared.data(for: root)
+            XCTAssertEqual((beforeRejection as? HTTPURLResponse)?.statusCode, status)
+            do {
+                try await fixture.setRootStatus(418)
+                XCTFail("Unexpected control status must throw")
+            } catch let error as LoopbackHTTPSFixture.UnexpectedControlStatus {
+                XCTAssertEqual(error.expected, 204)
+                XCTAssertEqual(error.actual, 404)
+            }
+            let (_, afterRejection) = try await URLSession.shared.data(for: root)
+            XCTAssertEqual((afterRejection as? HTTPURLResponse)?.statusCode, status,
+                           "Rejected control must leave the unavailable root unchanged")
         }
         try await canary(fixture)
         try await fixture.setPairingOpen(false)
@@ -359,17 +369,22 @@ final class GatewayWebNavigationTests: XCTestCase {
         XCTAssertEqual(web.events, [.acceptedMainDocumentNavigation, .failed(.http(status: 401), retry: .root)])
         XCTAssertFalse(web.trace.contains { $0.stage == .commit }, "A refused challenge must not commit a document")
 
-        // Silence stays for the loads this app ends itself: each refusal calls endLoad() before
-        // WebKit reports the cancelled navigation, so nothing further may be reported for them.
+        // WebKit reporting a cancelled navigation must not publish a second failure.
         for (path, refusal) in [("/__preview/attachment", GatewayNavigationRefusal.download),
                                 ("/__preview/redirect-foreign", .outsideOrigin)] {
             let count = web.events.count
             let expected: [GatewayNavigationEvent] = [.acceptedMainDocumentNavigation, .failed(.refused(refusal), retry: nil)]
-            web.load(fixture.url(.enrolled, path))
-            // Admission alone is not terminal. Do not start the next load until
-            // this one has reported its own refusal, even on a slow runner.
-            try await waitForPreview({ web.events.dropFirst(count).elementsEqual(expected) }, message: {
-                "\(path): expected \(expected), got \(Array(web.events.dropFirst(count)))"
+            let traceStart = web.trace.count
+            let navigation = try XCTUnwrap(web.load(fixture.url(.enrolled, path)))
+            // Policy can publish the refusal before WebKit processes the cancellation.
+            // Wait for this navigation's terminal callback, not a previous load's failure.
+            func receivedFailure() -> Bool {
+                web.trace.dropFirst(traceStart).contains { $0.stage == .failure && $0.identity == ObjectIdentifier(navigation) }
+            }
+            try await waitForPreview({
+                web.events.dropFirst(count).elementsEqual(expected) && receivedFailure()
+            }, message: {
+                "\(path): expected \(expected), got \(Array(web.events.dropFirst(count))); matching WebKit failure: \(receivedFailure())"
             })
             await settle { false } // Leave room for a late callback about the cancelled load.
             XCTAssertEqual(Array(web.events.dropFirst(count)), expected)

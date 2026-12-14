@@ -280,12 +280,16 @@ jobs:
               with open(summary_path, "a", encoding="utf-8") as step_summary:
                   step_summary.write("### Pure lane\n```\n" + rendered + "\n```\n")
           problems = []
-          if counts["skippedTests"]:
-              problems.append("%s skipped: a trust-dependent test is missing from the exclusion list" % counts["skippedTests"])
-          if counts["failedTests"]:
-              problems.append("%s failed" % counts["failedTests"])
-          if counts["expectedFailures"]:
-              problems.append("%s expected failures" % counts["expectedFailures"])
+          for key, reason in (
+              ("skippedTests", "skipped: a trust-dependent test is missing from the exclusion list"),
+              ("failedTests", "failed"),
+              ("expectedFailures", "expected failures"),
+          ):
+              value = counts[key]
+              if type(value) is not int:  # JSON false must not count as integer zero.
+                  problems.append("%s must be an integer" % key)
+              elif value != 0:
+                  problems.append("%s %s" % (value, reason))
           if counts["result"] != "Passed":
               problems.append("result is %s" % counts["result"])
           if counts["passedTests"] != expected or counts["totalTestCount"] != expected:

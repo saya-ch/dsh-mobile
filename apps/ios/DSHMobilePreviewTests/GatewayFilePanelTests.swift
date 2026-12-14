@@ -470,6 +470,32 @@ final class GatewayFilePanelTests: XCTestCase {
     /// testRetirementGuardBlocksLoopingForeignNavigations. A real WKFrameInfo comes from a
     /// script message of a bare view, which needs no fixture.
     func testRetiredGuardRefusesUIRequests() async throws {
+        // A denial before blank admission cannot arm recovery. A later burst schedules
+        // only one task per retired view, with a fixed upper bound even without a lull.
+        let start = ContinuousClock.now
+        var first = RetiredWebViewGuard.BlankRecovery()
+        var second = RetiredWebViewGuard.BlankRecovery()
+        XCTAssertFalse(first.deniedMain(at: start))
+        first.admit()
+        XCTAssertTrue(first.deniedMain(at: start))
+        XCTAssertEqual(first.deadline, start + .milliseconds(100))
+        XCTAssertFalse(first.deniedMain(at: start + .milliseconds(50)))
+        XCTAssertEqual(first.deadline, start + .milliseconds(150))
+        XCTAssertNil(second.deadline)
+        for elapsed in stride(from: 100, through: 500, by: 50) {
+            XCTAssertFalse(first.deniedMain(at: start + .milliseconds(elapsed)))
+        }
+        XCTAssertEqual(first.deadline, start + .milliseconds(500))
+        second.admit()
+        XCTAssertTrue(second.deniedMain(at: start))
+        second.finish() // The original blank won while the task slept.
+        XCTAssertNil(second.deadline)
+        XCTAssertEqual(first.deadline, start + .milliseconds(500))
+        first.finish() // The one backup cannot arm another backup.
+        first.admit()
+        XCTAssertFalse(first.deniedMain(at: start + .seconds(1)))
+        XCTAssertNil(first.deadline)
+
         let guardDelegate = RetiredWebViewGuard()
         let probe = RetiredGuardFrameProbe()
         let configuration = WKWebViewConfiguration()
@@ -538,23 +564,58 @@ final class GatewayFilePanelTests: XCTestCase {
     func testRetirementGuardBlocksLoopingForeignNavigations() async throws {
         let (fixture, controller) = try mount()
         var web: WKWebView? = try XCTUnwrap(controller.webView)
+        defer { web?.stopLoading(); web = nil }
         try await load("/__preview/file-panel", title: "Preview File Fixture", in: try XCTUnwrap(web), from: fixture)
+        let foreignBefore = try await fixture.requests(.foreign, "/__preview/foreign").count
         let foreignURL = fixture.url(.foreign, "/__preview/foreign").absoluteString
         let quoted = try XCTUnwrap(foreignURL.data(using: .utf8)).base64EncodedString()
-        _ = try await web?.evaluateJavaScript("""
-            window.__retireGuardSeen = window.__retireGuardSeen || 0;
-            window.__loop = setInterval(() => {
+        let first = try await web?.evaluateJavaScript("""
+            window.__retireAttempts = 0;
+            window.__retireAttack = () => {
               try { location.href = atob('\(quoted)'); } catch (e) {}
               try { window.open(atob('\(quoted)')); } catch (e) {}
-            }, 100);
-            null
-            """)
-        let foreignBefore = try await fixture.requests(.foreign, "/__preview/foreign").count
+              return ++window.__retireAttempts;
+            };
+            window.__loop = setInterval(window.__retireAttack, 5);
+            window.__retireAttack()
+            """) as? Int
+        XCTAssertEqual(first, 1, "The old page must attempt both foreign navigations")
+
+        let probe = RetirementLoopProbe()
+        controller.onDocumentInvalidated = { [weak web] in
+            guard let web else { XCTFail("The retiring view vanished before invalidation"); return }
+            XCTAssertTrue(web.navigationDelegate is RetiredWebViewGuard)
+            XCTAssertTrue(web.uiDelegate is RetiredWebViewGuard)
+            // Queue a real iteration while the guard is installed, before scheduling
+            // the replacement document. Keep the interval running until replacement.
+            probe.attackSent = true
+            web.evaluateJavaScript("location.href === 'about:blank' ? 'blank' : window.__retireAttack()") { value, error in
+                // A successful replacement can preempt the queued evaluation. Require
+                // either positive evidence of blank or the old page's actual count.
+                if let error {
+                    probe.attack = "error(\((error as NSError).code))"
+                    XCTFail("Retirement attack evaluation failed: \(probe.attack)")
+                } else if value as? String == "blank" {
+                    probe.attack = "preempted-by-blank"
+                } else {
+                    let attempts = value as? Int ?? 0
+                    probe.attack = "attempts=\(attempts)"
+                    XCTAssertGreaterThanOrEqual(attempts, 2)
+                }
+            }
+        }
         controller.retireOwner()
-        // Wait past several loop iterations, then allow about:blank to finish committing;
-        // the blank must win and foreign must stay zero.
+        XCTAssertTrue(probe.attackSent)
+        XCTAssertNil(web?.window)
+        probe.record("detached", web)
+        // A single read gives the detached process foreground activity, not a
+        // replacement load. Its reply is diagnostic, never proof that blank won.
+        probe.readAfterDetach(try XCTUnwrap(web))
         try await Task.sleep(for: .seconds(2))
-        try await waitForPreview { web?.url?.absoluteString == "about:blank" && web?.isLoading == false }
+        probe.record("observed", web)
+        try await waitForPreview({
+            probe.attack != "pending" && web?.url?.absoluteString == "about:blank" && web?.isLoading == false
+        }, message: { probe.evidence(web) })
         let foreignAfter = try await fixture.requests(.foreign, "/__preview/foreign").count
         XCTAssertEqual(foreignAfter, foreignBefore, "Retired page must not fetch foreign documents")
         XCTAssertEqual(web?.url?.absoluteString, "about:blank")
@@ -565,7 +626,8 @@ final class GatewayFilePanelTests: XCTestCase {
         weak let releasing = web
         web?.stopLoading()
         web = nil
-        try await waitForPreview { releasing == nil }
+        try await waitForPreview({ releasing == nil }, message: { probe.evidence(releasing) })
+        print(probe.evidence(releasing))
     }
 
     func testStreamingMediaAlwaysDenied() async throws {
@@ -3378,6 +3440,32 @@ final class GatewayFilePanelTests: XCTestCase {
         try await waitForPreview { controller.presentedViewController == nil && controller.notice != nil && !web.isLoading }
         XCTAssertEqual(web.title, "Preview File Fixture", "The refused provisional response must not replace the document")
         XCTAssertTrue(controller.webView === web)
+    }
+}
+
+@MainActor
+private final class RetirementLoopProbe {
+    var attackSent = false
+    var attack = "pending"
+    private var read = "pending"
+    private var phases: [String] = []
+
+    func readAfterDetach(_ view: WKWebView) {
+        view.evaluateJavaScript("location.href === 'about:blank'") { value, _ in
+            self.read = (value as? Bool).map { $0 ? "blank" : "old" } ?? "error"
+        }
+    }
+
+    private func state(_ view: WKWebView?) -> String {
+        guard let view else { return "released" }
+        let page = view.url?.absoluteString == "about:blank" ? "blank" : "other"
+        return "\(page)/\(view.isLoading ? "loading" : "idle")"
+    }
+
+    func record(_ phase: String, _ view: WKWebView?) { phases.append("\(phase)=\(state(view))") }
+
+    func evidence(_ view: WKWebView?) -> String {
+        "Retirement: guardSent=\(attackSent) \(attack) read=\(read) \(phases.joined(separator: " ")) now=\(state(view))"
     }
 }
 

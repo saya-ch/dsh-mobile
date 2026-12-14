@@ -225,6 +225,23 @@ final class GatewayRecoveryTests: XCTestCase {
             XCTAssertEqual(error.localizedDescription,
                            "Timed out waiting for fixture requests at /__preview/no-receipt: expected at least 1, observed 0.")
         }
+
+        // An in-flight read can return enough receipts and still be too late. Advance a
+        // controlled clock inside that read so the assertion does not depend on host timing.
+        let start = ContinuousClock.now
+        let budget = Duration.seconds(1)
+        var current = start
+        do {
+            try await awaitRequestCount(unrequestedPath, 1, timeout: budget, now: { current }) { deadline in
+                XCTAssertEqual(deadline, start + budget, "The read shares the polling deadline")
+                current = start + budget + .milliseconds(1)
+                return 1
+            }
+            XCTFail("A matching receipt returned after the deadline must throw")
+        } catch {
+            XCTAssertEqual(error.localizedDescription,
+                           "Timed out waiting for fixture requests at /__preview/no-receipt: expected at least 1, observed 1.")
+        }
     }
 
     /// WebKit reports the navigation this app refused once that navigation has stopped. The
@@ -1009,15 +1026,36 @@ final class GatewayRecoveryTests: XCTestCase {
     @MainActor
     private func awaitRequests(_ fixture: LoopbackHTTPSFixture, _ server: LoopbackHTTPSFixture.Server,
                                _ path: String, _ count: Int, timeout: Duration = .seconds(hostedConditionTimeoutSeconds)) async throws {
-        let deadline = ContinuousClock.now + timeout
-        while true {
-            let recorded = try await fixture.requests(server, path).count
-            if recorded >= count { return }
-            guard ContinuousClock.now < deadline else {
-                throw RequestReceiptTimeout(path: path, expected: count, actual: recorded)
-            }
-            try await Task.sleep(for: .milliseconds(20))
+        try await awaitRequestCount(path, count, timeout: timeout) { deadline in
+            if let deadline { return try await fixture.requests(server, path, deadline: deadline).count }
+            return try await fixture.requests(server, path).count
         }
+    }
+
+    @MainActor
+    private func awaitRequestCount(_ path: String, _ count: Int, timeout: Duration,
+                                   now: () -> ContinuousClock.Instant = { .now },
+                                   readCount: (ContinuousClock.Instant?) async throws -> Int) async throws {
+        var recorded = 0
+        if timeout == .zero {
+            // A zero budget explicitly requests one snapshot with the fixture's normal bound.
+            recorded = try await readCount(nil)
+            if recorded >= count { return }
+        } else {
+            let deadline = now() + timeout
+            while now() < deadline {
+                do {
+                    recorded = try await readCount(deadline)
+                } catch is LoopbackHTTPSFixture.RequestDeadlineExceeded {
+                    break
+                }
+                let completed = now()
+                guard completed < deadline else { break }
+                if recorded >= count { return }
+                try await Task.sleep(until: min(completed + .milliseconds(20), deadline), clock: .continuous)
+            }
+        }
+        throw RequestReceiptTimeout(path: path, expected: count, actual: recorded)
     }
 
     /// Bounded wait that reports nothing; assert the state afterwards so a miss names the real expectation.

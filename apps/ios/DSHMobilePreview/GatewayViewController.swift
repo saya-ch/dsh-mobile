@@ -12,10 +12,86 @@ import os
 @MainActor
 final class RetiredWebViewGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
     private static let blank = URL(string: "about:blank")!
+    private weak var replacement: WKNavigation?
+    private var recovery = BlankRecovery()
+
+    // WebKit can admit our blank, then drop it before any provisional callback
+    // when the old document issues more navigations. Even denied actions can do
+    // this. Coalesce that burst instead of reloading on every denied action.
+    enum BlankRecovery {
+        case awaitingAdmission, admitted, done
+        case coalescing(until: ContinuousClock.Instant, limit: ContinuousClock.Instant)
+
+        init() { self = .awaitingAdmission }
+
+        var deadline: ContinuousClock.Instant? {
+            guard case let .coalescing(until, _) = self else { return nil }
+            return until
+        }
+
+        mutating func admit() {
+            if case .awaitingAdmission = self { self = .admitted }
+        }
+
+        /// Only the first denial should schedule a task. Later ones shift its
+        /// wake-up until 100 ms of quiet, never beyond 500 ms from that denial.
+        mutating func deniedMain(at now: ContinuousClock.Instant) -> Bool {
+            let quiet = now + .milliseconds(100)
+            switch self {
+            case .admitted:
+                self = .coalescing(until: quiet, limit: now + .milliseconds(500))
+                return true
+            case let .coalescing(_, limit):
+                self = .coalescing(until: min(quiet, limit), limit: limit)
+                return false
+            case .awaitingAdmission, .done:
+                return false
+            }
+        }
+
+        mutating func finish() { self = .done }
+    }
+
+    func replaceDocument(in view: WKWebView) {
+        replacement = view.load(URLRequest(url: Self.blank))
+    }
+
+    private func recoverAfterBurst(in view: WKWebView) {
+        Task { @MainActor [weak self, weak view] in
+            while let deadline = self?.recovery.deadline, ContinuousClock.now < deadline {
+                try await Task.sleep(until: deadline, clock: .continuous)
+            }
+            guard let self, let view, view.navigationDelegate === self, self.recovery.deadline != nil else { return }
+            // Best effort only. Spend the single backup before any reentrant callbacks;
+            // the deny-all guard remains installed even if this blank also loses.
+            self.recovery.finish()
+            view.stopLoading()
+            self.replaceDocument(in: view)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        // Once our own provisional load starts, it is no longer the missing-start
+        // race. Do not stop a slow but live blank or mistake an older load for it.
+        if navigation != nil && navigation === replacement { recovery.finish() }
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        if webView.url == Self.blank { recovery.finish() }
+    }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         let isBlank = action.targetFrame?.isMainFrame == true && action.request.url == Self.blank
+        if isBlank {
+            if #available(iOS 27.0, *) {
+                if let replacement, action.mainFrameNavigation === replacement { recovery.admit() }
+            } else {
+                recovery.admit() // Older WebKit exposes no action identity.
+            }
+        } else if action.targetFrame?.isMainFrame == true && recovery.deniedMain(at: .now) {
+            recoverAfterBurst(in: webView)
+        }
         decisionHandler(isBlank ? .allow : .cancel)
     }
 
@@ -548,9 +624,6 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         renderNotice()
     }
 
-    /// `about:blank` is a fixed, valid URL, so this literal cannot fail to parse.
-    private static let emptyDocument = URLRequest(url: URL(string: "about:blank")!)
-
     private func retireWebView() {
         hasCommittedDocument = false
         pushBridge?.detach()
@@ -561,8 +634,8 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         externalLinkConfirmation = nil
         // Install the deny-all guard before detaching navigation and the file panel:
         // a detach only clears a delegate that is still itself, not the new guard.
+        let guardDelegate = RetiredWebViewGuard()
         if let retiring = webView {
-            let guardDelegate = RetiredWebViewGuard()
             objc_setAssociatedObject(retiring, "DSHRetiredWebViewGuard", guardDelegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
             retiring.navigationDelegate = guardDelegate
             // GatewayFilePanel is the UI delegate; keep its single-pending completion
@@ -590,7 +663,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         // (iOS 26.5: after a page's location request is left unanswered), and a view that is
         // still retained would otherwise keep running its page's script and loading from the
         // gateway. The guard denies everything but the fixed blank until the view dies.
-        webView?.load(Self.emptyDocument)
+        if let webView { guardDelegate.replaceDocument(in: webView) }
         webView?.removeFromSuperview()
         webView = nil
         loadedEnrollment = nil

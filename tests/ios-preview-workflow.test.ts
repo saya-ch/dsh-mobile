@@ -343,6 +343,18 @@ describe.skipIf(process.platform === 'win32')('iOS preview workflow step behavio
     expect(trustFail.status).not.toBe(0)
   })
 
+  it.each(['skippedTests', 'failedTests', 'expectedFailures'])('requires an explicit integer zero for %s', async field => {
+    const { workflow, step } = await loadWorkflow()
+    const expected = Number(workflow.env.PURE_EXPECTED_PASSED)
+    const h = await makeEnv(workflow.env)
+    // JSON.stringify omits undefined; false compares equal to 0 in Python.
+    for (const value of [undefined, false, null]) {
+      const res = h.run(step('verify-pure-lane').run!, { SUMMARY_JSON: summaryJson(expected, { [field]: value }) })
+      expect(res.status).toBe(1)
+      expect(res.stdout).toContain(`::error::${field} must be an integer`)
+    }
+  })
+
   it('cleans only the failed Simulator UDID on boot failure and skips cleanup on absent create output', async () => {
     const { workflow, step } = await loadWorkflow()
     const lanes = [

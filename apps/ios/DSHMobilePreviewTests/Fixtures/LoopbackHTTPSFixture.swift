@@ -68,6 +68,26 @@ struct LoopbackHTTPSFixture {
             .filter { $0.role == server.rawValue && $0.path == path }
     }
 
+    struct RequestDeadlineExceeded: Error {}
+
+    func requests(_ server: Server, _ path: String, deadline: ContinuousClock.Instant) async throws -> [Request] {
+        // A URLRequest's timeout applies to the transfer, not the polling deadline. Cancel the
+        // in-flight URLSession read when the caller's remaining wall-clock budget runs out.
+        try await withThrowingTaskGroup(of: [Request].self) { group in
+            group.addTask {
+                guard ContinuousClock.now < deadline else { throw RequestDeadlineExceeded() }
+                return try await requests(server, path)
+            }
+            group.addTask {
+                try await Task.sleep(until: deadline, tolerance: .zero, clock: .continuous)
+                throw RequestDeadlineExceeded()
+            }
+            defer { group.cancelAll() }
+            guard let result = try await group.next() else { throw RequestDeadlineExceeded() }
+            return result
+        }
+    }
+
     func setPairingOpen(_ open: Bool) async throws {
         _ = try await control("/__preview/control/pairing/\(open ? 200 : 404)", method: "POST", status: 204)
     }
