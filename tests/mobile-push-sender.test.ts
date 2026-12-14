@@ -114,6 +114,9 @@ function findExternalizedSenderModule(directory: string): string | undefined {
 }
 
 describe('native Node ESM sender packaging', () => {
+  // The tsdown build and native Node import run in separate, sequential processes.
+  const packagingTimeout = process.platform === 'win32' ? 45_000 : undefined
+
   it('loads the compiled sender with web-push externalized in a native Node ESM loader', () => {
     const root = resolve(process.cwd())
     const temporary = mkdtempSync(join(root, '.tmp-push-sender-esm-'))
@@ -144,7 +147,7 @@ describe('native Node ESM sender packaging', () => {
       }
       rmSync(target, { recursive: true, force: true })
     }
-  })
+  }, packagingTimeout)
 })
 
 describe('Apple Web Push endpoint validation', () => {

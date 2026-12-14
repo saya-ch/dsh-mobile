@@ -19,7 +19,8 @@ const ALL_PREFERENCES: PushPreferences = { question: true, plan: true, approval:
 const realDateNow = Date.now
 const realSetTimeout = globalThis.setTimeout
 const WAIT_TIMEOUT_MS = process.platform === 'win32' ? 30_000 : 1_000
-const BATCH_WAIT_TIMEOUT_MS = process.platform === 'win32' ? 90_000 : 1_000
+// Concurrent sends still serialize durable admission, reference and receipt writes.
+const BATCH_WAIT_TIMEOUT_MS = process.platform === 'win32' ? 90_000 : 5_000
 const RETRY_WAIT_TIMEOUT_MS = process.platform === 'win32' ? 30_000 : 5_000
 const WIN_TEST_TIMEOUT_MS = process.platform === 'win32' ? 30_000 : undefined
 const WIN_MEDIUM_TEST_TIMEOUT_MS = process.platform === 'win32' ? 60_000 : undefined
