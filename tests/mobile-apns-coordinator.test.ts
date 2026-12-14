@@ -359,6 +359,11 @@ describe('PushGatewayCoordinator two-channel coordination', () => {
     expect(apnsResolveSpy).toHaveBeenCalledTimes(1)
 
     // Web Push reset() resets ONLY Web Push — APNs config, state bytes, and live delivery stay completely untouched!
+    await vi.waitFor(() => {
+      const state = fx.apnsRegistry.snapshot()
+      expect(state.receipts.some(row => row.sourceId === apnsSource.sourceId)).toBe(true)
+      expect(state.pending.some(row => row.source.sourceId === apnsSource.sourceId)).toBe(false)
+    }, WIN_WAIT_OPTIONS)
     const apnsConfigBytesBefore = await readFile(fx.configFile)
     const apnsStateBytesBefore = await readFile(fx.apnsStateFile)
     const webKeyBefore = fx.webRegistry.snapshot().keys!.fingerprint
@@ -604,6 +609,8 @@ describe('PushGatewayCoordinator two-channel coordination', () => {
     })
     await inAdmin.promise
 
+    const enqueue = vi.spyOn(fx.apnsCoordinator, 'runWithConfiguration')
+    const upsert = vi.spyOn(fx.apnsRegistry, 'upsert')
     const enrollPending = fx.coordinator.apnsEnroll(ownerA, {
       installationId: 'apns-1',
       deviceToken: tokenHex('held-enroll'),
@@ -612,7 +619,14 @@ describe('PushGatewayCoordinator two-channel coordination', () => {
       locale: 'en',
       preferences: ALL_PREFERENCES,
     })
-    releaseAdmin.resolve()
+    void enrollPending.catch(() => undefined)
+    try {
+      await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1), WIN_WAIT_OPTIONS)
+      expect(upsert).not.toHaveBeenCalled()
+    } finally {
+      releaseAdmin.resolve()
+      await Promise.allSettled([adminTransition, enrollPending])
+    }
     await adminTransition
     await expect(enrollPending).rejects.toThrow('push_unavailable')
     expect(fx.apnsRegistry.snapshot().registrations).toHaveLength(0)

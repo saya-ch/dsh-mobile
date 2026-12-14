@@ -226,13 +226,13 @@ function testAction(snapshot: MobilePushSnapshot, copy: SettingsCopy, controller
     'aria-busy': snapshot.testInFlight === true ? 'true' : undefined, onClick: () => void controller.sendTest(),
   }, snapshot.testInFlight ? copy.testBusy : copy.test) : null
 }
-function categoryGroup(prefs: PushPreferences | undefined, Switch: MobilePushSwitchComponent | undefined, copy: SettingsCopy, controller: MobilePushController) {
+function categoryGroup(prefs: PushPreferences | undefined, Switch: MobilePushSwitchComponent | undefined, copy: SettingsCopy, controller: MobilePushController, disabled?: boolean) {
   return prefs && Switch !== undefined ? createElement('div', { className: 'dsh-mobile-push-categories' }, ...KEYS.map((key, index) => {
     const name = copy.categories[index]
     if (name === undefined) return null
     return createElement('label', { key, className: 'dsh-mobile-push-category' },
       createElement('span', { className: 'dsh-mobile-push-categoryName' }, name),
-      createElement(Switch, { checked: prefs[key], label: name, onChange: (checked: boolean) => { void controller.updatePreferences({ ...prefs, [key]: checked }) } }))
+      createElement(Switch, { checked: prefs[key], label: name, ...(disabled ? { disabled } : {}), onChange: (checked: boolean) => { void controller.updatePreferences({ ...prefs, [key]: checked }) } }))
   })) : null
 }
 function apnsFeedback(error: string | undefined, copy: SettingsCopy, native: ApnsCopy): string | undefined {
@@ -275,7 +275,7 @@ function apnsSettings(snapshot: MobilePushSnapshot, { controller, locale, switch
       createElement('div', { className: 'dsh-mobile-settings_title' }, native.title),
       createElement('div', { className: 'dsh-mobile-settings_desc', 'aria-live': 'polite' }, apnsMessage(snapshot, copy, native)),
       createElement('div', { className: 'dsh-mobile-settings_desc' }, native.permission[snapshot.permission ?? 'unknown']),
-      categories ? categoryGroup(snapshot.preferences, switchComponent ?? requirePublicMobilePushSwitch(), copy, controller) : null,
+      categories ? categoryGroup(snapshot.preferences, switchComponent ?? requirePublicMobilePushSwitch(), copy, controller, snapshot.testInFlight === true) : null,
     ),
     buttons.some(button => button !== null) ? createElement('div', { className: 'dsh-mobile-push-actions', style: { display: 'flex', flexWrap: 'wrap', gap: 8 } }, ...buttons) : null,
   )

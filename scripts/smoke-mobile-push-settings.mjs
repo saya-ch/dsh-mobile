@@ -10,7 +10,7 @@
  *
  * The category controls are rendered through the component's public Switch seam
  * using a fixture-owned stand-in that mirrors only the public DOM contract
- * (button[type=button][role=switch][aria-checked][aria-label]). It proves
+ * (button[type=button][role=switch][aria-checked][aria-label], disabled). It proves
  * wiring, row layout, typography and one-key updates — never native paint:
  * the strict packed smoke is the rendering authority and compares the real
  * @deepseek-ai/dsh-client-ui-primitives Switch with the mounted
@@ -117,8 +117,8 @@ const rootElement = createRoot(mount)
 // (button[type=button][role=switch][aria-checked][aria-label] + thumb span), injected
 // through the component's switchComponent seam. Native paint/dimensions are the
 // strict packed smoke's authority; this fixture asserts wiring, layout and updates.
-const publicSwitchStandIn = (props: { checked: boolean; label: string; onChange: (next: boolean) => void }) =>
-  createElement('button', { type: 'button', role: 'switch', 'aria-checked': props.checked, 'aria-label': props.label, className: 'dsh-mobile-push-fixture-switch', onClick: () => { props.onChange(!props.checked) } },
+const publicSwitchStandIn = (props: { checked: boolean; label: string; disabled?: boolean; onChange: (next: boolean) => void }) =>
+  createElement('button', { type: 'button', role: 'switch', 'aria-checked': props.checked, 'aria-label': props.label, disabled: props.disabled, className: 'dsh-mobile-push-fixture-switch', onClick: () => { props.onChange(!props.checked) } },
     createElement('span', { className: 'dsh-mobile-push-fixture-thumb' }))
 const painted = async (): Promise<number> => {
   await new Promise(resolve => { requestAnimationFrame(() => { requestAnimationFrame(resolve) }) })
@@ -126,6 +126,7 @@ const painted = async (): Promise<number> => {
 }
 let stopApns: (() => void) | undefined
 let supplyApnsToken: (() => void) | undefined
+let releaseApnsTest: (() => void) | undefined
 const fixture = {
   basePreferences: { question: true, plan: true, approval: false, response: true, goal: false, failure: true },
   render(options: { locale: 'en' | 'zh' | 'it'; state: string; preferences: FixturePreferences | null }): Promise<number> {
@@ -135,6 +136,8 @@ const fixture = {
   },
   renderApns(mode: 'ready' | 'denied' | 'unconfigured' | 'repair' | 'token-failure' | 'unsupported' | 'read-failure' | 'token-poll'): Promise<number> {
     stopApns?.()
+    releaseApnsTest?.()
+    releaseApnsTest = undefined
     events.length = 0
     const token = 'ab'.repeat(32)
     const bundleId = 'com.example.preview'
@@ -171,7 +174,14 @@ const fixture = {
         registration = { enabled: true, generation: 2, preferences: value.preferences, health: 'ready', tokenDigest, environment }
         return Response.json({ ownerGeneration: 0, registration })
       }
-      if (route === 'test') return Response.json({ accepted: true })
+      if (route === 'test') {
+        await new Promise<void>(resolve => { releaseApnsTest = resolve })
+        return Response.json({ accepted: true })
+      }
+      if (route === 'preferences' && registration?.enabled) {
+        registration = { ...registration, preferences: value.preferences }
+        return Response.json(registration)
+      }
       if (route === 'disable') {
         if (registration) registration = { ...registration, enabled: false }
         return Response.json({ disabled: true })
@@ -185,6 +195,7 @@ const fixture = {
     return painted()
   },
   supplyApnsToken() { supplyApnsToken?.() },
+  releaseApnsTest() { releaseApnsTest?.(); releaseApnsTest = undefined },
 }
 ;(window as unknown as Record<string, unknown>).__pushSettingsFixture = fixture
 ;(window as unknown as Record<string, unknown>).__pushSettingsEvents = events
@@ -499,10 +510,31 @@ try {
             const enrollment = await page.evaluate(() => window.__pushSettingsEvents.find(({ kind }) => kind === 'enroll')?.value)
             check(caseName, 'Repair preserves category choices', JSON.stringify(enrollment?.preferences) === JSON.stringify(behaviorBase), JSON.stringify(enrollment))
           }
+          const switches = row.getByRole('switch')
+          const approvals = row.getByRole('switch', { name: 'Approvals', exact: true })
           await button('Send test').click()
-          await reason.filter({ hasText: /lock-screen delivery is not confirmed/ }).waitFor({ timeout: 5_000 })
-          await button('Disable').click()
-          await button('Enable').waitFor({ timeout: 5_000 })
+          await button('Sending…').waitFor({ timeout: 5_000 })
+          await page.waitForFunction(() => window.__pushSettingsEvents.some(({ kind }) => kind === 'test'), null, { timeout: 5_000 })
+          const disabled = await switches.evaluateAll(elements => elements.map(element => element.disabled))
+          check(caseName, `${mode} all six categories disabled while Test is in flight`, disabled.length === 6 && disabled.every(Boolean), JSON.stringify(disabled))
+          check(caseName, `${mode} Disable remains enabled during Test`, await button('Disable').isEnabled(), await row.innerText())
+          if (mode === 'ready') {
+            await page.evaluate(() => window.__pushSettingsFixture.releaseApnsTest())
+            await reason.filter({ hasText: /lock-screen delivery is not confirmed/ }).waitFor({ timeout: 5_000 })
+            const before = await page.evaluate(() => window.__pushSettingsEvents.find(({ kind }) => kind === 'enroll')?.value.preferences)
+            await approvals.click()
+            await button('Send test').waitFor({ timeout: 5_000 })
+            const update = await page.evaluate(() => window.__pushSettingsEvents.find(({ kind }) => kind === 'preferences')?.value)
+            check(caseName, 'category update works again after Test', JSON.stringify(update?.preferences) === JSON.stringify({ ...before, approval: !before.approval })
+              && await approvals.getAttribute('aria-checked') === String(!before.approval), JSON.stringify(update))
+            await button('Disable').click()
+            await button('Enable').waitFor({ timeout: 5_000 })
+          } else {
+            // Complete withdrawal before the test response is released.
+            await button('Disable').click({ timeout: 5_000 })
+            await button('Enable').waitFor({ timeout: 5_000 })
+            await page.evaluate(() => window.__pushSettingsFixture.releaseApnsTest())
+          }
           const events = await page.evaluate(() => window.__pushSettingsEvents.map(({ kind }) => kind))
           check(caseName, `${mode} one prompt, Enroll, Test and Disable, no silent write`, ['requestPermissionAndToken', 'enroll', 'test', 'disable'].every(kind => events.filter(event => event === kind).length === 1)
             && !events.includes('token'), JSON.stringify(events))
@@ -526,6 +558,8 @@ try {
       await page.clock.resume()
       await button('Refresh settings').click()
       await button('Refresh settings').waitFor({ state: 'hidden', timeout: 5_000 })
+      await button('Send test').waitFor({ timeout: 5_000 })
+      check(caseName, 'manual Refresh clears the token error', !/could not get a notification token/i.test(await reason.innerText()), await reason.innerText())
       const reads = await readKinds()
       check(caseName, 'manual Refresh recovers with explicit retryRegistration and one Host read', JSON.stringify(reads.slice(lateReads.length)) === JSON.stringify(['retryRegistration', 'config']), JSON.stringify(reads))
     } finally { await context.close() }

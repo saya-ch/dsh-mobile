@@ -111,6 +111,7 @@ import {
   type ApnsConfig,
 } from './mobile-push/apns-config.js'
 import {
+  APNS_EDIT_REVISION_HEADER,
   APNS_EDIT_REVISION_PATTERN,
   ApnsAdminError,
   type ApnsAdminEditStatus,
@@ -959,16 +960,19 @@ export class ApnsOwnerManager {
     return status
   }
 
+  private checkEditRevision(revision: string | undefined): void {
+    if (revision === undefined) return
+    if (revision !== this.editRevision) throw new ApnsAdminError('apns_config_conflict')
+    // A panel must reload unavailable state, not take the unversioned repair path.
+    if (!this.configUsable || !this.registryUsable || !this.registry?.isUsable) {
+      throw new ApnsAdminError('apns_admin_unavailable')
+    }
+  }
+
   async configure(input: unknown, edit?: { readonly editRevision: string | undefined }): Promise<ApnsAdminEditStatus> {
     let recovered = false
     const status = await this.enqueue(async () => {
-      if (edit?.editRevision !== undefined) {
-        if (edit.editRevision !== this.editRevision) throw new ApnsAdminError('apns_config_conflict')
-        // A panel must reload unavailable state, not take the unversioned repair path.
-        if (!this.configUsable || !this.registryUsable || !this.registry?.isUsable) {
-          throw new ApnsAdminError('apns_admin_unavailable')
-        }
-      }
+      this.checkEditRevision(edit?.editRevision)
       if (this.configStore === undefined || this.registry === undefined) {
         throw new ApnsAdminError('apns_admin_unavailable')
       }
@@ -1055,9 +1059,10 @@ export class ApnsOwnerManager {
     return status
   }
 
-  async remove(includeEditRevision = false): Promise<ApnsAdminEditStatus> {
+  async remove(includeEditRevision = false, editRevision?: string): Promise<ApnsAdminEditStatus> {
     let recovered = false
     const status = await this.enqueue(async () => {
+      this.checkEditRevision(editRevision)
       if (this.configStore === undefined || this.registry === undefined) {
         throw new ApnsAdminError('apns_admin_unavailable')
       }
@@ -1088,7 +1093,9 @@ export class ApnsOwnerManager {
       this.configUsable = true
       this.registryUsable = true
       this.activeConfig = undefined
-      if (!wasHealthy) recovered = true
+      // Even a healthy Remove temporarily latched storage. An unpublished Host
+      // candidate may have retired during the clear, leaving no delivery lane.
+      recovered = !wasHealthy || this.delivery === undefined
       return this.describeAdminStatus(includeEditRevision)
     })
     if (recovered && !this.closed) await this.onRecovered?.()
@@ -1386,25 +1393,28 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     await generation.apnsStartup
     await startApnsForGeneration(generation)
   }
-  const runApnsRecovery = (): Promise<void> => {
+  const scheduleApnsRecovery = (): void => {
     apnsRecoveryPending = true
-    if (apnsRecoveryPromise !== undefined) return apnsRecoveryPromise
+    if (apnsRecoveryPromise !== undefined) return
+    // The admin response describes storage, not Host readiness. Teardown still
+    // drains this single recovery task even if Host observation stalls.
     apnsRecoveryPromise = (async () => {
       try {
         while (apnsRecoveryPending && !adminClosing) {
           apnsRecoveryPending = false
           await runApnsRecoveryOnce()
         }
+      } catch {
+        logger.warn('APNs delivery recovery failed; Web Push and Mobile access remain active')
       } finally {
         if (adminClosing) apnsRecoveryPending = false
         apnsRecoveryPromise = undefined
       }
     })()
-    return apnsRecoveryPromise
   }
   const apnsOwner = new ApnsOwnerManager(stateDirectory, {
     logger,
-    onRecovered: runApnsRecovery,
+    onRecovered: scheduleApnsRecovery,
   })
   const currentPushGatewayService = async (): Promise<PushGatewayCoordinator | undefined> => {
     const service = pushGatewayService ?? (pushRuntimeReady === undefined ? undefined : await pushRuntimeReady)
@@ -1469,7 +1479,11 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       if (liveWebDelivery !== undefined) {
         errors.push(...await flushPendingInvalidations(
           pendingWebDeviceInvalidations,
-          (pendingScope, pendingIds) => liveWebDelivery.invalidateDevices(pendingScope, pendingIds),
+          (pendingScope, pendingIds) => {
+            // A retired delivery ignores new purges. Keep unstarted scopes for its successor.
+            if (pushGatewayService === undefined || pushDelivery !== liveWebDelivery) throw new Error('push_unavailable')
+            return liveWebDelivery.invalidateDevices(pendingScope, pendingIds)
+          },
         ))
       }
       errors.push(...await flushPendingInvalidations(
@@ -1572,13 +1586,18 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       await service.apnsTest(owner, installationId)
     },
   }
-  const closePushRuntime = async (coordinatorOverride?: PushGatewayCoordinator): Promise<void> => {
+  const detachApnsDelivery = (): ApnsDelivery | undefined => {
+    const delivery = apnsDelivery
+    apnsDelivery = undefined
+    if (delivery !== undefined) apnsOwner.detachDelivery(delivery)
+    return delivery
+  }
+  const closePushRuntime = async (coordinatorOverride?: PushGatewayCoordinator, apnsDrain?: Promise<void>): Promise<void> => {
     const coordinator = coordinatorOverride ?? pushGatewayService
     if (pushGatewayService === coordinator) setPushGatewayService(undefined)
     else if (coordinator === undefined) settlePushRuntimeReadiness(undefined)
     const webDelivery = pushDelivery; pushDelivery = undefined
-    const currentApnsDelivery = apnsDelivery; apnsDelivery = undefined
-    if (currentApnsDelivery !== undefined) apnsOwner.detachDelivery(currentApnsDelivery)
+    const currentApnsDelivery = detachApnsDelivery()
     const registry = pushRegistry; pushRegistry = undefined
     const host = pushHost; pushHost = undefined
     // Drain Host observers and per-Host deliveries before closing the Web Push store.
@@ -1587,7 +1606,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       () => coordinator?.close(),
       () => host?.close(),
       () => webDelivery?.close(),
-      () => currentApnsDelivery?.close(),
+      () => apnsDrain ?? currentApnsDelivery?.close(),
       () => registry?.close(),
     ])
   }
@@ -1661,6 +1680,11 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     const coordinator = pushGatewayService
     if (coordinator !== undefined) setPushGatewayService(undefined)
     else settlePushRuntimeReadiness(undefined)
+    // Mark published work as closing in the same turn as origin detachment. Otherwise
+    // a pending guard or retry write may see only a detached origin while Web Push drains.
+    // Route new revocations straight to the plugin-owned registry, never to the closing delivery.
+    const apnsDrain = detachApnsDelivery()?.close()
+    void apnsDrain?.catch(() => undefined) // Observed again by settleCleanupSteps below.
     generation.closePromise = (async () => {
       await generation.initialization
       await generation.apnsStartup
@@ -1668,7 +1692,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       await pendingCandidateClose
       if (activePushRuntimeGeneration !== generation) return
       activePushRuntimeGeneration = undefined
-      await closePushRuntime(coordinator)
+      await closePushRuntime(coordinator, apnsDrain)
     })()
     return generation.closePromise
   }
@@ -2304,7 +2328,11 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
             return
           }
           if (request.method === 'DELETE') {
-            sendJson(response, 200, await apnsOwner.remove(true), false)
+            const editRevision = request.headers[APNS_EDIT_REVISION_HEADER]
+            if (editRevision !== undefined && (typeof editRevision !== 'string' || !APNS_EDIT_REVISION_PATTERN.test(editRevision))) {
+              throw new ApnsAdminError('apns_config_invalid')
+            }
+            sendJson(response, 200, await apnsOwner.remove(true, editRevision), false)
             return
           }
           throw new HttpError(405, 'method_not_allowed')

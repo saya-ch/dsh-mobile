@@ -1272,6 +1272,32 @@ describe('authenticated mobile push HTTP protocol', () => {
     expect(revokedEnroll.status).toBe(401)
   }, APNS_WIN_TEST_TIMEOUT_MS)
 
+  it('withholds a delayed APNs config response after short-session logout even when the pairing survives', async () => {
+    const release = deferred<void>()
+    const apnsConfig = vi.fn(async (): Promise<ApnsConfigView> => {
+      await release.promise
+      return { available: true, configured: true, ownerGeneration: 7 }
+    })
+    const { gateway, paired, headers } = await fixture({ apnsConfig })
+    const port = gateway.address().port
+    const read = request(port, `/mobile-access/push/apns/config?installationId=${installationId}`, { headers })
+    void read.catch(() => undefined)
+    try {
+      await vi.waitFor(() => expect(apnsConfig).toHaveBeenCalledTimes(1), APNS_WIN_WAIT_OPTIONS)
+      const logout = await request(port, '/mobile-access/auth/logout', {
+        method: 'POST', headers: { ...headers, ...csrf(paired.csrf) }, body: '{}',
+      })
+      expect(logout.status).toBe(200)
+      expect((await gateway.access.authorizedDevices()).some(device => device.id === paired.deviceId)).toBe(true)
+    } finally {
+      release.resolve()
+      await Promise.allSettled([read])
+    }
+    const response = await read
+    expect(response.status).toBe(401)
+    expect(JSON.parse(response.body)).toEqual({ error: 'authentication_failed' })
+  }, APNS_WIN_TEST_TIMEOUT_MS)
+
   it('coalesces overlapping APNs Test requests separately from Web Push Test requests', async () => {
     const webGate = deferred<void>()
     const apnsGate = deferred<void>()

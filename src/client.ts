@@ -6299,6 +6299,10 @@ html[data-platform='darwin'] body > .dsh-mobile-control:not(#root){-webkit-app-r
 .dsh-mobile-control__remote-workspace section:first-child{border-top:0}
 .dsh-mobile-control__remote-workspace .dsh-mobile-control__details{border:0;border-radius:0;background:transparent;box-shadow:none}
 .dsh-mobile-control__self-hosted{border:0;border-radius:0;background:transparent;box-shadow:none}
+/* The expanded APNs footer may extend below the panel when vertical space is tight.
+   On short windows scroll the whole panel rather than a form whose bottom is clipped. */
+.dsh-mobile-control__panel:has(>.dsh-mobile-control__apns>.dsh-mobile-control__apns-toggle[aria-expanded="true"]){overflow-y:auto}
+@media(max-height:540px){.dsh-mobile-control__panel:has(>.dsh-mobile-control__apns>.dsh-mobile-control__apns-toggle[aria-expanded="true"])>.dsh-mobile-control__apns>.dsh-mobile-control__apns-body{max-height:none;overflow:visible}}
 ` + EXTENSION_RECOVERY_STYLES + APNS_ADMIN_STYLES
 
 interface MobilePushEntryRuntime {

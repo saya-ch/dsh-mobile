@@ -316,7 +316,7 @@ async function withControl(browser, name, options, run) {
     assert(address !== null && typeof address !== 'string', `${name}: fixture has no TCP address`)
     const origin = `http://127.0.0.1:${address.port}`
     const pageOrigin = options.pageOrigin ?? origin
-    context = await browser.newContext({ viewport: { width: options.width ?? 1100, height: 900 }, locale: options.locale ?? 'en-US', reducedMotion: 'reduce', hasTouch: options.touch === true, isMobile: options.touch === true })
+    context = await browser.newContext({ viewport: { width: options.width ?? 1100, height: options.height ?? 900 }, locale: options.locale ?? 'en-US', reducedMotion: 'reduce', hasTouch: options.touch === true, isMobile: options.touch === true })
     const page = await context.newPage()
     page.setDefaultTimeout(10_000)
     page.on('pageerror', error => { errors.push(error.message) })
@@ -1720,6 +1720,59 @@ try {
   })
   cases++
   }
+
+  await withControl(browser, 'APNs actions remain reachable at 700 × 340', {
+    width: 700, height: 340,
+    apns: { configured: true, teamId: 'TEAM000001', keyId: 'KEY0000001', bundleId: 'io.example.dshmobile', environment: 'sandbox', hasPrivateKey: true },
+  }, async ({ page, count, waitRequest, consumed, settle }) => {
+    const panel = page.locator('.dsh-mobile-control__panel')
+    const section = panel.locator('.dsh-mobile-control__apns')
+    const toggle = section.locator('.dsh-mobile-control__apns-toggle')
+    const form = section.locator('.dsh-mobile-control__apns-body')
+    const save = section.locator('[data-apns-action="save"]')
+    const remove = section.locator('[data-apns-action="delete"]')
+    await toggle.click()
+    await waitUntil(() => save.isEnabled(), Boolean, 'short APNs form idle after initial GET')
+
+    // Start from the top and use real wheel input; scrolling an individual
+    // locator into view would also move an overflow:hidden ancestor.
+    const wheel = await form.evaluate(node => {
+      const { left, top, bottom } = node.getBoundingClientRect()
+      const panelBottom = node.closest('.dsh-mobile-control__panel').getBoundingClientRect().bottom
+      const x = left + 30
+      const y = Math.min(bottom, panelBottom, innerHeight) - 12
+      return { x, y, hitsForm: y > top && node.contains(document.elementFromPoint(x, y)) }
+    })
+    assert(wheel.hitsForm, 'Short fixture must start with a visible form scroll target')
+    await page.mouse.move(wheel.x, wheel.y)
+    await page.mouse.wheel(0, 1200)
+    await page.waitForFunction(() => ['.dsh-mobile-control__panel', '.dsh-mobile-control__apns-body'].some(selector => {
+      const node = document.querySelector(selector)
+      return node.scrollTop > 0 && node.scrollTop >= node.scrollHeight - node.clientHeight - 1
+    }), null, { polling: 25, timeout: 5_000 })
+
+    const hit = button => button.evaluate(node => {
+      const rect = node.getBoundingClientRect()
+      const x = rect.x + rect.width / 2
+      const y = rect.y + rect.height / 2
+      return { x, y, target: node.contains(document.elementFromPoint(x, y)) }
+    })
+    assert((await hit(save)).target, 'Short panel clips Save after wheel scrolling to the end')
+    assert((await hit(remove)).target, 'Short panel clips Delete after wheel scrolling to the end')
+
+    // Tabbing from the last field must still reach the Save action and reveal it.
+    await section.locator('[data-apns-field="p8PrivateKey"]').focus()
+    await page.keyboard.press('Tab')
+    assert(await save.evaluate(node => node === document.activeElement), 'Tab from the last field did not reach Save')
+    const pointer = await hit(save)
+    assert(pointer.target, 'Keyboard focus did not reveal Save in the short panel')
+    const before = await consumed(apnsPath)
+    await page.mouse.click(pointer.x, pointer.y)
+    await waitRequest('POST', apnsPath)
+    await settle(apnsPath, before)
+    assert.equal(count('POST', apnsPath), 1)
+  })
+  cases++
 
   for (const [language, width, dark] of [['en', 1100, false], ['zh', 360, true]]) {
     await withControl(browser, `APNs admin fields, geometry, save/update/delete, and unmount clear (${language} ${width}px)`, {

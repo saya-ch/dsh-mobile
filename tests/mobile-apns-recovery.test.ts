@@ -271,7 +271,7 @@ it('fails closed immediately at the registry on a config write fault across stal
   const firstWriteEntered = Promise.withResolvers<void>()
   const releaseFirstWrite = Promise.withResolvers<void>()
   let registryWriteCalls = 0
-  const writeSpy = vi.spyOn(privateIo, 'writeApnsPrivateFile').mockImplementation(async (file, contents, limit) => {
+  const writeSpy = vi.spyOn(privateIo, 'writeApnsPrivateFile').mockImplementation(async (file, contents, limit, options) => {
     if (file === registryFile) {
       registryWriteCalls += 1
       if (registryWriteCalls === 1) {
@@ -279,12 +279,13 @@ it('fails closed immediately at the registry on a config write fault across stal
         await releaseFirstWrite.promise
       }
     }
-    return realWrite(file, contents, limit)
+    return realWrite(file, contents, limit, options)
   })
   let committedBeforeFault: ApnsSnapshot
   try {
     committedBeforeFault = registry.snapshot()
-    const firstTx = registry.transaction(state => state)
+    const beforeFaultBytes = await readFile(registryFile)
+    const firstTx = registry.transaction(state => ({ ...state, pending: [] }))
     const firstTxOutcome = firstTx.then(() => 'fulfilled' as const, (error: unknown) => error)
     await firstWriteEntered.promise
     const queuedTx = registry.transaction(state => state)
@@ -306,6 +307,7 @@ it('fails closed immediately at the registry on a config write fault across stal
     releaseFirstWrite.resolve()
     expect(await firstTxOutcome).toMatchObject({ code: 'apns_admin_unavailable' })
     expect(await queuedTxOutcome).toMatchObject({ code: 'apns_admin_unavailable' })
+    expect(await readFile(registryFile)).toEqual(beforeFaultBytes)
     // The queued mutation must never have attempted disk I/O.
     expect(registryWriteCalls).toBe(1)
   } finally {

@@ -401,7 +401,7 @@ describe('APNs registration sidecar', () => {
     ['duplicate recipient', (state: ApnsSnapshot) => ({ ...state, registrations: [...state.registrations, state.registrations[0]] })],
     ['digest mismatch', (state: ApnsSnapshot) => ({ ...state, registrations: state.registrations.map(row => ({ ...row, tokenDigest: '0'.repeat(64) })) })],
     ['non-normalized token', (state: ApnsSnapshot) => ({ ...state, registrations: state.registrations.map(row => ({ ...row, deviceToken: row.deviceToken.toUpperCase() })) })],
-    ['raw provider reason', (state: ApnsSnapshot) => ({ ...state, registrations: state.registrations.map(row => ({ ...row, health: 'repair-required', error: 'a raw provider reason' })) })],
+    ['raw provider reason', (state: ApnsSnapshot) => ({ ...state, registrations: state.registrations.map(row => ({ ...row, enabled: false, health: 'repair-required', error: 'a raw provider reason' })) })],
     ['unsafe owner floor', (state: ApnsSnapshot) => ({ ...state, ownerGenerationFloor: Number.MAX_SAFE_INTEGER + 1 })],
     ['extra fields on a tap target', (state: ApnsSnapshot) => ({ ...state, references: state.references.map(row => ({ ...row, key: { ...row.key, inject: true } })) })],
     ['per-device overflow across Origins', (state: ApnsSnapshot) => ({ ...state, registrations: Array.from({ length: 5 }, (_, i) => ({ ...state.registrations[0]!, origin: `https://${i}.example` })) })],

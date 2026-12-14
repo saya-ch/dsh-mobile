@@ -2503,6 +2503,11 @@ export class MobileAccessGateway {
       const config: ApnsConfigView = service?.apnsConfig === undefined
         ? { available: false, configured: false, ownerGeneration: 0 }
         : projectApnsConfigView(await service.apnsConfig(owner, installationId).catch(error => { throw safePushFailure(error) }))
+      // The configuration lane may have waited across short-session logout or expiry.
+      const latest = this.authorize(request)
+      if (latest.sessionKey !== authorization.sessionKey || latest.deviceId !== owner.deviceId) {
+        throw new HttpError(401, 'authentication_failed')
+      }
       sendJson(response, 200, config, this.tlsEnabled)
       return
     }

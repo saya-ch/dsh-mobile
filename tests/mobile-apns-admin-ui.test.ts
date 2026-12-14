@@ -400,6 +400,7 @@ describe('APNs admin eligibility and host gating', () => {
       [APNS_ADMIN_PATH, 'DELETE'],
     ])
     expect(JSON.parse(String(apnsCalls[1]?.init?.body))).toMatchObject({ editRevision: '1483c811-50b1-4bb3-9bf0-b5ae3a600937' })
+    expect(new Headers(apnsCalls[2]?.init?.headers).get('x-dsh-mobile-apns-edit-revision')).toBe('1483c811-50b1-4bb3-9bf0-b5ae3a600937')
     for (const mutating of apnsCalls.slice(1)) {
       const headers = new Headers(mutating.init?.headers)
       expect(headers.get(DESKTOP_ADMIN_HEADER)).toBe(DESKTOP_ADMIN_MARKER)
@@ -462,7 +463,7 @@ describe('APNs admin form secret handling, updates, delete, and redirects', () =
     expect(feedback.textContent).toBe(verb === 'GET' ? copy.apnsLoadFailed : verb === 'POST' ? copy.apnsSaveFailed : copy.apnsDeleteFailed)
   })
 
-  it.each(['dirty refresh', 'intervening save'] as const)('blocks a stale APNs draft after %s until explicit reload', async scenario => {
+  it.each(['dirty refresh', 'intervening save', 'stale delete'] as const)('blocks a stale APNs draft after %s until explicit reload', async scenario => {
     const initialRevision = '1483c811-50b1-4bb3-9bf0-b5ae3a600937'
     const nextRevision = '2fb228c5-17bb-4916-9e15-4343f3b58085'
     let serverState = { ...CONFIGURED_STATUS, editRevision: initialRevision }
@@ -481,6 +482,12 @@ describe('APNs admin form secret handling, updates, delete, and redirects', () =
             if (init?.method === 'GET') {
               if (readError) throw new Error('apns_admin_unavailable')
               return { ...serverState }
+            }
+            if (init?.method === 'DELETE') {
+              const revision = new Headers(init.headers).get('x-dsh-mobile-apns-edit-revision')
+              posts.push({ remove: revision })
+              if (revision !== null && revision !== serverState.editRevision) throw new Error('apns_config_conflict')
+              return UNCONFIGURED_STATUS
             }
             const { editRevision, teamId, bundleId, environment } = JSON.parse(String(init?.body))
             // Legacy calls are intentionally allowed. The panel must send the revision when known.
@@ -503,6 +510,7 @@ describe('APNs admin form secret handling, updates, delete, and redirects', () =
         environment: section.querySelector('[data-apns-field="environment"]')!,
         privateKey: section.querySelector('[data-apns-field="p8PrivateKey"]')!,
         save: section.querySelector('[data-apns-action="save"]')!,
+        remove: section.querySelector('[data-apns-action="delete"]')!,
         reload: section.querySelector('[data-apns-action="refresh"]')!,
         feedback: section.querySelector('.dsh-mobile-control__apns-feedback')!,
       }
@@ -520,11 +528,12 @@ describe('APNs admin form secret handling, updates, delete, and redirects', () =
     await vi.waitFor(() => expect(b.feedback.textContent).toBe(MOBILE_CONTROL_MESSAGES.en.apnsSaved))
     if (scenario === 'dirty refresh') await a.refresh()
 
-    a.save.click()
+    if (scenario === 'stale delete') a.remove.click()
+    else a.save.click()
     await vi.waitFor(() => expect(a.feedback.hidden).toBe(false))
     // On the unfixed path A posts the old metadata and B's values disappear.
     expect(serverState).toMatchObject({ teamId: 'TEAM000002', bundleId: 'io.example.changed', environment: 'auto' })
-    expect(a.posts).toEqual(scenario === 'dirty refresh' ? [] : [{
+    expect(a.posts).toEqual(scenario === 'dirty refresh' ? [] : scenario === 'stale delete' ? [{ remove: initialRevision }] : [{
       editRevision: initialRevision,
       teamId: CONFIGURED_STATUS.teamId,
       bundleId: CONFIGURED_STATUS.bundleId,
@@ -533,6 +542,7 @@ describe('APNs admin form secret handling, updates, delete, and redirects', () =
     const refusedPosts = a.posts.length
     expect(a.feedback.textContent).toBe(MOBILE_CONTROL_MESSAGES.en.apnsErrorConfigConflict)
     expect(a.save.disabled).toBe(true)
+    expect(a.remove.disabled).toBe(true)
     expect(a.reload.hidden).toBe(false)
     expect(a.reload.textContent).toBe(MOBILE_CONTROL_MESSAGES.en.apnsReload)
 

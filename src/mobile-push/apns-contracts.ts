@@ -21,6 +21,7 @@ export interface ApnsAdminStatus {
 /** Transport-only; never add this field to ApnsAdminUpdate or the private config store. */
 export type ApnsAdminEditUpdate = ApnsAdminUpdate & { readonly editRevision?: string }
 export type ApnsAdminEditStatus = ApnsAdminStatus & { readonly editRevision?: string }
+export const APNS_EDIT_REVISION_HEADER = 'x-dsh-mobile-apns-edit-revision'
 export const APNS_EDIT_REVISION_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
 
 export type ApnsAdminErrorCode = 'apns_config_invalid' | 'apns_config_conflict' | 'apns_private_key_required' | 'apns_private_key_invalid' | 'apns_admin_unavailable'

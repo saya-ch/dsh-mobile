@@ -246,6 +246,42 @@ final class GatewayPushBridgeTests: XCTestCase {
         expiringClock.expire(0)
         try await waitForPreview { expiringReply.count == 1 }
         assertReply(try expiringReply.value(), permission: "default")
+
+        try await checkTokenDeadlineWhileSettingsAreHeld(store: store, enrollment: enrollment,
+                                                        grantID: grantID, consent: consent)
+    }
+
+    private func checkTokenDeadlineWhileSettingsAreHeld(store: GatewayEnrollmentStore, enrollment: GatewayEnrollment,
+                                                       grantID: UUID, consent: PushConsentDouble) async throws {
+        for tokenArrivedBeforeDeadline in [false, true] {
+            let system = SystemPush()
+            system.status = .authorized
+            let registration = system.registration()
+            let clock = PushClock()
+            let bridge = try makeBridge(registration, store: store, enrollment: enrollment, consent: consent, sleep: clock.sleep)
+            defer { bridge.invalidate(); system.releaseAll(); clock.releaseAll() }
+
+            let reply = Reply()
+            bridge.handle(.requestPermissionAndToken, reply: reply.record)
+            try await waitForPreview { system.registrations == 1 && clock.durations == [.seconds(15)] }
+            system.holdSettings = true
+            if tokenArrivedBeforeDeadline {
+                registration.didRegister(token)
+                try await waitForPreview { system.heldSettings.count == 1 }
+                XCTAssertEqual(reply.count, 0, "A token received before the deadline still needs an authorization recheck")
+            }
+
+            clock.expire(0)
+            try await waitForPreview({ reply.count == 1 }, message: {
+                "Token deadline must reply with settings held; token already arrived: \(tokenArrivedBeforeDeadline), suspended reads: \(system.heldSettings.count)"
+            })
+            assertReply(try reply.value(), permission: "granted", installationId: grantID, unavailable: true)
+
+            if !tokenArrivedBeforeDeadline { registration.didRegister(token) }
+            system.releaseAll()
+            assertReply(try await call(bridge, .status), permission: "granted", token: tokenHex, installationId: grantID)
+            XCTAssertEqual(reply.count, 1, "A late token or settings result must not settle the same request again")
+        }
     }
 
     func testEnrollmentStoreExcludesWrittenGrantFromBackup() throws {

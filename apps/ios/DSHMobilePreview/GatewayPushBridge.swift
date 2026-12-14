@@ -431,7 +431,7 @@ final class GatewayPushBridge: NSObject, WKScriptMessageHandlerWithReply {
         let complete: (String?) -> Void = { [weak self, weak registration] token in
             Task {
                 guard let registration, self?.liveReplies[id] != nil else { return }
-                // OS permission may have changed during APNs registration or its timeout.
+                // OS permission may have changed while APNs registration was pending.
                 let status = await registration.authorizationStatus()
                 guard let self, self.liveReplies[id] != nil else { return }
                 guard self.grantAccess.currentGrantID() == grantID else {
@@ -445,11 +445,17 @@ final class GatewayPushBridge: NSObject, WKScriptMessageHandlerWithReply {
                 self.finish(id, token: token, installationId: grantID, unavailable: token == nil)
             }
         }
-        liveReplies[id]?.deadline = Task { [sleep] in
+        liveReplies[id]?.deadline = Task { [weak self, sleep] in
             guard !Task.isCancelled else { return }
             do { try await sleep(Self.registrationDeadline) } catch { return }
-            guard !Task.isCancelled else { return }
-            complete(nil)
+            guard !Task.isCancelled, let self, self.liveReplies[id] != nil else { return }
+            // The deadline must settle even if the OS settings read is stalled. It never
+            // discloses a token, and the durable grant must still match before returning its ID.
+            guard self.grantAccess.currentGrantID() == grantID else {
+                self.finishRead(for: id, osPermission: .default, grantID: nil)
+                return
+            }
+            self.finish(id, installationId: grantID, unavailable: true)
         }
         registration.waitForToken(id, complete: complete)
     }

@@ -3,6 +3,7 @@
 import type { MessageKey } from '../client-messages.js'
 import { isLoopbackAdminHostname, localAdminRequestHeaders } from '../local-admin-host.js'
 import {
+  APNS_EDIT_REVISION_HEADER,
   APNS_EDIT_REVISION_PATTERN,
   type ApnsAdminEditStatus,
   type ApnsAdminEditUpdate,
@@ -715,7 +716,7 @@ export function installApnsAdminControl(options: ApnsAdminControlOptions): {
   }
 
   const remove = async (): Promise<void> => {
-    if (!live() || !loaded || reading || busyAction !== undefined || conflicted || status?.configured !== true) return
+    if (!live() || !loaded || reading || busyAction !== undefined || conflicted || status?.configured !== true || draftEditRevision === undefined) return
     clearInvalidMarkers()
     busyAction = 'delete'
     feedbackText = ''
@@ -725,7 +726,9 @@ export function installApnsAdminControl(options: ApnsAdminControlOptions): {
     const current = ++revision
     render()
     try {
-      const response = await request(APNS_ADMIN_PATH, { method: 'DELETE' })
+      const response = await request(APNS_ADMIN_PATH, {
+        method: 'DELETE', headers: { [APNS_EDIT_REVISION_HEADER]: draftEditRevision },
+      })
       if (!live() || current !== revision) return
       const parsed = parseApnsAdminStatus(response)
       if (parsed === undefined || parsed.configured || parsed.hasPrivateKey) {
@@ -743,6 +746,11 @@ export function installApnsAdminControl(options: ApnsAdminControlOptions): {
       keepSuccessOnImmediateRead = true
     } catch (error) {
       if (live() && current === revision) {
+        if (toSafeApnsError(error).code === 'apns_config_conflict') {
+          dirty = true
+          showConflict()
+          return
+        }
         status = undefined
         loaded = false
         keepSuccessOnImmediateRead = false

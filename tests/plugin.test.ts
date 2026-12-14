@@ -2596,7 +2596,9 @@ function deferredSignal<T = void>() {
 }
 
 describe('APNs loopback-only key administration and plugin lifecycle', () => {
-  it.each(['team/topic', 'key-only'] as const)('rejects stale APNs POST after a competing %s change without touching config or enrollments', async rotation => {
+  it.each([
+    ['POST', 'team/topic'], ['POST', 'key-only'], ['DELETE', 'team/topic'], ['DELETE', 'key-only'],
+  ] as const)('rejects stale APNs %s after a competing %s change without touching config or enrollments', async (method, rotation) => {
     const owner = { principal: { kind: 'owner' }, signal: new AbortController().signal }
     const desktopMarker = { [DESKTOP_ADMIN_HEADER]: DESKTOP_ADMIN_MARKER }
     const path = '/api/mobile-access/push/apns'
@@ -2615,7 +2617,11 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     const mounted = await mount(true, 3080, {}, 'admitted-peer', [], true)
     const get = () => invoke(mounted.route, 'GET', path, '', '127.0.0.1', {}, '127.0.0.1', owner)
     const post = (body: Record<string, unknown>) => invoke(mounted.route, 'POST', path, JSON.stringify(body), '127.0.0.1', desktopMarker, '127.0.0.1', owner)
+    const remove = (revision: string) => invoke(mounted.route, 'DELETE', path, '', '127.0.0.1', {
+      ...desktopMarker, 'x-dsh-mobile-apns-edit-revision': revision,
+    }, '127.0.0.1', owner)
     const configureSpy = vi.spyOn(ApnsOwnerManager.prototype, 'configure')
+    const removeSpy = vi.spyOn(ApnsOwnerManager.prototype, 'remove')
     const setup = await post({ ...original, p8PrivateKey: originalKey })
     expect(setup.status).toBe(200)
     const manager = configureSpy.mock.contexts[0] as ApnsOwnerManager
@@ -2642,7 +2648,7 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     const directory = join(await resolveTrustedStateDirectory(mounted.directory), 'mobile-push')
     const configFile = join(directory, 'apns-config.json')
     const registryFile = join(directory, 'apns-registrations.json')
-    const staleBody = { ...original, environment: 'sandbox', editRevision }
+    const staleEdit = () => method === 'DELETE' ? remove(editRevision) : post({ ...original, environment: 'sandbox', editRevision })
     let bSaved: Awaited<ReturnType<typeof post>>
     let aSaved: Awaited<ReturnType<typeof post>>
     let configBeforeRefusal: Buffer | undefined
@@ -2654,11 +2660,11 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
       await enroll()
       configBeforeRefusal = await readFile(configFile)
       registryBeforeRefusal = await readFile(registryFile)
-      aSaved = await post(staleBody)
+      aSaved = await staleEdit()
     } else {
       await enroll()
       registryBeforeRefusal = await readFile(registryFile)
-      // An unrelated owner operation holds the queue, so both panels enter configure
+      // An unrelated owner operation holds the queue, so both panels enter the manager
       // before B updates the revision. Only an in-queue check rejects A after B runs.
       const entered = deferredSignal()
       const release = deferredSignal()
@@ -2672,9 +2678,9 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
         const b = post({ ...next, p8PrivateKey: replacementKey, editRevision })
         requests.push(b)
         await vi.waitFor(() => expect(configureSpy).toHaveBeenCalledTimes(1), { timeout: APNS_WIN_WAIT_TIMEOUT_MS })
-        const a = post(staleBody)
+        const a = staleEdit()
         requests.push(a)
-        await vi.waitFor(() => expect(configureSpy).toHaveBeenCalledTimes(2), { timeout: APNS_WIN_WAIT_TIMEOUT_MS })
+        await vi.waitFor(() => expect(configureSpy.mock.calls.length + removeSpy.mock.calls.length).toBe(2), { timeout: APNS_WIN_WAIT_TIMEOUT_MS })
         expect(manager.activeConfigSnapshot().value?.p8PrivateKey === originalKey).toBe(true)
         release.resolve()
         const results = await Promise.all([b, a])
@@ -2706,6 +2712,14 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
       expect(response.headers['cache-control']).toBe('no-store')
     }
 
+    if (method === 'DELETE') {
+      expect((await remove('invalid')).status).toBe(400)
+      expect(JSON.parse((await get()).body)).toEqual(fresh)
+      expect((await remove(fresh.editRevision)).status).toBe(200)
+      expect(JSON.parse((await get()).body).configured).toBe(false)
+      expect(JSON.parse(await readFile(registryFile, 'utf8')).registrations).toEqual([])
+      return
+    }
     // Explicitly resubmitting from a fresh read succeeds and still keeps the saved key.
     const freshSave = await post({ ...next, environment: 'production', editRevision: fresh.editRevision })
     expect(freshSave.status).toBe(200)
@@ -3342,13 +3356,16 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
         bundleId: 'io.example.dshmobile',
         environment: 'auto',
       })
-      await enteredSecondWrite.promise
-      // While second write is held, APNs sends are closed!
-      expect(manager1.activeConfigSnapshot().value).toBeUndefined()
-      expect((await delivery1.notifyCustom({ sessionId: 'sess-held', title: 'Blocked', body: 'During transition' })).queued).toBe(0)
-      expect(received).toHaveLength(2)
-
-      releaseSecondWrite.resolve()
+      try {
+        await Promise.race([enteredSecondWrite.promise, failingRotation])
+        // While second write is held, APNs sends are closed!
+        expect(manager1.activeConfigSnapshot().value).toBeUndefined()
+        expect((await delivery1.notifyCustom({ sessionId: 'sess-held', title: 'Blocked', body: 'During transition' })).queued).toBe(0)
+        expect(received).toHaveLength(2)
+      } finally {
+        releaseSecondWrite.resolve()
+        await Promise.allSettled([failingRotation])
+      }
       await expect(failingRotation).rejects.toMatchObject({ code: 'apns_admin_unavailable' })
       reconfigureSpy.mockRestore()
 
@@ -3420,10 +3437,14 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
         bundleId: 'io.example.dshmobile',
         environment: 'auto',
       })
-      await enteredTeamSave.promise
-      expect(manager2.activeConfigSnapshot().value).toBeUndefined()
-      expect((await delivery2.notifyCustom({ sessionId: 'sess-team-held', title: 'Closed', body: 'Held' })).queued).toBe(0)
-      releaseTeamSave.resolve()
+      try {
+        await Promise.race([enteredTeamSave.promise, failingTeamChange])
+        expect(manager2.activeConfigSnapshot().value).toBeUndefined()
+        expect((await delivery2.notifyCustom({ sessionId: 'sess-team-held', title: 'Closed', body: 'Held' })).queued).toBe(0)
+      } finally {
+        releaseTeamSave.resolve()
+        await Promise.allSettled([failingTeamChange])
+      }
       await expect(failingTeamChange).rejects.toMatchObject({ code: 'apns_admin_unavailable' })
       saveSpy.mockRestore()
       expect(() => coordinator2.registry.snapshot()).toThrow('apns_admin_unavailable')
@@ -3477,7 +3498,7 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     expect(mounted2.pushProjectionDisposer).toHaveBeenCalledTimes(1)
   }, APNS_WIN_TEST_TIMEOUT_MS)
 
-  it.each(['attach', 'reject', 'revoke', 'revoke-fail', 'dispose', 'tap', 'timeout', 'rotate-p8', 'rotate-key-id', 'rotate-key-id-committed'] as const)('publishes LAN and Web Push before APNs Host observation settles (%s)', async action => {
+  it.each(['attach', 'reject', 'revoke', 'revoke-fail', 'dispose', 'tap', 'timeout', 'rotate-p8', 'rotate-key-id', 'rotate-key-id-committed', 'remove'] as const)('publishes LAN and Web Push before APNs Host observation settles (%s)', async action => {
     const ownerPeer = { principal: { kind: 'owner' }, signal: new AbortController().signal }
     const dir = await mkdtemp(join(tmpdir(), 'dsh-mobile-apns-held-start-'))
     temporaryDirectories.push(dir)
@@ -3495,7 +3516,7 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     await new ApnsConfigStore(join(pushDir, 'apns-config.json')).save(apnsCfg)
     // Only the APNs outbox has work, in an unbound scope that cannot send externally.
     const pendingOwner = { scopeId: join(dir, 'other-devices.json'), deviceId: 'pending-device', origin: 'https://owned.invalid' }
-    const tapCase = action !== 'attach' && action !== 'reject'
+    const tapCase = action !== 'attach' && action !== 'reject' && action !== 'remove'
     const tapCreatedAt = Date.now()
     const tap = {
       reference: 'owned-apns-tap', key: { ...pendingOwner, installationId }, expiresAt: tapCreatedAt + 600_000,
@@ -3613,6 +3634,35 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
       expect(web).toMatchObject({ status: 200, body: { available: true, status: 'disabled' } })
       expect(await getConfig('apns/')).toMatchObject({ status: 200, body: { available: false, configured: false } })
       expect(attachApns).not.toHaveBeenCalled()
+
+      if (action === 'remove') {
+        const path = '/api/mobile-access/push/apns'
+        const desktop = { [DESKTOP_ADMIN_HEADER]: DESKTOP_ADMIN_MARKER }
+        const remove = ApnsConfigStore.prototype.delete
+        let deleting = false
+        vi.spyOn(ApnsConfigStore.prototype, 'delete').mockImplementationOnce(async function (this: ApnsConfigStore) {
+          deleting = true
+          await releaseSave.promise
+          return remove.call(this)
+        })
+        rotation = invoke(live.route, 'DELETE', path, '', '127.0.0.1', desktop, '127.0.0.1', ownerPeer)
+        void rotation.catch(() => undefined)
+        await vi.waitFor(() => expect(deleting).toBe(true), wait)
+        releaseObservation.resolve()
+        await vi.waitFor(() => expect(closeApns).toHaveBeenCalledTimes(1), wait)
+        expect(attachApns).not.toHaveBeenCalled()
+        releaseSave.resolve()
+        expect((await rotation).status).toBe(200)
+        const { teamId, keyId, bundleId, environment, p8PrivateKey } = apnsCfg
+        const saved = await invoke(live.route, 'POST', path, JSON.stringify({ teamId, keyId, bundleId, environment, p8PrivateKey }),
+          '127.0.0.1', desktop, '127.0.0.1', ownerPeer)
+        expect(saved.status).toBe(200)
+        await vi.waitFor(() => expect(attachApns).toHaveBeenCalledTimes(1), wait)
+        expect(await getConfig('apns/')).toMatchObject({ status: 200, body: { available: true, configured: true } })
+        expect(JSON.parse(await readFile(stateFile, 'utf8')).registrations).toEqual([])
+        expect(sendApns).not.toHaveBeenCalled()
+        return
+      }
 
       let editRevision: string | undefined
       if (rotating) {
@@ -3784,6 +3834,7 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     const origRegistryInit = ApnsRegistry.prototype.initialize
 
     const registryInstances = new Set<ApnsRegistry>()
+    const attachApns = vi.spyOn(PushGatewayCoordinator.prototype, 'attachApns')
     const origDeliveryStart = ApnsDelivery.prototype.start
     const startDeliverySpy = vi.spyOn(ApnsDelivery.prototype, 'start').mockImplementation(async function (this: ApnsDelivery) {
       return origDeliveryStart.call(this)
@@ -3805,7 +3856,27 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
       return origRegistryClose.call(this)
     })
 
-    const mounted = await mount(false, 3080, {}, 'admitted-peer', [], false, false, true)
+    let closeStartedOnDetach = false
+    const attachOwner = vi.spyOn(ApnsOwnerManager.prototype, 'attachDelivery')
+    const purge = vi.spyOn(ApnsRegistry.prototype, 'invalidateDevices')
+    let revocation: Promise<void> | undefined
+    const attachOrigin = ApnsDelivery.prototype.attachOrigin
+    vi.spyOn(ApnsDelivery.prototype, 'attachOrigin').mockImplementation(function (this: ApnsDelivery, binding) {
+      const detach = attachOrigin.call(this, binding)
+      return () => {
+        detach()
+        // A held retry write or a new device revocation can run as soon as detach yields.
+        queueMicrotask(() => {
+          closeStartedOnDetach = closeDeliverySpy.mock.calls.length === 1
+          if (closeStartedOnDetach) {
+            const owner = attachOwner.mock.contexts[0] as ApnsOwnerManager
+            revocation = owner.invalidateDevices('scope-revoked', ['late'])
+            void revocation.catch(() => undefined)
+          }
+        })
+      }
+    })
+    const mounted = await mount(true, 3080, {}, 'admitted-peer', [], false, false, true)
     const providerA = await mounted.installPushHostServices()
     await providerA.registered
     await vi.waitFor(() => expect(mounted.pushProjectionDisposer).toBeDefined(), { timeout: APNS_WIN_WAIT_TIMEOUT_MS })
@@ -3815,7 +3886,11 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     }, { timeout: APNS_WIN_WAIT_TIMEOUT_MS })
 
     // Remount Host: dispose providerA, mount providerB.
+    await vi.waitFor(() => expect(attachApns).toHaveBeenCalledTimes(1), { timeout: APNS_WIN_WAIT_TIMEOUT_MS })
     await providerA.dispose()
+    expect(closeStartedOnDetach).toBe(true)
+    await revocation
+    expect(purge).toHaveBeenCalledWith('scope-revoked', ['late'])
     expect(providerA.projectionDisposer).toHaveBeenCalledTimes(1)
     expect(closeDeliverySpy).toHaveBeenCalledTimes(1)
     expect(closeSenderSpy).not.toHaveBeenCalled()
@@ -3911,7 +3986,8 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     expect(manager.canStartDelivery()).toBe(true)
     const initialEdit = await manager.status(true)
     const failSave = async () => {
-      await chmod(privateDirectory, 0o500)
+      // The privacy check rejects group access even for a privileged process.
+      await chmod(privateDirectory, 0o710)
       try {
         await expect(manager.configure({
           teamId: 'TEAM000001', keyId: 'KEY0000001', bundleId: 'io.example.dshmobile', environment: 'auto', p8PrivateKey: key.privateKeyPem,
@@ -3920,7 +3996,7 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
         await chmod(privateDirectory, 0o700)
       }
     }
-    // A read-only private directory fails the first save and latches APNs.
+    // An unsafe private directory fails the first save and latches APNs.
     await failSave()
     // Nothing usable was left behind, so APNs stays latched until the panel's authenticated
     // Refresh revalidates the private stores from disk instead of needing a plugin restart.
@@ -4276,6 +4352,48 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     await providerMulti.dispose()
   }, APNS_WIN_LONG_TEST_TIMEOUT_MS)
 
+  it('keeps unstarted Web Push revocations for the next Host when teardown interrupts a multi-scope flush', async () => {
+    let facade: PushGatewayService | undefined
+    const start = MobileAccessGateway.prototype.start
+    vi.spyOn(MobileAccessGateway.prototype, 'start').mockImplementation(function (this: MobileAccessGateway) {
+      facade = (this as unknown as { pushGateway: PushGatewayService }).pushGateway
+      return start.call(this)
+    })
+    const attach = vi.spyOn(PushDelivery.prototype, 'attachOrigin')
+    const close = vi.spyOn(PushDelivery.prototype, 'close')
+    const mounted = await mount(true, 3080, {}, 'admitted-peer', [], true, false, true)
+    const wait = { timeout: APNS_WIN_WAIT_TIMEOUT_MS }
+    await vi.waitFor(() => expect(attach).toHaveBeenCalledTimes(1), wait)
+    const release = deferredSignal()
+    const purge = PushRegistry.prototype.purgeDevices
+    const purges = vi.spyOn(PushRegistry.prototype, 'purgeDevices')
+      .mockRejectedValueOnce(new Error('first purge failed'))
+      .mockImplementationOnce(async function (this: PushRegistry, scope, ids) {
+        await release.promise
+        await purge.call(this, scope, ids)
+      })
+    await expect(facade!.invalidateDevices!('scope-a', ['a'])).rejects.toThrow('first purge failed')
+    const flushing = facade!.invalidateDevices!('scope-b', ['b'])
+    void flushing.catch(() => undefined)
+    let disposing: Promise<void> | undefined
+    try {
+      await vi.waitFor(() => expect(purges).toHaveBeenCalledTimes(2), wait)
+      disposing = mounted.disposeInitialScopedPushHost!()
+      void disposing.catch(() => undefined)
+      await vi.waitFor(() => expect(close).toHaveBeenCalled(), wait)
+    } finally {
+      release.resolve()
+      await Promise.allSettled([flushing, disposing])
+    }
+    await disposing
+    await expect(flushing).rejects.toThrow('push_unavailable')
+    expect(purges.mock.calls).toEqual([['scope-a', ['a']], ['scope-a', ['a']]])
+    const next = await mounted.installPushHostServices()
+    await vi.waitFor(() => expect(attach).toHaveBeenCalledTimes(2), wait)
+    expect(purges.mock.calls.slice(2)).toEqual([['scope-b', ['b']]])
+    await next.dispose()
+  }, APNS_WIN_TEST_TIMEOUT_MS)
+
   it('resolves an operator-trusted symlinked state root parent while refusing symlinked mobile-push subdirs and leaves', async () => {
     const owner = { principal: { kind: 'owner' }, signal: new AbortController().signal }
     const desktopMarker = { [DESKTOP_ADMIN_HEADER]: DESKTOP_ADMIN_MARKER }
@@ -4448,47 +4566,51 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
 
     const origStart = ApnsDelivery.prototype.start
     let startAttempts = 0
-    const start1Entered = deferredSignal<void>()
     const releaseStart1 = deferredSignal<void>()
     vi.spyOn(ApnsDelivery.prototype, 'start').mockImplementation(async function (this: ApnsDelivery) {
       startAttempts += 1
       if (startAttempts === 1) {
-        start1Entered.resolve()
         await releaseStart1.promise
         throw new Error('transient_recovery_start_failure')
       }
       return origStart.call(this)
     })
 
-    const recovery1 = invoke(mounted.route, 'GET', '/api/mobile-access/push/apns', '', '127.0.0.1', {}, '127.0.0.1', ownerPeer)
-    await start1Entered.promise
-
-    // While recovery #1 is blocked in candidate.start(), latch via a real config write fault, restore, and trigger recovery #2.
-    const configHardLink = join(pushDir, 'apns-config-lock.json')
-    await link(configFile, configHardLink)
+    const responses: number[] = []
+    const refresh = () => invoke(mounted.route, 'GET', '/api/mobile-access/push/apns', '', '127.0.0.1', {}, '127.0.0.1', ownerPeer)
+      .then(response => { responses.push(response.status) })
+    const requests = [refresh()]
+    void requests[0]!.catch(() => undefined)
     try {
-      const fault = await invoke(mounted.route, 'POST', '/api/mobile-access/push/apns', JSON.stringify({
-        teamId: 'TEAM000001', keyId: 'KEY0000002', bundleId: 'io.example.dshmobile', environment: 'auto',
-      }), '127.0.0.1', desktopMarker, '127.0.0.1', ownerPeer)
-      expect(fault.status).toBe(503)
+      await vi.waitFor(() => expect(startAttempts).toBe(1), { timeout: APNS_WIN_WAIT_TIMEOUT_MS })
+      // The storage response must not wait for the held Host observation.
+      await vi.waitFor(() => expect(responses).toEqual([200]), { timeout: APNS_WIN_WAIT_TIMEOUT_MS })
+      const configHardLink = join(pushDir, 'apns-config-lock.json')
+      await link(configFile, configHardLink)
+      try {
+        const fault = await invoke(mounted.route, 'POST', '/api/mobile-access/push/apns', JSON.stringify({
+          teamId: 'TEAM000001', keyId: 'KEY0000002', bundleId: 'io.example.dshmobile', environment: 'auto',
+        }), '127.0.0.1', desktopMarker, '127.0.0.1', ownerPeer)
+        expect(fault.status).toBe(503)
+      } finally {
+        await unlink(configHardLink)
+      }
+      const recovery2 = refresh()
+      requests.push(recovery2)
+      void recovery2.catch(() => undefined)
+      await vi.waitFor(() => expect(responses).toEqual([200, 200]), { timeout: APNS_WIN_WAIT_TIMEOUT_MS })
+      expect(startAttempts).toBe(1)
     } finally {
-      await unlink(configHardLink).catch(() => undefined)
+      releaseStart1.resolve()
+      await Promise.allSettled(requests)
     }
-
-    const recovery2 = invoke(mounted.route, 'GET', '/api/mobile-access/push/apns', '', '127.0.0.1', {}, '127.0.0.1', ownerPeer)
-    // A serialized cached status probe runs strictly after recovery #2 exits ApnsOwnerManager's queue
-    // and has invoked onRecovered, proving recovery #2 raced with attempt #1 before we release attempt #1.
-    const probeAfterRecovery2Queued = await invoke(mounted.route, 'GET', '/api/mobile-access/push/apns', '', '127.0.0.1', {}, '127.0.0.1', ownerPeer)
-    expect(probeAfterRecovery2Queued.status).toBe(200)
-    releaseStart1.resolve()
-
-    const [res1, res2] = await Promise.all([recovery1, recovery2])
-    expect(res1.status).toBe(200)
-    expect(res2.status).toBe(200)
+    await Promise.all(requests)
+    await vi.waitFor(async () => {
+      const phoneApns = await mobileGatewayRequest(port, origin, '/mobile-access/push/apns/config?installationId=11111111-1111-4111-8111-111111111111', { cookie })
+      expect(phoneApns.status).toBe(200)
+      expect(phoneApns.body).toEqual({ available: true, configured: true, ownerGeneration: 0 })
+    }, { timeout: APNS_WIN_WAIT_TIMEOUT_MS })
     expect(startAttempts).toBe(2)
-    const phoneApns = await mobileGatewayRequest(port, origin, '/mobile-access/push/apns/config?installationId=11111111-1111-4111-8111-111111111111', { cookie })
-    expect(phoneApns.status).toBe(200)
-    expect(phoneApns.body).toEqual({ available: true, configured: true, ownerGeneration: 0 })
     await provider.dispose()
     await mounted.context.fiber.dispose()
   }, APNS_WIN_TEST_TIMEOUT_MS)
@@ -4635,11 +4757,13 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     }, apnsCfg)
     await seeder.close()
 
+    let liveCoordinator: PushGatewayCoordinator | undefined
     let holdAuthorization = false
     let authorizationEntered = false
     const releaseAuthorization = deferredSignal()
     const attachOrigin = PushGatewayCoordinator.prototype.attachOrigin
     vi.spyOn(PushGatewayCoordinator.prototype, 'attachOrigin').mockImplementation(function (this: PushGatewayCoordinator, binding) {
+      liveCoordinator = this
       return attachOrigin.call(this, { ...binding, authorizedDevices: async () => {
         if (holdAuthorization) {
           holdAuthorization = false
@@ -4676,8 +4800,11 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
       spanningLogout = capturedFacade!.logout(pushOwner)
       void spanningLogout.catch(() => undefined)
       await vi.waitFor(() => expect(authorizationEntered).toBe(true), { timeout: APNS_WIN_WAIT_TIMEOUT_MS })
+      expect(liveCoordinator?.hasApns).toBe(false)
       releaseRecoveryStart.resolve()
       expect((await recoveryReq).status).toBe(200)
+      // Admin GET reports storage readiness, not optional Host attachment.
+      await vi.waitFor(() => expect(liveCoordinator?.hasApns).toBe(true), { timeout: APNS_WIN_WAIT_TIMEOUT_MS })
       releaseAuthorization.resolve()
       await spanningLogout
       expect(registryLogout).toHaveBeenCalledTimes(1)
@@ -4691,12 +4818,6 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
 
     // Re-enroll active APNs consent, then tear down Host (coordinator -> undefined) in the microtask before logout resumes:
     // MUST NOT retain the detached coordinator; MUST withdraw active APNs consent via plugin-owned apnsOwner while Web Push teardown still fails closed.
-    let liveCoordinator: PushGatewayCoordinator | undefined
-    const origApnsEnroll = PushGatewayCoordinator.prototype.apnsEnroll
-    vi.spyOn(PushGatewayCoordinator.prototype, 'apnsEnroll').mockImplementation(function (this: PushGatewayCoordinator, ...args) {
-      liveCoordinator = this
-      return origApnsEnroll.apply(this, args)
-    })
     const reenrollRes = await mobileGatewayRequest(port, origin, '/mobile-access/push/apns/enroll', {
       method: 'POST',
       body: {
