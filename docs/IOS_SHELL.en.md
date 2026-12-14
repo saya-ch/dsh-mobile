@@ -175,13 +175,13 @@ What a page can and cannot get from the shell:
 | iOS 18.4 to 26.4 | None | Unverified |
 | Earlier build on iPhone 17 Pro Max (iOS 27.2.1) | Development-signed install, live use over private Tailscale Serve, cold relaunch, app-switcher privacy and retained draft, camera and Files, local Forget Gateway | Manual smoke; physical keyboard, VoiceOver, Dynamic Type and revised UI unverified |
 | Real packed gateway (`dsh-mobile` 0.9.15, DSH 0.2.3-alpha.4) | iOS 27.2 Simulator through a loopback TLS-terminating reverse proxy: real web pairing, protected page and assets, live `/api/remote.mux`, draft retained through scene inactivation and a WebSocket interruption, renewal on the next root load with fixture-only shortened lifetimes (30 s session, 10 min device), revocation of the fixture's own pairing, closed-window 404 then one retry GET and fresh pairing in the same view, and module-setting confirmation whose Cancel (accessibility activation) left saved preferences byte-identical | Verified for this loopback setup only. Private routes and gateway-terminated TLS (`provided` mode) unverified |
-| Hosted CI workflow | The single-job shared-build workflow has not run on GitHub yet; hosted timing and pass status remain unverified | Unverified |
+| Hosted CI workflow | Check the selection and commit in the Actions run. A focused result is not evidence of a full run | Per commit |
 
 ## Running the tests
 
-The hosted tests live in `apps/ios/DSHMobilePreviewTests` and run in two lanes.
+The hosted tests live in `apps/ios/DSHMobilePreviewTests`. The [test inventory](../apps/ios/scripts/preview-tests.mjs) defines two environments for a **full** run:
 
-- **Pure lane** (35 tests, no network): the address rule, navigation policy, project configuration, eight-locale string catalog, enrollment state, recovery state and file-chooser policy with a stand-in presenter. The 57 trust-dependent tests are excluded in [ios-preview.yml](../.github/workflows/ios-preview.yml), and the lane fails if anything is skipped. Running the plain `xcodebuild` test action without the fixture reports those 57 tests as skipped, not passed.
+- **Pure lane** (35 tests): no loopback fixture or added CA; UIKit and WebKit can still run. The inventory excludes 57 fixture-dependent tests by name. Running the plain `xcodebuild` test action without the fixture reports those tests as skipped, not passed.
 - **Controlled trust lane** (92 tests): the full suite, including all 57 trust-dependent tests. It needs the loopback HTTPS fixture that [`run-preview-trust-tests.mjs`](../apps/ios/scripts/run-preview-trust-tests.mjs) provides.
 
 On a Simulator older than iOS 27, the trust runner also needs `idb` on `PATH` to tap real alert buttons on the owned Simulator. On iOS 27 and later, those tests activate the buttons through UIKit accessibility and do not need `idb`.
@@ -194,7 +194,34 @@ DSH_PREVIEW_LOCAL_OWNED_SIMULATOR=<DISPOSABLE-SIMULATOR-UDID> \
 
 The trust lane changes the Simulator you name. Use an iPhone Simulator that you created for this purpose and that is already booted, and address it by its exact UDID, never with `booted` or a Simulator you share with other work. The runner generates a throwaway certificate authority, installs it into that Simulator with `xcrun simctl keychain`, and the CA stays there until the Simulator is deleted. It writes logs, build products and the test result bundle into the new directory, which contains local paths and the Simulator's UDID: review it before sharing, and never publish it with a real gateway address, a pairing link or chat content. The unfiltered runner requires exactly 92 tests and all required cases: all passed, none skipped.
 
-The workflow runs both lanes sequentially in one GitHub-hosted macOS job with Xcode 27.2: it builds unsigned once into a fresh `$RUNNER_TEMP/preview-derived` directory, runs the pure lane on one ephemeral Simulator and deletes it, then on success creates a second ephemeral Simulator for the trust lane with `--reuse-ci-build` before deleting it. The standalone command above builds unsigned by default. This single-job workflow has not run on GitHub yet.
+### Reading the iOS check
+
+On every PR and `main` push, [the workflow](../.github/workflows/ios-preview.yml) checks the event commit on Linux. The [selector](../apps/ios/scripts/select-preview-ci.mjs) uses Git history, including deleted paths. Only unrelated changes skip the Mac. Unknown preview paths or incomplete history require a full run. Check that **select** succeeded: a skipped Mac job after a selector failure is not a pass.
+
+- **Focused:** one unsigned build and one fresh iPhone 17 Simulator (Xcode 27.2, iOS 27.2). CI checks that Xcode discovers the entire inventory before filtering. The controlled fixture runs 22 essential tests, including real WebKit and negative TLS controls. Enrollment, files and navigation each add two cases; shared changes such as the controller, fixtures, project or CI select all 28. This does **not** test the independent no-fixture environment.
+- **Full:** one build, first the 35 pure tests, then, only after success and deletion of that Simulator, all 92 tests on a fresh Simulator with the fixture. This is required on upstream `main` nightly (03:17 UTC), on manual candidate checks and on `main` pushes changing the workflow, inventory or runner. Verify both modes locally before publishing changes to those checks.
+
+CI checks exact case identities and counts on the owned destination, with no skips or expected failures. It hashes the original test plan before and after testing; that detects accidental edits, not changes to binaries. Review changes to the checks themselves. The standalone command builds by default; `--only` is for diagnosis, not CI evidence.
+
+**Local replay for maintainers:** use a disposable Mac environment with Xcode 27.2 selected and Node 24 on `PATH`. Follow the `ios-preview` job's [shell steps](../.github/workflows/ios-preview.yml) in order on the same reviewed checkout, once per mode. Omit checkout, Node setup and the `sudo xcode-select` step. This is **not** the standalone command above. For each run, in a fresh shell set:
+
+```sh
+export CI=true GITHUB_SHA="$(git rev-parse HEAD)" GITHUB_EVENT_NAME=pull_request
+export RUNNER_TEMP="$(mktemp -d)"
+export GITHUB_STEP_SUMMARY="$RUNNER_TEMP/summary" GITHUB_OUTPUT="$RUNNER_TEMP/outputs"
+export SIM_RUNTIME=com.apple.CoreSimulator.SimRuntime.iOS-27-2 SIM_DEVICE_TYPE=com.apple.CoreSimulator.SimDeviceType.iPhone-17
+export SELECTION=focused+enrollment+files+navigation  # use full on the second run
+```
+
+Run each `run` block in its own Bash process. Pass `started_at` from the clock output as `PURE_STARTED_AT`, and each newly created `udid` as `SIM_UDID`. Never substitute an existing device. Focused runs `discover-tests` and then `trust-lane` on the first device. Full instead runs `pure-lane`, `verify-pure-lane` and first-device deletion, then creates and boots a second device with `PURE_SIM_UDID` set to the first ID. Both modes use `--reuse-ci-build --selection "$SELECTION"`. Stop testing on any error; always check the original plan after a successful build, delete owned devices and run `verify-cleanup` with `FIRST_UDID` and `SECOND_UDID` (empty if absent).
+
+Use the run summary and step durations to separate build, boot, fixture, tests and cleanup from queue time. No assigned runner is **not** a pass: only consider a bounded retry of that job at the same SHA if Actions confirms it never acquired a runner and ran no steps. Investigate test or cleanup failures instead of rerunning them. Keep raw logs and result bundles private.
+
+### Verifying a preview candidate
+
+1. Once the workflow is on the default branch, run **iOS source preview CI** manually in `saya-ch/dsh-mobile` on `main`. Enter its exact 40-character lowercase commit SHA as `expected_sha`. Wrong ref, repository or SHA fails.
+2. Record the successful manual **full** run and successful upstream `main` Linux Node verification and applicable push/browser contract checks for that same SHA. A nightly run, PR merge commit or focused pass cannot substitute. A newer commit needs new evidence.
+3. This verifies the source preview only. It does not prove Apple device acceptance, publish an app or gate the other release tracks.
 
 ## Reporting a problem
 
