@@ -16,6 +16,7 @@ describe('phone APNs browser adapter', () => {
       .mockResolvedValueOnce(Response.json({ registration }))
       .mockResolvedValueOnce(Response.json(registration))
       .mockResolvedValueOnce(Response.json({ disabled: true }))
+      .mockResolvedValueOnce(Response.json({ disabled: true }))
       .mockResolvedValueOnce(Response.json({ accepted: true }))
     const api = createMobileApnsBrowserApi(request)
 
@@ -24,6 +25,7 @@ describe('phone APNs browser adapter', () => {
     expect(await api.refreshToken(tokenInput)).toEqual({ registration })
     expect(await api.updatePreferences({ installationId: id, preferences, guard: { ownerGeneration: 4, registrationGeneration: 6 } })).toEqual(registration)
     expect(await api.disable({ installationId: id, ifGeneration: 6 })).toEqual({ disabled: true })
+    expect(await api.disable({ installationId: id, ifGeneration: 6, ifOwnerGeneration: 0 })).toEqual({ disabled: true })
     expect(await api.sendTest({ installationId: id })).toEqual({ accepted: true })
     expect(request.mock.calls.map(([route, init]) => [route, init?.method, init?.body && JSON.parse(String(init.body))])).toEqual([
       [path + 'config?installationId=' + id, 'GET', undefined],
@@ -31,6 +33,7 @@ describe('phone APNs browser adapter', () => {
       [path + 'token', 'POST', tokenInput],
       [path + 'preferences', 'POST', { installationId: id, preferences, guard: { ownerGeneration: 4, registrationGeneration: 6 } }],
       [path + 'disable', 'POST', { installationId: id, ifGeneration: 6 }],
+      [path + 'disable', 'POST', { installationId: id, ifGeneration: 6, ifOwnerGeneration: 0 }],
       [path + 'test', 'POST', { installationId: id }],
     ])
   })
@@ -70,6 +73,20 @@ describe('phone APNs browser adapter', () => {
     const api = createMobileApnsBrowserApi(async () => Response.json({ error: 'raw secret' }, { status }))
     await expect(api.refreshToken(tokenInput)).rejects.toMatchObject({ code: 'apns_token_stale', message: 'Push request failed.' })
     await expect(api.disable({ installationId: id })).rejects.toMatchObject({ code: 'request_failed', message: 'Push request failed.' })
+  })
+
+  it('distinguishes a rejected Repair from an ambiguous transport failure and never retries unguarded', async () => {
+    const request = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ error: 'push_conflict' }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ error: 'bad_request' }, { status: 400 }))
+      .mockRejectedValueOnce(Object.assign(new Error('transport'), { code: 'push_conflict' }))
+    const api = createMobileApnsBrowserApi(request)
+    const guarded = { installationId: id, ifGeneration: 6, ifOwnerGeneration: 0 }
+    await expect(api.disable(guarded)).rejects.toMatchObject({ code: 'push_conflict' })
+    await expect(api.disable(guarded)).rejects.toMatchObject({ code: 'request_failed' })
+    await expect(api.disable(guarded)).rejects.toMatchObject({ code: 'request_failed' })
+    expect(request).toHaveBeenCalledTimes(3)
+    for (const [, init] of request.mock.calls) expect(JSON.parse(String(init?.body))).toEqual(guarded)
   })
 
   it('maps explicit enrollment mismatch and Test throttling to safe codes', async () => {

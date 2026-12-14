@@ -92,6 +92,36 @@ final class GatewayPushBridgeTests: XCTestCase {
         XCTAssertEqual(consent.confirmations, 3, "An already-granted enrollment does not re-prompt native confirmation")
         XCTAssertEqual(system.authorizationOptions, [[.alert, .sound, .badge], [.alert, .sound, .badge]])
         XCTAssertEqual(system.registrations, 0, "Denied and cached-token replies both avoid registration")
+
+        // A thrown system request leaves permission undecided, unlike a genuine denial.
+        for alreadyGranted in [false, true] {
+            let failingSystem = SystemPush()
+            failingSystem.authorizationError = BridgeFixtureError.authorization
+            let failingRegistration = failingSystem.registration()
+            failingRegistration.didRegister(token)
+            let (failingStore, enrollment) = try makeStore()
+            let failingConsent = PushConsentDouble()
+            let enrolled = alreadyGranted ? try failingStore.grantPush(for: enrollment) : enrollment
+            let originalGrant = enrolled.pushGrantID
+            let failingBridge = try makeBridge(failingRegistration, store: failingStore, enrollment: enrolled, consent: failingConsent)
+            defer { failingBridge.invalidate(); failingSystem.releaseAll(); failingConsent.releaseAll() }
+
+            assertReply(try await call(failingBridge, .requestPermissionAndToken), permission: "default",
+                        error: "authorization_request_failed")
+            XCTAssertEqual(failingStore.pushGrantID(for: enrolled), originalGrant, "A thrown OS request must not write a grant")
+            XCTAssertEqual(failingConsent.confirmations, alreadyGranted ? 0 : 1)
+            XCTAssertEqual(failingSystem.registrations, 0)
+            XCTAssertEqual(failingSystem.authorizationOptions, [[.alert, .sound, .badge]])
+
+            failingSystem.authorizationError = nil
+            let successfulReply = try await call(failingBridge, .requestPermissionAndToken)
+            let savedGrant = try XCTUnwrap(failingStore.pushGrantID(for: enrolled))
+            if let originalGrant { XCTAssertEqual(savedGrant, originalGrant) }
+            assertReply(successfulReply, permission: "granted", token: tokenHex, installationId: savedGrant)
+            XCTAssertEqual(failingConsent.confirmations, alreadyGranted ? 0 : 2)
+            XCTAssertEqual(failingSystem.authorizationOptions, [[.alert, .sound, .badge], [.alert, .sound, .badge]])
+            XCTAssertEqual(failingSystem.registrations, 0, "Only the authorized retry may use the cached token")
+        }
     }
 
     func testRevokedOSAuthorizationWhileWaitingForTokenReturnsDenied() async throws {
@@ -421,15 +451,30 @@ final class GatewayPushBridgeTests: XCTestCase {
         XCTAssertEqual(consentA2.confirmations, 1)
 
         // Disk write failure on persistGrant fails closed without exposing token or installationId.
-        let failingStore = GatewayEnrollmentStore(fileURL: stateA.file, writeState: { _, _ in throw BridgeFixtureError.write }, removeStore: { _ in })
+        var failGrantWrite = true
+        var grantWriteAttempts = 0
+        let failingStore = GatewayEnrollmentStore(fileURL: stateA.file, writeState: { bytes, url in
+            grantWriteAttempts += 1
+            if failGrantWrite { throw BridgeFixtureError.write }
+            try bytes.write(to: url, options: .atomic)
+        }, removeStore: { _ in })
         try storeA.beginForget()
         try await storeA.finishForget()
         let failingEnrollment = try storeA.enroll(originA)
         let failingConsent = PushConsentDouble()
         let failingBridge = try makeBridge(registration, store: failingStore, enrollment: failingEnrollment, consent: failingConsent)
         defer { failingBridge.invalidate(); failingConsent.releaseAll() }
-        assertReply(try await call(failingBridge, .requestPermissionAndToken), permission: "granted", unavailable: true)
+        assertReply(try await call(failingBridge, .requestPermissionAndToken), permission: "default", error: "grant_save_failed")
+        XCTAssertNil(failingStore.pushGrantID(for: failingEnrollment))
+        XCTAssertEqual(grantWriteAttempts, 1)
         assertReply(try await call(failingBridge, .status), permission: "default")
+
+        failGrantWrite = false
+        let retriedGrant = try await call(failingBridge, .requestPermissionAndToken)
+        let savedGrant = try XCTUnwrap(failingStore.pushGrantID(for: failingEnrollment))
+        assertReply(retriedGrant, permission: "granted", token: tokenHex, installationId: savedGrant)
+        XCTAssertEqual(failingConsent.confirmations, 2, "Retry must confirm again when the first grant was not saved")
+        XCTAssertEqual(grantWriteAttempts, 2)
     }
 
     func testExplicitRetryRegistrationRecoversOnlyAfterGrantWithoutConsentMutation() async throws {
@@ -1063,18 +1108,19 @@ final class GatewayPushBridgeTests: XCTestCase {
     }
 
     private func assertReply(_ reply: [String: Any], permission: String, token: String? = nil,
-                             installationId: UUID? = nil, unavailable: Bool = false,
+                             installationId: UUID? = nil, unavailable: Bool = false, error: String? = nil,
                              file: StaticString = #filePath, line: UInt = #line) {
         var keys: Set<String> = ["supported", "permission", "token", "bundleId", "environment"]
+        let expectedError = unavailable ? "token_unavailable" : error
         if installationId != nil { keys.insert("installationId") }
-        if unavailable { keys.insert("error") }
+        if expectedError != nil { keys.insert("error") }
         XCTAssertEqual(Set(reply.keys), keys, file: file, line: line)
         XCTAssertEqual(reply["supported"] as? Bool, true, file: file, line: line)
         XCTAssertEqual(reply["permission"] as? String, permission, file: file, line: line)
         if let token { XCTAssertEqual(reply["token"] as? String, token, file: file, line: line) }
         else { XCTAssertTrue(reply["token"] is NSNull, file: file, line: line) }
         XCTAssertEqual(reply["installationId"] as? String, installationId?.uuidString.lowercased(), file: file, line: line)
-        XCTAssertEqual(reply["error"] as? String, unavailable ? "token_unavailable" : nil, file: file, line: line)
+        XCTAssertEqual(reply["error"] as? String, expectedError, file: file, line: line)
         XCTAssertEqual(reply["bundleId"] as? String, Bundle.main.bundleIdentifier, file: file, line: line)
         #if DEBUG
         XCTAssertEqual(reply["environment"] as? String, "sandbox", file: file, line: line)
@@ -1166,6 +1212,7 @@ private final class Reply {
 private final class SystemPush {
     var status: UNAuthorizationStatus = .notDetermined
     var grantAuthorization = true
+    var authorizationError: BridgeFixtureError?
     var holdSettings = false
     var holdAuthorization = false
     private(set) var settingsReads = 0
@@ -1181,6 +1228,7 @@ private final class SystemPush {
             return status
         }, requestAuthorization: { [self] options in
             authorizationOptions.append(options)
+            if let authorizationError { throw authorizationError }
             if holdAuthorization { return await withCheckedContinuation { heldAuthorization = $0 } }
             if grantAuthorization { status = .authorized }
             return grantAuthorization
@@ -1216,7 +1264,7 @@ private final class PushClock {
     func releaseAll() { for id in Array(pending.keys) { expire(id) } }
 }
 
-private enum BridgeFixtureError: Error { case write }
+private enum BridgeFixtureError: Error { case write, authorization }
 
 @MainActor
 private final class PushConsentDouble {

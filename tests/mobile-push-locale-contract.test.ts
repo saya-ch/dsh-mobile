@@ -45,7 +45,7 @@ describe('push locale contract', () => {
   })
 
   it('gives native iOS every state, permission and recovery label in all eight locales', () => {
-    const keys = ['title', 'description', 'unconfigured', 'unsupported', 'denied', 'repair', 'repairHint', 'tokenUnavailable', 'mismatch', 'refreshFailed'] as const
+    const keys = ['title', 'description', 'unconfigured', 'unsupported', 'denied', 'repair', 'repairHint', 'tokenUnavailable', 'grantSaveFailed', 'authorizationRequestFailed', 'mismatch', 'refreshFailed'] as const
     for (const locale of PUSH_LOCALES) {
       const lang = locale === 'zh-CN' ? 'zh' : locale
       const copy = MOBILE_APNS_SETTINGS_COPY[lang]

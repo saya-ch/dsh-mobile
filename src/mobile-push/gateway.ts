@@ -77,7 +77,7 @@ export interface PushGatewayService {
     value: PushPreferences,
     guard: PushMutationGuard,
   ): Promise<ApnsRegistrationView>
-  apnsDisable?(owner: PushOwner, installationId: string, ifGeneration?: number): Promise<void>
+  apnsDisable?(owner: PushOwner, installationId: string, ifGeneration?: number, ifOwnerGeneration?: number): Promise<void>
   apnsTest?(owner: PushOwner, installationId: string): Promise<void>
 }
 
@@ -303,13 +303,13 @@ export class PushGatewayCoordinator implements PushGatewayService {
     })
   }
 
-  async apnsDisable(owner: PushOwner, installationId: string, ifGeneration?: number): Promise<void> {
+  async apnsDisable(owner: PushOwner, installationId: string, ifGeneration?: number, ifOwnerGeneration?: number): Promise<void> {
     await this.authorize(owner)
     if (!this.apns) throw new Error('push_unavailable')
     const apns = this.apns
     await apns.runWithConfiguration(async () => {
       await this.authorize(owner)
-      await apns.registry.disable({ ...owner, installationId }, ifGeneration)
+      await apns.registry.disable({ ...owner, installationId }, ifGeneration, ifOwnerGeneration)
     })
   }
 

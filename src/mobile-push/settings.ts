@@ -114,6 +114,8 @@ export const MOBILE_APNS_SETTINGS_COPY = {
     denied: 'Notifications are blocked in iOS Settings. You can allow them there.', repair: 'Repair',
     repairHint: 'The saved iPhone registration needs repair. Repair it here or disable sends.',
     tokenUnavailable: 'The app could not get a notification token from iOS. Try again.',
+    grantSaveFailed: 'The app could not save your notification choice on this iPhone. Try again.',
+    authorizationRequestFailed: 'The app could not request notification permission from iOS. Try again.',
     mismatch: 'The app no longer matches the saved APNs settings. If repair fails, ask the computer operator to check the APNs configuration.',
     refreshFailed: 'Could not read or refresh iPhone push settings. Refresh settings to try again.',
     permission: { granted: 'iOS permission: allowed.', default: 'iOS permission: not decided.', denied: 'iOS permission: blocked.', unknown: 'iOS permission: unavailable.' },
@@ -124,6 +126,8 @@ export const MOBILE_APNS_SETTINGS_COPY = {
     denied: 'iOS 设置已阻止通知。您可以前往设置允许通知。', repair: '修复',
     repairHint: '已保存的 iPhone 注册需要修复。您可在此修复或停用发送。',
     tokenUnavailable: 'App 无法从 iOS 获取通知令牌，请重试。',
+    grantSaveFailed: 'App 无法在此 iPhone 上保存您的通知选择，请重试。',
+    authorizationRequestFailed: 'App 无法向 iOS 请求通知权限，请重试。',
     mismatch: 'App 与已保存的 APNs 设置不再匹配。如果修复失败，请让电脑管理员检查 APNs 配置。',
     refreshFailed: '无法读取或刷新 iPhone 推送设置。请刷新设置后重试。',
     permission: { granted: 'iOS 权限：已允许。', default: 'iOS 权限：尚未选择。', denied: 'iOS 权限：已阻止。', unknown: 'iOS 权限：不可读取。' },
@@ -134,6 +138,8 @@ export const MOBILE_APNS_SETTINGS_COPY = {
     denied: 'Le notifiche sono bloccate nelle impostazioni di iOS. Puoi consentirle da lì.', repair: 'Ripristina',
     repairHint: 'La registrazione salvata per iPhone deve essere ripristinata. Ripristinala qui o disattiva gli invii.',
     tokenUnavailable: 'L’app non è riuscita a ottenere un token per le notifiche da iOS. Riprova.',
+    grantSaveFailed: 'L’app non ha potuto salvare la scelta per le notifiche su questo iPhone. Riprova.',
+    authorizationRequestFailed: 'L’app non ha potuto richiedere a iOS il permesso per le notifiche. Riprova.',
     mismatch: 'L’app non corrisponde più alle impostazioni APNs salvate. Se il ripristino non riesce, chiedi all’operatore del computer di controllare la configurazione APNs.',
     refreshFailed: 'Impossibile leggere o aggiornare le impostazioni push di iPhone. Aggiorna le impostazioni per riprovare.',
     permission: { granted: 'Permesso iOS: concesso.', default: 'Permesso iOS: non ancora scelto.', denied: 'Permesso iOS: bloccato.', unknown: 'Permesso iOS: non disponibile.' },
@@ -144,6 +150,8 @@ export const MOBILE_APNS_SETTINGS_COPY = {
     denied: 'iOS の設定で通知がブロックされています。設定から通知を許可できます。', repair: '修復',
     repairHint: '保存済みの iPhone の登録を修復する必要があります。ここで修復するか、送信を無効にしてください。',
     tokenUnavailable: 'アプリが iOS から通知トークンを取得できませんでした。もう一度お試しください。',
+    grantSaveFailed: '通知の選択内容をこの iPhone に保存できませんでした。もう一度お試しください。',
+    authorizationRequestFailed: 'iOS に通知の許可を要求できませんでした。もう一度お試しください。',
     mismatch: 'アプリと保存済みの APNs 設定が一致しません。修復できない場合は、コンピューターの管理者に APNs 設定の確認を依頼してください。',
     refreshFailed: 'iPhone のプッシュ設定を読み込み、または更新できませんでした。設定を再読み込みしてください。',
     permission: { granted: 'iOS の権限：許可済み。', default: 'iOS の権限：未選択。', denied: 'iOS の権限：ブロック済み。', unknown: 'iOS の権限：取得できません。' },
@@ -154,6 +162,8 @@ export const MOBILE_APNS_SETTINGS_COPY = {
     denied: 'iOS 설정에서 알림이 차단되었습니다. 설정에서 알림을 허용할 수 있습니다.', repair: '복구',
     repairHint: '저장된 iPhone 등록을 복구해야 합니다. 여기에서 복구하거나 전송을 끄세요.',
     tokenUnavailable: '앱이 iOS에서 알림 토큰을 가져오지 못했습니다. 다시 시도하세요.',
+    grantSaveFailed: '앱이 이 iPhone에 알림 선택 사항을 저장하지 못했습니다. 다시 시도하세요.',
+    authorizationRequestFailed: '앱이 iOS에 알림 권한을 요청하지 못했습니다. 다시 시도하세요.',
     mismatch: '앱이 저장된 APNs 설정과 일치하지 않습니다. 복구에 실패하면 컴퓨터 관리자에게 APNs 구성을 확인하도록 요청하세요.',
     refreshFailed: 'iPhone 푸시 설정을 읽거나 갱신하지 못했습니다. 설정을 새로고침한 후 다시 시도하세요.',
     permission: { granted: 'iOS 권한: 허용됨.', default: 'iOS 권한: 아직 선택되지 않음.', denied: 'iOS 권한: 차단됨.', unknown: 'iOS 권한: 확인할 수 없음.' },
@@ -164,6 +174,8 @@ export const MOBILE_APNS_SETTINGS_COPY = {
     denied: 'Las notificaciones están bloqueadas en los ajustes de iOS. Puedes permitirlas allí.', repair: 'Reparar',
     repairHint: 'Hay que reparar el registro guardado del iPhone. Repáralo aquí o desactiva los envíos.',
     tokenUnavailable: 'La app no pudo obtener un token de notificaciones de iOS. Inténtalo de nuevo.',
+    grantSaveFailed: 'La app no pudo guardar tu elección de notificaciones en este iPhone. Inténtalo de nuevo.',
+    authorizationRequestFailed: 'La app no pudo solicitar permiso a iOS para enviar notificaciones. Inténtalo de nuevo.',
     mismatch: 'La app ya no coincide con los ajustes de APNs guardados. Si no se puede reparar, pide a la persona que administra el equipo que revise la configuración de APNs.',
     refreshFailed: 'No se pudieron leer o actualizar los ajustes de notificaciones del iPhone. Actualiza los ajustes para volver a intentarlo.',
     permission: { granted: 'Permiso de iOS: concedido.', default: 'Permiso de iOS: sin decidir.', denied: 'Permiso de iOS: bloqueado.', unknown: 'Permiso de iOS: no disponible.' },
@@ -174,6 +186,8 @@ export const MOBILE_APNS_SETTINGS_COPY = {
     denied: 'Les notifications sont bloquées dans les réglages iOS. Vous pouvez les y autoriser.', repair: 'Réparer',
     repairHint: 'L’inscription enregistrée pour cet iPhone doit être réparée. Réparez-la ici ou désactivez les envois.',
     tokenUnavailable: 'L’app n’a pas pu obtenir de jeton de notification auprès d’iOS. Réessayez.',
+    grantSaveFailed: 'L’app n’a pas pu enregistrer votre choix de notifications sur cet iPhone. Réessayez.',
+    authorizationRequestFailed: 'L’app n’a pas pu demander à iOS l’autorisation d’envoyer des notifications. Réessayez.',
     mismatch: 'L’app ne correspond plus aux réglages APNs enregistrés. Si la réparation échoue, demandez à la personne qui administre l’ordinateur de vérifier la configuration APNs.',
     refreshFailed: 'Impossible de lire ou d’actualiser les réglages push de l’iPhone. Actualisez les réglages pour réessayer.',
     permission: { granted: 'Autorisation iOS : accordée.', default: 'Autorisation iOS : non choisie.', denied: 'Autorisation iOS : bloquée.', unknown: 'Autorisation iOS : indisponible.' },
@@ -184,6 +198,8 @@ export const MOBILE_APNS_SETTINGS_COPY = {
     denied: 'Benachrichtigungen sind in den iOS-Einstellungen blockiert. Sie können sie dort erlauben.', repair: 'Reparieren',
     repairHint: 'Die gespeicherte iPhone-Registrierung muss repariert werden. Reparieren Sie sie hier oder deaktivieren Sie den Versand.',
     tokenUnavailable: 'Die App konnte keinen Benachrichtigungstoken von iOS abrufen. Versuchen Sie es erneut.',
+    grantSaveFailed: 'Die App konnte Ihre Auswahl für Benachrichtigungen auf diesem iPhone nicht speichern. Versuchen Sie es erneut.',
+    authorizationRequestFailed: 'Die App konnte bei iOS keine Berechtigung für Benachrichtigungen anfordern. Versuchen Sie es erneut.',
     mismatch: 'Die App passt nicht mehr zu den gespeicherten APNs-Einstellungen. Falls die Reparatur fehlschlägt, bitten Sie den Computeradministrator, die APNs-Konfiguration zu prüfen.',
     refreshFailed: 'Die iPhone-Push-Einstellungen konnten nicht gelesen oder aktualisiert werden. Aktualisieren Sie die Einstellungen und versuchen Sie es erneut.',
     permission: { granted: 'iOS-Berechtigung: erteilt.', default: 'iOS-Berechtigung: noch nicht entschieden.', denied: 'iOS-Berechtigung: blockiert.', unknown: 'iOS-Berechtigung: nicht verfügbar.' },
@@ -238,6 +254,8 @@ function categoryGroup(prefs: PushPreferences | undefined, Switch: MobilePushSwi
 function apnsFeedback(error: string | undefined, copy: SettingsCopy, native: ApnsCopy): string | undefined {
   switch (error) {
     case 'push.apns.tokenUnavailable': return native.tokenUnavailable
+    case 'push.apns.grantSaveFailed': return native.grantSaveFailed
+    case 'push.apns.authorizationRequestFailed': return native.authorizationRequestFailed
     case 'push.apns.mismatch': return native.mismatch
     case 'push.apns.refreshFailed': return native.refreshFailed
     case 'push.error.timeout': return copy.timeout

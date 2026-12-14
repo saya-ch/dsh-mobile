@@ -198,6 +198,11 @@ final class GatewayPushBridge: NSObject, WKScriptMessageHandlerWithReply {
         }
     }
 
+    private enum RequestError: String {
+        case grantSaveFailed = "grant_save_failed"
+        case authorizationRequestFailed = "authorization_request_failed"
+    }
+
     private struct PendingReply {
         let handler: ReplyHandler
         var permission: Permission = .default
@@ -351,8 +356,9 @@ final class GatewayPushBridge: NSObject, WKScriptMessageHandlerWithReply {
                 return
             }
             if osPermission == .default {
-                osPermission = await requestOSPermission()
-                guard isLive(id, in: document) else { return }
+                guard let permission = await requestOSPermission(for: id, in: document),
+                      isLive(id, in: document) else { return }
+                osPermission = permission
                 if osPermission != .granted {
                     if confirmingRequest == id { confirmingRequest = nil }
                     finishRead(for: id, osPermission: osPermission, grantID: grantAccess.currentGrantID())
@@ -360,11 +366,14 @@ final class GatewayPushBridge: NSObject, WKScriptMessageHandlerWithReply {
                 }
             }
             if confirmingRequest == id { confirmingRequest = nil }
+            guard grantAccess.isEnrollmentCurrent() else {
+                finishRead(for: id, osPermission: .default, grantID: nil)
+                return
+            }
             do {
                 grantID = try grantAccess.persistGrant()
             } catch {
-                liveReplies[id]?.permission = .granted
-                finish(id, unavailable: true)
+                finish(id, requestError: .grantSaveFailed)
                 return
             }
         } else if osPermission == .default {
@@ -373,9 +382,10 @@ final class GatewayPushBridge: NSObject, WKScriptMessageHandlerWithReply {
                 return
             }
             confirmingRequest = id
-            osPermission = await requestOSPermission()
+            guard let permission = await requestOSPermission(for: id, in: document),
+                  isLive(id, in: document) else { return }
+            osPermission = permission
             if confirmingRequest == id { confirmingRequest = nil }
-            guard isLive(id, in: document) else { return }
             if osPermission != .granted {
                 finishRead(for: id, osPermission: osPermission, grantID: grantAccess.currentGrantID())
                 return
@@ -388,9 +398,19 @@ final class GatewayPushBridge: NSObject, WKScriptMessageHandlerWithReply {
         resolveGrantedToken(for: id, grantID: activeGrantID)
     }
 
-    private func requestOSPermission() async -> Permission {
-        guard (try? await registration.requestAuthorization([.alert, .sound, .badge])) == true else { return .denied }
-        return await registration.authorizationStatus() == .authorized ? .granted : .denied
+    private func requestOSPermission(for id: UUID, in document: UUID) async -> Permission? {
+        do {
+            let granted = try await registration.requestAuthorization([.alert, .sound, .badge])
+            guard isLive(id, in: document) else { return nil }
+            guard granted else { return .denied }
+            let status = await registration.authorizationStatus()
+            guard isLive(id, in: document) else { return nil }
+            return status == .authorized ? .granted : .denied
+        } catch {
+            guard isLive(id, in: document) else { return nil }
+            finish(id, requestError: .authorizationRequestFailed)
+            return nil
+        }
     }
 
     private func isLive(_ id: UUID, in document: UUID) -> Bool {
@@ -460,25 +480,35 @@ final class GatewayPushBridge: NSObject, WKScriptMessageHandlerWithReply {
         registration.waitForToken(id, complete: complete)
     }
 
-    private func finish(_ id: UUID, token: String? = nil, installationId: UUID? = nil, unavailable: Bool = false) {
+    private func finish(_ id: UUID, token: String? = nil, installationId: UUID? = nil, unavailable: Bool = false,
+                        requestError: RequestError? = nil) {
         guard let reply = liveReplies.removeValue(forKey: id) else { return }
         if permissionRequest == id { permissionRequest = nil }
         if confirmingRequest == id {
             confirmingRequest = nil
             awaitingNativeConfirmation = false
         }
-        settle(id, reply, token: token, installationId: installationId, unavailable: unavailable)
+        settle(id, reply, token: token, installationId: installationId, unavailable: unavailable, requestError: requestError)
     }
 
-    private func settle(_ id: UUID, _ reply: PendingReply, token: String? = nil, installationId: UUID? = nil, unavailable: Bool) {
+    private func settle(_ id: UUID, _ reply: PendingReply, token: String? = nil, installationId: UUID? = nil, unavailable: Bool,
+                        requestError: RequestError? = nil) {
         registration.cancel(id)
         reply.deadline?.cancel()
         var payload: [String: Any] = [
-            "supported": true, "permission": reply.permission.rawValue, "token": (token as Any?) ?? NSNull(),
-            "bundleId": bundleId, "environment": environment.rawValue,
+            "supported": true, "bundleId": bundleId, "environment": environment.rawValue,
         ]
-        if let installationId { payload["installationId"] = installationId.uuidString.lowercased() }
-        if unavailable, reply.permission == .granted, token == nil { payload["error"] = "token_unavailable" }
+        if let requestError {
+            // These request failures do not authorize any grant or token, even if one is cached.
+            payload["permission"] = Permission.default.rawValue
+            payload["token"] = NSNull()
+            payload["error"] = requestError.rawValue
+        } else {
+            payload["permission"] = reply.permission.rawValue
+            payload["token"] = (token as Any?) ?? NSNull()
+            if let installationId { payload["installationId"] = installationId.uuidString.lowercased() }
+            if unavailable, reply.permission == .granted, token == nil { payload["error"] = "token_unavailable" }
+        }
         reply.handler(payload, nil)
     }
 }

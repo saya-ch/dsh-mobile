@@ -11,7 +11,7 @@ type NativeStatus = {
   readonly bundleId: string
   readonly environment: ApnsEnvironment
   readonly installationId?: string
-  readonly error?: 'token_unavailable'
+  readonly error?: 'token_unavailable' | 'authorization_request_failed' | 'grant_save_failed'
 }
 export type ApnsBridgeStatus = { readonly supported: false } | NativeStatus
 export interface ApnsBridge {
@@ -24,7 +24,7 @@ const unsupported = Object.freeze({ supported: false } as const)
 function normalizedToken(value: unknown): string | undefined {
   return typeof value === 'string' && /^[a-f0-9]{64,128}$/iu.test(value) ? value.toLowerCase() : undefined
 }
-function parseNativeStatus(value: unknown): ApnsBridgeStatus {
+function parseNativeStatus(value: unknown, permissionRequest = false): ApnsBridgeStatus {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return unsupported
   const { supported, permission, token, bundleId, environment, installationId, error } = value as Record<string, unknown>
   const hex = token === null ? null : normalizedToken(token)
@@ -32,8 +32,10 @@ function parseNativeStatus(value: unknown): ApnsBridgeStatus {
     : isPushInstallationId(installationId) ? installationId.toLowerCase() : null
   if (supported !== true || (permission !== 'default' && permission !== 'granted' && permission !== 'denied')
     || hex === undefined || grantId === null || typeof bundleId !== 'string' || !/^[a-z0-9.-]{1,255}$/iu.test(bundleId)
-    || (environment !== 'sandbox' && environment !== 'production')
-    || (error !== undefined && (error !== 'token_unavailable' || hex !== null || permission !== 'granted'))) return unsupported
+    || (environment !== 'sandbox' && environment !== 'production')) return unsupported
+  if (error === 'authorization_request_failed' || error === 'grant_save_failed') {
+    if (!permissionRequest || permission !== 'default' || hex !== null || grantId !== undefined) return unsupported
+  } else if (error !== undefined && (error !== 'token_unavailable' || hex !== null || permission !== 'granted')) return unsupported
   return {
     supported: true, permission, token: hex, bundleId, environment,
     ...(grantId === undefined ? {} : { installationId: grantId }),
@@ -52,7 +54,7 @@ export function detectApnsBridge(view: Window): ApnsBridge | undefined {
       const reply: unknown = postMessage.call(handler, { action })
       if ((typeof reply !== 'object' && typeof reply !== 'function') || reply === null
         || typeof (reply as { then?: unknown }).then !== 'function') return unsupported
-      return parseNativeStatus(await reply)
+      return parseNativeStatus(await reply, action === 'requestPermissionAndToken')
     } catch { return unsupported }
   }
   const retryRegistration = async (): Promise<ApnsBridgeStatus> => {
@@ -72,6 +74,9 @@ export function detectApnsBridge(view: Window): ApnsBridge | undefined {
 const STORAGE_KEY = 'dsh-mobile-apns-installation'
 const MIGRATION_KEY = 'dsh-mobile-apns-migration'
 type MigrationHint = readonly [sourceId: string, targetId: string, sourceGeneration: number, retiredGeneration: number]
+// One migration key per storage object. Overlapping controllers in the same page
+// may write an identical hint; one conflict is not proof that both writes failed.
+const retiringSources = new WeakMap<object, { hint: MigrationHint; pending: number; preserve: boolean }>()
 const POLL_WINDOW_MS = 15_000
 const POLL_INTERVAL_MS = 1_000
 const codeOf = (error: unknown): unknown => (error as { readonly code?: unknown } | null)?.code
@@ -89,6 +94,7 @@ export function createMobileApnsController(api: MobileApnsBrowserApi, bridge: Ap
   let native: ApnsBridgeStatus | undefined
   let activeInstallationId: string | undefined
   let fallbackId: string | undefined
+  const localMigrationOwner = {}
   let volatileMigration: MigrationHint | null | undefined
   let active = false
   let revision = 0
@@ -149,6 +155,41 @@ export function createMobileApnsController(api: MobileApnsBrowserApi, bridge: Ap
   }
   const clearMigration = (hint: MigrationHint): void => {
     if (isCurrentMigration(hint)) writeMigration()
+  }
+  const migrationOwner = () => volatileMigration === undefined && environment.storage ? environment.storage : localMigrationOwner
+  const activeRetirement = (hint: MigrationHint) => {
+    const attempt = retiringSources.get(migrationOwner())
+    return attempt && hint.every((value, index) => value === attempt.hint[index]) ? attempt : undefined
+  }
+
+  async function retireSource(hint: MigrationHint, ownerGeneration: number, remember: boolean): Promise<void> {
+    const [installationId, , ifGeneration] = hint
+    const guard = { installationId, ifGeneration, ifOwnerGeneration: ownerGeneration }
+    if (!remember) { await api.disable(guard); return }
+
+    const prior = isCurrentMigration(hint)
+    writeMigration(hint)
+    // A write that cannot reach Storage belongs only to this controller.
+    const storage = migrationOwner()
+    const active = prior ? activeRetirement(hint) : undefined
+    const attempt = active ?? { hint, pending: 0, preserve: prior }
+    retiringSources.set(storage, attempt)
+    attempt.pending += 1
+    try {
+      await api.disable(guard)
+      attempt.preserve = true
+    } catch (error) {
+      // A lost response is ambiguous. Only a confirmed rejection of every writer
+      // of a new hint rules out our retirement, even if logout wrote its successor.
+      if (codeOf(error) !== 'push_conflict') attempt.preserve = true
+      throw error
+    } finally {
+      attempt.pending -= 1
+      if (attempt.pending === 0 && retiringSources.get(storage) === attempt) {
+        retiringSources.delete(storage)
+        if (!attempt.preserve) clearMigration(hint)
+      }
+    }
   }
 
   const current = (owner: number) => active && owner === revision
@@ -386,7 +427,13 @@ export function createMobileApnsController(api: MobileApnsBrowserApi, bridge: Ap
         if (!current(owner)) return
         const rawReply = await bridge.requestPermissionAndToken()
         if (!current(owner)) return
-        const reply = parseNativeStatus(rawReply)
+        const reply = parseNativeStatus(rawReply, true)
+        // A failed request says nothing about prior consent. Keep the previous
+        // permission and actions; neither error authorizes a Host mutation.
+        if (reply.supported && (reply.error === 'grant_save_failed' || reply.error === 'authorization_request_failed')) {
+          publish(previous, reply.error === 'grant_save_failed' ? 'push.apns.grantSaveFailed' : 'push.apns.authorizationRequestFailed')
+          return
+        }
         // A live native enrollment cannot replace its existing grant. A contradictory
         // bridge reply is not authority to retire it or enroll a second row.
         if (reply.supported && reply.permission === 'granted' && reply.installationId !== undefined
@@ -430,6 +477,9 @@ export function createMobileApnsController(api: MobileApnsBrowserApi, bridge: Ap
               preferences = row.preferences
               retiring = { id: pending[0], generation: row.generation, ownerGeneration: legacy.ownerGeneration }
             } else if (row?.enabled === false && row.generation === pending[3]) {
+              // Another controller may still receive a definitive conflict: the
+              // observed successor could belong to logout, not that Repair.
+              if (activeRetirement(pending)) throw new Error('push_unavailable')
               preferences = row.preferences
               retiring = undefined
             } else {
@@ -455,14 +505,14 @@ export function createMobileApnsController(api: MobileApnsBrowserApi, bridge: Ap
           const { id: sourceId, generation, ownerGeneration } = retiring
           const retiredGeneration = Math.max(ownerGeneration, generation) + 1
           if (!Number.isSafeInteger(retiredGeneration)) throw new Error('push_unavailable')
-          if (!targetExists && !changedGrant) {
-            migration = [sourceId, targetId, generation, retiredGeneration]
-            writeMigration(migration)
-          }
-          await api.disable({ installationId: sourceId, ifGeneration: generation })
+          const hint: MigrationHint = [sourceId, targetId, generation, retiredGeneration]
+          const remember = !targetExists && !changedGrant
+          if (remember) migration = hint
+          // Guard both inputs to the successor in the Host's serialized withdrawal. Never
+          // downgrade to an unguarded write on conflict or an older Host's rejection.
+          await retireSource(hint, ownerGeneration, remember)
           if (!current(owner)) return
-          // Conditional disable acknowledges a no-op too. Only proceed when the exact
-          // source was retired, whether by this gesture or an overlapping Repair.
+          // A subsequent withdrawal may already have superseded our retirement.
           const retired = await api.getConfig(sourceId)
           if (!current(owner)) return
           if (!retired.available || !retired.configured || retired.registration?.enabled !== false

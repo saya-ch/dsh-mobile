@@ -861,6 +861,9 @@ describe('authenticated mobile push HTTP protocol', () => {
       ['/mobile-access/push/apns/preferences', { installationId, preferences: { ...pushPreferences, extra: true }, guard: { ownerGeneration: 0, registrationGeneration: 1 } }],
       ['/mobile-access/push/apns/disable', { installationId, ifGeneration: 0 }],
       ['/mobile-access/push/apns/disable', { installationId, ifGeneration: null }],
+      ['/mobile-access/push/apns/disable', { installationId, ifOwnerGeneration: 0 }],
+      ['/mobile-access/push/apns/disable', { installationId, ifGeneration: 1, ifOwnerGeneration: -1 }],
+      ['/mobile-access/push/apns/disable', { installationId, ifGeneration: 1, ifOwnerGeneration: null }],
     ] as const) {
       expect((await request(port, route, {
         method: 'POST', headers: { ...headers, ...csrf(paired.csrf) }, body: JSON.stringify(badPayload),
@@ -868,6 +871,27 @@ describe('authenticated mobile push HTTP protocol', () => {
     }
     for (const spy of Object.values(spies)) expect(spy).not.toHaveBeenCalled()
   })
+
+  it('rejects stale APNs Repair on the wire without withdrawing the source or weakening explicit Disable', async () => {
+    const fx = await apnsFixture()
+    const port = fx.gateway.address().port
+    const post = (route: string, body: unknown) => request(port, `/mobile-access/push/apns/${route}`, {
+      method: 'POST', headers: { ...fx.headers, ...csrf(fx.paired.csrf) }, body: JSON.stringify(body),
+    })
+    const enrolled = await post('enroll', validApnsEnrollment)
+    expect(enrolled.status).toBe(200)
+    const { registration, ownerGeneration } = JSON.parse(enrolled.body) as ApnsEnrollmentResult
+    const guarded = { installationId, ifGeneration: registration.generation, ifOwnerGeneration: ownerGeneration }
+    await fx.apnsRegistry.invalidateDevices('unrelated', ['other'])
+    const stale = await post('disable', guarded)
+    expect(stale.status).toBe(409)
+    expect(JSON.parse(stale.body)).toEqual({ error: 'push_conflict' })
+    expect(fx.apnsRegistry.snapshot().registrations[0]?.enabled).toBe(true)
+    const config = await request(port, `/mobile-access/push/apns/config?installationId=${installationId}`, { headers: fx.headers })
+    expect((await post('disable', { ...guarded, ifOwnerGeneration: JSON.parse(config.body).ownerGeneration })).status).toBe(200)
+    expect(fx.apnsRegistry.snapshot().registrations[0]?.enabled).toBe(false)
+    expect((await post('disable', { installationId })).status).toBe(200)
+  }, APNS_WIN_TEST_TIMEOUT_MS)
 
   it('enforces exact APNs mismatch/not-enrolled/conflict codes, digest-only DTOs, no key echo, and real tap resolution', async () => {
     const fx = await apnsFixture({ initialApnsConfig: makeApnsConfig({ environment: 'production' }) })

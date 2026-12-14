@@ -94,8 +94,11 @@ function legacyMigrationFixture(legacyPreferences = { ...preferences, failure: f
     const row = rows.get(installationId)
     return { ...configured, ownerGeneration: ownerGeneration(), ...(row === undefined ? {} : { registration: row }) }
   })
-  api.disable.mockImplementation(async ({ installationId, ifGeneration }) => {
+  api.disable.mockImplementation(async ({ installationId, ifGeneration, ifOwnerGeneration }) => {
     const row = rows.get(installationId)
+    if (ifOwnerGeneration !== undefined && (!row?.enabled || ifGeneration !== row.generation || ifOwnerGeneration !== ownerGeneration())) {
+      throw Object.assign(new Error('push_conflict'), { code: 'push_conflict' })
+    }
     if (ifGeneration === undefined || row?.generation === ifGeneration) withdraw(key => key === installationId)
     return { disabled: true }
   })
@@ -130,6 +133,19 @@ describe('native WithReply bridge', () => {
     expect(handler.postMessage.mock.calls).toEqual([[{ action: 'status' }], [{ action: 'requestPermissionAndToken' }]])
   })
 
+  it.each(['grant_save_failed', 'authorization_request_failed'] as const)('accepts %s only in a tokenless, grant-free request reply', async error => {
+    const reply = { ...status, permission: 'default', token: null, error } as const
+    const postMessage = vi.fn(async (): Promise<unknown> => reply)
+    const bridge = detectApnsBridge({ webkit: { messageHandlers: { dshMobilePush: { postMessage } } } } as unknown as Window)!
+    expect(await bridge.requestPermissionAndToken()).toEqual(reply)
+    expect(await bridge.status()).toEqual({ supported: false })
+    expect(await bridge.retryRegistration?.()).toEqual({ supported: false })
+    for (const invalid of [{ token }, { permission: 'granted' }, { permission: 'denied' }, { installationId: id }]) {
+      postMessage.mockResolvedValueOnce({ ...reply, ...invalid })
+      expect(await bridge.requestPermissionAndToken()).toEqual({ supported: false })
+    }
+  })
+
   it.each([
     () => undefined, () => status, () => Promise.reject(new Error('private rejection')),
     () => { throw new Error('private error') }, () => Promise.resolve({ ...status, environment: 'auto' }),
@@ -142,6 +158,32 @@ describe('native WithReply bridge', () => {
 })
 
 describe('native APNs consent', () => {
+  it.each([
+    ['grant_save_failed', 'push.apns.grantSaveFailed', 'could not save', 'ready'],
+    ['authorization_request_failed', 'push.apns.authorizationRequestFailed', 'could not request', 'repair'],
+  ] as const)('keeps %s retryable without a Host write or new consent', async (error, message, copy, state) => {
+    const repair = state === 'repair'
+    const { controller, bridge, api, writes } = fixture(repair ? { ...configured, registration: { ...registration, health: 'repair-required' } } : configured)
+    bridge.requestPermissionAndToken.mockResolvedValueOnce({ ...status, permission: 'default', token: null, error })
+    controller.start()
+    try {
+      await vi.waitFor(() => expect(controller.getSnapshot().state).toBe(state))
+      const prior = controller.getSnapshot()
+      await controller.enableFromGesture()
+      expect(controller.getSnapshot()).toEqual({ ...prior, error: message })
+      const rendered = JSON.stringify(MobilePushSettings({ controller, locale: 'en', switchComponent: () => createElement('button') }))
+      expect(rendered).toContain(copy)
+      expect(rendered).not.toContain(token)
+      expect(writes).toEqual([])
+      expect(api.enroll).not.toHaveBeenCalled()
+      expect(api.disable).not.toHaveBeenCalled()
+      expect(api.refreshToken).not.toHaveBeenCalled()
+      await controller.enableFromGesture()
+      expect(api.enroll).toHaveBeenCalledTimes(1)
+      expect(controller.getSnapshot().state).toBe('enabled')
+    } finally { controller.stop() }
+  })
+
   it('late_token_refreshes_once_without_prompt after a held first read; polls only the bridge', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
     const { controller, api, bridge } = fixture()
@@ -186,15 +228,24 @@ describe('native APNs consent', () => {
     } finally { controller.stop() }
   })
 
-  it.each([400, 404, 409])('reads once without repeating the same stale token POST on HTTP %s', async code => {
+  it.each([400, 404, 409])('does not repeat the same stale token POST after a refresh on HTTP %s', async code => {
     const { controller, api } = fixture()
     api.refreshToken.mockRejectedValue(Object.assign(new Error('private error'), { code: 'apns_token_stale', status: code }))
     controller.start()
     try {
       await vi.waitFor(() => expect(api.getConfig).toHaveBeenCalledTimes(2))
-      await vi.waitFor(() => expect(controller.getSnapshot().state).not.toBe('pending'))
+      await vi.waitFor(() => expect(controller.getSnapshot()).toMatchObject({ state: 'enabled', error: 'push.apns.refreshFailed' }))
       expect(api.refreshToken).toHaveBeenCalledExactlyOnceWith(input)
-      expect(controller.getSnapshot().error).not.toBe('private error')
+      const publish = vi.fn()
+      const unsubscribe = controller.subscribe(publish)
+      try {
+        controller.refresh()
+        // A third Host read alone would not prove the digest check finished.
+        await vi.waitFor(() => expect(publish).toHaveBeenCalledOnce())
+        expect(api.getConfig).toHaveBeenCalledTimes(3)
+        expect(api.refreshToken).toHaveBeenCalledExactlyOnceWith(input)
+        expect(controller.getSnapshot()).toMatchObject({ state: 'enabled', error: 'push.apns.refreshFailed' })
+      } finally { unsubscribe() }
     } finally { controller.stop() }
   })
 
@@ -452,13 +503,15 @@ describe('native per-enrollment grant (installationId handshake)', () => {
     expect(await refused.retryRegistration?.()).toEqual({ supported: false })
   })
 
-  it('never prompts, registers, or switches ids when a status reply omits installationId (ungranted or old app)', async () => {
+  it('refreshes a changed token on the stored id without prompting or reenrolling when status omits installationId', async () => {
     const { controller, api, bridge, storedId, writes } = fixture({ ...configured, registration }, id)
     bridge.status.mockResolvedValue({ supported: true, permission: 'granted', token, bundleId, environment: 'sandbox' })
     controller.start()
     try {
       await vi.waitFor(() => expect(controller.getSnapshot()).toMatchObject({ state: 'enabled', canDisable: true }))
       expect(api.getConfig).toHaveBeenCalledExactlyOnceWith(id)
+      expect(api.refreshToken).toHaveBeenCalledExactlyOnceWith(input)
+      expect(api.enroll).not.toHaveBeenCalled()
       expect(bridge.retryRegistration).not.toHaveBeenCalled()
       expect(bridge.requestPermissionAndToken).not.toHaveBeenCalled()
       expect(storedId()).toBe(id)
@@ -552,15 +605,13 @@ describe('native per-enrollment grant (installationId handshake)', () => {
   })
 
   it('partial migration explicit Disable retires the legacy row and adopts the native grant id in storage', async () => {
-    const legacyRow = { ...registration, enabled: true, health: 'ready' as const, tokenDigest: digest(token) }
-    const { controller, api, bridge, storedId } = fixture(configured, id)
-    bridge.status.mockResolvedValue(grantedBy(grant))
-    api.getConfig.mockImplementation(async installationId => ({ ...configured, ...(installationId === id ? { registration: legacyRow } : {}) }))
+    const { controller, api, storedId, rows } = legacyMigrationFixture(preferences)
     controller.start()
     try {
       await vi.waitFor(() => expect(controller.getSnapshot()).toMatchObject({ state: 'repair', canDisable: true, preferences }))
       await controller.disable()
       expect(api.disable).toHaveBeenCalledExactlyOnceWith({ installationId: id })
+      expect(rows.get(id)).toMatchObject({ enabled: false, preferences })
       expect(storedId()).toBe(grant)
       expect(controller.getSnapshot()).toMatchObject({ state: 'ready', canDisable: false })
     } finally { controller.stop() }
@@ -611,7 +662,7 @@ describe('native per-enrollment grant (installationId handshake)', () => {
       expect(api.refreshToken).not.toHaveBeenCalled()
       expect(api.enroll).not.toHaveBeenCalled()
       await controller.enableFromGesture()
-      expect(api.disable).toHaveBeenLastCalledWith({ installationId: id, ifGeneration: 7 })
+      expect(api.disable).toHaveBeenLastCalledWith({ installationId: id, ifGeneration: 7, ifOwnerGeneration: 5 })
       expect(api.enroll).toHaveBeenCalledExactlyOnceWith({ ...input, installationId: grant, preferences, locale: 'en' })
       expect(rows.get(id)?.enabled).toBe(false)
       expect(rows.get(grant)?.enabled).toBe(true)
@@ -633,7 +684,7 @@ describe('native per-enrollment grant (installationId handshake)', () => {
     try {
       await vi.waitFor(() => expect(controller.getSnapshot()).toMatchObject({ state: 'repair', canDisable: true }))
       repairing = controller.enableFromGesture()
-      await vi.waitFor(() => expect(api.disable).toHaveBeenCalledExactlyOnceWith({ installationId: id, ifGeneration: 7 }))
+      await vi.waitFor(() => expect(api.disable).toHaveBeenCalledExactlyOnceWith({ installationId: id, ifGeneration: 7, ifOwnerGeneration: 5 }))
       controller.stop()
       disabling.resolve({ disabled: true })
       await repairing
@@ -676,7 +727,7 @@ describe('native per-enrollment grant (installationId handshake)', () => {
       expect(api.refreshToken).not.toHaveBeenCalled()
       await retry.enableFromGesture()
       expect(api.enroll.mock.calls.map(([x]) => x.preferences.failure)).toEqual([false, false])
-      expect(api.disable).toHaveBeenCalledExactlyOnceWith({ installationId: id, ifGeneration: 7 })
+      expect(api.disable).toHaveBeenCalledExactlyOnceWith({ installationId: id, ifGeneration: 7, ifOwnerGeneration: 5 })
       expect([...rows].filter(([, row]) => row.enabled).map(([key]) => key)).toEqual([grant])
       expect(retry.getSnapshot()).toMatchObject({ state: 'enabled', canDisable: true, preferences: legacyPreferences })
       expect(writes.every(value => !value.includes(token))).toBe(true)
@@ -705,7 +756,7 @@ describe('native per-enrollment grant (installationId handshake)', () => {
       expect(api.enroll).not.toHaveBeenCalled()
       await remounted.enableFromGesture()
       expect(api.enroll).toHaveBeenCalledExactlyOnceWith({ ...input, installationId: grant, locale: 'en', preferences: legacyPreferences })
-      expect(api.disable).toHaveBeenCalledExactlyOnceWith({ installationId: id, ifGeneration: 7 })
+      expect(api.disable).toHaveBeenCalledExactlyOnceWith({ installationId: id, ifGeneration: 7, ifOwnerGeneration: 5 })
       expect([...rows].filter(([, row]) => row.enabled).map(([key]) => key)).toEqual([grant])
     } finally { controller.stop(); remounted.stop() }
   })
@@ -726,7 +777,6 @@ describe('native per-enrollment grant (installationId handshake)', () => {
       await firstFinished.promise
       return disable(value)
     })
-    api.enroll.mockRejectedValueOnce(new Error('Enrollment never reached the Host'))
     const remounted = createController()
     let first: Promise<void> | undefined
     let second: Promise<void> | undefined
@@ -744,10 +794,10 @@ describe('native per-enrollment grant (installationId handshake)', () => {
       await first
       await second
       expect(remounted.getSnapshot()).toMatchObject({ state: 'ready', error: 'push.error.generic' })
-      expect(api.enroll).toHaveBeenCalledTimes(1)
+      expect(api.enroll).not.toHaveBeenCalled()
 
       await remounted.enableFromGesture()
-      expect(api.enroll.mock.calls.map(([x]) => x.preferences.failure)).toEqual([false, false])
+      expect(api.enroll.mock.calls.map(([x]) => x.preferences.failure)).toEqual([false])
       expect(rows.get(id)).toMatchObject({ enabled: false, generation: 8 })
       expect([...rows].filter(([, row]) => row.enabled).map(([key]) => key)).toEqual([grant])
     } finally {
@@ -829,7 +879,7 @@ describe('native per-enrollment grant (installationId handshake)', () => {
       expect(api.enroll).not.toHaveBeenCalled()
       await remounted.enableFromGesture()
       expect(api.enroll).toHaveBeenCalledExactlyOnceWith({ ...input, installationId: grant, locale: 'en', preferences: DEFAULT_PUSH_PREFERENCES })
-      expect(api.disable.mock.calls).toEqual([[{ installationId: id, ifGeneration: 7 }], [{ installationId: id }]])
+      expect(api.disable.mock.calls).toEqual([[{ installationId: id, ifGeneration: 7, ifOwnerGeneration: 5 }], [{ installationId: id }]])
       expect([...rows].filter(([, row]) => row.enabled).map(([key]) => key)).toEqual([grant])
     } finally { controller.stop(); remounted?.stop() }
   })
@@ -844,7 +894,7 @@ describe('native per-enrollment grant (installationId handshake)', () => {
       const before = [...writes]
       const unsubscribe = controller.subscribe(() => { if (controller.getSnapshot().state === 'pending') controller.stop() })
       try { await controller.disable() } finally { unsubscribe() }
-      expect(api.disable).toHaveBeenCalledExactlyOnceWith({ installationId: id, ifGeneration: 7 })
+      expect(api.disable).toHaveBeenCalledExactlyOnceWith({ installationId: id, ifGeneration: 7, ifOwnerGeneration: 5 })
       expect(api.enroll).not.toHaveBeenCalled()
       expect(rows.get(id)?.enabled).toBe(true)
       expect(writes).toEqual(before)
@@ -865,7 +915,7 @@ describe('native per-enrollment grant (installationId handshake)', () => {
       await controller.enableFromGesture()
       expect(api.enroll).toHaveBeenLastCalledWith({ ...input, installationId: grant, locale: 'en', preferences: targetPreferences })
       expect(controller.getSnapshot()).toMatchObject({ state: 'enabled', preferences: targetPreferences })
-      expect(api.disable).toHaveBeenCalledExactlyOnceWith({ installationId: id, ifGeneration: 7 })
+      expect(api.disable).toHaveBeenCalledExactlyOnceWith({ installationId: id, ifGeneration: 7, ifOwnerGeneration: 5 })
     } finally { controller.stop() }
   })
 
@@ -974,7 +1024,7 @@ describe('native per-enrollment grant (installationId handshake)', () => {
       expect(api.enroll).toHaveBeenCalledTimes(1)
       await remounted.enableFromGesture()
       expect(api.enroll.mock.calls.map(([x]) => x.preferences.failure)).toEqual([false, false])
-      expect(api.disable).toHaveBeenCalledExactlyOnceWith({ installationId: id, ifGeneration: 7 })
+      expect(api.disable).toHaveBeenCalledExactlyOnceWith({ installationId: id, ifGeneration: 7, ifOwnerGeneration: when === 'before gesture target read' ? 21 : 5 })
       expect([...rows].filter(([, row]) => row.enabled).map(([key]) => key)).toEqual([grant])
     } finally { controller.stop(); remounted.stop() }
   })
@@ -993,8 +1043,93 @@ describe('native per-enrollment grant (installationId handshake)', () => {
     } finally { controller.stop() }
   })
 
-  it('does not enroll from an unexpected successor if the floor rises during in-flight Repair Disable', async () => {
-    const { api, controller, createController, revokeOtherDevice, rows } = legacyMigrationFixture()
+  it.each(['commit with lost reply', 'conflict after logout'])('settles an overlapping Repair before the first conflict: %s', async outcome => {
+    const { api, controller, createController, legacyPreferences, logoutOwner } = legacyMigrationFixture()
+    const other = createController()
+    const disable = api.disable.getMockImplementation()!
+    const entered = deferred<void>()
+    const release = deferred<void>()
+    api.disable.mockImplementationOnce(async value => { entered.resolve(); await release.promise; return disable(value) })
+      .mockImplementationOnce(async value => {
+        if (outcome === 'conflict after logout') logoutOwner()
+        await disable(value)
+        throw Object.assign(new Error('reply lost'), { code: 'request_timeout' })
+      })
+    controller.start(); other.start()
+    let first: Promise<void> | undefined
+    try {
+      await vi.waitFor(() => expect([controller.getSnapshot().state, other.getSnapshot().state]).toEqual(['repair', 'repair']))
+      first = controller.enableFromGesture()
+      await Promise.race([entered.promise, first.then(() => { throw new Error('First Repair never sent Disable') })])
+      await other.enableFromGesture()
+      expect(other.getSnapshot()).toMatchObject({ state: 'ready', error: outcome === 'conflict after logout' ? 'push.error.generic' : 'push.error.timeout' })
+      release.resolve()
+      await first
+      expect(api.enroll).not.toHaveBeenCalled()
+      await other.enableFromGesture()
+      const expected = outcome === 'conflict after logout' ? DEFAULT_PUSH_PREFERENCES : legacyPreferences
+      expect(api.enroll).toHaveBeenCalledExactlyOnceWith({ ...input, installationId: grant, locale: 'en', preferences: expected })
+    } finally { controller.stop(); other.stop(); release.resolve(); await first }
+  })
+
+  it.each(['committed', 'logout'])('does not recover from an in-flight retirement before a remounted controller learns the result (%s)', async outcome => {
+    const { api, controller, createController, logoutOwner, legacyPreferences } = legacyMigrationFixture()
+    const other = createController()
+    const disable = api.disable.getMockImplementation()!
+    const entered = deferred<void>()
+    const release = deferred<void>()
+    api.disable.mockImplementationOnce(async value => {
+      if (outcome === 'logout') logoutOwner()
+      try { return await disable(value) }
+      finally { entered.resolve(); await release.promise }
+    })
+    let first: Promise<void> | undefined
+    controller.start()
+    try {
+      await vi.waitFor(() => expect(controller.getSnapshot().state).toBe('repair'))
+      first = controller.enableFromGesture()
+      await Promise.race([entered.promise, first.then(() => { throw new Error('Repair never sent Disable') })])
+      controller.stop()
+      other.start()
+      await vi.waitFor(() => expect(other.getSnapshot().state).toBe('ready'))
+      await other.enableFromGesture()
+      expect(api.enroll).not.toHaveBeenCalled()
+      expect(other.getSnapshot()).toMatchObject({ state: 'ready', error: 'push.error.generic' })
+      release.resolve()
+      await first
+      expect(api.enroll).not.toHaveBeenCalled()
+      await other.enableFromGesture()
+      const expected = outcome === 'logout' ? DEFAULT_PUSH_PREFERENCES : legacyPreferences
+      expect(api.enroll).toHaveBeenCalledExactlyOnceWith({ ...input, installationId: grant, locale: 'en', preferences: expected })
+    } finally { controller.stop(); other.stop(); release.resolve(); await first }
+  })
+
+  it.each(['active', 'stopped'])('does not attribute a racing explicit logout to a rejected Repair even at the same successor (%s)', async state => {
+    const { api, controller, createController, rows, logoutOwner } = legacyMigrationFixture()
+    const remounted = createController()
+    const disable = api.disable.getMockImplementation()!
+    api.disable.mockImplementationOnce(async value => {
+      logoutOwner()
+      if (state === 'stopped') controller.stop()
+      return disable(value)
+    })
+    controller.start()
+    try {
+      await vi.waitFor(() => expect(controller.getSnapshot().state).toBe('repair'))
+      await controller.enableFromGesture()
+      expect(rows.get(id)).toMatchObject({ enabled: false, generation: 8 })
+      expect(api.enroll).not.toHaveBeenCalled()
+      controller.stop()
+      remounted.start()
+      await vi.waitFor(() => expect(remounted.getSnapshot().state).toBe('ready'))
+      expect(api.enroll).not.toHaveBeenCalled()
+      await remounted.enableFromGesture()
+      expect(api.enroll).toHaveBeenCalledExactlyOnceWith({ ...input, installationId: grant, locale: 'en', preferences: DEFAULT_PUSH_PREFERENCES })
+    } finally { controller.stop(); remounted.stop() }
+  })
+
+  it('leaves source choices intact for explicit retry if the floor rises during in-flight Repair Disable', async () => {
+    const { api, controller, createController, revokeOtherDevice, rows, legacyPreferences } = legacyMigrationFixture()
     const remounted = createController()
     const entered = deferred<void>()
     const release = deferred<void>()
@@ -1009,15 +1144,17 @@ describe('native per-enrollment grant (installationId handshake)', () => {
       revokeOtherDevice()
       release.resolve()
       await repair
-      expect(rows.get(id)).toMatchObject({ enabled: false, generation: 22 })
-      expect(controller.getSnapshot()).toMatchObject({ state: 'ready', canDisable: false, error: 'push.error.generic' })
+      expect(rows.get(id)).toMatchObject({ enabled: true, generation: 7, preferences: legacyPreferences })
+      expect(controller.getSnapshot()).toMatchObject({ state: 'repair', canDisable: true, error: 'push.error.generic' })
       controller.stop()
       remounted.start()
-      await vi.waitFor(() => expect(remounted.getSnapshot()).toMatchObject({ state: 'ready', canDisable: false }))
+      await vi.waitFor(() => expect(remounted.getSnapshot()).toMatchObject({ state: 'repair', canDisable: true }))
       expect(api.enroll).not.toHaveBeenCalled()
       expect(rows.has(grant)).toBe(false)
       await remounted.enableFromGesture()
-      expect(api.enroll).toHaveBeenCalledExactlyOnceWith({ ...input, installationId: grant, locale: 'en', preferences: DEFAULT_PUSH_PREFERENCES })
+      expect(api.disable).toHaveBeenLastCalledWith({ installationId: id, ifGeneration: 7, ifOwnerGeneration: 21 })
+      expect(rows.get(id)).toMatchObject({ enabled: false, generation: 22 })
+      expect(api.enroll).toHaveBeenCalledExactlyOnceWith({ ...input, installationId: grant, locale: 'en', preferences: legacyPreferences })
     } finally {
       controller.stop(); remounted.stop()
       release.resolve()
@@ -1088,7 +1225,7 @@ describe('native per-enrollment grant (installationId handshake)', () => {
       expect(api.enroll).not.toHaveBeenCalled()
       await remounted.enableFromGesture()
       expect(api.enroll).toHaveBeenCalledExactlyOnceWith({ ...input, installationId: grant, locale: 'en', preferences: legacyPreferences })
-      expect(api.disable).toHaveBeenCalledExactlyOnceWith({ installationId: id, ifGeneration: 7 })
+      expect(api.disable).toHaveBeenCalledExactlyOnceWith({ installationId: id, ifGeneration: 7, ifOwnerGeneration: 5 })
       expect([...rows].filter(([, registration]) => registration.enabled).map(([key]) => key)).toEqual([grant])
     } finally { controller.stop(); remounted.stop() }
   })
@@ -1133,7 +1270,7 @@ describe('native per-enrollment grant (installationId handshake)', () => {
       controller.stop()
       enrolling.resolve(result!)
       await stale
-      expect(api.disable.mock.calls).toEqual([[{ installationId: id, ifGeneration: 7 }], [{ installationId: grant, ifGeneration: 7 }]])
+      expect(api.disable.mock.calls).toEqual([[{ installationId: id, ifGeneration: 7, ifOwnerGeneration: 5 }], [{ installationId: grant, ifGeneration: 7 }]])
       expect(rows.get(id)?.enabled).toBe(false)
       expect(rows.get(grant)?.enabled).toBe(false)
     } finally {

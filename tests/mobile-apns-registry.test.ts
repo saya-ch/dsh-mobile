@@ -157,6 +157,23 @@ describe('APNs registration sidecar', () => {
     expect(rebound.registration.generation).toBeGreaterThan(updated.generation)
   }, winMultiCommitTimeout)
 
+  it('compares both Repair generations inside the queued withdrawal, leaving stale sources untouched', async () => {
+    const { registry } = await fixture()
+    const { registration, ownerGeneration } = await enroll(registry)
+    const revoke = registry.invalidateDevices(owner.scopeId, ['other-device'])
+    const stale = registry.disable(key, registration.generation, ownerGeneration)
+    await Promise.all([revoke, expect(stale).rejects.toThrow('push_conflict')])
+    const current = await registry.config(owner, key.installationId, config)
+    expect(current.ownerGeneration).toBeGreaterThan(ownerGeneration)
+    expect(current.registration).toEqual(registration)
+    await expect(registry.disable(key, registration.generation + 1, current.ownerGeneration)).rejects.toThrow('push_conflict')
+    await registry.disable(key, registration.generation, current.ownerGeneration)
+    const retired = await registry.config(owner, key.installationId, config)
+    expect(retired.registration).toMatchObject({ enabled: false, preferences })
+    await expect(registry.disable(key, retired.registration!.generation, retired.ownerGeneration)).rejects.toThrow('push_conflict')
+    expect(await registry.config(owner, key.installationId, config)).toEqual(retired)
+  }, winMultiCommitTimeout)
+
   it('drops expired and non-current queued delivery state on reopen', async () => {
     const { file, registry } = await fixture()
     const first = await enroll(registry)

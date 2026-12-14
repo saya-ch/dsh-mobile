@@ -455,11 +455,15 @@ export class ApnsRegistry {
     })
   }
 
-  disable(key: PushRecipientKey, ifGeneration?: number): Promise<void> {
+  disable(key: PushRecipientKey, ifGeneration?: number, ifOwnerGeneration?: number): Promise<void> {
     return this.serialize(async () => {
       const state = this.committed()
       const matches = (row: PushRecipientKey) => recipientId(row) === recipientId(key)
       const row = state.registrations.find(matches)
+      // Only Repair guards both generations. Stale enrollment cleanup remains a no-op
+      // on a row mismatch; explicit Disable stays unconditional.
+      if (ifOwnerGeneration !== undefined && (!row?.enabled || row.generation !== ifGeneration
+        || ownerGeneration(state, key) !== ifOwnerGeneration)) throw conflict()
       if (ifGeneration !== undefined && row?.generation !== ifGeneration) return
       await this.withdraw(state, key, matches)
     })

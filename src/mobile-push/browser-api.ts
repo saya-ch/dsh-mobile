@@ -12,7 +12,7 @@ export interface MobileApnsBrowserApi {
   enroll(value: ApnsEnrollment): Promise<ApnsEnrollmentResult>
   refreshToken(value: ApnsTokenInput): Promise<{ readonly registration: ApnsRegistrationView }>
   updatePreferences(value: { readonly installationId: string; readonly preferences: PushPreferences; readonly guard: PushMutationGuard }): Promise<ApnsRegistrationView>
-  disable(value: { readonly installationId: string; readonly ifGeneration?: number }): Promise<{ readonly disabled: true }>
+  disable(value: { readonly installationId: string; readonly ifGeneration?: number; readonly ifOwnerGeneration?: number }): Promise<{ readonly disabled: true }>
   sendTest(value: { readonly installationId: string }): Promise<{ readonly accepted: true }>
 }
 
@@ -197,6 +197,10 @@ export function createMobileApnsBrowserApi(request: MobilePushRequest): MobileAp
     postJson(request, prefix + route, input, async response => {
       if (route === 'test' && response.status === 429) throw apiError('rate_limited')
       if (route === 'token' && [400, 404, 409].includes(response.status)) throw apiError('apns_token_stale')
+      if (route === 'disable' && response.status === 409) {
+        const body = await json<{ readonly error?: unknown } | null>(response)
+        throw apiError(body?.error === 'push_conflict' ? 'push_conflict' : 'request_failed')
+      }
       if (route === 'enroll' && response.status === 400) {
         const body = await json<{ readonly error?: unknown } | null>(response)
         if (body?.error === 'apns_bundle_mismatch' || body?.error === 'apns_environment_mismatch') throw apiError(body.error)
@@ -220,7 +224,7 @@ export function createMobileApnsBrowserApi(request: MobilePushRequest): MobileAp
     refreshToken: value => post('token', apnsTokenFields(value), body => ({ registration: apnsRegistration(apnsRecord(body).registration) })),
     updatePreferences: ({ installationId, preferences, guard: { ownerGeneration, registrationGeneration } }) =>
       post('preferences', { installationId, preferences: apnsPreferences(preferences), guard: { ownerGeneration, registrationGeneration } }, apnsRegistration),
-    disable: ({ installationId, ifGeneration }) => post('disable', { installationId, ifGeneration }, body => {
+    disable: ({ installationId, ifGeneration, ifOwnerGeneration }) => post('disable', { installationId, ifGeneration, ifOwnerGeneration }, body => {
       if (apnsRecord(body).disabled !== true) throw apiError('request_failed')
       return { disabled: true }
     }),

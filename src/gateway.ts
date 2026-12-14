@@ -322,7 +322,16 @@ function parseApnsPreferencesRequest(body: Record<string, unknown>): {
 function parseApnsDisableRequest(body: Record<string, unknown>): {
   readonly installationId: string
   readonly ifGeneration?: number
+  readonly ifOwnerGeneration?: number
 } {
+  if (Object.prototype.hasOwnProperty.call(body, 'ifOwnerGeneration')) {
+    if (!exactKeys(body, ['installationId', 'ifGeneration', 'ifOwnerGeneration'])) throw new HttpError(400, 'bad_request')
+    return {
+      installationId: parseInstallationId(body.installationId),
+      ifGeneration: parseGeneration(body.ifGeneration, false),
+      ifOwnerGeneration: parseGeneration(body.ifOwnerGeneration, true),
+    }
+  }
   const hasGeneration = Object.prototype.hasOwnProperty.call(body, 'ifGeneration')
   const keys = hasGeneration ? ['installationId', 'ifGeneration'] : ['installationId']
   if (!exactKeys(body, keys)) throw new HttpError(400, 'bad_request')
@@ -2555,7 +2564,7 @@ export class MobileAccessGateway {
           const { owner } = await this.reauthorizePushOwner(request, authorization.deviceId)
           const service = this.pushGateway
           if (service?.apnsDisable === undefined) throw new HttpError(503, 'push_unavailable')
-          await service.apnsDisable(owner, parsed.installationId, parsed.ifGeneration)
+          await service.apnsDisable(owner, parsed.installationId, parsed.ifGeneration, parsed.ifOwnerGeneration)
         })
         sendJson(response, 200, { disabled: true }, this.tlsEnabled)
         return

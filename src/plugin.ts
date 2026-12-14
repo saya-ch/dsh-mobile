@@ -1575,10 +1575,10 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       if (service.apnsPreferences === undefined) throw new Error('push_unavailable')
       return service.apnsPreferences(owner, installationId, value, guard)
     },
-    async apnsDisable(owner, installationId, ifGeneration) {
+    async apnsDisable(owner, installationId, ifGeneration, ifOwnerGeneration) {
       const service = await requiredPushGatewayService()
       if (service.apnsDisable === undefined) throw new Error('push_unavailable')
-      await service.apnsDisable(owner, installationId, ifGeneration)
+      await service.apnsDisable(owner, installationId, ifGeneration, ifOwnerGeneration)
     },
     async apnsTest(owner, installationId) {
       const service = await requiredPushGatewayService()
