@@ -43,7 +43,8 @@ final class GatewayWebNavigationTests: XCTestCase {
         XCTAssertEqual(web.events.last, .failed(.refused(.outsideOrigin), retry: nil))
 
         let frameBefore = try await fixture.requests(.foreign, "/__preview/frame").count
-        try await visit(fixture.url(), expecting: "/", in: web)
+        let frameDocument = fixture.url(.enrolled, "/__preview/frames")
+        try await visit(frameDocument, expecting: frameDocument.path(), in: web)
         let frames = try await fixture.requests(.foreign, "/__preview/frame")
         XCTAssertEqual(frames.count - frameBefore, 1)
         XCTAssertEqual(frames.dropFirst(frameBefore).first?.destination, "iframe")
@@ -73,7 +74,7 @@ final class GatewayWebNavigationTests: XCTestCase {
         await settle(.milliseconds(200)) { false }
         let topsAfterSettle = try await fixture.requests(.foreign, "/__preview/top-target").count
         XCTAssertEqual(topsAfterSettle - topBefore, 0, "No late foreign top-navigation dispatch")
-        XCTAssertEqual(web.view.url?.path(), "/")
+        XCTAssertEqual(web.view.url, frameDocument)
         XCTAssertTrue(web.openedExternalURLs.isEmpty, "A subframe link to a foreign top navigation must never hand off")
     }
 
@@ -255,6 +256,8 @@ final class GatewayWebNavigationTests: XCTestCase {
         try await canary(fixture)
         let web = try Browser(fixture, filter: .product)
         try await visit(fixture.url(), expecting: "/", in: web)
+        XCTAssertFalse(web.trace.contains { $0.stage == .action && $0.main == false },
+                       "The default enrolled root must not start subframe loads")
 
         let popup = web.observe("New window has no owning web view and is not handed off") {
             ($0.stage == .newWindow || $0.stage == .action) && $0.path == "/__preview/window-target" && $0.main == nil && !$0.allowed

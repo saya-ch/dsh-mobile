@@ -547,7 +547,7 @@ export function formatSanitizedFailureReport(testResultsJson) {
 
 const documents = new Set([
   '/', '/__preview/canary', '/__preview/redirect-local', '/__preview/local', '/__preview/redirect-foreign',
-  '/__preview/foreign', '/__preview/frame', '/__preview/frame-driver', '/__preview/top-target', '/__preview/attachment',
+  '/__preview/foreign', '/__preview/frames', '/__preview/frame', '/__preview/frame-driver', '/__preview/top-target', '/__preview/attachment',
   '/__preview/binary', '/__preview/window-target', '/__preview/download-target', '/__preview/form',
   '/__preview/form-result', '/__preview/set-cookie', '/__preview/cookie-echo', '/__preview/disconnect', '/mobile-access/pair',
   '/__preview/file-panel-held', '/__preview/retirement-probe', '/__preview/retirement-navigation',
@@ -813,9 +813,6 @@ async function main(argv = process.argv.slice(2), env = process.env) {
     const redirect = target => send(302, 'text/plain', '', { Location: target });
     if (documents.has(path)) counters.push({ role, path, method, destination: req.headers['sec-fetch-dest'] ?? null });
 
-    const enrolledDocument = () => html('Enrolled', `<iframe src="${origins.foreign}/__preview/frame"></iframe>` +
-      '<iframe name="driver" src="/__preview/frame-driver"></iframe>' +
-      '<a id="download" download="fixture.html" href="/__preview/download-target">Download</a>');
     const basicChallenge = () => html('Unauthorized', '', 401, { 'WWW-Authenticate': 'Basic realm="DSH Preview Fixture"' });
     if ((role === 'enrolled' || role === 'foreign') && method === 'GET' && path === '/__preview/cookie-echo') {
       const authenticated = (req.headers.cookie ?? '').split(/;\s*/).includes(cookie);
@@ -839,7 +836,12 @@ async function main(argv = process.argv.slice(2), env = process.env) {
         case 'GET /':
           if (role === 'unavailable' && unavailableRoot === 401) return basicChallenge();
           if (role === 'unavailable' && unavailableRoot !== 200) return html('Unavailable', '', unavailableRoot, { 'Retry-After': '1' });
-          return enrolledDocument();
+          // Lifecycle tests wait for a real idle root; only the frame-policy
+          // case needs the additional same-origin and foreign document loads.
+          return html('Enrolled', '<a id="download" download="fixture.html" href="/__preview/download-target">Download</a>');
+        case 'GET /__preview/frames':
+          return html('Enrolled', `<iframe src="${origins.foreign}/__preview/frame"></iframe>` +
+            '<iframe name="driver" src="/__preview/frame-driver"></iframe>');
         case 'GET /__preview/frame-driver':
           return html('Frame Driver', `<a id="go" target="_top" href="${origins.foreign}/__preview/top-target">Go</a>`);
         case 'GET /__preview/redirect-local': return redirect('/__preview/local');

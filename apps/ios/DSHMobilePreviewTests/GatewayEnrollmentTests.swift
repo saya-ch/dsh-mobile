@@ -284,6 +284,8 @@ final class GatewayEnrollmentTests: XCTestCase {
 
     @MainActor
     func testConfirmedForgetWithANeverReleasedViewKeepsTombstoneAndRetry() async throws {
+        let start = ContinuousClock.now
+        func elapsed() -> Duration { start.duration(to: .now) }
         let fixture = try LoopbackHTTPSFixture.load()
         let state = try PreviewStateFixture(self)
         let store = GatewayEnrollmentStore(fileURL: state.file)
@@ -291,11 +293,27 @@ final class GatewayEnrollmentTests: XCTestCase {
         let controller = GatewayViewController(store: store)
         let window = try previewWindow()
         let previous = window.rootViewController
+        let configured = elapsed()
         window.rootViewController = controller
         defer { controller.retireOwner(); window.rootViewController = previous }
+        let mounted = elapsed()
+        // Teardowns run in reverse order. Keep cleanup timing separate from the
+        // readiness timeout without retaining the controller, view or data store.
+        addTeardownBlock { print("Retained-view Forget: cleanup ended at \(start.duration(to: .now))") }
         state.cleanUp(enrollment.storeID, store: controller.webView?.configuration.websiteDataStore, view: controller.webView, in: self)
+        addTeardownBlock { print("Retained-view Forget: cleanup began at \(start.duration(to: .now))") }
         controller.uncoverAfterActivation()
-        try await waitForPreview { controller.webView?.title == "Enrolled" && controller.webView?.isLoading == false }
+        let activated = elapsed()
+        var polls = 0
+        try await waitForPreview({
+            polls += 1
+            return controller.webView?.title == "Enrolled" && controller.webView?.isLoading == false
+        }, message: {
+            let web = controller.webView
+            return "configured@\(configured), mounted@\(mounted), activated@\(activated), sampled@\(elapsed()), " +
+                "polls=\(polls), view=\(web != nil), enrolled=\(web?.title == "Enrolled"), loading=\(web?.isLoading == true)"
+        })
+        print("Retained-view Forget: configured@\(configured), mounted@\(mounted), activated@\(activated), ready@\(elapsed())")
         // Held through both Forget attempts, as pre-27 WebKit holds a view after an unanswered location request.
         var held: WKWebView? = try XCTUnwrap(controller.webView)
         defer {
