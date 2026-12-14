@@ -387,18 +387,23 @@ export class AccessController {
     }
   }
 
+  private async recordLastSeen(device: StoredDevice, now: number): Promise<void> {
+    // Correcting the host clock can put "now" before pairing. Only the observation
+    // moves monotonically. Device and Session expiry still use the actual clock.
+    if (!Number.isSafeInteger(now) || now < 0) throw new Error('device state lastSeenAt must be a non-negative integer')
+    const next = [...this.devices]
+    next[this.devices.indexOf(device)] = Object.freeze({ ...device, lastSeenAt: Math.max(device.lastSeenAt, now) })
+    await this.store.save(this.snapshot(next))
+    this.devices = next
+  }
+
   /** Exchange a valid persistent device credential for a new short Session. */
   async renew(deviceToken: string): Promise<RenewalResult> {
     this.requireInitialized()
     return this.exclusive(async () => {
       const now = this.now()
       const device = this.requireDevice(deviceToken, now)
-      const index = this.devices.indexOf(device)
-      const updated: StoredDevice = Object.freeze({ ...device, lastSeenAt: now })
-      const next = [...this.devices]
-      next[index] = updated
-      await this.store.save(this.snapshot(next))
-      this.devices = next
+      await this.recordLastSeen(device, now)
       return this.createSession(device, now)
     })
   }
@@ -409,12 +414,7 @@ export class AccessController {
     return this.exclusive(async () => {
       const now = this.now()
       const device = this.requireDevice(deviceToken, now)
-      const index = this.devices.indexOf(device)
-      const updated: StoredDevice = Object.freeze({ ...device, lastSeenAt: now })
-      const next = [...this.devices]
-      next[index] = updated
-      await this.store.save(this.snapshot(next))
-      this.devices = next
+      await this.recordLastSeen(device, now)
       return Object.freeze({ ...this.nativeIdentity(device), deviceId: device.id, deviceExpiresAt: device.expiresAt })
     })
   }

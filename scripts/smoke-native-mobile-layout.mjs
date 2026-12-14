@@ -78,7 +78,10 @@ try {
       }) } }
     })
     await page.addScriptTag({ content: client })
-    nativeStyles = await page.evaluate(() => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    nativeStyles = await page.evaluate(async () => {
+      // Exercise the built observer, not a fixture with the expected markers already set.
+      document.body.innerHTML = '<main class="dshm-main"><header id="page-bar">Plugins</header></main>'
       const cleanup = []
       try {
         window.mobileClient.apply({
@@ -88,6 +91,107 @@ try {
         })
         const style = document.querySelector('style[data-plugin="dsh-mobile"]')
         if (style === null || !style.textContent.includes('data-dsh-mobile-message-column')) throw new Error('Built client did not install the native stylesheet')
+        const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+        await frame()
+        const bar = document.getElementById('page-bar')
+        if (!bar.hasAttribute('data-dsh-mobile-header') || getComputedStyle(bar).paddingLeft !== '42px') {
+          throw new Error('stock page header did not reserve the drawer button')
+        }
+        // Schedule's detail pane may be the only header. React can also reuse a prior header.
+        const scroll = document.createElement('div')
+        scroll.className = 'TaskDetail_fixture_detailScroll'
+        scroll.setAttribute('role', 'tabpanel')
+        bar.parentElement.append(scroll)
+        bar.className = 'TaskDetail_fixture_detailHeader'
+        scroll.append(bar)
+        await frame()
+        if (bar.hasAttribute('data-dsh-mobile-header') || getComputedStyle(bar).paddingLeft === '42px') {
+          throw new Error('schedule detail inherited the page-header geometry (#496)')
+        }
+        const pageHeader = document.createElement('header')
+        scroll.parentElement.append(pageHeader)
+        await frame()
+        if (!pageHeader.hasAttribute('data-dsh-mobile-header') || bar.hasAttribute('data-dsh-mobile-header')) {
+          throw new Error('nested detail hid the subsequent page header')
+        }
+        // A plugin page can share a suffix with the stock detail header.
+        scroll.remove()
+        pageHeader.className = 'Plugin_fixture_detailHeader'
+        pageHeader.insertAdjacentHTML('afterend', '<article><header>Local heading</header></article>')
+        document.body.insertAdjacentHTML('beforeend', `
+          <section role="dialog" id="legacy" style="display:flex">
+            <nav class="SettingsRoot_a1_nav"><div class="SettingsRoot_a1_navList" style="display:flex;flex-direction:column"></div></nav>
+            <div class="SettingsRoot_a1_content"><header class="SettingsRoot_a1_header"></header><div class="SettingsRoot_a1_options"></div></div>
+          </section>
+          <section role="dialog" id="grid" style="display:grid" data-shortcut-modal="settings">
+            <div class="b2_navTitle"></div><nav class="b2_nav"></nav>
+            <header class="b2_header"></header><div class="b2_options"></div>
+          </section>
+          <section role="dialog" id="plugin">
+            <div class="c3_navTitle"></div><nav class="c3_nav"></nav>
+            <header class="c3_header"></header><div class="c3_options"></div>
+          </section>`)
+        await frame()
+        if (!pageHeader.hasAttribute('data-dsh-mobile-header') || document.querySelector('article header[data-dsh-mobile-header]')) {
+          throw new Error('plugin page header selection lost its scope (#496)')
+        }
+        const legacy = document.getElementById('legacy')
+        const grid = document.getElementById('grid')
+        if (legacy.dataset.dshMobileSettings !== 'true' || getComputedStyle(legacy).flexDirection !== 'column'
+          || getComputedStyle(legacy.querySelector('[data-dsh-mobile-settings-list]')).flexDirection !== 'row'
+          || !legacy.querySelector('[data-dsh-mobile-settings-options]')) {
+          throw new Error('legacy settings no longer stack navigation above content (#496)')
+        }
+        if (grid.dataset.dshMobileSettings !== 'grid' || getComputedStyle(grid).display !== 'grid'
+          || !grid.querySelector('header[data-dsh-mobile-settings-header]')
+          || grid.querySelector('[data-dsh-mobile-settings-nav], [data-dsh-mobile-settings-options]')
+          || document.querySelector('#plugin[data-dsh-mobile-settings], #plugin [data-dsh-mobile-settings-header]')) {
+          throw new Error('settings markers leaked between layouts or into a plugin dialog (#496)')
+        }
+        // DSH 0.3.0-rc.1 scoped-slots renders one transparent anchor per list entry.
+        // The same Mobile stylesheet must serve older hosts without those anchors.
+        const seats = document.createElement('section')
+        seats.setAttribute('data-dsh-mobile-center', '')
+        seats.innerHTML = `
+          <div data-dsh-mobile-composer-row><div data-dsh-mobile-composer-tools>
+            <div data-slot="conversation.input.left" style="display:contents">
+              <span id="tool" style="display:inline-flex;width:30px"><button>Tool</button></span>
+              <span id="switch" style="display:inline-flex;width:30px"><button role="switch">Toggle</button></span>
+              <div role="dialog" style="width:30px"><button>Dialog</button></div>
+            </div>
+          </div></div>
+          <div class="InputBar_fixture_dock"><div data-slot="conversation.composer.dock" style="display:contents">
+            <span data-composer-stat="usage">Stat</span><div id="meter" style="margin-bottom:-8px">Meter</div>
+          </div></div>
+          <div data-slot="settings.general.item" style="display:contents">
+            <div class="Font_fixture_row"><div class="f_control"><div class="f_stepper"><span class="f_arrows"></span></div></div></div>
+            <div class="Theme_fixture_row">Theme</div><div data-mobile-font-setting>Mobile font</div>
+          </div>`
+        document.body.append(seats)
+        const css = selector => getComputedStyle(seats.querySelector(selector))
+        const checkSeats = shape => {
+          if (css('#tool').minWidth !== '44px' || css('#switch').minWidth === '44px' || css('[role="dialog"]').minWidth === '44px'
+            || css('#meter').flexBasis !== '100%' || css('#meter').marginBottom !== '0px'
+            || css('[data-composer-stat]').flexBasis === '100%' || css('.Font_fixture_row').display !== 'none'
+            || css('.Theme_fixture_row').display === 'none' || css('[data-mobile-font-setting]').display === 'none') {
+            throw new Error(`Mobile list-slot geometry or isolation failed: ${shape}`)
+          }
+        }
+        checkSeats('direct')
+        for (const slot of seats.querySelectorAll('[data-slot]')) {
+          for (const child of [...slot.children]) {
+            const anchor = document.createElement('div')
+            anchor.dataset.slotItem = ''
+            anchor.dataset.plugin = 'fixture'
+            anchor.style.display = 'contents'
+            child.replaceWith(anchor)
+            anchor.append(child)
+          }
+        }
+        checkSeats('anchored')
+        if ([...seats.querySelectorAll('[data-slot-item]')].some(anchor => getComputedStyle(anchor).display !== 'contents')) {
+          throw new Error('Mobile turned a list anchor into a layout box')
+        }
         return style.textContent
       } finally { cleanup.reverse().forEach(dispose => dispose()) }
     })

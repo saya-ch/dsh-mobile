@@ -281,7 +281,7 @@ function mapAdminError(error: unknown): HttpError {
   if (error instanceof Error && error.message === 'remote_provider_changed') return new HttpError(409, 'remote_provider_changed')
   const code = (error as NodeJS.ErrnoException).code
   if (error instanceof Error && error.message.includes('spawn UNKNOWN')) {
-    return new HttpError(409, 'frp_component_launch_failed')
+    return new HttpError(409, 'component_launch_failed')
   }
   if (code === 'EADDRNOTAVAIL') return new HttpError(409, 'network_address_changed')
   if (code === 'EADDRINUSE') return new HttpError(409, 'listen_port_in_use')
@@ -712,7 +712,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
   // Started here rather than at module load so an unimportable SDK cannot stop
   // the plugin from activating. Awaited so an activation failure that follows is
   // still reported.
-  await initializeSentry()
+  await initializeSentry(dshVersion)
   installSentryErrorReporting(ctx)
   if (loaded.kind === 'managed') {
     // Keep the compatibility snapshot in step with the listener the gateway
@@ -1424,7 +1424,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       restartRequired: loopbackTunnelRestartRequired,
     }
   }
-  const diagnosticsPayload = async (request: IncomingMessage): Promise<Record<string, unknown>> => {
+  const diagnosticsPayload = async (request: IncomingMessage, owner?: AdminPeer): Promise<Record<string, unknown>> => {
     // Read through the reflection layer rather than the context proxy. The proxy throws
     // `cannot get property "connection" without inject` when the service is not available — which happens
     // while the fiber is between states, and this runs as a route callback rather than during activation.
@@ -1436,7 +1436,10 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     const connection = ctx.reflect === undefined
       ? (ctx as Context & { readonly connection?: BrowserAuthenticatedConnection }).connection
       : ctx.reflect.get('connection') as BrowserAuthenticatedConnection | undefined
-    const admission = connection?.admit?.(request)
+    // In the peer-aware WebServer the route already checked this request's
+    // active owner. Use that same Peer for index collection; admission isn't
+    // repeatable on 0.3.0-rc.1. Older hosts still need the original lookup.
+    const admission = owner === undefined ? connection?.admit?.(request) : { peer: owner }
     if (admission !== undefined && 'rejection' in admission) throw new HttpError(admission.rejection, 'authentication_failed')
     const indexCollector: DiagnosticIndexCollector = ctx.webServer
     let indexInjections: readonly { readonly kind: string; readonly text?: string }[] = []
@@ -1625,7 +1628,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
           return
         }
         if (request.method === 'GET' && target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/diagnostics`) {
-          sendJson(response, 200, await diagnosticsPayload(request), false)
+          sendJson(response, 200, await diagnosticsPayload(request, legacyAdminAdmission ? undefined : peer), false)
           return
         }
         if (request.method === 'GET' && target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/release`) {

@@ -83,21 +83,13 @@ been seen as `Trojan:Win32/Suschil!rfn` (the `!rfn` suffix marks a failed-report
 `tar.exe: Error opening archive: Failed to open '…\frp.zip'`, the archive is present at the right byte count,
 and reading it fails with "the file contains a virus".
 
-The decisive evidence is *where* it failed: the installer verifies the downloaded SHA-256 before writing the
-archive and extracting it, so a `tar` or extraction failure means the bytes already matched the pin — the file is
-the one this repository pins, and the antivirus is rejecting it. Read the log for the stage rather than assuming
-a download or size mismatch. `readFile` fails with `UNKNOWN` (uv has no mapping for the OS refusal) while a bare
-`open(..., 'r')` may still succeed, which is why `archiveIsRefused` in [src/frp-component.ts](../../../../src/frp-component.ts)
-probes by *reading* four bytes and only treats refusal codes as a block.
-
-The plugin reports this as `frp_archive_blocked` rather than passing tar's message through; a readable archive
-that tar still rejects is `frp_archive_unreadable`, because pointing that one at the antivirus would send the
-person to fix the wrong thing. The panel text comes from `frpArchiveBlocked` in all eight dictionaries.
-
-Recovery needs an administrator: exclude the component's `staging` and `components` directories and reinstall
-from the panel or the management route. Both live under the plugin state root — `<DSH_HOME>/mobile-access/` by
-default, derived from `dirname(baseTemplate.stateFile)` where `cordis.patch.yml` sets
-`dshHomePath('mobile-access/devices.json')`. Do not treat this as a reason to relax the hash checks.
+The [installer](../../../../src/frp-component.ts) verifies the download hash before staging the archive.
+Check which command failed and whether the staged file could be read. An open handle alone proves little
+on Windows, so `archiveIsRefused` reads four bytes. A refused read can indicate permissions or system policy.
+A readable archive can still fail listing, extraction can fail after a successful listing, and the extracted
+program can fail its version check. The [tool regressions](../../../../tests/frp-component-tools.test.ts)
+separate these stages and check that command lines, paths and stderr stay out of the reported error.
+Check permissions, system logs, tool availability and disk space as appropriate. Keep the hash checks intact.
 
 **A fixture's path is not the product's path.** The first version of the FRP guide told people to exclude
 `%TEMP%`, because that is where the *failing test* keeps its state: the test passes a `mkdtemp` directory as

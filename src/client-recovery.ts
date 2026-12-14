@@ -59,6 +59,8 @@ interface RecoveryPage extends EventTarget {
 }
 
 const TRANSIENT_RENEWAL_BACKOFF_MS = 2_000
+// DSH owns transport backoff. Repeated foreground signals must not keep resetting it.
+const RESUME_NUDGE_COOLDOWN_MS = 2_000
 
 /**
  * Own resume nudges and native renewal, with one follow-up after a transient
@@ -88,6 +90,7 @@ export function installMobileConnectionRecovery(
   let generation = 0
   let currentState = state.getSnapshot()
   let hasConnected = currentState === 'connected'
+  let reconnectRequestedAt: number | undefined
   let downSince = isDisconnected(currentState) ? Date.now() : undefined
   let attempted = false
   let retryAfter: number | undefined
@@ -113,7 +116,10 @@ export function installMobileConnectionRecovery(
     // connects. Revalidate after that gap without treating it as an auth outage.
     const reconnected = next === 'connected' && currentState !== 'connected'
       && (hasConnected || isDisconnected(currentState))
-    if (next === 'connected') hasConnected = true
+    if (next === 'connected') {
+      hasConnected = true
+      reconnectRequestedAt = undefined
+    }
     if (!isDisconnected(next)) {
       downSince = undefined
       // A transport that *became* connected again clears the rejection evidence,
@@ -190,6 +196,9 @@ export function installMobileConnectionRecovery(
       if (!owns() || typeof result !== 'object' || result === null
         || !('renewed' in result) || result.renewed !== true) return
       rejectedSince = undefined
+      // Always use the fresh cookie, but don't let the next foreground
+      // notification immediately abort this connection generation.
+      reconnectRequestedAt = Date.now()
       connection.reconnect?.()
       if (current()) onRenewed?.()
     }).catch((error: unknown) => {
@@ -238,7 +247,12 @@ export function installMobileConnectionRecovery(
     if (!current()) { void dispose(); return }
     updateState()
     updateBridge()
-    if (shouldNudgeReconnect(document.visibilityState, currentState)) connection.reconnect?.()
+    const now = Date.now()
+    if (shouldNudgeReconnect(document.visibilityState, currentState)
+      && (reconnectRequestedAt === undefined || now < reconnectRequestedAt || now - reconnectRequestedAt >= RESUME_NUDGE_COOLDOWN_MS)) {
+      reconnectRequestedAt = now
+      connection.reconnect?.()
+    }
     renew()
   }
   const stopState = state.subscribe(updateState)

@@ -11,6 +11,7 @@
  * fixture can observe the real upstream surface without a second host.
  */
 import assert from 'node:assert/strict'
+import { browsePickerOwnsFlow } from './directory-picker-composition.mjs'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile } from 'node:fs/promises'
@@ -71,12 +72,7 @@ try {
   await context.route('**/api/session/prompt', async route => { prompts.push('session/prompt'); await route.abort('blockedbyclient') })
   desktop = await context.newPage()
   await desktop.goto(await dsh.ready(), { waitUntil: 'domcontentloaded' })
-  const desktopGraph = await desktop.evaluate(() => {
-    const entries = globalThis.__DSH_BOOT__?.entries ?? []
-    return entries.map(entry => entry.id).filter(id => typeof id === 'string' && id.includes('directory-picker'))
-  })
-  assert.deepEqual(desktopGraph, ['@deepseek-ai/dsh-client-ui-directory-picker-browse'],
-    `A trusted remote authority must resolve DSH's browse picker, saw ${JSON.stringify(desktopGraph)}`)
+  assert(await browsePickerOwnsFlow(desktop), 'A trusted remote authority must resolve DSH\'s browse picker')
   pass('a reachable remote authority resolves DSH\'s own browse directory-picker')
 
   const phoneContext = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
@@ -88,12 +84,7 @@ try {
   await pairMobilePage(phone, await openPairing(desktop, undefined, dsh.logs), dsh.logs)
   await dismissOnboarding(phone)
 
-  const phoneGraph = await phone.evaluate(() => {
-    const entries = globalThis.__DSH_BOOT__?.entries ?? []
-    return entries.map(entry => entry.id).filter(id => typeof id === 'string' && id.includes('directory-picker'))
-  })
-  assert.deepEqual(phoneGraph, ['@deepseek-ai/dsh-client-ui-directory-picker-browse'],
-    `The dedicated page must keep the upstream browse picker, saw ${JSON.stringify(phoneGraph)}`)
+  assert(await browsePickerOwnsFlow(phone), 'The dedicated page must keep the upstream browse picker')
 
   const drawer = phone.locator('[data-dsh-mobile-sidebar]')
   if (await drawer.getAttribute('data-open') !== 'true') await drawer.locator('[data-dsh-mobile-toggle]').click()

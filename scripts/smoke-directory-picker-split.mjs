@@ -227,8 +227,9 @@ try {
   assert(graph !== null && Array.isArray(graph.entries), 'Stock DSH boot graph is missing')
   const ids = graph.entries.map(entry => entry.id)
   assert.deepEqual(ids.filter(id => String(id).startsWith('directory-picker-mobile')), [], 'Mobile still contributes a second Host picker row')
-  const stockPickers = ids.filter(id => typeof id === 'string' && /^@deepseek-ai\/dsh-client-ui-directory-picker-(native|browse)$/u.test(id))
-  assert.equal(stockPickers.length, 1, `Stock DSH must retain exactly one upstream picker surface: ${JSON.stringify(stockPickers)}`)
+  assert(ids.some(id => id === '@deepseek-ai/dsh-client-ui-directory-picker-native'
+    || id === '@deepseek-ai/dsh-client-ui-directory-picker-browse'), 'Missing stock picker')
+  const desktopBrowse = await browsePickerOwnsFlow(desktop)
   assert.equal(await desktop.locator('style[data-plugin="dsh-mobile-directory-picker"]').count(), 0, 'Mobile picker leaked into stock DSH')
   pass('stock DSH retains one upstream picker without a competing Mobile Host or dialog')
 
@@ -261,6 +262,7 @@ try {
   // and carries the official folder creation. The plugin owns the flow only when
   // DSH resolved the native interaction, which a remote browser cannot open.
   const browseHost = await browsePickerOwnsFlow(phone)
+  assert.equal(browseHost, desktopBrowse, 'Mobile changed the selected Host backend')
   if (browseHost) {
     assert.equal(await phone.locator('.dshm-picker').count(), 0, 'The plugin kept its own picker on a browse host')
     assert.equal(await phone.locator('style[data-plugin="dsh-mobile-directory-picker"]').count(), 0,

@@ -202,8 +202,12 @@ jobs:
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
         run: |
+          sentry_warning() {
+            echo "::warning::$1"
+            printf -- "- **Sentry** %s\n" "$1" >> "$GITHUB_STEP_SUMMARY" || true
+          }
           if [ -z "${SENTRY_AUTH_TOKEN:-}" ]; then
-            echo "::warning::SENTRY_AUTH_TOKEN is unset; no Sentry release or deploy was recorded for $GITHUB_REF_NAME"
+            sentry_warning "SENTRY_AUTH_TOKEN is unset; no Sentry release or deploy was recorded for $GITHUB_REF_NAME"
             exit 0
           fi
           version="${GITHUB_REF_NAME#v}"
@@ -267,7 +271,7 @@ jobs:
               # Existing release, date still unset: a rerun, or the SDK created
               # it on first event.
               npx --yes @sentry/cli@4.7.0 release finalize "$target" \
-                || echo "::warning::Sentry release finalize failed; the release already exists, continuing"
+                || sentry_warning "Sentry release finalize failed; the release already exists, continuing"
               ;;
             *)
               # A failed `create` must not end this step: `exit 0` here would return
@@ -276,7 +280,7 @@ jobs:
               # its commit association — silently, and green.
               npx --yes @sentry/cli@4.7.0 release create "$target" \
                 --project dsh-mobile-plugin --finalize \
-                || echo "::warning::Sentry release create failed; $GITHUB_REF_NAME is published and unaffected, and the commit association below may report it cannot find the release"
+                || sentry_warning "Sentry release create failed; $GITHUB_REF_NAME is published and unaffected, and the commit association below may report it cannot find the release"
               ;;
           esac
           # Associate the commits in this checkout with the release. Without it
@@ -299,7 +303,7 @@ jobs:
           # the recorded range honest; a range longer than this still yields a
           # usable lastCommit, just a short commit list.
           npx --yes @sentry/cli@4.7.0 release set-commits "$target" --local --initial-depth 200 \
-            || echo "::warning::Sentry set-commits failed; the release exists but records no commits"
+            || sentry_warning "Sentry set-commits failed; the release exists but records no commits"
           # `release deploy` appends a new deploy on every call, so read the
           # recorded deploys first and skip when this environment already has
           # one; otherwise a rerun would stack duplicate deploy records.
@@ -308,7 +312,7 @@ jobs:
             echo "Sentry deploy for environment 'plugin' already recorded."
           else
             npx --yes @sentry/cli@4.7.0 release deploy "$target" plugin \
-              || echo "::warning::Sentry deploy recording failed; $GITHUB_REF_NAME is published and unaffected"
+              || sentry_warning "Sentry deploy recording failed; $GITHUB_REF_NAME is published and unaffected"
           fi
 
       - name: Upload the plugin source maps
@@ -333,19 +337,8 @@ jobs:
         # a diagnostics failure must never leave a version half-published or
         # block a package that is already on the registry.
         #
-        # This step has never actually uploaded anything: the repository has no
-        # SENTRY_AUTH_TOKEN secret, so the branch below warns and exits 0 on
-        # every run. That is not "no maps this time" but "this path has never
-        # run"; making it real needs a maintainer to add SENTRY_AUTH_TOKEN in the
-        # repository settings (an org token with project:releases).
-        # Adding the token is necessary but this step has then still never been
-        # exercised end to end. What was checked locally: the artifact names the
-        # CLI computes (against a fake API on localhost) and that the command
-        # parses and runs with `--no-rewrite`. That a real Sentry instance then
-        # matches these URL-named artifacts to plugin frames without a debug ID
-        # is the one remaining assumption; if symbolication stays unresolved,
-        # the missing piece is build-time debug ID injection in tsdown.config.ts,
-        # which is outside this change.
+        # Sentry accepts a read-only token for project lookups but rejects uploads.
+        # Verify the upload itself. The CI token needs org:ci or project:releases.
         #
         # The artifact names are derived from the directory passed on the command
         # line: v4 uses `<url-prefix><path relative to that directory>`, and the
@@ -364,8 +357,12 @@ jobs:
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
         run: |
+          sentry_warning() {
+            echo "::warning::$1"
+            printf -- "- **Sentry** %s\n" "$1" >> "$GITHUB_STEP_SUMMARY" || true
+          }
           if [ -z "${SENTRY_AUTH_TOKEN:-}" ]; then
-            echo "::warning::SENTRY_AUTH_TOKEN is unset; plugin source maps were not uploaded, so plugin stacks will show lib/*.mjs instead of src/*.ts"
+            sentry_warning "SENTRY_AUTH_TOKEN is unset; plugin source maps were not uploaded, so plugin stacks will show lib/*.mjs instead of src/*.ts"
             exit 0
           fi
           # Everything below is diagnostic and runs after the package is already
@@ -374,7 +371,7 @@ jobs:
           # GitHub release for a version npm has published.
           package="$(find "$GITHUB_WORKSPACE/release-assets" -maxdepth 1 -type f -name 'dsh-mobile-*.tgz' -print -quit 2>/dev/null || true)"
           if [ -z "$package" ]; then
-            echo "::warning::no plugin tarball found in release-assets; plugin source maps were not uploaded"
+            sentry_warning "no plugin tarball found in release-assets; plugin source maps were not uploaded"
             exit 0
           fi
           version="${GITHUB_REF_NAME#v}"
@@ -390,15 +387,15 @@ jobs:
           # to cause.
           staging="$(mktemp -d 2>/dev/null || true)"
           if [ -z "$staging" ]; then
-            echo "::warning::could not create a scratch directory; plugin source maps were not uploaded"
+            sentry_warning "could not create a scratch directory; plugin source maps were not uploaded"
             exit 0
           fi
           if ! tar -xzf "$package" -C "$staging" 2>/dev/null; then
-            echo "::warning::could not unpack $package; plugin source maps were not uploaded"
+            sentry_warning "could not unpack $package; plugin source maps were not uploaded"
             exit 0
           fi
           if [ ! -d "$staging/package/lib" ]; then
-            echo "::warning::the tarball has no lib/ directory; plugin source maps were not uploaded"
+            sentry_warning "the tarball has no lib/ directory; plugin source maps were not uploaded"
             rm -rf "$staging" || echo "::warning::could not remove the scratch directory $staging; the runner discards it anyway"
             exit 0
           fi
@@ -411,7 +408,7 @@ jobs:
             --release "dsh-mobile@$version" \
             --no-rewrite \
             "$staging/package" \
-            || echo "::warning::Sentry plugin source map upload failed; dsh-mobile@$version is published and unaffected"
+            || sentry_warning "Sentry plugin source map upload failed; dsh-mobile@$version is published and unaffected"
           # Cleanup after the upload, so a failure to remove the scratch directory
           # must not fail the step: the upload already ran, the directory is under
           # the runner's TMPDIR, and this job gates `github-release`.

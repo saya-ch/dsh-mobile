@@ -214,7 +214,9 @@ export const Config: z<PluginConfig> = z.object({
   }),
   instanceId: z.string().hidden(),
   pairingCaFile: z.string().hidden(),
-  initiallyEnabled: z.boolean().hidden().required(),
+  // Older patches may omit this first-run hint. Match the bundled disabled
+  // default without replacing an existing control-file decision.
+  initiallyEnabled: z.boolean().hidden().default(false),
   tls: z.object({
     mode: z.union([z.const('provided'), z.const('disabled')]),
     certFile: z.string(),

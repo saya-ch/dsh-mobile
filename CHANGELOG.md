@@ -2,6 +2,20 @@
 
 Notable changes are recorded here. GitHub Releases provide the downloadable packages and generated commit notes.
 
+## 0.9.17 - 2026-12-14
+
+### Plugin
+
+- On the npm Web build of DSH `0.3.0-rc.1`, use the selected directory picker backend rather than the list of installed components. Phones retain an in-page folder picker when the computer uses a native dialog, and keep the upstream folder creation flow on browse hosts.
+- On the same Web release candidate, restore connection diagnostics for the signed-in desktop owner. Keep the mobile composer controls, extra dock rows and font setting aligned when list entries have individual wrappers.
+- Keep the schedule task detail header out of the page toolbar layout and retain legacy settings selectors for older hosts ([#496](https://github.com/saya-ch/dsh-mobile/issues/496)).
+- During an outage, coalesce foreground reconnect requests for two seconds, including right after the App renews its connection. This avoids interrupting a fresh connection attempt and leaves transport backoff to DSH. Reported by @longqingzhao in [#500](https://github.com/saya-ch/dsh-mobile/issues/500).
+- If another listener takes cpolar's reserved loopback port before the gateway binds, stop the owned child and retry once with a new port reservation. A second collision reports that the port is unavailable. This covers one failure mode from [#493](https://github.com/saya-ch/dsh-mobile/issues/493).
+- Default an omitted first-run LAN switch to off without overriding a saved choice. Explain overlapping Mobile service registrations and keep the original owner intact.
+- Keep device activity times consistent after a clock correction. Preserve damaged control files until a disabled preference is safely written, and allow a concurrent installation to finish writing its ID.
+- Explain Cloudflared and FRP download errors in the control panel and distinguish FRP archive, extraction and executable verification failures.
+- Release unused HTTP responses during update checks and error reporting. Reduce repeated port and firewall reports while keeping uncaught errors separate. When DSH cannot load the embedded question-card module, report whether its entry exists in the installed plugin.
+
 ## 0.9.16 - 2026-12-12
 
 ### Plugin

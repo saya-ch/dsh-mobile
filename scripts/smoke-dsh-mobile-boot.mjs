@@ -428,6 +428,10 @@ async function inspectBrowser(baseUrl, logs, directoryRoot) {
       // never called. Only a native host keeps the plugin-owned flow that this
       // legacy-WebView check was written for.
       const browseHost = await browsePickerOwnsFlow(phone)
+      if (!browseHost && await phone.evaluate(() => globalThis.__DSH_DIRECTORY_PICKER_BACKEND__?.kind === 'native')) {
+        await phone.locator('[data-slot="sidebar.workspaces.directoryFlow"][data-plugin="dsh-mobile"]')
+          .waitFor({ state: 'attached', timeout: CLIENT_TIMEOUT_MS })
+      }
       if (browseHost) {
         await drawer.getByRole('button', { name: /^(?:Add workspace|添加工作区)$/u }).click()
         const upstreamDialog = phone.locator('[role="dialog"], dialog').filter({ hasText: /workspace directory|工作区目录/i }).first()

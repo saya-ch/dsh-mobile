@@ -31,6 +31,7 @@
  * Initialization is best effort and deferred to activation.
  */
 import type { Context, Exporter, Message } from '@deepseek-ai/cordis'
+import { statSync } from 'node:fs'
 import { DSH_MOBILE_VERSION } from './version.js'
 
 /** Shared by the plugin, the Android App and the Windows client; `environment` separates them. */
@@ -110,6 +111,7 @@ const DELIVERY_TIMEOUT_MS = 10_000
 
 /** Identical failures within this window are reported once. */
 const DUPLICATE_WINDOW_MS = 60_000
+const SETUP_RETRY_WINDOW_MS = 15 * DUPLICATE_WINDOW_MS
 
 /** Upper bound on the duplicate table, so a failing loop cannot grow it forever. */
 const MAX_TRACKED_FAILURES = 128
@@ -448,6 +450,7 @@ export function parseDsn(dsn: string): Endpoint | null {
 }
 
 let endpoint: Endpoint | null = null
+let hostVersion: string | undefined
 let installed = false
 const pending = new Set<Promise<void>>()
 const recentFailures = new Map<string, number>()
@@ -463,12 +466,14 @@ export function sentryEnabled(): boolean {
  * Call before `installSentryErrorReporting`. Nothing is reported when the DSN is
  * empty, when the process is a test run, or when the DSN is malformed.
  */
-export async function initializeSentry(): Promise<void> {
+export async function initializeSentry(dshVersion?: string): Promise<void> {
   const dsn = configuredDsn()
   if (dsn === '' || reportingSuppressed()) return
   const parsed = parseDsn(dsn)
   if (parsed === null) return
   endpoint = parsed
+  hostVersion = dshVersion !== undefined && /^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/u.test(dshVersion)
+    ? dshVersion : undefined
   installed = true
   installProcessHandlers()
 }
@@ -827,7 +832,7 @@ export function buildEnvelope(dsnEndpoint: Endpoint, event: Record<string, unkno
 async function deliver(body: string): Promise<void> {
   if (endpoint === null) return
   try {
-    await fetch(endpoint.url, {
+    const response = await fetch(endpoint.url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-sentry-envelope',
@@ -836,6 +841,9 @@ async function deliver(body: string): Promise<void> {
       body,
       signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
     })
+    // Ingest acknowledgements are never read. Leaving an unread response open
+    // can keep Undici's parser paused until the peer closes the connection.
+    await response.body?.cancel()
   } catch {
     // A report that cannot be delivered is dropped, not retried: this is a
     // diagnostic, and a retry loop would outlive the failure it describes.
@@ -843,18 +851,39 @@ async function deliver(body: string): Promise<void> {
 }
 
 /** Whether this exact failure was reported recently. */
-function isDuplicate(key: string): boolean {
+function isDuplicate(key: string, windowMs: number): boolean {
   const now = Date.now()
-  for (const [seen, at] of recentFailures) {
-    if (now - at > DUPLICATE_WINDOW_MS) recentFailures.delete(seen)
+  for (const [seen, expires] of recentFailures) {
+    if (now >= expires) recentFailures.delete(seen)
   }
   if (recentFailures.has(key)) return true
   if (recentFailures.size >= MAX_TRACKED_FAILURES) {
     const oldest = recentFailures.keys().next().value
     if (oldest !== undefined) recentFailures.delete(oldest)
   }
-  recentFailures.set(key, now)
+  recentFailures.set(key, now + windowMs)
   return false
+}
+
+/** These two known setup failures can recur on every retry. Keep the first report
+ * and all local logs. A crash with the same message must still get its own report. */
+function duplicateWindow(source: string | undefined, message: string): number {
+  if (source === 'logger' && (
+    message.startsWith('Another process is already listening on ')
+    || /^managed LAN setup failed: (?:Error: )?Windows firewall (?:operation failed|setup did not start)\b/u.test(message)
+  )) return SETUP_RETRY_WINDOW_MS
+  return DUPLICATE_WINDOW_MS
+}
+
+/** The loader's scrubbed error names neither its resolution base nor the
+ * actual package contents. Probe only our fixed, package-relative entry.
+ * Never follow a path from a logged exception or report a local path. */
+function companionEntryState(): 'present' | 'missing' | 'unreadable' {
+  try {
+    const entry = new URL('../packages/question-fixes/lib/index.mjs', import.meta.url)
+    const stat = statSync(entry, { throwIfNoEntry: false })
+    return stat?.isFile() && stat.size > 0 ? 'present' : 'missing'
+  } catch { return 'unreadable' }
 }
 
 /** Report one unexpected error. Never throws and never blocks the caller. */
@@ -862,14 +891,15 @@ export function capturePluginError(error: unknown, tags: Readonly<Record<string,
   if (!installed || endpoint === null) return
   const described = describeError(error)
   const parsed = parseStackDetail(described.stack)
-  // A failing loop would otherwise produce one event per iteration; the first
-  // minute of an identical failure is enough to see it. `origin` is part of the
-  // identity: the same text can be a plugin fault and a host fault (a host error
-  // this plugin caught and logged), and folding them into one key would drop the
-  // second origin's report for a minute, leaving that side uncounted.
-  if (isDuplicate(`${described.type}\u0000${described.value}\u0000${originFrom(tags.source, parsed)}`)) return
+  const origin = originFrom(tags.source, parsed)
+  const key = [described.type, described.value, origin, tags.source].join('\u0000')
+  if (isDuplicate(key, duplicateWindow(tags.source, described.value))) return
   let body: string
   try {
+    if (described.value.includes('failed to import loader entry dsh-ui-fixes')
+      && described.value.includes('Cannot find module')) {
+      tags = { ...tags, question_fixes_entry: companionEntryState(), dsh_version: hostVersion ?? 'unknown' }
+    }
     body = buildEnvelope(endpoint, eventFrom(described, parsed, tags))
   } catch {
     return

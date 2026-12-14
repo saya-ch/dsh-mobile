@@ -1114,6 +1114,14 @@ describe('stock DSH lifecycle', () => {
     })
   })
 
+  it('does not label another component launch failure as an frpc failure', async () => {
+    const mounted = await mount()
+    vi.spyOn(CaddyComponentManager.prototype, 'install').mockRejectedValueOnce(new Error('spawn UNKNOWN'))
+    const failed = await invoke(mounted.route, 'POST', '/api/mobile-access/remote/caddy/component/install', '{"confirm":true}')
+    expect(failed.status).toBe(409)
+    expect(JSON.parse(failed.body)).toEqual({ error: 'component_launch_failed' })
+  })
+
   it('returns a cpolar download-stage error instead of a generic 500', async () => {
     const mounted = await mount()
     vi.stubGlobal('fetch', () => Promise.reject(new TypeError('fetch failed')))
@@ -1200,6 +1208,19 @@ describe('stock DSH lifecycle', () => {
     expect(JSON.parse(response.body)).toMatchObject({
       checks: expect.arrayContaining([expect.objectContaining({ reason: 'competing-remote-channel', status: 'warning' })]),
     })
+  })
+
+  it('uses the active WebServer owner for diagnostics without a second admission on peer-aware hosts', async () => {
+    const mounted = await mount(false, 3080, {}, 'admitted-peer')
+    const owner = { principal: { kind: 'owner' }, signal: new AbortController().signal }
+    const admit = vi.fn(() => { throw new Error('duplicate admission') })
+    const collect = vi.fn(() => [])
+    Object.assign(mounted.context.get('connection')!, { admit })
+    Object.assign(mounted.context.webServer, { collectIndexInjections: collect })
+    const result = await invoke(mounted.route, 'GET', '/api/mobile-access/diagnostics', '', '127.0.0.1', {}, undefined, owner)
+    expect(result.status).toBe(200)
+    expect(collect).toHaveBeenCalledExactlyOnceWith(owner)
+    expect(admit).not.toHaveBeenCalled()
   })
 
   it('passes the admitted request Peer to newer index collectors without creating another Peer', async () => {
@@ -1696,6 +1717,7 @@ describe('stock DSH lifecycle', () => {
     '/api/mobile-access/status',
     '/api/mobile-access/devices',
     '/api/mobile-access/remote/status',
+    '/api/mobile-access/diagnostics',
   ])('rejects invalid modern owners before delegating management through %s', async path => {
     const { route } = await mount(true, 3080, { adminAllowedCidrs: ['192.168.50.23/32'] }, 'admitted-peer')
     const localAdminRoute = vi.spyOn(MobileAccessGateway.prototype, 'localAdminRoute')

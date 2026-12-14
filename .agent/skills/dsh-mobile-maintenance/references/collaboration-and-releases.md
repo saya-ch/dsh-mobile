@@ -65,6 +65,11 @@ Staging is where this breaks. `git add -A` sweeps whatever another writer left i
 
 ## Prepare, then publish only when authorized
 
+The release workflows treat Sentry as optional. Check the job summary, actual release/deploy
+records and upload results separately. Read access to the project can coexist with an HTTP 403
+on artifact assembly. For missing Android mappings, the [release guide](../../../../CONTRIBUTING.md#verify-sentry-separately)
+describes the DEX and mapping checks needed before a rebuilt file can be paired with a published UUID.
+
 Follow the current procedure in `CONTRIBUTING.md` and the actual workflows rather than copying remembered commands or an old version number. Preparation leaves notes marked unreleased and retains public working downloads. Separate plugin `v<version>`, native `android-v<version>`, Windows `windows-v<version>` and optional-component releases; each tag's release carries only its own artifact, and a component distribution must not become the latest plugin/App release.
 
 Choose checks based on the outgoing diff: source/type/behavior, real packed installation and upgrades, mounted browser consumers, relevant ADB paths and platform-specific component tests. Validate the final candidate in CI before publication; a contributor's green PR is not evidence for the maintainer's later corrections. Do not describe local Windows evidence as Linux/macOS CI.

@@ -15,6 +15,7 @@ import {
 } from '../src/cloudflared.js'
 import type { CloudflaredTunnelSettings } from '../src/cloudflared-tunnel.js'
 import type { MobileAccessGateway } from '../src/gateway.js'
+import { assertPortReleased, startLoopbackGateway } from './helpers/loopback-lifecycle.js'
 
 const temporaryDirectories: string[] = []
 const controllers: CloudflaredController[] = []
@@ -275,6 +276,30 @@ describe('cloudflared provider lifecycle', () => {
     // No account, token, or origin TLS override belongs in a quick-tunnel launch.
     expect(args().join(' ')).not.toContain('--token')
     expect(args().join(' ')).not.toContain('no-tls-verify')
+  })
+
+  it('releases a live loopback gateway on provider exit, disable and disposal (#493)', async () => {
+    for (const action of ['exit', 'disable', 'dispose'] as const) {
+      const { child, controller, journal } = await fixture(startLoopbackGateway)
+      const ready = journal.waitFor(status => status.state === 'ready' || status.state === 'error')
+      child.writeBanner('https://owned-fixture.trycloudflare.com')
+      expect((await ready).state).toBe('ready')
+      const port = controller.gateway()!.address().port
+      if (action === 'exit') {
+        const failed = journal.waitFor(status => status.state === 'error')
+        child.exitCode = 1
+        child.emit('close', 1)
+        expect((await failed).errorCode).toBe('cloudflared_exited')
+      } else if (action === 'disable') {
+        await controller.setEnabled(false)
+      } else {
+        await controller.close()
+      }
+      expect(child.exitCode).not.toBeNull()
+      expect(controller.gateway()).toBeUndefined()
+      await assertPortReleased(port)
+      await controller.close()
+    }
   })
 
   it('rotates different origins in order on the same loopback port', async () => {

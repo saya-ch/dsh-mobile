@@ -93,7 +93,10 @@ export const NATIVE_MOBILE_STYLES = `
  .dsh-mobile-push-categoryName { flex:1 1 auto; min-width:0; color:var(--dsw-alias-label-primary,#171a21); font-size:14px; line-height:20px; font-weight:400; overflow-wrap:anywhere; }
  html.dsh-native-mobile-active [data-dsh-mobile-settings-header] { box-sizing:border-box !important; height:56px !important; min-height:56px !important; padding:4px 12px !important; }
  html.dsh-native-mobile-active [data-dsh-mobile-settings-header] [class*="_close"] { box-sizing:border-box !important; flex:none !important; width:48px !important; min-width:48px !important; height:48px !important; min-height:48px !important; }
- /* The mobile row replaces the Host-backed font control, not the theme selector. */
+ /* 0.3.0-rc.1 adds a display:contents anchor per list item. Style the
+    immediate rendered row in either shape, not arbitrary nested controls.
+    The mobile row replaces the Host-backed font control, not the theme selector. */
+ html.dsh-native-mobile-active [data-slot="settings.general.item"]:has([data-mobile-font-setting]) > [data-slot-item][data-plugin] > :not([data-mobile-font-setting])[class*="_row"]:has([class*="_control"] > [class*="_stepper"] > [class*="_arrows"]),
  html.dsh-native-mobile-active [data-slot="settings.general.item"]:has([data-mobile-font-setting]) > :not([data-mobile-font-setting])[class*="_row"]:has([class*="_control"] > [class*="_stepper"] > [class*="_arrows"]) { display:none !important; }
 /* The injected attachment actions exist on every viewport, not only under the
    narrow overlay: a tablet shows the same Add menu, and with no native item to
@@ -293,6 +296,8 @@ export const NATIVE_MOBILE_STYLES = `
      these rules matched nothing; re-pointing them at the track would fight
      upstream's own presentation. Only the drag handle stays plugin-owned. */
   [data-dsh-mobile-handle] { display:none !important; }
+  /* Legacy two-column SettingsRoot (through DSH 0.2.1-rc.5): the four-seat grid
+     receives only the shared header marker, never these nav/content markers. */
   [data-dsh-mobile-settings="true"] { flex-direction:column !important; width:100vw !important; height:100dvh !important; max-width:none !important; border-radius:0 !important; animation:dsh-mobile-panel-in var(--dsh-mobile-motion-duration) var(--dsh-mobile-motion-ease); }
   [data-dsh-mobile-settings-nav] { flex:none !important; width:100% !important; padding:max(14px,env(safe-area-inset-top)) 12px 8px !important; gap:10px !important; border-bottom:1px solid var(--dsw-alias-border-l2,#e8ebef); }
   [data-dsh-mobile-settings-nav] [class*="_navTitle"] { padding:0 8px !important; font-size:18px !important; line-height:28px !important; }
@@ -303,6 +308,7 @@ export const NATIVE_MOBILE_STYLES = `
   [data-dsh-mobile-settings-content] { flex:1 1 auto !important; width:100% !important; min-height:0 !important; }
    [data-dsh-mobile-settings-options] { box-sizing:border-box !important; width:100% !important; padding:4px 16px max(24px,env(safe-area-inset-bottom)) !important; overflow-x:hidden !important; }
    [data-dsh-mobile-settings-options] > * { width:100% !important; min-width:0 !important; }
+   [data-dsh-mobile-settings-options] [data-slot="settings.general.item"] > [data-slot-item][data-plugin] > [class*="_row"],
    [data-dsh-mobile-settings-options] [data-slot="settings.general.item"] > [class*="_row"] { flex-direction:column !important; align-items:stretch !important; gap:12px !important; }
   [data-dsh-mobile-settings-options] [data-slot="settings.general.item"] [class*="_rowText"] { width:100% !important; padding-right:0 !important; }
   [data-dsh-mobile-settings-options] [data-slot="settings.general.item"] [class*="_selector"] { box-sizing:border-box !important; align-self:flex-start !important; justify-content:space-between !important; min-width:0 !important; min-height:48px !important; max-width:100% !important; }
@@ -374,7 +380,9 @@ export const NATIVE_MOBILE_STYLES = `
   [data-dsh-mobile-center] [class*="_dock"]:has(:is([data-composer-stat],[data-composer-stats])) { display:flex !important; flex-wrap:wrap !important; justify-content:flex-start !important; align-items:center !important; column-gap:12px !important; row-gap:2px !important; width:100% !important; max-width:100% !important; }
   /* Dock row gaps replace the single-row metadata's negative margin. */
   [data-dsh-mobile-center] [class*="_dock"]:has(:is([data-composer-stat],[data-composer-stats])) > *,
+  [data-dsh-mobile-center] [class*="_dock"]:has(:is([data-composer-stat],[data-composer-stats])) [data-slot="conversation.composer.dock"] > [data-slot-item][data-plugin] > *,
   [data-dsh-mobile-center] [class*="_dock"]:has(:is([data-composer-stat],[data-composer-stats])) [data-slot="conversation.composer.dock"] > * { margin-bottom:0 !important; }
+  [data-dsh-mobile-center] [class*="_dock"]:has(:is([data-composer-stat],[data-composer-stats])) [data-slot="conversation.composer.dock"] > [data-slot-item][data-plugin] > :not([data-composer-stat]):not([data-composer-stats]),
   [data-dsh-mobile-center] [class*="_dock"]:has(:is([data-composer-stat],[data-composer-stats])) [data-slot="conversation.composer.dock"] > :not([data-composer-stat]):not([data-composer-stats]) { flex:0 1 100% !important; min-width:0 !important; max-width:100% !important; }
   [data-dsh-mobile-center] [class*="_dock"]:has(:is([data-composer-stat],[data-composer-stats])) :is([data-composer-stat],[data-composer-stats]) { order:-2 !important; }
   [data-dsh-mobile-center] [class*="_dock"]:has(:is([data-composer-stat],[data-composer-stats])) > [class*="_root"]:has(> [class*="_trigger"][aria-haspopup="dialog"]) { order:-1 !important; }
@@ -605,7 +613,7 @@ export function isConversationHeaderNode(
 /**
  * Set or clear the header markers for one pass of the shell.
  *
- * `data-dsh-mobile-header` marks whichever header the shared centre column shows. The
+ * `data-dsh-mobile-header` marks the page bar, not a header inside a detail card. The
  * session-tab rules must not use it: a main panel such as the plugin manager has its
  * own `header` there, with its own `_tabs` SegmentedTabs, and a rule scoped to the
  * plain marker shrank that page's tab strip (issue #495). `isConversationHeader` comes
@@ -1942,6 +1950,9 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
   })
   const syncPanHeader = (header: HTMLElement | undefined): void => {
     if (header !== stripHeader) {
+      // React can retain the same node when a page bar becomes a detail heading.
+      stripHeader?.removeAttribute('data-dsh-mobile-header')
+      stripHeader?.removeAttribute('data-dsh-mobile-session-header')
       pan.dispose()
       stripHeader = header
     }
@@ -2173,7 +2184,10 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
     if (center !== undefined) {
       if (nativeDrawer) center.removeAttribute('data-dsh-mobile-center')
       else center.dataset.dshMobileCenter = 'true'
-      const header = center.querySelector<HTMLElement>('header') ?? undefined
+      // Schedule's TaskDetail renders a card header inside its own scrolling panel
+      // (#496). It isn't the page bar, even when it is the first or only header.
+      const header = Array.from(center.querySelectorAll<HTMLElement>('header')).find(candidate =>
+        !classToken(candidate, '_detailHeader') || candidate.closest('[role="tabpanel"], [class*="_detailScroll"]') === null)
       const conversation = center.querySelector<HTMLElement>('[data-conversation-scroll]')
       // Both setting and clearing happen in one place: a page switch can reuse this
       // header element, and a stale marker would re-apply the session-tab rules to a

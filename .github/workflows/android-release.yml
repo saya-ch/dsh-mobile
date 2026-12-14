@@ -118,14 +118,8 @@ jobs:
         # gone when the runner is. The upload needs an organization token, not
         # the DSN the app carries.
         #
-        # This step has never actually uploaded anything: the repository has no
-        # SENTRY_AUTH_TOKEN secret, so the branch below warns and exits 0 on
-        # every run. That is not "no mapping this time" but "this path has
-        # never run"; making it real needs a maintainer to add SENTRY_AUTH_TOKEN
-        # in the repository settings (an org token with project:releases).
-        # Adding the token is necessary but this step has then still never been
-        # exercised end to end: the v4 subcommand and its flags were checked
-        # locally with `--no-upload`, never against a real upload.
+        # Sentry accepts a read-only token for project lookups but rejects uploads.
+        # Verify the upload itself. The CI token needs org:ci or project:releases.
         #
         # @sentry/cli v4 (current: 4.7.0) no longer has a `sentry-cli` binary or
         # an `upload-proguard` command: `curl -sL https://sentry.io/get-cli/ |
@@ -143,11 +137,15 @@ jobs:
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
         run: |
+          sentry_warning() {
+            echo "::warning::$1"
+            printf -- "- **Sentry** %s\n" "$1" >> "$GITHUB_STEP_SUMMARY" || true
+          }
           if [ -z "${SENTRY_AUTH_TOKEN:-}" ]; then
             # A missing token costs readability, not correctness: the release
             # itself is fine, its stacks are just obfuscated. Failing here would
             # block the App from shipping over a diagnostic nicety.
-            echo "::warning::SENTRY_AUTH_TOKEN is unset; R8 mappings were not uploaded, so release stacks will read as obfuscated names"
+            sentry_warning "SENTRY_AUTH_TOKEN is unset; R8 mappings were not uploaded, so release stacks will read as obfuscated names"
             exit 0
           fi
           for variant in iroh compat; do
@@ -161,7 +159,7 @@ jobs:
             uuid_file="apps/mobile/android/sentry-proguard-uuid-$variant.txt"
             uuid="$(cat "$uuid_file" 2>/dev/null || true)"
             if [ -z "$uuid" ]; then
-              echo "::warning::no R8 mapping UUID in $uuid_file for $variant; that mapping was not uploaded, so its release stacks will read as obfuscated names"
+              sentry_warning "no R8 mapping UUID in $uuid_file for $variant; that mapping was not uploaded, so its release stacks will read as obfuscated names"
               continue
             fi
             # A failed upload must not gate the release, so each variant warns
@@ -171,7 +169,7 @@ jobs:
               --project dsh-mobile-plugin \
               --uuid "$uuid" \
               "$mapping" \
-              || echo "::warning::Sentry R8 mapping upload failed for $variant; the APK is built and unaffected"
+              || sentry_warning "Sentry R8 mapping upload failed for $variant; the APK is built and unaffected"
           done
       - name: Record the Sentry release and deploy
         # Bound the time this diagnostic step may spend downloading the CLI: a
@@ -198,8 +196,12 @@ jobs:
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
         run: |
+          sentry_warning() {
+            echo "::warning::$1"
+            printf -- "- **Sentry** %s\n" "$1" >> "$GITHUB_STEP_SUMMARY" || true
+          }
           if [ -z "${SENTRY_AUTH_TOKEN:-}" ]; then
-            echo "::warning::SENTRY_AUTH_TOKEN is unset; no Sentry release or deploy was recorded for $GITHUB_REF_NAME"
+            sentry_warning "SENTRY_AUTH_TOKEN is unset; no Sentry release or deploy was recorded for $GITHUB_REF_NAME"
             exit 0
           fi
           # The App's Sentry release is `dsh-mobile-android@<versionName>`. The
@@ -267,7 +269,7 @@ jobs:
               # Existing release, date still unset: a rerun, or the SDK created
               # it on first event.
               npx --yes @sentry/cli@4.7.0 release finalize "$target" \
-                || echo "::warning::Sentry release finalize failed; the release already exists, continuing"
+                || sentry_warning "Sentry release finalize failed; the release already exists, continuing"
               ;;
             *)
               # A failed `create` must not end this step: `exit 0` here would return
@@ -276,7 +278,7 @@ jobs:
               # its commit association — silently, and green.
               npx --yes @sentry/cli@4.7.0 release create "$target" \
                 --project dsh-mobile-plugin --finalize \
-                || echo "::warning::Sentry release create failed; $GITHUB_REF_NAME is built and unaffected, and the commit association below may report it cannot find the release"
+                || sentry_warning "Sentry release create failed; $GITHUB_REF_NAME is built and unaffected, and the commit association below may report it cannot find the release"
               ;;
           esac
           # Associate the commits in this checkout with the release. Without it
@@ -298,7 +300,7 @@ jobs:
           # it keeps the recorded range honest; a range longer than this still
           # yields a usable lastCommit, just a short commit list.
           npx --yes @sentry/cli@4.7.0 release set-commits "$target" --local --initial-depth 200 \
-            || echo "::warning::Sentry set-commits failed; the release exists but records no commits"
+            || sentry_warning "Sentry set-commits failed; the release exists but records no commits"
           # `release deploy` appends a new deploy on every call, so read the
           # recorded deploys first and skip when this environment already has
           # one; otherwise a rerun would stack duplicate deploy records.
@@ -307,7 +309,7 @@ jobs:
             echo "Sentry deploy for environment 'android' already recorded."
           else
             npx --yes @sentry/cli@4.7.0 release deploy "$target" android \
-              || echo "::warning::Sentry deploy recording failed; $GITHUB_REF_NAME is built and unaffected"
+              || sentry_warning "Sentry deploy recording failed; $GITHUB_REF_NAME is built and unaffected"
           fi
       - name: Record Android runtime dependencies
         run: |

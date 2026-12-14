@@ -205,6 +205,19 @@ describe('DSH source compatibility gate', () => {
     expect(result.output).toContain(error)
   })
 
+  it('follows the 0.3 preview client import and does not fall back to a stale PathLabel', async () => {
+    const sources = sourceFixture()
+    const preview = 'packages/client/ui-sidebar-documentpreview/src/client/PreviewFrame.tsx'
+    const moved = 'packages/client/ui-primitives/src/client/PathLabel.tsx'
+    sources[preview] = "import { PathLabel } from '@deepseek-ai/dsh-client-ui-primitives/client'\n" + sources[preview]
+    sources[moved] = sources['packages/client/ui-primitives/src/PathLabel.tsx']!
+    expect((await check(sources)).status).toBe(0)
+    sources[moved] = sources[moved]!.replace('title={path} ', '')
+    const result = await check(sources)
+    expect(result.status).toBe(1)
+    expect(result.output).toContain('binds its title')
+  })
+
   it('accepts an older checkout that predates the preview header', async () => {
     const sources = sourceFixture()
     delete sources['packages/client/ui-sidebar-documentpreview/src/client/PreviewFrame.tsx']
