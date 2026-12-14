@@ -2,11 +2,12 @@
 
 import type { MessageKey } from '../client-messages.js'
 import { isLoopbackAdminHostname, localAdminRequestHeaders } from '../local-admin-host.js'
-import type {
-  ApnsAdminEnvironment,
-  ApnsAdminErrorCode,
-  ApnsAdminStatus,
-  ApnsAdminUpdate,
+import {
+  APNS_EDIT_REVISION_PATTERN,
+  type ApnsAdminEditStatus,
+  type ApnsAdminEditUpdate,
+  type ApnsAdminEnvironment,
+  type ApnsAdminErrorCode,
 } from './apns-contracts.js'
 
 export const APNS_ADMIN_PATH = '/api/mobile-access/push/apns'
@@ -43,9 +44,11 @@ export const APNS_ADMIN_MESSAGE_KEYS = [
   'apnsDelete',
   'apnsDeleting',
   'apnsRefresh',
+  'apnsReload',
   'apnsSaved',
   'apnsDeleted',
   'apnsErrorConfigInvalid',
+  'apnsErrorConfigConflict',
   'apnsErrorPrivateKeyRequired',
   'apnsErrorPrivateKeyInvalid',
   'apnsErrorUnavailable',
@@ -65,6 +68,7 @@ export type ApnsAdminSafeErrorCode =
 
 const ALLOWLISTED_SERVER_CODES = new Set<ApnsAdminSafeErrorCode>([
   'apns_config_invalid',
+  'apns_config_conflict',
   'apns_private_key_required',
   'apns_private_key_invalid',
   'apns_admin_unavailable',
@@ -104,7 +108,9 @@ function isApnsEnvironment(value: unknown): value is ApnsAdminEnvironment {
   return value === 'auto' || value === 'sandbox' || value === 'production'
 }
 
-function sameApnsAdminStatus(a: ApnsAdminStatus | undefined, b: ApnsAdminStatus): boolean {
+type VersionedApnsAdminStatus = ApnsAdminEditStatus & { readonly editRevision: string }
+
+function sameApnsAdminStatus(a: ApnsAdminEditStatus | undefined, b: ApnsAdminEditStatus): boolean {
   if (a === undefined) return false
   return a.configured === b.configured
     && a.hasPrivateKey === b.hasPrivateKey
@@ -112,20 +118,22 @@ function sameApnsAdminStatus(a: ApnsAdminStatus | undefined, b: ApnsAdminStatus)
     && a.keyId === b.keyId
     && a.bundleId === b.bundleId
     && a.environment === b.environment
+    && a.editRevision === b.editRevision
 }
 
-/** Validate and project a redacted APNs admin response; reject any secret-bearing or malformed payload. */
-export function parseApnsAdminStatus(payload: unknown): ApnsAdminStatus | undefined {
+/** The panel requires an edit revision on every redacted success response, including unconfigured state. */
+export function parseApnsAdminStatus(payload: unknown): VersionedApnsAdminStatus | undefined {
   if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) return undefined
   const record = payload as Record<string, unknown>
   if ('p8PrivateKey' in record || 'privateKey' in record) return undefined
-  const { configured, hasPrivateKey, teamId, keyId, bundleId, environment } = record
+  const { configured, hasPrivateKey, teamId, keyId, bundleId, environment, editRevision } = record
   if (typeof configured !== 'boolean' || typeof hasPrivateKey !== 'boolean') return undefined
+  if (typeof editRevision !== 'string' || !APNS_EDIT_REVISION_PATTERN.test(editRevision)) return undefined
   if (!configured) {
     if (hasPrivateKey || teamId !== undefined || keyId !== undefined || bundleId !== undefined || environment !== undefined) {
       return undefined
     }
-    return { configured: false, hasPrivateKey: false }
+    return { configured: false, hasPrivateKey: false, editRevision }
   }
   if (!hasPrivateKey
     || typeof teamId !== 'string' || !TEAM_OR_KEY_ID_PATTERN.test(teamId)
@@ -134,7 +142,7 @@ export function parseApnsAdminStatus(payload: unknown): ApnsAdminStatus | undefi
     || !isApnsEnvironment(environment)) {
     return undefined
   }
-  return { configured: true, teamId, keyId, bundleId, environment, hasPrivateKey: true }
+  return { configured: true, teamId, keyId, bundleId, environment, hasPrivateKey: true, editRevision }
 }
 
 function toSafeApnsError(error: unknown): ApnsAdminUiError {
@@ -170,8 +178,8 @@ export interface CreateApnsAdminRequestOptions {
  */
 export function createApnsAdminRequest(
   options: CreateApnsAdminRequestOptions,
-): (path: string, init?: RequestInit) => Promise<ApnsAdminStatus> {
-  return async (path: string, init?: RequestInit): Promise<ApnsAdminStatus> => {
+): (path: string, init?: RequestInit) => Promise<VersionedApnsAdminStatus> {
+  return async (path: string, init?: RequestInit): Promise<VersionedApnsAdminStatus> => {
     if (!isApnsLocalAdminLocation(options.location)) throw new ApnsAdminUiError('forbidden')
     if (path !== APNS_ADMIN_PATH) throw new ApnsAdminUiError('apns_request_failed')
     const method = (init?.method ?? 'GET').toUpperCase()
@@ -207,6 +215,7 @@ function errorKeyFor(error: unknown, action: 'load' | 'save' | 'delete'): Messag
   const safe = toSafeApnsError(error)
   switch (safe.code) {
     case 'apns_config_invalid': return 'apnsErrorConfigInvalid'
+    case 'apns_config_conflict': return 'apnsErrorConfigConflict'
     case 'apns_private_key_required': return 'apnsErrorPrivateKeyRequired'
     case 'apns_private_key_invalid': return 'apnsErrorPrivateKeyInvalid'
     case 'apns_admin_unavailable': return 'apnsErrorUnavailable'
@@ -222,7 +231,7 @@ export interface ApnsAdminControlOptions {
   readonly document: Document
   readonly signal: AbortSignal
   readonly location: Pick<Location, 'hostname' | 'protocol'>
-  readonly request: (path: string, init?: RequestInit) => Promise<ApnsAdminStatus>
+  readonly request: (path: string, init?: RequestInit) => Promise<ApnsAdminEditStatus>
   readonly translate: (key: MessageKey) => string
 }
 
@@ -429,13 +438,15 @@ export function installApnsAdminControl(options: ApnsAdminControlOptions): {
   actions.append(saveButton, deleteButton, refreshButton)
   body.append(help, statusLine, fields, keyHint, feedback, actions)
 
-  let status: ApnsAdminStatus | undefined
+  let status: ApnsAdminEditStatus | undefined
   let loaded = false
   let hadLoaded = false
   let reading = false
   let busyAction: 'save' | 'delete' | undefined
   let refreshPending = false
   let dirty = false
+  let draftEditRevision: string | undefined
+  let conflicted = false
   let revision = 0
   let feedbackText = ''
   let feedbackKind: 'success' | 'error' | undefined
@@ -452,17 +463,25 @@ export function installApnsAdminControl(options: ApnsAdminControlOptions): {
     }
   }
 
-  const hydrateMetadata = (next: ApnsAdminStatus): void => {
+  const hydrateMetadata = (next: VersionedApnsAdminStatus): void => {
     teamIdInput.value = next.configured ? (next.teamId ?? '') : ''
     keyIdInput.value = next.configured ? (next.keyId ?? '') : ''
     bundleIdInput.value = next.configured ? (next.bundleId ?? '') : ''
     environmentSelect.value = next.configured ? (next.environment ?? 'auto') : 'auto'
+    draftEditRevision = next.editRevision
+  }
+
+  const showConflict = (): void => {
+    conflicted = true
+    feedbackText = t('apnsErrorConfigConflict')
+    feedbackKind = 'error'
+    feedbackSource = 'save'
   }
 
   const render = (): void => {
     if (!live()) return
     const busy = reading || busyAction !== undefined
-    const canEdit = loaded && !busy
+    const canEdit = loaded && !busy && !conflicted
     const configured = status?.configured === true
     const hasSavedKey = status?.hasPrivateKey === true
 
@@ -502,9 +521,10 @@ export function installApnsAdminControl(options: ApnsAdminControlOptions): {
     deleteButton.disabled = !canEdit || !configured
     deleteButton.textContent = busyAction === 'delete' ? t('apnsDeleting') : t('apnsDelete')
 
-    const showRefresh = (!loaded && !reading) || feedbackSource === 'load'
+    const showRefresh = conflicted || (!loaded && !reading) || feedbackSource === 'load'
     refreshButton.hidden = !showRefresh
     refreshButton.disabled = busy
+    refreshButton.textContent = t(conflicted ? 'apnsReload' : 'apnsRefresh')
 
     feedback.hidden = feedbackText === ''
     feedback.textContent = feedbackText
@@ -529,7 +549,7 @@ export function installApnsAdminControl(options: ApnsAdminControlOptions): {
   environmentSelect.addEventListener('change', () => { markDirty(environmentSelect) })
   p8Input.addEventListener('input', () => { markDirty(p8Input) })
 
-  const refresh = async (): Promise<void> => {
+  const refresh = async (reloadDraft = false): Promise<void> => {
     if (!live()) return
     if (reading || busyAction !== undefined) {
       refreshPending = true
@@ -548,7 +568,18 @@ export function installApnsAdminControl(options: ApnsAdminControlOptions): {
       status = parsed
       loaded = true
       hadLoaded = true
+      if (reloadDraft) {
+        dirty = false
+        conflicted = false
+        clearSecret()
+        clearInvalidMarkers()
+      }
       if (!dirty) hydrateMetadata(parsed)
+      // A status refresh can report newer state, but only an explicit reload replaces a stale draft.
+      if (conflicted || (dirty && draftEditRevision !== parsed.editRevision)) {
+        showConflict()
+        return
+      }
       const corroboratedWriteSuccess = keepSuccessOnImmediateRead
         && feedbackKind === 'success'
         && (feedbackSource === 'save' || feedbackSource === 'delete')
@@ -582,7 +613,7 @@ export function installApnsAdminControl(options: ApnsAdminControlOptions): {
   }
 
   const save = async (): Promise<void> => {
-    if (!live() || !loaded || reading || busyAction !== undefined) return
+    if (!live() || !loaded || reading || busyAction !== undefined || conflicted || draftEditRevision === undefined) return
     clearInvalidMarkers()
 
     const teamId = teamIdInput.value.trim()
@@ -618,9 +649,10 @@ export function installApnsAdminControl(options: ApnsAdminControlOptions): {
       return
     }
 
-    const payload: ApnsAdminUpdate = p8PrivateKey === ''
-      ? { teamId, keyId, bundleId, environment }
-      : { teamId, keyId, bundleId, environment, p8PrivateKey }
+    const payload: ApnsAdminEditUpdate = {
+      teamId, keyId, bundleId, environment, editRevision: draftEditRevision,
+      ...(p8PrivateKey === '' ? {} : { p8PrivateKey }),
+    }
 
     busyAction = 'save'
     feedbackText = ''
@@ -652,6 +684,11 @@ export function installApnsAdminControl(options: ApnsAdminControlOptions): {
     } catch (error) {
       if (live() && current === revision) {
         const safe = toSafeApnsError(error)
+        if (safe.code === 'apns_config_conflict') {
+          dirty = true
+          showConflict()
+          return
+        }
         if (safe.code === 'apns_private_key_invalid' || safe.code === 'apns_private_key_required') {
           p8Input.setAttribute('aria-invalid', 'true')
         }
@@ -678,7 +715,7 @@ export function installApnsAdminControl(options: ApnsAdminControlOptions): {
   }
 
   const remove = async (): Promise<void> => {
-    if (!live() || !loaded || reading || busyAction !== undefined || status?.configured !== true) return
+    if (!live() || !loaded || reading || busyAction !== undefined || conflicted || status?.configured !== true) return
     clearInvalidMarkers()
     busyAction = 'delete'
     feedbackText = ''
@@ -728,12 +765,12 @@ export function installApnsAdminControl(options: ApnsAdminControlOptions): {
   saveButton.addEventListener('click', () => { void save() })
   deleteButton.addEventListener('click', () => { void remove() })
   refreshButton.addEventListener('click', () => {
-    if (!live()) return
+    if (!live() || reading || busyAction !== undefined) return
     feedbackText = ''
     feedbackKind = undefined
     feedbackSource = undefined
     keepSuccessOnImmediateRead = false
-    void refresh()
+    void refresh(conflicted)
   })
 
   const onAbort = (): void => {

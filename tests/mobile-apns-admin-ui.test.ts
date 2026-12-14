@@ -8,7 +8,7 @@ import {
   WEB_ADMIN_HEADER,
   WEB_ADMIN_MARKER,
 } from '../src/local-admin-host.js'
-import type { ApnsAdminStatus } from '../src/mobile-push/apns-contracts.js'
+import type { ApnsAdminEditStatus as ApnsAdminStatus } from '../src/mobile-push/apns-contracts.js'
 import {
   APNS_ADMIN_MESSAGE_KEYS,
   APNS_ADMIN_PATH,
@@ -24,6 +24,8 @@ const TEST_P8 = String(
   generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey.export({ type: 'pkcs8', format: 'pem' }),
 )
 
+const FIXTURE_REVISION = '1483c811-50b1-4bb3-9bf0-b5ae3a600937'
+
 const CONFIGURED_STATUS: ApnsAdminStatus = {
   configured: true,
   teamId: 'TEAM000001',
@@ -31,11 +33,13 @@ const CONFIGURED_STATUS: ApnsAdminStatus = {
   bundleId: 'io.example.dshmobile',
   environment: 'auto',
   hasPrivateKey: true,
+  editRevision: FIXTURE_REVISION,
 }
 
 const UNCONFIGURED_STATUS: ApnsAdminStatus = {
   configured: false,
   hasPrivateKey: false,
+  editRevision: FIXTURE_REVISION,
 }
 
 function deferred<T>() {
@@ -368,7 +372,8 @@ describe('APNs admin eligibility and host gating', () => {
       calls.push({ path, init })
       if (path === APNS_ADMIN_PATH) {
         const method = (init?.method ?? 'GET').toUpperCase()
-        return Response.json(method === 'POST' ? CONFIGURED_STATUS : UNCONFIGURED_STATUS)
+        const status = method === 'POST' ? CONFIGURED_STATUS : UNCONFIGURED_STATUS
+        return Response.json({ ...status, editRevision: '1483c811-50b1-4bb3-9bf0-b5ae3a600937' })
       }
       return Response.json({})
     })
@@ -394,6 +399,7 @@ describe('APNs admin eligibility and host gating', () => {
       [APNS_ADMIN_PATH, 'POST'],
       [APNS_ADMIN_PATH, 'DELETE'],
     ])
+    expect(JSON.parse(String(apnsCalls[1]?.init?.body))).toMatchObject({ editRevision: '1483c811-50b1-4bb3-9bf0-b5ae3a600937' })
     for (const mutating of apnsCalls.slice(1)) {
       const headers = new Headers(mutating.init?.headers)
       expect(headers.get(DESKTOP_ADMIN_HEADER)).toBe(DESKTOP_ADMIN_MARKER)
@@ -428,6 +434,141 @@ describe('APNs admin eligibility and host gating', () => {
 })
 
 describe('APNs admin form secret handling, updates, delete, and redirects', () => {
+  it.each(['GET', 'POST', 'DELETE'] as const)('fails closed on an APNs %s success response without an edit revision', async verb => {
+    const { doc, openPanel } = mountClientSurface('http://127.0.0.1:3080/', (async (input, init) => {
+      if (input !== APNS_ADMIN_PATH) return Response.json({})
+      const method = init?.method ?? 'GET'
+      const status = method === 'DELETE' ? UNCONFIGURED_STATUS : CONFIGURED_STATUS
+      const { editRevision: _editRevision, ...unversioned } = status
+      return Response.json(method === verb ? unversioned : status)
+    }) as typeof fetch)
+    openPanel()
+    const section = doc.querySelector('.dsh-mobile-control__apns')!
+    const save = section.querySelector('[data-apns-action="save"]')!
+    const remove = section.querySelector('[data-apns-action="delete"]')!
+    const feedback = section.querySelector('.dsh-mobile-control__apns-feedback')!
+    const reload = section.querySelector('[data-apns-action="refresh"]')!
+    await vi.waitFor(() => expect(section.getAttribute('aria-busy')).toBe('false'))
+    if (verb !== 'GET') {
+      const action = verb === 'POST' ? save : remove
+      expect(action.disabled).toBe(false)
+      action.click()
+      await vi.waitFor(() => expect(section.getAttribute('aria-busy')).toBe('false'))
+    }
+    expect(save.disabled).toBe(true)
+    expect(remove.disabled).toBe(true)
+    expect(reload.hidden).toBe(false)
+    const copy = MOBILE_CONTROL_MESSAGES.en
+    expect(feedback.textContent).toBe(verb === 'GET' ? copy.apnsLoadFailed : verb === 'POST' ? copy.apnsSaveFailed : copy.apnsDeleteFailed)
+  })
+
+  it.each(['dirty refresh', 'intervening save'] as const)('blocks a stale APNs draft after %s until explicit reload', async scenario => {
+    const initialRevision = '1483c811-50b1-4bb3-9bf0-b5ae3a600937'
+    const nextRevision = '2fb228c5-17bb-4916-9e15-4343f3b58085'
+    let serverState = { ...CONFIGURED_STATUS, editRevision: initialRevision }
+    let readError = false
+    const open = () => {
+      const doc = new FakeDocument()
+      const posts: Record<string, unknown>[] = []
+      const control = installApnsAdminControl({
+        document: doc as unknown as Document,
+        signal: new AbortController().signal,
+        location: { protocol: 'http:', hostname: '127.0.0.1' },
+        translate: translator('en'),
+        request: createApnsAdminRequest({
+          location: { protocol: 'http:', hostname: '127.0.0.1' },
+          requestJson: async (_path, init) => {
+            if (init?.method === 'GET') {
+              if (readError) throw new Error('apns_admin_unavailable')
+              return { ...serverState }
+            }
+            const { editRevision, teamId, bundleId, environment } = JSON.parse(String(init?.body))
+            // Legacy calls are intentionally allowed. The panel must send the revision when known.
+            posts.push({ editRevision, teamId, bundleId, environment })
+            if (editRevision !== undefined && editRevision !== serverState.editRevision) {
+              throw new Error('apns_config_conflict')
+            }
+            serverState = { ...serverState, teamId, bundleId, environment, editRevision: nextRevision }
+            return { ...serverState }
+          },
+        }),
+      })
+      cleanup.push(control.dispose)
+      const section = control.section as unknown as FakeElement
+      return {
+        refresh: control.refresh,
+        posts,
+        team: section.querySelector('[data-apns-field="teamId"]')!,
+        topic: section.querySelector('[data-apns-field="bundleId"]')!,
+        environment: section.querySelector('[data-apns-field="environment"]')!,
+        privateKey: section.querySelector('[data-apns-field="p8PrivateKey"]')!,
+        save: section.querySelector('[data-apns-action="save"]')!,
+        reload: section.querySelector('[data-apns-action="refresh"]')!,
+        feedback: section.querySelector('.dsh-mobile-control__apns-feedback')!,
+      }
+    }
+    const a = open()
+    const b = open()
+    await Promise.all([a.refresh(), b.refresh()])
+    a.environment.value = 'production'
+    a.environment.dispatchEvent(new Event('change'))
+    b.team.value = 'TEAM000002'
+    b.team.dispatchEvent(new Event('input'))
+    b.topic.value = 'io.example.changed'
+    b.topic.dispatchEvent(new Event('input'))
+    b.save.click()
+    await vi.waitFor(() => expect(b.feedback.textContent).toBe(MOBILE_CONTROL_MESSAGES.en.apnsSaved))
+    if (scenario === 'dirty refresh') await a.refresh()
+
+    a.save.click()
+    await vi.waitFor(() => expect(a.feedback.hidden).toBe(false))
+    // On the unfixed path A posts the old metadata and B's values disappear.
+    expect(serverState).toMatchObject({ teamId: 'TEAM000002', bundleId: 'io.example.changed', environment: 'auto' })
+    expect(a.posts).toEqual(scenario === 'dirty refresh' ? [] : [{
+      editRevision: initialRevision,
+      teamId: CONFIGURED_STATUS.teamId,
+      bundleId: CONFIGURED_STATUS.bundleId,
+      environment: 'production',
+    }])
+    const refusedPosts = a.posts.length
+    expect(a.feedback.textContent).toBe(MOBILE_CONTROL_MESSAGES.en.apnsErrorConfigConflict)
+    expect(a.save.disabled).toBe(true)
+    expect(a.reload.hidden).toBe(false)
+    expect(a.reload.textContent).toBe(MOBILE_CONTROL_MESSAGES.en.apnsReload)
+
+    // Even successive passive GETs cannot silently rebase or replace the old form.
+    a.privateKey.value = TEST_P8
+    a.privateKey.dispatchEvent(new Event('input'))
+    await a.refresh()
+    a.save.dispatchEvent(new Event('click'))
+    expect(a.posts).toHaveLength(refusedPosts)
+    expect(a.team.value).toBe(CONFIGURED_STATUS.teamId)
+    expect(a.environment.value).toBe('production')
+    expect(a.privateKey.value === TEST_P8).toBe(true)
+
+    // A failed explicit reload cannot discard the draft or clear the conflict.
+    readError = true
+    a.reload.click()
+    await vi.waitFor(() => expect(a.feedback.textContent).toBe(MOBILE_CONTROL_MESSAGES.en.apnsErrorUnavailable))
+    expect(a.save.disabled).toBe(true)
+    expect(a.privateKey.value === TEST_P8).toBe(true)
+
+    readError = false
+    a.reload.click()
+    await vi.waitFor(() => expect(a.save.disabled).toBe(false))
+    expect(a.posts).toHaveLength(refusedPosts)
+    expect(a.team.value).toBe('TEAM000002')
+    expect(a.topic.value).toBe('io.example.changed')
+    expect(a.environment.value).toBe('auto')
+    expect(a.privateKey.value).toBe('')
+    a.environment.value = 'production'
+    a.environment.dispatchEvent(new Event('change'))
+    a.save.click()
+    await vi.waitFor(() => expect(a.feedback.textContent).toBe(MOBILE_CONTROL_MESSAGES.en.apnsSaved))
+    expect(a.posts.at(-1)).toMatchObject({ editRevision: nextRevision, teamId: 'TEAM000002', bundleId: 'io.example.changed' })
+    expect(serverState.environment).toBe('production')
+  })
+
   it('form_never_hydrates_or_keeps_a_saved_key: GET uses metadata only, blank key omitted on update, cleared on save/unmount, DELETE clears metadata', async () => {
     const doc = new FakeDocument()
     const controller = new AbortController()
@@ -448,6 +589,7 @@ describe('APNs admin form secret handling, updates, delete, and redirects', () =
           bundleId: String(parsedBody?.bundleId),
           environment: parsedBody?.environment as 'auto' | 'sandbox' | 'production',
           hasPrivateKey: true,
+          editRevision: FIXTURE_REVISION,
         }
         return { ...serverState }
       }
@@ -495,6 +637,7 @@ describe('APNs admin form secret handling, updates, delete, and redirects', () =
       keyId: 'KEY0000001',
       bundleId: 'io.example.dshmobile',
       environment: 'sandbox',
+      editRevision: FIXTURE_REVISION,
     })
     expect(Object.prototype.hasOwnProperty.call(updateBody, 'p8PrivateKey')).toBe(false)
     expect(privateKey.value).toBe('')
@@ -674,10 +817,12 @@ describe('APNs admin form secret handling, updates, delete, and redirects', () =
       null,
       [],
       {},
-      { configured: false, hasPrivateKey: true },
-      { configured: true, hasPrivateKey: false, teamId: 'TEAM000001', keyId: 'KEY0000001', bundleId: 'io.example.app', environment: 'auto' },
+      { ...UNCONFIGURED_STATUS, hasPrivateKey: true },
+      { ...CONFIGURED_STATUS, hasPrivateKey: false },
       { ...CONFIGURED_STATUS, p8PrivateKey: TEST_P8 },
       { ...CONFIGURED_STATUS, privateKey: 'secret' },
+      { ...CONFIGURED_STATUS, editRevision: 'not-a-revision' },
+      { ...UNCONFIGURED_STATUS, editRevision: null },
       { ...CONFIGURED_STATUS, teamId: 'short' },
       { ...CONFIGURED_STATUS, keyId: 'short' },
       { ...CONFIGURED_STATUS, bundleId: 'bad id' },
@@ -710,6 +855,7 @@ describe('APNs admin form secret handling, updates, delete, and redirects', () =
     // Every allowlisted error code maps to safe localized text across all 8 locales.
     const allowlistedCodes = [
       ['apns_config_invalid', 'apnsErrorConfigInvalid'],
+      ['apns_config_conflict', 'apnsErrorConfigConflict'],
       ['apns_private_key_required', 'apnsErrorPrivateKeyRequired'],
       ['apns_private_key_invalid', 'apnsErrorPrivateKeyInvalid'],
       ['apns_admin_unavailable', 'apnsErrorUnavailable'],

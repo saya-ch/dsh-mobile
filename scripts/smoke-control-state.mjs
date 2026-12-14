@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { generateKeyPairSync } from 'node:crypto'
+import { generateKeyPairSync, randomUUID } from 'node:crypto'
 import { mkdir, readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { resolve } from 'node:path'
@@ -75,7 +75,7 @@ async function withControl(browser, name, options, run) {
     holdCloudflared: false, holdProvider: false,
     lanRunning: options.lanRunning !== false, lanOrigin: 'https://192.168.50.20:3443', lanInterface: 'fixture0',
     holdRebind: false, rebindError: undefined, lanRecoveryRequired: false,
-    apns: options.apns ? { ...options.apns } : { configured: false, hasPrivateKey: false },
+    apns: { ...(options.apns ?? { configured: false, hasPrivateKey: false }), editRevision: randomUUID() },
     holdApnsGet: options.holdApnsGet === true,
     holdApnsPost: options.holdApnsPost === true,
     holdApnsDelete: options.holdApnsDelete === true,
@@ -157,13 +157,14 @@ async function withControl(browser, name, options, run) {
           json(response, state.apnsPostError.status ?? 400, { error: state.apnsPostError.code ?? state.apnsPostError })
           return
         }
+        assert.equal(body.editRevision, state.apns.editRevision, 'APNs Save did not send the revision of its base')
         if (state.apnsPostResponseOverride !== undefined) {
           json(response, 200, state.apnsPostResponseOverride)
           return
         }
         state.apns = {
           configured: true, teamId: body.teamId, keyId: body.keyId,
-          bundleId: body.bundleId, environment: body.environment, hasPrivateKey: true,
+          bundleId: body.bundleId, environment: body.environment, hasPrivateKey: true, editRevision: randomUUID(),
         }
         json(response, 200, state.apns)
         return
@@ -178,7 +179,7 @@ async function withControl(browser, name, options, run) {
           json(response, 200, state.apnsDeleteResponseOverride)
           return
         }
-        state.apns = { configured: false, hasPrivateKey: false }
+        state.apns = { configured: false, hasPrivateKey: false, editRevision: randomUUID() }
         json(response, 200, state.apns)
         return
       }
@@ -1925,7 +1926,9 @@ try {
     assert.equal(await save.isDisabled(), true)
     await save.evaluate(node => node.click())
     assert.equal(count('POST', apnsPath), postsBeforeHold + 1, 'Double click sent a second POST')
-    heldPost.release(200, { configured: true, teamId: 'TEAM000001', keyId: 'KEY0000001', bundleId: 'io.example.dshmobile', environment: 'auto', hasPrivateKey: true })
+    assert.equal(heldPost.body.editRevision, state.apns.editRevision)
+    state.apns = { configured: true, teamId: 'TEAM000001', keyId: 'KEY0000001', bundleId: 'io.example.dshmobile', environment: 'auto', hasPrivateKey: true, editRevision: randomUUID() }
+    heldPost.release(200, state.apns)
     await settle(apnsPath, before)
     await waitUntil(() => save.isEnabled(), Boolean, 'held POST completed')
     assert.equal(await privateKey.inputValue(), '')
@@ -2008,22 +2011,35 @@ try {
     assert.equal(await teamId.isDisabled(), false, 'Failed read locked editable draft')
     assert.equal(await teamId.inputValue(), 'TEAM999999')
 
-    // Explicit Refresh reconciles externally changed server state, clears stale banner, and retains dirty draft.
+    // Refresh can discover an external change but cannot silently rebase the dirty draft.
+    await privateKey.fill(fixtureApnsP8)
     state.apnsGetError = undefined
-    state.apns = { configured: true, teamId: 'TEAM000001', keyId: 'KEY0000001', bundleId: 'io.example.dshmobile', environment: 'sandbox', hasPrivateKey: true }
+    state.apns = { ...state.apns, environment: 'sandbox', editRevision: randomUUID() }
     const postsBeforeRefresh = count('POST', apnsPath)
     before = await consumed(apnsPath)
     await refreshBtn.click()
     await settle(apnsPath, before)
-    await waitUntil(() => save.isEnabled(), Boolean, 'Refresh reconciled status')
     assert.equal(count('POST', apnsPath), postsBeforeRefresh, 'Refresh replayed POST')
     assert.equal(await badge.textContent(), copy.apnsBadgeConfigured)
+    assert.equal(await feedback.textContent(), copy.apnsErrorConfigConflict)
+    assert.equal(await save.isDisabled(), true)
+    assert.equal(await remove.isDisabled(), true)
+    assert.equal(await teamId.inputValue(), 'TEAM999999', 'Refresh wiped dirty draft')
+    assert.equal(await privateKey.inputValue(), fixtureApnsP8, 'Refresh wiped typed key')
+    const discard = section.getByRole('button', { name: copy.apnsReload, exact: true })
+    before = await consumed(apnsPath)
+    await discard.click()
+    await settle(apnsPath, before)
+    await waitUntil(() => save.isEnabled(), Boolean, 'Discard/reload established a new draft base')
+    assert.equal(count('POST', apnsPath), postsBeforeRefresh, 'Discard/reload replayed POST')
     assert.equal(await feedback.isVisible(), false)
-    assert.equal(await teamId.inputValue(), 'TEAM999999', 'Reconciliation wiped dirty draft')
+    assert.equal(await teamId.inputValue(), 'TEAM000001', 'Reload did not hydrate latest saved settings')
+    assert.equal(await privateKey.inputValue(), '', 'Explicit discard retained typed key')
 
-    // F2: Out-of-band removal causing apns_private_key_required on blank-key POST invalidates stale Configured state and reveals Refresh.
+    // F2: Retype the edit, then inject a key-required response on a blank-key POST to check safe error handling.
+    await teamId.fill('TEAM999999')
     state.apnsPostError = { status: 400, code: 'apns_private_key_required' }
-    state.apns = { configured: false, hasPrivateKey: false }
+    state.apns = { configured: false, hasPrivateKey: false, editRevision: randomUUID() }
     before = await consumed(apnsPath)
     await save.click()
     await settle(apnsPath, before)
@@ -2037,14 +2053,23 @@ try {
     before = await consumed(apnsPath)
     await refreshBtn.click()
     await settle(apnsPath, before)
-    await waitUntil(() => save.isEnabled(), Boolean, 'Reconciled unconfigured after key-required')
     assert.equal(await badge.textContent(), copy.apnsBadgeNotConfigured)
+    assert.equal(await feedback.textContent(), copy.apnsErrorConfigConflict)
+    assert.equal(await save.isDisabled(), true)
     assert.equal(await remove.isDisabled(), true)
     assert.equal(await teamId.inputValue(), 'TEAM999999')
+    before = await consumed(apnsPath)
+    await discard.click()
+    await settle(apnsPath, before)
+    await waitUntil(() => save.isEnabled(), Boolean, 'Explicit reload after external removal')
+    assert.equal(await teamId.inputValue(), '')
 
     // F2: Contradictory POST response ({ configured: false }) fails safely without claiming saved.
+    await teamId.fill('TEAM999999')
+    await keyId.fill('KEY0000001')
+    await bundleId.fill('io.example.dshmobile')
     await privateKey.fill(fixtureApnsP8)
-    state.apnsPostResponseOverride = { configured: false, hasPrivateKey: false }
+    state.apnsPostResponseOverride = { configured: false, hasPrivateKey: false, editRevision: randomUUID() }
     before = await consumed(apnsPath)
     await save.click()
     await settle(apnsPath, before)
@@ -2064,7 +2089,7 @@ try {
     await save.click()
     await settle(apnsPath, before)
     await waitUntil(() => remove.isEnabled(), Boolean, 'Configured before contradictory DELETE')
-    state.apnsDeleteResponseOverride = { configured: true, teamId: 'TEAM999999', keyId: 'KEY0000001', bundleId: 'io.example.dshmobile', environment: 'auto', hasPrivateKey: true }
+    state.apnsDeleteResponseOverride = { ...state.apns, editRevision: randomUUID() }
     before = await consumed(apnsPath)
     await remove.click()
     await settle(apnsPath, before)

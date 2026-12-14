@@ -84,6 +84,7 @@ export interface PushGatewayService {
 interface BoundOrigin {
   readonly binding: PushGatewayOriginBinding
   readonly dispose: () => void
+  detachApns: (() => void) | undefined
 }
 
 /** One service shared by every Gateway while each Gateway owns a separate auth/origin attachment. */
@@ -95,11 +96,30 @@ export class PushGatewayCoordinator implements PushGatewayService {
     private readonly host: PushHost,
     private readonly registry: PushRegistry,
     private readonly delivery: PushDelivery,
-    private readonly apns?: PushGatewayApnsCoordinator,
+    private apns?: PushGatewayApnsCoordinator,
   ) {}
 
   get hasApns(): boolean {
     return this.apns !== undefined
+  }
+
+  /** Install an initialized APNs lane without replacing any live Web Push origin. */
+  attachApns(apns: PushGatewayApnsCoordinator): void {
+    if (this.closed || this.apns !== undefined) throw new Error('push_unavailable')
+    const attached: BoundOrigin[] = []
+    try {
+      for (const row of this.origins.values()) {
+        row.detachApns = apns.delivery.attachOrigin(row.binding)
+        attached.push(row)
+      }
+      this.apns = apns
+    } catch (error) {
+      for (const row of attached) {
+        try { row.detachApns?.() } catch { /* Continue unwinding the APNs lane only. */ }
+        row.detachApns = undefined
+      }
+      throw error
+    }
   }
 
   attachOrigin(binding: PushGatewayOriginBinding): () => void {
@@ -130,10 +150,10 @@ export class PushGatewayCoordinator implements PushGatewayService {
       if (this.origins.get(id) === row) this.origins.delete(id)
       let firstError: unknown
       try { detachDelivery() } catch (error) { firstError = error }
-      try { detachApns?.() } catch (error) { firstError ??= error }
+      try { row.detachApns?.() } catch (error) { firstError ??= error }
       if (firstError !== undefined) throw firstError
     }
-    const row: BoundOrigin = { binding, dispose }
+    const row: BoundOrigin = { binding, dispose, detachApns }
     this.origins.set(id, row)
     return dispose
   }
@@ -187,10 +207,11 @@ export class PushGatewayCoordinator implements PushGatewayService {
   }
 
   async logout(owner: PushOwner): Promise<void> {
+    // The facade owns APNs withdrawal when this invocation starts Web-only.
+    const apns = this.apns
     await this.authorize(owner)
     const tasks: Promise<void>[] = [Promise.resolve().then(() => this.registry.disableOwner(owner))]
-    if (this.apns) {
-      const apns = this.apns
+    if (apns) {
       tasks.push(Promise.resolve().then(() => apns.runWithConfiguration(() => apns.registry.logout(owner))))
     }
     const results = await Promise.allSettled(tasks)
@@ -221,12 +242,15 @@ export class PushGatewayCoordinator implements PushGatewayService {
     throw web.reason
   }
 
-  async resolve(owner: PushOwner, reference: string): Promise<PushTarget | undefined> {
+  async resolve(owner: PushOwner, reference: string, waitForApns?: () => Promise<boolean>): Promise<PushTarget | undefined> {
     if (!this.host.available || !await this.authorize(owner, true)) return undefined
     let webTarget: PushTarget | undefined
     try { webTarget = await this.delivery.resolve(owner, reference) } catch { webTarget = undefined }
     if (webTarget !== undefined) return webTarget
-    if (!this.apns) return undefined
+    if (!this.apns && waitForApns !== undefined) {
+      if (!await waitForApns() || this.closed || !this.host.available || !await this.authorize(owner, true)) return undefined
+    }
+    if (this.closed || !this.apns) return undefined
     try { return await this.apns.delivery.resolve(owner, reference) } catch { return undefined }
   }
 

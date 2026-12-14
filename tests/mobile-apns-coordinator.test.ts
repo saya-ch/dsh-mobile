@@ -87,6 +87,7 @@ afterEach(async () => {
 async function makeTwoChannelFixture(options: {
   readonly host?: PushHost
   readonly initialApnsConfig?: ApnsConfig | undefined
+  readonly deferApns?: boolean
 } = {}) {
   const root = await mkdtemp(join(await realpath(tmpdir()), 'dsh-apns-coord-'))
   const configFile = join(root, 'apns-config.json')
@@ -154,13 +155,14 @@ async function makeTwoChannelFixture(options: {
     return next
   }
 
-  const coordinator = new PushGatewayCoordinator(host, webRegistry, webDelivery, {
+  const apnsCoordinator = {
     configStore,
     registry: apnsRegistry,
     delivery: apnsDelivery,
     sender: apnsSender,
     runWithConfiguration,
-  })
+  }
+  const coordinator = new PushGatewayCoordinator(host, webRegistry, webDelivery, options.deferApns ? undefined : apnsCoordinator)
 
   cleanups.push(async () => {
     coordinator.close()
@@ -192,6 +194,7 @@ async function makeTwoChannelFixture(options: {
     apnsSender,
     apnsRequests,
     coordinator,
+    apnsCoordinator,
     runWithConfiguration,
     setApnsConfig: (next: ApnsConfig | undefined) => { currentConfig = next; epoch += 1 },
     getApnsConfig: () => currentConfig,
@@ -199,6 +202,69 @@ async function makeTwoChannelFixture(options: {
 }
 
 describe('PushGatewayCoordinator two-channel coordination', () => {
+  it('unwinds only APNs origin bindings on a partial late attachment failure', async () => {
+    const fx = await makeTwoChannelFixture({ deferApns: true })
+    const owner = { scopeId: 'first', origin: 'https://first.example.test', deviceId: 'owned' }
+    const authorizedDevices = async () => [{ id: owner.deviceId, expiresAt: Date.now() + 60_000 }]
+    const first = fx.coordinator.attachOrigin({ ...owner, authorizedDevices })
+    fx.coordinator.attachOrigin({ scopeId: 'second', origin: 'https://second.example.test', authorizedDevices })
+    const attach = fx.apnsDelivery.attachOrigin.bind(fx.apnsDelivery)
+    const releases: Array<ReturnType<typeof vi.fn>> = []
+    let failSecond = true
+    const spy = vi.spyOn(fx.apnsDelivery, 'attachOrigin').mockImplementation(binding => {
+      if (binding.scopeId === 'second' && failSecond) throw new Error('owned APNs attach failure')
+      const release = vi.fn(attach(binding))
+      releases.push(release)
+      return release
+    })
+    try {
+      expect(() => fx.coordinator.attachApns(fx.apnsCoordinator)).toThrow('owned APNs attach failure')
+      expect(fx.coordinator.hasApns).toBe(false)
+      expect(releases[0]).toHaveBeenCalledTimes(1)
+      expect(await fx.coordinator.config(owner, 'web-install')).toMatchObject({ available: true })
+      expect(await fx.coordinator.apnsConfig(owner, 'apns-install')).toMatchObject({ available: false })
+
+      failSecond = false
+      fx.coordinator.attachApns(fx.apnsCoordinator)
+      expect(await fx.coordinator.apnsConfig(owner, 'apns-install')).toMatchObject({ available: true })
+      expect(() => fx.coordinator.attachApns(fx.apnsCoordinator)).toThrow()
+      expect(releases).toHaveLength(3)
+      first()
+      expect(releases[1]).toHaveBeenCalledTimes(1)
+      expect(releases[2]).not.toHaveBeenCalled()
+      fx.coordinator.close()
+      expect(releases[2]).toHaveBeenCalledTimes(1)
+    } finally { spy.mockRestore() }
+  }, WIN_TEST_TIMEOUT_MS)
+
+  it('snapshots APNs capability for logout before its authorization read', async () => {
+    const fx = await makeTwoChannelFixture({ deferApns: true })
+    const owner = { scopeId: 'scope-late-apns', origin: 'https://late.example.test', deviceId: 'owned' }
+    const reading = deferred()
+    const release = deferred()
+    fx.coordinator.attachOrigin({ ...owner, authorizedDevices: async () => {
+      reading.resolve()
+      await release.promise
+      return [{ id: owner.deviceId, expiresAt: Date.now() + 60_000 }]
+    } })
+    await fx.apnsRegistry.upsert(owner, {
+      installationId: 'apns-install', deviceToken: tokenHex('late-apns'), bundleId: 'io.example.dshmobile',
+      environment: 'sandbox', locale: 'en', preferences: ALL_PREFERENCES,
+    }, fx.getApnsConfig()!)
+    const logout = fx.coordinator.logout(owner)
+    try {
+      await reading.promise
+      fx.coordinator.attachApns(fx.apnsCoordinator)
+    } finally {
+      release.resolve()
+      await logout
+    }
+    // In production the facade already owns APNs withdrawal for this Web-only invocation.
+    expect(fx.apnsRegistry.snapshot().registrations[0]?.enabled).toBe(true)
+    await fx.coordinator.logout(owner)
+    expect(fx.apnsRegistry.snapshot().registrations[0]?.enabled).toBe(false)
+  }, WIN_TEST_TIMEOUT_MS)
+
   it('coordinator_fans_out_without_web_reset_touching_apns', async () => {
     const fx = await makeTwoChannelFixture()
     expect(fx.coordinator.hasApns).toBe(true)
