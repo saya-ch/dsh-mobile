@@ -160,9 +160,12 @@ describe.skipIf(process.platform === 'win32')('iOS preview workflow step behavio
     esac`)
 
     await stub('xcodebuild', `if [ "$1" = build-for-testing ]; then
+      [ -z "\${TEST_RUNNER_DSH_PREVIEW_HOSTED_CI:-}" ] || exit 97
       mkdir -p "$RUNNER_TEMP/preview-derived/Build/Products"
       printf '%s\\n' '${XCTESTRUN_BODY.trimEnd()}' > "$RUNNER_TEMP/preview-derived/Build/Products/${XCTESTRUN}"
     elif [ "$1" = test-without-building ]; then
+      [ "\${TEST_RUNNER_DSH_PREVIEW_HOSTED_CI:-}" = 1 ] || exit 96
+      [ -z "\${TEST_RUNNER_DSH_PREVIEW_TRUST_REQUIRED:-}\${TEST_RUNNER_DSH_PREVIEW_FIXTURE_MAP:-}" ] || exit 95
       mkdir -p "$RUNNER_TEMP/pure-lane.xcresult"
     else
       exit 98
@@ -321,15 +324,19 @@ describe.skipIf(process.platform === 'win32')('iOS preview workflow step behavio
     }
 
     const hCheck = await makeEnv(workflow.env)
-    const badSummaries = [
-      { totalTestCount: expected + 1, skippedTests: 1 },
-      { totalTestCount: expected - 1, passedTests: expected - 1 },
-      { result: 'Failed', passedTests: expected - 1, failedTests: 1 },
-      { devicesAndConfigurations: [{ device: { platform: 'iOS Simulator', osVersion: '26.5' } }] },
+    const badSummaries: [Record<string, unknown>, string][] = [
+      [{ skippedTests: 1 }, '1 skipped'],
+      [{ failedTests: 1 }, '1 failed'],
+      [{ expectedFailures: 1 }, '1 expected failures'],
+      [{ result: 'Failed' }, 'result is Failed'],
+      [{ totalTestCount: expected + 1 }, `expected ${expected} passed tests, got ${expected} of ${expected + 1} executed`],
+      [{ passedTests: expected - 1 }, `expected ${expected} passed tests, got ${expected - 1} of ${expected} executed`],
+      [{ devicesAndConfigurations: [{ device: { platform: 'iOS Simulator', osVersion: '26.5' } }] }, 'expected iOS 27.2 simulator'],
     ]
-    for (const overrides of badSummaries) {
+    for (const [overrides, reason] of badSummaries) {
       const res = hCheck.run(step('verify-pure-lane').run!, { SUMMARY_JSON: summaryJson(expected, overrides) })
-      expect(res.status).not.toBe(0)
+      expect(res.status).toBe(1)
+      expect(res.stdout).toContain(`::error::${reason}`)
     }
 
     const trustFail = hCheck.run(step('trust-lane').run!, { CI: 'true', SIM_UDID: TRUST_UDID, FAIL_NODE: '1' })
