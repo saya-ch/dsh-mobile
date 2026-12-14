@@ -1329,6 +1329,116 @@ final class GatewayFilePanelTests: XCTestCase {
         let log5 = events.withLock { $0 }
         XCTAssertEqual(log5.filter { $0.hasPrefix("start:") }.count, 2)
         XCTAssertEqual(log5.filter { $0.hasPrefix("stop:") }.count, 2, "Cancellation must release every acquired scope")
+
+        try await checkCoordinatedStaging(in: workspace, firstSource: fileA, access: access, events: events)
+    }
+
+    private func checkCoordinatedStaging(
+        in workspace: URL, firstSource: URL, access: SecurityScopeAccess, events: OSAllocatedUnfairLock<[String]>
+    ) async throws {
+        let limits = FilePanelStorage.Limits(
+            maxFileBytes: 128, maxBatchFiles: 2, maxBatchBytes: 128,
+            maxTotalFiles: 2, maxTotalBytes: 128,
+            maxPhotoDimension: 64, maxPhotoPixels: 4_096, maxPhotoBytes: 4_096
+        )
+        let deniedSource = workspace.appending(path: "coordination-denied.bin").resolvingSymlinksInPath()
+        try Data(repeating: 0x31, count: 64).write(to: deniedSource)
+        let deniedRoot = workspace.appending(path: "coordination-denied-copies")
+        let denyingPresenter = StagingFilePresenter(deniedSource, action: .refuseSave)
+        NSFileCoordinator.addFilePresenter(denyingPresenter)
+        defer { NSFileCoordinator.removeFilePresenter(denyingPresenter) }
+        let deniedStorage = FilePanelStorage(root: deniedRoot, limits: limits, securityScope: access,
+                                             onStreamChunk: { _, _ in events.withLock { $0.append("chunk") } })
+        defer { deniedStorage.removeOwnedFiles() }
+
+        events.withLock { $0.removeAll() }
+        let denied = await deniedStorage.stageFiles([firstSource, deniedSource])
+        XCTAssertNil(denied, "A coordinator refusal must reject the whole otherwise readable batch")
+        XCTAssertTrue(denyingPresenter.saveWasRefused, "Staging must encounter the presenter's refusal")
+        XCTAssertEqual(events.withLock { $0 }, [
+            "start:scoped-a.txt:true", "start:coordination-denied.bin:true", "stop:scoped-a.txt", "stop:coordination-denied.bin",
+        ], "Preflight denial must write no chunks and release both original scopes")
+        XCTAssertTrue(stagedRegularFiles(under: deniedRoot).isEmpty)
+        XCTAssertEqual(deniedStorage.currentStagedFiles, 0)
+        XCTAssertEqual(deniedStorage.currentStagedBytes, 0)
+
+        let source = workspace.appending(path: "coordination-rewrite.bin").resolvingSymlinksInPath()
+        try Data(repeating: 0x43, count: 129).write(to: source)
+        let expected = Data(repeating: 0x65, count: 64)
+        let rewritingPresenter = StagingFilePresenter(source, action: .rewriteBeforeReading(expected))
+        NSFileCoordinator.addFilePresenter(rewritingPresenter)
+        defer { NSFileCoordinator.removeFilePresenter(rewritingPresenter) }
+        let rewriteRoot = workspace.appending(path: "coordination-rewrite-copies")
+        let chunkGrants = OSAllocatedUnfairLock(initialState: [Int]())
+        let rewriteStorage = FilePanelStorage(
+            root: rewriteRoot, limits: limits, securityScope: access, chunkSize: 32,
+            onStreamChunk: { _, _ in
+                let grant = rewritingPresenter.latestActiveGrant
+                if let grant { chunkGrants.withLock { $0.append(grant) } }
+                events.withLock { $0.append(grant != nil ? "coordinated chunk" : "uncoordinated chunk") }
+            }
+        )
+        defer { rewriteStorage.removeOwnedFiles() }
+        events.withLock { $0.removeAll() }
+        let staged = await rewriteStorage.stageFiles([source])
+        XCTAssertEqual(staged?.urls.count, 1, "Preflight must see the fitting version supplied by the presenter")
+        if let copy = staged?.urls.first { XCTAssertEqual(try Data(contentsOf: copy), expected) }
+        XCTAssertEqual(events.withLock { $0 }, [
+            "start:coordination-rewrite.bin:true", "coordinated chunk", "coordinated chunk", "stop:coordination-rewrite.bin",
+        ], "Both chunks must be coordinated while the original scope is active")
+        let grants = chunkGrants.withLock { $0 }
+        if grants.count == 2 {
+            XCTAssertEqual(grants[0], grants[1], "Stage must not relinquish and reacquire read access between chunks")
+        }
+    }
+
+    nonisolated private final class StagingFilePresenter: NSObject, NSFilePresenter, @unchecked Sendable {
+        enum Action: Sendable { case refuseSave, rewriteBeforeReading(Data) }
+
+        let presentedItemURL: URL?
+        let presentedItemOperationQueue: OperationQueue
+        private let action: Action
+        private let state = OSAllocatedUnfairLock(initialState: (refused: false, triedRewrite: false))
+        private let readers = OSAllocatedUnfairLock(initialState: (lastGrant: 0, activeGrants: Set<Int>()))
+        var saveWasRefused: Bool { state.withLock { $0.refused } }
+        // An older probe's reacquirer may still be pending when a new grant starts.
+        var latestActiveGrant: Int? { readers.withLock { $0.activeGrants.max() } }
+
+        init(_ source: URL, action: Action) {
+            self.presentedItemURL = source
+            self.action = action
+            self.presentedItemOperationQueue = OperationQueue()
+            self.presentedItemOperationQueue.maxConcurrentOperationCount = 1
+        }
+
+        func savePresentedItemChanges(completionHandler: @escaping (Error?) -> Void) {
+            if case .refuseSave = action {
+                state.withLock { $0.refused = true }
+                completionHandler(NSError(domain: "GatewayStagingFilePresenter", code: 1))
+            } else {
+                completionHandler(nil)
+            }
+        }
+
+        func relinquishPresentedItem(toReader reader: @escaping @Sendable ((@Sendable () -> Void)?) -> Void) {
+            if case let .rewriteBeforeReading(data) = action, let presentedItemURL {
+                let first = state.withLock { state in
+                    guard !state.triedRewrite else { return false }
+                    state.triedRewrite = true
+                    return true
+                }
+                if first {
+                    do { try data.write(to: presentedItemURL) }
+                    catch { XCTFail("Presenter could not supply the fitting version: \(error)") }
+                }
+            }
+            let grant = readers.withLock { state in
+                state.lastGrant += 1
+                state.activeGrants.insert(state.lastGrant)
+                return state.lastGrant
+            }
+            reader { [readers] in _ = readers.withLock { $0.activeGrants.remove(grant) } }
+        }
     }
 
     func testAsyncStagingRunsOffMainActorAndHandlesCancellationAndRetirementCleanly() async throws {
