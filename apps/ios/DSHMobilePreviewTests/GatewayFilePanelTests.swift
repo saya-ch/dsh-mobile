@@ -199,10 +199,10 @@ final class GatewayFilePanelTests: XCTestCase {
             let state = try PreviewStateFixture(self)
             let store = GatewayEnrollmentStore(fileURL: state.file)
             let enrollment = try store.enroll(state.origin(fixture))
-            state.cleanUp(enrollment.storeID, in: self)
             let controller = GatewayViewController(store: store, openExternalURL: { realOpened.append($0) })
             let installed = try mountPreview(controller)
             defer { installed.restore() }
+            state.cleanUp(enrollment.storeID, store: controller.webView?.configuration.websiteDataStore, in: self)
             let scene = try XCTUnwrap(installed.window.windowScene)
             controller.uncoverAfterActivation()
             let view = try XCTUnwrap(controller.webView)
@@ -453,6 +453,9 @@ final class GatewayFilePanelTests: XCTestCase {
         // Pure decision check: links are suppressed, other elements keep theirs.
         XCTAssertTrue(GatewayFilePanel.shouldSuppressContextMenu(linkURL: fixture.url()))
         XCTAssertFalse(GatewayFilePanel.shouldSuppressContextMenu(linkURL: nil))
+        // Wait for the initial root document to settle before retiring so teardown
+        // does not race WebKit's provisional startup.
+        try await waitForPreview { view.title == "Enrolled" && !view.isLoading }
         // The delegate itself returns nil only for links, leaving text selection intact.
         XCTAssertFalse(controller.webView?.allowsLinkPreview ?? true)
     }
@@ -523,11 +526,11 @@ final class GatewayFilePanelTests: XCTestCase {
     /// retirement never observes a foreign request or commit; the view ends blank.
     func testRetirementGuardBlocksLoopingForeignNavigations() async throws {
         let (fixture, controller) = try mount()
-        let web = try XCTUnwrap(controller.webView)
-        try await load("/__preview/file-panel", title: "Preview File Fixture", in: web, from: fixture)
+        var web: WKWebView? = try XCTUnwrap(controller.webView)
+        try await load("/__preview/file-panel", title: "Preview File Fixture", in: try XCTUnwrap(web), from: fixture)
         let foreignURL = fixture.url(.foreign, "/__preview/foreign").absoluteString
         let quoted = try XCTUnwrap(foreignURL.data(using: .utf8)).base64EncodedString()
-        _ = try await web.evaluateJavaScript("""
+        _ = try await web?.evaluateJavaScript("""
             window.__retireGuardSeen = window.__retireGuardSeen || 0;
             window.__loop = setInterval(() => {
               try { location.href = atob('\(quoted)'); } catch (e) {}
@@ -537,12 +540,21 @@ final class GatewayFilePanelTests: XCTestCase {
             """)
         let foreignBefore = try await fixture.requests(.foreign, "/__preview/foreign").count
         controller.retireOwner()
-        // Wait past several loop iterations; the blank must win and foreign must stay zero.
+        // Wait past several loop iterations, then allow about:blank to finish committing;
+        // the blank must win and foreign must stay zero.
         try await Task.sleep(for: .seconds(2))
+        try await waitForPreview { web?.url?.absoluteString == "about:blank" && web?.isLoading == false }
         let foreignAfter = try await fixture.requests(.foreign, "/__preview/foreign").count
         XCTAssertEqual(foreignAfter, foreignBefore, "Retired page must not fetch foreign documents")
-        XCTAssertEqual(web.url?.absoluteString, "about:blank")
-        XCTAssertNil(web.window)
+        XCTAssertEqual(web?.url?.absoluteString, "about:blank")
+        XCTAssertNil(web?.window)
+        // All guard proofs are complete: take one bounded foreground read of the retired
+        // blank so the network process releases the store promptly once the view is dropped.
+        try await drainRetiredBlankBeforeRelease(try XCTUnwrap(web))
+        weak let releasing = web
+        web?.stopLoading()
+        web = nil
+        try await waitForPreview { releasing == nil }
     }
 
     func testStreamingMediaAlwaysDenied() async throws {
@@ -845,6 +857,7 @@ final class GatewayFilePanelTests: XCTestCase {
 
         let firstBatch = try XCTUnwrap(storage.copyFiles([exactFile, emptyFile]))
         XCTAssertEqual(firstBatch.map(\.lastPathComponent), ["my report 测试.txt", "empty.txt"])
+        guard firstBatch.count == 2 else { return }
         XCTAssertEqual(try Data(contentsOf: firstBatch[0]), exactBytes)
         XCTAssertEqual(try Data(contentsOf: firstBatch[1]), Data())
         XCTAssertEqual(storage.currentStagedFiles, 2)
@@ -1674,6 +1687,7 @@ final class GatewayFilePanelTests: XCTestCase {
         XCTAssertNil(okPresentedAtCallback, "Completion must not run while picker is still presented")
         let delivered = try XCTUnwrap(okResults[0])
         XCTAssertEqual(delivered.map(\.lastPathComponent), ["picked-a.txt", "picked-b.txt"])
+        guard delivered.count == 2 else { return }
         XCTAssertEqual(try Data(contentsOf: delivered[0]), Data("picked payload A".utf8))
         XCTAssertEqual(try Data(contentsOf: delivered[1]), Data("picked payload B".utf8))
         XCTAssertEqual(okStorage.currentStagedFiles, 2)
@@ -2125,12 +2139,20 @@ final class GatewayFilePanelTests: XCTestCase {
         defer { controller.retireOwner() }
         let web = try XCTUnwrap(controller.webView)
         try await load("/__preview/file-panel", title: "Preview File Fixture", in: web, from: fixture)
+        try await waitForPreview {
+            controller.view.window?.isKeyWindow == true && controller.presentedViewController == nil
+        }
         _ = try await web.evaluateJavaScript("""
             window.confirmAnswer = null;
             setTimeout(() => { window.confirmAnswer = window.confirm('Fixture production confirmation'); }, 0);
             null
             """)
-        try await waitForPreview { controller.presentedViewController is UIAlertController }
+        try await waitForPreview({
+            controller.presentedViewController is UIAlertController
+        }, message: {
+            let presented = controller.presentedViewController.map { String(describing: type(of: $0)) } ?? "nil"
+            return "windowAttached=\(controller.view.window != nil) isKeyWindow=\(controller.view.window?.isKeyWindow == true) presentedViewController=\(presented)"
+        })
         let alert = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
         XCTAssertEqual(alert.title, fixture.url().absoluteString)
         XCTAssertEqual(alert.message, "Fixture production confirmation")
@@ -2205,9 +2227,9 @@ final class GatewayFilePanelTests: XCTestCase {
     /// after a page's location request is left unanswered.
     func testOwnerRetirementEndsThePagesScript() async throws {
         let (fixture, controller) = try mount(storeMayStayInUse: true)
-        let web = try XCTUnwrap(controller.webView)
-        try await load("/__preview/location", title: "Preview Location Fixture", in: web, from: fixture)
-        _ = try await web.evaluateJavaScript("""
+        var web: WKWebView? = try XCTUnwrap(controller.webView)
+        try await load("/__preview/location", title: "Preview Location Fixture", in: try XCTUnwrap(web), from: fixture)
+        _ = try await web?.evaluateJavaScript("""
             window.marker = 'retired document';
             setInterval(() => fetch('/__preview/retirement-probe', { cache: 'no-store' }), 250);
             setTimeout(() => { location.href = '/__preview/retirement-navigation'; }, 4000);
@@ -2224,10 +2246,10 @@ final class GatewayFilePanelTests: XCTestCase {
         XCTAssertGreaterThan(live, 0, "The page's script must be live before retirement")
 
         controller.retireOwner()
-        XCTAssertNil(web.window, "Retirement takes the view out of the hierarchy")
-        await settle(within: .seconds(1)) { web.url?.absoluteString == "about:blank" && !web.isLoading }
-        XCTAssertEqual(web.url?.absoluteString, "about:blank", "Retirement leaves the view on the empty document while something still retains it")
-        let document = await answer(from: web, to: "[location.href, document.scripts.length, typeof window.marker].join('|')") as? String
+        XCTAssertNil(web?.window, "Retirement takes the view out of the hierarchy")
+        await settle(within: .seconds(1)) { web?.url?.absoluteString == "about:blank" && web?.isLoading == false }
+        XCTAssertEqual(web?.url?.absoluteString, "about:blank", "Retirement leaves the view on the empty document while something still retains it")
+        let document = await answer(from: try XCTUnwrap(web), to: "[location.href, document.scripts.length, typeof window.marker].join('|')") as? String
         XCTAssertEqual(document, "about:blank|0|undefined", "The retired page's script and state must be gone")
         // Requests already in flight at retirement may still arrive. Then watch past the scripted
         // navigation, which is due four seconds after the script above ran.
@@ -2239,6 +2261,15 @@ final class GatewayFilePanelTests: XCTestCase {
         let laterNavigations = try await count("/__preview/retirement-navigation")
         XCTAssertEqual(after, settled, "A page must not keep loading from the gateway after its owner retires the view")
         XCTAssertEqual(laterNavigations, navigations, "A retired page's scripted navigation must not start")
+        // Every no-traffic proof is complete: wake the retired blank once (bounded foreground
+        // read) so WebKit releases the store promptly, then drop the last reference to the view.
+        try await drainRetiredBlankBeforeRelease(try XCTUnwrap(web))
+        weak let releasing = web
+        web?.stopLoading()
+        web = nil
+        if #available(iOS 27.0, *) {
+            try await waitForPreview { releasing == nil }
+        }
     }
 
     /// iOS 27+ denies through the public WKUIDelegate method. Older WebKit has no such method: it
@@ -2392,7 +2423,6 @@ final class GatewayFilePanelTests: XCTestCase {
         let state = try PreviewStateFixture(self)
         let store = GatewayEnrollmentStore(fileURL: state.file)
         let enrollment = try store.enroll(state.origin(fixture))
-        state.cleanUp(enrollment.storeID, in: self, mayStayInUse: storeMayStayInUse)
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let delegate = try XCTUnwrap(scene.delegate as? SceneDelegate)
         let window = try XCTUnwrap(delegate.window)
@@ -2402,6 +2432,8 @@ final class GatewayFilePanelTests: XCTestCase {
         window.rootViewController = controller
         window.makeKeyAndVisible()
         controller.uncoverAfterActivation()
+        state.cleanUp(enrollment.storeID, store: controller.webView?.configuration.websiteDataStore, view: controller.webView,
+                      in: self, mayStayInUse: storeMayStayInUse)
         addTeardownBlock { @MainActor in
             controller.retireOwner()
             window.rootViewController = original

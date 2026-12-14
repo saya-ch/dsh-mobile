@@ -104,8 +104,19 @@ final class GatewayEnrollmentStore {
         guard id != zero else { throw StateError.invalidState }
         _ = initializeWebKitForColdRemoval
         try await removeRegisteredStore(id, identifiers: { await WKWebsiteDataStore.allDataStoreIdentifiers },
+                                        purgeCookies: Self.purgeRegisteredCookies,
                                         remove: { try await WKWebsiteDataStore.remove(forIdentifier: $0) },
-                                        waitForRelease: { try await Task.sleep(for: .milliseconds(250)) })
+                                        waitForRelease: { try await Task.sleep(for: .milliseconds(250)) },
+                                        waitForStableAbsence: { try await Task.sleep(for: .milliseconds(250)) })
+    }
+
+    private static func purgeRegisteredCookies(_ id: UUID) async {
+        guard id != zero else { return }
+        // Structural store removal can leave cookies cached in WebKit's network process if the
+        // same identifier is reopened. Purge cookies on the already-registered store first; ARC
+        // releases the local store handle immediately when this helper returns.
+        let store = WKWebsiteDataStore(forIdentifier: id)
+        await store.removeData(ofTypes: [WKWebsiteDataTypeCookies], modifiedSince: .distantPast)
     }
 
     // iOS 27.2's asynchronous named-store APIs can fail on first use, before a view
@@ -116,23 +127,41 @@ final class GatewayEnrollmentStore {
     }()
 
     static func removeRegisteredStore(_ id: UUID, identifiers: () async -> [UUID],
+                                      purgeCookies: (UUID) async throws -> Void = { _ in },
                                       remove: (UUID) async throws -> Void,
-                                      waitForRelease: () async throws -> Void) async throws {
+                                      waitForRelease: () async throws -> Void,
+                                      waitForStableAbsence: () async throws -> Void = {}) async throws {
         guard id != zero else { throw StateError.invalidState }
         // Looking up a store by identifier would create it if already absent. Enumerate instead.
+        // An ID that was never registered stays an immediate no-op: no purge, no remove, no wait.
         guard await identifiers().contains(id) else { return }
+        // WebKit's network process can recreate a store directory moments after it was deleted.
+        // Absence counts only when the identifier is missing both before and after a settling wait.
+        func isStablyAbsent() async throws -> Bool {
+            guard !(await identifiers().contains(id)) else { return false }
+            try await waitForStableAbsence()
+            return !(await identifiers().contains(id))
+        }
+        // Run cookie purge once outside the retry loop so a retry can never reopen a removed ID.
+        try await purgeCookies(id)
+        if try await isStablyAbsent() { return }
         for isRetry in [false, true] {
+            var removalError: (any Error)?
             do {
                 try await remove(id)
-                return
             } catch {
-                guard await identifiers().contains(id) else { return }
-                if isRetry { throw error }
-                // The network process can still be releasing the session after the view
-                // has been destroyed. Allow one bounded second attempt at the same ID.
-                try await waitForRelease()
-                guard await identifiers().contains(id) else { return }
+                removalError = error
             }
+            // Verify absence even when remove(id) returns nil error, and require it to survive
+            // the settling wait, so finishForget() never clears .retiring(id) while WebKit still
+            // lists (or is about to re-list) the retired store.
+            if try await isStablyAbsent() { return }
+            if isRetry { throw removalError ?? StateError.invalidState }
+            // The network process can still be releasing the session after the view
+            // has been destroyed. Allow one bounded second attempt at the same ID.
+            try await waitForRelease()
+            if try await isStablyAbsent() { return }
+            // Still listed: run the second (and final) remove(id) without re-purging cookies.
         }
     }
 }
