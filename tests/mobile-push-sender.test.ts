@@ -1,10 +1,11 @@
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { createECDH, randomBytes } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { promisify } from 'node:util'
 import { Readable } from 'node:stream'
 import type { RequestOptions as HttpsRequestOptions } from 'node:https'
 import type { ClientRequest, IncomingMessage } from 'node:http'
@@ -115,13 +116,21 @@ function findExternalizedSenderModule(directory: string): string | undefined {
 
 describe('native Node ESM sender packaging', () => {
   // The tsdown build and native Node import run in separate, sequential processes.
-  const packagingTimeout = process.platform === 'win32' ? 45_000 : undefined
+  const packagingTimeout = process.platform === 'win32' ? 45_000 : 10_000
+  const execute = promisify(execFile)
 
-  it('loads the compiled sender with web-push externalized in a native Node ESM loader', () => {
+  it('loads the compiled sender with web-push externalized in a native Node ESM loader', async () => {
     const root = resolve(process.cwd())
+    // Give both children one budget and reserve time to reap the last child and clean up.
+    const deadline = performance.now() + packagingTimeout - 1_000
+    const runNode = (args: string[]) => {
+      const timeout = Math.floor(deadline - performance.now())
+      if (timeout <= 0) throw new Error('Sender packaging deadline exceeded')
+      return execute(process.execPath, args, { cwd: root, timeout, killSignal: 'SIGKILL' })
+    }
     const temporary = mkdtempSync(join(root, '.tmp-push-sender-esm-'))
     try {
-      execFileSync(process.execPath, [
+      await runNode([
         resolve(root, 'node_modules/tsdown/dist/run.mjs'),
         'src/mobile-push/sender.ts',
         '--no-config',
@@ -131,15 +140,14 @@ describe('native Node ESM sender packaging', () => {
         '--root', root,
         '--target', 'node22',
         '--logLevel', 'error',
-      ], { cwd: root, stdio: 'pipe' })
+      ])
       const output = findExternalizedSenderModule(temporary)
       expect(output).toBeDefined()
-      const imported = spawnSync(process.execPath, [
+      await runNode([
         '--input-type=module',
         '-e',
         `await import(${JSON.stringify(pathToFileURL(output!).href)})`,
-      ], { cwd: root, encoding: 'utf8' })
-      expect(imported.status, imported.stderr).toBe(0)
+      ])
     } finally {
       const target = resolve(temporary)
       if (dirname(target) !== root || !basename(target).startsWith('.tmp-push-sender-esm-')) {
