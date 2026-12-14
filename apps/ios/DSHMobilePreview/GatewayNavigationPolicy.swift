@@ -72,10 +72,6 @@ nonisolated struct GatewayNavigationPolicy {
         guard let url = response.url else { return .failure(.refused(.ambiguousDestination), retry: nil) }
         guard origin.admits(url) else { return .failure(.refused(.outsideOrigin), retry: nil) }
         guard let http = response as? HTTPURLResponse else { return .failure(.refused(.ambiguousDestination), retry: nil) }
-        let disposition = http.value(forHTTPHeaderField: "Content-Disposition")?.split(separator: ";", maxSplits: 1).first
-        if disposition?.trimmingCharacters(in: .whitespaces).lowercased() == "attachment" {
-            return .failure(.refused(.download), retry: nil)
-        }
         if http.statusCode >= 400 {
             // One fixed root GET, which cannot replay a POST. Only the pairing page's plain 404
             // offers that page instead. No cause is read out of any other status.
@@ -86,6 +82,10 @@ nonisolated struct GatewayNavigationPolicy {
                 retry = .pairingPage
             }
             return .failure(.http(status: http.statusCode), retry: retry)
+        }
+        let disposition = http.value(forHTTPHeaderField: "Content-Disposition")?.split(separator: ";", maxSplits: 1).first
+        if disposition?.trimmingCharacters(in: .whitespaces).lowercased() == "attachment" {
+            return .failure(.refused(.download), retry: nil)
         }
         return canShowMIMEType ? .allow : .failure(.refused(.download), retry: nil)
     }

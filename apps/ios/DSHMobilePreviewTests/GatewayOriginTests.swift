@@ -67,6 +67,30 @@ final class GatewayOriginTests: XCTestCase {
         let foreign = try XCTUnwrap(URL(string: "https://example.com:8443/mobile-access/pair"))
         let response = try XCTUnwrap(HTTPURLResponse(url: foreign, statusCode: 404, httpVersion: nil, headerFields: nil))
         XCTAssertEqual(policy.response(response, canShowMIMEType: true, requestMethod: "GET"), .failure(.refused(.outsideOrigin), retry: nil))
+
+        // HTTP error status takes precedence over Content-Disposition: attachment so a reverse proxy
+        // error still offers safe retry, while 2xx attachment responses continue to refuse as downloads.
+        let attachmentHeaders = ["Content-Disposition": "attachment; filename=\"report.bin\""]
+        let errorAttachment = try XCTUnwrap(HTTPURLResponse(
+            url: try XCTUnwrap(URL(string: "https://example.com/")),
+            statusCode: 503, httpVersion: nil, headerFields: attachmentHeaders
+        ))
+        XCTAssertEqual(policy.response(errorAttachment, canShowMIMEType: true, requestMethod: "GET"),
+                       .failure(.http(status: 503), retry: .root))
+        XCTAssertEqual(policy.response(errorAttachment, canShowMIMEType: false, requestMethod: "POST"),
+                       .failure(.http(status: 503), retry: .root))
+        let pair404Attachment = try XCTUnwrap(HTTPURLResponse(
+            url: try XCTUnwrap(URL(string: "https://example.com/mobile-access/pair")),
+            statusCode: 404, httpVersion: nil, headerFields: attachmentHeaders
+        ))
+        XCTAssertEqual(policy.response(pair404Attachment, canShowMIMEType: true, requestMethod: "GET"),
+                       .failure(.http(status: 404), retry: .pairingPage))
+        let okAttachment = try XCTUnwrap(HTTPURLResponse(
+            url: try XCTUnwrap(URL(string: "https://example.com/download")),
+            statusCode: 200, httpVersion: nil, headerFields: attachmentHeaders
+        ))
+        XCTAssertEqual(policy.response(okAttachment, canShowMIMEType: true, requestMethod: "GET"),
+                       .failure(.refused(.download), retry: nil))
     }
 
     func testRefusesAmbiguityAndResubmissionButPreservesInFrameNavigation() throws {

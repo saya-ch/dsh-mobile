@@ -378,10 +378,17 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     }
 
     @objc func requestGatewaySettings() {
-        guard !retired, !cleaning, settings?.presentingViewController == nil,
-              presentedViewController == nil else { return }
+        acceptGatewaySettingsRequest()
+    }
+
+    @discardableResult
+    func acceptGatewaySettingsRequest() -> Bool {
+        guard !retired, !cleaning else { return false }
+        if settings?.presentingViewController != nil { return true }
+        guard presentedViewController == nil else { return false }
         settingsRequested = true
         presentRequestedSettings()
+        return true
     }
 
     private func presentRequestedSettings() {

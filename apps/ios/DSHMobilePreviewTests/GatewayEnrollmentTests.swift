@@ -117,6 +117,9 @@ final class GatewayEnrollmentTests: XCTestCase {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             controller.present(existing, animated: false) { continuation.resume() }
         }
+        XCTAssertFalse(controller.acceptGatewaySettingsRequest())
+        delegate.windowScene(scene, performActionFor: shortcut) { completions.append($0) }
+        XCTAssertEqual(completions, [false, true, true, true, false])
         requestSettings(controller)
         XCTAssertTrue(controller.presentedViewController === existing, "Do not replace another modal")
         XCTAssertNil(existing.presentedViewController)
@@ -555,7 +558,7 @@ final class GatewayEnrollmentTests: XCTestCase {
     }
 
     @MainActor
-    func testSetupExplainsGatewayOperatorTrust() throws {
+    func testSetupExplainsGatewayOperatorTrust() async throws {
         let state = try PreviewStateFixture(self)
         let controller = GatewayViewController(store: GatewayEnrollmentStore(fileURL: state.file))
         let window = try previewWindow()
@@ -573,6 +576,17 @@ final class GatewayEnrollmentTests: XCTestCase {
         XCTAssertTrue(trust.window === window)
         let scroll = try XCTUnwrap(trust.superview?.superview?.superview as? UIScrollView)
         XCTAssertTrue(scroll.bounds.contains(trust.convert(trust.bounds, to: scroll)), "The copy is visible in the initial viewport")
+
+        XCTAssertTrue(controller.acceptGatewaySettingsRequest())
+        let alert = UIAlertController(title: "External", message: nil, preferredStyle: .alert)
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            controller.present(alert, animated: false) { continuation.resume() }
+        }
+        XCTAssertFalse(controller.acceptGatewaySettingsRequest())
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            controller.dismiss(animated: false) { continuation.resume() }
+        }
+        XCTAssertTrue(controller.acceptGatewaySettingsRequest())
     }
 
     @MainActor
