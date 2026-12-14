@@ -175,13 +175,13 @@ App 至少启动过一次后，长按 iPhone 主屏幕上的 App 本身图标，
 | iOS 18.4 至 26.4 | 无 | 未验证 |
 | iPhone 17 Pro Max（iOS 27.2.1）上的早期版本 | 开发签名和安装、通过私有 Tailscale Serve 使用对话、冷启动、App 切换隐私和草稿保留、相机和文件、本地忘记网关 | 基本功能手测；真机键盘、VoiceOver、动态字体和更新后的界面未验证 |
 | 真实的打包网关（`dsh-mobile` 0.9.15，DSH 0.2.3-alpha.4） | iOS 27.2 模拟器经终止 TLS 的回环反向代理：真实网页配对、受保护的页面和资源、活跃的 `/api/remote.mux`、场景失活和 WebSocket 中断时保留草稿、使用仅限夹具的短有效期（会话 30 秒、设备 10 分钟）在下次加载根路径时续期、撤销夹具自己的配对、配对窗口关闭时的 404 后仅重试一次 GET 并在同一视图中重新配对，以及通过辅助功能激活模块设置确认框的取消操作后，已保存的偏好设置逐字节不变 | 仅验证此回环配置。私有路由与网关终止 TLS（`provided` 模式）未验证 |
-| 托管 CI 工作流 | 单作业共享构建工作流尚未在 GitHub 上运行过；托管耗时与通过状态均未验证 | 未验证 |
+| 托管 CI 工作流 | 查看 Actions 运行记录中的测试范围和提交。通过重点测试不代表通过完整测试 | 按提交核对 |
 
 ## 运行测试
 
-宿主测试位于 `apps/ios/DSHMobilePreviewTests`，分两条测试通道（lane）运行。
+宿主测试位于 `apps/ios/DSHMobilePreviewTests`。[测试清单](../apps/ios/scripts/preview-tests.mjs)为**完整测试**定义了两种环境：
 
-- **纯测试通道（pure lane，35 个测试，无网络）**：地址规则、导航策略、项目配置、八语言字符串目录、注册状态、恢复状态，以及使用替身呈现器的文件选择器策略。57 个依赖信任夹具的测试在 [ios-preview.yml](../.github/workflows/ios-preview.yml) 中排除，并且只要有任何测试被跳过，该通道就失败。在没有夹具的情况下直接运行 `xcodebuild` 的 test 操作，会把这 57 个测试报告为跳过，而不是通过。
+- **纯测试通道（pure lane，35 个测试）**：不使用回环夹具，也不添加 CA，但仍会用到 UIKit 和 WebKit。测试清单按名称排除 57 个依赖夹具的测试。在没有夹具的情况下直接运行 `xcodebuild` 的 test 操作，会把这些测试报告为跳过，而不是通过。
 - **受控信任测试通道（controlled trust lane，92 个测试）**：完整测试套件，包括全部 57 个依赖信任夹具的测试。它需要 [`run-preview-trust-tests.mjs`](../apps/ios/scripts/run-preview-trust-tests.mjs) 提供的回环 HTTPS 夹具。
 
 在低于 iOS 27 的模拟器上，信任测试运行器还需要在 `PATH` 中找到 `idb`，以点按专用模拟器上的真实对话框按钮。在 iOS 27 及更高版本上，这些测试通过 UIKit 辅助功能激活按钮，不需要 `idb`。
@@ -194,7 +194,34 @@ DSH_PREVIEW_LOCAL_OWNED_SIMULATOR=<一次性模拟器的-UDID> \
 
 信任测试通道会更改你所指定的模拟器。请使用一个专为此目的创建、且已经启动的 iPhone 模拟器，并用它的确切 UDID 指定它，绝不要用 `booted`，也不要用与其他工作共用的模拟器。运行器会生成一个一次性证书颁发机构，用 `xcrun simctl keychain` 把它安装到该模拟器中，该 CA 会一直留在那里，直到模拟器被删除。它会把日志、构建产物和测试结果包写入这个新目录，其中包含本地路径和模拟器的 UDID：分享前先检查，并且绝不要连同真实网关地址、配对链接或对话内容一起发布。不加筛选时，运行器要求恰好执行 92 个测试并覆盖全部必需用例：全部通过，零跳过。
 
-该工作流在 GitHub 托管的 macOS 运行器上以单个作业（显式选择 Xcode 27.2）顺序运行两条通道：先在全新的 `$RUNNER_TEMP/preview-derived` 目录中执行一次未签名构建，在一个一次性模拟器上运行纯测试通道并删除该模拟器；通过后再创建第二个一次性模拟器，以 `--reuse-ci-build` 运行受控信任通道并删除该模拟器。上方的本地独立命令默认仍自行执行未签名构建。这一单作业工作流尚未在 GitHub 上运行过。
+### 如何解读 iOS 检查结果
+
+每次 PR 或向 `main` 推送时，[工作流](../.github/workflows/ios-preview.yml)都会先在 Linux 上核对事件对应的提交。[选择器](../apps/ios/scripts/select-preview-ci.mjs)依据 Git 历史判断变更范围，已删除的路径也算在内。只有确认改动无关时才跳过 Mac 作业。遇到未分类的预览路径或历史不完整时，运行完整测试。请确认 **select** 成功；因选择器出错而跳过 Mac 作业不算通过。
+
+- **重点测试（focused）**：执行一次未签名构建，使用一个全新的 iPhone 17 模拟器（Xcode 27.2、iOS 27.2）。筛选前先核对 Xcode 发现的用例与完整清单是否一致。受控夹具运行 22 个必测用例，包括真实 WebKit 和 TLS 反例。注册、文件、导航三组各追加 2 个用例；控制器、夹具、项目或 CI 等共用部分发生改动时，运行全部 28 个。此模式**不验证**独立的无夹具环境。
+- **完整测试（full）**：只构建一次，先运行 35 个纯测试。只有通过并删除第一个模拟器后，才在全新模拟器上使用夹具运行全部 92 个测试。上游 `main` 每日定时检查（UTC 03:17）、候选版本手动检查，以及更改工作流、清单或运行器的 `main` 推送都要求完整测试。发布这些检查的改动前，须在本地验证两种模式。
+
+CI 核对专用模拟器上实际执行的用例标识和数量，不允许跳过或预期失败。测试前后核对原始测试计划的哈希，可以发现计划被意外改写，但不能检验二进制文件是否变更。对检查机制本身的改动仍须人工审查。本地独立命令默认自行构建；`--only` 仅用于诊断，不能作为 CI 通过的依据。
+
+**维护者本地复现**：请在已选用 Xcode 27.2 且 `PATH` 中有 Node 24 的一次性 Mac 环境中，对同一份已审查的代码，按顺序执行 `ios-preview` 作业的 [Shell 步骤](../.github/workflows/ios-preview.yml)，两种模式各一次。省略检出、Node 设置和 `sudo xcode-select` 步骤。**不能**用上方的独立命令代替。每次在新建的 shell 中设置：
+
+```sh
+export CI=true GITHUB_SHA="$(git rev-parse HEAD)" GITHUB_EVENT_NAME=pull_request
+export RUNNER_TEMP="$(mktemp -d)"
+export GITHUB_STEP_SUMMARY="$RUNNER_TEMP/summary" GITHUB_OUTPUT="$RUNNER_TEMP/outputs"
+export SIM_RUNTIME=com.apple.CoreSimulator.SimRuntime.iOS-27-2 SIM_DEVICE_TYPE=com.apple.CoreSimulator.SimDeviceType.iPhone-17
+export SELECTION=focused+enrollment+files+navigation  # 第二次改为 full
+```
+
+每个 `run` 代码块用单独的 Bash 进程执行。将计时步骤输出的 `started_at` 传给 `PURE_STARTED_AT`，将每次新建的 `udid` 传给 `SIM_UDID`。绝不要替换为已有设备。重点模式在第一台设备上依次执行 `discover-tests` 和 `trust-lane`。完整模式改为执行 `pure-lane`、`verify-pure-lane` 并删除第一台设备，然后将 `PURE_SIM_UDID` 设为第一台的 ID，创建并启动第二台。两种模式都使用 `--reuse-ci-build --selection "$SELECTION"`。出错即停止测试；只要构建成功就须检查原始计划，并且始终要删除专用设备、传入 `FIRST_UDID` 和 `SECOND_UDID`（未创建则留空）运行 `verify-cleanup`。
+
+结合运行摘要和各步骤耗时，分清排队、构建、启动、夹具、测试和清理所花的时间。没有分配到运行器**不算通过**：只有在 Actions 证实作业从未获得运行器且未执行任何步骤时，才可以考虑在相同 SHA 上仅对该作业做有限次重试。测试或清理失败时要查明原因，不要重跑。原始日志和结果包不得公开。
+
+### 验证预览候选版本
+
+1. 工作流进入默认分支后，在 `saya-ch/dsh-mobile` 的 `main` 上手动运行 **iOS source preview CI**。在 `expected_sha` 中填入该提交的完整 40 位小写十六进制 SHA。分支、仓库或 SHA 不符均会失败。
+2. 记录同一 SHA 的手动**完整测试**成功记录，以及上游 `main` 的 Linux Node 验证和适用的推送、浏览器契约检查成功记录。每日定时检查、PR 合并测试提交或重点测试均不能替代。提交变化后须重新验证。
+3. 这些证据只用于验证源代码预览，不代表通过 Apple 真机验收，不会发布应用，也不影响其他发布线。
 
 ## 报告问题
 

@@ -1,10 +1,10 @@
 import { spawnSync } from 'node:child_process'
 import type { SpawnSyncOptionsWithStringEncoding, SpawnSyncReturns } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 interface FakeSpawnResult {
   status: number | null
@@ -44,7 +44,12 @@ const runner = await import(scriptUrl.href) as {
   parseArgs: (
     argv: readonly string[],
     env?: NodeJS.ProcessEnv,
-  ) => { udid: string; evidenceArg: string; only: string | undefined; isCI: boolean; reuseCIBuild: boolean }
+  ) => { udid: string; evidenceArg: string; only: string | undefined; isCI: boolean; reuseCIBuild: boolean; selection?: string }
+  runTrustTests: (argv: string[], env: NodeJS.ProcessEnv, options: {
+    spawnSyncImpl: FakeSpawnSync
+    startFixtureImpl: () => Promise<void>
+    runImpl: (bin: string, argv: string[], name: string, timeout: number) => Promise<void>
+  }) => Promise<number>
   checked: (
     bin: string,
     argv: readonly string[],
@@ -77,7 +82,7 @@ const runner = await import(scriptUrl.href) as {
   validateOriginalXctestrun: (
     products: string,
     options?: { budget?: BudgetTracker; isCI?: boolean; spawnSyncImpl?: FakeSpawnSync; now?: () => number },
-  ) => void
+  ) => string
   resolveTestProducts: (options: {
     reuseCIBuild: boolean
     env: NodeJS.ProcessEnv
@@ -590,7 +595,7 @@ describe('parseArgs(), CLI entrypoint guard, and wiring invariants', () => {
     expect(() => runner.writeAllSync(1, 'hello', () => 0)).toThrow(/Short write to log fd/)
   })
 
-  it('keeps every budgeted runner step, unchanged timeouts, and full test count wired in source', () => {
+  it('keeps every budgeted runner step and unchanged timeouts wired in source', () => {
     const source = readFileSync(scriptPath, 'utf8')
     for (const step of ['build-for-testing', 'add-root-cert', 'openssl', 'python3', 'test-without-building', 'xcresulttool']) {
       expect(source).toContain(`budget.stepBudget('${step}')`)
@@ -599,7 +604,6 @@ describe('parseArgs(), CLI entrypoint guard, and wiring invariants', () => {
     expect(source).toContain('timeoutMs + SIGKILL_GRACE_MS')
     expect(source).toContain('LEGACY_TAP_TIMEOUT_MS')
     expect(source).toContain('TLS_PROBE_TIMEOUT_MS')
-    expect(source).toContain('const EXPECTED_TOTAL = 92;')
   })
 
   it('wires DSH_PREVIEW_HOSTED_CI into fixture.xctestrun only when CI=true', () => {
@@ -675,6 +679,199 @@ describe('explicit --reuse-ci-build mode', () => {
     expect(() => runner.parseArgs([...base, '--reuse-ci-build', '--only'], validCIEnv)).toThrow(valueless)
     expect(() => runner.parseArgs(['--owned-simulator', '--reuse-ci-build', OWNED_UDID, '--evidence', 'ev'], validCIEnv))
       .toThrow('Pass --owned-simulator UUID and --evidence NEW_DIR')
+  })
+
+  it('accepts only closed controlled selections on an explicitly reused CI build', () => {
+    for (const selection of ['full', 'focused', 'focused+files', 'focused+enrollment+files+navigation']) {
+      expect(runner.parseArgs([...reuseArgs, '--selection', selection], validCIEnv).selection).toBe(selection)
+    }
+    expect(runner.parseArgs(reuseArgs, validCIEnv).selection).toBeUndefined()
+    for (const suffix of [
+      [], [''], ['  '], ['--only', focused], ['full', '--only', focused], ['full', '--selection', 'focused'],
+      ['skip'], ['pure'], [focused], ['focused+files+files'], ['full+navigation'], ['focused+navigation+files'],
+    ]) {
+      expect(() => runner.parseArgs([...reuseArgs, '--selection', ...suffix], validCIEnv)).toThrow()
+    }
+    const selected = ['--selection', 'focused']
+    expect(() => runner.parseArgs([...reuseArgs.slice(0, -1), ...selected], validCIEnv)).toThrow()
+    expect(() => runner.parseArgs([...reuseArgs, ...selected], {
+      ...validCIEnv, CI: 'false', DSH_PREVIEW_LOCAL_OWNED_SIMULATOR: OWNED_UDID,
+    })).toThrow()
+  })
+
+  it('returns exactly the validated original plan path to the workflow for hashing', () => {
+    withProductTree(({ env, products }) => {
+      const plan = join(products, 'original.xctestrun')
+      writeFileSync(plan, 'placeholder')
+      const spawnSyncImpl: FakeSpawnSync = (_bin, argv) => {
+        expect(argv.at(-1)).toBe(plan)
+        return okSpawn('')
+      }
+      expect(runner.validateOriginalXctestrun(runner.resolveCIProducts(env), { spawnSyncImpl })).toBe(plan)
+    })
+  })
+
+  // Only external commands and network setup are stubbed. Exercise the normal argument,
+  // preflight, CA, invocation, result, report and private scratch cleanup paths together.
+  async function exercise(selection: string | undefined, fault = '') {
+    return withProductTree(async ({ env, products, root }) => {
+      const evidence = join(root, 'private-evidence')
+      const summaryPath = join(root, 'job-summary')
+      const args = ['--owned-simulator', OWNED_UDID, '--evidence', evidence]
+      const diagnostic = fault.startsWith('diagnostic')
+      const standalone = diagnostic || fault.startsWith('local')
+      const olderRuntime = standalone || fault.startsWith('legacy')
+      if (!standalone) args.push('--reuse-ci-build')
+      if (selection !== undefined) args.push('--selection', selection)
+      const tls = 'DSHMobilePreviewTests/GatewayWebNavigationTests/testTLSUsesPlatformTrust'
+      if (diagnostic) args.push('--only', tls)
+      const options = standalone ? { DSH_PREVIEW_LOCAL_OWNED_SIMULATOR: OWNED_UDID } : { ...env, GITHUB_STEP_SUMMARY: summaryPath }
+      const inventory = await import(new URL('./preview-tests.mjs', scriptUrl).href) as { selectTests: (mode: string) => string[] }
+      const ids = diagnostic ? [tls] : inventory.selectTests(selection ?? 'full')
+      const device = {
+        deviceId: fault === 'wrong-device' ? OTHER_UDID : OWNED_UDID, deviceName: 'SECRET_DEVICE', platform: 'iOS Simulator',
+        osVersion: olderRuntime ? '26.5' : '27.2', modelName: 'iPhone 17',
+      }
+      const testPlanConfiguration = { configurationId: '1', configurationName: 'Test Scheme Action' }
+      const counts = { passedTests: ids.length, failedTests: 0, skippedTests: 0, expectedFailures: 0 }
+      const summary = {
+        result: 'Passed', totalTestCount: ids.length, ...counts, testFailures: [],
+        devicesAndConfigurations: [{ device, testPlanConfiguration, ...counts }],
+      }
+      const suites = new Map<string, object[]>()
+      for (const id of ids) {
+        const [, suite, method] = id.split('/') as [string, string, string]
+        const failed = fault === 'xcodebuild' && id === tls
+        const name = fault.endsWith('swap') && id === ids[0] ? 'testUnselected()' : `${method}()`
+        if (!suites.has(suite)) suites.set(suite, [])
+        suites.get(suite)!.push({
+          nodeType: 'Test Case', name, nodeIdentifier: `${suite}/${name}`, result: failed ? 'Failed' : 'Passed', durationInSeconds: 3.5,
+          ...(failed ? { children: [{ nodeType: 'Failure Message', name: '/Users/person/Test.swift:42: SECRET_ASSERTION' }] } : {}),
+          ...(fault === 'diagnostic-nested' ? { children: [{ nodeType: 'Test Case', result: 'Failed' }] } : {}),
+        })
+        if (failed) suites.get(suite)!.push({ nodeType: 'Test Case', nodeIdentifier: 'SECRET_IDENTIFIER', result: 'SECRET_RESULT' })
+      }
+      const tests = {
+        devices: [device], testPlanConfigurations: [testPlanConfiguration],
+        testNodes: [{ nodeType: 'Test Plan', name: 'DSHMobilePreview', result: 'Passed', children: [{
+          nodeType: 'Unit test bundle', name: 'DSHMobilePreviewTests', result: 'Passed',
+          children: Array.from(suites, ([name, children]) => ({ nodeType: 'Test Suite', name, result: 'Passed', children })),
+        }] }],
+      }
+      const commands: string[][] = []
+      const reads: string[] = []
+      const buildProducts = standalone ? join(evidence, 'DerivedData', 'Build', 'Products') : products
+      if (!standalone) writeFileSync(join(products, 'original.xctestrun'), 'placeholder')
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        const status = await runner.runTrustTests(args, options, {
+          startFixtureImpl: async () => {},
+          spawnSyncImpl: (bin, argv) => {
+            if (bin === '/usr/bin/python3') return okSpawn('SECRET_PLIST')
+            if (bin === 'idb') return okSpawn('--udid')
+            if (argv[0] === 'simctl') return okSpawn(makeSimctlJson({
+              [`com.apple.CoreSimulator.SimRuntime.iOS-${olderRuntime ? '26-5' : '27-2'}`]: [simDevice()],
+            }))
+            const kind = argv[3]!
+            reads.push(kind)
+            if (kind === 'summary' && fault === 'missing') return okSpawn('')
+            return okSpawn(JSON.stringify(kind === 'tests' ? tests : summary))
+          },
+          runImpl: async (bin, argv, name) => {
+            commands.push([bin, ...argv])
+            if (name === 'build-for-testing') {
+              mkdirSync(buildProducts, { recursive: true })
+              writeFileSync(join(buildProducts, 'original.xctestrun'), 'placeholder')
+            }
+            if (name === 'add-root-cert' && fault === 'CA') throw new Error('SECRET_KEYCHAIN')
+            if (name === 'test-without-building' && fault === 'xcodebuild') {
+              mkdirSync(join(evidence, 'tests.xcresult'))
+              throw new Error('SECRET_LOG')
+            }
+          },
+        })
+        const files = readdirSync(evidence)
+        expect(files).toContain('document-counts.json')
+        expect(files.some(file => file.startsWith('secrets-'))).toBe(false)
+        const report = selection ? readFileSync(summaryPath, 'utf8') : ''
+        if (selection) expect([report, ...log.mock.calls, ...error.mock.calls].join('\n')).not.toMatch(/SECRET_|\/Users\/|private-evidence/)
+        const diagnostics = fault === 'xcodebuild' ? readFileSync(join(evidence, 'failure-summary.txt'), 'utf8') : ''
+        return { status, commands, reads, ids, report, diagnostics, buildProducts, evidence }
+      } finally {
+        error.mockRestore()
+        log.mockRestore()
+      }
+    })
+  }
+
+  it.each([
+    ['full', 92], ['focused', 22], ['focused+files', 24], [undefined, 92],
+  ] as const)('runs one unsigned controlled lane for %s and verifies its result views', async (selection, count) => {
+    const { status, commands, reads, ids, report, buildProducts, evidence } = await exercise(selection)
+    expect(status).toBe(0)
+    expect(ids).toHaveLength(count)
+    expect(commands).toHaveLength(2)
+    expect(commands[0]?.slice(0, 5)).toEqual(['/usr/bin/xcrun', 'simctl', 'keychain', OWNED_UDID, 'add-root-cert'])
+    expect(commands[1]).toEqual([
+      '/usr/bin/xcodebuild', 'test-without-building', '-xctestrun', join(buildProducts, 'fixture.xctestrun'),
+      '-destination', `platform=iOS Simulator,id=${OWNED_UDID}`, '-parallel-testing-enabled', 'NO',
+      '-resultBundlePath', join(evidence, 'tests.xcresult'), 'CODE_SIGNING_ALLOWED=NO',
+      ...(selection === 'focused' || selection === 'focused+files' ? ids.map(id => `-only-testing:${id}`) : []),
+    ])
+    expect(reads.sort()).toEqual(selection ? ['summary', 'tests'] : ['tests'])
+    if (selection) {
+      for (const id of ids) expect(report).toContain(id)
+      expect(report).toContain(`${ids.length}/${ids.length}`)
+      for (const phase of ['fixture', 'test', 'cleanup']) expect(report).toMatch(new RegExp(`${phase}.*\\d+ ms`))
+    }
+  })
+
+  it('preserves older Simulator reuse without selection but still requires all full-suite identities', async () => {
+    const legacy = await exercise(undefined, 'legacy')
+    expect(legacy.status).toBe(0)
+    expect(legacy.reads).toEqual(['tests'])
+    expect((await exercise(undefined, 'legacy-swap')).status).toBe(1)
+  })
+
+  describe.each(['focused', 'full'])('explicit %s selection', selection => {
+    it.each(['missing', 'swap', 'wrong-device', 'legacy'])('refuses success on invalid CI evidence: %s', async fault => {
+      const { status, report, reads } = await exercise(selection, fault)
+      expect(status).toBe(1)
+      expect(reads.sort()).toEqual(['summary', 'tests'])
+      expect(report).not.toContain('executed/selected')
+      expect(report).toMatch(/test.*failed/)
+    })
+  })
+
+  it('does not start tests or leak private details after CA installation fails', async () => {
+    const { status, commands, reads, report } = await exercise('focused', 'CA')
+    expect(status).toBe(1)
+    expect(commands).toHaveLength(1)
+    expect(commands[0]?.slice(0, 5)).toEqual(['/usr/bin/xcrun', 'simctl', 'keychain', OWNED_UDID, 'add-root-cert'])
+    expect(reads).toEqual([])
+    expect(report).toMatch(/fixture.*failed/)
+    expect(report).toMatch(/cleanup.*\d+ ms/)
+  })
+
+  it('keeps the sanitized assertion private and reports the failed case on nonzero xcodebuild', async () => {
+    const { status, diagnostics, report, reads } = await exercise('focused', 'xcodebuild')
+    expect(status).toBe(1)
+    expect(reads).toEqual(['tests'])
+    expect(diagnostics).toContain('Test.swift:42: SECRET_ASSERTION')
+    expect(diagnostics).not.toContain('/Users/person')
+    expect(report).toMatch(/GatewayWebNavigationTests\/testTLSUsesPlatformTrust.*3.50s/)
+    expect(report).not.toContain('22/22')
+  })
+
+  it('checks complete identities on older local runtimes without requiring CI summary metadata', async () => {
+    expect((await exercise(undefined, 'local')).status).toBe(0)
+    expect((await exercise(undefined, 'local-swap')).status).toBe(1)
+    const diagnostic = await exercise(undefined, 'diagnostic')
+    expect(diagnostic.status).toBe(0)
+    expect(diagnostic.reads).toEqual(['tests'])
+    expect(diagnostic.commands.at(-1)?.at(-1)).toBe('-only-testing:DSHMobilePreviewTests/GatewayWebNavigationTests/testTLSUsesPlatformTrust')
+    expect((await exercise(undefined, 'diagnostic-nested')).status).toBe(1)
   })
 
   it('validates CI Build/Products and rejects missing, multiple, patched-name, non-file, or redirected inputs', () => {

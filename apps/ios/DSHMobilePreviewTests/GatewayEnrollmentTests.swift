@@ -789,6 +789,33 @@ final class GatewayEnrollmentTests: XCTestCase {
     @MainActor
     func testRemovalRetryIsBoundedToStillRegisteredRetiredID() async throws {
         try await checkConcurrentRemovalDuringTransientAbsence()
+        // Drive fixture teardown with a weak witness and virtual time, not a live WebKit session.
+        for releaseAfter in [0, 1, 2, Int.max] {
+            var owner: NSObject? = NSObject()
+            weak var witness = owner
+            if releaseAfter == 0 { owner = nil }
+            let disappearsDuringWait = releaseAfter == 1
+            let start = ContinuousClock.now
+            var now = start
+            var waits = 0
+            var checkedAt: [Int] = []
+            let registered = try await fixtureStoreReadyForRemoval(
+                viewReleased: true, storeAlive: { witness != nil }, started: start,
+                now: { now }, sleepUntil: { wake in
+                    guard wake > now, wake <= start + .milliseconds(250) else { throw FixtureFailure.expectationTimedOut }
+                    now = wake
+                    waits += 1
+                    if waits == releaseAfter { owner = nil }
+                }, isRegistered: { checkedAt.append(waits); return !disappearsDuringWait })
+            withExtendedLifetime(owner) {}
+            XCTAssertEqual(registered, !disappearsDuringWait, "Only disappearance permits skipping removal")
+            XCTAssertEqual(checkedAt, waits == 0 ? [] : [waits], "Recheck the identifier only after waiting")
+            if releaseAfter == Int.max {
+                XCTAssertEqual(now, start + .milliseconds(250), "Stop waiting at the first backoff bound")
+            } else {
+                XCTAssertEqual(waits, releaseAfter, "Do not start removal while the released view’s store is draining")
+            }
+        }
         for succeedsOnRetry in [true, false] {
             let id = UUID()
             var registered = [id, UUID()]
@@ -1384,8 +1411,16 @@ private func storeInUseByNetworkProcess(_ error: any Error) -> Bool {
 }
 
 private struct FixtureStoreRemovalTimeout: Error, LocalizedError, CustomStringConvertible {
+    struct Timing {
+        var preflight = Duration.zero
+        var firstRemove = Duration.zero
+        var lastRemove = Duration.zero
+        var eviction = Duration.zero
+    }
+
     let attempts: Int
     let elapsed: Duration
+    let timing: Timing
     let firstRefusal: String
     let lastRefusal: String
     let evictedCaches: Bool
@@ -1396,7 +1431,8 @@ private struct FixtureStoreRemovalTimeout: Error, LocalizedError, CustomStringCo
 
     var description: String {
         "Fixture store removal did not complete after \(attempts) attempt(s) in \(elapsed) " +
-        "(firstRefusal=\(firstRefusal), lastRefusal=\(lastRefusal), evictedCaches=\(evictedCaches), " +
+        "(preflight=\(timing.preflight), firstRemove=\(timing.firstRemove), lastRemove=\(timing.lastRemove), " +
+        "eviction=\(timing.eviction), firstRefusal=\(firstRefusal), lastRefusal=\(lastRefusal), evictedCaches=\(evictedCaches), " +
         "firstWeakViewNil=\(firstWeakViewNil), lastWeakViewNil=\(lastWeakViewNil), " +
         "firstWeakStoreNil=\(firstWeakStoreNil), lastWeakStoreNil=\(lastWeakStoreNil))"
     }
@@ -1411,6 +1447,26 @@ private func evictFixtureStoreCachesIfAlive(id: UUID, weakStore: (() -> WKWebsit
     guard let live = weakStore?(), live.identifier == id else { return false }
     await live.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
     return true
+}
+
+/// The ID was just enumerated. Give a still-live store up to one initial backoff
+/// to drain after its view, without holding it across suspension. A live witness
+/// at the bound is not proof of failure or success: still try strict removal.
+@MainActor
+private func fixtureStoreReadyForRemoval(
+    viewReleased: Bool, storeAlive: () -> Bool, started: ContinuousClock.Instant,
+    now: () -> ContinuousClock.Instant = { .now },
+    sleepUntil: (ContinuousClock.Instant) async throws -> Void = { try await Task.sleep(until: $0, clock: .continuous) },
+    isRegistered: () async -> Bool
+) async throws -> Bool {
+    guard viewReleased, storeAlive() else { return true }
+    let deadline = started + .milliseconds(250)
+    repeat {
+        let current = now()
+        guard current < deadline else { break }
+        try await sleepUntil(min(current + .milliseconds(20), deadline))
+    } while storeAlive()
+    return await isRegistered()
 }
 
 /// Test-only removal of a fixture's named WebKit store.
@@ -1434,10 +1490,20 @@ private func removeFixtureStore(_ id: UUID, weakStore: (() -> WKWebsiteDataStore
     var lastRefusal = "none"
     let firstWeakViewNil = weakView?() == nil
     let firstWeakStoreNil = weakStore?() == nil
+    var timing = FixtureStoreRemovalTimeout.Timing()
+    guard try await fixtureStoreReadyForRemoval(
+        viewReleased: firstWeakViewNil, storeAlive: { weakStore?() != nil }, started: started,
+        isRegistered: { await WKWebsiteDataStore.allDataStoreIdentifiers.contains(id) }) else { return }
+    timing.preflight = started.duration(to: clock.now)
     while true {
         attempts += 1
         var removeSucceeded = false
         do {
+            let removing = clock.now
+            defer {
+                timing.lastRemove = removing.duration(to: clock.now)
+                if attempts == 1 { timing.firstRemove = timing.lastRemove }
+            }
             try await WKWebsiteDataStore.remove(forIdentifier: id)
             removeSucceeded = true
         } catch {
@@ -1449,7 +1515,9 @@ private func removeFixtureStore(_ id: UUID, weakStore: (() -> WKWebsiteDataStore
             lastRefusal = kind
             if !attemptedCacheEviction, networkInUse {
                 attemptedCacheEviction = true
+                let evicting = clock.now
                 evictedCaches = await evictFixtureStoreCachesIfAlive(id: id, weakStore: weakStore)
+                timing.eviction = evicting.duration(to: clock.now)
             }
             let deadline = (!legacyWebKit && networkInUse)
                 ? networkProcessDeadline
@@ -1464,6 +1532,7 @@ private func removeFixtureStore(_ id: UUID, weakStore: (() -> WKWebsiteDataStore
                     throw FixtureStoreRemovalTimeout(
                         attempts: attempts,
                         elapsed: started.duration(to: now),
+                        timing: timing,
                         firstRefusal: firstRefusal ?? kind,
                         lastRefusal: lastRefusal,
                         evictedCaches: evictedCaches,
@@ -1488,6 +1557,7 @@ private func removeFixtureStore(_ id: UUID, weakStore: (() -> WKWebsiteDataStore
                 throw FixtureStoreRemovalTimeout(
                     attempts: attempts,
                     elapsed: started.duration(to: now),
+                    timing: timing,
                     firstRefusal: firstRefusal ?? kind,
                     lastRefusal: lastRefusal,
                     evictedCaches: evictedCaches,
