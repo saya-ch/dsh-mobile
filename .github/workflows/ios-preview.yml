@@ -48,9 +48,16 @@ jobs:
   ios-preview:
     name: iOS preview - unsigned build, pure and controlled trust lanes
     runs-on: xcode-27
-    # 15m build cap + pure lane + 48m trust-runner CI aggregate budget + setup/cleanup headroom.
-    timeout-minutes: 90
+    # Up to 60m through pure testing (including setup/build), plus the 48m
+    # trust runner budget and 12m for verification, Simulator boot and cleanup.
+    timeout-minutes: 120
     steps:
+      - name: Start the pure-lane budget before checkout
+        id: pure-clock
+        run: |
+          set -euo pipefail
+          started_at="$(date +%s)"
+          printf 'started_at=%s\n' "$started_at" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
@@ -101,6 +108,7 @@ jobs:
         timeout-minutes: 15
         env:
           SIM_UDID: ${{ steps.pure-simulator.outputs.udid }}
+          PURE_STARTED_AT: ${{ steps.pure-clock.outputs.started_at }}
         run: |
           set -euo pipefail
           [[ -n "${RUNNER_TEMP:-}" && "$RUNNER_TEMP" == /* ]] || { echo "::error::RUNNER_TEMP must be an absolute path"; exit 1; }
@@ -114,8 +122,18 @@ jobs:
             -derivedDataPath "$derived" \
             -parallel-testing-enabled NO \
             CODE_SIGNING_ALLOWED=NO
+          # GitHub step timeouts take whole minutes. Round down so a stalled
+          # pure test cannot spend the time reserved for the trust lane.
+          [[ "${PURE_STARTED_AT:-}" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Missing or invalid pure-lane start time"; exit 1; }
+          now="$(date +%s)"
+          elapsed=$((now - PURE_STARTED_AT))
+          (( elapsed >= 0 )) || { echo "::error::The pure-lane clock moved backwards"; exit 1; }
+          remaining=$(((60 * 60 - elapsed) / 60))
+          (( remaining > 0 )) || { echo "::error::Pure lane has no full minute left in its 60-minute budget"; exit 1; }
+          printf 'pure_timeout_minutes=%s\n' "$remaining" >> "$GITHUB_OUTPUT"
       - name: Run the unsigned pure lane (57 trust-dependent tests excluded)
         id: pure-lane
+        timeout-minutes: ${{ fromJSON(steps.build-for-testing.outputs.pure_timeout_minutes) }}
         env:
           SIM_UDID: ${{ steps.pure-simulator.outputs.udid }}
         run: |
