@@ -11,7 +11,7 @@ type Step = {
   if?: string
   env?: Record<string, string>
   run?: string
-  'timeout-minutes'?: number
+  'timeout-minutes'?: number | string
   'continue-on-error'?: boolean
 }
 
@@ -50,11 +50,11 @@ describe('iOS preview workflow', () => {
 
     expect(job['runs-on']).toBe('xcode-27')
     expect(job.needs).toBeUndefined()
-    expect(job['timeout-minutes']).toBeGreaterThanOrEqual(90)
+    expect(job['timeout-minutes']).toBe(120)
     expect(Number(workflow.env.PURE_EXPECTED_PASSED)).toBeGreaterThan(0)
 
     const expectedOrder = [
-      'pure-simulator', 'boot-pure-simulator', 'build-for-testing', 'pure-lane', 'verify-pure-lane',
+      'pure-clock', 'pure-simulator', 'boot-pure-simulator', 'build-for-testing', 'pure-lane', 'verify-pure-lane',
       'delete-pure-simulator', 'trust-simulator', 'boot-trust-simulator', 'trust-lane', 'delete-trust-simulator',
     ]
     const indices = expectedOrder.map(id => job.steps.findIndex(s => s.id === id))
@@ -62,6 +62,8 @@ describe('iOS preview workflow', () => {
     for (let i = 1; i < indices.length; i++) {
       expect(indices[i]!).toBeGreaterThan(indices[i - 1]!)
     }
+    const checkout = job.steps.findIndex(s => s.uses?.startsWith('actions/checkout@'))
+    expect(checkout).toBeGreaterThan(indices[0]!)
 
     for (const id of ['boot-pure-simulator', 'build-for-testing', 'pure-lane', 'delete-pure-simulator']) {
       expect(step(id).env?.SIM_UDID).toBe('${{ steps.pure-simulator.outputs.udid }}')
@@ -72,6 +74,8 @@ describe('iOS preview workflow', () => {
     }
 
     expect(step('build-for-testing')['timeout-minutes']).toBe(15)
+    expect(step('build-for-testing').env?.PURE_STARTED_AT).toBe('${{ steps.pure-clock.outputs.started_at }}')
+    expect(step('pure-lane')['timeout-minutes']).toBe('${{ fromJSON(steps.build-for-testing.outputs.pure_timeout_minutes) }}')
     expect(step('build-for-testing').run).not.toContain('mkdir -p')
     expect(job.steps.filter(s => s.run?.includes('build-for-testing')).map(s => s.id))
       .toEqual(['build-for-testing'])
@@ -165,6 +169,7 @@ describe.skipIf(process.platform === 'win32')('iOS preview workflow step behavio
     fi`)
 
     await stub('node', '[ "${FAIL_NODE:-}" != 1 ] || exit 1')
+    await stub('date', '[ "$*" = "+%s" ]; printf \'%s\\n\' "$STUB_NOW"')
 
     const run = (script: string, extra: Record<string, string> = {}) => {
       const env = { PATH: `${bin}:/usr/bin:/bin`, RUNNER_TEMP: temp, STUB_LOG: log, ...workflowEnv, ...extra }
@@ -190,18 +195,49 @@ describe.skipIf(process.platform === 'win32')('iOS preview workflow step behavio
     return { root, temp, run, calls }
   }
 
+  it.each([
+    { scenario: 'after an early build', now: '1800000121', minutes: 57 },
+    { scenario: 'after slow setup and build', now: '1800000977', minutes: 43 },
+    { scenario: 'with exactly one minute left', now: '1800003540', minutes: 1 },
+    { scenario: 'with less than one minute left', now: '1800003541', minutes: null },
+    { scenario: 'after the pure budget expires', now: '1800003601', minutes: null },
+  ])('bounds the pure test step $scenario', async ({ now, minutes }) => {
+    const { workflow, step } = await loadWorkflow()
+    const h = await makeEnv(workflow.env)
+    const out = join(h.root, 'build.out')
+    await writeFile(out, '')
+    const build = h.run(step('build-for-testing').run!, {
+      SIM_UDID: PURE_UDID, PURE_STARTED_AT: '1800000000', STUB_NOW: now, GITHUB_OUTPUT: out,
+    })
+
+    if (minutes === null) {
+      expect(build.status).toBe(1)
+      expect(build.stdout).toContain('::error::Pure lane has no full minute left')
+      expect(await readFile(out, 'utf8')).toBe('')
+    } else {
+      expect(build.status).toBe(0)
+      expect(await readFile(out, 'utf8')).toBe(`pure_timeout_minutes=${minutes}\n`)
+    }
+  })
+
   it('builds once, keeps original xctestrun for pure exclusions, and reuses build on a distinct trust UDID', async () => {
     const { workflow, step } = await loadWorkflow()
     const h = await makeEnv(workflow.env)
+    const clockOut = join(h.root, 'clock.out')
+    const buildOut = join(h.root, 'build.out')
     const pureOut = join(h.root, 'pure.out')
     const trustOut = join(h.root, 'trust.out')
 
+    const start = '1800000000'
+    expect(h.run(step('pure-clock').run!, { STUB_NOW: start, GITHUB_OUTPUT: clockOut }).status).toBe(0)
+    expect(await readFile(clockOut, 'utf8')).toBe(`started_at=${start}\n`)
     expect(h.run(step('pure-simulator').run!, { GITHUB_OUTPUT: pureOut }).status).toBe(0)
     const pureUdid = await readUdid(pureOut)
-    const pureSteps = [
-      'boot-pure-simulator', 'build-for-testing', 'pure-lane', 'verify-pure-lane', 'delete-pure-simulator',
-    ]
-    for (const id of pureSteps) {
+    expect(h.run(step('boot-pure-simulator').run!, { SIM_UDID: pureUdid }).status).toBe(0)
+    expect(h.run(step('build-for-testing').run!, {
+      SIM_UDID: pureUdid, PURE_STARTED_AT: start, STUB_NOW: '1800000060', GITHUB_OUTPUT: buildOut,
+    }).status).toBe(0)
+    for (const id of ['pure-lane', 'verify-pure-lane', 'delete-pure-simulator']) {
       expect(h.run(step(id).run!, { SIM_UDID: pureUdid }).status).toBe(0)
     }
 
@@ -241,7 +277,14 @@ describe.skipIf(process.platform === 'win32')('iOS preview workflow step behavio
 
     const hPre = await makeEnv(workflow.env)
     await mkdir(join(hPre.temp, 'preview-derived'))
-    expect(hPre.run(step('build-for-testing').run!, { SIM_UDID: PURE_UDID }).status).not.toBe(0)
+    const preBuild = hPre.run(step('build-for-testing').run!, {
+      SIM_UDID: PURE_UDID,
+      PURE_STARTED_AT: '1800000000',
+      STUB_NOW: '1800000060',
+      GITHUB_OUTPUT: join(hPre.root, 'build.out'),
+    })
+    expect(preBuild.status).not.toBe(0)
+    expect(preBuild.stderr).toContain('preview-derived')
     expect((await hPre.calls()).filter(c => c.tool === 'xcodebuild')).toHaveLength(0)
 
     const invalidProductSetups = [
