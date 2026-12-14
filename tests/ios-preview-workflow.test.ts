@@ -97,8 +97,9 @@ it('keeps one unsigned serial build, explicit owned destinations, budget and cle
   for (const id of ['trust-lane', 'delete-trust-simulator']) expect(step(id).env?.SIM_UDID).toBe(trustId)
   expect(step('build-for-testing')['timeout-minutes']).toBe(15)
   expect(step('build-for-testing').env?.PURE_STARTED_AT).toBe('${{ steps.pure-clock.outputs.started_at }}')
+  expect(step('discover-tests')['timeout-minutes']).toBe(10)
   expect(step('pure-lane')['timeout-minutes']).toBe('${{ fromJSON(steps.build-for-testing.outputs.pure_timeout_minutes) }}')
-  for (const id of ['pure-lane', 'verify-pure-lane', 'trust-simulator', 'boot-trust-simulator']) expect(step(id).if).toBe(fullOnly)
+  for (const id of ['pure-clock', 'pure-lane', 'verify-pure-lane', 'trust-simulator', 'boot-trust-simulator']) expect(step(id).if).toBe(fullOnly)
   for (const id of ['first-simulator', 'boot-first-simulator', 'build-for-testing', 'trust-lane']) expect(step(id).if).toBeUndefined()
   expect(step('delete-pure-simulator').if).toBe(cleanupPure)
   expect(step('verify-plan').if).toBe(checkPlan)
@@ -137,7 +138,7 @@ describe.skipIf(process.platform === 'win32')('iOS preview workflow step behavio
     roots.push(root)
     const bin = join(root, 'bin')
     const temp = join(root, 'runner temp')
-    const log = join(root, 'calls.log')
+    const logs: string[] = []
     const original = join(temp, 'preview-derived/Build/Products', plan)
     const summary = join(root, 'summary')
     await mkdir(bin)
@@ -146,11 +147,13 @@ describe.skipIf(process.platform === 'win32')('iOS preview workflow step behavio
     for (const source of ['preview-tests.mjs', 'run-preview-trust-tests.mjs']) {
       await copyFile(new URL(source, scripts), join(root, 'apps/ios/scripts', source))
     }
-    await writeFile(log, '')
     const stub = async (name: string, body: string) => {
       const file = join(bin, name)
-      // A pipeline may start two stubs concurrently. Append each record in one write.
-      await writeFile(file, `#!/bin/sh\nset -eu\n(IFS="$(printf '\\037')"; printf '%s\\037%s\\036' ${name} "$*") >> "$LOG"\n${body}\n`)
+      // Cleanup pipes xcrun into node. Even one shell printf can split a multiline argument across writes.
+      const log = `${file}.log`
+      logs.push(log)
+      await writeFile(log, '')
+      await writeFile(file, `#!/bin/sh\nset -eu\n(IFS="$(printf '\\037')"; printf '%s\\037%s\\036' ${name} "$*") >> "$0.log"\n${body}\n`)
       await chmod(file, 0o755)
     }
     await stub('git', '[ "$*" = "rev-parse HEAD" ]; echo "$HEAD_SHA"')
@@ -177,8 +180,8 @@ describe.skipIf(process.platform === 'win32')('iOS preview workflow step behavio
       'xcresulttool get')
         echo PRIVATE_IDENTIFIER >&2
         [ "$3" = test-results ] && [ "$5" = --path ] && [ "$6" = "$RUNNER_TEMP/pure-lane.xcresult" ] || exit 1
-        [ "$FAIL" != "$4" ] || exit 1
-        case "$4" in summary) echo "$SUMMARY_JSON";; tests) echo "$TESTS_JSON";; *) exit 1;; esac;;
+        case "$4" in summary) echo "$SUMMARY_JSON";; tests) echo "$TESTS_JSON";; *) exit 1;; esac
+        [ "$FAIL" != "$4" ] && [ "$FAIL" != pure-unreadable ] || exit 73;;
       *) exit 99;;
     esac`)
     await stub('xcodebuild', `case "$1" in
@@ -190,13 +193,15 @@ describe.skipIf(process.platform === 'win32')('iOS preview workflow step behavio
       test-without-building)
         echo PRIVATE_IDENTIFIER; echo PRIVATE_IDENTIFIER >&2
         case " $* " in *' -enumerate-tests '*)
-          [ "$FAIL" != enumerate ] || exit 1
+          [ "$FAIL" != enumerate ] || exit 66
           while [ "$1" != -test-enumeration-output-path ]; do shift; done
           if [ "$FAIL" != discovery ]; then printf '%s' "$DISCOVERY_JSON" > "$2"; fi
           exit 0;; esac
-        [ "$FAIL" != pure ] && [ "$TEST_RUNNER_DSH_PREVIEW_HOSTED_CI" = 1 ] || exit 1
+        [ "$TEST_RUNNER_DSH_PREVIEW_HOSTED_CI" = 1 ] || exit 1
         [ -z "\${TEST_RUNNER_DSH_PREVIEW_TRUST_REQUIRED:-}\${TEST_RUNNER_DSH_PREVIEW_FIXTURE_MAP:-}" ] || exit 1
-        mkdir "$RUNNER_TEMP/pure-lane.xcresult";;
+        [ "$FAIL" != pure-missing ] || exit 65
+        mkdir "$RUNNER_TEMP/pure-lane.xcresult"
+        case "$FAIL" in pure*) exit 65;; esac;;
       *) exit 98;;
     esac`)
     await stub('node', `case "$1" in
@@ -217,7 +222,7 @@ describe.skipIf(process.platform === 'win32')('iOS preview workflow step behavio
     const run = (id: string, env: Record<string, string> = {}) => {
       const res = spawnSync('/bin/bash', ['--noprofile', '--norc', '-c', step(id, id === 'route' ? linux : mac).run!], {
         cwd: root, encoding: 'utf8', timeout: 10_000,
-        env: { PATH: `${bin}:/usr/bin:/bin`, NODE: process.execPath, CI: 'true', LOG: log, RUNNER_TEMP: temp, ORIGINAL: original,
+        env: { PATH: `${bin}:/usr/bin:/bin`, NODE: process.execPath, CI: 'true', RUNNER_TEMP: temp, ORIGINAL: original,
           GITHUB_STEP_SUMMARY: summary, GITHUB_SHA: sha, HEAD_SHA: sha, SELECTION: selection, STUB_NOW: '1800000000', FAIL: '',
           GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/530/merge', GITHUB_REPOSITORY: 'saya-ch/dsh-mobile',
           SUMMARY_JSON: JSON.stringify(data.summary), TESTS_JSON: JSON.stringify(data.tests), DISCOVERY_JSON: JSON.stringify(discovery),
@@ -231,6 +236,7 @@ describe.skipIf(process.platform === 'win32')('iOS preview workflow step behavio
     // Execute the checked step order with Actions' implicit success() and explicit always() conditions.
     const execute = async () => {
       const failures: string[] = []
+      const reports: Record<string, { status: number | null; text: string }> = {}
       const outputs: Record<string, Record<string, string>> = {}
       for (const { id, if: condition } of mac.steps) {
         if (!id) continue
@@ -246,14 +252,17 @@ describe.skipIf(process.platform === 'win32')('iOS preview workflow step behavio
         const result = run(id, { GITHUB_OUTPUT: out, PURE_STARTED_AT: outputs['pure-clock']?.started_at ?? '', PURE_SIM_UDID: a,
           FIRST_UDID: a, SECOND_UDID: b,
           SIM_UDID: step(id).env?.SIM_UDID === firstId ? a : b || a })
+        reports[id] = { status: result.status, text: (result.stdout + result.stderr).trim() }
         if (result.status !== 0) failures.push(id)
         else outputs[id] = Object.fromEntries((await readFile(out, 'utf8').catch(() => '')).trim().split('\n').map(line => line.split('=')))
       }
-      const calls = (await readFile(log, 'utf8')).split('\x1e').filter(Boolean).map(c => c.split('\x1f'))
+      const records = await Promise.all(logs.map(file => readFile(file, 'utf8')))
+      const calls = records.join('').split('\x1e').filter(Boolean).map(c => c.split('\x1f'))
       const removed = calls.filter(c => c[2] === 'delete').map(c => c[3])
       const trust = calls.filter(c => c[1] === 'apps/ios/scripts/run-preview-trust-tests.mjs')
       const remaining = await Promise.all([first, second].map(id => readFile(join(temp, `${id}.live`), 'utf8').catch(() => '')))
-      return { failures, calls, removed, trust, remaining: remaining.filter(Boolean).map(id => id.trim()) }
+      expect(await readFile(summary, 'utf8').catch(() => '')).not.toContain('PRIVATE_IDENTIFIER')
+      return { failures, reports, calls, removed, trust, remaining: remaining.filter(Boolean).map(id => id.trim()) }
     }
     return { root, temp, original, summary, run, execute }
   }
@@ -264,12 +273,22 @@ describe.skipIf(process.platform === 'win32')('iOS preview workflow step behavio
       const out = join(h.root, 'build')
       const build = h.run('build-for-testing', { SIM_UDID: first, PURE_STARTED_AT: '1800000000', STUB_NOW: now, GITHUB_OUTPUT: out })
       expect(build.status, build.stderr).toBe(minutes === null ? 1 : 0)
+      if (minutes === null) expect(build.stdout.trim()).toBe('::error::Pure lane has no full minute left in its 60-minute budget')
       expect(await readFile(out, 'utf8').catch(() => '')).toBe(minutes === null ? '' : `pure_timeout_minutes=${minutes}\n`)
     })
 
+  it('still validates and hashes the focused plan past the pure cutoff without setting a pure timeout', async () => {
+    const h = await harness(focused)
+    const out = join(h.root, 'build')
+    const build = h.run('build-for-testing', { SIM_UDID: first, PURE_STARTED_AT: '1800000000', STUB_NOW: '1800003601', GITHUB_OUTPUT: out })
+    expect(build.status, build.stdout + build.stderr).toBe(0)
+    expect(await readFile(out, 'utf8').catch(() => '')).toBe('')
+    expect(h.run('verify-plan').status).toBe(0)
+  })
+
   it.each(['full', focused])('builds once and executes exactly the %s path', async selection => {
     const h = await harness(selection)
-    const { failures, calls, removed, trust, remaining } = await h.execute()
+    const { failures, reports, calls, removed, trust, remaining } = await h.execute()
     expect(failures).toEqual([])
     expect(remaining).toEqual([])
     expect(calls).toContainEqual(['xcrun', 'simctl', 'list', 'devices', '-j'])
@@ -284,10 +303,13 @@ describe.skipIf(process.platform === 'win32')('iOS preview workflow step behavio
     expect(builds[0]![1]).toBe('build-for-testing')
     expect(builds[1]!.slice(1, 4)).toEqual(['test-without-building', '-xctestrun', h.original])
     if (full) {
+      expect(reports['pure-lane']).toEqual({ status: 0, text: '' })
+      expect(reports['verify-pure-lane']?.text).toBe(`Verified pure: ${pure.length}/${pure.length} selected identities passed`)
       const skips = selectTests('full').filter((id: string) => !pure.includes(id)).map((id: string) => `-skip-testing:${id}`)
       expect(builds[1]!.filter(a => a.startsWith('-skip-testing:'))).toEqual(skips)
       expect(await readFile(h.summary, 'utf8')).toContain(`Verified pure: ${pure.length}/${pure.length}`)
     } else {
+      expect(reports['discover-tests']).toEqual({ status: 0, text: '' })
       expect(builds[1]).toEqual(expect.arrayContaining(['-enumerate-tests', '-test-enumeration-style', 'flat', '-test-enumeration-format', 'json']))
       expect(builds[1]!.some(arg => /-(skip|only)-testing/.test(arg))).toBe(false)
       expect(calls).toContainEqual(['node', 'apps/ios/scripts/preview-tests.mjs', 'discovery', join(h.temp, 'discovery.json')])
@@ -300,10 +322,8 @@ describe.skipIf(process.platform === 'win32')('iOS preview workflow step behavio
   it.each([
     [focused, 'create', 'first-simulator', []], [focused, `boot-${first}`, 'boot-first-simulator', [first]],
     [focused, 'build', 'build-for-testing', [first]], [focused, 'duplicate', 'build-for-testing', [first]],
-    [focused, 'enumerate', 'discover-tests', [first]], [focused, 'discovery', 'discover-tests', [first]],
     [focused, 'trust', 'trust-lane', [first]], [focused, 'mutate', 'verify-plan', [first]],
-    ['full', 'exclusions', 'validate-selection', []], ['full', 'pure', 'pure-lane', [first]],
-    ['full', 'summary', 'verify-pure-lane', [first]], ['full', 'tests', 'verify-pure-lane', [first]],
+    ['full', 'exclusions', 'validate-selection', []],
     ['full', `boot-${second}`, 'boot-trust-simulator', [first, second]],
     ['full', 'trust', 'trust-lane', [first, second]], ['full', 'mutate', 'verify-plan', [first, second]],
   ] as const)('fails %s on %s and only deletes owned devices', async (selection, fail, failedStep, expected) => {
@@ -314,6 +334,44 @@ describe.skipIf(process.platform === 'win32')('iOS preview workflow step behavio
     expect(trust).toHaveLength(['trust', 'mutate'].includes(fail) ? 1 : 0)
     if (failedStep === 'validate-selection') expect(calls.some(c => c[2] === 'create')).toBe(false)
   })
+
+  it.each([
+    [focused, 'enumerate', 'discover-tests', 'Test discovery', 66],
+    [focused, 'discovery', 'discover-tests', 'Discovery validation', 1],
+    ['full', 'summary', 'verify-pure-lane', 'Pure summary extraction', 73],
+    ['full', 'tests', 'verify-pure-lane', 'Pure tests extraction', 73],
+    ['full', 'verify', 'verify-pure-lane', 'Pure result validation', 1],
+  ] as const)('reports only the failed stage and original status for %s %s', async (selection, fail, id, stage, status) => {
+    const h = await harness(selection, { FAIL: fail, ...(fail === 'verify' ? { SUMMARY_JSON: 'PRIVATE_IDENTIFIER' } : {}) })
+    const { failures, reports, removed, trust, remaining } = await h.execute()
+    expect(failures).toEqual([id])
+    expect(reports[id]).toEqual({ status, text: `::error::${stage} failed (exit ${status})` })
+    expect(removed).toEqual([first])
+    expect(remaining).toEqual([])
+    expect(trust).toHaveLength(0)
+  })
+
+  it.each(['pure', 'pure-missing', 'pure-unreadable', 'pure-malformed'])(
+    'preserves xcodebuild status and reports only allowlisted failed pure IDs on %s', async fail => {
+      const tests = results().tests
+      const cases = tests.testNodes[0]!.children[0]!.children.find(s => s.name === 'GatewayEnrollmentTests')!.children
+      const failed = { nodeType: 'Test Case', result: 'Failed', name: '/Users/PRIVATE_IDENTIFIER/Test.swift',
+        children: [{ nodeType: 'Failure Message', name: 'PRIVATE_IDENTIFIER' }] }
+      cases.splice(0, cases.length,
+        { ...failed, nodeIdentifier: 'GatewayEnrollmentTests/testSetupExplainsGatewayOperatorTrust()' },
+        { ...failed, nodeIdentifier: 'GatewayEnrollmentTests/testConfirmedForgetRemovesStoreAndReturnsToSetup()' },
+        { ...failed, nodeIdentifier: 'PRIVATE_IDENTIFIER' },
+        { ...failed, nodeIdentifier: 'GatewayEnrollmentTests/testMalformedIdentifiersFailClosedBeforeWebKit()', result: 'Skipped' })
+      const h = await harness('full', { FAIL: fail, TESTS_JSON: fail === 'pure-malformed' ? 'PRIVATE_IDENTIFIER' : JSON.stringify(tests) })
+      const { failures, reports, removed, trust, remaining } = await h.execute()
+      expect(failures).toEqual(['pure-lane'])
+      const suffix = fail === 'pure' ? '\nFailed: DSHMobilePreviewTests/GatewayEnrollmentTests/testSetupExplainsGatewayOperatorTrust' : ''
+      expect(reports['pure-lane']).toEqual({ status: 65, text: `::error::Pure test execution failed (exit 65)${suffix}` })
+      expect(reports['verify-pure-lane']).toBeUndefined()
+      expect(removed).toEqual([first])
+      expect(remaining).toEqual([])
+      expect(trust).toHaveLength(0)
+    })
 
   it('stays red but removes a surviving first device without starting another lane', async () => {
     const result = await (await harness('full', { FAIL: `delete-${first}` })).execute()

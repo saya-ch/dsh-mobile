@@ -105,13 +105,16 @@ function changedPaths({ event, sha }, payload) {
   try {
     if (git('rev-parse', '--is-shallow-repository').trim() !== 'false') return null
     if (event === 'pull_request') {
-      const base = payload.pull_request?.base?.sha
-      const head = payload.pull_request?.head?.sha
-      if (!isSHA(base) || !isSHA(head) || !isSHA(sha)) return null
-      if (git('show', '-s', '--format=%P', 'HEAD').trim() !== `${base} ${head}`) return null
-      // Criss-cross merges can have multiple best bases; guessing one can hide changes.
+      const advertisedBase = payload.pull_request?.base?.sha
+      if (!isSHA(advertisedBase) || !isSHA(sha)) return null
+      const parents = git('show', '-s', '--format=%P', sha).trim().split(' ')
+      if (parents.length !== 2 || !parents.every(isSHA)) return null
+      const [base, head] = parents
+      if (base === head || head !== payload.pull_request?.head?.sha) return null
+      if (parents.some(parent => git('cat-file', '-t', parent).trim() !== 'commit')) return null
+      // GitHub can advertise the common ancestor after main advances. Never guess among multiple bases.
       const common = git('merge-base', '--all', base, head).trim()
-      if (!isSHA(common)) return null
+      if (!isSHA(common) || (advertisedBase !== base && advertisedBase !== common)) return null
       // An upstream rename can move a PR edit to a different path in the tested merge.
       return [...new Set([...diffPaths(common, head), ...diffPaths(base, sha)])]
     }
