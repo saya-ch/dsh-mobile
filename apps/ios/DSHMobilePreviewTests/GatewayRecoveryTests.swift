@@ -16,12 +16,12 @@ final class GatewayRecoveryTests: XCTestCase {
         let fixture = try LoopbackHTTPSFixture.load()
         let state = try PreviewStateFixture(self)
         let enrollment = try GatewayEnrollmentStore(fileURL: state.file).enroll(state.origin(fixture))
-        state.cleanUp(enrollment.storeID, in: self)
         let failing = GatewayEnrollmentStore(fileURL: state.file, writeState: { _, _ in throw StorageFailure.write },
                                              removeStore: { _ in XCTFail("No removal after a failed retirement write") })
         let controller = GatewayViewController(store: failing)
         let installed = try mountPreview(controller)
         defer { installed.restore() }
+        state.cleanUp(enrollment.storeID, store: controller.webView?.configuration.websiteDataStore, in: self)
         controller.uncoverAfterActivation()
         let web = try XCTUnwrap(controller.webView)
         try await waitForPreview { web.title == "Enrolled" && web.isLoading == false }
@@ -115,6 +115,10 @@ final class GatewayRecoveryTests: XCTestCase {
     @MainActor
     func testHTTPFailureOnTheFirstLoadOffersOneRootGETAndNeverReplaysAPost() async throws {
         let fixture = try LoopbackHTTPSFixture.load()
+        // The `unavailable` root starts at 503; set it explicitly so a previous test's
+        // teardown cannot leave this test observing an already-recovered gateway.
+        try await fixture.setRootStatus(503)
+        addTeardownBlock { @MainActor in try await LoopbackHTTPSFixture.load().setRootStatus(503) }
         let rootsBefore = try await fixture.requests(.unavailable, "/").count
         let postsBefore = try await fixture.requests(.unavailable, "/__preview/form-unavailable/result").count
         let (_, controller) = try enrolledController(at: .unavailable)
@@ -122,10 +126,13 @@ final class GatewayRecoveryTests: XCTestCase {
         let web = try XCTUnwrap(controller.webView)
         func roots() async throws -> [String] { try await fixture.requests(.unavailable, "/").dropFirst(rootsBefore).map(\.method) }
         try await awaitRequests(fixture, .unavailable, "/", rootsBefore + 1)
-        // A cold start waits for WebKit's first content process; the refusal arrives after it.
-        await settle(.seconds(2)) { false }
+        // A cold start waits for WebKit's first content process; the failure notice arrives
+        // only once the load has finished. Reach the terminal state before the stability check.
         let loadFailure = "Could not load this gateway page."
         let retry = try controller.button("gateway.retry")
+        try await waitForPreview { controller.notice == loadFailure && !retry.isHidden && !web.isLoading }
+        // Then prove the terminal report cannot replace the failure with something else.
+        await settle(.seconds(2)) { false }
         XCTAssertEqual(controller.notice, loadFailure)
         XCTAssertFalse(retry.isHidden, "An HTTP failure must offer the fixed root GET")
         let cold = try await roots()
@@ -171,6 +178,7 @@ final class GatewayRecoveryTests: XCTestCase {
         let web = try XCTUnwrap(controller.webView)
         func roots() async throws -> [String] { try await fixture.requests(.unavailable, "/").dropFirst(rootsBefore).map(\.method) }
         try await awaitRequests(fixture, .unavailable, "/", rootsBefore + 1)
+        try await waitForPreview { controller.notice == "Could not load this gateway page." && !web.isLoading }
         await settle(.seconds(2)) { false }
         let retry = try controller.button("gateway.retry")
         print("Challenged first load on \(ProcessInfo.processInfo.operatingSystemVersionString): " +
@@ -220,15 +228,27 @@ final class GatewayRecoveryTests: XCTestCase {
 
     @MainActor
     func testRefusalBeforeAnyDocumentCommitsOffersGatewaySettingsInsteadOfDismiss() async throws {
-        try await LoopbackHTTPSFixture.load().setRootStatus(503)
-        let (fixture, controller) = try enrolledController(at: .unavailable)
+        let fixture = try LoopbackHTTPSFixture.load()
+        try await fixture.setRootStatus(503)
+        let rootsBefore = try await fixture.requests(.unavailable, "/").count
+        let state = try PreviewStateFixture(self)
+        let store = GatewayEnrollmentStore(fileURL: state.file)
+        let enrollment = try store.enroll(state.origin(fixture, .unavailable))
+        let controller = GatewayViewController(store: store)
         let installed = try mountPreview(controller)
         defer { installed.restore() }
         controller.uncoverAfterActivation()
         let web = try XCTUnwrap(controller.webView)
+        state.cleanUp(enrollment.storeID, store: web.configuration.websiteDataStore, in: self)
         // The unavailable root returns 503 without committing. The next attempt is refused
         // for leaving the origin, so there is still no document to dismiss the notice onto.
-        try await waitForPreview { controller.notice == "Could not load this gateway page." && !web.isLoading }
+        try await waitForPreview({
+            controller.notice == "Could not load this gateway page." && !web.isLoading
+        }, message: {
+            let rootsAfter = try? await fixture.requests(.unavailable, "/").count
+            let rootDelta = rootsAfter.map { String($0 - rootsBefore) } ?? "unknown"
+            return "rootGETDelta=\(rootDelta), notice=\(controller.notice ?? "nil"), isLoading=\(web.isLoading)"
+        })
         web.load(URLRequest(url: fixture.url(.unavailable, "/__preview/redirect-foreign")))
         let refusal = "This page could not be opened in the preview."
         try await waitForPreview { controller.notice == refusal && !web.isLoading }
@@ -730,7 +750,6 @@ final class GatewayRecoveryTests: XCTestCase {
         let state = try PreviewStateFixture(self)
         let store = GatewayEnrollmentStore(fileURL: state.file)
         let enrollment = try store.enroll(state.origin(fixture))
-        state.cleanUp(enrollment.storeID, in: self)
         let controller = GatewayViewController(store: store)
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let delegate = try XCTUnwrap(scene.delegate as? SceneDelegate)
@@ -744,6 +763,7 @@ final class GatewayRecoveryTests: XCTestCase {
             delegate.window = window
             window.makeKeyAndVisible()
         }
+        state.cleanUp(enrollment.storeID, store: controller.webView?.configuration.websiteDataStore, in: self)
         delegate.sceneDidBecomeActive(scene)
         let web = try XCTUnwrap(controller.webView)
         try await waitForPreview { web.title == "Enrolled" && !web.isLoading }
@@ -906,7 +926,7 @@ final class GatewayRecoveryTests: XCTestCase {
     @MainActor
     private func awaitRequests(_ fixture: LoopbackHTTPSFixture, _ server: LoopbackHTTPSFixture.Server,
                                _ path: String, _ count: Int) async throws {
-        let deadline = ContinuousClock.now + .seconds(8)
+        let deadline = ContinuousClock.now + .seconds(hostedConditionTimeoutSeconds)
         while true {
             let recorded = try await fixture.requests(server, path).count
             if recorded >= count { return }
@@ -928,10 +948,10 @@ final class GatewayRecoveryTests: XCTestCase {
         let state = try PreviewStateFixture(self)
         let store = GatewayEnrollmentStore(fileURL: state.file)
         let enrollment = try store.enroll(state.origin(fixture, server))
-        state.cleanUp(enrollment.storeID, in: self)
         let controller = GatewayViewController(store: store)
         controller.loadViewIfNeeded()
         controller.uncoverAfterActivation()
+        state.cleanUp(enrollment.storeID, store: controller.webView?.configuration.websiteDataStore, in: self)
         return (fixture, controller)
     }
 }

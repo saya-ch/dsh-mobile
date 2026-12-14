@@ -6,9 +6,10 @@ import XCTest
 final class GatewayEnrollmentTests: XCTestCase {
     @MainActor
     func testHealthyGatewaySettingsKeepsTheDocumentAndCollapsesChrome() async throws {
-        let (fixture, state, _, _, controller) = try settingsFixture()
+        let (fixture, state, _, enrollment, controller) = try settingsFixture()
         let installed = try mountPreview(controller)
         defer { installed.restore() }
+        state.cleanUp(enrollment.storeID, store: controller.webView?.configuration.websiteDataStore, in: self)
         controller.uncoverAfterActivation()
         let web = try XCTUnwrap(controller.webView)
         try await waitForPreview { web.title == "Enrolled" && !web.isLoading }
@@ -38,9 +39,10 @@ final class GatewayEnrollmentTests: XCTestCase {
 
     @MainActor
     func testRetryableFailureOffersGatewaySettingsWithTheCanonicalOrigin() async throws {
-        let (fixture, _, store, enrollment, controller) = try settingsFixture()
+        let (fixture, state, store, enrollment, controller) = try settingsFixture()
         let installed = try mountPreview(controller)
         defer { installed.restore() }
+        state.cleanUp(enrollment.storeID, store: controller.webView?.configuration.websiteDataStore, in: self)
         controller.uncoverAfterActivation()
         let web = try XCTUnwrap(controller.webView)
         try await waitForPreview { web.title == "Enrolled" && !web.isLoading }
@@ -65,9 +67,10 @@ final class GatewayEnrollmentTests: XCTestCase {
 
     @MainActor
     func testGatewaySettingsCoalescesDeferredAndWarmRequestsWithoutExposingSetup() async throws {
-        let (_, _, _, enrollment, controller) = try settingsFixture()
+        let (_, enrolledState, _, enrollment, controller) = try settingsFixture()
         let installed = try mountPreview(controller)
         defer { installed.restore() }
+        enrolledState.cleanUp(enrollment.storeID, store: controller.webView?.configuration.websiteDataStore, in: self)
         let scene = try XCTUnwrap(installed.window.windowScene)
         let delegate = try XCTUnwrap(scene.delegate as? SceneDelegate)
         let shortcut = try XCTUnwrap(UIApplication.shared.shortcutItems?.first)
@@ -137,9 +140,10 @@ final class GatewayEnrollmentTests: XCTestCase {
 
     @MainActor
     func testGatewaySettingsAndConfirmationAreCoveredUntilActive() async throws {
-        let (_, _, store, enrollment, controller) = try settingsFixture()
+        let (_, state, store, enrollment, controller) = try settingsFixture()
         let installed = try mountPreview(controller)
         defer { installed.restore() }
+        state.cleanUp(enrollment.storeID, store: controller.webView?.configuration.websiteDataStore, in: self)
         controller.uncoverAfterActivation()
         requestSettings(controller)
         let sheet = try settingsSheet(controller)
@@ -190,7 +194,6 @@ final class GatewayEnrollmentTests: XCTestCase {
         let state = try PreviewStateFixture(self)
         let store = GatewayEnrollmentStore(fileURL: state.file)
         let enrollment = try store.enroll(state.origin(fixture))
-        state.cleanUp(enrollment.storeID, in: self)
         return (fixture, state, store, enrollment, GatewayViewController(store: store))
     }
 
@@ -200,12 +203,12 @@ final class GatewayEnrollmentTests: XCTestCase {
         let state = try PreviewStateFixture(self)
         let store = GatewayEnrollmentStore(fileURL: state.file) // Real WebKit deletion; no injected remover.
         let enrollment = try store.enroll(state.origin(fixture))
-        state.cleanUp(enrollment.storeID, in: self)
         let controller = GatewayViewController(store: store)
         let window = try previewWindow()
         let previous = window.rootViewController
         window.rootViewController = controller
         defer { controller.retireOwner(); window.rootViewController = previous }
+        state.cleanUp(enrollment.storeID, store: controller.webView?.configuration.websiteDataStore, in: self)
         controller.uncoverAfterActivation()
         try await waitForPreview { controller.webView?.title == "Enrolled" && controller.webView?.isLoading == false }
         let before = await WKWebsiteDataStore.allDataStoreIdentifiers
@@ -243,12 +246,12 @@ final class GatewayEnrollmentTests: XCTestCase {
         let state = try PreviewStateFixture(self)
         let store = GatewayEnrollmentStore(fileURL: state.file) // Real WebKit removal.
         let enrollment = try store.enroll(state.origin(fixture))
-        state.cleanUp(enrollment.storeID, in: self)
         let controller = GatewayViewController(store: store)
         let window = try previewWindow()
         let previous = window.rootViewController
         window.rootViewController = controller
         defer { controller.retireOwner(); window.rootViewController = previous }
+        state.cleanUp(enrollment.storeID, store: controller.webView?.configuration.websiteDataStore, in: self)
         controller.uncoverAfterActivation()
         try await waitForPreview { controller.webView?.title == "Enrolled" && controller.webView?.isLoading == false }
         let connect = try controller.button("gateway.connect")
@@ -282,17 +285,20 @@ final class GatewayEnrollmentTests: XCTestCase {
         let state = try PreviewStateFixture(self)
         let store = GatewayEnrollmentStore(fileURL: state.file)
         let enrollment = try store.enroll(state.origin(fixture))
-        state.cleanUp(enrollment.storeID, in: self)
         let controller = GatewayViewController(store: store)
         let window = try previewWindow()
         let previous = window.rootViewController
         window.rootViewController = controller
         defer { controller.retireOwner(); window.rootViewController = previous }
+        state.cleanUp(enrollment.storeID, store: controller.webView?.configuration.websiteDataStore, view: controller.webView, in: self)
         controller.uncoverAfterActivation()
         try await waitForPreview { controller.webView?.title == "Enrolled" && controller.webView?.isLoading == false }
-        // Held for the whole test, as pre-27 WebKit holds a view after an unanswered location request.
-        let held: WKWebView = try XCTUnwrap(controller.webView)
-        defer { _ = held }
+        // Held through both Forget attempts, as pre-27 WebKit holds a view after an unanswered location request.
+        var held: WKWebView? = try XCTUnwrap(controller.webView)
+        defer {
+            held?.stopLoading()
+            held = nil
+        }
         let connect = try controller.button("gateway.connect")
         let retry = try controller.button("gateway.retry")
         for attempt in 1...2 {
@@ -312,6 +318,13 @@ final class GatewayEnrollmentTests: XCTestCase {
             XCTAssertFalse(retry.isHidden, "Retry stays offered")
             XCTAssertFalse(connect.previewIsVisible)
         }
+        XCTAssertNotNil(held)
+        controller.retireOwner()
+        try await drainRetiredBlankBeforeRelease(try XCTUnwrap(held))
+        weak let releasing = held
+        held?.stopLoading()
+        held = nil
+        try await waitForPreview { releasing == nil }
     }
 
     @MainActor
@@ -323,15 +336,16 @@ final class GatewayEnrollmentTests: XCTestCase {
             removals += 1 // The product's own removal path: one call per cleanup attempt.
             try await GatewayEnrollmentStore.removeRegisteredStore(id, identifiers: { await WKWebsiteDataStore.allDataStoreIdentifiers },
                 remove: { try await WKWebsiteDataStore.remove(forIdentifier: $0) },
-                waitForRelease: { try await Task.sleep(for: .milliseconds(250)) })
+                waitForRelease: { try await Task.sleep(for: .milliseconds(250)) },
+                waitForStableAbsence: { try await Task.sleep(for: .milliseconds(250)) })
         })
         let enrollment = try store.enroll(state.origin(fixture))
-        state.cleanUp(enrollment.storeID, in: self)
         let controller = GatewayViewController(store: store)
         let window = try previewWindow()
         let previous = window.rootViewController
         window.rootViewController = controller
         defer { controller.retireOwner(); window.rootViewController = previous }
+        state.cleanUp(enrollment.storeID, store: controller.webView?.configuration.websiteDataStore, in: self)
         controller.uncoverAfterActivation()
         try await waitForPreview { controller.webView?.title == "Enrolled" && controller.webView?.isLoading == false }
         let connect = try controller.button("gateway.connect")
@@ -362,12 +376,12 @@ final class GatewayEnrollmentTests: XCTestCase {
         let state = try PreviewStateFixture(self)
         let store = GatewayEnrollmentStore(fileURL: state.file) // Real WebKit removal.
         let enrollment = try store.enroll(state.origin(fixture))
-        state.cleanUp(enrollment.storeID, in: self)
         let controller = GatewayViewController(store: store)
         let window = try previewWindow()
         let previous = window.rootViewController
         window.rootViewController = controller
         defer { controller.retireOwner(); window.rootViewController = previous }
+        state.cleanUp(enrollment.storeID, store: controller.webView?.configuration.websiteDataStore, in: self)
         controller.uncoverAfterActivation()
         try await waitForPreview { controller.webView?.title == "Enrolled" && controller.webView?.isLoading == false }
 
@@ -381,13 +395,23 @@ final class GatewayEnrollmentTests: XCTestCase {
         weak let releasing = held
         held = nil
         try await waitForPreview { releasing == nil }
-        let deadline = ContinuousClock.now + .seconds(8)
+        let deadline = ContinuousClock.now + .seconds(hostedConditionTimeoutSeconds)
         while (try store.state()) != .setup && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertEqual(try store.state(), .setup, "Removal completes although the scene is gone")
+        let durable = try store.state()
         let remaining = await WKWebsiteDataStore.allDataStoreIdentifiers
-        XCTAssertFalse(remaining.contains(enrollment.storeID))
+        let remainingPresent = remaining.contains(enrollment.storeID)
+        let connect = try controller.button("gateway.connect")
+        let durableState: String
+        switch durable {
+        case .setup: durableState = "setup"
+        case .enrolled: durableState = "enrolled"
+        case .retiring: durableState = "retiring"
+        }
+        let diagnostics = "durableState=\(durableState) remainingPresent=\(remainingPresent) webNil=\(controller.webView == nil) connectVisible=\(connect.previewIsVisible) noticeMatched=\(controller.notice == removingNotice)"
+        XCTAssertEqual(durable, .setup, "Removal completes although the scene is gone (\(diagnostics))")
+        XCTAssertFalse(remainingPresent, "Retired store ID must be absent from WebKit identifiers (\(diagnostics))")
         XCTAssertNil(controller.webView)
-        XCTAssertFalse(try controller.button("gateway.connect").previewIsVisible, "No setup screen is resurrected for a retired owner")
+        XCTAssertFalse(connect.previewIsVisible, "No setup screen is resurrected for a retired owner")
         XCTAssertEqual(controller.notice, removingNotice, "A retired owner's interface is left exactly as it was")
     }
 
@@ -401,10 +425,10 @@ final class GatewayEnrollmentTests: XCTestCase {
             throw FixtureFailure.write
         })
         let enrollment = try store.enroll(state.origin(fixture))
-        state.cleanUp(enrollment.storeID, in: self)
         let controller = GatewayViewController(store: store)
         let installed = try mountPreview(controller)
         defer { installed.restore() }
+        state.cleanUp(enrollment.storeID, store: controller.webView?.configuration.websiteDataStore, in: self)
         controller.uncoverAfterActivation()
         try await waitForPreview { controller.webView?.title == "Enrolled" }
         released.view = controller.webView
@@ -456,12 +480,12 @@ final class GatewayEnrollmentTests: XCTestCase {
         let state = try PreviewStateFixture(self)
         let initial = GatewayEnrollmentStore(fileURL: state.file)
         let enrollment = try initial.enroll(state.origin(fixture))
-        state.cleanUp(enrollment.storeID, in: self)
         let failing = GatewayEnrollmentStore(fileURL: state.file, writeState: { _, _ in throw FixtureFailure.write },
                                               removeStore: { _ in XCTFail("No removal after a failed retirement write") })
         let controller = GatewayViewController(store: failing)
         let installed = try mountPreview(controller)
         defer { installed.restore() }
+        state.cleanUp(enrollment.storeID, store: controller.webView?.configuration.websiteDataStore, in: self)
         controller.uncoverAfterActivation()
         try await waitForPreview { controller.webView?.title == "Enrolled" }
         weak let original = controller.webView
@@ -485,12 +509,12 @@ final class GatewayEnrollmentTests: XCTestCase {
         let state = try PreviewStateFixture(self)
         let initial = GatewayEnrollmentStore(fileURL: state.file)
         let enrollment = try initial.enroll(state.origin(fixture, .unavailable))
-        state.cleanUp(enrollment.storeID, in: self)
         let failing = GatewayEnrollmentStore(fileURL: state.file, writeState: { _, _ in throw FixtureFailure.write },
                                               removeStore: { _ in XCTFail("No removal after a failed retirement write") })
         let controller = GatewayViewController(store: failing)
         let installed = try mountPreview(controller)
         defer { installed.restore() }
+        state.cleanUp(enrollment.storeID, store: controller.webView?.configuration.websiteDataStore, in: self)
         controller.uncoverAfterActivation()
         let web = try XCTUnwrap(controller.webView)
         // A 503 prevents a root commit; then a real transport failure brings up offline recovery.
@@ -574,7 +598,7 @@ final class GatewayEnrollmentTests: XCTestCase {
         input.text = " " + origin.rootURL.absoluteString + " "
         connect.sendActions(for: .touchUpInside)
         guard case let .enrolled(enrollment) = try store.state() else { return XCTFail("Connect must persist the enrollment") }
-        state.cleanUp(enrollment.storeID, in: self)
+        state.cleanUp(enrollment.storeID, store: controller.webView?.configuration.websiteDataStore, in: self)
         XCTAssertEqual(try GatewayEnrollmentStore(fileURL: state.file).state(), .enrolled(enrollment))
         XCTAssertEqual(enrollment.origin, origin)
         XCTAssertEqual(controller.webView?.configuration.websiteDataStore.identifier, enrollment.storeID)
@@ -595,15 +619,15 @@ final class GatewayEnrollmentTests: XCTestCase {
         let store = GatewayEnrollmentStore(fileURL: state.file)
         let enrollment = try store.enroll(state.origin(fixture))
         let otherOrigin = try state.origin(fixture, .foreign)
-        state.cleanUp(enrollment.storeID, in: self)
         let echo = "/__preview/cookie-echo"
         var view: WKWebView? = try store.makeWebView()
         var heldStore = view?.configuration.websiteDataStore
+        state.cleanUp(enrollment.storeID, store: heldStore, in: self)
         XCTAssertEqual(heldStore?.identifier, enrollment.storeID)
         XCTAssertEqual(heldStore?.isPersistent, true)
-        try await expectHTTP(401, fixture.url(.enrolled, echo), in: view)
-        try await expectHTTP(200, fixture.url(.enrolled, "/__preview/set-cookie"), in: view)
-        try await expectHTTP(200, fixture.url(.enrolled, echo), in: view)
+        try await expectHTTP(401, fixture.url(.enrolled, echo), in: view, phase: "initial-unauthenticated")
+        try await expectHTTP(200, fixture.url(.enrolled, "/__preview/set-cookie"), in: view, phase: "set-cookie")
+        try await expectHTTP(200, fixture.url(.enrolled, echo), in: view, phase: "post-set-cookie")
         try await assertPersistentFixtureCookie(in: heldStore)
         view?.stopLoading()
         weak let released = view
@@ -616,7 +640,7 @@ final class GatewayEnrollmentTests: XCTestCase {
         // to flush cookies before the second view starts. Both owners end before deletion.
         var positive: WKWebView? = try cookieProbeView(using: XCTUnwrap(heldStore))
         XCTAssertEqual(positive?.configuration.websiteDataStore.identifier, enrollment.storeID)
-        try await expectHTTP(200, fixture.url(.foreign, echo), in: positive, origin: otherOrigin)
+        try await expectHTTP(200, fixture.url(.foreign, echo), in: positive, origin: otherOrigin, phase: "positive-control-foreign")
         positive?.stopLoading()
         weak let releasedPositive = positive
         weak let releasedStore = heldStore
@@ -634,21 +658,27 @@ final class GatewayEnrollmentTests: XCTestCase {
 
         // Test only: reopen the retired identifier after verifying its disappearance.
         var reopened: WKWebView? = cookieProbeView(for: enrollment.storeID)
-        try await expectHTTP(401, fixture.url(.enrolled, echo), in: reopened)
+        let reopenedRequestCount = try await fixture.requests(.enrolled, echo).count
+        try await expectHTTP(401, fixture.url(.enrolled, echo), in: reopened, phase: "reopened-retired-id")
+        let reopenedRequests = try await fixture.requests(.enrolled, echo)
+        XCTAssertEqual(reopenedRequests.dropFirst(reopenedRequestCount).map(\.method), ["GET"],
+                       "Reopened retired ID 401 requires an actual, permitted request")
+        XCTAssertEqual(reopenedRequests.dropFirst(reopenedRequestCount).first?.destination, "document")
         reopened?.stopLoading()
         weak let releasedReopened = reopened
+        weak let reopenedStore = reopened?.configuration.websiteDataStore
         reopened = nil
         try await waitForPreview { releasedReopened == nil }
-        try await removeFixtureStore(enrollment.storeID)
+        try await removeFixtureStore(enrollment.storeID, weakStore: { reopenedStore })
         let afterReopenCleanup = await WKWebsiteDataStore.allDataStoreIdentifiers
         XCTAssertFalse(afterReopenCleanup.contains(enrollment.storeID))
 
         let fresh = try store.enroll(otherOrigin)
         XCTAssertNotEqual(fresh.storeID, enrollment.storeID)
-        state.cleanUp(fresh.storeID, in: self)
         var freshView: WKWebView? = try store.makeWebView()
+        state.cleanUp(fresh.storeID, store: freshView?.configuration.websiteDataStore, in: self)
         let requestCount = try await fixture.requests(.foreign, echo).count
-        try await expectHTTP(401, fixture.url(.foreign, echo), in: freshView, origin: fresh.origin)
+        try await expectHTTP(401, fixture.url(.foreign, echo), in: freshView, origin: fresh.origin, phase: "fresh-reenrollment")
         let requests = try await fixture.requests(.foreign, echo)
         XCTAssertEqual(requests.dropFirst(requestCount).map(\.method), ["GET"], "401 requires an actual, permitted request")
         XCTAssertEqual(requests.dropFirst(requestCount).first?.destination, "document")
@@ -679,22 +709,196 @@ final class GatewayEnrollmentTests: XCTestCase {
         for succeedsOnRetry in [true, false] {
             let id = UUID()
             var registered = [id, UUID()]
+            var purged: [UUID] = []
             var removed: [UUID] = []
+            var order: [String] = []
             var waits = 0
             do {
-                try await GatewayEnrollmentStore.removeRegisteredStore(id, identifiers: { registered }, remove: { target in
+                try await GatewayEnrollmentStore.removeRegisteredStore(id, identifiers: { registered }, purgeCookies: { target in
+                    purged.append(target)
+                    order.append("purge")
+                }, remove: { target in
                     removed.append(target)
+                    order.append("remove")
                     guard succeedsOnRetry, removed.count == 2 else { throw FixtureFailure.write }
                     registered.removeAll { $0 == target }
-                }, waitForRelease: { waits += 1 })
+                }, waitForRelease: {
+                    waits += 1
+                    order.append("wait")
+                })
                 XCTAssertTrue(succeedsOnRetry, "Still registered after two failures must be reported as a cleanup failure")
                 XCTAssertFalse(registered.contains(id))
             } catch FixtureFailure.write {
                 XCTAssertFalse(succeedsOnRetry)
                 XCTAssertTrue(registered.contains(id))
             }
+            XCTAssertEqual(purged, [id], "Cookie purge must run exactly once before removal and never on retry")
             XCTAssertEqual(removed, [id, id])
             XCTAssertEqual(waits, 1)
+            XCTAssertEqual(order, ["purge", "remove", "wait", "remove"])
+        }
+
+        // Post-removal absence check: when remove returns nil error while id is still listed,
+        // wait once and retry remove without re-calling purgeCookies; if still listed after
+        // the second attempt, fail closed and keep finishForget() in .retiring(id).
+        for disappearsOnSecondAttempt in [true, false] {
+            let state = try PreviewStateFixture(self)
+            let origin = try XCTUnwrap(GatewayOrigin(rootInput: "https://example.test/"))
+            var registered: [UUID] = []
+            var purged: [UUID] = []
+            var removed: [UUID] = []
+            var order: [String] = []
+            var waits = 0
+            let store = GatewayEnrollmentStore(fileURL: state.file, removeStore: { target in
+                try await GatewayEnrollmentStore.removeRegisteredStore(target, identifiers: { registered }, purgeCookies: { id in
+                    purged.append(id)
+                    order.append("purge")
+                }, remove: { id in
+                    removed.append(id)
+                    order.append("remove")
+                    if disappearsOnSecondAttempt, removed.count == 2 {
+                        registered.removeAll { $0 == id }
+                    }
+                }, waitForRelease: {
+                    waits += 1
+                    order.append("wait")
+                })
+            })
+            let enrollment = try store.enroll(origin)
+            registered = [enrollment.storeID, UUID()]
+            try store.beginForget()
+            do {
+                try await store.finishForget()
+                XCTAssertTrue(disappearsOnSecondAttempt, "Still registered after two nil-error removals must throw and preserve .retiring")
+                XCTAssertEqual(try store.state(), .setup)
+                XCTAssertFalse(registered.contains(enrollment.storeID))
+            } catch {
+                XCTAssertFalse(disappearsOnSecondAttempt, "Second removal that actually removes the ID must succeed")
+                XCTAssertEqual(try store.state(), .retiring(enrollment.storeID), "Failed post-removal verification must keep the .retiring tombstone")
+                XCTAssertTrue(registered.contains(enrollment.storeID))
+            }
+            XCTAssertEqual(purged, [enrollment.storeID], "Cookie purge must run once before removal and never on post-check retry")
+            XCTAssertEqual(removed, [enrollment.storeID, enrollment.storeID])
+            XCTAssertEqual(waits, 1)
+            XCTAssertEqual(order, ["purge", "remove", "wait", "remove"])
+        }
+
+        // Delayed stable-absence verification. WebKit's network process can recreate a store
+        // directory moments after remove(forIdentifier:) deleted it, so absence is trusted only
+        // when the identifier is missing both before and after the settling wait. If a late
+        // resurrection is caught on that recheck, the bounded retry runs one more remove.
+        do {
+            let state = try PreviewStateFixture(self)
+            let origin = try XCTUnwrap(GatewayOrigin(rootInput: "https://example.test/"))
+            let unrelated = UUID()
+            var registered: [UUID] = []
+            var purgeCount = 0
+            var removeCount = 0
+            var stabilityChecks = 0
+            var releaseWaits = 0
+            var order: [String] = []
+            let store = GatewayEnrollmentStore(fileURL: state.file, removeStore: { target in
+                try await GatewayEnrollmentStore.removeRegisteredStore(target, identifiers: { registered }, purgeCookies: { _ in
+                    purgeCount += 1
+                    order.append("purge")
+                }, remove: { id in
+                    removeCount += 1
+                    order.append("remove")
+                    // First remove deletes the ID; second remove ends the late resurrection.
+                    registered.removeAll { $0 == id }
+                }, waitForRelease: {
+                    releaseWaits += 1
+                    order.append("release-wait")
+                }, waitForStableAbsence: {
+                    stabilityChecks += 1
+                    order.append("stable-wait")
+                    // Late resurrection: during the first remove's stability wait, the network
+                    // process re-lists the identifier; the second stability wait leaves it absent.
+                    if removeCount == 1 { registered = [target, unrelated] }
+                })
+            })
+            let enrollment = try store.enroll(origin)
+            registered = [enrollment.storeID, unrelated]
+            try store.beginForget()
+            try await store.finishForget()
+            XCTAssertEqual(try store.state(), .setup)
+            XCTAssertEqual(purgeCount, 1, "Cookie purge must run exactly once across the stable-absence retry")
+            XCTAssertEqual(removeCount, 2, "A late resurrection must be followed by exactly one more remove")
+            XCTAssertEqual(releaseWaits, 1)
+            XCTAssertEqual(stabilityChecks, 2, "Both post-remove absence checks must run the stability wait")
+            XCTAssertEqual(order, ["purge", "remove", "stable-wait", "release-wait", "remove", "stable-wait"])
+            XCTAssertEqual(registered, [unrelated])
+        }
+        do {
+            // Twice-resurrected: the identifier reappears after the second remove's stability
+            // wait as well; removal must fail closed and keep the durable tombstone.
+            let state = try PreviewStateFixture(self)
+            let origin = try XCTUnwrap(GatewayOrigin(rootInput: "https://example.test/"))
+            let unrelated = UUID()
+            var registered: [UUID] = []
+            var purgeCount = 0
+            var removeCount = 0
+            var stabilityChecks = 0
+            var releaseWaits = 0
+            let store = GatewayEnrollmentStore(fileURL: state.file, removeStore: { target in
+                try await GatewayEnrollmentStore.removeRegisteredStore(target, identifiers: { registered }, purgeCookies: { _ in
+                    purgeCount += 1
+                }, remove: { target in
+                    removeCount += 1
+                    registered.removeAll { $0 == target }
+                }, waitForRelease: {
+                    releaseWaits += 1
+                }, waitForStableAbsence: {
+                    // Every stability wait resurrects the identifier: the removal never settles.
+                    registered = [target, unrelated]
+                    stabilityChecks += 1
+                })
+            })
+            let enrollment = try store.enroll(origin)
+            registered = [enrollment.storeID, unrelated]
+            try store.beginForget()
+            do {
+                try await store.finishForget()
+                XCTFail("A twice-resurrected identifier must fail closed")
+            } catch {
+                XCTAssertEqual(try store.state(), .retiring(enrollment.storeID), "A resurrection past the final stability check must keep the .retiring tombstone")
+            }
+            XCTAssertEqual(purgeCount, 1, "Cookie purge must never be repeated on the stable-absence retry")
+            XCTAssertEqual(removeCount, 2, "Removal is bounded to the two attempts")
+            XCTAssertEqual(releaseWaits, 1)
+            XCTAssertEqual(stabilityChecks, 2, "Once after each remove")
+            XCTAssertTrue(registered.contains(enrollment.storeID))
+        }
+
+        let absent = UUID()
+        var absentPurged = 0
+        var absentRemoved = 0
+        var absentStabilityChecks = 0
+        try await GatewayEnrollmentStore.removeRegisteredStore(absent, identifiers: { [UUID()] },
+            purgeCookies: { _ in absentPurged += 1 }, remove: { _ in absentRemoved += 1 },
+            waitForRelease: { XCTFail("Absent ID must not wait") },
+            waitForStableAbsence: {
+                absentStabilityChecks += 1
+                XCTFail("Originally unregistered ID must not wait for stability")
+            })
+        XCTAssertEqual(absentPurged, 0, "Absent ID must never be opened for cookie purge")
+        XCTAssertEqual(absentRemoved, 0)
+        XCTAssertEqual(absentStabilityChecks, 0)
+
+        let zero = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+        var zeroIdentifiers = 0
+        var zeroPurged = 0
+        var zeroRemoved = 0
+        do {
+            try await GatewayEnrollmentStore.removeRegisteredStore(zero, identifiers: { zeroIdentifiers += 1; return [zero] },
+                purgeCookies: { _ in zeroPurged += 1 }, remove: { _ in zeroRemoved += 1 },
+                waitForRelease: { XCTFail("Zero ID must not wait") },
+                waitForStableAbsence: { XCTFail("Zero ID must not wait for stability") })
+            XCTFail("Zero ID must fail closed")
+        } catch {
+            XCTAssertEqual(zeroIdentifiers, 0)
+            XCTAssertEqual(zeroPurged, 0, "Zero ID must never be opened for cookie purge")
+            XCTAssertEqual(zeroRemoved, 0)
         }
     }
 
@@ -704,9 +908,12 @@ final class GatewayEnrollmentTests: XCTestCase {
             let id = UUID()
             let unrelatedID = UUID()
             var registered = [id, unrelatedID]
+            var purged: [UUID] = []
             var attempts: [UUID] = []
             var waited = false
-            try await GatewayEnrollmentStore.removeRegisteredStore(id, identifiers: { registered }, remove: { target in
+            try await GatewayEnrollmentStore.removeRegisteredStore(id, identifiers: { registered }, purgeCookies: { target in
+                purged.append(target)
+            }, remove: { target in
                 attempts.append(target)
                 if !disappearedDuringWait { registered = [unrelatedID] }
                 throw FixtureFailure.write
@@ -714,10 +921,88 @@ final class GatewayEnrollmentTests: XCTestCase {
                 waited = true
                 registered = [unrelatedID]
             })
+            XCTAssertEqual(purged, [id])
             XCTAssertEqual(attempts, [id])
             XCTAssertEqual(waited, disappearedDuringWait)
             XCTAssertEqual(registered, [unrelatedID])
         }
+
+        let vanishedID = UUID()
+        let unrelatedID = UUID()
+        var registered = [vanishedID, unrelatedID]
+        var purged: [UUID] = []
+        var attempts: [UUID] = []
+        var waited = false
+        try await GatewayEnrollmentStore.removeRegisteredStore(vanishedID, identifiers: { registered }, purgeCookies: { target in
+            purged.append(target)
+            registered = [unrelatedID]
+        }, remove: { target in
+            attempts.append(target)
+        }, waitForRelease: {
+            waited = true
+        })
+        XCTAssertEqual(purged, [vanishedID])
+        XCTAssertTrue(attempts.isEmpty, "A store that disappears after cookie purge must not be removed again")
+        XCTAssertFalse(waited)
+        XCTAssertEqual(registered, [unrelatedID])
+
+        let reconciledAfterNilRemoveID = UUID()
+        var reconciledRegistered = [reconciledAfterNilRemoveID, unrelatedID]
+        var reconciledPurged: [UUID] = []
+        var reconciledAttempts: [UUID] = []
+        var reconciledWaited = false
+        try await GatewayEnrollmentStore.removeRegisteredStore(reconciledAfterNilRemoveID, identifiers: { reconciledRegistered }, purgeCookies: { target in
+            reconciledPurged.append(target)
+        }, remove: { target in
+            reconciledAttempts.append(target)
+        }, waitForRelease: {
+            reconciledWaited = true
+            reconciledRegistered = [unrelatedID]
+        })
+        XCTAssertEqual(reconciledPurged, [reconciledAfterNilRemoveID])
+        XCTAssertEqual(reconciledAttempts, [reconciledAfterNilRemoveID], "A store that disappears during wait after nil-error remove must not be removed a second time")
+        XCTAssertTrue(reconciledWaited)
+        XCTAssertEqual(reconciledRegistered, [unrelatedID])
+
+        // With the default (no-op) settling wait, existing injected call counts are unchanged:
+        // a store that vanishes after cookie purge is stably absent and is never removed again.
+        let stablyVanishedID = UUID()
+        var stablyRegistered = [stablyVanishedID, unrelatedID]
+        var stablyPurged: [UUID] = []
+        var stablyRemoved = 0
+        var stablyChecked = 0
+        try await GatewayEnrollmentStore.removeRegisteredStore(stablyVanishedID, identifiers: { stablyRegistered }, purgeCookies: { target in
+            stablyPurged.append(target)
+            stablyRegistered = [unrelatedID]
+        }, remove: { _ in stablyRemoved += 1 }, waitForRelease: { XCTFail("A stably absent store must not wait for release") },
+           waitForStableAbsence: { stablyChecked += 1 })
+        XCTAssertEqual(stablyPurged, [stablyVanishedID])
+        XCTAssertEqual(stablyRemoved, 0, "Stable absence after purge must not remove again")
+        XCTAssertEqual(stablyChecked, 1, "Disappearing after purge still verifies stability once")
+        XCTAssertEqual(stablyRegistered, [unrelatedID])
+
+        // Disappearing during waitForRelease must also pass stability; if it resurrects during
+        // that stability wait, the second remove runs once and then settles cleanly.
+        let resurrectedDuringWaitID = UUID()
+        var waitRegistered = [resurrectedDuringWaitID, unrelatedID]
+        var waitPurged = 0
+        var waitRemoved = 0
+        var waitStabilityChecks = 0
+        try await GatewayEnrollmentStore.removeRegisteredStore(resurrectedDuringWaitID, identifiers: { waitRegistered }, purgeCookies: { _ in
+            waitPurged += 1
+        }, remove: { target in
+            waitRemoved += 1
+            if waitRemoved == 2 { waitRegistered.removeAll { $0 == target } }
+        }, waitForRelease: {
+            waitRegistered = [unrelatedID]
+        }, waitForStableAbsence: {
+            waitStabilityChecks += 1
+            if waitStabilityChecks == 1 { waitRegistered = [resurrectedDuringWaitID, unrelatedID] }
+        })
+        XCTAssertEqual(waitPurged, 1)
+        XCTAssertEqual(waitRemoved, 2)
+        XCTAssertEqual(waitStabilityChecks, 2)
+        XCTAssertEqual(waitRegistered, [unrelatedID])
     }
 
     @MainActor
@@ -745,19 +1030,27 @@ final class GatewayEnrollmentTests: XCTestCase {
     }
 
     @MainActor
-    private func expectHTTP(_ expected: Int, _ url: URL, in view: WKWebView?, origin: GatewayOrigin? = nil) async throws {
-        let browser = try XCTUnwrap(view)
+    private func expectHTTP(_ expected: Int, _ url: URL, in view: WKWebView?, origin: GatewayOrigin? = nil,
+                            phase: String, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let browser = try XCTUnwrap(view, "[\(phase)] Missing probe web view", file: file, line: line)
         let delegate = HTTPProbe(origin: origin)
         browser.navigationDelegate = delegate
         defer { browser.navigationDelegate = nil }
         browser.load(URLRequest(url: url))
-        try await waitForPreview { delegate.status != nil || delegate.failed }
-        XCTAssertFalse(delegate.failed, "Default platform trust and admitted request required")
-        XCTAssertEqual(delegate.status, expected, "Cookie check at \(url.path()) with expected \(expected)")
-        guard delegate.status == expected else { throw FixtureFailure.unexpectedStatus }
-        if origin == nil || expected == 200 { try await waitForPreview { delegate.finished } }
-        else { try await waitForPreview { !browser.isLoading } }
-        print("Fixture probe: \(url.path()) returned \(expected)")
+        try await waitForPreview({ delegate.status != nil || delegate.failed }, file: file, line: line)
+        XCTAssertFalse(delegate.failed, "[\(phase)] Default platform trust and admitted request required", file: file, line: line)
+        XCTAssertEqual(delegate.status, expected, "[\(phase)] Cookie check at \(url.path()) with expected \(expected)", file: file, line: line)
+        guard delegate.status == expected else {
+            browser.stopLoading()
+            let drainDeadline = ContinuousClock.now + .seconds(2)
+            while browser.isLoading && ContinuousClock.now < drainDeadline {
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            throw FixtureFailure.unexpectedStatus
+        }
+        if origin == nil || expected == 200 { try await waitForPreview({ delegate.finished }, file: file, line: line) }
+        else { try await waitForPreview({ !browser.isLoading }, file: file, line: line) }
+        print("Fixture probe [\(phase)]: \(url.path()) returned \(expected)")
     }
 
     @MainActor
@@ -881,11 +1174,38 @@ struct PreviewStateFixture {
     }
 
     /// `mayStayInUse`: the test knows it leaves WebKit holding a view of this store past retirement.
-    func cleanUp(_ id: UUID, in test: XCTestCase, mayStayInUse: Bool = false) {
-        test.addTeardownBlock { @MainActor in
-            try await removeFixtureStore(id, mayStayInUse: mayStayInUse)
+    func cleanUp(_ id: UUID, store: WKWebsiteDataStore? = nil, view: WKWebView? = nil,
+                 in test: XCTestCase, mayStayInUse: Bool = false) {
+        test.addTeardownBlock { @MainActor [weak store, weak view] in
+            try await removeFixtureStore(id, weakStore: { store }, weakView: { view }, mayStayInUse: mayStayInUse)
         }
     }
+}
+
+/// Takes a WebKit foreground activity on a retired `about:blank` view (one bounded
+/// `evaluateJavaScript` read) right before dropping the last reference to it.
+/// Uses WebKit's completion-handler overload with a box that captures neither `view` nor `store`,
+/// so a stalled evaluation can never retain them in a stuck Task, and never reloads or reattaches `view`.
+@MainActor
+func drainRetiredBlankBeforeRelease(_ view: WKWebView, file: StaticString = #filePath, line: UInt = #line) async throws {
+    @MainActor final class Reply {
+        var result: String?
+        var done = false
+    }
+    let reply = Reply()
+    view.evaluateJavaScript("[location.href, document.scripts.length].join('|')") { value, _ in
+        MainActor.assumeIsolated {
+            reply.result = value as? String
+            reply.done = true
+        }
+    }
+    let deadline = ContinuousClock.now + .seconds(5)
+    while !reply.done && ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    XCTAssertEqual(reply.result, "about:blank|0",
+                   "Retired blank view must answer one bounded read before release",
+                   file: file, line: line)
 }
 
 /// Pre-27 WebKit alone was measured keeping a retired view alive (iOS 26.5).
@@ -901,41 +1221,153 @@ private func storeInUse(_ error: any Error) -> Bool {
     return error.domain == "WKWebSiteDataStore" && error.localizedDescription.hasPrefix("Data store is in use")
 }
 
-/// Test-only removal of a fixture's named WebKit store through the unchanged product path.
+/// WebKit's network process can briefly keep a data store session busy after the owning view
+/// has been released, answering code 1 with this specific reason.
+private func storeInUseByNetworkProcess(_ error: any Error) -> Bool {
+    let error = error as NSError
+    return error.domain == "WKWebSiteDataStore"
+        && error.code == 1
+        && error.localizedDescription.hasPrefix("Data store is in use (by network process)")
+}
+
+private struct FixtureStoreRemovalTimeout: Error, LocalizedError, CustomStringConvertible {
+    let attempts: Int
+    let elapsed: Duration
+    let firstRefusal: String
+    let lastRefusal: String
+    let evictedCaches: Bool
+    let firstWeakViewNil: Bool
+    let lastWeakViewNil: Bool
+    let firstWeakStoreNil: Bool
+    let lastWeakStoreNil: Bool
+
+    var description: String {
+        "Fixture store removal did not complete after \(attempts) attempt(s) in \(elapsed) " +
+        "(firstRefusal=\(firstRefusal), lastRefusal=\(lastRefusal), evictedCaches=\(evictedCaches), " +
+        "firstWeakViewNil=\(firstWeakViewNil), lastWeakViewNil=\(lastWeakViewNil), " +
+        "firstWeakStoreNil=\(firstWeakStoreNil), lastWeakStoreNil=\(lastWeakStoreNil))"
+    }
+
+    var errorDescription: String? { description }
+}
+
+/// Evicts WebKit session/back-forward/process caches on an already-live UI-process data store
+/// without retaining a strong reference past this helper's return.
+@MainActor
+private func evictFixtureStoreCachesIfAlive(id: UUID, weakStore: (() -> WKWebsiteDataStore?)?) async -> Bool {
+    guard let live = weakStore?(), live.identifier == id else { return false }
+    await live.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+    return true
+}
+
+/// Test-only removal of a fixture's named WebKit store.
 /// A view that used the store must be released first; WebKit can still answer "in use" for a
 /// moment while it tears the session down, so that answer alone gets a bounded wait.
 @MainActor
-private func removeFixtureStore(_ id: UUID, mayStayInUse: Bool = false) async throws {
+private func removeFixtureStore(_ id: UUID, weakStore: (() -> WKWebsiteDataStore?)? = nil,
+                                weakView: (() -> WKWebView?)? = nil,
+                                mayStayInUse: Bool = false) async throws {
+    guard await WKWebsiteDataStore.allDataStoreIdentifiers.contains(id) else { return }
     let clock = ContinuousClock()
-    let deadline = clock.now + .seconds(8)
+    let started = clock.now
+    let defaultDeadline = started + .seconds(8)
+    let networkProcessDeadline = started + .seconds(30)
+    let backoff: [Duration] = [.milliseconds(250), .milliseconds(500), .milliseconds(1_000)]
+    var attempts = 0
+    var attemptedCacheEviction = false
+    var evictedCaches = false
+    var sawNetworkProcessInUse = false
+    var firstRefusal: String?
+    var lastRefusal = "none"
+    let firstWeakViewNil = weakView?() == nil
+    let firstWeakStoreNil = weakStore?() == nil
     while true {
+        attempts += 1
+        var removeSucceeded = false
         do {
-            try await GatewayEnrollmentStore.removeRegisteredStore(id, identifiers: { await WKWebsiteDataStore.allDataStoreIdentifiers },
-                remove: { try await WKWebsiteDataStore.remove(forIdentifier: $0) },
-                waitForRelease: { try await Task.sleep(for: .milliseconds(250)) })
-            return
+            try await WKWebsiteDataStore.remove(forIdentifier: id)
+            removeSucceeded = true
         } catch {
             guard storeInUse(error) else { throw error }
-            guard clock.now < deadline else {
+            let networkInUse = storeInUseByNetworkProcess(error)
+            if !legacyWebKit, networkInUse { sawNetworkProcessInUse = true }
+            let kind = networkInUse ? "in-use-by-network-process" : "in-use"
+            if firstRefusal == nil { firstRefusal = kind }
+            lastRefusal = kind
+            if !attemptedCacheEviction, networkInUse {
+                attemptedCacheEviction = true
+                evictedCaches = await evictFixtureStoreCachesIfAlive(id: id, weakStore: weakStore)
+            }
+            let deadline = (!legacyWebKit && networkInUse)
+                ? networkProcessDeadline
+                : defaultDeadline
+            let now = clock.now
+            guard now < deadline else {
+                guard await WKWebsiteDataStore.allDataStoreIdentifiers.contains(id) else { return }
                 // Measured on iOS 26.5: a view whose location request is never answered outlives its
                 // owner for the rest of the host process, so its store cannot be removed here. A test
                 // that knows it leaves such a view declares it; the leftover is reported, not hidden.
-                guard mayStayInUse, legacyWebKit else { throw error }
-                print("Fixture store \(id) is still in use after the bounded wait: pre-27 WebKit keeps a retired view alive until the host exits. Its data remains in this Simulator's app container.")
+                guard mayStayInUse, legacyWebKit else {
+                    throw FixtureStoreRemovalTimeout(
+                        attempts: attempts,
+                        elapsed: started.duration(to: now),
+                        firstRefusal: firstRefusal ?? kind,
+                        lastRefusal: lastRefusal,
+                        evictedCaches: evictedCaches,
+                        firstWeakViewNil: firstWeakViewNil,
+                        lastWeakViewNil: weakView?() == nil,
+                        firstWeakStoreNil: firstWeakStoreNil,
+                        lastWeakStoreNil: weakStore?() == nil
+                    )
+                }
+                print("Fixture store is still in use after the bounded wait (\(attempts) attempt(s), \(started.duration(to: now))): pre-27 WebKit keeps a retired view alive until the host exits. Its data remains in this Simulator's app container.")
                 return
             }
-            try await Task.sleep(for: .milliseconds(250))
         }
+        if removeSucceeded {
+            guard await WKWebsiteDataStore.allDataStoreIdentifiers.contains(id) else { return }
+            let kind = "still-registered-after-remove"
+            if firstRefusal == nil { firstRefusal = kind }
+            lastRefusal = kind
+            let now = clock.now
+            let postRemoveDeadline = sawNetworkProcessInUse ? networkProcessDeadline : defaultDeadline
+            guard now < postRemoveDeadline else {
+                throw FixtureStoreRemovalTimeout(
+                    attempts: attempts,
+                    elapsed: started.duration(to: now),
+                    firstRefusal: firstRefusal ?? kind,
+                    lastRefusal: lastRefusal,
+                    evictedCaches: evictedCaches,
+                    firstWeakViewNil: firstWeakViewNil,
+                    lastWeakViewNil: weakView?() == nil,
+                    firstWeakStoreNil: firstWeakStoreNil,
+                    lastWeakStoreNil: weakStore?() == nil
+                )
+            }
+        }
+        let delay = backoff[min(attempts - 1, backoff.count - 1)]
+        try await Task.sleep(for: delay)
+        guard await WKWebsiteDataStore.allDataStoreIdentifiers.contains(id) else { return }
     }
 }
 
+let hostedConditionTimeoutSeconds: Double =
+    ProcessInfo.processInfo.environment["DSH_PREVIEW_HOSTED_CI"] == "1" ? 30 : 8
+
 @MainActor
-func waitForPreview(_ ready: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
-    let deadline = ContinuousClock.now + .seconds(8)
+func waitForPreview(_ ready: () -> Bool, timeout: Duration = .seconds(hostedConditionTimeoutSeconds),
+                    message: (() async -> String)? = nil,
+                    file: StaticString = #filePath, line: UInt = #line) async throws {
+    let deadline = ContinuousClock.now + timeout
     while !ready() && ContinuousClock.now < deadline {
         try await Task.sleep(for: .milliseconds(20))
     }
-    if !ready() { XCTFail("Preview did not reach expected state", file: file, line: line); throw FixtureFailure.expectationTimedOut }
+    if !ready() {
+        let detail = await message?()
+        let suffix = detail.map { " (\($0))" } ?? ""
+        XCTFail("Preview did not reach expected state within \(timeout)\(suffix) (\(file):\(line))", file: file, line: line)
+        throw FixtureFailure.expectationTimedOut
+    }
 }
 
 extension UIView {

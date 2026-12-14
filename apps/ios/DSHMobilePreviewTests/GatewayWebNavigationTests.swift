@@ -70,6 +70,9 @@ final class GatewayWebNavigationTests: XCTestCase {
             await fulfillment(of: [scheme], timeout: 8)
             XCTAssertEqual(web.events.last, .failed(.refused(.outsideOrigin), retry: nil))
         }
+        await settle(.milliseconds(200)) { false }
+        let topsAfterSettle = try await fixture.requests(.foreign, "/__preview/top-target").count
+        XCTAssertEqual(topsAfterSettle - topBefore, 0, "No late foreign top-navigation dispatch")
         XCTAssertEqual(web.view.url?.path(), "/")
         XCTAssertTrue(web.openedExternalURLs.isEmpty, "A subframe link to a foreign top navigation must never hand off")
     }
@@ -187,7 +190,7 @@ final class GatewayWebNavigationTests: XCTestCase {
             $0.stage == .response && $0.path == "/__preview/foreign" && $0.main == true && !$0.allowed
         }
         web.load(fixture.url(.enrolled, "/__preview/redirect-foreign"))
-        await fulfillment(of: [reject], timeout: 8)
+        await fulfillment(of: [reject], timeout: hostedConditionTimeoutSeconds)
         let requests = try await fixture.requests(.foreign, "/__preview/foreign")
         XCTAssertEqual(requests.count - before, 1, "The negative control must dispatch the foreign document")
         XCTAssertEqual(requests.dropFirst(before).first?.method, "GET")
@@ -618,9 +621,9 @@ final class GatewayWebNavigationTests: XCTestCase {
     }
 
     @MainActor
-    private func canary(_ fixture: LoopbackHTTPSFixture) async throws {
+    private func canary(_ fixture: LoopbackHTTPSFixture, file: StaticString = #filePath, line: UInt = #line) async throws {
         let web = try Browser(fixture, filter: .product)
-        try await visit(fixture.url(.enrolled, "/__preview/canary"), expecting: "/__preview/canary", in: web)
+        try await visit(fixture.url(.enrolled, "/__preview/canary"), expecting: "/__preview/canary", in: web, file: file, line: line)
         XCTAssertNil(web.failure)
         let title = try await web.view.evaluateJavaScript("document.title") as? String
         _ = try XCTUnwrap(title == "TLS Canary" ? title : nil, "Missing trusted WebKit document; do not make TLS fault claims")
@@ -628,10 +631,11 @@ final class GatewayWebNavigationTests: XCTestCase {
     }
 
     @MainActor
-    private func visit(_ url: URL, expecting path: String, in browser: Browser) async throws {
-        let finished = browser.observe("Finish the known document at \(path)") { $0.stage == .finish && $0.path == path }
+    private func visit(_ url: URL, expecting path: String, in browser: Browser,
+                       file: StaticString = #filePath, line: UInt = #line) async throws {
+        let finished = browser.observe("Finish the known document at \(path) (\(file):\(line))") { $0.stage == .finish && $0.path == path }
         browser.load(url)
-        await fulfillment(of: [finished], timeout: 8)
+        await fulfillment(of: [finished], timeout: hostedConditionTimeoutSeconds)
     }
 
     /// Bounded wait that reports nothing; assert the state afterwards so a miss names the real expectation.
