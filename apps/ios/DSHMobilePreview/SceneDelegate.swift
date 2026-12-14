@@ -56,8 +56,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func handleGatewayShortcut(_ shortcutItem: UIApplicationShortcutItem) -> Bool {
         guard shortcutItem.type == Self.gatewaySettingsShortcutType,
               let controller = window?.rootViewController as? GatewayViewController else { return false }
-        controller.requestGatewaySettings()
-        return true
+        return controller.acceptGatewaySettingsRequest()
     }
 
     func sceneWillResignActive(_ scene: UIScene) {
