@@ -78,8 +78,11 @@ struct LoopbackHTTPSFixture {
         _ = try await control("/__preview/control/root/\(status)", method: "POST", status: 204, on: .unavailable)
     }
 
+    private static let controlRequestTimeoutSeconds: TimeInterval =
+        ProcessInfo.processInfo.environment["DSH_PREVIEW_HOSTED_CI"] == "1" ? 30 : 5
+
     private func control(_ path: String, method: String, status: Int, on server: Server = .enrolled) async throws -> Data {
-        var request = URLRequest(url: url(server, path), timeoutInterval: 5)
+        var request = URLRequest(url: url(server, path), timeoutInterval: Self.controlRequestTimeoutSeconds)
         request.httpMethod = method
         let (data, response) = try await URLSession.shared.data(for: request)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, status)

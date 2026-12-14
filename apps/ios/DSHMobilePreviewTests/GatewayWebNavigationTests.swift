@@ -211,7 +211,7 @@ final class GatewayWebNavigationTests: XCTestCase {
             let failed = web.observe("Platform certificate error: \(role.rawValue)") { $0.stage == .failure }
             let before = try await fixture.requests(role, "/__preview/canary").count
             web.load(fixture.url(role, "/__preview/canary"))
-            await fulfillment(of: [failed], timeout: 8)
+            await fulfillment(of: [failed], timeout: hostedConditionTimeoutSeconds)
             let error = try XCTUnwrap(web.failure)
             print("TLS \(role.rawValue): \(error.domain) \(error.code)")
             XCTAssertEqual(error.domain, NSURLErrorDomain)
