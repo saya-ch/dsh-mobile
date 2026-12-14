@@ -89,10 +89,12 @@ CloseApplications=yes
 ; translation for 6.5.0+, from https://github.com/kira-96/Inno-Setup-Chinese-Simplified-Translation).
 Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "chinesesimplified"; MessagesFile: "Languages\ChineseSimplified.isl"
+Name: "chinesetraditional"; MessagesFile: "Languages\ChineseTraditional.isl"
 
 [CustomMessages]
 english.DataRetentionPrompt=Keep the data folder? It holds paired computers, settings and logs. Choose Yes to keep it so a reinstall keeps your pairings, or No to delete it.
 chinesesimplified.DataRetentionPrompt=是否保留 data 目录？其中包含已配对电脑、设置与日志。选择“是”保留，重新安装后可继续使用原有配对；选择“否”删除。
+chinesetraditional.DataRetentionPrompt=要保留 data 資料夾嗎？其中包含已配對的電腦、設定與記錄檔。選擇「是」即可保留，重新安裝後可繼續使用原有配對；選擇「否」則會刪除。
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked

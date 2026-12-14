@@ -7,6 +7,19 @@ import { ClientModuleDraft, clientModuleDisplayName, clientModuleGroup, clientMo
 export type { ClientModuleRow } from './client-module-presentation.js'
 
 export const CLIENT_MODULE_COPY = {
+  'zh-TW': {
+    measure: '測量體積', measuring: '正在測量…', cancelMeasure: '取消測量', measured: '測量結束，未測到的專案保持未知。你的模組選取未變。', measureFailed: '測量未完成，已保留模組選取和已有體積。', totalPartial: '已測合計約 {size}；另有 {count} 項未知',
+    title: '行動頁面模組', computer: '設定此電腦的行動存取預設項；電腦外掛程式不變。', device: '僅本裝置，下次開啟生效；電腦外掛程式不變。', open: '管理', help: '載入規則',
+    loading: '正在讀取模組…', hint: '勾選表示下次開啟時載入。啟動必需項受保護；依賴衝突會在儲存時說明，不會自動取消其他模組。',
+    save: '儲存選取', reset: '還原預設值', close: '關閉', required: '啟動必需', dependencies: '依賴：', noDependencies: '無聲明的前端依賴', details: '模組詳細資料', moduleId: '模組 ID',
+    saved: '已儲存，下次開啟 DSH 生效。不會自動重新整理目前頁面或丟棄草稿。', failed: '暫時無法讀取模組。請確認行動存取已啟用後再試一次。', saveFailed: '未確認儲存成功，已保留你的選取。可重新儲存，或重新讀取已儲存設定。',
+    conflict: '無法儲存：', catalogChanged: '模組目錄已變化（外掛程式或版本有更新），本次儲存已取消。請點「重新讀取」，確認後再儲存。', computerSource: '目前來源：電腦預設設定', deviceSource: '目前來源：本裝置設定', pluginSource: '目前來源：外掛程式預設設定',
+    resetConfirm: '還原預設值模組選取？僅下次開啟生效，不會重新載入目前的對話。', discardConfirm: '放棄未儲存的模組選取並關閉？', reloadConfirm: '重新讀取會替換未儲存的選取。繼續嗎？', savingCloseConfirm: '儲存結果尚未確認。現在關閉不會撤銷可能已完成的儲存，確定關閉嗎？',
+    search: '搜尋模組', searchPlaceholder: '搜尋名稱或模組 ID', filter: '載入選取', all: '全部', loaded: '載入', excluded: '不載入', empty: '沒有符合條件的模組。', clearFilters: '清除篩選',
+    extensions: '可選擴充功能', extensionsHint: '可選取不載入的前端模組；一項模組不一定等於一個完整外掛程式。', advanced: 'DSH 可選元件（高級）', advancedHint: 'DSH 的可選前端元件。只修改你瞭解的專案。', requiredGroup: '啟動必需項', requiredHint: '這些模組保證頁面啟動，不能關閉。',
+    changes: '未儲存：{count} 項改動', unchanged: '沒有未儲存的改動', results: '相符 {visible} / {total} 項', sizeHint: '按傳輸體積從大到小排列；數字為 gzip 後的位元組。說明取自外掛程式包自身的說明字段，不代表上游認證。', total: '勾選合計約 {size}', totalUnknown: '勾選合計：部分模組未測到體積', minimal: '僅必需（最小載入）', minimalConfirm: '把除了啟動必需項及其依賴之外全部設為不載入？儲存後下次開啟生效。', minimalDetail: '將排除 {count} 個可選模組；已測 gzip 合計 {size}，另有 {unknown} 項體積未知。啟動必需項及其依賴會保留。', retry: '重新讀取', saving: '正在儲存…', readTimeout: '讀取逾時。目前頁面和已儲存設定未變，請再試一次。', writeTimeout: '儲存逾時，結果尚未確認。保留了你的選取；請重新讀取確認，不會自動重試儲存。', nextOpen: '僅下次開啟生效',
+    invalidSelections: '失效的舊選取', invalidHint: '這些舊排除已與目前模組目錄不符。移除後仍需儲存選取。', invalidMissing: '目前模組目錄中不存在。', invalidRequired: '目前已是啟動必需項，不能排除。', clearInvalid: '移除舊排除',
+  },
   zh: {
     measure: '测量体积', measuring: '正在测量…', cancelMeasure: '取消测量', measured: '测量结束，未测到的项目保持未知。你的模块选择未变。', measureFailed: '测量未完成，已保留模块选择和已有体积。', totalPartial: '已测合计约 {size}；另有 {count} 项未知',
     title: '移动页面模块', computer: '设置此电脑的移动访问默认项；电脑插件不变。', device: '仅本设备，下次打开生效；电脑插件不变。', open: '管理', help: '加载规则',

@@ -24,3 +24,7 @@ uninstalling unless the user explicitly chooses to delete it.
 (maintained for Inno Setup 6.5.0+) because the official Inno Setup 6 installer
 does not bundle Simplified Chinese. It is a build-time UI translation; refresh it
 from upstream when the Inno Setup version changes.
+
+`Languages/ChineseTraditional.isl` is a local Taiwan Traditional Chinese adaptation
+of that file. Keep its keys, accelerator keys and placeholders aligned with the
+Simplified Chinese file when updating Inno Setup.

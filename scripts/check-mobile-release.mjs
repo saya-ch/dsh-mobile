@@ -126,6 +126,7 @@ const REQUIRED_PLURAL_FORMS = {
   'values-ja': ['other'],
   'values-ko': ['other'],
   'values-zh-rCN': ['other'],
+  'values-zh-rTW': ['other'],
 }
 
 function requireSamePluralQuantities(referenceSource, candidateSource, candidateLabel, folder) {
@@ -222,7 +223,8 @@ const ANDROID_LOCALE_LABEL = {
   'values-it': 'Italian',
   'values-ja': 'Japanese',
   'values-ko': 'Korean',
-  'values-zh-rCN': 'Chinese',
+  'values-zh-rCN': 'Simplified Chinese',
+  'values-zh-rTW': 'Traditional Chinese',
 }
 
 async function readAndroidLocales() {

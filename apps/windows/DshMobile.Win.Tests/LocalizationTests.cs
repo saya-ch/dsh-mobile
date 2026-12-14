@@ -32,6 +32,7 @@ public class LocalizationTests
     }
 
     [Theory]
+    [InlineData("zh-TW", "設定")]
     [InlineData("en", "Settings")]
     [InlineData("ja", "設定")]
     [InlineData("ko", "설정")]
@@ -45,6 +46,24 @@ public class LocalizationTests
     }
 
     [Fact]
+    public void TraditionalSatelliteIsCompleteWithoutNeutralFallback()
+    {
+        var neutral = Manager.GetResourceSet(CultureInfo.InvariantCulture, true, false)!;
+        var traditional = Manager.GetResourceSet(CultureInfo.GetCultureInfo("zh-TW"), true, false)!;
+        foreach (System.Collections.DictionaryEntry entry in neutral)
+        {
+            var key = (string)entry.Key;
+            var translated = traditional.GetString(key);
+            Assert.False(string.IsNullOrWhiteSpace(translated), key);
+            Assert.Equal(Placeholders((string)entry.Value!), Placeholders(translated!));
+        }
+
+        static string[] Placeholders(string value) =>
+            System.Text.RegularExpressions.Regex.Matches(value, @"\{[0-9]+\}")
+                .Select(match => match.Value).Order().ToArray();
+    }
+
+    [Fact]
     public void NeutralResourceStaysChinese() =>
         Assert.Equal("设置", Read("Nav_Settings", "zh-CN"));
 
@@ -54,6 +73,7 @@ public class LocalizationTests
         Assert.Equal("设置", Read("Nav_Settings", "pt-BR"));
 
     [Theory]
+    [InlineData("zh-TW")]
     [InlineData("en")]
     [InlineData("ja")]
     [InlineData("ko")]

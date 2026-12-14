@@ -1,3 +1,4 @@
+import { preferredMobileLanguage } from './mobile-language.js'
 /** Dedicated Mobile directory-flow occupant; stock DSH retains its own chooser. */
 import { useEffect, useRef } from 'react'
 import { isMobileDirectoryName, isMobileDirectoryPath, MobileDirectoryBrowser, MobileDirectoryCreator,
@@ -20,6 +21,17 @@ interface DirectoryFlowProps {
 }
 
 const MESSAGES = {
+  'zh-TW': {
+    title: '選取工作區目錄', path: '目錄路徑', go: '前往', home: '主目錄', up: '上一層', cancel: '取消', close: '關閉', open: '開啟', retry: '再試一次',
+    loading: '正在讀取資料夾…', adopting: '正在開啟工作區…', empty: '此目錄中沒有子資料夾', truncated: '資料夾過多，僅顯示開頭部分；可輸入完整路徑前往其他目錄',
+    'bad-path': '請輸入電腦上的絕對目錄路徑，例如 C:\\projects 或 /home/user/projects', unavailable: '無法讀取此目錄，請檢查路徑和存取權限後再試一次',
+    unauthorized: '連線授權無法使用，請關閉視窗並重新連線至電腦', 'invalid-response': '目錄回應無法使用，請再試一次或重新連線至電腦',
+    'request-failed': '讀取目錄失敗，請檢查連線後再試一次', timeout: '讀取目錄逾時，請再試一次或取消', failedOpen: '無法開啟目錄選取器，請重新連線後再試一次',
+    create: '新增資料夾', createTitle: '新增資料夾名稱', createAction: '建立', createInvalid: '請輸入一個資料夾名稱，不能包含路徑分隔字元。',
+    createExists: '同名資料夾已存在。', createFailed: '無法建立資料夾，請檢查該目錄的寫入權限後再試一次。',
+    createParent: '建立位置', creating: '正在建立資料夾…', createStopping: '正在結束建立請求…',
+    createUnknown: '無法確認建立結果，資料夾可能已建立。請返回並重新讀取目錄，確認後再決定是否再試一次。',
+  },
   zh: {
     title: '选择工作区目录', path: '目录路径', go: '前往', home: '主目录', up: '上一级', cancel: '取消', close: '关闭', open: '打开', retry: '重试',
     loading: '正在读取文件夹…', adopting: '正在打开工作区…', empty: '此目录中没有子文件夹', truncated: '文件夹过多，仅显示开头部分；可输入完整路径前往其他目录',
@@ -130,11 +142,7 @@ export function dismissMobileDirectoryPicker(dialog: HTMLElement): boolean {
 
 function localeOf(doc: Document): Locale {
   const languages = [doc.documentElement.lang, ...(doc.defaultView?.navigator.languages ?? [])]
-  for (const language of languages) {
-    const code = language.toLowerCase().split('-')[0]
-    if (code === 'zh' || code === 'en' || code === 'it' || code === 'ja' || code === 'ko' || code === 'es' || code === 'fr' || code === 'de') return code
-  }
-  return 'en'
+  return preferredMobileLanguage(languages)
 }
 
 /** Create one child directory through the same authenticated route that lists them. */

@@ -10,9 +10,8 @@ import java.util.Locale
  *
  * An unknown or unset value follows the system, which is how the app behaved before this
  * setting existed. Note which way a miss falls: the default resource folder `values/` holds
- * English, not Chinese — `values-zh-rCN` is the Chinese translation — so a mis-mapped locale
- * shows English rather than Chinese. That is why CHINESE is resolved to a region-qualified
- * tag in [wrap] instead of relying on ICU likely-subtags.
+ * English. Match both Chinese variants to their regional resources explicitly, keeping
+ * the original stored `zh` preference for Simplified Chinese.
  */
 object LocalePreference {
     /**
@@ -27,6 +26,7 @@ object LocalePreference {
     const val KEY = "interface_language"
     const val SYSTEM = "system"
     const val CHINESE = "zh"
+    const val TRADITIONAL_CHINESE = "zh-TW"
     const val ITALIAN = "it"
     const val ENGLISH = "en"
     const val JAPANESE = "ja"
@@ -36,9 +36,17 @@ object LocalePreference {
     const val GERMAN = "de"
 
     /** Display order in the picker: follow the system first, then the shipped languages. */
-    val ALL = listOf(SYSTEM, ITALIAN, ENGLISH, CHINESE, JAPANESE, KOREAN, SPANISH, FRENCH, GERMAN)
+    val ALL = listOf(
+        SYSTEM, ITALIAN, ENGLISH, CHINESE, TRADITIONAL_CHINESE, JAPANESE, KOREAN, SPANISH, FRENCH, GERMAN,
+    )
 
     fun sanitize(raw: String?): String = if (raw in ALL) raw!! else SYSTEM
+
+    internal fun languageTag(value: String?): String? = when (val mode = sanitize(value)) {
+        SYSTEM -> null
+        CHINESE -> "zh-CN"
+        else -> mode
+    }
 
     /**
      * A base context whose configuration carries the chosen locale.
@@ -48,16 +56,12 @@ object LocalePreference {
      * outside the app.
      */
     fun wrap(base: Context, value: String?): Context {
-        val mode = sanitize(value)
-        if (mode == SYSTEM) return base
+        val tag = languageTag(value) ?: return base
         // A defensive copy: Resources.getConfiguration() is documented as read-only and
         // ResourcesImpl returns its own instance, so mutating it in place would rewrite the
         // caller's configuration — and for "system" the caller is the real base context.
         val configuration = Configuration(base.resources.configuration)
-        // "zh" would rely on ICU likely-subtags to reach values-zh-rCN; naming the region
-        // makes it an exact match instead.
-        configuration.setLocale(if (mode == CHINESE) Locale.forLanguageTag("zh-CN")
-                                else Locale.forLanguageTag(mode))
+        configuration.setLocale(Locale.forLanguageTag(tag))
         return base.createConfigurationContext(configuration)
     }
 

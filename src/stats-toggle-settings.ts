@@ -22,6 +22,12 @@ export const STATS_TOGGLE_COPY = {
     on: 'On',
     off: 'Off',
   },
+  'zh-TW': {
+    title: '統計欄：控制按鈕',
+    desc: '在輸入框工具列上加一個按鈕，用來隱藏或還原統計欄。預設關閉。',
+    on: '已開啟',
+    off: '已關閉',
+  },
   zh: {
     title: '统计栏：控制按钮',
     desc: '在输入框工具栏上加一个按钮，用来隐藏或恢复统计栏。默认关闭。',

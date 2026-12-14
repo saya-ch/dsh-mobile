@@ -28,6 +28,7 @@ const CLOSE_SETTLE_TIMEOUT_MS = 10_000
 export const MOBILE_STATS_COPY = {
   it: { hide: 'Nascondi statistiche', show: 'Mostra statistiche' },
   en: { hide: 'Hide statistics', show: 'Show statistics' },
+  'zh-TW': { hide: '收起統計', show: '展開統計' },
   zh: { hide: '收起统计', show: '展开统计' },
   ja: { hide: '統計を折りたたむ', show: '統計を表示' },
   ko: { hide: '통계 접기', show: '통계 펼치기' },

@@ -67,7 +67,7 @@ To verify a download, compare `Get-FileHash <file> -Algorithm SHA256` with the c
 - **Task notifications**: completions raise a desktop notification while connected; switchable in settings. Revoking the device on the computer reports it and stops the notifications.
 - **App icon**: 4 mascot poses and 6 whale colourways, the same artwork the phone ships. Frames below 32px use the simplified whale mark so the tray icon stays legible.
 - **Light and dark**: follows Windows, or pin light/dark in settings.
-- **Interface language**: follows the Windows display language by default, or pick Italian, English, Simplified Chinese, Japanese, Korean, Spanish, French or German in settings. The window reopens in the chosen language, in the same place and at the same size.
+- **Interface language**: follows the Windows display language by default, or pick Italian, English, Simplified Chinese, Traditional Chinese, Japanese, Korean, Spanish, French or German in settings. The window reopens in the chosen language, in the same place and at the same size.
 - **Page zoom, font size, reading mode** stay in the DSH page's own settings, exactly as on the phone.
 
 ### Updates
@@ -128,7 +128,7 @@ The installer script is `installer/DshMobile.Win.iss`. Install Inno Setup 6 with
 apps/windows/
 ├── ARCHITECTURE.md / .en.md   # Architecture and security model
 ├── README.md / .en.md         # This document
-├── installer/                 # Inno Setup installer script + Simplified Chinese language file
+├── installer/                 # Inno Setup installer script + Simplified and Traditional Chinese language files
 ├── DshMobile.Win/             # Client source (WPF + WebView2)
 │   ├── *.cs / *.xaml
 │   ├── icons/                 # 10 selectable icons (multi-size ICO + brand art)

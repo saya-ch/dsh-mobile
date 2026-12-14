@@ -1,3 +1,4 @@
+import { preferredMobileLanguage } from './mobile-language.js'
 import type { ViewerServices } from './mobile-viewer-file-menu.js'
 import { createElement, type ReactElement, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import {
@@ -301,6 +302,7 @@ function mobileControlLocaleTag(locale: MobileControlLocale): string {
   switch (locale) {
     case 'it': return 'it-IT'
     case 'zh': return 'zh-CN'
+    case 'zh-TW': return 'zh-TW'
     case 'ja': return 'ja-JP'
     case 'ko': return 'ko-KR'
     case 'es': return 'es-ES'
@@ -311,12 +313,7 @@ function mobileControlLocaleTag(locale: MobileControlLocale): string {
 }
 
 export function selectMobileControlLocale(documentLanguage = '', navigatorLanguages: readonly string[] = []): MobileControlLocale {
-  for (const value of [documentLanguage, ...navigatorLanguages]) {
-    const language = value.trim().toLowerCase().split(/[-_]/u)[0]
-    if (language === 'it' || language === 'en' || language === 'zh') return language
-    if (language === 'ja' || language === 'ko' || language === 'es' || language === 'fr' || language === 'de') return language
-  }
-  return 'en'
+  return preferredMobileLanguage([documentLanguage, ...navigatorLanguages])
 }
 
 export function selectedMobileControlLocale(): MobileControlLocale {
@@ -332,6 +329,7 @@ export function mobileBackBlockedMessage(locale: MobileControlLocale): string {
   const messages: Record<MobileControlLocale, string> = {
     en: 'Close the open panel first.',
     it: 'Chiudi prima il pannello aperto.',
+    'zh-TW': '請先關閉目前的浮動視窗。',
     zh: '请先关闭当前弹层。',
     ja: '先に開いているパネルを閉じてください。',
     ko: '먼저 열린 패널을 닫으십시오.',
@@ -451,6 +449,14 @@ interface MobileSwitchComputerCopy {
 }
 
 function mobileSwitchComputerCopy(locale: MobileControlLocale): MobileSwitchComputerCopy {
+  if (locale === 'zh-TW') return {
+    title: '切換電腦',
+    description: '返回已配對的裝置清單，選擇要連線的電腦。',
+    action: '切換電腦',
+    busy: '正在切換…',
+    retry: '再試一次',
+    error: '切換失敗，請再試一次。',
+  }
   if (locale === 'zh') return {
     title: '切换电脑',
     description: '返回已配对设备列表，选择要打开的电脑。',
@@ -566,6 +572,16 @@ interface MobileTaskNotificationCopy {
 }
 
 function mobileTaskNotificationCopy(locale: MobileControlLocale): MobileTaskNotificationCopy {
+  if (locale === 'zh-TW') return {
+    title: '任務通知',
+    description: '在 Android 系統中開啟任務完成及待確認提醒。',
+    action: '通知設定',
+    busy: '正在開啟…',
+    success: '請在系統提示或設定中確認任務通知權限。',
+    reopen: '重新開啟',
+    error: '無法開啟通知設定，請再試一次。',
+    retry: '再試一次',
+  }
   if (locale === 'zh') return {
     title: '任务通知',
     description: '在 Android 系统中开启任务完成和待确认提醒。',
@@ -682,6 +698,16 @@ interface MobileBackgroundNotificationCopy {
 }
 
 function mobileBackgroundNotificationCopy(locale: MobileControlLocale): MobileBackgroundNotificationCopy {
+  if (locale === 'zh-TW') return {
+    title: '背景任務提醒',
+    description: 'App 頁面遭系統暫停後，通過可關閉的常駐連線繼續接收任務完成提醒。',
+    enabled: '關閉背景提醒',
+    disabled: '開啟背景提醒',
+    busy: '正在處理…',
+    error: '無法更新背景提醒；請確認任務通知權限和目前的連線。',
+    connected: '已連線',
+    disconnected: '未連線',
+  }
   if (locale === 'zh') return {
     title: '后台任务提醒',
     description: 'App 页面被系统挂起后，通过可关闭的常驻连接继续接收任务完成提醒。',
@@ -3122,10 +3148,10 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       ? configuredFrpServer
       : `${configuredFrpOrigin} · ${configuredFrpServer}:${String(configuredFrpPort)}`
     frpToken.placeholder = frpConfigured
-      ? (locale === 'zh' ? '已安全保存；留空保持不变' : locale === 'it' ? 'Salvato; lascia vuoto per mantenerlo' : 'Saved securely; leave blank to keep it')
+      ? (locale === 'zh-TW' ? '已安全儲存；留空即可保留原值' : locale === 'zh' ? '已安全保存；留空保持不变' : locale === 'it' ? 'Salvato; lascia vuoto per mantenerlo' : 'Saved securely; leave blank to keep it')
       : t('frpTokenPlaceholder')
     vpsDeploy.textContent = frpConfigured
-      ? (locale === 'zh' ? '修复或重新部署 VPS' : locale === 'it' ? 'Ripara o ridistribuisci VPS' : 'Repair or redeploy VPS')
+      ? (locale === 'zh-TW' ? '修復或重新部署 VPS' : locale === 'zh' ? '修复或重新部署 VPS' : locale === 'it' ? 'Ripara o ridistribuisci VPS' : 'Repair or redeploy VPS')
       : t('vpsDeploy')
     frpConnectionSummary.textContent = `${frpConfigured ? '✓ ' : ''}${t('frpStep1Title')}`
     frpComponentSummary.textContent = `${frpInstalled ? '✓ ' : ''}${t('frpStep3Title')}`
@@ -5896,12 +5922,12 @@ export function installCustomAssets(recovery?: {
         document.documentElement.lang,
         navigator.languages.length > 0 ? [...navigator.languages] : [navigator.language],
       )
-      const label = (italian: string, english: string, chinese: string): string =>
-        language === 'it' ? italian : language === 'zh' ? chinese : english
+      const label = (italian: string, english: string, chinese: string, traditional: string): string =>
+        language === 'it' ? italian : language === 'zh' ? chinese : language === 'zh-TW' ? traditional : english
       fireTaskNotifyEvent({
         kind: 'done',
-        title: label('Attività completata', 'Task finished', '任务已完成'),
-        body: label('Il tuo task DSH è terminato', 'Your DSH task finished', '你的 DSH 任务已完成'),
+        title: label('Attività completata', 'Task finished', '任务已完成', '任務已完成'),
+        body: label('Il tuo task DSH è terminato', 'Your DSH task finished', '你的 DSH 任务已完成', '你的 DSH 任務已完成'),
         tag: taskCompletionTag(parsed.sessionId, parsed.turn),
         navigate: taskNotificationNavigate(parsed.sessionId),
       })
@@ -6226,6 +6252,7 @@ export function mobilePushNavigationNotice(locale: MobileControlLocale, key: 'se
   const messages: Record<MobileControlLocale, Record<typeof key, string>> = {
     en: { 'session-unavailable': 'This conversation is no longer available.', 'session-resolved': 'Opened the conversation.' },
     it: { 'session-unavailable': 'Questa conversazione non è più disponibile.', 'session-resolved': 'Conversazione aperta.' },
+    'zh-TW': { 'session-unavailable': '此對話已無法使用。', 'session-resolved': '已開啟對話。' },
     zh: { 'session-unavailable': '此会话已不可用。', 'session-resolved': '已打开会话。' },
     ja: { 'session-unavailable': 'この会話は現在利用できません。', 'session-resolved': '会話を開きました。' },
     ko: { 'session-unavailable': '이 대화는 더 이상 사용할 수 없습니다.', 'session-resolved': '대화를 열었습니다.' },

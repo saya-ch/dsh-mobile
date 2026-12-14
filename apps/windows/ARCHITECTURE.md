@@ -110,7 +110,7 @@
 
 ## 界面语言
 
-用户可见文案全部位于 `Resources/Strings.resx`（中文为 neutral），另七种语言各有一个
+用户可见文案全部位于 `Resources/Strings.resx`（简体中文为 neutral），另八种语言（含繁体中文 zh-TW）各有一个
 `Strings.<culture>.resx`，由 SDK 编译成 `<culture>/DshMobile.Win.resources.dll`。运行时按
 `CultureInfo.CurrentUICulture` 选择，缺键回退中文，因此部分翻译是安全的。
 

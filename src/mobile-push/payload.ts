@@ -11,6 +11,15 @@ const messages: Readonly<Record<PushLocale, Readonly<Record<PushCategory, readon
     failure: ['Attention needed', 'A run needs your attention.'],
     test: ['Test notification', 'Your notification settings are working.'],
   },
+  'zh-TW': {
+    question: ['需要輸入', '有一個問題等你回答。'],
+    plan: ['請審核計畫', '有一份計畫等你確認。'],
+    approval: ['需要授權', '請查看新的授權要求。'],
+    response: ['回覆已就緒', '現在可以查看回覆了。'],
+    goal: ['目標更新', '有一項目標的狀態已變更。'],
+    failure: ['需要處理', '有一項任務需要你查看。'],
+    test: ['測試通知', '通知設定運作正常。'],
+  },
   'zh-CN': {
     question: ['需要输入', '有一项回复需要您关注。'],
     plan: ['需要审核计划', '有一项计划审核需要您关注。'],

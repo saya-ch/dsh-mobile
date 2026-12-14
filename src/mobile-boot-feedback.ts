@@ -1,6 +1,7 @@
+import { preferredMobileLanguage } from './mobile-language.js'
 /** Framework-free feedback for a Gateway document whose application entry never renders. */
 type BootFailure = 'syntax_error' | 'script_execution_failed' | 'script_load_failed' | 'promise_rejected' | 'startup_stalled'
-type BootLocale = 'zh' | 'en' | 'it' | 'ja' | 'ko' | 'es' | 'fr' | 'de'
+type BootLocale = 'zh' | 'zh-TW' | 'en' | 'it' | 'ja' | 'ko' | 'es' | 'fr' | 'de'
 
 const COPY = {
   en: {
@@ -13,6 +14,17 @@ const COPY = {
     help: 'Update the system WebView or its browser if an update is available. You can also use this computer’s mobile access address in a supported browser. Pairings have not been removed.',
     retry: 'Reload page',
     dismiss: 'Keep waiting',
+  },
+  'zh-TW': {
+    title: 'DSH 未能啟動',
+    syntax_error: '目前網頁引擎無法解析頁面指令碼。此 DSH 用戶端可能需要更新的引擎。',
+    script_execution_failed: '頁面指令碼在 DSH 顯示介面前停止執行。',
+    script_load_failed: '必需的頁面指令碼載入失敗，請檢查與這台電腦的連線。',
+    promise_rejected: '頁面啟動失敗，DSH 尚未顯示介面。',
+    startup_stalled: 'DSH 尚未顯示介面。連線可能較慢，目前網頁引擎也可能不支援此用戶端。',
+    help: '如有可用更新，請更新系統 WebView 或提供它的瀏覽器。也可在受支援的瀏覽器中開啟這台電腦的行動存取位址。已有配對未被刪除。',
+    retry: '重新載入頁面',
+    dismiss: '繼續等待',
   },
   zh: {
     title: 'DSH 未能启动',
@@ -101,12 +113,7 @@ const STYLE = `
 
 /** Pick only supported languages without reading user settings or Host state. */
 function locale(): BootLocale {
-  for (const value of [...(navigator.languages ?? [navigator.language]), document.documentElement.lang]) {
-    const language = value.toLowerCase().split(/[-_]/u)[0]
-    if (language === 'en' || language === 'it' || language === 'zh' || language === 'ja' || language === 'ko'
-      || language === 'es' || language === 'fr' || language === 'de') return language
-  }
-  return 'en'
+  return preferredMobileLanguage([...(navigator.languages?.length ? navigator.languages : [navigator.language]), document.documentElement.lang])
 }
 
 /**

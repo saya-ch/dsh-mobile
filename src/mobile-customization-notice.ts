@@ -15,7 +15,7 @@
 import type { MobileAssetLoadFailure } from './mobile-custom-assets.js'
 
 /** Copy for the notice, per locale, kept beside the existing dictionaries. */
-const NOTICE_COPY: Record<'en' | 'zh' | 'it' | 'ja' | 'ko' | 'es' | 'fr' | 'de', {
+const NOTICE_COPY: Record<'en' | 'zh' | 'zh-TW' | 'it' | 'ja' | 'ko' | 'es' | 'fr' | 'de', {
   readonly title: Record<'authentication_required' | 'gateway_required' | 'other', string>
   readonly action: string
   readonly dismiss: string
@@ -28,6 +28,15 @@ const NOTICE_COPY: Record<'en' | 'zh' | 'it' | 'ja' | 'ko' | 'es' | 'fr' | 'de',
     },
     action: 'Retry loading',
     dismiss: 'Dismiss',
+  },
+  'zh-TW': {
+    title: {
+      authentication_required: '裝置認證暫無法使用。',
+      gateway_required: '自訂行動樣式、指令碼與擴充功能需要通過已配對的行動存取入口開啟。',
+      other: '行動自訂載入失敗。',
+    },
+    action: '再試一次載入',
+    dismiss: '忽略',
   },
   zh: {
     title: {

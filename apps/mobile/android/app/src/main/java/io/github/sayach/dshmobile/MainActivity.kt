@@ -1313,6 +1313,7 @@ class MainActivity : Activity() {
         LocalePreference.ITALIAN -> R.string.language_italian
         LocalePreference.ENGLISH -> R.string.language_english
         LocalePreference.CHINESE -> R.string.language_chinese
+        LocalePreference.TRADITIONAL_CHINESE -> R.string.language_chinese_traditional
         LocalePreference.JAPANESE -> R.string.language_japanese
         LocalePreference.KOREAN -> R.string.language_korean
         LocalePreference.SPANISH -> R.string.language_spanish

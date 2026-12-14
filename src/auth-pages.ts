@@ -1,7 +1,8 @@
+import { preferredMobileLanguage } from './mobile-language.js'
 /** Browser-facing pairing and reauthentication pages with language negotiation. */
 import { MOBILE_VIEWPORT_CONTENT } from './mobile-viewport.js'
 
-export type AuthPageLocale = 'zh' | 'en' | 'it' | 'ja' | 'ko' | 'es' | 'fr' | 'de'
+export type AuthPageLocale = 'zh' | 'zh-TW' | 'en' | 'it' | 'ja' | 'ko' | 'es' | 'fr' | 'de'
 
 interface AuthPageCopy {
   readonly lang: string
@@ -41,6 +42,21 @@ const COPY: Record<AuthPageLocale, AuthPageCopy> = {
     reconnectTitle: 'Reconnect DSH mobile access', reconnectHeading: 'Reconnect this device',
     restoring: 'Restoring the secure Session…', noLongerPaired: 'This device is no longer paired. Open pairing on the computer, then pair it again.',
     openPairing: 'Open pairing',
+  },
+  'zh-TW': {
+    lang: 'zh-TW', pairTitle: '配對 DSH 行動存取', pairHeading: '配對此裝置',
+    pairingCode: '配對碼', deviceName: '裝置名稱', pair: '配對', pairing: '正在配對…',
+    pairingCodeHint: '請輸入電腦顯示的 43 碼的配對碼。',
+    invalidPairingCode: '請輸入電腦目前配對視窗中的 43 碼的配對碼。',
+    appKeyNotCode: '這是 Android App 金鑰。請在 App 中使用，或回到電腦複製瀏覽器配對碼。',
+    pairFailed: '配對失敗，請檢查輸入或在電腦重新產生配對碼。',
+    pairingExpired: '配對碼無效或已過期，請在電腦重新產生後再試一次。',
+    pairingLimited: '配對嘗試過於頻繁，請稍後再試。',
+    deviceLimit: '已達到配對裝置上限，請在電腦移除不需要的裝置後重新產生配對碼。',
+    unavailable: '目前無法使用這台電腦，請檢查連線後再試一次。',
+    reconnectTitle: '重新連線 DSH 行動存取', reconnectHeading: '重新連線至此裝置',
+    restoring: '正在恢復安全工作階段…', noLongerPaired: '此裝置已不在配對清單中。請在電腦開啟配對，然後重新配對。',
+    openPairing: '開啟配對頁面',
   },
   zh: {
     lang: 'zh-CN', pairTitle: '配对 DSH 移动访问', pairHeading: '配对此设备',
@@ -161,17 +177,7 @@ export function resolveAuthPageLocale(header: string | undefined): AuthPageLocal
       index,
     }
   }).filter(value => value.quality > 0).sort((left, right) => right.quality - left.quality || left.index - right.index).map(value => value.language) ?? []
-  for (const value of values) {
-    if (value.startsWith('zh')) return 'zh'
-    if (value.startsWith('it')) return 'it'
-    if (value.startsWith('ja')) return 'ja'
-    if (value.startsWith('ko')) return 'ko'
-    if (value.startsWith('es')) return 'es'
-    if (value.startsWith('fr')) return 'fr'
-    if (value.startsWith('de')) return 'de'
-    if (value.startsWith('en')) return 'en'
-  }
-  return 'en'
+  return preferredMobileLanguage(values)
 }
 
 /**

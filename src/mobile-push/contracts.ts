@@ -4,7 +4,7 @@ export type PushCategory = 'question' | 'plan' | 'approval' | 'response' | 'goal
 export type PushPreferences = Readonly<Record<Exclude<PushCategory, 'test'>, boolean>>
 export type PushProvider = 'apple' | 'fcm'
 /** The locales the push pipeline ships. One source of truth for the type and the guard. */
-export const PUSH_LOCALES = ['en', 'zh-CN', 'it', 'ja', 'ko', 'es', 'fr', 'de'] as const
+export const PUSH_LOCALES = ['en', 'zh-CN', 'zh-TW', 'it', 'ja', 'ko', 'es', 'fr', 'de'] as const
 export type PushLocale = typeof PUSH_LOCALES[number]
 
 const PUSH_LOCALE_SET: ReadonlySet<string> = new Set(PUSH_LOCALES)

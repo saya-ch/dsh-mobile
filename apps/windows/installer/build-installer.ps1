@@ -55,9 +55,11 @@ if (-not [IO.Path]::IsPathRooted($OutputDir)) {
 }
 New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 
-$languageFile = Join-Path $PSScriptRoot 'Languages\ChineseSimplified.isl'
-if (-not (Test-Path -LiteralPath $languageFile)) {
-  throw "Missing vendored language file '$languageFile'"
+foreach ($language in 'ChineseSimplified', 'ChineseTraditional') {
+  $languageFile = Join-Path $PSScriptRoot "Languages\$language.isl"
+  if (-not (Test-Path -LiteralPath $languageFile)) {
+    throw "Missing language file '$languageFile'"
+  }
 }
 
 # Inno Setup's VersionInfoVersion must be four numeric parts; the release

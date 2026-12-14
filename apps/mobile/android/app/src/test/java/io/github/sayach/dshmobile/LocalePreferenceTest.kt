@@ -35,9 +35,9 @@ class LocalePreferenceTest {
             LocalePreference.ALL.size,
             LocalePreference.ALL.toSet().size,
         )
-        // System plus the eight languages the plugin and the Windows client also ship.
-        assertEquals(9, LocalePreference.ALL.size)
-        for (mode in listOf("zh", "en", "it", "ja", "ko", "es", "fr", "de")) {
+        // System plus the nine languages the plugin and the Windows client also ship.
+        assertEquals(10, LocalePreference.ALL.size)
+        for (mode in listOf("zh", "zh-TW", "en", "it", "ja", "ko", "es", "fr", "de")) {
             assertTrue("$mode must be offered", LocalePreference.ALL.contains(mode))
         }
     }
@@ -46,11 +46,18 @@ class LocalePreferenceTest {
     fun followingTheSystemLeavesTheContextUntouched() {
         // Wrapping here would pin a locale and stop the App reacting to a language change made
         // in Android settings, which is exactly what the default is meant to preserve.
-        val preference = LocalePreference
-        assertNull(
-            "sanitize must not invent a locale",
-            if (preference.sanitize(LocalePreference.SYSTEM) == LocalePreference.SYSTEM) null else "unexpected",
-        )
+        assertNull(LocalePreference.languageTag(LocalePreference.SYSTEM))
+        assertNull(LocalePreference.languageTag(null))
+        assertNull(LocalePreference.languageTag("not-a-language"))
+    }
+
+    @Test
+    fun chineseChoicesResolveToSeparateRegionalResources() {
+        assertEquals("zh-CN", LocalePreference.languageTag("zh"))
+        assertEquals("zh-TW", LocalePreference.languageTag("zh-TW"))
+        assertTrue(activitySource().contains(
+            "LocalePreference.TRADITIONAL_CHINESE -> R.string.language_chinese_traditional",
+        ))
     }
 
     @Test
@@ -91,6 +98,7 @@ class LocalePreferenceTest {
             "language_italian" to "Italiano",
             "language_english" to "English",
             "language_chinese" to "简体中文",
+            "language_chinese_traditional" to "繁體中文",
             "language_japanese" to "日本語",
             "language_korean" to "한국어",
             "language_spanish" to "Español",
@@ -98,7 +106,7 @@ class LocalePreferenceTest {
             "language_german" to "Deutsch",
         )
         val locales = listOf(
-            "values", "values-zh-rCN", "values-it", "values-ja",
+            "values", "values-zh-rCN", "values-zh-rTW", "values-it", "values-ja",
             "values-ko", "values-es", "values-fr", "values-de",
         )
         for (locale in locales) {
@@ -109,6 +117,11 @@ class LocalePreferenceTest {
             for (index in 0 until strings.length) {
                 val node = strings.item(index)
                 values[node.attributes.getNamedItem("name").nodeValue] = node.textContent
+            }
+            if (locale == "values-zh-rTW") {
+                assertEquals("介面語言", values["language_title"])
+                assertTrue(values["scan_hint"]?.contains("螢幕") == true)
+                assertEquals("背景工作提醒", values["notification_channel_background"])
             }
             for ((key, name) in expected) {
                 assertEquals("$locale:$key", name, values[key])

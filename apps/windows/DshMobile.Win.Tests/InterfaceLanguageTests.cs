@@ -16,14 +16,15 @@ public class InterfaceLanguageTests
     [InlineData(null)]
     public void UnknownPreferenceFollowsTheSystem(string? stored)
     {
-        var resolved = InterfaceLanguages.Resolve(stored);
-        Assert.Equal(CultureInfo.InstalledUICulture, resolved);
+        var system = CultureInfo.GetCultureInfo("zh-HK");
+        Assert.Equal("zh-TW", InterfaceLanguages.Resolve(stored, system).Name);
     }
 
     [Theory]
     [InlineData("ja")]
     [InlineData("de")]
     [InlineData("zh-CN")]
+    [InlineData("zh-TW")]
     public void KnownPreferenceResolvesToThatCulture(string stored)
     {
         var resolved = InterfaceLanguages.Resolve(stored);
@@ -34,8 +35,8 @@ public class InterfaceLanguageTests
     public void AnUnknownCultureNameFallsBackInsteadOfThrowing()
     {
         // A hand-edited settings.json must not break the client on startup.
-        var resolved = InterfaceLanguages.Resolve("not-a-culture");
-        Assert.Equal(CultureInfo.InstalledUICulture, resolved);
+        var system = CultureInfo.GetCultureInfo("en-US");
+        Assert.Equal(system, InterfaceLanguages.Resolve("not-a-culture", system));
     }
 
     [Fact]
@@ -69,6 +70,42 @@ public class InterfaceLanguageTests
             Assert.True(File.Exists(satellite),
                 $"no satellite assembly for {option.Culture} at {satellite}");
         }
+    }
+
+    [Theory]
+    [InlineData("zh-HK")]
+    [InlineData("zh-MO")]
+    [InlineData("zh-Hant")]
+    [InlineData("zh-Hant-CN")]
+    [InlineData("zh-TW")]
+    public void TraditionalWindowsAndStoredTagsSelectTheShippedSatellite(string name)
+    {
+        var system = CultureInfo.GetCultureInfo(name);
+        Assert.Equal("zh-TW", InterfaceLanguages.Resolve("system", system).Name);
+        Assert.Equal("zh-TW", InterfaceLanguages.Resolve(name).Name);
+        Assert.Equal("zh-TW", InterfaceLanguages.CurrentSelection(name));
+        Assert.Equal("system", InterfaceLanguages.CurrentSelection("system"));
+    }
+
+    [Theory]
+    [InlineData("zh-CN")]
+    [InlineData("zh-Hans-HK")]
+    [InlineData("zh-SG")]
+    [InlineData("en-US")]
+    public void OtherWindowsCulturesKeepTheirNormalFallback(string name)
+    {
+        var system = CultureInfo.GetCultureInfo(name);
+        Assert.Equal(system, InterfaceLanguages.Resolve("system", system));
+    }
+
+    [Theory]
+    [InlineData("zh-Hans-HK")]
+    [InlineData("zh-SG")]
+    [InlineData("zh")]
+    public void ExplicitSimplifiedOverridesTraditionalWindows(string stored)
+    {
+        Assert.Equal("zh-CN", InterfaceLanguages.Resolve(stored, CultureInfo.GetCultureInfo("zh-TW")).Name);
+        Assert.Equal("zh-CN", InterfaceLanguages.CurrentSelection(stored));
     }
 
     private static string ResourceFor(string key, string culture)

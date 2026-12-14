@@ -1,3 +1,4 @@
+import { preferredMobileLanguage } from '../mobile-language.js'
 import type { PushConfig, PushEnrollment, PushEnrollmentResult, PushLocale, PushPreferences, PushSubscriptionData } from './contracts.js'
 import { isPushInstallationId } from './installation-id.js'
 import { createMobilePushWorkerAdapter } from './service-worker.js'
@@ -631,15 +632,8 @@ export function browserPushEnvironment(view: Window = window): MobilePushEnviron
     pushManager, worker: pushManager ? undefined : chromeAndroidWorker(view), storage, origin: view.location.origin,
     randomUUID: () => view.crypto.randomUUID(),
     locale: (() => {
-      const tag = view.document.documentElement.lang.toLowerCase()
-      if (tag.startsWith('zh')) return 'zh-CN'
-      if (tag.startsWith('it')) return 'it'
-      if (tag.startsWith('ja')) return 'ja'
-      if (tag.startsWith('ko')) return 'ko'
-      if (tag.startsWith('es')) return 'es'
-      if (tag.startsWith('fr')) return 'fr'
-      if (tag.startsWith('de')) return 'de'
-      return 'en'
+      const language = preferredMobileLanguage([view.document.documentElement.lang, ...(nav.languages ?? [])])
+      return language === 'zh' ? 'zh-CN' : language
     })(),
   }
 }

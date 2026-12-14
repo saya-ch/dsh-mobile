@@ -105,7 +105,7 @@ Notices are shown at most once per category per session, so permission/download 
 ## Interface languages
 
 Every user-visible string lives in `Resources/Strings.resx`, where Chinese is the neutral
-resource. Seven more languages ship as `Strings.<culture>.resx`, which the SDK compiles into
+resource. Eight more languages (including Traditional Chinese, zh-TW) ship as `Strings.<culture>.resx`, which the SDK compiles into
 `<culture>/DshMobile.Win.resources.dll`; the running culture picks one, and a missing key
 falls back to Chinese, so a partial translation is safe.
 

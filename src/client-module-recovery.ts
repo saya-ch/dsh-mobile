@@ -3,6 +3,14 @@ import type { AuthPageLocale } from './auth-pages.js'
 import { MOBILE_VIEWPORT_CONTENT } from './mobile-viewport.js'
 
 export const CLIENT_MODULE_RECOVERY_COPY = {
+  'zh-TW': {
+    title: '行動頁面模組需要調整',
+    explanation: '電腦上的外掛程式或依賴關係已變化，之前儲存的模組選取無法載入目前頁面。',
+    scope: '可為本裝置載入全部模組並重新開啟 DSH。不會修改電腦預設設定、其他裝置或已安裝的外掛程式。',
+    action: '為本裝置載入全部模組並再試一次',
+    working: '正在更新本裝置的模組選取…',
+    failed: '未能還原。請確認電腦和遠端通道仍在線，然後再試一次。',
+  },
   zh: {
     title: '移动页面模块需要调整',
     explanation: '电脑上的插件或依赖关系已变化，之前保存的模块选择无法加载当前页面。',

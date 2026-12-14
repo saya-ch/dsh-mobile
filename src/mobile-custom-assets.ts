@@ -22,6 +22,15 @@ const COPY: Record<MobileControlLocale, Record<MobileAssetLoadFailure | 'recover
     refresh_failed: 'Impossibile aggiornare la personalizzazione mobile. Controlla la connessione e l’accesso Mobile attuale.',
     recovered: 'La personalizzazione mobile è di nuovo disponibile.',
   },
+  'zh-TW': {
+    gateway_required: '自訂行動樣式、指令碼與擴充功能需要通過已配對的 DSH Mobile 入口存取；目前頁面不是行動閘道頁面。',
+    authentication_required: '裝置認證無法使用，行動自訂暫未重新整理；請通過目前行動存取入口重新連線。',
+    manifest_unavailable: '行動擴充功能清單無法使用；請檢查外掛程式版本及反向代理路由。通過認證時，舊版自訂檔案仍可載入。',
+    manifest_invalid: '行動擴充功能清單無效，保留現有自訂；請檢查外掛程式版本及反向代理路由。',
+    resource_unavailable: '行動自訂資源載入或啟用失敗；請檢查自訂檔案及目前行動存取入口。',
+    refresh_failed: '行動自訂暫未重新整理；請檢查網路及目前行動存取入口。',
+    recovered: '行動自訂已恢復載入。',
+  },
   zh: {
     gateway_required: '自定义移动样式、脚本与扩展需要通过已配对的 DSH Mobile 入口访问；当前页面不是移动网关页面。',
     authentication_required: '设备认证不可用，移动定制暂未刷新；请通过当前移动访问入口重新连接。',

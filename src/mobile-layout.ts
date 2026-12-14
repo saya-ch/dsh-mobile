@@ -1,3 +1,4 @@
+import { preferredMobileLanguage } from './mobile-language.js'
 import { createElement, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import type { ComposerReadingModeHandle } from './composer-collapse.js'
@@ -542,9 +543,7 @@ export function resolveMobileLayoutLanguage(
   documentLanguage: string,
   browserLanguages: readonly string[],
 ): MobileLayoutLanguage {
-  return [documentLanguage, ...browserLanguages]
-    .map(value => value.trim().toLowerCase().split(/[-_]/u)[0])
-    .find((value): value is MobileLayoutLanguage => value === 'it' || value === 'en' || value === 'zh' || value === 'ja' || value === 'ko' || value === 'es' || value === 'fr' || value === 'de') ?? 'en'
+  return preferredMobileLanguage([documentLanguage, ...browserLanguages])
 }
 
 class MobileLayoutController {

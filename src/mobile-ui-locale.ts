@@ -1,3 +1,4 @@
+import { mobileLanguageTag } from './mobile-language.js'
 import type { AuthPageLocale } from './auth-pages.js'
 import { browserUiLocaleCookie } from './browser-ui-locale.js'
 
@@ -10,8 +11,7 @@ export function installMobileUiLocalePersistence(page: Document, view: Window): 
     if (disposed) return
     const language = page.documentElement.lang.trim().toLowerCase()
     if (language === '') return
-    const base = language.split(/[-_]/u)[0]
-    const locale: AuthPageLocale = base === 'zh' || base === 'it' || base === 'ja' || base === 'ko' || base === 'es' || base === 'fr' || base === 'de' ? base : 'en'
+    const locale = mobileLanguageTag(language) ?? 'en'
     if (locale === previous) return
     try {
       page.cookie = browserUiLocaleCookie(locale, view.location.protocol === 'https:')
