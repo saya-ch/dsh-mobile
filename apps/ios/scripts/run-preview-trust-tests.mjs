@@ -1,16 +1,17 @@
 // Run only on an authorized, booted, disposable iPhone Simulator. This guard is not authorization.
-// Usage: node apps/ios/scripts/run-preview-trust-tests.mjs --owned-simulator UUID --evidence NEW_DIR [--only XCTestIdentifier | --reuse-ci-build]
+// Usage: node apps/ios/scripts/run-preview-trust-tests.mjs --owned-simulator UUID --evidence NEW_DIR [--only XCTestIdentifier | --reuse-ci-build [--selection MODE]]
 // Local runs also set DSH_PREVIEW_LOCAL_OWNED_SIMULATOR=UUID. CI must allocate its own fresh UUID.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { X509Certificate, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
+import { selectTests, verifyResults, verifyTestCases } from './preview-tests.mjs';
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url));
 const host = '127.0.0.1';
@@ -110,10 +111,11 @@ export function parseArgs(argv, env = process.env) {
       reuseCIBuild = true;
       continue;
     }
-    if (arg === '--owned-simulator' || arg === '--evidence' || arg === '--only') {
+    if (arg === '--owned-simulator' || arg === '--evidence' || arg === '--only' || arg === '--selection') {
       assert(values[arg] === undefined, `Duplicate ${arg} flag`);
       const value = argv[i + 1];
       const valid = typeof value === 'string' && value.trim() !== '' && !value.startsWith('--');
+      if (arg === '--selection') assert(valid, '--selection requires a non-empty controlled CI selection');
       // A valueless `--only` must never expand into a full-suite run or bind to a later positional arg.
       assert(valid, arg === '--only'
         ? '--only requires a following non-empty XCTest identifier (DSHMobilePreviewTests/Class[/test]); refusing to fall back to the full suite'
@@ -128,6 +130,7 @@ export function parseArgs(argv, env = process.env) {
   const udid = values['--owned-simulator'];
   const evidenceArg = values['--evidence'];
   const only = values['--only'];
+  const selection = values['--selection'];
   assert(udid && evidenceArg, 'Pass --owned-simulator UUID and --evidence NEW_DIR');
   assert(/^[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}$/.test(udid), 'An exact Simulator UDID is required');
   const isCI = isCIEnv(env);
@@ -136,10 +139,14 @@ export function parseArgs(argv, env = process.env) {
     assert(!only, '--reuse-ci-build cannot be combined with --only');
     assertAbsoluteRunnerTemp(env);
   }
+  if (selection !== undefined) {
+    assert(reuseCIBuild, '--selection requires --reuse-ci-build');
+    assert(selection !== 'pure' && selectTests(selection).length > 0, 'Expected a controlled CI selection');
+  }
   assert(isCI || udid === env.DSH_PREVIEW_LOCAL_OWNED_SIMULATOR,
     'Local runs require DSH_PREVIEW_LOCAL_OWNED_SIMULATOR to match the explicitly authorized --owned-simulator UUID');
   assert(!only || /^DSHMobilePreviewTests\/[A-Za-z0-9_]+(?:\/[A-Za-z0-9_]+)?$/.test(only), 'Invalid focused test identifier');
-  return { udid, evidenceArg, only, isCI, reuseCIBuild };
+  return { udid, evidenceArg, only, isCI, reuseCIBuild, selection };
 }
 
 export function checked(bin, argv, options = {}) {
@@ -249,6 +256,7 @@ export function validateOriginalXctestrun(products, options = {}) {
   const { budget, isCI = true, spawnSyncImpl = spawnSync, now = defaultNow } = options;
   const testRuns = readdirSync(products).filter(file => file.endsWith('.xctestrun'));
   assert.equal(testRuns.length, 1, 'Expected exactly one original .xctestrun');
+  const plan = join(products, testRuns[0]);
   const timeout = budget ? budget.stepBudget('python3') : stepBudget('python3', isCI);
   checked('/usr/bin/python3', ['-c', `
 import plistlib, sys
@@ -261,7 +269,8 @@ assert env is None or isinstance(env, dict), 'Unexpected EnvironmentVariables fo
 env = env or {}
 for key in ('DSH_PREVIEW_TRUST_REQUIRED', 'DSH_PREVIEW_FIXTURE_MAP', 'DSH_PREVIEW_LEGACY_TAP_TOKEN', 'DSH_PREVIEW_HOSTED_CI'):
     assert key not in env, f'CI .xctestrun is already patched with {key}'
-`, join(products, testRuns[0])], { timeout, spawnSyncImpl, now });
+`, plan], { timeout, spawnSyncImpl, now });
+  return plan;
 }
 
 export async function resolveTestProducts({
@@ -547,7 +556,7 @@ export function formatSanitizedFailureReport(testResultsJson) {
 
 const documents = new Set([
   '/', '/__preview/canary', '/__preview/redirect-local', '/__preview/local', '/__preview/redirect-foreign',
-  '/__preview/foreign', '/__preview/frame', '/__preview/frame-driver', '/__preview/top-target', '/__preview/attachment',
+  '/__preview/foreign', '/__preview/frames', '/__preview/frame', '/__preview/frame-driver', '/__preview/top-target', '/__preview/attachment',
   '/__preview/binary', '/__preview/window-target', '/__preview/download-target', '/__preview/form',
   '/__preview/form-result', '/__preview/set-cookie', '/__preview/cookie-echo', '/__preview/disconnect', '/mobile-access/pair',
   '/__preview/file-panel-held', '/__preview/retirement-probe', '/__preview/retirement-navigation',
@@ -567,7 +576,7 @@ function probe(origin, ca) {
   });
 }
 
-function runB5LocaleAudit() {
+function runB5LocaleAudit(log) {
   // B5: source-versus-catalog audit. Every String(localized:) key in
   // apps/ios/DSHMobilePreview/*.swift must exist in Localizable.xcstrings with
   // a non-empty value in each of the eight locales, and the camera purpose key
@@ -603,16 +612,44 @@ function runB5LocaleAudit() {
     if (!String(value).trim()) missing.push(`empty ${locale} camera purpose`);
   }
   if (missing.length) throw new Error(`B5 locale audit failed (${missing.length} mismatch/es): ${missing.slice(0, 8).join('; ')}`);
-  console.log(`B5 locale audit: ${sourceKeys.size} source keys verified in all 8 locales`);
+  log(`B5 locale audit: ${sourceKeys.size} source keys verified in all 8 locales`);
 }
 
-async function main(argv = process.argv.slice(2), env = process.env) {
-  const { udid, evidenceArg, only, isCI, reuseCIBuild } = parseArgs(argv, env);
+async function runFixturePhases({ fixture, test, cleanup, report }) {
+  async function phase(name, action) {
+    const start = defaultNow();
+    let status = 'failed';
+    try {
+      const result = await action();
+      status = 'passed';
+      return result;
+    } finally {
+      report(`Controlled trust ${name}: ${status} (${Math.round(defaultNow() - start)} ms)`);
+    }
+  }
+  try {
+    const patched = await phase('fixture', fixture);
+    await phase('test', () => test(patched));
+  } finally {
+    await phase('cleanup', cleanup);
+  }
+}
+
+async function main(argv, env, { spawnSyncImpl = spawnSync, runImpl, startFixtureImpl } = {}) {
+  const { udid, evidenceArg, only, isCI, reuseCIBuild, selection } = parseArgs(argv, env);
+  const selected = selection ? selectTests(selection) : [];
   const budget = createBudget({ isCI });
+  const run = runImpl ?? runCommand;
+  const log = selection ? () => {} : console.log;
+  function report(text) {
+    if (!selection) return;
+    console.log(text);
+    if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `${text}\n\n`);
+  }
 
   // Older UIKit does not activate these alert buttons through the hosted AT driver.
   // Only the owned legacy Simulator receives HID input; 27+ uses in-process AT.
-  const tapToken = requireOwnedSimulator(udid, { budget }) < 27 ? randomUUID() : '';
+  const tapToken = requireOwnedSimulator(udid, { budget, spawnSyncImpl }) < 27 ? randomUUID() : '';
   if (tapToken) {
     const idbHelpRemaining = budget.remainingMs();
     if (idbHelpRemaining <= 0) {
@@ -621,7 +658,7 @@ async function main(argv = process.argv.slice(2), env = process.env) {
       );
     }
     assert(
-      checked('idb', ['ui', 'tap', '--help'], { timeout: Math.min(30_000, idbHelpRemaining) }).includes('--udid'),
+      checked('idb', ['ui', 'tap', '--help'], { timeout: Math.min(30_000, idbHelpRemaining), spawnSyncImpl }).includes('--udid'),
       'Legacy Simulator tests require idb ui tap with --udid',
     );
   }
@@ -644,7 +681,7 @@ async function main(argv = process.argv.slice(2), env = process.env) {
   process.on('SIGINT', interrupt);
   process.on('SIGTERM', interrupt);
 
-  async function run(bin, argv, name, maxMs = 300_000, onLine, {
+  async function runCommand(bin, argv, name, maxMs = 300_000, onLine, {
     spawnImpl = spawn,
     now = defaultNow,
     evidenceDir = evidence,
@@ -688,7 +725,7 @@ async function main(argv = process.argv.slice(2), env = process.env) {
       }
     }
     running.add(child);
-    console.log(`$ ${[bin, ...argv].map(arg => JSON.stringify(arg)).join(' ')}`);
+    log(`$ ${[bin, ...argv].map(arg => JSON.stringify(arg)).join(' ')}`);
     let timedOut = false;
     const deadline = setTimeout(() => {
       timedOut = true;
@@ -696,7 +733,7 @@ async function main(argv = process.argv.slice(2), env = process.env) {
     }, timeoutMs);
     let killDeadline;
     const [code, signal] = await new Promise(done => {
-      child.on('error', error => console.error(`Spawn error: ${error.message}`));
+      child.on('error', error => console.error(selection ? 'Controlled trust spawn failed' : `Spawn error: ${error.message}`));
       child.once('close', (...result) => done(result));
       child.once('spawn', () => {
         killDeadline = setTimeout(() => child.kill('SIGKILL'), timeoutMs + SIGKILL_GRACE_MS);
@@ -710,7 +747,7 @@ async function main(argv = process.argv.slice(2), env = process.env) {
       running.delete(child);
     });
     const elapsedMs = Math.max(0, Math.round(now() - startedAt));
-    console.log(`${name}: exit=${code}, signal=${signal ?? 'none'}, timeout=${timedOut}`);
+    log(`${name}: exit=${code}, signal=${signal ?? 'none'}, timeout=${timedOut}`);
     if (writeFailure) {
       throw new Error(`${name} log write failed: ${writeFailure.message}`, { cause: writeFailure });
     }
@@ -733,7 +770,7 @@ async function main(argv = process.argv.slice(2), env = process.env) {
     pendingTaps = pendingTaps.then(async () => {
       if (tapError) return;
       // Explicit UDID on every command. Never let idb choose a device by default.
-      requireOwnedSimulator(udid, { budget });
+      requireOwnedSimulator(udid, { budget, spawnSyncImpl });
       await run('idb', ['ui', 'tap', '--udid', udid, x, y], `legacy-tap-${request}`, LEGACY_TAP_TIMEOUT_MS);
     }).catch(error => { tapError = error; });
   }
@@ -816,9 +853,6 @@ async function main(argv = process.argv.slice(2), env = process.env) {
     const redirect = target => send(302, 'text/plain', '', { Location: target });
     if (documents.has(path)) counters.push({ role, path, method, destination: req.headers['sec-fetch-dest'] ?? null });
 
-    const enrolledDocument = () => html('Enrolled', `<iframe src="${origins.foreign}/__preview/frame"></iframe>` +
-      '<iframe name="driver" src="/__preview/frame-driver"></iframe>' +
-      '<a id="download" download="fixture.html" href="/__preview/download-target">Download</a>');
     const basicChallenge = () => html('Unauthorized', '', 401, { 'WWW-Authenticate': 'Basic realm="DSH Preview Fixture"' });
     if ((role === 'enrolled' || role === 'foreign') && method === 'GET' && path === '/__preview/cookie-echo') {
       const authenticated = (req.headers.cookie ?? '').split(/;\s*/).includes(cookie);
@@ -876,7 +910,12 @@ async function main(argv = process.argv.slice(2), env = process.env) {
         case 'GET /':
           if (role === 'unavailable' && unavailableRoot === 401) return basicChallenge();
           if (role === 'unavailable' && unavailableRoot !== 200) return html('Unavailable', '', unavailableRoot, { 'Retry-After': '1' });
-          return enrolledDocument();
+          // Lifecycle tests wait for a real idle root; only the frame-policy
+          // case needs the additional same-origin and foreign document loads.
+          return html('Enrolled', '<a id="download" download="fixture.html" href="/__preview/download-target">Download</a>');
+        case 'GET /__preview/frames':
+          return html('Enrolled', `<iframe src="${origins.foreign}/__preview/frame"></iframe>` +
+            '<iframe name="driver" src="/__preview/frame-driver"></iframe>');
         case 'GET /__preview/frame-driver':
           return html('Frame Driver', `<a id="go" target="_top" href="${origins.foreign}/__preview/top-target">Go</a>`);
         case 'GET /__preview/redirect-local': return redirect('/__preview/local');
@@ -961,114 +1000,51 @@ async function main(argv = process.argv.slice(2), env = process.env) {
     await Promise.all([draining, ...sockets]);
   }
 
-  function resultSummary() {
-    runB5LocaleAudit();
-    const json = JSON.parse(checked(
+  function readResults(kind) {
+    return JSON.parse(checked(
       '/usr/bin/xcrun',
-      ['xcresulttool', 'get', 'test-results', 'tests', '--path', resultBundle],
-      { timeout: budget.stepBudget('xcresulttool') },
+      ['xcresulttool', 'get', 'test-results', kind, '--path', resultBundle],
+      { timeout: budget.stepBudget('xcresulttool'), spawnSyncImpl },
     ));
+  }
+
+  function failureReport(json) {
+    if (!selection) {
+      console.error(formatSanitizedFailureReport(json));
+      return;
+    }
+    // Assertion text can contain arbitrary page data even after path sanitization.
+    // Publish only known identifiers and durations; keep the detailed report private.
+    const allowed = new Map(selected.map(id => [`${id.slice(id.indexOf('/') + 1)}()`, id]));
+    for (const node of collectTestCases(json?.testNodes)) {
+      const id = allowed.get(node.nodeIdentifier);
+      if (id && node.result !== 'Passed') report(`Not passed: ${id} (${formatDurationSeconds(node.durationInSeconds)})`);
+    }
+    writeFileSync(join(evidence, 'failure-summary.txt'), formatSanitizedFailureReport(json), { mode: 0o600 });
+  }
+
+  function resultSummary() {
+    runB5LocaleAudit(log);
+    const json = readResults('tests');
     writeFileSync(join(evidence, 'test-results.json'), JSON.stringify(json, null, 2));
     const visit = nodes => (nodes ?? []).flatMap(node => [node, ...visit(node.children)]);
     const results = visit(json.testNodes).filter(node => node.nodeType === 'Test Case');
-    // Keep the full count in step with the pure-lane exclusions.
-    const EXPECTED_TOTAL = 150;
-    const requiredCases = [
-      'testOnlyEnrolledMainNavigationDispatches', 'testTLSUsesPlatformTrust', 'testForeignRedirectResponseOnlyNegativeControl',
-      // Later regressions named by the wave: History API, file panel, retirement.
-      'testFragmentAfterHistoryRewriteKeepsLiveDocument', 'testConfiguredWebViewUsesNativeFileDelegate',
-      'testOwnerRetirementEndsThePagesScript', 'testConfirmedForgetRemovesStoreAndReturnsToSetup',
-      'testProductionNewWindowShowsRefusalNotice', 'testAcceptedTransitionPrecedesCommitAndLateResponseCannotOfferRetry',
-      'testExternalLinkPolicyHandoffAndRefusalBoundaries',
-      'testExternalLinkConfirmationPresenterRefusesInactiveBusyOrOffWindowOwner',
-      'testUserTappedExternalLinksOpenExternallyWhileProgrammaticAndNonWebSchemesRefuse',
-      'testProductionExternalLinksHandOffToSafariWhileProgrammaticAndNonWebRefuse',
-      'testRefusalNoticeShowsDismissAndClearsWithoutReloading',
-      'testSetupValidationNoticeDoesNotShowDismissButton',
-      'testLiveSameURLNavigationOwnsItsCommitAndFailure', 'testHistoryTraversalMeasurement',
-      'testShellAlertPresentedWhileInactiveIsCoveredImmediately', 'testConsecutiveConfirmationsEachPresentTheirOwnAlert',
-      'testChooserCancelThenConfirmationPresentsTheConfirmation', 'testConfirmationThenChooserPresentsTheChooser',
-      'testTestHostLaunchIsIsolatedFromProductionEnrollment',
-      'testHealthyGatewaySettingsKeepsTheDocumentAndCollapsesChrome', 'testRetryableFailureOffersGatewaySettingsWithTheCanonicalOrigin',
-      'testGatewaySettingsCoalescesDeferredAndWarmRequestsWithoutExposingSetup', 'testGatewaySettingsAndConfirmationAreCoveredUntilActive',
-      'testGatewaySettingsAndForgetSucceedAfterPushGrant',
-      'testFailedForgetWhileOfflineKeepsSettingsAndRetryBeforeFirstCommit',
-      'testExternalHandoffRefusesURLsWithUserInfo',
-      'testRefusalBeforeAnyDocumentCommitsOffersGatewaySettingsInsteadOfDismiss',
-      'testScenePrivacyOverlayCoversShellAlertsWithoutMutatingAlertHierarchy',
-      'testWindowFallbackOverlayCoversAlertsWhenNoWindowSceneExists',
-      'testScenePrivacyOverlayCoversLivePageConfirmationAndSettingsWithoutReloading',
-      'testStorageDefaultLimitsRejectOutOfBudgetFilesCountsAndPixelsWithoutResidue',
-      'testCIImageBackedPhotoRendersOffMainNormalizesOrientationStripsMetadataAndEnforcesBounds',
-      'testSecurityScopedResourceLifetimeAcrossSuccessErrorAndCancellation',
-      'testAsyncStagingRunsOffMainActorAndHandlesCancellationAndRetirementCleanly',
-      'testAttachmentPickerOpensOriginalDocuments',
-      'testColdTapIsTheFirstLoad', 'testLateWarmTapLoadsOnce',
-      'testInactiveTapLoadsOnlyWhenActive', 'testInvalidEnrollmentStatesDropPendingTap',
-      'testWrongRecipientDoesNotReplaceQueuedMatchingTap',
-      'testWrongLegacyAndReenrolledTapsNeverForwardToCurrentGateway',
-      'testActivationLoadsMatchingTapQueuedBehindStaleRecipient',
-      'testStatusAndStartupNeverRequestAuthorization', 'testRequestPermissionDenialAndCachedSuccess',
-      'testSingleWaitingReplyTimeoutFailureAndInvalidation', 'testProfileEnvironmentUsesEntitlementThenBuildFallback',
-      'testRevokedOSAuthorizationWhileWaitingForTokenReturnsDenied',
-      'testEnrollmentStoreExcludesWrittenGrantFromBackup',
-      'testEnrollmentStoreExcludesCreatedGatewayPreviewDirectoryFromBackup',
-      'testWarmActivationRetriesSilentRegistrationOnlyWithoutCachedToken',
-      'testBridgeRejectsSubframesForeignOriginsAndMalformedMessages',
-      'testProvisionalAndCommittedNavigationInvalidateOldReply', 'testRetirementRemovesHandlerAndReleasesView',
-      'testHostedSwitchReenrollRestartAndExplicitRetryRegistration',
-      'testHostedPushConsentAlertCoveredByScenePrivacyOverlayAndCancelledOnNavigation',
-      'testStaleOrCorruptEnrollmentRefusesNativeAlertAndOSPrompt',
-      // Warm tap opens in place through the page's call; the reload stays as the fallback.
-      'testWarmTapOpensInPlaceWithoutLoading', 'testWarmTapFallsBackToOneLoadWhenThePageDeclines',
-      'testTestNotificationAlwaysLoadsTheRoot', 'testWarmTapWithASheetPresentedLoadsTheRootAndOnlyAsksThePageToDropItsTap',
-      'testNewerWarmTapSupersedesAnOlderReply', 'testDeclinedWarmTapStillFallsBackAfterTheSceneBecomesInactive',
-      'testDeclinedWarmTapDoesNotLoadARetiredView', 'testPushReferenceAndLiteralAreStrict',
-      // Only a true reply opens in place; the fallback is guarded and observed, not slept for.
-      'testWarmTapDeclinesTruthyNonBooleanReplies', 'testWarmTapDeclinesWhenThePageCallThrows',
-      'testNewerMatchingTapQueuedWhileCoveredStopsTheOlderFallback', 'testPendingTapForAnotherGrantDoesNotStopTheFallback',
-      'testReplacedOwnerNeverLoadsFromAStaleReply', 'testColdTapQueuedBeforeTheFirstLoadNeverAsksThePage',
-      'testNotificationTapProjectionReadsARealRequest', 'testNotificationDelegateSelectorsAreImplemented',
-      // The delegate completion runs on the main thread: inline, and from another thread through a hop.
-      'testMainThreadAnswerRunsInlineOnTheMainThread', 'testMainThreadAnswerRunsOnTheMainQueueFromAnotherThread',
-      'testBothIngressOrdersProduceOneNavigation',
-      // A declined reply loads nothing while a forget cleanup runs or after the enrollment was replaced.
-      'testDeclinedReplyDuringForgetCleanupNeverLoads', 'testDeclinedReplyForAReplacedEnrollmentNeverLoads',
-      // Before a fallback the shell takes without asking, a live enrolled page is told to drop its tap.
-      'testFallbackStartsWhileTheCancelReplyIsHeld', 'testFailedFallbackLoadLeavesTheOldPageAskedToDropItsTap',
-      'testNoCommittedDocumentMeansNoEvaluation',
-      // A cold launch from a tap leaves a redacted phase trace in the unified log.
-      'testEveryPhaseAndRestoreRawValueIsALowercaseReasonCode', 'testRestoreLineIsThePhaseAndOneReasonCode',
-      'testLoggerUsesTheBundleIdentifierAndNotificationLaunchCategory',
-    ];
     const nonPassed = results.filter(node => node.result !== 'Passed');
-    if (isCI && nonPassed.length > 0) {
-      try {
-        console.error(formatSanitizedFailureReport(json));
-      } catch (reportError) {
-        console.error(`CI failure summary unavailable: ${reportError instanceof Error ? reportError.message : String(reportError)}`);
-      }
-    }
+    if (isCI && nonPassed.length > 0) failureReport(json);
     assert(results.length > 0 && nonPassed.length === 0, `No tests found or not all fixture-lane tests passed: ${nonPassed.map(n => `${n.name} (${n.result})`).join(', ')}`);
-    if (!only) {
-      // A change in the count must fail visibly (B4).
-      assert.equal(results.length, EXPECTED_TOTAL, `Expected ${EXPECTED_TOTAL} tests, executed ${results.length}: a new test was added or one silently never executed — update EXPECTED_TOTAL and the guides' counts`);
-      for (const name of requiredCases) {
-        assert(results.some(node => node.name === `${name}()` || node.name === name), `Required test not run: ${name}`);
-      }
+    if (only) return;
+    // Only explicit selections pin the hosted destination. Legacy reuse supports older runtimes.
+    if (selection) {
+      const summary = readResults('summary');
+      writeFileSync(join(evidence, 'test-summary.json'), JSON.stringify(summary, null, 2));
+      verifyResults(selection, summary, json, udid);
+      report(`Controlled trust executed/selected: ${results.length}/${selected.length}\n\n- ${selected.join('\n- ')}`);
+    } else {
+      verifyTestCases('full', json);
     }
   }
 
-  try {
-    const products = await resolveTestProducts({
-      reuseCIBuild,
-      env,
-      derived,
-      destination,
-      budget,
-      run,
-    });
-
+  async function startFixture() {
     const identities = issueCertificates();
     for (const [role, certName] of [
       ['enrolled', 'valid'], ['foreign', 'valid'], ['untrusted', 'untrusted'], ['mismatch', 'mismatch'], ['expired', 'expired'], ['cleartext', null],
@@ -1082,12 +1058,16 @@ async function main(argv = process.argv.slice(2), env = process.env) {
       ['untrusted', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE'], ['mismatch', 'ERR_TLS_CERT_ALTNAME_INVALID'], ['expired', 'CERT_HAS_EXPIRED'],
     ]) {
       await assert.rejects(probe(origins[role], identities.cert('trusted')), { code });
-      console.log(`Host certificate control ${role}: ${code}`);
+      log(`Host certificate control ${role}: ${code}`);
     }
+    log(`Installing generated CA ${fixtureName} (${new X509Certificate(identities.cert('trusted')).fingerprint256}) only in ${udid}`);
+  }
 
+  async function fixture() {
+    const products = await resolveTestProducts({ reuseCIBuild, env, derived, destination, budget, run, spawnSyncImpl });
+    await (startFixtureImpl ?? startFixture)();
     const caPath = join(scratch, 'trusted.pem');
-    requireOwnedSimulator(udid, { budget });
-    console.log(`Installing generated CA ${fixtureName} (${new X509Certificate(identities.cert('trusted')).fingerprint256}) only in ${udid}`);
+    requireOwnedSimulator(udid, { budget, spawnSyncImpl });
     await run('/usr/bin/xcrun', ['simctl', 'keychain', udid, 'add-root-cert', caPath], 'add-root-cert', budget.stepBudget('add-root-cert'));
 
     const testRuns = readdirSync(products).filter(file => file.endsWith('.xctestrun'));
@@ -1115,26 +1095,27 @@ with open(out, 'xb') as f:
 print('Required fixture map installed in hosted test target environment')
 `, join(products, testRuns[0]), patched, JSON.stringify(origins), tapToken, isCI ? '1' : ''], {
       timeout: budget.stepBudget('python3'),
+      spawnSyncImpl,
     });
-    console.log(written.trim());
+    log(written.trim());
+    return patched;
+  }
+
+  async function test(patched) {
+    const filters = only ? [only] : selection?.startsWith('focused') ? selected : [];
     try {
       await run('/usr/bin/xcodebuild', [
         'test-without-building', '-xctestrun', patched, '-destination', destination,
         '-parallel-testing-enabled', 'NO', '-resultBundlePath', resultBundle, 'CODE_SIGNING_ALLOWED=NO',
-        ...(only ? [`-only-testing:${only}`] : []),
+        ...filters.map(id => `-only-testing:${id}`),
       ], 'test-without-building', budget.stepBudget('test-without-building'), tapToken ? observeLegacyTap : undefined);
     } catch (error) {
       if (isCI && !interrupted && existsSync(resultBundle)) {
         try {
-          const json = JSON.parse(checked(
-            '/usr/bin/xcrun',
-            ['xcresulttool', 'get', 'test-results', 'tests', '--path', resultBundle],
-            { timeout: budget.stepBudget('xcresulttool') },
-          ));
-          console.error(formatSanitizedFailureReport(json));
+          failureReport(readResults('tests'));
         } catch (reportError) {
           const message = reportError instanceof Error ? reportError.message : String(reportError);
-          console.error(`Sanitized CI failure summary unavailable: ${sanitizeFailureText(message)}`);
+          console.error(selection ? 'Controlled trust diagnostics unavailable' : `Sanitized CI failure summary unavailable: ${sanitizeFailureText(message)}`);
         }
       }
       throw error;
@@ -1143,10 +1124,9 @@ print('Required fixture map installed in hosted test target environment')
       if (tapError) throw tapError;
     }
     resultSummary();
-  } catch (error) {
-    process.exitCode = 1;
-    console.error(error);
-  } finally {
+  }
+
+  async function cleanup() {
     try {
       await closeServers();
       writeFileSync(join(evidence, 'document-counts.json'), JSON.stringify(counters, null, 2));
@@ -1157,11 +1137,22 @@ print('Required fixture map installed in hosted test target environment')
       const owned = realpathSync(scratch);
       assert.equal(owned, join(realpathSync(evidence), basename(scratch)));
       rmSync(owned, { recursive: true });
-      console.log('Fixture listeners closed; scratch certificates and private keys removed. Generated CA, if installed, remains in the owned Simulator.');
+      log('Fixture listeners closed; scratch certificates and private keys removed. Generated CA, if installed, remains in the owned Simulator.');
     }
+  }
+  await runFixturePhases({ fixture, test, cleanup, report });
+}
+
+export async function runTrustTests(argv, env, options) {
+  try {
+    await main(argv, env, options);
+    return 0;
+  } catch (error) {
+    console.error(argv.includes('--selection') ? 'Controlled trust run failed' : error);
+    return 1;
   }
 }
 
 if (isDirectEntrypoint()) {
-  await main();
+  process.exitCode = await runTrustTests(process.argv.slice(2), process.env);
 }

@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { load } from 'js-yaml'
@@ -9,396 +9,373 @@ type Step = {
   id?: string
   uses?: string
   if?: string
+  with?: Record<string, unknown>
   env?: Record<string, string>
   run?: string
   'timeout-minutes'?: number | string
   'continue-on-error'?: boolean
 }
-
+type Job = Step & { 'runs-on': string; needs?: string; outputs?: Record<string, string>; steps: Step[] }
 type Workflow = {
+  on: Record<string, unknown>
+  permissions: Record<string, string>
+  concurrency: Record<string, string>
   env: Record<string, string>
-  jobs: Record<string, { needs?: unknown; 'runs-on': string; 'timeout-minutes'?: number; steps: Step[] }>
+  jobs: { select: Job; 'ios-preview': Job }
+}
+const workflow = load(await readFile(new URL('../.github/workflows/ios-preview.yml', import.meta.url), 'utf8')) as Workflow
+const mac = workflow.jobs['ios-preview']
+const linux = workflow.jobs.select
+const scripts = new URL('../apps/ios/scripts/', import.meta.url)
+const { selectTests } = await import(new URL('preview-tests.mjs', scripts).href)
+const pure: string[] = selectTests('pure')
+const first = '11111111-2222-3333-4444-555555555555'
+const second = 'AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE'
+const sha = 'a'.repeat(40)
+const focused = 'focused+enrollment+files+navigation+push'
+const plan = 'DSHMobilePreview_iphonesimulator27.2-arm64.xctestrun'
+const plist = '<plist><dict><key>TestConfigurations</key><array><dict><key>TestTargets</key><array><dict>' +
+  '<key>BlueprintName</key><string>DSHMobilePreviewTests</string></dict></array></dict></array></dict></plist>'
+const firstId = '${{ steps.first-simulator.outputs.udid }}'
+const trustId = '${{ steps.trust-simulator.outputs.udid || steps.first-simulator.outputs.udid }}'
+const fullOnly = "env.SELECTION == 'full'"
+const cleanupPure = "always() && env.SELECTION == 'full' && steps.first-simulator.outputs.udid != ''"
+const cleanupTrust = "always() && (steps.trust-simulator.outputs.udid != '' || (env.SELECTION != 'full' && steps.first-simulator.outputs.udid != ''))"
+const checkPlan = "always() && steps.build-for-testing.outcome == 'success'"
+const checkCleanup = "always() && steps.first-simulator.outputs.udid != ''"
+const focusedOnly = "env.SELECTION != 'full'"
+
+function step(id: string, job = mac) {
+  const found = job.steps.find(s => s.id === id)
+  expect(found, `missing step ${id}`).toBeDefined()
+  return found!
 }
 
-const WORKFLOW_URL = new URL('../.github/workflows/ios-preview.yml', import.meta.url)
-const PURE_UDID = '11111111-2222-3333-4444-555555555555'
-const TRUST_UDID = 'AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE'
-const XCTESTRUN = 'DSHMobilePreview_iphonesimulator27.2-arm64.xctestrun'
-const XCTESTRUN_BODY = '<?xml version="1.0"?><plist><dict/></plist>\n'
-
-async function readUdid(outputPath: string): Promise<string> {
-  const content = await readFile(outputPath, 'utf8').catch(() => '')
-  return /^udid=(.+)$/m.exec(content)?.[1] ?? ''
-}
-
-async function loadWorkflow() {
-  const workflow = load(await readFile(WORKFLOW_URL, 'utf8')) as Workflow
-  const jobs = Object.values(workflow.jobs)
-  expect(jobs).toHaveLength(1)
-  const job = jobs[0]!
-  const step = (id: string) => {
-    const found = job.steps.find(candidate => candidate.id === id)
-    expect(found, `missing step "${id}"`).toBeDefined()
-    return found!
-  }
-  return { workflow, job, step }
-}
-
-describe('iOS preview workflow', () => {
-  it('runs one xcode-27 job with serial build, pure gate, trust reuse and guarded cleanups', async () => {
-    const { workflow, job, step } = await loadWorkflow()
-
-    expect(job['runs-on']).toBe('xcode-27')
-    expect(job.needs).toBeUndefined()
-    expect(job['timeout-minutes']).toBe(120)
-    expect(Number(workflow.env.PURE_EXPECTED_PASSED)).toBeGreaterThan(0)
-
-    const expectedOrder = [
-      'pure-clock', 'pure-simulator', 'boot-pure-simulator', 'build-for-testing', 'pure-lane', 'verify-pure-lane',
-      'delete-pure-simulator', 'trust-simulator', 'boot-trust-simulator', 'trust-lane', 'delete-trust-simulator',
-    ]
-    const indices = expectedOrder.map(id => job.steps.findIndex(s => s.id === id))
-    expect(indices[0]).toBeGreaterThanOrEqual(0)
-    for (let i = 1; i < indices.length; i++) {
-      expect(indices[i]!).toBeGreaterThan(indices[i - 1]!)
-    }
-    const checkout = job.steps.findIndex(s => s.uses?.startsWith('actions/checkout@'))
-    expect(checkout).toBeGreaterThan(indices[0]!)
-
-    for (const id of ['boot-pure-simulator', 'build-for-testing', 'pure-lane', 'delete-pure-simulator']) {
-      expect(step(id).env?.SIM_UDID).toBe('${{ steps.pure-simulator.outputs.udid }}')
-    }
-    expect(step('trust-simulator').env?.PURE_SIM_UDID).toBe('${{ steps.pure-simulator.outputs.udid }}')
-    for (const id of ['boot-trust-simulator', 'trust-lane', 'delete-trust-simulator']) {
-      expect(step(id).env?.SIM_UDID).toBe('${{ steps.trust-simulator.outputs.udid }}')
-    }
-
-    expect(step('build-for-testing')['timeout-minutes']).toBe(15)
-    expect(step('build-for-testing').env?.PURE_STARTED_AT).toBe('${{ steps.pure-clock.outputs.started_at }}')
-    expect(step('pure-lane')['timeout-minutes']).toBe('${{ fromJSON(steps.build-for-testing.outputs.pure_timeout_minutes) }}')
-    expect(step('build-for-testing').run).not.toContain('mkdir -p')
-    expect(job.steps.filter(s => s.run?.includes('build-for-testing')).map(s => s.id))
-      .toEqual(['build-for-testing'])
-    for (const s of job.steps) {
-      expect(s.uses ?? '').not.toMatch(/upload-artifact|download-artifact|cache/i)
-      expect(s.run ?? '').not.toMatch(/CODE_SIGNING_ALLOWED=NO\s+test\b|-parallel-testing-enabled YES/)
-    }
-
-    expect(step('verify-pure-lane')['continue-on-error']).toBeUndefined()
-    expect(step('delete-pure-simulator').if).toBe("always() && steps.pure-simulator.outputs.udid != ''")
-    expect(step('trust-simulator').if).toBeUndefined()
-    expect(step('trust-lane')['continue-on-error']).toBeUndefined()
-    expect(step('trust-lane').env?.CI).toBe('true')
-    expect(step('trust-lane').run).toContain('--reuse-ci-build')
-    expect(step('trust-lane').run).not.toContain('--only')
-    expect(step('delete-trust-simulator').if).toBe("always() && steps.trust-simulator.outputs.udid != ''")
+it('routes every PR and main push on Linux, isolates nightly and candidate runs, and pins both checkouts', () => {
+  expect(workflow.on).toEqual({ pull_request: null, push: { branches: ['main'] }, schedule: [{ cron: '17 3 * * *' }],
+    workflow_dispatch: { inputs: { expected_sha: { type: 'string', required: true, description: expect.any(String) } } } })
+  expect(workflow.permissions).toEqual({ contents: 'read' })
+  expect(workflow.concurrency).toEqual({
+    group: '${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}',
+    'cancel-in-progress': "${{ github.event_name == 'pull_request' }}",
   })
+  expect(Object.keys(workflow.jobs)).toEqual(['select', 'ios-preview'])
+  expect(linux['runs-on']).toBe('ubuntu-latest')
+  expect(linux.if).toBe("github.event_name != 'schedule' || (github.repository == 'saya-ch/dsh-mobile' && github.ref == 'refs/heads/main')")
+  expect(linux.outputs).toEqual({ selection: '${{ steps.route.outputs.selection }}' })
+  expect(step('route', linux).env?.EXPECTED_SHA).toBe('${{ inputs.expected_sha }}')
+  expect(step('route', linux).run).toContain('node apps/ios/scripts/select-preview-ci.mjs')
+  expect(mac.needs).toBe('select')
+  expect(mac.if).toBe("needs.select.result == 'success' && needs.select.outputs.selection != 'skip'")
+  expect(mac.env?.SELECTION).toBe('${{ needs.select.outputs.selection }}')
+  expect(mac['runs-on']).toBe('xcode-27')
+  expect(mac['timeout-minutes']).toBe(120)
+  for (const job of [linux, mac]) {
+    const actions = job.steps.filter(s => s.uses)
+    expect(actions.map(s => s.uses)).toEqual([/^actions\/checkout@[a-f0-9]{40}$/, /^actions\/setup-node@[a-f0-9]{40}$/].map(re => expect.stringMatching(re)))
+    expect(actions[0]!.with).toEqual({ ref: '${{ github.sha }}', 'persist-credentials': false, ...(job === linux ? { 'fetch-depth': 0 } : {}) })
+    expect(actions[1]!.with).toEqual({ 'node-version': '24.x', 'package-manager-cache': false })
+    for (const s of job.steps) {
+      expect(s['continue-on-error']).toBeUndefined()
+      expect(s.run ?? '').not.toMatch(/\$\{\{|\bsecrets\b|--only\b|-parallel-testing-enabled YES/)
+    }
+  }
 })
+
+it('keeps one unsigned serial build, explicit owned destinations, budget and cleanup guards', () => {
+  expect(mac.steps[0]?.id).toBe('pure-clock')
+  expect(mac.steps.flatMap(s => s.id ?? [])).toEqual([
+    'pure-clock', 'validate-selection', 'first-simulator', 'boot-first-simulator', 'build-for-testing', 'discover-tests',
+    'pure-lane', 'verify-pure-lane', 'delete-pure-simulator', 'trust-simulator', 'boot-trust-simulator',
+    'trust-lane', 'verify-plan', 'delete-trust-simulator', 'verify-cleanup',
+  ])
+  for (const id of ['boot-first-simulator', 'build-for-testing', 'discover-tests', 'pure-lane', 'verify-pure-lane', 'delete-pure-simulator']) {
+    expect(step(id).env?.SIM_UDID).toBe(firstId)
+  }
+  expect(step('trust-simulator').env?.PURE_SIM_UDID).toBe(firstId)
+  expect(step('boot-trust-simulator').env?.SIM_UDID).toBe('${{ steps.trust-simulator.outputs.udid }}')
+  for (const id of ['trust-lane', 'delete-trust-simulator']) expect(step(id).env?.SIM_UDID).toBe(trustId)
+  expect(step('build-for-testing')['timeout-minutes']).toBe(15)
+  expect(step('build-for-testing').env?.PURE_STARTED_AT).toBe('${{ steps.pure-clock.outputs.started_at }}')
+  expect(step('pure-lane')['timeout-minutes']).toBe('${{ fromJSON(steps.build-for-testing.outputs.pure_timeout_minutes) }}')
+  for (const id of ['pure-lane', 'verify-pure-lane', 'trust-simulator', 'boot-trust-simulator']) expect(step(id).if).toBe(fullOnly)
+  for (const id of ['first-simulator', 'boot-first-simulator', 'build-for-testing', 'trust-lane']) expect(step(id).if).toBeUndefined()
+  expect(step('delete-pure-simulator').if).toBe(cleanupPure)
+  expect(step('verify-plan').if).toBe(checkPlan)
+  expect(step('delete-trust-simulator').if).toBe(cleanupTrust)
+  expect(step('discover-tests').if).toBe(focusedOnly)
+  expect(step('verify-cleanup').if).toBe(checkCleanup)
+  expect(step('verify-cleanup').env).toEqual({ FIRST_UDID: firstId, SECOND_UDID: '${{ steps.trust-simulator.outputs.udid }}' })
+  expect(mac.steps.filter(s => s.run?.includes('xcodebuild build-for-testing'))).toHaveLength(1)
+})
+
+// Stub only the platform boundary. Use the real inventory CLI, product preflight and plan checks.
+function results() {
+  const device = { deviceId: first, platform: 'iOS Simulator', osVersion: '27.2', modelName: 'iPhone 17' }
+  const configuration = { configurationId: '1', configurationName: 'Test Scheme Action' }
+  const counts = { totalTestCount: pure.length, passedTests: pure.length, failedTests: 0, skippedTests: 0, expectedFailures: 0 }
+  const summary = { result: 'Passed', testFailures: [], ...counts, devicesAndConfigurations: [{ ...counts, device, testPlanConfiguration: configuration }] }
+  const suites = Object.entries(Object.groupBy(pure, id => id.split('/')[1]!)).map(([name, ids]) => ({
+    name, nodeType: 'Test Suite', result: 'Passed', children: ids!.map(id => ({
+      nodeType: 'Test Case', result: 'Passed', name: `${id.split('/')[2]}()`, nodeIdentifier: `${id.slice(id.indexOf('/') + 1)}()`,
+    })),
+  }))
+  const bundle = { name: 'DSHMobilePreviewTests', nodeType: 'Unit test bundle', result: 'Passed', children: suites }
+  const tests = { devices: [device], testPlanConfigurations: [configuration],
+    testNodes: [{ name: 'DSHMobilePreview', nodeType: 'Test Plan', result: 'Passed', children: [bundle] }] }
+  return { summary, tests }
+}
 
 describe.skipIf(process.platform === 'win32')('iOS preview workflow step behavior', () => {
   const roots: string[] = []
-
   afterEach(async () => {
-    for (const root of roots.splice(0)) {
-      await rm(root, { recursive: true, force: true })
-    }
+    for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
   })
 
-  function summaryJson(expected: number, overrides: Record<string, unknown> = {}): string {
-    return JSON.stringify({
-      result: 'Passed',
-      totalTestCount: expected,
-      passedTests: expected,
-      failedTests: 0,
-      skippedTests: 0,
-      expectedFailures: 0,
-      devicesAndConfigurations: [
-        { device: { platform: 'iOS Simulator', osVersion: '27.2', osBuildNumber: '24A0', modelName: 'iPhone 17' } },
-      ],
-      ...overrides,
-    })
-  }
-
-  async function makeEnv(workflowEnv: Record<string, string>) {
+  async function harness(selection: string, overrides: Record<string, string> = {}) {
     const root = await mkdtemp(join(tmpdir(), 'ios-preview-wf-'))
     roots.push(root)
     const bin = join(root, 'bin')
-    const temp = join(root, 'temp')
-    const log = join(root, 'calls.log')
+    const temp = join(root, 'runner temp')
+    const logs: string[] = []
+    const original = join(temp, 'preview-derived/Build/Products', plan)
+    const summary = join(root, 'summary')
     await mkdir(bin)
     await mkdir(temp)
-    await writeFile(log, '')
-
-    const stub = async (name: string, body: string) => {
-      const record = [
-        '{',
-        `  printf '%s\\037%s' ${name} "\${CI:-}"`,
-        '  for a in "$@"; do printf \'\\037%s\' "$a"; done',
-        '  printf \'\\036\'',
-        '} >> "$STUB_LOG"',
-      ].join('\n')
-      const path = join(bin, name)
-      await writeFile(path, `#!/bin/sh\nset -eu\n${record}\n${body}\n`)
-      await chmod(path, 0o755)
+    await mkdir(join(root, 'apps/ios/scripts'), { recursive: true })
+    for (const source of ['preview-tests.mjs', 'run-preview-trust-tests.mjs']) {
+      await copyFile(new URL(source, scripts), join(root, 'apps/ios/scripts', source))
     }
-
-    const okSummary = summaryJson(Number(workflowEnv.PURE_EXPECTED_PASSED))
-    await stub('xcrun', `case "$1 $2 \${3:-}" in
-      "simctl list runtimes") printf '%s\\n' "$SIM_RUNTIME";;
-      "simctl list devicetypes") printf '%s\\n' "$SIM_DEVICE_TYPE";;
-      "simctl create "*)
-        [ "\${FAIL_CREATE:-}" != 1 ] || exit 1
-        if [ -n "\${FORCE_UDID:-}" ]; then printf '%s\\n' "$FORCE_UDID"
-        elif [ "$3" = dsh-preview-trust-ci ]; then printf '%s\\n' '${TRUST_UDID}'
-        else printf '%s\\n' '${PURE_UDID}'; fi;;
-      "simctl bootstatus "*) [ "\${FAIL_BOOT:-}" != 1 ] || exit 1;;
-      "simctl shutdown "*|"simctl delete "*) ;;
-      "xcresulttool get test-results")
-        if [ -n "\${SUMMARY_JSON:-}" ]; then printf '%s\\n' "$SUMMARY_JSON"
-        else printf '%s\\n' '${okSummary}'; fi;;
+    const stub = async (name: string, body: string) => {
+      const file = join(bin, name)
+      // Cleanup pipes xcrun into node. Even one shell printf can split a multiline argument across writes.
+      const log = `${file}.log`
+      logs.push(log)
+      await writeFile(log, '')
+      await writeFile(file, `#!/bin/sh\nset -eu\n(IFS="$(printf '\\037')"; printf '%s\\037%s\\036' ${name} "$*") >> "$0.log"\n${body}\n`)
+      await chmod(file, 0o755)
+    }
+    await stub('git', '[ "$*" = "rev-parse HEAD" ]; echo "$HEAD_SHA"')
+    await stub('date', '[ "$*" = "+%s" ]; echo "$STUB_NOW"')
+    await stub('xcrun', `case "$1 $2" in
+      'simctl list') if [ "$3" = devices ]; then
+          test "$4" = -j
+          printf '{"devices":{"%s":[{"udid":"99999999-9999-9999-9999-999999999999"}' "$SIM_RUNTIME"
+          for record in "$RUNNER_TEMP"/*.live; do
+            if [ -f "$record" ]; then printf ',{"udid":"%s"}' "$(cat "$record")"; fi
+          done
+          printf ']}}\\n'
+        else printf '%s\\n' "$SIM_RUNTIME" "$SIM_DEVICE_TYPE"; fi;;
+      'simctl create')
+        [ "$FAIL" != create ] || exit 1
+        if [ "$3" = dsh-preview-trust-ci ]; then id="\${SECOND:-${second}}"; else id="\${FIRST:-${first}}"; fi
+        echo "$id" | tee "$RUNNER_TEMP/$id.live";;
+      'simctl bootstatus') [ "$FAIL" != "boot-$3" ];;
+      'simctl shutdown') ;;
+      'simctl delete')
+        test -f "$RUNNER_TEMP/$3.live"
+        if [ "$FAIL" = "delete-$3" ] && [ ! -e "$RUNNER_TEMP/retried" ]; then touch "$RUNNER_TEMP/retried"; exit 1; fi
+        if [ "$FAIL" != remain ]; then mv "$RUNNER_TEMP/$3.live" "$RUNNER_TEMP/$3.gone"; fi;;
+      'xcresulttool get')
+        echo PRIVATE_IDENTIFIER >&2
+        [ "$3" = test-results ] && [ "$5" = --path ] && [ "$6" = "$RUNNER_TEMP/pure-lane.xcresult" ] || exit 1
+        [ "$FAIL" != "$4" ] || exit 1
+        case "$4" in summary) echo "$SUMMARY_JSON";; tests) echo "$TESTS_JSON";; *) exit 1;; esac;;
       *) exit 99;;
     esac`)
-
-    await stub('xcodebuild', `if [ "$1" = build-for-testing ]; then
-      [ -z "\${TEST_RUNNER_DSH_PREVIEW_HOSTED_CI:-}" ] || exit 97
-      mkdir -p "$RUNNER_TEMP/preview-derived/Build/Products"
-      printf '%s\\n' '${XCTESTRUN_BODY.trimEnd()}' > "$RUNNER_TEMP/preview-derived/Build/Products/${XCTESTRUN}"
-    elif [ "$1" = test-without-building ]; then
-      [ "\${TEST_RUNNER_DSH_PREVIEW_HOSTED_CI:-}" = 1 ] || exit 96
-      [ -z "\${TEST_RUNNER_DSH_PREVIEW_TRUST_REQUIRED:-}\${TEST_RUNNER_DSH_PREVIEW_FIXTURE_MAP:-}" ] || exit 95
-      mkdir -p "$RUNNER_TEMP/pure-lane.xcresult"
-    else
-      exit 98
-    fi`)
-
-    await stub('node', '[ "${FAIL_NODE:-}" != 1 ] || exit 1')
-    await stub('date', '[ "$*" = "+%s" ]; printf \'%s\\n\' "$STUB_NOW"')
-
-    const run = (script: string, extra: Record<string, string> = {}) => {
-      const env = { PATH: `${bin}:/usr/bin:/bin`, RUNNER_TEMP: temp, STUB_LOG: log, ...workflowEnv, ...extra }
-      const res = spawnSync('/bin/bash', ['--noprofile', '--norc', '-c', script], {
-        cwd: root,
-        env,
-        encoding: 'utf8',
-        timeout: 10_000,
+    await stub('xcodebuild', `case "$1" in
+      build-for-testing)
+        [ "$FAIL" != build ] && [ -z "\${TEST_RUNNER_DSH_PREVIEW_HOSTED_CI:-}" ] || exit 1
+        mkdir -p "\${ORIGINAL%/*}"
+        printf '%s' '${plist}' > "$ORIGINAL"
+        if [ "$FAIL" = duplicate ]; then cp "$ORIGINAL" "\${ORIGINAL%/*}/second.xctestrun"; fi;;
+      test-without-building)
+        echo PRIVATE_IDENTIFIER; echo PRIVATE_IDENTIFIER >&2
+        case " $* " in *' -enumerate-tests '*)
+          [ "$FAIL" != enumerate ] || exit 1
+          while [ "$1" != -test-enumeration-output-path ]; do shift; done
+          if [ "$FAIL" != discovery ]; then printf '%s' "$DISCOVERY_JSON" > "$2"; fi
+          exit 0;; esac
+        [ "$FAIL" != pure ] && [ "$TEST_RUNNER_DSH_PREVIEW_HOSTED_CI" = 1 ] || exit 1
+        [ -z "\${TEST_RUNNER_DSH_PREVIEW_TRUST_REQUIRED:-}\${TEST_RUNNER_DSH_PREVIEW_FIXTURE_MAP:-}" ] || exit 1
+        mkdir "$RUNNER_TEMP/pure-lane.xcresult";;
+      *) exit 98;;
+    esac`)
+    await stub('node', `case "$1" in
+      apps/ios/scripts/select-preview-ci.mjs)
+        printf '%s' "$ROUTE" > "$GITHUB_OUTPUT"; [ "$FAIL" != route ];;
+      apps/ios/scripts/run-preview-trust-tests.mjs)
+        [ "$CI" = true ] && [ "$FAIL" != trust ] || exit 1
+        touch "\${ORIGINAL%/*}/fixture.xctestrun"
+        if [ "$FAIL" = mutate ]; then echo altered >> "$ORIGINAL"; fi;;
+      apps/ios/scripts/preview-tests.mjs)
+        if [ "$2" = exclusions ] && [ "$FAIL" = exclusions ]; then echo '-skip-testing:DSHMobilePreviewTests/Fake/testA'; exit 1; fi
+        exec "$NODE" "$@";;
+      *) exec "$NODE" "$@";;
+    esac`)
+    const data = results()
+    const discovery = { errors: [], values: [{ testPlan: 'DSHMobilePreview', disabledTests: [],
+      enabledTests: selectTests('full').map((id: string) => ({ identifier: `${id}()` })) }] }
+    const run = (id: string, env: Record<string, string> = {}) => {
+      const res = spawnSync('/bin/bash', ['--noprofile', '--norc', '-c', step(id, id === 'route' ? linux : mac).run!], {
+        cwd: root, encoding: 'utf8', timeout: 10_000,
+        env: { PATH: `${bin}:/usr/bin:/bin`, NODE: process.execPath, CI: 'true', RUNNER_TEMP: temp, ORIGINAL: original,
+          GITHUB_STEP_SUMMARY: summary, GITHUB_SHA: sha, HEAD_SHA: sha, SELECTION: selection, STUB_NOW: '1800000000', FAIL: '',
+          GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/530/merge', GITHUB_REPOSITORY: 'saya-ch/dsh-mobile',
+          SUMMARY_JSON: JSON.stringify(data.summary), TESTS_JSON: JSON.stringify(data.tests), DISCOVERY_JSON: JSON.stringify(discovery),
+          ...workflow.env, ...overrides, ...env },
       })
       if (res.error) throw res.error
       expect(res.signal).toBeNull()
+      expect(res.stdout + res.stderr).not.toContain('PRIVATE_IDENTIFIER')
       return res
     }
-
-    const calls = async () => {
-      const raw = await readFile(log, 'utf8')
-      return raw.split('\x1e').filter(Boolean).map(record => {
-        const [tool = '', ci = '', ...argv] = record.split('\x1f')
-        return { tool, ci, argv }
-      })
+    // Execute the checked step order with Actions' implicit success() and explicit always() conditions.
+    const execute = async () => {
+      const failures: string[] = []
+      const outputs: Record<string, Record<string, string>> = {}
+      for (const { id, if: condition } of mac.steps) {
+        if (!id) continue
+        const a = outputs['first-simulator']?.udid ?? ''
+        const b = outputs['trust-simulator']?.udid ?? ''
+        const full = selection === 'full'
+        if (condition === cleanupPure) { if (!full || !a) continue }
+        else if (condition === cleanupTrust) { if (!b && (full || !a)) continue }
+        else if (condition === checkPlan) { if (!outputs['build-for-testing']) continue }
+        else if (condition === checkCleanup) { if (!a) continue }
+        else if (failures.length || (condition === fullOnly && !full) || (condition === focusedOnly && full)) continue
+        const out = join(root, id)
+        const result = run(id, { GITHUB_OUTPUT: out, PURE_STARTED_AT: outputs['pure-clock']?.started_at ?? '', PURE_SIM_UDID: a,
+          FIRST_UDID: a, SECOND_UDID: b,
+          SIM_UDID: step(id).env?.SIM_UDID === firstId ? a : b || a })
+        if (result.status !== 0) failures.push(id)
+        else outputs[id] = Object.fromEntries((await readFile(out, 'utf8').catch(() => '')).trim().split('\n').map(line => line.split('=')))
+      }
+      const records = await Promise.all(logs.map(file => readFile(file, 'utf8')))
+      const calls = records.join('').split('\x1e').filter(Boolean).map(c => c.split('\x1f'))
+      const removed = calls.filter(c => c[2] === 'delete').map(c => c[3])
+      const trust = calls.filter(c => c[1] === 'apps/ios/scripts/run-preview-trust-tests.mjs')
+      const remaining = await Promise.all([first, second].map(id => readFile(join(temp, `${id}.live`), 'utf8').catch(() => '')))
+      return { failures, calls, removed, trust, remaining: remaining.filter(Boolean).map(id => id.trim()) }
     }
-
-    return { root, temp, run, calls }
+    return { root, temp, original, summary, run, execute }
   }
 
-  it.each([
-    { scenario: 'after an early build', now: '1800000121', minutes: 57 },
-    { scenario: 'after slow setup and build', now: '1800000977', minutes: 43 },
-    { scenario: 'with exactly one minute left', now: '1800003540', minutes: 1 },
-    { scenario: 'with less than one minute left', now: '1800003541', minutes: null },
-    { scenario: 'after the pure budget expires', now: '1800003601', minutes: null },
-  ])('bounds the pure test step $scenario', async ({ now, minutes }) => {
-    const { workflow, step } = await loadWorkflow()
-    const h = await makeEnv(workflow.env)
-    const out = join(h.root, 'build.out')
-    await writeFile(out, '')
-    const build = h.run(step('build-for-testing').run!, {
-      SIM_UDID: PURE_UDID, PURE_STARTED_AT: '1800000000', STUB_NOW: now, GITHUB_OUTPUT: out,
+  it.each([['1800000121', 57], ['1800000977', 43], ['1800003540', 1], ['1800003541', null], ['1800003601', null]] as const)(
+    'bounds pure testing through %s', async (now, minutes) => {
+      const h = await harness('full')
+      const out = join(h.root, 'build')
+      const build = h.run('build-for-testing', { SIM_UDID: first, PURE_STARTED_AT: '1800000000', STUB_NOW: now, GITHUB_OUTPUT: out })
+      expect(build.status, build.stderr).toBe(minutes === null ? 1 : 0)
+      expect(await readFile(out, 'utf8').catch(() => '')).toBe(minutes === null ? '' : `pure_timeout_minutes=${minutes}\n`)
     })
 
-    if (minutes === null) {
-      expect(build.status).toBe(1)
-      expect(build.stdout).toContain('::error::Pure lane has no full minute left')
-      expect(await readFile(out, 'utf8')).toBe('')
+  it.each(['full', focused])('builds once and executes exactly the %s path', async selection => {
+    const h = await harness(selection)
+    const { failures, calls, removed, trust, remaining } = await h.execute()
+    expect(failures).toEqual([])
+    expect(remaining).toEqual([])
+    expect(calls).toContainEqual(['xcrun', 'simctl', 'list', 'devices', '-j'])
+    const full = selection === 'full'
+    expect(removed).toEqual(full ? [first, second] : [first])
+    expect(calls.filter(c => c[2] === 'shutdown').map(c => c[3])).toEqual(removed)
+    expect(calls.filter(c => c[2] === 'create')).toHaveLength(removed.length)
+    expect(calls.filter(c => c[2] === 'bootstatus').map(c => c[3])).toEqual(removed)
+    const builds = calls.filter(c => c[0] === 'xcodebuild')
+    expect(builds).toHaveLength(2)
+    for (const c of builds) expect(c).toEqual(expect.arrayContaining([`platform=iOS Simulator,id=${first}`, 'CODE_SIGNING_ALLOWED=NO', '-parallel-testing-enabled', 'NO']))
+    expect(builds[0]![1]).toBe('build-for-testing')
+    expect(builds[1]!.slice(1, 4)).toEqual(['test-without-building', '-xctestrun', h.original])
+    if (full) {
+      const skips = selectTests('full').filter((id: string) => !pure.includes(id)).map((id: string) => `-skip-testing:${id}`)
+      expect(builds[1]!.filter(a => a.startsWith('-skip-testing:'))).toEqual(skips)
+      expect(await readFile(h.summary, 'utf8')).toContain(`Verified pure: ${pure.length}/${pure.length}`)
     } else {
-      expect(build.status).toBe(0)
-      expect(await readFile(out, 'utf8')).toBe(`pure_timeout_minutes=${minutes}\n`)
+      expect(builds[1]).toEqual(expect.arrayContaining(['-enumerate-tests', '-test-enumeration-style', 'flat', '-test-enumeration-format', 'json']))
+      expect(builds[1]!.some(arg => /-(skip|only)-testing/.test(arg))).toBe(false)
+      expect(calls).toContainEqual(['node', 'apps/ios/scripts/preview-tests.mjs', 'discovery', join(h.temp, 'discovery.json')])
     }
+    expect(trust).toEqual([['node', 'apps/ios/scripts/run-preview-trust-tests.mjs', '--owned-simulator', full ? second : first,
+      '--evidence', join(h.temp, 'preview-trust-evidence'), '--reuse-ci-build', '--selection', selection]])
+    expect(await readFile(h.original, 'utf8')).toBe(plist)
   })
 
-  it('builds once, keeps original xctestrun for pure exclusions, and reuses build on a distinct trust UDID', async () => {
-    const { workflow, step } = await loadWorkflow()
-    const h = await makeEnv(workflow.env)
-    const clockOut = join(h.root, 'clock.out')
-    const buildOut = join(h.root, 'build.out')
-    const pureOut = join(h.root, 'pure.out')
-    const trustOut = join(h.root, 'trust.out')
-
-    const start = '1800000000'
-    expect(h.run(step('pure-clock').run!, { STUB_NOW: start, GITHUB_OUTPUT: clockOut }).status).toBe(0)
-    expect(await readFile(clockOut, 'utf8')).toBe(`started_at=${start}\n`)
-    expect(h.run(step('pure-simulator').run!, { GITHUB_OUTPUT: pureOut }).status).toBe(0)
-    const pureUdid = await readUdid(pureOut)
-    expect(h.run(step('boot-pure-simulator').run!, { SIM_UDID: pureUdid }).status).toBe(0)
-    expect(h.run(step('build-for-testing').run!, {
-      SIM_UDID: pureUdid, PURE_STARTED_AT: start, STUB_NOW: '1800000060', GITHUB_OUTPUT: buildOut,
-    }).status).toBe(0)
-    for (const id of ['pure-lane', 'verify-pure-lane', 'delete-pure-simulator']) {
-      expect(h.run(step(id).run!, { SIM_UDID: pureUdid }).status).toBe(0)
-    }
-
-    const xctestrun = join(h.temp, 'preview-derived', 'Build', 'Products', XCTESTRUN)
-    expect(await readFile(xctestrun, 'utf8')).toBe(XCTESTRUN_BODY)
-
-    expect(h.run(step('trust-simulator').run!, { GITHUB_OUTPUT: trustOut, PURE_SIM_UDID: pureUdid }).status).toBe(0)
-    const trustUdid = await readUdid(trustOut)
-    expect(trustUdid).not.toBe(pureUdid)
-    for (const id of ['boot-trust-simulator', 'trust-lane', 'delete-trust-simulator']) {
-      expect(h.run(step(id).run!, { CI: 'true', SIM_UDID: trustUdid }).status).toBe(0)
-    }
-
-    const log = await h.calls()
-    expect(log.filter(c => c.tool === 'xcodebuild' && c.argv[0] === 'build-for-testing')).toHaveLength(1)
-
-    const declaredSkips = step('pure-lane').run!.match(/-skip-testing:\S+/g) ?? []
-    expect(declaredSkips.length).toBeGreaterThan(0)
-    const pureCall = log.find(c => c.tool === 'xcodebuild' && c.argv[0] === 'test-without-building')!
-    expect(pureCall.argv).toEqual(expect.arrayContaining(['-xctestrun', xctestrun, ...declaredSkips]))
-
-    expect(log.find(c => c.tool === 'node')).toEqual({
-      tool: 'node',
-      ci: 'true',
-      argv: [
-        'apps/ios/scripts/run-preview-trust-tests.mjs',
-        '--owned-simulator', trustUdid,
-        '--evidence', join(h.temp, 'preview-trust-evidence'),
-        '--reuse-ci-build',
-      ],
-    })
+  it.each([
+    [focused, 'create', 'first-simulator', []], [focused, `boot-${first}`, 'boot-first-simulator', [first]],
+    [focused, 'build', 'build-for-testing', [first]], [focused, 'duplicate', 'build-for-testing', [first]],
+    [focused, 'enumerate', 'discover-tests', [first]], [focused, 'discovery', 'discover-tests', [first]],
+    [focused, 'trust', 'trust-lane', [first]], [focused, 'mutate', 'verify-plan', [first]],
+    ['full', 'exclusions', 'validate-selection', []], ['full', 'pure', 'pure-lane', [first]],
+    ['full', 'summary', 'verify-pure-lane', [first]], ['full', 'tests', 'verify-pure-lane', [first]],
+    ['full', `boot-${second}`, 'boot-trust-simulator', [first, second]],
+    ['full', 'trust', 'trust-lane', [first, second]], ['full', 'mutate', 'verify-plan', [first, second]],
+  ] as const)('fails %s on %s and only deletes owned devices', async (selection, fail, failedStep, expected) => {
+    const { failures, calls, removed, trust, remaining } = await (await harness(selection, { FAIL: fail })).execute()
+    expect(failures).toEqual([failedStep])
+    expect(remaining).toEqual([])
+    expect(removed).toEqual(expected)
+    expect(trust).toHaveLength(['trust', 'mutate'].includes(fail) ? 1 : 0)
+    if (failedStep === 'validate-selection') expect(calls.some(c => c[2] === 'create')).toBe(false)
   })
 
-  it('fails closed on pre-existing build path, invalid products, pure count/skip mismatches and trust exit', async () => {
-    const { workflow, step } = await loadWorkflow()
-    const expected = Number(workflow.env.PURE_EXPECTED_PASSED)
-
-    const hPre = await makeEnv(workflow.env)
-    await mkdir(join(hPre.temp, 'preview-derived'))
-    const preBuild = hPre.run(step('build-for-testing').run!, {
-      SIM_UDID: PURE_UDID,
-      PURE_STARTED_AT: '1800000000',
-      STUB_NOW: '1800000060',
-      GITHUB_OUTPUT: join(hPre.root, 'build.out'),
-    })
-    expect(preBuild.status).not.toBe(0)
-    expect(preBuild.stderr).toContain('preview-derived')
-    expect((await hPre.calls()).filter(c => c.tool === 'xcodebuild')).toHaveLength(0)
-
-    const invalidProductSetups = [
-      async (p: string) => {
-        await mkdir(p, { recursive: true })
-      },
-      async (p: string) => {
-        await mkdir(p, { recursive: true })
-        await writeFile(join(p, 'a.xctestrun'), '')
-        await writeFile(join(p, 'b.xctestrun'), '')
-      },
-      async (p: string, r: string) => {
-        await mkdir(p, { recursive: true })
-        await writeFile(join(r, 'x.xctestrun'), '')
-        await symlink(join(r, 'x.xctestrun'), join(p, XCTESTRUN))
-      },
-      async (p: string, r: string) => {
-        await mkdir(join(r, 'ext'))
-        await writeFile(join(r, 'ext', XCTESTRUN), '')
-        await mkdir(join(p, '..'), { recursive: true })
-        await symlink(join(r, 'ext'), p)
-      },
-      async (p: string) => {
-        await mkdir(p, { recursive: true })
-        await writeFile(join(p, 'fixture.xctestrun'), '')
-      },
-    ]
-
-    for (const setup of invalidProductSetups) {
-      const h = await makeEnv(workflow.env)
-      await setup(join(h.temp, 'preview-derived', 'Build', 'Products'), h.root)
-      expect(h.run(step('pure-lane').run!, { SIM_UDID: PURE_UDID }).status).not.toBe(0)
-      expect((await h.calls()).filter(c => c.tool === 'xcodebuild')).toHaveLength(0)
-    }
-
-    const hCheck = await makeEnv(workflow.env)
-    const badSummaries: [Record<string, unknown>, string][] = [
-      [{ skippedTests: 1 }, '1 skipped'],
-      [{ failedTests: 1 }, '1 failed'],
-      [{ expectedFailures: 1 }, '1 expected failures'],
-      [{ result: 'Failed' }, 'result is Failed'],
-      [{ totalTestCount: expected + 1 }, `expected ${expected} passed tests, got ${expected} of ${expected + 1} executed`],
-      [{ passedTests: expected - 1 }, `expected ${expected} passed tests, got ${expected - 1} of ${expected} executed`],
-      [{ devicesAndConfigurations: [{ device: { platform: 'iOS Simulator', osVersion: '26.5' } }] }, 'expected iOS 27.2 simulator'],
-    ]
-    for (const [overrides, reason] of badSummaries) {
-      const res = hCheck.run(step('verify-pure-lane').run!, { SUMMARY_JSON: summaryJson(expected, overrides) })
-      expect(res.status).toBe(1)
-      expect(res.stdout).toContain(`::error::${reason}`)
-    }
-
-    const trustFail = hCheck.run(step('trust-lane').run!, { CI: 'true', SIM_UDID: TRUST_UDID, FAIL_NODE: '1' })
-    expect(trustFail.status).not.toBe(0)
+  it('stays red but removes a surviving first device without starting another lane', async () => {
+    const result = await (await harness('full', { FAIL: `delete-${first}` })).execute()
+    expect(result.failures).toContain('delete-pure-simulator')
+    expect(result.trust).toHaveLength(0)
+    expect(result.removed).toEqual([first, first])
+    expect(result.remaining).toEqual([])
   })
 
-  it.each(['skippedTests', 'failedTests', 'expectedFailures'])('requires an explicit integer zero for %s', async field => {
-    const { workflow, step } = await loadWorkflow()
-    const expected = Number(workflow.env.PURE_EXPECTED_PASSED)
-    const h = await makeEnv(workflow.env)
-    // JSON.stringify omits undefined; false compares equal to 0 in Python.
-    for (const value of [undefined, false, null]) {
-      const res = h.run(step('verify-pure-lane').run!, { SUMMARY_JSON: summaryJson(expected, { [field]: value }) })
-      expect(res.status).toBe(1)
-      expect(res.stdout).toContain(`::error::${field} must be an integer`)
-    }
+  it('cannot pass when deletion reports success but leaves the device behind', async () => {
+    const result = await (await harness(focused, { FAIL: 'remain' })).execute()
+    expect(result.failures).toEqual(['verify-cleanup'])
+    expect(result.removed).toEqual([first, first])
+    expect(result.remaining).toEqual([first])
   })
 
-  it('cleans only the failed Simulator UDID on boot failure and skips cleanup on absent create output', async () => {
-    const { workflow, step } = await loadWorkflow()
-    const lanes = [
-      {
-        create: 'pure-simulator', boot: 'boot-pure-simulator', del: 'delete-pure-simulator',
-        udid: PURE_UDID, other: TRUST_UDID, env: {},
-      },
-      {
-        create: 'trust-simulator', boot: 'boot-trust-simulator', del: 'delete-trust-simulator',
-        udid: TRUST_UDID, other: PURE_UDID, env: { PURE_SIM_UDID: PURE_UDID },
-      },
-    ] as const
+  it.each([
+    [`selection=${focused}\n`, '', true], ['selection=skip\n', '', true], ['selection=full\n', '', true],
+    ['selection=full\n', 'route', false], ['', '', false], ['selection=\n', '', false],
+    ['selection=skip\nselection=full\n', '', false], ['selection=skip\n\n', '', false],
+  ] as const)('accepts only one successful Linux output %j (%s)', async (route, fail, valid) => {
+    const h = await harness(focused, { ROUTE: route, FAIL: fail })
+    const output = join(h.root, 'selected')
+    const result = h.run('route', { GITHUB_OUTPUT: output })
+    expect(result.status === 0).toBe(valid)
+    expect(await readFile(output, 'utf8').catch(() => '')).toBe(valid ? route : '')
+  })
 
-    for (const lane of lanes) {
-      const h = await makeEnv(workflow.env)
-      const out = join(h.root, `${lane.create}.out`)
-      expect(h.run(step(lane.create).run!, { GITHUB_OUTPUT: out, ...lane.env }).status).toBe(0)
-      const created = await readUdid(out)
-      expect(created).toBe(lane.udid)
+  it.each(['', 'FULL', 'skip', 'pure', 'focused+unknown', 'focused;exit 0'])('rejects invalid Mac selection %j before device creation', async mode => {
+    const result = await (await harness(mode)).execute()
+    expect(result.failures).toEqual(['validate-selection'])
+    expect(result.calls.some(c => c[2] === 'create')).toBe(false)
+  })
 
-      expect(h.run(step(lane.boot).run!, { SIM_UDID: created, FAIL_BOOT: '1' }).status).not.toBe(0)
-      expect(step(lane.del).if).toBe(`always() && steps.${lane.create}.outputs.udid != ''`)
-      expect(h.run(step(lane.del).run!, { SIM_UDID: created }).status).toBe(0)
+  it('fails on a different checkout, off-main dispatch, or a downgraded manual or nightly run', async () => {
+    const h = await harness(focused)
+    for (const vars of [{ HEAD_SHA: 'b'.repeat(40) }, { GITHUB_EVENT_NAME: 'schedule', GITHUB_REF: 'refs/heads/main' },
+      { GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main', EXPECTED_SHA: sha },
+      { GITHUB_EVENT_NAME: 'workflow_dispatch', SELECTION: 'full', EXPECTED_SHA: sha },
+      { GITHUB_EVENT_NAME: 'workflow_dispatch', SELECTION: 'full', GITHUB_REF: 'refs/heads/main', EXPECTED_SHA: 'c'.repeat(40) },
+    ]) expect(h.run('validate-selection', vars).status, JSON.stringify(vars)).not.toBe(0)
+    expect(step('validate-selection').env?.EXPECTED_SHA).toBe('${{ inputs.expected_sha }}')
+  })
 
-      const cleaned = (await h.calls())
-        .filter(c => c.tool === 'xcrun' && (c.argv[1] === 'shutdown' || c.argv[1] === 'delete'))
-        .map(c => c.argv)
-      expect(cleaned).toEqual([['simctl', 'shutdown', lane.udid], ['simctl', 'delete', lane.udid]])
-      expect(cleaned.flat()).not.toContain(lane.other)
+  it('rejects an invalid or reused UDID and a pre-existing build directory', async () => {
+    const h = await harness('full')
+    const output = join(h.root, 'invalid')
+    expect(h.run('first-simulator', { FIRST: 'booted', GITHUB_OUTPUT: output }).status).not.toBe(0)
+    expect(h.run('trust-simulator', { SECOND: first, PURE_SIM_UDID: first, GITHUB_OUTPUT: output }).status).not.toBe(0)
+    expect(await readFile(output, 'utf8').catch(() => '')).toBe('')
+    await mkdir(join(h.temp, 'preview-derived'))
+    expect(h.run('build-for-testing', { SIM_UDID: first, GITHUB_OUTPUT: output, PURE_STARTED_AT: '1800000000' }).stderr).toContain('preview-derived')
+  })
 
-      const failOut = join(h.root, `${lane.create}.fail`)
-      const createFail = h.run(step(lane.create).run!, { GITHUB_OUTPUT: failOut, FAIL_CREATE: '1', ...lane.env })
-      expect(createFail.status).not.toBe(0)
-      expect(await readUdid(failOut)).toBe('')
+  it.each(['skippedTests', 'failedTests', 'expectedFailures', 'passedTests', 'totalTestCount'])('refuses invalid %s through real inventory verification', async field => {
+    const h = await harness('full')
+    for (const value of [undefined, false, null, 1]) {
+      const bad = { ...results().summary, [field]: value }
+      expect(h.run('verify-pure-lane', { SUMMARY_JSON: JSON.stringify(bad), SIM_UDID: first }).status).not.toBe(0)
     }
-
-    const hDup = await makeEnv(workflow.env)
-    const dupOut = join(hDup.root, 'dup.out')
-    const dupRes = hDup.run(step('trust-simulator').run!, {
-      GITHUB_OUTPUT: dupOut,
-      PURE_SIM_UDID: PURE_UDID,
-      FORCE_UDID: PURE_UDID,
-    })
-    expect(dupRes.status).not.toBe(0)
-    expect(await readUdid(dupOut)).toBe('')
   })
 })

@@ -1,55 +1,76 @@
 name: iOS source preview CI
 
 on:
+  # Select from full Git history, not the first 300 paths of an event filter.
   pull_request:
-    # Scoped: only apps/ios/** or this workflow feeds the iOS lanes. The
-    # repository's other workflows run everywhere; this one is scoped for
-    # runner cost — nothing else feeds the iOS lanes.
-    paths: [apps/ios/**, .github/workflows/ios-preview.yml]
   push:
     branches: [main]
-    paths: [apps/ios/**, .github/workflows/ios-preview.yml]
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Exact upstream main commit for the full preview check (40 lowercase hex digits)
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Read-only check of the optional iPhone source preview under apps/ios. Everything here
-# builds and tests unsigned: no signing identity, provisioning profile, secret or Apple
-# account is involved, and nothing is tagged, uploaded, cached, packaged or released.
-#
-# Runner: the macOS 27 image is selected with the `xcode-27` label. Its default Xcode is
-# 27.1, so the job switches to Xcode 27.2 explicitly and fails if the image no longer
-# provides it. The image's Xcode list, SDKs, simulator runtimes and device types are
-# published at
-# https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md
-#
-# One job builds unsigned once into a fresh job-local DerivedData directory
-# ($RUNNER_TEMP/preview-derived) and runs the two lanes sequentially on separate
-# disposable Simulators addressed by exact UDID:
-# 1. Pure lane (60 non-network tests, 90 trust-dependent exclusions, no fixture or CA)
-#    using the unmodified generated .xctestrun, followed by Simulator A cleanup.
-# 2. Only after pure succeeds, controlled trust lane (all 150 tests) on a fresh
-#    Simulator B with --reuse-ci-build, validating the shared products before issuing
-#    a throwaway CA and writing a separate fixture.xctestrun beside the original.
+# Source preview only: no signing identity, credentials, caches or artifact uploads.
 env:
-  # The project file was written with Xcode 27.2 (27B52).
   XCODE_27_2: /Applications/Xcode_27.2.app
-  # Pinned to what the preview was measured with: an iPhone Simulator on iOS 27.2.
   SIM_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-27-2
   SIM_DEVICE_TYPE: com.apple.CoreSimulator.SimDeviceType.iPhone-17
-  # The 150 hosted tests minus the 90 trust-dependent tests the pure lane excludes.
-  PURE_EXPECTED_PASSED: '60'
 
 jobs:
+  select:
+    if: github.event_name != 'schedule' || (github.repository == 'saya-ch/dsh-mobile' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    outputs:
+      selection: ${{ steps.route.outputs.selection }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24.x
+          package-manager-cache: false
+      - name: Classify the event and changed paths
+        id: route
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          set -euo pipefail
+          GITHUB_OUTPUT="$RUNNER_TEMP/route" node apps/ios/scripts/select-preview-ci.mjs
+          IFS= read -r result < "$RUNNER_TEMP/route"
+          printf '%s\n' "$result" | cmp -s "$RUNNER_TEMP/route" -
+          [[ "$result" == selection=* ]] || exit 1
+          selection="${result#selection=}"
+          if [[ "$selection" == skip ]]; then
+            [[ "$GITHUB_EVENT_NAME" == pull_request || "$GITHUB_EVENT_NAME" == push ]] || exit 1
+          else
+            node apps/ios/scripts/preview-tests.mjs validate "$selection"
+          fi
+          printf 'selection=%s\n' "$selection" >> "$GITHUB_OUTPUT"
+          printf 'iOS preview: `%s` at `%s`\n' "$selection" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+
   ios-preview:
+    # Preserve the existing macOS check context. Only full mode adds a no-fixture lane.
     name: iOS preview - unsigned build, pure and controlled trust lanes
+    needs: select
+    if: needs.select.result == 'success' && needs.select.outputs.selection != 'skip'
     runs-on: xcode-27
-    # Up to 60m through pure testing (including setup/build), plus the 48m
-    # trust runner budget and 12m for verification, Simulator boot and cleanup.
+    env:
+      SELECTION: ${{ needs.select.outputs.selection }}
+    # 60m through pure, 48m trust runner, 12m for verification, boot and cleanup.
     timeout-minutes: 120
     steps:
       - name: Start the pure-lane budget before checkout
@@ -59,9 +80,35 @@ jobs:
           started_at="$(date +%s)"
           printf 'started_at=%s\n' "$started_at" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24.x
+          package-manager-cache: false
+      - name: Verify checkout and selection before allocating a Simulator
+        id: validate-selection
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          set -euo pipefail
+          # Bash 3.2 does not apply errexit to a failed [[ ... ]] on its own.
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || exit 1
+          case "$GITHUB_EVENT_NAME" in
+            schedule|workflow_dispatch)
+              [[ "$GITHUB_REPOSITORY" == saya-ch/dsh-mobile && "$GITHUB_REF" == refs/heads/main && "$SELECTION" == full ]] || exit 1
+              [[ "$GITHUB_EVENT_NAME" == schedule || "$EXPECTED_SHA" == "$GITHUB_SHA" ]] || exit 1 ;;
+            pull_request|push) ;;
+            *) exit 1 ;;
+          esac
+          node apps/ios/scripts/preview-tests.mjs validate "$SELECTION"
+          if [[ "$SELECTION" == full ]]; then
+            # Keep producer status visible (not process substitution), and use this exact list later.
+            node apps/ios/scripts/preview-tests.mjs exclusions > "$RUNNER_TEMP/pure-exclusions"
+            test -s "$RUNNER_TEMP/pure-exclusions"
+          fi
+          printf 'iOS preview: `%s` at `%s`\n' "$SELECTION" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
       - name: Select Xcode 27.2 (the image defaults to 27.1)
         run: |
           set -euo pipefail
@@ -87,33 +134,31 @@ jobs:
             echo "/usr/bin/python3: $(/usr/bin/python3 --version 2>&1)"
             echo '```'
           } | tee "$GITHUB_STEP_SUMMARY"
-      - name: Create an ephemeral iPhone Simulator for the pure lane
-        id: pure-simulator
+      - name: Create the build and first test Simulator
+        id: first-simulator
         run: |
           set -euo pipefail
           xcrun simctl list runtimes | grep -F "$SIM_RUNTIME" || { echo "::error::runtime $SIM_RUNTIME is not installed on this image"; exit 1; }
           xcrun simctl list devicetypes | grep -F "$SIM_DEVICE_TYPE" || { echo "::error::device type $SIM_DEVICE_TYPE is not installed on this image"; exit 1; }
-          udid="$(xcrun simctl create dsh-preview-pure-ci "$SIM_DEVICE_TYPE" "$SIM_RUNTIME")"
+          udid="$(xcrun simctl create dsh-preview-first-ci "$SIM_DEVICE_TYPE" "$SIM_RUNTIME")"
           uuid_re='^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$'
-          [[ "$udid" =~ $uuid_re ]] || { echo "::error::unexpected Simulator UDID from simctl create: $udid"; exit 1; }
+          [[ "$udid" =~ $uuid_re ]] || { echo '::error::unexpected Simulator UDID'; exit 1; }
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
-          echo "Created pure-lane Simulator $udid ($SIM_DEVICE_TYPE, $SIM_RUNTIME)"
-      - name: Boot the pure-lane Simulator and wait until it is ready
-        id: boot-pure-simulator
+      - name: Boot the first Simulator and wait until it is ready
+        id: boot-first-simulator
         env:
-          SIM_UDID: ${{ steps.pure-simulator.outputs.udid }}
+          SIM_UDID: ${{ steps.first-simulator.outputs.udid }}
         run: xcrun simctl bootstatus "$SIM_UDID" -b
-      - name: Build once unsigned for testing
+      - name: Build once unsigned and validate the original test plan
         id: build-for-testing
         timeout-minutes: 15
         env:
-          SIM_UDID: ${{ steps.pure-simulator.outputs.udid }}
+          SIM_UDID: ${{ steps.first-simulator.outputs.udid }}
           PURE_STARTED_AT: ${{ steps.pure-clock.outputs.started_at }}
         run: |
           set -euo pipefail
           [[ -n "${RUNNER_TEMP:-}" && "$RUNNER_TEMP" == /* ]] || { echo "::error::RUNNER_TEMP must be an absolute path"; exit 1; }
           derived="$RUNNER_TEMP/preview-derived"
-          # Fail closed if the handoff directory already exists (no -p).
           mkdir "$derived"
           xcodebuild build-for-testing \
             -project apps/ios/DSHMobilePreview.xcodeproj \
@@ -122,8 +167,15 @@ jobs:
             -derivedDataPath "$derived" \
             -parallel-testing-enabled NO \
             CODE_SIGNING_ALLOWED=NO
-          # GitHub step timeouts take whole minutes. Round down so a stalled
-          # pure test cannot spend the time reserved for the trust lane.
+          node --input-type=module <<'NODE' > "$RUNNER_TEMP/original-plan"
+          import { resolveCIProducts, validateOriginalXctestrun } from './apps/ios/scripts/run-preview-trust-tests.mjs';
+          const plan = validateOriginalXctestrun(resolveCIProducts());
+          if (/[\r\n]/.test(plan)) throw new Error('Invalid plan path');
+          console.log(plan);
+          NODE
+          IFS= read -r plan < "$RUNNER_TEMP/original-plan"
+          shasum -a 256 < "$plan" > "$RUNNER_TEMP/original-sha256"
+          # GitHub step timeouts take whole minutes. Leave the trust budget intact.
           [[ "${PURE_STARTED_AT:-}" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Missing or invalid pure-lane start time"; exit 1; }
           now="$(date +%s)"
           elapsed=$((now - PURE_STARTED_AT))
@@ -131,243 +183,144 @@ jobs:
           remaining=$(((60 * 60 - elapsed) / 60))
           (( remaining > 0 )) || { echo "::error::Pure lane has no full minute left in its 60-minute budget"; exit 1; }
           printf 'pure_timeout_minutes=%s\n' "$remaining" >> "$GITHUB_OUTPUT"
-      - name: Run the unsigned pure lane (60 tests; 90 trust-dependent tests excluded)
-        id: pure-lane
-        timeout-minutes: ${{ fromJSON(steps.build-for-testing.outputs.pure_timeout_minutes) }}
+      - name: Check unfiltered test discovery before focusing
+        id: discover-tests
+        if: env.SELECTION != 'full'
         env:
-          SIM_UDID: ${{ steps.pure-simulator.outputs.udid }}
+          SIM_UDID: ${{ steps.first-simulator.outputs.udid }}
         run: |
           set -euo pipefail
-          [[ -n "${RUNNER_TEMP:-}" && "$RUNNER_TEMP" == /* ]] || { echo "::error::RUNNER_TEMP must be an absolute path"; exit 1; }
-          derived="$RUNNER_TEMP/preview-derived"
-          products="$derived/Build/Products"
-          for dir in "$derived" "$derived/Build" "$products"; do
-            if [ -L "$dir" ] || [ ! -d "$dir" ]; then
-              echo "::error::expected real directory at $dir"
-              exit 1
-            fi
-          done
-          shopt -s nullglob dotglob
-          test_runs=("$products"/*.xctestrun)
-          if [ "${#test_runs[@]}" -ne 1 ]; then
-            echo "::error::expected exactly one .xctestrun in $products, found ${#test_runs[@]}"
-            exit 1
-          fi
-          xctestrun="${test_runs[0]}"
-          if [ -L "$xctestrun" ] || [ ! -f "$xctestrun" ]; then
-            echo "::error::expected a regular non-symlink .xctestrun file at $xctestrun"
-            exit 1
-          fi
-          if [ "$(basename "$xctestrun")" = "fixture.xctestrun" ]; then
-            echo "::error::refusing to run pure lane with fixture-patched xctestrun: $xctestrun"
-            exit 1
-          fi
-          # Without the trust runner's loopback HTTPS fixture, every test listed here calls
-          # XCTSkip. They are excluded by name so that a skip can never pass as a test; the
-          # next step also requires that nothing was skipped. Keep this list in step with
-          # apps/ios/DSHMobilePreviewTests: every test that loads LoopbackHTTPSFixture, or
-          # mounts a real gateway page through it, belongs here, not in the pure lane.
-          skip=(
-            -skip-testing:DSHMobilePreviewTests/GatewayWebNavigationTests
-            -skip-testing:DSHMobilePreviewTests/GatewayEnrollmentTests/testConfirmedForgetRemovesStoreAndReturnsToSetup
-            -skip-testing:DSHMobilePreviewTests/GatewayEnrollmentTests/testConfirmedForgetWaitsForAViewThatIsStillRetained
-            -skip-testing:DSHMobilePreviewTests/GatewayEnrollmentTests/testConfirmedForgetWithANeverReleasedViewKeepsTombstoneAndRetry
-            -skip-testing:DSHMobilePreviewTests/GatewayEnrollmentTests/testRetryTapsDuringForgetCleanupStartNothing
-            -skip-testing:DSHMobilePreviewTests/GatewayEnrollmentTests/testOwnerRetiredDuringForgetCleanupRemovesDataWithoutRedrawing
-            -skip-testing:DSHMobilePreviewTests/GatewayEnrollmentTests/testForgetCannotRestoreRetiredEnrollment
-            -skip-testing:DSHMobilePreviewTests/GatewayEnrollmentTests/testFailedRetirementWriteDoesNotDisposeLiveEnrollment
-            -skip-testing:DSHMobilePreviewTests/GatewayEnrollmentTests/testSetupOnlyEnrolledAddressCanOpenTheFirstDocument
-            -skip-testing:DSHMobilePreviewTests/GatewayEnrollmentTests/testRetiredStoreActuallyDisappears
-            -skip-testing:DSHMobilePreviewTests/GatewayEnrollmentTests/testHealthyGatewaySettingsKeepsTheDocumentAndCollapsesChrome
-            -skip-testing:DSHMobilePreviewTests/GatewayEnrollmentTests/testRetryableFailureOffersGatewaySettingsWithTheCanonicalOrigin
-            -skip-testing:DSHMobilePreviewTests/GatewayEnrollmentTests/testGatewaySettingsCoalescesDeferredAndWarmRequestsWithoutExposingSetup
-            -skip-testing:DSHMobilePreviewTests/GatewayEnrollmentTests/testGatewaySettingsAndConfirmationAreCoveredUntilActive
-            -skip-testing:DSHMobilePreviewTests/GatewayEnrollmentTests/testGatewaySettingsAndForgetSucceedAfterPushGrant
-            -skip-testing:DSHMobilePreviewTests/GatewayEnrollmentTests/testFailedForgetWhileOfflineKeepsSettingsAndRetryBeforeFirstCommit
-            -skip-testing:DSHMobilePreviewTests/GatewayRecoveryTests/testRetryReturnsToPairingPageExactlyOnce
-            -skip-testing:DSHMobilePreviewTests/GatewayRecoveryTests/testHTTPFailureOnTheFirstLoadOffersOneRootGETAndNeverReplaysAPost
-            -skip-testing:DSHMobilePreviewTests/GatewayRecoveryTests/testAuthChallengeOnTheFirstLoadOffersTheRootGET
-            -skip-testing:DSHMobilePreviewTests/GatewayRecoveryTests/testRefusedRedirectLeavesTheRefusalAsTheFinalNotice
-            -skip-testing:DSHMobilePreviewTests/GatewayRecoveryTests/testRefusalBeforeAnyDocumentCommitsOffersGatewaySettingsInsteadOfDismiss
-            -skip-testing:DSHMobilePreviewTests/GatewayRecoveryTests/testRefusalNoticeShowsDismissAndClearsWithoutReloading
-            -skip-testing:DSHMobilePreviewTests/GatewayRecoveryTests/testWarmResumeDoesNotLoad
-            -skip-testing:DSHMobilePreviewTests/GatewayRecoveryTests/testTerminationEventWaitsForExplicitRetry
-            -skip-testing:DSHMobilePreviewTests/GatewayRecoveryTests/testScenePrivacyOverlayCoversLivePageConfirmationAndSettingsWithoutReloading
-            -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testStreamingMediaAlwaysDenied
-            -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testConfiguredWebViewUsesNativeFileDelegate
-            -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testConfiguredWebViewConfirmReturnsChosenBooleanAndRejectsSubframe
-            -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testProductionFileChooserCancelsOnProvisionalNavigation
-            -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testProductionConfirmationLabelsOriginAndRetirementEndsTheDocument
-            -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testDocumentCommitCancelsPanelOpenedByTheOldPageDuringProvisionalLoad
-            -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testOwnerRetirementEndsThePagesScript
-            -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testGeolocationReportsPermissionDeniedAndGatewayRemainsUsable
-            -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testProductionNewWindowShowsRefusalNotice
-            -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testProductionExternalLinksHandOffToSafariWhileProgrammaticAndNonWebRefuse
-            -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testProductViewDisablesLinkPreviewAndLinkContextMenu
-            -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testRetirementGuardBlocksLoopingForeignNavigations
-            -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testShellAlertsAreCoveredWhileInactive
-            -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testShellAlertPresentedWhileInactiveIsCoveredImmediately
-            -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testConsecutiveConfirmationsEachPresentTheirOwnAlert
-            -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testChooserCancelThenConfirmationPresentsTheConfirmation
-            -skip-testing:DSHMobilePreviewTests/GatewayFilePanelTests/testConfirmationThenChooserPresentsTheChooser
-            -skip-testing:DSHMobilePreviewTests/PreviewConfigurationTests/testTestHostLaunchIsIsolatedFromProductionEnrollment
-            -skip-testing:DSHMobilePreviewTests/GatewayRecoveryTests/testAcceptedNavigationClearsInformationalStorageNotice
-            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testColdTapIsTheFirstLoad
-            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testLateWarmTapLoadsOnce
-            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testInactiveTapLoadsOnlyWhenActive
-            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testInvalidEnrollmentStatesDropPendingTap
-            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testWrongLegacyAndReenrolledTapsNeverForwardToCurrentGateway
-            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testActivationLoadsMatchingTapQueuedBehindStaleRecipient
-            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testWarmTapOpensInPlaceWithoutLoading
-            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testWarmTapFallsBackToOneLoadWhenThePageDeclines
-            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testTestNotificationAlwaysLoadsTheRoot
-            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testWarmTapWithASheetPresentedLoadsTheRootAndOnlyAsksThePageToDropItsTap
-            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testNewerWarmTapSupersedesAnOlderReply
-            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testDeclinedWarmTapStillFallsBackAfterTheSceneBecomesInactive
-            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testDeclinedWarmTapDoesNotLoadARetiredView
-            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testDeclinedReplyDuringForgetCleanupNeverLoads
-            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testDeclinedReplyForAReplacedEnrollmentNeverLoads
-            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testFallbackStartsWhileTheCancelReplyIsHeld
-            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testFailedFallbackLoadLeavesTheOldPageAskedToDropItsTap
-            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testNoCommittedDocumentMeansNoEvaluation
-            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testWarmTapDeclinesTruthyNonBooleanReplies
-            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testWarmTapDeclinesWhenThePageCallThrows
-            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testNewerMatchingTapQueuedWhileCoveredStopsTheOlderFallback
-            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testPendingTapForAnotherGrantDoesNotStopTheFallback
-            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testReplacedOwnerNeverLoadsFromAStaleReply
-            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testColdTapQueuedBeforeTheFirstLoadNeverAsksThePage
-            -skip-testing:DSHMobilePreviewTests/GatewayNotificationRouterTests/testBothIngressOrdersProduceOneNavigation
-            -skip-testing:DSHMobilePreviewTests/GatewayPushBridgeTests/testWarmActivationRetriesSilentRegistrationOnlyWithoutCachedToken
-            -skip-testing:DSHMobilePreviewTests/GatewayPushBridgeTests/testBridgeRejectsSubframesForeignOriginsAndMalformedMessages
-            -skip-testing:DSHMobilePreviewTests/GatewayPushBridgeTests/testProvisionalAndCommittedNavigationInvalidateOldReply
-            -skip-testing:DSHMobilePreviewTests/GatewayPushBridgeTests/testRetirementRemovesHandlerAndReleasesView
-            -skip-testing:DSHMobilePreviewTests/GatewayPushBridgeTests/testHostedSwitchReenrollRestartAndExplicitRetryRegistration
-            -skip-testing:DSHMobilePreviewTests/GatewayPushBridgeTests/testHostedPushConsentAlertCoveredByScenePrivacyOverlayAndCancelledOnNavigation
-            -skip-testing:DSHMobilePreviewTests/GatewayPushBridgeTests/testStaleOrCorruptEnrollmentRefusesNativeAlertAndOSPrompt
-          )
-          # Pass the hosted condition budget to the test process, not the shared build.
-          # Keep the original test run free of trust fixture settings.
+          IFS= read -r plan < "$RUNNER_TEMP/original-plan"
+          xcodebuild test-without-building \
+            -xctestrun "$plan" \
+            -destination "platform=iOS Simulator,id=$SIM_UDID" \
+            -parallel-testing-enabled NO \
+            -enumerate-tests -test-enumeration-style flat -test-enumeration-format json \
+            -test-enumeration-output-path "$RUNNER_TEMP/discovery.json" \
+            CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/discovery.log" 2>&1
+          node apps/ios/scripts/preview-tests.mjs discovery "$RUNNER_TEMP/discovery.json"
+      - name: Run the unsigned no-fixture lane on the original plan
+        id: pure-lane
+        if: env.SELECTION == 'full'
+        timeout-minutes: ${{ fromJSON(steps.build-for-testing.outputs.pure_timeout_minutes) }}
+        env:
+          SIM_UDID: ${{ steps.first-simulator.outputs.udid }}
+        run: |
+          set -euo pipefail
+          IFS= read -r plan < "$RUNNER_TEMP/original-plan"
+          skip=()
+          while IFS= read -r arg; do
+            [[ "$arg" =~ ^-skip-testing:DSHMobilePreviewTests/[A-Za-z0-9_]+/test[A-Za-z0-9_]+$ ]] || exit 1
+            skip+=("$arg")
+          done < "$RUNNER_TEMP/pure-exclusions"
+          (( ${#skip[@]} > 0 )) || exit 1
           TEST_RUNNER_DSH_PREVIEW_HOSTED_CI=1 xcodebuild test-without-building \
-            -xctestrun "$xctestrun" \
+            -xctestrun "$plan" \
             -destination "platform=iOS Simulator,id=$SIM_UDID" \
             -parallel-testing-enabled NO \
             -resultBundlePath "$RUNNER_TEMP/pure-lane.xcresult" \
             "${skip[@]}" \
-            CODE_SIGNING_ALLOWED=NO
-      - name: Require every pure-lane test to pass and none to be skipped
+            CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/pure.log" 2>&1
+      - name: Verify every pure identity, result and destination
         id: verify-pure-lane
+        if: env.SELECTION == 'full'
+        env:
+          SIM_UDID: ${{ steps.first-simulator.outputs.udid }}
         run: |
           set -euo pipefail
-          xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/pure-lane.xcresult" > "$RUNNER_TEMP/pure-summary.json"
-          /usr/bin/python3 - "$RUNNER_TEMP/pure-summary.json" "$PURE_EXPECTED_PASSED" <<'PYTHON'
-          import json
-          import os
-          import sys
-
-          with open(sys.argv[1], encoding="utf-8") as f:
-              summary = json.load(f)
-          expected = int(sys.argv[2])
-          keys = ("result", "totalTestCount", "passedTests", "failedTests", "skippedTests", "expectedFailures")
-          counts = {key: summary.get(key) for key in keys}
-          for run in summary.get("devicesAndConfigurations", []):
-              device = run.get("device", {})
-              counts["device"] = "%s %s (%s) %s" % (
-                  device.get("platform"), device.get("osVersion"), device.get("osBuildNumber"), device.get("modelName"))
-          rendered = json.dumps(counts, indent=2)
-          print(rendered)
-          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
-          if summary_path:
-              with open(summary_path, "a", encoding="utf-8") as step_summary:
-                  step_summary.write("### Pure lane\n```\n" + rendered + "\n```\n")
-          problems = []
-          for key, reason in (
-              ("skippedTests", "skipped: a trust-dependent test is missing from the exclusion list"),
-              ("failedTests", "failed"),
-              ("expectedFailures", "expected failures"),
-          ):
-              value = counts[key]
-              if type(value) is not int:  # JSON false must not count as integer zero.
-                  problems.append("%s must be an integer" % key)
-              elif value != 0:
-                  problems.append("%s %s" % (value, reason))
-          if counts["result"] != "Passed":
-              problems.append("result is %s" % counts["result"])
-          if counts["passedTests"] != expected or counts["totalTestCount"] != expected:
-              problems.append("expected %s passed tests, got %s of %s executed" % (
-                  expected, counts["passedTests"], counts["totalTestCount"]))
-          device_label = counts.get("device")
-          if not device_label or not device_label.startswith("iOS Simulator 27.2"):
-              problems.append("expected iOS 27.2 simulator, got %s" % device_label)
-          for problem in problems:
-              print("::error::" + problem)
-          sys.exit(1 if problems else 0)
-          PYTHON
-      - name: Delete the pure-lane ephemeral Simulator
+          for kind in summary tests; do
+            xcrun xcresulttool get test-results "$kind" --path "$RUNNER_TEMP/pure-lane.xcresult" \
+              > "$RUNNER_TEMP/pure-$kind.json" 2> "$RUNNER_TEMP/pure-$kind.log"
+          done
+          node apps/ios/scripts/preview-tests.mjs verify pure \
+            "$RUNNER_TEMP/pure-summary.json" "$RUNNER_TEMP/pure-tests.json" "$SIM_UDID" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Delete the no-fixture Simulator
         id: delete-pure-simulator
-        if: always() && steps.pure-simulator.outputs.udid != ''
+        if: always() && env.SELECTION == 'full' && steps.first-simulator.outputs.udid != ''
         env:
-          SIM_UDID: ${{ steps.pure-simulator.outputs.udid }}
+          SIM_UDID: ${{ steps.first-simulator.outputs.udid }}
         run: |
           set -euo pipefail
           xcrun simctl shutdown "$SIM_UDID" || true
           xcrun simctl delete "$SIM_UDID"
-      - name: Create an ephemeral iPhone Simulator for the controlled trust lane
+      - name: Create a distinct controlled-trust Simulator for the full suite
         id: trust-simulator
+        if: env.SELECTION == 'full'
         env:
-          PURE_SIM_UDID: ${{ steps.pure-simulator.outputs.udid }}
+          PURE_SIM_UDID: ${{ steps.first-simulator.outputs.udid }}
         run: |
           set -euo pipefail
-          xcrun simctl list runtimes | grep -F "$SIM_RUNTIME" || { echo "::error::runtime $SIM_RUNTIME is not installed on this image"; exit 1; }
-          xcrun simctl list devicetypes | grep -F "$SIM_DEVICE_TYPE" || { echo "::error::device type $SIM_DEVICE_TYPE is not installed on this image"; exit 1; }
           udid="$(xcrun simctl create dsh-preview-trust-ci "$SIM_DEVICE_TYPE" "$SIM_RUNTIME")"
           uuid_re='^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$'
-          [[ "$udid" =~ $uuid_re ]] || { echo "::error::unexpected Simulator UDID from simctl create: $udid"; exit 1; }
-          if [ -n "${PURE_SIM_UDID:-}" ] && [ "$udid" = "$PURE_SIM_UDID" ]; then
-            echo "::error::trust-lane Simulator UDID must differ from pure-lane Simulator UDID ($udid)"
-            exit 1
-          fi
+          [[ "$udid" =~ $uuid_re && "$udid" != "$PURE_SIM_UDID" ]] || { echo '::error::expected a distinct valid Simulator UDID'; exit 1; }
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
-          echo "Created trust-lane Simulator $udid ($SIM_DEVICE_TYPE, $SIM_RUNTIME)"
-      - name: Boot the trust-lane Simulator and wait until it is ready
+      - name: Boot the fresh full-suite Simulator and wait until it is ready
         id: boot-trust-simulator
+        if: env.SELECTION == 'full'
         env:
           SIM_UDID: ${{ steps.trust-simulator.outputs.udid }}
         run: xcrun simctl bootstatus "$SIM_UDID" -b
-      # The runner validates the shared unsigned build in $RUNNER_TEMP/preview-derived before
-      # generating a throwaway CA, installs the CA only in the trust Simulator created above,
-      # writes a separate fixture.xctestrun beside the original, and fails unless every
-      # executed test is Passed. Its evidence (logs, result bundle) stays on the ephemeral
-      # runner and is not uploaded.
-      - name: Run the controlled trust lane
+      - name: Run and verify the selected controlled trust lane
         id: trust-lane
         env:
           CI: 'true'
-          SIM_UDID: ${{ steps.trust-simulator.outputs.udid }}
+          SIM_UDID: ${{ steps.trust-simulator.outputs.udid || steps.first-simulator.outputs.udid }}
         run: |
           set -euo pipefail
           node apps/ios/scripts/run-preview-trust-tests.mjs \
             --owned-simulator "$SIM_UDID" \
             --evidence "$RUNNER_TEMP/preview-trust-evidence" \
-            --reuse-ci-build
-      - name: Record the trust-lane test counts
-        id: trust-summary
-        if: always() && steps.trust-simulator.outputs.udid != ''
-        continue-on-error: true
+            --reuse-ci-build --selection "$SELECTION"
+      - name: Check original plan integrity even when the tests fail
+        id: verify-plan
+        if: always() && steps.build-for-testing.outcome == 'success'
         run: |
           set -euo pipefail
-          bundle="$RUNNER_TEMP/preview-trust-evidence/tests.xcresult"
-          if [ ! -d "$bundle" ]; then echo "No trust-lane result bundle at $bundle"; exit 0; fi
-          summary="$(xcrun xcresulttool get test-results summary --path "$bundle")"
-          printf '%s\n' "$summary"
-          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-            { echo '### Controlled trust lane'; echo '```'; printf '%s\n' "$summary"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          fi
-      - name: Delete the trust-lane ephemeral Simulator
+          # fixture.xctestrun may now coexist with the original. Never rediscover by glob.
+          IFS= read -r plan < "$RUNNER_TEMP/original-plan"
+          derived="$RUNNER_TEMP/preview-derived"
+          for dir in "$derived" "$derived/Build" "$derived/Build/Products"; do
+            [[ -d "$dir" && ! -L "$dir" ]] || exit 1
+          done
+          [[ -f "$plan" && ! -L "$plan" ]] || exit 1
+          shasum -a 256 < "$plan" | cmp -s "$RUNNER_TEMP/original-sha256" - || { echo '::error::Original test plan changed'; exit 1; }
+      - name: Delete the controlled-trust Simulator
         id: delete-trust-simulator
-        if: always() && steps.trust-simulator.outputs.udid != ''
+        if: always() && (steps.trust-simulator.outputs.udid != '' || (env.SELECTION != 'full' && steps.first-simulator.outputs.udid != ''))
         env:
-          SIM_UDID: ${{ steps.trust-simulator.outputs.udid }}
+          SIM_UDID: ${{ steps.trust-simulator.outputs.udid || steps.first-simulator.outputs.udid }}
         run: |
           set -euo pipefail
           xcrun simctl shutdown "$SIM_UDID" || true
           xcrun simctl delete "$SIM_UDID"
+      - name: Verify owned devices are gone and clean up any survivors
+        id: verify-cleanup
+        if: always() && steps.first-simulator.outputs.udid != ''
+        env:
+          FIRST_UDID: ${{ steps.first-simulator.outputs.udid }}
+          SECOND_UDID: ${{ steps.trust-simulator.outputs.udid }}
+        run: |
+          set -euo pipefail
+          survivors() {
+            xcrun simctl list devices -j | node --input-type=module -e '
+              import { readFileSync } from "node:fs";
+              const { FIRST_UDID, SECOND_UDID, SIM_RUNTIME } = process.env;
+              const devices = JSON.parse(readFileSync(0, "utf8")).devices[SIM_RUNTIME];
+              if (!Array.isArray(devices)) throw new Error("Missing Simulator runtime");
+              for (const id of [FIRST_UDID, SECOND_UDID].filter(Boolean)) {
+                if (!/^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$/.test(id)) throw new Error("Invalid Simulator ID");
+                if (devices.some(device => device.udid === id)) console.log(id);
+              }
+            '
+          }
+          remaining="$(survivors)"
+          if [[ -n "$remaining" ]]; then
+            while IFS= read -r udid; do
+              xcrun simctl shutdown "$udid" || true
+              xcrun simctl delete "$udid" || true
+            done <<< "$remaining"
+            remaining="$(survivors)"
+            [[ -z "$remaining" ]] || { echo '::error::Owned Simulator still present'; exit 1; }
+            echo '::error::Owned Simulator required fallback cleanup'
+            exit 1
+          fi
