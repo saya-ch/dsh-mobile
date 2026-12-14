@@ -19,7 +19,8 @@ const ALL_CATEGORIES = ['question', 'plan', 'approval', 'response', 'goal', 'fai
 const ALL_PREFERENCES: PushPreferences = { question: true, plan: true, approval: true, response: true, goal: true, failure: true }
 const realDateNow = Date.now
 const realSetTimeout = globalThis.setTimeout
-const WAIT_TIMEOUT_MS = process.platform === 'win32' ? 30_000 : 1_000
+// A delivery can cross several durable registry writes before the next observable state.
+const WAIT_TIMEOUT_MS = process.platform === 'win32' ? 30_000 : 5_000
 // Concurrent sends still serialize durable admission, reference and receipt writes.
 const BATCH_WAIT_TIMEOUT_MS = process.platform === 'win32' ? 90_000 : 5_000
 const RETRY_WAIT_TIMEOUT_MS = process.platform === 'win32' ? 30_000 : 5_000

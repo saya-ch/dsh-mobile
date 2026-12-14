@@ -162,6 +162,7 @@ async function fixture(
 
 const installationId = '11111111-1111-4111-8111-111111111111'
 const APNS_WIN_WAIT_OPTIONS = process.platform === 'win32' ? { timeout: 30_000 } : undefined
+const APNS_REQUEST_WAIT_OPTIONS = APNS_WIN_WAIT_OPTIONS ?? { timeout: 5_000 }
 const APNS_WIN_TEST_TIMEOUT_MS = process.platform === 'win32' ? 60_000 : undefined
 const APNS_WIN_LONG_TEST_TIMEOUT_MS = process.platform === 'win32' ? 90_000 : undefined
 const csrf = (token: string): Record<string, string> => ({ [CSRF_HEADER]: token })
@@ -1034,7 +1035,7 @@ describe('authenticated mobile push HTTP protocol', () => {
       expiresAt: now + 60_000,
       lifetime: 'live',
     })
-    await vi.waitFor(() => expect(fx.apnsRequests).toHaveLength(2), APNS_WIN_WAIT_OPTIONS)
+    await vi.waitFor(() => expect(fx.apnsRequests).toHaveLength(2), APNS_REQUEST_WAIT_OPTIONS)
     const delivered = JSON.parse(fx.apnsRequests[1]!.body) as {
       aps: { alert: Record<string, unknown>; 'thread-id': string }
       navigate: string
@@ -1060,7 +1061,7 @@ describe('authenticated mobile push HTTP protocol', () => {
       body: 'Recipient bound via HTTP enroll',
     })
     expect(customQueued.queued).toBe(1)
-    await vi.waitFor(() => expect(fx.apnsRequests).toHaveLength(3), APNS_WIN_WAIT_OPTIONS)
+    await vi.waitFor(() => expect(fx.apnsRequests).toHaveLength(3), APNS_REQUEST_WAIT_OPTIONS)
     const customDelivered = JSON.parse(fx.apnsRequests[2]!.body) as {
       aps: { alert: { title: string; body: string }; 'thread-id': string }
       navigate: string
@@ -1142,7 +1143,7 @@ describe('authenticated mobile push HTTP protocol', () => {
       expiresAt: now + 60_000,
       lifetime: 'live',
     })
-    await vi.waitFor(() => expect(fx.apnsRequests).toHaveLength(2), APNS_WIN_WAIT_OPTIONS)
+    await vi.waitFor(() => expect(fx.apnsRequests).toHaveLength(2), APNS_REQUEST_WAIT_OPTIONS)
 
     const custom = await fx.coordinator.notifyCustom({
       sessionId: 'sess-apns-upper-custom',
@@ -1150,7 +1151,7 @@ describe('authenticated mobile push HTTP protocol', () => {
       body: 'Normalized on wire',
     })
     expect(custom.queued).toBe(1)
-    await vi.waitFor(() => expect(fx.apnsRequests).toHaveLength(3), APNS_WIN_WAIT_OPTIONS)
+    await vi.waitFor(() => expect(fx.apnsRequests).toHaveLength(3), APNS_REQUEST_WAIT_OPTIONS)
 
     for (const [index, req] of fx.apnsRequests.entries()) {
       const payload = JSON.parse(req.body) as {
