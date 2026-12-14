@@ -70,6 +70,8 @@ export function detectApnsBridge(view: Window): ApnsBridge | undefined {
 }
 
 const STORAGE_KEY = 'dsh-mobile-apns-installation'
+const MIGRATION_KEY = 'dsh-mobile-apns-migration'
+type MigrationHint = readonly [sourceId: string, targetId: string, sourceGeneration: number, retiredGeneration: number]
 const POLL_WINDOW_MS = 15_000
 const POLL_INTERVAL_MS = 1_000
 const codeOf = (error: unknown): unknown => (error as { readonly code?: unknown } | null)?.code
@@ -87,6 +89,7 @@ export function createMobileApnsController(api: MobileApnsBrowserApi, bridge: Ap
   let native: ApnsBridgeStatus | undefined
   let activeInstallationId: string | undefined
   let fallbackId: string | undefined
+  let volatileMigration: MigrationHint | null | undefined
   let active = false
   let revision = 0
   let mutation = false
@@ -117,6 +120,35 @@ export function createMobileApnsController(api: MobileApnsBrowserApi, bridge: Ap
     fallbackId = id
     try { environment.storage?.setItem(STORAGE_KEY, id) } catch { /* Canonical identity remains in memory. */ }
     return id
+  }
+  const readMigration = (): MigrationHint | undefined => {
+    if (volatileMigration !== undefined) return volatileMigration ?? undefined
+    try {
+      const saved = environment.storage?.getItem(MIGRATION_KEY)
+      if (!saved) return undefined
+      const value: unknown = JSON.parse(saved)
+      if (!Array.isArray(value) || value.length !== 4) return undefined
+      const [source, target, generation, retired] = value
+      if (!isPushInstallationId(source) || !isPushInstallationId(target) || source === target
+        || typeof generation !== 'number' || !Number.isSafeInteger(generation) || generation < 0
+        || typeof retired !== 'number' || !Number.isSafeInteger(retired) || retired <= generation) return undefined
+      return [source, target, generation, retired]
+    } catch { return undefined }
+  }
+  const writeMigration = (hint?: MigrationHint): void => {
+    volatileMigration = hint ?? null
+    try {
+      if (!environment.storage) return
+      environment.storage.setItem(MIGRATION_KEY, hint === undefined ? '' : JSON.stringify(hint))
+      volatileMigration = undefined
+    } catch { /* Without writable storage, recovery is local to this controller. */ }
+  }
+  const isCurrentMigration = (hint: MigrationHint): boolean => {
+    const saved = readMigration()
+    return saved !== undefined && hint.every((value, index) => saved[index] === value)
+  }
+  const clearMigration = (hint: MigrationHint): void => {
+    if (isCurrentMigration(hint)) writeMigration()
   }
 
   const current = (owner: number) => active && owner === revision
@@ -159,18 +191,32 @@ export function createMobileApnsController(api: MobileApnsBrowserApi, bridge: Ap
   async function loadConfig(reply: NativeStatus, isCurrent: () => boolean, legacyHint?: string): Promise<{ observed: ApnsConfigView; id: string } | undefined> {
     const grantId = reply.installationId
     if (grantId !== undefined) {
+      const migration = readMigration()
       const observed = await api.getConfig(grantId)
       if (!isCurrent()) return undefined
-      const legacyId = peekStoredId() ?? legacyHint
+      const scoped = migration?.[1] === grantId ? migration : undefined
+      const pending = observed.available && observed.registration === undefined ? scoped : undefined
+      if (scoped !== undefined && pending === undefined && observed.available) clearMigration(scoped)
+      const differentGrant = migration !== undefined && scoped === undefined ? migration : undefined
+      const legacyId = (pending ?? differentGrant)?.[0] ?? peekStoredId() ?? legacyHint
       if (observed.available && observed.registration === undefined && legacyId !== undefined && legacyId !== grantId) {
         const legacy = await api.getConfig(legacyId)
         if (!isCurrent()) return undefined
-        if (legacy.registration !== undefined && (legacy.registration.enabled || legacy.registration.health === 'repair-required')) {
+        const row = legacy.registration
+        // Revoking another device can advance the global owner-generation floor without
+        // touching this source row. Logout or another withdrawal changes the row itself.
+        if (pending !== undefined && legacy.available && row?.generation !== (row?.enabled ? pending[2] : pending[3])) clearMigration(pending)
+        // A still-enabled source remains actionable, but its choices are scoped to the
+        // original grant until the user retires it. A retired source can be forgotten.
+        if (differentGrant !== undefined && legacy.available && !row?.enabled) clearMigration(differentGrant)
+        if (row !== undefined && (row.enabled || (migration === undefined && row.health === 'repair-required'))) {
           return { observed: legacy, id: legacyId }
         }
-      }
+      } else if (differentGrant !== undefined && observed.available) clearMigration(differentGrant)
       return { observed, id: grantId }
     }
+    // A missing grant can be a transient native lookup failure, not a replacement grant.
+    // Leave any pending hint inert until native identifies the installation again.
     const id = readFallbackId()
     const observed = await api.getConfig(id)
     return isCurrent() ? { observed, id } : undefined
@@ -332,8 +378,7 @@ export function createMobileApnsController(api: MobileApnsBrowserApi, bridge: Ap
       const previous = snapshot.state
       const base = config
       const priorId = activeInstallationId
-      const priorEnabled = config.registration?.enabled === true
-      const preferences = config.registration?.preferences ?? DEFAULT_PUSH_PREFERENCES
+      const priorGrant = native?.supported ? native.installationId : undefined
       const owner = begin()
       publish('pending')
       let legacyHint: string | undefined = base.registration !== undefined ? priorId : undefined
@@ -342,6 +387,11 @@ export function createMobileApnsController(api: MobileApnsBrowserApi, bridge: Ap
         const rawReply = await bridge.requestPermissionAndToken()
         if (!current(owner)) return
         const reply = parseNativeStatus(rawReply)
+        // A live native enrollment cannot replace its existing grant. A contradictory
+        // bridge reply is not authority to retire it or enroll a second row.
+        if (reply.supported && reply.permission === 'granted' && reply.installationId !== undefined
+          && priorGrant !== undefined && priorId === priorGrant && base.registration?.enabled === true
+          && reply.installationId !== priorGrant) { show('push.error.generic'); return }
         native = reply
         if (!reply.supported || reply.permission === 'denied' || reply.permission === 'default') { show(); return }
         const deviceToken = normalizedToken(reply.token)
@@ -350,25 +400,89 @@ export function createMobileApnsController(api: MobileApnsBrowserApi, bridge: Ap
         }
         const grantId = reply.installationId
         const targetId = grantId ?? readFallbackId()
-        const retiringLegacyId = previous === 'repair' && priorEnabled
-          && grantId !== undefined && priorId !== undefined && priorId !== grantId
-          ? priorId : undefined
-        if (retiringLegacyId !== undefined) {
-          await api.disable({ installationId: retiringLegacyId })
+        const saved = readMigration()
+        const pending = saved?.[1] === grantId ? saved : undefined
+        const changedGrant = grantId !== undefined && saved !== undefined && pending === undefined
+        const useBaseChoices = priorId === targetId || (saved === undefined && (priorGrant === undefined || priorGrant === grantId))
+        let preferences = useBaseChoices ? base.registration?.preferences : undefined
+        let retiring = previous === 'repair' && base.registration?.enabled === true
+          && grantId !== undefined && priorId !== undefined && priorId !== grantId && priorId !== priorGrant
+          ? { id: priorId, generation: base.registration.generation, ownerGeneration: base.ownerGeneration } : undefined
+        let migration = pending
+        let targetExists = false
+        if (pending !== undefined || (grantId !== undefined && priorId !== targetId && base.registration !== undefined)) {
+          const target = await api.getConfig(targetId)
           if (!current(owner)) return
+          if (pending !== undefined && !isCurrentMigration(pending)) throw new Error('push_unavailable')
+          if (!target.available || !target.configured) throw new Error('push_unavailable')
+          targetExists = target.registration !== undefined
+          if (target.registration !== undefined) {
+            preferences = target.registration.preferences
+            if (pending !== undefined) clearMigration(pending)
+            migration = undefined
+          } else if (pending !== undefined) {
+            const legacy = await api.getConfig(pending[0])
+            if (!current(owner)) return
+            if (!legacy.available || !isCurrentMigration(pending)) throw new Error('push_unavailable')
+            const row = legacy.registration
+            // Recover preferences from the authenticated source, never from localStorage.
+            if (row?.enabled === true && row.generation === pending[2]) {
+              preferences = row.preferences
+              retiring = { id: pending[0], generation: row.generation, ownerGeneration: legacy.ownerGeneration }
+            } else if (row?.enabled === false && row.generation === pending[3]) {
+              preferences = row.preferences
+              retiring = undefined
+            } else {
+              clearMigration(pending)
+              migration = undefined
+              // Do not enroll over a still-enabled source that changed during migration.
+              if (row?.enabled) throw new Error('push_unavailable')
+              retiring = undefined
+            }
+          }
+          if (retiring !== undefined && target.ownerGeneration > retiring.ownerGeneration) {
+            // A newer owner generation could be an unrelated floor bump or an actual
+            // withdrawal. Recheck the enabled source before pinning the successor.
+            const source = await api.getConfig(retiring.id)
+            if (!current(owner)) return
+            if (!source.available || !source.configured || source.ownerGeneration < target.ownerGeneration
+              || source.registration?.enabled !== true || source.registration.generation !== retiring.generation
+              || (migration !== undefined && !isCurrentMigration(migration))) throw new Error('push_unavailable')
+            retiring = { ...retiring, ownerGeneration: source.ownerGeneration }
+          }
+        }
+        if (retiring !== undefined) {
+          const { id: sourceId, generation, ownerGeneration } = retiring
+          const retiredGeneration = Math.max(ownerGeneration, generation) + 1
+          if (!Number.isSafeInteger(retiredGeneration)) throw new Error('push_unavailable')
+          if (!targetExists && !changedGrant) {
+            migration = [sourceId, targetId, generation, retiredGeneration]
+            writeMigration(migration)
+          }
+          await api.disable({ installationId: sourceId, ifGeneration: generation })
+          if (!current(owner)) return
+          // Conditional disable acknowledges a no-op too. Only proceed when the exact
+          // source was retired, whether by this gesture or an overlapping Repair.
+          const retired = await api.getConfig(sourceId)
+          if (!current(owner)) return
+          if (!retired.available || !retired.configured || retired.registration?.enabled !== false
+            || retired.registration.generation !== retiredGeneration
+            || (migration !== undefined && !isCurrentMigration(migration))) throw new Error('push_unavailable')
+          if (changedGrant) clearMigration(saved)
           persistId(targetId)
           activeInstallationId = targetId
-          config = { available: base.available, configured: base.configured, ownerGeneration: base.ownerGeneration }
+          config = { available: true, configured: true, ownerGeneration: retired.ownerGeneration }
           legacyHint = undefined
-        }
+        } else if (changedGrant) clearMigration(saved)
         const input: ApnsTokenInput = { installationId: targetId, deviceToken, bundleId: reply.bundleId, environment: reply.environment }
-        const result = await api.enroll({ ...input, locale: environment.locale ?? 'en', preferences })
+        const result = await api.enroll({ ...input, locale: environment.locale ?? 'en', preferences: preferences ?? DEFAULT_PUSH_PREFERENCES })
         if (!current(owner)) {
           // We already sent this particular enrollment. Never revoke by ID alone: a newer
           // enrollment may now own the row. No POST is started for a merely late App reply.
           if (result.registration.enabled) await api.disable({ installationId: targetId, ifGeneration: result.registration.generation }).catch(() => undefined)
           return
         }
+        if (migration !== undefined) clearMigration(migration)
         persistId(targetId)
         activeInstallationId = targetId
         config = { available: true, configured: true, ...result }
@@ -388,6 +502,10 @@ export function createMobileApnsController(api: MobileApnsBrowserApi, bridge: Ap
       publish('pending')
       try {
         if (!current(owner)) return
+        // Explicit withdrawal supersedes migration even if the Host commits it and loses
+        // the reply. The disable inside Repair intentionally keeps its recovery hint.
+        const migration = readMigration()
+        if (migration !== undefined && (migration[0] === installationId || migration[1] === installationId)) clearMigration(migration)
         await api.disable({ installationId })
         if (!current(owner)) return
         const grantId = native?.supported ? native.installationId : undefined
