@@ -1659,8 +1659,8 @@ final class GatewayFilePanelTests: XCTestCase {
         XCTAssertEqual(rollbackStorage.currentStagedBytes, 0)
 
         try await checkFailedBatchRegistration(in: workspace, limits: tightLimits)
-        try await checkFailedAsyncBatchCleanup(in: workspace, limits: tightLimits)
-        try await checkFailedAsyncPhotoCleanup(in: workspace, photo: sampleImage)
+        try await checkFailedAsyncBatchCleanup(limits: tightLimits)
+        try await checkFailedAsyncPhotoCleanup(photo: sampleImage)
     }
 
     private func removeOneOutput(from outputs: [URL], keeping permissions: StagingPermissions) throws -> URL {
@@ -1795,9 +1795,45 @@ final class GatewayFilePanelTests: XCTestCase {
         XCTAssertEqual(storage.currentStagedBytes, 24, "Registration must charge the inaccessible survivor but not the vanished 64B leaf")
     }
 
+    // The normal XCTest workspace is removed at teardown. Give a handoff its own
+    // workspace so even an undrained task cannot race fixture removal/restoration.
+    @MainActor private final class HandoffWorkspace {
+        let directory: URL
+        var cleanup: (@MainActor () -> Void)?
+        private var workers = 0
+        private var closing = false
+
+        init() throws {
+            directory = URL.temporaryDirectory.appending(path: "PreviewHandoff-\(UUID().uuidString)", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        }
+
+        func startWorker() -> @MainActor () -> Void {
+            workers += 1
+            return {
+                self.workers -= 1
+                self.cleanupWhenIdle()
+            }
+        }
+
+        func close() {
+            closing = true
+            cleanupWhenIdle()
+        }
+
+        private func cleanupWhenIdle() {
+            guard closing, workers == 0 else { return }
+            cleanup?()
+            cleanup = nil
+            do { try FileManager.default.removeItem(at: directory) }
+            catch { XCTFail("Could not remove the owned handoff workspace: \(error)") }
+        }
+    }
+
     // A separate owner holds the real shared gate without altering the queued owner's debit.
     private func stageAfterGateHandoff(
-        at root: URL, _ stage: @escaping @MainActor () async -> FilePanelStorage.StagedResult?
+        at root: URL, workspace: HandoffWorkspace,
+        _ stage: @escaping @MainActor () async -> FilePanelStorage.StagedResult?
     ) async throws -> FilePanelStorage.StagedResult? {
         let source = root.deletingLastPathComponent().appending(path: "\(root.lastPathComponent)-empty.bin")
         try Data().write(to: source)
@@ -1808,29 +1844,51 @@ final class GatewayFilePanelTests: XCTestCase {
             held.continuation.yield()
             for await _ in release.stream { break }
         })
-        defer { holder.removeOwnedFiles() }
-        let holdingTask = Task { @MainActor in await holder.stageFiles([source]) }
-        try await awaitStagingReady(held.stream, worker: holdingTask, release: release.continuation,
-                                    description: "shared staging gate holder")
-        let queued = Task { @MainActor in
-            starting.continuation.yield()
-            return await stage()
+        let holderDone = AsyncStream<FilePanelStorage.StagedResult?>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let followerDone = AsyncStream<FilePanelStorage.StagedResult?>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        // Timeouts cancel the completion stream iterator; drain on fresh signals.
+        let holderExited = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let followerExited = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let holderExit = workspace.startWorker()
+        let holdingTask = Task { @MainActor in
+            defer {
+                holderExit()
+                holderExited.continuation.yield()
+                holderExited.continuation.finish()
+            }
+            holderDone.continuation.yield(await holder.stageFiles([source]))
+            holderDone.continuation.finish()
         }
+        var queued: Task<Void, Never>?
         do {
-            try await awaitStreamEvent(starting.stream, description: "queued stage starting")
-        } catch {
-            queued.cancel()
+            try await awaitStreamEvent(held.stream, description: "gate handoff holder ready")
+            let followerExit = workspace.startWorker()
+            queued = Task { @MainActor in
+                defer {
+                    followerExit()
+                    followerExited.continuation.yield()
+                    followerExited.continuation.finish()
+                }
+                starting.continuation.yield()
+                followerDone.continuation.yield(await stage())
+                followerDone.continuation.finish()
+            }
+            try await awaitStreamEvent(starting.stream, description: "gate handoff follower starting")
             holdingTask.cancel()
             release.continuation.finish()
-            _ = await holdingTask.value
-            _ = await queued.value
+            let heldResult = try await awaitStreamEvent(holderDone.stream, description: "gate handoff holder completion")
+            XCTAssertNil(heldResult)
+            return try await awaitStreamEvent(followerDone.stream, description: "gate handoff follower completion")
+        } catch {
+            queued?.cancel()
+            holdingTask.cancel()
+            release.continuation.finish()
+            try? await awaitStreamEvent(holderExited.stream, description: "gate handoff holder exit")
+            if queued != nil {
+                try? await awaitStreamEvent(followerExited.stream, description: "gate handoff follower exit")
+            }
             throw error
         }
-        holdingTask.cancel()
-        release.continuation.finish()
-        let heldResult = await holdingTask.value
-        XCTAssertNil(heldResult)
-        return await queued.value
     }
 
     private func restoreOnFirstCommitCheck(_ permissions: StagingPermissions) -> @MainActor () -> Bool {
@@ -1848,8 +1906,10 @@ final class GatewayFilePanelTests: XCTestCase {
         }
     }
 
-    private func checkFailedAsyncBatchCleanup(in workspace: URL, limits: FilePanelStorage.Limits) async throws {
-        let root = workspace.appending(path: "partial-async-files")
+    private func checkFailedAsyncBatchCleanup(limits: FilePanelStorage.Limits) async throws {
+        let workspace = try HandoffWorkspace()
+        defer { workspace.close() }
+        let root = workspace.directory.appending(path: "partial-async-files")
         let entered = AsyncStream<Void>.makeStream()
         let release = DispatchGroup()
         let fixture = try PartialBatchFixture(
@@ -1859,7 +1919,7 @@ final class GatewayFilePanelTests: XCTestCase {
             entered.continuation.yield()
             release.wait()
         }
-        defer { fixture.cleanup() }
+        workspace.cleanup = fixture.cleanup
         let storage = fixture.storage
         release.enter()
         let task = Task { @MainActor in await storage.stageFiles(fixture.sources) }
@@ -1875,8 +1935,9 @@ final class GatewayFilePanelTests: XCTestCase {
         XCTAssertEqual(storage.currentStagedFiles, 2)
         XCTAssertEqual(storage.currentStagedBytes, 80)
 
-        let retried = try await stageAfterGateHandoff(at: root) {
-            await storage.stageFiles([fixture.next], shouldCommit: self.restoreOnFirstCommitCheck(fixture.permissions))
+        let restore = restoreOnFirstCommitCheck(fixture.permissions)
+        let retried = try await stageAfterGateHandoff(at: root, workspace: workspace) {
+            await storage.stageFiles([fixture.next], shouldCommit: restore)
         }
         XCTAssertNil(fixture.permissions.root, "Cleanup became possible at the handoff")
         XCTAssertNotNil(retried, "The queued 64B file must fit once the retained 80B is removed from the 128B budget")
@@ -1910,8 +1971,10 @@ final class GatewayFilePanelTests: XCTestCase {
         XCTAssertEqual(storage.currentStagedBytes, Self.stagedFileSize(recovered))
     }
 
-    private func checkFailedAsyncPhotoCleanup(in workspace: URL, photo: UIImage) async throws {
-        let root = workspace.appending(path: "partial-async-photo")
+    private func checkFailedAsyncPhotoCleanup(photo: UIImage) async throws {
+        let workspace = try HandoffWorkspace()
+        defer { workspace.close() }
+        let root = workspace.directory.appending(path: "partial-async-photo")
         let entered = AsyncStream<Void>.makeStream()
         let release = DispatchGroup()
         let fixture = PartialPhotoFixture(root: root) {
@@ -1919,7 +1982,7 @@ final class GatewayFilePanelTests: XCTestCase {
             entered.continuation.yield()
             release.wait()
         }
-        defer { fixture.cleanup() }
+        workspace.cleanup = fixture.cleanup
         let storage = fixture.storage
         release.enter()
         let task = Task { @MainActor in await storage.stagePhoto(photo) }
@@ -1932,8 +1995,9 @@ final class GatewayFilePanelTests: XCTestCase {
         _ = try fixture.checkRetainedPhoto()
 
         let prepared = try XCTUnwrap(storage.preparePhoto(photo))
-        let retried = try await stageAfterGateHandoff(at: root) {
-            await storage.stagePreparedPhoto(prepared, shouldCommit: self.restoreOnFirstCommitCheck(fixture.permissions))
+        let restore = restoreOnFirstCommitCheck(fixture.permissions)
+        let retried = try await stageAfterGateHandoff(at: root, workspace: workspace) {
+            await storage.stagePreparedPhoto(prepared, shouldCommit: restore)
         }
         XCTAssertNil(fixture.permissions.root, "JPEG removal became possible at the handoff")
         XCTAssertNotNil(retried, "The queued photo must use the slot recovered at handoff")
@@ -2149,15 +2213,16 @@ final class GatewayFilePanelTests: XCTestCase {
         }
     }
 
-    private func awaitStreamEvent(
-        _ stream: AsyncStream<Void>,
+    @discardableResult
+    private func awaitStreamEvent<Event: Sendable>(
+        _ stream: AsyncStream<Event>,
         timeout: Duration = .seconds(5),
         description: String,
         onTimeout: @escaping @Sendable () -> Void = {}
-    ) async throws {
-        try await withThrowingTaskGroup(of: Void.self) { group in
+    ) async throws -> Event {
+        try await withThrowingTaskGroup(of: Event.self) { group in
             group.addTask {
-                for await _ in stream { return }
+                for await event in stream { return event }
                 throw CancellationError()
             }
             group.addTask {
@@ -2166,8 +2231,9 @@ final class GatewayFilePanelTests: XCTestCase {
                 XCTFail("Timed out waiting for staging hook event: \(description)")
                 throw CancellationError()
             }
-            try await group.next()
+            guard let first = try await group.next() else { throw CancellationError() }
             group.cancelAll()
+            return first
         }
     }
 
