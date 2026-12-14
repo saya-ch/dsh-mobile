@@ -1617,13 +1617,21 @@ final class GatewayFilePanelTests: XCTestCase {
             }
         )
         defer { rollbackStorage.removeOwnedFiles() }
+        var rollbackDirsToRestore: [URL] = []
+        defer {
+            for dir in rollbackDirsToRestore {
+                try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path(percentEncoded: false))
+            }
+        }
         let rollbackTask = Task { @MainActor in
             await rollbackStorage.stageFiles([file96])
         }
-        try await awaitStreamEvent(rollbackEntered.stream, description: "rollbackEntered") {
+        defer {
+            rollbackTask.cancel()
             rollbackRelease.continuation.yield()
             rollbackRelease.continuation.finish()
         }
+        try await awaitStreamEvent(rollbackEntered.stream, description: "rollbackEntered")
         let rollbackBatches = try FileManager.default.contentsOfDirectory(
             at: rollbackRoot,
             includingPropertiesForKeys: nil
@@ -1635,13 +1643,9 @@ final class GatewayFilePanelTests: XCTestCase {
         let rollbackLeafDir = try XCTUnwrap(
             FileManager.default.contentsOfDirectory(at: rollbackBatchDir, includingPropertiesForKeys: nil).first
         )
+        rollbackDirsToRestore = [rollbackStorageDir, rollbackBatchDir, rollbackLeafDir]
         for dir in [rollbackLeafDir, rollbackBatchDir, rollbackStorageDir] {
             try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dir.path(percentEncoded: false))
-        }
-        defer {
-            for dir in [rollbackStorageDir, rollbackBatchDir, rollbackLeafDir] {
-                try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path(percentEncoded: false))
-            }
         }
         rollbackTask.cancel()
         rollbackRelease.continuation.yield()

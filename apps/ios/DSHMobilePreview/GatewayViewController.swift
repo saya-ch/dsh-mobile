@@ -350,7 +350,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         }
         // Keep a refused new window separate from an active main-document retry so
         // refusing a popup on a retained page never wipes a pending Try Again target.
-        if case let .failed(.refused(.newWindow), nil) = event, recovery?.retry != nil {
+        if case .failed(.refused(.newWindow), nil) = event, recovery?.retry != nil {
             renderNotice()
             return
         }
@@ -399,6 +399,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         }
         recovery?.reset()
         recovery = nil
+        refusalNotice = nil
         navigation?.detach()
         navigation = nil
         // An empty document, not a stopped load. WebKit keeps a retired view alive in some cases
@@ -615,7 +616,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         settingsButton.isHidden = !(canUseEnrollmentControls &&
             (!hasCommittedDocument || hasNavigationRetry))
         dismissButton.isHidden = !(canUseEnrollmentControls && hasCommittedDocument && storageNotice == nil &&
-            retryButton.isHidden && (refusalNotice != nil || recovery?.isRefusal == true) && setup.isHidden)
+            (refusalNotice != nil || (retryButton.isHidden && recovery?.isRefusal == true)) && setup.isHidden)
         recoveryActions.isHidden = retryButton.isHidden && settingsButton.isHidden && dismissButton.isHidden
         chromeScroll.isHidden = setup.isHidden && status.isHidden && recoveryActions.isHidden
         if active, let notice = status.text, notice != previous {

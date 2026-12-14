@@ -374,16 +374,18 @@ final class GatewayRecoveryTests: XCTestCase {
 
         // A refused same-origin new window while a main-document Retry is active must preserve
         // the pending Retry and its target instead of wiping them.
+        addTeardownBlock { try? await fixture.setPairingOpen(false) }
+        try await fixture.setPairingOpen(false)
         let pair404Before = try await fixture.requests(.enrolled, "/mobile-access/pair").count
         web.load(URLRequest(url: fixture.url(.enrolled, "/mobile-access/pair")))
         let pairNotice = "Open Mobile Access on a signed-in computer, then try again."
         try await waitForPreview { controller.notice == pairNotice && !web.isLoading }
         XCTAssertFalse(retry.isHidden)
         XCTAssertFalse(settings.isHidden)
-        let popupRequestsBefore = try await fixture.requests(.enrolled, "/popup").count
-        _ = try await web.evaluateJavaScript("window.open('/popup', '_blank'); null")
+        let popupRequestsBefore = try await fixture.requests(.enrolled, "/__preview/window-target").count
+        _ = try await web.evaluateJavaScript("window.open('/__preview/window-target', '_blank'); null")
         try await settle { false }
-        let popupRequestsAfter = try await fixture.requests(.enrolled, "/popup").count
+        let popupRequestsAfter = try await fixture.requests(.enrolled, "/__preview/window-target").count
         XCTAssertEqual(popupRequestsAfter, popupRequestsBefore, "Same-origin popup must be refused")
         XCTAssertEqual(controller.notice, pairNotice, "Refused popup must not wipe active main-document retry notice")
         XCTAssertFalse(retry.isHidden, "Refused popup must keep active Try Again visible")
