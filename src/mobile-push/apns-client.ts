@@ -4,6 +4,15 @@ import { DEFAULT_PUSH_PREFERENCES, type MobilePushController, type MobilePushEnv
 import type { PushPreferences } from './contracts.js'
 import { isPushInstallationId } from './installation-id.js'
 
+const requestFailureMessages = {
+  grant_save_failed: 'push.apns.grantSaveFailed',
+  authorization_request_failed: 'push.apns.authorizationRequestFailed',
+  registration_timeout: 'push.error.timeout',
+} as const
+type RequestFailure = keyof typeof requestFailureMessages
+const isRequestFailure = (error: unknown): error is RequestFailure =>
+  typeof error === 'string' && Object.prototype.hasOwnProperty.call(requestFailureMessages, error)
+
 type NativeStatus = {
   readonly supported: true
   readonly permission: NotificationPermission
@@ -11,7 +20,7 @@ type NativeStatus = {
   readonly bundleId: string
   readonly environment: ApnsEnvironment
   readonly installationId?: string
-  readonly error?: 'token_unavailable' | 'authorization_request_failed' | 'grant_save_failed'
+  readonly error?: 'token_unavailable' | RequestFailure
 }
 export type ApnsBridgeStatus = { readonly supported: false } | NativeStatus
 export interface ApnsBridge {
@@ -33,7 +42,7 @@ function parseNativeStatus(value: unknown, permissionRequest = false): ApnsBridg
   if (supported !== true || (permission !== 'default' && permission !== 'granted' && permission !== 'denied')
     || hex === undefined || grantId === null || typeof bundleId !== 'string' || !/^[a-z0-9.-]{1,255}$/iu.test(bundleId)
     || (environment !== 'sandbox' && environment !== 'production')) return unsupported
-  if (error === 'authorization_request_failed' || error === 'grant_save_failed') {
+  if (isRequestFailure(error)) {
     if (!permissionRequest || permission !== 'default' || hex !== null || grantId !== undefined) return unsupported
   } else if (error !== undefined && (error !== 'token_unavailable' || hex !== null || permission !== 'granted')) return unsupported
   return {
@@ -99,6 +108,8 @@ export function createMobileApnsController(api: MobileApnsBrowserApi, bridge: Ap
   let active = false
   let revision = 0
   let mutation = false
+  // Disable supersedes a Test's feedback, not its still-running request.
+  let testOwner: number | undefined
   let reading: number | undefined
   let readAfter: false | 'status' | 'retry' = false
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -201,13 +212,17 @@ export function createMobileApnsController(api: MobileApnsBrowserApi, bridge: Ap
     && activeInstallationId !== undefined
     && activeInstallationId !== native.installationId
 
-  const publish = (state: MobilePushState, error?: string, pendingPreferences?: PushPreferences, testInFlight = false): void => {
+  const emit = (next: MobilePushSnapshot): void => {
+    snapshot = Object.freeze(next)
+    for (const listener of listeners) listener()
+  }
+  const publish = (state: MobilePushState, error?: string, pendingPreferences?: PushPreferences): void => {
     const preferences = pendingPreferences ?? config?.registration?.preferences
-    snapshot = Object.freeze({ channel: 'apns', state, canDisable: config?.registration?.enabled === true,
+    emit({ channel: 'apns', state, canDisable: config?.registration?.enabled === true,
       ...(native?.supported ? { permission: native.permission } : {}),
       ...(preferences === undefined ? {} : { preferences }), ...(error === undefined ? {} : { error }),
-      ...(pendingPreferences === undefined ? {} : { preferencesPending: true }), ...(testInFlight ? { testInFlight } : {}) })
-    for (const listener of listeners) listener()
+      ...(pendingPreferences === undefined ? {} : { preferencesPending: true }),
+      ...(state === 'enabled' && testOwner !== undefined ? { testInFlight: true } : {}) })
   }
   const show = (error?: string): void => {
     if (native?.supported === false || config?.available === false) { publish('unsupported', error); return }
@@ -408,7 +423,7 @@ export function createMobileApnsController(api: MobileApnsBrowserApi, bridge: Ap
   return {
     start() { if (!active) { active = true; publish('pending'); refresh() } },
     stop() {
-      active = false; revision += 1; mutation = false; readAfter = false
+      active = false; revision += 1; mutation = false; testOwner = undefined; readAfter = false
       cancelPoll(); config = undefined; native = undefined; activeInstallationId = undefined; refusedToken = undefined
     },
     refresh,
@@ -429,9 +444,9 @@ export function createMobileApnsController(api: MobileApnsBrowserApi, bridge: Ap
         if (!current(owner)) return
         const reply = parseNativeStatus(rawReply, true)
         // A failed request says nothing about prior consent. Keep the previous
-        // permission and actions; neither error authorizes a Host mutation.
-        if (reply.supported && (reply.error === 'grant_save_failed' || reply.error === 'authorization_request_failed')) {
-          publish(previous, reply.error === 'grant_save_failed' ? 'push.apns.grantSaveFailed' : 'push.apns.authorizationRequestFailed')
+        // permission and actions, and don't authorize a Host mutation.
+        if (reply.supported && isRequestFailure(reply.error)) {
+          publish(previous, requestFailureMessages[reply.error])
           return
         }
         // A live native enrollment cannot replace its existing grant. A contradictory
@@ -544,7 +559,7 @@ export function createMobileApnsController(api: MobileApnsBrowserApi, bridge: Ap
     },
     async disable() {
       // Test does not own consent. Never make the user wait for a push provider to turn sends off.
-      if (!active || (mutation && snapshot.testInFlight !== true) || !config?.registration?.enabled || !activeInstallationId) return
+      if (!active || (mutation && testOwner !== revision) || !config?.registration?.enabled || !activeInstallationId) return
       const base = config
       const row = config.registration
       const installationId = activeInstallationId
@@ -574,7 +589,7 @@ export function createMobileApnsController(api: MobileApnsBrowserApi, bridge: Ap
       } finally { finish(owner) }
     },
     async updatePreferences(preferences) {
-      if (!active || mutation || !config?.registration?.enabled || snapshot.state !== 'enabled' || !activeInstallationId) return
+      if (!active || mutation || testOwner !== undefined || !config?.registration?.enabled || snapshot.state !== 'enabled' || !activeInstallationId) return
       const base = config
       const installationId = activeInstallationId
       const guard = { ownerGeneration: base.ownerGeneration, registrationGeneration: config.registration.generation }
@@ -589,17 +604,28 @@ export function createMobileApnsController(api: MobileApnsBrowserApi, bridge: Ap
       } finally { finish(owner) }
     },
     async sendTest() {
-      if (!active || mutation || snapshot.state !== 'enabled' || !activeInstallationId) return
+      if (!active || mutation || testOwner !== undefined || snapshot.state !== 'enabled' || !activeInstallationId) return
       const installationId = activeInstallationId
       const owner = begin()
-      publish('enabled', undefined, undefined, true)
+      testOwner = owner
+      publish('enabled')
       try {
         if (!current(owner)) return
         await api.sendTest({ installationId })
         if (current(owner)) show('push.test.accepted')
       } catch (error) {
         if (current(owner)) await readBack(owner, codeOf(error) === 'rate_limited' ? 'push.test.rateLimited' : 'push.test.failed')
-      } finally { finish(owner) }
+      } finally {
+        finish(owner)
+        if (testOwner === owner) {
+          testOwner = undefined
+          // A superseding Disable or refresh already owns the current state and feedback.
+          if (snapshot.testInFlight) {
+            const { testInFlight: _finished, ...idle } = snapshot
+            emit(idle)
+          }
+        }
+      }
     },
     getSnapshot: () => snapshot,
     subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },

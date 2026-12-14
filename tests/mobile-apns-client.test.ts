@@ -133,7 +133,7 @@ describe('native WithReply bridge', () => {
     expect(handler.postMessage.mock.calls).toEqual([[{ action: 'status' }], [{ action: 'requestPermissionAndToken' }]])
   })
 
-  it.each(['grant_save_failed', 'authorization_request_failed'] as const)('accepts %s only in a tokenless, grant-free request reply', async error => {
+  it.each(['grant_save_failed', 'authorization_request_failed', 'registration_timeout'] as const)('accepts %s only in a tokenless, grant-free request reply', async error => {
     const reply = { ...status, permission: 'default', token: null, error } as const
     const postMessage = vi.fn(async (): Promise<unknown> => reply)
     const bridge = detectApnsBridge({ webkit: { messageHandlers: { dshMobilePush: { postMessage } } } } as unknown as Window)!
@@ -161,6 +161,8 @@ describe('native APNs consent', () => {
   it.each([
     ['grant_save_failed', 'push.apns.grantSaveFailed', 'could not save', 'ready'],
     ['authorization_request_failed', 'push.apns.authorizationRequestFailed', 'could not request', 'repair'],
+    ['registration_timeout', 'push.error.timeout', 'The request timed out', 'ready'],
+    ['registration_timeout', 'push.error.timeout', 'The request timed out', 'repair'],
   ] as const)('keeps %s retryable without a Host write or new consent', async (error, message, copy, state) => {
     const repair = state === 'repair'
     const { controller, bridge, api, writes } = fixture(repair ? { ...configured, registration: { ...registration, health: 'repair-required' } } : configured)
@@ -178,6 +180,7 @@ describe('native APNs consent', () => {
       expect(api.enroll).not.toHaveBeenCalled()
       expect(api.disable).not.toHaveBeenCalled()
       expect(api.refreshToken).not.toHaveBeenCalled()
+      if (repair) expect(rendered).toContain('Disable')
       await controller.enableFromGesture()
       expect(api.enroll).toHaveBeenCalledTimes(1)
       expect(controller.getSnapshot().state).toBe('enabled')
@@ -402,11 +405,120 @@ describe('native APNs consent', () => {
       expect(controller.getSnapshot().testInFlight).toBe(true)
       await controller.disable()
       expect(api.disable).toHaveBeenCalledExactlyOnceWith({ installationId: id })
+      expect(controller.getSnapshot()).toMatchObject({ state: 'disabled', canDisable: false })
+      expect(controller.getSnapshot().testInFlight).toBeUndefined()
       held.resolve({ accepted: true })
       await sending
       expect(controller.getSnapshot()).toMatchObject({ state: 'disabled', canDisable: false })
       expect(controller.getSnapshot().error).toBeUndefined()
     } finally { controller.stop() }
+  })
+
+  it.each(['accepts', 'rejects'] as const)('keeps Test busy after a failed Disable until the first request %s', async outcome => {
+    const { controller, api, host } = fixture({ ...configured, registration: { ...registration, tokenDigest: digest(token) } })
+    const held = deferred<void>()
+    api.sendTest.mockImplementationOnce(async () => {
+      await held.promise
+      if (outcome === 'rejects') throw new Error('private test failure')
+      return { accepted: true }
+    })
+    api.disable.mockRejectedValueOnce(new Error('private disable failure'))
+    controller.start()
+    let sending: Promise<void> | undefined
+    let reentered: Promise<void> | undefined
+    let triedReentry = false
+    const unsubscribe = controller.subscribe(() => {
+      // Read-back publishes before the Disable writer releases its own lock.
+      if (!triedReentry && controller.getSnapshot().testInFlight && controller.getSnapshot().error === 'push.error.generic') {
+        triedReentry = true
+        reentered = controller.disable()
+      }
+    })
+    try {
+      await vi.waitFor(() => expect(controller.getSnapshot().state).toBe('enabled'))
+      sending = controller.sendTest()
+      expect(api.sendTest).toHaveBeenCalledExactlyOnceWith({ installationId: id })
+      await controller.disable()
+      expect(host().registration?.enabled).toBe(true)
+      expect(controller.getSnapshot()).toMatchObject({ state: 'enabled', canDisable: true, error: 'push.error.generic', testInFlight: true })
+      expect(reentered).toBeDefined()
+      await reentered
+      expect(api.disable).toHaveBeenCalledOnce()
+
+      const changed = { ...preferences, approval: !preferences.approval }
+      await controller.updatePreferences(changed)
+      await controller.sendTest()
+      expect(api.updatePreferences).not.toHaveBeenCalled()
+      expect(api.sendTest).toHaveBeenCalledOnce()
+
+      held.resolve()
+      await sending
+      expect(controller.getSnapshot()).toMatchObject({ state: 'enabled', canDisable: true, error: 'push.error.generic' })
+      expect(controller.getSnapshot().testInFlight).toBeUndefined()
+      await controller.updatePreferences(changed)
+      expect(host().registration?.preferences).toEqual(changed)
+      await controller.sendTest()
+      expect(api.sendTest).toHaveBeenCalledTimes(2)
+    } finally {
+      unsubscribe(); controller.stop(); held.resolve(); await sending; await reentered
+    }
+  })
+
+  it('does not republish through a pending Disable read-back when the superseded Test settles first', async () => {
+    const { controller, api, host } = fixture({ ...configured, registration: { ...registration, tokenDigest: digest(token) } })
+    const testReply = deferred<{ readonly accepted: true }>()
+    const readBack = deferred<ApnsConfigView>()
+    api.sendTest.mockReturnValueOnce(testReply.promise)
+    api.disable.mockRejectedValueOnce(new Error('private disable failure'))
+    let sending: Promise<void> | undefined
+    let disabling: Promise<void> | undefined
+    controller.start()
+    try {
+      await vi.waitFor(() => expect(controller.getSnapshot().state).toBe('enabled'))
+      api.getConfig.mockReturnValueOnce(readBack.promise)
+      sending = controller.sendTest()
+      disabling = controller.disable()
+      await vi.waitFor(() => expect(api.getConfig).toHaveBeenCalledTimes(2))
+      const pending = controller.getSnapshot()
+      expect(pending.state).toBe('pending')
+      testReply.resolve({ accepted: true })
+      await sending
+      expect(controller.getSnapshot()).toBe(pending)
+      readBack.resolve(host())
+      await disabling
+      expect(controller.getSnapshot()).toMatchObject({ state: 'enabled', error: 'push.error.generic' })
+      expect(controller.getSnapshot().testInFlight).toBeUndefined()
+    } finally {
+      controller.stop(); testReply.resolve({ accepted: true }); readBack.resolve(host()); await sending; await disabling
+    }
+  })
+
+  it('does not clear a new Test after stop and restart when the old Test settles', async () => {
+    const { controller, api } = fixture({ ...configured, registration: { ...registration, tokenDigest: digest(token) } })
+    const old = deferred<{ readonly accepted: true }>()
+    const next = deferred<{ readonly accepted: true }>()
+    api.sendTest.mockReturnValueOnce(old.promise).mockReturnValueOnce(next.promise)
+    let sending: Promise<void> | undefined
+    let newSend: Promise<void> | undefined
+    controller.start()
+    try {
+      await vi.waitFor(() => expect(controller.getSnapshot().state).toBe('enabled'))
+      sending = controller.sendTest()
+      controller.stop(); controller.start()
+      await vi.waitFor(() => expect(controller.getSnapshot()).toMatchObject({ state: 'enabled', canDisable: true }))
+      expect(controller.getSnapshot().testInFlight).toBeUndefined()
+      newSend = controller.sendTest()
+      old.resolve({ accepted: true })
+      await sending
+      expect(controller.getSnapshot()).toMatchObject({ state: 'enabled', testInFlight: true })
+      expect(controller.getSnapshot().error).toBeUndefined()
+      next.resolve({ accepted: true })
+      await newSend
+      expect(controller.getSnapshot()).toMatchObject({ state: 'enabled', error: 'push.test.accepted' })
+      expect(controller.getSnapshot().testInFlight).toBeUndefined()
+    } finally {
+      controller.stop(); old.resolve({ accepted: true }); next.resolve({ accepted: true }); await sending; await newSend
+    }
   })
 
   it('keeps denied consent actionable and shows a safe error if Disable fails', async () => {

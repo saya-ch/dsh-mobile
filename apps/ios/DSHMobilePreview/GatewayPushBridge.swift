@@ -201,6 +201,7 @@ final class GatewayPushBridge: NSObject, WKScriptMessageHandlerWithReply {
     private enum RequestError: String {
         case grantSaveFailed = "grant_save_failed"
         case authorizationRequestFailed = "authorization_request_failed"
+        case registrationTimeout = "registration_timeout"
     }
 
     private struct PendingReply {
@@ -469,13 +470,13 @@ final class GatewayPushBridge: NSObject, WKScriptMessageHandlerWithReply {
             guard !Task.isCancelled else { return }
             do { try await sleep(Self.registrationDeadline) } catch { return }
             guard !Task.isCancelled, let self, self.liveReplies[id] != nil else { return }
-            // The deadline must settle even if the OS settings read is stalled. It never
-            // discloses a token, and the durable grant must still match before returning its ID.
+            // Settle even if the OS settings read is stalled. The initial permission
+            // may be stale, so do not return it, a grant ID or a token on timeout.
             guard self.grantAccess.currentGrantID() == grantID else {
                 self.finishRead(for: id, osPermission: .default, grantID: nil)
                 return
             }
-            self.finish(id, installationId: grantID, unavailable: true)
+            self.finish(id, requestError: .registrationTimeout)
         }
         registration.waitForToken(id, complete: complete)
     }

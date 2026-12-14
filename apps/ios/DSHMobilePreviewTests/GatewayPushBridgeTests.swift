@@ -169,7 +169,7 @@ final class GatewayPushBridgeTests: XCTestCase {
         XCTAssertEqual(second.count, 0, "A superseded deadline is cancelled, not transferred to the new call")
         clock.expire(1)
         try await waitForPreview { second.count == 1 }
-        assertReply(try second.value(), permission: "granted", installationId: grantID, unavailable: true)
+        assertReply(try second.value(), permission: "default", error: "registration_timeout")
 
         let failed = Reply()
         bridge.handle(.requestPermissionAndToken, reply: failed.record)
@@ -301,14 +301,19 @@ final class GatewayPushBridgeTests: XCTestCase {
                 XCTAssertEqual(reply.count, 0, "A token received before the deadline still needs an authorization recheck")
             }
 
+            // The initial authorization no longer reflects the OS. A deadline cannot
+            // wait for another settings callback or claim that the grant is usable.
+            system.status = .denied
             clock.expire(0)
             try await waitForPreview({ reply.count == 1 }, message: {
                 "Token deadline must reply with settings held; token already arrived: \(tokenArrivedBeforeDeadline), suspended reads: \(system.heldSettings.count)"
             })
-            assertReply(try reply.value(), permission: "granted", installationId: grantID, unavailable: true)
+            assertReply(try reply.value(), permission: "default", error: "registration_timeout")
 
             if !tokenArrivedBeforeDeadline { registration.didRegister(token) }
             system.releaseAll()
+            assertReply(try await call(bridge, .status), permission: "denied", installationId: grantID)
+            system.status = .authorized
             assertReply(try await call(bridge, .status), permission: "granted", token: tokenHex, installationId: grantID)
             XCTAssertEqual(reply.count, 1, "A late token or settings result must not settle the same request again")
         }
