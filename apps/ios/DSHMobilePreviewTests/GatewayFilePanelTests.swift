@@ -36,6 +36,7 @@ final class GatewayFilePanelTests: XCTestCase {
         let selected = [URL(fileURLWithPath: "/fixture-one"), URL(fileURLWithPath: "/fixture-two")]
         first.complete(selected)
         XCTAssertEqual(results.count, 9)
+        guard results.count == 9 else { return }
         XCTAssertEqual(results[8], selected)
     }
 
@@ -1310,6 +1311,10 @@ final class GatewayFilePanelTests: XCTestCase {
         let task = Task { @MainActor in
             await cancelStorage.stageFiles([fileA, fileB])
         }
+        defer {
+            task.cancel()
+            allowContinue.signal()
+        }
         try await awaitStreamEvent(chunkEntered.stream, description: "chunkEntered") {
             allowContinue.signal()
             task.cancel()
@@ -1378,6 +1383,11 @@ final class GatewayFilePanelTests: XCTestCase {
         let lateTask = Task { @MainActor in
             await retireStorage.stageFiles([source])
         }
+        defer {
+            lateTask.cancel()
+            resumeReturn.continuation.yield()
+            resumeReturn.continuation.finish()
+        }
         try await awaitStreamEvent(enteredReturn.stream, description: "enteredReturn") {
             resumeReturn.continuation.yield()
             resumeReturn.continuation.finish()
@@ -1442,7 +1452,8 @@ final class GatewayFilePanelTests: XCTestCase {
         )
         defer { concurrentStorage.removeOwnedFiles() }
         let firstConcurrent = Task { @MainActor in await concurrentStorage.stageFiles([file96]) }
-        for await _ in concurrentEntered.stream { break }
+        try await awaitStagingReady(concurrentEntered.stream, worker: firstConcurrent,
+                                    release: concurrentRelease.continuation, description: "concurrent worker")
         XCTAssertEqual(concurrentChunks.withLock { $0 }, 3, "Worker 1 wrote 96B (3 x 32B) and holds the gate")
         // Sync copy while gate is held must fail closed without writing any bytes.
         XCTAssertNil(concurrentStorage.copyFiles([file96]), "Sync copy must fail closed while async staging holds gate")
@@ -1491,7 +1502,8 @@ final class GatewayFilePanelTests: XCTestCase {
         )
         defer { restartStorage.removeOwnedFiles() }
         let drainingTask = Task { @MainActor in await restartStorage.stageFiles([file96]) }
-        for await _ in restartEntered.stream { break }
+        try await awaitStagingReady(restartEntered.stream, worker: drainingTask,
+                                    release: restartRelease.continuation, description: "draining worker")
         drainingTask.cancel()
         let restartedTask = Task { @MainActor in await restartStorage.stageFiles([file96]) }
         await Task.yield()
@@ -1529,7 +1541,8 @@ final class GatewayFilePanelTests: XCTestCase {
         )
         defer { owner1Storage.removeOwnedFiles() }
         let owner1Task = Task { @MainActor in await owner1Storage.stageFiles([file96]) }
-        for await _ in owner1Entered.stream { break }
+        try await awaitStagingReady(owner1Entered.stream, worker: owner1Task,
+                                    release: owner1Release.continuation, description: "first owner's worker")
         owner1Storage.removeOwnedFiles()
         XCTAssertTrue(FileManager.default.fileExists(atPath: sharedRoot.path(percentEncoded: false)), "sharedRoot now exists on disk after Owner 1 mkdir")
         // Instantiate Owner 2 AFTER sharedRoot exists on disk (and check trailing-slash URL variant too).
@@ -1672,6 +1685,34 @@ final class GatewayFilePanelTests: XCTestCase {
         XCTAssertEqual(rollbackStorage.currentStagedBytes, 0)
     }
 
+    private func awaitStagingReady<Value: Sendable>(
+        _ entered: AsyncStream<Void>, worker: Task<Value, Never>,
+        release: AsyncStream<Void>.Continuation, description: String
+    ) async throws {
+        do {
+            try await awaitStreamEvent(entered, description: description)
+        } catch {
+            worker.cancel()
+            release.finish()
+            _ = await worker.value
+            throw error
+        }
+    }
+
+    private func awaitPresenterStagingReady(
+        _ entered: AsyncStream<Void>, presenter: FilePanelPresenter, release: AsyncStream<Void>.Continuation,
+        exited: AsyncStream<Void>, description: String
+    ) async throws {
+        do {
+            try await awaitStreamEvent(entered, description: description)
+        } catch {
+            presenter.cancel()
+            release.finish()
+            try? await awaitStreamEvent(exited, description: "\(description) worker exit")
+            throw error
+        }
+    }
+
     private func awaitStreamEvent(
         _ stream: AsyncStream<Void>,
         timeout: Duration = .seconds(5),
@@ -1742,6 +1783,10 @@ final class GatewayFilePanelTests: XCTestCase {
             }
         )
         defer { cancelStorage.removeOwnedFiles() }
+        defer {
+            releaseOffMain.continuation.yield()
+            releaseOffMain.continuation.finish()
+        }
         let cancelPresenter = FilePanelPresenter(owner: host, storage: cancelStorage, camera: noCamera)
         var cancelResults: [[URL]?] = []
         let picker = cancelPresenter.makeDocumentPicker(allowsMultipleSelection: true)
@@ -1749,17 +1794,18 @@ final class GatewayFilePanelTests: XCTestCase {
         try await waitForPreview { host.presentedViewController === picker && !picker.isBeingPresented && picker.transitionCoordinator == nil }
 
         cancelPresenter.documentPicker(picker, didPickDocumentsAt: [fileA, fileB])
-        try await awaitStreamEvent(enteredOffMain.stream, description: "enteredOffMain") {
-            releaseOffMain.continuation.yield()
-            releaseOffMain.continuation.finish()
-        }
+        try await awaitPresenterStagingReady(enteredOffMain.stream, presenter: cancelPresenter,
+                                             release: releaseOffMain.continuation, exited: cancelWorkerExited.stream,
+                                             description: "enteredOffMain")
         cancelPresenter.cancel()
+        let cancelCompletedOnce = cancelResults.count == 1
         XCTAssertEqual(cancelResults.count, 1, "Cancel must complete synchronously exactly once")
-        XCTAssertNil(cancelResults[0], "Cancelled selection must deliver nil")
+        if cancelCompletedOnce { XCTAssertNil(cancelResults[0], "Cancelled selection must deliver nil") }
         releaseOffMain.continuation.yield()
         releaseOffMain.continuation.finish()
         // Wait on actual worker + cleanup completion instead of a sleep heuristic.
         try await awaitStreamEvent(cancelWorkerExited.stream, description: "cancelWorkerExited")
+        guard cancelCompletedOnce else { return }
         try await waitForPreview { host.presentedViewController == nil }
         XCTAssertEqual(cancelResults.count, 1, "Late off-main staging result must be discarded after cancel")
         XCTAssertTrue(stagedRegularFiles(under: cancelRoot).isEmpty, "Cancelled async staging must leave zero temp residue")
@@ -1783,6 +1829,8 @@ final class GatewayFilePanelTests: XCTestCase {
         okPresenter.documentPicker(picker2, didPickDocumentsAt: [fileA, fileB])
         try await waitForPreview { okResults.count == 1 && host.presentedViewController == nil }
         XCTAssertNil(okPresentedAtCallback, "Completion must not run while picker is still presented")
+        XCTAssertEqual(okResults.count, 1)
+        guard okResults.count == 1 else { return }
         let delivered = try XCTUnwrap(okResults[0])
         XCTAssertEqual(delivered.map(\.lastPathComponent), ["picked-a.txt", "picked-b.txt"])
         guard delivered.count == 2 else { return }
@@ -1802,6 +1850,8 @@ final class GatewayFilePanelTests: XCTestCase {
         try await waitForPreview { host.presentedViewController === picker3 && !picker3.isBeingPresented && picker3.transitionCoordinator == nil }
         singlePresenter.documentPicker(picker3, didPickDocumentsAt: [fileA, fileB])
         try await waitForPreview { singleResults.count == 1 && host.presentedViewController == nil }
+        XCTAssertEqual(singleResults.count, 1)
+        guard singleResults.count == 1 else { return }
         XCTAssertNil(singleResults[0])
         XCTAssertTrue(stagedRegularFiles(under: singleRoot).isEmpty)
 
@@ -1821,6 +1871,10 @@ final class GatewayFilePanelTests: XCTestCase {
             }
         )
         defer { photoStorage.removeOwnedFiles() }
+        defer {
+            releasePhotoOffMain.continuation.yield()
+            releasePhotoOffMain.continuation.finish()
+        }
         let photoPresenter = FilePanelPresenter(owner: host, storage: photoStorage, camera: noCamera)
         var photoResults: [[URL]?] = []
         let imagePicker = UIImagePickerController()
@@ -1834,16 +1888,17 @@ final class GatewayFilePanelTests: XCTestCase {
             ctx.fill(CGRect(x: 0, y: 0, width: 24, height: 16))
         }
         photoPresenter.imagePickerController(imagePicker, didFinishPickingMediaWithInfo: [.originalImage: captured])
-        try await awaitStreamEvent(enteredPhotoOffMain.stream, description: "enteredPhotoOffMain") {
-            releasePhotoOffMain.continuation.yield()
-            releasePhotoOffMain.continuation.finish()
-        }
+        try await awaitPresenterStagingReady(enteredPhotoOffMain.stream, presenter: photoPresenter,
+                                             release: releasePhotoOffMain.continuation, exited: photoWorkerExited.stream,
+                                             description: "enteredPhotoOffMain")
         photoPresenter.cancel()
+        let photoCompletedOnce = photoResults.count == 1
         XCTAssertEqual(photoResults.count, 1)
-        XCTAssertNil(photoResults[0])
+        if photoCompletedOnce { XCTAssertNil(photoResults[0]) }
         releasePhotoOffMain.continuation.yield()
         releasePhotoOffMain.continuation.finish()
         try await awaitStreamEvent(photoWorkerExited.stream, description: "photoWorkerExited")
+        guard photoCompletedOnce else { return }
         try await waitForPreview { host.presentedViewController == nil }
         XCTAssertEqual(photoResults.count, 1, "Late off-main photo staging result must be discarded after cancel")
         XCTAssertTrue(stagedRegularFiles(under: photoRoot).isEmpty, "Cancelled async photo staging must leave zero temp residue")
@@ -1867,6 +1922,8 @@ final class GatewayFilePanelTests: XCTestCase {
         photoOkPresenter.imagePickerController(imagePicker2, didFinishPickingMediaWithInfo: [.originalImage: captured])
         try await waitForPreview { photoOkResults.count == 1 && host.presentedViewController == nil }
         XCTAssertNil(photoPresentedAtCallback, "Photo completion must not run while image picker is still presented")
+        XCTAssertEqual(photoOkResults.count, 1)
+        guard photoOkResults.count == 1 else { return }
         let deliveredPhoto = try XCTUnwrap(photoOkResults[0]?.first)
         XCTAssertEqual(deliveredPhoto.pathExtension, "jpg")
         XCTAssertTrue(FileManager.default.fileExists(atPath: deliveredPhoto.path()))
@@ -1895,6 +1952,7 @@ final class GatewayFilePanelTests: XCTestCase {
         XCTAssertTrue(postCommitResults.isEmpty, "Completion must still be waiting for picker dismissal")
         postCommitPresenter.cancel()
         XCTAssertEqual(postCommitResults.count, 1)
+        guard postCommitResults.count == 1 else { return }
         XCTAssertNil(postCommitResults[0])
         try await waitForPreview { host.presentedViewController == nil }
         XCTAssertTrue(stagedRegularFiles(under: postCommitRoot).isEmpty, "Cancel after commit and before dismissal must discard committed files")
