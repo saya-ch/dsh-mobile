@@ -1,8 +1,10 @@
+import Darwin
 import UIKit
 import XCTest
 @testable import DSHMobilePreview
 
 final class PreviewConfigurationTests: XCTestCase {
+    @MainActor
     func testTestHostStateLocationResolver() throws {
         // B7: the resolver. Without the variable: exactly today's production path.
         XCTAssertEqual(PreviewStateLocation.fileURL(stateDir: nil),
@@ -30,6 +32,40 @@ final class PreviewConfigurationTests: XCTestCase {
         let index = try XCTUnwrap(arguments.firstIndex(of: "-AppleLanguages"), "Launch arguments must pin the language: \(arguments)")
         XCTAssertEqual(arguments.dropFirst(index + 1).first, "(en)")
         XCTAssertEqual(Bundle.main.preferredLocalizations.first, "en")
+
+        // The absence of an enrollment file does not confer ownership of its directory.
+        let root = URL.temporaryDirectory.appending(path: "Test Support \(UUID().uuidString)", directoryHint: .isDirectory)
+        let directory = root.appending(path: "GatewayPreview", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sentinel = directory.appending(path: "unrelated")
+        let record = directory.appending(path: "enrollment.json")
+        try Data([1]).write(to: sentinel)
+        let restore = try enrollmentRestorer(for: record)
+        try Data([2]).write(to: record)
+        try restore()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: record.path(percentEncoded: false)))
+        XCTAssertEqual(try Data(contentsOf: sentinel), Data([1]))
+
+        try Data([6]).write(to: record)
+        let replace = try enrollmentRestorer(for: record)
+        try Data([7]).write(to: record)
+        try replace()
+        XCTAssertEqual(try Data(contentsOf: record), Data([6]))
+
+        let freshRecord = root.appending(path: "NewSupport/GatewayPreview/enrollment.json")
+        let cleanFresh = try enrollmentRestorer(for: freshRecord)
+        try Data([3]).write(to: freshRecord)
+        try cleanFresh()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appending(path: "NewSupport").path(percentEncoded: false)))
+
+        let keepNewSibling = try enrollmentRestorer(for: freshRecord)
+        let sibling = freshRecord.deletingLastPathComponent().appending(path: "sibling")
+        try Data([4]).write(to: freshRecord)
+        try Data([5]).write(to: sibling)
+        try keepNewSibling()
+        XCTAssertEqual(try Data(contentsOf: sibling), Data([5]))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: freshRecord.path(percentEncoded: false)))
     }
 
     func testFixtureMapValidatorRejectsBeforeIO() throws {
@@ -83,6 +119,31 @@ final class PreviewConfigurationTests: XCTestCase {
         XCTAssertTrue(scene.windows.contains { !$0.isHidden && $0.rootViewController != nil })
     }
 
+    private func enrollmentRestorer(for production: URL) throws -> @MainActor @Sendable () throws -> Void {
+        let directory = production.deletingLastPathComponent()
+        let manager = FileManager.default
+        let original = manager.fileExists(atPath: production.path(percentEncoded: false)) ? try Data(contentsOf: production) : nil
+        var created: [URL] = []
+        for parent in [directory.deletingLastPathComponent(), directory] {
+            if manager.fileExists(atPath: parent.path(percentEncoded: false)) { continue }
+            try manager.createDirectory(at: parent, withIntermediateDirectories: false)
+            created.append(parent)
+        }
+        return { [created] in
+            if let original { try original.write(to: production, options: .atomic) }
+            else if unlink(production.path(percentEncoded: false)) != 0, errno != ENOENT {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            // rmdir cannot remove a sibling created after setup, even if the
+            // directory was empty the last time we looked.
+            for parent in created.reversed() {
+                if rmdir(parent.path(percentEncoded: false)) != 0, errno != ENOENT, errno != ENOTEMPTY {
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+            }
+        }
+    }
+
     /// B7: the test host never touches the production enrollment. At launch its window is
     /// in setup with no web view, on the state directory the scheme names. A record planted
     /// at the production path is not read when the scene connects, so no gateway is loaded
@@ -102,19 +163,12 @@ final class PreviewConfigurationTests: XCTestCase {
                        "The test host's own state directory holds no enrollment")
 
         let production = PreviewStateLocation.fileURL(stateDir: nil)
-        let existed = FileManager.default.fileExists(atPath: production.path())
-        let supportDirectory = production.deletingLastPathComponent().deletingLastPathComponent()
-        let original = existed ? try Data(contentsOf: production) : nil
-        let parentExisted = FileManager.default.fileExists(atPath: supportDirectory.path())
-        addTeardownBlock { @MainActor in
-            // The production record goes back exactly as it was.
-            if let original { try original.write(to: production, options: .atomic) }
-            else { try? FileManager.default.removeItem(at: production) }
-            if !existed { try? FileManager.default.removeItem(at: production.deletingLastPathComponent()) }
-            if !parentExisted { try? FileManager.default.removeItem(at: supportDirectory) }
-        }
+        let restore = try enrollmentRestorer(for: production)
+        addTeardownBlock { @MainActor in try restore() }
         let foreign = try XCTUnwrap(GatewayOrigin(rootInput: fixture.url(.foreign).absoluteString))
-        try? FileManager.default.removeItem(at: production)
+        if unlink(production.path(percentEncoded: false)) != 0, errno != ENOENT {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
         let planted = try GatewayEnrollmentStore(fileURL: production).enroll(foreign)
         XCTAssertEqual(try GatewayEnrollmentStore(fileURL: production).state(), .enrolled(planted),
                        "The record at the production path is a valid enrollment")

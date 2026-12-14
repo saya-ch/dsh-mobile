@@ -81,11 +81,21 @@ struct LoopbackHTTPSFixture {
     private static let controlRequestTimeoutSeconds: TimeInterval =
         ProcessInfo.processInfo.environment["DSH_PREVIEW_HOSTED_CI"] == "1" ? 30 : 5
 
+    struct UnexpectedControlStatus: Error, CustomStringConvertible {
+        let expected: Int
+        let actual: Int?
+
+        var description: String {
+            "Expected fixture HTTP \(expected), got \(actual.map(String.init) ?? "non-HTTP response")"
+        }
+    }
+
     private func control(_ path: String, method: String, status: Int, on server: Server = .enrolled) async throws -> Data {
         var request = URLRequest(url: url(server, path), timeoutInterval: Self.controlRequestTimeoutSeconds)
         request.httpMethod = method
         let (data, response) = try await URLSession.shared.data(for: request)
-        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, status)
+        let actual = (response as? HTTPURLResponse)?.statusCode
+        guard actual == status else { throw UnexpectedControlStatus(expected: status, actual: actual) }
         return data
     }
 }

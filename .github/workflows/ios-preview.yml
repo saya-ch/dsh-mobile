@@ -212,7 +212,9 @@ jobs:
             -skip-testing:DSHMobilePreviewTests/PreviewConfigurationTests/testTestHostLaunchIsIsolatedFromProductionEnrollment
             -skip-testing:DSHMobilePreviewTests/GatewayRecoveryTests/testAcceptedNavigationClearsInformationalStorageNotice
           )
-          xcodebuild test-without-building \
+          # Pass the hosted condition budget to the test process, not the shared build.
+          # Keep the original test run free of trust fixture settings.
+          TEST_RUNNER_DSH_PREVIEW_HOSTED_CI=1 xcodebuild test-without-building \
             -xctestrun "$xctestrun" \
             -destination "platform=iOS Simulator,id=$SIM_UDID" \
             -parallel-testing-enabled NO \
