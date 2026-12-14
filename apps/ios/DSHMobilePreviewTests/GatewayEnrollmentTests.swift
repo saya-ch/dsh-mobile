@@ -325,11 +325,18 @@ final class GatewayEnrollmentTests: XCTestCase {
         controller.retireOwner()
         // A same-process reconnect while the old view is still retained must also wait on
         // the shared storeID release condition instead of entering store removal early.
-        let reconnectController = GatewayViewController(store: GatewayEnrollmentStore(fileURL: state.file))
+        // Only the remover tells those paths apart: both would end in the same failure notice.
+        var reconnectRemovals = 0
+        let reconnectController = GatewayViewController(store: GatewayEnrollmentStore(fileURL: state.file, removeStore: { _ in
+            reconnectRemovals += 1
+            throw FixtureFailure.write
+        }))
         let reconnectInstalled = try mountPreview(reconnectController)
         defer { reconnectController.retireOwner(); reconnectInstalled.restore() }
         reconnectController.uncoverAfterActivation()
         try await waitForPreview { reconnectController.notice == removalFailure }
+        XCTAssertEqual(reconnectRemovals, 0,
+                       "The reconnect must stop at the shared release guard, before any store removal")
         XCTAssertEqual(try store.state(), .retiring(enrollment.storeID))
         reconnectController.retireOwner()
 
