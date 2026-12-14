@@ -67,6 +67,17 @@ const runner = await import(scriptUrl.href) as {
   ) => number
   isDirectEntrypoint: (argv1?: string, moduleUrl?: string) => boolean
   formatSanitizedFailureReport: (testResultsJson: unknown) => string
+  runBuildForTesting: (
+    runImpl: (bin: string, argv: string[], name: string, maxMs: number) => Promise<void>,
+    budget: BudgetTracker,
+    destination: string,
+    derived: string,
+  ) => Promise<void>
+  writeAllSync: (
+    fd: number,
+    text: string,
+    writeSyncImpl?: (fd: number, buf: Buffer, offset: number, length: number) => number,
+  ) => void
 }
 
 const OWNED_UDID = '11111111-2222-3333-4444-555555555555'
@@ -494,6 +505,57 @@ describe('parseArgs(), CLI entrypoint guard, and wiring invariants', () => {
     expect(result.error).toBeUndefined()
     expect(result.status).not.toBe(0)
     expect(result.stderr).toContain('Pass --owned-simulator UUID and --evidence NEW_DIR')
+  })
+
+  it('forwards remaining budget to runBuildForTesting and refuses to spawn when exhausted', async () => {
+    let nowMs = 0
+    const budget = runner.createBudget({
+      isCI: false,
+      totalMs: 60_000,
+      now: () => nowMs,
+    })
+    nowMs = 15_000
+    const calls: Array<{ bin: string; argv: string[]; name: string; maxMs: number }> = []
+    await runner.runBuildForTesting(
+      async (bin: string, argv: string[], name: string, maxMs: number) => {
+        calls.push({ bin, argv, name, maxMs })
+      },
+      budget,
+      'platform=iOS Simulator,id=TEST',
+      '/tmp/derived',
+    )
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.name).toBe('build-for-testing')
+    expect(calls[0]!.maxMs).toBe(45_000)
+
+    nowMs = 60_000
+    const exhaustedCalls: unknown[] = []
+    await expect(
+      runner.runBuildForTesting(
+        async (...args: unknown[]) => {
+          exhaustedCalls.push(args)
+        },
+        budget,
+        'platform=iOS Simulator,id=TEST',
+        '/tmp/derived',
+      ),
+    ).rejects.toThrow(/budget exhausted/i)
+    expect(exhaustedCalls).toHaveLength(0)
+  })
+
+  it('writeAllSync handles short writes and throws on non-positive write count', () => {
+    const chunks: string[] = []
+    let calls = 0
+    runner.writeAllSync(1, 'hello!', (_fd: number, buf: Buffer, offset: number, length: number) => {
+      calls += 1
+      const step = Math.min(2, length)
+      chunks.push(buf.subarray(offset, offset + step).toString('utf8'))
+      return step
+    })
+    expect(chunks.join('')).toBe('hello!')
+    expect(calls).toBe(3)
+
+    expect(() => runner.writeAllSync(1, 'hello', () => 0)).toThrow(/Short write to log fd/)
   })
 
   it('keeps every budgeted runner step, unchanged timeouts, and full test count wired in source', () => {

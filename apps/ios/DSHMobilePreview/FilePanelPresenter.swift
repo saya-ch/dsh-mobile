@@ -317,6 +317,7 @@ final class FilePanelStorage {
     private var stagedFiles: Int = 0
     private var stagedBytes: Int64 = 0
     private var activeBatches: [UUID: (fileCount: Int, byteCount: Int64)] = [:]
+    private var pendingFailedRemovals: [(cleanupRoot: URL, fileCount: Int, byteCount: Int64)] = []
 
     var currentStagedFiles: Int { stagedFiles }
     var currentStagedBytes: Int64 { stagedBytes }
@@ -364,6 +365,7 @@ final class FilePanelStorage {
     }
 
     func copyFiles(_ sources: [URL]) -> [URL]? {
+        retryPendingFailedRemovals()
         guard let leases = acquireSecurityScopesIfEligible(sources) else { return nil }
         defer { leases.forEach { $0.release() } }
         guard gate.tryAcquireSync() else { return nil }
@@ -401,6 +403,7 @@ final class FilePanelStorage {
     }
 
     func stageFiles(_ sources: [URL], shouldCommit: (@MainActor () -> Bool)? = nil) async -> StagedResult? {
+        retryPendingFailedRemovals()
         guard let leases = acquireSecurityScopesIfEligible(sources) else { return nil }
         return await stageFiles(sources, leases: leases, shouldCommit: shouldCommit)
     }
@@ -410,6 +413,7 @@ final class FilePanelStorage {
         leases: [SecurityScopeLease],
         shouldCommit: (@MainActor () -> Bool)? = nil
     ) async -> StagedResult? {
+        retryPendingFailedRemovals()
         let startGeneration = generation
         let cancelFlag = generationCancel
         defer {
@@ -448,6 +452,14 @@ final class FilePanelStorage {
             removeDirectoryIfEmpty()
             return nil
         }
+        if copied.cancelled {
+            recordCleanupFailureOrRefund(
+                cleanupRoot: copied.batch,
+                fileCount: copied.urls.count,
+                byteCount: copied.bytes
+            )
+            return nil
+        }
         return commitStaged(
             urls: copied.urls,
             cleanupRoot: copied.batch,
@@ -479,6 +491,7 @@ final class FilePanelStorage {
     }
 
     func writePhoto(_ image: UIImage) -> URL? {
+        retryPendingFailedRemovals()
         guard let prepared = preparePhoto(image) else { return nil }
         guard gate.tryAcquireSync() else { return nil }
         defer { gate.release() }
@@ -515,11 +528,13 @@ final class FilePanelStorage {
     }
 
     func stagePhoto(_ image: UIImage, shouldCommit: (@MainActor () -> Bool)? = nil) async -> StagedResult? {
+        retryPendingFailedRemovals()
         guard let prepared = preparePhoto(image) else { return nil }
         return await stagePreparedPhoto(prepared, shouldCommit: shouldCommit)
     }
 
     func stagePreparedPhoto(_ prepared: PreparedPhoto, shouldCommit: (@MainActor () -> Bool)? = nil) async -> StagedResult? {
+        retryPendingFailedRemovals()
         let startGeneration = generation
         let cancelFlag = generationCancel
         defer { onStagingComplete?() }
@@ -555,6 +570,14 @@ final class FilePanelStorage {
             removeDirectoryIfEmpty()
             return nil
         }
+        if written.cancelled {
+            recordCleanupFailureOrRefund(
+                cleanupRoot: written.url,
+                fileCount: 1,
+                byteCount: written.bytes
+            )
+            return nil
+        }
         return commitStaged(
             urls: [written.url],
             cleanupRoot: written.url,
@@ -585,6 +608,7 @@ final class FilePanelStorage {
         generation &+= 1
         generationCancel = CancelFlag()
         activeBatches.removeAll()
+        pendingFailedRemovals.removeAll()
         stagedFiles = 0
         stagedBytes = 0
         do {
@@ -613,8 +637,7 @@ final class FilePanelStorage {
             && bytes >= 0
             && bytes <= limits.maxTotalBytes - stagedBytes
         guard allowed else {
-            try? FileManager.default.removeItem(at: cleanupRoot)
-            removeDirectoryIfEmpty()
+            recordCleanupFailureOrRefund(cleanupRoot: cleanupRoot, fileCount: fileCount, byteCount: bytes)
             return nil
         }
         let id = UUID()
@@ -629,6 +652,37 @@ final class FilePanelStorage {
             byteCount: bytes,
             generation: startGeneration
         )
+    }
+
+    private func recordCleanupFailureOrRefund(cleanupRoot: URL, fileCount: Int, byteCount: Int64) {
+        if !Self.pathIsAbsent(cleanupRoot) {
+            try? FileManager.default.removeItem(at: cleanupRoot)
+        }
+        if Self.pathIsAbsent(cleanupRoot) {
+            removeDirectoryIfEmpty()
+            return
+        }
+        pendingFailedRemovals.append((cleanupRoot: cleanupRoot, fileCount: fileCount, byteCount: byteCount))
+        stagedFiles += fileCount
+        stagedBytes += byteCount
+    }
+
+    private func retryPendingFailedRemovals() {
+        guard !pendingFailedRemovals.isEmpty else { return }
+        var remaining: [(cleanupRoot: URL, fileCount: Int, byteCount: Int64)] = []
+        for entry in pendingFailedRemovals {
+            if !Self.pathIsAbsent(entry.cleanupRoot) {
+                try? FileManager.default.removeItem(at: entry.cleanupRoot)
+            }
+            if Self.pathIsAbsent(entry.cleanupRoot) {
+                stagedFiles = max(0, stagedFiles - entry.fileCount)
+                stagedBytes = max(0, stagedBytes - entry.byteCount)
+            } else {
+                remaining.append(entry)
+            }
+        }
+        pendingFailedRemovals = remaining
+        removeDirectoryIfEmpty()
     }
 
     private func removeDirectoryIfEmpty() {
@@ -658,7 +712,7 @@ final class FilePanelStorage {
         cancelFlag: CancelFlag,
         onChunk: (@Sendable (URL, Int64) -> Void)?,
         onBeforeReturn: (@Sendable () async -> Void)?
-    ) async -> (urls: [URL], batch: URL, bytes: Int64)? {
+    ) async -> (urls: [URL], batch: URL, bytes: Int64, cancelled: Bool)? {
         let result = copyBatchSync(
             sources: sources,
             leases: leases,
@@ -672,9 +726,9 @@ final class FilePanelStorage {
         if let onBeforeReturn { await onBeforeReturn() }
         if let result, Task.isCancelled || cancelFlag.isCancelled {
             try? FileManager.default.removeItem(at: result.batch)
-            return nil
+            return (result.urls, result.batch, result.bytes, true)
         }
-        return result
+        return result.map { ($0.urls, $0.batch, $0.bytes, false) }
     }
 
     @concurrent
@@ -687,7 +741,7 @@ final class FilePanelStorage {
         onBeforeCIRender: (@Sendable () -> Void)?,
         onBeforeEncode: (@Sendable () -> Void)?,
         onBeforeReturn: (@Sendable () async -> Void)?
-    ) async -> (url: URL, bytes: Int64)? {
+    ) async -> (url: URL, bytes: Int64, cancelled: Bool)? {
         let result = try? encodeAndWritePhotoSync(
             prepared,
             in: directory,
@@ -700,9 +754,9 @@ final class FilePanelStorage {
         if let onBeforeReturn { await onBeforeReturn() }
         if let result, Task.isCancelled || cancelFlag.isCancelled {
             try? FileManager.default.removeItem(at: result.url)
-            return nil
+            return (result.url, result.bytes, true)
         }
-        return result
+        return result.map { ($0.url, $0.bytes, false) }
     }
 
     nonisolated private static func sanitizeLeafName(_ source: URL) throws -> String {
