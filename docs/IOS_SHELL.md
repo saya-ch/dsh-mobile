@@ -21,7 +21,7 @@
 
 ### 在 iOS 模拟器中运行（无需签名）
 
-打开项目，选择 `DSHMobilePreview` scheme 和一个 iPhone 模拟器作为运行目标，然后运行。仓库不包含团队、证书、描述文件或 `.p8` 密钥，模拟器构建也不需要：Xcode 会对其进行 ad hoc 签名（自动化模拟器测试以 `CODE_SIGNING_ALLOWED=NO` 运行）。已测试的专用模拟器构建不包含付费团队描述文件或内嵌的 APNs entitlement。另有一项纯源码结构检查（`npm run verify` 中的 `npm run check:ios-preview-entitlements`），它只检查 `DSHMobilePreview.entitlements` 与 `project.pbxproj` 配置，不检查构建产物。下面的普通 `xcodebuild … build` 只手动运行过一次，使用 ad hoc “Sign to Run Locally” 签名，不是已提交的检查。
+打开项目，选择 `DSHMobilePreview` scheme 和一个 iPhone 模拟器作为运行目标，然后运行。仓库不包含团队、证书、描述文件或 `.p8` 密钥，模拟器构建也不需要：Xcode 会对其进行 ad hoc 签名。CI 工作流在 Xcode 27.2 上以 `CODE_SIGNING_ALLOWED=NO` 执行 `build-for-testing` 和 `test-without-building`。已测试的专用模拟器构建不包含付费团队描述文件或内嵌的 APNs entitlement。另有一项纯源码结构检查（`npm run verify` 中的 `npm run check:ios-preview-entitlements`），它只检查 `DSHMobilePreview.entitlements` 与 `project.pbxproj` 配置，不检查构建产物。下面的普通 `xcodebuild … build` 只手动运行过一次，使用 ad hoc “Sign to Run Locally” 签名，不是已提交的检查。
 
 ```sh
 xcodebuild -project apps/ios/DSHMobilePreview.xcodeproj -scheme DSHMobilePreview \
@@ -169,9 +169,9 @@ App 至少启动过一次后，长按 iPhone 主屏幕上的 App 本身图标，
 - 忘记前请在**设置 → 通用设置**中停用 **iPhone 推送通知**，或在电脑的**移动访问**中撤销旧配对。忘记操作会清除本地授权，使旧通知点击不再跳转，但不会联系网关、撤销配对、停止远程发送或撤回通知。
 - Safari、主屏幕 Web App 和其他 App 保留各自的数据。新的注册使用全新的空网站数据，因此需要重新配对。
 - 如果无法保存移除请求，网关仍处于注册状态。即使首个页面尚未加载，也可重新打开**网关设置**，再次尝试忘记网关。加载失败时显示的**重试**只重试页面加载，不会重试移除。
-- 移除数据期间会显示“正在移除此网关的网站数据…”。如果 WebKit 仍保留视图而无法完成移除，会显示“无法移除此网关的网站数据。请重试。”**重试**会再次移除，App 也会在下次启动时继续移除，已在 iOS 26.5 上通过两次启动实测。移除完成前，地址界面一直不可用。
+- 移除数据期间会显示“正在移除此网关的网站数据…”。如果 WebKit 仍保留视图而无法完成移除，会显示“无法移除此网关的网站数据。请重试。”点按**重试**会再次尝试移除，App 也会在下次启动时继续未完成的移除。移除完成前，地址界面一直不可用。
 
-**在 iOS 26.5 上实测的已知限制：** 网关页面请求定位后，WebKit 会保留该页面的视图，**忘记网关**无法在当前进程中完成。外壳会显示移除失败的提示，同步切断旧页面与外壳功能的联系，并异步将其替换为空页面。两次启动的实测表明，移除在下次启动时完成。iOS 18.4 至 26.4 未验证。DSH Mobile 页面本身不使用定位。
+**在 iOS 26.5 上观察到的已知限制：** 网关页面请求定位后，WebKit 会保留该页面的视图，**忘记网关**无法在当前进程中完成。外壳会显示移除失败的提示，同步切断旧页面与外壳功能的联系，并异步将其替换为空页面。早期在模拟器上手动启动两次时，观察到移除在下次启动完成；这不是仓库中自动化跨进程测试的结果。iOS 18.4 至 26.4 未验证。DSH Mobile 页面本身不使用定位。
 
 ## 路由状态
 
@@ -224,7 +224,7 @@ App 至少启动过一次后，长按 iPhone 主屏幕上的 App 本身图标，
 
 | 领域 | 证据 | 状态 |
 | --- | --- | --- |
-| 不签名模拟器测试 | 使用 Xcode 27.2（27B52）在自有模拟器上本地运行。iOS 26.5 受控信任通道（完整套件）：**150/150**，无跳过。iOS 27.2 纯测试通道：**60/60**（排除 90 项依赖信任的测试），无跳过。iOS 27.2 受控信任通道（完整套件）：**150/150**，无跳过。 | 三条通道均已在模拟器中验证。不构成 CI 通过的声明 |
+| 不签名模拟器测试 | 以往使用 Xcode 27.2（27B52）在自有模拟器上本地运行。iOS 26.5 受控信任通道（完整套件）：**150/150**，无跳过。iOS 27.2 纯测试通道：**60/60**（排除 90 项依赖信任的测试），无跳过。iOS 27.2 受控信任通道（完整套件）：**150/150**，无跳过。 | 仅验证了这些本地模拟器测试，不代表 CI 已通过 |
 | 显示名（`DSH Mobile`）与源码 `aps-environment` 配置 | 三项检查：（1）纯源码结构检查 `npm run check:ios-preview-entitlements` 验证 `DSHMobilePreview.entitlements`（`aps-environment = development`）及 `project.pbxproj` 中 Debug 与 Release 的 `CODE_SIGN_ENTITLEMENTS`；（2）专用模拟器构建核对与纯 XCTest（`PreviewConfigurationTests`）验证 `CFBundleDisplayName == "DSH Mobile"`、`.entitlements` 未作为资源打入包内，且已测试的模拟器构建不包含付费团队描述文件或内嵌 `aps-environment` entitlement；（3）对 2026-12-14 开发签名真机产物执行 `codesign -d --entitlements :-` 确认内嵌 `aps-environment = development` | 已验证源码元数据、专用模拟器构建及开发签名构建；正式签名产物内嵌 entitlement 未验证 |
 | 推送桥接与按注册项授权 | 注入权限和注册回调，含等待令牌期间撤销权限；检查备份标记与回环 `WKWebView` 页面 | 仅模拟器；真实 APNs 回调和备份／恢复未验证 |
 | 通知点击路由 | 模拟冷启动、热启动和非活跃状态点击；通过注入回环夹具页面的替身页面调用实现的原位打开（该夹具页面并非真实网关页面）；调用缺失、页面拒绝或忙碌、App 进入后台时的重新加载回退；严格回复：只有页面返回布尔值 `true` 才原位打开，非布尔的真值回复或抛出错误都会回退；在外壳未询问页面就直接回退加载之前，会先请求已注册 Origin 上已提交且空闲的页面丢弃其仍持有的点击，该请求为尽力而为，不等待回复，也不会拖延加载；文档提交前不执行任何脚本；被取代的回复，或在遮罩下到达且同一授权有更新点击在等待的旧回复，都不会加载，而另一授权的待处理点击不会阻止回退；不再观察路由器的所有者绝不会从过期回复加载；在已确认的“忘记网关”清理被挂起期间到达的拒绝回复，或在被询问的视图仍存活时持久化注册项已被替换后的拒绝回复，都不会加载；冷点击经场景与委托两条入口以任意顺序送达时只产生一次导航；重复、缺失和已过期的接收方情形 | 自动化检查：模拟器通道与 Vitest。真实页面的调用在运行时由 Vitest 套件（`tests/client-lifecycle.test.ts`、`tests/mobile-push-navigation.test.ts`）覆盖，而非模拟器通道。真实系统通知点击已于 2026-12-14 在物理 iPhone 17 Pro Max（iOS 27.2.1）上经 Apple 的 Sandbox APNs 验证，开发签名外壳与网关页面来自同一提交：热点击原位打开了目标会话，冷点击启动 App 并进入了该会话；两者均未崩溃（此前的异步通知委托在改为同步前每次点击都会崩溃）。 |
@@ -238,7 +238,7 @@ App 至少启动过一次后，长按 iPhone 主屏幕上的 App 本身图标，
 | 配对窗口关闭时的提示与一次重试；返回 App 时不重新加载 | 自动化测试 | 已在模拟器中验证 |
 | 页面停止后的提示与重试 | 注入终止事件的自动化测试 | 注入事件已在模拟器中验证；真实的内容进程终止未验证 |
 | 忘记网关移除本地网站数据；新注册获得全新存储 | 使用真实 WebKit 存储移除的自动化测试 | 已在模拟器中验证 |
-| iOS 26.5：请求定位后的**忘记网关** | 两次宿主启动：第一次保留了已保存的 `retiring` 状态，视图仍被持有，存储仍处于注册状态；第二次回到设置界面，旧标识符已移除，退役的注册项已无视图，重新注册后使用不同的存储 | 已在 iOS 26.5 模拟器中验证 |
+| iOS 26.5：请求定位后的**忘记网关** | `GatewayEnrollmentTests` 中的单进程自动化测试覆盖了 `.retiring` 状态的持久化与旧视图的阻断。早期手动检查分两次启动宿主：第一次保留了已保存的 `retiring` 状态，视图仍被持有，存储仍处于注册状态；第二次回到设置界面，旧标识符已移除，退役的注册项已无视图，重新注册后使用不同的存储 | 已在 iOS 26.5 模拟器中观察到；仓库中没有覆盖下次启动完成移除的跨进程自动化测试，也没有保存此次手测的运行记录 |
 | App 不活跃时的隐私遮罩 | 自动化测试；早期未含 APNs 版本在 iPhone 的 App 切换器中手动检查过 | 更新后的网关设置面板未在真机上检查 |
 | iOS 27.2 明确拒绝定位，iOS 26.5 不回应 | 在两个运行时上执行的自动化测试 | 已在模拟器中验证；iOS 18.4 至 26.4 未验证 |
 | “文件”原位打开、限额暂存、多选和无位置元数据的照片 JPEG | 模拟器测试使用注入的选择器和文件。早期手测覆盖在模拟器上打开并取消“文件”，以及在不含 APNs 的真机版本上选择文件。 | 当前选择器和文件提供方未在真机验证 |
@@ -248,14 +248,14 @@ App 至少启动过一次后，长按 iPhone 主屏幕上的 App 本身图标，
 | iOS 18.4 至 26.4 | 无 | 未验证 |
 | iPhone 17 Pro Max（iOS 27.2.1）上的早期未含 APNs 版本 | 开发签名和安装、通过私有 Tailscale Serve 使用对话、冷启动、App 切换隐私和草稿保留、相机和文件、本地忘记网关 | 仅限早期未含 APNs 版本的手测；更新后的图标与设置、真机键盘、VoiceOver 和动态字体未验证 |
 | 真实的打包网关（`dsh-mobile` 0.9.15，DSH 0.2.3-alpha.4，加入 APNs 前的基线） | iOS 27.2 模拟器经终止 TLS 的回环反向代理：真实网页配对、受保护的页面和资源、活跃的 `/api/remote.mux`、场景失活和 WebSocket 中断时保留草稿、使用仅限夹具的短有效期（会话 30 秒、设备 10 分钟）在下次加载根路径时续期、撤销夹具自己的配对、配对窗口关闭时的 404 后仅重试一次 GET 并在同一视图中重新配对，以及通过辅助功能激活模块设置确认框的取消操作后，已保存的偏好设置逐字节不变 | 仅验证加入 APNs 前的此回环配置。原生 APNs 路由、私有路由与网关终止 TLS（`provided` 模式）未验证 |
-| 托管 CI | 两条通道均指定 Xcode 27.2 和 iOS 27.2。 | GitHub Actions 未验证；本地运行不代表 CI 结果 |
+| 托管 CI 工作流 | 单作业共享构建工作流的两条通道均指定 Xcode 27.2 和 iOS 27.2。 | 托管耗时与通过状态均未验证；本地运行不代表 CI 结果 |
 
 ## 运行测试
 
 宿主测试位于 `apps/ios/DSHMobilePreviewTests`，分两条测试通道（lane）运行；准确的预期测试总数与排除列表由 [ios-preview.yml](../.github/workflows/ios-preview.yml) 和 [`run-preview-trust-tests.mjs`](../apps/ios/scripts/run-preview-trust-tests.mjs) 统一维护并强制校验。
 
-- **纯测试通道（pure lane，无网络）**：地址规则、导航策略（含哪些链接激活满足外部打开确认条件）、外部链接确认框呈现器守卫、项目配置（`CFBundleDisplayName == "DSH Mobile"`、`.entitlements` 不作为资源打包）、八语言字符串目录、注册状态、恢复状态（含哪些提示显示**关闭**按钮）、使用替身呈现器的文件选择器策略，以及纯通知路由测试和纯推送桥接测试。依赖信任夹具的测试在 [ios-preview.yml](../.github/workflows/ios-preview.yml) 中按名称排除，并且只要有任何测试被跳过，该通道就失败。在没有夹具的情况下直接运行 `xcodebuild` 的 test 操作，会把依赖夹具的测试报告为跳过，而不是通过。
-- **受控信任测试通道（controlled trust lane，完整套件）**：运行全部宿主测试，包括所有依赖回环 HTTPS 信任夹具的测试（含通知点击生命周期测试与 `WKWebView` 推送桥接测试），需要 [`run-preview-trust-tests.mjs`](../apps/ios/scripts/run-preview-trust-tests.mjs) 提供的夹具。
+- **纯测试通道（pure lane，60 项测试，无网络）**：地址规则、导航策略（含哪些链接激活满足外部打开确认条件）、外部链接确认框呈现器守卫、项目配置（`CFBundleDisplayName == "DSH Mobile"`、`.entitlements` 不作为资源打包）、八语言字符串目录、注册状态、恢复状态（含哪些提示显示**关闭**按钮）、使用替身呈现器的文件选择器策略，以及纯通知路由测试和纯推送桥接测试。[ios-preview.yml](../.github/workflows/ios-preview.yml) 使用 76 个排除选择器排除 90 项依赖信任夹具的测试；只要有任何测试被跳过，该通道就失败。在没有夹具的情况下直接运行 `xcodebuild` 的 test 操作，会把依赖夹具的测试报告为跳过，而不是通过。
+- **受控信任测试通道（controlled trust lane，完整套件，150 项测试）**：运行全部宿主测试，包括所有依赖回环 HTTPS 信任夹具的测试（含通知点击生命周期测试与 `WKWebView` 推送桥接测试），需要 [`run-preview-trust-tests.mjs`](../apps/ios/scripts/run-preview-trust-tests.mjs) 提供的夹具。
 - **主机／网关 Node 检查（本地合成夹具）**：`npm run check:ios-preview-entitlements`（包含在 `npm run verify` 中）仅校验源码 entitlement 与 `project.pbxproj` 配置；`npm test` 使用本地合成夹具覆盖 APNs 配置／存储、回环 HTTP/2 发送器、投递分发、已配对手机路由与设置逻辑，不连接 Apple；`npm run smoke:push-settings` 在无服务商 Chromium 夹具中验证挂载后的 APNs 设置界面；`npm run smoke:control-state` 在合成 Chromium 夹具中验证构建后本地 Web 的「移动访问」APNs 管理区。
 
 在低于 iOS 27 的模拟器上，信任测试运行器还需要在 `PATH` 中找到 `idb`，以点按专用模拟器上的真实对话框按钮。在 iOS 27 及更高版本上，这些测试通过 UIKit 辅助功能激活按钮，不需要 `idb`。
@@ -268,7 +268,7 @@ DSH_PREVIEW_LOCAL_OWNED_SIMULATOR=<一次性模拟器的-UDID> \
 
 信任测试通道会更改你所指定的模拟器。请使用一个专为此目的创建、且已经启动的 iPhone 模拟器，并用它的确切 UDID 指定它，绝不要用 `booted`，也不要用与其他工作共用的模拟器。运行器会生成一个一次性证书颁发机构，用 `xcrun simctl keychain` 把它安装到该模拟器中，该 CA 会一直留在那里，直到模拟器被删除。它会把日志、构建产物和测试结果包写入这个新目录，其中包含本地路径和模拟器的 UDID：分享前先检查，并且绝不要连同真实网关地址、配对链接或对话内容一起发布。不加筛选时，运行器强制校验其 `EXPECTED_TOTAL` 总数并覆盖全部必需用例：全部通过，零跳过。
 
-每个 GitHub Actions 作业均配置为自行创建和删除专用模拟器。本地结果见[验证状态](<#验证状态>)。
+该工作流配置为在 GitHub 托管的 macOS 运行器上使用 Xcode 27.2，在单个作业中顺序运行两条通道，作业上限为 120 分钟。它先在全新的 `$RUNNER_TEMP/preview-derived` 目录中执行一次未签名构建，再用新建的一次性 iOS 27.2 模拟器运行纯测试通道，不使用信任夹具或其 CA，随后删除该模拟器。纯测试通过后，再创建第二个全新的 iOS 27.2 模拟器，以 `--reuse-ci-build` 运行受控信任通道，结束后也删除该模拟器。上方的本地独立命令默认仍自行执行未签名构建。本地结果与托管 CI 的验证范围见[验证状态](<#验证状态>)。
 
 ## 报告问题
 

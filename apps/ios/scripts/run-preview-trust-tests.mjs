@@ -1,14 +1,14 @@
 // Run only on an authorized, booted, disposable iPhone Simulator. This guard is not authorization.
-// Usage: node apps/ios/scripts/run-preview-trust-tests.mjs --owned-simulator UUID --evidence NEW_DIR [--only XCTestIdentifier]
+// Usage: node apps/ios/scripts/run-preview-trust-tests.mjs --owned-simulator UUID --evidence NEW_DIR [--only XCTestIdentifier | --reuse-ci-build]
 // Local runs also set DSH_PREVIEW_LOCAL_OWNED_SIMULATOR=UUID. CI must allocate its own fresh UUID.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { X509Certificate, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
-import { basename, join, resolve } from 'node:path';
+import { basename, isAbsolute, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 
@@ -91,30 +91,55 @@ export function createBudget({ isCI = false, now = defaultNow, totalMs } = {}) {
   };
 }
 
+function assertAbsoluteRunnerTemp(env) {
+  assert(
+    typeof env.RUNNER_TEMP === 'string' && env.RUNNER_TEMP.length > 0 && env.RUNNER_TEMP.trim() === env.RUNNER_TEMP && isAbsolute(env.RUNNER_TEMP),
+    '--reuse-ci-build requires an absolute RUNNER_TEMP path',
+  );
+  return env.RUNNER_TEMP;
+}
+
 export function parseArgs(argv, env = process.env) {
-  const args = [...argv];
-  function take(flag) {
-    const index = args.indexOf(flag);
-    if (index < 0) return undefined;
-    const value = args[index + 1];
-    // A valueless flag (trailing, or followed by another flag) must never silently
-    // expand into a full-suite run; keep it in `args` so the argument assertion fails.
-    if (typeof value !== 'string' || value.trim() === '' || value.startsWith('--')) return undefined;
-    return args.splice(index, 2)[1];
+  const values = Object.create(null);
+  let reuseCIBuild = false;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--reuse-ci-build') {
+      assert(!reuseCIBuild, 'Duplicate --reuse-ci-build flag');
+      reuseCIBuild = true;
+      continue;
+    }
+    if (arg === '--owned-simulator' || arg === '--evidence' || arg === '--only') {
+      assert(values[arg] === undefined, `Duplicate ${arg} flag`);
+      const value = argv[i + 1];
+      const valid = typeof value === 'string' && value.trim() !== '' && !value.startsWith('--');
+      // A valueless `--only` must never expand into a full-suite run or bind to a later positional arg.
+      assert(valid, arg === '--only'
+        ? '--only requires a following non-empty XCTest identifier (DSHMobilePreviewTests/Class[/test]); refusing to fall back to the full suite'
+        : 'Pass --owned-simulator UUID and --evidence NEW_DIR');
+      values[arg] = value;
+      i += 1;
+      continue;
+    }
+    assert.fail('Pass --owned-simulator UUID and --evidence NEW_DIR');
   }
-  const udid = take('--owned-simulator');
-  const evidenceArg = take('--evidence');
-  const only = take('--only');
-  // A valueless `--only` stays in `args` (take() refuses to consume it): dropping it would
-  // silently turn a focused run into a full-suite run, so fail with a specific message.
-  assert(!args.includes('--only'),
-    '--only requires a following non-empty XCTest identifier (DSHMobilePreviewTests/Class[/test]); refusing to fall back to the full suite');
-  assert(args.length === 0 && udid && evidenceArg, 'Pass --owned-simulator UUID and --evidence NEW_DIR');
+
+  const udid = values['--owned-simulator'];
+  const evidenceArg = values['--evidence'];
+  const only = values['--only'];
+  assert(udid && evidenceArg, 'Pass --owned-simulator UUID and --evidence NEW_DIR');
   assert(/^[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}$/.test(udid), 'An exact Simulator UDID is required');
-  assert(isCIEnv(env) || udid === env.DSH_PREVIEW_LOCAL_OWNED_SIMULATOR,
+  const isCI = isCIEnv(env);
+  if (reuseCIBuild) {
+    assert(isCI, '--reuse-ci-build requires CI=true');
+    assert(!only, '--reuse-ci-build cannot be combined with --only');
+    assertAbsoluteRunnerTemp(env);
+  }
+  assert(isCI || udid === env.DSH_PREVIEW_LOCAL_OWNED_SIMULATOR,
     'Local runs require DSH_PREVIEW_LOCAL_OWNED_SIMULATOR to match the explicitly authorized --owned-simulator UUID');
   assert(!only || /^DSHMobilePreviewTests\/[A-Za-z0-9_]+(?:\/[A-Za-z0-9_]+)?$/.test(only), 'Invalid focused test identifier');
-  return { udid, evidenceArg, only, isCI: isCIEnv(env) };
+  return { udid, evidenceArg, only, isCI, reuseCIBuild };
 }
 
 export function checked(bin, argv, options = {}) {
@@ -130,6 +155,7 @@ export function checked(bin, argv, options = {}) {
   const result = spawnSyncImpl(bin, argv, {
     encoding: 'utf8',
     timeout: timeoutMs,
+    killSignal: 'SIGKILL',
     maxBuffer: 8 * 1024 * 1024,
     ...spawnOptions,
   });
@@ -185,6 +211,88 @@ export function requireOwnedSimulator(udid, options = {}) {
   return major;
 }
 
+export function buildBuildForTestingArgs(destination, derived) {
+  return [
+    'build-for-testing', '-project', 'apps/ios/DSHMobilePreview.xcodeproj', '-scheme', 'DSHMobilePreview',
+    '-destination', destination, '-derivedDataPath', derived, '-parallel-testing-enabled', 'NO', 'CODE_SIGNING_ALLOWED=NO',
+  ];
+}
+
+export async function runBuildForTesting(runImpl, budget, destination, derived) {
+  await runImpl('/usr/bin/xcodebuild', buildBuildForTestingArgs(destination, derived), 'build-for-testing', budget.stepBudget('build-for-testing'));
+}
+
+export function resolveCIProducts(env = process.env) {
+  assert(isCIEnv(env), '--reuse-ci-build requires CI=true');
+  const runnerTemp = assertAbsoluteRunnerTemp(env);
+  const derived = join(runnerTemp, 'preview-derived');
+  const buildDir = join(derived, 'Build');
+  const products = join(buildDir, 'Products');
+  for (const dir of [derived, buildDir, products]) {
+    const stat = lstatSync(dir);
+    assert(!stat.isSymbolicLink() && stat.isDirectory(), `Expected a real directory at ${dir}`);
+  }
+
+  const testRuns = readdirSync(products).filter(file => file.toLowerCase().endsWith('.xctestrun'));
+  assert.equal(testRuns.length, 1, `Expected exactly one original .xctestrun in CI products, found ${testRuns.length}`);
+  const testRunName = testRuns[0];
+  assert(testRunName.endsWith('.xctestrun'), 'CI .xctestrun must use the standard .xctestrun extension');
+  assert(testRunName.toLowerCase() !== 'fixture.xctestrun', 'Refusing to reuse fixture.xctestrun as an original CI test run');
+
+  const testRunStat = lstatSync(join(products, testRunName));
+  assert(!testRunStat.isSymbolicLink() && testRunStat.isFile(),
+    'CI .xctestrun must be a regular file, not a symlink or directory');
+  return products;
+}
+
+export function validateOriginalXctestrun(products, options = {}) {
+  const { budget, isCI = true, spawnSyncImpl = spawnSync, now = defaultNow } = options;
+  const testRuns = readdirSync(products).filter(file => file.endsWith('.xctestrun'));
+  assert.equal(testRuns.length, 1, 'Expected exactly one original .xctestrun');
+  const timeout = budget ? budget.stepBudget('python3') : stepBudget('python3', isCI);
+  checked('/usr/bin/python3', ['-c', `
+import plistlib, sys
+with open(sys.argv[1], 'rb') as f:
+    data = plistlib.load(f)
+targets = [t for c in data['TestConfigurations'] for t in c['TestTargets'] if t.get('BlueprintName') == 'DSHMobilePreviewTests']
+assert len(targets) == 1, 'Expected exactly one hosted test target'
+env = targets[0].get('EnvironmentVariables')
+assert env is None or isinstance(env, dict), 'Unexpected EnvironmentVariables format'
+env = env or {}
+for key in ('DSH_PREVIEW_TRUST_REQUIRED', 'DSH_PREVIEW_FIXTURE_MAP', 'DSH_PREVIEW_LEGACY_TAP_TOKEN', 'DSH_PREVIEW_HOSTED_CI'):
+    assert key not in env, f'CI .xctestrun is already patched with {key}'
+`, join(products, testRuns[0])], { timeout, spawnSyncImpl, now });
+}
+
+export async function resolveTestProducts({
+  reuseCIBuild,
+  env = process.env,
+  derived,
+  destination,
+  budget,
+  run,
+  runBuildForTestingImpl = runBuildForTesting,
+  spawnSyncImpl = spawnSync,
+}) {
+  if (reuseCIBuild) {
+    const products = resolveCIProducts(env);
+    validateOriginalXctestrun(products, { budget, isCI: true, spawnSyncImpl });
+    return products;
+  }
+  await runBuildForTestingImpl(run, budget, destination, derived);
+  return join(derived, 'Build', 'Products');
+}
+
+export function writeAllSync(fd, text, writeSyncImpl = writeSync) {
+  const buffer = Buffer.from(text, 'utf8');
+  let offset = 0;
+  while (offset < buffer.length) {
+    const written = writeSyncImpl(fd, buffer, offset, buffer.length - offset);
+    if (written <= 0) throw new Error(`Short write to log fd (${written} bytes)`);
+    offset += written;
+  }
+}
+
 export function isDirectEntrypoint(argv1 = process.argv[1], moduleUrl = import.meta.url) {
   if (!argv1) return false;
   try {
@@ -215,6 +323,7 @@ const SPACED_DIR_WORD = `(?![^${SPACED_FORBIDDEN}\\s]+\\.[A-Za-z0-9]{1,10}(?=\\s
 const SPACED_PROSE_STOP = '(?!(?:and|or|vs|to|in|at|on|for|from|with|by|of|via|is|was|are|were|be|not|as|if|then|than|into|onto|over|under|during|failed|after|before|match|reading|saw|expected|actual|got|but|while|when|where|without|between|against)\\b)';
 const SPACED_DIR_CONT_WORD = `${SPACED_PROSE_STOP}${SPACED_DIR_WORD}`;
 const SPACED_UNQUOTED_DIR_SEG = `${SPACED_DIR_WORD}(?: ${SPACED_DIR_CONT_WORD}){0,2}`;
+const SPACED_LOC_DIR_SEG = `${SPACED_DIR_WORD}(?: (?:${SPACED_DIR_CONT_WORD}|(?:and|or|of|for) ${SPACED_DIR_CONT_WORD})){0,2}`;
 const SPACED_LEAF_WORD = `[^${SPACED_FORBIDDEN}\\s]+`;
 const SPACED_LEAF_EXT = `${SPACED_LEAF_WORD}\\.[A-Za-z0-9]{1,10}`;
 const SPACED_LEAF_SPACED_EXT = `(?:${SPACED_DIR_WORD} (?:${SPACED_DIR_CONT_WORD} )?)?${SPACED_LEAF_EXT}`;
@@ -231,8 +340,8 @@ const QUOTED_SPACED_PATTERNS = [
 ];
 
 const UNQUOTED_SPACED_LOC_PATTERNS = [
-  new RegExp(`${SPACED_LEAD}(${SPACED_WIN_ROOT}(?:${SPACED_UNQUOTED_DIR_SEG}[\\\\/]+)*?${SPACED_LEAF_SPACED_EXT})${SPACED_LOC}${SPACED_LOOKAHEAD}`, 'g'),
-  new RegExp(`${SPACED_LEAD}(${SPACED_UNIX_ROOT}(?:\\/+${SPACED_UNQUOTED_DIR_SEG})*?\\/+${SPACED_LEAF_SPACED_EXT})${SPACED_LOC}${SPACED_LOOKAHEAD}`, 'g'),
+  new RegExp(`${SPACED_LEAD}(${SPACED_WIN_ROOT}(?:${SPACED_LOC_DIR_SEG}[\\\\/]+)*?${SPACED_LEAF_SPACED_EXT})${SPACED_LOC}${SPACED_LOOKAHEAD}`, 'g'),
+  new RegExp(`${SPACED_LEAD}(${SPACED_UNIX_ROOT}(?:\\/+${SPACED_LOC_DIR_SEG})*?\\/+${SPACED_LEAF_SPACED_EXT})${SPACED_LOC}${SPACED_LOOKAHEAD}`, 'g'),
 ];
 
 const UNQUOTED_SPACED_EXT_PATTERNS = [
@@ -316,6 +425,22 @@ function collectTestCases(nodes) {
   return cases;
 }
 
+function stripKnownFilePath(rawText, filePath, base) {
+  const normalized = filePath.replace(/[\\/]+$/, '');
+  if (!normalized || normalized === base) return rawText;
+  const candidates = new Set([normalized, `file://${normalized}`, `file:///${normalized.replace(/^\/+/, '')}`]);
+  if (normalized.includes('\\')) {
+    const slash = normalized.replaceAll('\\', '/');
+    candidates.add(slash);
+    candidates.add(`file:///${slash}`);
+  }
+  let result = rawText;
+  for (const candidate of [...candidates].sort((a, b) => b.length - a.length)) {
+    if (result.includes(candidate)) result = result.replaceAll(candidate, () => base);
+  }
+  return result;
+}
+
 function collectFailureMessages(testCaseNode) {
   const messages = [];
   function walk(list) {
@@ -327,13 +452,18 @@ function collectFailureMessages(testCaseNode) {
       if (!node || typeof node !== 'object') continue;
       if (node.nodeType === 'Test Case') continue;
       if (node.nodeType === 'Failure Message') {
-        const rawText = typeof node.name === 'string' && node.name.trim()
+        let rawText = typeof node.name === 'string' && node.name.trim()
           ? node.name
           : (typeof node.details === 'string' ? node.details : '');
+        const sourceLocation = node.sourceLocation && typeof node.sourceLocation === 'object' ? node.sourceLocation : null;
+        const sourceFile = sourceLocation && typeof sourceLocation.filePath === 'string' ? sourceLocation.filePath.trim() : '';
+        const base = leafName(sourceFile);
+        if (sourceFile && base && sourceFile !== base) {
+          rawText = stripKnownFilePath(rawText, sourceFile, base);
+        }
         let sanitized = sanitizeFailureText(rawText);
-        if (node.sourceLocation && typeof node.sourceLocation === 'object') {
-          const base = leafName(node.sourceLocation.filePath);
-          const line = Number.isInteger(node.sourceLocation.lineNumber) ? node.sourceLocation.lineNumber : null;
+        if (sourceLocation) {
+          const line = Number.isInteger(sourceLocation.lineNumber) ? sourceLocation.lineNumber : null;
           if (base && line !== null) {
             const loc = `${base}:${line}`;
             if (!sanitized.includes(loc)) {
@@ -477,7 +607,7 @@ function runB5LocaleAudit() {
 }
 
 async function main(argv = process.argv.slice(2), env = process.env) {
-  const { udid, evidenceArg, only, isCI } = parseArgs(argv, env);
+  const { udid, evidenceArg, only, isCI, reuseCIBuild } = parseArgs(argv, env);
   const budget = createBudget({ isCI });
 
   // Older UIKit does not activate these alert buttons through the hosted AT driver.
@@ -514,24 +644,43 @@ async function main(argv = process.argv.slice(2), env = process.env) {
   process.on('SIGINT', interrupt);
   process.on('SIGTERM', interrupt);
 
-  async function run(bin, argv, name, maxMs = 300_000, onLine) {
+  async function run(bin, argv, name, maxMs = 300_000, onLine, {
+    spawnImpl = spawn,
+    now = defaultNow,
+    evidenceDir = evidence,
+    cwd = repo,
+  } = {}) {
     if (interrupted) throw new Error(`Interrupted by ${interrupted}`);
     const timeoutMs = Math.floor(maxMs);
     assert(Number.isFinite(maxMs) && timeoutMs > 0, `Invalid timeout for ${name}: ${maxMs}`);
-    const startedAt = defaultNow();
-    const file = openSync(join(evidence, `${name}.log`), 'wx', 0o600);
+    const startedAt = now();
+    const file = openSync(join(evidenceDir, `${name}.log`), 'wx', 0o600);
     let child;
     try {
-      child = spawn(bin, argv, { cwd: repo, stdio: onLine ? ['ignore', 'pipe', 'pipe'] : ['ignore', file, file] });
+      child = spawnImpl(bin, argv, { cwd, stdio: onLine ? ['ignore', 'pipe', 'pipe'] : ['ignore', file, file] });
     } finally {
       if (!onLine || !child) closeSync(file);
     }
+    let writeFailure;
+    let stopKillDeadline;
     if (onLine) {
+      const stopOnWriteError = error => {
+        if (writeFailure) return;
+        writeFailure = error instanceof Error ? error : new Error(String(error));
+        child.kill('SIGTERM');
+        stopKillDeadline = setTimeout(() => child.kill('SIGKILL'), SIGKILL_GRACE_MS);
+      };
       for (const stream of [child.stdout, child.stderr]) {
         let partial = '';
         stream.setEncoding('utf8');
         stream.on('data', chunk => {
-          writeSync(file, chunk);
+          if (writeFailure) return;
+          try {
+            writeAllSync(file, chunk);
+          } catch (error) {
+            stopOnWriteError(error);
+            return;
+          }
           const lines = (partial + chunk).split('\n');
           partial = lines.pop();
           for (const line of lines) onLine(line);
@@ -551,16 +700,20 @@ async function main(argv = process.argv.slice(2), env = process.env) {
       child.once('close', (...result) => done(result));
       child.once('spawn', () => {
         killDeadline = setTimeout(() => child.kill('SIGKILL'), timeoutMs + SIGKILL_GRACE_MS);
-        if (interrupted) child.kill('SIGTERM');
+        if (interrupted || writeFailure) child.kill('SIGTERM');
       });
     }).finally(() => {
       if (onLine) closeSync(file);
       clearTimeout(deadline);
       clearTimeout(killDeadline);
+      clearTimeout(stopKillDeadline);
       running.delete(child);
     });
-    const elapsedMs = Math.max(0, Math.round(defaultNow() - startedAt));
+    const elapsedMs = Math.max(0, Math.round(now() - startedAt));
     console.log(`${name}: exit=${code}, signal=${signal ?? 'none'}, timeout=${timedOut}`);
+    if (writeFailure) {
+      throw new Error(`${name} log write failed: ${writeFailure.message}`, { cause: writeFailure });
+    }
     if (code !== 0 || signal || timedOut || interrupted) {
       throw new Error(`${name} failed (timeoutMs=${timeoutMs}, elapsedMs=${elapsedMs}); see ${name}.log`);
     }
@@ -907,10 +1060,14 @@ async function main(argv = process.argv.slice(2), env = process.env) {
   }
 
   try {
-    await run('/usr/bin/xcodebuild', [
-      'build-for-testing', '-project', 'apps/ios/DSHMobilePreview.xcodeproj', '-scheme', 'DSHMobilePreview',
-      '-destination', destination, '-derivedDataPath', derived, '-parallel-testing-enabled', 'NO', 'CODE_SIGNING_ALLOWED=NO',
-    ], 'build-for-testing', budget.stepBudget('build-for-testing'));
+    const products = await resolveTestProducts({
+      reuseCIBuild,
+      env,
+      derived,
+      destination,
+      budget,
+      run,
+    });
 
     const identities = issueCertificates();
     for (const [role, certName] of [
@@ -933,7 +1090,6 @@ async function main(argv = process.argv.slice(2), env = process.env) {
     console.log(`Installing generated CA ${fixtureName} (${new X509Certificate(identities.cert('trusted')).fingerprint256}) only in ${udid}`);
     await run('/usr/bin/xcrun', ['simctl', 'keychain', udid, 'add-root-cert', caPath], 'add-root-cert', budget.stepBudget('add-root-cert'));
 
-    const products = join(derived, 'Build', 'Products');
     const testRuns = readdirSync(products).filter(file => file.endsWith('.xctestrun'));
     assert.equal(testRuns.length, 1, 'Expected exactly one scratch xctestrun');
     // Keep __TESTROOT__ pointing at the build products, without editing the build-generated plist.

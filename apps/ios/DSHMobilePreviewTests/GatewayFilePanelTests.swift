@@ -36,6 +36,7 @@ final class GatewayFilePanelTests: XCTestCase {
         let selected = [URL(fileURLWithPath: "/fixture-one"), URL(fileURLWithPath: "/fixture-two")]
         first.complete(selected)
         XCTAssertEqual(results.count, 9)
+        guard results.count == 9 else { return }
         XCTAssertEqual(results[8], selected)
     }
 
@@ -987,6 +988,9 @@ final class GatewayFilePanelTests: XCTestCase {
         XCTAssertEqual(shrinkStorage.currentStagedBytes, 0)
         let remainingAfterShrink = FileManager.default.enumerator(at: shrinkRoot, includingPropertiesForKeys: nil)?.allObjects ?? []
         XCTAssertTrue(remainingAfterShrink.isEmpty, "Early-EOF rejection must leave zero temp files or directories")
+
+        try checkFailedSyncBatchCleanup(in: workspace)
+        try checkFailedSyncPhotoCleanup(in: workspace, photo: photo)
     }
 
     func testStillPhotoNormalizesAllEightOrientationsAndStripsMetadata() async throws {
@@ -1310,7 +1314,14 @@ final class GatewayFilePanelTests: XCTestCase {
         let task = Task { @MainActor in
             await cancelStorage.stageFiles([fileA, fileB])
         }
-        for await _ in chunkEntered.stream { break }
+        defer {
+            task.cancel()
+            allowContinue.signal()
+        }
+        try await awaitStreamEvent(chunkEntered.stream, description: "chunkEntered") {
+            allowContinue.signal()
+            task.cancel()
+        }
         task.cancel()
         allowContinue.signal()
         let cancelledResult = await task.value
@@ -1375,7 +1386,15 @@ final class GatewayFilePanelTests: XCTestCase {
         let lateTask = Task { @MainActor in
             await retireStorage.stageFiles([source])
         }
-        for await _ in enteredReturn.stream { break }
+        defer {
+            lateTask.cancel()
+            resumeReturn.continuation.yield()
+            resumeReturn.continuation.finish()
+        }
+        try await awaitStreamEvent(enteredReturn.stream, description: "enteredReturn") {
+            resumeReturn.continuation.yield()
+            resumeReturn.continuation.finish()
+        }
         retireStorage.removeOwnedFiles()
         resumeReturn.continuation.yield()
         resumeReturn.continuation.finish()
@@ -1436,7 +1455,8 @@ final class GatewayFilePanelTests: XCTestCase {
         )
         defer { concurrentStorage.removeOwnedFiles() }
         let firstConcurrent = Task { @MainActor in await concurrentStorage.stageFiles([file96]) }
-        for await _ in concurrentEntered.stream { break }
+        try await awaitStagingReady(concurrentEntered.stream, worker: firstConcurrent,
+                                    release: concurrentRelease.continuation, description: "concurrent worker")
         XCTAssertEqual(concurrentChunks.withLock { $0 }, 3, "Worker 1 wrote 96B (3 x 32B) and holds the gate")
         // Sync copy while gate is held must fail closed without writing any bytes.
         XCTAssertNil(concurrentStorage.copyFiles([file96]), "Sync copy must fail closed while async staging holds gate")
@@ -1485,7 +1505,8 @@ final class GatewayFilePanelTests: XCTestCase {
         )
         defer { restartStorage.removeOwnedFiles() }
         let drainingTask = Task { @MainActor in await restartStorage.stageFiles([file96]) }
-        for await _ in restartEntered.stream { break }
+        try await awaitStagingReady(restartEntered.stream, worker: drainingTask,
+                                    release: restartRelease.continuation, description: "draining worker")
         drainingTask.cancel()
         let restartedTask = Task { @MainActor in await restartStorage.stageFiles([file96]) }
         await Task.yield()
@@ -1523,7 +1544,8 @@ final class GatewayFilePanelTests: XCTestCase {
         )
         defer { owner1Storage.removeOwnedFiles() }
         let owner1Task = Task { @MainActor in await owner1Storage.stageFiles([file96]) }
-        for await _ in owner1Entered.stream { break }
+        try await awaitStagingReady(owner1Entered.stream, worker: owner1Task,
+                                    release: owner1Release.continuation, description: "first owner's worker")
         owner1Storage.removeOwnedFiles()
         XCTAssertTrue(FileManager.default.fileExists(atPath: sharedRoot.path(percentEncoded: false)), "sharedRoot now exists on disk after Owner 1 mkdir")
         // Instantiate Owner 2 AFTER sharedRoot exists on disk (and check trailing-slash URL variant too).
@@ -1557,46 +1579,596 @@ final class GatewayFilePanelTests: XCTestCase {
         XCTAssertEqual(owner2Storage.currentStagedFiles, 1)
         XCTAssertEqual(owner2Storage.currentStagedBytes, 96)
 
-        // 6. discard(_:) is once-only and must not refund budget when deletion fails on disk.
+        // 6. A partial discard must refund only the missing 64B, even across repeated attempts.
+        let file64 = workspace.appending(path: "sixty-four.bin")
+        try Data(repeating: 0x5B, count: 64).write(to: file64)
         let discardRoot = workspace.appending(path: "discard-accounting")
         let discardStorage = FilePanelStorage(root: discardRoot, limits: tightLimits)
         defer { discardStorage.removeOwnedFiles() }
-        let firstDiscardableRaw = await discardStorage.stageFiles([file96])
-        let firstDiscardable = try XCTUnwrap(firstDiscardableRaw)
-        let leafDir = firstDiscardable.urls[0].deletingLastPathComponent()
-        let batchDir = leafDir.deletingLastPathComponent()
-        let stagedParent = batchDir.deletingLastPathComponent()
-        // Make leaf, batch, and storage directories read-only so unlinking both the file and batch fails.
-        for dir in [leafDir, batchDir, stagedParent] {
-            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dir.path(percentEncoded: false))
+        let discardPermissions = StagingPermissions()
+        defer { discardPermissions.restoreBestEffort() }
+        let discardable = await discardStorage.stageFiles([file64, file64])
+        let batch = try XCTUnwrap(discardable)
+        let survivor = try removeOneOutput(from: batch.urls, keeping: discardPermissions)
+        for _ in 0..<2 {
+            discardStorage.discard(batch)
+            XCTAssertTrue(Self.stagedPathExists(survivor))
+            XCTAssertEqual(discardStorage.currentStagedFiles, 1, "Partial discard must retain only the survivor")
+            XCTAssertEqual(discardStorage.currentStagedBytes, 64)
         }
-        defer {
-            for dir in [stagedParent, batchDir, leafDir] {
-                try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path(percentEncoded: false))
+        let unrelated = await discardStorage.stageFiles([file64])
+        XCTAssertNotNil(unrelated, "Partial discard must free 64B for a separate batch")
+        try discardPermissions.restore()
+        discardStorage.discard(batch)
+        discardStorage.discard(batch)
+        XCTAssertFalse(Self.stagedPathExists(survivor))
+        if let unrelated, let url = unrelated.urls.first {
+            XCTAssertTrue(Self.stagedPathExists(url))
+            XCTAssertEqual(discardStorage.currentStagedFiles, 1, "Replaying discard must not refund unrelated output")
+            XCTAssertEqual(discardStorage.currentStagedBytes, 64)
+            discardStorage.discard(unrelated)
+        }
+        XCTAssertEqual(discardStorage.currentStagedFiles, 0)
+        XCTAssertEqual(discardStorage.currentStagedBytes, 0)
+
+        // 7. Rollback must retain only the failed removal, including on retries.
+        let rollbackRoot = workspace.appending(path: "rollback-accounting")
+        let rollbackEntered = AsyncStream<Void>.makeStream()
+        let rollbackRelease = AsyncStream<Void>.makeStream()
+        let rollbackStorage = FilePanelStorage(
+            root: rollbackRoot,
+            limits: tightLimits,
+            onBeforeOffMainReturn: {
+                rollbackEntered.continuation.yield()
+                for await _ in rollbackRelease.stream { break }
+            }
+        )
+        defer { rollbackStorage.removeOwnedFiles() }
+        let rollbackPermissions = StagingPermissions()
+        defer { rollbackPermissions.restoreBestEffort() }
+        let rollbackTask = Task { @MainActor in
+            await rollbackStorage.stageFiles([file64, file64])
+        }
+        try await awaitStagingReady(rollbackEntered.stream, worker: rollbackTask,
+                                    release: rollbackRelease.continuation, description: "rollback worker")
+        let rollbackSetup = Result {
+            try removeOneOutput(from: stagedRegularFiles(under: rollbackRoot), keeping: rollbackPermissions)
+        }
+        rollbackTask.cancel()
+        rollbackRelease.continuation.finish()
+        let rolledBack = await rollbackTask.value
+        let rollbackSurvivor = try rollbackSetup.get()
+        XCTAssertNil(rolledBack)
+        XCTAssertTrue(Self.stagedPathExists(rollbackSurvivor))
+        XCTAssertEqual(rollbackStorage.currentStagedFiles, 1, "Partial rollback must retain only the survivor")
+        XCTAssertEqual(rollbackStorage.currentStagedBytes, 64)
+        // Next stage while still blocked cannot exceed quota.
+        let blockedNext = await rollbackStorage.stageFiles([file96])
+        XCTAssertNil(blockedNext, "Retained failed rollback debit must block over-quota staging")
+        XCTAssertEqual(rollbackStorage.currentStagedFiles, 1)
+        XCTAssertEqual(rollbackStorage.currentStagedBytes, 64, "A retry cannot refund the missing output a second time")
+        // Restore write permission; next stage retries deletion, refunds, and succeeds.
+        try rollbackPermissions.restore()
+        let recoveredRollback = await rollbackStorage.stageFiles([file96])
+        let recovered = try XCTUnwrap(recoveredRollback, "Next stage must retry failed rollback deletion and refund quota")
+        XCTAssertFalse(Self.stagedPathExists(rollbackSurvivor))
+        XCTAssertEqual(rollbackStorage.currentStagedFiles, 1)
+        XCTAssertEqual(rollbackStorage.currentStagedBytes, 96)
+        rollbackStorage.discard(recovered)
+        XCTAssertEqual(rollbackStorage.currentStagedFiles, 0)
+        XCTAssertEqual(rollbackStorage.currentStagedBytes, 0)
+
+        try await checkFailedBatchRegistration(in: workspace, limits: tightLimits)
+        try await checkFailedAsyncBatchCleanup(in: workspace, limits: tightLimits)
+        try await checkFailedAsyncPhotoCleanup(in: workspace, photo: sampleImage)
+    }
+
+    private func removeOneOutput(from outputs: [URL], keeping permissions: StagingPermissions) throws -> URL {
+        XCTAssertEqual(outputs.count, 2)
+        let missing = try XCTUnwrap(outputs.first)
+        let survivor = try XCTUnwrap(outputs.dropFirst().first)
+        try FileManager.default.removeItem(at: missing)
+        let leaf = survivor.deletingLastPathComponent()
+        permissions.blockRemoval([leaf.deletingLastPathComponent(), leaf], mode: 0o500)
+        return survivor
+    }
+
+    private func checkFailedSyncBatchCleanup(in workspace: URL) throws {
+        let limits = FilePanelStorage.Limits(
+            maxFileBytes: 64, maxBatchFiles: 4, maxBatchBytes: 128,
+            maxTotalFiles: 4, maxTotalBytes: 128,
+            maxPhotoDimension: 64, maxPhotoPixels: 2_048, maxPhotoBytes: 1024
+        )
+        for (label, mode) in [("readable", 0o500), ("unreadable", 0o000)] {
+            let fixture = try PartialBatchFixture(
+                root: workspace.appending(path: "partial-sync-\(label)"), limits: limits, mode: mode
+            ) { source in
+                guard let handle = try? FileHandle(forWritingTo: source) else { return }
+                defer { try? handle.close() }
+                try? handle.truncate(atOffset: 24)
+            }
+            defer { fixture.cleanup() }
+            let storage = fixture.storage
+            XCTAssertNil(storage.copyFiles(fixture.sources), "Early EOF (\(label)) must reject the whole batch")
+            let batch = try XCTUnwrap(fixture.permissions.root)
+            XCTAssertTrue(Self.stagedPathExists(batch), "Failed cleanup (\(label)) must leave the batch on disk")
+            let files = storage.currentStagedFiles
+            let bytes = storage.currentStagedBytes
+            if mode == 0o500 {
+                XCTAssertEqual(files, 2)
+                XCTAssertEqual(bytes, 88, "Readable batch retains 64 + 24 bytes")
+            } else {
+                XCTAssertGreaterThanOrEqual(files, 2)
+                XCTAssertGreaterThanOrEqual(bytes, 88)
+                XCTAssertLessThanOrEqual(bytes, 128, "Unreadable batch reservation stays within budget")
+            }
+
+            // The storage directory is writable; only quota should block the next stream.
+            XCTAssertNil(storage.copyFiles([fixture.next]), "Retained batch (\(label)) must block the next copy")
+            XCTAssertFalse(fixture.nextStreamed)
+            XCTAssertEqual(storage.currentStagedFiles, files)
+            XCTAssertEqual(storage.currentStagedBytes, bytes)
+
+            if mode == 0o500 { try checkPartialBatchRetries(batch, fixture: fixture) }
+            try fixture.permissions.restore()
+            if let recovered = storage.copyFiles([fixture.next]) {
+                XCTAssertEqual(recovered.count, 1)
+                XCTAssertFalse(Self.stagedPathExists(batch))
+                XCTAssertEqual(storage.currentStagedFiles, 1)
+                XCTAssertEqual(storage.currentStagedBytes, 64)
+            } else {
+                XCTFail("Retry (\(label)) must remove the batch and refund quota")
+            }
+            if let second = storage.copyFiles([fixture.next]) {
+                XCTAssertEqual(second.count, 1)
+                XCTAssertEqual(storage.currentStagedFiles, 2)
+                XCTAssertEqual(storage.currentStagedBytes, 128)
+            } else {
+                XCTFail("Exact remaining quota (64 bytes) must still be available (\(label))")
             }
         }
-        discardStorage.discard(firstDiscardable)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: firstDiscardable.urls[0].path(percentEncoded: false)))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: batchDir.path(percentEncoded: false)))
-        XCTAssertEqual(discardStorage.currentStagedFiles, 1, "Failed delete must keep file count debited")
-        XCTAssertEqual(discardStorage.currentStagedBytes, 96, "Failed delete must keep bytes debited")
-        // Restore write permission; retry discard now deletes and refunds once.
-        for dir in [stagedParent, batchDir, leafDir] {
-            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path(percentEncoded: false))
+    }
+
+    private func checkPartialBatchRetries(_ batch: URL, fixture: PartialBatchFixture) throws {
+        let fm = FileManager.default
+        let leaves = try fm.contentsOfDirectory(at: batch, includingPropertiesForKeys: nil)
+        let outputs = try leaves.flatMap { try fm.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil) }
+        XCTAssertEqual(outputs.count, 2)
+        try fixture.permissions.restore(keepingRootLocked: true)
+
+        var survivors = outputs
+        // Empty input retries pending cleanup without creating a batch. A retry may process
+        // more than one leaf; neither the number removed per call nor their order is a contract.
+        for _ in outputs {
+            XCTAssertNil(fixture.storage.copyFiles([]))
+            XCTAssertTrue(Self.stagedPathExists(batch), "The read-only batch must remain pending")
+            survivors = outputs.filter { Self.stagedPathExists($0) }
+            let bytes = try survivors.reduce(Int64(0)) { $0 + Int64(try Data(contentsOf: $1).count) }
+            XCTAssertEqual(fixture.storage.currentStagedFiles, survivors.count, "Retry debit must match files still on disk")
+            XCTAssertEqual(fixture.storage.currentStagedBytes, bytes, "Retry debit must match bytes still on disk")
         }
-        discardStorage.discard(firstDiscardable)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: firstDiscardable.urls[0].path(percentEncoded: false)))
-        XCTAssertEqual(discardStorage.currentStagedFiles, 0)
-        XCTAssertEqual(discardStorage.currentStagedBytes, 0)
-        // Stage a fresh batch and replay the already-consumed first token: must not double-refund.
-        let secondDiscardableRaw = await discardStorage.stageFiles([file96])
-        let secondDiscardable = try XCTUnwrap(secondDiscardableRaw)
-        discardStorage.discard(firstDiscardable)
-        XCTAssertEqual(discardStorage.currentStagedFiles, 1, "Replaying a consumed discard token must not undercount")
-        XCTAssertEqual(discardStorage.currentStagedBytes, 96)
-        discardStorage.discard(secondDiscardable)
-        XCTAssertEqual(discardStorage.currentStagedFiles, 0)
-        XCTAssertEqual(discardStorage.currentStagedBytes, 0)
+        XCTAssertLessThan(survivors.count, outputs.count, "Restoring only the leaves must enable partial removal")
+    }
+
+    private func checkFailedBatchRegistration(in workspace: URL, limits: FilePanelStorage.Limits) async throws {
+        let entered = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+        let fixture = try PartialBatchFixture(
+            root: workspace.appending(path: "partial-registration"), limits: limits, mode: 0o500,
+            onBeforeOffMainReturn: {
+                entered.continuation.yield()
+                for await _ in release.stream { break }
+            }
+        ) { source in
+            guard let handle = try? FileHandle(forWritingTo: source) else { return }
+            defer { try? handle.close() }
+            try? handle.truncate(atOffset: 24)
+        }
+        defer { fixture.cleanup() }
+        let storage = fixture.storage
+        let task = Task { @MainActor in await storage.stageFiles(fixture.sources) }
+        try await awaitStagingReady(entered.stream, worker: task, release: release.continuation,
+                                    description: "failed worker before registration")
+        let setup = Result {
+            let batch = try XCTUnwrap(fixture.permissions.root)
+            let outputs = stagedRegularFiles(under: batch)
+            let missing = try XCTUnwrap(outputs.first { $0.lastPathComponent == fixture.sources[0].lastPathComponent })
+            let survivor = try XCTUnwrap(outputs.first { $0.lastPathComponent == fixture.sources[1].lastPathComponent })
+            XCTAssertEqual(Self.stagedFileSize(missing), 64)
+            XCTAssertEqual(Self.stagedFileSize(survivor), 24)
+            let fm = FileManager.default
+            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: missing.deletingLastPathComponent().path(percentEncoded: false))
+            try fm.removeItem(at: missing)
+            try fm.setAttributes([.posixPermissions: 0o000], ofItemAtPath: survivor.deletingLastPathComponent().path(percentEncoded: false))
+            let inaccessible = survivor.withUnsafeFileSystemRepresentation { path in
+                guard let path else { return false }
+                var info = stat()
+                return Darwin.lstat(path, &info) == -1 && errno == EACCES
+            }
+            XCTAssertTrue(inaccessible, "Remaining output must be inaccessible, not absent")
+        }
+        release.continuation.finish()
+        let result = await task.value
+        try setup.get()
+        XCTAssertNil(result)
+        XCTAssertEqual(storage.currentStagedFiles, 1)
+        XCTAssertEqual(storage.currentStagedBytes, 24, "Registration must charge the inaccessible survivor but not the vanished 64B leaf")
+    }
+
+    // A separate owner holds the real shared gate without altering the queued owner's debit.
+    private func stageAfterGateHandoff(
+        at root: URL, _ stage: @escaping @MainActor () async -> FilePanelStorage.StagedResult?
+    ) async throws -> FilePanelStorage.StagedResult? {
+        let source = root.deletingLastPathComponent().appending(path: "\(root.lastPathComponent)-empty.bin")
+        try Data().write(to: source)
+        let held = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+        let starting = AsyncStream<Void>.makeStream()
+        let holder = FilePanelStorage(root: root, onBeforeOffMainReturn: {
+            held.continuation.yield()
+            for await _ in release.stream { break }
+        })
+        defer { holder.removeOwnedFiles() }
+        let holdingTask = Task { @MainActor in await holder.stageFiles([source]) }
+        try await awaitStagingReady(held.stream, worker: holdingTask, release: release.continuation,
+                                    description: "shared staging gate holder")
+        let queued = Task { @MainActor in
+            starting.continuation.yield()
+            return await stage()
+        }
+        do {
+            try await awaitStreamEvent(starting.stream, description: "queued stage starting")
+        } catch {
+            queued.cancel()
+            holdingTask.cancel()
+            release.continuation.finish()
+            _ = await holdingTask.value
+            _ = await queued.value
+            throw error
+        }
+        holdingTask.cancel()
+        release.continuation.finish()
+        let heldResult = await holdingTask.value
+        XCTAssertNil(heldResult)
+        return await queued.value
+    }
+
+    private func restoreOnFirstCommitCheck(_ permissions: StagingPermissions) -> @MainActor () -> Bool {
+        var restored = false
+        return {
+            if !restored {
+                restored = true
+                do { try permissions.restore() }
+                catch {
+                    XCTFail("Could not restore staging permissions at handoff: \(error)")
+                    return false
+                }
+            }
+            return true
+        }
+    }
+
+    private func checkFailedAsyncBatchCleanup(in workspace: URL, limits: FilePanelStorage.Limits) async throws {
+        let root = workspace.appending(path: "partial-async-files")
+        let entered = AsyncStream<Void>.makeStream()
+        let release = DispatchGroup()
+        let fixture = try PartialBatchFixture(
+            root: root, limits: limits, mode: 0o500
+        ) { _ in
+            guard !Thread.isMainThread else { XCTFail("File worker reached write hook on the main thread"); return }
+            entered.continuation.yield()
+            release.wait()
+        }
+        defer { fixture.cleanup() }
+        let storage = fixture.storage
+        release.enter()
+        let task = Task { @MainActor in await storage.stageFiles(fixture.sources) }
+        let cancelled = try await cancelStaging(task, at: entered.stream, release: release, description: "partial file write")
+        XCTAssertNil(cancelled, "Mid-stream cancellation must reject delivery")
+        let batch = try XCTUnwrap(fixture.permissions.root)
+        XCTAssertTrue(Self.stagedPathExists(batch))
+        XCTAssertEqual(storage.currentStagedFiles, 2)
+        XCTAssertEqual(storage.currentStagedBytes, 80, "Cancelled batch retains 64 + 16 bytes")
+        let blocked = await storage.stageFiles([fixture.next])
+        XCTAssertNil(blocked, "Retained batch must block the next stage")
+        XCTAssertFalse(fixture.nextStreamed)
+        XCTAssertEqual(storage.currentStagedFiles, 2)
+        XCTAssertEqual(storage.currentStagedBytes, 80)
+
+        let retried = try await stageAfterGateHandoff(at: root) {
+            await storage.stageFiles([fixture.next], shouldCommit: self.restoreOnFirstCommitCheck(fixture.permissions))
+        }
+        XCTAssertNil(fixture.permissions.root, "Cleanup became possible at the handoff")
+        XCTAssertNotNil(retried, "The queued 64B file must fit once the retained 80B is removed from the 128B budget")
+        guard let recovered = retried else { return }
+        XCTAssertFalse(Self.stagedPathExists(batch))
+        XCTAssertEqual(storage.currentStagedFiles, 1)
+        XCTAssertEqual(storage.currentStagedBytes, 64)
+        storage.discard(recovered)
+        XCTAssertEqual(storage.currentStagedFiles, 0)
+        XCTAssertEqual(storage.currentStagedBytes, 0)
+    }
+
+    private func checkFailedSyncPhotoCleanup(in workspace: URL, photo: UIImage) throws {
+        let fixture = PartialPhotoFixture(root: workspace.appending(path: "partial-photo-sync")) {
+            throw CancellationError()
+        }
+        defer { fixture.cleanup() }
+        let storage = fixture.storage
+        XCTAssertNil(storage.writePhoto(photo), "A thrown write hook must reject the staged photo")
+        let leftover = try fixture.checkRetainedPhoto()
+        XCTAssertNil(storage.writePhoto(photo), "Retained JPEG must block the next write before encoding")
+        XCTAssertEqual(fixture.encodeCount, 1)
+        _ = try fixture.checkRetainedPhoto()
+
+        try fixture.permissions.restore()
+        let recovered = try XCTUnwrap(storage.writePhoto(photo), "Retry must remove the JPEG and refund quota")
+        XCTAssertFalse(Self.stagedPathExists(leftover))
+        XCTAssertTrue(Self.stagedPathExists(recovered))
+        XCTAssertEqual(fixture.encodeCount, 2)
+        XCTAssertEqual(storage.currentStagedFiles, 1)
+        XCTAssertEqual(storage.currentStagedBytes, Self.stagedFileSize(recovered))
+    }
+
+    private func checkFailedAsyncPhotoCleanup(in workspace: URL, photo: UIImage) async throws {
+        let root = workspace.appending(path: "partial-async-photo")
+        let entered = AsyncStream<Void>.makeStream()
+        let release = DispatchGroup()
+        let fixture = PartialPhotoFixture(root: root) {
+            guard !Thread.isMainThread else { XCTFail("Photo worker reached write hook on the main thread"); throw CancellationError() }
+            entered.continuation.yield()
+            release.wait()
+        }
+        defer { fixture.cleanup() }
+        let storage = fixture.storage
+        release.enter()
+        let task = Task { @MainActor in await storage.stagePhoto(photo) }
+        let cancelled = try await cancelStaging(task, at: entered.stream, release: release, description: "JPEG write")
+        XCTAssertNil(cancelled, "Cancellation after writing must reject the staged photo")
+        let leftover = try fixture.checkRetainedPhoto()
+        let blocked = await storage.stagePhoto(photo)
+        XCTAssertNil(blocked, "Retained JPEG must block the next stage before encoding")
+        XCTAssertEqual(fixture.encodeCount, 1)
+        _ = try fixture.checkRetainedPhoto()
+
+        let prepared = try XCTUnwrap(storage.preparePhoto(photo))
+        let retried = try await stageAfterGateHandoff(at: root) {
+            await storage.stagePreparedPhoto(prepared, shouldCommit: self.restoreOnFirstCommitCheck(fixture.permissions))
+        }
+        XCTAssertNil(fixture.permissions.root, "JPEG removal became possible at the handoff")
+        XCTAssertNotNil(retried, "The queued photo must use the slot recovered at handoff")
+        guard let recovered = retried else { return }
+        XCTAssertFalse(Self.stagedPathExists(leftover))
+        XCTAssertEqual(fixture.encodeCount, 2)
+        XCTAssertEqual(storage.currentStagedFiles, 1)
+        XCTAssertGreaterThan(storage.currentStagedBytes, 0)
+        storage.discard(recovered)
+        XCTAssertEqual(storage.currentStagedFiles, 0)
+        XCTAssertEqual(storage.currentStagedBytes, 0)
+    }
+
+    // Only the cancelling task releases the write hook; its readiness deadline cannot
+    // allow the worker to race ahead and commit. Drain before restoring permissions.
+    private func cancelStaging<Value: Sendable>(
+        _ task: Task<Value, Never>, at entered: AsyncStream<Void>, release: DispatchGroup, description: String
+    ) async throws -> Value {
+        do {
+            defer { task.cancel(); release.leave() }
+            try await awaitStreamEvent(entered, description: description)
+        } catch {
+            _ = await task.value
+            throw error
+        }
+        return await task.value
+    }
+
+    nonisolated private final class StagingPermissions: Sendable {
+        private let directories = OSAllocatedUnfairLock(initialState: [URL]())
+        var root: URL? { directories.withLock { $0.first } }
+
+        func blockRemoval(_ topDown: [URL], mode: Int) {
+            directories.withLock { $0 = topDown }
+            for directory in topDown.reversed() { try? setMode(mode, on: directory) }
+        }
+
+        func restore(keepingRootLocked: Bool = false) throws {
+            let topDown = directories.withLock { $0 }
+            for directory in topDown.dropFirst(keepingRootLocked ? 1 : 0) {
+                try setMode(0o700, on: directory)
+            }
+            if !keepingRootLocked { directories.withLock { $0.removeAll() } }
+        }
+
+        func restoreBestEffort() {
+            for directory in directories.withLock({ $0 }) { try? setMode(0o700, on: directory) }
+        }
+
+        private func setMode(_ mode: Int, on directory: URL) throws {
+            try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: directory.path(percentEncoded: false))
+        }
+    }
+
+    @MainActor private struct PartialBatchFixture {
+        let storage: FilePanelStorage
+        let sources: [URL]
+        let next: URL
+        let permissions: StagingPermissions
+        private let streamed: OSAllocatedUnfairLock<Bool>
+        var nextStreamed: Bool { streamed.withLock { $0 } }
+
+        init(
+            root: URL, limits: FilePanelStorage.Limits, mode: Int,
+            onBeforeOffMainReturn: (@Sendable () async -> Void)? = nil,
+            onPartialWrite: @escaping @Sendable (URL) -> Void
+        ) throws {
+            let workspace = root.deletingLastPathComponent()
+            let files = ["first", "partial", "next"].map { workspace.appending(path: "\(root.lastPathComponent)-\($0).bin") }
+            for file in files { try Data(repeating: 0x42, count: 64).write(to: file) }
+            sources = Array(files.prefix(2))
+            next = files[2]
+            let partial = files[1], followUp = files[2]
+            let permissions = StagingPermissions()
+            let streamed = OSAllocatedUnfairLock(initialState: false)
+            self.permissions = permissions
+            self.streamed = streamed
+            storage = FilePanelStorage(root: root, limits: limits, chunkSize: 16, onStreamChunk: { source, written in
+                if source == followUp { streamed.withLock { $0 = true } }
+                guard source == partial, written == 16 else { return }
+                let fm = FileManager.default
+                if let owner = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil))?.first,
+                   let batch = (try? fm.contentsOfDirectory(at: owner, includingPropertiesForKeys: nil))?.first,
+                   let leaves = try? fm.contentsOfDirectory(at: batch, includingPropertiesForKeys: nil) {
+                    permissions.blockRemoval([batch] + leaves, mode: mode)
+                }
+                onPartialWrite(source)
+            }, onBeforeOffMainReturn: onBeforeOffMainReturn)
+        }
+
+        func cleanup() {
+            permissions.restoreBestEffort()
+            storage.removeOwnedFiles()
+        }
+    }
+
+    @MainActor private struct PartialPhotoFixture {
+        let storage: FilePanelStorage
+        let permissions: StagingPermissions
+        private let state: OSAllocatedUnfairLock<(first: (url: URL, bytes: Int64)?, encodeCount: Int)>
+        var encodeCount: Int { state.withLock { $0.encodeCount } }
+
+        init(root: URL, afterFirstWrite: @escaping @Sendable () throws -> Void) {
+            let permissions = StagingPermissions()
+            let state = OSAllocatedUnfairLock(initialState: (first: Optional<(url: URL, bytes: Int64)>.none, encodeCount: 0))
+            self.permissions = permissions
+            self.state = state
+            storage = FilePanelStorage(
+                root: root,
+                limits: .init(
+                    maxFileBytes: 8_192, maxBatchFiles: 4, maxBatchBytes: 8_192,
+                    maxTotalFiles: 1, maxTotalBytes: 8_192,
+                    maxPhotoDimension: 64, maxPhotoPixels: 4_096, maxPhotoBytes: 8_192
+                ),
+                onBeforePhotoEncode: { state.withLock { $0.encodeCount += 1 } },
+                onPhotoWritten: { target in
+                    let firstWrite = state.withLock { state -> Bool in
+                        guard state.first == nil else { return false }
+                        state.first = (target, GatewayFilePanelTests.stagedFileSize(target))
+                        return true
+                    }
+                    guard firstWrite else { return }
+                    permissions.blockRemoval([target.deletingLastPathComponent()], mode: 0o500)
+                    try afterFirstWrite()
+                }
+            )
+        }
+
+        func checkRetainedPhoto(file: StaticString = #filePath, line: UInt = #line) throws -> URL {
+            let first = try XCTUnwrap(state.withLock { $0.first }, file: file, line: line)
+            XCTAssertGreaterThan(first.bytes, 0, file: file, line: line)
+            XCTAssertTrue(GatewayFilePanelTests.stagedPathExists(first.url), file: file, line: line)
+            XCTAssertEqual(storage.currentStagedFiles, 1, file: file, line: line)
+            XCTAssertEqual(storage.currentStagedBytes, first.bytes, file: file, line: line)
+            return first.url
+        }
+
+        func cleanup() {
+            permissions.restoreBestEffort()
+            storage.removeOwnedFiles()
+        }
+    }
+
+    nonisolated private static func stagedPathExists(_ url: URL) -> Bool {
+        FileManager.default.fileExists(atPath: url.path(percentEncoded: false))
+    }
+
+    nonisolated private static func stagedFileSize(_ url: URL) -> Int64 {
+        url.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return 0 }
+            var st = stat()
+            return Darwin.lstat(path, &st) == 0 ? Int64(st.st_size) : 0
+        }
+    }
+
+    private func stagedRegularFiles(under root: URL) -> [URL] {
+        let entries = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey])
+        return (entries?.allObjects as? [URL] ?? []).filter {
+            (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+        }
+    }
+
+    @MainActor private final class HeldPickerDismissal: NSObject, UIViewControllerTransitioningDelegate, UIViewControllerAnimatedTransitioning {
+        private var transition: (any UIViewControllerContextTransitioning)?
+        private var released = false
+        private(set) var started = false
+
+        func animationController(forDismissed dismissed: UIViewController) -> (any UIViewControllerAnimatedTransitioning)? {
+            self
+        }
+
+        func transitionDuration(using transitionContext: (any UIViewControllerContextTransitioning)?) -> TimeInterval { 0.25 }
+
+        func animateTransition(using transitionContext: any UIViewControllerContextTransitioning) {
+            started = true
+            if released { transitionContext.completeTransition(true) }
+            else { transition = transitionContext }
+        }
+
+        func release() {
+            released = true
+            let held = transition
+            transition = nil
+            held?.completeTransition(true)
+        }
+    }
+
+    private func awaitStagingReady<Value: Sendable>(
+        _ entered: AsyncStream<Void>, worker: Task<Value, Never>,
+        release: AsyncStream<Void>.Continuation, description: String
+    ) async throws {
+        do {
+            try await awaitStreamEvent(entered, description: description)
+        } catch {
+            worker.cancel()
+            release.finish()
+            _ = await worker.value
+            throw error
+        }
+    }
+
+    private func awaitPresenterStagingReady(
+        _ entered: AsyncStream<Void>, presenter: FilePanelPresenter, release: AsyncStream<Void>.Continuation,
+        exited: AsyncStream<Void>, description: String
+    ) async throws {
+        do {
+            try await awaitStreamEvent(entered, description: description)
+        } catch {
+            presenter.cancel()
+            release.finish()
+            try? await awaitStreamEvent(exited, description: "\(description) worker exit")
+            throw error
+        }
+    }
+
+    private func awaitStreamEvent(
+        _ stream: AsyncStream<Void>,
+        timeout: Duration = .seconds(5),
+        description: String,
+        onTimeout: @escaping @Sendable () -> Void = {}
+    ) async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                for await _ in stream { return }
+                throw CancellationError()
+            }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                onTimeout()
+                XCTFail("Timed out waiting for staging hook event: \(description)")
+                throw CancellationError()
+            }
+            try await group.next()
+            group.cancelAll()
+        }
     }
 
     func testFilePanelPresenterAsyncStagingAndCancellationLeaveNoResidue() async throws {
@@ -1618,17 +2190,6 @@ final class GatewayFilePanelTests: XCTestCase {
             window.rootViewController = originalRoot
         }
 
-        func stagedRegularFiles(under root: URL) -> [URL] {
-            guard let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey]) else {
-                return []
-            }
-            var found: [URL] = []
-            for case let url as URL in enumerator {
-                if (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true { found.append(url) }
-            }
-            return found
-        }
-
         let noCamera = StillPhotoAuthorization(isAvailable: { false }, status: { .denied }, request: { $0(false) })
 
         // 1. Cancel while off-main file staging is in flight: completes once with nil and leaves zero temp copies.
@@ -1647,6 +2208,10 @@ final class GatewayFilePanelTests: XCTestCase {
             }
         )
         defer { cancelStorage.removeOwnedFiles() }
+        defer {
+            releaseOffMain.continuation.yield()
+            releaseOffMain.continuation.finish()
+        }
         let cancelPresenter = FilePanelPresenter(owner: host, storage: cancelStorage, camera: noCamera)
         var cancelResults: [[URL]?] = []
         let picker = cancelPresenter.makeDocumentPicker(allowsMultipleSelection: true)
@@ -1654,14 +2219,18 @@ final class GatewayFilePanelTests: XCTestCase {
         try await waitForPreview { host.presentedViewController === picker && !picker.isBeingPresented && picker.transitionCoordinator == nil }
 
         cancelPresenter.documentPicker(picker, didPickDocumentsAt: [fileA, fileB])
-        for await _ in enteredOffMain.stream { break }
+        try await awaitPresenterStagingReady(enteredOffMain.stream, presenter: cancelPresenter,
+                                             release: releaseOffMain.continuation, exited: cancelWorkerExited.stream,
+                                             description: "enteredOffMain")
         cancelPresenter.cancel()
+        let cancelCompletedOnce = cancelResults.count == 1
         XCTAssertEqual(cancelResults.count, 1, "Cancel must complete synchronously exactly once")
-        XCTAssertNil(cancelResults[0], "Cancelled selection must deliver nil")
+        if cancelCompletedOnce { XCTAssertNil(cancelResults[0], "Cancelled selection must deliver nil") }
         releaseOffMain.continuation.yield()
         releaseOffMain.continuation.finish()
         // Wait on actual worker + cleanup completion instead of a sleep heuristic.
-        for await _ in cancelWorkerExited.stream { break }
+        try await awaitStreamEvent(cancelWorkerExited.stream, description: "cancelWorkerExited")
+        guard cancelCompletedOnce else { return }
         try await waitForPreview { host.presentedViewController == nil }
         XCTAssertEqual(cancelResults.count, 1, "Late off-main staging result must be discarded after cancel")
         XCTAssertTrue(stagedRegularFiles(under: cancelRoot).isEmpty, "Cancelled async staging must leave zero temp residue")
@@ -1685,6 +2254,8 @@ final class GatewayFilePanelTests: XCTestCase {
         okPresenter.documentPicker(picker2, didPickDocumentsAt: [fileA, fileB])
         try await waitForPreview { okResults.count == 1 && host.presentedViewController == nil }
         XCTAssertNil(okPresentedAtCallback, "Completion must not run while picker is still presented")
+        XCTAssertEqual(okResults.count, 1)
+        guard okResults.count == 1 else { return }
         let delivered = try XCTUnwrap(okResults[0])
         XCTAssertEqual(delivered.map(\.lastPathComponent), ["picked-a.txt", "picked-b.txt"])
         guard delivered.count == 2 else { return }
@@ -1704,6 +2275,8 @@ final class GatewayFilePanelTests: XCTestCase {
         try await waitForPreview { host.presentedViewController === picker3 && !picker3.isBeingPresented && picker3.transitionCoordinator == nil }
         singlePresenter.documentPicker(picker3, didPickDocumentsAt: [fileA, fileB])
         try await waitForPreview { singleResults.count == 1 && host.presentedViewController == nil }
+        XCTAssertEqual(singleResults.count, 1)
+        guard singleResults.count == 1 else { return }
         XCTAssertNil(singleResults[0])
         XCTAssertTrue(stagedRegularFiles(under: singleRoot).isEmpty)
 
@@ -1723,6 +2296,10 @@ final class GatewayFilePanelTests: XCTestCase {
             }
         )
         defer { photoStorage.removeOwnedFiles() }
+        defer {
+            releasePhotoOffMain.continuation.yield()
+            releasePhotoOffMain.continuation.finish()
+        }
         let photoPresenter = FilePanelPresenter(owner: host, storage: photoStorage, camera: noCamera)
         var photoResults: [[URL]?] = []
         let imagePicker = UIImagePickerController()
@@ -1736,13 +2313,17 @@ final class GatewayFilePanelTests: XCTestCase {
             ctx.fill(CGRect(x: 0, y: 0, width: 24, height: 16))
         }
         photoPresenter.imagePickerController(imagePicker, didFinishPickingMediaWithInfo: [.originalImage: captured])
-        for await _ in enteredPhotoOffMain.stream { break }
+        try await awaitPresenterStagingReady(enteredPhotoOffMain.stream, presenter: photoPresenter,
+                                             release: releasePhotoOffMain.continuation, exited: photoWorkerExited.stream,
+                                             description: "enteredPhotoOffMain")
         photoPresenter.cancel()
+        let photoCompletedOnce = photoResults.count == 1
         XCTAssertEqual(photoResults.count, 1)
-        XCTAssertNil(photoResults[0])
+        if photoCompletedOnce { XCTAssertNil(photoResults[0]) }
         releasePhotoOffMain.continuation.yield()
         releasePhotoOffMain.continuation.finish()
-        for await _ in photoWorkerExited.stream { break }
+        try await awaitStreamEvent(photoWorkerExited.stream, description: "photoWorkerExited")
+        guard photoCompletedOnce else { return }
         try await waitForPreview { host.presentedViewController == nil }
         XCTAssertEqual(photoResults.count, 1, "Late off-main photo staging result must be discarded after cancel")
         XCTAssertTrue(stagedRegularFiles(under: photoRoot).isEmpty, "Cancelled async photo staging must leave zero temp residue")
@@ -1766,6 +2347,8 @@ final class GatewayFilePanelTests: XCTestCase {
         photoOkPresenter.imagePickerController(imagePicker2, didFinishPickingMediaWithInfo: [.originalImage: captured])
         try await waitForPreview { photoOkResults.count == 1 && host.presentedViewController == nil }
         XCTAssertNil(photoPresentedAtCallback, "Photo completion must not run while image picker is still presented")
+        XCTAssertEqual(photoOkResults.count, 1)
+        guard photoOkResults.count == 1 else { return }
         let deliveredPhoto = try XCTUnwrap(photoOkResults[0]?.first)
         XCTAssertEqual(deliveredPhoto.pathExtension, "jpg")
         XCTAssertTrue(FileManager.default.fileExists(atPath: deliveredPhoto.path()))
@@ -1776,26 +2359,47 @@ final class GatewayFilePanelTests: XCTestCase {
         // must discard the committed batch on disk and refund its storage budget.
         let postCommitRoot = workspace.appending(path: "presenter-cancel-after-commit")
         let postCommitDone = AsyncStream<Void>.makeStream()
+        // A timed-out iterator can terminate its stream; keep worker drain independent.
+        let postCommitExited = AsyncStream<Void>.makeStream()
         let postCommitStorage = FilePanelStorage(
             root: postCommitRoot,
-            onStagingComplete: { postCommitDone.continuation.yield() }
+            onStagingComplete: {
+                postCommitDone.continuation.yield()
+                postCommitExited.continuation.yield()
+            }
         )
         defer { postCommitStorage.removeOwnedFiles() }
         let postCommitPresenter = FilePanelPresenter(owner: host, storage: postCommitStorage, camera: noCamera)
         var postCommitResults: [[URL]?] = []
-        let picker4 = postCommitPresenter.makeDocumentPicker(allowsMultipleSelection: false)
+        let dismissal = HeldPickerDismissal()
+        let picker4 = postCommitPresenter.makeDocumentPicker(allowsMultipleSelection: false) { types, asCopy in
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: asCopy)
+            picker.modalPresentationStyle = .custom
+            picker.transitioningDelegate = dismissal
+            return picker
+        }
+        defer { postCommitPresenter.cancel(); dismissal.release() }
         postCommitPresenter.presentPickerDirectly(picker4, allowsMultipleSelection: false) { postCommitResults.append($0) }
         try await waitForPreview { host.presentedViewController === picker4 && !picker4.isBeingPresented && picker4.transitionCoordinator == nil }
         postCommitPresenter.documentPicker(picker4, didPickDocumentsAt: [fileA])
-        for await _ in postCommitDone.stream { break }
-        // Staging committed on @MainActor while the animated UIKit sheet dismissal is still running.
+        do {
+            try await awaitStreamEvent(postCommitDone.stream, description: "postCommitDone")
+        } catch {
+            postCommitPresenter.cancel()
+            dismissal.release()
+            try? await awaitStreamEvent(postCommitExited.stream, description: "post-commit worker exit")
+            throw error
+        }
+        try await waitForPreview { dismissal.started }
+        // A real UIKit dismissal has started, but the animator holds its completion.
         XCTAssertEqual(postCommitStorage.currentStagedFiles, 1, "Staging must commit before dismissal completes")
-        XCTAssertTrue(picker4.isBeingDismissed || host.presentedViewController === picker4, "Picker dismissal must still be in flight")
+        XCTAssertTrue(host.presentedViewController === picker4, "Picker dismissal must still be in flight")
         XCTAssertTrue(postCommitResults.isEmpty, "Completion must still be waiting for picker dismissal")
         postCommitPresenter.cancel()
+        dismissal.release()
+        try await waitForPreview { host.presentedViewController == nil && picker4.transitionCoordinator == nil }
         XCTAssertEqual(postCommitResults.count, 1)
-        XCTAssertNil(postCommitResults[0])
-        try await waitForPreview { host.presentedViewController == nil }
+        XCTAssertEqual(postCommitResults, [nil])
         XCTAssertTrue(stagedRegularFiles(under: postCommitRoot).isEmpty, "Cancel after commit and before dismissal must discard committed files")
         XCTAssertEqual(postCommitStorage.currentStagedFiles, 0)
         XCTAssertEqual(postCommitStorage.currentStagedBytes, 0)

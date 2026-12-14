@@ -364,6 +364,7 @@ final class GatewayWebNavigationTests: XCTestCase {
         let url = fixture.url(.enrolled, path)
 
         for (oldStatus, liveStatus) in [(404, 200), (200, 404)] {
+            defer { web.cancelHeldResponses() } // An early exit must not leave a WebKit handler unanswered.
             // Give each status to a real WebKit response and hold both before
             // forwarding either decision to the production delegate.
             try await fixture.setPairingOpen(oldStatus == 200)
@@ -409,6 +410,7 @@ final class GatewayWebNavigationTests: XCTestCase {
         try await canary(fixture)
         try await fixture.setPairingOpen(false)
         let web = try Browser(fixture, filter: .product)
+        defer { web.cancelHeldResponses() } // An early exit must not leave a WebKit handler unanswered.
         try await visit(fixture.url(), expecting: "/", in: web)
         let initial = web.events.count
         let changed = XCTestExpectation(description: "Fragment-only transition completes without document replacement")
@@ -681,8 +683,14 @@ private final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate {
     private(set) var prepareToAllowEvents: [GatewayNavigationEvent] = []
     private(set) var openedExternalURLs: [URL] = []
     var holdResponsePath: String?
+    private struct HeldResponse {
+        let webView: WKWebView
+        let response: WKNavigationResponse
+        let decisionHandler: (WKNavigationResponsePolicy) -> Void
+    }
     // FIFO so two held responses for one URL can coexist.
-    private var heldResponses: [(() -> Void)] = []
+    // Each leaves the array before its handler is answered, so none can be answered twice.
+    private var heldResponses: [HeldResponse] = []
     private var navigation: GatewayWebNavigation?
     private var lastFinished: WKNavigation?
     private(set) var lastStarted: WKNavigation?
@@ -708,10 +716,20 @@ private final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate {
         view.navigationDelegate = self
     }
 
+    /// Forwards the oldest held response to the production delegate.
     func releaseHeldResponse() throws {
-        let release = try XCTUnwrap(heldResponses.first)
+        let held = try XCTUnwrap(heldResponses.first)
         heldResponses.removeFirst()
-        release()
+        forwardResponse(held.webView, held.response, held.decisionHandler)
+    }
+
+    /// Clears response holding and cancels every unreleased held handler once.
+    /// Drains the queue before invoking callbacks so reentrancy cannot answer any handler twice.
+    func cancelHeldResponses() {
+        holdResponsePath = nil
+        let pending = heldResponses
+        heldResponses.removeAll()
+        pending.forEach { $0.decisionHandler(.cancel) }
     }
 
     @discardableResult
@@ -772,10 +790,7 @@ private final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
                  decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
         if let path = holdResponsePath, response.isForMainFrame, response.response.url?.path() == path {
-            heldResponses.append { [weak self] in
-                guard let self else { decisionHandler(.cancel); return }
-                self.forwardResponse(webView, response, decisionHandler)
-            }
+            heldResponses.append(HeldResponse(webView: webView, response: response, decisionHandler: decisionHandler))
             record(.queuedResponse, response.response.url, status: (response.response as? HTTPURLResponse)?.statusCode)
             return
         }

@@ -218,9 +218,6 @@ final class FilePanelStorage {
     nonisolated struct StagedResult: Sendable {
         let urls: [URL]
         fileprivate let id: UUID
-        fileprivate let cleanupRoot: URL
-        fileprivate let fileCount: Int
-        fileprivate let byteCount: Int64
         fileprivate let generation: UInt64
     }
 
@@ -293,6 +290,24 @@ final class FilePanelStorage {
         case budgetExceeded
         case cancelled
         case ioFailed
+        case cleanupFailed(StagingBatch)
+    }
+
+    nonisolated private struct StagingOutput: Sendable {
+        let url: URL
+        let bytes: Int64
+    }
+
+    nonisolated private struct StagingBatch: Sendable {
+        let root: URL
+        let outputs: [StagingOutput]
+        var byteCount: Int64 { outputs.reduce(0) { $0 + $1.bytes } }
+
+        func remainingAfterCleanup() -> Self? {
+            guard !FilePanelStorage.pathIsAbsent(root) else { return nil }
+            // Keep retrying a leftover root even when none of its outputs are charged.
+            return Self(root: root, outputs: outputs.filter { !FilePanelStorage.pathIsAbsent($0.url) })
+        }
     }
 
     private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "DSHMobilePreview", category: "FilePanelStorage")
@@ -310,13 +325,16 @@ final class FilePanelStorage {
     private let onBeforeCIRender: (@Sendable () -> Void)?
     private let onBeforePhotoEncode: (@Sendable () -> Void)?
     private let onBeforeOffMainReturn: (@Sendable () async -> Void)?
+    private let onPhotoWritten: (@Sendable (URL) throws -> Void)?
     private let onStagingComplete: (@MainActor () -> Void)?
 
     private var generation: UInt64 = 0
     private var generationCancel = CancelFlag()
     private var stagedFiles: Int = 0
     private var stagedBytes: Int64 = 0
-    private var activeBatches: [UUID: (fileCount: Int, byteCount: Int64)] = [:]
+    // Each charged batch lives in exactly one of these dictionaries.
+    private var activeBatches: [UUID: StagingBatch] = [:]
+    private var pendingFailedRemovals: [UUID: StagingBatch] = [:]
 
     var currentStagedFiles: Int { stagedFiles }
     var currentStagedBytes: Int64 { stagedBytes }
@@ -332,6 +350,7 @@ final class FilePanelStorage {
         onBeforeCIRender: (@Sendable () -> Void)? = nil,
         onBeforePhotoEncode: (@Sendable () -> Void)? = nil,
         onBeforeOffMainReturn: (@Sendable () async -> Void)? = nil,
+        onPhotoWritten: (@Sendable (URL) throws -> Void)? = nil,
         onStagingComplete: (@MainActor () -> Void)? = nil
     ) {
         Self.sweepOrphansOnLaunch()
@@ -345,10 +364,12 @@ final class FilePanelStorage {
         self.onBeforeCIRender = onBeforeCIRender
         self.onBeforePhotoEncode = onBeforePhotoEncode
         self.onBeforeOffMainReturn = onBeforeOffMainReturn
+        self.onPhotoWritten = onPhotoWritten
         self.onStagingComplete = onStagingComplete
     }
 
     func acquireSecurityScopesIfEligible(_ sources: [URL]) -> [SecurityScopeLease]? {
+        retryPendingFailedRemovals()
         guard !sources.isEmpty,
               limits.maxBatchFiles > 0, limits.maxTotalFiles > 0,
               limits.maxFileBytes >= 0, limits.maxBatchBytes >= 0, limits.maxTotalBytes >= 0,
@@ -364,6 +385,7 @@ final class FilePanelStorage {
     }
 
     func copyFiles(_ sources: [URL]) -> [URL]? {
+        retryPendingFailedRemovals()
         guard let leases = acquireSecurityScopesIfEligible(sources) else { return nil }
         defer { leases.forEach { $0.release() } }
         guard gate.tryAcquireSync() else { return nil }
@@ -375,23 +397,24 @@ final class FilePanelStorage {
             return nil
         }
         let remainingTotal = limits.maxTotalBytes - stagedBytes
-        guard let copied = Self.copyBatchSync(
-            sources: sources,
-            leases: leases,
-            in: directory,
-            limits: limits,
-            maxTotalRemaining: remainingTotal,
-            chunkSize: chunkSize,
-            isCancelled: { false },
-            onChunk: onStreamChunk
-        ) else {
-            removeDirectoryIfEmpty()
+        let copied: StagingBatch
+        do {
+            copied = try Self.copyBatchSync(
+                sources: sources,
+                leases: leases,
+                in: directory,
+                limits: limits,
+                maxTotalRemaining: remainingTotal,
+                chunkSize: chunkSize,
+                isCancelled: { false },
+                onChunk: onStreamChunk
+            )
+        } catch {
+            recordStagingFailure(error)
             return nil
         }
         guard let committed = commitStaged(
-            urls: copied.urls,
-            cleanupRoot: copied.batch,
-            bytes: copied.bytes,
+            copied,
             startGeneration: generation,
             shouldCommit: nil
         ) else {
@@ -401,6 +424,7 @@ final class FilePanelStorage {
     }
 
     func stageFiles(_ sources: [URL], shouldCommit: (@MainActor () -> Bool)? = nil) async -> StagedResult? {
+        retryPendingFailedRemovals()
         guard let leases = acquireSecurityScopesIfEligible(sources) else { return nil }
         return await stageFiles(sources, leases: leases, shouldCommit: shouldCommit)
     }
@@ -410,6 +434,7 @@ final class FilePanelStorage {
         leases: [SecurityScopeLease],
         shouldCommit: (@MainActor () -> Bool)? = nil
     ) async -> StagedResult? {
+        retryPendingFailedRemovals()
         let startGeneration = generation
         let cancelFlag = generationCancel
         defer {
@@ -421,37 +446,43 @@ final class FilePanelStorage {
         guard acquired else { return nil }
         defer { gate.release() }
 
-        // Re-check live quota strictly after acquiring the root staging gate.
         guard !Task.isCancelled,
               !cancelFlag.isCancelled,
               generation == startGeneration,
-              (shouldCommit?() ?? true),
-              sources.count <= limits.maxBatchFiles,
+              (shouldCommit?() ?? true) else { return nil }
+
+        // Pending cleanup may have become possible while waiting for the gate.
+        retryPendingFailedRemovals()
+        guard sources.count <= limits.maxBatchFiles,
               stagedFiles + sources.count <= limits.maxTotalFiles,
               stagedBytes <= limits.maxTotalBytes else {
             return nil
         }
         let remainingTotal = limits.maxTotalBytes - stagedBytes
 
-        let copied = await Self.copyBatchOffMain(
-            sources: sources,
-            leases: leases,
-            in: directory,
-            limits: limits,
-            maxTotalRemaining: remainingTotal,
-            chunkSize: chunkSize,
-            cancelFlag: cancelFlag,
-            onChunk: onStreamChunk,
-            onBeforeReturn: onBeforeOffMainReturn
-        )
-        guard let copied else {
-            removeDirectoryIfEmpty()
+        let copied: (batch: StagingBatch, cancelled: Bool)
+        do {
+            copied = try await Self.copyBatchOffMain(
+                sources: sources,
+                leases: leases,
+                in: directory,
+                limits: limits,
+                maxTotalRemaining: remainingTotal,
+                chunkSize: chunkSize,
+                cancelFlag: cancelFlag,
+                onChunk: onStreamChunk,
+                onBeforeReturn: onBeforeOffMainReturn
+            )
+        } catch {
+            recordStagingFailure(error)
+            return nil
+        }
+        if copied.cancelled {
+            rollback(copied.batch)
             return nil
         }
         return commitStaged(
-            urls: copied.urls,
-            cleanupRoot: copied.batch,
-            bytes: copied.bytes,
+            copied.batch,
             startGeneration: startGeneration,
             shouldCommit: shouldCommit
         )
@@ -479,6 +510,7 @@ final class FilePanelStorage {
     }
 
     func writePhoto(_ image: UIImage) -> URL? {
+        retryPendingFailedRemovals()
         guard let prepared = preparePhoto(image) else { return nil }
         guard gate.tryAcquireSync() else { return nil }
         defer { gate.release() }
@@ -490,22 +522,24 @@ final class FilePanelStorage {
             return nil
         }
         let maxBytes = min(limits.maxPhotoBytes, limits.maxTotalBytes - stagedBytes)
-        guard let written = try? Self.encodeAndWritePhotoSync(
-            prepared,
-            in: directory,
-            limits: limits,
-            maxBytes: maxBytes,
-            isCancelled: { false },
-            onBeforeCIRender: onBeforeCIRender,
-            onBeforeEncode: onBeforePhotoEncode
-        ) else {
-            removeDirectoryIfEmpty()
+        let written: StagingBatch
+        do {
+            written = try Self.encodeAndWritePhotoSync(
+                prepared,
+                in: directory,
+                limits: limits,
+                maxBytes: maxBytes,
+                isCancelled: { false },
+                onBeforeCIRender: onBeforeCIRender,
+                onBeforeEncode: onBeforePhotoEncode,
+                onPhotoWritten: onPhotoWritten
+            )
+        } catch {
+            recordStagingFailure(error)
             return nil
         }
         guard let committed = commitStaged(
-            urls: [written.url],
-            cleanupRoot: written.url,
-            bytes: written.bytes,
+            written,
             startGeneration: generation,
             shouldCommit: nil
         ) else {
@@ -515,11 +549,13 @@ final class FilePanelStorage {
     }
 
     func stagePhoto(_ image: UIImage, shouldCommit: (@MainActor () -> Bool)? = nil) async -> StagedResult? {
+        retryPendingFailedRemovals()
         guard let prepared = preparePhoto(image) else { return nil }
         return await stagePreparedPhoto(prepared, shouldCommit: shouldCommit)
     }
 
     func stagePreparedPhoto(_ prepared: PreparedPhoto, shouldCommit: (@MainActor () -> Bool)? = nil) async -> StagedResult? {
+        retryPendingFailedRemovals()
         let startGeneration = generation
         let cancelFlag = generationCancel
         defer { onStagingComplete?() }
@@ -531,8 +567,10 @@ final class FilePanelStorage {
         guard !Task.isCancelled,
               !cancelFlag.isCancelled,
               generation == startGeneration,
-              (shouldCommit?() ?? true),
-              limits.maxPhotoDimension > 0, limits.maxPhotoPixels > 0, limits.maxPhotoBytes > 0,
+              (shouldCommit?() ?? true) else { return nil }
+
+        retryPendingFailedRemovals()
+        guard limits.maxPhotoDimension > 0, limits.maxPhotoPixels > 0, limits.maxPhotoBytes > 0,
               limits.maxTotalFiles > 0, limits.maxTotalBytes > 0,
               stagedFiles + 1 <= limits.maxTotalFiles,
               stagedBytes < limits.maxTotalBytes else {
@@ -541,24 +579,29 @@ final class FilePanelStorage {
         let maxBytes = min(limits.maxPhotoBytes, limits.maxTotalBytes - stagedBytes)
         guard maxBytes > 0 else { return nil }
 
-        let written = await Self.encodeAndWritePhotoOffMain(
-            prepared,
-            in: directory,
-            limits: limits,
-            maxBytes: maxBytes,
-            cancelFlag: cancelFlag,
-            onBeforeCIRender: onBeforeCIRender,
-            onBeforeEncode: onBeforePhotoEncode,
-            onBeforeReturn: onBeforeOffMainReturn
-        )
-        guard let written else {
-            removeDirectoryIfEmpty()
+        let written: (batch: StagingBatch, cancelled: Bool)
+        do {
+            written = try await Self.encodeAndWritePhotoOffMain(
+                prepared,
+                in: directory,
+                limits: limits,
+                maxBytes: maxBytes,
+                cancelFlag: cancelFlag,
+                onBeforeCIRender: onBeforeCIRender,
+                onBeforeEncode: onBeforePhotoEncode,
+                onPhotoWritten: onPhotoWritten,
+                onBeforeReturn: onBeforeOffMainReturn
+            )
+        } catch {
+            recordStagingFailure(error)
+            return nil
+        }
+        if written.cancelled {
+            rollback(written.batch)
             return nil
         }
         return commitStaged(
-            urls: [written.url],
-            cleanupRoot: written.url,
-            bytes: written.bytes,
+            written.batch,
             startGeneration: startGeneration,
             shouldCommit: shouldCommit
         )
@@ -567,14 +610,9 @@ final class FilePanelStorage {
     /// Once-only discard for an undelivered staged result. Budget debit is refunded only after
     /// removal on disk is confirmed so failed deletions cannot undercount live disk usage.
     func discard(_ staged: StagedResult) {
-        guard staged.generation == generation, let record = activeBatches[staged.id] else { return }
-        if !Self.pathIsAbsent(staged.cleanupRoot) {
-            try? FileManager.default.removeItem(at: staged.cleanupRoot)
-        }
-        guard Self.pathIsAbsent(staged.cleanupRoot) else { return }
-        activeBatches.removeValue(forKey: staged.id)
-        stagedFiles = max(0, stagedFiles - record.fileCount)
-        stagedBytes = max(0, stagedBytes - record.byteCount)
+        guard staged.generation == generation,
+              let batch = activeBatches.removeValue(forKey: staged.id) ?? pendingFailedRemovals[staged.id] else { return }
+        retryRemoval(batch, id: staged.id)
         removeDirectoryIfEmpty()
     }
 
@@ -585,6 +623,7 @@ final class FilePanelStorage {
         generation &+= 1
         generationCancel = CancelFlag()
         activeBatches.removeAll()
+        pendingFailedRemovals.removeAll()
         stagedFiles = 0
         stagedBytes = 0
         do {
@@ -599,36 +638,68 @@ final class FilePanelStorage {
     }
 
     private func commitStaged(
-        urls: [URL],
-        cleanupRoot: URL,
-        bytes: Int64,
+        _ batch: StagingBatch,
         startGeneration: UInt64,
         shouldCommit: (@MainActor () -> Bool)?
     ) -> StagedResult? {
-        let fileCount = urls.count
-        let allowed = !Task.isCancelled
-            && generation == startGeneration
-            && (shouldCommit?() ?? true)
-            && stagedFiles + fileCount <= limits.maxTotalFiles
-            && bytes >= 0
-            && bytes <= limits.maxTotalBytes - stagedBytes
-        guard allowed else {
-            try? FileManager.default.removeItem(at: cleanupRoot)
-            removeDirectoryIfEmpty()
+        let bytes = batch.byteCount
+        guard !Task.isCancelled,
+              generation == startGeneration,
+              (shouldCommit?() ?? true),
+              stagedFiles + batch.outputs.count <= limits.maxTotalFiles,
+              bytes >= 0, bytes <= limits.maxTotalBytes - stagedBytes,
+              batch.outputs.allSatisfy({ !Self.pathIsAbsent($0.url) }) else {
+            rollback(batch)
             return nil
         }
         let id = UUID()
-        activeBatches[id] = (fileCount: fileCount, byteCount: bytes)
-        stagedFiles += fileCount
+        activeBatches[id] = batch
+        stagedFiles += batch.outputs.count
         stagedBytes += bytes
         return StagedResult(
-            urls: urls,
+            urls: batch.outputs.map(\.url),
             id: id,
-            cleanupRoot: cleanupRoot,
-            fileCount: fileCount,
-            byteCount: bytes,
             generation: startGeneration
         )
+    }
+
+    private func rollback(_ batch: StagingBatch) {
+        if !Self.pathIsAbsent(batch.root) { try? FileManager.default.removeItem(at: batch.root) }
+        recordRetainedStaging(batch)
+    }
+
+    private func recordStagingFailure(_ error: any Error) {
+        guard let error = error as? StagingError, case let .cleanupFailed(batch) = error else {
+            removeDirectoryIfEmpty()
+            return
+        }
+        recordRetainedStaging(batch)
+    }
+
+    private func recordRetainedStaging(_ batch: StagingBatch) {
+        // Outputs may have disappeared after worker cleanup or during a partial rollback.
+        if let remaining = batch.remainingAfterCleanup() {
+            pendingFailedRemovals[UUID()] = remaining
+            stagedFiles += remaining.outputs.count
+            stagedBytes += remaining.byteCount
+        }
+        removeDirectoryIfEmpty()
+    }
+
+    private func retryRemoval(_ batch: StagingBatch, id: UUID) {
+        if !Self.pathIsAbsent(batch.root) { try? FileManager.default.removeItem(at: batch.root) }
+        let remaining = batch.remainingAfterCleanup()
+        pendingFailedRemovals[id] = remaining
+        stagedFiles -= batch.outputs.count - (remaining?.outputs.count ?? 0)
+        stagedBytes -= batch.byteCount - (remaining?.byteCount ?? 0)
+    }
+
+    private func retryPendingFailedRemovals() {
+        guard !pendingFailedRemovals.isEmpty else { return }
+        for (id, batch) in pendingFailedRemovals {
+            retryRemoval(batch, id: id)
+        }
+        removeDirectoryIfEmpty()
     }
 
     private func removeDirectoryIfEmpty() {
@@ -647,6 +718,29 @@ final class FilePanelStorage {
         }
     }
 
+    nonisolated private static func cleanupStagingFailure(
+        at root: URL,
+        outputs: [StagingOutput]
+    ) -> StagingError? {
+        try? FileManager.default.removeItem(at: root)
+        guard !pathIsAbsent(root) else { return nil }
+
+        // Probe only files this attempt created. If their size is inaccessible, use the
+        // bounded write count (including short writes), not a scan or the source's size.
+        let retained = outputs.compactMap { output -> StagingOutput? in
+            let retainedBytes = output.url.withUnsafeFileSystemRepresentation { path -> Int64? in
+                guard let path else { return output.bytes }
+                var st = stat()
+                if Darwin.lstat(path, &st) == 0 {
+                    return min(output.bytes, max(0, Int64(st.st_size)))
+                }
+                return errno == ENOENT ? nil : output.bytes
+            }
+            return retainedBytes.map { StagingOutput(url: output.url, bytes: $0) }
+        }
+        return .cleanupFailed(StagingBatch(root: root, outputs: retained))
+    }
+
     @concurrent
     nonisolated private static func copyBatchOffMain(
         sources: [URL],
@@ -658,23 +752,24 @@ final class FilePanelStorage {
         cancelFlag: CancelFlag,
         onChunk: (@Sendable (URL, Int64) -> Void)?,
         onBeforeReturn: (@Sendable () async -> Void)?
-    ) async -> (urls: [URL], batch: URL, bytes: Int64)? {
-        let result = copyBatchSync(
-            sources: sources,
-            leases: leases,
-            in: directory,
-            limits: limits,
-            maxTotalRemaining: maxTotalRemaining,
-            chunkSize: chunkSize,
-            isCancelled: { Task.isCancelled || cancelFlag.isCancelled },
-            onChunk: onChunk
-        )
-        if let onBeforeReturn { await onBeforeReturn() }
-        if let result, Task.isCancelled || cancelFlag.isCancelled {
-            try? FileManager.default.removeItem(at: result.batch)
-            return nil
+    ) async throws -> (batch: StagingBatch, cancelled: Bool) {
+        let attempt = Result {
+            try copyBatchSync(
+                sources: sources,
+                leases: leases,
+                in: directory,
+                limits: limits,
+                maxTotalRemaining: maxTotalRemaining,
+                chunkSize: chunkSize,
+                isCancelled: { Task.isCancelled || cancelFlag.isCancelled },
+                onChunk: onChunk
+            )
         }
-        return result
+        if let onBeforeReturn { await onBeforeReturn() }
+        let result = try attempt.get()
+        let cancelled = Task.isCancelled || cancelFlag.isCancelled
+        if cancelled { try? FileManager.default.removeItem(at: result.root) }
+        return (result, cancelled)
     }
 
     @concurrent
@@ -686,23 +781,26 @@ final class FilePanelStorage {
         cancelFlag: CancelFlag,
         onBeforeCIRender: (@Sendable () -> Void)?,
         onBeforeEncode: (@Sendable () -> Void)?,
+        onPhotoWritten: (@Sendable (URL) throws -> Void)?,
         onBeforeReturn: (@Sendable () async -> Void)?
-    ) async -> (url: URL, bytes: Int64)? {
-        let result = try? encodeAndWritePhotoSync(
-            prepared,
-            in: directory,
-            limits: limits,
-            maxBytes: maxBytes,
-            isCancelled: { Task.isCancelled || cancelFlag.isCancelled },
-            onBeforeCIRender: onBeforeCIRender,
-            onBeforeEncode: onBeforeEncode
-        )
-        if let onBeforeReturn { await onBeforeReturn() }
-        if let result, Task.isCancelled || cancelFlag.isCancelled {
-            try? FileManager.default.removeItem(at: result.url)
-            return nil
+    ) async throws -> (batch: StagingBatch, cancelled: Bool) {
+        let attempt = Result {
+            try encodeAndWritePhotoSync(
+                prepared,
+                in: directory,
+                limits: limits,
+                maxBytes: maxBytes,
+                isCancelled: { Task.isCancelled || cancelFlag.isCancelled },
+                onBeforeCIRender: onBeforeCIRender,
+                onBeforeEncode: onBeforeEncode,
+                onPhotoWritten: onPhotoWritten
+            )
         }
-        return result
+        if let onBeforeReturn { await onBeforeReturn() }
+        let result = try attempt.get()
+        let cancelled = Task.isCancelled || cancelFlag.isCancelled
+        if cancelled { try? FileManager.default.removeItem(at: result.root) }
+        return (result, cancelled)
     }
 
     nonisolated private static func sanitizeLeafName(_ source: URL) throws -> String {
@@ -722,37 +820,38 @@ final class FilePanelStorage {
         chunkSize: Int,
         isCancelled: () -> Bool,
         onChunk: (@Sendable (URL, Int64) -> Void)?
-    ) -> (urls: [URL], batch: URL, bytes: Int64)? {
+    ) throws -> StagingBatch {
         defer { leases.forEach { $0.release() } }
-        guard !sources.isEmpty, sources.count == leases.count,
-              sources.count <= limits.maxBatchFiles,
+        guard !sources.isEmpty, sources.count == leases.count else { throw StagingError.invalidFile }
+        guard sources.count <= limits.maxBatchFiles,
               limits.maxFileBytes >= 0, limits.maxBatchBytes >= 0, maxTotalRemaining >= 0 else {
-            return nil
+            throw StagingError.budgetExceeded
         }
 
         let batch = directory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
-        var stagedURLs: [URL] = []
-        stagedURLs.reserveCapacity(sources.count)
+        var outputs: [StagingOutput] = []
+        outputs.reserveCapacity(sources.count)
 
         // Pre-screen every source with O_NOFOLLOW + fstat before creating any staging directory
         // or copying bytes, so incomplete/oversized batches perform zero temp writes.
         var declaredBatchBytes: Int64 = 0
         for source in sources {
-            if isCancelled() { return nil }
-            guard source.isFileURL, (try? sanitizeLeafName(source)) != nil else { return nil }
+            if isCancelled() { throw StagingError.cancelled }
+            guard source.isFileURL else { throw StagingError.invalidFile }
+            _ = try sanitizeLeafName(source)
             let probeFD = source.withUnsafeFileSystemRepresentation { path -> Int32 in
                 guard let path else { return -1 }
                 return Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
             }
-            guard probeFD >= 0 else { return nil }
+            guard probeFD >= 0 else { throw StagingError.invalidFile }
             var st = stat()
             let statOK = Darwin.fstat(probeFD, &st) == 0
             _ = Darwin.close(probeFD)
-            guard statOK, (st.st_mode & S_IFMT) == S_IFREG, st.st_size >= 0 else { return nil }
+            guard statOK, (st.st_mode & S_IFMT) == S_IFREG, st.st_size >= 0 else { throw StagingError.invalidFile }
             let fileSize = Int64(st.st_size)
             guard fileSize <= limits.maxFileBytes,
                   fileSize <= limits.maxBatchBytes - declaredBatchBytes,
-                  fileSize <= maxTotalRemaining - declaredBatchBytes else { return nil }
+                  fileSize <= maxTotalRemaining - declaredBatchBytes else { throw StagingError.budgetExceeded }
             declaredBatchBytes += fileSize
         }
 
@@ -793,6 +892,10 @@ final class FilePanelStorage {
                 let leaf = batch.appending(path: UUID().uuidString, directoryHint: .isDirectory)
                 try FileManager.default.createDirectory(at: leaf, withIntermediateDirectories: true)
                 let target = leaf.appending(path: leafName, directoryHint: .notDirectory)
+                var createdBytes: Int64?
+                defer {
+                    if let createdBytes { outputs.append(StagingOutput(url: target, bytes: createdBytes)) }
+                }
 
                 let written = try streamOpenRegularFile(
                     fromFD: srcFD,
@@ -803,18 +906,18 @@ final class FilePanelStorage {
                     to: target,
                     maxBytes: allowedBytes,
                     chunkSize: chunkSize,
+                    createdBytes: &createdBytes,
                     isCancelled: isCancelled,
                     onChunk: onChunk
                 )
                 batchBytes += written
-                stagedURLs.append(target)
             }
             if isCancelled() { throw StagingError.cancelled }
-            return (stagedURLs, batch, batchBytes)
+            return StagingBatch(root: batch, outputs: outputs)
         } catch {
             // Always clean up this call's unique batch path even if intermediate mkdir failed partway.
-            try? FileManager.default.removeItem(at: batch)
-            return nil
+            if let failure = cleanupStagingFailure(at: batch, outputs: outputs) { throw failure }
+            throw error
         }
     }
 
@@ -827,6 +930,7 @@ final class FilePanelStorage {
         to destination: URL,
         maxBytes: Int64,
         chunkSize: Int,
+        createdBytes: inout Int64?,
         isCancelled: () -> Bool,
         onChunk: (@Sendable (URL, Int64) -> Void)?
     ) throws -> Int64 {
@@ -839,6 +943,7 @@ final class FilePanelStorage {
 
         var buffer = [UInt8](repeating: 0, count: max(1, chunkSize))
         var totalWritten: Int64 = 0
+        defer { createdBytes = totalWritten }
 
         while true {
             if isCancelled() { throw StagingError.cancelled }
@@ -869,8 +974,8 @@ final class FilePanelStorage {
                 }
                 if written <= 0 { throw StagingError.ioFailed }
                 offset += written
+                totalWritten += Int64(written)
             }
-            totalWritten += chunkCount
             onChunk?(sourceURL, totalWritten)
         }
 
@@ -967,8 +1072,9 @@ final class FilePanelStorage {
         maxBytes: Int64,
         isCancelled: () -> Bool,
         onBeforeCIRender: (@Sendable () -> Void)?,
-        onBeforeEncode: (@Sendable () -> Void)?
-    ) throws -> (url: URL, bytes: Int64) {
+        onBeforeEncode: (@Sendable () -> Void)?,
+        onPhotoWritten: (@Sendable (URL) throws -> Void)?
+    ) throws -> StagingBatch {
         guard maxBytes > 0 else { throw StagingError.budgetExceeded }
         if isCancelled() { throw StagingError.cancelled }
 
@@ -1034,11 +1140,11 @@ final class FilePanelStorage {
         guard dstFD >= 0 else { throw StagingError.ioFailed }
 
         let data = encoded as Data
+        var offset = 0
         do {
             defer { _ = Darwin.close(dstFD) }
             try data.withUnsafeBytes { raw in
                 guard let base = raw.baseAddress else { throw StagingError.ioFailed }
-                var offset = 0
                 while offset < raw.count {
                     if isCancelled() { throw StagingError.cancelled }
                     let n = Darwin.write(dstFD, base.advanced(by: offset), raw.count - offset)
@@ -1047,12 +1153,14 @@ final class FilePanelStorage {
                     offset += n
                 }
             }
+            try onPhotoWritten?(target)
             if isCancelled() { throw StagingError.cancelled }
         } catch {
-            try? FileManager.default.removeItem(at: target)
+            let output = StagingOutput(url: target, bytes: Int64(offset))
+            if let failure = cleanupStagingFailure(at: target, outputs: [output]) { throw failure }
             throw error
         }
-        return (target, byteCount)
+        return StagingBatch(root: target, outputs: [StagingOutput(url: target, bytes: byteCount)])
     }
 }
 

@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import type { SpawnSyncOptionsWithStringEncoding, SpawnSyncReturns } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -44,7 +44,7 @@ const runner = await import(scriptUrl.href) as {
   parseArgs: (
     argv: readonly string[],
     env?: NodeJS.ProcessEnv,
-  ) => { udid: string; evidenceArg: string; only: string | undefined; isCI: boolean }
+  ) => { udid: string; evidenceArg: string; only: string | undefined; isCI: boolean; reuseCIBuild: boolean }
   checked: (
     bin: string,
     argv: readonly string[],
@@ -67,6 +67,32 @@ const runner = await import(scriptUrl.href) as {
   ) => number
   isDirectEntrypoint: (argv1?: string, moduleUrl?: string) => boolean
   formatSanitizedFailureReport: (testResultsJson: unknown) => string
+  runBuildForTesting: (
+    runImpl: (bin: string, argv: string[], name: string, maxMs: number) => Promise<void>,
+    budget: BudgetTracker,
+    destination: string,
+    derived: string,
+  ) => Promise<void>
+  resolveCIProducts: (env: NodeJS.ProcessEnv) => string
+  validateOriginalXctestrun: (
+    products: string,
+    options?: { budget?: BudgetTracker; isCI?: boolean; spawnSyncImpl?: FakeSpawnSync; now?: () => number },
+  ) => void
+  resolveTestProducts: (options: {
+    reuseCIBuild: boolean
+    env: NodeJS.ProcessEnv
+    derived: string
+    destination: string
+    budget: BudgetTracker
+    run: (bin: string, argv: string[], name: string, maxMs: number) => Promise<void>
+    runBuildForTestingImpl?: typeof runner.runBuildForTesting
+    spawnSyncImpl?: FakeSpawnSync
+  }) => Promise<string>
+  writeAllSync: (
+    fd: number,
+    text: string,
+    writeSyncImpl?: (fd: number, buf: Buffer, offset: number, length: number) => number,
+  ) => void
 }
 
 const OWNED_UDID = '11111111-2222-3333-4444-555555555555'
@@ -224,8 +250,17 @@ describe('checked() command runner and diagnostics', () => {
     expect(calls[0]?.bin).toBe('/usr/bin/openssl')
     expect(calls[0]?.argv).toEqual(['req', '-new'])
     expect(calls[0]?.options.timeout).toBe(120_000)
+    expect(calls[0]?.options.killSignal).toBe('SIGKILL')
     expect(calls[0]?.options.cwd).toBe('/tmp/scratch')
     expect(calls[0]?.options.encoding).toBe('utf8')
+  })
+
+  it.skipIf(process.platform === 'win32')('kills a direct child ignoring SIGTERM with SIGKILL on timeout', () => {
+    expect(() => runner.checked(
+      process.execPath,
+      ['-e', 'process.on("SIGTERM", () => {}); setTimeout(() => process.exit(42), 2000)'],
+      { timeout: 250 },
+    )).toThrow(/signal=SIGKILL code=ETIMEDOUT timeoutMs=250/)
   })
 
   it('rejects non-positive timeouts before spawning', () => {
@@ -402,6 +437,7 @@ describe('parseArgs(), CLI entrypoint guard, and wiring invariants', () => {
       evidenceArg: '/tmp/ev',
       only: undefined,
       isCI: true,
+      reuseCIBuild: false,
     })
 
     expect(runner.parseArgs(
@@ -412,6 +448,7 @@ describe('parseArgs(), CLI entrypoint guard, and wiring invariants', () => {
       evidenceArg: '/tmp/ev',
       only: 'DSHMobilePreviewTests/GatewayTests/testFoo',
       isCI: false,
+      reuseCIBuild: false,
     })
 
     expect(() => runner.parseArgs([], { CI: 'true' })).toThrow('Pass --owned-simulator UUID and --evidence NEW_DIR')
@@ -456,7 +493,13 @@ describe('parseArgs(), CLI entrypoint guard, and wiring invariants', () => {
     expect(runner.parseArgs(
       ['--only', 'DSHMobilePreviewTests/GatewayTests/testFoo', '--owned-simulator', OWNED_UDID, '--evidence', '/tmp/ev'],
       { CI: 'true' },
-    )).toEqual({ udid: OWNED_UDID, evidenceArg: '/tmp/ev', only: 'DSHMobilePreviewTests/GatewayTests/testFoo', isCI: true })
+    )).toEqual({
+      udid: OWNED_UDID,
+      evidenceArg: '/tmp/ev',
+      only: 'DSHMobilePreviewTests/GatewayTests/testFoo',
+      isCI: true,
+      reuseCIBuild: false,
+    })
   })
 
   it('detects direct script invocation including relative paths and ignores imports', () => {
@@ -496,6 +539,57 @@ describe('parseArgs(), CLI entrypoint guard, and wiring invariants', () => {
     expect(result.stderr).toContain('Pass --owned-simulator UUID and --evidence NEW_DIR')
   })
 
+  it('forwards remaining budget to runBuildForTesting and refuses to spawn when exhausted', async () => {
+    let nowMs = 0
+    const budget = runner.createBudget({
+      isCI: false,
+      totalMs: 60_000,
+      now: () => nowMs,
+    })
+    nowMs = 15_000
+    const calls: Array<{ bin: string; argv: string[]; name: string; maxMs: number }> = []
+    await runner.runBuildForTesting(
+      async (bin: string, argv: string[], name: string, maxMs: number) => {
+        calls.push({ bin, argv, name, maxMs })
+      },
+      budget,
+      'platform=iOS Simulator,id=TEST',
+      '/tmp/derived',
+    )
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.name).toBe('build-for-testing')
+    expect(calls[0]!.maxMs).toBe(45_000)
+
+    nowMs = 60_000
+    const exhaustedCalls: unknown[] = []
+    await expect(
+      runner.runBuildForTesting(
+        async (...args: unknown[]) => {
+          exhaustedCalls.push(args)
+        },
+        budget,
+        'platform=iOS Simulator,id=TEST',
+        '/tmp/derived',
+      ),
+    ).rejects.toThrow(/budget exhausted/i)
+    expect(exhaustedCalls).toHaveLength(0)
+  })
+
+  it('writeAllSync handles short writes and throws on non-positive write count', () => {
+    const chunks: string[] = []
+    let calls = 0
+    runner.writeAllSync(1, 'hello!', (_fd: number, buf: Buffer, offset: number, length: number) => {
+      calls += 1
+      const step = Math.min(2, length)
+      chunks.push(buf.subarray(offset, offset + step).toString('utf8'))
+      return step
+    })
+    expect(chunks.join('')).toBe('hello!')
+    expect(calls).toBe(3)
+
+    expect(() => runner.writeAllSync(1, 'hello', () => 0)).toThrow(/Short write to log fd/)
+  })
+
   it('keeps every budgeted runner step, unchanged timeouts, and full test count wired in source', () => {
     const source = readFileSync(scriptPath, 'utf8')
     for (const step of ['build-for-testing', 'add-root-cert', 'openssl', 'python3', 'test-without-building', 'xcresulttool']) {
@@ -527,6 +621,172 @@ describe('parseArgs(), CLI entrypoint guard, and wiring invariants', () => {
     const source = readFileSync(scriptPath, 'utf8').replace(/\r\n/g, '\n')
     expect(source).toContain("const sourceDir = join(repo, 'apps/ios/DSHMobilePreview');")
     expect(source).not.toContain("const sourceDir = 'apps/ios/DSHMobilePreview';")
+  })
+})
+
+describe('explicit --reuse-ci-build mode', () => {
+  const reuseArgs = ['--owned-simulator', OWNED_UDID, '--evidence', 'ev', '--reuse-ci-build']
+  const focused = 'DSHMobilePreviewTests/A/testFoo'
+  const validCIEnv = { CI: 'true', RUNNER_TEMP: tmpdir() }
+
+  function withProductTree<T>(check: (tree: { root: string; runnerTemp: string; products: string; env: NodeJS.ProcessEnv }) => T): T {
+    const root = mkdtempSync(join(tmpdir(), 'ios-preview-ci-products-'))
+    const runnerTemp = join(root, 'runner-temp')
+    const products = join(runnerTemp, 'preview-derived', 'Build', 'Products')
+    mkdirSync(products, { recursive: true })
+    const cleanup = () => rmSync(root, { recursive: true, force: true })
+    try {
+      const result = check({ root, runnerTemp, products, env: { CI: 'true', RUNNER_TEMP: runnerTemp } })
+      if (result instanceof Promise) return result.finally(cleanup) as T
+      cleanup()
+      return result
+    } catch (error) {
+      cleanup()
+      throw error
+    }
+  }
+
+  it('parses --reuse-ci-build opt-in and rejects local, duplicate, --only, value, and bad RUNNER_TEMP inputs', () => {
+    expect(runner.parseArgs(reuseArgs, validCIEnv).reuseCIBuild).toBe(true)
+    expect(runner.parseArgs(['--owned-simulator', OWNED_UDID, '--evidence', 'ev'], validCIEnv).reuseCIBuild).toBe(false)
+    expect(() => runner.parseArgs(reuseArgs, { DSH_PREVIEW_LOCAL_OWNED_SIMULATOR: OWNED_UDID })).toThrow()
+    expect(() => runner.parseArgs(reuseArgs, { CI: 'false', DSH_PREVIEW_LOCAL_OWNED_SIMULATOR: OWNED_UDID, RUNNER_TEMP: tmpdir() })).toThrow(/CI=true/)
+    for (const env of [{ CI: 'true' }, { CI: 'true', RUNNER_TEMP: '' }, { CI: 'true', RUNNER_TEMP: 'relative/path' }]) {
+      expect(() => runner.parseArgs(reuseArgs, env)).toThrow(/RUNNER_TEMP/)
+    }
+    expect(() => runner.parseArgs([...reuseArgs, '--reuse-ci-build'], validCIEnv)).toThrow(/Duplicate --reuse-ci-build/)
+    expect(() => runner.parseArgs(['--owned-simulator', OWNED_UDID, '--owned-simulator', OTHER_UDID, '--evidence', 'ev'], validCIEnv)).toThrow(/Duplicate --owned-simulator/)
+    expect(() => runner.parseArgs(['--owned-simulator', OWNED_UDID, '--evidence', 'ev', '--evidence', 'ev2'], validCIEnv)).toThrow(/Duplicate --evidence/)
+    expect(() => runner.parseArgs(['--owned-simulator', OWNED_UDID, '--evidence', 'ev', '--only', focused, '--only', 'DSHMobilePreviewTests/A/testBar'], validCIEnv)).toThrow(/Duplicate --only/)
+    expect(() => runner.parseArgs(['--owned-simulator', OWNED_UDID, '--evidence', 'ev', '--only', focused, '--reuse-ci-build'], validCIEnv)).toThrow(/--reuse-ci-build.*--only/)
+    for (const bad of [['--reuse-ci-build', '/tmp/prebuilt'], ['--reuse-ci-build=/tmp/prebuilt']]) {
+      expect(() => runner.parseArgs(['--owned-simulator', OWNED_UDID, '--evidence', 'ev', ...bad], validCIEnv))
+        .toThrow('Pass --owned-simulator UUID and --evidence NEW_DIR')
+    }
+  })
+
+  it('never consumes a missing --only value by rearranging argv or from an adjacent flag', () => {
+    const valueless = '--only requires a following non-empty XCTest identifier'
+    const base = ['--owned-simulator', OWNED_UDID, '--evidence', 'ev']
+    expect(() => runner.parseArgs(['--only', ...base, focused], { CI: 'true' })).toThrow(valueless)
+    expect(() => runner.parseArgs(['--only', ...base, focused], { DSH_PREVIEW_LOCAL_OWNED_SIMULATOR: OWNED_UDID })).toThrow(valueless)
+    expect(() => runner.parseArgs(['--only', '--reuse-ci-build', focused, ...base], validCIEnv)).toThrow(valueless)
+    expect(() => runner.parseArgs([...base, '--only', '--reuse-ci-build'], validCIEnv)).toThrow(valueless)
+    expect(() => runner.parseArgs([...base, '--reuse-ci-build', '--only'], validCIEnv)).toThrow(valueless)
+    expect(() => runner.parseArgs(['--owned-simulator', '--reuse-ci-build', OWNED_UDID, '--evidence', 'ev'], validCIEnv))
+      .toThrow('Pass --owned-simulator UUID and --evidence NEW_DIR')
+  })
+
+  it('validates CI Build/Products and rejects missing, multiple, patched-name, non-file, or redirected inputs', () => {
+    withProductTree(({ products, runnerTemp, env }) => {
+      writeFileSync(join(products, 'DSHMobilePreview_iphonesimulator27.2-arm64.xctestrun'), 'placeholder')
+      expect(runner.resolveCIProducts(env)).toBe(products)
+      expect(() => runner.resolveCIProducts({ RUNNER_TEMP: runnerTemp })).toThrow(/CI=true/)
+      expect(() => runner.resolveCIProducts({ CI: 'true', RUNNER_TEMP: 'relative/path' })).toThrow(/RUNNER_TEMP/)
+    })
+    const invalid: Array<(tree: { runnerTemp: string; products: string }) => void> = [
+      () => {},
+      ({ products }) => { writeFileSync(join(products, 'a.xctestrun'), 'a'); writeFileSync(join(products, 'b.xctestrun'), 'b') },
+      ({ products }) => { writeFileSync(join(products, 'a.xctestrun'), 'a'); writeFileSync(join(products, 'fixture.xctestrun'), 'f') },
+      ({ products }) => writeFileSync(join(products, 'fixture.xctestrun'), 'f'),
+      ({ products }) => mkdirSync(join(products, 'a.xctestrun')),
+      ({ runnerTemp }) => rmSync(join(runnerTemp, 'preview-derived'), { recursive: true, force: true }),
+    ]
+    for (const arrange of invalid) {
+      withProductTree(tree => { arrange(tree); expect(() => runner.resolveCIProducts(tree.env)).toThrow() })
+    }
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir'
+    withProductTree(tree => {
+      writeFileSync(join(tree.products, 'original.xctestrun'), 'placeholder')
+      const linkedProducts = join(tree.root, 'linked-products')
+      mkdirSync(join(linkedProducts, 'preview-derived', 'Build'), { recursive: true })
+      symlinkSync(tree.products, join(linkedProducts, 'preview-derived', 'Build', 'Products'), linkType)
+      expect(() => runner.resolveCIProducts({ CI: 'true', RUNNER_TEMP: linkedProducts })).toThrow(/directory/)
+      const linkedDerived = join(tree.root, 'linked-derived')
+      mkdirSync(linkedDerived, { recursive: true })
+      symlinkSync(join(tree.runnerTemp, 'preview-derived'), join(linkedDerived, 'preview-derived'), linkType)
+      expect(() => runner.resolveCIProducts({ CI: 'true', RUNNER_TEMP: linkedDerived })).toThrow(/directory/)
+    })
+  })
+
+  it.skipIf(process.platform === 'win32')('rejects a symlinked xctestrun file', () => {
+    withProductTree(tree => {
+      const outside = join(tree.root, 'outside.xctestrun')
+      writeFileSync(outside, 'placeholder')
+      symlinkSync(outside, join(tree.products, 'original.xctestrun'))
+      expect(() => runner.resolveCIProducts(tree.env)).toThrow(/regular file/)
+    })
+  })
+
+  it('builds once ordinarily, builds zero times on reuse, and fails invalid reuse before build or commands', async () => {
+    let builds = 0
+    let preflights = 0
+    const commands: string[] = []
+    const budget = runner.createBudget({ isCI: true })
+    const run = async (...args: unknown[]) => { commands.push(args.join(' ')) }
+    const buildImpl: typeof runner.runBuildForTesting = async (runImpl, _budget, destination, derived) => {
+      builds += 1
+      expect(runImpl).toBe(run)
+      expect(destination).toBe('platform=iOS Simulator,id=TEST')
+      expect(derived).toBe('/tmp/derived')
+    }
+    const okPreflight: FakeSpawnSync = (bin, argv, options) => {
+      preflights += 1
+      expect(bin).toBe('/usr/bin/python3')
+      expect(argv[0]).toBe('-c')
+      expect(options.timeout).toBe(120_000)
+      return okSpawn('')
+    }
+    const failPreflight: FakeSpawnSync = () => ({ status: 1, signal: null, stdout: '', stderr: 'already patched' })
+
+    await withProductTree(async ({ products, env }) => {
+      await expect(runner.resolveTestProducts({
+        reuseCIBuild: true, env, derived: '/tmp/derived', destination: 'x', budget, run, runBuildForTestingImpl: buildImpl, spawnSyncImpl: okPreflight,
+      })).rejects.toThrow(/exactly one/)
+      expect([builds, preflights, commands.length]).toEqual([0, 0, 0])
+
+      writeFileSync(join(products, 'original.xctestrun'), 'placeholder')
+      await expect(runner.resolveTestProducts({
+        reuseCIBuild: true, env, derived: '/tmp/derived', destination: 'x', budget, run, runBuildForTestingImpl: buildImpl, spawnSyncImpl: failPreflight,
+      })).rejects.toThrow(/already patched/)
+      expect([builds, commands.length]).toEqual([0, 0])
+
+      await expect(runner.resolveTestProducts({
+        reuseCIBuild: true, env, derived: '/tmp/derived', destination: 'x', budget, run, runBuildForTestingImpl: buildImpl, spawnSyncImpl: okPreflight,
+      })).resolves.toBe(products)
+      expect([builds, preflights]).toEqual([0, 1])
+
+      await expect(runner.resolveTestProducts({
+        reuseCIBuild: false, env, derived: '/tmp/derived', destination: 'platform=iOS Simulator,id=TEST', budget, run, runBuildForTestingImpl: buildImpl, spawnSyncImpl: okPreflight,
+      })).resolves.toBe(join('/tmp/derived', 'Build', 'Products'))
+      expect([builds, preflights]).toEqual([1, 1])
+    })
+  })
+
+  it.skipIf(process.platform !== 'darwin')('preflights XML and binary plists via python3 plistlib', () => {
+    const writePlist = (file: string, payload: unknown, binary = false) => {
+      const res = spawnSync('/usr/bin/python3', [
+        '-c', 'import json, plistlib, sys; open(sys.argv[1], "wb").write(plistlib.dumps(json.loads(sys.argv[2]), fmt=plistlib.FMT_BINARY if sys.argv[3] == "1" else plistlib.FMT_XML))',
+        file, JSON.stringify(payload), binary ? '1' : '0',
+      ], { encoding: 'utf8' })
+      expect(res.status).toBe(0)
+    }
+    const valid = (env: Record<string, string> = { DSH_PREVIEW_STATE_DIR: 'TestHost' }) => ({
+      TestConfigurations: [{ TestTargets: [{ BlueprintName: 'DSHMobilePreviewTests', EnvironmentVariables: env }] }],
+    })
+    withProductTree(({ products }) => {
+      const file = join(products, 'DSHMobilePreview_iphonesimulator27.2-arm64.xctestrun')
+      writePlist(file, valid(), false)
+      expect(() => runner.validateOriginalXctestrun(products)).not.toThrow()
+      writePlist(file, valid(), true)
+      expect(() => runner.validateOriginalXctestrun(products)).not.toThrow()
+      for (const key of ['DSH_PREVIEW_TRUST_REQUIRED', 'DSH_PREVIEW_FIXTURE_MAP', 'DSH_PREVIEW_LEGACY_TAP_TOKEN', 'DSH_PREVIEW_HOSTED_CI']) {
+        writePlist(file, valid({ [key]: '1' }), true)
+        expect(() => runner.validateOriginalXctestrun(products)).toThrow(key)
+      }
+      writePlist(file, { TestConfigurations: [{ TestTargets: [{ BlueprintName: 'OtherTests' }] }] }, false)
+      expect(() => runner.validateOriginalXctestrun(products)).toThrow(/hosted test target/)
+    })
   })
 })
 
@@ -852,5 +1112,52 @@ describe('formatSanitizedFailureReport()', () => {
       expect(report).not.toContain(`failure number ${index}`)
     }
     expect(report.match(/failure number \d/g)).toHaveLength(3)
+  })
+
+  it('strips directory names with prose connectors via sourceLocation and metadata-free fallback while preserving prose comparators', () => {
+    const payload = {
+      testNodes: [
+        {
+          nodeType: 'Test Case',
+          name: 'testConnectorDirs()',
+          nodeIdentifier: 'GatewayEnrollmentTests/testConnectorDirs()',
+          result: 'Failed',
+          durationInSeconds: 2.0,
+          children: [
+            {
+              nodeType: 'Failure Message',
+              name:
+                '/Users/runner/Build and Test/Fixture.swift:42 and ' +
+                '/Users/runner/build and test/apps/ios/Fixture.swift:42: XCTAssertFalse failed',
+            },
+            {
+              nodeType: 'Failure Message',
+              name: '(/Users/runner/build and test (ci)/Fixture$&.swift:42) and C:\\Users\\build and test\\Other.swift:9',
+              sourceLocation: {
+                filePath: '/Users/runner/build and test (ci)/Fixture$&.swift',
+                lineNumber: 42,
+              },
+            },
+            {
+              nodeType: 'Failure Message',
+              name:
+                'Expected /Users/runner/tmp/dir vs apps/ios/Fixture.swift; ' +
+                'Compare /Users/runner/tmp/dir and Fixture.swift:42; ' +
+                'Expected /Users/runner/tmp/dir and Apps/ios/Fixture.swift',
+            },
+          ],
+        },
+      ],
+    }
+
+    const report = runner.formatSanitizedFailureReport(payload)
+    expect(report).toContain(
+      ': Fixture.swift:42 and Fixture.swift:42: XCTAssertFalse failed | ' +
+      '(Fixture$&.swift:42) and Other.swift:9 | ' +
+      'Expected dir vs apps/ios/Fixture.swift; Compare dir and Fixture.swift:42; Expected dir and Apps/ios/Fixture.swift',
+    )
+    expect(report).not.toContain('Build and Test')
+    expect(report).not.toContain('build and test')
+    expect(report).not.toContain('/Users/runner')
   })
 })
