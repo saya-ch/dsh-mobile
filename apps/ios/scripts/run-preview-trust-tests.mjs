@@ -1,14 +1,14 @@
 // Run only on an authorized, booted, disposable iPhone Simulator. This guard is not authorization.
-// Usage: node apps/ios/scripts/run-preview-trust-tests.mjs --owned-simulator UUID --evidence NEW_DIR [--only XCTestIdentifier]
+// Usage: node apps/ios/scripts/run-preview-trust-tests.mjs --owned-simulator UUID --evidence NEW_DIR [--only XCTestIdentifier | --reuse-ci-build]
 // Local runs also set DSH_PREVIEW_LOCAL_OWNED_SIMULATOR=UUID. CI must allocate its own fresh UUID.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { X509Certificate, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
-import { basename, join, resolve } from 'node:path';
+import { basename, isAbsolute, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 
@@ -91,30 +91,55 @@ export function createBudget({ isCI = false, now = defaultNow, totalMs } = {}) {
   };
 }
 
+function assertAbsoluteRunnerTemp(env) {
+  assert(
+    typeof env.RUNNER_TEMP === 'string' && env.RUNNER_TEMP.length > 0 && env.RUNNER_TEMP.trim() === env.RUNNER_TEMP && isAbsolute(env.RUNNER_TEMP),
+    '--reuse-ci-build requires an absolute RUNNER_TEMP path',
+  );
+  return env.RUNNER_TEMP;
+}
+
 export function parseArgs(argv, env = process.env) {
-  const args = [...argv];
-  function take(flag) {
-    const index = args.indexOf(flag);
-    if (index < 0) return undefined;
-    const value = args[index + 1];
-    // A valueless flag (trailing, or followed by another flag) must never silently
-    // expand into a full-suite run; keep it in `args` so the argument assertion fails.
-    if (typeof value !== 'string' || value.trim() === '' || value.startsWith('--')) return undefined;
-    return args.splice(index, 2)[1];
+  const values = Object.create(null);
+  let reuseCIBuild = false;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--reuse-ci-build') {
+      assert(!reuseCIBuild, 'Duplicate --reuse-ci-build flag');
+      reuseCIBuild = true;
+      continue;
+    }
+    if (arg === '--owned-simulator' || arg === '--evidence' || arg === '--only') {
+      assert(values[arg] === undefined, `Duplicate ${arg} flag`);
+      const value = argv[i + 1];
+      const valid = typeof value === 'string' && value.trim() !== '' && !value.startsWith('--');
+      // A valueless `--only` must never expand into a full-suite run or bind to a later positional arg.
+      assert(valid, arg === '--only'
+        ? '--only requires a following non-empty XCTest identifier (DSHMobilePreviewTests/Class[/test]); refusing to fall back to the full suite'
+        : 'Pass --owned-simulator UUID and --evidence NEW_DIR');
+      values[arg] = value;
+      i += 1;
+      continue;
+    }
+    assert.fail('Pass --owned-simulator UUID and --evidence NEW_DIR');
   }
-  const udid = take('--owned-simulator');
-  const evidenceArg = take('--evidence');
-  const only = take('--only');
-  // A valueless `--only` stays in `args` (take() refuses to consume it): dropping it would
-  // silently turn a focused run into a full-suite run, so fail with a specific message.
-  assert(!args.includes('--only'),
-    '--only requires a following non-empty XCTest identifier (DSHMobilePreviewTests/Class[/test]); refusing to fall back to the full suite');
-  assert(args.length === 0 && udid && evidenceArg, 'Pass --owned-simulator UUID and --evidence NEW_DIR');
+
+  const udid = values['--owned-simulator'];
+  const evidenceArg = values['--evidence'];
+  const only = values['--only'];
+  assert(udid && evidenceArg, 'Pass --owned-simulator UUID and --evidence NEW_DIR');
   assert(/^[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}$/.test(udid), 'An exact Simulator UDID is required');
-  assert(isCIEnv(env) || udid === env.DSH_PREVIEW_LOCAL_OWNED_SIMULATOR,
+  const isCI = isCIEnv(env);
+  if (reuseCIBuild) {
+    assert(isCI, '--reuse-ci-build requires CI=true');
+    assert(!only, '--reuse-ci-build cannot be combined with --only');
+    assertAbsoluteRunnerTemp(env);
+  }
+  assert(isCI || udid === env.DSH_PREVIEW_LOCAL_OWNED_SIMULATOR,
     'Local runs require DSH_PREVIEW_LOCAL_OWNED_SIMULATOR to match the explicitly authorized --owned-simulator UUID');
   assert(!only || /^DSHMobilePreviewTests\/[A-Za-z0-9_]+(?:\/[A-Za-z0-9_]+)?$/.test(only), 'Invalid focused test identifier');
-  return { udid, evidenceArg, only, isCI: isCIEnv(env) };
+  return { udid, evidenceArg, only, isCI, reuseCIBuild };
 }
 
 export function checked(bin, argv, options = {}) {
@@ -194,6 +219,67 @@ export function buildBuildForTestingArgs(destination, derived) {
 
 export async function runBuildForTesting(runImpl, budget, destination, derived) {
   await runImpl('/usr/bin/xcodebuild', buildBuildForTestingArgs(destination, derived), 'build-for-testing', budget.stepBudget('build-for-testing'));
+}
+
+export function resolveCIProducts(env = process.env) {
+  assert(isCIEnv(env), '--reuse-ci-build requires CI=true');
+  const runnerTemp = assertAbsoluteRunnerTemp(env);
+  const derived = join(runnerTemp, 'preview-derived');
+  const buildDir = join(derived, 'Build');
+  const products = join(buildDir, 'Products');
+  for (const dir of [derived, buildDir, products]) {
+    const stat = lstatSync(dir);
+    assert(!stat.isSymbolicLink() && stat.isDirectory(), `Expected a real directory at ${dir}`);
+  }
+
+  const testRuns = readdirSync(products).filter(file => file.toLowerCase().endsWith('.xctestrun'));
+  assert.equal(testRuns.length, 1, `Expected exactly one original .xctestrun in CI products, found ${testRuns.length}`);
+  const testRunName = testRuns[0];
+  assert(testRunName.endsWith('.xctestrun'), 'CI .xctestrun must use the standard .xctestrun extension');
+  assert(testRunName.toLowerCase() !== 'fixture.xctestrun', 'Refusing to reuse fixture.xctestrun as an original CI test run');
+
+  const testRunStat = lstatSync(join(products, testRunName));
+  assert(!testRunStat.isSymbolicLink() && testRunStat.isFile(),
+    'CI .xctestrun must be a regular file, not a symlink or directory');
+  return products;
+}
+
+export function validateOriginalXctestrun(products, options = {}) {
+  const { budget, isCI = true, spawnSyncImpl = spawnSync, now = defaultNow } = options;
+  const testRuns = readdirSync(products).filter(file => file.endsWith('.xctestrun'));
+  assert.equal(testRuns.length, 1, 'Expected exactly one original .xctestrun');
+  const timeout = budget ? budget.stepBudget('python3') : stepBudget('python3', isCI);
+  checked('/usr/bin/python3', ['-c', `
+import plistlib, sys
+with open(sys.argv[1], 'rb') as f:
+    data = plistlib.load(f)
+targets = [t for c in data['TestConfigurations'] for t in c['TestTargets'] if t.get('BlueprintName') == 'DSHMobilePreviewTests']
+assert len(targets) == 1, 'Expected exactly one hosted test target'
+env = targets[0].get('EnvironmentVariables')
+assert env is None or isinstance(env, dict), 'Unexpected EnvironmentVariables format'
+env = env or {}
+for key in ('DSH_PREVIEW_TRUST_REQUIRED', 'DSH_PREVIEW_FIXTURE_MAP', 'DSH_PREVIEW_LEGACY_TAP_TOKEN', 'DSH_PREVIEW_HOSTED_CI'):
+    assert key not in env, f'CI .xctestrun is already patched with {key}'
+`, join(products, testRuns[0])], { timeout, spawnSyncImpl, now });
+}
+
+export async function resolveTestProducts({
+  reuseCIBuild,
+  env = process.env,
+  derived,
+  destination,
+  budget,
+  run,
+  runBuildForTestingImpl = runBuildForTesting,
+  spawnSyncImpl = spawnSync,
+}) {
+  if (reuseCIBuild) {
+    const products = resolveCIProducts(env);
+    validateOriginalXctestrun(products, { budget, isCI: true, spawnSyncImpl });
+    return products;
+  }
+  await runBuildForTestingImpl(run, budget, destination, derived);
+  return join(derived, 'Build', 'Products');
 }
 
 export function writeAllSync(fd, text, writeSyncImpl = writeSync) {
@@ -497,7 +583,7 @@ function runB5LocaleAudit() {
 }
 
 async function main(argv = process.argv.slice(2), env = process.env) {
-  const { udid, evidenceArg, only, isCI } = parseArgs(argv, env);
+  const { udid, evidenceArg, only, isCI, reuseCIBuild } = parseArgs(argv, env);
   const budget = createBudget({ isCI });
 
   // Older UIKit does not activate these alert buttons through the hosted AT driver.
@@ -876,7 +962,14 @@ async function main(argv = process.argv.slice(2), env = process.env) {
   }
 
   try {
-    await runBuildForTesting(run, budget, destination, derived);
+    const products = await resolveTestProducts({
+      reuseCIBuild,
+      env,
+      derived,
+      destination,
+      budget,
+      run,
+    });
 
     const identities = issueCertificates();
     for (const [role, certName] of [
@@ -899,7 +992,6 @@ async function main(argv = process.argv.slice(2), env = process.env) {
     console.log(`Installing generated CA ${fixtureName} (${new X509Certificate(identities.cert('trusted')).fingerprint256}) only in ${udid}`);
     await run('/usr/bin/xcrun', ['simctl', 'keychain', udid, 'add-root-cert', caPath], 'add-root-cert', budget.stepBudget('add-root-cert'));
 
-    const products = join(derived, 'Build', 'Products');
     const testRuns = readdirSync(products).filter(file => file.endsWith('.xctestrun'));
     assert.equal(testRuns.length, 1, 'Expected exactly one scratch xctestrun');
     // Keep __TESTROOT__ pointing at the build products, without editing the build-generated plist.
