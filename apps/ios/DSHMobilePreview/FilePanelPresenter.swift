@@ -317,7 +317,7 @@ final class FilePanelStorage {
     private var stagedFiles: Int = 0
     private var stagedBytes: Int64 = 0
     private var activeBatches: [UUID: (fileCount: Int, byteCount: Int64)] = [:]
-    private var pendingFailedRemovals: [(cleanupRoot: URL, fileCount: Int, byteCount: Int64)] = []
+    private var pendingFailedRemovals: [(id: UUID?, cleanupRoot: URL, fileCount: Int, byteCount: Int64)] = []
 
     var currentStagedFiles: Int { stagedFiles }
     var currentStagedBytes: Int64 { stagedBytes }
@@ -350,6 +350,7 @@ final class FilePanelStorage {
     }
 
     func acquireSecurityScopesIfEligible(_ sources: [URL]) -> [SecurityScopeLease]? {
+        retryPendingFailedRemovals()
         guard !sources.isEmpty,
               limits.maxBatchFiles > 0, limits.maxTotalFiles > 0,
               limits.maxFileBytes >= 0, limits.maxBatchBytes >= 0, limits.maxTotalBytes >= 0,
@@ -594,8 +595,14 @@ final class FilePanelStorage {
         if !Self.pathIsAbsent(staged.cleanupRoot) {
             try? FileManager.default.removeItem(at: staged.cleanupRoot)
         }
-        guard Self.pathIsAbsent(staged.cleanupRoot) else { return }
+        guard Self.pathIsAbsent(staged.cleanupRoot) else {
+            if !pendingFailedRemovals.contains(where: { $0.id == staged.id }) {
+                pendingFailedRemovals.append((id: staged.id, cleanupRoot: staged.cleanupRoot, fileCount: record.fileCount, byteCount: record.byteCount))
+            }
+            return
+        }
         activeBatches.removeValue(forKey: staged.id)
+        pendingFailedRemovals.removeAll { $0.id == staged.id }
         stagedFiles = max(0, stagedFiles - record.fileCount)
         stagedBytes = max(0, stagedBytes - record.byteCount)
         removeDirectoryIfEmpty()
@@ -662,19 +669,22 @@ final class FilePanelStorage {
             removeDirectoryIfEmpty()
             return
         }
-        pendingFailedRemovals.append((cleanupRoot: cleanupRoot, fileCount: fileCount, byteCount: byteCount))
+        pendingFailedRemovals.append((id: nil, cleanupRoot: cleanupRoot, fileCount: fileCount, byteCount: byteCount))
         stagedFiles += fileCount
         stagedBytes += byteCount
     }
 
     private func retryPendingFailedRemovals() {
         guard !pendingFailedRemovals.isEmpty else { return }
-        var remaining: [(cleanupRoot: URL, fileCount: Int, byteCount: Int64)] = []
+        var remaining: [(id: UUID?, cleanupRoot: URL, fileCount: Int, byteCount: Int64)] = []
         for entry in pendingFailedRemovals {
             if !Self.pathIsAbsent(entry.cleanupRoot) {
                 try? FileManager.default.removeItem(at: entry.cleanupRoot)
             }
             if Self.pathIsAbsent(entry.cleanupRoot) {
+                if let id = entry.id {
+                    activeBatches.removeValue(forKey: id)
+                }
                 stagedFiles = max(0, stagedFiles - entry.fileCount)
                 stagedBytes = max(0, stagedBytes - entry.byteCount)
             } else {
