@@ -283,7 +283,7 @@ final class GatewayNotificationRouterTests: XCTestCase {
         defer { mounted.restore() }
         controller.uncoverAfterActivation()
         let web = try XCTUnwrap(controller.webView)
-        try await awaitLoad(web, fixture.url(.enrolled))
+        try await awaitLoad(web, fixture.url(.enrolled), phase: "initial-enrolled-load")
 
         controller.coverForInactivity()
         // Keep the existing owner but defer delivery callbacks so activation must
@@ -300,8 +300,11 @@ final class GatewayNotificationRouterTests: XCTestCase {
         try await assertGETs(fixture, since: baseline, count: 1)
 
         controller.uncoverAfterActivation()
-        try await awaitLoad(web, fixture.url(.enrolled, "/?mobile-push=matching-second"))
-        XCTAssertFalse(router.hasPendingNavigate)
+        try await awaitLoad(web, fixture.url(.enrolled, "/?mobile-push=matching-second"), phase: "activation-matching-second")
+        XCTAssertFalse(
+            router.hasPendingNavigate,
+            "Activation should have drained queued taps (pendingRecipient=\(String(describing: router.pendingRecipient)))"
+        )
         try await assertGETs(fixture, since: baseline, count: 2)
     }
 
@@ -354,29 +357,39 @@ final class GatewayNotificationRouterTests: XCTestCase {
         let enrollment = try store.grantPush(for: try store.enroll(origin))
         let oldGrant = try XCTUnwrap(enrollment.pushGrantID)
         state.cleanUp(enrollment.storeID, in: self)
-        let old = GatewayViewController(store: store, notificationRouter: router)
-        old.loadViewIfNeeded()
-        defer { old.retireOwner() }
-        let oldWeb = try XCTUnwrap(old.webView)
-        try await waitForPreview { oldWeb.title == "Enrolled" && !oldWeb.isLoading }
-        XCTAssertEqual(oldWeb.url, fixture.url(.enrolled))
-        let oldRecord = try Data(contentsOf: state.file)
-        old.uncoverAfterActivation()
-        try store.beginForget()
-        deliver("loaded-but-retiring", recipient: oldGrant)
-        XCTAssertNil(router.takePendingNotification(), "A visible WebView cannot override the current tombstone")
-        try await store.finishForget()
-        _ = try store.enroll(origin)
-        deliver("loaded-but-replaced", recipient: oldGrant)
-        XCTAssertNil(router.takePendingNotification(), "An active view cannot use another enrollment, even at the same origin")
-        let actual = try await oldWeb.evaluateJavaScript("location.href") as? String
-        XCTAssertEqual(actual, fixture.url(.enrolled).absoluteString)
-        try await assertGETs(fixture, since: baseline, count: 1)
-        old.coverForInactivity()
-        try oldRecord.write(to: state.file)
-        deliver("retired-owner", recipient: oldGrant)
-        old.retireOwner()
-        XCTAssertNil(router.takePendingNotification(), "Retirement synchronously drops a tap held while inactive")
+        weak var releasedOldWeb: WKWebView?
+        do {
+            let old = GatewayViewController(store: store, notificationRouter: router)
+            var oldWeb: WKWebView?
+            defer {
+                old.retireOwner()
+                oldWeb?.stopLoading()
+                oldWeb = nil
+            }
+            old.loadViewIfNeeded()
+            oldWeb = try XCTUnwrap(old.webView)
+            releasedOldWeb = oldWeb
+            try await waitForPreview { oldWeb?.title == "Enrolled" && oldWeb?.isLoading == false }
+            XCTAssertEqual(oldWeb?.url, fixture.url(.enrolled))
+            let oldRecord = try Data(contentsOf: state.file)
+            old.uncoverAfterActivation()
+            try store.beginForget()
+            deliver("loaded-but-retiring", recipient: oldGrant)
+            XCTAssertNil(router.takePendingNotification(), "A visible WebView cannot override the current tombstone")
+            try await store.finishForget()
+            _ = try store.enroll(origin)
+            deliver("loaded-but-replaced", recipient: oldGrant)
+            XCTAssertNil(router.takePendingNotification(), "An active view cannot use another enrollment, even at the same origin")
+            let actual = try await oldWeb?.evaluateJavaScript("location.href") as? String
+            XCTAssertEqual(actual, fixture.url(.enrolled).absoluteString)
+            try await assertGETs(fixture, since: baseline, count: 1)
+            old.coverForInactivity()
+            try oldRecord.write(to: state.file)
+            deliver("retired-owner", recipient: oldGrant)
+            old.retireOwner()
+            XCTAssertNil(router.takePendingNotification(), "Retirement synchronously drops a tap held while inactive")
+        }
+        try await waitForPreview { releasedOldWeb == nil }
 
         try store.beginForget()
         try await store.finishForget()
@@ -385,21 +398,33 @@ final class GatewayNotificationRouterTests: XCTestCase {
         state.cleanUp(nextEnrollment.storeID, in: self)
 
         // A stale owner retiring after replacement must not detach the new consumer.
-        let stale = GatewayViewController(store: store, notificationRouter: router)
-        let replacement = GatewayViewController(store: store, notificationRouter: router)
-        let mounted = try mountPreview(replacement)
-        defer { mounted.restore(); stale.retireOwner() }
-        replacement.uncoverAfterActivation()
-        let web = try XCTUnwrap(replacement.webView)
-        try await waitForPreview { web.title == "Enrolled" && !web.isLoading }
-        stale.retireOwner()
-        for id in ["setup", "still-setup", "corrupt", "still-corrupt", "retiring", "cleaning"] { deliver(id) }
-        for id in ["loaded-but-retiring", "loaded-but-replaced", "retired-owner"] { deliver(id, recipient: oldGrant) }
-        XCTAssertEqual(web.url, fixture.url(.enrolled))
-        try await assertGETs(fixture, since: baseline, count: 2)
-        router.receive(requestIdentifier: "new-enrollment", userInfo: ["navigate": "/?mobile-push=new", "recipient": nextGrant.uuidString.lowercased()])
-        try await awaitLoad(web, fixture.url(.enrolled, "/?mobile-push=new"))
-        try await assertGETs(fixture, since: baseline, count: 3)
+        weak var releasedWeb: WKWebView?
+        do {
+            let stale = GatewayViewController(store: store, notificationRouter: router)
+            let replacement = GatewayViewController(store: store, notificationRouter: router)
+            let mounted = try mountPreview(replacement)
+            var web: WKWebView?
+            defer {
+                replacement.retireOwner()
+                mounted.restore()
+                stale.retireOwner()
+                web?.stopLoading()
+                web = nil
+            }
+            replacement.uncoverAfterActivation()
+            web = try XCTUnwrap(replacement.webView)
+            releasedWeb = web
+            try await waitForPreview { web?.title == "Enrolled" && web?.isLoading == false }
+            stale.retireOwner()
+            for id in ["setup", "still-setup", "corrupt", "still-corrupt", "retiring", "cleaning"] { deliver(id) }
+            for id in ["loaded-but-retiring", "loaded-but-replaced", "retired-owner"] { deliver(id, recipient: oldGrant) }
+            XCTAssertEqual(web?.url, fixture.url(.enrolled))
+            try await assertGETs(fixture, since: baseline, count: 2)
+            router.receive(requestIdentifier: "new-enrollment", userInfo: ["navigate": "/?mobile-push=new", "recipient": nextGrant.uuidString.lowercased()])
+            try await awaitLoad(try XCTUnwrap(web), fixture.url(.enrolled, "/?mobile-push=new"), phase: "replacement-new-enrollment")
+            try await assertGETs(fixture, since: baseline, count: 3)
+        }
+        try await waitForPreview { releasedWeb == nil }
     }
 
     @MainActor
@@ -741,7 +766,7 @@ final class GatewayNotificationRouterTests: XCTestCase {
         XCTAssertEqual(fallbackLoads, [fixture.url(.enrolled, "/?mobile-push=uncommitted")], "The tap is handled by a fallback load")
         XCTAssertEqual(asked, 0, "Nothing is evaluated while no document has committed")
         let web = try XCTUnwrap(controller.webView)
-        try await awaitLoad(web, fixture.url(.enrolled, "/?mobile-push=uncommitted"))
+        try await awaitLoad(web, fixture.url(.enrolled, "/?mobile-push=uncommitted"), phase: "uncommitted-fallback-load")
     }
 
     @MainActor
@@ -969,7 +994,6 @@ final class GatewayNotificationRouterTests: XCTestCase {
     @MainActor
     func testNewerMatchingTapQueuedWhileCoveredStopsTheOlderFallback() async throws {
         let fixture = try LoopbackHTTPSFixture.load()
-        let baseline = try await fixture.requests(.enrolled, "/").count
         let router = GatewayNotificationRouter()
         let (store, grantID) = try grantedEnrolledStore(fixture)
         var held: [((Any?, (any Error)?) -> Void)] = []
@@ -982,11 +1006,62 @@ final class GatewayNotificationRouterTests: XCTestCase {
                 held.append(completion)
             },
             onFallbackLoad: { fallbackLoads.append($0) }, onReplyHandled: { repliesHandled += 1 })
+        // Mounting requests the first document at once, so the preview window must already be
+        // visible and key: an earlier test can leave the hosted window hidden or not key, and the
+        // document requested there never reaches the fixture.
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene,
+                                   "Missing window scene")
+        let previewWindow = try XCTUnwrap((scene.delegate as? SceneDelegate)?.window, "Missing preview window")
+        previewWindow.makeKeyAndVisible()
+        let rootsBefore = try await fixture.requests(.enrolled, "/").count
+        let baseline = rootsBefore
         let mounted = try mountPreview(controller)
         defer { mounted.restore() }
         controller.uncoverAfterActivation()
         let web = try XCTUnwrap(controller.webView)
-        try await waitForPreview { web.title == "Enrolled" && !web.isLoading }
+        let enrolledRootURL = try fixtureOrigin(fixture).rootURL
+        let windowAttached: () -> Bool = {
+            controller.view.window === mounted.window && web.window === mounted.window
+        }
+        let diagnostics: (_ boundary: String) async -> String = { boundary in
+            let after = try? await fixture.requests(.enrolled, "/").count
+            let delta = after.map { String($0 - rootsBefore) } ?? "unknown"
+            return "boundary=\(boundary), rootGETDelta=\(delta), windowAttached=\(windowAttached()), "
+                + "isKeyWindow=\(mounted.window.isKeyWindow), controllerOwnsWeb=\(controller.webView === web), "
+                + "noticePresent=\(controller.notice != nil)"
+        }
+        // The controller is on the key preview window before the first document is expected.
+        try await waitForPreview({ windowAttached() && mounted.window.isKeyWindow }, message: {
+            await diagnostics("window-attached")
+        })
+
+        // Boundary 1: the enrolled root GET reaches the fixture.
+        try await waitForPreviewAsync({
+            if controller.notice != nil { return true }
+            return try await fixture.requests(.enrolled, "/").count >= rootsBefore + 1
+        }, message: { await diagnostics("initial-root-get") })
+        if controller.notice != nil {
+            let detail = await diagnostics("initial-root-get")
+            XCTFail("The initial enrolled load stopped on a notice (\(detail))")
+            return
+        }
+
+        // Boundary 2: the committed, idle document is the enrolled root.
+        let documentReady: () -> Bool = {
+            web.title == "Enrolled" && web.url == enrolledRootURL && !web.isLoading
+        }
+        try await waitForPreview({ documentReady() || controller.notice != nil }, message: {
+            let state = await diagnostics("initial-document-ready")
+            return state + ", titleMatches=\(web.title == "Enrolled"), "
+                + "urlMatches=\(web.url == enrolledRootURL), stillLoading=\(web.isLoading)"
+        })
+        if controller.notice != nil || !documentReady() {
+            let detail = await diagnostics("initial-document-ready")
+            XCTFail("The initial enrolled document did not settle (\(detail), "
+                + "titleMatches=\(web.title == "Enrolled"), urlMatches=\(web.url == enrolledRootURL), "
+                + "stillLoading=\(web.isLoading))")
+            return
+        }
         let recipient = grantID.uuidString.lowercased()
 
         router.receive(requestIdentifier: "older", userInfo: ["navigate": "/?mobile-push=older", "recipient": recipient])
@@ -1297,14 +1372,59 @@ final class GatewayNotificationRouterTests: XCTestCase {
         XCTAssertEqual(requests.dropFirst(baseline).map(\.method), Array(repeating: "GET", count: count), file: file, line: line)
     }
 
+    private enum RouterWaitFailure: Error { case expectationTimedOut }
+
+    /// `waitForPreview` for a condition that can only be read asynchronously, such as the
+    /// fixture's request count. Same hosted-aware bound and diagnostic message; a miss is
+    /// reported and then thrown so the test stops at this boundary.
     @MainActor
-    private func awaitLoad(_ web: WKWebView, _ expected: URL, file: StaticString = #filePath, line: UInt = #line) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
+    private func waitForPreviewAsync(
+        _ ready: () async throws -> Bool,
+        timeout: Duration = .seconds(hostedConditionTimeoutSeconds),
+        message: (() async -> String)? = nil,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws {
+        let deadline = ContinuousClock.now + timeout
+        var satisfied = try await ready()
+        while !satisfied, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+            satisfied = try await ready()
+        }
+        guard satisfied else {
+            let detail = await message?()
+            let suffix = detail.map { " (\($0))" } ?? ""
+            XCTFail("Preview did not reach expected state within \(timeout)\(suffix) (\(file):\(line))",
+                    file: file, line: line)
+            throw RouterWaitFailure.expectationTimedOut
+        }
+    }
+
+    private static let loadTimeoutSeconds =
+        ProcessInfo.processInfo.environment["DSH_PREVIEW_HOSTED_CI"] == "1" ? 30 : 5
+
+    @MainActor
+    private func awaitLoad(_ web: WKWebView, _ expected: URL, phase: String? = nil,
+                           timeout: Duration = .seconds(GatewayNotificationRouterTests.loadTimeoutSeconds),
+                           file: StaticString = #filePath, line: UInt = #line) async throws {
+        let deadline = ContinuousClock.now + timeout
         while (web.url != expected || web.isLoading) && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
-        XCTAssertEqual(web.url, expected, file: file, line: line)
-        XCTAssertFalse(web.isLoading, file: file, line: line)
+        let context = phase.map { " [\($0)]" } ?? ""
+        XCTAssertEqual(
+            web.url,
+            expected,
+            "awaitLoad\(context) URL mismatch after \(timeout): actual=\(web.url?.absoluteString ?? "nil"), expected=\(expected.absoluteString), isLoading=\(web.isLoading)",
+            file: file,
+            line: line
+        )
+        XCTAssertFalse(
+            web.isLoading,
+            "awaitLoad\(context) still loading after \(timeout): url=\(web.url?.absoluteString ?? "nil"), expected=\(expected.absoluteString)",
+            file: file,
+            line: line
+        )
     }
 
     @MainActor
