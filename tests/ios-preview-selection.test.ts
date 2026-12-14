@@ -193,33 +193,52 @@ describe('GitHub event to job output', () => {
     expect(select({ ...pr, sha: merge }, pull(common, head))).toBe(`selection=${expected}\n`)
   })
 
-  it('allows only the actual first parent or unique common base for the exact checked-out PR merge', () => {
-    const { commit, select, run } = history()
-    const older = commit([])
-    const common = commit(['docs/info'], older)
-    const intermediate = commit(['docs/in-progress'], common)
-    const base = commit(['docs/main'], intermediate)
-    const head = commit(['docs/info', 'src/client.ts'], common)
-    const merge = commit(['docs/main', 'src/client.ts'], base, head)
-    const context = { ...pr, sha: merge }
+  // Keep real Git and CLI coverage without batching ten processes and their Git children in one test.
+  function advancedMain() {
+    const { commit, commitTree, git, select, run } = history()
+    // Only ancestry matters on main; reuse its tree rather than rebuilding the index at each commit.
+    const empty = git(['mktree'], '')
+    const older = commitTree(empty)
+    const common = commitTree(empty, older)
+    const intermediate = commitTree(empty, common)
+    const base = commitTree(empty, intermediate)
+    const head = commit(['src/client.ts'], common)
+    const merge = commitTree(git(['rev-parse', `${head}^{tree}`]), base, head)
+    return { commit, select, run, older, common, intermediate, base, head, context: { ...pr, sha: merge } }
+  }
+
+  it('accepts the unique common base only on the exact checked-out merge with the correct head', () => {
+    const { select, run, context, common, head, intermediate } = advancedMain()
     expect(select(context, pull(common, head))).toBe('selection=focused+navigation\n')
     expect(run({ ...pr, sha: head }, pull(common, head))).toEqual({ status: 1, output: '' })
-    for (const invalid of [older, intermediate, commit(['unrelated']), head, sha]) {
-      expect(select(context, pull(invalid, head))).toBe('selection=full\n')
-    }
     expect(select(context, pull(common, intermediate))).toBe('selection=full\n')
+  })
+
+  it('rejects ancestors on either side of the unique merge base as the advertised base', () => {
+    const { select, context, head, older, intermediate } = advancedMain()
+    for (const invalid of [older, intermediate]) expect(select(context, pull(invalid, head))).toBe('selection=full\n')
+  })
+
+  it('rejects unrelated, head and missing commits as the advertised base', () => {
+    const { commit, select, context, head } = advancedMain()
+    for (const invalid of [commit(['unrelated']), head, sha]) expect(select(context, pull(invalid, head))).toBe('selection=full\n')
+  })
+
+  it('requires exactly two parents on the checked-out PR merge', () => {
+    const { commit, select, head, common, base, older } = advancedMain()
     expect(select({ ...pr, sha: head }, pull(common, head))).toBe('selection=full\n')
     const octopus = commit([], base, head, older)
     expect(select({ ...pr, sha: octopus }, pull(base, head))).toBe('selection=full\n')
   })
 
-  it('escalates missing or non-commit merge parents even when the advertised base is readable', () => {
+  it.each(['first', 'second'])('escalates a missing or non-commit %s parent even when the advertised base is readable', position => {
     const { commit, git, blob, cwd, run } = history()
     const base = commit([])
     const head = commit(['docs/info'], base)
     const tree = git(['rev-parse', `${head}^{tree}`])
     const identity = 'CI <ci@example.invalid> 1700000000 +0000'
-    for (const [first, second] of [[sha, head], [blob, head], [base, sha], [base, tree]] as const) {
+    const parents = position === 'first' ? [[sha, head], [blob, head]] as const : [[base, sha], [base, tree]] as const
+    for (const [first, second] of parents) {
       const merge = git(['hash-object', '-w', '-t', 'commit', '--stdin'],
         `tree ${tree}\nparent ${first}\nparent ${second}\nauthor ${identity}\ncommitter ${identity}\n\nfixture\n`)
       // Simulate a corrupt checkout: update-ref can reject bad parents before the CLI sees them.
@@ -264,8 +283,8 @@ describe('GitHub event to job output', () => {
     expect(select({ ...pr, sha: smallMerge }, pull(before, after))).toBe('selection=full\n')
   })
 
-  it('escalates missing, shallow, non-commit or ambiguous history instead of trusting a partial diff', () => {
-    const { commit, git, cwd, select } = history()
+  it('escalates ambiguous merge bases even with a plausible advertised ancestor', () => {
+    const { commit, select } = history()
     const root = commit([])
     const left = commit(['a'], root)
     const right = commit(['b'], root)
@@ -274,10 +293,17 @@ describe('GitHub event to job output', () => {
     const merge = commit(['a', 'b'], base, head)
     expect(select({ ...pr, sha: merge }, pull(base, head))).toBe('selection=full\n')
     expect(select({ ...pr, sha: merge }, pull(left, head))).toBe('selection=full\n')
+    expect(select({ ...pr, sha: merge }, pull(sha, head))).toBe('selection=full\n')
+  })
+
+  it('escalates missing, non-commit or shallow push history instead of trusting a partial diff', () => {
+    const { commit, git, cwd, select } = history()
+    const root = commit([])
+    const base = commit(['docs/base'], root)
+    const head = commit(['docs/head'], root)
     for (const before of ['0'.repeat(40), sha, 'HEAD~1', '--help', git(['rev-parse', `${root}^{tree}`])]) {
       expect(select({ ...push, sha: head }, { before, after: head })).toBe('selection=full\n')
     }
-    expect(select({ ...pr, sha: merge }, pull(sha, head))).toBe('selection=full\n')
     expect(select({ ...push, sha: head }, { before: root, after: base })).toBe('selection=full\n')
     writeFileSync(join(cwd, '.git', 'shallow'), `${root}\n`)
     expect(select({ ...push, sha: head }, { before: root, after: head })).toBe('selection=full\n')
