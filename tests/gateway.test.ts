@@ -765,13 +765,19 @@ async function collectWebSocketStream(socket: Socket, remainder: Buffer): Promis
 describe('HTTP gateway', () => {
   it('rebinds the same loopback LAN port across rapid toggles and controller reload (#493)', async () => {
     const inner = await upstream()
+    // Releasing and rebinding is the subject here. Isolate this listener from
+    // parallel ephemeral binds on 127.0.0.1 during those intentional gaps.
+    // macOS only configures 127.0.0.1 on loopback by default.
+    const host = process.platform === 'linux' || process.platform === 'win32' ? '127.0.0.2' : '127.0.0.1'
     let port = 0
     let enabled = true
     const create = () => new MobileAccessGatewayController({
       load: async () => ({ version: 1, enabled }),
       save: async state => { enabled = state.enabled },
     }, async () => {
-      const instance = await gateway(inner.port, { listenPort: port })
+      const instance = await gateway(inner.port, {
+        listenHost: host, listenPort: port, publicAuthorities: [host], allowedCidrs: ['127.0.0.0/8'],
+      })
       port = instance.address().port
       return instance
     })
@@ -784,10 +790,14 @@ describe('HTTP gateway', () => {
         for (let cycle = 0; cycle < 4; cycle++) {
           await Promise.all([owner.setRunning(false), owner.setRunning(true)])
           expect(port).toBe(assigned)
-          expect((await request(port, '/mobile-access/health')).status).toBe(200)
+          const response = await fetch(`http://${host}:${port}/mobile-access/health`, {
+            headers: { connection: 'close' }, signal: AbortSignal.timeout(3000),
+          })
+          await response.body?.cancel()
+          expect(response.status).toBe(200)
         }
       } finally { await owner.close() }
-      await assertPortReleased(port)
+      await assertPortReleased(port, host)
     }
   })
 

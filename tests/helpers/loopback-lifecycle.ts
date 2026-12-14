@@ -20,12 +20,12 @@ export async function startLoopbackGateway(origin: string, port: number): Promis
 }
 
 /** Prove release at the OS boundary, rather than checking a controller's cached status. */
-export async function assertPortReleased(port: number): Promise<void> {
+export async function assertPortReleased(port: number, host = '127.0.0.1'): Promise<void> {
   if (port <= 0) throw new Error('Expected a previously assigned port')
   const probe = createServer(socket => socket.destroy())
   await new Promise<void>((resolve, reject) => {
     probe.once('error', reject)
-    probe.listen(port, '127.0.0.1', resolve)
+    probe.listen(port, host, resolve)
   })
   await new Promise<void>((resolve, reject) => probe.close(error => error ? reject(error) : resolve()))
 }
