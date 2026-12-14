@@ -95,7 +95,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     private var recovery: GatewayRecovery?
     private var loadedEnrollment: GatewayEnrollment?
     private var hasCommittedDocument = false
-    private var warmTapSequence: UInt = 0
+    private var notificationReplySequence: UInt = 0
 
     /// Synchronous retirement of document-scoped native work. Use a weak owner capture.
     /// A scene cover/uncover does not change the document or retire its work.
@@ -432,7 +432,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         }
         // When active, match against the whole queue; its first tap may be stale.
         guard active, let webView, let url = takePendingNotificationURL(for: enrollment) else { return }
-        warmTapSequence &+= 1
+        invalidatePendingNotificationReply()
         guard let reference = GatewayPushReference.reference(in: url),
               canOpenNotificationInPlace(webView, enrollment: enrollment) else {
             // The shell takes this tap over without asking the page to open it. That page may still
@@ -447,7 +447,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
             webView.load(URLRequest(url: url))
             return
         }
-        let sequence = warmTapSequence
+        let sequence = notificationReplySequence
         // The script itself must answer the boolean `true`: a missing call, any other value
         // (truthy non-Booleans included) or a thrown error is a decline.
         askPage(webView, "typeof window.__dshMobileOpenNotification === 'function' && window.__dshMobileOpenNotification(\(GatewayPushReference.jsonLiteral(reference))) === true") { result, error in
@@ -455,7 +455,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
             Task { @MainActor [weak self, weak webView] in
                 guard let self else { return }
                 self.onReplyHandled?()
-                guard sequence == self.warmTapSequence else { return }
+                guard sequence == self.notificationReplySequence else { return }
                 if accepted { return }
                 // The fallback needs a live enrolled view of the owner that still observes the
                 // router, and never runs over a newer validated tap waiting for the same grant.
@@ -469,6 +469,10 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
                 webView.load(URLRequest(url: url))
             }
         }
+    }
+
+    private func invalidatePendingNotificationReply() {
+        notificationReplySequence &+= 1
     }
 
     private func canOpenNotificationInPlace(_ webView: WKWebView, enrollment: GatewayEnrollment) -> Bool {
@@ -497,6 +501,8 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     private func receive(_ event: GatewayNavigationEvent) {
         if event == .processTerminated { hasCommittedDocument = false }
         if event == .acceptedMainDocumentNavigation || event == .processTerminated {
+            // A newer navigation wins even if it later fails and leaves the old document visible.
+            invalidatePendingNotificationReply()
             pushBridge?.invalidate()
             filePanel?.invalidate()
             cancelExternalLinkConfirmation()
@@ -505,7 +511,8 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
             hasCommittedDocument = true
             refusalNotice = nil
             // A provisional navigation can leave the old document live. If it did open
-            // a new panel in that interval, the actual replacement also fences that result.
+            // a panel or receive a warm tap in that interval, commit fences that result too.
+            invalidatePendingNotificationReply()
             pushBridge?.invalidate()
             filePanel?.invalidate()
             cancelExternalLinkConfirmation()

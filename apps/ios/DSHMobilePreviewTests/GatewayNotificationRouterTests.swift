@@ -584,6 +584,23 @@ final class GatewayNotificationRouterTests: XCTestCase {
     @MainActor
     func testWarmTapFallsBackToOneLoadWhenThePageDeclines() async throws {
         let fixture = try LoopbackHTTPSFixture.load()
+        try await assertPageDeclineLoadsOnce(fixture)
+
+        let (store, grantID) = try grantedEnrolledStore(fixture)
+        for boundary in [HeldReplyBoundary.acceptedThenFailed, .commit, .processTermination] {
+            for throwsError in [false, true] {
+                try await checkHeldPageReply(fixture, store: store, grantID: grantID, after: boundary,
+                                             throwsError: throwsError, expectedFallbackCount: 0)
+            }
+        }
+        for boundary in [HeldReplyBoundary.unchanged, .inactive, .sameDocument] {
+            try await checkHeldPageReply(fixture, store: store, grantID: grantID, after: boundary,
+                                         throwsError: false, expectedFallbackCount: 1)
+        }
+    }
+
+    @MainActor
+    private func assertPageDeclineLoadsOnce(_ fixture: LoopbackHTTPSFixture) async throws {
         let baseline = try await fixture.requests(.enrolled, "/").count
         let router = GatewayNotificationRouter()
         let (store, grantID) = try grantedEnrolledStore(fixture)
@@ -600,6 +617,121 @@ final class GatewayNotificationRouterTests: XCTestCase {
         ])
         try await awaitLoad(web, fixture.url(.enrolled, "/?mobile-push=declined"))
         try await assertGETs(fixture, since: baseline, count: 2)
+    }
+
+    private enum HeldReplyBoundary: String {
+        case acceptedThenFailed, commit, processTermination, unchanged, inactive, sameDocument
+    }
+
+    @MainActor
+    private func checkHeldPageReply(_ fixture: LoopbackHTTPSFixture, store: GatewayEnrollmentStore, grantID: UUID,
+                                    after boundary: HeldReplyBoundary, throwsError: Bool,
+                                    expectedFallbackCount: Int) async throws {
+        let scenario = "\(boundary.rawValue): \(throwsError ? "error" : "false") reply"
+        let baseline = try await fixture.requests(.enrolled, "/").count
+        let router = GatewayNotificationRouter()
+        var held: ((Any?, (any Error)?) -> Void)?
+        var fallbackLoads: [URL] = []
+        var repliesHandled = 0
+        let controller = GatewayViewController(store: store, notificationRouter: router,
+            askPage: { _, script, completion in
+                XCTAssertTrue(script.contains("window.__dshMobileOpenNotification(\"held\")"), scenario)
+                XCTAssertNil(held, scenario)
+                held = completion
+            },
+            onFallbackLoad: { fallbackLoads.append($0) }, onReplyHandled: { repliesHandled += 1 })
+        let mounted = try mountPreview(controller)
+        defer { mounted.restore() }
+        controller.uncoverAfterActivation()
+        let web = try XCTUnwrap(controller.webView)
+        try await waitForPreview({ web.title == "Enrolled" && !web.isLoading }, message: { scenario })
+        let navigation = try XCTUnwrap(web.navigationDelegate as? GatewayWebNavigation)
+        let commitGate = boundary == .commit ? HeldNavigationCommit(forwardingTo: navigation) : nil
+        defer {
+            if let commitGate {
+                web.navigationDelegate = navigation
+                commitGate.deliver(to: web)
+            }
+        }
+
+        var invalidations = 0
+        controller.onDocumentInvalidated = { invalidations += 1 }
+        _ = try await web.evaluateJavaScript("window.heldTapDocument = 'initial'; null")
+
+        if let commitGate {
+            // Let the real replacement finish in WebKit but delay just the owner's commit/finish
+            // delivery. A reply captured after acceptance must be fenced by commit on its own.
+            web.navigationDelegate = commitGate
+            web.load(URLRequest(url: fixture.url(.enrolled, "/__preview/local")))
+            try await waitForPreview({ commitGate.finished && !web.isLoading }, message: { scenario })
+            XCTAssertEqual(web.title, "Same Origin", scenario)
+            XCTAssertEqual(invalidations, 1, "The main action was already accepted: \(scenario)")
+        }
+
+        router.receive(requestIdentifier: "held", userInfo: [
+            "navigate": "/?mobile-push=held", "recipient": grantID.uuidString.lowercased(),
+        ])
+        func release(_ result: Any?, _ error: (any Error)?) {
+            let completion = held
+            held = nil
+            completion?(result, error)
+        }
+        defer { release(true, nil) }
+        do {
+            _ = try XCTUnwrap(held, "The tap was sent to the page before the boundary: \(scenario)")
+            XCTAssertEqual(fallbackLoads.count, 0, "The reply is still held: \(scenario)")
+
+            switch boundary {
+            case .acceptedThenFailed:
+                web.load(URLRequest(url: fixture.url(.enrolled, "/__preview/disconnect")))
+                try await waitForPreview({ controller.notice != nil && !web.isLoading }, message: { scenario })
+                XCTAssertEqual(invalidations, 1, "Accepted main navigation must take priority even when it fails: \(scenario)")
+                let marker = try await web.evaluateJavaScript("window.heldTapDocument") as? String
+                XCTAssertEqual(marker, "initial", "The failed navigation did not commit: \(scenario)")
+            case .commit:
+                try XCTUnwrap(commitGate).deliver(to: web)
+                web.navigationDelegate = navigation
+            case .processTermination:
+                navigation.webViewWebContentProcessDidTerminate(web)
+                XCTAssertEqual(invalidations, 1, scenario)
+                XCTAssertNotNil(controller.notice, scenario)
+            case .unchanged:
+                break
+            case .inactive:
+                controller.coverForInactivity()
+                XCTAssertEqual(invalidations, 0, scenario)
+            case .sameDocument:
+                _ = try await web.evaluateJavaScript("""
+                    history.pushState({}, '', '/__preview/same-document');
+                    location.hash = 'held-tap'; null
+                    """)
+                let url = fixture.url(.enrolled, "/__preview/same-document#held-tap")
+                try await waitForPreview({ web.url == url && !web.isLoading }, message: { scenario })
+                let marker = try await web.evaluateJavaScript("window.heldTapDocument") as? String
+                XCTAssertEqual(marker, "initial", scenario)
+                XCTAssertEqual(invalidations, 0, scenario)
+            }
+        } catch {
+            if held != nil {
+                release(true, nil)
+                try? await waitForPreview({ repliesHandled == 1 }, message: { scenario })
+            }
+            throw error
+        }
+
+        if throwsError { release(nil, NSError(domain: "GatewayNotificationRouterTests.heldReply", code: 1)) }
+        else { release(false, nil) }
+        try await waitForPreview({ repliesHandled == 1 }, message: { scenario })
+        XCTAssertTrue(controller.webView === web, "Only document ownership changed: \(scenario)")
+        let fallbackURL = fixture.url(.enrolled, "/?mobile-push=held")
+        if expectedFallbackCount == 0 {
+            XCTAssertEqual(fallbackLoads.count, 0, "An obsolete reply must not start a fallback: \(scenario)")
+        } else {
+            XCTAssertEqual(fallbackLoads, [fallbackURL], "A current decline must fall back once: \(scenario)")
+        }
+        // Drain a load even in the red case, before restoring the window or sampling the next baseline.
+        if !fallbackLoads.isEmpty { try await awaitLoad(web, fallbackURL, phase: scenario) }
+        try await assertGETs(fixture, since: baseline, count: fallbackLoads.isEmpty ? 1 : 2)
     }
 
     @MainActor
@@ -1444,6 +1576,43 @@ final class GatewayNotificationRouterTests: XCTestCase {
         _ = try await web.evaluateJavaScript(
             "window.opened = ''; window.calls = 0; window.__dshMobileOpenNotification = r => { window.opened += r + ','; window.calls += 1; return \(reply) }; null")
     }
+}
+
+/// Gate only the real replacement's commit and finish notifications to the owner.
+@MainActor
+private final class HeldNavigationCommit: NSObject, WKNavigationDelegate {
+    private let navigation: GatewayWebNavigation
+    private var commit: WKNavigation?
+    private var finish: WKNavigation?
+    var finished: Bool { commit != nil && finish === commit }
+
+    init(forwardingTo navigation: GatewayWebNavigation) { self.navigation = navigation }
+
+    func deliver(to webView: WKWebView) {
+        let pendingCommit = commit
+        let pendingFinish = finish
+        commit = nil
+        finish = nil
+        if let pendingCommit { navigation.webView(webView, didCommit: pendingCommit) }
+        if let pendingFinish { navigation.webView(webView, didFinish: pendingFinish) }
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        navigation.webView(webView, decidePolicyFor: action, decisionHandler: decisionHandler)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        navigation.webView(webView, decidePolicyFor: response, decisionHandler: decisionHandler)
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation pending: WKNavigation!) {
+        navigation.webView(webView, didStartProvisionalNavigation: pending)
+    }
+
+    func webView(_ webView: WKWebView, didCommit pending: WKNavigation!) { commit = pending }
+    func webView(_ webView: WKWebView, didFinish pending: WKNavigation!) { finish = pending }
 }
 
 @MainActor
