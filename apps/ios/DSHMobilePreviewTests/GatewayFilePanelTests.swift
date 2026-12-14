@@ -471,12 +471,21 @@ final class GatewayFilePanelTests: XCTestCase {
     /// script message of a bare view, which needs no fixture.
     func testRetiredGuardRefusesUIRequests() async throws {
         let guardDelegate = RetiredWebViewGuard()
+        let probe = RetiredGuardFrameProbe()
         let web = WKWebView(frame: .zero)
-        let messages = RecordingFrame()
-        web.configuration.userContentController.add(messages, name: "fixtureFrame")
-        web.loadHTMLString("<script>webkit.messageHandlers.fixtureFrame.postMessage(0)</script>", baseURL: nil)
-        try await waitForPreview { messages.frame != nil }
-        let frame = try XCTUnwrap(messages.frame)
+        probe.record("view-created")
+        web.navigationDelegate = probe
+        web.configuration.userContentController.add(probe, name: "fixtureFrame")
+        defer {
+            web.navigationDelegate = nil
+            web.configuration.userContentController.removeScriptMessageHandler(forName: "fixtureFrame")
+        }
+        probe.record("load-requested")
+        let navigation = web.loadHTMLString("<script>webkit.messageHandlers.fixtureFrame.postMessage(0)</script>", baseURL: nil)
+        probe.record(navigation == nil ? "load-returned-nil" : "load-returned-navigation")
+        try await waitForPreview({ probe.frame != nil }, message: { probe.evidence })
+        print(probe.evidence)
+        let frame = try XCTUnwrap(probe.frame)
         // WKSecurityOrigin has no public initializer either; the frame carries a real one.
         let origin = frame.securityOrigin
         var answers = 0
@@ -3278,6 +3287,51 @@ private final class RecordingConfirmations: GatewayConfirmationPresenting {
 private final class RecordingFrame: NSObject, WKScriptMessageHandler {
     var frame: WKFrameInfo?
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        frame = message.frameInfo
+    }
+}
+
+/// Observe the bare view without deciding its navigation policy or logging page data.
+@MainActor
+private final class RetiredGuardFrameProbe: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    private let started = ContinuousClock.now
+    private var phases: [String] = []
+    private(set) var frame: WKFrameInfo?
+
+    var evidence: String {
+        "fixtureFrame trace: \(phases.joined(separator: ", ")); elapsed=\(started.duration(to: .now))"
+    }
+
+    func record(_ phase: String) {
+        phases.append("\(phase)@\(started.duration(to: .now))")
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        record("provisional-start")
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        record("navigation-commit")
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        record("navigation-finish")
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+        record("provisional-failure")
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+        record("navigation-failure")
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        record("web-content-terminated")
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        record("frame-received")
         frame = message.frameInfo
     }
 }

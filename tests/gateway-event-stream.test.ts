@@ -1,5 +1,6 @@
+import { once } from 'node:events'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { createServer, request as requestHttp, type ClientRequest, type IncomingMessage, type ServerResponse } from 'node:http'
+import { createServer, request as requestHttp, Server, type ClientRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import { type AddressInfo, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative } from 'node:path'
@@ -57,6 +58,23 @@ async function within<T>(promise: Promise<T>, detail: string): Promise<T> {
       timer = setTimeout(() => reject(new Error(detail)), 5000)
     })])
   } finally { clearTimeout(timer) }
+}
+
+async function closeListener(server: Server): Promise<void> {
+  if (server.listening) await new Promise<void>((resolve, reject) => { server.close(error => error ? reject(error) : resolve()) })
+}
+
+async function checkReplacementBind(port: number, closeEvidence?: string): Promise<void> {
+  const replacement = createServer()
+  cleanups.push(() => closeListener(replacement))
+  try {
+    await once(replacement.listen(port, '127.0.0.1'), 'listening')
+  } catch (cause) {
+    const code = cause instanceof Error ? (cause as NodeJS.ErrnoException).code : undefined
+    const evidence = closeEvidence === undefined ? '' : `; ${closeEvidence}`
+    throw new Error(`Gateway replacement bind failed for 127.0.0.1:${port} (${code ?? 'unknown'})${evidence}`, { cause })
+  }
+  expect(replacement.listening).toBe(true)
 }
 
 interface Route {
@@ -547,17 +565,37 @@ describe('authenticated DSH graph event streams', () => {
     const active: unknown = activeRequests.values().next().value
     if (active === null || typeof active !== 'object') throw new Error('Live request owner missing')
     const timer: unknown = Reflect.get(active, 'timer')
+    const original: unknown = Reflect.get(test.gateway, 'server')
+    if (!(original instanceof Server)) throw new Error('Gateway HTTP listener owner changed')
+    let closeObserved = false
+    const markClosed = () => { closeObserved = true }
+    const closeEvidence = () => `original close event=${closeObserved}, listening=${original.listening}`
     const clear = vi.spyOn(globalThis, 'clearTimeout')
+    original.once('close', markClosed)
     try {
-      await within(test.gateway.close(), 'Gateway close did not settle')
+      await within(test.gateway.close(), 'Gateway close did not settle').catch((cause: unknown) => {
+        throw new Error(`Gateway original close failed for ${address.host}:${address.port}; ${closeEvidence()}`, { cause })
+      })
       expect(clear).toHaveBeenCalledWith(timer)
-    } finally { clear.mockRestore() }
+    } finally {
+      original.off('close', markClosed)
+      clear.mockRestore()
+    }
     await within(stream.closed, 'Gateway close retained its SSE client')
     await within(route.closed, 'Gateway close retained its SSE upstream')
-    const replacement = createServer()
-    cleanups.push(async () => { if (replacement.listening) await new Promise<void>(resolve => { replacement.close(() => resolve()) }) })
-    await new Promise<void>((resolve, reject) => { replacement.once('error', reject); replacement.listen(address.port, '127.0.0.1', resolve) })
-    expect(replacement.listening).toBe(true)
+    await checkReplacementBind(address.port, `original close settled; ${closeEvidence()}`)
+  })
+
+  it('rejects replacement bind when a controlled competing listener owns the port', async () => {
+    const competitor = createServer()
+    try {
+      await once(competitor.listen(0, '127.0.0.1'), 'listening')
+      const { port } = competitor.address() as AddressInfo
+      await expect(checkReplacementBind(port)).rejects.toMatchObject({
+        message: `Gateway replacement bind failed for 127.0.0.1:${port} (EADDRINUSE)`,
+        cause: { code: 'EADDRINUSE', syscall: 'listen', address: '127.0.0.1', port },
+      })
+    } finally { await closeListener(competitor) }
   })
 
   it('projects the initial graph identically to its document and strips the private view header', async () => {
