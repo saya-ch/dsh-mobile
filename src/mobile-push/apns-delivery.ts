@@ -760,7 +760,7 @@ export class ApnsDelivery {
     // must never mutate a registration even if the transport returned a late provider error.
     const cancelled = controller.signal.aborted || result.kind === 'cancelled'
     if (cancelled) {
-      if (result.kind === 'cancelled' && retainUnsent()) {
+      if ((result.kind === 'cancelled' || result.kind === 'retry') && retainUnsent()) {
         await this.#removeReference(attempt.reference)
         return
       }
@@ -772,7 +772,9 @@ export class ApnsDelivery {
     }
     let interrupted = false
     const current = controller.signal.aborted ? 'denied' : await this.#guard(intent, attempt, () => { interrupted = true })
-    if (this.#closed && (cancelled || result.kind === 'retry') && (interrupted || current !== 'denied') && retainUnsent()) {
+    // Rotation can also interrupt the final guard after a failed connection.
+    // Only a liveness interruption, not an observed denial, can override 'denied'.
+    if ((result.kind === 'retry' || (this.#closed && cancelled)) && (interrupted || current !== 'denied') && retainUnsent()) {
       await this.#removeReference(attempt.reference)
       return
     }
@@ -1085,7 +1087,8 @@ export class ApnsDelivery {
     }
     await this.#write(snapshot => {
       const clean = boundedSnapshot(snapshot, this.#now())
-      if (!pendingHas(clean, intent) || (this.#closed && retainUnsent?.())) {
+      // The epoch can still change while this retry waits for the registry lane.
+      if (!pendingHas(clean, intent) || retainUnsent?.()) {
         return { ...clean, references: clean.references.filter(row => row.reference !== attempt.reference) }
       }
       if (!this.#attemptCurrent(clean, intent, attempt)) {

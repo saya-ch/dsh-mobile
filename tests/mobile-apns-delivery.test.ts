@@ -637,6 +637,99 @@ describe('ApnsDelivery', () => {
     }
   }, WIN_TEST_TIMEOUT_MS)
 
+  it.each([
+    ['sender return', 'same token'],
+    ['sender return', 'already issued'],
+    ['final guard', 'same token'],
+    ['final guard', 'replacement token'],
+    ['final guard', 'revoked after rotation'],
+    ['final guard', 'denied'],
+    ['final guard', 'withdrawn'],
+    ['final guard', 'already issued'],
+    ['retry write', 'same token'],
+    ['retry write', 'already issued'],
+  ] as const)('rotates a signing key during first retry at %s: %s', async (boundary, change) => {
+    const config = makeConfig()
+    const active = { value: config as ApnsConfig | undefined, epoch: 1 }
+    const { registry } = await makeTempRegistry()
+    const { key, token } = await enrollDevice(registry, config)
+    const { sender, requests, state } = await makeLoopbackSender()
+    const issued = change === 'already issued'
+    if (issued) state.respond = (stream, index) => index === 0 ? stream.close() : replyHttp2(stream, 200)
+    const offline = new ApnsSender({ connect: () => { throw new Error('offline') } })
+    cleanups.push(() => offline.close())
+    const entered = deferred()
+    const release = deferred()
+    const hold = async () => { entered.resolve(); await release.promise }
+    let first: ApnsSendResult | undefined
+    const transport = senderDouble(async input => {
+      if (first) return sender.send(input)
+      // Both real senders return retry, but only one reached the stream boundary.
+      first = await (issued ? sender : offline).send(input)
+      if (boundary === 'sender return') await hold()
+      return first
+    })
+    const delivery = new ApnsDelivery({ host: hostDouble(), registry, config: () => active, sender: transport })
+    cleanups.push(() => delivery.close())
+    delivery.attachOrigin({ ...key, authorizedDevices: async () => {
+      const epoch = active.epoch
+      if (first && boundary === 'final guard' && epoch === 1) {
+        await hold()
+        if (change === 'denied') return []
+      }
+      if (change === 'revoked after rotation' && epoch > 1) return []
+      return [{ id: key.deviceId, expiresAt: Date.now() + 120_000 }]
+    } })
+    await delivery.start()
+    const transaction = registry.transaction.bind(registry)
+    const spy = vi.spyOn(registry, 'transaction').mockImplementation(async update => {
+      if (first && boundary === 'retry write' && active.epoch === 1) await hold()
+      return transaction(update)
+    })
+    try {
+      const source = makeSource('retry-at-rotation')
+      delivery.observe(source)
+      await waitForGate(entered.promise)
+      expect(first).toEqual({ kind: 'retry' })
+      const { pending, references } = registry.snapshot()
+      expect(pending).toHaveLength(1)
+      expect(references).toHaveLength(1)
+      active.value = undefined
+      active.epoch++
+      sender.invalidateJwt()
+      delivery.configurationChanged()
+      if (change === 'withdrawn') await registry.disableOwner(key)
+      release.resolve()
+      await waitForCondition(() => expect(registry.snapshot().references).toHaveLength(0), WAIT_TIMEOUT_MS)
+      expect(registry.snapshot().pending).toEqual(issued || change === 'denied' || change === 'withdrawn' ? [] : pending)
+      if (change === 'replacement token') {
+        await registry.refreshToken(key, {
+          installationId: key.installationId, deviceToken: tokenHex('replacement'),
+          bundleId: config.bundleId, environment: 'sandbox',
+        }, config)
+      }
+      const rotated = makeConfig({ keyId: 'KEY0000002' })
+      await registry.reconfigure(rotated)
+      active.value = rotated
+      active.epoch++
+      delivery.configurationChanged()
+      await waitForCondition(() => expect(registry.snapshot().pending).toHaveLength(0), WAIT_TIMEOUT_MS)
+      const sent = change === 'same token'
+      expect(requests.map(row => row.headers[':path'])).toEqual(sent || issued ? [`/3/device/${token}`] : [])
+      expect(registry.snapshot().receipts.map(row => row.sourceId)).toEqual(sent ? [source.sourceId] : [])
+      const fresh = registry.snapshot().references
+      expect(fresh).toHaveLength(sent ? 1 : 0)
+      if (sent) {
+        expect(fresh[0]!.reference).not.toBe(references[0]!.reference)
+        expect(JSON.parse(requests[0]!.body).navigate).toBe(`/?mobile-push=${fresh[0]!.reference}`)
+      }
+    } finally {
+      release.resolve()
+      spy.mockRestore()
+      await delivery.close()
+    }
+  }, WIN_TEST_TIMEOUT_MS)
+
   it.each(['issued stream', 'provider-token retry'] as const)('does not replay after rotation interrupts the %s', async boundary => {
     const config = makeConfig()
     const active = { value: config as ApnsConfig | undefined, epoch: 1 }
