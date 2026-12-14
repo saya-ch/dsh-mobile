@@ -279,10 +279,28 @@ final class FilePanelStorage {
         }
     }
 
+    // A batch coordinates sequentially on its copying thread. Only cancel() can
+    // cross threads; neither cancellation path releases scopes or the staging gate.
+    nonisolated private final class BatchReader: @unchecked Sendable {
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        func cancel() { coordinator.cancel() }
+    }
+
     nonisolated private final class CancelFlag: Sendable {
-        private let state = OSAllocatedUnfairLock(initialState: false)
-        var isCancelled: Bool { state.withLock { $0 } }
-        func cancel() { state.withLock { $0 = true } }
+        private let state = OSAllocatedUnfairLock(initialState: (cancelled: false, reader: Optional<BatchReader>.none))
+        var isCancelled: Bool { state.withLock { $0.cancelled } }
+
+        // Only the gate holder may register a reader. A queued task's cancellation
+        // must never interrupt the holder's request or poison the next batch.
+        func setReader(_ reader: BatchReader?) { state.withLock { $0.reader = reader } }
+
+        func cancel() {
+            let reader = state.withLock {
+                $0.cancelled = true
+                return $0.reader
+            }
+            reader?.cancel()
+        }
     }
 
     nonisolated private enum StagingError: Error {
@@ -315,8 +333,11 @@ final class FilePanelStorage {
     private static let swept: Void = { try? FileManager.default.removeItem(at: launchRoot) }()
     private static let gates = GateRegistry()
     private static let launchGate: StagingGate = gates.gate(for: launchRoot)
+    // Keep the canonical gate alive, not the view or storage. Only that root's
+    // next gate holder may retry these retired, never-reused UUID directories.
+    private static var failedRetirements: [URL: StagingGate] = [:]
 
-    private let directory: URL
+    private var directory: URL
     private let gate: StagingGate
     let limits: Limits
     private let securityScope: SecurityScopeAccess
@@ -366,6 +387,10 @@ final class FilePanelStorage {
         self.onBeforeOffMainReturn = onBeforeOffMainReturn
         self.onPhotoWritten = onPhotoWritten
         self.onStagingComplete = onStagingComplete
+        if gate.tryAcquireSync() {
+            retryFailedRetirements()
+            gate.release()
+        }
     }
 
     func acquireSecurityScopesIfEligible(_ sources: [URL]) -> [SecurityScopeLease]? {
@@ -390,6 +415,7 @@ final class FilePanelStorage {
         defer { leases.forEach { $0.release() } }
         guard gate.tryAcquireSync() else { return nil }
         defer { gate.release() }
+        retryFailedRetirements()
 
         guard sources.count <= limits.maxBatchFiles,
               stagedFiles + sources.count <= limits.maxTotalFiles,
@@ -452,6 +478,7 @@ final class FilePanelStorage {
               (shouldCommit?() ?? true) else { return nil }
 
         // Pending cleanup may have become possible while waiting for the gate.
+        retryFailedRetirements()
         retryPendingFailedRemovals()
         guard sources.count <= limits.maxBatchFiles,
               stagedFiles + sources.count <= limits.maxTotalFiles,
@@ -460,12 +487,14 @@ final class FilePanelStorage {
         }
         let remainingTotal = limits.maxTotalBytes - stagedBytes
 
+        let stagingDirectory = directory
+        defer { if generation != startGeneration { removeRetiredDirectory(stagingDirectory) } }
         let copied: (batch: StagingBatch, cancelled: Bool)
         do {
             copied = try await Self.copyBatchOffMain(
                 sources: sources,
                 leases: leases,
-                in: directory,
+                in: stagingDirectory,
                 limits: limits,
                 maxTotalRemaining: remainingTotal,
                 chunkSize: chunkSize,
@@ -474,9 +503,10 @@ final class FilePanelStorage {
                 onBeforeReturn: onBeforeOffMainReturn
             )
         } catch {
-            recordStagingFailure(error)
+            if generation == startGeneration { recordStagingFailure(error) }
             return nil
         }
+        guard generation == startGeneration else { return nil }
         if copied.cancelled {
             rollback(copied.batch)
             return nil
@@ -514,6 +544,7 @@ final class FilePanelStorage {
         guard let prepared = preparePhoto(image) else { return nil }
         guard gate.tryAcquireSync() else { return nil }
         defer { gate.release() }
+        retryFailedRetirements()
 
         guard limits.maxPhotoDimension > 0, limits.maxPhotoPixels > 0, limits.maxPhotoBytes > 0,
               limits.maxTotalFiles > 0, limits.maxTotalBytes > 0,
@@ -569,6 +600,7 @@ final class FilePanelStorage {
               generation == startGeneration,
               (shouldCommit?() ?? true) else { return nil }
 
+        retryFailedRetirements()
         retryPendingFailedRemovals()
         guard limits.maxPhotoDimension > 0, limits.maxPhotoPixels > 0, limits.maxPhotoBytes > 0,
               limits.maxTotalFiles > 0, limits.maxTotalBytes > 0,
@@ -579,11 +611,13 @@ final class FilePanelStorage {
         let maxBytes = min(limits.maxPhotoBytes, limits.maxTotalBytes - stagedBytes)
         guard maxBytes > 0 else { return nil }
 
+        let stagingDirectory = directory
+        defer { if generation != startGeneration { removeRetiredDirectory(stagingDirectory) } }
         let written: (batch: StagingBatch, cancelled: Bool)
         do {
             written = try await Self.encodeAndWritePhotoOffMain(
                 prepared,
-                in: directory,
+                in: stagingDirectory,
                 limits: limits,
                 maxBytes: maxBytes,
                 cancelFlag: cancelFlag,
@@ -593,9 +627,10 @@ final class FilePanelStorage {
                 onBeforeReturn: onBeforeOffMainReturn
             )
         } catch {
-            recordStagingFailure(error)
+            if generation == startGeneration { recordStagingFailure(error) }
             return nil
         }
+        guard generation == startGeneration else { return nil }
         if written.cancelled {
             rollback(written.batch)
             return nil
@@ -626,14 +661,24 @@ final class FilePanelStorage {
         pendingFailedRemovals.removeAll()
         stagedFiles = 0
         stagedBytes = 0
-        do {
-            try FileManager.default.removeItem(at: directory)
-        } catch {
-            // A missing directory is normal. The next launch retries removal under the
-            // production staging root if files remain after best-effort teardown.
-            if !Self.pathIsAbsent(directory) {
-                Self.logger.error("Could not remove owned upload staging files.")
-            }
+        let retired = directory
+        directory = retired.deletingLastPathComponent().appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        removeRetiredDirectory(retired)
+    }
+
+    private func removeRetiredDirectory(_ retired: URL) {
+        try? FileManager.default.removeItem(at: retired)
+        if Self.pathIsAbsent(retired) {
+            Self.failedRetirements[retired] = nil
+        } else {
+            Self.failedRetirements[retired] = gate
+            Self.logger.error("Could not remove owned upload staging files.")
+        }
+    }
+
+    private func retryFailedRetirements() {
+        for (retired, ownerGate) in Self.failedRetirements where ownerGate === gate {
+            removeRetiredDirectory(retired)
         }
     }
 
@@ -753,17 +798,25 @@ final class FilePanelStorage {
         onChunk: (@Sendable (URL, Int64) -> Void)?,
         onBeforeReturn: (@Sendable () async -> Void)?
     ) async throws -> (batch: StagingBatch, cancelled: Bool) {
-        let attempt = Result {
-            try copyBatchSync(
-                sources: sources,
-                leases: leases,
-                in: directory,
-                limits: limits,
-                maxTotalRemaining: maxTotalRemaining,
-                chunkSize: chunkSize,
-                isCancelled: { Task.isCancelled || cancelFlag.isCancelled },
-                onChunk: onChunk
-            )
+        let reader = BatchReader()
+        let attempt = await withTaskCancellationHandler {
+            cancelFlag.setReader(reader)
+            defer { cancelFlag.setReader(nil) }
+            return Result {
+                try copyBatchSync(
+                    sources: sources,
+                    leases: leases,
+                    in: directory,
+                    limits: limits,
+                    maxTotalRemaining: maxTotalRemaining,
+                    chunkSize: chunkSize,
+                    coordinator: reader.coordinator,
+                    isCancelled: { Task.isCancelled || cancelFlag.isCancelled },
+                    onChunk: onChunk
+                )
+            }
+        } onCancel: {
+            reader.cancel()
         }
         if let onBeforeReturn { await onBeforeReturn() }
         let result = try attempt.get()
@@ -811,6 +864,53 @@ final class FilePanelStorage {
         return name
     }
 
+    nonisolated private static func withCoordinatedRegularFile<Value>(
+        at source: URL,
+        coordinator: NSFileCoordinator,
+        isCancelled: () -> Bool,
+        _ read: (Int32, stat) throws -> Value
+    ) throws -> Value {
+        if isCancelled() { throw StagingError.cancelled }
+        // Foundation can open the URL before invoking the accessor, so reject known
+        // special files and symlinks without opening or following them. A missing item
+        // may still be supplied by the provider. This check cannot prevent an
+        // uncoordinated replacement before Foundation's open.
+        let mayBeRegularFile = source.withUnsafeFileSystemRepresentation { path -> Bool in
+            guard let path else { return false }
+            var st = stat()
+            if Darwin.lstat(path, &st) != 0 { return errno == ENOENT }
+            return (st.st_mode & S_IFMT) == S_IFREG
+        }
+        guard mayBeRegularFile else { throw StagingError.invalidFile }
+        if isCancelled() { throw StagingError.cancelled }
+
+        var coordinationError: NSError?
+        var accessResult: Result<Value, any Error>?
+        // Request an in-place read, not an upload snapshot or symlink resolution.
+        coordinator.coordinate(readingItemAt: source, options: [], error: &coordinationError) { coordinatedURL in
+            accessResult = Result {
+                // The task may have been cancelled while Foundation was waiting for the provider.
+                if isCancelled() { throw StagingError.cancelled }
+                guard coordinatedURL.isFileURL else { throw StagingError.invalidFile }
+                let fd = coordinatedURL.withUnsafeFileSystemRepresentation { path -> Int32 in
+                    guard let path else { return -1 }
+                    // Do not follow symlinks or block on a FIFO before fstat verifies the type.
+                    return Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+                }
+                guard fd >= 0 else { throw StagingError.invalidFile }
+                defer { _ = Darwin.close(fd) }
+                var st = stat()
+                guard Darwin.fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else {
+                    throw StagingError.invalidFile
+                }
+                return try read(fd, st)
+            }
+        }
+        if isCancelled() { throw StagingError.cancelled }
+        guard coordinationError == nil, let accessResult else { throw StagingError.ioFailed }
+        return try accessResult.get()
+    }
+
     nonisolated private static func copyBatchSync(
         sources: [URL],
         leases: [SecurityScopeLease],
@@ -818,6 +918,7 @@ final class FilePanelStorage {
         limits: Limits,
         maxTotalRemaining: Int64,
         chunkSize: Int,
+        coordinator: NSFileCoordinator = NSFileCoordinator(filePresenter: nil),
         isCancelled: () -> Bool,
         onChunk: (@Sendable (URL, Int64) -> Void)?
     ) throws -> StagingBatch {
@@ -832,23 +933,17 @@ final class FilePanelStorage {
         var outputs: [StagingOutput] = []
         outputs.reserveCapacity(sources.count)
 
-        // Pre-screen every source with O_NOFOLLOW + fstat before creating any staging directory
+        // Probe every source under coordination before creating any staging directory
         // or copying bytes, so incomplete/oversized batches perform zero temp writes.
         var declaredBatchBytes: Int64 = 0
         for source in sources {
             if isCancelled() { throw StagingError.cancelled }
             guard source.isFileURL else { throw StagingError.invalidFile }
             _ = try sanitizeLeafName(source)
-            let probeFD = source.withUnsafeFileSystemRepresentation { path -> Int32 in
-                guard let path else { return -1 }
-                return Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+            let fileSize = try withCoordinatedRegularFile(at: source, coordinator: coordinator, isCancelled: isCancelled) { _, st in
+                guard st.st_size >= 0 else { throw StagingError.invalidFile }
+                return Int64(st.st_size)
             }
-            guard probeFD >= 0 else { throw StagingError.invalidFile }
-            var st = stat()
-            let statOK = Darwin.fstat(probeFD, &st) == 0
-            _ = Darwin.close(probeFD)
-            guard statOK, (st.st_mode & S_IFMT) == S_IFREG, st.st_size >= 0 else { throw StagingError.invalidFile }
-            let fileSize = Int64(st.st_size)
             guard fileSize <= limits.maxFileBytes,
                   fileSize <= limits.maxBatchBytes - declaredBatchBytes,
                   fileSize <= maxTotalRemaining - declaredBatchBytes else { throw StagingError.budgetExceeded }
@@ -869,47 +964,38 @@ final class FilePanelStorage {
                 let allowedBytes = min(limits.maxFileBytes, min(remainingBatch, remainingTotal))
                 guard allowedBytes >= 0 else { throw StagingError.budgetExceeded }
 
-                // Open without following symlinks and without blocking on FIFOs before fstat validates S_IFREG.
-                let srcFD = source.withUnsafeFileSystemRepresentation { path -> Int32 in
-                    guard let path else { return -1 }
-                    return Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-                }
-                guard srcFD >= 0 else { throw StagingError.invalidFile }
-                defer { _ = Darwin.close(srcFD) }
-
-                var st = stat()
-                guard Darwin.fstat(srcFD, &st) == 0,
-                      (st.st_mode & S_IFMT) == S_IFREG else {
-                    throw StagingError.invalidFile
-                }
-                let expectedSize = Int64(st.st_size)
-                guard expectedSize >= 0, expectedSize <= allowedBytes else {
-                    throw StagingError.budgetExceeded
-                }
-                let flags = Darwin.fcntl(srcFD, F_GETFL)
-                if flags >= 0 { _ = Darwin.fcntl(srcFD, F_SETFL, flags & ~O_NONBLOCK) }
-
                 let leaf = batch.appending(path: UUID().uuidString, directoryHint: .isDirectory)
-                try FileManager.default.createDirectory(at: leaf, withIntermediateDirectories: true)
                 let target = leaf.appending(path: leafName, directoryHint: .notDirectory)
                 var createdBytes: Int64?
                 defer {
                     if let createdBytes { outputs.append(StagingOutput(url: target, bytes: createdBytes)) }
                 }
 
-                let written = try streamOpenRegularFile(
-                    fromFD: srcFD,
-                    sourceURL: source,
-                    expectedSize: expectedSize,
-                    expectedDev: st.st_dev,
-                    expectedIno: st.st_ino,
-                    to: target,
-                    maxBytes: allowedBytes,
-                    chunkSize: chunkSize,
-                    createdBytes: &createdBytes,
-                    isCancelled: isCancelled,
-                    onChunk: onChunk
-                )
+                let written = try withCoordinatedRegularFile(at: source, coordinator: coordinator, isCancelled: isCancelled) { srcFD, st in
+                    // The provider may have changed the source since the coordinated probe.
+                    let expectedSize = Int64(st.st_size)
+                    guard expectedSize >= 0, expectedSize <= allowedBytes else {
+                        throw StagingError.budgetExceeded
+                    }
+                    let flags = Darwin.fcntl(srcFD, F_GETFL)
+                    if flags >= 0 { _ = Darwin.fcntl(srcFD, F_SETFL, flags & ~O_NONBLOCK) }
+                    if isCancelled() { throw StagingError.cancelled }
+
+                    try FileManager.default.createDirectory(at: leaf, withIntermediateDirectories: true)
+                    return try streamOpenRegularFile(
+                        fromFD: srcFD,
+                        sourceURL: source,
+                        expectedSize: expectedSize,
+                        expectedDev: st.st_dev,
+                        expectedIno: st.st_ino,
+                        to: target,
+                        maxBytes: allowedBytes,
+                        chunkSize: chunkSize,
+                        createdBytes: &createdBytes,
+                        isCancelled: isCancelled,
+                        onChunk: onChunk
+                    )
+                }
                 batchBytes += written
             }
             if isCancelled() { throw StagingError.cancelled }
@@ -934,6 +1020,7 @@ final class FilePanelStorage {
         isCancelled: () -> Bool,
         onChunk: (@Sendable (URL, Int64) -> Void)?
     ) throws -> Int64 {
+        if isCancelled() { throw StagingError.cancelled }
         let dstFD = destination.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else { return -1 }
             return Darwin.open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR)
@@ -979,7 +1066,7 @@ final class FilePanelStorage {
             onChunk?(sourceURL, totalWritten)
         }
 
-        // Reject early EOF / shrink or mid-stream mutation so no partial file is ever committed.
+        // Coordination excludes cooperating writers; reject size changes and early EOF even if a writer bypasses it.
         var stAfter = stat()
         guard Darwin.fstat(srcFD, &stAfter) == 0,
               (stAfter.st_mode & S_IFMT) == S_IFREG,
