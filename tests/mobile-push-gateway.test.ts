@@ -48,12 +48,13 @@ async function request(port: number, path: string, options: {
   method?: string
   headers?: Record<string, string>
   body?: string
+  signal?: AbortSignal
 } = {}): Promise<HttpResult> {
   return new Promise<HttpResult>((resolve, reject) => {
     const headers = { ...options.headers }
     if (options.body !== undefined) headers['content-length'] ??= String(Buffer.byteLength(options.body))
     const outgoing = requestHttp({
-      host: '127.0.0.1', port, path, method: options.method ?? 'GET', headers, agent: false,
+      host: '127.0.0.1', port, path, method: options.method ?? 'GET', headers, agent: false, signal: options.signal,
     }, response => {
       const chunks: Buffer[] = []
       response.on('data', chunk => chunks.push(Buffer.from(chunk)))
@@ -398,6 +399,7 @@ async function apnsFixture(options: {
   return {
     ...attached,
     coordinator,
+    webStore,
     apnsRegistry,
     apnsDelivery,
     apnsRequests,
@@ -1310,6 +1312,7 @@ describe('authenticated mobile push HTTP protocol', () => {
       await vi.waitFor(() => expect(apnsConfig).toHaveBeenCalledTimes(1), APNS_WIN_WAIT_OPTIONS)
       const logout = await request(port, '/mobile-access/auth/logout', {
         method: 'POST', headers: { ...headers, ...csrf(paired.csrf) }, body: '{}',
+        signal: AbortSignal.timeout(APNS_WIN_WAIT_OPTIONS?.timeout ?? 2_000),
       })
       expect(logout.status).toBe(200)
       expect((await gateway.access.authorizedDevices()).some(device => device.id === paired.deviceId)).toBe(true)
@@ -1476,6 +1479,59 @@ describe('authenticated mobile push HTTP protocol', () => {
     heldPrefsLogout.release()
     expect((await heldPrefsLogout.response).status).toBe(401)
     expect(preferencesCalls).toBe(0)
+  }, APNS_WIN_TEST_TIMEOUT_MS)
+
+  it('rejects a Web Push Enable with fresh guards queued during the APNs half of logout', async () => {
+    const { gateway, paired, headers, coordinator, apnsRegistry, webStore } = await apnsFixture()
+    const port = gateway.address().port
+    const signal = AbortSignal.timeout(APNS_WIN_WAIT_OPTIONS?.timeout ?? 3_000)
+    type EnrollmentGuards = Pick<PushEnrollment, 'ownerGeneration' | 'registrationGeneration' | 'keyFingerprint'>
+    const config = async (): Promise<EnrollmentGuards> => {
+      const result = await request(port, `/mobile-access/push/config?installationId=${installationId}`, { headers, signal })
+      expect(result.status).toBe(200)
+      return JSON.parse(result.body)
+    }
+    const enable = ({ ownerGeneration, registrationGeneration, keyFingerprint }: EnrollmentGuards) =>
+      request(port, '/mobile-access/push/subscription', {
+        method: 'POST', headers: { ...headers, ...csrf(paired.csrf) }, signal,
+        body: JSON.stringify({ ...validEnrollment, ownerGeneration, registrationGeneration, keyFingerprint }),
+      })
+    const initial = await config()
+    expect((await enable(initial)).status).toBe(200)
+    expect(webStore.inspect().registrations).toMatchObject([{ enabled: true }])
+
+    const release = deferred<void>()
+    const withdraw = apnsRegistry.logout.bind(apnsRegistry)
+    const apnsLogout = vi.spyOn(apnsRegistry, 'logout').mockImplementationOnce(async owner => {
+      await release.promise
+      return withdraw(owner)
+    })
+    const logout = request(port, '/mobile-access/auth/logout', {
+      method: 'POST', headers: { ...headers, ...csrf(paired.csrf) }, body: '{}', signal,
+    })
+    void logout.catch(() => undefined)
+    let retry: Promise<HttpResult> | undefined
+    try {
+      await vi.waitFor(() => {
+        expect(apnsLogout).toHaveBeenCalledOnce()
+        expect(webStore.inspect().registrations).toMatchObject([{ enabled: false }])
+      }, APNS_WIN_WAIT_OPTIONS)
+      const fresh = await config()
+      expect(fresh.ownerGeneration).toBeGreaterThan(initial.ownerGeneration)
+      const enroll = vi.spyOn(coordinator, 'enroll')
+      // Observe actual admission, not just a POST whose body may not have arrived.
+      const lane = vi.spyOn(gateway as unknown as { runInPushOwnerLane(key: string, kind: string): unknown }, 'runInPushOwnerLane')
+      retry = enable(fresh)
+      void retry.catch(() => undefined)
+      await vi.waitFor(() => expect(lane.mock.calls.some(([, kind]) => kind === 'mutation') || enroll.mock.calls.length > 0).toBe(true), APNS_WIN_WAIT_OPTIONS)
+    } finally {
+      release.resolve()
+      await Promise.allSettled([logout, retry])
+    }
+    expect((await logout).status).toBe(200)
+    expect(webStore.inspect().registrations).toMatchObject([{ enabled: false }])
+    expect((await retry)?.status).toBe(401)
+    expect(coordinator.enroll).not.toHaveBeenCalled()
   }, APNS_WIN_TEST_TIMEOUT_MS)
 
   it('serializes concurrent logout and APNs enroll in both lane orderings with zero enabled rows or deliveries', async () => {

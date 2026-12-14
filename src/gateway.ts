@@ -2622,7 +2622,13 @@ export class MobileAccessGateway {
     try {
       if (target.decodedPathname === MOBILE_PUSH_SUBSCRIPTION_PATH) {
         const enrollment = parsePushEnrollment(body)
-        sendJson(response, 200, await service.enroll(owner, enrollment), this.tlsEnabled)
+        // Logout can already have withdrawn Web Push while APNs is still draining.
+        // Even fresh registration generations cannot authorize a logged-out Session.
+        const result = await this.runInPushOwnerLane(this.pushOwnerKey(authorization.deviceId), 'mutation', async () => {
+          const current = await this.reauthorizePushOwner(request, authorization.deviceId)
+          return service.enroll(current.owner, enrollment)
+        })
+        sendJson(response, 200, result, this.tlsEnabled)
         return
       }
       if (target.decodedPathname === MOBILE_PUSH_PREFERENCES_PATH) {
