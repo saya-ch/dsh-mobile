@@ -19,16 +19,22 @@ concurrency:
 
 # Read-only check of the optional iPhone source preview under apps/ios. Everything here
 # builds and tests unsigned: no signing identity, provisioning profile, secret or Apple
-# account is involved, and nothing is tagged, uploaded, packaged or released.
+# account is involved, and nothing is tagged, uploaded, cached, packaged or released.
 #
 # Runner: the macOS 27 image is selected with the `xcode-27` label. Its default Xcode is
-# 27.1, so each job switches to Xcode 27.2 explicitly and fails if the image no longer
+# 27.1, so the job switches to Xcode 27.2 explicitly and fails if the image no longer
 # provides it. The image's Xcode list, SDKs, simulator runtimes and device types are
 # published at
 # https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md
 #
-# Each lane creates, boots and deletes its own iPhone Simulator and addresses it by the
-# exact UDID it created; no pre-existing Simulator is targeted.
+# One job builds unsigned once into a fresh job-local DerivedData directory
+# ($RUNNER_TEMP/preview-derived) and runs the two lanes sequentially on separate
+# disposable Simulators addressed by exact UDID:
+# 1. Pure lane (35 non-network tests, 57 trust-dependent exclusions, no fixture or CA)
+#    using the unmodified generated .xctestrun, followed by Simulator A cleanup.
+# 2. Only after pure succeeds, controlled trust lane (all 92 tests) on a fresh
+#    Simulator B with --reuse-ci-build, validating the shared products before issuing
+#    a throwaway CA and writing a separate fixture.xctestrun beside the original.
 env:
   # The project file was written with Xcode 27.2 (27B52).
   XCODE_27_2: /Applications/Xcode_27.2.app
@@ -39,12 +45,16 @@ env:
   PURE_EXPECTED_PASSED: '35'
 
 jobs:
-  unsigned-pure-lane:
-    name: iOS preview - unsigned pure lane (trust-dependent tests excluded)
+  ios-preview:
+    name: iOS preview - unsigned build, pure and controlled trust lanes
     runs-on: xcode-27
-    timeout-minutes: 60
+    # 15m build cap + pure lane + 48m trust-runner CI aggregate budget + setup/cleanup headroom.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24.x
       - name: Select Xcode 27.2 (the image defaults to 27.1)
         run: |
           set -euo pipefail
@@ -65,28 +75,75 @@ jobs:
             xcodebuild -version
             xcodebuild -showsdks | grep -E 'iphoneos|iphonesimulator'
             xcrun simctl list runtimes
+            echo "node: $(node --version)"
             echo "/usr/bin/openssl: $(/usr/bin/openssl version)"
             echo "/usr/bin/python3: $(/usr/bin/python3 --version 2>&1)"
             echo '```'
           } | tee "$GITHUB_STEP_SUMMARY"
-      - name: Create an ephemeral iPhone Simulator on the installed iOS 27.2 runtime
-        id: simulator
+      - name: Create an ephemeral iPhone Simulator for the pure lane
+        id: pure-simulator
         run: |
           set -euo pipefail
           xcrun simctl list runtimes | grep -F "$SIM_RUNTIME" || { echo "::error::runtime $SIM_RUNTIME is not installed on this image"; exit 1; }
           xcrun simctl list devicetypes | grep -F "$SIM_DEVICE_TYPE" || { echo "::error::device type $SIM_DEVICE_TYPE is not installed on this image"; exit 1; }
-          udid="$(xcrun simctl create dsh-preview-ci "$SIM_DEVICE_TYPE" "$SIM_RUNTIME")"
+          udid="$(xcrun simctl create dsh-preview-pure-ci "$SIM_DEVICE_TYPE" "$SIM_RUNTIME")"
+          uuid_re='^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$'
+          [[ "$udid" =~ $uuid_re ]] || { echo "::error::unexpected Simulator UDID from simctl create: $udid"; exit 1; }
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
-          echo "Created Simulator $udid ($SIM_DEVICE_TYPE, $SIM_RUNTIME)"
-      - name: Boot the ephemeral Simulator and wait until it is ready
+          echo "Created pure-lane Simulator $udid ($SIM_DEVICE_TYPE, $SIM_RUNTIME)"
+      - name: Boot the pure-lane Simulator and wait until it is ready
+        id: boot-pure-simulator
         env:
-          SIM_UDID: ${{ steps.simulator.outputs.udid }}
+          SIM_UDID: ${{ steps.pure-simulator.outputs.udid }}
         run: xcrun simctl bootstatus "$SIM_UDID" -b
-      - name: Run the unsigned pure lane (57 trust-dependent tests excluded)
+      - name: Build once unsigned for testing
+        id: build-for-testing
+        timeout-minutes: 15
         env:
-          SIM_UDID: ${{ steps.simulator.outputs.udid }}
+          SIM_UDID: ${{ steps.pure-simulator.outputs.udid }}
         run: |
           set -euo pipefail
+          [[ -n "${RUNNER_TEMP:-}" && "$RUNNER_TEMP" == /* ]] || { echo "::error::RUNNER_TEMP must be an absolute path"; exit 1; }
+          derived="$RUNNER_TEMP/preview-derived"
+          # Fail closed if the handoff directory already exists (no -p).
+          mkdir "$derived"
+          xcodebuild build-for-testing \
+            -project apps/ios/DSHMobilePreview.xcodeproj \
+            -scheme DSHMobilePreview \
+            -destination "platform=iOS Simulator,id=$SIM_UDID" \
+            -derivedDataPath "$derived" \
+            -parallel-testing-enabled NO \
+            CODE_SIGNING_ALLOWED=NO
+      - name: Run the unsigned pure lane (57 trust-dependent tests excluded)
+        id: pure-lane
+        env:
+          SIM_UDID: ${{ steps.pure-simulator.outputs.udid }}
+        run: |
+          set -euo pipefail
+          [[ -n "${RUNNER_TEMP:-}" && "$RUNNER_TEMP" == /* ]] || { echo "::error::RUNNER_TEMP must be an absolute path"; exit 1; }
+          derived="$RUNNER_TEMP/preview-derived"
+          products="$derived/Build/Products"
+          for dir in "$derived" "$derived/Build" "$products"; do
+            if [ -L "$dir" ] || [ ! -d "$dir" ]; then
+              echo "::error::expected real directory at $dir"
+              exit 1
+            fi
+          done
+          shopt -s nullglob dotglob
+          test_runs=("$products"/*.xctestrun)
+          if [ "${#test_runs[@]}" -ne 1 ]; then
+            echo "::error::expected exactly one .xctestrun in $products, found ${#test_runs[@]}"
+            exit 1
+          fi
+          xctestrun="${test_runs[0]}"
+          if [ -L "$xctestrun" ] || [ ! -f "$xctestrun" ]; then
+            echo "::error::expected a regular non-symlink .xctestrun file at $xctestrun"
+            exit 1
+          fi
+          if [ "$(basename "$xctestrun")" = "fixture.xctestrun" ]; then
+            echo "::error::refusing to run pure lane with fixture-patched xctestrun: $xctestrun"
+            exit 1
+          fi
           # Without the trust runner's loopback HTTPS fixture, every test listed here calls
           # XCTSkip. They are excluded by name so that a skip can never pass as a test; the
           # next step also requires that nothing was skipped. Keep this list in step with
@@ -137,21 +194,25 @@ jobs:
             -skip-testing:DSHMobilePreviewTests/PreviewConfigurationTests/testTestHostLaunchIsIsolatedFromProductionEnrollment
             -skip-testing:DSHMobilePreviewTests/GatewayRecoveryTests/testAcceptedNavigationClearsInformationalStorageNotice
           )
-          xcodebuild -project apps/ios/DSHMobilePreview.xcodeproj -scheme DSHMobilePreview \
+          xcodebuild test-without-building \
+            -xctestrun "$xctestrun" \
             -destination "platform=iOS Simulator,id=$SIM_UDID" \
-            -derivedDataPath "$RUNNER_TEMP/pure-derived" -parallel-testing-enabled NO \
+            -parallel-testing-enabled NO \
             -resultBundlePath "$RUNNER_TEMP/pure-lane.xcresult" \
             "${skip[@]}" \
-            CODE_SIGNING_ALLOWED=NO test
+            CODE_SIGNING_ALLOWED=NO
       - name: Require every pure-lane test to pass and none to be skipped
+        id: verify-pure-lane
         run: |
           set -euo pipefail
           xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/pure-lane.xcresult" > "$RUNNER_TEMP/pure-summary.json"
           /usr/bin/python3 - "$RUNNER_TEMP/pure-summary.json" "$PURE_EXPECTED_PASSED" <<'PYTHON'
           import json
+          import os
           import sys
 
-          summary = json.load(open(sys.argv[1]))
+          with open(sys.argv[1], encoding="utf-8") as f:
+              summary = json.load(f)
           expected = int(sys.argv[2])
           keys = ("result", "totalTestCount", "passedTests", "failedTests", "skippedTests", "expectedFailures")
           counts = {key: summary.get(key) for key in keys}
@@ -159,7 +220,12 @@ jobs:
               device = run.get("device", {})
               counts["device"] = "%s %s (%s) %s" % (
                   device.get("platform"), device.get("osVersion"), device.get("osBuildNumber"), device.get("modelName"))
-          print(json.dumps(counts, indent=2))
+          rendered = json.dumps(counts, indent=2)
+          print(rendered)
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as step_summary:
+                  step_summary.write("### Pure lane\n```\n" + rendered + "\n```\n")
           problems = []
           if counts["skippedTests"]:
               problems.append("%s skipped: a trust-dependent test is missing from the exclusion list" % counts["skippedTests"])
@@ -172,94 +238,78 @@ jobs:
           if counts["passedTests"] != expected or counts["totalTestCount"] != expected:
               problems.append("expected %s passed tests, got %s of %s executed" % (
                   expected, counts["passedTests"], counts["totalTestCount"]))
-          if counts["device"] and not counts["device"].startswith("iOS Simulator 27.2"):
-              problems.append("expected iOS 27.2 simulator, got %s" % counts["device"])
+          device_label = counts.get("device")
+          if not device_label or not device_label.startswith("iOS Simulator 27.2"):
+              problems.append("expected iOS 27.2 simulator, got %s" % device_label)
           for problem in problems:
               print("::error::" + problem)
           sys.exit(1 if problems else 0)
           PYTHON
-      - name: Delete the ephemeral Simulator
-        if: always() && steps.simulator.outputs.udid != ''
+      - name: Delete the pure-lane ephemeral Simulator
+        id: delete-pure-simulator
+        if: always() && steps.pure-simulator.outputs.udid != ''
         env:
-          SIM_UDID: ${{ steps.simulator.outputs.udid }}
+          SIM_UDID: ${{ steps.pure-simulator.outputs.udid }}
         run: |
           set -euo pipefail
           xcrun simctl shutdown "$SIM_UDID" || true
           xcrun simctl delete "$SIM_UDID"
-
-  controlled-trust-lane:
-    name: iOS preview - controlled trust lane (ephemeral Simulator, generated test CA)
-    needs: unsigned-pure-lane
-    runs-on: xcode-27
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: 24.x
-      - name: Select Xcode 27.2 (the image defaults to 27.1)
-        run: |
-          set -euo pipefail
-          sudo xcode-select --switch "$XCODE_27_2"
-          version="$(xcodebuild -version)"
-          printf '%s\n' "$version"
-          case "$version" in
-            "Xcode 27.2"$'\n'*) ;;
-            *) echo "::error::expected Xcode 27.2 at $XCODE_27_2; xcodebuild -version printed: $version"; exit 1 ;;
-          esac
-      - name: Record actual toolchain versions
-        run: |
-          set -euo pipefail
-          {
-            echo '```'
-            sw_vers
-            echo "xcode-select: $(xcode-select --print-path)"
-            xcodebuild -version
-            xcodebuild -showsdks | grep -E 'iphoneos|iphonesimulator'
-            xcrun simctl list runtimes
-            echo "node: $(node --version)"
-            echo "/usr/bin/openssl: $(/usr/bin/openssl version)"
-            echo "/usr/bin/python3: $(/usr/bin/python3 --version 2>&1)"
-            echo '```'
-          } | tee "$GITHUB_STEP_SUMMARY"
-      - name: Create an ephemeral iPhone Simulator on the installed iOS 27.2 runtime
-        id: simulator
+      - name: Create an ephemeral iPhone Simulator for the controlled trust lane
+        id: trust-simulator
+        env:
+          PURE_SIM_UDID: ${{ steps.pure-simulator.outputs.udid }}
         run: |
           set -euo pipefail
           xcrun simctl list runtimes | grep -F "$SIM_RUNTIME" || { echo "::error::runtime $SIM_RUNTIME is not installed on this image"; exit 1; }
           xcrun simctl list devicetypes | grep -F "$SIM_DEVICE_TYPE" || { echo "::error::device type $SIM_DEVICE_TYPE is not installed on this image"; exit 1; }
           udid="$(xcrun simctl create dsh-preview-trust-ci "$SIM_DEVICE_TYPE" "$SIM_RUNTIME")"
+          uuid_re='^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$'
+          [[ "$udid" =~ $uuid_re ]] || { echo "::error::unexpected Simulator UDID from simctl create: $udid"; exit 1; }
+          if [ -n "${PURE_SIM_UDID:-}" ] && [ "$udid" = "$PURE_SIM_UDID" ]; then
+            echo "::error::trust-lane Simulator UDID must differ from pure-lane Simulator UDID ($udid)"
+            exit 1
+          fi
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
-          echo "Created Simulator $udid ($SIM_DEVICE_TYPE, $SIM_RUNTIME)"
-      - name: Boot the ephemeral Simulator and wait until it is ready
+          echo "Created trust-lane Simulator $udid ($SIM_DEVICE_TYPE, $SIM_RUNTIME)"
+      - name: Boot the trust-lane Simulator and wait until it is ready
+        id: boot-trust-simulator
         env:
-          SIM_UDID: ${{ steps.simulator.outputs.udid }}
+          SIM_UDID: ${{ steps.trust-simulator.outputs.udid }}
         run: xcrun simctl bootstatus "$SIM_UDID" -b
-      # The runner generates a throwaway CA, installs it only in the Simulator created
-      # above, and fails unless every executed test is Passed. Its evidence (logs, result
-      # bundle, build products) stays on the ephemeral runner and is not uploaded.
+      # The runner validates the shared unsigned build in $RUNNER_TEMP/preview-derived before
+      # generating a throwaway CA, installs the CA only in the trust Simulator created above,
+      # writes a separate fixture.xctestrun beside the original, and fails unless every
+      # executed test is Passed. Its evidence (logs, result bundle) stays on the ephemeral
+      # runner and is not uploaded.
       - name: Run the controlled trust lane
+        id: trust-lane
         env:
           CI: 'true'
-          SIM_UDID: ${{ steps.simulator.outputs.udid }}
+          SIM_UDID: ${{ steps.trust-simulator.outputs.udid }}
         run: |
           set -euo pipefail
           node apps/ios/scripts/run-preview-trust-tests.mjs \
             --owned-simulator "$SIM_UDID" \
-            --evidence "$RUNNER_TEMP/preview-trust-evidence"
+            --evidence "$RUNNER_TEMP/preview-trust-evidence" \
+            --reuse-ci-build
       - name: Record the trust-lane test counts
-        if: always()
+        id: trust-summary
+        if: always() && steps.trust-simulator.outputs.udid != ''
         continue-on-error: true
         run: |
+          set -euo pipefail
           bundle="$RUNNER_TEMP/preview-trust-evidence/tests.xcresult"
           if [ ! -d "$bundle" ]; then echo "No trust-lane result bundle at $bundle"; exit 0; fi
           summary="$(xcrun xcresulttool get test-results summary --path "$bundle")"
           printf '%s\n' "$summary"
-          { echo '```'; printf '%s\n' "$summary"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      - name: Delete the ephemeral Simulator
-        if: always() && steps.simulator.outputs.udid != ''
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            { echo '### Controlled trust lane'; echo '```'; printf '%s\n' "$summary"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Delete the trust-lane ephemeral Simulator
+        id: delete-trust-simulator
+        if: always() && steps.trust-simulator.outputs.udid != ''
         env:
-          SIM_UDID: ${{ steps.simulator.outputs.udid }}
+          SIM_UDID: ${{ steps.trust-simulator.outputs.udid }}
         run: |
           set -euo pipefail
           xcrun simctl shutdown "$SIM_UDID" || true

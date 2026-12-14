@@ -21,7 +21,7 @@
 
 ### 在 iOS 模拟器中运行（无需签名）
 
-打开项目，选择 `DSHMobilePreview` scheme 和一个 iPhone 模拟器作为运行目标，然后运行。仓库不包含团队、证书或描述文件，模拟器构建也不需要：Xcode 会对其进行 ad hoc 签名。已提交的每项检查都在 Xcode 27.2 上以未签名 `test` 或 `build-for-testing` 运行；下面的普通 `xcodebuild … build` 只手动运行过一次，使用 ad hoc “Sign to Run Locally” 签名，不是已提交的检查。
+打开项目，选择 `DSHMobilePreview` scheme 和一个 iPhone 模拟器作为运行目标，然后运行。仓库不包含团队、证书或描述文件，模拟器构建也不需要：Xcode 会对其进行 ad hoc 签名。已提交的每项检查都在 Xcode 27.2 上以未签名 `build-for-testing` 和 `test-without-building` 运行；下面的普通 `xcodebuild … build` 只手动运行过一次，使用 ad hoc “Sign to Run Locally” 签名，不是已提交的检查。
 
 ```sh
 xcodebuild -project apps/ios/DSHMobilePreview.xcodeproj -scheme DSHMobilePreview \
@@ -175,7 +175,7 @@ App 至少启动过一次后，长按 iPhone 主屏幕上的 App 本身图标，
 | iOS 18.4 至 26.4 | 无 | 未验证 |
 | iPhone 17 Pro Max（iOS 27.2.1）上的早期版本 | 开发签名和安装、通过私有 Tailscale Serve 使用对话、冷启动、App 切换隐私和草稿保留、相机和文件、本地忘记网关 | 基本功能手测；真机键盘、VoiceOver、动态字体和更新后的界面未验证 |
 | 真实的打包网关（`dsh-mobile` 0.9.15，DSH 0.2.3-alpha.4） | iOS 27.2 模拟器经终止 TLS 的回环反向代理：真实网页配对、受保护的页面和资源、活跃的 `/api/remote.mux`、场景失活和 WebSocket 中断时保留草稿、使用仅限夹具的短有效期（会话 30 秒、设备 10 分钟）在下次加载根路径时续期、撤销夹具自己的配对、配对窗口关闭时的 404 后仅重试一次 GET 并在同一视图中重新配对，以及通过辅助功能激活模块设置确认框的取消操作后，已保存的偏好设置逐字节不变 | 仅验证此回环配置。私有路由与网关终止 TLS（`provided` 模式）未验证 |
-| 托管 CI 工作流 | 从未在 GitHub 上运行；其构建与测试命令只在本地执行过 | 未验证 |
+| 托管 CI 工作流 | 单作业共享构建工作流尚未在 GitHub 上运行过；托管耗时与通过状态均未验证 | 未验证 |
 
 ## 运行测试
 
@@ -194,7 +194,7 @@ DSH_PREVIEW_LOCAL_OWNED_SIMULATOR=<一次性模拟器的-UDID> \
 
 信任测试通道会更改你所指定的模拟器。请使用一个专为此目的创建、且已经启动的 iPhone 模拟器，并用它的确切 UDID 指定它，绝不要用 `booted`，也不要用与其他工作共用的模拟器。运行器会生成一个一次性证书颁发机构，用 `xcrun simctl keychain` 把它安装到该模拟器中，该 CA 会一直留在那里，直到模拟器被删除。它会把日志、构建产物和测试结果包写入这个新目录，其中包含本地路径和模拟器的 UDID：分享前先检查，并且绝不要连同真实网关地址、配对链接或对话内容一起发布。不加筛选时，运行器要求恰好执行 92 个测试并覆盖全部必需用例：全部通过，零跳过。
 
-该工作流在 GitHub 托管的 macOS 运行器上运行两条通道，每条通道使用作业自己创建并删除的模拟器，并显式选择 Xcode 27.2。它尚未在 GitHub 上运行过。
+该工作流在 GitHub 托管的 macOS 运行器上以单个作业（显式选择 Xcode 27.2）顺序运行两条通道：先在全新的 `$RUNNER_TEMP/preview-derived` 目录中执行一次未签名构建，在一个一次性模拟器上运行纯测试通道并删除该模拟器；通过后再创建第二个一次性模拟器，以 `--reuse-ci-build` 运行受控信任通道并删除该模拟器。上方的本地独立命令默认仍自行执行未签名构建。这一单作业工作流尚未在 GitHub 上运行过。
 
 ## 报告问题
 

@@ -21,7 +21,7 @@ You need:
 
 ### Run it in the iOS Simulator (no signing)
 
-Open the project, choose the `DSHMobilePreview` scheme and an iPhone Simulator as the run destination, then run. The repository contains no team, certificate or provisioning profile, and a Simulator build needs none: Xcode signs it ad hoc. Every committed check runs unsigned `test` or `build-for-testing` on Xcode 27.2; the plain `xcodebuild … build` shown below was run manually once and builds with ad-hoc “Sign to Run Locally” signing, which is not a committed check.
+Open the project, choose the `DSHMobilePreview` scheme and an iPhone Simulator as the run destination, then run. The repository contains no team, certificate or provisioning profile, and a Simulator build needs none: Xcode signs it ad hoc. Every committed check runs unsigned `build-for-testing` and `test-without-building` on Xcode 27.2; the plain `xcodebuild … build` shown below was run manually once and builds with ad-hoc “Sign to Run Locally” signing, which is not a committed check.
 
 ```sh
 xcodebuild -project apps/ios/DSHMobilePreview.xcodeproj -scheme DSHMobilePreview \
@@ -175,7 +175,7 @@ What a page can and cannot get from the shell:
 | iOS 18.4 to 26.4 | None | Unverified |
 | Earlier build on iPhone 17 Pro Max (iOS 27.2.1) | Development-signed install, live use over private Tailscale Serve, cold relaunch, app-switcher privacy and retained draft, camera and Files, local Forget Gateway | Manual smoke; physical keyboard, VoiceOver, Dynamic Type and revised UI unverified |
 | Real packed gateway (`dsh-mobile` 0.9.15, DSH 0.2.3-alpha.4) | iOS 27.2 Simulator through a loopback TLS-terminating reverse proxy: real web pairing, protected page and assets, live `/api/remote.mux`, draft retained through scene inactivation and a WebSocket interruption, renewal on the next root load with fixture-only shortened lifetimes (30 s session, 10 min device), revocation of the fixture's own pairing, closed-window 404 then one retry GET and fresh pairing in the same view, and module-setting confirmation whose Cancel (accessibility activation) left saved preferences byte-identical | Verified for this loopback setup only. Private routes and gateway-terminated TLS (`provided` mode) unverified |
-| Hosted CI workflow | Never run on GitHub; its build and test commands were executed locally only | Unverified |
+| Hosted CI workflow | The single-job shared-build workflow has not run on GitHub yet; hosted timing and pass status remain unverified | Unverified |
 
 ## Running the tests
 
@@ -194,7 +194,7 @@ DSH_PREVIEW_LOCAL_OWNED_SIMULATOR=<DISPOSABLE-SIMULATOR-UDID> \
 
 The trust lane changes the Simulator you name. Use an iPhone Simulator that you created for this purpose and that is already booted, and address it by its exact UDID, never with `booted` or a Simulator you share with other work. The runner generates a throwaway certificate authority, installs it into that Simulator with `xcrun simctl keychain`, and the CA stays there until the Simulator is deleted. It writes logs, build products and the test result bundle into the new directory, which contains local paths and the Simulator's UDID: review it before sharing, and never publish it with a real gateway address, a pairing link or chat content. The unfiltered runner requires exactly 92 tests and all required cases: all passed, none skipped.
 
-The workflow runs both lanes on a GitHub-hosted macOS runner, each on a Simulator that the job creates and deletes itself, with Xcode 27.2 selected explicitly. It has not run on GitHub yet.
+The workflow runs both lanes sequentially in one GitHub-hosted macOS job with Xcode 27.2: it builds unsigned once into a fresh `$RUNNER_TEMP/preview-derived` directory, runs the pure lane on one ephemeral Simulator and deletes it, then on success creates a second ephemeral Simulator for the trust lane with `--reuse-ci-build` before deleting it. The standalone command above builds unsigned by default. This single-job workflow has not run on GitHub yet.
 
 ## Reporting a problem
 
