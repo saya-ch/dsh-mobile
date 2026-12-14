@@ -491,6 +491,13 @@ describe('shared push delivery core', () => {
     expect(await guardDeliveryIntent({ ...checks, readRecipient: () => { throw new Error('transient') } })).toBe('unverifiable')
   })
 
+  it('rejects blank custom text after replacing controls, not mixed visible content', () => {
+    const input = { sessionId: 'session', title: '\0Hi\nthere\u007f', body: '\u0007 Body ' }
+    expect(() => createCustomPushSource({ ...input, title: '\0 \n\u0007' }, 1000)).toThrow('push_title_invalid')
+    expect(() => createCustomPushSource({ ...input, body: '\u007f' }, 1000)).toThrow('push_body_invalid')
+    expect(createCustomPushSource(input, 1000).custom).toEqual({ title: 'Hi there', body: 'Body' })
+  })
+
   it('normalizes custom sources, preserves ownership in deduplication, and bounds only expiring rows', () => {
     const now = 1000
     const source = createCustomPushSource({ sessionId: '  session ', title: ' Hello\nWorld ', body: 'Body', expiresAt: now + 10_000_000 }, now)

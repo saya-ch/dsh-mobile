@@ -24,7 +24,7 @@ export function sourceId(source: PushSource, key: PushRecipientKey): string {
 
 export function notificationText(value: unknown, maximum: number, label: string): string {
   if (typeof value !== 'string') throw new TypeError(`push_${label}_invalid`)
-  const text = value.trim().replace(/[\u0000-\u001f\u007f]+/gu, ' ')
+  const text = value.replace(/[\u0000-\u001f\u007f]+/gu, ' ').trim()
   if (text.length === 0 || text.length > maximum) throw new TypeError(`push_${label}_invalid`)
   return text
 }
