@@ -713,10 +713,11 @@ describe('explicit --reuse-ci-build mode', () => {
 
   // Only external commands and network setup are stubbed. Exercise the normal argument,
   // preflight, CA, invocation, result, report and private scratch cleanup paths together.
-  async function exercise(selection: string | undefined, fault = '') {
+  async function exercise(selection: string | undefined, fault = '', brokenSummary = false) {
     return withProductTree(async ({ env, products, root }) => {
       const evidence = join(root, 'private-evidence')
       const summaryPath = join(root, 'job-summary')
+      if (brokenSummary) mkdirSync(summaryPath)
       const args = ['--owned-simulator', OWNED_UDID, '--evidence', evidence]
       const diagnostic = fault.startsWith('diagnostic')
       const standalone = diagnostic || fault.startsWith('local')
@@ -766,9 +767,12 @@ describe('explicit --reuse-ci-build mode', () => {
       if (!standalone) writeFileSync(join(products, 'original.xctestrun'), 'placeholder')
       const log = vi.spyOn(console, 'log').mockImplementation(() => {})
       const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
       try {
         const status = await runner.runTrustTests(args, options, {
-          startFixtureImpl: async () => {},
+          startFixtureImpl: async () => {
+            if (fault === 'cleanup') mkdirSync(join(evidence, 'document-counts.json'))
+          },
           spawnSyncImpl: (bin, argv) => {
             if (bin === '/usr/bin/python3') return okSpawn('SECRET_PLIST')
             if (bin === 'idb') return okSpawn('--udid')
@@ -796,11 +800,14 @@ describe('explicit --reuse-ci-build mode', () => {
         const files = readdirSync(evidence)
         expect(files).toContain('document-counts.json')
         expect(files.some(file => file.startsWith('secrets-'))).toBe(false)
-        const report = selection ? readFileSync(summaryPath, 'utf8') : ''
-        if (selection) expect([report, ...log.mock.calls, ...error.mock.calls].join('\n')).not.toMatch(/SECRET_|\/Users\/|private-evidence/)
+        const report = selection && !brokenSummary ? readFileSync(summaryPath, 'utf8') : ''
+        const stdout = log.mock.calls.join('\n')
+        const warnings = warn.mock.calls.flat()
+        if (selection) expect([report, stdout, ...warnings, ...error.mock.calls].join('\n')).not.toMatch(/SECRET_|\/Users\/|private-evidence|job-summary|EISDIR/)
         const diagnostics = fault === 'xcodebuild' ? readFileSync(join(evidence, 'failure-summary.txt'), 'utf8') : ''
-        return { status, commands, reads, ids, report, diagnostics, buildProducts, evidence }
+        return { status, commands, reads, ids, report, diagnostics, buildProducts, evidence, stdout, warnings }
       } finally {
+        warn.mockRestore()
         error.mockRestore()
         log.mockRestore()
       }
@@ -834,6 +841,21 @@ describe('explicit --reuse-ci-build mode', () => {
     const { status, report } = await exercise(selection, 'grant-swap')
     expect(status).toBe(1)
     expect(report).not.toContain('executed/selected')
+  })
+
+  it.each(['valid', 'swap', 'cleanup'])('keeps %s outcomes when the optional step summary is a directory', async fault => {
+    const { status, stdout, warnings, reads, ids } = await exercise('focused', fault, true)
+    expect(reads.sort()).toEqual(['summary', 'tests'])
+    expect(status).toBe(fault === 'valid' ? 0 : 1)
+    expect(stdout).toContain('fixture: passed')
+    expect(stdout).toContain(fault === 'swap' ? 'test: failed' : 'test: passed')
+    expect(stdout).toContain(fault === 'cleanup' ? 'cleanup: failed' : 'cleanup: passed')
+    if (fault === 'swap') {
+      expect(stdout).not.toContain('executed/selected')
+    } else {
+      for (const id of ids) expect(stdout).toContain(id)
+    }
+    expect(warnings).toEqual(['Controlled trust step summary unavailable'])
   })
 
   it('preserves older Simulator reuse without selection but still requires all full-suite identities', async () => {

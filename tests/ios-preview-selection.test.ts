@@ -172,6 +172,8 @@ describe('GitHub event to job output', () => {
     const head = commit([...docs, 'docs/moved', 'src/client.ts'], rename)
     const merge = commit([...docs, 'docs/moved', 'src/client.ts', `${app}/Unknown.swift`], base, head)
     expect(select({ ...pr, sha: merge }, pull(base, head))).toBe('selection=focused+files+navigation\n')
+    // A stale event base must not turn the base-only Unknown.swift into a PR change.
+    expect(select({ ...pr, sha: merge }, pull(common, head))).toBe('selection=focused+files+navigation\n')
     expect(select({ ...pr, sha: merge }, pull(base, rename))).toBe('selection=full\n')
   })
 
@@ -188,6 +190,42 @@ describe('GitHub event to job output', () => {
     const head = commitTree(git(['write-tree']), common)
     const merge = commitTree(git(['merge-tree', '--write-tree', base, head]), base, head)
     expect(select({ ...pr, sha: merge }, pull(base, head))).toBe(`selection=${expected}\n`)
+    expect(select({ ...pr, sha: merge }, pull(common, head))).toBe(`selection=${expected}\n`)
+  })
+
+  it('allows only the actual first parent or unique common base for the exact checked-out PR merge', () => {
+    const { commit, select, run } = history()
+    const older = commit([])
+    const common = commit(['docs/info'], older)
+    const intermediate = commit(['docs/in-progress'], common)
+    const base = commit(['docs/main'], intermediate)
+    const head = commit(['docs/info', 'src/client.ts'], common)
+    const merge = commit(['docs/main', 'src/client.ts'], base, head)
+    const context = { ...pr, sha: merge }
+    expect(select(context, pull(common, head))).toBe('selection=focused+navigation\n')
+    expect(run({ ...pr, sha: head }, pull(common, head))).toEqual({ status: 1, output: '' })
+    for (const invalid of [older, intermediate, commit(['unrelated']), head, sha]) {
+      expect(select(context, pull(invalid, head))).toBe('selection=full\n')
+    }
+    expect(select(context, pull(common, intermediate))).toBe('selection=full\n')
+    expect(select({ ...pr, sha: head }, pull(common, head))).toBe('selection=full\n')
+    const octopus = commit([], base, head, older)
+    expect(select({ ...pr, sha: octopus }, pull(base, head))).toBe('selection=full\n')
+  })
+
+  it('escalates missing or non-commit merge parents even when the advertised base is readable', () => {
+    const { commit, git, blob, cwd, run } = history()
+    const base = commit([])
+    const head = commit(['docs/info'], base)
+    const tree = git(['rev-parse', `${head}^{tree}`])
+    const identity = 'CI <ci@example.invalid> 1700000000 +0000'
+    for (const [first, second] of [[sha, head], [blob, head], [base, sha], [base, tree]] as const) {
+      const merge = git(['hash-object', '-w', '-t', 'commit', '--stdin'],
+        `tree ${tree}\nparent ${first}\nparent ${second}\nauthor ${identity}\ncommitter ${identity}\n\nfixture\n`)
+      // Simulate a corrupt checkout: update-ref can reject bad parents before the CLI sees them.
+      writeFileSync(join(cwd, '.git', 'HEAD'), `${merge}\n`)
+      expect(run({ ...pr, sha: merge }, pull(base, second))).toEqual({ status: 0, output: 'selection=full\n' })
+    }
   })
 
   it('diffs the entire push, including deletes, and compares both readable tips after a force push', () => {
@@ -235,6 +273,7 @@ describe('GitHub event to job output', () => {
     const head = commit(['a', 'b'], right, left)
     const merge = commit(['a', 'b'], base, head)
     expect(select({ ...pr, sha: merge }, pull(base, head))).toBe('selection=full\n')
+    expect(select({ ...pr, sha: merge }, pull(left, head))).toBe('selection=full\n')
     for (const before of ['0'.repeat(40), sha, 'HEAD~1', '--help', git(['rev-parse', `${root}^{tree}`])]) {
       expect(select({ ...push, sha: head }, { before, after: head })).toBe('selection=full\n')
     }

@@ -75,6 +75,7 @@ jobs:
     steps:
       - name: Start the pure-lane budget before checkout
         id: pure-clock
+        if: env.SELECTION == 'full'
         run: |
           set -euo pipefail
           started_at="$(date +%s)"
@@ -175,17 +176,20 @@ jobs:
           NODE
           IFS= read -r plan < "$RUNNER_TEMP/original-plan"
           shasum -a 256 < "$plan" > "$RUNNER_TEMP/original-sha256"
-          # GitHub step timeouts take whole minutes. Leave the trust budget intact.
-          [[ "${PURE_STARTED_AT:-}" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Missing or invalid pure-lane start time"; exit 1; }
-          now="$(date +%s)"
-          elapsed=$((now - PURE_STARTED_AT))
-          (( elapsed >= 0 )) || { echo "::error::The pure-lane clock moved backwards"; exit 1; }
-          remaining=$(((60 * 60 - elapsed) / 60))
-          (( remaining > 0 )) || { echo "::error::Pure lane has no full minute left in its 60-minute budget"; exit 1; }
-          printf 'pure_timeout_minutes=%s\n' "$remaining" >> "$GITHUB_OUTPUT"
+          if [[ "$SELECTION" == full ]]; then
+            # GitHub step timeouts take whole minutes. Leave the trust budget intact.
+            [[ "${PURE_STARTED_AT:-}" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Missing or invalid pure-lane start time"; exit 1; }
+            now="$(date +%s)"
+            elapsed=$((now - PURE_STARTED_AT))
+            (( elapsed >= 0 )) || { echo "::error::The pure-lane clock moved backwards"; exit 1; }
+            remaining=$(((60 * 60 - elapsed) / 60))
+            (( remaining > 0 )) || { echo "::error::Pure lane has no full minute left in its 60-minute budget"; exit 1; }
+            printf 'pure_timeout_minutes=%s\n' "$remaining" >> "$GITHUB_OUTPUT"
+          fi
       - name: Check unfiltered test discovery before focusing
         id: discover-tests
         if: env.SELECTION != 'full'
+        timeout-minutes: 10
         env:
           SIM_UDID: ${{ steps.first-simulator.outputs.udid }}
         run: |
@@ -197,8 +201,12 @@ jobs:
             -parallel-testing-enabled NO \
             -enumerate-tests -test-enumeration-style flat -test-enumeration-format json \
             -test-enumeration-output-path "$RUNNER_TEMP/discovery.json" \
-            CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/discovery.log" 2>&1
-          node apps/ios/scripts/preview-tests.mjs discovery "$RUNNER_TEMP/discovery.json"
+            CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/discovery.log" 2>&1 || {
+              status=$?; echo "::error::Test discovery failed (exit $status)"; exit "$status"
+            }
+          node apps/ios/scripts/preview-tests.mjs discovery "$RUNNER_TEMP/discovery.json" >> "$RUNNER_TEMP/discovery.log" 2>&1 || {
+            status=$?; echo "::error::Discovery validation failed (exit $status)"; exit "$status"
+          }
       - name: Run the unsigned no-fixture lane on the original plan
         id: pure-lane
         if: env.SELECTION == 'full'
@@ -220,7 +228,32 @@ jobs:
             -parallel-testing-enabled NO \
             -resultBundlePath "$RUNNER_TEMP/pure-lane.xcresult" \
             "${skip[@]}" \
-            CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/pure.log" 2>&1
+            CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/pure.log" 2>&1 || {
+              status=$?
+              echo "::error::Pure test execution failed (exit $status)"
+              # Best effort only: never print xcresult diagnostics or replace xcodebuild's failure.
+              if [[ -d "$RUNNER_TEMP/pure-lane.xcresult" ]]; then
+                node --input-type=module -e '
+                  import { checked } from "./apps/ios/scripts/run-preview-trust-tests.mjs";
+                  import { selectTests } from "./apps/ios/scripts/preview-tests.mjs";
+                  const args = ["xcresulttool", "get", "test-results", "tests", "--path", process.argv[1]];
+                  const tests = JSON.parse(checked("xcrun", args, { timeout: 15_000 }));
+                  const failed = new Set();
+                  for (const bundle of tests.testNodes.flatMap(plan => plan.children)) {
+                    if (bundle.nodeType !== "Unit test bundle" || bundle.name !== "DSHMobilePreviewTests") continue;
+                    for (const suite of bundle.children) {
+                      for (const item of suite.children) {
+                        if (item.nodeType !== "Test Case" || item.result !== "Failed") continue;
+                        const key = item.nodeIdentifier;
+                        if (typeof key === "string" && key.startsWith(`${suite.name}/`)) failed.add(`${bundle.name}/${key}`);
+                      }
+                    }
+                  }
+                  for (const id of selectTests("pure")) if (failed.has(`${id}()`)) console.log(`Failed: ${id}`);
+                ' "$RUNNER_TEMP/pure-lane.xcresult" 2>/dev/null || true
+              fi
+              exit "$status"
+            }
       - name: Verify every pure identity, result and destination
         id: verify-pure-lane
         if: env.SELECTION == 'full'
@@ -230,10 +263,15 @@ jobs:
           set -euo pipefail
           for kind in summary tests; do
             xcrun xcresulttool get test-results "$kind" --path "$RUNNER_TEMP/pure-lane.xcresult" \
-              > "$RUNNER_TEMP/pure-$kind.json" 2> "$RUNNER_TEMP/pure-$kind.log"
+              > "$RUNNER_TEMP/pure-$kind.json" 2> "$RUNNER_TEMP/pure-$kind.log" || {
+                status=$?; echo "::error::Pure $kind extraction failed (exit $status)"; exit "$status"
+              }
           done
-          node apps/ios/scripts/preview-tests.mjs verify pure \
-            "$RUNNER_TEMP/pure-summary.json" "$RUNNER_TEMP/pure-tests.json" "$SIM_UDID" | tee -a "$GITHUB_STEP_SUMMARY"
+          verified="$(node apps/ios/scripts/preview-tests.mjs verify pure \
+            "$RUNNER_TEMP/pure-summary.json" "$RUNNER_TEMP/pure-tests.json" "$SIM_UDID" 2> "$RUNNER_TEMP/pure-validation.log")" || {
+            status=$?; echo "::error::Pure result validation failed (exit $status)"; exit "$status"
+          }
+          printf '%s\n' "$verified" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Delete the no-fixture Simulator
         id: delete-pure-simulator
         if: always() && env.SELECTION == 'full' && steps.first-simulator.outputs.udid != ''
