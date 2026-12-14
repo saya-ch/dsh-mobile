@@ -218,9 +218,6 @@ final class FilePanelStorage {
     nonisolated struct StagedResult: Sendable {
         let urls: [URL]
         fileprivate let id: UUID
-        fileprivate let cleanupRoot: URL
-        fileprivate let fileCount: Int
-        fileprivate let byteCount: Int64
         fileprivate let generation: UInt64
     }
 
@@ -293,7 +290,7 @@ final class FilePanelStorage {
         case budgetExceeded
         case cancelled
         case ioFailed
-        case cleanupFailed(root: URL, outputs: [StagingOutput])
+        case cleanupFailed(StagingBatch)
     }
 
     nonisolated private struct StagingOutput: Sendable {
@@ -301,12 +298,16 @@ final class FilePanelStorage {
         let bytes: Int64
     }
 
-    private struct PendingRemoval {
-        let id: UUID?
-        let cleanupRoot: URL
-        var fileCount: Int
-        var byteCount: Int64
-        var failedWriteOutputs: [StagingOutput]? = nil
+    nonisolated private struct StagingBatch: Sendable {
+        let root: URL
+        let outputs: [StagingOutput]
+        var byteCount: Int64 { outputs.reduce(0) { $0 + $1.bytes } }
+
+        func remainingAfterCleanup() -> Self? {
+            guard !FilePanelStorage.pathIsAbsent(root) else { return nil }
+            // Keep retrying a leftover root even when none of its outputs are charged.
+            return Self(root: root, outputs: outputs.filter { !FilePanelStorage.pathIsAbsent($0.url) })
+        }
     }
 
     private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "DSHMobilePreview", category: "FilePanelStorage")
@@ -331,8 +332,9 @@ final class FilePanelStorage {
     private var generationCancel = CancelFlag()
     private var stagedFiles: Int = 0
     private var stagedBytes: Int64 = 0
-    private var activeBatches: [UUID: (fileCount: Int, byteCount: Int64)] = [:]
-    private var pendingFailedRemovals: [PendingRemoval] = []
+    // Each charged batch lives in exactly one of these dictionaries.
+    private var activeBatches: [UUID: StagingBatch] = [:]
+    private var pendingFailedRemovals: [UUID: StagingBatch] = [:]
 
     var currentStagedFiles: Int { stagedFiles }
     var currentStagedBytes: Int64 { stagedBytes }
@@ -395,7 +397,7 @@ final class FilePanelStorage {
             return nil
         }
         let remainingTotal = limits.maxTotalBytes - stagedBytes
-        let copied: (urls: [URL], batch: URL, bytes: Int64)
+        let copied: StagingBatch
         do {
             copied = try Self.copyBatchSync(
                 sources: sources,
@@ -412,9 +414,7 @@ final class FilePanelStorage {
             return nil
         }
         guard let committed = commitStaged(
-            urls: copied.urls,
-            cleanupRoot: copied.batch,
-            bytes: copied.bytes,
+            copied,
             startGeneration: generation,
             shouldCommit: nil
         ) else {
@@ -446,19 +446,21 @@ final class FilePanelStorage {
         guard acquired else { return nil }
         defer { gate.release() }
 
-        // Re-check live quota strictly after acquiring the root staging gate.
         guard !Task.isCancelled,
               !cancelFlag.isCancelled,
               generation == startGeneration,
-              (shouldCommit?() ?? true),
-              sources.count <= limits.maxBatchFiles,
+              (shouldCommit?() ?? true) else { return nil }
+
+        // Pending cleanup may have become possible while waiting for the gate.
+        retryPendingFailedRemovals()
+        guard sources.count <= limits.maxBatchFiles,
               stagedFiles + sources.count <= limits.maxTotalFiles,
               stagedBytes <= limits.maxTotalBytes else {
             return nil
         }
         let remainingTotal = limits.maxTotalBytes - stagedBytes
 
-        let copied: (urls: [URL], batch: URL, bytes: Int64, cancelled: Bool)
+        let copied: (batch: StagingBatch, cancelled: Bool)
         do {
             copied = try await Self.copyBatchOffMain(
                 sources: sources,
@@ -476,17 +478,11 @@ final class FilePanelStorage {
             return nil
         }
         if copied.cancelled {
-            recordCleanupFailureOrRefund(
-                cleanupRoot: copied.batch,
-                fileCount: copied.urls.count,
-                byteCount: copied.bytes
-            )
+            rollback(copied.batch)
             return nil
         }
         return commitStaged(
-            urls: copied.urls,
-            cleanupRoot: copied.batch,
-            bytes: copied.bytes,
+            copied.batch,
             startGeneration: startGeneration,
             shouldCommit: shouldCommit
         )
@@ -526,7 +522,7 @@ final class FilePanelStorage {
             return nil
         }
         let maxBytes = min(limits.maxPhotoBytes, limits.maxTotalBytes - stagedBytes)
-        let written: (url: URL, bytes: Int64)
+        let written: StagingBatch
         do {
             written = try Self.encodeAndWritePhotoSync(
                 prepared,
@@ -543,9 +539,7 @@ final class FilePanelStorage {
             return nil
         }
         guard let committed = commitStaged(
-            urls: [written.url],
-            cleanupRoot: written.url,
-            bytes: written.bytes,
+            written,
             startGeneration: generation,
             shouldCommit: nil
         ) else {
@@ -573,8 +567,10 @@ final class FilePanelStorage {
         guard !Task.isCancelled,
               !cancelFlag.isCancelled,
               generation == startGeneration,
-              (shouldCommit?() ?? true),
-              limits.maxPhotoDimension > 0, limits.maxPhotoPixels > 0, limits.maxPhotoBytes > 0,
+              (shouldCommit?() ?? true) else { return nil }
+
+        retryPendingFailedRemovals()
+        guard limits.maxPhotoDimension > 0, limits.maxPhotoPixels > 0, limits.maxPhotoBytes > 0,
               limits.maxTotalFiles > 0, limits.maxTotalBytes > 0,
               stagedFiles + 1 <= limits.maxTotalFiles,
               stagedBytes < limits.maxTotalBytes else {
@@ -583,7 +579,7 @@ final class FilePanelStorage {
         let maxBytes = min(limits.maxPhotoBytes, limits.maxTotalBytes - stagedBytes)
         guard maxBytes > 0 else { return nil }
 
-        let written: (url: URL, bytes: Int64, cancelled: Bool)
+        let written: (batch: StagingBatch, cancelled: Bool)
         do {
             written = try await Self.encodeAndWritePhotoOffMain(
                 prepared,
@@ -601,17 +597,11 @@ final class FilePanelStorage {
             return nil
         }
         if written.cancelled {
-            recordCleanupFailureOrRefund(
-                cleanupRoot: written.url,
-                fileCount: 1,
-                byteCount: written.bytes
-            )
+            rollback(written.batch)
             return nil
         }
         return commitStaged(
-            urls: [written.url],
-            cleanupRoot: written.url,
-            bytes: written.bytes,
+            written.batch,
             startGeneration: startGeneration,
             shouldCommit: shouldCommit
         )
@@ -620,22 +610,9 @@ final class FilePanelStorage {
     /// Once-only discard for an undelivered staged result. Budget debit is refunded only after
     /// removal on disk is confirmed so failed deletions cannot undercount live disk usage.
     func discard(_ staged: StagedResult) {
-        guard staged.generation == generation, let record = activeBatches[staged.id] else { return }
-        if !Self.pathIsAbsent(staged.cleanupRoot) {
-            try? FileManager.default.removeItem(at: staged.cleanupRoot)
-        }
-        guard Self.pathIsAbsent(staged.cleanupRoot) else {
-            if !pendingFailedRemovals.contains(where: { $0.id == staged.id }) {
-                pendingFailedRemovals.append(PendingRemoval(
-                    id: staged.id, cleanupRoot: staged.cleanupRoot, fileCount: record.fileCount, byteCount: record.byteCount
-                ))
-            }
-            return
-        }
-        activeBatches.removeValue(forKey: staged.id)
-        pendingFailedRemovals.removeAll { $0.id == staged.id }
-        stagedFiles = max(0, stagedFiles - record.fileCount)
-        stagedBytes = max(0, stagedBytes - record.byteCount)
+        guard staged.generation == generation,
+              let batch = activeBatches.removeValue(forKey: staged.id) ?? pendingFailedRemovals[staged.id] else { return }
+        retryRemoval(batch, id: staged.id)
         removeDirectoryIfEmpty()
     }
 
@@ -661,98 +638,67 @@ final class FilePanelStorage {
     }
 
     private func commitStaged(
-        urls: [URL],
-        cleanupRoot: URL,
-        bytes: Int64,
+        _ batch: StagingBatch,
         startGeneration: UInt64,
         shouldCommit: (@MainActor () -> Bool)?
     ) -> StagedResult? {
-        let fileCount = urls.count
-        let allowed = !Task.isCancelled
-            && generation == startGeneration
-            && (shouldCommit?() ?? true)
-            && stagedFiles + fileCount <= limits.maxTotalFiles
-            && bytes >= 0
-            && bytes <= limits.maxTotalBytes - stagedBytes
-        guard allowed else {
-            recordCleanupFailureOrRefund(cleanupRoot: cleanupRoot, fileCount: fileCount, byteCount: bytes)
+        let bytes = batch.byteCount
+        guard !Task.isCancelled,
+              generation == startGeneration,
+              (shouldCommit?() ?? true),
+              stagedFiles + batch.outputs.count <= limits.maxTotalFiles,
+              bytes >= 0, bytes <= limits.maxTotalBytes - stagedBytes,
+              batch.outputs.allSatisfy({ !Self.pathIsAbsent($0.url) }) else {
+            rollback(batch)
             return nil
         }
         let id = UUID()
-        activeBatches[id] = (fileCount: fileCount, byteCount: bytes)
-        stagedFiles += fileCount
+        activeBatches[id] = batch
+        stagedFiles += batch.outputs.count
         stagedBytes += bytes
         return StagedResult(
-            urls: urls,
+            urls: batch.outputs.map(\.url),
             id: id,
-            cleanupRoot: cleanupRoot,
-            fileCount: fileCount,
-            byteCount: bytes,
             generation: startGeneration
         )
     }
 
-    private func recordCleanupFailureOrRefund(cleanupRoot: URL, fileCount: Int, byteCount: Int64) {
-        if !Self.pathIsAbsent(cleanupRoot) {
-            try? FileManager.default.removeItem(at: cleanupRoot)
-        }
-        if Self.pathIsAbsent(cleanupRoot) {
-            removeDirectoryIfEmpty()
-            return
-        }
-        recordRetainedStaging(PendingRemoval(id: nil, cleanupRoot: cleanupRoot, fileCount: fileCount, byteCount: byteCount))
+    private func rollback(_ batch: StagingBatch) {
+        if !Self.pathIsAbsent(batch.root) { try? FileManager.default.removeItem(at: batch.root) }
+        recordRetainedStaging(batch)
     }
 
     private func recordStagingFailure(_ error: any Error) {
-        // Retirement can remove the root after the worker's cleanup and before its return.
-        guard let error = error as? StagingError,
-              case let .cleanupFailed(root, outputs) = error,
-              !Self.pathIsAbsent(root) else {
+        guard let error = error as? StagingError, case let .cleanupFailed(batch) = error else {
             removeDirectoryIfEmpty()
             return
         }
-        recordRetainedStaging(PendingRemoval(
-            id: nil, cleanupRoot: root,
-            fileCount: outputs.count, byteCount: outputs.reduce(0) { $0 + $1.bytes },
-            failedWriteOutputs: outputs
-        ))
+        recordRetainedStaging(batch)
     }
 
-    private func recordRetainedStaging(_ entry: PendingRemoval) {
-        pendingFailedRemovals.append(entry)
-        stagedFiles += entry.fileCount
-        stagedBytes += entry.byteCount
+    private func recordRetainedStaging(_ batch: StagingBatch) {
+        // Outputs may have disappeared after worker cleanup or during a partial rollback.
+        if let remaining = batch.remainingAfterCleanup() {
+            pendingFailedRemovals[UUID()] = remaining
+            stagedFiles += remaining.outputs.count
+            stagedBytes += remaining.byteCount
+        }
+        removeDirectoryIfEmpty()
+    }
+
+    private func retryRemoval(_ batch: StagingBatch, id: UUID) {
+        if !Self.pathIsAbsent(batch.root) { try? FileManager.default.removeItem(at: batch.root) }
+        let remaining = batch.remainingAfterCleanup()
+        pendingFailedRemovals[id] = remaining
+        stagedFiles -= batch.outputs.count - (remaining?.outputs.count ?? 0)
+        stagedBytes -= batch.byteCount - (remaining?.byteCount ?? 0)
     }
 
     private func retryPendingFailedRemovals() {
         guard !pendingFailedRemovals.isEmpty else { return }
-        var remaining: [PendingRemoval] = []
-        for var entry in pendingFailedRemovals {
-            if !Self.pathIsAbsent(entry.cleanupRoot) {
-                try? FileManager.default.removeItem(at: entry.cleanupRoot)
-            }
-            if Self.pathIsAbsent(entry.cleanupRoot) {
-                if let id = entry.id {
-                    activeBatches.removeValue(forKey: id)
-                }
-                stagedFiles = max(0, stagedFiles - entry.fileCount)
-                stagedBytes = max(0, stagedBytes - entry.byteCount)
-                continue
-            }
-            // A failed write can lose some outputs while its root is still undeletable.
-            // Refund only confirmed removals and retain the smaller debit for the next retry.
-            if let outputs = entry.failedWriteOutputs {
-                let survivors = outputs.filter { !Self.pathIsAbsent($0.url) }
-                let bytes = survivors.reduce(Int64(0)) { $0 + $1.bytes }
-                stagedFiles = max(0, stagedFiles - (entry.fileCount - survivors.count))
-                stagedBytes = max(0, stagedBytes - (entry.byteCount - bytes))
-                entry.fileCount = survivors.count
-                entry.byteCount = bytes
-                entry.failedWriteOutputs = survivors
-            }
-            remaining.append(entry)
+        for (id, batch) in pendingFailedRemovals {
+            retryRemoval(batch, id: id)
         }
-        pendingFailedRemovals = remaining
         removeDirectoryIfEmpty()
     }
 
@@ -792,7 +738,7 @@ final class FilePanelStorage {
             }
             return retainedBytes.map { StagingOutput(url: output.url, bytes: $0) }
         }
-        return .cleanupFailed(root: root, outputs: retained)
+        return .cleanupFailed(StagingBatch(root: root, outputs: retained))
     }
 
     @concurrent
@@ -806,7 +752,7 @@ final class FilePanelStorage {
         cancelFlag: CancelFlag,
         onChunk: (@Sendable (URL, Int64) -> Void)?,
         onBeforeReturn: (@Sendable () async -> Void)?
-    ) async throws -> (urls: [URL], batch: URL, bytes: Int64, cancelled: Bool) {
+    ) async throws -> (batch: StagingBatch, cancelled: Bool) {
         let attempt = Result {
             try copyBatchSync(
                 sources: sources,
@@ -821,11 +767,9 @@ final class FilePanelStorage {
         }
         if let onBeforeReturn { await onBeforeReturn() }
         let result = try attempt.get()
-        if Task.isCancelled || cancelFlag.isCancelled {
-            try? FileManager.default.removeItem(at: result.batch)
-            return (result.urls, result.batch, result.bytes, true)
-        }
-        return (result.urls, result.batch, result.bytes, false)
+        let cancelled = Task.isCancelled || cancelFlag.isCancelled
+        if cancelled { try? FileManager.default.removeItem(at: result.root) }
+        return (result, cancelled)
     }
 
     @concurrent
@@ -839,7 +783,7 @@ final class FilePanelStorage {
         onBeforeEncode: (@Sendable () -> Void)?,
         onPhotoWritten: (@Sendable (URL) throws -> Void)?,
         onBeforeReturn: (@Sendable () async -> Void)?
-    ) async throws -> (url: URL, bytes: Int64, cancelled: Bool) {
+    ) async throws -> (batch: StagingBatch, cancelled: Bool) {
         let attempt = Result {
             try encodeAndWritePhotoSync(
                 prepared,
@@ -854,11 +798,9 @@ final class FilePanelStorage {
         }
         if let onBeforeReturn { await onBeforeReturn() }
         let result = try attempt.get()
-        if Task.isCancelled || cancelFlag.isCancelled {
-            try? FileManager.default.removeItem(at: result.url)
-            return (result.url, result.bytes, true)
-        }
-        return (result.url, result.bytes, false)
+        let cancelled = Task.isCancelled || cancelFlag.isCancelled
+        if cancelled { try? FileManager.default.removeItem(at: result.root) }
+        return (result, cancelled)
     }
 
     nonisolated private static func sanitizeLeafName(_ source: URL) throws -> String {
@@ -878,7 +820,7 @@ final class FilePanelStorage {
         chunkSize: Int,
         isCancelled: () -> Bool,
         onChunk: (@Sendable (URL, Int64) -> Void)?
-    ) throws -> (urls: [URL], batch: URL, bytes: Int64) {
+    ) throws -> StagingBatch {
         defer { leases.forEach { $0.release() } }
         guard !sources.isEmpty, sources.count == leases.count else { throw StagingError.invalidFile }
         guard sources.count <= limits.maxBatchFiles,
@@ -971,7 +913,7 @@ final class FilePanelStorage {
                 batchBytes += written
             }
             if isCancelled() { throw StagingError.cancelled }
-            return (outputs.map { $0.url }, batch, batchBytes)
+            return StagingBatch(root: batch, outputs: outputs)
         } catch {
             // Always clean up this call's unique batch path even if intermediate mkdir failed partway.
             if let failure = cleanupStagingFailure(at: batch, outputs: outputs) { throw failure }
@@ -1132,7 +1074,7 @@ final class FilePanelStorage {
         onBeforeCIRender: (@Sendable () -> Void)?,
         onBeforeEncode: (@Sendable () -> Void)?,
         onPhotoWritten: (@Sendable (URL) throws -> Void)?
-    ) throws -> (url: URL, bytes: Int64) {
+    ) throws -> StagingBatch {
         guard maxBytes > 0 else { throw StagingError.budgetExceeded }
         if isCancelled() { throw StagingError.cancelled }
 
@@ -1218,7 +1160,7 @@ final class FilePanelStorage {
             if let failure = cleanupStagingFailure(at: target, outputs: [output]) { throw failure }
             throw error
         }
-        return (target, byteCount)
+        return StagingBatch(root: target, outputs: [StagingOutput(url: target, bytes: byteCount)])
     }
 }
 
