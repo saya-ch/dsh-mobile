@@ -47,6 +47,8 @@ interface SendInput {
   readonly custom?: { readonly title: string; readonly body: string }
   readonly signal?: AbortSignal
   readonly beforeRequest: (signal: AbortSignal) => Promise<boolean>
+  /** Marks an attempt at the transport boundary, not delivery or provider acceptance. */
+  readonly onRequestStarted?: () => void
 }
 
 type Jwt = { readonly value: string; readonly createdAt: number }
@@ -201,7 +203,7 @@ export class ApnsSender {
       try { jwt = this.#token(config) } catch { return INVALID_PROVIDER }
       checkDeadline()
       if (signal.aborted) return onAbort(signal)
-      const response = await this.#request(host, { ...headers, authorization: `bearer ${jwt.value}` }, payload, signal)
+      const response = await this.#request(host, { ...headers, authorization: `bearer ${jwt.value}` }, payload, signal, input.onRequestStarted)
       checkDeadline()
       if (signal.aborted) return onAbort(signal)
       if ('kind' in response) return response
@@ -258,11 +260,13 @@ export class ApnsSender {
     else session.client.close()
   }
 
-  async #request(host: string, headers: OutgoingHttpHeaders, payload: string, signal: AbortSignal): Promise<RequestOutcome> {
+  async #request(host: string, headers: OutgoingHttpHeaders, payload: string, signal: AbortSignal, onRequestStarted?: () => void): Promise<RequestOutcome> {
     let session: Session | undefined
     let stream: ClientHttp2Stream
     try {
       session = this.#session(host)
+      // A thrown request or later abort does not establish that no stream was issued.
+      onRequestStarted?.()
       stream = session.client.request(headers)
     } catch {
       if (session) this.#discard(session, !session.client.closed)

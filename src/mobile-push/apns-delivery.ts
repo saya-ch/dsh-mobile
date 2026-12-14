@@ -56,6 +56,15 @@ interface Attempt extends AttemptBase {
   readonly reference: string
 }
 
+type UnsentConfigFence = Pick<AttemptBase, 'bundleId' | 'environment' | 'tokenDigest'> & { readonly teamId: string }
+type ConfigRotationRetention = {
+  readonly unsent: Map<string, UnsentConfigFence>
+  readonly issued: Set<string>
+}
+// Host remounts reuse the plugin-owned registry. An admitted token refresh can
+// commit after the old delivery closes, so retain evidence until pending work retires.
+const ROTATION_RETENTION = new WeakMap<ApnsRegistry, ConfigRotationRetention>()
+
 interface InFlightWork {
   readonly controller: AbortController
   readonly key: PushRecipientKey
@@ -120,6 +129,7 @@ export class ApnsDelivery {
   readonly #tests: Work[] = []
   readonly #testAttempts = new Map<string, number>()
   readonly #deferredUntil = new Map<string, number>()
+  readonly #rotationRetention: ConfigRotationRetention
   readonly #purgeTasks = new Map<string, Promise<void>>()
   #writeQueue: Promise<void> = Promise.resolve()
   #unsubscribe: (() => void) | undefined
@@ -137,6 +147,12 @@ export class ApnsDelivery {
     this.#sender = options.sender
     this.#config = options.config
     this.#now = options.now ?? Date.now
+    let retention = ROTATION_RETENTION.get(this.#registry)
+    if (!retention) {
+      retention = { unsent: new Map(), issued: new Set() }
+      ROTATION_RETENTION.set(this.#registry, retention)
+    }
+    this.#rotationRetention = retention
   }
 
   async start(): Promise<void> {
@@ -297,6 +313,7 @@ export class ApnsDelivery {
     await this.#writeQueue
     await Promise.allSettled([...new Set(this.#purgeTasks.values())])
     this.#deferredUntil.clear()
+    this.#pruneDeferred()
     for (const origin of this.#origins.values()) origin.active = false
     this.#origins.clear()
   }
@@ -611,6 +628,12 @@ export class ApnsDelivery {
       await this.#removeIntent(intent)
       return
     }
+    const fence = this.#rotationRetention.unsent.get(intent.id)
+    if (fence && (row.tokenDigest !== fence.tokenDigest || row.environment !== fence.environment || row.bundleId !== fence.bundleId
+      || config.teamId !== fence.teamId || config.bundleId !== fence.bundleId)) {
+      await this.#removeIntent(intent)
+      return
+    }
     const fingerprint = apnsConfigFingerprint(config)
     if (row.bundleId !== config.bundleId || row.configFingerprint !== fingerprint) {
       this.#defer(intent)
@@ -643,12 +666,27 @@ export class ApnsDelivery {
       recipientGeneration: intent.recipientGeneration,
       tokenDigest: row.tokenDigest,
     }
-    const initial = await this.#guard(intent, attemptBase)
-    if (initial === 'denied') { await this.#denyOrDefer(intent, attemptBase); return }
-    if (initial === 'unverifiable') { this.#defer(intent); return }
+    let initialConfigInvalidated = false
+    const initial = await this.#guard(intent, attemptBase, () => { initialConfigInvalidated = true })
+    if (initial !== 'allowed') {
+      // An unverifiable read returns before the guard's final epoch check. Recheck
+      // here, in the same turn as deciding to defer, but don't reinterpret a real denial.
+      const configInvalidated = initialConfigInvalidated || (initial === 'unverifiable' && this.#isAttemptConfigInvalidated(attemptBase))
+      if (configInvalidated && this.#retainUnsentOnConfigChange(intent, attemptBase, config.teamId)) return
+      if (initial === 'denied' || configInvalidated) await this.#denyOrDefer(intent, attemptBase)
+      else this.#defer(intent)
+      return
+    }
 
     const setup = await this.#ensureReference(intent, attemptBase)
-    if (!setup) return
+    if (!setup) {
+      // The serialized write can lose the configuration race after the initial guard.
+      // Don't let a relaunch bind this intent to a token refreshed in the meantime.
+      if (this.#isAttemptConfigInvalidated(attemptBase) && !this.#retainUnsentOnConfigChange(intent, attemptBase, config.teamId)) {
+        await this.#removeIntent(intent)
+      }
+      return
+    }
     const attempt: Attempt = { ...attemptBase, reference: setup.reference }
 
     const controller = new AbortController()
@@ -665,6 +703,8 @@ export class ApnsDelivery {
     if (intent.source.expiresAt <= this.#now()) { await this.#removeIntent(intent, attempt.reference); return }
 
     const recipient = normalizedRecipient(setup.registration.installationId)
+    let requestConfigInvalidated = false
+    let requestGuard: DeliveryGuard | undefined
     let result: ApnsSendResult
     try {
       result = await this.#sender.send({
@@ -679,18 +719,18 @@ export class ApnsDelivery {
         expiresAt: intent.source.expiresAt,
         ...(intent.source.custom !== undefined ? { custom: intent.source.custom } : {}),
         signal: controller.signal,
-        beforeRequest: async signal => signal.aborted || controller.signal.aborted
-          ? false
-          : await this.#guard(intent, attempt) === 'allowed',
+        onRequestStarted: () => {
+          this.#rotationRetention.issued.add(intent.id)
+          this.#rotationRetention.unsent.delete(intent.id)
+        },
+        beforeRequest: async signal => {
+          if (signal.aborted || controller.signal.aborted) return false
+          requestGuard = await this.#guard(intent, attempt, () => { requestConfigInvalidated = true })
+          return requestGuard === 'allowed'
+        },
       })
     } catch {
       result = { kind: 'retry' }
-    }
-
-    if (this.#closed) {
-      // Unaccepted attempt aborted during shutdown: remove its reference while retaining pending work for restart.
-      if (result.kind !== 'accepted') await this.#removeReference(attempt.reference).catch(() => undefined)
-      return
     }
 
     if (result.kind === 'accepted') {
@@ -698,16 +738,28 @@ export class ApnsDelivery {
       return
     }
 
+    if (this.#closed) {
+      // Unaccepted attempt aborted during shutdown: remove its reference while retaining pending work for restart.
+      await this.#removeReference(attempt.reference).catch(() => undefined)
+      return
+    }
+
     // Any locally aborted attempt (e.g., configurationChanged, origin detach, device invalidation)
     // must never mutate a registration even if the transport returned a late provider error.
     if (controller.signal.aborted || result.kind === 'cancelled') {
+      if (result.kind === 'cancelled' && setup.createdReference
+        && (requestConfigInvalidated || requestGuard !== 'denied')
+        && this.#retainUnsentOnConfigChange(intent, attempt, config.teamId, attempt.reference)) {
+        await this.#removeReference(attempt.reference)
+        return
+      }
       if (this.#isOriginDetachedOnly(intent, attempt)) {
         await this.#removeReference(attempt.reference).catch(() => undefined)
         this.#defer(intent)
         return
       }
       const current = controller.signal.aborted ? 'denied' : await this.#guard(intent, attempt)
-      if (current === 'denied') {
+      if (current === 'denied' || (current === 'unverifiable' && this.#isAttemptConfigInvalidated(attempt))) {
         await this.#removeIntent(intent, attempt.reference)
       } else if (current === 'unverifiable') {
         await this.#removeReference(attempt.reference).catch(() => undefined)
@@ -720,7 +772,9 @@ export class ApnsDelivery {
     }
 
     const current = await this.#guard(intent, attempt)
-    if (current === 'denied') {
+    // The request may already have reached APNs. An unverifiable late read must
+    // not bypass the configuration fence and requeue it under signing changes.
+    if (current === 'denied' || (current === 'unverifiable' && this.#isAttemptConfigInvalidated(attempt))) {
       if (this.#isOriginDetachedOnly(intent, attempt)) {
         if (result.kind !== 'retry') await this.#removeReference(attempt.reference).catch(() => undefined)
         this.#defer(intent)
@@ -848,8 +902,8 @@ export class ApnsDelivery {
     else work.reject(new Error('push_test_unavailable'))
   }
 
-  async #guard(intent: PushIntent, attempt: AttemptBase): Promise<DeliveryGuard> {
-    return this.#guardKey(intent.key, intent.source, attempt, true)
+  async #guard(intent: PushIntent, attempt: AttemptBase, onConfigInvalidated?: () => void): Promise<DeliveryGuard> {
+    return this.#guardKey(intent.key, intent.source, attempt, true, onConfigInvalidated)
   }
 
   async #sourceGuard(source: PushSource): Promise<DeliveryGuard> {
@@ -865,8 +919,8 @@ export class ApnsDelivery {
     return 'unverifiable'
   }
 
-  async #guardKey(key: PushRecipientKey, source: PushSource, attempt: AttemptBase, requireEligible: boolean): Promise<DeliveryGuard> {
-    const isCurrent = () => this.#isAttemptLive(attempt) && source.expiresAt > this.#now()
+  async #guardKey(key: PushRecipientKey, source: PushSource, attempt: AttemptBase, requireEligible: boolean, onConfigInvalidated?: () => void): Promise<DeliveryGuard> {
+    const isCurrent = () => source.expiresAt > this.#now() && this.#isAttemptLive(attempt, onConfigInvalidated)
     if (!isCurrent()) return 'denied'
     if (!this.#host.available) return 'unverifiable'
     return guardDeliveryIntent({
@@ -896,14 +950,16 @@ export class ApnsDelivery {
   async #ensureReference(
     intent: PushIntent,
     attempt: AttemptBase,
-  ): Promise<{ registration: PushApnsRegistration; config: ApnsConfig; reference: string } | undefined> {
+  ): Promise<{ registration: PushApnsRegistration; config: ApnsConfig; reference: string; createdReference: boolean } | undefined> {
     let reference = ''
+    let createdReference = false
     let registration: PushApnsRegistration | undefined
     let config: ApnsConfig | undefined
     let committed: ApnsSnapshot
     try {
       committed = await this.#write(snapshot => {
         reference = ''
+        createdReference = false
         registration = undefined
         config = undefined
         const clean = boundedSnapshot(snapshot, this.#now())
@@ -917,6 +973,7 @@ export class ApnsDelivery {
         const old = clean.references.find(row => row.source.sourceId === intent.source.sourceId && sameKey(row.key, intent.key) && row.expiresAt > this.#now())
         reference = old?.reference ?? randomBytes(24).toString('base64url')
         if (!old) {
+          createdReference = true
           const rows = clean.references.filter(row => row.key.scopeId !== intent.key.scopeId)
           const sameScope = clean.references.filter(row => row.key.scopeId === intent.key.scopeId)
           const kept = sameScope.slice(-(MAX_REFERENCES_PER_SCOPE - 1))
@@ -930,7 +987,7 @@ export class ApnsDelivery {
     } catch { this.#defer(intent); return undefined }
     if (!registration || !config || !reference) return undefined
     if (!committed.references.some(item => item.reference === reference)) return undefined
-    return { registration, config, reference }
+    return { registration, config, reference, createdReference }
   }
 
   async #settleRecipient(
@@ -954,7 +1011,13 @@ export class ApnsDelivery {
     if (result.kind === 'accepted') {
       await this.#write(snapshot => {
         const clean = boundedSnapshot(snapshot, this.#now())
-        if (!pendingHas(clean, intent) || intent.source.expiresAt <= this.#now() || !this.#attemptCurrent(clean, intent, attempt)) {
+        // APNs already accepted this request. Detachment/close stops further sends, not this
+        // durable settlement. Only finish work whose original pending row and tap ref survive.
+        const referenceExists = clean.references.some(row => row.reference === attempt.reference
+          && sameKey(row.key, intent.key) && row.source.sourceId === intent.source.sourceId)
+        if (!pendingHas(clean, intent) || !referenceExists || intent.source.expiresAt <= this.#now()
+          || !this.#currentMatchingConfig(attempt.configEpoch, attempt.configFingerprint, attempt.bundleId, attempt.environment)
+          || !this.#recipientCurrent(clean, intent, attempt)) {
           return {
             ...clean,
             pending: clean.pending.filter(row => row.id !== intent.id),
@@ -1065,10 +1128,31 @@ export class ApnsDelivery {
     this.#deferredUntil.set(intent.id, this.#now() + UNVERIFIABLE_RECHECK_MS)
   }
 
+  #retainUnsentOnConfigChange(intent: PushIntent, attempt: AttemptBase, teamId: string, unusedReference?: string): boolean {
+    if (intent.attempts !== 0 || this.#rotationRetention.issued.has(intent.id)
+      || intent.source.expiresAt <= this.#now() || !this.#isAttemptConfigInvalidated(attempt)) return false
+    const snapshot = this.#registry.snapshot()
+    if (!pendingHas(snapshot, intent)) return false
+    // A prior reference may already have reached the provider even when no retry was recorded.
+    if (snapshot.references.some(row => row.source.sourceId === intent.source.sourceId && sameKey(row.key, intent.key)
+      && row.reference !== unusedReference)) return false
+    // The next launch requires a current binding for this exact origin and reruns every guard;
+    // don't require the old binding to survive a rebind. Pin the destination across the gap.
+    this.#rotationRetention.unsent.set(intent.id, { teamId, bundleId: attempt.bundleId, environment: attempt.environment, tokenDigest: attempt.tokenDigest })
+    this.#deferredUntil.delete(intent.id)
+    return true
+  }
+
   #pruneDeferred(): void {
     let pending: readonly PushIntent[]
     try { pending = this.#registry.snapshot().pending } catch { return }
     pruneOrphanedDeferrals(this.#deferredUntil, pending)
+    const { unsent, issued } = this.#rotationRetention
+    if (unsent.size > 0 || issued.size > 0) {
+      const live = new Set(pending.map(intent => intent.id))
+      for (const id of unsent.keys()) if (!live.has(id)) unsent.delete(id)
+      for (const id of issued) if (!live.has(id)) issued.delete(id)
+    }
   }
 
   async #readAuthorized(origin: Origin): Promise<Map<string, AuthorizedDevice> | undefined> {
@@ -1113,15 +1197,26 @@ export class ApnsDelivery {
     return config.environment !== 'auto' && config.environment !== environment
   }
 
-  #isAttemptLive(attempt: AttemptBase): boolean {
-    return !this.#closed
-      && !this.#originDetached(attempt.origin)
-      && attempt.origin.generation === attempt.originGeneration
-      && this.#currentMatchingConfig(attempt.configEpoch, attempt.configFingerprint, attempt.bundleId, attempt.environment) !== undefined
+  #isAttemptLive(attempt: AttemptBase, onConfigInvalidated?: () => void): boolean {
+    if (this.#closed) return false
+    const originCurrent = !this.#originDetached(attempt.origin) && attempt.origin.generation === attempt.originGeneration
+    // Both the binding and config can retire during one read. Report a stale
+    // config to the unsent recovery path even when the old binding is gone.
+    if (!originCurrent && !onConfigInvalidated) return false
+    if (!this.#isAttemptConfigInvalidated(attempt)) return originCurrent
+    onConfigInvalidated?.()
+    return false
+  }
+
+  #isAttemptConfigInvalidated(attempt: AttemptBase): boolean {
+    return !this.#closed && !this.#currentMatchingConfig(attempt.configEpoch, attempt.configFingerprint, attempt.bundleId, attempt.environment)
   }
 
   #attemptCurrent(snapshot: ApnsSnapshot, intent: PushIntent, attempt: AttemptBase): boolean {
-    if (!this.#isAttemptLive(attempt)) return false
+    return this.#isAttemptLive(attempt) && this.#recipientCurrent(snapshot, intent, attempt)
+  }
+
+  #recipientCurrent(snapshot: ApnsSnapshot, intent: PushIntent, attempt: AttemptBase): boolean {
     const row = snapshot.registrations.find(item => sameKey(item, intent.key))
     return !!row && row.enabled && row.health === 'ready'
       && row.generation === attempt.recipientGeneration

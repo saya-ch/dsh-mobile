@@ -285,18 +285,39 @@ describe('APNs HTTP/2 sender over an owned loopback transport', () => {
     const { sender, state, requests, connections } = await fixture()
     state.respond = (stream, index) => index === 1 ? reply(stream, 200) : reply(stream, 403, '{"reason":"ExpiredProviderToken"}')
     let checked = 0
-    expect(await sender.send({ ...input, beforeRequest: async () => { checked++; return true } })).toEqual({ kind: 'accepted' })
+    const startedAtCheck: number[] = []
+    const tracked = { ...input, onRequestStarted: () => { startedAtCheck.push(checked) } }
+    expect(await sender.send({ ...tracked, beforeRequest: async () => { checked++; return true } })).toEqual({ kind: 'accepted' })
     expect(checked).toBe(2)
+    expect(startedAtCheck).toEqual([1, 2])
     expect(requests[1]!.headers.authorization).not.toBe(requests[0]!.headers.authorization)
     expect(connections).toHaveLength(1)
     checked = 0
-    expect(await sender.send({ ...input, beforeRequest: async () => ++checked === 1 })).toEqual({ kind: 'cancelled' })
+    expect(await sender.send({ ...tracked, beforeRequest: async () => ++checked === 1 })).toEqual({ kind: 'cancelled' })
     expect(checked).toBe(2)
     expect(requests).toHaveLength(3)
-    expect(await sender.send({ ...input, beforeRequest: async () => { throw new Error('internal guard detail') } })).toEqual({ kind: 'cancelled' })
+    expect(await sender.send({ ...tracked, beforeRequest: async () => { throw new Error('internal guard detail') } })).toEqual({ kind: 'cancelled' })
     expect(requests).toHaveLength(3)
+    expect(startedAtCheck).toEqual([1, 2, 1])
     expect(await sender.send(input)).toEqual({ kind: 'permanent', reason: 'apns_provider_token_invalid' })
     expect(requests).toHaveLength(5)
+  })
+
+  it('marks the transport attempt even if the HTTP/2 request call throws', async () => {
+    const { sender, requests, connections } = await fixture()
+    expect(await sender.send(input)).toEqual({ kind: 'accepted' })
+    const { session } = connections[0]!
+    const request = session.request
+    const events: string[] = []
+    session.request = () => {
+      events.push('request')
+      throw new Error('fixture request error')
+    }
+    try {
+      expect(await sender.send({ ...input, onRequestStarted: () => { events.push('attempt') } })).toEqual({ kind: 'retry' })
+      expect(events).toEqual(['attempt', 'request'])
+      expect(requests).toHaveLength(1)
+    } finally { session.request = request }
   })
 
   it('fences retries during invalidation and keeps a newer JWT when an old response arrives', async () => {

@@ -1,4 +1,4 @@
-import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto'
+import { createHash, createPublicKey, generateKeyPairSync, randomUUID, verify } from 'node:crypto'
 import { once } from 'node:events'
 import { link, mkdtemp, realpath, rm, unlink } from 'node:fs/promises'
 import { connect, createServer, type ClientHttp2Session, type IncomingHttpHeaders, type ServerHttp2Session, type ServerHttp2Stream } from 'node:http2'
@@ -6,11 +6,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AccessController, type AccessControllerOptions } from '../src/access.js'
-import type { ApnsConfig } from '../src/mobile-push/apns-config.js'
+import { ApnsConfigStore, type ApnsConfig } from '../src/mobile-push/apns-config.js'
 import { ApnsDelivery } from '../src/mobile-push/apns-delivery.js'
 import { ApnsRegistry, type PushApnsRegistration } from '../src/mobile-push/apns-registry.js'
 import { ApnsSender, type ApnsSendResult, type ApnsSenderDependencies } from '../src/mobile-push/apns-sender.js'
 import type { ContextLike, PushCategory, PushHost, PushOwner, PushPreferences, PushRecipientKey, PushSource } from '../src/mobile-push/contracts.js'
+import { PushGatewayCoordinator } from '../src/mobile-push/gateway.js'
 import { createPushHost } from '../src/mobile-push/host.js'
 import { MemoryDeviceStore } from '../src/storage.js'
 
@@ -98,6 +99,15 @@ function deferred<T = void>() {
   let reject!: (reason?: unknown) => void
   const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej })
   return { promise, resolve, reject }
+}
+
+async function waitForGate(gate: Promise<void>): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([gate, new Promise<never>((_resolve, reject) => {
+      timer = realSetTimeout(() => reject(new Error('APNs fixture did not reach held boundary')), WAIT_TIMEOUT_MS)
+    })])
+  } finally { if (timer !== undefined) clearTimeout(timer) }
 }
 
 function hostDouble(overrides: Partial<PushHost> = {}): PushHost {
@@ -471,6 +481,705 @@ describe('ApnsDelivery', () => {
     hostAvailable = false
     await expect(delivery.notifyCustom({ sessionId: 'session-a', title: 'X', body: 'Y' })).rejects.toThrow('push_unavailable')
   }, WIN_BATCH_TEST_TIMEOUT_MS)
+
+  it.each([
+    ['initial guard', 'compatible rotation'],
+    ['initial guard', 'unverifiable rotation'],
+    ['initial guard', 'unverifiable rotation and replacement'],
+    ['initial guard', 'observed denial during rotation'],
+    ['initial guard', 'reattached origin'],
+    ['initial guard', 'reattached origin denies'],
+    ['initial guard', 'reattached after observed denial'],
+    ['initial guard', 'reattached after withdrawal'],
+    ['pre-request guard', 'compatible rotation'],
+    ['pre-request guard', 'owner withdrawal'],
+    ['pre-request guard', 'replacement token'],
+    ['pre-request guard', 'team change'],
+    ['pre-request guard', 'topic change'],
+    ['pre-request guard', 'expiry'],
+    ['pre-request guard', 'authorization denied'],
+    ['pre-request guard', 'ordinary denial'],
+  ] as const)('config interruption at %s: %s', async (boundary, change) => {
+    const config = makeConfig()
+    const active = { value: config as ApnsConfig | undefined, epoch: 1 }
+    const rotated = makeConfig({ keyId: 'KEY0000002' })
+    const { registry } = await makeTempRegistry()
+    const { key, token } = await enrollDevice(registry, config)
+    const { sender, requests } = await makeLoopbackSender()
+    const entered = deferred()
+    const release = deferred()
+    const exited = deferred()
+    const source = makeSource('rotation-interrupted-alert')
+    let now = Date.now()
+    let held = false
+    let authorized = true
+    const unverifiable = change === 'unverifiable rotation' || change === 'unverifiable rotation and replacement'
+    const authorizedEpochs: number[] = []
+    const delivery = new ApnsDelivery({ host: hostDouble(), registry, sender, config: () => active, now: () => now })
+    cleanups.push(() => delivery.close())
+    const detach = delivery.attachOrigin({
+      scopeId: key.scopeId,
+      origin: key.origin,
+      authorizedDevices: async () => {
+        const epoch = active.epoch
+        const { pending, references } = registry.snapshot()
+        if (!held && pending.some(row => row.source.sourceId === source.sourceId)
+          && references.length === (boundary === 'initial guard' ? 0 : 1)) {
+          held = true
+          entered.resolve()
+          try {
+            await release.promise
+            if (unverifiable) throw new Error('fixture authorization read failed')
+            if (change === 'observed denial during rotation' || change === 'reattached after observed denial') return []
+          } finally { exited.resolve() }
+        } else if (held) await release.promise
+        if (!authorized) return []
+        authorizedEpochs.push(epoch)
+        return [{ id: key.deviceId, expiresAt: now + 120_000 }]
+      },
+    })
+    await delivery.start()
+
+    try {
+      delivery.observe(source)
+      await waitForGate(entered.promise)
+      const original = registry.snapshot()
+      expect(original.pending.map(row => row.source.sourceId)).toEqual([source.sourceId])
+      expect(original.references).toHaveLength(boundary === 'initial guard' ? 0 : 1)
+      expect(requests).toHaveLength(0)
+
+      if (change === 'ordinary denial') {
+        authorized = false
+      } else {
+        active.value = undefined
+        active.epoch += 1
+        sender.invalidateJwt()
+        delivery.configurationChanged()
+        if (change.startsWith('reattached')) {
+          detach()
+          delivery.attachOrigin({
+            scopeId: key.scopeId,
+            origin: key.origin,
+            authorizedDevices: async () => {
+              authorizedEpochs.push(active.epoch)
+              return change === 'reattached origin denies' ? [] : [{ id: key.deviceId, expiresAt: now + 120_000 }]
+            },
+          })
+        }
+        let next = rotated
+        if (change === 'owner withdrawal' || change === 'reattached after withdrawal') await registry.disableOwner(key)
+        if (change === 'replacement token') {
+          // The old attempt can already have cancelled before the replacement token commits.
+          await waitForCondition(() => expect(registry.snapshot().references).toHaveLength(0), WAIT_TIMEOUT_MS)
+          await registry.refreshToken(key, {
+            installationId: key.installationId, deviceToken: tokenHex('replacement-during-rotation'),
+            bundleId: config.bundleId, environment: 'sandbox',
+          }, config)
+        }
+        if (change === 'team change' || change === 'topic change') {
+          next = { ...rotated, ...(change === 'team change' ? { teamId: 'TEAM000002' } : { bundleId: 'io.example.other' }) }
+          // The owner manager clears old consent for a different APNs Team or topic.
+          await registry.clear()
+          await enrollDevice(registry, next)
+        } else await registry.reconfigure(next)
+        if (change === 'expiry') now = source.expiresAt
+        if (change === 'authorization denied') authorized = false
+        if (change === 'compatible rotation' && boundary === 'pre-request guard') {
+          // Inactive APNs drops the obsolete unused reference, not the pending intent or its budget.
+          await waitForCondition(() => expect(registry.snapshot().references).toHaveLength(0), WAIT_TIMEOUT_MS)
+          expect(registry.snapshot().pending).toEqual(original.pending)
+        }
+        active.value = next
+        active.epoch += 1
+        sender.invalidateJwt()
+        delivery.configurationChanged()
+        if (change === 'unverifiable rotation and replacement') {
+          await registry.refreshToken(key, {
+            installationId: key.installationId, deviceToken: tokenHex('replacement-after-reactivation'),
+            bundleId: next.bundleId, environment: 'sandbox',
+          }, next)
+        }
+      }
+      expect(requests).toHaveLength(0)
+      release.resolve()
+
+      if (change === 'unverifiable rotation and replacement') {
+        await exited.promise
+        // Let the released guard finish its promise chain, then explicitly wake deferred work.
+        await new Promise<void>(resolve => setImmediate(resolve))
+        delivery.configurationChanged()
+      }
+
+      if (change === 'compatible rotation' || change === 'unverifiable rotation' || change === 'reattached origin') {
+        await waitForCondition(() => expect(registry.snapshot().receipts.map(row => row.sourceId)).toEqual([source.sourceId]), WAIT_TIMEOUT_MS)
+        expect(requests).toHaveLength(1)
+        expect(authorizedEpochs).toContain(active.epoch)
+        const [header, claims, signature] = String(requests[0]!.headers.authorization).slice('bearer '.length).split('.') as [string, string, string]
+        expect(JSON.parse(Buffer.from(header, 'base64url').toString())).toEqual({ alg: 'ES256', kid: rotated.keyId })
+        expect(verify('sha256', Buffer.from(`${header}.${claims}`), {
+          key: createPublicKey(rotated.p8PrivateKey), dsaEncoding: 'ieee-p1363',
+        }, Buffer.from(signature, 'base64url'))).toBe(true)
+        expect(requests[0]!.headers[':path']).toBe(`/3/device/${token}`)
+        const freshRef = registry.snapshot().references[0]!.reference
+        expect(JSON.parse(requests[0]!.body).navigate).toBe(`/?mobile-push=${freshRef}`)
+        expect(freshRef).not.toBe(original.references[0]?.reference)
+        expect(registry.snapshot().pending).toHaveLength(0)
+      } else {
+        await waitForCondition(() => expect(registry.snapshot().pending).toHaveLength(0), WAIT_TIMEOUT_MS)
+        expect(registry.snapshot().receipts).toHaveLength(0)
+        expect(registry.snapshot().references).toHaveLength(0)
+        expect(requests).toHaveLength(0)
+      }
+    } finally {
+      release.resolve()
+      await delivery.close()
+      if (held) await exited.promise
+    }
+  }, WIN_TEST_TIMEOUT_MS)
+
+  it.each(['issued stream', 'provider-token retry'] as const)('does not replay after rotation interrupts the %s', async boundary => {
+    const config = makeConfig()
+    const active = { value: config as ApnsConfig | undefined, epoch: 1 }
+    const { registry } = await makeTempRegistry()
+    const { key } = await enrollDevice(registry, config)
+    const { sender, requests, state } = await makeLoopbackSender()
+    const issued = deferred()
+    const retryGuard = deferred()
+    const release = deferred()
+    const exited = deferred()
+    let retryHeld = false
+    state.respond = (stream, index) => {
+      if (index !== 0) { replyHttp2(stream, 200); return }
+      issued.resolve()
+      if (boundary === 'provider-token retry') replyHttp2(stream, 403, '{"reason":"ExpiredProviderToken"}')
+    }
+    const delivery = new ApnsDelivery({ host: hostDouble(), registry, sender, config: () => active })
+    cleanups.push(() => delivery.close())
+    delivery.attachOrigin({
+      scopeId: key.scopeId,
+      origin: key.origin,
+      authorizedDevices: async () => {
+        if (boundary === 'provider-token retry' && requests.length > 0 && !retryHeld) {
+          retryHeld = true
+          retryGuard.resolve()
+          try { await release.promise } finally { exited.resolve() }
+        }
+        return [{ id: key.deviceId, expiresAt: Date.now() + 120_000 }]
+      },
+    })
+    await delivery.start()
+
+    let streamClosed: Promise<void> | undefined
+    try {
+      delivery.observe(makeSource('already-attempted'))
+      await waitForGate(issued.promise)
+      const stream = requests[0]!.stream
+      if (!stream.closed) streamClosed = new Promise<void>(resolve => { stream.once('close', resolve) })
+      if (boundary === 'provider-token retry') await waitForGate(retryGuard.promise)
+      active.value = undefined
+      active.epoch += 1
+      sender.invalidateJwt()
+      delivery.configurationChanged()
+      const rotated = makeConfig({ keyId: 'KEY0000002' })
+      await registry.reconfigure(rotated)
+      active.value = rotated
+      active.epoch += 1
+      sender.invalidateJwt()
+      delivery.configurationChanged()
+      release.resolve()
+      await waitForCondition(() => expect(registry.snapshot().pending).toHaveLength(0), WAIT_TIMEOUT_MS)
+      expect(registry.snapshot().receipts).toHaveLength(0)
+      expect(registry.snapshot().references).toHaveLength(0)
+      expect(requests).toHaveLength(1)
+    } finally {
+      release.resolve()
+      await delivery.close()
+      if (retryHeld) await exited.promise
+      await sender.close()
+      if (streamClosed) await streamClosed
+    }
+  }, WIN_TEST_TIMEOUT_MS)
+
+  it.each(['same config', 'compatible rotation'] as const)('handles unknown transport outcome with a held unverifiable authorization: %s', async change => {
+    const config = makeConfig()
+    const active = { value: config as ApnsConfig | undefined, epoch: 1 }
+    const { registry } = await makeTempRegistry()
+    const { key } = await enrollDevice(registry, config)
+    const { sender, requests, state } = await makeLoopbackSender()
+    const entered = deferred()
+    const release = deferred()
+    const exited = deferred()
+    let held = false
+    state.respond = (stream, index) => {
+      if (index === 0) stream.close() // A request reached the provider, but it gave no HTTP status.
+      else replyHttp2(stream, 200)
+    }
+    const source = makeSource('unknown-transport-outcome')
+    const delivery = new ApnsDelivery({ host: hostDouble(), registry, sender, config: () => active })
+    cleanups.push(() => delivery.close())
+    delivery.attachOrigin({
+      scopeId: key.scopeId,
+      origin: key.origin,
+      authorizedDevices: async () => {
+        if (requests.length === 1 && !held) {
+          held = true
+          entered.resolve()
+          try {
+            await release.promise
+            throw new Error('fixture authorization read failed')
+          } finally { exited.resolve() }
+        }
+        return [{ id: key.deviceId, expiresAt: Date.now() + 120_000 }]
+      },
+    })
+    await delivery.start()
+
+    try {
+      delivery.observe(source)
+      await waitForGate(entered.promise)
+      expect(requests).toHaveLength(1)
+      expect(registry.snapshot().pending[0]?.attempts).toBe(0)
+      const oldRef = registry.snapshot().references[0]!.reference
+      expect(JSON.parse(requests[0]!.body).navigate).toBe(`/?mobile-push=${oldRef}`)
+      if (change === 'compatible rotation') {
+        active.value = undefined
+        active.epoch += 1
+        sender.invalidateJwt()
+        delivery.configurationChanged()
+        const rotated = makeConfig({ keyId: 'KEY0000002' })
+        await registry.reconfigure(rotated)
+        active.value = rotated
+        active.epoch += 1
+        sender.invalidateJwt()
+        delivery.configurationChanged()
+      }
+      expect(requests).toHaveLength(1)
+      release.resolve()
+      await exited.promise
+      // Cross the microtask checkpoint for the released read, then wake deferred work without waiting 30s.
+      await new Promise<void>(resolve => setImmediate(resolve))
+      delivery.configurationChanged()
+      await waitForCondition(() => expect(registry.snapshot().pending).toHaveLength(0), WAIT_TIMEOUT_MS)
+      if (change === 'compatible rotation') {
+        expect(requests.map(request => JSON.parse(request.body).navigate)).toEqual([`/?mobile-push=${oldRef}`])
+        expect(registry.snapshot().references).toHaveLength(0)
+        expect(registry.snapshot().receipts).toHaveLength(0)
+      } else {
+        expect(requests.map(request => JSON.parse(request.body).navigate)).toEqual([`/?mobile-push=${oldRef}`, `/?mobile-push=${oldRef}`])
+        expect(registry.snapshot().receipts.map(row => row.sourceId)).toEqual([source.sourceId])
+      }
+    } finally {
+      release.resolve()
+      await delivery.close()
+      if (held) await exited.promise
+    }
+  }, WIN_TEST_TIMEOUT_MS)
+
+  it.each(['same token', 'replacement token', 'reattached origin', 'reattached origin denies'] as const)('fences a rotation while the reference write is queued: %s', async change => {
+    const config = makeConfig()
+    const active = { value: config as ApnsConfig | undefined, epoch: 1 }
+    const { registry } = await makeTempRegistry()
+    const { key, token, registration } = await enrollDevice(registry, config)
+    const { sender, requests } = await makeLoopbackSender()
+    const entered = deferred()
+    const release = deferred()
+    let held = false
+    const source = makeSource('rotation-before-reference-write')
+    const transaction = registry.transaction.bind(registry)
+    const delivery = new ApnsDelivery({ host: hostDouble(), registry, sender, config: () => active })
+    cleanups.push(() => delivery.close())
+    const binding = {
+      scopeId: key.scopeId,
+      origin: key.origin,
+      authorizedDevices: async () => [{ id: key.deviceId, expiresAt: Date.now() + 120_000 }],
+    }
+    const detach = delivery.attachOrigin(binding)
+    let reauthorized = false
+    await delivery.start()
+    const spy = vi.spyOn(registry, 'transaction').mockImplementation(async update => {
+      if (!held && registry.snapshot().pending.some(row => row.source.sourceId === source.sourceId)) {
+        held = true
+        entered.resolve()
+        await release.promise
+      }
+      return transaction(update)
+    })
+    try {
+      delivery.observe(source)
+      await waitForGate(entered.promise)
+      expect(registry.snapshot().references).toHaveLength(0)
+      const rebind = change === 'reattached origin' || change === 'reattached origin denies'
+      if (rebind) {
+        detach()
+        delivery.attachOrigin({
+          ...binding,
+          authorizedDevices: async () => {
+            reauthorized = true
+            return change === 'reattached origin denies' ? [] : binding.authorizedDevices()
+          },
+        })
+      }
+      active.value = undefined
+      active.epoch += 1
+      sender.invalidateJwt()
+      delivery.configurationChanged()
+      const rotated = makeConfig({ keyId: rebind ? config.keyId : 'KEY0000002' })
+      await registry.reconfigure(rotated)
+      active.value = rotated
+      active.epoch += 1
+      sender.invalidateJwt()
+      delivery.configurationChanged()
+      if (change === 'replacement token') {
+        const refreshed = await registry.refreshToken(key, {
+          installationId: key.installationId, deviceToken: tokenHex('replacement-before-reference-write'),
+          bundleId: rotated.bundleId, environment: 'sandbox',
+        }, rotated)
+        expect(refreshed.generation).toBe(registration.generation)
+      }
+      expect(requests).toHaveLength(0)
+      release.resolve()
+      await waitForCondition(() => expect(registry.snapshot().pending).toHaveLength(0), WAIT_TIMEOUT_MS)
+      const expected = change === 'same token' || change === 'reattached origin'
+      expect(requests.map(row => row.headers[':path'])).toEqual(expected ? [`/3/device/${token}`] : [])
+      expect(registry.snapshot().references).toHaveLength(expected ? 1 : 0)
+      if (change === 'reattached origin') expect(reauthorized).toBe(true)
+    } finally {
+      release.resolve()
+      try { await delivery.close() } finally { spy.mockRestore() }
+    }
+  }, WIN_TEST_TIMEOUT_MS)
+
+  it('does not retain an issued intent as unsent when rotation interrupts its initial guard after rebind', async () => {
+    const config = makeConfig()
+    const active = { value: config as ApnsConfig | undefined, epoch: 1 }
+    const { registry } = await makeTempRegistry()
+    const { key } = await enrollDevice(registry, config)
+    const { sender, requests, state } = await makeLoopbackSender()
+    const issued = deferred()
+    const entered = deferred()
+    const release = deferred()
+    const exited = deferred()
+    let held = false
+    state.respond = (stream, index) => { if (index === 0) issued.resolve(); else replyHttp2(stream, 200) }
+    const binding = {
+      scopeId: key.scopeId,
+      origin: key.origin,
+      authorizedDevices: async () => [{ id: key.deviceId, expiresAt: Date.now() + 120_000 }],
+    }
+    const delivery = new ApnsDelivery({ host: hostDouble(), registry, sender, config: () => active })
+    cleanups.push(() => delivery.close())
+    const detach = delivery.attachOrigin(binding)
+    await delivery.start()
+    try {
+      delivery.observe(makeSource('issued-before-rebind-and-rotation'))
+      await waitForGate(issued.promise)
+      expect(registry.snapshot().references).toHaveLength(1)
+      detach()
+      await waitForCondition(() => expect(registry.snapshot().references).toHaveLength(0), WAIT_TIMEOUT_MS)
+      expect(registry.snapshot().pending[0]?.attempts).toBe(0)
+      delivery.attachOrigin({
+        ...binding,
+        authorizedDevices: async () => {
+          if (!held) {
+            held = true
+            entered.resolve()
+            try { await release.promise } finally { exited.resolve() }
+          }
+          return binding.authorizedDevices()
+        },
+      })
+      await waitForGate(entered.promise)
+      expect(requests).toHaveLength(1)
+      expect(registry.snapshot().references).toHaveLength(0)
+      active.value = undefined
+      active.epoch += 1
+      sender.invalidateJwt()
+      delivery.configurationChanged()
+      active.value = makeConfig({ keyId: config.keyId })
+      active.epoch += 1
+      sender.invalidateJwt()
+      delivery.configurationChanged()
+      release.resolve()
+      await waitForCondition(() => expect(registry.snapshot().pending).toHaveLength(0), WAIT_TIMEOUT_MS)
+      expect(requests).toHaveLength(1)
+      expect(registry.snapshot().receipts).toHaveLength(0)
+      expect(registry.snapshot().references).toHaveLength(0)
+    } finally {
+      release.resolve()
+      await delivery.close()
+      if (held) await exited.promise
+    }
+  }, WIN_TEST_TIMEOUT_MS)
+
+  it.each(['same token', 'replacement before close', 'replacement after close'] as const)('fences rotation-retained unsent work across a live-registry remount: %s', async change => {
+    const config = makeConfig()
+    const active = { value: config as ApnsConfig | undefined, epoch: 1 }
+    const { root, registry } = await makeTempRegistry()
+    const { key, token, registration } = await enrollDevice(registry, config)
+    const { sender, requests } = await makeLoopbackSender()
+    const enteredInitial = deferred()
+    const releaseInitial = deferred()
+    const enteredFresh = deferred()
+    const releaseFresh = deferred()
+    const exitedFresh = deferred()
+    const enteredRefreshAuth = deferred()
+    const releaseRefreshAuth = deferred()
+    let holdingInitial = false
+    let holdingFresh = false
+    let refreshReads = 0
+    const source = makeSource('rotation-retained-through-close')
+    const binding = {
+      scopeId: key.scopeId,
+      origin: key.origin,
+      authorizedDevices: async () => [{ id: key.deviceId, expiresAt: Date.now() + 120_000 }],
+    }
+    const host = hostDouble()
+    const delivery = new ApnsDelivery({ host, registry, sender, config: () => active })
+    cleanups.push(() => delivery.close())
+    // The Web Push lane only contributes its detach callback in this APNs fixture.
+    const coordinator = new PushGatewayCoordinator(host, {} as ConstructorParameters<typeof PushGatewayCoordinator>[1], {
+      attachOrigin: () => () => undefined,
+    } as unknown as ConstructorParameters<typeof PushGatewayCoordinator>[2], {
+      configStore: new ApnsConfigStore(join(root, 'apns-config.json')), registry, delivery, sender,
+      runWithConfiguration: run => run(active.value),
+    })
+    coordinator.attachOrigin({
+      ...binding,
+      authorizedDevices: async () => {
+        const { pending, references } = registry.snapshot()
+        if (!holdingInitial && active.epoch === 1 && pending.some(row => row.source.sourceId === source.sourceId)) {
+          holdingInitial = true
+          enteredInitial.resolve()
+          await releaseInitial.promise
+        } else if (!holdingFresh && active.epoch === 3 && references.some(row => row.source.sourceId === source.sourceId)) {
+          holdingFresh = true
+          enteredFresh.resolve()
+          try { await releaseFresh.promise } finally { exitedFresh.resolve() }
+        } else if (change === 'replacement after close' && holdingFresh && ++refreshReads === 2) {
+          // The old Gateway has admitted the refresh and is holding its second authorization read.
+          enteredRefreshAuth.resolve()
+          await releaseRefreshAuth.promise
+        }
+        return binding.authorizedDevices()
+      },
+    })
+    await delivery.start()
+
+    let closing: Promise<void> | undefined
+    let refresh: ReturnType<PushGatewayCoordinator['apnsRefreshToken']> | undefined
+    try {
+      delivery.observe(source)
+      await waitForGate(enteredInitial.promise)
+      const original = registry.snapshot().pending[0]!
+      active.value = undefined
+      active.epoch += 1
+      sender.invalidateJwt()
+      delivery.configurationChanged()
+      const rotated = makeConfig({ keyId: 'KEY0000002' })
+      await registry.reconfigure(rotated)
+      active.value = rotated
+      active.epoch += 1
+      sender.invalidateJwt()
+      delivery.configurationChanged()
+      releaseInitial.resolve()
+      await waitForGate(enteredFresh.promise)
+      expect(registry.snapshot().pending).toEqual([original])
+      expect(registry.snapshot().references).toHaveLength(1)
+      expect(requests).toHaveLength(0)
+      if (change !== 'same token') {
+        refresh = coordinator.apnsRefreshToken(key, {
+          installationId: key.installationId, deviceToken: tokenHex(change),
+          bundleId: rotated.bundleId, environment: 'sandbox',
+        })
+        void refresh.catch(() => undefined) // Observe any rejection before waiting on the held authorization.
+        if (change === 'replacement after close') await waitForGate(enteredRefreshAuth.promise)
+        else expect((await refresh).registration.generation).toBe(registration.generation)
+      }
+      coordinator.close()
+      closing = delivery.close()
+      await closing
+      expect(registry.snapshot().references).toHaveLength(0)
+      expect(requests).toHaveLength(0)
+      if (change === 'replacement after close') {
+        expect(registry.snapshot().registrations[0]?.tokenDigest).toBe(tokenDigest(token))
+        releaseRefreshAuth.resolve()
+        expect((await refresh!).registration.generation).toBe(registration.generation)
+        expect(registry.snapshot().registrations[0]?.tokenDigest).toBe(tokenDigest(tokenHex(change)))
+      }
+      releaseFresh.resolve()
+      await exitedFresh.promise
+
+      const resumed = new ApnsDelivery({ host, registry, sender, config: () => active })
+      cleanups.push(() => resumed.close())
+      resumed.attachOrigin(binding)
+      await resumed.start()
+      await waitForCondition(() => expect(registry.snapshot().pending).toHaveLength(0), WAIT_TIMEOUT_MS)
+      expect(requests.map(row => row.headers[':path'])).toEqual(change === 'same token' ? [`/3/device/${token}`] : [])
+      expect(registry.snapshot().receipts.map(row => row.sourceId)).toEqual(change === 'same token' ? [source.sourceId] : [])
+    } finally {
+      releaseInitial.resolve()
+      releaseFresh.resolve()
+      releaseRefreshAuth.resolve()
+      coordinator.close()
+      await (closing ?? delivery.close())
+      if (holdingFresh) await exitedFresh.promise
+      await refresh?.catch(() => undefined)
+    }
+  }, WIN_TEST_TIMEOUT_MS)
+
+  it.each([
+    ['queued settlement', 'same recipient'],
+    ['accepted return', 'same recipient'],
+    ['queued settlement', 'owner withdrawal'],
+    ['queued settlement', 'token replacement'],
+    ['queued settlement', 'source expiry'],
+    ['queued settlement', 'config rotation'],
+    ['queued settlement', 'removed reference'],
+  ] as const)('drains accepted APNs delivery through teardown at %s: %s', async (boundary, change) => {
+    const config = makeConfig()
+    const active = { value: config, epoch: 1 }
+    const { file, registry } = await makeTempRegistry()
+    const { key, registration } = await enrollDevice(registry, config)
+    const { sender, requests } = await makeLoopbackSender()
+    const host = hostDouble()
+    const source = makeSource('accepted-before-teardown')
+    let now = Date.now()
+    const origin = {
+      scopeId: key.scopeId,
+      origin: key.origin,
+      authorizedDevices: async () => [{ id: key.deviceId, expiresAt: now + 120_000 }],
+    }
+    const delivery = new ApnsDelivery({ host, registry, sender, config: () => active, now: () => now })
+    cleanups.push(() => delivery.close())
+    const detach = delivery.attachOrigin(origin)
+    await delivery.start()
+
+    const entered = deferred()
+    const release = deferred()
+    let accepted: ApnsSendResult | undefined
+    let held = false
+    const hold = async () => {
+      held = true
+      entered.resolve()
+      await release.promise
+    }
+    const send = sender.send.bind(sender)
+    const transaction = registry.transaction.bind(registry)
+    const sendSpy = vi.spyOn(sender, 'send').mockImplementation(async input => {
+      const result = await send(input)
+      accepted = result
+      if (result.kind === 'accepted' && boundary === 'accepted return') await hold()
+      return result
+    })
+    const writeSpy = vi.spyOn(registry, 'transaction').mockImplementation(async update => {
+      if (accepted?.kind === 'accepted' && boundary === 'queued settlement' && !held) await hold()
+      return transaction(update)
+    })
+    let closing: Promise<void> | undefined
+    try {
+      delivery.observe(source)
+      await waitForGate(entered.promise)
+      expect(accepted).toEqual({ kind: 'accepted' }) // Returned by the real sender after the loopback 200.
+      expect(requests).toHaveLength(1)
+      expect(registry.snapshot().pending).toHaveLength(1)
+      const originalRef = registry.snapshot().references[0]!.reference
+      expect(JSON.parse(requests[0]!.body).navigate).toBe(`/?mobile-push=${originalRef}`)
+
+      detach()
+      let drained = false
+      closing = delivery.close().then(() => { drained = true })
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(drained).toBe(false)
+
+      if (change === 'owner withdrawal') await registry.disableOwner(key)
+      if (change === 'token replacement') {
+        const refreshed = await registry.refreshToken(key, {
+          installationId: key.installationId, deviceToken: tokenHex('replaced-after-provider-acceptance'),
+          bundleId: config.bundleId, environment: 'sandbox',
+        }, config)
+        expect(refreshed.generation).toBe(registration.generation)
+      }
+      if (change === 'source expiry') now = source.expiresAt
+      if (change === 'config rotation') {
+        active.value = makeConfig({ keyId: config.keyId })
+        active.epoch += 1
+        sender.invalidateJwt()
+        delivery.configurationChanged()
+      }
+      if (change === 'removed reference') {
+        // Model a removed/evicted reference without disturbing the pending row or recipient.
+        await transaction(snapshot => ({ ...snapshot, references: snapshot.references.filter(row => row.reference !== originalRef) }))
+      }
+      release.resolve()
+      await closing
+      const snapshot = registry.snapshot()
+      expect(snapshot.pending).toHaveLength(0)
+      const keep = change === 'same recipient'
+      expect({ receipts: snapshot.receipts.map(row => row.sourceId), references: snapshot.references.map(row => row.reference) })
+        .toEqual(keep ? { receipts: [source.sourceId], references: [originalRef] } : { receipts: [], references: [] })
+      await expect(delivery.resolve(key, originalRef)).resolves.toBeUndefined()
+
+      await registry.close()
+      const reopened = new ApnsRegistry(file)
+      cleanups.push(() => reopened.close())
+      await reopened.initialize()
+      const resumed = new ApnsDelivery({ host, registry: reopened, sender, config: () => active, now: () => now })
+      cleanups.push(() => resumed.close())
+      resumed.attachOrigin(origin)
+      await resumed.start()
+      expect(reopened.snapshot().pending).toHaveLength(0)
+      expect(reopened.snapshot().receipts.map(row => row.sourceId)).toEqual(keep ? [source.sourceId] : [])
+      const target = keep ? { sessionId: source.targetSessionId, interaction: 'current' } : undefined
+      await expect(resumed.resolve(key, originalRef)).resolves.toEqual(target)
+      await expect(resumed.resolve({ ...key, deviceId: 'other-device' }, originalRef)).resolves.toBeUndefined()
+      expect(requests).toHaveLength(1)
+    } finally {
+      release.resolve()
+      try { await (closing ?? delivery.close()) } finally {
+        writeSpy.mockRestore()
+        sendSpy.mockRestore()
+      }
+    }
+  }, WIN_TEST_TIMEOUT_MS)
+
+  it('does not record acceptance when teardown cancels the issued stream before a provider response', async () => {
+    const config = makeConfig()
+    const { registry } = await makeTempRegistry()
+    const { key } = await enrollDevice(registry, config)
+    const { sender, state, requests } = await makeLoopbackSender()
+    const issued = deferred()
+    const closed = deferred()
+    state.respond = stream => {
+      stream.once('close', () => closed.resolve())
+      issued.resolve() // Leave the provider response unsent until cancellation.
+    }
+    const sendSpy = vi.spyOn(sender, 'send')
+    const delivery = new ApnsDelivery({ host: hostDouble(), registry, sender, config: () => ({ value: config, epoch: 1 }) })
+    cleanups.push(() => delivery.close())
+    delivery.attachOrigin({
+      scopeId: key.scopeId,
+      origin: key.origin,
+      authorizedDevices: async () => [{ id: key.deviceId, expiresAt: Date.now() + 120_000 }],
+    })
+    await delivery.start()
+    let closing: Promise<void> | undefined
+    try {
+      delivery.observe(makeSource('cancelled-before-acceptance'))
+      await waitForGate(issued.promise)
+      expect(requests).toHaveLength(1)
+      expect(registry.snapshot().references).toHaveLength(1)
+      closing = delivery.close()
+      await closing
+      await waitForGate(closed.promise)
+      await expect(sendSpy.mock.results[0]!.value).resolves.toEqual({ kind: 'cancelled' })
+      expect(registry.snapshot().pending).toHaveLength(1) // Preserve existing shutdown/restart policy for cancellation.
+      expect(registry.snapshot().receipts).toHaveLength(0)
+      expect(registry.snapshot().references).toHaveLength(0)
+      expect(requests).toHaveLength(1)
+    } finally {
+      try { await (closing ?? delivery.close()) } finally { sendSpy.mockRestore() }
+    }
+  }, WIN_TEST_TIMEOUT_MS)
 
   it.each([
     ['silent token refresh', 'gone'] as const,
