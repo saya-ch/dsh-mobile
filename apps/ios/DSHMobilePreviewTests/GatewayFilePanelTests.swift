@@ -1310,7 +1310,10 @@ final class GatewayFilePanelTests: XCTestCase {
         let task = Task { @MainActor in
             await cancelStorage.stageFiles([fileA, fileB])
         }
-        for await _ in chunkEntered.stream { break }
+        try await awaitStreamEvent(chunkEntered.stream, description: "chunkEntered") {
+            allowContinue.signal()
+            task.cancel()
+        }
         task.cancel()
         allowContinue.signal()
         let cancelledResult = await task.value
@@ -1375,7 +1378,10 @@ final class GatewayFilePanelTests: XCTestCase {
         let lateTask = Task { @MainActor in
             await retireStorage.stageFiles([source])
         }
-        for await _ in enteredReturn.stream { break }
+        try await awaitStreamEvent(enteredReturn.stream, description: "enteredReturn") {
+            resumeReturn.continuation.yield()
+            resumeReturn.continuation.finish()
+        }
         retireStorage.removeOwnedFiles()
         resumeReturn.continuation.yield()
         resumeReturn.continuation.finish()
@@ -1597,6 +1603,91 @@ final class GatewayFilePanelTests: XCTestCase {
         discardStorage.discard(secondDiscardable)
         XCTAssertEqual(discardStorage.currentStagedFiles, 0)
         XCTAssertEqual(discardStorage.currentStagedBytes, 0)
+
+        // 7. Cancelled batch whose rollback delete fails keeps quota debited and retries on next stage.
+        let rollbackRoot = workspace.appending(path: "rollback-accounting")
+        let rollbackEntered = AsyncStream<Void>.makeStream()
+        let rollbackRelease = AsyncStream<Void>.makeStream()
+        let rollbackStorage = FilePanelStorage(
+            root: rollbackRoot,
+            limits: tightLimits,
+            onBeforeOffMainReturn: {
+                rollbackEntered.continuation.yield()
+                for await _ in rollbackRelease.stream { break }
+            }
+        )
+        defer { rollbackStorage.removeOwnedFiles() }
+        let rollbackTask = Task { @MainActor in
+            await rollbackStorage.stageFiles([file96])
+        }
+        try await awaitStreamEvent(rollbackEntered.stream, description: "rollbackEntered") {
+            rollbackRelease.continuation.yield()
+            rollbackRelease.continuation.finish()
+        }
+        let rollbackBatches = try FileManager.default.contentsOfDirectory(
+            at: rollbackRoot,
+            includingPropertiesForKeys: nil
+        )
+        let rollbackStorageDir = try XCTUnwrap(rollbackBatches.first)
+        let rollbackBatchDir = try XCTUnwrap(
+            FileManager.default.contentsOfDirectory(at: rollbackStorageDir, includingPropertiesForKeys: nil).first
+        )
+        let rollbackLeafDir = try XCTUnwrap(
+            FileManager.default.contentsOfDirectory(at: rollbackBatchDir, includingPropertiesForKeys: nil).first
+        )
+        for dir in [rollbackLeafDir, rollbackBatchDir, rollbackStorageDir] {
+            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dir.path(percentEncoded: false))
+        }
+        defer {
+            for dir in [rollbackStorageDir, rollbackBatchDir, rollbackLeafDir] {
+                try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path(percentEncoded: false))
+            }
+        }
+        rollbackTask.cancel()
+        rollbackRelease.continuation.yield()
+        rollbackRelease.continuation.finish()
+        let rolledBack = await rollbackTask.value
+        XCTAssertNil(rolledBack)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: rollbackBatchDir.path(percentEncoded: false)))
+        XCTAssertEqual(rollbackStorage.currentStagedFiles, 1, "Failed rollback delete must keep file count debited")
+        XCTAssertEqual(rollbackStorage.currentStagedBytes, 96, "Failed rollback delete must keep bytes debited")
+        // Next stage while still blocked cannot exceed quota.
+        let blockedNext = await rollbackStorage.stageFiles([file96])
+        XCTAssertNil(blockedNext, "Retained failed rollback debit must block over-quota staging")
+        // Restore write permission; next stage retries deletion, refunds, and succeeds.
+        for dir in [rollbackStorageDir, rollbackBatchDir, rollbackLeafDir] {
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path(percentEncoded: false))
+        }
+        let recoveredRollback = await rollbackStorage.stageFiles([file96])
+        let recovered = try XCTUnwrap(recoveredRollback, "Next stage must retry failed rollback deletion and refund quota")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: rollbackBatchDir.path(percentEncoded: false)))
+        XCTAssertEqual(rollbackStorage.currentStagedFiles, 1)
+        XCTAssertEqual(rollbackStorage.currentStagedBytes, 96)
+        rollbackStorage.discard(recovered)
+        XCTAssertEqual(rollbackStorage.currentStagedFiles, 0)
+        XCTAssertEqual(rollbackStorage.currentStagedBytes, 0)
+    }
+
+    private func awaitStreamEvent(
+        _ stream: AsyncStream<Void>,
+        timeout: Duration = .seconds(5),
+        description: String,
+        onTimeout: @escaping @Sendable () -> Void = {}
+    ) async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                for await _ in stream { return }
+                throw CancellationError()
+            }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                onTimeout()
+                XCTFail("Timed out waiting for staging hook event: \(description)")
+                throw CancellationError()
+            }
+            try await group.next()
+            group.cancelAll()
+        }
     }
 
     func testFilePanelPresenterAsyncStagingAndCancellationLeaveNoResidue() async throws {
@@ -1654,14 +1745,17 @@ final class GatewayFilePanelTests: XCTestCase {
         try await waitForPreview { host.presentedViewController === picker && !picker.isBeingPresented && picker.transitionCoordinator == nil }
 
         cancelPresenter.documentPicker(picker, didPickDocumentsAt: [fileA, fileB])
-        for await _ in enteredOffMain.stream { break }
+        try await awaitStreamEvent(enteredOffMain.stream, description: "enteredOffMain") {
+            releaseOffMain.continuation.yield()
+            releaseOffMain.continuation.finish()
+        }
         cancelPresenter.cancel()
         XCTAssertEqual(cancelResults.count, 1, "Cancel must complete synchronously exactly once")
         XCTAssertNil(cancelResults[0], "Cancelled selection must deliver nil")
         releaseOffMain.continuation.yield()
         releaseOffMain.continuation.finish()
         // Wait on actual worker + cleanup completion instead of a sleep heuristic.
-        for await _ in cancelWorkerExited.stream { break }
+        try await awaitStreamEvent(cancelWorkerExited.stream, description: "cancelWorkerExited")
         try await waitForPreview { host.presentedViewController == nil }
         XCTAssertEqual(cancelResults.count, 1, "Late off-main staging result must be discarded after cancel")
         XCTAssertTrue(stagedRegularFiles(under: cancelRoot).isEmpty, "Cancelled async staging must leave zero temp residue")
@@ -1736,13 +1830,16 @@ final class GatewayFilePanelTests: XCTestCase {
             ctx.fill(CGRect(x: 0, y: 0, width: 24, height: 16))
         }
         photoPresenter.imagePickerController(imagePicker, didFinishPickingMediaWithInfo: [.originalImage: captured])
-        for await _ in enteredPhotoOffMain.stream { break }
+        try await awaitStreamEvent(enteredPhotoOffMain.stream, description: "enteredPhotoOffMain") {
+            releasePhotoOffMain.continuation.yield()
+            releasePhotoOffMain.continuation.finish()
+        }
         photoPresenter.cancel()
         XCTAssertEqual(photoResults.count, 1)
         XCTAssertNil(photoResults[0])
         releasePhotoOffMain.continuation.yield()
         releasePhotoOffMain.continuation.finish()
-        for await _ in photoWorkerExited.stream { break }
+        try await awaitStreamEvent(photoWorkerExited.stream, description: "photoWorkerExited")
         try await waitForPreview { host.presentedViewController == nil }
         XCTAssertEqual(photoResults.count, 1, "Late off-main photo staging result must be discarded after cancel")
         XCTAssertTrue(stagedRegularFiles(under: photoRoot).isEmpty, "Cancelled async photo staging must leave zero temp residue")
@@ -1787,7 +1884,7 @@ final class GatewayFilePanelTests: XCTestCase {
         postCommitPresenter.presentPickerDirectly(picker4, allowsMultipleSelection: false) { postCommitResults.append($0) }
         try await waitForPreview { host.presentedViewController === picker4 && !picker4.isBeingPresented && picker4.transitionCoordinator == nil }
         postCommitPresenter.documentPicker(picker4, didPickDocumentsAt: [fileA])
-        for await _ in postCommitDone.stream { break }
+        try await awaitStreamEvent(postCommitDone.stream, description: "postCommitDone")
         // Staging committed on @MainActor while the animated UIKit sheet dismissal is still running.
         XCTAssertEqual(postCommitStorage.currentStagedFiles, 1, "Staging must commit before dismissal completes")
         XCTAssertTrue(picker4.isBeingDismissed || host.presentedViewController === picker4, "Picker dismissal must still be in flight")

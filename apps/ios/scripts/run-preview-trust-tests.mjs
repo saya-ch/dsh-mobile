@@ -185,6 +185,27 @@ export function requireOwnedSimulator(udid, options = {}) {
   return major;
 }
 
+export function buildBuildForTestingArgs(destination, derived) {
+  return [
+    'build-for-testing', '-project', 'apps/ios/DSHMobilePreview.xcodeproj', '-scheme', 'DSHMobilePreview',
+    '-destination', destination, '-derivedDataPath', derived, '-parallel-testing-enabled', 'NO', 'CODE_SIGNING_ALLOWED=NO',
+  ];
+}
+
+export async function runBuildForTesting(runImpl, budget, destination, derived) {
+  await runImpl('/usr/bin/xcodebuild', buildBuildForTestingArgs(destination, derived), 'build-for-testing', budget.stepBudget('build-for-testing'));
+}
+
+export function writeAllSync(fd, text, writeSyncImpl = writeSync) {
+  const buffer = Buffer.from(text, 'utf8');
+  let offset = 0;
+  while (offset < buffer.length) {
+    const written = writeSyncImpl(fd, buffer, offset, buffer.length - offset);
+    if (written <= 0) throw new Error(`Short write to log fd (${written} bytes)`);
+    offset += written;
+  }
+}
+
 export function isDirectEntrypoint(argv1 = process.argv[1], moduleUrl = import.meta.url) {
   if (!argv1) return false;
   try {
@@ -513,24 +534,43 @@ async function main(argv = process.argv.slice(2), env = process.env) {
   process.on('SIGINT', interrupt);
   process.on('SIGTERM', interrupt);
 
-  async function run(bin, argv, name, maxMs = 300_000, onLine) {
+  async function run(bin, argv, name, maxMs = 300_000, onLine, {
+    spawnImpl = spawn,
+    now = defaultNow,
+    evidenceDir = evidence,
+    cwd = repo,
+  } = {}) {
     if (interrupted) throw new Error(`Interrupted by ${interrupted}`);
     const timeoutMs = Math.floor(maxMs);
     assert(Number.isFinite(maxMs) && timeoutMs > 0, `Invalid timeout for ${name}: ${maxMs}`);
-    const startedAt = defaultNow();
-    const file = openSync(join(evidence, `${name}.log`), 'wx', 0o600);
+    const startedAt = now();
+    const file = openSync(join(evidenceDir, `${name}.log`), 'wx', 0o600);
     let child;
     try {
-      child = spawn(bin, argv, { cwd: repo, stdio: onLine ? ['ignore', 'pipe', 'pipe'] : ['ignore', file, file] });
+      child = spawnImpl(bin, argv, { cwd, stdio: onLine ? ['ignore', 'pipe', 'pipe'] : ['ignore', file, file] });
     } finally {
       if (!onLine || !child) closeSync(file);
     }
+    let writeFailure;
+    let stopKillDeadline;
     if (onLine) {
+      const stopOnWriteError = error => {
+        if (writeFailure) return;
+        writeFailure = error instanceof Error ? error : new Error(String(error));
+        child.kill('SIGTERM');
+        stopKillDeadline = setTimeout(() => child.kill('SIGKILL'), SIGKILL_GRACE_MS);
+      };
       for (const stream of [child.stdout, child.stderr]) {
         let partial = '';
         stream.setEncoding('utf8');
         stream.on('data', chunk => {
-          writeSync(file, chunk);
+          if (writeFailure) return;
+          try {
+            writeAllSync(file, chunk);
+          } catch (error) {
+            stopOnWriteError(error);
+            return;
+          }
           const lines = (partial + chunk).split('\n');
           partial = lines.pop();
           for (const line of lines) onLine(line);
@@ -550,16 +590,20 @@ async function main(argv = process.argv.slice(2), env = process.env) {
       child.once('close', (...result) => done(result));
       child.once('spawn', () => {
         killDeadline = setTimeout(() => child.kill('SIGKILL'), timeoutMs + SIGKILL_GRACE_MS);
-        if (interrupted) child.kill('SIGTERM');
+        if (interrupted || writeFailure) child.kill('SIGTERM');
       });
     }).finally(() => {
       if (onLine) closeSync(file);
       clearTimeout(deadline);
       clearTimeout(killDeadline);
+      clearTimeout(stopKillDeadline);
       running.delete(child);
     });
-    const elapsedMs = Math.max(0, Math.round(defaultNow() - startedAt));
+    const elapsedMs = Math.max(0, Math.round(now() - startedAt));
     console.log(`${name}: exit=${code}, signal=${signal ?? 'none'}, timeout=${timedOut}`);
+    if (writeFailure) {
+      throw new Error(`${name} log write failed: ${writeFailure.message}`, { cause: writeFailure });
+    }
     if (code !== 0 || signal || timedOut || interrupted) {
       throw new Error(`${name} failed (timeoutMs=${timeoutMs}, elapsedMs=${elapsedMs}); see ${name}.log`);
     }
@@ -832,10 +876,7 @@ async function main(argv = process.argv.slice(2), env = process.env) {
   }
 
   try {
-    await run('/usr/bin/xcodebuild', [
-      'build-for-testing', '-project', 'apps/ios/DSHMobilePreview.xcodeproj', '-scheme', 'DSHMobilePreview',
-      '-destination', destination, '-derivedDataPath', derived, '-parallel-testing-enabled', 'NO', 'CODE_SIGNING_ALLOWED=NO',
-    ], 'build-for-testing', budget.stepBudget('build-for-testing'));
+    await runBuildForTesting(run, budget, destination, derived);
 
     const identities = issueCertificates();
     for (const [role, certName] of [

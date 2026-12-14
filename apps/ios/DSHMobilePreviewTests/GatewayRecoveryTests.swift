@@ -342,6 +342,57 @@ final class GatewayRecoveryTests: XCTestCase {
         XCTAssertTrue(dismiss.isHidden, "Retryable failures must not show Dismiss")
         dismiss.sendActions(for: .touchUpInside)
         XCTAssertEqual(controller.notice, "Could not load this gateway page.", "Hidden Dismiss must not clear a retryable notice")
+
+        // When Forget write fails (storageNotice set) while a navigation retry is active,
+        // Gateway Settings must remain visible so the user is not forced to the Home Screen shortcut.
+        let failWriteState = try PreviewStateFixture(self)
+        let failWriteStore = GatewayEnrollmentStore(fileURL: failWriteState.file, writeState: { data, url in
+            let text = String(data: data, encoding: .utf8) ?? ""
+            if text.contains("\"retiring\"") {
+                throw NSError(domain: "TestWrite", code: 1)
+            }
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url, options: .atomic)
+        })
+        let failEnrollment = try failWriteStore.enroll(failWriteState.origin(fixture))
+        let failController = GatewayViewController(store: failWriteStore)
+        let failInstalled = try mountPreview(failController)
+        defer { failController.retireOwner(); failInstalled.restore() }
+        failController.uncoverAfterActivation()
+        let failWeb = try XCTUnwrap(failController.webView)
+        failWriteState.cleanUp(failEnrollment.storeID, store: failWeb.configuration.websiteDataStore, in: self)
+        try await waitForPreview { failWeb.title == "Enrolled" && !failWeb.isLoading }
+        failWeb.load(URLRequest(url: fixture.url(.enrolled, "/__preview/basic-auth")))
+        try await waitForPreview { failController.notice == "Could not load this gateway page." }
+        let failConfirm = try await failController.forgetConfirmationButton()
+        failConfirm.sendActions(for: .touchUpInside)
+        try await waitForPreview { failController.notice == "Could not save this change. The gateway is still enrolled." }
+        XCTAssertFalse(try failController.button("gateway.settings").isHidden,
+                       "Gateway Settings must remain visible when Forget write fails during an active navigation retry")
+        XCTAssertFalse(try failController.button("gateway.retry").isHidden)
+        XCTAssertTrue(try failController.button("gateway.dismiss").isHidden)
+
+        // A refused same-origin new window while a main-document Retry is active must preserve
+        // the pending Retry and its target instead of wiping them.
+        let pair404Before = try await fixture.requests(.enrolled, "/mobile-access/pair").count
+        web.load(URLRequest(url: fixture.url(.enrolled, "/mobile-access/pair")))
+        let pairNotice = "Open Mobile Access on a signed-in computer, then try again."
+        try await waitForPreview { controller.notice == pairNotice && !web.isLoading }
+        XCTAssertFalse(retry.isHidden)
+        XCTAssertFalse(settings.isHidden)
+        let popupRequestsBefore = try await fixture.requests(.enrolled, "/popup").count
+        _ = try await web.evaluateJavaScript("window.open('/popup', '_blank'); null")
+        try await settle { false }
+        let popupRequestsAfter = try await fixture.requests(.enrolled, "/popup").count
+        XCTAssertEqual(popupRequestsAfter, popupRequestsBefore, "Same-origin popup must be refused")
+        XCTAssertEqual(controller.notice, pairNotice, "Refused popup must not wipe active main-document retry notice")
+        XCTAssertFalse(retry.isHidden, "Refused popup must keep active Try Again visible")
+        XCTAssertFalse(settings.isHidden)
+        XCTAssertTrue(dismiss.isHidden)
+        retry.sendActions(for: .touchUpInside)
+        try await waitForPreview { !web.isLoading }
+        let pair404After = try await fixture.requests(.enrolled, "/mobile-access/pair").count
+        XCTAssertEqual(pair404After, pair404Before + 2, "Preserved Retry must still target the pairing page")
     }
 
     @MainActor

@@ -106,8 +106,41 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     private var canRetryStorage = false
     private var storageNotice: String?
     private weak var retiringWebView: WKWebView?
+    private var retiringStoreID: UUID?
     private var settingsRequested = false
     private weak var settings: GatewaySettingsViewController?
+
+    /// Process-wide weak tracking of retiring WKWebViews keyed by `storeID`.
+    /// When a scene disconnects and reconnects in the same process while the old
+    /// view is still retained (for instance, iOS 26.5 after an unanswered location
+    /// request), the new controller waits on the same release condition before
+    /// deleting the store, while a cold launch with no live view cleans directly.
+    private static var retiringViewsByStoreID: [UUID: [WeakWebViewBox]] = [:]
+
+    private final class WeakWebViewBox {
+        weak var webView: WKWebView?
+        init(_ webView: WKWebView) { self.webView = webView }
+    }
+
+    private static func registerRetiringView(_ webView: WKWebView, for storeID: UUID) {
+        var entries = retiringViewsByStoreID[storeID] ?? []
+        entries.removeAll { $0.webView == nil }
+        if !entries.contains(where: { $0.webView === webView }) {
+            entries.append(WeakWebViewBox(webView))
+        }
+        retiringViewsByStoreID[storeID] = entries
+    }
+
+    private static func hasLiveRetiringView(for storeID: UUID?) -> Bool {
+        guard let storeID, var entries = retiringViewsByStoreID[storeID] else { return false }
+        entries.removeAll { $0.webView == nil }
+        if entries.isEmpty {
+            retiringViewsByStoreID.removeValue(forKey: storeID)
+            return false
+        }
+        retiringViewsByStoreID[storeID] = entries
+        return true
+    }
 
     init(store: GatewayEnrollmentStore,
          makeFilePanel: ((GatewayOrigin, UIViewController) -> GatewayFilePanel)? = nil,
@@ -231,8 +264,9 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
                 setup.isHidden = false
             case let .enrolled(enrollment):
                 try showEnrollment(enrollment)
-            case .retiring:
+            case let .retiring(id):
                 setup.isHidden = true
+                retiringStoreID = id
                 cleanUpRetirement()
             }
         } catch {
@@ -288,6 +322,8 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         browser.load(URLRequest(url: enrollment.origin.rootURL))
     }
 
+    private var refusalNotice: String?
+
     private func receive(_ event: GatewayNavigationEvent) {
         if event == .processTerminated { hasCommittedDocument = false }
         if event == .acceptedMainDocumentNavigation || event == .processTerminated {
@@ -296,6 +332,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
             onDocumentInvalidated?()
         } else if event == .committedMainDocument {
             hasCommittedDocument = true
+            refusalNotice = nil
             // A provisional navigation can leave the old document live. If it did open
             // a new panel in that interval, the actual replacement also fences that result.
             filePanel?.invalidate()
@@ -308,6 +345,25 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         if event == .acceptedMainDocumentNavigation, !canRetryStorage, storageNotice != nil {
             storageNotice = nil
         }
+        if event == .acceptedMainDocumentNavigation {
+            refusalNotice = nil
+        }
+        // Keep a refused new window separate from an active main-document retry so
+        // refusing a popup on a retained page never wipes a pending Try Again target.
+        if case let .failed(.refused(.newWindow), nil) = event, recovery?.retry != nil {
+            renderNotice()
+            return
+        }
+        if case let .failed(.refused(reason), nil) = event {
+            if recovery?.retry == nil {
+                recovery?.receive(event)
+            } else {
+                refusalNotice = reason.notice ?? String(localized: "This page could not be opened in the preview.")
+            }
+            renderNotice()
+            return
+        }
+        refusalNotice = nil
         recovery?.receive(event)
         renderNotice()
     }
@@ -333,9 +389,13 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
             filePanel?.detach()
         }
         filePanel = nil
-        if webView != nil {
+        if let retiring = webView {
             onDocumentInvalidated?()
-            retiringWebView = webView
+            retiringWebView = retiring
+            if let storeID = loadedEnrollment?.storeID ?? retiringStoreID {
+                retiringStoreID = storeID
+                Self.registerRetiringView(retiring, for: storeID)
+            }
         }
         recovery?.reset()
         recovery = nil
@@ -412,6 +472,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
                 return
             }
             try store.beginForget()
+            retiringStoreID = sheet.enrollment.storeID
         } catch {
             storageNotice = String(localized: "Could not save this change. The gateway is still enrolled.")
             renderNotice()
@@ -429,13 +490,18 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         storageNotice = String(localized: "Removing this gateway’s website data…")
         renderNotice()
 
-        let start: () -> Void = { [weak self, store] in
+        let targetStoreID = retiringStoreID ?? loadedEnrollment?.storeID
+        let start: () -> Void = { [weak self, store, targetStoreID] in
             Task { @MainActor in
                 do {
-                    try await self?.awaitRetiredViewRelease()
+                    try await Self.awaitRetiredViewRelease(
+                        hasLiveLocalView: { [weak self] in self?.retiringWebView != nil },
+                        storeID: targetStoreID
+                    )
                     try await store.finishForget()
                     if let self, !self.retired {
                         self.cleaning = false
+                        self.retiringStoreID = nil
                         self.restoreEnrollment()
                     }
                 } catch {
@@ -467,10 +533,13 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     /// Returns at once when the retired view is already gone; otherwise sleeps in short intervals
     /// until it is, and never past the bound. While this waits the owner may be retired and a
     /// second cleanup stays a no-op: both are checked by the caller and by `cleanUpRetirement`.
-    private func awaitRetiredViewRelease() async throws {
+    private static func awaitRetiredViewRelease(
+        hasLiveLocalView: @MainActor () -> Bool,
+        storeID: UUID?
+    ) async throws {
         let clock = ContinuousClock()
         let deadline = clock.now + Self.retiredViewReleaseWait
-        while retiringWebView != nil {
+        while hasLiveLocalView() || hasLiveRetiringView(for: storeID) {
             guard clock.now < deadline else { throw RetirementError.viewStillInUse }
             try await Task.sleep(for: .milliseconds(20))
         }
@@ -482,14 +551,20 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
             restoreEnrollment()
         } else if let recovery, let target = recovery.retry {
             storageNotice = nil
+            refusalNotice = nil
             recovery.explicitRetry(target)
             renderNotice()
         }
     }
 
     @objc private func dismissNotice() {
-        guard active, !retired, !cleaning, hasCommittedDocument, !dismissButton.isHidden,
-              storageNotice == nil, recovery?.isRefusal == true else { return }
+        guard active, !retired, !cleaning, hasCommittedDocument, !dismissButton.isHidden else { return }
+        if refusalNotice != nil {
+            refusalNotice = nil
+            renderNotice()
+            return
+        }
+        guard storageNotice == nil, recovery?.isRefusal == true else { return }
         recovery?.reset()
         renderNotice()
     }
@@ -532,15 +607,15 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
 
     private func renderNotice() {
         let previous = status.text
-        status.text = storageNotice ?? recovery?.notice
+        status.text = storageNotice ?? refusalNotice ?? recovery?.notice
         status.isHidden = status.text == nil
         let hasNavigationRetry = recovery?.retry != nil
         let canUseEnrollmentControls = !cleaning && loadedEnrollment != nil
         retryButton.isHidden = !(canRetryStorage || hasNavigationRetry)
         settingsButton.isHidden = !(canUseEnrollmentControls &&
-            (!hasCommittedDocument || (storageNotice == nil && hasNavigationRetry)))
+            (!hasCommittedDocument || hasNavigationRetry))
         dismissButton.isHidden = !(canUseEnrollmentControls && hasCommittedDocument && storageNotice == nil &&
-            retryButton.isHidden && recovery?.isRefusal == true && setup.isHidden)
+            retryButton.isHidden && (refusalNotice != nil || recovery?.isRefusal == true) && setup.isHidden)
         recoveryActions.isHidden = retryButton.isHidden && settingsButton.isHidden && dismissButton.isHidden
         chromeScroll.isHidden = setup.isHidden && status.isHidden && recoveryActions.isHidden
         if active, let notice = status.text, notice != previous {
