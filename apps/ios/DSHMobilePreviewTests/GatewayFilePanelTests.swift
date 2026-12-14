@@ -472,13 +472,14 @@ final class GatewayFilePanelTests: XCTestCase {
     func testRetiredGuardRefusesUIRequests() async throws {
         let guardDelegate = RetiredWebViewGuard()
         let probe = RetiredGuardFrameProbe()
-        let web = WKWebView(frame: .zero)
+        let configuration = WKWebViewConfiguration()
+        configuration.userContentController.add(probe, name: "fixtureFrame")
+        let web = WKWebView(frame: .zero, configuration: configuration)
         probe.record("view-created")
         web.navigationDelegate = probe
-        web.configuration.userContentController.add(probe, name: "fixtureFrame")
         defer {
             web.navigationDelegate = nil
-            web.configuration.userContentController.removeScriptMessageHandler(forName: "fixtureFrame")
+            configuration.userContentController.removeScriptMessageHandler(forName: "fixtureFrame")
         }
         probe.record("load-requested")
         let navigation = web.loadHTMLString("<script>webkit.messageHandlers.fixtureFrame.postMessage(0)</script>", baseURL: nil)
@@ -488,48 +489,48 @@ final class GatewayFilePanelTests: XCTestCase {
         let frame = try XCTUnwrap(probe.frame)
         // WKSecurityOrigin has no public initializer either; the frame carries a real one.
         let origin = frame.securityOrigin
-        var answers = 0
 
         // No window is created for a creation request.
         XCTAssertNil(guardDelegate.webView(web, createWebViewWith: WKWebViewConfiguration(),
                                            for: WKNavigationAction(), windowFeatures: WKWindowFeatures()))
         // An action that does not target the main frame, as the bare constructible one does
         // not, is refused. (The fixed blank is admitted only as a main-frame action.)
-        var policy: WKNavigationActionPolicy?
+        var policies: [WKNavigationActionPolicy] = []
         let bareAction = WKNavigationAction()
-        guardDelegate.webView(web, decidePolicyFor: bareAction) { policy = $0 }
-        XCTAssertEqual(policy, .cancel)
+        guardDelegate.webView(web, decidePolicyFor: bareAction) { policies.append($0) }
+        XCTAssertEqual(policies, [.cancel])
 
         // Script dialogs are answered, never shown.
+        var confirmations: [Bool] = []
         guardDelegate.webView(web, runJavaScriptConfirmPanelWithMessage: "Continue?", initiatedByFrame: frame) {
-            answers += 1
-            XCTAssertFalse($0)
+            confirmations.append($0)
         }
+        XCTAssertEqual(confirmations, [false])
+        var prompts: [String?] = []
         guardDelegate.webView(web, runJavaScriptTextInputPanelWithPrompt: "Name?", defaultText: "text", initiatedByFrame: frame) {
-            answers += 1
-            XCTAssertNil($0)
+            prompts.append($0)
         }
+        XCTAssertEqual(prompts, [nil])
         // Every device permission is denied.
         for kind: WKMediaCaptureType in [.camera, .microphone, .cameraAndMicrophone] {
+            var decisions: [WKPermissionDecision] = []
             guardDelegate.webView(web, requestMediaCapturePermissionFor: origin, initiatedByFrame: frame, type: kind) {
-                answers += 1
-                XCTAssertEqual($0, .deny)
+                decisions.append($0)
             }
+            XCTAssertEqual(decisions, [.deny], "Media request \(kind)")
         }
+        var motion: [WKPermissionDecision] = []
         guardDelegate.webView(web, requestDeviceOrientationAndMotionPermissionFor: origin, initiatedByFrame: frame) {
-            answers += 1
-            XCTAssertEqual($0, .deny)
+            motion.append($0)
         }
-        var expected = 6
+        XCTAssertEqual(motion, [.deny])
         if #available(iOS 27.0, *) {
+            var location: [WKPermissionDecision] = []
             guardDelegate.webView(web, requestGeolocationPermissionFor: origin, initiatedByFrame: frame) {
-                answers += 1
-                XCTAssertEqual($0, .deny)
+                location.append($0)
             }
-            expected += 1
+            XCTAssertEqual(location, [.deny])
         }
-        // Each request completes exactly once.
-        XCTAssertEqual(answers, expected)
     }
 
     /// Integration: a page looping foreign navigations + window.open through
@@ -687,6 +688,21 @@ final class GatewayFilePanelTests: XCTestCase {
         storage.removeOwnedFiles()
         XCTAssertTrue(copies.allSatisfy { !FileManager.default.fileExists(atPath: $0.path()) })
         XCTAssertEqual(try Data(contentsOf: source), contents, "Teardown does not remove an original")
+
+        let retired = try XCTUnwrap(storage.copyFiles([source])?.first)
+        let permissions = StagingPermissions()
+        permissions.blockRemoval([retired.deletingLastPathComponent()], mode: 0o500)
+        defer { permissions.restoreBestEffort() }
+        storage.removeOwnedFiles()
+        XCTAssertTrue(Self.stagedPathExists(retired), "The fixture must prevent retirement cleanup")
+        let current = try XCTUnwrap(storage.copyFiles([source])?.first)
+        try permissions.restore()
+        let replacement = FilePanelStorage(root: copyRoot)
+        defer { replacement.removeOwnedFiles() }
+        XCTAssertFalse(Self.stagedPathExists(retired), "A later owner should retry failed retirement cleanup")
+        XCTAssertEqual(try Data(contentsOf: current), contents, "Retry must not remove a reused storage's current generation")
+        XCTAssertEqual(storage.currentStagedFiles, 1)
+        XCTAssertEqual(storage.currentStagedBytes, Int64(contents.count))
     }
 
     func testStillPhotoJPEGNormalizesOrientationAndOmitsSourceLocation() throws {
@@ -1340,6 +1356,64 @@ final class GatewayFilePanelTests: XCTestCase {
         XCTAssertEqual(log5.filter { $0.hasPrefix("stop:") }.count, 2, "Cancellation must release every acquired scope")
 
         try await checkCoordinatedStaging(in: workspace, firstSource: fileA, access: access, events: events)
+        for retire in [false, true] {
+            try await checkPendingReadCancellation(retire: retire, access: access, events: events)
+        }
+    }
+
+    private func checkPendingReadCancellation(
+        retire: Bool, access: SecurityScopeAccess, events: OSAllocatedUnfairLock<[String]>
+    ) async throws {
+        let workspace = try HandoffWorkspace()
+        defer { workspace.close() }
+        let source = workspace.directory.appending(path: "pending.bin").resolvingSymlinksInPath()
+        let next = workspace.directory.appending(path: "next.bin")
+        try Data([1]).write(to: source)
+        try Data([2]).write(to: next)
+        let root = workspace.directory.appending(path: "copies")
+        let storage = FilePanelStorage(root: root, securityScope: access)
+        let waiting = AsyncStream<Bool>.makeStream()
+        let release = DispatchGroup()
+        release.enter()
+        let presenter = StagingFilePresenter(source, action: .holdReader {
+            waiting.continuation.yield(true)
+            if release.wait(timeout: .now() + .seconds(15)) == .timedOut {
+                XCTFail("Timed out holding the pending read")
+            }
+        })
+        NSFileCoordinator.addFilePresenter(presenter)
+        workspace.cleanup = {
+            NSFileCoordinator.removeFilePresenter(presenter)
+            storage.removeOwnedFiles()
+        }
+        events.withLock { $0.removeAll() }
+        let result = AsyncStream<FilePanelStorage.StagedResult?>.makeStream()
+        let exited = AsyncStream<Void>.makeStream()
+        let exit = workspace.startWorker()
+        let worker = Task { @MainActor in
+            defer { exit(); exited.continuation.yield() }
+            result.continuation.yield(await storage.stageFiles([source]))
+            waiting.continuation.yield(false)
+        }
+        do {
+            let pending = try await awaitStreamEvent(waiting.stream, description: "read awaiting presenter")
+            guard pending else {
+                XCTFail("Staging bypassed the pending file presenter")
+                throw CancellationError()
+            }
+            if retire { storage.removeOwnedFiles() } else { worker.cancel() }
+            let cancelled = try await awaitStreamEvent(result.stream, description: "cancelled pending read (retire: \(retire))")
+            XCTAssertNil(cancelled)
+            XCTAssertEqual(events.withLock { $0 }, ["start:pending.bin:true", "stop:pending.bin"])
+            XCTAssertTrue(stagedRegularFiles(under: root).isEmpty)
+            XCTAssertNotNil(storage.copyFiles([next]), "The gate must reopen before the old presenter grants access")
+        } catch {
+            worker.cancel()
+            release.leave()
+            try? await awaitStreamEvent(exited.stream, description: "pending read exit")
+            throw error
+        }
+        release.leave()
     }
 
     private func checkCoordinatedStaging(
@@ -1396,13 +1470,13 @@ final class GatewayFilePanelTests: XCTestCase {
             "start:coordination-rewrite.bin:true", "coordinated chunk", "coordinated chunk", "stop:coordination-rewrite.bin",
         ], "Both chunks must be coordinated while the original scope is active")
         let grants = chunkGrants.withLock { $0 }
-        if grants.count == 2 {
-            XCTAssertEqual(grants[0], grants[1], "Stage must not relinquish and reacquire read access between chunks")
-        }
+        let copyGrant = try XCTUnwrap(grants.first)
+        XCTAssertGreaterThan(copyGrant, 1, "The copy needs its own grant after the preflight probe")
+        XCTAssertEqual(grants, [copyGrant, copyGrant], "Both chunks must use the same copy grant")
     }
 
     nonisolated private final class StagingFilePresenter: NSObject, NSFilePresenter, @unchecked Sendable {
-        enum Action: Sendable { case refuseSave, rewriteBeforeReading(Data) }
+        enum Action: Sendable { case refuseSave, rewriteBeforeReading(Data), holdReader(@Sendable () -> Void) }
 
         let presentedItemURL: URL?
         let presentedItemOperationQueue: OperationQueue
@@ -1430,6 +1504,7 @@ final class GatewayFilePanelTests: XCTestCase {
         }
 
         func relinquishPresentedItem(toReader reader: @escaping @Sendable ((@Sendable () -> Void)?) -> Void) {
+            if case let .holdReader(hold) = action { hold() }
             if case let .rewriteBeforeReading(data) = action, let presentedItemURL {
                 let first = state.withLock { state in
                     guard !state.triedRewrite else { return false }
@@ -1538,14 +1613,16 @@ final class GatewayFilePanelTests: XCTestCase {
             return sum
         }
 
-        let file96 = workspace.appending(path: "ninety-six.bin")
+        let handoffs = try HandoffWorkspace()
+        defer { handoffs.close() }
+        let file96 = handoffs.directory.appending(path: "ninety-six.bin")
         try Data(repeating: 0x5B, count: 96).write(to: file96)
         let tightLimits = FilePanelStorage.Limits(
             maxFileBytes: 128, maxBatchFiles: 4, maxBatchBytes: 128,
             maxTotalFiles: 4, maxTotalBytes: 128,
             maxPhotoDimension: 64, maxPhotoPixels: 4_096, maxPhotoBytes: 4_096
         )
-        let concurrentRoot = workspace.appending(path: "concurrent-gate")
+        let concurrentRoot = handoffs.directory.appending(path: "concurrent-gate")
         let concurrentEntered = AsyncStream<Void>.makeStream()
         let concurrentRelease = AsyncStream<Void>.makeStream()
         let concurrentGateOnce = OSAllocatedUnfairLock(initialState: false)
@@ -1572,21 +1649,18 @@ final class GatewayFilePanelTests: XCTestCase {
                 }
             }
         )
-        defer { concurrentStorage.removeOwnedFiles() }
-        let firstConcurrent = Task { @MainActor in await concurrentStorage.stageFiles([file96]) }
-        try await awaitStagingReady(concurrentEntered.stream, worker: firstConcurrent,
-                                    release: concurrentRelease.continuation, description: "concurrent worker")
+        let firstConcurrent = try await holdStage(in: handoffs, at: concurrentEntered.stream,
+                                                  release: { concurrentRelease.continuation.finish() }, description: "concurrent worker") {
+            await concurrentStorage.stageFiles([file96])
+        }
         XCTAssertEqual(concurrentChunks.withLock { $0 }, 3, "Worker 1 wrote 96B (3 x 32B) and holds the gate")
         // Sync copy while gate is held must fail closed without writing any bytes.
         XCTAssertNil(concurrentStorage.copyFiles([file96]), "Sync copy must fail closed while async staging holds gate")
         // Second concurrent async worker queues behind Worker 1 and must not start streaming yet.
-        let secondConcurrent = Task { @MainActor in await concurrentStorage.stageFiles([file96]) }
-        await Task.yield()
-        XCTAssertEqual(concurrentChunks.withLock { $0 }, 3, "Queued Worker 2 must not stream before Worker 1 finishes")
-        concurrentRelease.continuation.yield()
-        concurrentRelease.continuation.finish()
-        let firstRes = await firstConcurrent.value
-        let secondRes = await secondConcurrent.value
+        let (firstRes, secondRes) = try await finishHandoff(in: handoffs, holder: firstConcurrent, release: {
+            XCTAssertEqual(concurrentChunks.withLock { $0 }, 3, "Queued Worker 2 must not stream before Worker 1 finishes")
+            concurrentRelease.continuation.finish()
+        }) { await concurrentStorage.stageFiles([file96]) }
         XCTAssertNotNil(firstRes, "Worker 1 must commit 96B")
         XCTAssertNil(secondRes, "Worker 2 must observe remaining 32B after Worker 1 commits and reject 96B without writing")
         XCTAssertEqual(concurrentChunks.withLock { $0 }, 3, "Rejected Worker 2 must write zero bytes")
@@ -1595,9 +1669,12 @@ final class GatewayFilePanelTests: XCTestCase {
         XCTAssertEqual(concurrentStorage.currentStagedBytes, 96)
 
         // 4. Cancelled-then-restarted staging waits until the draining worker deletes its temp copy before writing.
-        let restartRoot = workspace.appending(path: "cancel-restart-gate")
+        let restartRoot = handoffs.directory.appending(path: "cancel-restart-gate")
         let restartEntered = AsyncStream<Void>.makeStream()
-        let restartRelease = AsyncStream<Void>.makeStream()
+        // Cancelling a task ends an AsyncStream iteration. Keep the old worker
+        // behind a separate barrier until the restarted request has started.
+        let restartRelease = DispatchGroup()
+        restartRelease.enter()
         let restartPauseOnce = OSAllocatedUnfairLock(initialState: false)
         let restartChunks = OSAllocatedUnfairLock(initialState: 0)
         let restartPeakBytes = OSAllocatedUnfairLock(initialState: Int64(0))
@@ -1618,22 +1695,21 @@ final class GatewayFilePanelTests: XCTestCase {
                 }
                 if shouldPause {
                     restartEntered.continuation.yield()
-                    for await _ in restartRelease.stream { break }
+                    await withCheckedContinuation { (resume: CheckedContinuation<Void, Never>) in
+                        restartRelease.notify(queue: .global()) { resume.resume() }
+                    }
                 }
             }
         )
-        defer { restartStorage.removeOwnedFiles() }
-        let drainingTask = Task { @MainActor in await restartStorage.stageFiles([file96]) }
-        try await awaitStagingReady(restartEntered.stream, worker: drainingTask,
-                                    release: restartRelease.continuation, description: "draining worker")
-        drainingTask.cancel()
-        let restartedTask = Task { @MainActor in await restartStorage.stageFiles([file96]) }
-        await Task.yield()
-        XCTAssertEqual(restartChunks.withLock { $0 }, 3, "Restarted worker must not start writing while cancelled worker still holds temp bytes")
-        restartRelease.continuation.yield()
-        restartRelease.continuation.finish()
-        let drainedResult = await drainingTask.value
-        let restartedResult = await restartedTask.value
+        let draining = try await holdStage(in: handoffs, at: restartEntered.stream,
+                                           release: { restartRelease.leave() }, description: "draining worker") {
+            await restartStorage.stageFiles([file96])
+        }
+        draining.task.cancel()
+        let (drainedResult, restartedResult) = try await finishHandoff(in: handoffs, holder: draining, release: {
+            XCTAssertEqual(restartChunks.withLock { $0 }, 3, "Restarted worker must not start writing while cancelled worker still holds temp bytes")
+            restartRelease.leave()
+        }) { await restartStorage.stageFiles([file96]) }
         XCTAssertNil(drainedResult)
         let committedRestart = try XCTUnwrap(restartedResult)
         XCTAssertEqual(committedRestart.urls.count, 1)
@@ -1646,7 +1722,7 @@ final class GatewayFilePanelTests: XCTestCase {
 
         // 5. Cross-owner turnover sharing one staging root waits until the retired owner's draining worker finishes cleanup,
         // even when Owner 1 was instantiated before `sharedRoot` existed on disk and Owner 2 is created post-mkdir (or with trailing `/`).
-        let sharedRoot = workspace.appending(path: "shared-owner-root")
+        let sharedRoot = handoffs.directory.appending(path: "shared-owner-root")
         XCTAssertFalse(FileManager.default.fileExists(atPath: sharedRoot.path(percentEncoded: false)))
         let owner1Entered = AsyncStream<Void>.makeStream()
         let owner1Release = AsyncStream<Void>.makeStream()
@@ -1661,10 +1737,10 @@ final class GatewayFilePanelTests: XCTestCase {
                 for await _ in owner1Release.stream { break }
             }
         )
-        defer { owner1Storage.removeOwnedFiles() }
-        let owner1Task = Task { @MainActor in await owner1Storage.stageFiles([file96]) }
-        try await awaitStagingReady(owner1Entered.stream, worker: owner1Task,
-                                    release: owner1Release.continuation, description: "first owner's worker")
+        let owner1 = try await holdStage(in: handoffs, at: owner1Entered.stream,
+                                         release: { owner1Release.continuation.finish() }, description: "first owner's worker") {
+            await owner1Storage.stageFiles([file96])
+        }
         owner1Storage.removeOwnedFiles()
         XCTAssertTrue(FileManager.default.fileExists(atPath: sharedRoot.path(percentEncoded: false)), "sharedRoot now exists on disk after Owner 1 mkdir")
         // Instantiate Owner 2 AFTER sharedRoot exists on disk (and check trailing-slash URL variant too).
@@ -1678,19 +1754,15 @@ final class GatewayFilePanelTests: XCTestCase {
                 sharedPeakBytes.withLock { $0 = max($0, live) }
             }
         )
-        defer { owner2Storage.removeOwnedFiles() }
         let trailingSlashRoot = URL(filePath: sharedRoot.path(percentEncoded: false) + "/", directoryHint: .isDirectory)
         let trailingSlashStorage = FilePanelStorage(root: trailingSlashRoot, limits: tightLimits)
         defer { trailingSlashStorage.removeOwnedFiles() }
         XCTAssertNil(owner2Storage.copyFiles([file96]), "Post-mkdir Owner 2 must share Owner 1's held staging gate")
         XCTAssertNil(trailingSlashStorage.copyFiles([file96]), "Trailing-slash root URL must share the exact same staging gate")
-        let owner2Task = Task { @MainActor in await owner2Storage.stageFiles([file96]) }
-        await Task.yield()
-        XCTAssertEqual(owner2Chunks.withLock { $0 }, 0, "New owner must not begin writing until retired owner's draining worker releases shared root gate")
-        owner1Release.continuation.yield()
-        owner1Release.continuation.finish()
-        let owner1Result = await owner1Task.value
-        let owner2Result = await owner2Task.value
+        let (owner1Result, owner2Result) = try await finishHandoff(in: handoffs, holder: owner1, release: {
+            XCTAssertEqual(owner2Chunks.withLock { $0 }, 0, "New owner must not begin writing until retired owner's draining worker releases shared root gate")
+            owner1Release.continuation.finish()
+        }) { await owner2Storage.stageFiles([file96]) }
         XCTAssertNil(owner1Result)
         XCTAssertNotNil(owner2Result)
         XCTAssertEqual(owner2Chunks.withLock { $0 }, 3)
@@ -1914,6 +1986,15 @@ final class GatewayFilePanelTests: XCTestCase {
         XCTAssertEqual(storage.currentStagedBytes, 24, "Registration must charge the inaccessible survivor but not the vanished 64B leaf")
     }
 
+    private typealias Stage = @MainActor () async -> FilePanelStorage.StagedResult?
+
+    private struct StageWorker {
+        let description: String
+        let task: Task<Void, Never>
+        let done: AsyncStream<FilePanelStorage.StagedResult?>
+        let exited: AsyncStream<Void>
+    }
+
     // The normal XCTest workspace is removed at teardown. Give a handoff its own
     // workspace so even an undrained task cannot race fixture removal/restoration.
     @MainActor private final class HandoffWorkspace {
@@ -1935,6 +2016,23 @@ final class GatewayFilePanelTests: XCTestCase {
             }
         }
 
+        func start(_ description: String, _ stage: @escaping Stage) -> StageWorker {
+            let done = AsyncStream<FilePanelStorage.StagedResult?>.makeStream()
+            // Timing out cancels the result iterator. Drain on a separate signal.
+            let exited = AsyncStream<Void>.makeStream()
+            let exit = startWorker()
+            let task = Task { @MainActor in
+                defer {
+                    exit()
+                    exited.continuation.yield()
+                    exited.continuation.finish()
+                }
+                done.continuation.yield(await stage())
+                done.continuation.finish()
+            }
+            return StageWorker(description: description, task: task, done: done.stream, exited: exited.stream)
+        }
+
         func close() {
             closing = true
             cleanupWhenIdle()
@@ -1949,65 +2047,75 @@ final class GatewayFilePanelTests: XCTestCase {
         }
     }
 
+    private func drain(_ workers: StageWorker...) async {
+        for worker in workers {
+            try? await awaitStreamEvent(worker.exited, description: "\(worker.description) exit")
+        }
+    }
+
+    private func holdStage(
+        in workspace: HandoffWorkspace, at entered: AsyncStream<Void>, release: () -> Void,
+        description: String, _ stage: @escaping Stage
+    ) async throws -> StageWorker {
+        let holder = workspace.start(description, stage)
+        do {
+            try await awaitStreamEvent(entered, description: "\(description) ready")
+            return holder
+        } catch {
+            holder.task.cancel()
+            release()
+            await drain(holder)
+            throw error
+        }
+    }
+
+    private func finishHandoff(
+        in workspace: HandoffWorkspace, holder: StageWorker, release: () -> Void, _ stage: @escaping Stage
+    ) async throws -> (FilePanelStorage.StagedResult?, FilePanelStorage.StagedResult?) {
+        let starting = AsyncStream<Void>.makeStream()
+        let queued = workspace.start("\(holder.description) follower") {
+            starting.continuation.yield()
+            return await stage()
+        }
+        var released = false
+        do {
+            try await awaitStreamEvent(starting.stream, description: "\(queued.description) starting")
+            release()
+            released = true
+            let first = try await awaitStreamEvent(holder.done, description: "\(holder.description) completion")
+            let second = try await awaitStreamEvent(queued.done, description: "\(queued.description) completion")
+            return (first, second)
+        } catch {
+            queued.task.cancel()
+            holder.task.cancel()
+            if !released { release() }
+            await drain(holder, queued)
+            throw error
+        }
+    }
+
     // A separate owner holds the real shared gate without altering the queued owner's debit.
     private func stageAfterGateHandoff(
-        at root: URL, workspace: HandoffWorkspace,
-        _ stage: @escaping @MainActor () async -> FilePanelStorage.StagedResult?
+        at root: URL, workspace: HandoffWorkspace, _ stage: @escaping Stage
     ) async throws -> FilePanelStorage.StagedResult? {
         let source = root.deletingLastPathComponent().appending(path: "\(root.lastPathComponent)-empty.bin")
         try Data().write(to: source)
         let held = AsyncStream<Void>.makeStream()
         let release = AsyncStream<Void>.makeStream()
-        let starting = AsyncStream<Void>.makeStream()
         let holder = FilePanelStorage(root: root, onBeforeOffMainReturn: {
             held.continuation.yield()
             for await _ in release.stream { break }
         })
-        let holderDone = AsyncStream<FilePanelStorage.StagedResult?>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        let followerDone = AsyncStream<FilePanelStorage.StagedResult?>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        // Timeouts cancel the completion stream iterator; drain on fresh signals.
-        let holderExited = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        let followerExited = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        let holderExit = workspace.startWorker()
-        let holdingTask = Task { @MainActor in
-            defer {
-                holderExit()
-                holderExited.continuation.yield()
-                holderExited.continuation.finish()
-            }
-            holderDone.continuation.yield(await holder.stageFiles([source]))
-            holderDone.continuation.finish()
+        let holding = try await holdStage(in: workspace, at: held.stream,
+                                          release: { release.continuation.finish() }, description: "gate handoff holder") {
+            await holder.stageFiles([source])
         }
-        var queued: Task<Void, Never>?
-        do {
-            try await awaitStreamEvent(held.stream, description: "gate handoff holder ready")
-            let followerExit = workspace.startWorker()
-            queued = Task { @MainActor in
-                defer {
-                    followerExit()
-                    followerExited.continuation.yield()
-                    followerExited.continuation.finish()
-                }
-                starting.continuation.yield()
-                followerDone.continuation.yield(await stage())
-                followerDone.continuation.finish()
-            }
-            try await awaitStreamEvent(starting.stream, description: "gate handoff follower starting")
-            holdingTask.cancel()
+        let (heldResult, queuedResult) = try await finishHandoff(in: workspace, holder: holding, release: {
+            holding.task.cancel()
             release.continuation.finish()
-            let heldResult = try await awaitStreamEvent(holderDone.stream, description: "gate handoff holder completion")
-            XCTAssertNil(heldResult)
-            return try await awaitStreamEvent(followerDone.stream, description: "gate handoff follower completion")
-        } catch {
-            queued?.cancel()
-            holdingTask.cancel()
-            release.continuation.finish()
-            try? await awaitStreamEvent(holderExited.stream, description: "gate handoff holder exit")
-            if queued != nil {
-                try? await awaitStreamEvent(followerExited.stream, description: "gate handoff follower exit")
-            }
-            throw error
-        }
+        }, stage)
+        XCTAssertNil(heldResult)
+        return queuedResult
     }
 
     private func restoreOnFirstCommitCheck(_ permissions: StagingPermissions) -> @MainActor () -> Bool {
@@ -2036,19 +2144,19 @@ final class GatewayFilePanelTests: XCTestCase {
         ) { _ in
             guard !Thread.isMainThread else { XCTFail("File worker reached write hook on the main thread"); return }
             entered.continuation.yield()
-            release.wait()
+            if release.wait(timeout: .now() + .seconds(15)) == .timedOut { XCTFail("Timed out holding partial file write") }
         }
         workspace.cleanup = fixture.cleanup
         let storage = fixture.storage
-        release.enter()
-        let task = Task { @MainActor in await storage.stageFiles(fixture.sources) }
-        let cancelled = try await cancelStaging(task, at: entered.stream, release: release, description: "partial file write")
+        let cancelled = try await cancelStaging(in: workspace, at: entered.stream, release: release, description: "partial file write") {
+            await storage.stageFiles(fixture.sources)
+        }
         XCTAssertNil(cancelled, "Mid-stream cancellation must reject delivery")
         let batch = try XCTUnwrap(fixture.permissions.root)
         XCTAssertTrue(Self.stagedPathExists(batch))
         XCTAssertEqual(storage.currentStagedFiles, 2)
         XCTAssertEqual(storage.currentStagedBytes, 80, "Cancelled batch retains 64 + 16 bytes")
-        let blocked = await storage.stageFiles([fixture.next])
+        let blocked = try await completion(of: workspace.start("blocked file retry") { await storage.stageFiles([fixture.next]) })
         XCTAssertNil(blocked, "Retained batch must block the next stage")
         XCTAssertFalse(fixture.nextStreamed)
         XCTAssertEqual(storage.currentStagedFiles, 2)
@@ -2099,16 +2207,19 @@ final class GatewayFilePanelTests: XCTestCase {
         let fixture = PartialPhotoFixture(root: root) {
             guard !Thread.isMainThread else { XCTFail("Photo worker reached write hook on the main thread"); throw CancellationError() }
             entered.continuation.yield()
-            release.wait()
+            if release.wait(timeout: .now() + .seconds(15)) == .timedOut {
+                XCTFail("Timed out holding JPEG write")
+                throw CancellationError()
+            }
         }
         workspace.cleanup = fixture.cleanup
         let storage = fixture.storage
-        release.enter()
-        let task = Task { @MainActor in await storage.stagePhoto(photo) }
-        let cancelled = try await cancelStaging(task, at: entered.stream, release: release, description: "JPEG write")
+        let cancelled = try await cancelStaging(in: workspace, at: entered.stream, release: release, description: "JPEG write") {
+            await storage.stagePhoto(photo)
+        }
         XCTAssertNil(cancelled, "Cancellation after writing must reject the staged photo")
         let leftover = try fixture.checkRetainedPhoto()
-        let blocked = await storage.stagePhoto(photo)
+        let blocked = try await completion(of: workspace.start("blocked photo retry") { await storage.stagePhoto(photo) })
         XCTAssertNil(blocked, "Retained JPEG must block the next stage before encoding")
         XCTAssertEqual(fixture.encodeCount, 1)
         _ = try fixture.checkRetainedPhoto()
@@ -2130,19 +2241,25 @@ final class GatewayFilePanelTests: XCTestCase {
         XCTAssertEqual(storage.currentStagedBytes, 0)
     }
 
-    // Only the cancelling task releases the write hook; its readiness deadline cannot
-    // allow the worker to race ahead and commit. Drain before restoring permissions.
-    private func cancelStaging<Value: Sendable>(
-        _ task: Task<Value, Never>, at entered: AsyncStream<Void>, release: DispatchGroup, description: String
-    ) async throws -> Value {
+    private func cancelStaging(
+        in workspace: HandoffWorkspace, at entered: AsyncStream<Void>, release: DispatchGroup,
+        description: String, _ stage: @escaping Stage
+    ) async throws -> FilePanelStorage.StagedResult? {
+        release.enter()
+        let worker = try await holdStage(in: workspace, at: entered, release: { release.leave() }, description: description, stage)
+        worker.task.cancel()
+        release.leave()
+        return try await completion(of: worker)
+    }
+
+    private func completion(of worker: StageWorker) async throws -> FilePanelStorage.StagedResult? {
         do {
-            defer { task.cancel(); release.leave() }
-            try await awaitStreamEvent(entered, description: description)
+            return try await awaitStreamEvent(worker.done, description: "\(worker.description) completion")
         } catch {
-            _ = await task.value
+            worker.task.cancel()
+            await drain(worker)
             throw error
         }
-        return await task.value
     }
 
     nonisolated private final class StagingPermissions: Sendable {
@@ -3299,7 +3416,7 @@ private final class RetiredGuardFrameProbe: NSObject, WKNavigationDelegate, WKSc
     private(set) var frame: WKFrameInfo?
 
     var evidence: String {
-        "fixtureFrame trace: \(phases.joined(separator: ", ")); elapsed=\(started.duration(to: .now))"
+        "fixtureFrame trace: budget=\(hostedConditionTimeoutSeconds); \(phases.joined(separator: ", ")); elapsed=\(started.duration(to: .now))"
     }
 
     func record(_ phase: String) {

@@ -146,7 +146,7 @@ The shell does not automatically retry a failed navigation or replay a form subm
 | The gateway's certificate is not trusted, expired or wrong for the address | "Could not establish a trusted HTTPS connection to the gateway." | Fix the certificate or use a trusted route, then tap **Try Again** (loads the gateway root once) |
 | The gateway cannot be reached or the connection is lost | "Could not reach the gateway. Check your connection and try again." | Check the network and the computer, then tap **Try Again** |
 | The page's content process was stopped | "The gateway page stopped. Try loading it again." | Tap **Try Again** (loads the gateway root once; what was on the page is gone) |
-| The computer's pairing window is closed | "Open Mobile Access on a signed-in computer, then try again." | Open a pairing window in **Mobile Access** on the computer, then tap **Try Again** |
+| The computer's pairing window is closed | "Open a pairing window in Mobile Access on a signed-in computer, then try again." | Open a pairing window in **Mobile Access** on the computer, then tap **Try Again** |
 | The gateway answers another HTTP error, such as 403, 500 or 503 (including while a reverse proxy is still starting) | "Could not load this gateway page." | Tap **Try Again** (loads the gateway root once). A gateway asking for HTTP authentication leaves the page blank with the same notice and **Try Again**; nothing is replayed from the failed form. |
 | The page fails to load for another reason | The same notice, with **Try Again** | Tap **Try Again** (loads the gateway root once) |
 | A link, download or new window is refused | “This page could not be opened in the preview.” or a download notice | If a page has loaded, **Dismiss** hides the refusal without reloading. Before the first page loads, use **Gateway Settings** instead. Storage and retry notices cannot be dismissed. |
@@ -155,7 +155,7 @@ The shell does not automatically retry a failed navigation or replay a form subm
 
 ### Closed pairing window
 
-The gateway serves its pairing page only while a pairing window is open on the computer. When that page answers 404, the shell cancels the response before displaying it and keeps the current page. After opening a window in **Mobile Access** on the computer, tap **Try Again** to load the pairing page exactly once. The shell does not automatically retry or reopen a pairing window.
+The gateway serves its pairing page only while a pairing window is open on the computer. If `GET /mobile-access/pair` (exact path, no query string) returns 404, the shell keeps the current page. Open a pairing window in **Mobile Access** on the computer, then tap **Try Again** to load the pairing page once. For other 404 responses, including `GET /mobile-access/pair?fixture=1`, **Try Again** loads the gateway root instead. The shell does not automatically retry or reopen a pairing window.
 
 ### Session renewal
 

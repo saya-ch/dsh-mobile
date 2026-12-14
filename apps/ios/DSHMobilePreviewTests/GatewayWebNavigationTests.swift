@@ -228,15 +228,25 @@ final class GatewayWebNavigationTests: XCTestCase {
         let fixture = try LoopbackHTTPSFixture.load()
         try await canary(fixture)
         let web = try Browser(fixture, filter: .product)
+        let path = "/__preview/disconnect"
+        let before = try await fixture.requests(.enrolled, path).count
         let disconnected = web.observe("Loopback fixture closes the transport without an HTTP response") { $0.stage == .failure }
-        web.load(fixture.url(.enrolled, "/__preview/disconnect"))
-        await fulfillment(of: [disconnected], timeout: 8)
-        let error = try XCTUnwrap(web.failure)
+        let start = ContinuousClock.now
+        web.load(fixture.url(.enrolled, path))
+        await fulfillment(of: [disconnected], timeout: hostedConditionTimeoutSeconds)
+        // Snapshot before querying the fixture: a late callback during that query
+        // cannot satisfy the wait. WebKit can send more than one transport attempt.
+        let failure = web.failure
+        let elapsed = start.duration(to: .now)
+        let stages = web.trace.map(\.stage)
+        let receipts = try await fixture.requests(.enrolled, path).dropFirst(before)
+        let documents = receipts.filter { $0.method == "GET" && $0.destination == "document" }.count
+        print("Disconnect: documentGETs=\(documents), stages=\(stages), elapsed=\(elapsed)")
+        XCTAssertGreaterThan(documents, 0, "The fixture must have received this document request")
+        let error = try XCTUnwrap(failure)
         XCTAssertEqual(error.domain, NSURLErrorDomain)
         XCTAssertEqual(error.code, NSURLErrorNetworkConnectionLost)
         XCTAssertEqual(web.events, [.acceptedMainDocumentNavigation, .failed(.network(code: error.code), retry: .root)])
-        let receipts = try await fixture.requests(.enrolled, "/__preview/disconnect")
-        XCTAssertTrue(receipts.contains { $0.method == "GET" && $0.destination == "document" })
     }
 
     @MainActor
@@ -283,6 +293,15 @@ final class GatewayWebNavigationTests: XCTestCase {
     @MainActor
     func testPublishedFixturePairingAndCookieContract() async throws {
         let fixture = try LoopbackHTTPSFixture.load()
+        // An unknown control value returns 404 without changing the root. Do not
+        // let a fixture error masquerade as a later page-load timeout.
+        do {
+            try await fixture.setRootStatus(418)
+            XCTFail("Unexpected control status must throw")
+        } catch let error as LoopbackHTTPSFixture.UnexpectedControlStatus {
+            XCTAssertEqual(error.expected, 204)
+            XCTAssertEqual(error.actual, 404)
+        }
         try await canary(fixture)
         try await fixture.setPairingOpen(false)
         let web = try Browser(fixture, filter: .product)
@@ -330,7 +349,7 @@ final class GatewayWebNavigationTests: XCTestCase {
         let web = try Browser(fixture, filter: .product)
         let failed = web.observe("WebKit reports the load this app refused") { $0.stage == .failure }
         web.load(fixture.url(.enrolled, "/__preview/basic-auth"))
-        await fulfillment(of: [failed], timeout: 8)
+        await fulfillment(of: [failed], timeout: hostedConditionTimeoutSeconds)
         let error = try XCTUnwrap(web.failure)
         print("HTTP Basic challenge on \(ProcessInfo.processInfo.operatingSystemVersionString): " +
               "\(error.domain) \(error.code) \(error.localizedDescription); events \(web.events)")
@@ -345,10 +364,15 @@ final class GatewayWebNavigationTests: XCTestCase {
         for (path, refusal) in [("/__preview/attachment", GatewayNavigationRefusal.download),
                                 ("/__preview/redirect-foreign", .outsideOrigin)] {
             let count = web.events.count
+            let expected: [GatewayNavigationEvent] = [.acceptedMainDocumentNavigation, .failed(.refused(refusal), retry: nil)]
             web.load(fixture.url(.enrolled, path))
-            await settle { web.events.count > count }
+            // Admission alone is not terminal. Do not start the next load until
+            // this one has reported its own refusal, even on a slow runner.
+            try await waitForPreview({ web.events.dropFirst(count).elementsEqual(expected) }, message: {
+                "\(path): expected \(expected), got \(Array(web.events.dropFirst(count)))"
+            })
             await settle { false } // Leave room for a late callback about the cancelled load.
-            XCTAssertEqual(Array(web.events.dropFirst(count)), [.acceptedMainDocumentNavigation, .failed(.refused(refusal), retry: nil)])
+            XCTAssertEqual(Array(web.events.dropFirst(count)), expected)
         }
     }
 

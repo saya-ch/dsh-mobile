@@ -39,7 +39,10 @@ final class GatewayEnrollmentStore {
     private let fileURL: URL
     private let writeState: @MainActor (Data, URL) throws -> Void
     private let removeStore: @MainActor (UUID) async throws -> Void
-    private var removing = false
+    // Separate scenes construct separate stores, but WebKit identifiers are shared.
+    // A reconnect must join the whole removal (including the durable state update)
+    // rather than interpreting a transiently absent ID as never registered.
+    private static var removals: [UUID: Task<Void, Error>] = [:]
 
     init(fileURL: URL = URL.applicationSupportDirectory.appending(path: "GatewayPreview/enrollment.json"),
          writeState: @escaping @MainActor (Data, URL) throws -> Void = GatewayEnrollmentStore.atomicWrite,
@@ -147,15 +150,21 @@ final class GatewayEnrollmentStore {
         try save(Record(phase: .retiring, storeID: enrollment.storeID))
     }
 
-    func finishForget() async throws {
-        guard !removing, case let .retiring(id) = try state() else { throw StateError.invalidTransition }
-        removing = true
-        defer { removing = false }
-        try await removeStore(id)
-        // A reconnect can resume this tombstone while cleanup is suspended. Never overwrite
-        // a different enrollment, or a later Forget, with this operation's result.
+    func finishForget(for id: UUID) async throws {
+        // The caller may have waited for this ID's views while another owner finished Forget.
+        // Never remove a different, later tombstone on the strength of that wait.
         guard try state() == .retiring(id) else { return }
-        try save(Record(phase: .setup))
+        if let removing = Self.removals[id] { return try await removing.value }
+        let removing = Task { @MainActor in
+            defer { Self.removals[id] = nil }
+            guard try state() == .retiring(id) else { return }
+            try await removeStore(id)
+            // Never overwrite a new enrollment or a later Forget after suspension.
+            guard try state() == .retiring(id) else { return }
+            try save(Record(phase: .setup))
+        }
+        Self.removals[id] = removing
+        try await removing.value
     }
 
     func makeWebView() throws -> WKWebView {
@@ -243,7 +252,7 @@ final class GatewayEnrollmentStore {
                 removalError = error
             }
             // Verify absence even when remove(id) returns nil error, and require it to survive
-            // the settling wait, so finishForget() never clears .retiring(id) while WebKit still
+            // the settling wait, so finishForget(for:) never clears .retiring(id) while WebKit still
             // lists (or is about to re-list) the retired store.
             if try await isStablyAbsent() { return }
             if isRetry { throw removalError ?? StateError.invalidState }

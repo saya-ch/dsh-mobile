@@ -360,7 +360,7 @@ final class GatewayPushBridgeTests: XCTestCase {
         try store.beginForget()
         XCTAssertEqual(try store.state(), .retiring(legacyStoreID))
         XCTAssertNil(store.pushGrantID(for: granted))
-        try await store.finishForget()
+        try await store.finishForget(for: legacyStoreID)
         let reenrolled = try store.enroll(origin)
         XCTAssertNotEqual(reenrolled.storeID, legacyStoreID)
         XCTAssertFalse(reenrolled.matchesIdentity(granted))
@@ -438,7 +438,7 @@ final class GatewayPushBridgeTests: XCTestCase {
 
         // Forgetting and re-enrolling the SAME origin A must also require fresh native confirmation and yield a new grant ID.
         try storeA.beginForget()
-        try await storeA.finishForget()
+        try await storeA.finishForget(for: enrollmentA.storeID)
         let reenrolledA = try storeA.enroll(originA)
         let consentA2 = PushConsentDouble()
         let bridgeA2 = try makeBridge(registration, store: storeA, enrollment: reenrolledA, consent: consentA2)
@@ -459,7 +459,7 @@ final class GatewayPushBridgeTests: XCTestCase {
             try bytes.write(to: url, options: .atomic)
         }, removeStore: { _ in })
         try storeA.beginForget()
-        try await storeA.finishForget()
+        try await storeA.finishForget(for: reenrolledA.storeID)
         let failingEnrollment = try storeA.enroll(originA)
         let failingConsent = PushConsentDouble()
         let failingBridge = try makeBridge(registration, store: failingStore, enrollment: failingEnrollment, consent: failingConsent)
@@ -890,7 +890,7 @@ final class GatewayPushBridgeTests: XCTestCase {
         // 3. Forget A and switch to Gateway B sharing the cached process token and OS authorization:
         // B must not see the cached token via status/retryRegistration until B confirms natively.
         try store.beginForget()
-        try await store.finishForget()
+        try await store.finishForget(for: enrollmentA.storeID)
         let enrollmentB = try store.enroll(originB)
         state.cleanUp(enrollmentB.storeID, in: self)
         system.status = .authorized
@@ -925,7 +925,7 @@ final class GatewayPushBridgeTests: XCTestCase {
 
         // 4. Forget B and re-enroll SAME origin A: fresh storeID, ungranted status, fresh grant ID.
         try store.beginForget()
-        try await store.finishForget()
+        try await store.finishForget(for: enrollmentB.storeID)
         let reenrolledA = try store.enroll(originA)
         state.cleanUp(reenrolledA.storeID, in: self)
         let controllerA2 = GatewayViewController(store: store, notificationRouter: GatewayNotificationRouter(),
@@ -1026,7 +1026,7 @@ final class GatewayPushBridgeTests: XCTestCase {
             XCTAssertNil(controller.presentedViewController, "Retiring enrollment must not present native push confirmation")
             XCTAssertEqual(system.authorizationOptions, [], "Retiring enrollment must not invoke OS authorization")
 
-            try await store.finishForget()
+            try await store.finishForget(for: enrollment.storeID)
             let replacement = try store.enroll(origin)
             state.cleanUp(replacement.storeID, in: self)
             assertReply(try await jsReply(web, "{action:'requestPermissionAndToken'}"), permission: "default")

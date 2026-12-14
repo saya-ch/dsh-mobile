@@ -279,10 +279,28 @@ final class FilePanelStorage {
         }
     }
 
+    // A batch coordinates sequentially on its copying thread. Only cancel() can
+    // cross threads; neither cancellation path releases scopes or the staging gate.
+    nonisolated private final class BatchReader: @unchecked Sendable {
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        func cancel() { coordinator.cancel() }
+    }
+
     nonisolated private final class CancelFlag: Sendable {
-        private let state = OSAllocatedUnfairLock(initialState: false)
-        var isCancelled: Bool { state.withLock { $0 } }
-        func cancel() { state.withLock { $0 = true } }
+        private let state = OSAllocatedUnfairLock(initialState: (cancelled: false, reader: Optional<BatchReader>.none))
+        var isCancelled: Bool { state.withLock { $0.cancelled } }
+
+        // Only the gate holder may register a reader. A queued task's cancellation
+        // must never interrupt the holder's request or poison the next batch.
+        func setReader(_ reader: BatchReader?) { state.withLock { $0.reader = reader } }
+
+        func cancel() {
+            let reader = state.withLock {
+                $0.cancelled = true
+                return $0.reader
+            }
+            reader?.cancel()
+        }
     }
 
     nonisolated private enum StagingError: Error {
@@ -315,8 +333,11 @@ final class FilePanelStorage {
     private static let swept: Void = { try? FileManager.default.removeItem(at: launchRoot) }()
     private static let gates = GateRegistry()
     private static let launchGate: StagingGate = gates.gate(for: launchRoot)
+    // Keep the canonical gate alive, not the view or storage. Only that root's
+    // next gate holder may retry these retired, never-reused UUID directories.
+    private static var failedRetirements: [URL: StagingGate] = [:]
 
-    private let directory: URL
+    private var directory: URL
     private let gate: StagingGate
     let limits: Limits
     private let securityScope: SecurityScopeAccess
@@ -366,6 +387,10 @@ final class FilePanelStorage {
         self.onBeforeOffMainReturn = onBeforeOffMainReturn
         self.onPhotoWritten = onPhotoWritten
         self.onStagingComplete = onStagingComplete
+        if gate.tryAcquireSync() {
+            retryFailedRetirements()
+            gate.release()
+        }
     }
 
     func acquireSecurityScopesIfEligible(_ sources: [URL]) -> [SecurityScopeLease]? {
@@ -390,6 +415,7 @@ final class FilePanelStorage {
         defer { leases.forEach { $0.release() } }
         guard gate.tryAcquireSync() else { return nil }
         defer { gate.release() }
+        retryFailedRetirements()
 
         guard sources.count <= limits.maxBatchFiles,
               stagedFiles + sources.count <= limits.maxTotalFiles,
@@ -452,6 +478,7 @@ final class FilePanelStorage {
               (shouldCommit?() ?? true) else { return nil }
 
         // Pending cleanup may have become possible while waiting for the gate.
+        retryFailedRetirements()
         retryPendingFailedRemovals()
         guard sources.count <= limits.maxBatchFiles,
               stagedFiles + sources.count <= limits.maxTotalFiles,
@@ -460,12 +487,14 @@ final class FilePanelStorage {
         }
         let remainingTotal = limits.maxTotalBytes - stagedBytes
 
+        let stagingDirectory = directory
+        defer { if generation != startGeneration { removeRetiredDirectory(stagingDirectory) } }
         let copied: (batch: StagingBatch, cancelled: Bool)
         do {
             copied = try await Self.copyBatchOffMain(
                 sources: sources,
                 leases: leases,
-                in: directory,
+                in: stagingDirectory,
                 limits: limits,
                 maxTotalRemaining: remainingTotal,
                 chunkSize: chunkSize,
@@ -474,9 +503,10 @@ final class FilePanelStorage {
                 onBeforeReturn: onBeforeOffMainReturn
             )
         } catch {
-            recordStagingFailure(error)
+            if generation == startGeneration { recordStagingFailure(error) }
             return nil
         }
+        guard generation == startGeneration else { return nil }
         if copied.cancelled {
             rollback(copied.batch)
             return nil
@@ -514,6 +544,7 @@ final class FilePanelStorage {
         guard let prepared = preparePhoto(image) else { return nil }
         guard gate.tryAcquireSync() else { return nil }
         defer { gate.release() }
+        retryFailedRetirements()
 
         guard limits.maxPhotoDimension > 0, limits.maxPhotoPixels > 0, limits.maxPhotoBytes > 0,
               limits.maxTotalFiles > 0, limits.maxTotalBytes > 0,
@@ -569,6 +600,7 @@ final class FilePanelStorage {
               generation == startGeneration,
               (shouldCommit?() ?? true) else { return nil }
 
+        retryFailedRetirements()
         retryPendingFailedRemovals()
         guard limits.maxPhotoDimension > 0, limits.maxPhotoPixels > 0, limits.maxPhotoBytes > 0,
               limits.maxTotalFiles > 0, limits.maxTotalBytes > 0,
@@ -579,11 +611,13 @@ final class FilePanelStorage {
         let maxBytes = min(limits.maxPhotoBytes, limits.maxTotalBytes - stagedBytes)
         guard maxBytes > 0 else { return nil }
 
+        let stagingDirectory = directory
+        defer { if generation != startGeneration { removeRetiredDirectory(stagingDirectory) } }
         let written: (batch: StagingBatch, cancelled: Bool)
         do {
             written = try await Self.encodeAndWritePhotoOffMain(
                 prepared,
-                in: directory,
+                in: stagingDirectory,
                 limits: limits,
                 maxBytes: maxBytes,
                 cancelFlag: cancelFlag,
@@ -593,9 +627,10 @@ final class FilePanelStorage {
                 onBeforeReturn: onBeforeOffMainReturn
             )
         } catch {
-            recordStagingFailure(error)
+            if generation == startGeneration { recordStagingFailure(error) }
             return nil
         }
+        guard generation == startGeneration else { return nil }
         if written.cancelled {
             rollback(written.batch)
             return nil
@@ -626,14 +661,24 @@ final class FilePanelStorage {
         pendingFailedRemovals.removeAll()
         stagedFiles = 0
         stagedBytes = 0
-        do {
-            try FileManager.default.removeItem(at: directory)
-        } catch {
-            // A missing directory is normal. The next launch retries removal under the
-            // production staging root if files remain after best-effort teardown.
-            if !Self.pathIsAbsent(directory) {
-                Self.logger.error("Could not remove owned upload staging files.")
-            }
+        let retired = directory
+        directory = retired.deletingLastPathComponent().appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        removeRetiredDirectory(retired)
+    }
+
+    private func removeRetiredDirectory(_ retired: URL) {
+        try? FileManager.default.removeItem(at: retired)
+        if Self.pathIsAbsent(retired) {
+            Self.failedRetirements[retired] = nil
+        } else {
+            Self.failedRetirements[retired] = gate
+            Self.logger.error("Could not remove owned upload staging files.")
+        }
+    }
+
+    private func retryFailedRetirements() {
+        for (retired, ownerGate) in Self.failedRetirements where ownerGate === gate {
+            removeRetiredDirectory(retired)
         }
     }
 
@@ -753,17 +798,25 @@ final class FilePanelStorage {
         onChunk: (@Sendable (URL, Int64) -> Void)?,
         onBeforeReturn: (@Sendable () async -> Void)?
     ) async throws -> (batch: StagingBatch, cancelled: Bool) {
-        let attempt = Result {
-            try copyBatchSync(
-                sources: sources,
-                leases: leases,
-                in: directory,
-                limits: limits,
-                maxTotalRemaining: maxTotalRemaining,
-                chunkSize: chunkSize,
-                isCancelled: { Task.isCancelled || cancelFlag.isCancelled },
-                onChunk: onChunk
-            )
+        let reader = BatchReader()
+        let attempt = await withTaskCancellationHandler {
+            cancelFlag.setReader(reader)
+            defer { cancelFlag.setReader(nil) }
+            return Result {
+                try copyBatchSync(
+                    sources: sources,
+                    leases: leases,
+                    in: directory,
+                    limits: limits,
+                    maxTotalRemaining: maxTotalRemaining,
+                    chunkSize: chunkSize,
+                    coordinator: reader.coordinator,
+                    isCancelled: { Task.isCancelled || cancelFlag.isCancelled },
+                    onChunk: onChunk
+                )
+            }
+        } onCancel: {
+            reader.cancel()
         }
         if let onBeforeReturn { await onBeforeReturn() }
         let result = try attempt.get()
@@ -813,6 +866,7 @@ final class FilePanelStorage {
 
     nonisolated private static func withCoordinatedRegularFile<Value>(
         at source: URL,
+        coordinator: NSFileCoordinator,
         isCancelled: () -> Bool,
         _ read: (Int32, stat) throws -> Value
     ) throws -> Value {
@@ -830,7 +884,6 @@ final class FilePanelStorage {
         guard mayBeRegularFile else { throw StagingError.invalidFile }
         if isCancelled() { throw StagingError.cancelled }
 
-        let coordinator = NSFileCoordinator(filePresenter: nil)
         var coordinationError: NSError?
         var accessResult: Result<Value, any Error>?
         // Request an in-place read, not an upload snapshot or symlink resolution.
@@ -865,6 +918,7 @@ final class FilePanelStorage {
         limits: Limits,
         maxTotalRemaining: Int64,
         chunkSize: Int,
+        coordinator: NSFileCoordinator = NSFileCoordinator(filePresenter: nil),
         isCancelled: () -> Bool,
         onChunk: (@Sendable (URL, Int64) -> Void)?
     ) throws -> StagingBatch {
@@ -886,7 +940,7 @@ final class FilePanelStorage {
             if isCancelled() { throw StagingError.cancelled }
             guard source.isFileURL else { throw StagingError.invalidFile }
             _ = try sanitizeLeafName(source)
-            let fileSize = try withCoordinatedRegularFile(at: source, isCancelled: isCancelled) { _, st in
+            let fileSize = try withCoordinatedRegularFile(at: source, coordinator: coordinator, isCancelled: isCancelled) { _, st in
                 guard st.st_size >= 0 else { throw StagingError.invalidFile }
                 return Int64(st.st_size)
             }
@@ -917,7 +971,7 @@ final class FilePanelStorage {
                     if let createdBytes { outputs.append(StagingOutput(url: target, bytes: createdBytes)) }
                 }
 
-                let written = try withCoordinatedRegularFile(at: source, isCancelled: isCancelled) { srcFD, st in
+                let written = try withCoordinatedRegularFile(at: source, coordinator: coordinator, isCancelled: isCancelled) { srcFD, st in
                     // The provider may have changed the source since the coordinated probe.
                     let expectedSize = Int64(st.st_size)
                     guard expectedSize >= 0, expectedSize <= allowedBytes else {

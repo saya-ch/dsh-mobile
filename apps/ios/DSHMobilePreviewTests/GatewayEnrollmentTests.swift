@@ -424,7 +424,11 @@ final class GatewayEnrollmentTests: XCTestCase {
     func testOwnerRetiredDuringForgetCleanupRemovesDataWithoutRedrawing() async throws {
         let fixture = try LoopbackHTTPSFixture.load()
         let state = try PreviewStateFixture(self)
-        let store = GatewayEnrollmentStore(fileURL: state.file) // Real WebKit removal.
+        var beforeCompletingForget: (@MainActor () -> Void)?
+        let store = GatewayEnrollmentStore(fileURL: state.file, writeState: { data, url in
+            beforeCompletingForget?()
+            try data.write(to: url, options: .atomic)
+        }) // Real WebKit removal.
         let enrollment = try store.enroll(state.origin(fixture))
         let controller = GatewayViewController(store: store)
         let window = try previewWindow()
@@ -442,6 +446,17 @@ final class GatewayEnrollmentTests: XCTestCase {
         controller.retireOwner()
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(try store.state(), .retiring(enrollment.storeID), "Still waiting while the view is retained")
+        let reconnect = GatewayViewController(store: GatewayEnrollmentStore(fileURL: state.file, removeStore: { _ in
+            XCTFail("Reconnecting must not remove an already completed retirement")
+        }))
+        defer { reconnect.retireOwner() }
+        beforeCompletingForget = {
+            // The reconnect observes the tombstone, but its cleanup task cannot run on the
+            // main actor until the old owner has finished writing setup on this same turn.
+            reconnect.loadViewIfNeeded()
+            reconnect.uncoverAfterActivation()
+            XCTAssertEqual(reconnect.notice, removingNotice)
+        }
         weak let releasing = held
         held = nil
         try await waitForPreview { releasing == nil }
@@ -463,6 +478,12 @@ final class GatewayEnrollmentTests: XCTestCase {
         XCTAssertNil(controller.webView)
         XCTAssertFalse(connect.previewIsVisible, "No setup screen is resurrected for a retired owner")
         XCTAssertEqual(controller.notice, removingNotice, "A retired owner's interface is left exactly as it was")
+
+        let reconnectConnect = try reconnect.button("gateway.connect")
+        try await waitForPreview { reconnectConnect.previewIsVisible || reconnect.notice == removalFailure }
+        XCTAssertTrue(reconnectConnect.previewIsVisible, "A reconnect must show setup without another retry")
+        XCTAssertNil(reconnect.notice)
+        XCTAssertTrue(try reconnect.button("gateway.retry").isHidden)
     }
 
     @MainActor
@@ -514,12 +535,19 @@ final class GatewayEnrollmentTests: XCTestCase {
         let after = try await fixture.requests(.enrolled, "/").count
         XCTAssertEqual(after, before, "A relaunch during retirement must not load the retired root")
 
-        let recovered = GatewayEnrollmentStore(fileURL: state.file)
+        // Keep real WebKit removal. Simulate an error delivered after the durable
+        // transition: the reconnect must use disk state, not show a stale Retry.
+        let recovered = GatewayEnrollmentStore(fileURL: state.file, writeState: { data, url in
+            try data.write(to: url, options: .atomic)
+            throw FixtureFailure.write
+        })
         let launchAfterRemovalWorks = GatewayViewController(store: recovered)
         launchAfterRemovalWorks.loadViewIfNeeded()
         launchAfterRemovalWorks.uncoverAfterActivation()
         let connect = try launchAfterRemovalWorks.button("gateway.connect")
-        try await waitForPreview { connect.previewIsVisible }
+        try await waitForPreview { connect.previewIsVisible || launchAfterRemovalWorks.notice == removalFailure }
+        XCTAssertTrue(connect.previewIsVisible, "A late removal error must not hide a completed Forget")
+        XCTAssertNil(launchAfterRemovalWorks.notice)
         XCTAssertEqual(try recovered.state(), .setup)
         XCTAssertNil(launchAfterRemovalWorks.webView)
     }
@@ -712,7 +740,7 @@ final class GatewayEnrollmentTests: XCTestCase {
         let before = await WKWebsiteDataStore.allDataStoreIdentifiers
         XCTAssertTrue(before.contains(enrollment.storeID))
         try store.beginForget()
-        try await store.finishForget()
+        try await store.finishForget(for: enrollment.storeID)
         let remaining = await WKWebsiteDataStore.allDataStoreIdentifiers
         XCTAssertFalse(remaining.contains(enrollment.storeID))
         print("Retired identifier absent after real WebKit removal")
@@ -748,7 +776,7 @@ final class GatewayEnrollmentTests: XCTestCase {
         freshView = nil
         try await waitForPreview { releasedFresh == nil }
         try store.beginForget()
-        try await store.finishForget()
+        try await store.finishForget(for: fresh.storeID)
     }
 
     @MainActor
@@ -759,7 +787,12 @@ final class GatewayEnrollmentTests: XCTestCase {
         let enrollment = try store.enroll(origin) // No view was made.
         state.cleanUp(enrollment.storeID, in: self)
         try store.beginForget()
-        try await store.finishForget()
+        let stale = GatewayEnrollmentStore(fileURL: state.file, removeStore: { _ in
+            XCTFail("A cleanup for another ID must not enter the current retirement's remover")
+        })
+        try await stale.finishForget(for: UUID())
+        XCTAssertEqual(try store.state(), .retiring(enrollment.storeID))
+        try await store.finishForget(for: enrollment.storeID)
         XCTAssertEqual(try store.state(), .setup)
         let ids = await WKWebsiteDataStore.allDataStoreIdentifiers
         XCTAssertFalse(ids.contains(enrollment.storeID))
@@ -767,6 +800,7 @@ final class GatewayEnrollmentTests: XCTestCase {
 
     @MainActor
     func testRemovalRetryIsBoundedToStillRegisteredRetiredID() async throws {
+        try await checkConcurrentRemovalDuringTransientAbsence()
         for succeedsOnRetry in [true, false] {
             let id = UUID()
             var registered = [id, UUID()]
@@ -801,7 +835,7 @@ final class GatewayEnrollmentTests: XCTestCase {
 
         // Post-removal absence check: when remove returns nil error while id is still listed,
         // wait once and retry remove without re-calling purgeCookies; if still listed after
-        // the second attempt, fail closed and keep finishForget() in .retiring(id).
+        // the second attempt, fail closed and keep finishForget(for:) in .retiring(id).
         for disappearsOnSecondAttempt in [true, false] {
             let state = try PreviewStateFixture(self)
             let origin = try XCTUnwrap(GatewayOrigin(rootInput: "https://example.test/"))
@@ -829,7 +863,7 @@ final class GatewayEnrollmentTests: XCTestCase {
             registered = [enrollment.storeID, UUID()]
             try store.beginForget()
             do {
-                try await store.finishForget()
+                try await store.finishForget(for: enrollment.storeID)
                 XCTAssertTrue(disappearsOnSecondAttempt, "Still registered after two nil-error removals must throw and preserve .retiring")
                 XCTAssertEqual(try store.state(), .setup)
                 XCTAssertFalse(registered.contains(enrollment.storeID))
@@ -881,7 +915,7 @@ final class GatewayEnrollmentTests: XCTestCase {
             let enrollment = try store.enroll(origin)
             registered = [enrollment.storeID, unrelated]
             try store.beginForget()
-            try await store.finishForget()
+            try await store.finishForget(for: enrollment.storeID)
             XCTAssertEqual(try store.state(), .setup)
             XCTAssertEqual(purgeCount, 1, "Cookie purge must run exactly once across the stable-absence retry")
             XCTAssertEqual(removeCount, 2, "A late resurrection must be followed by exactly one more remove")
@@ -919,7 +953,7 @@ final class GatewayEnrollmentTests: XCTestCase {
             registered = [enrollment.storeID, unrelated]
             try store.beginForget()
             do {
-                try await store.finishForget()
+                try await store.finishForget(for: enrollment.storeID)
                 XCTFail("A twice-resurrected identifier must fail closed")
             } catch {
                 XCTAssertEqual(try store.state(), .retiring(enrollment.storeID), "A resurrection past the final stability check must keep the .retiring tombstone")
@@ -961,6 +995,76 @@ final class GatewayEnrollmentTests: XCTestCase {
             XCTAssertEqual(zeroPurged, 0, "Zero ID must never be opened for cookie purge")
             XCTAssertEqual(zeroRemoved, 0)
         }
+    }
+
+    @MainActor
+    private func checkConcurrentRemovalDuringTransientAbsence() async throws {
+        let state = try PreviewStateFixture(self)
+        let origin = try XCTUnwrap(GatewayOrigin(rootInput: "https://example.test/"))
+        var registered: [UUID] = []
+        var attempts = 0
+        var settling = false
+        var resume = false
+        let first = GatewayEnrollmentStore(fileURL: state.file, removeStore: { id in
+            try await GatewayEnrollmentStore.removeRegisteredStore(id, identifiers: { registered }, remove: { _ in
+                attempts += 1
+                if attempts > 1 { throw FixtureFailure.write }
+                registered = []
+            }, waitForRelease: {}, waitForStableAbsence: {
+                settling = true
+                try await waitForPreview { resume }
+                registered = [id] // The first absence was transient; the second removal fails.
+            })
+        })
+        let id = try first.enroll(origin).storeID
+        registered = [id]
+        try first.beginForget()
+        var competingRemovals = 0
+        let reconnect = GatewayEnrollmentStore(fileURL: state.file, removeStore: { target in
+            competingRemovals += 1
+            try await GatewayEnrollmentStore.removeRegisteredStore(target, identifiers: { registered },
+                remove: { _ in XCTFail("Another owner started a competing removal") }, waitForRelease: {})
+        })
+        var failures = 0
+        var completions = 0
+        @MainActor func finish(_ owner: GatewayEnrollmentStore) async {
+            defer { completions += 1 }
+            do { try await owner.finishForget(for: id) }
+            catch FixtureFailure.write { failures += 1 }
+            catch { XCTFail("Unexpected retirement error: \(error)") }
+        }
+        let removing = Task { @MainActor in await finish(first) }
+        defer { resume = true; removing.cancel() }
+        try await waitForPreview { settling }
+        let otherState = try PreviewStateFixture(self)
+        let other = GatewayEnrollmentStore(fileURL: otherState.file, removeStore: { target in
+            XCTAssertNotEqual(target, id)
+        })
+        let otherID = try other.enroll(origin).storeID
+        try other.beginForget()
+        try await other.finishForget(for: otherID)
+        XCTAssertEqual(try other.state(), .setup, "Unrelated identifiers must not join this removal")
+        var started = false
+        let joining = Task { @MainActor in
+            started = true
+            await finish(reconnect)
+        }
+        defer { joining.cancel() }
+        // The reconnect enters finishForget on the same actor before yielding.
+        try await waitForPreview { started }
+        XCTAssertEqual(try first.state(), .retiring(id))
+        resume = true
+        try await waitForPreview { completions == 2 }
+        XCTAssertEqual(competingRemovals, 0)
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(failures, 2, "Both owners must observe the same failure")
+        XCTAssertEqual(try reconnect.state(), .retiring(id))
+        let retry = GatewayEnrollmentStore(fileURL: state.file, removeStore: { target in
+            registered.removeAll { $0 == target }
+        })
+        try await retry.finishForget(for: id)
+        XCTAssertTrue(registered.isEmpty)
+        XCTAssertEqual(try first.state(), .setup, "A failed removal must release its slot for Retry")
     }
 
     @MainActor
@@ -1081,7 +1185,7 @@ final class GatewayEnrollmentTests: XCTestCase {
                 XCTAssertThrowsError(try store.makeWebView())
                 XCTAssertThrowsError(try store.enroll(origin))
                 do {
-                    try await store.finishForget()
+                    try await store.finishForget(for: UUID())
                     XCTFail("Corrupt state must not clear the enrollment file")
                 } catch {
                     XCTAssertEqual(try Data(contentsOf: state.file), bytes)

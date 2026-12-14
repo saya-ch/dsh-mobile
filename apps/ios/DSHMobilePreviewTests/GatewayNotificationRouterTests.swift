@@ -382,7 +382,7 @@ final class GatewayNotificationRouterTests: XCTestCase {
             try store.beginForget()
             deliver("loaded-but-retiring", recipient: oldGrant)
             XCTAssertNil(router.takePendingNotification(), "A visible WebView cannot override the current tombstone")
-            try await store.finishForget()
+            try await store.finishForget(for: enrollment.storeID)
             _ = try store.enroll(origin)
             deliver("loaded-but-replaced", recipient: oldGrant)
             XCTAssertNil(router.takePendingNotification(), "An active view cannot use another enrollment, even at the same origin")
@@ -398,7 +398,7 @@ final class GatewayNotificationRouterTests: XCTestCase {
         try await waitForPreview { releasedOldWeb == nil }
 
         try store.beginForget()
-        try await store.finishForget()
+        try await store.finishForget(for: enrollment.storeID)
         let nextEnrollment = try store.grantPush(for: try store.enroll(origin))
         let nextGrant = try XCTUnwrap(nextEnrollment.pushGrantID)
         state.cleanUp(nextEnrollment.storeID, in: self)
@@ -450,7 +450,7 @@ final class GatewayNotificationRouterTests: XCTestCase {
         let grantA = try XCTUnwrap(enrollmentA.pushGrantID)
         state.cleanUp(enrollmentA.storeID, in: self)
         try store.beginForget()
-        try await store.finishForget()
+        try await store.finishForget(for: enrollmentA.storeID)
 
         let enrollmentB = try store.enroll(originB)
         state.cleanUp(enrollmentB.storeID, in: self)
@@ -520,7 +520,7 @@ final class GatewayNotificationRouterTests: XCTestCase {
 
         // Forget and re-enroll SAME origin B: old grantB taps are dropped both before and after grantB2.
         try store.beginForget()
-        try await store.finishForget()
+        try await store.finishForget(for: enrollmentB.storeID)
         let reenrolledB = try store.enroll(originB)
         state.cleanUp(reenrolledB.storeID, in: self)
         let controllerB2 = GatewayViewController(store: store, notificationRouter: router)
@@ -1049,7 +1049,7 @@ final class GatewayNotificationRouterTests: XCTestCase {
         try await waitForPreview { held.count == 1 }
         // The durable record now names a different store for the same origin.
         try store.beginForget()
-        try await store.finishForget()
+        try await store.finishForget(for: enrollment.storeID)
         let replacement = try store.enroll(origin)
         XCTAssertFalse(replacement.matchesIdentity(enrollment))
         XCTAssertNil(store.pushGrantID(for: enrollment), "The asked enrollment no longer has a grant")

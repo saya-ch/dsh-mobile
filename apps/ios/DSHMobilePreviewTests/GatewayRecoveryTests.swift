@@ -71,6 +71,15 @@ final class GatewayRecoveryTests: XCTestCase {
         try await waitForPreview { web.title == "Enrolled" && web.isLoading == false && controller.notice == nil }
         let rootsAfterMasked = try await fixture.requests(.enrolled, "/").count
         XCTAssertEqual(rootsAfterMasked, rootsBeforeMasked + 1, "Hidden Dismiss must not erase masked retryable recovery")
+
+        // Termination need not follow any accepted navigation; it still supersedes a failed Forget.
+        try await controller.forgetConfirmationButton().sendActions(for: .touchUpInside)
+        try await waitForPreview { controller.presentedViewController == nil }
+        XCTAssertEqual(controller.notice, "Could not save this change. The gateway is still enrolled.")
+        web.navigationDelegate?.webViewWebContentProcessDidTerminate?(web)
+        XCTAssertEqual(controller.notice, "The gateway page stopped. Try loading it again.")
+        XCTAssertTrue(retry.previewIsVisible)
+        XCTAssertTrue(dismiss.isHidden)
     }
 
     @MainActor
@@ -85,7 +94,7 @@ final class GatewayRecoveryTests: XCTestCase {
         let before = try await fixture.requests(.enrolled, path).count
         let roots = try await fixture.requests(.enrolled, "/").count
         web.load(URLRequest(url: fixture.url(.enrolled, path)))
-        let notice = "Open Mobile Access on a signed-in computer, then try again."
+        let notice = "Open a pairing window in Mobile Access on a signed-in computer, then try again."
         try await waitForPreview { controller.notice == notice }
         let label = try XCTUnwrap(controller.view.previewSubview("gateway.notice", of: UILabel.self))
         XCTAssertFalse(label.isHidden)
@@ -206,6 +215,16 @@ final class GatewayRecoveryTests: XCTestCase {
         await settle(.seconds(2)) { false }
         XCTAssertEqual(controller.notice, networkFailure)
         XCTAssertFalse(retry.isHidden)
+
+        // Without an initial receipt, a later retry alone cannot prove the challenged request arrived.
+        let unrequestedPath = "/__preview/no-receipt"
+        do {
+            try await awaitRequests(fixture, .unavailable, unrequestedPath, 1, timeout: .zero)
+            XCTFail("An insufficient receipt count must throw")
+        } catch {
+            XCTAssertEqual(error.localizedDescription,
+                           "Timed out waiting for fixture requests at /__preview/no-receipt: expected at least 1, observed 0.")
+        }
     }
 
     /// WebKit reports the navigation this app refused once that navigation has stopped. The
@@ -378,7 +397,7 @@ final class GatewayRecoveryTests: XCTestCase {
         try await fixture.setPairingOpen(false)
         let pair404Before = try await fixture.requests(.enrolled, "/mobile-access/pair").count
         web.load(URLRequest(url: fixture.url(.enrolled, "/mobile-access/pair")))
-        let pairNotice = "Open Mobile Access on a signed-in computer, then try again."
+        let pairNotice = "Open a pairing window in Mobile Access on a signed-in computer, then try again."
         try await waitForPreview { controller.notice == pairNotice && !web.isLoading }
         XCTAssertFalse(retry.isHidden)
         XCTAssertFalse(settings.isHidden)
@@ -593,7 +612,7 @@ final class GatewayRecoveryTests: XCTestCase {
             "Enter an HTTPS gateway address without a path, query, or sign-in details.",
             "Enter the HTTPS address of your gateway. Sign-in and pairing happen on the gateway.",
             "Forget Gateway", "Forget Gateway…", "Gateway address", "Gateway Settings",
-            "Open", "Open external link?", "Open Mobile Access on a signed-in computer, then try again.",
+            "Open", "Open external link?", "Open a pairing window in Mobile Access on a signed-in computer, then try again.",
             "Remove this gateway and its website data from this app? This does not change your account on the gateway.",
             "Removing this gateway’s website data…", "Take Photo", "The gateway page stopped. Try loading it again.",
             "This page could not be opened in the preview.", "Try Again",
@@ -976,15 +995,27 @@ final class GatewayRecoveryTests: XCTestCase {
         XCTAssertTrue(hostWindow.hitTest(target, with: nil) === overlayView, file: file, line: line)
     }
 
-    /// Bounded wait until the fixture has recorded `count` requests; assert the count afterwards.
+    private struct RequestReceiptTimeout: LocalizedError {
+        let path: String
+        let expected: Int
+        let actual: Int
+
+        var errorDescription: String? {
+            "Timed out waiting for fixture requests at \(path): expected at least \(expected), observed \(actual)."
+        }
+    }
+
+    /// Wait for the minimum receipt count, reporting only the test-owned path and counts on failure.
     @MainActor
     private func awaitRequests(_ fixture: LoopbackHTTPSFixture, _ server: LoopbackHTTPSFixture.Server,
-                               _ path: String, _ count: Int) async throws {
-        let deadline = ContinuousClock.now + .seconds(hostedConditionTimeoutSeconds)
+                               _ path: String, _ count: Int, timeout: Duration = .seconds(hostedConditionTimeoutSeconds)) async throws {
+        let deadline = ContinuousClock.now + timeout
         while true {
             let recorded = try await fixture.requests(server, path).count
             if recorded >= count { return }
-            guard ContinuousClock.now < deadline else { return }
+            guard ContinuousClock.now < deadline else {
+                throw RequestReceiptTimeout(path: path, expected: count, actual: recorded)
+            }
             try await Task.sleep(for: .milliseconds(20))
         }
     }
