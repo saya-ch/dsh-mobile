@@ -640,10 +640,17 @@ async function main(argv, env, { spawnSyncImpl = spawnSync, runImpl, startFixtur
   const budget = createBudget({ isCI });
   const run = runImpl ?? runCommand;
   const log = selection ? () => {} : console.log;
+  let stepSummary = env.GITHUB_STEP_SUMMARY;
   function report(text) {
     if (!selection) return;
     console.log(text);
-    if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `${text}\n\n`);
+    if (!stepSummary) return;
+    try {
+      appendFileSync(stepSummary, `${text}\n\n`);
+    } catch {
+      stepSummary = undefined;
+      console.warn('Controlled trust step summary unavailable');
+    }
   }
 
   // Older UIKit does not activate these alert buttons through the hosted AT driver.
