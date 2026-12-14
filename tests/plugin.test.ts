@@ -4217,6 +4217,14 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     const scopeA = join(dir, 'devices.json')
     const scopeB = join(dir, 'remote', 'devices.json')
 
+    // Observe the whole revocation flush: the HTTP response can precede its completion.
+    let capturedFacade: PushGatewayService | undefined
+    const origGwStart = MobileAccessGateway.prototype.start
+    vi.spyOn(MobileAccessGateway.prototype, 'start').mockImplementation(function (this: MobileAccessGateway) {
+      capturedFacade = (this as unknown as { pushGateway?: PushGatewayService }).pushGateway
+      return origGwStart.call(this)
+    })
+
     // Mount plugin with LAN gateway (no Host yet) and pair two devices on LAN.
     const mounted = await mount(true, 3080, {
       stateFile: scopeA,
@@ -4270,20 +4278,33 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     })
     void scopeB
 
+    const firstFacade = capturedFacade!
+    const flushes = vi.spyOn(firstFacade, 'invalidateDevices')
+    const waitForFlush = (index: number) => vi.waitFor(() => {
+      expect(flushes.mock.settledResults[index]?.type).toBeOneOf(['fulfilled', 'rejected'])
+    }, { timeout: APNS_WIN_WAIT_TIMEOUT_MS })
+
     // Revoke dev1 -> APNs fails once, so dev1 MUST be retained for retry!
     const revoke1 = await invoke(mounted.route, 'POST', '/api/mobile-access/lan/devices/revoke', JSON.stringify({ deviceId: dev1 }), '127.0.0.1', desktopMarker, '127.0.0.1', owner)
     expect(revoke1.status).toBe(200)
-    await vi.waitFor(() => expect(failedOnce).toBe(true), { timeout: APNS_WIN_WAIT_TIMEOUT_MS })
+    await waitForFlush(0)
+    expect(failedOnce).toBe(true)
+    expect(flushes.mock.settledResults[0]).toMatchObject({ type: 'rejected', value: { code: 'apns_admin_unavailable' } })
+    expect(apnsInvalidateSpy.mock.calls).toEqual([[scopeA, [dev1]]])
+    expect(apnsInvalidateSpy.mock.settledResults[0]?.type).toBe('rejected')
     expect((JSON.parse(await readFile(apnsStateFile, 'utf8')) as { registrations: Array<{ deviceId: string }> }).registrations.map(r => r.deviceId)).toContain(dev1)
 
     // Revoke dev2 later -> BOTH the previously retained dev1 AND the new dev2 MUST be purged from APNs!
     const revoke2 = await invoke(mounted.route, 'POST', '/api/mobile-access/lan/devices/revoke', JSON.stringify({ deviceId: dev2 }), '127.0.0.1', desktopMarker, '127.0.0.1', owner)
     expect(revoke2.status).toBe(200)
-    await vi.waitFor(async () => {
-      const persisted = JSON.parse(await readFile(apnsStateFile, 'utf8')) as { registrations: Array<{ deviceId: string }> }
-      expect(persisted.registrations).toEqual([])
-    }, { timeout: APNS_WIN_WAIT_TIMEOUT_MS })
-    expect(apnsInvalidateSpy).toHaveBeenCalled()
+    // Poll the operation, not the destination file: an open reader can block replacement on Windows.
+    await waitForFlush(1)
+    expect(flushes.mock.calls).toEqual([[scopeA, [dev1]], [scopeA, [dev2]]])
+    expect(flushes.mock.settledResults[1]?.type).toBe('fulfilled')
+    expect(apnsInvalidateSpy.mock.calls).toEqual([[scopeA, [dev1]], [scopeA, [dev1, dev2]]])
+    expect(apnsInvalidateSpy.mock.settledResults[1]?.type).toBe('fulfilled')
+    const persisted = JSON.parse(await readFile(apnsStateFile, 'utf8')) as { registrations: Array<{ deviceId: string }> }
+    expect(persisted.registrations).toEqual([])
 
     // Also verify Web Push remained working throughout!
     const webPushState = JSON.parse(await readFile(join(dir, 'mobile-push', 'push-state.json'), 'utf8')) as { keys?: { fingerprint: string } }
@@ -4309,13 +4330,6 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     }, apnsCfg)
     await multiSeed.close()
 
-    // Capture the pushGatewayFacade passed to MobileAccessGateway so we can enqueue two distinct scopes before Host mounts.
-    let capturedFacade: { invalidateDevices?: (scopeId: string, deviceIds: readonly string[]) => Promise<void> } | undefined
-    const origGwStart = MobileAccessGateway.prototype.start
-    vi.spyOn(MobileAccessGateway.prototype, 'start').mockImplementation(function (this: MobileAccessGateway) {
-      capturedFacade = (this as unknown as { pushGateway?: typeof capturedFacade }).pushGateway
-      return origGwStart.call(this)
-    })
     let failAlphaOnce = true
     vi.spyOn(ApnsRegistry.prototype, 'invalidateDevices').mockImplementation(async function (this: ApnsRegistry, s: string, ids: readonly string[]) {
       if (failAlphaOnce && s === 'scope-alpha') {
@@ -4330,6 +4344,7 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
       customCssFile: join(dirMulti, 'mobile.css'),
       customScriptFile: join(dirMulti, 'mobile.js'),
     }, 'admitted-peer', [], false, false, true)
+    expect(capturedFacade).not.toBe(firstFacade)
     expect(capturedFacade?.invalidateDevices).toBeDefined()
 
     // Before Host mounts: scope-alpha fails once on APNs (retained), then scope-beta runs and succeeds (also retrying scope-alpha!).
@@ -4341,14 +4356,17 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     expect(afterBetaFlush.registrations.map(r => r.deviceId)).toEqual(['dev-alpha'])
 
     // Now mount Host while scope-alpha is still queued: Web Push MUST mount cleanly AND scope-alpha flushes and clears!
+    const firstCoordinator = liveCoordinator
     const providerMulti = await mountedMulti.installPushHostServices()
     await providerMulti.registered
-    await vi.waitFor(async () => {
-      const webMulti = JSON.parse(await readFile(join(dirMulti, 'mobile-push', 'push-state.json'), 'utf8')) as { keys?: { fingerprint: string } }
-      expect(webMulti.keys?.fingerprint).toMatch(/^[0-9a-f]{64}$/u)
-      const finalApns = JSON.parse(await readFile(multiStateFile, 'utf8')) as { registrations: unknown[] }
-      expect(finalApns.registrations).toEqual([])
+    // Projection registration can precede the new coordinator. It attaches APNs only after the deferred purge.
+    await vi.waitFor(() => {
+      expect(liveCoordinator !== firstCoordinator && liveCoordinator?.hasApns).toBe(true)
     }, { timeout: APNS_WIN_WAIT_TIMEOUT_MS })
+    const webMulti = JSON.parse(await readFile(join(dirMulti, 'mobile-push', 'push-state.json'), 'utf8')) as { keys?: { fingerprint: string } }
+    expect(webMulti.keys?.fingerprint).toMatch(/^[0-9a-f]{64}$/u)
+    const finalApns = JSON.parse(await readFile(multiStateFile, 'utf8')) as { registrations: unknown[] }
+    expect(finalApns.registrations).toEqual([])
     await providerMulti.dispose()
   }, APNS_WIN_LONG_TEST_TIMEOUT_MS)
 
