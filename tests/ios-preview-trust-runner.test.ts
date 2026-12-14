@@ -250,8 +250,17 @@ describe('checked() command runner and diagnostics', () => {
     expect(calls[0]?.bin).toBe('/usr/bin/openssl')
     expect(calls[0]?.argv).toEqual(['req', '-new'])
     expect(calls[0]?.options.timeout).toBe(120_000)
+    expect(calls[0]?.options.killSignal).toBe('SIGKILL')
     expect(calls[0]?.options.cwd).toBe('/tmp/scratch')
     expect(calls[0]?.options.encoding).toBe('utf8')
+  })
+
+  it.skipIf(process.platform === 'win32')('kills a direct child ignoring SIGTERM with SIGKILL on timeout', () => {
+    expect(() => runner.checked(
+      process.execPath,
+      ['-e', 'process.on("SIGTERM", () => {}); setTimeout(() => process.exit(42), 2000)'],
+      { timeout: 250 },
+    )).toThrow(/signal=SIGKILL code=ETIMEDOUT timeoutMs=250/)
   })
 
   it('rejects non-positive timeouts before spawning', () => {
@@ -1103,5 +1112,52 @@ describe('formatSanitizedFailureReport()', () => {
       expect(report).not.toContain(`failure number ${index}`)
     }
     expect(report.match(/failure number \d/g)).toHaveLength(3)
+  })
+
+  it('strips directory names with prose connectors via sourceLocation and metadata-free fallback while preserving prose comparators', () => {
+    const payload = {
+      testNodes: [
+        {
+          nodeType: 'Test Case',
+          name: 'testConnectorDirs()',
+          nodeIdentifier: 'GatewayEnrollmentTests/testConnectorDirs()',
+          result: 'Failed',
+          durationInSeconds: 2.0,
+          children: [
+            {
+              nodeType: 'Failure Message',
+              name:
+                '/Users/runner/Build and Test/Fixture.swift:42 and ' +
+                '/Users/runner/build and test/apps/ios/Fixture.swift:42: XCTAssertFalse failed',
+            },
+            {
+              nodeType: 'Failure Message',
+              name: '(/Users/runner/build and test (ci)/Fixture$&.swift:42) and C:\\Users\\build and test\\Other.swift:9',
+              sourceLocation: {
+                filePath: '/Users/runner/build and test (ci)/Fixture$&.swift',
+                lineNumber: 42,
+              },
+            },
+            {
+              nodeType: 'Failure Message',
+              name:
+                'Expected /Users/runner/tmp/dir vs apps/ios/Fixture.swift; ' +
+                'Compare /Users/runner/tmp/dir and Fixture.swift:42; ' +
+                'Expected /Users/runner/tmp/dir and Apps/ios/Fixture.swift',
+            },
+          ],
+        },
+      ],
+    }
+
+    const report = runner.formatSanitizedFailureReport(payload)
+    expect(report).toContain(
+      ': Fixture.swift:42 and Fixture.swift:42: XCTAssertFalse failed | ' +
+      '(Fixture$&.swift:42) and Other.swift:9 | ' +
+      'Expected dir vs apps/ios/Fixture.swift; Compare dir and Fixture.swift:42; Expected dir and Apps/ios/Fixture.swift',
+    )
+    expect(report).not.toContain('Build and Test')
+    expect(report).not.toContain('build and test')
+    expect(report).not.toContain('/Users/runner')
   })
 })

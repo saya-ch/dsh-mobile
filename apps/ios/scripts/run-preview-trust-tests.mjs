@@ -155,6 +155,7 @@ export function checked(bin, argv, options = {}) {
   const result = spawnSyncImpl(bin, argv, {
     encoding: 'utf8',
     timeout: timeoutMs,
+    killSignal: 'SIGKILL',
     maxBuffer: 8 * 1024 * 1024,
     ...spawnOptions,
   });
@@ -322,6 +323,7 @@ const SPACED_DIR_WORD = `(?![^${SPACED_FORBIDDEN}\\s]+\\.[A-Za-z0-9]{1,10}(?=\\s
 const SPACED_PROSE_STOP = '(?!(?:and|or|vs|to|in|at|on|for|from|with|by|of|via|is|was|are|were|be|not|as|if|then|than|into|onto|over|under|during|failed|after|before|match|reading|saw|expected|actual|got|but|while|when|where|without|between|against)\\b)';
 const SPACED_DIR_CONT_WORD = `${SPACED_PROSE_STOP}${SPACED_DIR_WORD}`;
 const SPACED_UNQUOTED_DIR_SEG = `${SPACED_DIR_WORD}(?: ${SPACED_DIR_CONT_WORD}){0,2}`;
+const SPACED_LOC_DIR_SEG = `${SPACED_DIR_WORD}(?: (?:${SPACED_DIR_CONT_WORD}|(?:and|or|of|for) ${SPACED_DIR_CONT_WORD})){0,2}`;
 const SPACED_LEAF_WORD = `[^${SPACED_FORBIDDEN}\\s]+`;
 const SPACED_LEAF_EXT = `${SPACED_LEAF_WORD}\\.[A-Za-z0-9]{1,10}`;
 const SPACED_LEAF_SPACED_EXT = `(?:${SPACED_DIR_WORD} (?:${SPACED_DIR_CONT_WORD} )?)?${SPACED_LEAF_EXT}`;
@@ -338,8 +340,8 @@ const QUOTED_SPACED_PATTERNS = [
 ];
 
 const UNQUOTED_SPACED_LOC_PATTERNS = [
-  new RegExp(`${SPACED_LEAD}(${SPACED_WIN_ROOT}(?:${SPACED_UNQUOTED_DIR_SEG}[\\\\/]+)*?${SPACED_LEAF_SPACED_EXT})${SPACED_LOC}${SPACED_LOOKAHEAD}`, 'g'),
-  new RegExp(`${SPACED_LEAD}(${SPACED_UNIX_ROOT}(?:\\/+${SPACED_UNQUOTED_DIR_SEG})*?\\/+${SPACED_LEAF_SPACED_EXT})${SPACED_LOC}${SPACED_LOOKAHEAD}`, 'g'),
+  new RegExp(`${SPACED_LEAD}(${SPACED_WIN_ROOT}(?:${SPACED_LOC_DIR_SEG}[\\\\/]+)*?${SPACED_LEAF_SPACED_EXT})${SPACED_LOC}${SPACED_LOOKAHEAD}`, 'g'),
+  new RegExp(`${SPACED_LEAD}(${SPACED_UNIX_ROOT}(?:\\/+${SPACED_LOC_DIR_SEG})*?\\/+${SPACED_LEAF_SPACED_EXT})${SPACED_LOC}${SPACED_LOOKAHEAD}`, 'g'),
 ];
 
 const UNQUOTED_SPACED_EXT_PATTERNS = [
@@ -423,6 +425,22 @@ function collectTestCases(nodes) {
   return cases;
 }
 
+function stripKnownFilePath(rawText, filePath, base) {
+  const normalized = filePath.replace(/[\\/]+$/, '');
+  if (!normalized || normalized === base) return rawText;
+  const candidates = new Set([normalized, `file://${normalized}`, `file:///${normalized.replace(/^\/+/, '')}`]);
+  if (normalized.includes('\\')) {
+    const slash = normalized.replaceAll('\\', '/');
+    candidates.add(slash);
+    candidates.add(`file:///${slash}`);
+  }
+  let result = rawText;
+  for (const candidate of [...candidates].sort((a, b) => b.length - a.length)) {
+    if (result.includes(candidate)) result = result.replaceAll(candidate, () => base);
+  }
+  return result;
+}
+
 function collectFailureMessages(testCaseNode) {
   const messages = [];
   function walk(list) {
@@ -434,13 +452,18 @@ function collectFailureMessages(testCaseNode) {
       if (!node || typeof node !== 'object') continue;
       if (node.nodeType === 'Test Case') continue;
       if (node.nodeType === 'Failure Message') {
-        const rawText = typeof node.name === 'string' && node.name.trim()
+        let rawText = typeof node.name === 'string' && node.name.trim()
           ? node.name
           : (typeof node.details === 'string' ? node.details : '');
+        const sourceLocation = node.sourceLocation && typeof node.sourceLocation === 'object' ? node.sourceLocation : null;
+        const sourceFile = sourceLocation && typeof sourceLocation.filePath === 'string' ? sourceLocation.filePath.trim() : '';
+        const base = leafName(sourceFile);
+        if (sourceFile && base && sourceFile !== base) {
+          rawText = stripKnownFilePath(rawText, sourceFile, base);
+        }
         let sanitized = sanitizeFailureText(rawText);
-        if (node.sourceLocation && typeof node.sourceLocation === 'object') {
-          const base = leafName(node.sourceLocation.filePath);
-          const line = Number.isInteger(node.sourceLocation.lineNumber) ? node.sourceLocation.lineNumber : null;
+        if (sourceLocation) {
+          const line = Number.isInteger(sourceLocation.lineNumber) ? sourceLocation.lineNumber : null;
           if (base && line !== null) {
             const loc = `${base}:${line}`;
             if (!sanitized.includes(loc)) {
