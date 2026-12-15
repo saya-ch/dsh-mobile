@@ -510,7 +510,10 @@ final class GatewayWebNavigationTests: XCTestCase {
         // Re-add the same anchor: fragment-only, must emit nothing and fetch nothing.
         let mid = web.events.count
         _ = try await web.view.evaluateJavaScript("location.hash = 'one'; null")
-        await settle(.seconds(1)) { false }
+        await settle(.seconds(1)) { false } // Keep observing for late fetches and events even after the hash changes.
+        await settle(.seconds(hostedConditionTimeoutSeconds)) { web.view.url?.fragment == "one" }
+        let hash = try await web.view.evaluateJavaScript("location.hash") as? String
+        XCTAssertEqual(hash, "#one", "A cancelled fragment navigation would also emit and fetch nothing")
         let afterAnchor = try await fixture.requests(.enrolled, "/__preview/local").count
         XCTAssertEqual(afterAnchor, after, "Same-anchor must not fetch")
         XCTAssertEqual(web.events.count, mid, "Same-anchor must emit nothing")
