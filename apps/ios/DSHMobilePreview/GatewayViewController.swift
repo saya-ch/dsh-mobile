@@ -147,18 +147,31 @@ final class RetiredWebViewGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
 @MainActor
 final class GatewayViewController: UIViewController, UITextFieldDelegate {
     private let store: GatewayEnrollmentStore
+    private let notificationRouter: GatewayNotificationRouter
+    private let pushRegistration: GatewayPushRegistration
+    private var detachPendingNavigate: (() -> Void)?
     private(set) var webView: WKWebView?
     private var navigation: GatewayWebNavigation?
     private var filePanel: GatewayFilePanel?
+    private var pushBridge: GatewayPushBridge?
+    private var pushConsent: GatewayPushConsentPresenter?
     private var externalLinkConfirmation: GatewayExternalLinkConfirmationPresenter?
     private var pendingExternalLink: (id: UUID, task: Task<Void, Never>)?
     private var fileStorage: FilePanelStorage?
     private let makeFilePanel: ((GatewayOrigin, UIViewController) -> GatewayFilePanel)?
+    private let confirmPushGrant: ((GatewayOrigin) async -> Bool)?
     private let confirmExternalOpen: ((URL) async -> Bool)?
     private let openExternalURL: (URL) -> Void
+    private let askPage: (WKWebView, String, @escaping (Any?, (any Error)?) -> Void) -> Void
+    /// Observers a hosted test injects; production passes neither and retains neither. The first sees
+    /// every fallback load of a validated path that `routePendingNotification` starts, the second every
+    /// page reply its completion handler handles on the main actor, superseded ones included.
+    private let onFallbackLoad: ((URL) -> Void)?
+    private let onReplyHandled: (() -> Void)?
     private var recovery: GatewayRecovery?
     private var loadedEnrollment: GatewayEnrollment?
     private var hasCommittedDocument = false
+    private var notificationReplySequence: UInt = 0
 
     /// Synchronous retirement of document-scoped native work. Use a weak owner capture.
     /// A scene cover/uncover does not change the document or retire its work.
@@ -218,19 +231,39 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         return true
     }
 
-    init(store: GatewayEnrollmentStore,
+    init(store: GatewayEnrollmentStore, notificationRouter: GatewayNotificationRouter? = nil,
+         pushRegistration: GatewayPushRegistration? = nil,
          makeFilePanel: ((GatewayOrigin, UIViewController) -> GatewayFilePanel)? = nil,
+         confirmPushGrant: ((GatewayOrigin) async -> Bool)? = nil,
          confirmExternalOpen: ((URL) async -> Bool)? = nil,
-         openExternalURL: ((URL) -> Void)? = nil) {
+         openExternalURL: ((URL) -> Void)? = nil,
+         askPage: ((WKWebView, String, @escaping (Any?, (any Error)?) -> Void) -> Void)? = nil,
+         onFallbackLoad: ((URL) -> Void)? = nil,
+         onReplyHandled: (() -> Void)? = nil) {
+        let notificationRouter = notificationRouter ?? .shared
         self.store = store
+        self.notificationRouter = notificationRouter
+        self.pushRegistration = pushRegistration ?? AppDelegate.pushRegistration
         self.makeFilePanel = makeFilePanel
+        self.confirmPushGrant = confirmPushGrant
         self.confirmExternalOpen = confirmExternalOpen
+        self.onFallbackLoad = onFallbackLoad
+        self.onReplyHandled = onReplyHandled
         self.openExternalURL = openExternalURL ?? { url in
             UIApplication.shared.open(url, options: [:]) { success in
                 if !success { Logger().warning("The system declined to open an external link.") }
             }
         }
+        self.askPage = askPage ?? { webView, script, completion in
+            webView.evaluateJavaScript(script) { result, error in completion(result, error) }
+        }
         super.init(nibName: nil, bundle: nil)
+        detachPendingNavigate = notificationRouter.observePendingNavigate(owner: self, currentRecipient: { [weak self] in
+            guard let self, !self.retired, !self.cleaning, let enrollment = self.loadedEnrollment else { return nil }
+            return self.store.pushGrantID(for: enrollment)
+        }) { [weak self] in
+            self?.routePendingNotification()
+        }
     }
 
     @available(*, unavailable)
@@ -247,7 +280,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         FilePanelStorage.sweepOrphansOnLaunch()
         buildInterface()
         updateShield()
-        if !retired { restoreEnrollment() }
+        if !retired { restoreEnrollment(allowColdTap: true) }
     }
 
     func coverForInactivity() {
@@ -257,8 +290,14 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
 
     func uncoverAfterActivation() {
         guard !retired else { return }
+        LaunchTrace.log(.uncover)
         active = true
         updateShield()
+        if webView != nil, let enrollment = loadedEnrollment, store.pushGrantID(for: enrollment) != nil {
+            // Returning from Settings can restore permission after the startup check for an already-granted enrollment.
+            Task { [pushRegistration] in await pushRegistration.refreshIfAuthorized() }
+        }
+        routePendingNotification()
         presentRequestedSettings()
     }
 
@@ -285,6 +324,9 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     func retireOwner() {
         guard !retired else { return }
         retired = true
+        discardOwnedPendingNotification()
+        detachPendingNavigate?()
+        detachPendingNavigate = nil
         settingsRequested = false
         privacyOverlay.teardown()
         coverForInactivity()
@@ -331,21 +373,31 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         if !active { updateShield() }
     }
 
-    private func restoreEnrollment() {
+    private func restoreEnrollment(allowColdTap: Bool = false) {
         storageNotice = nil
         canRetryStorage = false
         do {
             switch try store.state() {
             case .setup:
+                discardOwnedPendingNotification()
+                LaunchTrace.restore(.setup)
                 setup.isHidden = false
             case let .enrolled(enrollment):
-                try showEnrollment(enrollment)
+                // Only a launch's first document takes a cold tap; a reconnect or retry discards a waiting one.
+                let waiting = notificationRouter.hasPendingNavigate
+                if !allowColdTap { discardOwnedPendingNotification() }
+                let outcome = try showEnrollment(enrollment, allowColdTap: allowColdTap)
+                LaunchTrace.restore(waiting && outcome == .noTap ? .discarded : outcome)
             case let .retiring(id):
+                discardOwnedPendingNotification()
+                LaunchTrace.restore(.retiring)
                 setup.isHidden = true
                 retiringStoreID = id
                 cleanUpRetirement(for: id)
             }
         } catch {
+            discardOwnedPendingNotification()
+            LaunchTrace.restore(.storageRetry)
             // Corrupt or inaccessible state is not permission to overwrite an unknown enrollment.
             setup.isHidden = true
             storageNotice = String(localized: "Could not read the saved gateway setup.")
@@ -354,8 +406,45 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         renderNotice()
     }
 
-    private func showEnrollment(_ enrollment: GatewayEnrollment) throws {
+    /// Returns the launch trace's restore outcome: whether the first document is a matched tap.
+    private func showEnrollment(_ enrollment: GatewayEnrollment, allowColdTap: Bool) throws -> LaunchTrace.Restore {
         let browser = try store.makeWebView()
+        let pushConsent = GatewayPushConsentPresenter(owner: self) { [weak self] in
+            guard let self else { return false }
+            return self.active && self.hasCurrentEnrollment(enrollment)
+                && self.viewIfLoaded?.window != nil && self.presentedViewController == nil
+        }
+        let grantAccess = GatewayPushBridge.GrantAccess(
+            isEnrollmentCurrent: { [weak self] in
+                self?.hasCurrentEnrollment(enrollment) == true
+            },
+            currentGrantID: { [weak self, store] in
+                guard let self, self.hasCurrentEnrollment(enrollment), let loaded = self.loadedEnrollment else { return nil }
+                return store.pushGrantID(for: loaded)
+            },
+            confirmGrant: { [weak self, pushConsent] in
+                guard let self, self.hasCurrentEnrollment(enrollment) else { return false }
+                if let custom = self.confirmPushGrant { return await custom(enrollment.origin) }
+                return await pushConsent.confirm(origin: enrollment.origin)
+            },
+            cancelConfirmation: { [weak pushConsent] in
+                pushConsent?.cancel()
+            },
+            persistGrant: { [weak self, store] in
+                guard let self, self.hasCurrentEnrollment(enrollment), let loaded = self.loadedEnrollment else {
+                    throw GatewayPushBridge.GrantError.unavailable
+                }
+                let updated = try store.grantPush(for: loaded)
+                guard let grantID = updated.pushGrantID else {
+                    throw GatewayPushBridge.GrantError.unavailable
+                }
+                if self.loadedEnrollment?.matchesIdentity(updated) == true {
+                    self.loadedEnrollment = updated
+                }
+                return grantID
+            }
+        )
+        let pushBridge = GatewayPushBridge(origin: enrollment.origin, registration: pushRegistration, grantAccess: grantAccess)
         let recovery = GatewayRecovery(origin: enrollment.origin) { [weak browser] request in
             browser?.load(request)
         }
@@ -386,16 +475,104 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         self.recovery = recovery
         self.navigation = navigation
         self.filePanel = panel
+        self.pushConsent = pushConsent
         self.externalLinkConfirmation = externalLinkConfirmation
+        self.pushBridge = pushBridge
         navigation.attach(to: browser)
         panel.attach(to: browser)
+        pushBridge.attach(to: browser)
+        if enrollment.pushGrantID != nil {
+            Task { [pushRegistration] in await pushRegistration.refreshIfAuthorized() }
+        }
         // One UI delegate per live view: a refused new window reports through the
         // navigation owner so the already-localized refusal notice appears.
         panel.onNewWindowRefused = { [weak navigation] in navigation?.refuseNewWindow() }
         panel.onOpenExternalURL = openExternal
         setup.isHidden = true
         pin(browser, inside: webHost)
-        browser.load(URLRequest(url: enrollment.origin.rootURL))
+        let target = allowColdTap ? takePendingNotificationURL(for: enrollment) : nil
+        LaunchTrace.log(.firstLoad)
+        browser.load(URLRequest(url: target ?? enrollment.origin.rootURL))
+        return target == nil ? .noTap : .matchedTap
+    }
+
+    private func hasCurrentEnrollment(_ enrollment: GatewayEnrollment) -> Bool {
+        guard !retired, !cleaning, let loaded = loadedEnrollment, loaded.matchesIdentity(enrollment) else { return false }
+        return store.hasCurrentEnrollment(loaded)
+    }
+
+    private func routePendingNotification() {
+        // Before the initial view loads, let restoreEnrollment choose the first document.
+        guard isViewLoaded, notificationRouter.observesPendingNavigate(for: self), notificationRouter.hasPendingNavigate else { return }
+        guard !retired, !cleaning, let enrollment = loadedEnrollment,
+              let grantID = store.pushGrantID(for: enrollment) else {
+            notificationRouter.discardPendingNavigate()
+            return
+        }
+        // When active, match against the whole queue; its first tap may be stale.
+        guard active, let webView, let url = takePendingNotificationURL(for: enrollment) else { return }
+        invalidatePendingNotificationReply()
+        guard let reference = GatewayPushReference.reference(in: url),
+              canOpenNotificationInPlace(webView, enrollment: enrollment) else {
+            // The shell takes this tap over without asking the page to open it. That page may still
+            // hold an older accepted tap, so a committed, idle document on the enrolled origin is first
+            // asked to drop it. Best effort: the reply is not awaited and never delays the load. A
+            // script queued just before a load is not proven to run; it matters only if the load fails
+            // and the old document stays alive.
+            if hasCommittedDocument, !webView.isLoading, webView.url.map(enrollment.origin.admits) == true {
+                askPage(webView, "window.__dshMobileOpenNotification && window.__dshMobileOpenNotification(null)") { _, _ in }
+            }
+            onFallbackLoad?(url)
+            webView.load(URLRequest(url: url))
+            return
+        }
+        let sequence = notificationReplySequence
+        // The script itself must answer the boolean `true`: a missing call, any other value
+        // (truthy non-Booleans included) or a thrown error is a decline.
+        askPage(webView, "typeof window.__dshMobileOpenNotification === 'function' && window.__dshMobileOpenNotification(\(GatewayPushReference.jsonLiteral(reference))) === true") { result, error in
+            let accepted = error == nil && (result as? Bool) == true
+            Task { @MainActor [weak self, weak webView] in
+                guard let self else { return }
+                self.onReplyHandled?()
+                guard sequence == self.notificationReplySequence else { return }
+                if accepted { return }
+                // The fallback needs a live enrolled view of the owner that still observes the
+                // router, and never runs over a newer validated tap waiting for the same grant.
+                // `webView` is the view that was asked, so while it is still this owner's view the
+                // retirement, cleaning and identity requirements of `hasCurrentEnrollment` hold as
+                // well; the durable record is the one that can change while that view lives.
+                guard self.notificationRouter.observesPendingNavigate(for: self), let webView, self.webView === webView,
+                      self.hasCurrentEnrollment(enrollment),
+                      !self.notificationRouter.hasPendingNavigate(matching: grantID) else { return }
+                self.onFallbackLoad?(url)
+                webView.load(URLRequest(url: url))
+            }
+        }
+    }
+
+    private func invalidatePendingNotificationReply() {
+        notificationReplySequence &+= 1
+    }
+
+    private func canOpenNotificationInPlace(_ webView: WKWebView, enrollment: GatewayEnrollment) -> Bool {
+        hasCommittedDocument && !webView.isLoading && recovery?.retry == nil
+            && presentedViewController == nil && webView.url.map(enrollment.origin.admits) == true
+    }
+
+    private func takePendingNotificationURL(for enrollment: GatewayEnrollment) -> URL? {
+        guard notificationRouter.observesPendingNavigate(for: self) else { return nil }
+        guard let grantID = store.pushGrantID(for: enrollment) else {
+            notificationRouter.discardPendingNavigate()
+            return nil
+        }
+        guard let path = notificationRouter.takePendingNavigate(matching: grantID),
+              let url = URL(string: path, relativeTo: enrollment.origin.rootURL)?.absoluteURL,
+              enrollment.origin.admits(url) else { return nil }
+        return url
+    }
+
+    private func discardOwnedPendingNotification() {
+        if notificationRouter.observesPendingNavigate(for: self) { notificationRouter.discardPendingNavigate() }
     }
 
     private var refusalNotice: String?
@@ -403,6 +580,9 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
     private func receive(_ event: GatewayNavigationEvent) {
         if event == .processTerminated { hasCommittedDocument = false }
         if event == .acceptedMainDocumentNavigation || event == .processTerminated {
+            // A newer navigation wins even if it later fails and leaves the old document visible.
+            invalidatePendingNotificationReply()
+            pushBridge?.invalidate()
             filePanel?.invalidate()
             cancelExternalLinkConfirmation()
             onDocumentInvalidated?()
@@ -410,7 +590,9 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
             hasCommittedDocument = true
             refusalNotice = nil
             // A provisional navigation can leave the old document live. If it did open
-            // a new panel in that interval, the actual replacement also fences that result.
+            // a panel or receive a warm tap in that interval, commit fences that result too.
+            invalidatePendingNotificationReply()
+            pushBridge?.invalidate()
             filePanel?.invalidate()
             cancelExternalLinkConfirmation()
         }
@@ -444,10 +626,14 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
 
     private func retireWebView() {
         hasCommittedDocument = false
+        pushBridge?.detach()
+        pushBridge = nil
+        pushConsent?.cancel()
+        pushConsent = nil
         cancelExternalLinkConfirmation()
         externalLinkConfirmation = nil
-        // Install the deny-all guard BEFORE detaching: each detach() only clears a
-        // delegate that is still itself, so neither removes the guard.
+        // Install the deny-all guard before detaching navigation and the file panel:
+        // a detach only clears a delegate that is still itself, not the new guard.
         let guardDelegate = RetiredWebViewGuard()
         if let retiring = webView {
             objc_setAssociatedObject(retiring, "DSHRetiredWebViewGuard", guardDelegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
@@ -527,7 +713,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
         guard settingsRequested, active, viewIfLoaded?.window != nil else { return }
         settingsRequested = false
         guard !retired, !cleaning, presentedViewController == nil, let enrollment = loadedEnrollment,
-              (try? store.state()) == .enrolled(enrollment) else { return }
+              case let .enrolled(current) = try? store.state(), current.matchesIdentity(enrollment) else { return }
         let sheet = GatewaySettingsViewController(enrollment: enrollment) { [weak self] sheet in
             self?.confirmForget(from: sheet)
         }
@@ -537,9 +723,9 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
 
     private func confirmForget(from sheet: GatewaySettingsViewController) {
         guard active, !retired, !cleaning, presentedViewController === sheet,
-              loadedEnrollment == sheet.enrollment else { return }
+              let loaded = loadedEnrollment, loaded.matchesIdentity(sheet.enrollment) else { return }
         do {
-            guard try store.state() == .enrolled(sheet.enrollment) else {
+            guard case let .enrolled(current) = try store.state(), current.matchesIdentity(sheet.enrollment) else {
                 sheet.dismiss(animated: true)
                 return
             }
@@ -551,6 +737,7 @@ final class GatewayViewController: UIViewController, UITextFieldDelegate {
             sheet.dismiss(animated: true)
             return
         }
+        discardOwnedPendingNotification()
         retireWebView()
         cleanUpRetirement(for: sheet.enrollment.storeID)
     }

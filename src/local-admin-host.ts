@@ -15,9 +15,11 @@ export function localAdminRequestHeaders(
   if (!headers.has('content-type')) headers.set('content-type', 'application/json')
   headers.delete(DESKTOP_ADMIN_HEADER)
   headers.delete(WEB_ADMIN_HEADER)
-  if (init?.method?.toUpperCase() === 'POST' && location.protocol === 'dsh-app:' && location.hostname === 'app') {
+  const method = init?.method?.toUpperCase()
+  const mutating = method === 'POST' || method === 'DELETE'
+  if (mutating && location.protocol === 'dsh-app:' && location.hostname === 'app') {
     headers.set(DESKTOP_ADMIN_HEADER, DESKTOP_ADMIN_MARKER)
-  } else if (init?.method?.toUpperCase() === 'POST' && (location.protocol === 'http:' || location.protocol === 'https:')
+  } else if (mutating && (location.protocol === 'http:' || location.protocol === 'https:')
     && isLocalAdminHostname(location.hostname)
     && headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() === 'application/json') {
     headers.set(WEB_ADMIN_HEADER, WEB_ADMIN_MARKER)
@@ -57,17 +59,31 @@ function isLinkLocalIpv4(octets: readonly [number, number, number, number]): boo
 }
 
 /**
+ * Loopback-only hostnames (`localhost`, `127/8`, or `::1`) eligible for
+ * computer-local credential administration such as APNs `.p8` key settings.
+ * Private LAN, link-local, public, CGNAT, and arbitrary DNS hostnames stay
+ * rejected so a local proxy carrying a private Host cannot access key routes.
+ */
+export function isLoopbackAdminHostname(hostname: string): boolean {
+  const host = unwrapBrackets(hostname).trim().toLowerCase()
+  if (host === 'localhost' || host === '::1') return true
+  const octets = parseIpv4(host)
+  if (octets === undefined) return false
+  return isLoopbackIpv4(octets)
+}
+
+/**
  * Hostnames that may appear on the DSH desktop admin surface.
  * Loopback, RFC1918, and IPv4 link-local are accepted. Public IPs,
  * CGNAT, and arbitrary DNS names stay rejected so DNS rebinding
  * cannot reach `/api/mobile-access`.
  */
 export function isLocalAdminHostname(hostname: string): boolean {
+  if (isLoopbackAdminHostname(hostname)) return true
   const host = unwrapBrackets(hostname).trim().toLowerCase()
-  if (host === 'localhost' || host === '::1') return true
   const octets = parseIpv4(host)
   if (octets === undefined) return false
-  return isLoopbackIpv4(octets) || isPrivateIpv4(octets) || isLinkLocalIpv4(octets)
+  return isPrivateIpv4(octets) || isLinkLocalIpv4(octets)
 }
 
 /**

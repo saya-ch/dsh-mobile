@@ -19,7 +19,7 @@ import {
 import { createPushIntegrationFixture, packPushIntegrationFixture } from './push-integration-fixture.mjs'
 import { readTransportEvidence } from './push-evidence-reader.mjs'
 import { installPackedBundle } from './packed-profile.mjs'
-import { completeSmoke } from './negative-control.mjs'
+import { completeSmoke, createWebPushOwnershipReporter } from './negative-control.mjs'
 
 const repository = fileURLToPath(new URL('../', import.meta.url))
 const TRANSPORT_MARKER = 'dsh.mobile.push.integration.transport'
@@ -1060,7 +1060,8 @@ async function openTargetFromPush(page, origin, reference, expectedSessionId) {
   return { status: response.status(), sessionIdMatched: target.sessionId === expectedSessionId, interaction: target.interaction }
 }
 
-async function runFullSmoke({ negativeControl = false, pairDiagnostic = false } = {}) {
+async function runFullSmoke({ negativeControl = false, pairDiagnostic = false, reportOwnership } = {}) {
+  reportOwnership?.()
   const dshBinValue = process.env.DSH_BOOT_SMOKE_BIN
   const tarballValue = process.env.DSH_BOOT_SMOKE_MOBILE_TARBALL
   if (typeof dshBinValue !== 'string' || dshBinValue.trim() === '') throw new Error('Set DSH_BOOT_SMOKE_BIN to the explicit read-only DSH CLI path')
@@ -1077,6 +1078,7 @@ async function runFullSmoke({ negativeControl = false, pairDiagnostic = false } 
   // All diagnostics live inside the OWNED per-run temporary root (unique run identity; no committed
   // plan-path dependency, no fixed filenames, no clean-checkout ENOENT / repeat-run EEXIST). The
   // optional pair-diagnostic log requires an explicit absolute output path from the caller.
+  reportOwnership?.({ phase: 'diagnostic-setup' })
   const root = await mkdtemp(join(tmpdir(), prefix))
   // Optional explicit seam for behavioral coverage of the runtime-diagnostic setup-failure path:
   // an absolute directory for the runtime diagnostic; defaults to the owned root. Pointing it at an
@@ -1093,7 +1095,8 @@ async function runFullSmoke({ negativeControl = false, pairDiagnostic = false } 
   // Owned fail-closed diagnostic setup (fix-round-2 N1): any failure here is reported by its named
   // condition, closes acquired descriptors (caller-owned partial files are kept, never overwritten
   // or deleted), removes ONLY this owned root, and exits before any package/profile/DSH/browser work.
-  const failClosedSetup = async named => {
+  const failClosedSetup = async (named, error) => {
+    reportOwnership?.({ cleanup: 'in-progress' }, error)
     const closed = []
     for (const [label, fd] of [['runtime-diagnostic', runtimeDiagnosticFd], ['pair-diagnostic', pairDiagnosticFd]]) {
       if (fd !== undefined) { try { closeSync(fd); closed.push(label) } catch { closed.push(`${label}:close-failed`) } }
@@ -1102,22 +1105,23 @@ async function runFullSmoke({ negativeControl = false, pairDiagnostic = false } 
     // outputs (pair log / seam diagnostics dir) are never inside it and are never touched.
     let rootRemoved = false
     try { await rm(root, { recursive: true, force: true }); rootRemoved = true } catch { rootRemoved = false }
+    reportOwnership?.({ cleanup: rootRemoved && !closed.some(label => label.endsWith(':close-failed')) ? 'passed' : 'failed' })
     console.log(JSON.stringify({ status: 'DIAGNOSTIC_SETUP_FAILED', failure: named,
       ownedRoot: root, rootRemoved, descriptorsClosed: closed,
       callerTargetTouched: false, mode: pairDiagnostic ? 'pair-diagnostic' : negativeControl ? 'negative-control-owner' : 'positive' }))
     process.exit(1)
   }
   try { await mkdir(diagnosticsDir, { recursive: true }) }
-  catch (error) { await failClosedSetup(`diagnostics-dir-create:${error?.code ?? error?.name ?? 'Error'}`) }
+  catch (error) { await failClosedSetup(`diagnostics-dir-create:${error?.code ?? error?.name ?? 'Error'}`, error) }
   try {
     identity = { runId: pairDiagnosticRunId, at: new Date().toISOString(), mode: pairDiagnostic ? 'pair-diagnostic' : negativeControl ? 'negative-control-owner' : 'positive',
       smokeSha256: await fileSha256(fileURLToPath(import.meta.url)), tarballSha256,
       dshVersion, runtimeCli: binary, transportHelperSha256: await fileSha256(transportPath),
       networkGuardSha256: await fileSha256(networkGuardPath), preflightSha256: await fileSha256(preflightPath) }
-  } catch (error) { await failClosedSetup(`run-identity:${error?.code ?? error?.name ?? 'Error'}`) }
+  } catch (error) { await failClosedSetup(`run-identity:${error?.code ?? error?.name ?? 'Error'}`, error) }
   try {
     runtimeDiagnosticFd = openSync(runtimeDiagnosticPath, 'wx', 0o600)
-  } catch (error) { await failClosedSetup(`runtime-diagnostic-open:${error?.code ?? error?.name ?? 'Error'}`) }
+  } catch (error) { await failClosedSetup(`runtime-diagnostic-open:${error?.code ?? error?.name ?? 'Error'}`, error) }
   if (pairDiagnostic) {
     if (typeof pairDiagnosticTarget !== 'string' || !isAbsolute(pairDiagnosticTarget)) {
       await failClosedSetup('pair-diagnostic-target-missing')
@@ -1224,6 +1228,7 @@ async function runFullSmoke({ negativeControl = false, pairDiagnostic = false } 
   deadlineTimer = setTimeout(() => { void cancelOwnedRuntime() }, remainingBodyMs)
   deadlineTimer.unref()
   try {
+    reportOwnership?.({ phase: 'packed-profile' })
     gatewayPort = await traced('reserve-loopback-gateway-port', () => reserveLoopbackPort())
     const mobileState = join(home, 'mobile-access')
     await traced('create-owned-mobile-state-directory', () => mkdir(mobileState, { recursive: true }))
@@ -1256,6 +1261,7 @@ async function runFullSmoke({ negativeControl = false, pairDiagnostic = false } 
     const fixtureRequire = createRequire(join(profile, 'package.json'))
     const installedHostFixtureIdentity = await traced('resolve-public-host-fixture-identity', () => installedPackageIdentity(fixtureRequire.resolve(packedFixture.packageName)))
     const transportSeed = { ...keyMaterial }
+    reportOwnership?.({ phase: 'runtime-startup' })
     mark('before', 'launch-owned-dsh-process')
     dsh = launchDsh(root, home, binary, { nonce: transportNonce, transportEvidence: evidenceFile,
       guardEvidence: guardEvidenceFile, preflightEvidence: preflightEvidenceFile, fixtureNonce, fixtureControl })
@@ -1284,6 +1290,7 @@ async function runFullSmoke({ negativeControl = false, pairDiagnostic = false } 
       guardBlockedCount: 0, guardBlockedSamplingPoint: 'startup-window',
       baseline: { dnsOwned: 1, requestsAccepted: 0, appleRequestsBlocked: 2 } })
     stage = 'browser'
+    reportOwnership?.({ phase: 'browser-boot' })
     // Route ONLY the owned exact public authority through an owned loopback CONNECT tunnel; every
     // other CONNECT authority is destroyed, and desktop-style contexts keep direct loopback access
     // (probe-verified per-context proxy: page navigation and APIRequestContext both honor it).
@@ -1656,6 +1663,7 @@ async function runFullSmoke({ negativeControl = false, pairDiagnostic = false } 
     }))
     assert.equal(dedicatedDocument.gatewayMarker, 'authenticated')
     assert.equal(dedicatedDocument.manifestHref, '/mobile-access/push/manifest.webmanifest')
+    reportOwnership?.({ phase: 'push-flow' })
     await phone.route('**/api/session/prompt', async route => {
       if (!promptHoldPromise) { await route.abort('blockedbyclient'); return }
       promptHoldReached?.resolve({ method: route.request().method(), held: true })
@@ -2567,6 +2575,7 @@ async function runFullSmoke({ negativeControl = false, pairDiagnostic = false } 
     cases.push('a fresh public Host source after restart created and resolved a new encrypted registry-owned reference')
 
 
+    reportOwnership?.({ phase: 'ownership-check' })
     const deviceBContext = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
       locale: 'en-US', ignoreHTTPSErrors: true, proxy: ownedContextProxy })
     await traced('arm-release-check-abort-device-b', () => armReleaseCheckAbort(deviceBContext, 'device-b', releaseCheckAllowedOrigins))
@@ -2603,6 +2612,7 @@ async function runFullSmoke({ negativeControl = false, pairDiagnostic = false } 
     assert.deepEqual(deviceBResolve.body, deviceBMissing.body, 'Cross-device denial was not the neutral missing-reference result')
     assert.equal(JSON.stringify(deviceBResolve.body).includes(postRestartReference), false)
     negativeObserved = true
+    reportOwnership?.({ phase: 'post-ownership', guard: 'observed' })
     cases.push('paired Device B received the same neutral 404 for Device A actual reference and a random missing reference')
 
     // A random missing reference is only a negative lookup; no registry state is fabricated.
@@ -2809,8 +2819,12 @@ async function runFullSmoke({ negativeControl = false, pairDiagnostic = false } 
       cleanup: 'browser and both owned DSH children drained before temporary root removal',
     }
   } catch (error) {
-    if (error !== pairDiagnosticComplete) failed = new Error(`Task 8 smoke failed at ${stage}: ${safeText(error?.stack ?? error)}`)
+    if (error !== pairDiagnosticComplete) {
+      reportOwnership?.({}, error)
+      failed = new Error(`Task 8 smoke failed at ${stage}: ${safeText(error?.stack ?? error)}`)
+    }
   } finally {
+    reportOwnership?.({ cleanup: 'in-progress' })
     clearTimeout(deadlineTimer)
     promptHoldRelease?.resolve()
     try {
@@ -2910,6 +2924,8 @@ async function runFullSmoke({ negativeControl = false, pairDiagnostic = false } 
       try { closeSync(pairDiagnosticFd) } catch {}
     }
     try { closeSync(runtimeDiagnosticFd) } catch {}
+    if (cleanupFailures.length > 0) reportOwnership?.({ cleanup: 'failed' }, cleanupFailures[0])
+    else reportOwnership?.({ cleanup: 'passed' })
   }
   if (pairDiagnosticResult !== undefined) {
     if (cleanupFailures.length > 0) throw new AggregateError(cleanupFailures, 'Owned pair diagnostic cleanup failed')
@@ -2941,7 +2957,10 @@ async function runFullSmoke({ negativeControl = false, pairDiagnostic = false } 
     // The helper's terminal receipt requires exactly one recorded deliberate failure observed by
     // the run: the cross-device ownership denial itself is that condition.
     const deliberate = new Error('Push ownership negative: paired Device B received the neutral missing-reference denial for Device A actual reference')
-    completeSmoke(negativeObserved ? [deliberate] : [], OWNER_NEGATIVE_MARKER, negativeObserved)
+    completeSmoke(negativeObserved ? [deliberate] : [], OWNER_NEGATIVE_MARKER, negativeObserved, receipt => {
+      reportOwnership?.({ phase: 'receipt-ready' })
+      console.log(receipt)
+    })
   }
   return summary
 }
@@ -2949,6 +2968,10 @@ async function runFullSmoke({ negativeControl = false, pairDiagnostic = false } 
 if (args.includes('--transport-self-test')) {
   const result = await transportSelfTest()
   console.log(JSON.stringify(result, null, 2))
+} else if (args.includes('--negative-control-owner')) {
+  const reportOwnership = createWebPushOwnershipReporter()
+  try { await runFullSmoke({ negativeControl: true, reportOwnership }) }
+  catch (error) { reportOwnership({}, error); throw error }
 } else {
-  await runFullSmoke({ negativeControl: args.includes('--negative-control-owner'), pairDiagnostic: args.includes('--pair-diagnostic') })
+  await runFullSmoke({ pairDiagnostic: args.includes('--pair-diagnostic') })
 }

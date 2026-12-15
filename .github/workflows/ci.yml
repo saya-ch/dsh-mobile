@@ -87,11 +87,10 @@ jobs:
         if: matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.2-rc.2'
         shell: bash
         run: |
-          if npm run smoke:web-push -- --negative-control-owner > "$RUNNER_TEMP/web-push-ownership-negative.log" 2>&1; then
-            cat "$RUNNER_TEMP/web-push-ownership-negative.log"
-            exit 1
-          fi
-          node scripts/negative-control.mjs "$RUNNER_TEMP/web-push-ownership-negative.log" "Push ownership negative control detected"
+          log="$RUNNER_TEMP/web-push-ownership-negative.log"
+          smoke_status=0
+          npm run smoke:web-push -- --negative-control-owner > "$log" 2>&1 || smoke_status=$?
+          node scripts/negative-control.mjs "$log" "Push ownership negative control detected" --web-push-ownership "$smoke_status"
       - name: Verify same-origin Blob media without widening external CSP sources
         if: matrix.dsh == '0.2.1-rc.3'
         run: npm run smoke:blob-media
@@ -324,11 +323,10 @@ jobs:
       - name: Reject a tap reference owned by another paired device
         shell: bash
         run: |
-          if npm run smoke:web-push -- --negative-control-owner > "$RUNNER_TEMP/web-push-ownership-negative-rc3.log" 2>&1; then
-            cat "$RUNNER_TEMP/web-push-ownership-negative-rc3.log"
-            exit 1
-          fi
-          node scripts/negative-control.mjs "$RUNNER_TEMP/web-push-ownership-negative-rc3.log" "Push ownership negative control detected"
+          log="$RUNNER_TEMP/web-push-ownership-negative-rc3.log"
+          smoke_status=0
+          npm run smoke:web-push -- --negative-control-owner > "$log" 2>&1 || smoke_status=$?
+          node scripts/negative-control.mjs "$log" "Push ownership negative control detected" --web-push-ownership "$smoke_status"
 
   push-contract-platforms:
     name: Push contract (${{ matrix.os }})

@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import UserNotifications
 
 /// B7: test-host isolation resolver. When `DSH_PREVIEW_STATE_DIR` is non-empty
 /// (the shared scheme sets it to `TestHost` for hosted tests), the enrollment
@@ -30,13 +31,21 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         willConnectTo session: UISceneSession,
         options connectionOptions: UIScene.ConnectionOptions
     ) {
+        LaunchTrace.log(connectionOptions.notificationResponse == nil ? .sceneConnect : .sceneConnectWithResponse)
         guard let windowScene = scene as? UIWindowScene else { return }
-        connect(windowScene, shortcut: connectionOptions.shortcutItem)
+        connect(windowScene, shortcut: connectionOptions.shortcutItem, notificationResponse: connectionOptions.notificationResponse)
     }
 
-    func connect(_ windowScene: UIWindowScene, shortcut: UIApplicationShortcutItem?) {
+    func connect(_ windowScene: UIWindowScene, shortcut: UIApplicationShortcutItem?, notificationResponse: UNNotificationResponse? = nil) {
+        connect(windowScene, shortcut: shortcut, notificationTap: notificationResponse.map(GatewayNotificationTap.init))
+    }
+
+    func connect(_ windowScene: UIWindowScene, shortcut: UIApplicationShortcutItem?, notificationTap: GatewayNotificationTap?) {
         let window = UIWindow(windowScene: windowScene)
-        window.rootViewController = GatewayViewController(store: GatewayEnrollmentStore(fileURL: PreviewStateLocation.testHostFileURL))
+        let controller = GatewayViewController(store: GatewayEnrollmentStore(fileURL: PreviewStateLocation.testHostFileURL))
+        // The controller now owns the observer, but has not loaded its root yet.
+        if let notificationTap { GatewayNotificationRouter.shared.receive(notificationTap) }
+        window.rootViewController = controller
         self.window = window
         window.makeKeyAndVisible()
         // A dynamic quick action is available after the app has first launched.

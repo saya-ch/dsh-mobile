@@ -4,7 +4,6 @@ import {
   MAX_ATTEMPTS,
   MAX_CONCURRENT_SENDS,
   MAX_PENDING_PER_SCOPE,
-  OUTCOME_TTL_MS,
   type PushCustomNotification,
   type PushCustomNotificationResult,
   type PushIntent,
@@ -19,6 +18,11 @@ import {
   type PushTarget,
   type VapidKeys,
 } from './contracts.js'
+import {
+  boundedSnapshot, createCustomPushSource, guardDeliveryIntent, sourceId,
+  MAX_RECEIPTS_PER_SCOPE, MAX_REFERENCES_PER_SCOPE, MAX_TEST_QUEUE, RETRY_BACKOFF_MS, TEST_RATE_LIMIT_MS,
+  type DeliveryGuard,
+} from './delivery-core.js'
 import { buildDeclarativePayload } from './payload.js'
 import type { PushRegistry } from './registry.js'
 import { pruneOrphanedDeferrals } from './retention.js'
@@ -26,11 +30,6 @@ import { PushSender, type PushSendResult } from './sender.js'
 import type { PushHost } from './contracts.js'
 
 const RECONCILE_INTERVAL_MS = 30_000
-const RETRY_BACKOFF_MS = [1_000, 5_000] as const
-const MAX_RECEIPTS_PER_SCOPE = 1_024
-const MAX_REFERENCES_PER_SCOPE = 1_024
-const MAX_TEST_QUEUE = 64
-const TEST_RATE_LIMIT_MS = 60_000
 const UNVERIFIABLE_RECHECK_MS = 30_000
 
 type AuthorizedDevice = Readonly<{ id: string; expiresAt: number }>
@@ -40,7 +39,6 @@ type OriginInput = Readonly<{
   authorizedDevices: () => Promise<readonly AuthorizedDevice[]>
 }>
 type Origin = OriginInput & { active: boolean; generation: number }
-type GuardResult = 'allowed' | 'denied' | 'unverifiable'
 type Work =
   | { kind: 'intent'; intent: PushIntent }
   | { kind: 'test'; key: PushRecipientKey; resolve: () => void; reject: (error: Error) => void }
@@ -55,28 +53,13 @@ export interface PushDeliveryOptions {
 function ownerId(value: PushOwner): string { return JSON.stringify([value.scopeId, value.deviceId, value.origin]) }
 function keyId(value: PushRecipientKey): string { return JSON.stringify([value.scopeId, value.deviceId, value.origin, value.installationId]) }
 function sameKey(a: PushRecipientKey, b: PushRecipientKey): boolean { return keyId(a) === keyId(b) }
-function sourceId(source: PushSource, key: PushRecipientKey): string { return `${source.sourceId}\u0000${keyId(key)}` }
 function isPreferenceEnabled(preferences: PushPreferences, category: PushSource['category']): boolean { return preferences[category] === true }
-function notificationText(value: unknown, maximum: number, label: string): string {
-  if (typeof value !== 'string') throw new TypeError(`push_${label}_invalid`)
-  const text = value.trim().replace(/[\u0000-\u001f\u007f]+/gu, ' ')
-  if (text.length === 0 || text.length > maximum) throw new TypeError(`push_${label}_invalid`)
-  return text
-}
 function pendingHas(snapshot: PushSnapshot, intent: PushIntent): boolean { return snapshot.pending.some(item => item.id === intent.id && sameKey(item.key, intent.key)) }
 function recipientCurrent(snapshot: PushSnapshot, intent: PushIntent): boolean {
   const registration = snapshot.registrations.find(row => sameKey(row, intent.key))
   return !!registration && registration.enabled && registration.health === 'ready'
     && registration.generation === intent.recipientGeneration && registration.keyFingerprint === snapshot.keys?.fingerprint
     && isPreferenceEnabled(registration.preferences, intent.source.category)
-}
-function boundedSnapshot(snapshot: PushSnapshot, now: number): PushSnapshot {
-  return {
-    ...snapshot,
-    pending: snapshot.pending.filter(item => item.source.expiresAt > now),
-    receipts: snapshot.receipts.filter(item => item.expiresAt > now),
-    references: snapshot.references.filter(item => item.expiresAt > now),
-  }
 }
 function uniqueIds(items: readonly { readonly id: string }[]): Set<string> { return new Set(items.map(item => item.id)) }
 
@@ -187,34 +170,16 @@ export class PushDelivery {
    */
   async notifyCustom(input: PushCustomNotification): Promise<PushCustomNotificationResult> {
     if (!this.#started || this.#closed || !this.#admitting) throw new Error('push_unavailable')
-    const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : ''
-    if (sessionId === '' || sessionId.length > 4_096) throw new TypeError('push_session_id_invalid')
-    const title = notificationText(input.title, 80, 'title')
-    const body = notificationText(input.body, 200, 'body')
-    const category = input.category ?? 'response'
-    if (!['question', 'plan', 'approval', 'response', 'goal', 'failure'].includes(category)) {
-      throw new TypeError('push_category_invalid')
-    }
-    const now = this.#now()
-    const maximumExpiry = now + OUTCOME_TTL_MS
-    if (input.expiresAt !== undefined && (!Number.isSafeInteger(input.expiresAt) || input.expiresAt <= now)) {
-      throw new TypeError('push_expiry_invalid')
-    }
-    const expiresAt = Math.min(input.expiresAt ?? maximumExpiry, maximumExpiry)
-    if (!await this.#host.sessionExists(sessionId)) throw new Error('push_session_unavailable')
-    const source: PushSource = {
-      sourceId: `custom:${randomUUID()}`,
-      sessionId,
-      targetSessionId: sessionId,
-      category,
-      createdAt: now,
-      expiresAt,
-      lifetime: 'committed',
-      custom: { title, body },
-    }
+    return this.admitCustom(createCustomPushSource(input, this.#now()))
+  }
+
+  /** Accept the same already-validated custom event when a coordinator fans out to two channels. */
+  async admitCustom(source: PushSource): Promise<PushCustomNotificationResult> {
+    if (!this.#started || this.#closed || !this.#admitting) throw new Error('push_unavailable')
+    if (!await this.#host.sessionExists(source.sessionId)) throw new Error('push_session_unavailable')
     const queued = await this.#admit(source)
     this.#kick()
-    return { queued, expiresAt }
+    return { queued, expiresAt: source.expiresAt }
   }
 
   async resolve(owner: PushOwner, reference: string): Promise<PushTarget | undefined> {
@@ -535,12 +500,12 @@ export class PushDelivery {
     else work.reject(new Error('push_test_unavailable'))
   }
 
-  async #guard(intent: PushIntent, origin: Origin): Promise<GuardResult> {
+  async #guard(intent: PushIntent, origin: Origin): Promise<DeliveryGuard> {
     return this.#guardKey(intent.key, intent.source, origin, true, intent.recipientGeneration)
   }
 
   /** Maps the Host tri-state for durable-work decisions; boolean eligible() would collapse transient uncertainty into denial. */
-  async #sourceGuard(source: PushSource): Promise<GuardResult> {
+  async #sourceGuard(source: PushSource): Promise<DeliveryGuard> {
     if (!this.#host.available) return 'unverifiable'
     if (source.custom !== undefined) {
       try { return await this.#host.sessionExists(source.sessionId) ? 'allowed' : 'denied' } catch { return 'unverifiable' }
@@ -554,32 +519,27 @@ export class PushDelivery {
     return 'unverifiable'
   }
 
-  async #guardKey(key: PushRecipientKey, source: PushSource, origin: Origin, requireEligible: boolean, expectedGeneration?: number): Promise<GuardResult> {
+  async #guardKey(key: PushRecipientKey, source: PushSource, origin: Origin, requireEligible: boolean, expectedGeneration?: number): Promise<DeliveryGuard> {
     const epoch = origin.generation
-    if (this.#closed || !origin.active || this.#origins.get(this.#originId(origin)) !== origin || source.expiresAt <= this.#now()) return 'denied'
+    const isCurrent = () => !this.#closed && !this.#originDetached(origin) && origin.generation === epoch && source.expiresAt > this.#now()
+    if (!isCurrent()) return 'denied'
     if (!this.#host.available) return 'unverifiable'
-    let first: PushRegistration | undefined
-    try { first = this.#registration(key) } catch { return 'unverifiable' }
-    if (!first || !first.enabled || first.health !== 'ready' || (expectedGeneration !== undefined && first.generation !== expectedGeneration)
-      || (requireEligible && !isPreferenceEnabled(first.preferences, source.category))) return 'denied'
-    if (requireEligible) {
-      const guard = await this.#sourceGuard(source)
-      if (guard === 'denied') return 'denied'
-      if (guard === 'unverifiable') return 'unverifiable'
-    }
-    const auth = await this.#readAuthorized(origin)
-    if (!auth) return 'unverifiable'
-    const device = auth.get(key.deviceId)
-    if (!device || device.expiresAt <= this.#now()) return 'denied'
-    if (this.#closed || !origin.active || origin.generation !== epoch || this.#origins.get(this.#originId(origin)) !== origin || source.expiresAt <= this.#now()) return 'denied'
-    let latest: PushRegistration | undefined
-    let latestFingerprint: string | undefined
-    try { latest = this.#registration(key); latestFingerprint = this.#registry.snapshot().keys?.fingerprint } catch { return 'unverifiable' }
-    if (!latest || !latest.enabled || latest.health !== 'ready' || latest.generation !== first.generation
-      || latest.keyFingerprint !== first.keyFingerprint || latestFingerprint !== latest.keyFingerprint
-      || (expectedGeneration !== undefined && latest.generation !== expectedGeneration)
-      || (requireEligible && !isPreferenceEnabled(latest.preferences, source.category))) return 'denied'
-    return 'allowed'
+    return guardDeliveryIntent({
+      isCurrent,
+      readRecipient: () => {
+        const row = this.#registration(key)
+        if (!row || !row.enabled || row.health !== 'ready' || (expectedGeneration !== undefined && row.generation !== expectedGeneration)
+          || (requireEligible && !isPreferenceEnabled(row.preferences, source.category))) return undefined
+        return JSON.stringify([row.generation, row.keyFingerprint])
+      },
+      checkSource: async () => requireEligible ? this.#sourceGuard(source) : 'allowed',
+      checkAuthorization: async () => {
+        const auth = await this.#readAuthorized(origin)
+        if (!auth) return 'unverifiable'
+        const device = auth.get(key.deviceId)
+        return device && device.expiresAt > this.#now() ? 'allowed' : 'denied'
+      },
+    })
   }
 
   async #ensureReference(intent: PushIntent): Promise<{ registration: PushRegistration; keys: VapidKeys; reference: string } | undefined> {

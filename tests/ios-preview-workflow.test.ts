@@ -32,7 +32,7 @@ const pure: string[] = selectTests('pure')
 const first = '11111111-2222-3333-4444-555555555555'
 const second = 'AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE'
 const sha = 'a'.repeat(40)
-const focused = 'focused+enrollment+files+navigation'
+const focused = 'focused+enrollment+files+navigation+push'
 const plan = 'DSHMobilePreview_iphonesimulator27.2-arm64.xctestrun'
 const plist = '<plist><dict><key>TestConfigurations</key><array><dict><key>TestTargets</key><array><dict>' +
   '<key>BlueprintName</key><string>DSHMobilePreviewTests</string></dict></array></dict></array></dict></plist>'

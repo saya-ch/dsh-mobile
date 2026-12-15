@@ -560,7 +560,8 @@ const documents = new Set([
   '/__preview/binary', '/__preview/window-target', '/__preview/download-target', '/__preview/form',
   '/__preview/form-result', '/__preview/set-cookie', '/__preview/cookie-echo', '/__preview/disconnect', '/mobile-access/pair',
   '/__preview/file-panel-held', '/__preview/retirement-probe', '/__preview/retirement-navigation',
-  '/__preview/basic-auth', '/__preview/form-unavailable', '/__preview/form-unavailable/result',
+  '/__preview/basic-auth', '/__preview/form-unavailable', '/__preview/form-unavailable/result', '/__preview/push-frame',
+  '/__preview/push-held',
 ]);
 
 function probe(origin, ca) {
@@ -843,9 +844,11 @@ async function main(argv, env, { spawnSyncImpl = spawnSync, runImpl, startFixtur
   let unavailableRoot = 503;
   const cookie = 'dsh_preview_fixture=' + randomUUID();
   const heldFilePanelResponses = new Set();
+  const heldPushResponses = new Map();
 
   function handle(role, req, res) {
-    const path = new URL(req.url, `http://${host}`).pathname;
+    const url = new URL(req.url, `http://${host}`);
+    const path = url.pathname;
     const method = req.method;
     const headers = { 'Cache-Control': 'no-store' };
     function send(status, type, body, extra = {}) {
@@ -870,6 +873,40 @@ async function main(argv, env, { spawnSyncImpl = spawnSync, runImpl, startFixtur
     }
     // Stateless on every role: failures a gateway can answer at the HTTP layer.
     if (method === 'GET' && path === '/__preview/basic-auth') return basicChallenge();
+    if ((role === 'enrolled' || role === 'foreign') && method === 'GET' && path === '/__preview/push-frame') {
+      return html('Push Frame', `<script>
+      (async () => {
+        const handler = window.webkit?.messageHandlers?.dshMobilePush;
+        if (!handler) return parent.postMessage('missing', ${JSON.stringify(origins.enrolled)});
+        try {
+          await handler.postMessage({action: 'requestPermissionAndToken'});
+          parent.postMessage('accepted', ${JSON.stringify(origins.enrolled)});
+        } catch {
+          parent.postMessage('rejected', ${JSON.stringify(origins.enrolled)});
+        }
+      })();
+    </script>`);
+    }
+    if (role === 'enrolled' && path === '/__preview/push-held') {
+      const id = url.searchParams.get('id');
+      if (!/^[A-F0-9-]{36}$/.test(id ?? '')) return send(400, 'text/plain', 'Missing push fixture identifier');
+      const held = heldPushResponses.get(id);
+      if (method === 'GET') {
+        if (held) return send(409, 'text/plain', 'Push document already held');
+        heldPushResponses.set(id, { response: res, release: () => html('Preview Push Replacement') });
+        res.once('close', () => {
+          if (heldPushResponses.get(id)?.response === res) heldPushResponses.delete(id);
+        });
+        return;
+      }
+      if (method === 'HEAD') return send(held ? 204 : 404, 'text/plain', '');
+      if (method === 'POST') {
+        if (!held) return send(409, 'text/plain', 'No active push document to release');
+        heldPushResponses.delete(id);
+        held.release();
+        return send(204, 'text/plain', '');
+      }
+    }
     if (method === 'GET' && path === '/__preview/form-unavailable') {
       return html('Fixture Form', '<form method="post" action="/__preview/form-unavailable/result"><button>Continue</button></form>');
     }

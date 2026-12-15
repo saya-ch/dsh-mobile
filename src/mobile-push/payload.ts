@@ -76,7 +76,7 @@ const messages: Readonly<Record<PushLocale, Readonly<Record<PushCategory, readon
   },
 }
 
-function validateNavigate(navigate: string, category: PushCategory): void {
+export function validatePushNavigate(navigate: string, category: PushCategory): void {
   // Internal route templates stay root-relative (Test has no source Session, so its tap target is
   // the bare app root; every alert category keeps the opaque one-time reference route unchanged).
   // The sender resolves this template against the registration origin before encryption because
@@ -87,6 +87,20 @@ function validateNavigate(navigate: string, category: PushCategory): void {
   }
 }
 
+export function buildPushNotificationCopy(
+  category: PushCategory,
+  locale: PushLocale,
+  custom?: { readonly title: string; readonly body: string },
+): { title: string; body: string } {
+  if (!Object.hasOwn(messages, locale) || !Object.hasOwn(messages[locale], category)
+    || (custom !== undefined && (!custom || typeof custom.title !== 'string' || custom.title.length === 0 || custom.title.length > 80
+      || typeof custom.body !== 'string' || custom.body.length === 0 || custom.body.length > 200))) {
+    throw new TypeError('push_payload_invalid')
+  }
+  const [title, body] = custom === undefined ? messages[locale][category] : [custom.title, custom.body]
+  return { title, body }
+}
+
 /** Build Apple's declarative Web Push schema with generic, locale-owned text. */
 export function buildDeclarativePayload(
   category: PushCategory,
@@ -95,16 +109,11 @@ export function buildDeclarativePayload(
   tag: string,
   custom?: { readonly title: string; readonly body: string },
 ): string {
-  validateNavigate(navigate, category)
-  if (!(locale in messages) || !(category in messages[locale])
-    || typeof tag !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/u.test(tag)) {
+  validatePushNavigate(navigate, category)
+  if (typeof tag !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/u.test(tag)) {
     throw new TypeError('push_payload_invalid')
   }
-  if (custom !== undefined && (typeof custom.title !== 'string' || custom.title.length === 0 || custom.title.length > 80
-    || typeof custom.body !== 'string' || custom.body.length === 0 || custom.body.length > 200)) {
-    throw new TypeError('push_payload_invalid')
-  }
-  const [title, body] = custom === undefined ? messages[locale][category] : [custom.title, custom.body]
+  const { title, body } = buildPushNotificationCopy(category, locale, custom)
   const payload = JSON.stringify({
     web_push: 8030,
     notification: { title, body, lang: locale, navigate, tag },
