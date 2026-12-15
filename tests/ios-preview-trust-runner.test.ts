@@ -650,6 +650,18 @@ describe('explicit --reuse-ci-build mode', () => {
     }
   }
 
+  function writePlist(file: string, payload: unknown, binary = false) {
+    const res = spawnSync('/usr/bin/python3', [
+      '-c', 'import json, plistlib, sys; open(sys.argv[1], "wb").write(plistlib.dumps(json.loads(sys.argv[2]), fmt=plistlib.FMT_BINARY if sys.argv[3] == "1" else plistlib.FMT_XML))',
+      file, JSON.stringify(payload), binary ? '1' : '0',
+    ], { encoding: 'utf8' })
+    expect(res.status).toBe(0)
+  }
+
+  const originalPlan = (env: Record<string, string> = { DSH_PREVIEW_STATE_DIR: 'TestHost' }) => ({
+    TestConfigurations: [{ TestTargets: [{ BlueprintName: 'DSHMobilePreviewTests', EnvironmentVariables: env }] }],
+  })
+
   it('parses --reuse-ci-build opt-in and rejects local, duplicate, --only, value, and bad RUNNER_TEMP inputs', () => {
     expect(runner.parseArgs(reuseArgs, validCIEnv).reuseCIBuild).toBe(true)
     expect(runner.parseArgs(['--owned-simulator', OWNED_UDID, '--evidence', 'ev'], validCIEnv).reuseCIBuild).toBe(false)
@@ -711,9 +723,9 @@ describe('explicit --reuse-ci-build mode', () => {
     })
   })
 
-  // Only external commands and network setup are stubbed. Exercise the normal argument,
-  // preflight, CA, invocation, result, report and private scratch cleanup paths together.
-  async function exercise(selection: string | undefined, fault = '', brokenSummary = false) {
+  // Exercise argument, preflight, CA, invocation, result, report and cleanup together.
+  // Stub system tools and network setup except for the opt-in Darwin plist check.
+  async function exercise(selection: string | undefined, fault = '', { brokenSummary = false, verifyFixturePlan = false } = {}) {
     return withProductTree(async ({ env, products, root }) => {
       const evidence = join(root, 'private-evidence')
       const summaryPath = join(root, 'job-summary')
@@ -764,7 +776,18 @@ describe('explicit --reuse-ci-build mode', () => {
       const commands: string[][] = []
       const reads: string[] = []
       const buildProducts = standalone ? join(evidence, 'DerivedData', 'Build', 'Products') : products
-      if (!standalone) writeFileSync(join(products, 'original.xctestrun'), 'placeholder')
+      const inspectPlan = verifyFixturePlan && process.platform === 'darwin'
+      const originalPath = join(buildProducts, 'original.xctestrun')
+      const preparePlan = () => {
+        if (!inspectPlan) {
+          writeFileSync(originalPath, 'placeholder')
+          return
+        }
+        writePlist(originalPath, originalPlan())
+        return readFileSync(originalPath, 'utf8')
+      }
+      let original = standalone ? undefined : preparePlan()
+      let consumedPlan: SpawnSyncReturns<string> | undefined
       const log = vi.spyOn(console, 'log').mockImplementation(() => {})
       const error = vi.spyOn(console, 'error').mockImplementation(() => {})
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -773,8 +796,8 @@ describe('explicit --reuse-ci-build mode', () => {
           startFixtureImpl: async () => {
             if (fault === 'cleanup') mkdirSync(join(evidence, 'document-counts.json'))
           },
-          spawnSyncImpl: (bin, argv) => {
-            if (bin === '/usr/bin/python3') return okSpawn('SECRET_PLIST')
+          spawnSyncImpl: (bin, argv, spawnOptions) => {
+            if (bin === '/usr/bin/python3') return inspectPlan ? spawnSync(bin, argv, spawnOptions) : okSpawn('SECRET_PLIST')
             if (bin === 'idb') return okSpawn('--udid')
             if (argv[0] === 'simctl') return okSpawn(makeSimctlJson({
               [`com.apple.CoreSimulator.SimRuntime.iOS-${olderRuntime ? '26-5' : '27-2'}`]: [simDevice()],
@@ -788,7 +811,14 @@ describe('explicit --reuse-ci-build mode', () => {
             commands.push([bin, ...argv])
             if (name === 'build-for-testing') {
               mkdirSync(buildProducts, { recursive: true })
-              writeFileSync(join(buildProducts, 'original.xctestrun'), 'placeholder')
+              original = preparePlan()
+            }
+            if (name === 'test-without-building' && inspectPlan) {
+              const flag = argv.indexOf('-xctestrun')
+              if (flag >= 0 && argv[flag + 1]) consumedPlan = spawnSync('/usr/bin/python3', [
+                '-c', 'import json, plistlib, sys; print(json.dumps(plistlib.load(open(sys.argv[1], "rb"))))',
+                argv[flag + 1]!,
+              ], { encoding: 'utf8', timeout: 5_000 })
             }
             if (name === 'add-root-cert' && fault === 'CA') throw new Error('SECRET_KEYCHAIN')
             if (name === 'test-without-building' && fault === 'xcodebuild') {
@@ -800,6 +830,21 @@ describe('explicit --reuse-ci-build mode', () => {
         const files = readdirSync(evidence)
         expect(files).toContain('document-counts.json')
         expect(files.some(file => file.startsWith('secrets-'))).toBe(false)
+        if (inspectPlan) {
+          expect(consumedPlan?.status, 'mock xcodebuild must receive a readable fixture plist').toBe(0)
+          const environment = JSON.parse(consumedPlan!.stdout).TestConfigurations[0].TestTargets[0].EnvironmentVariables
+          expect(environment.DSH_PREVIEW_STATE_DIR).toBe('TestHost')
+          expect(environment.DSH_PREVIEW_TRUST_REQUIRED).toBe('1')
+          // Stubbed fixture startup has no listeners, so the real writer must store an empty map.
+          expect(JSON.parse(environment.DSH_PREVIEW_FIXTURE_MAP)).toEqual({})
+          expect(environment.DSH_PREVIEW_HOSTED_CI).toBe(standalone ? undefined : '1')
+          if (olderRuntime) {
+            expect(/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(environment.DSH_PREVIEW_LEGACY_TAP_TOKEN), 'expected a legacy tap UUID').toBe(true)
+          } else {
+            expect(Object.hasOwn(environment, 'DSH_PREVIEW_LEGACY_TAP_TOKEN'), 'unexpected legacy tap token').toBe(false)
+          }
+          expect(readFileSync(originalPath, 'utf8')).toBe(original)
+        }
         const report = selection && !brokenSummary ? readFileSync(summaryPath, 'utf8') : ''
         const stdout = log.mock.calls.join('\n')
         const warnings = warn.mock.calls.flat()
@@ -818,7 +863,7 @@ describe('explicit --reuse-ci-build mode', () => {
     ['full', 150], ['focused', 30], ['focused+files', 32], ['focused+push', 35],
     ['focused+enrollment+files+navigation+push', 41], [undefined, 150],
   ] as const)('runs one unsigned controlled lane for %s and verifies its result views', async (selection, count) => {
-    const { status, commands, reads, ids, report, buildProducts, evidence } = await exercise(selection)
+    const { status, commands, reads, ids, report, buildProducts, evidence } = await exercise(selection, '', { verifyFixturePlan: selection === 'focused' })
     expect(status).toBe(0)
     expect(ids).toHaveLength(count)
     expect(commands).toHaveLength(2)
@@ -844,7 +889,7 @@ describe('explicit --reuse-ci-build mode', () => {
   })
 
   it.each(['valid', 'swap', 'cleanup'])('keeps %s outcomes when the optional step summary is a directory', async fault => {
-    const { status, stdout, warnings, reads, ids } = await exercise('focused', fault, true)
+    const { status, stdout, warnings, reads, ids } = await exercise('focused', fault, { brokenSummary: true })
     expect(reads.sort()).toEqual(['summary', 'tests'])
     expect(status).toBe(fault === 'valid' ? 0 : 1)
     expect(stdout).toContain('fixture: passed')
@@ -896,7 +941,7 @@ describe('explicit --reuse-ci-build mode', () => {
   })
 
   it('checks complete identities on older local runtimes without requiring CI summary metadata', async () => {
-    expect((await exercise(undefined, 'local')).status).toBe(0)
+    expect((await exercise(undefined, 'local', { verifyFixturePlan: true })).status).toBe(0)
     expect((await exercise(undefined, 'local-swap')).status).toBe(1)
     const diagnostic = await exercise(undefined, 'diagnostic')
     expect(diagnostic.status).toBe(0)
@@ -992,24 +1037,14 @@ describe('explicit --reuse-ci-build mode', () => {
   })
 
   it.skipIf(process.platform !== 'darwin')('preflights XML and binary plists via python3 plistlib', () => {
-    const writePlist = (file: string, payload: unknown, binary = false) => {
-      const res = spawnSync('/usr/bin/python3', [
-        '-c', 'import json, plistlib, sys; open(sys.argv[1], "wb").write(plistlib.dumps(json.loads(sys.argv[2]), fmt=plistlib.FMT_BINARY if sys.argv[3] == "1" else plistlib.FMT_XML))',
-        file, JSON.stringify(payload), binary ? '1' : '0',
-      ], { encoding: 'utf8' })
-      expect(res.status).toBe(0)
-    }
-    const valid = (env: Record<string, string> = { DSH_PREVIEW_STATE_DIR: 'TestHost' }) => ({
-      TestConfigurations: [{ TestTargets: [{ BlueprintName: 'DSHMobilePreviewTests', EnvironmentVariables: env }] }],
-    })
     withProductTree(({ products }) => {
       const file = join(products, 'DSHMobilePreview_iphonesimulator27.2-arm64.xctestrun')
-      writePlist(file, valid(), false)
+      writePlist(file, originalPlan(), false)
       expect(() => runner.validateOriginalXctestrun(products)).not.toThrow()
-      writePlist(file, valid(), true)
+      writePlist(file, originalPlan(), true)
       expect(() => runner.validateOriginalXctestrun(products)).not.toThrow()
       for (const key of ['DSH_PREVIEW_TRUST_REQUIRED', 'DSH_PREVIEW_FIXTURE_MAP', 'DSH_PREVIEW_LEGACY_TAP_TOKEN', 'DSH_PREVIEW_HOSTED_CI']) {
-        writePlist(file, valid({ [key]: '1' }), true)
+        writePlist(file, originalPlan({ [key]: '1' }), true)
         expect(() => runner.validateOriginalXctestrun(products)).toThrow(key)
       }
       writePlist(file, { TestConfigurations: [{ TestTargets: [{ BlueprintName: 'OtherTests' }] }] }, false)

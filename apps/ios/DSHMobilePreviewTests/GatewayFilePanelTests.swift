@@ -457,17 +457,16 @@ final class GatewayFilePanelTests: XCTestCase {
         // Wait for the initial root document to settle before retiring so teardown
         // does not race WebKit's provisional startup.
         try await waitForPreview { view.title == "Enrolled" && !view.isLoading }
-        // The delegate itself returns nil only for links, leaving text selection intact.
+        // Recheck preview after load. The menu check above exercises the predicate, not the WebKit delegate.
         XCTAssertFalse(controller.webView?.allowsLinkPreview ?? true)
     }
 
     /// Retired views deny everything but the fixed blank. This test pins every guard
     /// refusal that can be constructed from a test, each answered exactly once and
     /// without presenting anything: no window, no confirmation, no prompt, no camera,
-    /// microphone, motion or location permission. WKNavigationAction, WKNavigationResponse,
-    /// WKOpenPanelParameters and WKContextMenuElementInfo have no public constructors, so
-    /// the navigation and open-panel decisions are proven with a real view by
-    /// testRetirementGuardBlocksLoopingForeignNavigations. A real WKFrameInfo comes from a
+    /// microphone, motion or location permission. The bare action below has no target frame;
+    /// testRetirementGuardBlocksLoopingForeignNavigations exercises real navigations and
+    /// window creation attempts, not open panels or context menus. A real WKFrameInfo comes from a
     /// script message of a bare view, which needs no fixture.
     func testRetiredGuardRefusesUIRequests() async throws {
         // A denial before blank admission cannot arm recovery. A later burst schedules
@@ -733,12 +732,13 @@ final class GatewayFilePanelTests: XCTestCase {
         XCTAssertEqual(decisions, Array(repeating: false, count: 7))
     }
 
-    func testFilesAreCopiedWithSafeOwnedLifetime() throws {
+    func testFilesAreCopiedWithSafeOwnedLifetime() async throws {
         let workspace = try PreviewStateFixture(self).file.deletingLastPathComponent()
         let copyRoot = workspace.appending(path: "copies")
         let source = workspace.appending(path: "fixture.txt")
         let contents = Data("local fixture file".utf8)
         try contents.write(to: source)
+        try checkLaunchSweep(in: workspace, source: source)
         let storage = FilePanelStorage(root: copyRoot)
         defer { storage.removeOwnedFiles() }
         let copies = try XCTUnwrap(storage.copyFiles([source, source]))
@@ -757,14 +757,65 @@ final class GatewayFilePanelTests: XCTestCase {
         defer { permissions.restoreBestEffort() }
         storage.removeOwnedFiles()
         XCTAssertTrue(Self.stagedPathExists(retired), "The fixture must prevent retirement cleanup")
-        let current = try XCTUnwrap(storage.copyFiles([source])?.first)
-        try permissions.restore()
+
+        // A retired directory still occupies the root's budget, even for a different owner.
         let replacement = FilePanelStorage(root: copyRoot)
         defer { replacement.removeOwnedFiles() }
+        let photo = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { _ in }
+        XCTAssertNil(storage.copyFiles([source]))
+        XCTAssertNil(storage.writePhoto(photo))
+        let files = await replacement.stageFiles([source])
+        let picture = await replacement.stagePhoto(photo)
+        XCTAssertNil(files)
+        XCTAssertNil(picture)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: copyRoot.path()).count, 1)
+        XCTAssertEqual(try Data(contentsOf: retired), contents)
+
+        let independent = FilePanelStorage(root: workspace.appending(path: "independent"))
+        defer { independent.removeOwnedFiles() }
+        XCTAssertNotNil(independent.writePhoto(photo), "Other roots must remain writable")
+
+        try permissions.restore()
+        let recovered = await replacement.stagePhoto(photo)
+        let jpeg = try XCTUnwrap(recovered?.urls.first, "Staging must resume once the retry succeeds")
         XCTAssertFalse(Self.stagedPathExists(retired), "A later owner should retry failed retirement cleanup")
+        let current = try XCTUnwrap(storage.copyFiles([source])?.first)
+
+        // Initialization also retries, without deleting another owner's live generation.
+        permissions.blockRemoval([jpeg.deletingLastPathComponent()], mode: 0o500)
+        replacement.removeOwnedFiles()
+        XCTAssertTrue(Self.stagedPathExists(jpeg))
+        try permissions.restore()
+        let next = FilePanelStorage(root: copyRoot)
+        defer { next.removeOwnedFiles() }
+        XCTAssertFalse(Self.stagedPathExists(jpeg))
         XCTAssertEqual(try Data(contentsOf: current), contents, "Retry must not remove a reused storage's current generation")
         XCTAssertEqual(storage.currentStagedFiles, 1)
         XCTAssertEqual(storage.currentStagedBytes, Int64(contents.count))
+    }
+
+    private func checkLaunchSweep(in workspace: URL, source: URL) throws {
+        let root = workspace.appending(path: "DSHPreviewUploads", directoryHint: .isDirectory)
+        let old = root.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: old, withIntermediateDirectories: true)
+        let orphan = old.appending(path: "orphan.txt")
+        try Data("previous launch".utf8).write(to: orphan)
+        let permissions = StagingPermissions()
+        permissions.blockRemoval([old], mode: 0o500)
+        defer { permissions.restoreBestEffort() }
+
+        _ = FilePanelStorage.LaunchRoot(in: workspace)
+        let storage = FilePanelStorage(root: root)
+        defer { storage.removeOwnedFiles() }
+        XCTAssertTrue(Self.stagedPathExists(orphan), "The startup sweep must be blocked")
+        XCTAssertNil(storage.copyFiles([source]), "A failed launch sweep must not grant fresh quota")
+
+        try permissions.restore()
+        let live = try XCTUnwrap(storage.copyFiles([source])?.first)
+        XCTAssertFalse(Self.stagedPathExists(orphan), "The first successful retry removes previous-launch bytes")
+        _ = FilePanelStorage.LaunchRoot(in: workspace)
+        XCTAssertNotNil(storage.copyFiles([source]))
+        XCTAssertEqual(try Data(contentsOf: live), try Data(contentsOf: source), "Never sweep live uploads")
     }
 
     func testStillPhotoJPEGNormalizesOrientationAndOmitsSourceLocation() throws {
