@@ -168,14 +168,14 @@ nonisolated private final class GateRegistry: Sendable {
         return key
     }
 
-    func gate(for root: URL) -> StagingGate {
+    func gate(for root: URL) -> (gate: StagingGate, created: Bool) {
         let key = Self.canonicalKey(for: root)
         return entries.withLock { map in
             map = map.filter { $0.value.value != nil }
-            if let existing = map[key]?.value { return existing }
+            if let existing = map[key]?.value { return (existing, false) }
             let created = StagingGate()
             map[key] = WeakGate(value: created)
-            return created
+            return (created, true)
         }
     }
 }
@@ -329,12 +329,11 @@ final class FilePanelStorage {
     }
 
     private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "DSHMobilePreview", category: "FilePanelStorage")
-    private static let launchRoot = URL.temporaryDirectory.appending(path: "DSHPreviewUploads", directoryHint: .isDirectory)
-    private static let swept: Void = { try? FileManager.default.removeItem(at: launchRoot) }()
+    private static let launch = LaunchRoot(in: .temporaryDirectory)
     private static let gates = GateRegistry()
-    private static let launchGate: StagingGate = gates.gate(for: launchRoot)
-    // Keep the canonical gate alive, not the view or storage. Only that root's
-    // next gate holder may retry these retired, never-reused UUID directories.
+    // Keep the canonical gate alive, not the view or storage. A failed launch
+    // sweep blocks the whole root until it is gone; later retirements target
+    // only the owner's never-reused UUID directory.
     private static var failedRetirements: [URL: StagingGate] = [:]
 
     private var directory: URL
@@ -360,7 +359,20 @@ final class FilePanelStorage {
     var currentStagedFiles: Int { stagedFiles }
     var currentStagedBytes: Int64 { stagedBytes }
 
-    static func sweepOrphansOnLaunch() { _ = swept }
+    static func sweepOrphansOnLaunch() { _ = launch }
+
+    @MainActor struct LaunchRoot {
+        let url: URL
+        fileprivate let gate: StagingGate
+
+        init(in temporaryDirectory: URL) {
+            url = temporaryDirectory.appending(path: "DSHPreviewUploads", directoryHint: .isDirectory)
+            let entry = FilePanelStorage.gates.gate(for: url)
+            gate = entry.gate
+            // An existing gate may already own live uploads. Never retire their root.
+            if entry.created { FilePanelStorage.removeRetiredDirectory(url, gate: gate) }
+        }
+    }
 
     init(
         root: URL? = nil,
@@ -375,9 +387,9 @@ final class FilePanelStorage {
         onStagingComplete: (@MainActor () -> Void)? = nil
     ) {
         Self.sweepOrphansOnLaunch()
-        let effectiveRoot = root ?? Self.launchRoot
+        let effectiveRoot = root ?? Self.launch.url
         self.directory = effectiveRoot.appending(path: UUID().uuidString, directoryHint: .isDirectory)
-        self.gate = root.map { Self.gates.gate(for: $0) } ?? Self.launchGate
+        self.gate = root.map { Self.gates.gate(for: $0).gate } ?? Self.launch.gate
         self.limits = limits
         self.securityScope = securityScope
         self.chunkSize = max(1, chunkSize)
@@ -388,7 +400,7 @@ final class FilePanelStorage {
         self.onPhotoWritten = onPhotoWritten
         self.onStagingComplete = onStagingComplete
         if gate.tryAcquireSync() {
-            retryFailedRetirements()
+            _ = retryFailedRetirements()
             gate.release()
         }
     }
@@ -415,7 +427,7 @@ final class FilePanelStorage {
         defer { leases.forEach { $0.release() } }
         guard gate.tryAcquireSync() else { return nil }
         defer { gate.release() }
-        retryFailedRetirements()
+        guard retryFailedRetirements() else { return nil }
 
         guard sources.count <= limits.maxBatchFiles,
               stagedFiles + sources.count <= limits.maxTotalFiles,
@@ -478,7 +490,7 @@ final class FilePanelStorage {
               (shouldCommit?() ?? true) else { return nil }
 
         // Pending cleanup may have become possible while waiting for the gate.
-        retryFailedRetirements()
+        guard retryFailedRetirements() else { return nil }
         retryPendingFailedRemovals()
         guard sources.count <= limits.maxBatchFiles,
               stagedFiles + sources.count <= limits.maxTotalFiles,
@@ -488,7 +500,7 @@ final class FilePanelStorage {
         let remainingTotal = limits.maxTotalBytes - stagedBytes
 
         let stagingDirectory = directory
-        defer { if generation != startGeneration { removeRetiredDirectory(stagingDirectory) } }
+        defer { if generation != startGeneration { Self.removeRetiredDirectory(stagingDirectory, gate: gate) } }
         let copied: (batch: StagingBatch, cancelled: Bool)
         do {
             copied = try await Self.copyBatchOffMain(
@@ -544,7 +556,7 @@ final class FilePanelStorage {
         guard let prepared = preparePhoto(image) else { return nil }
         guard gate.tryAcquireSync() else { return nil }
         defer { gate.release() }
-        retryFailedRetirements()
+        guard retryFailedRetirements() else { return nil }
 
         guard limits.maxPhotoDimension > 0, limits.maxPhotoPixels > 0, limits.maxPhotoBytes > 0,
               limits.maxTotalFiles > 0, limits.maxTotalBytes > 0,
@@ -600,7 +612,7 @@ final class FilePanelStorage {
               generation == startGeneration,
               (shouldCommit?() ?? true) else { return nil }
 
-        retryFailedRetirements()
+        guard retryFailedRetirements() else { return nil }
         retryPendingFailedRemovals()
         guard limits.maxPhotoDimension > 0, limits.maxPhotoPixels > 0, limits.maxPhotoBytes > 0,
               limits.maxTotalFiles > 0, limits.maxTotalBytes > 0,
@@ -612,7 +624,7 @@ final class FilePanelStorage {
         guard maxBytes > 0 else { return nil }
 
         let stagingDirectory = directory
-        defer { if generation != startGeneration { removeRetiredDirectory(stagingDirectory) } }
+        defer { if generation != startGeneration { Self.removeRetiredDirectory(stagingDirectory, gate: gate) } }
         let written: (batch: StagingBatch, cancelled: Bool)
         do {
             written = try await Self.encodeAndWritePhotoOffMain(
@@ -663,10 +675,10 @@ final class FilePanelStorage {
         stagedBytes = 0
         let retired = directory
         directory = retired.deletingLastPathComponent().appending(path: UUID().uuidString, directoryHint: .isDirectory)
-        removeRetiredDirectory(retired)
+        Self.removeRetiredDirectory(retired, gate: gate)
     }
 
-    private func removeRetiredDirectory(_ retired: URL) {
+    private static func removeRetiredDirectory(_ retired: URL, gate: StagingGate) {
         try? FileManager.default.removeItem(at: retired)
         if Self.pathIsAbsent(retired) {
             Self.failedRetirements[retired] = nil
@@ -676,10 +688,13 @@ final class FilePanelStorage {
         }
     }
 
-    private func retryFailedRetirements() {
+    // Retired files no longer appear in the current generation's counters. Only
+    // admit new writes once every retired directory under this gate is gone.
+    private func retryFailedRetirements() -> Bool {
         for (retired, ownerGate) in Self.failedRetirements where ownerGate === gate {
-            removeRetiredDirectory(retired)
+            Self.removeRetiredDirectory(retired, gate: gate)
         }
+        return !Self.failedRetirements.values.contains { $0 === gate }
     }
 
     private func commitStaged(
