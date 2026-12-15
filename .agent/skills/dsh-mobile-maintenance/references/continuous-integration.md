@@ -85,9 +85,11 @@ waiting:
 - **runner-minutes** is the sum over jobs, and is what a shared build cache would reduce.
 - **wall clock** is the duration of the slowest job, because the jobs already run in parallel.
 
-On this repository's fourteen browser-boot jobs the slowest job was 15.1 minutes before the matrix was gated by era
-and 12.8 after it, and setup (checkout, `npm ci`, build, pack, Playwright) was 1.3 minutes of it. Sharing the build
-across the matrix would therefore have saved runner-minutes and *nothing* in wall time, so the steps are what changed.
+When the matrix was first gated by era, the slowest browser-boot job was 15.1 minutes and 12.8 after it, and setup
+(checkout, `npm ci`, build, pack, Playwright) was 1.3 minutes of it. Sharing the build across the matrix would
+therefore have saved runner-minutes and *nothing* in wall time, so the steps are what changed. The same arithmetic
+applies to removing a version: dropping a fast job saves only runner-minutes, while wall clock moves only when the
+slowest job is the one gone.
 
 Reaching a much lower wall clock needs the heavy jobs sharded, which is a larger workflow change and should be its own
 task with its own review.
