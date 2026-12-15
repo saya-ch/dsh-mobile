@@ -203,6 +203,8 @@ DSH_PREVIEW_LOCAL_OWNED_SIMULATOR=<一次性模拟器的-UDID> \
 
 CI 核对专用模拟器上实际执行的用例标识和数量，不允许跳过或预期失败。测试前后核对原始测试计划的哈希，可以发现计划被意外改写，但不能检验二进制文件是否变更。对检查机制本身的改动仍须人工审查。本地独立命令默认自行构建；`--only` 仅用于诊断，不能作为 CI 通过的依据。
 
+**运行器要求。** Mac 作业使用仓库/组织级运行器标签 `xcode-27`，它解析到 GitHub 托管（larger runner）的 macOS arm64 镜像（`xcode-27-arm64`，macOS westus）。镜像默认的 Xcode 是 27.1，所以工作流在编译前会校验 `/Applications/Xcode_27.2.app` 与 iOS 27.2 模拟器运行时。没有这套运行器配置的 fork 或其他仓库会一直排队，没有自托管运行器可配。镜像更新时需同步修改标签、`XCODE_27_2` 路径和模拟器版本。改动预览路径的 fork PR 可以在计费的 Mac 运行器上最多消耗 120 分钟超时；由于事件是 `pull_request` 而不是 `pull_request_target`，不会泄露任何密钥。
+
 **维护者本地复现**：请在已选用 Xcode 27.2 且 `PATH` 中有 Node 24 的一次性 Mac 环境中，对同一份已审查的代码，按顺序执行 `ios-preview` 作业的 [Shell 步骤](../.github/workflows/ios-preview.yml)，两种模式各一次。省略检出、Node 设置和 `sudo xcode-select` 步骤。**不能**用上方的独立命令代替。每次在新建的 shell 中设置：
 
 ```sh

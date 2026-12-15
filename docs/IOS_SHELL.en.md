@@ -203,6 +203,8 @@ On every PR and `main` push, [the workflow](../.github/workflows/ios-preview.yml
 
 CI checks exact case identities and counts on the owned destination, with no skips or expected failures. It hashes the original test plan before and after testing; that detects accidental edits, not changes to binaries. Review changes to the checks themselves. The standalone command builds by default; `--only` is for diagnosis, not CI evidence.
 
+**Runner requirement.** The Mac job names the repository/organisation runner label `xcode-27`, which resolves to GitHub-hosted macOS arm64 larger runners (`xcode-27-arm64`, macOS westus). The image's default Xcode is 27.1, so the workflow asserts `/Applications/Xcode_27.2.app` and the iOS 27.2 Simulator runtime before it compiles. A fork or another repository without that runner configuration queues indefinitely; there is no self-hosted runner to provision. Update the label, the `XCODE_27_2` path and the simulator version together when the image changes. Fork pull requests that touch preview paths can spend up to the 120-minute timeout on that billed runner; no secret is exposed because the event is `pull_request`, not `pull_request_target`.
+
 **Local replay for maintainers:** use a disposable Mac environment with Xcode 27.2 selected and Node 24 on `PATH`. Follow the `ios-preview` job's [shell steps](../.github/workflows/ios-preview.yml) in order on the same reviewed checkout, once per mode. Omit checkout, Node setup and the `sudo xcode-select` step. This is **not** the standalone command above. For each run, in a fresh shell set:
 
 ```sh
