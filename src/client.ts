@@ -36,6 +36,7 @@ import {
   taskNotificationNavigate,
 } from './task-notify.js'
 import { EXTENSION_RECOVERY_STYLES, installExtensionRecoveryControl } from './extension-recovery-ui.js'
+import { APNS_ADMIN_STYLES, createApnsAdminRequest, installApnsAdminControl } from './mobile-push/apns-admin-ui.js'
 import { invokeBoundNativeCapability } from './native-capability.js'
 import { pickBrowserFiles } from './browser-file-picker.js'
 import { createMobileAssetLoadReporter, fetchMobileExtensionManifest, ownsMobileCustomization, readMobileAssetText, type MobileAssetLoadFailure } from './mobile-custom-assets.js'
@@ -43,11 +44,12 @@ import { installCustomizationNotice } from './mobile-customization-notice.js'
 import { EXTENSION_LIMITS, LEGACY_CUSTOM_ASSET_LIMIT } from './extension-limits.js'
 import { installMobileConnectionRecovery, type MobileConnectionState } from './client-recovery.js'
 import { installMobileUiLocalePersistence } from './mobile-ui-locale.js'
-import { createMobilePushBrowserApi, type MobilePushBrowserApi } from './mobile-push/browser-api.js'
+import { createMobileApnsBrowserApi, createMobilePushBrowserApi, type MobilePushBrowserApi } from './mobile-push/browser-api.js'
+import { createMobileApnsController, detectApnsBridge } from './mobile-push/apns-client.js'
 import { browserPushEnvironment, createMobilePushController, type MobilePushEnvironment } from './mobile-push/client.js'
-import { MobilePushSettings } from './mobile-push/settings.js'
+import { MOBILE_PUSH_SETTINGS_ORDER, MobilePushSettings } from './mobile-push/settings.js'
 import { SESSION_PREFETCH_SETTINGS_ORDER, SessionPrefetchSettings } from './session-prefetch-settings.js'
-import { installPushNavigation } from './mobile-push/navigation.js'
+import { installPushNavigation, parsePushReference, startPushNavigation, type PushNavigationContext } from './mobile-push/navigation.js'
 import { dismissMobileDirectoryPicker, hasUpstreamBrowsePicker, installMobileDirectoryPicker } from './mobile-directory-picker.js'
 import { footerFormFor, measureFooterSeat } from './footer-form.js'
 import { browserPairingCode } from './browser-pairing-code.js'
@@ -942,6 +944,9 @@ async function requestJson(
       signal: controller.signal,
       headers: localAdminRequestHeaders(init, location),
     })
+    if (init?.redirect === 'error' && (response.redirected || response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400))) {
+      throw Object.assign(new Error('redirect_rejected'), { code: 'redirect_rejected' })
+    }
     // Read the text first: a proxy, an older host, or a non-plugin route can answer
     // with a plain-text body, and response.json() would surface a raw SyntaxError.
     const text = await response.text()
@@ -966,7 +971,7 @@ async function requestJson(
     return body
   } catch (error) {
     if (controller.signal.aborted && upstreamSignal?.aborted !== true) {
-      throw new Error(controlTranslator()('requestTimeout'))
+      throw Object.assign(new Error(controlTranslator()('requestTimeout')), { code: 'request_timeout' })
     }
     throw error
   } finally {
@@ -1374,6 +1379,13 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const lifecycle = new AbortController()
   const controlRequestJson = (path: string, init?: RequestInit, timeoutMs?: number): Promise<Record<string, unknown>> => requestJson(path, { ...init, signal: lifecycle.signal }, timeoutMs)
   const extensionRecovery = installExtensionRecoveryControl({ document, signal: lifecycle.signal, request: controlRequestJson, confirm: message => window.confirm(message), translate: t })
+  const apnsAdmin = installApnsAdminControl({
+    document,
+    signal: lifecycle.signal,
+    location,
+    request: createApnsAdminRequest({ requestJson: controlRequestJson, location, signal: lifecycle.signal }),
+    translate: t,
+  })
   const root = element('div', 'dsh-mobile-control'); root.lang = locale
   const mask = element('div', 'dsh-mobile-control__mask'); mask.hidden = true
   const panel = element('section', 'dsh-mobile-control__panel'); panel.id = CONTROL_PANEL_ID; panel.hidden = true; panel.lang = locale
@@ -2371,7 +2383,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   remoteColumns.append(providerSection, channelPane)
   remoteView.append(remoteIntro, httpFrameWarning, remoteColumns)
   diagnosticsView.append(diagnosticsIntro, diagnosticsSummary, diagnosticsToolbar, diagnosticsFeedback, diagnosticsChecks, wsPathsSection, diagnosticsDetails)
-  panel.append(header, releaseNotice, updateCard, appDownloads, extensionRecovery.section, remoteView, diagnosticsView, devicesView); root.append(mask, panel); document.body.append(root)
+  panel.append(header, releaseNotice, updateCard, appDownloads, extensionRecovery.section, remoteView, diagnosticsView, devicesView, apnsAdmin.section); root.append(mask, panel); document.body.append(root)
   let running = false
   let origin = ''
   let lanConfigured = true
@@ -2552,7 +2564,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     remotePairCode.refresh()
     if (open) { panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-modal', 'true') }
     else { panel.removeAttribute('role'); panel.removeAttribute('aria-modal') }
-    if (open) void extensionRecovery.refresh()
+    if (open) { void extensionRecovery.refresh(); void apnsAdmin.refresh() }
     if (open && changed) void controlRequestJson('/api/mobile-access/release').then(renderRelease, () => {})
     if (changed) {
       if (open) close.focus()
@@ -4938,7 +4950,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     }, () => { /* gateway unreachable; dot keeps its last state */ })
   }
   const wsBlockedPoll = window.setInterval(() => { pollWsBlocked(); if (!panel.hidden) void extensionRecovery.refresh() }, 20_000)
-  return { remove: () => { lifecycle.abort(); extensionRecovery.dispose(); window.clearInterval(remotePoll); window.clearInterval(wsBlockedPoll); window.removeEventListener('focus', retryAfterSetup); document.removeEventListener('visibilitychange', retryAfterSetup); document.removeEventListener('pointerdown', dismiss); root.remove() }, toggle: () => { setOpen(panel.hidden !== false) }, isOpen: () => !panel.hidden }
+  return { remove: () => { lifecycle.abort(); extensionRecovery.dispose(); apnsAdmin.dispose(); window.clearInterval(remotePoll); window.clearInterval(wsBlockedPoll); window.removeEventListener('focus', retryAfterSetup); document.removeEventListener('visibilitychange', retryAfterSetup); document.removeEventListener('pointerdown', dismiss); root.remove() }, toggle: () => { setOpen(panel.hidden !== false) }, isOpen: () => !panel.hidden }
 }
 
 function mobileRequest(path: string, init: RequestInit = {}): Promise<Response> {
@@ -6292,7 +6304,11 @@ html[data-platform='darwin'] body > .dsh-mobile-control:not(#root){-webkit-app-r
 .dsh-mobile-control__remote-workspace section:first-child{border-top:0}
 .dsh-mobile-control__remote-workspace .dsh-mobile-control__details{border:0;border-radius:0;background:transparent;box-shadow:none}
 .dsh-mobile-control__self-hosted{border:0;border-radius:0;background:transparent;box-shadow:none}
-` + EXTENSION_RECOVERY_STYLES
+/* The expanded APNs footer may extend below the panel when vertical space is tight.
+   On short windows scroll the whole panel rather than a form whose bottom is clipped. */
+.dsh-mobile-control__panel:has(>.dsh-mobile-control__apns>.dsh-mobile-control__apns-toggle[aria-expanded="true"]){overflow-y:auto}
+@media(max-height:540px){.dsh-mobile-control__panel:has(>.dsh-mobile-control__apns>.dsh-mobile-control__apns-toggle[aria-expanded="true"])>.dsh-mobile-control__apns>.dsh-mobile-control__apns-body{max-height:none;overflow:visible}}
+` + EXTENSION_RECOVERY_STYLES + APNS_ADMIN_STYLES
 
 interface MobilePushEntryRuntime {
   readonly page: Document
@@ -6412,27 +6428,160 @@ export function installNativeNotificationNavigation(ctx: ClientContext, view: Wi
   }
 }
 
-/** Own the browser-only push controller, settings row, and optional authenticated tap navigation. */
+/** Own one push channel, settings row, and optional authenticated tap navigation. */
 export function installMobilePushBrowserClient(ctx: ClientContext, runtime: MobilePushEntryRuntime): () => void {
   const { page, view } = runtime
   if (view.__DSH_MOBILE_FRONTEND__ !== 'dedicated' || view.__DSH_MOBILE_NATIVE__ !== undefined
-    || page.querySelector('meta[name="dsh-mobile-gateway"][content="authenticated"]') === null) return () => undefined
+    || view.top !== view.self || page.querySelector('meta[name="dsh-mobile-gateway"][content="authenticated"]') === null) return () => undefined
 
   const api = runtime.api ?? createMobilePushBrowserApi(mobileRequest)
-  const controller = createMobilePushController(api, runtime.environment ?? browserPushEnvironment(view))
+  const bridge = detectApnsBridge(view)
+  const controller = bridge === undefined ? createMobilePushController(api, runtime.environment ?? browserPushEnvironment(view))
+    : createMobileApnsController(createMobileApnsBrowserApi(mobileRequest), bridge, {
+      secureContext: view.isSecureContext, isTopLevel: true, standalone: false, permission: 'unsupported', origin: view.location.origin,
+      get storage() { return view.localStorage },
+      randomUUID: () => view.crypto.randomUUID(),
+      isVisible: () => page.visibilityState === 'visible',
+      get locale() {
+        const nav = view.navigator
+        const locale = selectMobileControlLocale(page.documentElement.lang, nav.languages?.length ? nav.languages : [nav.language])
+        return locale === 'zh' ? 'zh-CN' : locale
+      },
+    })
   controller.start()
   const removeSettings = ctx.slots.inject('settings.general.item', () => ctx.slots.register({
-    name: 'settings.general.item', id: 'dsh-mobile-push-browser', order: 120,
+    name: 'settings.general.item', id: 'dsh-mobile-push-browser', order: MOBILE_PUSH_SETTINGS_ORDER,
   }, () => createElement(MobilePushSettings, { controller, locale: selectedMobileControlLocale() })))
 
   const refresh = (): void => { controller.refresh() }
-  const onVisible = (): void => { if (page.visibilityState === 'visible') refresh() }
+  const onVisible = (): void => { if (bridge !== undefined || page.visibilityState === 'visible') refresh() }
   view.addEventListener('focus', refresh)
   page.addEventListener('visibilitychange', onVisible)
-  const connection = ctx.get('connection')
-  const unbindConnection = connection?.state?.subscribe(() => {
-    if (connection.state?.getSnapshot() === 'connected') refresh()
-  }) ?? (() => undefined)
+
+  const notifyNavigation = (key: string): void => {
+    if (key !== 'session-unavailable' && key !== 'session-resolved') return
+    if (runtime.notify) runtime.notify(key)
+    else showMobilePushNavigationNotice(page, view, key)
+  }
+
+  // A warm APNs tap asks the live page to open its reference without a reload.
+  // One owner per tap: a well-formed or `null` call ends the attempt before it
+  // and the page's own load-time reference, accepted or not, so no older
+  // reference can open after it. An accepted reference is kept until its
+  // attempt consumes it, and its attempt proceeds only while the current
+  // connection service reports `connected`: losing the navigation services or
+  // the connection cancels the attempt only, and the next provision or
+  // `connected` report resumes it once. Disposal ends it.
+  const appNavigation = view as unknown as { __dshMobileOpenNotification?: (reference: unknown) => boolean }
+  let cancelAppAttempt: (() => void) | undefined
+  let appContext: PushNavigationContext | undefined
+  let appReference: string | undefined
+  let disposed = false
+  // The page's own load-time attempt (installed below) is closed for good by the
+  // next well-formed or `null` App call, so an older reference can never open after a newer one.
+  let removeNavigation: () => void = () => undefined
+  let disposeNavigationLifecycle: () => void = () => undefined
+  const startAppAttempt = (reference: string): void => {
+    let deferred = false
+    cancelAppAttempt?.()
+    const connection = ctx.get('connection')
+    cancelAppAttempt = startPushNavigation(appContext as unknown as Parameters<typeof startPushNavigation>[0], {
+      resolve: value => api.resolve(value), notify: notifyNavigation,
+      // Opening a Session can synchronously replace services. Release ownership
+      // after the last connection fence, before any open or notice can reenter.
+      onConsumed: () => { if (appReference === reference) appReference = undefined },
+      // A replacement can be visible before Cordis releases the old connection watch.
+      isConnected: () => ctx.get('connection') === connection && connection?.state?.getSnapshot() === 'connected',
+      // A deferred attempt has stopped: the reference stays for a later resume, its handle goes.
+      onDeferred: () => { deferred = true; cancelAppAttempt = undefined },
+    }, reference)
+    // The first fence runs before the handle above is assigned.
+    if (deferred) cancelAppAttempt = undefined
+  }
+  // The one resume gate, run at every navigation provision and connection report:
+  // a retained reference resumes once, and only while the current service reports `connected`.
+  const syncAppAttempt = (): void => {
+    if (disposed || appReference === undefined) return
+    if (ctx.get('connection')?.state?.getSnapshot() !== 'connected') {
+      cancelAppAttempt?.()
+      cancelAppAttempt = undefined
+      return
+    }
+    if (appContext !== undefined && cancelAppAttempt === undefined) startAppAttempt(appReference)
+  }
+  const appNavigationFiber = ctx.inject === undefined ? undefined : ctx.inject(mobilePushNavigationServices, navigationContext => {
+    if (disposed) return () => undefined
+    appContext = navigationContext as unknown as PushNavigationContext
+    syncAppAttempt()
+    return () => {
+      if (appContext as unknown === navigationContext) {
+        appContext = undefined
+        cancelAppAttempt?.()
+        cancelAppAttempt = undefined
+      }
+    }
+  })
+  // Every connection report passes the same gate: the push channel refreshes
+  // when the connection returns, and the App attempt follows the connection.
+  const onConnectionReport = (): void => {
+    if (disposed) return
+    if (ctx.get('connection')?.state?.getSnapshot() === 'connected') refresh()
+    syncAppAttempt()
+  }
+  // The connection service is followed like the navigation services, through an
+  // injection that declares it: the watch is re-taken when the provider is
+  // replaced or lost, which a subscription taken once at install never was.
+  // `ClientContext.inject` types the two injections above it only, hence the local shape.
+  const injectConnection = ctx.inject as unknown as (undefined | ((services: readonly ['connection'], callback: (context: { readonly connection?: MobileConnectionHandle }) => (() => void) | undefined) => { dispose(): unknown }))
+  let releaseConnection = (): void => {}
+  const connectionFiber = injectConnection === undefined ? undefined : injectConnection(['connection'], connectionContext => {
+    if (disposed) return () => undefined
+    let unbind = connectionContext.connection?.state?.subscribe(onConnectionReport)
+    // Releasing is idempotent: disposal runs it at once and the injection's own end runs it again.
+    // A lease can also end with no `disconnected` report, so the attempt in flight is
+    // cancelled here as well: its resolve was issued under the provider that is going,
+    // and its answer may name a Session the next one does not represent. The reference
+    // is kept, and the next provision resumes it under the provider it finds.
+    const release = (): void => {
+      unbind?.()
+      unbind = undefined
+      cancelAppAttempt?.()
+      cancelAppAttempt = undefined
+    }
+    releaseConnection = release
+    // A provision is a change too: a replacement can arrive already connected, without a report of its own.
+    syncAppAttempt()
+    return release
+  })
+  const openAppNotification = (appNavigation.__dshMobileOpenNotification = reference => {
+    if (disposed) return false
+    const target = parsePushReference(reference)
+    // Exactly null is an explicit cancel, by which the shell takes the tap over
+    // without asking the page for more. Any other value that is not a well-formed
+    // reference changes nothing.
+    if (target === undefined && reference !== null) return false
+    // One owner per tap: the call ends the App attempt before it and supersedes
+    // the page's own load-time reference, accepted or not. Neither older
+    // reference can then open on this document, which matters when the shell's
+    // fallback load fails and the document survives.
+    cancelAppAttempt?.()
+    cancelAppAttempt = undefined
+    appReference = undefined
+    removeNavigation()
+    disposeNavigationLifecycle()
+    const params = new URLSearchParams(view.location.search)
+    if (params.has('mobile-push')) {
+      params.delete('mobile-push')
+      const query = params.toString()
+      view.history.replaceState(null, '', `${view.location.pathname}${query ? `?${query}` : ''}${view.location.hash}`)
+    }
+    // The explicit cancel only ends what came before it.
+    if (target === undefined || appContext === undefined) return false
+    if (ctx.get('connection')?.state?.getSnapshot() !== 'connected') return false
+    appReference = target
+    startAppAttempt(target)
+    return true
+  })
 
   // The tap consumer follows the public navigation services through a scoped
   // child lifecycle: on a cold load the plugin activates with `slots` before
@@ -6442,8 +6591,6 @@ export function installMobilePushBrowserClient(ctx: ClientContext, runtime: Mobi
   // are active, disposes on provider loss or plugin teardown, and re-runs on
   // re-provision; each activation re-checks the one-time reference so a
   // consumed URL can never resolve or notify twice.
-  let removeNavigation: () => void = () => undefined
-  let disposeNavigationLifecycle: () => void = () => undefined
   const reference = new URLSearchParams(view.location.search).get('mobile-push')
   if (reference !== null && reference !== '' && ctx.inject !== undefined) {
     let navigationClosed = false
@@ -6453,11 +6600,7 @@ export function installMobilePushBrowserClient(ctx: ClientContext, runtime: Mobi
       if (pending === null || pending === '') return () => undefined
       const remove = installPushNavigation(navigationContext as unknown as Parameters<typeof installPushNavigation>[0], {
         resolve: value => api.resolve(value),
-        notify: key => {
-          if (key !== 'session-unavailable' && key !== 'session-resolved') return
-          if (runtime.notify) runtime.notify(key)
-          else showMobilePushNavigationNotice(page, view, key)
-        },
+        notify: notifyNavigation,
         browser: { location: view.location, history: view.history },
       })
       removeNavigation = remove
@@ -6474,14 +6617,19 @@ export function installMobilePushBrowserClient(ctx: ClientContext, runtime: Mobi
     }
   }
 
-  let disposed = false
   return () => {
     if (disposed) return
     disposed = true
     view.removeEventListener('focus', refresh)
     page.removeEventListener('visibilitychange', onVisible)
-    unbindConnection()
+    releaseConnection()
+    void connectionFiber?.dispose()
     disposeNavigationLifecycle()
+    if (appNavigation.__dshMobileOpenNotification === openAppNotification) delete appNavigation.__dshMobileOpenNotification
+    appReference = undefined
+    cancelAppAttempt?.()
+    cancelAppAttempt = undefined
+    void appNavigationFiber?.dispose()
     removeSettings()
     controller.stop()
   }

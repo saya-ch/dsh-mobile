@@ -619,6 +619,7 @@ final class GatewayRecoveryTests: XCTestCase {
         // owns the list's completeness against the Swift sources; this runtime check makes a
         // key that is missing everywhere fail the built product too.
         let required = [
+            "Allow push notifications from this gateway?",
             "Cancel", "Choose Files", "Connect", "Connect only to a gateway whose operator you trust.",
             "Continue", "Could not establish a trusted HTTPS connection to the gateway.",
             "Could not load this gateway page.", "Could not reach the gateway. Check your connection and try again.",
@@ -633,7 +634,7 @@ final class GatewayRecoveryTests: XCTestCase {
             "Removing this gateway’s website data…", "Take Photo", "The gateway page stopped. Try loading it again.",
             "This page could not be opened in the preview.", "Try Again",
         ]
-        XCTAssertEqual(required.count, 30)
+        XCTAssertEqual(required.count, 31)
         var keys: Set<String>?
         var catalogKeys: Set<String> = []
         for locale in locales {
@@ -647,7 +648,7 @@ final class GatewayRecoveryTests: XCTestCase {
             keys = Set(strings.keys)
         }
         // The built catalog holds exactly the keys the source uses: nothing missing, nothing extra.
-        XCTAssertEqual(catalogKeys, Set(required), "The runtime catalog must match the 30 keys the source uses")
+        XCTAssertEqual(catalogKeys, Set(required), "The runtime catalog must match the 31 keys the source uses")
     }
 
     @MainActor

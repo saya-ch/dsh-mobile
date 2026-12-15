@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 
 const app = 'apps/ios/DSHMobilePreview'
 const project = `${app}.xcodeproj`
-const groups = ['enrollment', 'files', 'navigation']
+const groups = ['enrollment', 'files', 'navigation', 'push']
 const reviewed = new Map([
   ['apps/ios/.gitignore', []],
   [`${app}/DSHMobilePreview-Info.plist`, []],
@@ -14,7 +14,7 @@ const reviewed = new Map([
   [`${app}/Assets.xcassets/AccentColor.colorset/Contents.json`, []],
   [`${app}/Assets.xcassets/AppIcon.appiconset/Contents.json`, []],
   [`${app}/Assets.xcassets/AppIcon.appiconset/AppIcon.png`, []],
-  [`${app}/GatewayEnrollmentStore.swift`, ['enrollment']],
+  [`${app}/GatewayEnrollmentStore.swift`, ['enrollment', 'push']],
   [`${app}/FilePanelPresenter.swift`, ['files']],
   [`${app}/GatewayFilePanel.swift`, ['files']],
   [`${app}Tests/GatewayFilePanelTests.swift`, ['files']],
@@ -30,7 +30,13 @@ const reviewed = new Map([
   ['src/browser-pairing-code.ts', ['navigation']],
   ['src/client.ts', ['navigation']],
   ['src/client-messages.ts', ['navigation']],
-  ['src/plugin.ts', ['navigation']],
+  ['src/plugin.ts', ['navigation', 'push']],
+  [`${app}/DSHMobilePreview.entitlements`, ['push']],
+  [`${app}/GatewayNotificationRouter.swift`, ['push']],
+  [`${app}/GatewayPushBridge.swift`, ['push']],
+  [`${app}Tests/GatewayNotificationRouterTests.swift`, ['push']],
+  [`${app}Tests/GatewayPushBridgeTests.swift`, ['push']],
+  [`${app}Tests/LaunchTraceTests.swift`, ['push']],
   [`${app}/GatewayViewController.swift`, groups],
   [`${app}/AppDelegate.swift`, groups],
   [`${app}/SceneDelegate.swift`, groups],
@@ -75,7 +81,7 @@ export function selectCI({ event, repository, ref, sha, expectedSHA }, paths) {
   for (const path of paths) {
     const gate = isGate(path)
     if (gate && event === 'push') return 'full'
-    const additions = gate ? groups : reviewed.get(path)
+    const additions = gate ? groups : reviewed.get(path) ?? (path.startsWith('src/mobile-push/') ? ['push'] : undefined)
     if (!additions) {
       if (path.startsWith('apps/ios/') || path === 'apps/ios') return 'full'
       continue

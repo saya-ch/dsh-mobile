@@ -13,7 +13,7 @@ function ids(suite: string, ...methods: string[]) {
   return methods.map(method => `DSHMobilePreviewTests/${suite}/${method}`)
 }
 
-// Independent baseline: the former workflow excluded one whole class and 42 individual tests.
+// Independent baseline: the former workflow excluded one whole class and 75 individual tests.
 const excluded = [
   ...ids('GatewayWebNavigationTests',
     'testOnlyEnrolledMainNavigationDispatches',
@@ -45,6 +45,7 @@ const excluded = [
     'testRetryableFailureOffersGatewaySettingsWithTheCanonicalOrigin',
     'testGatewaySettingsCoalescesDeferredAndWarmRequestsWithoutExposingSetup',
     'testGatewaySettingsAndConfirmationAreCoveredUntilActive',
+    'testGatewaySettingsAndForgetSucceedAfterPushGrant',
     'testFailedForgetWhileOfflineKeepsSettingsAndRetryBeforeFirstCommit'),
   ...ids('GatewayRecoveryTests',
     'testRetryReturnsToPairingPageExactlyOnce',
@@ -76,6 +77,40 @@ const excluded = [
     'testChooserCancelThenConfirmationPresentsTheConfirmation',
     'testConfirmationThenChooserPresentsTheChooser'),
   ...ids('PreviewConfigurationTests', 'testTestHostLaunchIsIsolatedFromProductionEnrollment'),
+  ...ids('GatewayNotificationRouterTests',
+    'testColdTapIsTheFirstLoad',
+    'testLateWarmTapLoadsOnce',
+    'testInactiveTapLoadsOnlyWhenActive',
+    'testInvalidEnrollmentStatesDropPendingTap',
+    'testWrongLegacyAndReenrolledTapsNeverForwardToCurrentGateway',
+    'testActivationLoadsMatchingTapQueuedBehindStaleRecipient',
+    'testWarmTapOpensInPlaceWithoutLoading',
+    'testWarmTapFallsBackToOneLoadWhenThePageDeclines',
+    'testTestNotificationAlwaysLoadsTheRoot',
+    'testWarmTapWithASheetPresentedLoadsTheRootAndOnlyAsksThePageToDropItsTap',
+    'testNewerWarmTapSupersedesAnOlderReply',
+    'testDeclinedWarmTapStillFallsBackAfterTheSceneBecomesInactive',
+    'testDeclinedWarmTapDoesNotLoadARetiredView',
+    'testDeclinedReplyDuringForgetCleanupNeverLoads',
+    'testDeclinedReplyForAReplacedEnrollmentNeverLoads',
+    'testFallbackStartsWhileTheCancelReplyIsHeld',
+    'testFailedFallbackLoadLeavesTheOldPageAskedToDropItsTap',
+    'testNoCommittedDocumentMeansNoEvaluation',
+    'testWarmTapDeclinesTruthyNonBooleanReplies',
+    'testWarmTapDeclinesWhenThePageCallThrows',
+    'testNewerMatchingTapQueuedWhileCoveredStopsTheOlderFallback',
+    'testPendingTapForAnotherGrantDoesNotStopTheFallback',
+    'testReplacedOwnerNeverLoadsFromAStaleReply',
+    'testColdTapQueuedBeforeTheFirstLoadNeverAsksThePage',
+    'testBothIngressOrdersProduceOneNavigation'),
+  ...ids('GatewayPushBridgeTests',
+    'testWarmActivationRetriesSilentRegistrationOnlyWithoutCachedToken',
+    'testBridgeRejectsSubframesForeignOriginsAndMalformedMessages',
+    'testProvisionalAndCommittedNavigationInvalidateOldReply',
+    'testRetirementRemovesHandlerAndReleasesView',
+    'testHostedSwitchReenrollRestartAndExplicitRetryRegistration',
+    'testHostedPushConsentAlertCoveredByScenePrivacyOverlayAndCancelledOnNavigation',
+    'testStaleOrCorruptEnrollmentRefusesNativeAlertAndOSPrompt'),
 ].sort()
 
 const minimum = [
@@ -101,6 +136,15 @@ const minimum = [
     'testRetirementGuardBlocksLoopingForeignNavigations', 'testOnlyEnrolledMainFrameCanChooseFiles',
     'testStreamingMediaAlwaysDenied', 'testSecurityScopedResourceLifetimeAcrossSuccessErrorAndCancellation',
     'testProductionFileChooserCancelsOnProvisionalNavigation', 'testRetiredGuardRefusesUIRequests'),
+  ...ids('GatewayPushBridgeTests',
+    'testBridgeRejectsSubframesForeignOriginsAndMalformedMessages',
+    'testSwitchAndReenrollRequireNativeConfirmationWithoutExposingCachedToken',
+    'testRevokedOSAuthorizationWhileWaitingForTokenReturnsDenied',
+    'testSingleWaitingReplyTimeoutFailureAndInvalidation',
+    'testProvisionalAndCommittedNavigationInvalidateOldReply'),
+  ...ids('GatewayNotificationRouterTests',
+    'testWrongLegacyAndReenrolledTapsNeverForwardToCurrentGateway',
+    'testColdTapIsTheFirstLoad', 'testWarmTapOpensInPlaceWithoutLoading'),
 ].sort()
 const enrollment = ids('GatewayEnrollmentTests',
   'testConfirmedForgetWithANeverReleasedViewKeepsTombstoneAndRetry', 'testRemovalRetryIsBoundedToStillRegisteredRetiredID')
@@ -109,6 +153,14 @@ const files = ids('GatewayFilePanelTests',
   'testStorageDefaultLimitsRejectOutOfBudgetFilesCountsAndPixelsWithoutResidue')
 const navigation = ids('GatewayWebNavigationTests',
   'testLiveSameURLNavigationOwnsItsCommitAndFailure', 'testNetworkFailureAfterValidTLSHasSafeRootRetry')
+const push = [
+  ...ids('GatewayPushBridgeTests',
+    'testStaleOrCorruptEnrollmentRefusesNativeAlertAndOSPrompt',
+    'testEnrollmentStoreExcludesWrittenGrantFromBackup',
+    'testEnrollmentStoreExcludesCreatedGatewayPreviewDirectoryFromBackup'),
+  ...ids('GatewayNotificationRouterTests', 'testWrongRecipientDoesNotReplaceQueuedMatchingTap'),
+  ...ids('GatewayEnrollmentTests', 'testGatewaySettingsAndForgetSucceedAfterPushGrant'),
+]
 
 // Each test source currently declares a single XCTestCase. Fail on ambiguous ownership
 // instead of deduplicating or inferring a class from the filename.
@@ -125,7 +177,7 @@ const declared = sources.flatMap(file => {
 const pure = declared.filter(id => !excluded.includes(id))
 
 test('full covers every XCTest declaration exactly once, including prior mandatory pure cases', () => {
-  expect(selectTests('full')).toHaveLength(92)
+  expect(selectTests('full')).toHaveLength(150)
   expect(selectTests('full')).toEqual(declared)
   expect(new Set(declared).size).toBe(declared.length)
   expect(selectTests('full')).toEqual(expect.arrayContaining([
@@ -137,11 +189,21 @@ test('full covers every XCTest declaration exactly once, including prior mandato
       'testSetupValidationNoticeDoesNotShowDismissButton',
       'testScenePrivacyOverlayCoversShellAlertsWithoutMutatingAlertHierarchy',
       'testWindowFallbackOverlayCoversAlertsWhenNoWindowSceneExists'),
+    ...ids('GatewayNotificationRouterTests',
+      'testMainThreadAnswerRunsInlineOnTheMainThread', 'testMainThreadAnswerRunsOnTheMainQueueFromAnotherThread',
+      'testNotificationDelegateSelectorsAreImplemented', 'testNotificationTapProjectionReadsARealRequest',
+      'testPushReferenceAndLiteralAreStrict'),
+    ...ids('GatewayPushBridgeTests',
+      'testStatusAndStartupNeverRequestAuthorization', 'testRequestPermissionDenialAndCachedSuccess',
+      'testProfileEnvironmentUsesEntitlementThenBuildFallback'),
+    ...ids('LaunchTraceTests',
+      'testEveryPhaseAndRestoreRawValueIsALowercaseReasonCode', 'testRestoreLineIsThePhaseAndOneReasonCode',
+      'testLoggerUsesTheBundleIdentifierAndNotificationLaunchCategory'),
   ]))
 })
 
 test('pure eligibility and individual xcodebuild exclusions match the former workflow', () => {
-  expect(selectTests('pure')).toHaveLength(35)
+  expect(selectTests('pure')).toHaveLength(60)
   expect(selectTests('pure')).toEqual(pure)
   expect(cli('exclusions')).toMatchObject({ status: 0, stderr: '', stdout: excluded.map(id => `-skip-testing:${id}\n`).join('') })
 })
@@ -194,9 +256,11 @@ test('discovery requires the complete enabled inventory before any focused filte
 })
 
 test('focused retains the exact security floor and unions only requested groups', () => {
-  expect(selectTests('focused')).toHaveLength(22)
+  expect(selectTests('focused')).toHaveLength(30)
   expect(selectTests('focused')).toEqual(minimum)
-  expect(selectTests('focused+enrollment+files+navigation')).toHaveLength(28)
+  expect(selectTests('focused+push')).toHaveLength(35)
+  expect(selectTests('focused+push')).toEqual([...minimum, ...push].sort())
+  expect(selectTests('focused+enrollment+files+navigation+push')).toHaveLength(41)
   for (const [suffix, additions] of Object.entries({
     enrollment, files, navigation,
     'enrollment+files': [...enrollment, ...files],
@@ -205,18 +269,20 @@ test('focused retains the exact security floor and unions only requested groups'
     'enrollment+files+navigation': [...enrollment, ...files, ...navigation],
   })) {
     expect(selectTests(`focused+${suffix}`)).toEqual([...minimum, ...additions].sort())
+    expect(selectTests(`focused+${suffix}+push`)).toEqual([...minimum, ...additions, ...push].sort())
   }
 })
 
 test('unknown, repeated, out-of-order and malformed selections never fall back to a smaller roster', () => {
-  for (const value of [null, [], '', 'skip', 'full+files', 'pure+files', 'focused+', 'focused++files', 'focused+push',
+  for (const value of [null, [], '', 'skip', 'full+files', 'pure+files', 'focused+', 'focused++files', 'focused+other',
+    'focused+push+push', 'focused+push+navigation', 'full+push', 'pure+push',
     'focused+files+files', 'focused+files+enrollment', 'focused+navigation+files', 'focused\n', 'focused+files\n']) {
     expect(() => selectTests(value), String(value)).toThrow()
   }
 })
 
 test('validate accepts CI selections silently but not routing or lane names', () => {
-  for (const selection of ['focused', 'focused+files', 'full']) {
+  for (const selection of ['focused', 'focused+files', 'focused+push', 'focused+enrollment+files+navigation+push', 'full']) {
     expect(cli('validate', selection)).toMatchObject({ status: 0, stdout: '', stderr: '' })
   }
   for (const args of [['validate'], ['validate', 'pure'], ['validate', 'skip'], ['validate', 'full', 'extra'], ['exclusions', 'extra']]) {
@@ -265,7 +331,10 @@ function evidence(selected = minimum) {
 }
 
 test('accepts exact unordered evidence for each lane, keeping older local platforms separate', () => {
-  for (const [selection, roster] of Object.entries({ full: declared, pure, focused: minimum, 'focused+files': [...minimum, ...files] })) {
+  for (const [selection, roster] of Object.entries({
+    full: declared, pure, focused: minimum, 'focused+files': [...minimum, ...files], 'focused+push': [...minimum, ...push],
+    'focused+enrollment+files+navigation+push': [...minimum, ...enrollment, ...files, ...navigation, ...push],
+  })) {
     const { summary, tests } = evidence(roster.toReversed())
     verifyResults(selection, summary, tests, udid)
     tests.devices[0]!.osVersion = '26.0'
@@ -274,9 +343,20 @@ test('accepts exact unordered evidence for each lane, keeping older local platfo
   }
 })
 
+test('full rejects a missing or substituted push grant result despite passing counters', () => {
+  const { summary, tests, suites } = evidence(declared)
+  verifyResults('full', summary, tests, udid)
+  const bridge = suites.find(suite => suite.name === 'GatewayPushBridgeTests')!
+  bridge.children = bridge.children.filter(item => item.name !== 'testEnrollmentStoreExcludesWrittenGrantFromBackup()')
+  expect(() => verifyResults('full', summary, tests, udid)).toThrow()
+  bridge.children.push(bridge.children[0]!)
+  expect(() => verifyResults('full', summary, tests, udid)).toThrow()
+  expect(() => verifyTestCases('full', tests)).toThrow()
+})
+
 test('rejects missing, coerced, nonintegral and contradictory counters on the run and aggregate', () => {
   const { summary, run, tests } = evidence()
-  for (const [key, count] of Object.entries({ totalTestCount: 22, passedTests: 22, skippedTests: 0, failedTests: 0, expectedFailures: 0 })) {
+  for (const [key, count] of Object.entries({ totalTestCount: 30, passedTests: 30, skippedTests: 0, failedTests: 0, expectedFailures: 0 })) {
     for (const bad of [undefined, null, false, String(count), count + 0.1, count + 1]) {
       expect(() => verifyResults('focused', { ...summary, [key]: bad }, tests, udid), key).toThrow()
       if (key !== 'totalTestCount') {
@@ -358,7 +438,7 @@ test('verify pure reads both reports and never echoes paths, result data or pars
     const b = join(dir, 'tests.json')
     writeFileSync(a, JSON.stringify(summary))
     writeFileSync(b, JSON.stringify(tests))
-    expect(cli('verify', 'pure', a, b, udid)).toMatchObject({ status: 0, stderr: '', stdout: 'Verified pure: 35/35 selected identities passed\n' })
+    expect(cli('verify', 'pure', a, b, udid)).toMatchObject({ status: 0, stderr: '', stdout: 'Verified pure: 60/60 selected identities passed\n' })
     cases[0]!.nodeIdentifier = 'private-result'
     for (const bad of [JSON.stringify(tests), 'private-invalid-json']) {
       writeFileSync(b, bad)

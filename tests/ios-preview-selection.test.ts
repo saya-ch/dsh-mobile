@@ -17,12 +17,13 @@ const { selectCI } = await import(script.href) as {
 
 const app = 'apps/ios/DSHMobilePreview'
 const project = `${app}.xcodeproj`
-const allGroups = 'focused+enrollment+files+navigation'
+const allGroups = 'focused+enrollment+files+navigation+push'
 
 describe('preview CI selection', () => {
   it('omits macOS only for proven unrelated changes', () => {
     expect(selectCI(pr, ['docs/a.md'])).toBe('skip')
     expect(selectCI(push, ['src/client.test.ts', 'apps/ios-other/File.swift', 'tests/ios.test.ts'])).toBe('skip')
+    expect(selectCI(pr, ['src/mobile-push.ts', 'src/mobile-push-other/settings.ts'])).toBe('skip')
     expect(selectCI(pr, [])).toBe('skip')
     expect(selectCI(pr, null)).toBe('full')
     for (const path of [`${app}/New.swift`, `${app}/other/GatewayOrigin.swift`, 'apps/ios/scripts/new.mjs']) {
@@ -36,13 +37,17 @@ describe('preview CI selection', () => {
       `${app}/Assets.xcassets/AccentColor.colorset/Contents.json`, `${app}/Assets.xcassets/AppIcon.appiconset/Contents.json`,
       `${app}/Assets.xcassets/AppIcon.appiconset/AppIcon.png`]],
     ['focused+navigation', ['src/gateway.ts', 'src/auth-pages.ts', 'src/browser-pairing-code.ts',
-      'src/client.ts', 'src/client-messages.ts', 'src/plugin.ts', `${app}/GatewayOrigin.swift`,
+      'src/client.ts', 'src/client-messages.ts', `${app}/GatewayOrigin.swift`,
       `${app}/GatewayRecovery.swift`, `${app}/GatewayNavigationPolicy.swift`, `${app}/GatewayWebNavigation.swift`,
       `${app}Tests/GatewayOriginTests.swift`, `${app}Tests/GatewayWebNavigationTests.swift`,
       `${app}Tests/GatewayRecoveryTests.swift`]],
-    ['focused+enrollment', [`${app}/GatewayEnrollmentStore.swift`]],
+    ['focused+enrollment+push', [`${app}/GatewayEnrollmentStore.swift`]],
     ['focused+files', [`${app}/FilePanelPresenter.swift`, `${app}/GatewayFilePanel.swift`,
       `${app}Tests/GatewayFilePanelTests.swift`]],
+    ['focused+navigation+push', ['src/plugin.ts']],
+    ['focused+push', [`${app}/DSHMobilePreview.entitlements`, `${app}/GatewayNotificationRouter.swift`,
+      `${app}/GatewayPushBridge.swift`, `${app}Tests/GatewayNotificationRouterTests.swift`,
+      `${app}Tests/GatewayPushBridgeTests.swift`, `${app}Tests/LaunchTraceTests.swift`]],
     [allGroups, [`${app}/GatewayViewController.swift`, `${app}/SceneDelegate.swift`, `${app}/AppDelegate.swift`,
       `${app}Tests/Fixtures/LoopbackHTTPSFixture.swift`, `${app}Tests/PreviewConfigurationTests.swift`,
       `${app}Tests/GatewayEnrollmentTests.swift`,
@@ -55,9 +60,17 @@ describe('preview CI selection', () => {
     }
   })
 
+  it.each(['src/mobile-push/apns-delivery.ts', 'src/mobile-push/nested/new.ts'])(
+    'adds push for %s without another trigger', path => {
+      expect(selectCI(pr, [path])).toBe('focused+push')
+      expect(selectCI(push, [path])).toBe('focused+push')
+    },
+  )
+
   it('unions groups once in canonical order regardless of diff order', () => {
-    const paths = ['src/gateway.ts', 'apps/ios/.gitignore', `${app}/GatewayEnrollmentStore.swift`, 'src/client.ts']
-    expect(selectCI(pr, paths)).toBe('focused+enrollment+navigation')
+    const paths = ['src/mobile-push/settings.ts', 'src/gateway.ts', 'apps/ios/.gitignore',
+      `${app}/GatewayEnrollmentStore.swift`, 'src/client.ts']
+    expect(selectCI(pr, paths)).toBe('focused+enrollment+navigation+push')
     expect(selectCI(pr, [...paths, `${app}/FilePanelPresenter.swift`])).toBe(allGroups)
   })
 
@@ -65,6 +78,8 @@ describe('preview CI selection', () => {
     '.github/workflows/ios-preview.yml', 'apps/ios/scripts/run-preview-trust-tests.mjs',
     'apps/ios/scripts/select-preview-ci.mjs', 'apps/ios/scripts/preview-tests.mjs',
     'tests/ios-preview-workflow.test.ts', 'tests/ios-preview-selection.test.ts', 'scripts/check-ios-new.mjs',
+    'scripts/check-ios-notification-delegate.mjs', 'scripts/check-ios-preview-entitlements.mjs',
+    'tests/ios-preview-entitlements.test.ts',
   ])('runs all focused groups on a PR and full on main for %s', path => {
     expect(selectCI(pr, [path])).toBe(allGroups)
     expect(selectCI(push, [path])).toBe('full')
@@ -178,33 +193,52 @@ describe('GitHub event to job output', () => {
     expect(select({ ...pr, sha: merge }, pull(common, head))).toBe(`selection=${expected}\n`)
   })
 
-  it('allows only the actual first parent or unique common base for the exact checked-out PR merge', () => {
-    const { commit, select, run } = history()
-    const older = commit([])
-    const common = commit(['docs/info'], older)
-    const intermediate = commit(['docs/in-progress'], common)
-    const base = commit(['docs/main'], intermediate)
-    const head = commit(['docs/info', 'src/client.ts'], common)
-    const merge = commit(['docs/main', 'src/client.ts'], base, head)
-    const context = { ...pr, sha: merge }
+  // Keep real Git and CLI coverage without batching ten processes and their Git children in one test.
+  function advancedMain() {
+    const { commit, commitTree, git, select, run } = history()
+    // Only ancestry matters on main; reuse its tree rather than rebuilding the index at each commit.
+    const empty = git(['mktree'], '')
+    const older = commitTree(empty)
+    const common = commitTree(empty, older)
+    const intermediate = commitTree(empty, common)
+    const base = commitTree(empty, intermediate)
+    const head = commit(['src/client.ts'], common)
+    const merge = commitTree(git(['rev-parse', `${head}^{tree}`]), base, head)
+    return { commit, select, run, older, common, intermediate, base, head, context: { ...pr, sha: merge } }
+  }
+
+  it('accepts the unique common base only on the exact checked-out merge with the correct head', () => {
+    const { select, run, context, common, head, intermediate } = advancedMain()
     expect(select(context, pull(common, head))).toBe('selection=focused+navigation\n')
     expect(run({ ...pr, sha: head }, pull(common, head))).toEqual({ status: 1, output: '' })
-    for (const invalid of [older, intermediate, commit(['unrelated']), head, sha]) {
-      expect(select(context, pull(invalid, head))).toBe('selection=full\n')
-    }
     expect(select(context, pull(common, intermediate))).toBe('selection=full\n')
+  })
+
+  it('rejects ancestors on either side of the unique merge base as the advertised base', () => {
+    const { select, context, head, older, intermediate } = advancedMain()
+    for (const invalid of [older, intermediate]) expect(select(context, pull(invalid, head))).toBe('selection=full\n')
+  })
+
+  it('rejects unrelated, head and missing commits as the advertised base', () => {
+    const { commit, select, context, head } = advancedMain()
+    for (const invalid of [commit(['unrelated']), head, sha]) expect(select(context, pull(invalid, head))).toBe('selection=full\n')
+  })
+
+  it('requires exactly two parents on the checked-out PR merge', () => {
+    const { commit, select, head, common, base, older } = advancedMain()
     expect(select({ ...pr, sha: head }, pull(common, head))).toBe('selection=full\n')
     const octopus = commit([], base, head, older)
     expect(select({ ...pr, sha: octopus }, pull(base, head))).toBe('selection=full\n')
   })
 
-  it('escalates missing or non-commit merge parents even when the advertised base is readable', () => {
+  it.each(['first', 'second'])('escalates a missing or non-commit %s parent even when the advertised base is readable', position => {
     const { commit, git, blob, cwd, run } = history()
     const base = commit([])
     const head = commit(['docs/info'], base)
     const tree = git(['rev-parse', `${head}^{tree}`])
     const identity = 'CI <ci@example.invalid> 1700000000 +0000'
-    for (const [first, second] of [[sha, head], [blob, head], [base, sha], [base, tree]] as const) {
+    const parents = position === 'first' ? [[sha, head], [blob, head]] as const : [[base, sha], [base, tree]] as const
+    for (const [first, second] of parents) {
       const merge = git(['hash-object', '-w', '-t', 'commit', '--stdin'],
         `tree ${tree}\nparent ${first}\nparent ${second}\nauthor ${identity}\ncommitter ${identity}\n\nfixture\n`)
       // Simulate a corrupt checkout: update-ref can reject bad parents before the CLI sees them.
@@ -218,7 +252,7 @@ describe('GitHub event to job output', () => {
     const before = commit([`${app}/GatewayEnrollmentStore.swift`])
     const first = commit([], before)
     const after = commit(['docs/new'], first)
-    expect(select({ ...push, sha: after }, { before, after })).toBe('selection=focused+enrollment\n')
+    expect(select({ ...push, sha: after }, { before, after })).toBe('selection=focused+enrollment+push\n')
     const old = commit([`${app}/GatewayRecovery.swift`], first)
     expect(select({ ...push, sha: after }, { before: old, after, forced: true })).toBe('selection=focused+navigation\n')
   })
@@ -249,8 +283,8 @@ describe('GitHub event to job output', () => {
     expect(select({ ...pr, sha: smallMerge }, pull(before, after))).toBe('selection=full\n')
   })
 
-  it('escalates missing, shallow, non-commit or ambiguous history instead of trusting a partial diff', () => {
-    const { commit, git, cwd, select } = history()
+  it('escalates ambiguous merge bases even with a plausible advertised ancestor', () => {
+    const { commit, select } = history()
     const root = commit([])
     const left = commit(['a'], root)
     const right = commit(['b'], root)
@@ -259,10 +293,17 @@ describe('GitHub event to job output', () => {
     const merge = commit(['a', 'b'], base, head)
     expect(select({ ...pr, sha: merge }, pull(base, head))).toBe('selection=full\n')
     expect(select({ ...pr, sha: merge }, pull(left, head))).toBe('selection=full\n')
+    expect(select({ ...pr, sha: merge }, pull(sha, head))).toBe('selection=full\n')
+  })
+
+  it('escalates missing, non-commit or shallow push history instead of trusting a partial diff', () => {
+    const { commit, git, cwd, select } = history()
+    const root = commit([])
+    const base = commit(['docs/base'], root)
+    const head = commit(['docs/head'], root)
     for (const before of ['0'.repeat(40), sha, 'HEAD~1', '--help', git(['rev-parse', `${root}^{tree}`])]) {
       expect(select({ ...push, sha: head }, { before, after: head })).toBe('selection=full\n')
     }
-    expect(select({ ...pr, sha: merge }, pull(sha, head))).toBe('selection=full\n')
     expect(select({ ...push, sha: head }, { before: root, after: base })).toBe('selection=full\n')
     writeFileSync(join(cwd, '.git', 'shallow'), `${root}\n`)
     expect(select({ ...push, sha: head }, { before: root, after: head })).toBe('selection=full\n')

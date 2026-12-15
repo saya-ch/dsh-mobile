@@ -694,7 +694,7 @@ describe('explicit --reuse-ci-build mode', () => {
   })
 
   it('accepts only closed controlled selections on an explicitly reused CI build', () => {
-    for (const selection of ['full', 'focused', 'focused+files', 'focused+enrollment+files+navigation']) {
+    for (const selection of ['full', 'focused', 'focused+files', 'focused+push', 'focused+enrollment+files+navigation+push']) {
       expect(runner.parseArgs([...reuseArgs, '--selection', selection], validCIEnv).selection).toBe(selection)
     }
     expect(runner.parseArgs(reuseArgs, validCIEnv).selection).toBeUndefined()
@@ -755,7 +755,9 @@ describe('explicit --reuse-ci-build mode', () => {
       for (const id of ids) {
         const [, suite, method] = id.split('/') as [string, string, string]
         const failed = fault === 'xcodebuild' && id === tls
-        const name = fault.endsWith('swap') && id === ids[0] ? 'testUnselected()' : `${method}()`
+        const swap = fault === 'grant-swap' ? method === 'testGatewaySettingsAndForgetSucceedAfterPushGrant'
+          : fault.endsWith('swap') && id === ids[0]
+        const name = swap ? 'testUnselected()' : `${method}()`
         if (!suites.has(suite)) suites.set(suite, [])
         suites.get(suite)!.push({
           nodeType: 'Test Case', name, nodeIdentifier: `${suite}/${name}`, result: failed ? 'Failed' : 'Passed', durationInSeconds: 3.5,
@@ -858,7 +860,8 @@ describe('explicit --reuse-ci-build mode', () => {
   }
 
   it.each([
-    ['full', 92], ['focused', 22], ['focused+files', 24], [undefined, 92],
+    ['full', 150], ['focused', 30], ['focused+files', 32], ['focused+push', 35],
+    ['focused+enrollment+files+navigation+push', 41], [undefined, 150],
   ] as const)('runs one unsigned controlled lane for %s and verifies its result views', async (selection, count) => {
     const { status, commands, reads, ids, report, buildProducts, evidence } = await exercise(selection, '', { verifyFixturePlan: selection === 'focused' })
     expect(status).toBe(0)
@@ -869,7 +872,7 @@ describe('explicit --reuse-ci-build mode', () => {
       '/usr/bin/xcodebuild', 'test-without-building', '-xctestrun', join(buildProducts, 'fixture.xctestrun'),
       '-destination', `platform=iOS Simulator,id=${OWNED_UDID}`, '-parallel-testing-enabled', 'NO',
       '-resultBundlePath', join(evidence, 'tests.xcresult'), 'CODE_SIGNING_ALLOWED=NO',
-      ...(selection === 'focused' || selection === 'focused+files' ? ids.map(id => `-only-testing:${id}`) : []),
+      ...(selection?.startsWith('focused') ? ids.map(id => `-only-testing:${id}`) : []),
     ])
     expect(reads.sort()).toEqual(selection ? ['summary', 'tests'] : ['tests'])
     if (selection) {
@@ -877,6 +880,12 @@ describe('explicit --reuse-ci-build mode', () => {
       expect(report).toContain(`${ids.length}/${ids.length}`)
       for (const phase of ['fixture', 'test', 'cleanup']) expect(report).toMatch(new RegExp(`${phase}.*\\d+ ms`))
     }
+  })
+
+  it.each(['full', 'focused+push'])('rejects %s evidence that replaces Forget after a push grant with another passing case', async selection => {
+    const { status, report } = await exercise(selection, 'grant-swap')
+    expect(status).toBe(1)
+    expect(report).not.toContain('executed/selected')
   })
 
   it.each(['valid', 'swap', 'cleanup'])('keeps %s outcomes when the optional step summary is a directory', async fault => {
@@ -928,7 +937,7 @@ describe('explicit --reuse-ci-build mode', () => {
     expect(diagnostics).toContain('Test.swift:42: SECRET_ASSERTION')
     expect(diagnostics).not.toContain('/Users/person')
     expect(report).toMatch(/GatewayWebNavigationTests\/testTLSUsesPlatformTrust.*3.50s/)
-    expect(report).not.toContain('22/22')
+    expect(report).not.toContain('30/30')
   })
 
   it('checks complete identities on older local runtimes without requiring CI summary metadata', async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildDeclarativePayload } from '../src/mobile-push/payload.js'
+import { buildDeclarativePayload, buildPushNotificationCopy } from '../src/mobile-push/payload.js'
 
 describe('declarative Web Push payloads', () => {
   it('constructs a valid localized, same-origin payload for every supported locale', () => {
@@ -42,6 +42,9 @@ describe('declarative Web Push payloads', () => {
         expect(payload.notification.lang, `${locale}/${category} lang`).toBe(locale)
         expect(payload.notification.title, `${locale}/${category} title`).toBeTruthy()
         expect(payload.notification.body, `${locale}/${category} body`).toBeTruthy()
+        expect(buildPushNotificationCopy(category, locale), `${locale}/${category} shared copy`).toEqual({
+          title: payload.notification.title, body: payload.notification.body,
+        })
         // A missing translation would surface as the English string in a non-English locale.
         if (locale !== 'en') {
           expect(payload.notification.title, `${locale}/${category} must not fall back to en`)
@@ -82,6 +85,8 @@ describe('declarative Web Push payloads', () => {
       title: '会话甲', body: '回复已准备好', lang: 'zh-CN',
       navigate: '/?mobile-push=opaque-123', tag: 'push-tag-1',
     })
+    expect(buildPushNotificationCopy('response', 'zh-CN', { title: '会话甲', body: '回复已准备好' }))
+      .toEqual({ title: '会话甲', body: '回复已准备好' })
     expect(() => buildDeclarativePayload('response', 'en', '/?mobile-push=opaque-123', 'push-tag-1',
       { title: '', body: 'x' })).toThrow('push_payload_invalid')
     expect(() => buildDeclarativePayload('response', 'en', '/?mobile-push=opaque-123', 'push-tag-1',

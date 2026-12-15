@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { PUSH_LOCALES, isPushLocale } from '../src/mobile-push/contracts.js'
 import { buildDeclarativePayload } from '../src/mobile-push/payload.js'
-import { MOBILE_PUSH_SETTINGS_COPY } from '../src/mobile-push/settings.js'
+import { MOBILE_APNS_SETTINGS_COPY, MOBILE_PUSH_SETTINGS_COPY } from '../src/mobile-push/settings.js'
 
 describe('push locale contract', () => {
   it('accepts exactly the shipped locales and rejects everything else', () => {
@@ -41,6 +41,24 @@ describe('push locale contract', () => {
         if (locale !== 'en') expect(copy[key], `${locale}:${key}`).not.toBe(MOBILE_PUSH_SETTINGS_COPY.en[key])
       }
       expect(copy.workerGranted).not.toBe(copy.permission.granted)
+    }
+  })
+
+  it('gives native iOS every state, permission and recovery label in all eight locales', () => {
+    const keys = ['title', 'description', 'unconfigured', 'unsupported', 'denied', 'repair', 'repairHint', 'tokenUnavailable', 'grantSaveFailed', 'authorizationRequestFailed', 'mismatch', 'refreshFailed'] as const
+    for (const locale of PUSH_LOCALES) {
+      const lang = locale === 'zh-CN' ? 'zh' : locale
+      const copy = MOBILE_APNS_SETTINGS_COPY[lang]
+      for (const key of keys) {
+        expect(copy[key], `${locale}/${key}`).toEqual(expect.stringMatching(/\S/u))
+        if (lang !== 'en') expect(copy[key], `${locale}/${key}`).not.toBe(MOBILE_APNS_SETTINGS_COPY.en[key])
+      }
+      for (const permission of ['granted', 'default', 'denied', 'unknown'] as const) {
+        expect(copy.permission[permission], `${locale}/${permission}`).toEqual(expect.stringMatching(/\S/u))
+        expect(copy.permission[permission]).not.toBe(MOBILE_PUSH_SETTINGS_COPY[lang].permission[permission])
+        if (lang !== 'en') expect(copy.permission[permission]).not.toBe(MOBILE_APNS_SETTINGS_COPY.en.permission[permission])
+      }
+      expect(copy.unsupported).not.toBe(copy.unconfigured)
     }
   })
 })

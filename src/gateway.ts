@@ -118,6 +118,16 @@ import {
 import { resolveBrowserUiLocale } from './browser-ui-locale.js'
 import { mobilePushAsset } from './mobile-push/assets.js'
 import { isPushInstallationId } from './mobile-push/installation-id.js'
+import {
+  ApnsAdminError,
+  type ApnsConfigView,
+  type ApnsEnrollment,
+  type ApnsEnrollmentResult,
+  type ApnsEnvironment,
+  type ApnsRegistrationView,
+  type ApnsRepairReason,
+  type ApnsTokenInput,
+} from './mobile-push/apns-contracts.js'
 import type { PushConfig, PushEnrollment, PushMutationGuard, PushOwner, PushPreferences, PushRegistration, PushTarget } from './mobile-push/contracts.js'
 import { isPushLocale, MOBILE_PUSH_WORKER_SCRIPT } from './mobile-push/contracts.js'
 import type { PushGatewayService } from './mobile-push/gateway.js'
@@ -170,9 +180,34 @@ const MOBILE_PUSH_PREFERENCES_PATH = `${AUTH_PREFIX}/push/preferences`
 const MOBILE_PUSH_DISABLE_PATH = `${AUTH_PREFIX}/push/disable`
 const MOBILE_PUSH_TEST_PATH = `${AUTH_PREFIX}/push/test`
 const MOBILE_PUSH_RESOLVE_PATH = `${AUTH_PREFIX}/push/resolve`
+const MOBILE_PUSH_APNS_CONFIG_PATH = `${AUTH_PREFIX}/push/apns/config`
+const MOBILE_PUSH_APNS_ENROLL_PATH = `${AUTH_PREFIX}/push/apns/enroll`
+const MOBILE_PUSH_APNS_TOKEN_PATH = `${AUTH_PREFIX}/push/apns/token`
+const MOBILE_PUSH_APNS_PREFERENCES_PATH = `${AUTH_PREFIX}/push/apns/preferences`
+const MOBILE_PUSH_APNS_DISABLE_PATH = `${AUTH_PREFIX}/push/apns/disable`
+const MOBILE_PUSH_APNS_TEST_PATH = `${AUTH_PREFIX}/push/apns/test`
+const MAX_PUSH_OWNER_PENDING_MUTATIONS = 8
+const MAX_PUSH_OWNER_PENDING_LOGOUTS = 4
 const BACKGROUND_EVENT_PATH = `${AUTH_PREFIX}/background-events`
 const MOBILE_PUSH_PREFERENCE_KEYS = ['question', 'plan', 'approval', 'response', 'goal', 'failure'] as const
 const DEFAULT_PUSH_PREFERENCES: PushPreferences = Object.freeze({ question: true, plan: true, approval: true, response: true, goal: true, failure: true })
+const APNS_TOKEN_KEYS = ['installationId', 'deviceToken', 'bundleId', 'environment'] as const
+const APNS_ENROLLMENT_KEYS = ['installationId', 'deviceToken', 'bundleId', 'environment', 'locale', 'preferences'] as const
+const APNS_PREFERENCES_KEYS = ['installationId', 'preferences', 'guard'] as const
+const APNS_GUARD_KEYS = ['ownerGeneration', 'registrationGeneration'] as const
+const APNS_REPAIR_REASONS = new Set<ApnsRepairReason>([
+  'apns_environment_mismatch',
+  'apns_bad_device_token',
+  'apns_token_not_for_topic',
+  'apns_provider_token_invalid',
+  'apns_configuration_changed',
+])
+
+interface PushOwnerLane {
+  tail: Promise<void>
+  mutations: number
+  logouts: number
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -226,8 +261,154 @@ function parsePushEnrollment(value: Record<string, unknown>): PushEnrollment {
   }
 }
 
+function parseApnsDeviceToken(value: unknown): string {
+  if (typeof value !== 'string' || !/^[0-9A-Fa-f]{64,128}$/u.test(value)) throw new HttpError(400, 'bad_request')
+  return value.toLowerCase()
+}
+
+function parseApnsBundleId(value: unknown): string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 255
+    || !/^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*$/u.test(value)) {
+    throw new HttpError(400, 'bad_request')
+  }
+  return value
+}
+
+function parseApnsEnvironment(value: unknown): ApnsEnvironment {
+  if (value !== 'sandbox' && value !== 'production') throw new HttpError(400, 'bad_request')
+  return value
+}
+
+function parseApnsTokenInput(body: Record<string, unknown>): ApnsTokenInput {
+  if (!exactKeys(body, APNS_TOKEN_KEYS)) throw new HttpError(400, 'bad_request')
+  return {
+    installationId: parseInstallationId(body.installationId),
+    deviceToken: parseApnsDeviceToken(body.deviceToken),
+    bundleId: parseApnsBundleId(body.bundleId),
+    environment: parseApnsEnvironment(body.environment),
+  }
+}
+
+function parseApnsEnrollment(body: Record<string, unknown>): ApnsEnrollment {
+  if (!exactKeys(body, APNS_ENROLLMENT_KEYS) || !isPushLocale(body.locale)) throw new HttpError(400, 'bad_request')
+  return {
+    installationId: parseInstallationId(body.installationId),
+    deviceToken: parseApnsDeviceToken(body.deviceToken),
+    bundleId: parseApnsBundleId(body.bundleId),
+    environment: parseApnsEnvironment(body.environment),
+    locale: body.locale,
+    preferences: parsePushPreferences(body.preferences),
+  }
+}
+
+function parseApnsPreferencesRequest(body: Record<string, unknown>): {
+  readonly installationId: string
+  readonly preferences: PushPreferences
+  readonly guard: PushMutationGuard
+} {
+  if (!exactKeys(body, APNS_PREFERENCES_KEYS) || !isRecord(body.guard) || !exactKeys(body.guard, APNS_GUARD_KEYS)) {
+    throw new HttpError(400, 'bad_request')
+  }
+  return {
+    installationId: parseInstallationId(body.installationId),
+    preferences: parsePushPreferences(body.preferences),
+    guard: {
+      ownerGeneration: parseGeneration(body.guard.ownerGeneration, true),
+      registrationGeneration: parseGeneration(body.guard.registrationGeneration, true),
+    },
+  }
+}
+
+function parseApnsDisableRequest(body: Record<string, unknown>): {
+  readonly installationId: string
+  readonly ifGeneration?: number
+  readonly ifOwnerGeneration?: number
+} {
+  if (Object.prototype.hasOwnProperty.call(body, 'ifOwnerGeneration')) {
+    if (!exactKeys(body, ['installationId', 'ifGeneration', 'ifOwnerGeneration'])) throw new HttpError(400, 'bad_request')
+    return {
+      installationId: parseInstallationId(body.installationId),
+      ifGeneration: parseGeneration(body.ifGeneration, false),
+      ifOwnerGeneration: parseGeneration(body.ifOwnerGeneration, true),
+    }
+  }
+  const hasGeneration = Object.prototype.hasOwnProperty.call(body, 'ifGeneration')
+  const keys = hasGeneration ? ['installationId', 'ifGeneration'] : ['installationId']
+  if (!exactKeys(body, keys)) throw new HttpError(400, 'bad_request')
+  const installationId = parseInstallationId(body.installationId)
+  return hasGeneration
+    ? { installationId, ifGeneration: parseGeneration(body.ifGeneration, false) }
+    : { installationId }
+}
+
+function projectApnsRegistrationView(value: unknown): ApnsRegistrationView {
+  if (!isRecord(value)) throw new HttpError(500, 'internal_error')
+  const { generation, preferences, enabled, health, tokenDigest, environment, error } = value
+  if (!Number.isSafeInteger(generation) || Number(generation) < 0
+    || !isRecord(preferences) || !MOBILE_PUSH_PREFERENCE_KEYS.every(key => typeof preferences[key] === 'boolean')
+    || typeof enabled !== 'boolean'
+    || (health !== 'ready' && health !== 'repair-required')
+    || typeof tokenDigest !== 'string' || !/^[0-9a-f]{64}$/u.test(tokenDigest)
+    || (environment !== 'sandbox' && environment !== 'production')
+    || (error !== undefined && (typeof error !== 'string' || !APNS_REPAIR_REASONS.has(error as ApnsRepairReason)))) {
+    throw new HttpError(500, 'internal_error')
+  }
+  return {
+    generation: Number(generation),
+    preferences: {
+      question: preferences.question as boolean,
+      plan: preferences.plan as boolean,
+      approval: preferences.approval as boolean,
+      response: preferences.response as boolean,
+      goal: preferences.goal as boolean,
+      failure: preferences.failure as boolean,
+    },
+    enabled,
+    health,
+    tokenDigest,
+    environment,
+    ...(error === undefined ? {} : { error: error as ApnsRepairReason }),
+  }
+}
+
+function projectApnsConfigView(value: unknown): ApnsConfigView {
+  if (!isRecord(value)) throw new HttpError(500, 'internal_error')
+  const { available, configured, ownerGeneration, registration } = value
+  if (typeof available !== 'boolean' || typeof configured !== 'boolean'
+    || !Number.isSafeInteger(ownerGeneration) || Number(ownerGeneration) < 0) {
+    throw new HttpError(500, 'internal_error')
+  }
+  return {
+    available,
+    configured,
+    ownerGeneration: Number(ownerGeneration),
+    ...(registration === undefined ? {} : { registration: projectApnsRegistrationView(registration) }),
+  }
+}
+
+function projectApnsEnrollmentResult(value: unknown): ApnsEnrollmentResult {
+  if (!isRecord(value)) throw new HttpError(500, 'internal_error')
+  const { ownerGeneration, registration } = value
+  if (!Number.isSafeInteger(ownerGeneration) || Number(ownerGeneration) < 0) {
+    throw new HttpError(500, 'internal_error')
+  }
+  return {
+    ownerGeneration: Number(ownerGeneration),
+    registration: projectApnsRegistrationView(registration),
+  }
+}
+
+function projectApnsTokenRefreshResult(value: unknown): { readonly registration: ApnsRegistrationView } {
+  if (!isRecord(value)) throw new HttpError(500, 'internal_error')
+  return { registration: projectApnsRegistrationView(value.registration) }
+}
+
 function safePushFailure(error: unknown): HttpError {
   if (error instanceof HttpError) return error
+  if (error instanceof AccessError) return new HttpError(error.status, error.code)
+  if (error instanceof ApnsAdminError) {
+    return error.code === 'apns_admin_unavailable' ? new HttpError(503, 'push_unavailable') : new HttpError(500, 'internal_error')
+  }
   const message = error instanceof Error ? error.message : ''
   if (message.includes('stale push mutation generation')) return new HttpError(409, 'stale_generation')
   if (message === 'push_subscription_retired') return new HttpError(409, 'push_subscription_retired')
@@ -236,10 +417,14 @@ function safePushFailure(error: unknown): HttpError {
   if (message === 'push_test_rate_limited') return new HttpError(429, 'rate_limited')
   if (message === 'push_test_unavailable') return new HttpError(503, 'push_unavailable')
   if (message === 'push_provider_unsupported') return new HttpError(400, 'push_provider_unsupported')
+  if (message === 'apns_bundle_mismatch') return new HttpError(400, 'apns_bundle_mismatch')
+  if (message === 'apns_environment_mismatch') return new HttpError(400, 'apns_environment_mismatch')
+  if (message === 'apns_not_enrolled') return new HttpError(404, 'apns_not_enrolled')
+  if (message === 'apns_token_invalid') return new HttpError(400, 'bad_request')
   if (message === 'push_subscription_invalid' || message === 'push_endpoint_invalid' || message.startsWith('invalid subscription')) {
     return new HttpError(400, 'bad_request')
   }
-  if (message === 'push_unavailable') return new HttpError(503, 'push_unavailable')
+  if (message === 'push_unavailable' || message === 'apns_admin_unavailable') return new HttpError(503, 'push_unavailable')
   if (message === 'push_test_failed') return new HttpError(502, 'push_test_failed')
   return new HttpError(500, 'internal_error')
 }
@@ -1572,6 +1757,9 @@ export class MobileAccessGateway {
   private detachPushOrigin: (() => void) | undefined
   private readonly pushDeviceRevocations = new Set<Promise<void>>()
   private readonly pushTestsInFlight = new Set<string>()
+  private readonly apnsTestsInFlight = new Set<string>()
+  private readonly pushOwnerLanes = new Map<string, PushOwnerLane>()
+  private readonly webPushWrites = new Set<Promise<unknown>>()
   private readonly removeExtensionContentListener: () => void
   private readonly renewFailureLimiter: BoundedRateLimiter
   private readonly renewDeviceLimiter: BoundedRateLimiter
@@ -2246,12 +2434,182 @@ export class MobileAccessGateway {
     return owner
   }
 
+  private pushOwnerKey(deviceId: string): string {
+    return JSON.stringify([this.config.stateFile, deviceId, this.address().origin])
+  }
+
+  private async runInPushOwnerLane<T>(
+    ownerKey: string,
+    kind: 'mutation' | 'logout',
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    if (this.closing) throw new HttpError(503, 'unavailable')
+    let lane = this.pushOwnerLanes.get(ownerKey)
+    if (lane === undefined) {
+      lane = { tail: Promise.resolve(), mutations: 0, logouts: 0 }
+      this.pushOwnerLanes.set(ownerKey, lane)
+    }
+    if (kind === 'mutation') {
+      if (lane.mutations >= MAX_PUSH_OWNER_PENDING_MUTATIONS) throw new HttpError(429, 'busy')
+      lane.mutations += 1
+    } else {
+      if (lane.logouts >= MAX_PUSH_OWNER_PENDING_LOGOUTS) throw new HttpError(429, 'busy')
+      lane.logouts += 1
+    }
+    const prior = lane.tail
+    let release!: () => void
+    lane.tail = new Promise<void>(resolve => { release = resolve })
+    try {
+      await prior
+      if (this.closing) throw new HttpError(503, 'unavailable')
+      return await operation()
+    } finally {
+      if (kind === 'mutation') lane.mutations -= 1
+      else lane.logouts -= 1
+      if (lane.mutations === 0 && lane.logouts === 0 && this.pushOwnerLanes.get(ownerKey) === lane) {
+        this.pushOwnerLanes.delete(ownerKey)
+      }
+      release()
+    }
+  }
+
+  private async reauthorizePushOwner(
+    request: IncomingMessage,
+    expectedDeviceId?: string,
+  ): Promise<{ readonly authorization: SessionAuthorization; readonly owner: PushOwner }> {
+    const authorization = this.authorize(request)
+    if (expectedDeviceId !== undefined && authorization.deviceId !== expectedDeviceId) {
+      throw new HttpError(401, 'authentication_failed')
+    }
+    this.requireCsrf(request, authorization)
+    const owner = await this.requireFreshPushOwner(authorization)
+    const current = this.authorize(request)
+    if (current.sessionKey !== authorization.sessionKey || current.deviceId !== owner.deviceId) {
+      throw new HttpError(401, 'authentication_failed')
+    }
+    this.requireCsrf(request, current)
+    return { authorization: current, owner }
+  }
+
+  private async handleMobileApnsPushRequest(
+    target: ReturnType<typeof parseRequestTarget>,
+    request: IncomingMessage,
+    response: ServerResponse,
+    authorization: SessionAuthorization,
+  ): Promise<void> {
+    const method = request.method ?? ''
+    if (target.decodedPathname === MOBILE_PUSH_APNS_CONFIG_PATH) {
+      if (method !== 'GET') throw new HttpError(405, 'method_not_allowed')
+      const params = new URLSearchParams(target.search)
+      const values = params.getAll('installationId')
+      if (params.size !== 1 || values.length !== 1) throw new HttpError(400, 'bad_request')
+      const installationId = parseInstallationId(values[0])
+      const owner = await this.requireFreshPushOwner(authorization)
+      const current = this.authorize(request)
+      if (current.sessionKey !== authorization.sessionKey || current.deviceId !== owner.deviceId) {
+        throw new HttpError(401, 'authentication_failed')
+      }
+      const service = this.pushGateway
+      const config: ApnsConfigView = service?.apnsConfig === undefined
+        ? { available: false, configured: false, ownerGeneration: 0 }
+        : projectApnsConfigView(await service.apnsConfig(owner, installationId).catch(error => { throw safePushFailure(error) }))
+      // The configuration lane may have waited across short-session logout or expiry.
+      const latest = this.authorize(request)
+      if (latest.sessionKey !== authorization.sessionKey || latest.deviceId !== owner.deviceId) {
+        throw new HttpError(401, 'authentication_failed')
+      }
+      sendJson(response, 200, config, this.tlsEnabled)
+      return
+    }
+    if (method !== 'POST' || target.search !== '') {
+      throw new HttpError(method === 'POST' ? 400 : 405, method === 'POST' ? 'bad_request' : 'method_not_allowed')
+    }
+    const body = await readJsonObject(request, MAX_CONTROL_BODY_BYTES)
+    try {
+      if (target.decodedPathname === MOBILE_PUSH_APNS_ENROLL_PATH) {
+        const enrollment = parseApnsEnrollment(body)
+        const result = await this.runInPushOwnerLane(this.pushOwnerKey(authorization.deviceId), 'mutation', async () => {
+          const { owner } = await this.reauthorizePushOwner(request, authorization.deviceId)
+          if (response.destroyed || response.writableEnded) return
+          const service = this.pushGateway
+          if (service?.apnsEnroll === undefined) throw new HttpError(503, 'push_unavailable')
+          return service.apnsEnroll(owner, enrollment)
+        })
+        if (result === undefined) return
+        sendJson(response, 200, projectApnsEnrollmentResult(result), this.tlsEnabled)
+        return
+      }
+      if (target.decodedPathname === MOBILE_PUSH_APNS_TOKEN_PATH) {
+        const tokenInput = parseApnsTokenInput(body)
+        const result = await this.runInPushOwnerLane(this.pushOwnerKey(authorization.deviceId), 'mutation', async () => {
+          const { owner } = await this.reauthorizePushOwner(request, authorization.deviceId)
+          const service = this.pushGateway
+          if (service?.apnsRefreshToken === undefined) throw new HttpError(503, 'push_unavailable')
+          return service.apnsRefreshToken(owner, tokenInput)
+        })
+        sendJson(response, 200, projectApnsTokenRefreshResult(result), this.tlsEnabled)
+        return
+      }
+      if (target.decodedPathname === MOBILE_PUSH_APNS_PREFERENCES_PATH) {
+        const parsed = parseApnsPreferencesRequest(body)
+        const result = await this.runInPushOwnerLane(this.pushOwnerKey(authorization.deviceId), 'mutation', async () => {
+          const { owner } = await this.reauthorizePushOwner(request, authorization.deviceId)
+          const service = this.pushGateway
+          if (service?.apnsPreferences === undefined) throw new HttpError(503, 'push_unavailable')
+          return service.apnsPreferences(owner, parsed.installationId, parsed.preferences, parsed.guard)
+        })
+        sendJson(response, 200, projectApnsRegistrationView(result), this.tlsEnabled)
+        return
+      }
+      if (target.decodedPathname === MOBILE_PUSH_APNS_DISABLE_PATH) {
+        const parsed = parseApnsDisableRequest(body)
+        await this.runInPushOwnerLane(this.pushOwnerKey(authorization.deviceId), 'mutation', async () => {
+          const { owner } = await this.reauthorizePushOwner(request, authorization.deviceId)
+          const service = this.pushGateway
+          if (service?.apnsDisable === undefined) throw new HttpError(503, 'push_unavailable')
+          await service.apnsDisable(owner, parsed.installationId, parsed.ifGeneration, parsed.ifOwnerGeneration)
+        })
+        sendJson(response, 200, { disabled: true }, this.tlsEnabled)
+        return
+      }
+      if (target.decodedPathname === MOBILE_PUSH_APNS_TEST_PATH) {
+        if (!exactKeys(body, ['installationId'])) throw new HttpError(400, 'bad_request')
+        const installationId = parseInstallationId(body.installationId)
+        const { owner } = await this.reauthorizePushOwner(request, authorization.deviceId)
+        const service = this.pushGateway
+        if (service?.apnsTest === undefined) throw new HttpError(503, 'push_unavailable')
+        const key = JSON.stringify(['apns', owner.scopeId, owner.deviceId, owner.origin, installationId.toLowerCase()])
+        if (this.apnsTestsInFlight.has(key)) throw new HttpError(429, 'rate_limited')
+        this.apnsTestsInFlight.add(key)
+        try { await service.apnsTest(owner, installationId) } finally { this.apnsTestsInFlight.delete(key) }
+        sendJson(response, 200, { accepted: true }, this.tlsEnabled)
+        return
+      }
+      throw new HttpError(404, 'not_found')
+    } catch (error) {
+      if (error instanceof HttpError) throw error
+      throw safePushFailure(error)
+    }
+  }
+
+  // Track Web Preferences and Disable without making withdrawal compete for a bounded owner lane.
+  private async runWebPushWrite<T>(write: () => Promise<T>): Promise<T> {
+    if (this.closing) throw new HttpError(503, 'unavailable')
+    const task = write()
+    this.webPushWrites.add(task)
+    try { return await task } finally { this.webPushWrites.delete(task) }
+  }
+
   private async handleMobilePushRequest(
     target: ReturnType<typeof parseRequestTarget>,
     request: IncomingMessage,
     response: ServerResponse,
     authorization: SessionAuthorization,
   ): Promise<void> {
+    if (target.decodedPathname.startsWith(`${AUTH_PREFIX}/push/apns/`)) {
+      await this.handleMobileApnsPushRequest(target, request, response, authorization)
+      return
+    }
     const method = request.method ?? ''
     const configRoute = target.decodedPathname === MOBILE_PUSH_CONFIG_PATH
     if (configRoute) {
@@ -2275,7 +2633,15 @@ export class MobileAccessGateway {
     try {
       if (target.decodedPathname === MOBILE_PUSH_SUBSCRIPTION_PATH) {
         const enrollment = parsePushEnrollment(body)
-        sendJson(response, 200, await service.enroll(owner, enrollment), this.tlsEnabled)
+        // Logout can already have withdrawn Web Push while APNs is still draining.
+        // Even fresh registration generations cannot authorize a logged-out Session.
+        const result = await this.runInPushOwnerLane(this.pushOwnerKey(authorization.deviceId), 'mutation', async () => {
+          const current = await this.reauthorizePushOwner(request, authorization.deviceId)
+          // Web Enable needs a live caller at dispatch; withdrawals must survive disconnect.
+          if (response.destroyed || response.writableEnded) return
+          return service.enroll(current.owner, enrollment)
+        })
+        if (result !== undefined) sendJson(response, 200, result, this.tlsEnabled)
         return
       }
       if (target.decodedPathname === MOBILE_PUSH_PREFERENCES_PATH) {
@@ -2287,7 +2653,8 @@ export class MobileAccessGateway {
           ownerGeneration: parseGeneration(body.ownerGeneration, true),
           registrationGeneration: parseGeneration(body.registrationGeneration, true),
         }
-        sendJson(response, 200, await service.preferences(owner, installationId, preferences, guard), this.tlsEnabled)
+        const result = await this.runWebPushWrite(() => service.preferences(owner, installationId, preferences, guard))
+        sendJson(response, 200, result, this.tlsEnabled)
         return
       }
       if (target.decodedPathname === MOBILE_PUSH_DISABLE_PATH) {
@@ -2295,7 +2662,7 @@ export class MobileAccessGateway {
         if (!exactKeys(body, keys)) throw new HttpError(400, 'bad_request')
         const installationId = parseInstallationId(body.installationId)
         const ifGeneration = body.ifGeneration === undefined ? undefined : parseGeneration(body.ifGeneration, false)
-        await service.disable(owner, installationId, ifGeneration)
+        await this.runWebPushWrite(() => service.disable(owner, installationId, ifGeneration))
         sendJson(response, 200, { disabled: true }, this.tlsEnabled)
         return
       }
@@ -2328,14 +2695,16 @@ export class MobileAccessGateway {
 
   private async handleLogout(request: IncomingMessage, response: ServerResponse): Promise<void> {
     await readJsonObject(request, MAX_CONTROL_BODY_BYTES)
-    const authorization = this.authorize(request)
-    this.requireCsrf(request, authorization)
-    const owner = await this.requireFreshPushOwner(authorization)
-    if (this.pushGateway !== undefined) {
-      // Persistent notification consent must commit before the short Session is destroyed.
-      await this.pushGateway.logout(owner).catch(error => { throw safePushFailure(error) })
-    }
-    this.access.logout(authorization)
+    const initialAuthorization = this.authorize(request)
+    this.requireCsrf(request, initialAuthorization)
+    await this.runInPushOwnerLane(this.pushOwnerKey(initialAuthorization.deviceId), 'logout', async () => {
+      const { authorization, owner } = await this.reauthorizePushOwner(request, initialAuthorization.deviceId)
+      if (this.pushGateway !== undefined) {
+        // Persistent notification consent must commit before the short Session is destroyed.
+        await this.pushGateway.logout(owner).catch(error => { throw safePushFailure(error) })
+      }
+      this.access.logout(authorization)
+    })
     response.setHeader('Set-Cookie', [
       cookie(SESSION_COOKIE, '', { tls: this.tlsEnabled, httpOnly: true, path: '/', maxAgeSeconds: 0 }),
       cookie(CSRF_COOKIE, '', { tls: this.tlsEnabled, httpOnly: false, path: '/', maxAgeSeconds: 0 }),
@@ -2481,7 +2850,9 @@ export class MobileAccessGateway {
     const clientGraph = target.decodedPathname === MOBILE_CLIENT_GRAPH_PATH
     const backgroundEvents = target.decodedPathname === BACKGROUND_EVENT_PATH
     const mobilePushRoute = [MOBILE_PUSH_CONFIG_PATH, MOBILE_PUSH_SUBSCRIPTION_PATH, MOBILE_PUSH_PREFERENCES_PATH,
-      MOBILE_PUSH_DISABLE_PATH, MOBILE_PUSH_TEST_PATH, MOBILE_PUSH_RESOLVE_PATH].includes(target.decodedPathname)
+      MOBILE_PUSH_DISABLE_PATH, MOBILE_PUSH_TEST_PATH, MOBILE_PUSH_RESOLVE_PATH,
+      MOBILE_PUSH_APNS_CONFIG_PATH, MOBILE_PUSH_APNS_ENROLL_PATH, MOBILE_PUSH_APNS_TOKEN_PATH,
+      MOBILE_PUSH_APNS_PREFERENCES_PATH, MOBILE_PUSH_APNS_DISABLE_PATH, MOBILE_PUSH_APNS_TEST_PATH].includes(target.decodedPathname)
     const requestedExtension = extensionTarget(target.decodedPathname)
     const requestedMobileBootBatch = mobileBootBatchKey(target.decodedPathname)
     const requestedCompatRevision = mobileCompatibilityRevision(target.decodedPathname)
@@ -4915,6 +5286,10 @@ export class MobileAccessGateway {
       } catch (error) { failures.push(error) }
     }
     await accessClose
+    // Closing blocks admission and queued dispatch, but cannot cancel a registry
+    // write already in progress. Each tail releases in finally, even on failure.
+    await Promise.all(Array.from(this.pushOwnerLanes.values(), lane => lane.tail))
+    await Promise.allSettled(this.webPushWrites)
     await Promise.allSettled(this.pushDeviceRevocations)
     await Promise.allSettled(this.clientModuleTasks)
     await Promise.allSettled(this.clientModuleRevocations)

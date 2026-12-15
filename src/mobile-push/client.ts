@@ -2,17 +2,19 @@ import type { PushConfig, PushEnrollment, PushEnrollmentResult, PushLocale, Push
 import { isPushInstallationId } from './installation-id.js'
 import { createMobilePushWorkerAdapter } from './service-worker.js'
 
-export type MobilePushState = 'unsupported' | 'install' | 'denied' | 'prepare' | 'preparing' | 'ready' | 'repair' | 'pending' | 'failed' | 'enabled' | 'suspended' | 'disabled'
+export type MobilePushState = 'unsupported' | 'unconfigured' | 'install' | 'denied' | 'prepare' | 'preparing' | 'ready' | 'repair' | 'pending' | 'failed' | 'enabled' | 'suspended' | 'disabled'
 export interface MobilePushSnapshot {
   readonly state: MobilePushState; readonly error?: string; readonly preferences?: PushPreferences; readonly testInFlight?: boolean
-  readonly channel?: 'page' | 'worker'; readonly canDisable?: boolean
-  /** Worker channel only: set solely while a category preference write is pending, so its switches stay mounted. */
+  readonly channel?: 'page' | 'worker' | 'apns'; readonly canDisable?: boolean
+  readonly permission?: NotificationPermission
+  /** Set solely while a category preference write is pending, so its switches stay mounted. */
   readonly preferencesPending?: boolean
 }
 export interface MobilePushController {
   start(): void
   stop(): void
   refresh(): void
+  refreshFromGesture?(): void
   prepare(): Promise<void>
   enableFromGesture(): Promise<void>
   disable(): Promise<void>
@@ -54,9 +56,10 @@ export interface MobilePushEnvironment {
   readonly origin: string
   readonly randomUUID?: () => string
   readonly locale?: PushLocale
+  readonly isVisible?: () => boolean
 }
 const ID_KEY = 'dsh-mobile-push-installation'
-const defaults: PushPreferences = Object.freeze({ question: true, plan: true, approval: true, response: true, goal: true, failure: true })
+export const DEFAULT_PUSH_PREFERENCES: PushPreferences = Object.freeze({ question: true, plan: true, approval: true, response: true, goal: true, failure: true })
 function decodeKey(encoded: string): Uint8Array<ArrayBuffer> {
   const normalized = encoded.replace(/-/gu, '+').replace(/_/gu, '/')
   const raw = atob(normalized + '='.repeat((4 - normalized.length % 4) % 4))
@@ -79,18 +82,18 @@ function sameKey(subscription: BrowserPushSubscription, key: Uint8Array): boolea
   return bytes.length === key.length && bytes.every((value, index) => value === key[index])
 }
 
-function installationIdentity(environment: MobilePushEnvironment) {
+export function installationIdentity(environment: MobilePushEnvironment, storageKey = ID_KEY) {
   let memoryId = ''
   const remember = (id: string): string => {
     memoryId = id
-    try { environment.storage?.setItem(ID_KEY, id) } catch { /* Canonical identity remains in memory. */ }
+    try { environment.storage?.setItem(storageKey, id) } catch { /* Canonical identity remains in memory. */ }
     return id
   }
   return {
     get(): string {
       if (memoryId) return memoryId
       try {
-        const saved = environment.storage?.getItem(ID_KEY)
+        const saved = environment.storage?.getItem(storageKey)
         if (isPushInstallationId(saved)) return memoryId = saved
       } catch { /* Private browsing may deny reads. */ }
       const fresh = environment.randomUUID?.() ?? globalThis.crypto?.randomUUID?.()
@@ -496,7 +499,7 @@ export function createMobilePushController(api: MobilePushApiAdapter, environmen
         const result = await api.enroll({
           installationId: preparedInstallId || base.installationId,
           subscription: subscriptionData(subscription),
-          locale: environment.locale ?? 'en', preferences: base.preferences ?? defaults, keyFingerprint: base.keyFingerprint ?? '',
+          locale: environment.locale ?? 'en', preferences: base.preferences ?? DEFAULT_PUSH_PREFERENCES, keyFingerprint: base.keyFingerprint ?? '',
           ownerGeneration: base.ownerGeneration, registrationGeneration: base.registrationGeneration,
         })
         finishPendingEnrollment(subscription, operation)

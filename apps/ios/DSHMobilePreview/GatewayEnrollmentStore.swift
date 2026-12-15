@@ -4,6 +4,17 @@ import WebKit
 struct GatewayEnrollment: Equatable {
     let origin: GatewayOrigin
     let storeID: UUID
+    let pushGrantID: UUID?
+
+    init(origin: GatewayOrigin, storeID: UUID, pushGrantID: UUID? = nil) {
+        self.origin = origin
+        self.storeID = storeID
+        self.pushGrantID = pushGrantID
+    }
+
+    func matchesIdentity(_ other: GatewayEnrollment) -> Bool {
+        origin == other.origin && storeID == other.storeID
+    }
 }
 
 @MainActor
@@ -21,9 +32,10 @@ final class GatewayEnrollmentStore {
         let phase: Phase
         var storeID: UUID? = nil
         var origin: String? = nil
+        var pushGrantID: UUID? = nil
     }
 
-    private static let zero = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+    nonisolated private static let zero = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
     private let fileURL: URL
     private let writeState: @MainActor (Data, URL) throws -> Void
     private let removeStore: @MainActor (UUID) async throws -> Void
@@ -38,6 +50,11 @@ final class GatewayEnrollmentStore {
         self.fileURL = fileURL
         self.writeState = writeState
         self.removeStore = removeStore
+        // Apply to existing records too, including grants created before this flag was set.
+        if FileManager.default.fileExists(atPath: fileURL.path()) {
+            Self.excludeEnrollmentDirectoryFromBackup(fileURL.deletingLastPathComponent())
+            Self.excludeFromBackup(fileURL)
+        }
     }
 
     func state() throws -> State {
@@ -50,14 +67,17 @@ final class GatewayEnrollmentStore {
         let record = try JSONDecoder().decode(Record.self, from: bytes)
         switch record.phase {
         case .setup:
-            guard record.storeID == nil, record.origin == nil else { throw StateError.invalidState }
+            guard record.storeID == nil, record.origin == nil, record.pushGrantID == nil else { throw StateError.invalidState }
             return .setup
         case .enrolled:
             guard let id = record.storeID, id != Self.zero, let address = record.origin,
                   let origin = GatewayOrigin(rootInput: address) else { throw StateError.invalidState }
-            return .enrolled(GatewayEnrollment(origin: origin, storeID: id))
+            if let grantID = record.pushGrantID {
+                guard Self.isValidPushGrantID(grantID, storeID: id) else { throw StateError.invalidState }
+            }
+            return .enrolled(GatewayEnrollment(origin: origin, storeID: id, pushGrantID: record.pushGrantID))
         case .retiring:
-            guard let id = record.storeID, id != Self.zero, record.origin == nil else { throw StateError.invalidState }
+            guard let id = record.storeID, id != Self.zero, record.origin == nil, record.pushGrantID == nil else { throw StateError.invalidState }
             return .retiring(id)
         }
     }
@@ -68,6 +88,60 @@ final class GatewayEnrollmentStore {
         let enrollment = GatewayEnrollment(origin: origin, storeID: UUID())
         try save(Record(phase: .enrolled, storeID: enrollment.storeID, origin: origin.rootURL.absoluteString))
         return enrollment
+    }
+
+    /// Read-only durable lookup for the exact enrollment identity; fails closed on mismatch or store error.
+    func hasCurrentEnrollment(_ expected: GatewayEnrollment) -> Bool {
+        guard case let .enrolled(current) = try? state() else { return false }
+        return current.matchesIdentity(expected)
+    }
+
+    func pushGrantID(for expected: GatewayEnrollment) -> UUID? {
+        guard case let .enrolled(current) = try? state(), current.matchesIdentity(expected) else { return nil }
+        return current.pushGrantID
+    }
+
+    /// Persists a fresh per-enrollment random APNs grant ID distinct from the WebKit store ID.
+    @discardableResult
+    func grantPush(for expected: GatewayEnrollment) throws -> GatewayEnrollment {
+        guard case let .enrolled(current) = try state(), current.matchesIdentity(expected) else {
+            throw StateError.invalidTransition
+        }
+        if current.pushGrantID != nil { return current }
+        var grantID = UUID()
+        while !Self.isValidPushGrantID(grantID, storeID: current.storeID) {
+            grantID = UUID()
+        }
+        try save(Record(phase: .enrolled, storeID: current.storeID,
+                        origin: current.origin.rootURL.absoluteString, pushGrantID: grantID))
+        return GatewayEnrollment(origin: current.origin, storeID: current.storeID, pushGrantID: grantID)
+    }
+
+    nonisolated static func parsePushRecipient(_ value: String) -> UUID? {
+        let bytes = Array(value.utf8)
+        guard bytes.count == 36 else { return nil }
+        for index in 0..<36 {
+            let byte = bytes[index]
+            if index == 8 || index == 13 || index == 18 || index == 23 {
+                guard byte == 45 else { return nil }
+            } else {
+                let isHex = (48...57).contains(byte) || (65...70).contains(byte) || (97...102).contains(byte)
+                guard isHex else { return nil }
+            }
+        }
+        guard let uuid = UUID(uuidString: value), isValidPushUUID(uuid) else { return nil }
+        return uuid
+    }
+
+    nonisolated static func isValidPushUUID(_ id: UUID) -> Bool {
+        guard id != zero else { return false }
+        let version = id.uuid.6 >> 4
+        let variant = id.uuid.8 & 0xC0
+        return (1...8).contains(version) && variant == 0x80
+    }
+
+    private static func isValidPushGrantID(_ id: UUID, storeID: UUID) -> Bool {
+        id != storeID && isValidPushUUID(id)
     }
 
     func beginForget() throws {
@@ -102,11 +176,27 @@ final class GatewayEnrollmentStore {
 
     private func save(_ record: Record) throws {
         try writeState(JSONEncoder().encode(record), fileURL)
+        // Reapply after each atomic replacement; the metadata belongs to the written file.
+        Self.excludeFromBackup(fileURL)
     }
 
     private static func atomicWrite(_ data: Data, to file: URL) throws {
-        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let directory = file.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        excludeEnrollmentDirectoryFromBackup(directory)
         try data.write(to: file, options: .atomic)
+    }
+
+    private static func excludeEnrollmentDirectoryFromBackup(_ directory: URL) {
+        // Never mark a caller-supplied shared parent such as Application Support itself.
+        if directory.lastPathComponent == "GatewayPreview" { excludeFromBackup(directory) }
+    }
+
+    private static func excludeFromBackup(_ url: URL) {
+        var target = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? target.setResourceValues(values)
     }
 
     private static func removeWebsiteDataStore(_ id: UUID) async throws {
