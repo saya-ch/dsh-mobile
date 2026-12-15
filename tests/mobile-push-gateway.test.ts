@@ -410,6 +410,60 @@ async function apnsFixture(options: {
   }
 }
 
+// Keep the owner lane busy past authorization, at the registry write boundary.
+async function holdApnsEnrollment({ gateway, paired, headers, apnsRegistry }: Awaited<ReturnType<typeof apnsFixture>>) {
+  const gate = deferred<void>()
+  const upsert = apnsRegistry.upsert.bind(apnsRegistry)
+  const write = vi.spyOn(apnsRegistry, 'upsert').mockImplementationOnce(async (...args) => {
+    await gate.promise
+    return upsert(...args)
+  })
+  const port = gateway.address().port
+  const postHeaders = { ...headers, ...csrf(paired.csrf) }
+  const enrollment = request(port, '/mobile-access/push/apns/enroll', {
+    method: 'POST', headers: postHeaders, body: JSON.stringify(validApnsEnrollment),
+  })
+  void enrollment.catch(() => undefined)
+  cleanups.push(async () => { gate.resolve(); await Promise.allSettled([enrollment]) })
+  await vi.waitFor(() => expect(write).toHaveBeenCalledOnce(), APNS_REQUEST_WAIT_OPTIONS)
+  const lane = vi.spyOn(gateway as unknown as { runInPushOwnerLane(key: string, kind: string): Promise<unknown> }, 'runInPushOwnerLane')
+  return { port, postHeaders, enrollment, gate, lane }
+}
+
+async function disconnectPushPost(fx: Awaited<ReturnType<typeof apnsFixture>>, path: string, body: string, duringReauthorization = false) {
+  const { gate, enrollment, port, postHeaders, lane } = await holdApnsEnrollment(fx)
+  const reauthorize = deferred<void>()
+  const controller = new AbortController()
+  let disconnected = false
+  const { server } = fx.gateway as unknown as { server: Server }
+  server.once('request', (_request, response) => {
+    response.once('close', () => { disconnected = response.destroyed })
+  })
+  const pending = request(port, path, { method: 'POST', headers: postHeaders, body, signal: controller.signal })
+  void pending.catch(() => undefined)
+  try {
+    await vi.waitFor(() => expect(lane).toHaveBeenCalledOnce(), APNS_REQUEST_WAIT_OPTIONS)
+    if (duringReauthorization) {
+      const access = fx.gateway.access
+      const read = access.authorizedDevices.bind(access)
+      const fresh = vi.spyOn(access, 'authorizedDevices').mockImplementationOnce(async () => {
+        await reauthorize.promise
+        return read()
+      })
+      gate.resolve()
+      await vi.waitFor(() => expect(fresh).toHaveBeenCalledOnce(), APNS_REQUEST_WAIT_OPTIONS)
+    }
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    await vi.waitFor(() => expect(disconnected).toBe(true), APNS_REQUEST_WAIT_OPTIONS)
+  } finally {
+    gate.resolve()
+    reauthorize.resolve()
+    await Promise.allSettled([pending, enrollment, ...lane.mock.results.map(result => result.value)])
+  }
+  expect((await enrollment).status).toBe(200)
+}
+
 describe('authenticated mobile push HTTP protocol', () => {
   it('requires an authenticated session for public config and exposes no private snapshot data', async () => {
     const { gateway, headers } = await fixture()
@@ -1327,18 +1381,19 @@ describe('authenticated mobile push HTTP protocol', () => {
   }, APNS_WIN_TEST_TIMEOUT_MS)
 
   it('coalesces overlapping APNs Test requests separately from Web Push Test requests', async () => {
+    const testId = 'AF111111-1111-4111-8111-111111111111'
     const webGate = deferred<void>()
     const apnsGate = deferred<void>()
     cleanups.push(async () => { webGate.resolve(); apnsGate.resolve() })
     const webTest = vi.fn(async () => webGate.promise)
-    const apnsTest = vi.fn(async () => apnsGate.promise)
+    const apnsTest = vi.fn(async (_owner: PushOwner, _id: string): Promise<void> => {}).mockImplementationOnce(() => apnsGate.promise)
     const { gateway, paired, headers } = await fixture({ test: webTest, apnsTest })
     const port = gateway.address().port
     const sendWeb = () => request(port, '/mobile-access/push/test', {
-      method: 'POST', headers: { ...headers, ...csrf(paired.csrf) }, body: JSON.stringify({ installationId }),
+      method: 'POST', headers: { ...headers, ...csrf(paired.csrf) }, body: JSON.stringify({ installationId: testId }),
     })
-    const sendApns = () => request(port, '/mobile-access/push/apns/test', {
-      method: 'POST', headers: { ...headers, ...csrf(paired.csrf) }, body: JSON.stringify({ installationId }),
+    const sendApns = (id = testId) => request(port, '/mobile-access/push/apns/test', {
+      method: 'POST', headers: { ...headers, ...csrf(paired.csrf) }, body: JSON.stringify({ installationId: id }),
     })
 
     // Web Push Test in flight does NOT block APNs Test for the same installationId.
@@ -1348,11 +1403,13 @@ describe('authenticated mobile push HTTP protocol', () => {
     const firstApns = sendApns()
     void firstApns.catch(() => undefined)
     await vi.waitFor(() => expect(apnsTest).toHaveBeenCalledTimes(1))
+    expect(apnsTest.mock.calls[0]?.[1]).toBe(testId)
 
     // Overlapping APNs Test on the same installationId IS throttled with 429.
     const overlappingApns = await sendApns()
     expect(overlappingApns.status).toBe(429)
     expect(JSON.parse(overlappingApns.body)).toEqual({ error: 'rate_limited' })
+    expect((await sendApns(testId.toLowerCase())).status).toBe(429)
     expect(apnsTest).toHaveBeenCalledTimes(1)
 
     // Release Web Push first; APNs still in flight does NOT block a subsequent Web Push Test.
@@ -1482,6 +1539,108 @@ describe('authenticated mobile push HTTP protocol', () => {
     expect(preferencesCalls).toBe(0)
   }, APNS_WIN_TEST_TIMEOUT_MS)
 
+  it.each(['queued', 'reauthorizing'])('does not enable Web Push after the caller disconnects while %s', async phase => {
+    const fx = await apnsFixture()
+    const { gateway, headers, paired, coordinator, webStore } = fx
+    const port = gateway.address().port
+    const config = await request(port, `/mobile-access/push/config?installationId=${installationId}`, { headers })
+    expect(config.status).toBe(200)
+    const { ownerGeneration, registrationGeneration, keyFingerprint } = JSON.parse(config.body) as PushEnrollment
+    const body = JSON.stringify({ ...validEnrollment, ownerGeneration, registrationGeneration, keyFingerprint })
+    const path = '/mobile-access/push/subscription'
+    const enroll = vi.spyOn(coordinator, 'enroll')
+    await disconnectPushPost(fx, path, body, phase === 'reauthorizing')
+    expect(webStore.inspect().registrations).toEqual([])
+    expect(enroll).not.toHaveBeenCalled()
+
+    const retry = await request(port, path, { method: 'POST', headers: { ...headers, ...csrf(paired.csrf) }, body })
+    expect(retry.status).toBe(200)
+    expect(webStore.inspect().registrations).toMatchObject([{ enabled: true }])
+  }, APNS_WIN_TEST_TIMEOUT_MS)
+
+  it('still withdraws consent and ends the session for a disconnected queued logout', async () => {
+    const fx = await apnsFixture()
+    await disconnectPushPost(fx, '/mobile-access/auth/logout', '{}')
+    expect(fx.apnsRegistry.snapshot().registrations).toMatchObject([{ enabled: false }])
+    const read = await request(fx.gateway.address().port, `/mobile-access/push/config?installationId=${installationId}`, { headers: fx.headers })
+    expect(read.status).toBe(401)
+  }, APNS_WIN_TEST_TIMEOUT_MS)
+
+  it.each(['disable', 'preferences'])('drains an admitted Web Push %s write on close without waiting for Test', async route => {
+    const { gateway, paired, headers, enrollment, store, push } = await consentFixture()
+    const port = gateway.address().port
+    const post = (path: string, body: unknown) => request(port, `/mobile-access/push/${path}`, {
+      method: 'POST', headers: { ...headers, ...csrf(paired.csrf) }, body: JSON.stringify(body),
+    })
+    expect((await post('subscription', enrollment)).status).toBe(200)
+    const initial = store.inspect().registrations[0]!
+    const gate = deferred<void>()
+    const save = store.save.bind(store)
+    const write = vi.spyOn(store, 'save').mockImplementationOnce(async snapshot => {
+      await gate.promise
+      await save(snapshot)
+    })
+    const testGate = deferred<void>()
+    const test = vi.spyOn(push, 'test').mockImplementationOnce(() => testGate.promise)
+    const preferences = { ...pushPreferences, question: false }
+    const mutation = post(route, route === 'disable' ? { installationId } : {
+      installationId, preferences, ownerGeneration: enrollment.ownerGeneration, registrationGeneration: initial.generation,
+    })
+    const requests = Promise.allSettled([mutation, post('test', { installationId })])
+    try {
+      await vi.waitFor(() => {
+        expect(write).toHaveBeenCalledOnce()
+        expect(test).toHaveBeenCalledOnce()
+      }, APNS_REQUEST_WAIT_OPTIONS)
+      const { server } = gateway as unknown as { server: Server }
+      const stopped = once(server, 'close')
+      const atClose = gateway.close().then(() => store.inspect().registrations[0])
+      void atClose.catch(() => undefined)
+      await stopped
+      expect((await requests).map(result => result.status)).toEqual(['rejected', 'rejected'])
+      expect(store.inspect().registrations[0]).toEqual(initial)
+      gate.resolve()
+      expect(await atClose).toMatchObject(route === 'disable' ? { enabled: false } : { preferences })
+    } finally {
+      gate.resolve()
+      testGate.resolve()
+      await Promise.allSettled([requests, write.mock.results[0]?.value, test.mock.results[0]?.value])
+    }
+  }, APNS_WIN_TEST_TIMEOUT_MS)
+
+  it('drains an authorized push write on close, rejects queued work and does not wait for Test sends', async () => {
+    const fx = await apnsFixture()
+    const { gate, enrollment, port, postHeaders, lane } = await holdApnsEnrollment(fx)
+    const disable = vi.spyOn(fx.coordinator, 'apnsDisable')
+    const testGate = deferred<void>()
+    const test = vi.spyOn(fx.coordinator, 'apnsTest').mockImplementationOnce(() => testGate.promise)
+    const post = (route: string) => request(port, `/mobile-access/push/apns/${route}`, {
+      method: 'POST', headers: postHeaders, body: JSON.stringify({ installationId }),
+    })
+    const requests = Promise.allSettled([enrollment, post('disable'), post('test')])
+    try {
+      await vi.waitFor(() => {
+        expect(lane).toHaveBeenCalledOnce()
+        expect(test).toHaveBeenCalledOnce()
+      }, APNS_REQUEST_WAIT_OPTIONS)
+      const { server } = fx.gateway as unknown as { server: Server }
+      const stopped = once(server, 'close')
+      const atClose = fx.gateway.close().then(() => fx.apnsRegistry.snapshot().registrations)
+      void atClose.catch(() => undefined)
+      await stopped
+      expect((await requests).map(result => result.status)).toEqual(['rejected', 'rejected', 'rejected'])
+      expect(fx.apnsRegistry.snapshot().registrations).toEqual([])
+      gate.resolve()
+      expect(await atClose).toMatchObject([{ enabled: true }])
+      await expect(lane.mock.results[0]?.value).rejects.toMatchObject({ status: 503 })
+      expect(disable).not.toHaveBeenCalled()
+    } finally {
+      gate.resolve()
+      testGate.resolve()
+      await Promise.allSettled([requests, ...lane.mock.results.map(result => result.value)])
+    }
+  }, APNS_WIN_TEST_TIMEOUT_MS)
+
   it('rejects a Web Push Enable with fresh guards queued during the APNs half of logout', async () => {
     const { gateway, paired, headers, coordinator, apnsRegistry, webStore } = await apnsFixture()
     const port = gateway.address().port
@@ -1539,7 +1698,6 @@ describe('authenticated mobile push HTTP protocol', () => {
     // Ordering 1: logout enters the lane first and holds in persistent withdrawal while enroll queues behind it.
     const logoutEntered = deferred<void>()
     const releaseLogout = deferred<void>()
-    cleanups.push(async () => { releaseLogout.resolve() })
     let enrollCallsOrder1 = 0
     const fx1 = await apnsFixture({
       wrapService: coordinator => ({
@@ -1564,6 +1722,8 @@ describe('authenticated mobile push HTTP protocol', () => {
         apnsTest: (owner, id) => coordinator.apnsTest(owner, id),
       }),
     })
+    // Release held lane work before the fixture's gateway close drains it.
+    cleanups.push(async () => { releaseLogout.resolve() })
     const csrfSpy1 = vi.spyOn(fx1.gateway.access, 'assertCsrf')
     const logout1 = request(fx1.gateway.address().port, '/mobile-access/auth/logout', {
       method: 'POST', headers: { ...fx1.headers, ...csrf(fx1.paired.csrf) }, body: '{}',
@@ -1586,7 +1746,6 @@ describe('authenticated mobile push HTTP protocol', () => {
     // Ordering 2: enroll enters the lane first and holds inside apnsEnroll while explicit logout arrives concurrently.
     const enrollEntered = deferred<void>()
     const releaseEnroll = deferred<void>()
-    cleanups.push(async () => { releaseEnroll.resolve() })
     let logoutEnteredOrder2 = false
     const fx2 = await apnsFixture({
       wrapService: coordinator => ({
@@ -1614,6 +1773,7 @@ describe('authenticated mobile push HTTP protocol', () => {
         apnsTest: (owner, id) => coordinator.apnsTest(owner, id),
       }),
     })
+    cleanups.push(async () => { releaseEnroll.resolve() })
     const csrfSpy2 = vi.spyOn(fx2.gateway.access, 'assertCsrf')
     const enroll2 = request(fx2.gateway.address().port, '/mobile-access/push/apns/enroll', {
       method: 'POST', headers: { ...fx2.headers, ...csrf(fx2.paired.csrf) }, body: JSON.stringify(validApnsEnrollment),
@@ -1650,7 +1810,6 @@ describe('authenticated mobile push HTTP protocol', () => {
   it('bounds per-owner pending serialized APNs work without starving logout or other paired devices', async () => {
     const firstEntered = deferred<void>()
     const releaseFirst = deferred<void>()
-    cleanups.push(async () => { releaseFirst.resolve() })
     let enrollIndex = 0
     const fx = await apnsFixture({
       wrapService: coordinator => ({
@@ -1677,6 +1836,7 @@ describe('authenticated mobile push HTTP protocol', () => {
         apnsTest: (owner, id) => coordinator.apnsTest(owner, id),
       }),
     })
+    cleanups.push(async () => { releaseFirst.resolve() })
     const port = fx.gateway.address().port
     // Pair a second independent device to confirm per-owner isolation.
     const secondWindow = await fx.gateway.access.openPairing()

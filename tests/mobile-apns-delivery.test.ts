@@ -6,13 +6,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AccessController, type AccessControllerOptions } from '../src/access.js'
-import { ApnsConfigStore, type ApnsConfig } from '../src/mobile-push/apns-config.js'
-import { ApnsDelivery } from '../src/mobile-push/apns-delivery.js'
+import { apnsConfigFingerprint, ApnsConfigStore, type ApnsConfig } from '../src/mobile-push/apns-config.js'
+import { ApnsDelivery, type ApnsActiveConfig } from '../src/mobile-push/apns-delivery.js'
 import { ApnsRegistry, type PushApnsRegistration } from '../src/mobile-push/apns-registry.js'
 import { ApnsSender, type ApnsSendResult, type ApnsSenderDependencies } from '../src/mobile-push/apns-sender.js'
 import type { ContextLike, PushCategory, PushHost, PushOwner, PushPreferences, PushRecipientKey, PushSource } from '../src/mobile-push/contracts.js'
 import { PushGatewayCoordinator } from '../src/mobile-push/gateway.js'
 import { createPushHost } from '../src/mobile-push/host.js'
+import { isPushInstallationId } from '../src/mobile-push/installation-id.js'
 import { MemoryDeviceStore } from '../src/storage.js'
 
 const ALL_CATEGORIES = ['question', 'plan', 'approval', 'response', 'goal', 'failure'] as const satisfies readonly Exclude<PushCategory, 'test'>[]
@@ -248,8 +249,9 @@ async function enrollDevice(
     },
     config,
   )
+  const storedId = isPushInstallationId(installationId) ? installationId.toLowerCase() : installationId
   const registration = registry.snapshot().registrations.find(
-    row => row.scopeId === scopeId && row.deviceId === deviceId && row.origin === origin && row.installationId === installationId,
+    row => row.scopeId === scopeId && row.deviceId === deviceId && row.origin === origin && row.installationId === storedId,
   )!
   return { key, token, registration }
 }
@@ -649,6 +651,13 @@ describe('ApnsDelivery', () => {
     ['final guard', 'already issued'],
     ['retry write', 'same token'],
     ['retry write', 'already issued'],
+    ['retry committed', 'same token'],
+    ['retry committed', 'already issued'],
+    ['retry committed', 'superseded retry'],
+    ['retry committed', 'already replaced'],
+    ['retry committed', 'replacement token'],
+    ['retry committed', 'withdrawn'],
+    ['retry committed', 'revoked after rotation'],
   ] as const)('rotates a signing key during first retry at %s: %s', async (boundary, change) => {
     const config = makeConfig()
     const active = { value: config as ApnsConfig | undefined, epoch: 1 }
@@ -683,32 +692,52 @@ describe('ApnsDelivery', () => {
     } })
     await delivery.start()
     const transaction = registry.transaction.bind(registry)
+    let beforeRetry: ReturnType<ApnsRegistry['snapshot']> | undefined
     const spy = vi.spyOn(registry, 'transaction').mockImplementation(async update => {
       if (first && boundary === 'retry write' && active.epoch === 1) await hold()
-      return transaction(update)
+      if (!first || boundary !== 'retry committed' || beforeRetry) return transaction(update)
+      beforeRetry = registry.snapshot()
+      const committed = await transaction(update)
+      await hold() // The real registry has published the retry, but delivery still owns the in-flight ID.
+      return committed
     })
     try {
       const source = makeSource('retry-at-rotation')
       delivery.observe(source)
       await waitForGate(entered.promise)
       expect(first).toEqual({ kind: 'retry' })
-      const { pending, references } = registry.snapshot()
+      const { pending, references } = beforeRetry ?? registry.snapshot()
       expect(pending).toHaveLength(1)
       expect(references).toHaveLength(1)
+      if (boundary === 'retry committed') {
+        expect(pending[0]?.attempts).toBe(0)
+        expect(registry.snapshot().pending[0]?.attempts).toBe(1)
+        expect(requests).toHaveLength(issued ? 1 : 0)
+      }
       active.value = undefined
       active.epoch++
       sender.invalidateJwt()
       delivery.configurationChanged()
       if (change === 'withdrawn') await registry.disableOwner(key)
+      if (change === 'superseded retry') {
+        const newer = await transaction(snapshot => ({
+          ...snapshot, pending: snapshot.pending.map(row => ({ ...row, nextAttemptAt: row.nextAttemptAt + 5_000 })),
+        }))
+        release.resolve()
+        await delivery.close()
+        expect(registry.snapshot()).toEqual(newer)
+        expect(requests).toEqual([])
+        return
+      }
+      const replaceToken = () => registry.refreshToken(key, {
+        installationId: key.installationId, deviceToken: tokenHex('replacement'),
+        bundleId: config.bundleId, environment: 'sandbox',
+      }, config)
+      if (change === 'already replaced') await replaceToken()
       release.resolve()
       await waitForCondition(() => expect(registry.snapshot().references).toHaveLength(0), WAIT_TIMEOUT_MS)
-      expect(registry.snapshot().pending).toEqual(issued || change === 'denied' || change === 'withdrawn' ? [] : pending)
-      if (change === 'replacement token') {
-        await registry.refreshToken(key, {
-          installationId: key.installationId, deviceToken: tokenHex('replacement'),
-          bundleId: config.bundleId, environment: 'sandbox',
-        }, config)
-      }
+      expect(registry.snapshot().pending).toEqual(issued || change === 'denied' || change === 'withdrawn' || change === 'already replaced' ? [] : pending)
+      if (change === 'replacement token') await replaceToken()
       const rotated = makeConfig({ keyId: 'KEY0000002' })
       await registry.reconfigure(rotated)
       active.value = rotated
@@ -1033,7 +1062,7 @@ describe('ApnsDelivery', () => {
     const { key, token } = await enrollDevice(registry, config)
     const { sender, requests, state } = await makeLoopbackSender()
     const issued = change === 'already issued'
-    if (issued) state.respond = stream => replyHttp2(stream, 503)
+    if (issued) state.respond = stream => replyHttp2(stream, 429)
     const options = { host: hostDouble(), registry, sender, config: () => ({ value: config, epoch: 1 }) }
     // Failure opening a connection yields a retry without ever issuing a stream.
     const offline = new ApnsSender({ connect: () => { throw new Error('offline') } })
@@ -1304,7 +1333,7 @@ describe('ApnsDelivery', () => {
       await closing
       const snapshot = registry.snapshot()
       expect(snapshot.pending).toHaveLength(0)
-      const keep = change === 'same recipient'
+      const keep = change === 'same recipient' || change === 'config rotation'
       expect({ receipts: snapshot.receipts.map(row => row.sourceId), references: snapshot.references.map(row => row.reference) })
         .toEqual(keep ? { receipts: [source.sourceId], references: [originalRef] } : { receipts: [], references: [] })
       await expect(delivery.resolve(key, originalRef)).resolves.toBeUndefined()
@@ -1329,6 +1358,73 @@ describe('ApnsDelivery', () => {
         writeSpy.mockRestore()
         sendSpy.mockRestore()
       }
+    }
+  }, WIN_TEST_TIMEOUT_MS)
+
+  it.each([
+    'saving key', 'reconfigured', 'active key', 'unrelated save', 'missing config',
+    'changed team', 'changed environment', 'replaced token', 'withdrawn',
+  ] as const)('settles a real APNs acceptance across signing changes: %s', async change => {
+    const config = makeConfig()
+    const rotated = makeConfig({
+      keyId: 'KEY0000002',
+      ...(change === 'changed team' ? { teamId: 'TEAM000002' } : {}),
+      ...(change === 'changed environment' ? { environment: 'sandbox' } : {}),
+    })
+    let active: ApnsActiveConfig = { value: config, epoch: 1 }
+    const { registry } = await makeTempRegistry()
+    const { key } = await enrollDevice(registry, config)
+    const { sender, requests } = await makeLoopbackSender()
+    const accepted = deferred()
+    const release = deferred()
+    const transport = senderDouble(async input => {
+      const result = await sender.send(input)
+      if (result.kind === 'accepted') { accepted.resolve(); await release.promise }
+      return result
+    })
+    const delivery = new ApnsDelivery({ host: hostDouble(), registry, sender: transport, config: () => active })
+    cleanups.push(() => delivery.close())
+    delivery.attachOrigin({ ...key, authorizedDevices: async () => [{ id: key.deviceId, expiresAt: Date.now() + 120_000 }] })
+    await delivery.start()
+    try {
+      const source = makeSource('accepted-before-key-change')
+      delivery.observe(source)
+      await waitForGate(accepted.promise)
+      const reference = registry.snapshot().references[0]!.reference
+      expect(JSON.parse(requests[0]!.body).navigate).toBe(`/?mobile-push=${reference}`)
+      const saving = change === 'saving key' || change === 'reconfigured' || change === 'unrelated save'
+      const previous = change === 'unrelated save' ? makeConfig({ keyId: 'KEY0000003' }) : config
+      active = { value: undefined, epoch: 2, ...(saving ? { compatibleSaveTapBinding: {
+        bundleId: config.bundleId, environment: config.environment,
+        fingerprints: [apnsConfigFingerprint(previous), apnsConfigFingerprint(rotated)] as const,
+      } } : {}) }
+      sender.invalidateJwt()
+      delivery.configurationChanged()
+      if (change !== 'saving key' && change !== 'missing config') await registry.reconfigure(rotated)
+      if (!saving && change !== 'missing config') {
+        active = { value: rotated, epoch: 3 }
+        delivery.configurationChanged()
+      }
+      if (change === 'replaced token') await registry.refreshToken(key, {
+        installationId: key.installationId, deviceToken: tokenHex('replacement'), bundleId: rotated.bundleId, environment: 'sandbox',
+      }, rotated)
+      if (change === 'withdrawn') await registry.disableOwner(key)
+      release.resolve()
+      await waitForCondition(() => expect(registry.snapshot().pending).toHaveLength(0))
+      const keep = change === 'saving key' || change === 'reconfigured' || change === 'active key'
+      expect(registry.snapshot().references.map(row => row.reference)).toEqual(keep ? [reference] : [])
+      expect(registry.snapshot().receipts.map(row => row.sourceId)).toEqual(keep ? [source.sourceId] : [])
+      if (saving) {
+        await expect(delivery.resolve(key, reference)).resolves.toBeUndefined()
+        if (change === 'saving key') await registry.reconfigure(rotated)
+        active = { value: rotated, epoch: 3 }
+        delivery.configurationChanged()
+      }
+      await expect(delivery.resolve(key, reference)).resolves.toEqual(keep ? { sessionId: 'session-a', interaction: 'current' } : undefined)
+      expect(requests).toHaveLength(1)
+    } finally {
+      release.resolve()
+      await delivery.close()
     }
   }, WIN_TEST_TIMEOUT_MS)
 
@@ -1679,9 +1775,9 @@ describe('ApnsDelivery', () => {
     const attemptTimestamps: number[] = []
     state.respond = (stream, index) => {
       attemptTimestamps.push(Date.now())
-      // Attempt 0 stalls past the 10s deadline; Attempt 1 returns 503 retry; Attempt 2 returns 503 retry (max 3).
+      // First attempt stalls past the 10s deadline; subsequent 429s use the short backoff.
       if (index === 0) return
-      replyHttp2(stream, 503)
+      replyHttp2(stream, 429)
     }
 
     const delivery = new ApnsDelivery({ host: hostDouble(), registry, sender, config: () => ({ value: config, epoch: 1 }) })
@@ -1715,14 +1811,14 @@ describe('ApnsDelivery', () => {
     expect(requests).toHaveLength(1)
     await vi.advanceTimersByTimeAsync(1)
     await waitForCondition(() => expect(requests).toHaveLength(2))
-    // Attempt 2 got 503 -> backoff 5_000ms.
+    // Attempt 2 got 429 -> backoff 5_000ms.
     await waitForCondition(() => expect(registry.snapshot().pending[0]?.attempts).toBe(2))
     await vi.advanceTimersByTimeAsync(0)
     await vi.advanceTimersByTimeAsync(4_999)
     expect(requests).toHaveLength(2)
     await vi.advanceTimersByTimeAsync(1)
     await waitForCondition(() => expect(requests).toHaveLength(3))
-    // Attempt 3 got 503 -> exhausted max 3 attempts -> dropped along with its reference!
+    // Attempt 3 got 429 -> exhausted max 3 attempts -> dropped along with its reference!
     await waitForCondition(() => expect(registry.snapshot().pending).toHaveLength(0))
     expect(registry.snapshot().references).toHaveLength(0)
     expect(registry.snapshot().receipts).toHaveLength(0)
@@ -1737,6 +1833,254 @@ describe('ApnsDelivery', () => {
     }
     expect(attemptTimestamps[1]! - attemptTimestamps[0]!).toBeGreaterThanOrEqual(11_000)
     expect(attemptTimestamps[2]! - attemptTimestamps[1]!).toBeGreaterThanOrEqual(5_000)
+  }, WIN_MEDIUM_TEST_TIMEOUT_MS)
+
+  it.each([
+    'retry', 'expires', 'denied', 'unverifiable', 'detach', 'close',
+    'detach in guard', 'close in guard', 'denied in guard', 'rotation in guard', 'replacement in guard',
+  ] as const)('honors the APNs 5xx retry floor: %s', async change => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    const config = makeConfig()
+    const { registry } = await makeTempRegistry()
+    const { key } = await enrollDevice(registry, config)
+    const { sender, requests, state } = await makeLoopbackSender()
+    state.respond = (stream, index) => replyHttp2(stream, index ? 200 : 503)
+    const now = Date.now()
+    const expiresAt = now + (change === 'expires' ? 900_000 : 1_800_000)
+    const sent = deferred()
+    const release = deferred()
+    const checking = deferred()
+    const checked = deferred()
+    const transport = senderDouble(async input => {
+      const result = await sender.send(input)
+      if (result.kind === 'retry') { sent.resolve(); await release.promise }
+      return result
+    })
+    const active = { value: config, epoch: 1 }
+    const delivery = new ApnsDelivery({ host: hostDouble(), registry, sender: transport, config: () => active })
+    cleanups.push(() => delivery.close())
+    let afterResponse = false
+    const origin = { ...key, authorizedDevices: async () => {
+      if (afterResponse && change.endsWith('in guard')) { checking.resolve(); await checked.promise }
+      if (afterResponse && change === 'unverifiable') throw new Error('unverifiable')
+      if (afterResponse && (change === 'denied' || change === 'denied in guard')) return []
+      return [{ id: key.deviceId, expiresAt: now + 2_000_000 }]
+    } }
+    const detach = delivery.attachOrigin(origin)
+    await delivery.start()
+    try {
+      delivery.observe(makeSource('server-error', { expiresAt }))
+      await waitForGate(sent.promise)
+      afterResponse = true
+      if (change === 'detach') detach()
+      let closing = change === 'close' ? delivery.close() : undefined
+      release.resolve()
+      if (change.endsWith('in guard')) {
+        await waitForGate(checking.promise)
+        if (change === 'close in guard') closing = delivery.close()
+        else detach()
+        if (change === 'rotation in guard') {
+          active.value = makeConfig({ keyId: 'KEY0000002' })
+          active.epoch++
+          delivery.configurationChanged()
+          await registry.reconfigure(active.value)
+        }
+        if (change === 'replacement in guard') await registry.refreshToken(key, {
+          installationId: key.installationId, deviceToken: tokenHex('replaced'), bundleId: config.bundleId, environment: 'sandbox',
+        }, config)
+        checked.resolve()
+      }
+      await closing
+      if (change === 'expires' || change === 'denied' || change === 'denied in guard'
+        || change === 'rotation in guard' || change === 'replacement in guard') {
+        await waitForCondition(() => expect(registry.snapshot().pending).toHaveLength(0))
+        expect(registry.snapshot().references).toEqual([])
+        expect(requests).toHaveLength(1)
+        return
+      }
+      if (!closing) await waitForCondition(() => expect(registry.snapshot().pending[0]?.attempts).not.toBe(0))
+      expect(registry.snapshot().pending[0]?.attempts).toBe(1)
+      expect(registry.snapshot().pending[0]?.nextAttemptAt).toBe(now + 900_000)
+      if (closing) return
+      afterResponse = false
+      if (change === 'detach' || change === 'detach in guard') delivery.attachOrigin(origin)
+      await vi.advanceTimersByTimeAsync(899_999)
+      expect(requests).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(1)
+      await waitForCondition(() => expect(registry.snapshot().receipts.map(row => row.sourceId)).toEqual(['server-error']))
+      expect(requests).toHaveLength(2)
+      expect(registry.snapshot().pending).toEqual([])
+    } finally {
+      release.resolve()
+      checked.resolve()
+      await delivery.close()
+    }
+  }, WIN_MEDIUM_TEST_TIMEOUT_MS)
+
+  it.each([
+    ['authorization', 2_000], ['write queue', 2_000],
+    ['authorization', 901_000], ['write queue', 901_000],
+  ] as const)('counts %s wait of %i ms toward the 503 delay, not beyond expiry', async (boundary, elapsed) => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    const config = makeConfig()
+    const { registry } = await makeTempRegistry()
+    const { key } = await enrollDevice(registry, config)
+    const { sender, requests, state } = await makeLoopbackSender()
+    state.respond = (stream, index) => replyHttp2(stream, index ? 200 : 503)
+    const now = Date.now()
+    const held = deferred()
+    const release = deferred()
+    const hold = async () => { held.resolve(); await release.promise }
+    const delivery = new ApnsDelivery({ host: hostDouble(), registry, sender, config: () => ({ value: config, epoch: 1 }) })
+    delivery.attachOrigin({ ...key, authorizedDevices: async () => {
+      if (requests.length === 1 && boundary === 'authorization') await hold()
+      return [{ id: key.deviceId, expiresAt: now + 2_000_000 }]
+    } })
+    await delivery.start()
+    const transaction = registry.transaction.bind(registry)
+    const spy = vi.spyOn(registry, 'transaction').mockImplementation(async update => {
+      if (requests.length === 1 && boundary === 'write queue') await hold()
+      return transaction(update)
+    })
+    try {
+      delivery.observe(makeSource('narrow-ttl', { expiresAt: now + 901_000 }))
+      await waitForGate(held.promise)
+      vi.setSystemTime(now + elapsed)
+      release.resolve()
+      await waitForCondition(() => expect(registry.snapshot().pending[0]?.attempts).not.toBe(0))
+      if (elapsed === 901_000) {
+        expect(registry.snapshot().pending).toEqual([])
+        expect(registry.snapshot().references).toEqual([])
+        expect(requests).toHaveLength(1)
+        return
+      }
+      expect(registry.snapshot().pending[0]).toMatchObject({ attempts: 1, nextAttemptAt: now + 900_000 })
+      await vi.advanceTimersByTimeAsync(897_999)
+      expect(requests).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(1)
+      await waitForCondition(() => expect(registry.snapshot().receipts.map(row => row.sourceId)).toEqual(['narrow-ttl']))
+      expect(requests).toHaveLength(2)
+    } finally {
+      release.resolve()
+      spy.mockRestore()
+      await delivery.close()
+    }
+  }, WIN_MEDIUM_TEST_TIMEOUT_MS)
+
+  it.each(['detach', 'close', 'expiry', 'revoked'] as const)('honors 503 headers when the response body is cancelled: %s', async change => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    const config = makeConfig()
+    const { registry } = await makeTempRegistry()
+    const { key } = await enrollDevice(registry, config)
+    const { sender, state, requests, connections } = await makeLoopbackSender()
+    const options = { host: hostDouble(), registry, sender, config: () => ({ value: config, epoch: 1 }) }
+    const now = Date.now()
+    let authorized = true
+    const origin = { ...key, authorizedDevices: async () => authorized ? [{ id: key.deviceId, expiresAt: now + 2_000_000 }] : [] }
+    let delivery = new ApnsDelivery(options)
+    cleanups.push(() => delivery.close())
+    const detach = delivery.attachOrigin(origin)
+    await delivery.start()
+    await delivery.test(key) // Establish the real client session before observing its next response.
+    const { session } = connections[0]!
+    const request = session.request
+    const received = deferred()
+    let status: number | undefined
+    session.request = (...args) => {
+      const stream = request.apply(session, args)
+      stream.once('response', headers => { status = headers[':status']; received.resolve() })
+      return stream
+    }
+    state.respond = (stream, index) => {
+      if (index !== 1) { replyHttp2(stream, 200); return }
+      stream.respond({ ':status': 503 })
+      stream.write('{"reason":') // Hold the body open until delivery aborts the stream.
+    }
+    try {
+      delivery.observe(makeSource('partial-server-error', { expiresAt: now + (change === 'expiry' ? 300_000 : 1_800_000) }))
+      await waitForGate(received.promise)
+      expect(status).toBe(503)
+      expect(requests[1]?.stream.closed).toBe(false)
+      if (change === 'close') await delivery.close()
+      else detach()
+      await waitForCondition(() => {
+        const { pending, references } = registry.snapshot()
+        expect(pending[0]?.attempts === 1 || !references.length).toBe(true)
+      })
+      expect(registry.snapshot().receipts).toEqual([])
+      if (change === 'expiry') {
+        expect(registry.snapshot().pending).toEqual([])
+        expect(registry.snapshot().references).toEqual([])
+        return
+      }
+      expect(registry.snapshot().pending[0]).toMatchObject({ attempts: 1, nextAttemptAt: now + 900_000 })
+      if (change === 'close') delivery = new ApnsDelivery(options)
+      delivery.attachOrigin(origin)
+      if (change === 'close') await delivery.start()
+      await vi.advanceTimersByTimeAsync(899_999)
+      expect(requests).toHaveLength(2)
+      if (change === 'revoked') authorized = false
+      await vi.advanceTimersByTimeAsync(1)
+      await waitForCondition(() => expect(registry.snapshot().pending).toEqual([]))
+      expect(requests).toHaveLength(change === 'revoked' ? 2 : 3)
+      expect(registry.snapshot().receipts.map(row => row.sourceId)).toEqual(change === 'revoked' ? [] : ['partial-server-error'])
+    } finally {
+      session.request = request
+      await delivery.close()
+    }
+  }, WIN_MEDIUM_TEST_TIMEOUT_MS)
+
+  it.each(['reload', 'remount', 'expiry'] as const)('retains the 5xx floor after a failed retry write: %s', async change => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    const config = makeConfig()
+    const { registry, file, root } = await makeTempRegistry()
+    const { key } = await enrollDevice(registry, config)
+    const { sender, state } = await makeLoopbackSender()
+    state.respond = (stream, index) => replyHttp2(stream, index ? 200 : 503)
+    const now = Date.now()
+    const sent = deferred()
+    const release = deferred()
+    const attempts: [string, number][] = []
+    const transport = senderDouble(async input => {
+      attempts.push([input.sourceId, Date.now() - now])
+      const result = await sender.send(input)
+      if (result.kind === 'retry') { sent.resolve(); await release.promise }
+      return result
+    })
+    const options = { host: hostDouble(), registry, sender: transport, config: () => ({ value: config, epoch: 1 }) }
+    const origin = { ...key, authorizedDevices: async () => [{ id: key.deviceId, expiresAt: now + 2_000_000 }] }
+    let delivery = new ApnsDelivery(options)
+    delivery.attachOrigin(origin)
+    try {
+      await delivery.start()
+      const expiresAt = now + (change === 'expiry' ? 300_000 : 1_800_000)
+      delivery.observe(makeSource('server-error', { expiresAt }))
+      await waitForGate(sent.promise)
+      // A hard link forces the real private-file write to refuse promotion, leaving the old due row on disk.
+      const shadow = join(root, 'retry-latch.json')
+      await link(file, shadow)
+      release.resolve()
+      await waitForCondition(() => expect(registry.isUsable).toBe(false))
+      if (change === 'remount') await delivery.close()
+      await unlink(shadow)
+      await registry.initialize({ forceReload: true })
+      expect(registry.snapshot().pending[0]).toMatchObject({ attempts: 0, nextAttemptAt: now })
+      if (change === 'remount') {
+        delivery = new ApnsDelivery(options)
+        delivery.attachOrigin(origin)
+        await delivery.start()
+      } else delivery.configurationChanged()
+      delivery.observe(makeSource('unrelated'))
+      await waitForCondition(() => expect(registry.snapshot().receipts.some(row => row.sourceId === 'unrelated')).toBe(true))
+      expect(attempts).toEqual([['server-error', 0], ['unrelated', 0]])
+      await vi.advanceTimersByTimeAsync(change === 'expiry' ? 300_000 : 900_000)
+      await waitForCondition(() => expect(registry.snapshot().pending).toEqual([]))
+      expect(attempts.filter(([id]) => id === 'server-error').map(([, elapsed]) => elapsed))
+        .toEqual(change === 'expiry' ? [0] : [0, 900_000])
+    } finally {
+      release.resolve()
+      await delivery.close()
+    }
   }, WIN_MEDIUM_TEST_TIMEOUT_MS)
 
   it('handles gone, explicit repair reasons, config environment mismatch, and rejected payload cleanly', async () => {
@@ -2330,6 +2674,7 @@ describe('ApnsDelivery', () => {
     // 3. Test notifications bind exact lowercase recipient on '/' without persisting any tap reference.
     const refsBeforeTests = registry.snapshot().references.length
     await delivery.test(recA.key)
+    await expect(delivery.test({ ...recA.key, installationId: lowerIdA })).rejects.toThrow('push_test_rate_limited')
     await delivery.test(recB.key)
     expect(requests).toHaveLength(8)
     expect(registry.snapshot().references).toHaveLength(refsBeforeTests)
@@ -2354,7 +2699,7 @@ describe('ApnsDelivery', () => {
     let replacementAttempts = 0
     state.respond = stream => {
       replacementAttempts += 1
-      replyHttp2(stream, replacementAttempts === 1 ? 503 : 200)
+      replyHttp2(stream, replacementAttempts === 1 ? 429 : 200)
     }
     delivery.observe(makeSource('after-reenroll', { category: 'response' }))
     await vi.waitFor(() => expect(requests).toHaveLength(10), { timeout: RETRY_WAIT_TIMEOUT_MS })

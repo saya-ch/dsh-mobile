@@ -493,6 +493,54 @@ describe('native APNs consent', () => {
     }
   })
 
+  it.each(['resolves', 'rejects'] as const)('releases Test controls after a failed Disable before the stale Test read-back %s', async outcome => {
+    const { controller, api, host } = fixture({ ...configured, registration: { ...registration, tokenDigest: digest(token) } })
+    const readBack = deferred<void>()
+    const next = deferred<{ readonly accepted: true }>()
+    const stale = { ...host(), registration: { ...host().registration!, enabled: false } }
+    api.sendTest.mockRejectedValueOnce(Object.assign(new Error('private test failure'), { code: 'rate_limited' }))
+      .mockReturnValueOnce(next.promise)
+    api.disable.mockRejectedValueOnce(new Error('private disable failure'))
+    let sending: Promise<void> | undefined
+    let newSend: Promise<void> | undefined
+    controller.start()
+    try {
+      await vi.waitFor(() => expect(controller.getSnapshot().state).toBe('enabled'))
+      api.getConfig.mockImplementationOnce(async () => {
+        await readBack.promise
+        if (outcome === 'rejects') throw new Error('private read-back failure')
+        return stale
+      })
+      sending = controller.sendTest()
+      await vi.waitFor(() => expect(api.getConfig).toHaveBeenCalledTimes(2))
+
+      await controller.disable()
+      expect(api.disable).toHaveBeenCalledExactlyOnceWith({ installationId: id })
+      expect(api.getConfig).toHaveBeenCalledTimes(3)
+      expect(controller.getSnapshot()).toMatchObject({ state: 'enabled', canDisable: true, error: 'push.error.generic' })
+      expect(controller.getSnapshot().testInFlight).toBeUndefined()
+      const changed = { ...preferences, approval: !preferences.approval }
+      await controller.updatePreferences(changed)
+      expect(host().registration?.preferences).toEqual(changed)
+
+      newSend = controller.sendTest()
+      expect(api.sendTest).toHaveBeenCalledTimes(2)
+      const busy = controller.getSnapshot()
+      expect(busy).toMatchObject({ state: 'enabled', preferences: changed, testInFlight: true })
+      expect(busy.error).toBeUndefined()
+      readBack.resolve()
+      await sending
+      expect(controller.getSnapshot()).toBe(busy)
+
+      next.resolve({ accepted: true })
+      await newSend
+      expect(controller.getSnapshot()).toMatchObject({ state: 'enabled', preferences: changed, error: 'push.test.accepted' })
+      expect(controller.getSnapshot().testInFlight).toBeUndefined()
+    } finally {
+      controller.stop(); readBack.resolve(); next.resolve({ accepted: true }); await sending; await newSend
+    }
+  })
+
   it('does not clear a new Test after stop and restart when the old Test settles', async () => {
     const { controller, api } = fixture({ ...configured, registration: { ...registration, tokenDigest: digest(token) } })
     const old = deferred<{ readonly accepted: true }>()

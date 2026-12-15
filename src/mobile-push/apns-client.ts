@@ -109,7 +109,7 @@ export function createMobileApnsController(api: MobileApnsBrowserApi, bridge: Ap
   let revision = 0
   let mutation = false
   // Disable supersedes a Test's feedback, not its still-running request.
-  let testOwner: number | undefined
+  let testOwner: { readonly revision: number; readingBack: boolean } | undefined
   let reading: number | undefined
   let readAfter: false | 'status' | 'retry' = false
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -559,10 +559,12 @@ export function createMobileApnsController(api: MobileApnsBrowserApi, bridge: Ap
     },
     async disable() {
       // Test does not own consent. Never make the user wait for a push provider to turn sends off.
-      if (!active || (mutation && testOwner !== revision) || !config?.registration?.enabled || !activeInstallationId) return
+      if (!active || (mutation && testOwner?.revision !== revision) || !config?.registration?.enabled || !activeInstallationId) return
       const base = config
       const row = config.registration
       const installationId = activeInstallationId
+      // A superseded read-back cannot publish, and its Test request has already settled.
+      if (testOwner?.revision === revision && testOwner.readingBack) testOwner = undefined
       const owner = begin()
       publish('pending')
       try {
@@ -607,17 +609,21 @@ export function createMobileApnsController(api: MobileApnsBrowserApi, bridge: Ap
       if (!active || mutation || testOwner !== undefined || snapshot.state !== 'enabled' || !activeInstallationId) return
       const installationId = activeInstallationId
       const owner = begin()
-      testOwner = owner
+      const test = { revision: owner, readingBack: false }
+      testOwner = test
       publish('enabled')
       try {
         if (!current(owner)) return
         await api.sendTest({ installationId })
         if (current(owner)) show('push.test.accepted')
       } catch (error) {
-        if (current(owner)) await readBack(owner, codeOf(error) === 'rate_limited' ? 'push.test.rateLimited' : 'push.test.failed')
+        if (current(owner)) {
+          test.readingBack = true
+          await readBack(owner, codeOf(error) === 'rate_limited' ? 'push.test.rateLimited' : 'push.test.failed')
+        }
       } finally {
         finish(owner)
-        if (testOwner === owner) {
+        if (testOwner === test) {
           testOwner = undefined
           // A superseding Disable or refresh already owns the current state and feedback.
           if (snapshot.testInFlight) {

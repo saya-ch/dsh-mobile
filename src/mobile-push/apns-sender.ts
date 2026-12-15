@@ -11,6 +11,8 @@ import { buildPushNotificationCopy, validatePushNavigate } from './payload.js'
 
 const HOST = { sandbox: 'api.sandbox.push.apple.com', production: 'api.push.apple.com' } as const
 const JWT_TTL_MS = 50 * 60_000
+// Apple's APNs response guidance says to wait 15 minutes before retrying HTTP 5xx.
+const APNS_SERVER_ERROR_RETRY_MS = 15 * 60_000
 const MAX_RESPONSE_BYTES = 4_096
 const DEADLINE = Symbol('APNs deadline')
 const CANCELLED = { kind: 'cancelled' } as const
@@ -18,7 +20,10 @@ const RETRY = { kind: 'retry' } as const
 const REJECTED = { kind: 'permanent', reason: 'apns_delivery_rejected' } as const
 const INVALID_PROVIDER = { kind: 'permanent', reason: 'apns_provider_token_invalid' } as const
 
-export type ApnsSendResult = { kind: 'accepted' } | { kind: 'gone' } | typeof CANCELLED | typeof RETRY
+type RetryTiming = { readonly retryAfterMs?: number }
+
+export type ApnsSendResult = { kind: 'accepted' } | { kind: 'gone' }
+  | (typeof CANCELLED & RetryTiming) | (typeof RETRY & RetryTiming)
   | { kind: 'permanent'; reason: 'apns_bad_device_token' | 'apns_token_not_for_topic' | 'apns_provider_token_invalid' | 'apns_delivery_rejected' }
 
 export interface ApnsSenderDependencies {
@@ -80,10 +85,14 @@ function providerResponse(status: number, chunks: readonly Buffer[]): ProviderRe
   return { status }
 }
 
+function isServerError(status: number | undefined): boolean {
+  return status !== undefined && status >= 500 && status < 600
+}
+
 function mapResponse({ status, reason }: ProviderResponse): ApnsSendResult {
   if (status === 200) return { kind: 'accepted' }
   if (status === 410) return { kind: 'gone' }
-  if (status === 429 || status === 500 || status === 503) return RETRY
+  if (status === 429 || isServerError(status)) return RETRY
   if (status === 400 && reason === 'BadDeviceToken') return { kind: 'permanent', reason: 'apns_bad_device_token' }
   if (status === 400 && reason === 'DeviceTokenNotForTopic') return { kind: 'permanent', reason: 'apns_token_not_for_topic' }
   if (status === 403 && (reason === 'ExpiredProviderToken' || reason === 'InvalidProviderToken')) return INVALID_PROVIDER
@@ -148,9 +157,16 @@ export class ApnsSender {
       finishAbort = () => resolve(onAbort(signal))
       signal.addEventListener('abort', finishAbort, { once: true })
     })
+    // A failed or cancelled stream with observed 5xx headers still has a retry floor.
+    let observedServerError = false
+    const onServerError = () => { observedServerError = true }
     try {
-      return await Promise.race([aborted, this.#send(input, signal, checkDeadline)])
-    } catch { return RETRY } finally {
+      const result = await Promise.race([aborted, this.#send(input, signal, checkDeadline, onServerError)])
+        .catch(() => RETRY)
+      return observedServerError && (result.kind === 'retry' || result.kind === 'cancelled')
+        ? { ...result, retryAfterMs: APNS_SERVER_ERROR_RETRY_MS }
+        : result
+    } finally {
       clearTimeout(timer)
       signal.removeEventListener('abort', finishAbort)
       input.signal?.removeEventListener('abort', externalAbort)
@@ -158,7 +174,7 @@ export class ApnsSender {
     }
   }
 
-  async #send(input: SendInput, signal: AbortSignal, checkDeadline: () => void): Promise<ApnsSendResult> {
+  async #send(input: SendInput, signal: AbortSignal, checkDeadline: () => void, onServerError: () => void): Promise<ApnsSendResult> {
     const { environment, deviceToken, category, navigate, recipient, sourceId, expiresAt, locale, custom } = input
     if ((environment !== 'sandbox' && environment !== 'production') || !/^[0-9a-f]{64,128}$/u.test(deviceToken)
       || !Number.isSafeInteger(expiresAt) || expiresAt <= 0 || (category === 'test' && navigate !== '/')
@@ -203,7 +219,7 @@ export class ApnsSender {
       try { jwt = this.#token(config) } catch { return INVALID_PROVIDER }
       checkDeadline()
       if (signal.aborted) return onAbort(signal)
-      const response = await this.#request(host, { ...headers, authorization: `bearer ${jwt.value}` }, payload, signal, input.onRequestStarted)
+      const response = await this.#request(host, { ...headers, authorization: `bearer ${jwt.value}` }, payload, signal, onServerError, input.onRequestStarted)
       checkDeadline()
       if (signal.aborted) return onAbort(signal)
       if ('kind' in response) return response
@@ -260,7 +276,7 @@ export class ApnsSender {
     else session.client.close()
   }
 
-  async #request(host: string, headers: OutgoingHttpHeaders, payload: string, signal: AbortSignal, onRequestStarted?: () => void): Promise<RequestOutcome> {
+  async #request(host: string, headers: OutgoingHttpHeaders, payload: string, signal: AbortSignal, onServerError: () => void, onRequestStarted?: () => void): Promise<RequestOutcome> {
     let session: Session | undefined
     let stream: ClientHttp2Stream
     try {
@@ -299,7 +315,11 @@ export class ApnsSender {
       stream.on('error', failed)
       stream.once('close', failed)
       stream.once('aborted', failed)
-      stream.once('response', response => { status = response[':status'] })
+      stream.once('response', response => {
+        if (settled || signal.aborted) return
+        status = response[':status']
+        if (isServerError(status)) onServerError()
+      })
       stream.on('data', (chunk: Buffer) => {
         if (settled) return
         bytes += chunk.length

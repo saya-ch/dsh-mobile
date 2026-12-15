@@ -54,12 +54,16 @@ interface AttemptBase {
 
 interface Attempt extends AttemptBase {
   readonly reference: string
+  readonly teamId: string
+  readonly configEnvironment: ApnsConfig['environment']
+  issued: boolean
 }
 
 type UnsentConfigFence = Pick<AttemptBase, 'bundleId' | 'environment' | 'tokenDigest'> & { readonly teamId: string }
 type ConfigRotationRetention = {
   readonly unsent: Map<string, UnsentConfigFence>
   readonly issued: Set<string>
+  readonly retryNotBefore: Map<string, number>
 }
 // Host remounts reuse the plugin-owned registry. An admitted token refresh can
 // commit after the old delivery closes, so retain evidence until pending work retires.
@@ -78,6 +82,8 @@ interface InFlightWork {
 export interface ApnsActiveConfig {
   readonly value: ApnsConfig | undefined
   readonly epoch: number
+  /** Only for settling accepted sends while the owner saves a compatible signing key. */
+  readonly compatibleSaveTapBinding?: Pick<ApnsConfig, 'bundleId' | 'environment'> & { readonly fingerprints: readonly [string, string] }
 }
 
 export interface ApnsDeliveryOptions {
@@ -105,7 +111,14 @@ function keyOf(row: PushRecipientKey): PushRecipientKey {
 function normalizedRecipient(installationId: string): string | undefined {
   return isPushInstallationId(installationId) ? installationId.toLowerCase() : undefined
 }
+// Fold UUIDs only for Test lookup and rate limiting. Persisted work requires the exact stored key.
+function testIdentity(key: PushRecipientKey): string {
+  return keyId({ ...key, installationId: normalizedRecipient(key.installationId) ?? key.installationId })
+}
 function isPreferenceEnabled(preferences: PushPreferences, category: PushSource['category']): boolean { return preferences[category] === true }
+function retryDelay(intent: PushIntent, minimum = 0): number {
+  return Math.max(RETRY_BACKOFF_MS[intent.attempts] ?? 5_000, minimum)
+}
 function pendingHas(snapshot: ApnsSnapshot, intent: PushIntent): boolean {
   return snapshot.pending.some(item => item.id === intent.id && sameKey(item.key, intent.key))
 }
@@ -158,7 +171,7 @@ export class ApnsDelivery {
     this.#now = options.now ?? Date.now
     let retention = ROTATION_RETENTION.get(this.#registry)
     if (!retention) {
-      retention = { unsent: new Map(), issued: new Set() }
+      retention = { unsent: new Map(), issued: new Set(), retryNotBefore: new Map() }
       ROTATION_RETENTION.set(this.#registry, retention)
     }
     this.#rotationRetention = retention
@@ -238,7 +251,7 @@ export class ApnsDelivery {
 
   async test(key: PushRecipientKey): Promise<void> {
     if (!this.#started || this.#closed || this.#tests.length >= MAX_TEST_QUEUE) throw new Error('push_test_unavailable')
-    const identity = keyId(key)
+    const identity = testIdentity(key)
     const now = this.#now()
     const last = this.#testAttempts.get(identity)
     if (last !== undefined && now - last < TEST_RATE_LIMIT_MS) throw new Error('push_test_rate_limited')
@@ -587,7 +600,7 @@ export class ApnsDelivery {
       try { intents = this.#registry.snapshot().pending } catch { return }
       const now = this.#now()
       const intent = [...intents]
-        .filter(item => item.nextAttemptAt <= now && !this.#inFlightIds.has(item.id) && (this.#deferredUntil.get(item.id) ?? 0) <= now)
+        .filter(item => !this.#inFlightIds.has(item.id) && this.#nextAttemptAt(item) <= now)
         .sort((a, b) => a.nextAttemptAt - b.nextAttemptAt || a.source.createdAt - b.source.createdAt)[0]
       if (!intent) return
       this.#deferredUntil.delete(intent.id)
@@ -694,7 +707,9 @@ export class ApnsDelivery {
       }
       return
     }
-    const attempt: Attempt = { ...attemptBase, reference: setup.reference }
+    const attempt: Attempt = {
+      ...attemptBase, reference: setup.reference, teamId: setup.config.teamId, configEnvironment: setup.config.environment, issued: false,
+    }
 
     const controller = new AbortController()
     this.#inFlight.set(intent.id, {
@@ -727,6 +742,7 @@ export class ApnsDelivery {
         ...(intent.source.custom !== undefined ? { custom: intent.source.custom } : {}),
         signal: controller.signal,
         onRequestStarted: () => {
+          attempt.issued = true
           this.#rotationRetention.issued.add(intent.id)
           this.#rotationRetention.unsent.delete(intent.id)
         },
@@ -742,6 +758,22 @@ export class ApnsDelivery {
 
     if (result.kind === 'accepted') {
       await this.#settleIntent(intent, result, attempt)
+      return
+    }
+    // Once 5xx headers arrive, even cancelling the body must honor the provider wait.
+    // Persist the delay, not permission to send: the next launch reruns every guard.
+    if (attempt.issued && (result.kind === 'retry' || result.kind === 'cancelled') && result.retryAfterMs !== undefined) {
+      // If the write fails, a reload of this registry can expose the old due time.
+      // This in-memory floor cannot cover a process restart after a failed write.
+      const providerRetryAt = this.#now() + retryDelay(intent, result.retryAfterMs)
+      this.#rotationRetention.retryNotBefore.set(intent.id, Math.min(intent.source.expiresAt, providerRetryAt))
+      let interrupted = false
+      const current = await this.#guard(intent, attempt, () => { interrupted = true })
+      if (current === 'denied' && !interrupted) {
+        await this.#removeIntent(intent, attempt.reference)
+      } else {
+        await this.#settleIntent(intent, { kind: 'retry' }, attempt, { providerRetryAt })
+      }
       return
     }
 
@@ -786,7 +818,7 @@ export class ApnsDelivery {
         this.#defer(intent)
       } else {
         await this.#removeReference(attempt.reference).catch(() => undefined)
-        await this.#settleIntent(intent, { kind: 'retry' }, attempt, retainUnsent)
+        await this.#settleIntent(intent, { kind: 'retry' }, attempt, { retainUnsent })
       }
       return
     }
@@ -803,7 +835,7 @@ export class ApnsDelivery {
       return
     }
     if (current === 'unverifiable') { this.#defer(intent); return }
-    await this.#settleIntent(intent, result, attempt, retainUnsent)
+    await this.#settleIntent(intent, result, attempt, { retainUnsent })
   }
 
   async #sendTest(work: Work): Promise<void> {
@@ -815,11 +847,13 @@ export class ApnsDelivery {
     if (!config) { work.reject(new Error('push_test_unavailable')); return }
     let snapshot: ApnsSnapshot
     try { snapshot = this.#registry.snapshot() } catch { work.reject(new Error('push_test_unavailable')); return }
-    const registration = snapshot.registrations.find(row => sameKey(row, work.key))
+    const identity = testIdentity(work.key)
+    const registration = snapshot.registrations.find(row => testIdentity(row) === identity)
     if (!registration || !registration.enabled || registration.health !== 'ready') {
       work.reject(new Error('push_test_unavailable'))
       return
     }
+    work.key = keyOf(registration)
     const fingerprint = apnsConfigFingerprint(config)
     if (registration.bundleId !== config.bundleId || registration.configFingerprint !== fingerprint) {
       work.reject(new Error('push_test_unavailable'))
@@ -1026,7 +1060,10 @@ export class ApnsDelivery {
     )
   }
 
-  async #settleIntent(intent: PushIntent, result: ApnsSendResult, attempt: Attempt, retainUnsent?: () => boolean): Promise<void> {
+  async #settleIntent(
+    intent: PushIntent, result: ApnsSendResult, attempt: Attempt,
+    { retainUnsent, providerRetryAt }: { retainUnsent?: () => boolean; providerRetryAt?: number } = {},
+  ): Promise<void> {
     if (result.kind === 'accepted') {
       await this.#write(snapshot => {
         const clean = boundedSnapshot(snapshot, this.#now())
@@ -1035,8 +1072,7 @@ export class ApnsDelivery {
         const referenceExists = clean.references.some(row => row.reference === attempt.reference
           && sameKey(row.key, intent.key) && row.source.sourceId === intent.source.sourceId)
         if (!pendingHas(clean, intent) || !referenceExists || intent.source.expiresAt <= this.#now()
-          || !this.#currentMatchingConfig(attempt.configEpoch, attempt.configFingerprint, attempt.bundleId, attempt.environment)
-          || !this.#recipientCurrent(clean, intent, attempt)) {
+          || !this.#acceptedRecipientCurrent(clean, intent, attempt)) {
           return {
             ...clean,
             pending: clean.pending.filter(row => row.id !== intent.id),
@@ -1075,32 +1111,58 @@ export class ApnsDelivery {
     }
 
     const attemptCount = intent.attempts + 1
-    const remainingMs = intent.source.expiresAt - this.#now()
-    if (attemptCount >= MAX_ATTEMPTS || remainingMs <= 0) {
+    // Only the provider wait starts at response time. Ordinary retries back off from settlement.
+    const retryTime = (now: number) => providerRetryAt ?? now + retryDelay(intent, result.retryAfterMs)
+    const now = this.#now()
+    if (attemptCount >= MAX_ATTEMPTS || now >= intent.source.expiresAt || retryTime(now) >= intent.source.expiresAt) {
       await this.#removeIntent(intent, attempt.reference)
       return
     }
-    const delay = RETRY_BACKOFF_MS[attemptCount - 1] ?? 5_000
-    if (delay >= remainingMs) {
-      await this.#removeIntent(intent, attempt.reference)
-      return
-    }
-    await this.#write(snapshot => {
-      const clean = boundedSnapshot(snapshot, this.#now())
+    let retryAt: number | undefined
+    const committed = await this.#write(snapshot => {
+      const writeTime = this.#now()
+      const clean = boundedSnapshot(snapshot, writeTime)
       // The epoch can still change while this retry waits for the registry lane.
       if (!pendingHas(clean, intent) || retainUnsent?.()) {
         return { ...clean, references: clean.references.filter(row => row.reference !== attempt.reference) }
       }
-      if (!this.#attemptCurrent(clean, intent, attempt)) {
+      const nextAttemptAt = retryTime(writeTime)
+      const current = providerRetryAt !== undefined
+        ? this.#currentMatchingConfig(attempt.configEpoch, attempt.configFingerprint, attempt.bundleId, attempt.environment)
+          && this.#recipientCurrent(clean, intent, attempt)
+        : this.#attemptCurrent(clean, intent, attempt)
+      if (!current || nextAttemptAt >= intent.source.expiresAt) {
         return {
           ...clean,
           pending: clean.pending.filter(row => row.id !== intent.id),
           references: clean.references.filter(row => row.reference !== attempt.reference),
         }
       }
+      retryAt = nextAttemptAt
       return {
         ...clean,
-        pending: clean.pending.map(row => row.id === intent.id ? { ...row, attempts: attemptCount, nextAttemptAt: this.#now() + delay } : row),
+        pending: clean.pending.map(row => row.id === intent.id ? { ...row, attempts: attemptCount, nextAttemptAt } : row),
+      }
+    })
+
+    // The registry serializes ledger mutations, not signing changes during durable I/O.
+    // Correct only our own retry, before releasing the in-flight ID to the next pump.
+    if (retryAt === undefined || this.#currentMatchingConfig(attempt.configEpoch, attempt.configFingerprint, attempt.bundleId, attempt.environment)) return
+    const matchesRetry = (row: PushIntent) => row.id === intent.id && sameKey(row.key, intent.key)
+      && row.recipientGeneration === intent.recipientGeneration && row.source.sourceId === intent.source.sourceId
+      && row.attempts === attemptCount && row.nextAttemptAt === retryAt
+    if (!committed.pending.some(matchesRetry)) return
+    await this.#write(clean => {
+      const retry = clean.pending.find(matchesRetry)
+      if (!retry) return clean
+      const restore = clean.registrations.some(row => sameKey(row, intent.key) && row.tokenDigest === attempt.tokenDigest)
+        && retainUnsent?.()
+      return {
+        ...clean,
+        pending: restore
+          ? clean.pending.map(row => row === retry ? { ...row, attempts: intent.attempts, nextAttemptAt: intent.nextAttemptAt } : row)
+          : clean.pending.filter(row => row !== retry),
+        references: clean.references.filter(row => row.reference !== attempt.reference),
       }
     })
   }
@@ -1148,6 +1210,10 @@ export class ApnsDelivery {
     this.#deferredUntil.set(intent.id, this.#now() + UNVERIFIABLE_RECHECK_MS)
   }
 
+  #nextAttemptAt(intent: PushIntent): number {
+    return Math.max(intent.nextAttemptAt, this.#deferredUntil.get(intent.id) ?? 0, this.#rotationRetention.retryNotBefore.get(intent.id) ?? 0)
+  }
+
   #retainUnsentOnInterruption(intent: PushIntent, attempt: AttemptBase, teamId: string, unusedReference?: string): boolean {
     if (intent.attempts !== 0 || this.#rotationRetention.issued.has(intent.id)
       || intent.source.expiresAt <= this.#now() || (!this.#closed && !this.#isAttemptConfigInvalidated(attempt))) return false
@@ -1167,11 +1233,13 @@ export class ApnsDelivery {
     let pending: readonly PushIntent[]
     try { pending = this.#registry.snapshot().pending } catch { return }
     pruneOrphanedDeferrals(this.#deferredUntil, pending)
-    const { unsent, issued } = this.#rotationRetention
-    if (unsent.size > 0 || issued.size > 0) {
+    const { unsent, issued, retryNotBefore } = this.#rotationRetention
+    if (unsent.size > 0 || issued.size > 0 || retryNotBefore.size > 0) {
       const live = new Set(pending.map(intent => intent.id))
       for (const id of unsent.keys()) if (!live.has(id)) unsent.delete(id)
       for (const id of issued) if (!live.has(id)) issued.delete(id)
+      const now = this.#now()
+      for (const [id, until] of retryNotBefore) if (!live.has(id) || until <= now) retryNotBefore.delete(id)
     }
   }
 
@@ -1219,13 +1287,10 @@ export class ApnsDelivery {
 
   #isAttemptLive(attempt: AttemptBase, onInterrupted?: () => void): boolean {
     // Signal only a failed liveness check, never a source or authorization denial
-    // that happened to finish while the Host was closing.
-    if (this.#closed) { onInterrupted?.(); return false }
-    const originCurrent = !this.#originDetached(attempt.origin) && attempt.origin.generation === attempt.originGeneration
-    // Both the binding and config can retire during one read. Report a stale
-    // config to the unsent recovery path even when the old binding is gone.
-    if (!originCurrent && !onInterrupted) return false
-    if (!this.#isAttemptConfigInvalidated(attempt)) return originCurrent
+    // that happened to finish while the Host was closing or detaching. Settlement
+    // and unsent recovery independently recheck the signing configuration.
+    if (!this.#closed && !this.#originDetached(attempt.origin) && attempt.origin.generation === attempt.originGeneration
+      && !this.#isAttemptConfigInvalidated(attempt)) return true
     onInterrupted?.()
     return false
   }
@@ -1238,13 +1303,28 @@ export class ApnsDelivery {
     return this.#isAttemptLive(attempt) && this.#recipientCurrent(snapshot, intent, attempt)
   }
 
-  #recipientCurrent(snapshot: ApnsSnapshot, intent: PushIntent, attempt: AttemptBase): boolean {
+  #acceptedRecipientCurrent(snapshot: ApnsSnapshot, intent: PushIntent, attempt: Attempt): boolean {
+    const { value, epoch, compatibleSaveTapBinding: saving } = this.#config()
+    if (value) {
+      if (value.teamId !== attempt.teamId || value.bundleId !== attempt.bundleId || value.environment !== attempt.configEnvironment) return false
+      const fingerprint = apnsConfigFingerprint(value)
+      if (!attempt.issued && (epoch !== attempt.configEpoch || fingerprint !== attempt.configFingerprint)) return false
+      return this.#recipientCurrent(snapshot, intent, attempt, [fingerprint])
+    }
+    // During the owner's key-only save, the registry may be on either fingerprint.
+    // The previous fingerprint binds team and topic; no other absent config qualifies.
+    return attempt.issued && !!saving && saving.fingerprints[0] === attempt.configFingerprint
+      && saving.bundleId === attempt.bundleId && saving.environment === attempt.configEnvironment
+      && this.#recipientCurrent(snapshot, intent, attempt, saving.fingerprints)
+  }
+
+  #recipientCurrent(snapshot: ApnsSnapshot, intent: PushIntent, attempt: AttemptBase, fingerprints: readonly string[] = [attempt.configFingerprint]): boolean {
     const row = snapshot.registrations.find(item => sameKey(item, intent.key))
     return !!row && row.enabled && row.health === 'ready'
       && row.generation === attempt.recipientGeneration
       && row.tokenDigest === attempt.tokenDigest
       && row.bundleId === attempt.bundleId
-      && row.configFingerprint === attempt.configFingerprint
+      && fingerprints.includes(row.configFingerprint)
       && row.environment === attempt.environment
       && isPreferenceEnabled(row.preferences, intent.source.category)
   }
@@ -1301,7 +1381,7 @@ export class ApnsDelivery {
     try {
       for (const intent of this.#registry.snapshot().pending) {
         if (this.#inFlightIds.has(intent.id)) continue
-        nextAt = Math.min(nextAt, Math.max(intent.nextAttemptAt, this.#deferredUntil.get(intent.id) ?? 0))
+        nextAt = Math.min(nextAt, this.#nextAttemptAt(intent))
       }
     } catch { return }
     if (this.#tests.length) nextAt = this.#now()

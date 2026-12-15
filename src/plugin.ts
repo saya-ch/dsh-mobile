@@ -19,7 +19,7 @@ import type {} from '@deepseek-ai/dsh-commands'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { IncomingMessage } from 'node:http'
 import { createRequire } from 'node:module'
-import { randomUUID, X509Certificate } from 'node:crypto'
+import { createHash, randomUUID, X509Certificate } from 'node:crypto'
 import { copyFile, lstat, readFile, realpath, rm } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -725,6 +725,12 @@ export interface ApnsOwnerManagerOptions {
   readonly onRecovered?: () => void | Promise<void>
 }
 
+// Unlike a registration fingerprint, the receipt must match the entire normalized
+// save, including environment and key material. It never leaves this process.
+function apnsSaveDigest(config: ApnsConfig): string {
+  return createHash('sha256').update(JSON.stringify(config)).digest('hex')
+}
+
 /**
  * Plugin-owned single writer and configuration coordinator for direct APNs.
  * Survives optional PushHost remounts; only per-Host ApnsDelivery closes on
@@ -739,6 +745,7 @@ export class ApnsOwnerManager {
   private configStore: ApnsConfigStore | undefined
   private registry: ApnsRegistry | undefined
   private activeConfig: ApnsConfig | undefined
+  private pendingRotation: { readonly savedDigest: string; readonly priorFingerprint: string } | undefined
   private compatibleSaveTapBinding: (Pick<ApnsConfig, 'bundleId' | 'environment'> & { readonly fingerprints: readonly [string, string] }) | undefined
   // A process-local version, independent of (and never derived from) signing material.
   private editRevision = randomUUID()
@@ -828,6 +835,9 @@ export class ApnsOwnerManager {
     let loadedConfig: ApnsConfig | undefined
     try {
       loadedConfig = await this.configStore.load()
+      if (this.pendingRotation && (!loadedConfig || apnsSaveDigest(loadedConfig) !== this.pendingRotation.savedDigest)) {
+        this.pendingRotation = undefined
+      }
     } catch (error) {
       if (this.closed) return
       this.logger?.warn('APNs config unavailable; Web Push and Mobile access remain active (%s)',
@@ -864,9 +874,11 @@ export class ApnsOwnerManager {
   }
 
   activeConfigSnapshot(): ApnsActiveConfig {
+    const healthy = !this.closed && this.configUsable && this.registryUsable && this.registry?.isUsable
     return {
-      value: this.closed || !this.configUsable || !this.registryUsable || !this.registry?.isUsable ? undefined : this.activeConfig,
+      value: healthy ? this.activeConfig : undefined,
       epoch: this.epoch,
+      ...(healthy && this.compatibleSaveTapBinding ? { compatibleSaveTapBinding: this.compatibleSaveTapBinding } : {}),
     }
   }
 
@@ -980,6 +992,8 @@ export class ApnsOwnerManager {
       const previous = wasHealthy ? this.activeConfig : undefined
       // Validate candidate before mutating any in-memory or on-disk state.
       const candidate = prepareApnsConfig(input as ApnsAdminUpdate, previous)
+      const retry = this.pendingRotation && this.pendingRotation.savedDigest === apnsSaveDigest(candidate)
+        ? this.pendingRotation : undefined
 
       const unchanged = wasHealthy && previous !== undefined
         && previous.teamId === candidate.teamId
@@ -987,7 +1001,7 @@ export class ApnsOwnerManager {
         && previous.bundleId === candidate.bundleId
         && previous.environment === candidate.environment
         && previous.p8PrivateKey === candidate.p8PrivateKey
-      if (unchanged) return this.describeAdminStatus(edit !== undefined)
+      if (unchanged && !retry) return this.describeAdminStatus(edit !== undefined)
 
       const requiresClear = !wasHealthy || previous === undefined
         || previous.teamId !== candidate.teamId
@@ -999,34 +1013,63 @@ export class ApnsOwnerManager {
       this.deactivate()
 
       let recoveryEpoch: number | undefined
+      let savingRotation: typeof this.pendingRotation
       try {
-        if (requiresClear) {
+        if (retry) {
+          // Refresh can restore storage readiness, but only a matching Save may finish
+          // this rotation. Revalidate both documents even after a successful Refresh.
+          const checkSaved = (saved: ApnsConfig | undefined): void => {
+            if (saved && apnsSaveDigest(saved) === retry.savedDigest) return
+            this.pendingRotation = undefined
+            throw new ApnsAdminError('apns_admin_unavailable')
+          }
+          this.registryUsable = false
+          checkSaved(await this.configStore.load())
+          await this.registry.initialize({ forceReload: true })
+          // A restore may have replaced the config while the registry was reloading.
+          checkSaved(await this.configStore.load())
+          if (this.closed) throw new ApnsAdminError('apns_admin_unavailable')
+          await this.registry.reconfigure(candidate, retry.priorFingerprint)
+          checkSaved(await this.configStore.load())
+        } else if (requiresClear) {
           // First setup after missing config, recovery, or team/topic change must clear residual rows first.
           if (!wasHealthy) {
             recoveryEpoch = await this.registry.clearFromDisk()
           } else {
             await this.registry.clear()
           }
+          this.pendingRotation = undefined
           await this.configStore.save(candidate)
         } else {
           // Save config before reconfiguring rows so any second-write failure or crash leaves
           // incompatible fingerprints unable to send on restart.
-          if (previous !== undefined && previous.environment === candidate.environment) {
+          // Even an environment-only change must not adopt rows from an unrelated key.
+          const priorFingerprint = apnsConfigFingerprint(previous)
+          const sameEnvironment = previous.environment === candidate.environment
+          if (sameEnvironment) {
             // With the same team, topic and environment, key rotation preserves taps while the
-            // registry transitions between fingerprints. These identities only let a tap wait.
+            // registry transitions between fingerprints. Allow waiting for a tap and settling
+            // an already accepted request, never sending or resolving a tap on this hint.
             this.compatibleSaveTapBinding = {
               bundleId: previous.bundleId, environment: previous.environment,
-              fingerprints: [apnsConfigFingerprint(previous), apnsConfigFingerprint(candidate)],
+              fingerprints: [priorFingerprint, apnsConfigFingerprint(candidate)],
             }
+            if (requiresReconfigure) savingRotation = { savedDigest: apnsSaveDigest(candidate), priorFingerprint }
           }
           await this.configStore.save(candidate)
-          if (requiresReconfigure) {
-            await this.registry.reconfigure(candidate)
-          }
+          this.pendingRotation = savingRotation
+          savingRotation = undefined
+          if (requiresReconfigure) await this.registry.reconfigure(candidate, priorFingerprint)
         }
       } catch {
         // Cross-file failure or ambiguous post-rename write: disable APNs pending correction.
         this.latchUnavailable()
+        if (savingRotation) {
+          // Parent sync can fail after rename. Only immediate readback of the exact
+          // candidate earns a receipt; a later offline replacement must not qualify.
+          const saved = await this.configStore.load().catch(() => undefined)
+          if (saved && apnsSaveDigest(saved) === savingRotation.savedDigest) this.pendingRotation = savingRotation
+        }
         throw new ApnsAdminError('apns_admin_unavailable')
       } finally {
         this.compatibleSaveTapBinding = undefined
@@ -1051,8 +1094,9 @@ export class ApnsOwnerManager {
 
       this.configUsable = true
       this.registryUsable = true
+      this.pendingRotation = undefined
       this.activate(candidate)
-      if (!wasHealthy) recovered = true
+      if (!wasHealthy || retry) recovered = true
       return this.describeAdminStatus(edit !== undefined)
     })
     if (recovered && !this.closed) await this.onRecovered?.()
@@ -1075,6 +1119,7 @@ export class ApnsOwnerManager {
       let recoveryEpoch: number
       try {
         recoveryEpoch = await this.registry.clearFromDisk()
+        this.pendingRotation = undefined
         await this.configStore.delete()
       } catch {
         this.latchUnavailable()

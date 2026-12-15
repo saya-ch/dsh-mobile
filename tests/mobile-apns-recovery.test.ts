@@ -113,9 +113,25 @@ async function fixture({ onTestFinished }: TestContext) {
     expect(recovered).toHaveBeenCalledTimes(recoveredCallsBefore)
     return committedBeforeFault
   }
+  const failRotation = async () => {
+    const update = { teamId: 'TEAM000001', keyId: 'KEY0000002', bundleId, environment: 'auto', p8PrivateKey: freshPrivateKeyPem() }
+    const before = await readFile(registryFile)
+    const lock = join(root, 'registry-write-lock.json')
+    await link(registryFile, lock)
+    try {
+      await expect(manager.configure(update)).rejects.toMatchObject({ code: 'apns_admin_unavailable' })
+    } finally {
+      await unlink(lock)
+    }
+    expect(JSON.parse(await readFile(configFile, 'utf8'))).toMatchObject(update)
+    expect(await readFile(registryFile)).toEqual(before)
+    expect(manager.canStartDelivery()).toBe(false)
+    expect(() => registry.snapshot()).toThrow('apns_admin_unavailable')
+    return update
+  }
   return {
     root, manager, delivery, registry, coordinator, configFile, registryFile, bundleId, recovered, send,
-    latchConfigWriteFailure, emitSessionChange, setReconcileResult: (next: 'eligible' | 'stale' | 'unverifiable') => { reconcileResult = next },
+    latchConfigWriteFailure, failRotation, emitSessionChange, setReconcileResult: (next: 'eligible' | 'stale' | 'unverifiable') => { reconcileResult = next },
   }
 }
 
@@ -181,6 +197,217 @@ it('does not reload a healthy APNs owner on status or repeated initialization', 
   expect(recovered).not.toHaveBeenCalled()
 }, winRecoveryTimeout)
 
+it('finishes a saved key rotation only on matching Save after Refresh, leaving unrelated fingerprints alone', async context => {
+  const { manager, registry, registryFile, delivery, bundleId, failRotation, send } = await fixture(context)
+  await registry.upsert(owner, {
+    installationId: 'installation-b', deviceToken: changedToken, bundleId, environment: 'sandbox', locale: 'en', preferences,
+  }, { ...manager.activeConfigSnapshot().value!, keyId: 'KEY0000009' })
+  const before = registry.snapshot()
+  const { p8PrivateKey: _key, ...retry } = await failRotation()
+  const { editRevision } = await manager.status(true)
+  expect(registry.snapshot()).toEqual(before)
+  await expect(registry.config(owner, key.installationId, manager.activeConfigSnapshot().value)).resolves.toMatchObject({
+    registration: { enabled: false, health: 'repair-required', error: 'apns_configuration_changed' },
+  })
+  expect(send).not.toHaveBeenCalled()
+
+  await expect(manager.configure(retry, { editRevision })).resolves.toMatchObject({ configured: true, keyId: retry.keyId })
+  await expect(delivery.test(key)).resolves.toBeUndefined()
+  const after = registry.snapshot()
+  expect(after.registrations[0]).toEqual({ ...before.registrations[0], configFingerprint: expect.any(String) })
+  expect(after.registrations[0]!.configFingerprint).not.toBe(before.registrations[0]!.configFingerprint)
+  expect(after.registrations[1]).toEqual(before.registrations[1])
+  expect(JSON.parse(await readFile(registryFile, 'utf8'))).toEqual(after)
+  const epoch = manager.activeConfigSnapshot().epoch
+  await manager.configure(retry)
+  expect(manager.activeConfigSnapshot().epoch).toBe(epoch)
+}, winRecoveryTimeout)
+
+it('revalidates both stores before retrying a full matching rotation without Refresh', async context => {
+  const { manager, registry, registryFile, delivery, failRotation, recovered } = await fixture(context)
+  const before = await readFile(registryFile)
+  const update = await failRotation()
+  await writeFile(registryFile, '{invalid')
+  await expect(manager.configure(update)).rejects.toMatchObject({ code: 'apns_admin_unavailable' })
+  expect(await readFile(registryFile, 'utf8')).toBe('{invalid')
+  expect(() => registry.snapshot()).toThrow('apns_admin_unavailable')
+  expect(recovered).not.toHaveBeenCalled()
+  await writeFile(registryFile, before)
+  await manager.configure(update)
+  expect(registry.snapshot().registrations[0]).toMatchObject({ ...key, enabled: true, generation: 2 })
+  await expect(delivery.test(key)).resolves.toBeUndefined()
+  expect(recovered).toHaveBeenCalledTimes(1)
+}, winRecoveryTimeout)
+
+for (const refresh of [false, true]) {
+  it(`recovers a rotation reported failed after config replacement ${refresh ? 'after Refresh' : 'by direct Save'}`, async context => {
+    const { manager, registry, registryFile, delivery, configFile, bundleId } = await fixture(context)
+    const update = { teamId: 'TEAM000001', keyId: 'KEY0000002', bundleId, environment: 'auto', p8PrivateKey: freshPrivateKeyPem() }
+    const before = await readFile(registryFile)
+    const { configStore } = manager.coordinatorFor(delivery)
+    const save = configStore.save.bind(configStore)
+    const fault = vi.spyOn(configStore, 'save').mockImplementationOnce(async candidate => {
+      await save(candidate)
+      throw new Error('parent sync failed after rename')
+    })
+    try {
+      await expect(manager.configure(update)).rejects.toMatchObject({ code: 'apns_admin_unavailable' })
+    } finally {
+      fault.mockRestore()
+    }
+    expect(JSON.parse(await readFile(configFile, 'utf8'))).toMatchObject(update)
+    expect(await readFile(registryFile)).toEqual(before)
+    expect(() => registry.snapshot()).toThrow('apns_admin_unavailable')
+    const edit = refresh ? { editRevision: (await manager.status(true)).editRevision } : undefined
+    await manager.configure(update, edit)
+    await expect(delivery.test(key)).resolves.toBeUndefined()
+    expect(registry.snapshot().registrations[0]).toMatchObject({ ...key, enabled: true, generation: 2 })
+  }, winRecoveryTimeout)
+}
+
+it('does not adopt another key’s registration when narrowing the environment', async context => {
+  const { manager, registry, registryFile, delivery, bundleId } = await fixture(context)
+  const stale = { ...owner, installationId: 'installation-b' }
+  await registry.upsert(owner, {
+    installationId: stale.installationId, deviceToken: changedToken, bundleId, environment: 'sandbox', locale: 'en', preferences,
+  }, { ...manager.activeConfigSnapshot().value!, keyId: 'KEY0000009' })
+  const before = registry.snapshot().registrations
+  await manager.configure({ teamId: 'TEAM000001', keyId: 'KEY0000001', bundleId, environment: 'sandbox' })
+  await expect(delivery.test(stale)).rejects.toThrow('push_test_unavailable')
+  await expect(delivery.test(key)).resolves.toBeUndefined()
+  expect(JSON.parse(await readFile(registryFile, 'utf8')).registrations).toEqual(before)
+}, winRecoveryTimeout)
+
+it('does not treat an environment change after Refresh as a matching rotation retry', async context => {
+  const { manager, registryFile, delivery, failRotation } = await fixture(context)
+  const before = await readFile(registryFile)
+  const update = await failRotation()
+  const { editRevision } = await manager.status(true)
+  await manager.configure({ ...update, environment: 'sandbox' }, { editRevision })
+  await expect(delivery.test(key)).rejects.toThrow('push_test_unavailable')
+  expect(await readFile(registryFile)).toEqual(before)
+}, winRecoveryTimeout)
+
+it('exposes only a compatible binding for accepted results during a healthy key save', async context => {
+  const { manager, registry, bundleId } = await fixture(context)
+  const prior = registry.snapshot().registrations[0]!.configFingerprint
+  const reconfigure = registry.reconfigure.bind(registry)
+  const entered = Promise.withResolvers<'writing'>()
+  const release = Promise.withResolvers<void>()
+  const held = vi.spyOn(registry, 'reconfigure').mockImplementationOnce(async (...args) => {
+    entered.resolve('writing')
+    await release.promise
+    await reconfigure(...args)
+  })
+  const save = manager.configure({ teamId: 'TEAM000001', keyId: 'KEY0000002', bundleId, environment: 'auto' })
+  const settled = save.then(() => 'settled', () => 'settled')
+  try {
+    expect(await Promise.race([entered.promise, settled])).toBe('writing')
+    const during = manager.activeConfigSnapshot()
+    expect(during.value).toBeUndefined()
+    expect(during.compatibleSaveTapBinding).toEqual({ bundleId, environment: 'auto', fingerprints: [prior, expect.any(String)] })
+    registry.latchUnavailable()
+    expect(manager.activeConfigSnapshot().compatibleSaveTapBinding).toBeUndefined()
+  } finally {
+    release.resolve()
+    await settled
+    held.mockRestore()
+  }
+  await expect(save).rejects.toMatchObject({ code: 'apns_admin_unavailable' })
+  expect(manager.activeConfigSnapshot().compatibleSaveTapBinding).toBeUndefined()
+}, winRecoveryTimeout)
+
+it('does not replay a partial key rotation after the saved private key was replaced offline', async context => {
+  const { manager, registry, registryFile, delivery, configFile, failRotation } = await fixture(context)
+  const before = await readFile(registryFile)
+  const update = { ...await failRotation(), p8PrivateKey: freshPrivateKeyPem() }
+  await writeFile(configFile, JSON.stringify({ version: 1, ...update }))
+  const { editRevision } = await manager.status(true)
+  await manager.configure(update, { editRevision })
+  await expect(delivery.test(key)).rejects.toThrow('push_test_unavailable')
+  expect(await readFile(registryFile)).toEqual(before)
+  expect(registry.snapshot().registrations).toHaveLength(1)
+}, winRecoveryTimeout)
+
+it('rejects a matching retry if the saved key changed on disk after Refresh', async context => {
+  const { manager, registryFile, configFile, failRotation } = await fixture(context)
+  const before = await readFile(registryFile)
+  const update = await failRotation()
+  const { editRevision } = await manager.status(true)
+  const changed = JSON.stringify({ version: 1, ...update, p8PrivateKey: freshPrivateKeyPem() })
+  await writeFile(configFile, changed)
+  await expect(manager.configure(update, { editRevision })).rejects.toMatchObject({ code: 'apns_admin_unavailable' })
+  expect(manager.canStartDelivery()).toBe(false)
+  expect(await readFile(configFile, 'utf8')).toBe(changed)
+  expect(await readFile(registryFile)).toEqual(before)
+}, winRecoveryTimeout)
+
+it('rejects a pending rotation if the saved key is replaced during registry reload', async context => {
+  const { manager, registry, registryFile, configFile, failRotation } = await fixture(context)
+  const before = await readFile(registryFile)
+  const update = await failRotation()
+  const { editRevision } = await manager.status(true)
+  const changed = JSON.stringify({ version: 1, ...update, keyId: 'KEY0000003' })
+  const read = privateIo.readApnsPrivateFile
+  let readyOnReplacement: boolean | undefined
+  const swap = vi.spyOn(privateIo, 'readApnsPrivateFile').mockImplementation(async (file, limit) => {
+    const bytes = await read(file, limit)
+    if (file === registryFile) await privateIo.writeApnsPrivateFile(configFile, changed, 16 * 1024)
+    if (file === configFile && bytes === changed) readyOnReplacement = manager.canStartDelivery()
+    return bytes
+  })
+  try {
+    await expect(manager.configure(update, { editRevision })).rejects.toMatchObject({ code: 'apns_admin_unavailable' })
+  } finally {
+    swap.mockRestore()
+  }
+  expect(readyOnReplacement).toBe(false)
+  expect(manager.canStartDelivery()).toBe(false)
+  expect(manager.activeConfigSnapshot().value).toBeUndefined()
+  expect(() => registry.snapshot()).toThrow('apns_admin_unavailable')
+  expect(await readFile(configFile, 'utf8')).toBe(changed)
+  expect(await readFile(registryFile)).toEqual(before)
+}, winRecoveryTimeout)
+
+it('does not activate a pending key replaced during registry reconfiguration', async context => {
+  const { manager, registry, configFile, delivery, failRotation } = await fixture(context)
+  const update = await failRotation()
+  const changed = JSON.stringify({ version: 1, ...update, keyId: 'KEY0000003' })
+  const reconfigure = registry.reconfigure.bind(registry)
+  const swap = vi.spyOn(registry, 'reconfigure').mockImplementationOnce(async (...args) => {
+    await reconfigure(...args)
+    await privateIo.writeApnsPrivateFile(configFile, changed, 16 * 1024)
+  })
+  try {
+    await expect(manager.configure(update)).rejects.toMatchObject({ code: 'apns_admin_unavailable' })
+  } finally {
+    swap.mockRestore()
+  }
+  expect(manager.activeConfigSnapshot().value).toBeUndefined()
+  expect(() => registry.snapshot()).toThrow('apns_admin_unavailable')
+  expect(await readFile(configFile, 'utf8')).toBe(changed)
+  await expect(manager.status()).resolves.toMatchObject({ keyId: 'KEY0000003' })
+  await expect(delivery.test(key)).rejects.toThrow('push_test_unavailable')
+}, winRecoveryTimeout)
+
+it('never recovers a partial key rotation by matching Save in a new owner', async context => {
+  const { root, manager, registryFile, delivery, coordinator, failRotation } = await fixture(context)
+  const before = await readFile(registryFile)
+  const update = await failRotation()
+  coordinator.close()
+  await delivery.close()
+  await manager.close()
+  const fresh = new ApnsOwnerManager(root, { sender: offlineSender() })
+  try {
+    await fresh.initialize()
+    const { editRevision } = await fresh.status(true)
+    await fresh.configure(update, { editRevision })
+    expect(await readFile(registryFile)).toEqual(before)
+  } finally {
+    await fresh.close()
+  }
+}, winRecoveryTimeout)
+
 it('hides APNs snapshots while re-reading registrations and does not rebind an offline key change', async context => {
   const { manager, delivery, registry, configFile, registryFile, recovered, send, latchConfigWriteFailure } = await fixture(context)
   await latchConfigWriteFailure()
@@ -212,6 +439,7 @@ it('hides APNs snapshots while re-reading registrations and does not rebind an o
     heldRead.mockRestore()
   }
   await expect(recovery).resolves.toMatchObject({ configured: true, keyId: 'KEY0000002' })
+  await manager.configure({ teamId: 'TEAM000001', keyId: 'KEY0000002', bundleId: 'io.example.dshmobile', environment: 'auto' })
   await expect(registry.config(owner, key.installationId, manager.activeConfigSnapshot().value)).resolves.toMatchObject({
     registration: { enabled: false, health: 'repair-required', error: 'apns_configuration_changed' },
   })

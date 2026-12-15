@@ -1759,6 +1759,7 @@ export class MobileAccessGateway {
   private readonly pushTestsInFlight = new Set<string>()
   private readonly apnsTestsInFlight = new Set<string>()
   private readonly pushOwnerLanes = new Map<string, PushOwnerLane>()
+  private readonly webPushWrites = new Set<Promise<unknown>>()
   private readonly removeExtensionContentListener: () => void
   private readonly renewFailureLimiter: BoundedRateLimiter
   private readonly renewDeviceLimiter: BoundedRateLimiter
@@ -2575,7 +2576,7 @@ export class MobileAccessGateway {
         const { owner } = await this.reauthorizePushOwner(request, authorization.deviceId)
         const service = this.pushGateway
         if (service?.apnsTest === undefined) throw new HttpError(503, 'push_unavailable')
-        const key = JSON.stringify(['apns', owner.scopeId, owner.deviceId, owner.origin, installationId])
+        const key = JSON.stringify(['apns', owner.scopeId, owner.deviceId, owner.origin, installationId.toLowerCase()])
         if (this.apnsTestsInFlight.has(key)) throw new HttpError(429, 'rate_limited')
         this.apnsTestsInFlight.add(key)
         try { await service.apnsTest(owner, installationId) } finally { this.apnsTestsInFlight.delete(key) }
@@ -2587,6 +2588,14 @@ export class MobileAccessGateway {
       if (error instanceof HttpError) throw error
       throw safePushFailure(error)
     }
+  }
+
+  // Track Web Preferences and Disable without making withdrawal compete for a bounded owner lane.
+  private async runWebPushWrite<T>(write: () => Promise<T>): Promise<T> {
+    if (this.closing) throw new HttpError(503, 'unavailable')
+    const task = write()
+    this.webPushWrites.add(task)
+    try { return await task } finally { this.webPushWrites.delete(task) }
   }
 
   private async handleMobilePushRequest(
@@ -2626,9 +2635,11 @@ export class MobileAccessGateway {
         // Even fresh registration generations cannot authorize a logged-out Session.
         const result = await this.runInPushOwnerLane(this.pushOwnerKey(authorization.deviceId), 'mutation', async () => {
           const current = await this.reauthorizePushOwner(request, authorization.deviceId)
+          // Web Enable needs a live caller at dispatch; withdrawals must survive disconnect.
+          if (response.destroyed || response.writableEnded) return
           return service.enroll(current.owner, enrollment)
         })
-        sendJson(response, 200, result, this.tlsEnabled)
+        if (result !== undefined) sendJson(response, 200, result, this.tlsEnabled)
         return
       }
       if (target.decodedPathname === MOBILE_PUSH_PREFERENCES_PATH) {
@@ -2640,7 +2651,8 @@ export class MobileAccessGateway {
           ownerGeneration: parseGeneration(body.ownerGeneration, true),
           registrationGeneration: parseGeneration(body.registrationGeneration, true),
         }
-        sendJson(response, 200, await service.preferences(owner, installationId, preferences, guard), this.tlsEnabled)
+        const result = await this.runWebPushWrite(() => service.preferences(owner, installationId, preferences, guard))
+        sendJson(response, 200, result, this.tlsEnabled)
         return
       }
       if (target.decodedPathname === MOBILE_PUSH_DISABLE_PATH) {
@@ -2648,7 +2660,7 @@ export class MobileAccessGateway {
         if (!exactKeys(body, keys)) throw new HttpError(400, 'bad_request')
         const installationId = parseInstallationId(body.installationId)
         const ifGeneration = body.ifGeneration === undefined ? undefined : parseGeneration(body.ifGeneration, false)
-        await service.disable(owner, installationId, ifGeneration)
+        await this.runWebPushWrite(() => service.disable(owner, installationId, ifGeneration))
         sendJson(response, 200, { disabled: true }, this.tlsEnabled)
         return
       }
@@ -5272,6 +5284,10 @@ export class MobileAccessGateway {
       } catch (error) { failures.push(error) }
     }
     await accessClose
+    // Closing blocks admission and queued dispatch, but cannot cancel a registry
+    // write already in progress. Each tail releases in finally, even on failure.
+    await Promise.all(Array.from(this.pushOwnerLanes.values(), lane => lane.tail))
+    await Promise.allSettled(this.webPushWrites)
     await Promise.allSettled(this.pushDeviceRevocations)
     await Promise.allSettled(this.clientModuleTasks)
     await Promise.allSettled(this.clientModuleRevocations)

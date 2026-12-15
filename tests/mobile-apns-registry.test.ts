@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { link, mkdtemp, readFile, realpath, rm, stat, truncate, unlink, writeFile } from 'node:fs/promises'
+import { link, mkdtemp, readFile, readdir, realpath, rm, stat, truncate, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -11,6 +11,8 @@ import { JsonPushStore } from '../src/mobile-push/store.js'
 
 const owner = { scopeId: 'scope-a', deviceId: 'device-a', origin: 'https://a.example' }
 const key = { ...owner, installationId: 'installation-a' }
+const upperUUID = 'A1B2C3D4-E5F6-4789-ABCD-EF0123456789'
+const lowerUUID = upperUUID.toLowerCase()
 const preferences = { question: true, plan: false, approval: true, response: true, goal: false, failure: true }
 const config: ApnsConfig = {
   version: 1, teamId: 'TEAM000001', keyId: 'KEY0000001', bundleId: 'app.example.mobile', environment: 'auto',
@@ -73,6 +75,15 @@ async function seedLedger(registry: ApnsRegistry, ...rows: ReturnType<typeof led
 function expected(registry: ApnsRegistry, isConfigCurrent = () => true) {
   const row = registry.snapshot().registrations.find(row => row.deviceId === key.deviceId && row.origin === key.origin)!
   return { generation: row.generation, tokenDigest: row.tokenDigest, configFingerprint: row.configFingerprint, isConfigCurrent }
+}
+
+function staleAfterAdmission(registry: ApnsRegistry) {
+  let current = true
+  return expected(registry, () => {
+    // Invalidate while the private writer is awaiting I/O, not before settlement admission.
+    queueMicrotask(() => { current = false })
+    return current
+  })
 }
 
 describe('APNs registration sidecar', () => {
@@ -155,6 +166,44 @@ describe('APNs registration sidecar', () => {
     expect(registry.snapshot().registrations.map(row => row.deviceId)).toEqual(['device-b'])
     const rebound = await enroll(registry)
     expect(rebound.registration.generation).toBeGreaterThan(updated.generation)
+  }, winMultiCommitTimeout)
+
+  it('uses one registration per owner for all spellings of an installation UUID', async () => {
+    const { registry } = await fixture()
+    const upper = { ...key, installationId: upperUUID }
+    const lower = { ...key, installationId: lowerUUID }
+    const first = await enroll(registry, upper)
+    expect((await registry.config(owner, lowerUUID, config)).registration).toEqual(first.registration)
+    expect(registry.snapshot().registrations[0]?.installationId).toBe(lowerUUID)
+    const next = await enroll(registry, lower)
+    expect(next.registration.generation).toBeGreaterThan(first.registration.generation)
+    await registry.disable(upper, first.registration.generation)
+    expect(registry.snapshot().registrations).toHaveLength(1)
+    expect((await registry.config(owner, upperUUID, config)).registration).toEqual(next.registration)
+    await enroll(registry, { ...upper, origin: 'https://b.example' })
+    await registry.disable(upper)
+    expect((await registry.config(owner, lowerUUID, config)).registration?.enabled).toBe(false)
+    expect((await registry.config({ ...owner, origin: 'https://b.example' }, lowerUUID, config)).registration?.enabled).toBe(true)
+  }, winMultiCommitTimeout)
+
+  it('finds a historical uppercase UUID without adopting orphaned delivery work from a case alias', async () => {
+    const { file, registry } = await fixture()
+    await enroll(registry)
+    const original = registry.snapshot()
+    await registry.close()
+    const live = ledger({ ...key, installationId: upperUUID }, 'live')
+    const orphan = ledger({ ...key, installationId: lowerUUID }, 'orphan')
+    await writeApnsPrivateFile(file, JSON.stringify({
+      ...original, registrations: [{ ...original.registrations[0]!, installationId: upperUUID }],
+      pending: [live.intent, orphan.intent], receipts: [live.receipt, orphan.receipt], references: [live.reference, orphan.reference],
+    }), stateLimit)
+    const reopened = registryFor(file)
+    await reopened.initialize()
+    const refreshed = await reopened.refreshToken(owner, { ...enrollment, installationId: lowerUUID, deviceToken: 'cd'.repeat(32) }, config)
+    expect((await reopened.config(owner, upperUUID, config)).registration).toEqual(refreshed)
+    expect(reopened.snapshot()).toMatchObject({ pending: [live.intent], receipts: [live.receipt], references: [live.reference] })
+    await reopened.disable({ ...key, installationId: lowerUUID })
+    expect(reopened.snapshot()).toMatchObject({ pending: [], receipts: [], references: [], registrations: [{ enabled: false }] })
   }, winMultiCommitTimeout)
 
   it('compares both Repair generations inside the queued withdrawal, leaving stale sources untouched', async () => {
@@ -307,6 +356,25 @@ describe('APNs registration sidecar', () => {
     expect((await reopened.upsert(owner, prod, rotated)).registration).toMatchObject({ enabled: true, health: 'ready' })
   }, winMultiCommitTimeout)
 
+  it('only rebinds rows proven to belong to the prior configuration on a guarded rotation', async () => {
+    const { registry, file } = await fixture()
+    const enrolled = await enroll(registry)
+    const priorFingerprint = registry.snapshot().registrations[0]!.configFingerprint
+    const unrelated = { ...config, keyId: 'KEY0000003' }
+    for (const environment of ['sandbox', 'production'] as const) {
+      await registry.upsert(owner, { ...enrollment, installationId: environment, environment }, unrelated)
+    }
+    const untouched = registry.snapshot().registrations.slice(1)
+    const rotated = { ...config, keyId: 'KEY0000002', environment: 'sandbox' } as const
+    await registry.reconfigure(rotated, priorFingerprint)
+    await registry.close()
+    const reopened = registryFor(file)
+    await reopened.initialize()
+    expect((await reopened.config(owner, key.installationId, rotated)).registration).toEqual(enrolled.registration)
+    expect(reopened.snapshot().registrations.slice(1)).toEqual(untouched)
+    expect((await reopened.config(owner, 'sandbox', rotated)).registration?.enabled).toBe(false)
+  }, winMultiCommitTimeout)
+
   it('settles only an owned matching generation, digest, fingerprint and current configuration epoch', async () => {
     const { registry } = await fixture()
     const foreign = { ...key, origin: 'https://b.example' }
@@ -338,6 +406,30 @@ describe('APNs registration sidecar', () => {
     const afterClear = await enroll(registry)
     expect(afterClear.ownerGeneration).toBeGreaterThan(reenrolled.ownerGeneration)
     expect(afterClear.registration.generation).toBeGreaterThan(reenrolled.registration.generation)
+  }, winMultiCommitTimeout)
+
+  it.each([{ kind: 'gone' }, { kind: 'repair-required', reason: 'apns_bad_device_token' }] as const)(
+    'discards $kind when rotation invalidates an admitted settlement before promotion', async outcome => {
+      const { root, registry, file } = await fixture()
+      const enrolled = await enroll(registry)
+      const before = await seedLedger(registry, ledger())
+      const bytes = await readFile(file)
+      await registry.settleRecipient(key, staleAfterAdmission(registry), outcome)
+      expect(registry.snapshot()).toEqual(before)
+      expect(await readFile(file)).toEqual(bytes)
+      expect(await readdir(root)).toEqual(['apns-registrations.json'])
+      const rotated = { ...config, keyId: 'KEY0000002' }
+      await registry.reconfigure(rotated)
+      expect((await registry.config(owner, key.installationId, rotated)).registration).toEqual(enrolled.registration)
+    }, winMultiCommitTimeout,
+  )
+
+  it('does not mask a private file fault when an admitted settlement also goes stale', async () => {
+    const { root, file, registry } = await fixture()
+    await enroll(registry)
+    await link(file, join(root, 'owned-hard-link.json'))
+    await expect(registry.settleRecipient(key, staleAfterAdmission(registry), { kind: 'gone' })).rejects.toThrow('apns_admin_unavailable')
+    expect(registry.isUsable).toBe(false)
   }, winMultiCommitTimeout)
 
   it('rejects non-ledger changes and malformed candidate rows without persisting them', async () => {
@@ -413,9 +505,42 @@ describe('APNs registration sidecar', () => {
     expect(registry.snapshot()).toEqual(full)
   }, winMultiCommitTimeout)
 
+  it('allows only destructive recovery of conflicting legacy UUID aliases and fences both generations', async () => {
+    const { registry, file } = await fixture()
+    await enroll(registry)
+    const original = registry.snapshot()
+    const live = ledger({ ...key, installationId: lowerUUID }, 'legacy', 14)
+    const bytes = JSON.stringify({
+      ...original, ownerGenerationFloor: 10, ownerGenerations: [{ ...owner, generation: 12 }],
+      registrations: [
+        { ...original.registrations[0]!, installationId: upperUUID, enabled: false, generation: 31 },
+        { ...original.registrations[0]!, installationId: lowerUUID, generation: 14 },
+      ],
+      pending: [live.intent], receipts: [live.receipt], references: [live.reference],
+    })
+    await writeApnsPrivateFile(file, bytes, stateLimit)
+    await expect(registry.initialize({ forceReload: true })).rejects.toThrow('apns_admin_unavailable')
+    await registry.close()
+    const reopened = registryFor(file)
+    await expect(reopened.initialize()).rejects.toThrow('apns_admin_unavailable')
+    expect(() => reopened.snapshot()).toThrow('apns_admin_unavailable')
+    await expect(enroll(reopened)).rejects.toThrow('apns_admin_unavailable')
+    expect(await readFile(file, 'utf8')).toBe(bytes)
+
+    const epoch = await reopened.clearFromDisk()
+    expect(() => reopened.snapshot()).toThrow('apns_admin_unavailable')
+    const cleared = { version: 1, ownerGenerationFloor: 32, registrations: [], ownerGenerations: [], pending: [], receipts: [], references: [] }
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual(cleared)
+    reopened.finishRecovery(epoch)
+    expect(reopened.snapshot()).toEqual(cleared)
+    const fresh = await enroll(reopened, { ...key, installationId: lowerUUID })
+    expect(fresh.registration.generation).toBeGreaterThan(32)
+  }, winMultiCommitTimeout)
+
   it.each([
     ['unrecognized root key', (state: ApnsSnapshot) => ({ ...state, keys: {} })],
     ['duplicate recipient', (state: ApnsSnapshot) => ({ ...state, registrations: [...state.registrations, state.registrations[0]] })],
+    ['duplicate owner', (state: ApnsSnapshot) => ({ ...state, ownerGenerations: [{ ...owner, generation: 1 }, { ...owner, generation: 2 }] })],
     ['digest mismatch', (state: ApnsSnapshot) => ({ ...state, registrations: state.registrations.map(row => ({ ...row, tokenDigest: '0'.repeat(64) })) })],
     ['non-normalized token', (state: ApnsSnapshot) => ({ ...state, registrations: state.registrations.map(row => ({ ...row, deviceToken: row.deviceToken.toUpperCase() })) })],
     ['raw provider reason', (state: ApnsSnapshot) => ({ ...state, registrations: state.registrations.map(row => ({ ...row, enabled: false, health: 'repair-required', error: 'a raw provider reason' })) })],
@@ -427,9 +552,12 @@ describe('APNs registration sidecar', () => {
     await enroll(registry)
     const clean = await seedLedger(registry, ledger())
     await registry.close()
-    await writeApnsPrivateFile(file, JSON.stringify(corrupt(clean)), stateLimit)
+    const bytes = JSON.stringify(corrupt(clean))
+    await writeApnsPrivateFile(file, bytes, stateLimit)
     const reopened = registryFor(file)
     await expect(reopened.initialize()).rejects.toThrow('apns_admin_unavailable')
+    await expect(reopened.clearFromDisk()).rejects.toThrow('apns_admin_unavailable')
+    expect(await readFile(file, 'utf8')).toBe(bytes)
     expect(() => reopened.snapshot()).toThrow('apns_admin_unavailable')
   }, winMultiCommitTimeout)
 

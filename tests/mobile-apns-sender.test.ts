@@ -1,6 +1,6 @@
 import { generateKeyPairSync, verify } from 'node:crypto'
 import { once } from 'node:events'
-import { connect, constants, createServer, type ClientHttp2Session, type IncomingHttpHeaders, type ServerHttp2Session, type ServerHttp2Stream } from 'node:http2'
+import { connect, constants, createServer, type ClientHttp2Session, type ClientHttp2Stream, type IncomingHttpHeaders, type ServerHttp2Session, type ServerHttp2Stream } from 'node:http2'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { ApnsConfig } from '../src/mobile-push/apns-config.js'
 import { ApnsSender, type ApnsSendResult, type ApnsSenderDependencies } from '../src/mobile-push/apns-sender.js'
@@ -270,7 +270,7 @@ describe('APNs HTTP/2 sender over an owned loopback transport', () => {
       [400, '{"reason":"private-provider-detail"}', reject], [400, 'malformed', reject],
       [403, '{"reason":"InvalidProviderToken"}', { kind: 'permanent', reason: 'apns_provider_token_invalid' }],
       [403, '{"reason":"TopicDisallowed"}', reject], [404, 'not found', reject], [413, '{"reason":"PayloadTooLarge"}', reject],
-      [429, '', { kind: 'retry' }], [500, '', { kind: 'retry' }], [503, '', { kind: 'retry' }],
+      [429, '{"reason":"TooManyRequests"}', { kind: 'retry' }],
       [400, 'x'.repeat(80_000), reject],
     ]
     for (const [status, body, outcome] of cases) {
@@ -278,6 +278,67 @@ describe('APNs HTTP/2 sender over an owned loopback transport', () => {
       state.respond = stream => reply(stream, status, body)
       expect(await sender.send(input), `status ${status}`).toEqual(outcome)
       expect(requests).toHaveLength(prior + 1)
+    }
+  })
+
+  it.each([
+    [500, '{"reason":"InternalServerError"}'],
+    [503, '{"reason":"ServiceUnavailable"}'],
+    [502, 'Bad Gateway'],
+  ] as const)('returns a 15-minute retry floor for HTTP %i without retrying in the sender', async (status, body) => {
+    const { sender, state, requests } = await fixture()
+    state.respond = stream => reply(stream, status, body)
+
+    expect(await sender.send(input)).toEqual({ kind: 'retry', retryAfterMs: 900_000 })
+    expect(requests).toHaveLength(1)
+  })
+
+  it.each([
+    [503, 'stream reset', { kind: 'retry', retryAfterMs: 900_000 }],
+    [503, 'stream error', { kind: 'retry', retryAfterMs: 900_000 }],
+    [500, 'session error', { kind: 'retry', retryAfterMs: 900_000 }],
+    [503, 'deadline', { kind: 'retry', retryAfterMs: 900_000 }],
+    [502, 'oversize', { kind: 'retry', retryAfterMs: 900_000 }],
+    [503, 'caller cancellation', { kind: 'cancelled', retryAfterMs: 900_000 }],
+    [429, 'caller cancellation', { kind: 'cancelled' }],
+    [200, 'stream error', { kind: 'retry' }],
+    [410, 'stream error', { kind: 'retry' }],
+  ] as const)('handles partial HTTP %i after %s without inventing a completed response', async (status, interruption, expected) => {
+    const { sender, state, requests, connections } = await fixture(interruption === 'deadline' ? { attemptTimeoutMs: 250 } : {})
+    expect(await sender.send(input)).toEqual({ kind: 'accepted' })
+
+    // Use the real request and wait for evidence that the client actually received the headers.
+    const { session } = connections[0]!
+    const request = session.request
+    let clientStream: ClientHttp2Stream | undefined
+    let observeHeaders!: (status: number | undefined) => void
+    const headersReceived = new Promise<number | undefined>(resolve => { observeHeaders = resolve })
+    session.request = (...args) => {
+      const stream = clientStream = request.apply(session, args)
+      stream.once('response', headers => observeHeaders(headers[':status']))
+      return stream
+    }
+    const stop = new AbortController()
+    state.respond = stream => {
+      stream.respond({ ':status': status })
+      stream.write('{"reason":')
+    }
+    const pending = sender.send({ ...input, signal: stop.signal })
+    try {
+      expect(await Promise.race([headersReceived, pending])).toBe(status)
+      const { stream } = requests[1]!
+      if (interruption === 'stream reset') stream.close(constants.NGHTTP2_INTERNAL_ERROR)
+      else if (interruption === 'stream error') clientStream!.destroy(new Error('fixture HTTP/2 stream failure'))
+      else if (interruption === 'session error') stream.session!.destroy(new Error('fixture HTTP/2 session failure'), constants.NGHTTP2_INTERNAL_ERROR)
+      else if (interruption === 'oversize') stream.write('x'.repeat(80_000))
+      else if (interruption === 'caller cancellation') stop.abort()
+
+      expect(await pending).toEqual(expected)
+      expect(requests).toHaveLength(2)
+    } finally {
+      session.request = request
+      stop.abort()
+      await pending
     }
   })
 

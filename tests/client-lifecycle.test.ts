@@ -551,9 +551,9 @@ describe('dedicated browser push client entry', () => {
 
   it('cancels an App tap attempt still resolving when the navigation services are lost, and resumes it once when they return', async () => {
     const test = fixture()
-    let connectionState = 'connected'
+    const connection = { state: { getSnapshot: () => 'connected', subscribe: () => () => undefined } }
     const get = test.context.get.bind(test.context)
-    test.context.get = (name: string) => name === 'connection' ? { state: { getSnapshot: () => connectionState, subscribe: () => () => undefined } } : get(name)
+    test.context.get = (name: string) => name === 'connection' ? connection : get(name)
     let complete!: (target: PushTarget) => void
     test.api.resolve = vi.fn(() => new Promise<PushTarget>(resolve => { complete = resolve })) as never
     const provisions = trackNavigationProvisions(test)
@@ -581,9 +581,9 @@ describe('dedicated browser push client entry', () => {
 
   it('ends a lost App tap at the next well-formed call even when that call is declined, and an accepted one replaces a lost one', async () => {
     const test = fixture()
-    let connectionState = 'connected'
+    const connection = { state: { getSnapshot: () => 'connected', subscribe: () => () => undefined } }
     const get = test.context.get.bind(test.context)
-    test.context.get = (name: string) => name === 'connection' ? { state: { getSnapshot: () => connectionState, subscribe: () => () => undefined } } : get(name)
+    test.context.get = (name: string) => name === 'connection' ? connection : get(name)
     test.context.sessions.list.getSnapshot = (() => ({ phase: 'ready', byId: { s1: {}, 'session-a': {}, 'session-b': {} }, ids: ['s1', 'session-a', 'session-b'] })) as typeof test.context.sessions.list.getSnapshot
     const completions: Array<(target: PushTarget) => void> = []
     const resolve = vi.fn((_reference: string) => new Promise<PushTarget>(settle => { completions.push(settle) }))
@@ -636,9 +636,9 @@ describe('dedicated browser push client entry', () => {
 
   it('disposal ends an accepted App tap', async () => {
     const test = fixture()
-    let connectionState = 'connected'
+    const connection = { state: { getSnapshot: () => 'connected', subscribe: () => () => undefined } }
     const get = test.context.get.bind(test.context)
-    test.context.get = (name: string) => name === 'connection' ? { state: { getSnapshot: () => connectionState, subscribe: () => () => undefined } } : get(name)
+    test.context.get = (name: string) => name === 'connection' ? connection : get(name)
     let complete!: (target: PushTarget) => void
     test.api.resolve = vi.fn(() => new Promise<PushTarget>(resolve => { complete = resolve })) as never
     const provisions = trackNavigationProvisions(test)
@@ -660,9 +660,9 @@ describe('dedicated browser push client entry', () => {
   it('an App tap supersedes the page\'s load-time reference', async () => {
     const test = fixture('?mobile-push=cold-a&keep=1')
     test.view.location.hash = '#frag'
-    let connectionState = 'connected'
+    const connection = { state: { getSnapshot: () => 'connected', subscribe: () => () => undefined } }
     const get = test.context.get.bind(test.context)
-    test.context.get = (name: string) => name === 'connection' ? { state: { getSnapshot: () => connectionState, subscribe: () => () => undefined } } : get(name)
+    test.context.get = (name: string) => name === 'connection' ? connection : get(name)
     test.context.sessions.list.getSnapshot = (() => ({ phase: 'ready', byId: { s1: {}, 'session-a': {}, 'session-b': {} }, ids: ['s1', 'session-a', 'session-b'] })) as typeof test.context.sessions.list.getSnapshot
     let releaseCold!: (target: PushTarget) => void
     const resolve = vi.fn((reference: string): Promise<PushTarget> => reference === 'cold-a'
@@ -830,6 +830,76 @@ describe('dedicated browser push client entry', () => {
     dispose()
   })
 
+  it('rejects a warm tap result when real Cordis exposes a replacement before releasing the old watch', async () => {
+    const test = fixture()
+    const context = new Context()
+    const firstUnbind = vi.fn()
+    const first = { state: { getSnapshot: () => 'connected', subscribe: vi.fn(() => firstUnbind) } }
+    const secondUnbind = vi.fn()
+    const second = { state: { getSnapshot: () => 'connected', subscribe: vi.fn(() => secondUnbind) } }
+    context.provide('slots', test.context.slots)
+    context.provide('sessions', { list: { ...test.context.sessions.list,
+      getSnapshot: () => ({ phase: 'ready', byId: { s1: {}, 'session-b': {} }, ids: ['s1', 'session-b'] }) } } as never)
+    context.provide('workspaces', test.context.workspaces as never)
+    context.provide('uiWorkspace', test.context.uiWorkspace as never)
+    const removeFirst = context.provide('connection', first as never)
+    let consumer!: Context
+    const completions: Array<(target: PushTarget) => void> = []
+    const issuedUnder: unknown[] = []
+    const resolve = vi.fn((_reference: string) => {
+      issuedUnder.push(consumer.get('connection'))
+      return new Promise<PushTarget>(settle => { completions.push(settle) })
+    })
+    test.api.resolve = resolve as never
+    const notices: string[] = []
+    const clientFiber = context.plugin({
+      inject: ['slots'],
+      apply: pluginContext => {
+        consumer = pluginContext
+        return installMobilePushBrowserClient(pluginContext as never, { view: test.view, page: test.page, api: test.api as never,
+          environment: test.environment, notify: key => notices.push(key) })
+      },
+    })
+    const appNavigation = test.view as unknown as { __dshMobileOpenNotification?: (reference: unknown) => boolean }
+    let retired: ReturnType<typeof removeFirst> | undefined
+    try {
+      await clientFiber
+      await vi.waitFor(() => expect(first.state.subscribe).toHaveBeenCalledOnce())
+      expect(consumer.get('connection')).toBe(first)
+      expect(appNavigation.__dshMobileOpenNotification?.('warm-ref')).toBe(true)
+      expect(issuedUnder).toEqual([first])
+
+      // The resolver's completion microtask is already queued. Replace the provider in
+      // this same turn so completion sees C2 but Cordis has not released C1's watch yet.
+      completions[0]!({ sessionId: 's1', interaction: 'resolved' })
+      retired = removeFirst()
+      context.provide('connection', second as never)
+      expect(consumer.get('connection')).toBe(second)
+      expect(firstUnbind).not.toHaveBeenCalled()
+      await Promise.resolve()
+      expect(test.context.uiWorkspace.openSession).not.toHaveBeenCalled()
+      expect(notices).toEqual([])
+
+      await retired
+      expect(firstUnbind).toHaveBeenCalledOnce()
+      expect(second.state.subscribe).toHaveBeenCalledOnce()
+      expect(resolve.mock.calls).toEqual([['warm-ref'], ['warm-ref']])
+      expect(issuedUnder).toEqual([first, second])
+      completions[1]!({ sessionId: 'session-b', interaction: 'resolved' })
+      await Promise.resolve()
+      expect(test.context.uiWorkspace.openSession).toHaveBeenCalledExactlyOnceWith('session-b')
+      expect(notices).toEqual(['session-resolved'])
+      await clientFiber.dispose()
+      expect(secondUnbind).toHaveBeenCalledOnce()
+      expect(appNavigation.__dshMobileOpenNotification).toBeUndefined()
+    } finally {
+      await context.fiber.dispose()
+      await retired
+      for (const settle of completions) settle({ sessionId: 's1', interaction: 'resolved' })
+      await Promise.resolve()
+    }
+  })
+
   it('does not replay a warm tap if opening its session synchronously drops and restores the connection', async () => {
     const test = fixture()
     let connectionState = 'connected'
@@ -929,9 +999,9 @@ describe('dedicated browser push client entry', () => {
 
   it('an App call that is not a well-formed reference, other than null, answers false and leaves a retained tap untouched', async () => {
     const test = fixture()
-    let connectionState = 'connected'
+    const connection = { state: { getSnapshot: () => 'connected', subscribe: () => () => undefined } }
     const get = test.context.get.bind(test.context)
-    test.context.get = (name: string) => name === 'connection' ? { state: { getSnapshot: () => connectionState, subscribe: () => () => undefined } } : get(name)
+    test.context.get = (name: string) => name === 'connection' ? connection : get(name)
     const completions: Array<(target: PushTarget) => void> = []
     const resolve = vi.fn((_reference: string) => new Promise<PushTarget>(settle => { completions.push(settle) }))
     test.api.resolve = resolve as never
@@ -2336,7 +2406,8 @@ describe('mobile-control localization', () => {
     expect(body).toContain('parsePushReference(reference)')
     expect(body).toContain("if (ctx.get('connection')?.state?.getSnapshot() !== 'connected') return false")
     expect(body).not.toContain("state !== undefined && state !== 'connected'")
-    expect(body).toMatch(/cancel[A-Za-z]*\?\.\(\)\s*\n\s*cancel[A-Za-z]* = startPushNavigation\(/)
+    const attempt = body.slice(body.indexOf('const startAppAttempt'), body.indexOf('const syncAppAttempt'))
+    expect(attempt).toMatch(/(cancel[A-Za-z]*)\?\.\(\)[\s\S]*?\b\1 = startPushNavigation\(/)
     expect(body).toMatch(/delete [A-Za-z.]*__dshMobileOpenNotification/)
   })
 

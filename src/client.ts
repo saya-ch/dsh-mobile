@@ -6479,13 +6479,14 @@ export function installMobilePushBrowserClient(ctx: ClientContext, runtime: Mobi
   const startAppAttempt = (reference: string): void => {
     let deferred = false
     cancelAppAttempt?.()
+    const connection = ctx.get('connection')
     cancelAppAttempt = startPushNavigation(appContext as unknown as Parameters<typeof startPushNavigation>[0], {
       resolve: value => api.resolve(value), notify: notifyNavigation,
       // Opening a Session can synchronously replace services. Release ownership
       // after the last connection fence, before any open or notice can reenter.
       onConsumed: () => { if (appReference === reference) appReference = undefined },
-      // The current service decides at every fence, not the one that accepted the tap.
-      isConnected: () => ctx.get('connection')?.state?.getSnapshot() === 'connected',
+      // A replacement can be visible before Cordis releases the old connection watch.
+      isConnected: () => ctx.get('connection') === connection && connection?.state?.getSnapshot() === 'connected',
       // A deferred attempt has stopped: the reference stays for a later resume, its handle goes.
       onDeferred: () => { deferred = true; cancelAppAttempt = undefined },
     }, reference)

@@ -7,6 +7,7 @@ import { apnsPrivateFilePresence, readApnsPrivateFile, writeApnsPrivateFile } fr
 import { MAX_ATTEMPTS, MAX_PENDING_PER_SCOPE, MAX_REGISTRATIONS_PER_DEVICE, MAX_REGISTRATIONS_PER_SCOPE, PUSH_LOCALES } from './contracts.js'
 import type { PushIntent, PushMutationGuard, PushOwner, PushPreferences, PushReceipt, PushRecipientKey, PushTapReference } from './contracts.js'
 import { boundedSnapshot, MAX_RECEIPTS_PER_SCOPE, MAX_REFERENCES_PER_SCOPE } from './delivery-core.js'
+import { isPushInstallationId } from './installation-id.js'
 
 /** Private state; only the registry's explicit projections may cross the phone API. */
 export interface PushApnsRegistration extends PushRecipientKey {
@@ -90,7 +91,9 @@ const snapshotSchema = z.strictObject({
 
 const ownerId = (owner: PushOwner) => JSON.stringify([owner.scopeId, owner.deviceId, owner.origin])
 const deviceId = (owner: PushOwner) => JSON.stringify([owner.scopeId, owner.deviceId])
-const recipientId = (key: PushRecipientKey) => JSON.stringify([key.scopeId, key.deviceId, key.origin, key.installationId])
+const storedId = (key: PushRecipientKey) => JSON.stringify([key.scopeId, key.deviceId, key.origin, key.installationId])
+const canonicalInstallationId = (id: string) => isPushInstallationId(id) ? id.toLowerCase() : id
+const recipientId = (key: PushRecipientKey) => JSON.stringify([key.scopeId, key.deviceId, key.origin, canonicalInstallationId(key.installationId)])
 
 function fits<T>(rows: readonly T[], group: (row: T) => string, limit: number): boolean {
   const counts = new Map<string, number>()
@@ -114,13 +117,13 @@ function validateCaps(state: ApnsSnapshot): void {
     || !fits(state.references, ledgerScope, MAX_REFERENCES_PER_SCOPE)) throw conflict()
 }
 
-function parseSnapshot(input: unknown): ApnsSnapshot {
+function parseSnapshot(input: unknown, uniqueRecipient = recipientId): ApnsSnapshot {
   const result = snapshotSchema.safeParse(input)
   if (!result.success) throw unavailable()
   // Optional schema fields accept undefined before serialization. The durable JSON omits them.
   const state = result.data as ApnsSnapshot
   if (new Set(state.ownerGenerations.map(ownerId)).size !== state.ownerGenerations.length
-    || new Set(state.registrations.map(recipientId)).size !== state.registrations.length) throw unavailable()
+    || new Set(state.registrations.map(uniqueRecipient)).size !== state.registrations.length) throw unavailable()
   return state
 }
 
@@ -187,13 +190,14 @@ function isMonotonicReload(previous: ApnsSnapshot, loaded: ApnsSnapshot): boolea
 /** Drops expired or obsolete delivery rows, without modifying consent. */
 function currentLedger(state: ApnsSnapshot): ApnsSnapshot {
   const clean = boundedSnapshot(state, Date.now())
-  const ready = new Map(clean.registrations.filter(row => row.enabled && row.health === 'ready').map(row => [recipientId(row), row.generation]))
+  // Legacy UUIDs are addressable by either spelling, but must not inherit an orphaned alias's work.
+  const ready = new Map(clean.registrations.filter(row => row.enabled && row.health === 'ready').map(row => [storedId(row), row.generation]))
   return {
     ...clean,
     // The owner floor fences phone mutations, not unrelated recipients' queued work.
-    pending: clean.pending.filter(row => ready.get(recipientId(row.key)) === row.recipientGeneration),
-    receipts: clean.receipts.filter(row => ready.get(recipientId(row.key)) === row.recipientGeneration),
-    references: clean.references.filter(row => ready.has(recipientId(row.key))),
+    pending: clean.pending.filter(row => ready.get(storedId(row.key)) === row.recipientGeneration),
+    receipts: clean.receipts.filter(row => ready.get(storedId(row.key)) === row.recipientGeneration),
+    references: clean.references.filter(row => ready.has(storedId(row.key))),
   }
 }
 
@@ -270,7 +274,7 @@ export class ApnsRegistry {
     return this.state
   }
 
-  private async commit(candidate: ApnsSnapshot, expectedEpoch = this.epoch): Promise<void> {
+  private async commit(candidate: ApnsSnapshot, expectedEpoch = this.epoch, settlementCurrent?: () => boolean): Promise<void> {
     const state = parseSnapshot(candidate)
     validateCaps(state)
     const bytes = `${JSON.stringify(state)}\n`
@@ -280,8 +284,16 @@ export class ApnsRegistry {
       this.usable = false
       throw unavailable()
     }
-    try { await writeApnsPrivateFile(this.file, bytes, MAX_STATE_BYTES, { beforePromote: canPromote }) }
+    // A healthy config rotation retires attempts without latching the registry epoch.
+    let staleSettlement = false
+    const beforePromote = () => {
+      if (settlementCurrent && settlementCurrent() !== true) staleSettlement = true
+      return !staleSettlement && canPromote()
+    }
+    try { await writeApnsPrivateFile(this.file, bytes, MAX_STATE_BYTES, { beforePromote }) }
     catch {
+      // Only our synchronous veto proves rename was never submitted. Never infer this from a later stale attempt.
+      if (staleSettlement && canPromote()) return
       // A post-rename fsync failure is ambiguous. Do not publish either version until a reopen validates disk.
       this.epoch += 1
       this.usable = false
@@ -328,7 +340,8 @@ export class ApnsRegistry {
       try {
         const bytes = await readApnsPrivateFile(this.file, MAX_STATE_BYTES)
         if (this.closed || this.epoch !== expectedEpoch) throw unavailable()
-        loaded = bytes === undefined ? empty() : parseSnapshot(JSON.parse(bytes))
+        // Only destructive recovery may read legacy case aliases: discard every row, never choose a grant.
+        loaded = bytes === undefined ? empty() : parseSnapshot(JSON.parse(bytes), storedId)
         validateCaps(loaded)
       } catch { throw unavailable() }
       const floor = Math.max(
@@ -384,7 +397,7 @@ export class ApnsRegistry {
     return this.serialize(async () => {
       const state = this.committed()
       checkTopic(input, config)
-      const key = { scopeId: owner.scopeId, deviceId: owner.deviceId, origin: owner.origin, installationId: input.installationId }
+      const key = { scopeId: owner.scopeId, deviceId: owner.deviceId, origin: owner.origin, installationId: canonicalInstallationId(input.installationId) }
       const matches = (row: PushRecipientKey) => recipientId(row) === recipientId(key)
       const previous = state.registrations.find(matches)
       const ownerEpoch = ownerGeneration(state, key)
@@ -492,12 +505,14 @@ export class ApnsRegistry {
         || expected.isConfigCurrent() !== true) return
       const clean = withoutLedger(state, matches)
       const next = nextGeneration(Math.max(ownerGeneration(state, key), row.generation))
+      let candidate: ApnsSnapshot
       if (outcome.kind === 'gone') {
-        await this.commit(withOwnerGeneration({ ...clean, registrations: clean.registrations.filter(row => !matches(row)) }, key, next))
+        candidate = withOwnerGeneration({ ...clean, registrations: clean.registrations.filter(row => !matches(row)) }, key, next)
       } else {
         const repair: PushApnsRegistration = { ...row, enabled: false, health: 'repair-required', error: outcome.reason, generation: next }
-        await this.commit({ ...clean, registrations: clean.registrations.map(row => matches(row) ? repair : row) })
+        candidate = { ...clean, registrations: clean.registrations.map(row => matches(row) ? repair : row) }
       }
+      await this.commit(candidate, this.epoch, expected.isConfigCurrent)
     })
   }
 
@@ -517,12 +532,13 @@ export class ApnsRegistry {
   }
 
   /** Caller clears first on first setup or a change of team/topic; this handles key or environment changes. */
-  reconfigure(config: ApnsConfig): Promise<void> {
+  reconfigure(config: ApnsConfig, priorFingerprint?: string): Promise<void> {
     return this.serialize(async () => {
       const state = this.committed()
       const fingerprint = apnsConfigFingerprint(config)
       const newlyIncompatible = new Set<string>()
       const registrations = state.registrations.map((row): PushApnsRegistration => {
+        if (priorFingerprint !== undefined && row.configFingerprint !== priorFingerprint) return row
         const reason = row.bundleId !== config.bundleId ? 'apns_configuration_changed'
           : config.environment !== 'auto' && row.environment !== config.environment ? 'apns_environment_mismatch' : undefined
         if (reason === undefined) return row.configFingerprint === fingerprint ? row : { ...row, configFingerprint: fingerprint }
