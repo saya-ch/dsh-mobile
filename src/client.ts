@@ -50,6 +50,7 @@ import { SESSION_PREFETCH_SETTINGS_ORDER, SessionPrefetchSettings } from './sess
 import { installPushNavigation } from './mobile-push/navigation.js'
 import { dismissMobileDirectoryPicker, hasUpstreamBrowsePicker, installMobileDirectoryPicker } from './mobile-directory-picker.js'
 import { footerFormFor, measureFooterSeat } from './footer-form.js'
+import { browserPairingCode } from './browser-pairing-code.js'
 
 export { shouldNudgeReconnect, shouldRenewSession } from './client-recovery.js'
 export type { MobileConnectionState } from './client-recovery.js'
@@ -1584,6 +1585,57 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   let activeLanPairExpiresAt = 0
   let lanPairingBusy = false
   let lanPairingGeneration = 0
+  const createPairCodeCopy = (readActiveCode: () => string | undefined) => {
+    const detail = element('div', 'dsh-mobile-control__pair-code-copy'); detail.hidden = true
+    const button = element('button', 'dsh-mobile-control__secondary'); button.type = 'button'; button.textContent = t('copyMobilePairingCode')
+    const feedback = element('p', 'dsh-mobile-control__component-status'); feedback.setAttribute('role', 'status')
+    detail.append(button, feedback)
+    let revision = 0
+    let windowGeneration = 0
+    let granted = false
+    let replacements = 0
+    const readCode = (): string | undefined => granted ? readActiveCode() : undefined
+    const refresh = (): void => {
+      const hidden = readCode() === undefined
+      if (hidden && !detail.hidden) { revision += 1; feedback.textContent = '' }
+      detail.hidden = hidden
+    }
+    button.addEventListener('click', async () => {
+      // A queued click can outlive the rendered button, the pairing deadline or its route.
+      const code = readCode()
+      if (code === undefined) { refresh(); return }
+      const copyRevision = ++revision
+      feedback.textContent = ''
+      let copied = false
+      try {
+        await navigator.clipboard.writeText(code)
+        copied = true
+      } catch { /* Report failure without displaying the credential. */ }
+      if (copyRevision === revision && readCode() === code) {
+        feedback.textContent = t(copied ? 'mobilePairingCodeCopied' : 'mobilePairingCodeCopyFailed')
+      }
+    })
+    const revoke = (): void => { windowGeneration += 1; granted = false; refresh() }
+    const beginWindow = (): (() => void) => {
+      revoke()
+      const generation = windowGeneration
+      const eligible = replacements === 0
+      return () => {
+        if (eligible && generation === windowGeneration) { granted = true; refresh() }
+      }
+    }
+    const replaceGateway = (path: string, init: RequestInit, timeoutMs?: number): Promise<Record<string, unknown>> => {
+      // A ready reply can describe a new gateway at the same origin. Discard only
+      // code-copy eligibility, not the legacy QR/link, and fence old window replies.
+      revoke()
+      replacements += 1
+      return controlRequestJson(path, init, timeoutMs).finally(() => { replacements -= 1 })
+    }
+    return { detail, refresh, beginWindow, replaceGateway }
+  }
+  const lanPairCode = createPairCodeCopy(() => !lifecycle.signal.aborted && !panel.hidden && currentAccessView === 'lan'
+    && running && lanConfigured && !lanRestartRequired && !lanChangeBusy && !toggle.disabled && activeLanPairExpiresAt > Date.now()
+    ? browserPairingCode(activeLanPairUrl, origin) : undefined)
   const status = element('p', 'dsh-mobile-control__status'); status.textContent = t('loadingStatus')
   const extensionStatus = element('p', 'dsh-mobile-control__extensions'); extensionStatus.hidden = true
   const actions = element('div', 'dsh-mobile-control__actions')
@@ -2094,6 +2146,10 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   let activeRemotePairExpiresAt = 0
   let remotePairingBusy = false
   let remotePairingGeneration = 0
+  const remotePairCode = createPairCodeCopy(() => !lifecycle.signal.aborted && !panel.hidden && currentAccessView === 'remote'
+    && remoteReady && remoteProvider !== 'iroh' && !remoteActions.hidden && !remoteProviderBusy && !remoteReconnectBusy
+    && activeRemotePairExpiresAt > Date.now() && typeof latestRemoteState.origin === 'string'
+    ? browserPairingCode(activeRemotePairUrl, latestRemoteState.origin) : undefined)
   let activeIrohDescriptor = ''
   let activeIrohPairExpiresAt = 0
   let activeIrohQrSvg = ''
@@ -2258,7 +2314,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   macosFolderHelpBody.append(macosFolderHelpNote)
   macosFolderHelp.append(macosFolderHelpSummary, macosFolderHelpBody)
   setupDetailsRow.append(macosFolderHelp)
-  remoteWorkspace.append(remoteStatus, remoteAccess, remoteGuide, remotePermission, providerSetupBody, remoteQr, pairingValidity, providerInstallRow, remoteActions, remotePairLink, setupDetailsRow)
+  remoteWorkspace.append(remoteStatus, remoteAccess, remoteGuide, remotePermission, providerSetupBody, remoteQr, pairingValidity, remotePairCode.detail, providerInstallRow, remoteActions, remotePairLink, setupDetailsRow)
   const diagnosticsView = element('div', 'dsh-mobile-control__view is-diagnostics'); diagnosticsView.hidden = true
   // Paired-device management is its own page (like diagnostics), reached from the
   // LAN view's "Manage paired devices" button, instead of expanding inline.
@@ -2306,7 +2362,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const diagnosticsReport = element('pre', 'dsh-mobile-control__diagnostic-report')
   diagnosticsDetails.append(diagnosticsDetailsSummary, diagnosticsReport)
   header.append(title, headerActions); actions.append(toggle, pair, linkPair, loopbackPair)
-  lanView.append(lanSetup, lanChange, access, qrBox, lanPairingValidity, status, extensionStatus, actions, trustedNetworks, loopbackTunnel)
+  lanView.append(lanSetup, lanChange, access, qrBox, lanPairingValidity, lanPairCode.detail, status, extensionStatus, actions, trustedNetworks, loopbackTunnel)
   // Two-column remote layout: the channel list on the left, its configuration on
   // the right, so switching providers no longer scrolls the setup out of view.
   const channelPane = element('div', 'dsh-mobile-control__channel-pane')
@@ -2456,6 +2512,8 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     remoteView.hidden = subpage
     lanView.hidden = view !== 'lan'
     remoteWorkspace.hidden = view !== 'remote'
+    lanPairCode.refresh()
+    remotePairCode.refresh()
     diagnosticsView.hidden = view !== 'diagnostics'
     devicesView.hidden = view !== 'devices'
     lanTab.classList.toggle('is-active', view === 'lan')
@@ -2490,6 +2548,8 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     if (open && changed && document.activeElement instanceof HTMLElement) returnFocus = document.activeElement
     panel.hidden = !open
     mask.hidden = !open
+    lanPairCode.refresh()
+    remotePairCode.refresh()
     if (open) { panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-modal', 'true') }
     else { panel.removeAttribute('role'); panel.removeAttribute('aria-modal') }
     if (open) void extensionRecovery.refresh()
@@ -2511,6 +2571,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     else if (!event.shiftKey && document.activeElement === last && first !== undefined) { event.preventDefault(); first.focus() }
   })
   const renderLanPairingExpiry = (): void => {
+    lanPairCode.refresh()
     if (!running || activeLanPairExpiresAt === 0) return
     lanPairingValidity.hidden = false
     if (Date.now() >= activeLanPairExpiresAt) {
@@ -2563,6 +2624,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       activeLanPairExpiresAt = 0
       lanPairingValidity.hidden = true
       showQr('')
+      lanPairCode.refresh()
     } else renderLanPairingExpiry()
     toggle.textContent = running ? t('disableLan') : t('enableLan')
     actions.hidden = !lanConfigured || lanRestartRequired
@@ -2664,10 +2726,11 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   lanChangeConfirm.addEventListener('click', () => {
     if (lanChangeSelect.value === '' || lanChangeBusy || lanChangeRequest !== undefined) return
     lanChangeBusy = true
+    lanPairCode.refresh()
     syncLanChange()
     lanChangeConfirm.textContent = t('lanChangeBusy')
     lanChangeStatus.textContent = t('lanChangeBusy')
-    void controlRequestJson('/api/mobile-access/lan/rebind', {
+    void lanPairCode.replaceGateway('/api/mobile-access/lan/rebind', {
       method: 'POST',
       body: JSON.stringify({ networkInterface: lanChangeSelect.value }),
     }, LONG_CONTROL_REQUEST_TIMEOUT_MS).then(async data => {
@@ -2692,6 +2755,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
         : t('lanChangeFailed')
     }).finally(() => {
       lanChangeBusy = false
+      lanPairCode.refresh()
       if (lifecycle.signal.aborted) return
       lanChangeConfirm.textContent = t('lanChangeConfirm')
       syncLanChange()
@@ -2770,8 +2834,11 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       lanPairingValidity.hidden = true
       status.classList.remove('is-key')
       showQr('')
+      lanPairCode.refresh()
     }
-    const operation = target === 'link' && activeLanPairUrl !== '' && activeLanPairExpiresAt > Date.now()
+    const reuseLink = target === 'link' && activeLanPairUrl !== '' && activeLanPairExpiresAt > Date.now()
+    const grantCode = reuseLink ? undefined : lanPairCode.beginWindow()
+    const operation = reuseLink
       ? Promise.resolve({ pairUrl: activeLanPairUrl, expiresAt: activeLanPairExpiresAt, loopbackPairUrl: activeLanLoopbackPairUrl })
       : controlRequestJson('/api/mobile-access/lan/pairing/open', { method: 'POST', body: '{}' })
     void operation.then(async data => {
@@ -2788,6 +2855,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       lanPairingValidity.hidden = false
       lanPairingValidity.textContent = t('pairingExpires', { time: formatTime(data.expiresAt) })
       if ('qrSvg' in data) showQr(typeof data.qrSvg === 'string' ? data.qrSvg : '')
+      grantCode?.()
       // Generating the LAN pairing code only shows the QR; it no longer copies
       // the plaintext key to the clipboard. Copying stays explicit via the link.
       if (target === 'key') { status.classList.remove('is-key'); status.textContent = t('qrGenerated'); return }
@@ -2805,7 +2873,13 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       linkPair.disabled = !running
     })
   }
-  toggle.addEventListener('click', () => { toggle.disabled = true; void controlRequestJson('/api/mobile-access/lan/control', { method: 'POST', body: JSON.stringify({ running: !running }) }).then(render, error => { status.textContent = remoteFailureTextFor(error, 'requestFailed') }).finally(() => { toggle.disabled = false }) })
+  toggle.addEventListener('click', () => {
+    toggle.disabled = true
+    lanPairCode.refresh()
+    void lanPairCode.replaceGateway('/api/mobile-access/lan/control', { method: 'POST', body: JSON.stringify({ running: !running }) })
+      .then(render, error => { status.textContent = remoteFailureTextFor(error, 'requestFailed') })
+      .finally(() => { toggle.disabled = false; lanPairCode.refresh() })
+  })
   const formatTime = (ms: unknown): string => typeof ms === 'number' ? new Date(ms).toLocaleString(localeTag) : ''
   const formatMegabytes = (bytes: number): string => new Intl.NumberFormat(localeTag, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(bytes / 1024 / 1024)
   const renderDevices = (data: Record<string, unknown>): void => {
@@ -2859,7 +2933,8 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   })
   resetAll.addEventListener('click', () => {
     if (!window.confirm(t('confirmResetDevices'))) return
-    void controlRequestJson('/api/mobile-access/lan/devices/reset', { method: 'POST', body: JSON.stringify({ confirm: true }) })
+    // Reset also closes the current one-time pairing window.
+    void lanPairCode.replaceGateway('/api/mobile-access/lan/devices/reset', { method: 'POST', body: JSON.stringify({ confirm: true }) })
       .then(loadDevices, error => { status.textContent = remoteFailureTextFor(error, 'requestFailed') })
   })
   const renderRemote = (data: Record<string, unknown>): void => {
@@ -3368,6 +3443,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       pairingValidity.hidden = true
       if (!iroh) showQr('', remoteQr)
     }
+    remotePairCode.refresh()
     // Source/cleanup disclosures are pinned to the bottom and only shown for the
     // provider that owns them.
     cpolarDetails.hidden = !cpolar
@@ -3421,6 +3497,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     if (remoteProviderBusy || provider === remoteProvider) return
     if (remoteRunning && !window.confirm(t('switchProviderConfirm'))) return
     remoteProviderBusy = true
+    remotePairCode.refresh()
     tailscaleChoice.disabled = true
     cpolarChoice.disabled = true
     cloudflaredChoice.disabled = true
@@ -3430,9 +3507,9 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     remoteStatus.textContent = provider === 'cpolar' ? t('switchingCpolar')
       : provider === 'cloudflared' ? t('switchingCloudflared')
         : provider === 'frp' ? t('switchingFrp') : provider === 'origin' ? t('switchingOrigin') : provider === 'iroh' ? t('switchingIroh') : t('switchingTailscale')
-    void controlRequestJson('/api/mobile-access/remote/provider', { method: 'POST', body: JSON.stringify({ provider }) })
+    void remotePairCode.replaceGateway('/api/mobile-access/remote/provider', { method: 'POST', body: JSON.stringify({ provider }) })
       .then(renderRemote, error => { remoteFailureText = remoteFailureTextFor(error, 'requestFailed'); remoteStatus.textContent = remoteFailureText })
-      .finally(() => { remoteProviderBusy = false; loadRemote() })
+      .finally(() => { remoteProviderBusy = false; remotePairCode.refresh(); loadRemote() })
   }
   tailscaleChoice.addEventListener('click', () => { chooseRemoteProvider('tailscale') })
   cpolarChoice.addEventListener('click', () => { chooseRemoteProvider('cpolar') })
@@ -3597,7 +3674,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     remoteProviderBusy = true
     cloudflaredPurge.disabled = true
     remoteStatus.textContent = t('purgingCloudflared')
-    void controlRequestJson('/api/mobile-access/remote/cloudflared/component/purge', { method: 'POST', body: JSON.stringify({ confirm: true }) }, LONG_CONTROL_REQUEST_TIMEOUT_MS)
+    void remotePairCode.replaceGateway('/api/mobile-access/remote/cloudflared/component/purge', { method: 'POST', body: JSON.stringify({ confirm: true }) }, LONG_CONTROL_REQUEST_TIMEOUT_MS)
       .then(renderRemote, error => { remoteFailureText = t('purgeFailed', { error: String(error) }); remoteStatus.textContent = remoteFailureText })
       .finally(() => { remoteProviderBusy = false; cloudflaredPurge.disabled = false; loadRemote() })
   })
@@ -3657,7 +3734,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       remoteProviderBusy = true
       remoteSnapshotEpoch += 1
       renderRemote(latestRemoteState)
-      void controlRequestJson('/api/mobile-access/remote/control', { method: 'POST', body: JSON.stringify({ running: false, provider: 'cloudflared' }) })
+      void remotePairCode.replaceGateway('/api/mobile-access/remote/control', { method: 'POST', body: JSON.stringify({ running: false, provider: 'cloudflared' }) })
         .then(data => { renderRemote(data); showCloudflaredMode(mode) }, error => { remoteFailureText = remoteFailureTextFor(error, 'requestFailed'); remoteStatus.textContent = remoteFailureText })
         .finally(() => { remoteProviderBusy = false; loadRemote() })
       return
@@ -3704,7 +3781,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     cloudflaredTunnelSave.disabled = true
     cloudflaredTunnelSave.textContent = t('saving')
     report(mode === 'named' ? t('cloudflaredTunnelSaving') : t('switchingCloudflared'))
-    void controlRequestJson('/api/mobile-access/remote/cloudflared/tunnel', {
+    void remotePairCode.replaceGateway('/api/mobile-access/remote/cloudflared/tunnel', {
       method: 'POST',
       body: JSON.stringify(mode === 'named' ? { mode, hostname, port, token, connect: true } : { mode: 'quick', connect: true }),
     })
@@ -3734,7 +3811,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     remoteProviderBusy = true
     cloudflaredTunnelForget.disabled = true
     remoteStatus.textContent = t('cloudflaredTunnelForgetting')
-    void controlRequestJson('/api/mobile-access/remote/cloudflared/tunnel/purge', { method: 'POST', body: JSON.stringify({ confirm: true }) })
+    void remotePairCode.replaceGateway('/api/mobile-access/remote/cloudflared/tunnel/purge', { method: 'POST', body: JSON.stringify({ confirm: true }) })
       .then(data => {
         cloudflaredToken.value = ''
         cloudflaredHostname.value = ''
@@ -3787,7 +3864,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     remoteProviderBusy = true
     cpolarPurge.disabled = true
     remoteStatus.textContent = t('purging')
-    void controlRequestJson('/api/mobile-access/remote/cpolar/component/purge', { method: 'POST', body: JSON.stringify({ confirm: true }) }, LONG_CONTROL_REQUEST_TIMEOUT_MS)
+    void remotePairCode.replaceGateway('/api/mobile-access/remote/cpolar/component/purge', { method: 'POST', body: JSON.stringify({ confirm: true }) }, LONG_CONTROL_REQUEST_TIMEOUT_MS)
       .then(renderRemote, error => { remoteFailureText = t('purgeFailed', { error: String(error) }); remoteStatus.textContent = remoteFailureText })
       .finally(() => { remoteProviderBusy = false; cpolarPurge.disabled = false; loadRemote() })
   })
@@ -4272,7 +4349,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     frpConfigure.textContent = t('saving')
     const configure = unchanged
       ? Promise.resolve<Record<string, unknown>>({})
-      : controlRequestJson('/api/mobile-access/remote/frp/configure', { method: 'POST', body: JSON.stringify({ ...form, tcpMux: form.mode === 'attach' ? (frpFormTcpMux(form) ?? '') : '' }) })
+      : remotePairCode.replaceGateway('/api/mobile-access/remote/frp/configure', { method: 'POST', body: JSON.stringify({ ...form, tcpMux: form.mode === 'attach' ? (frpFormTcpMux(form) ?? '') : '' }) })
     void configure.then(() => {
       frpToken.value = ''
       remoteStatus.textContent = t('frpSavingConnecting')
@@ -4295,7 +4372,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     remoteProviderBusy = true
     frpPurge.disabled = true
     remoteStatus.textContent = t('purgingFrp')
-    void controlRequestJson('/api/mobile-access/remote/frp/component/purge', { method: 'POST', body: JSON.stringify({ confirm: true }) }, LONG_CONTROL_REQUEST_TIMEOUT_MS)
+    void remotePairCode.replaceGateway('/api/mobile-access/remote/frp/component/purge', { method: 'POST', body: JSON.stringify({ confirm: true }) }, LONG_CONTROL_REQUEST_TIMEOUT_MS)
       .then(renderRemote, error => { remoteFailureText = t('purgeFailed', { error: String(error) }); remoteStatus.textContent = remoteFailureText })
       .finally(() => { remoteProviderBusy = false; frpPurge.disabled = false; loadRemote() })
   })
@@ -4351,7 +4428,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     syncCaddyModeVisibility()
     if (latestRemoteState.originMode !== 'managed') return
     setCaddyFormBusy(true)
-    void controlRequestJson('/api/mobile-access/remote/origin/mode', { method: 'POST', body: JSON.stringify({ mode: 'external' }) }).then(data => {
+    void remotePairCode.replaceGateway('/api/mobile-access/remote/origin/mode', { method: 'POST', body: JSON.stringify({ mode: 'external' }) }).then(data => {
       caddyModePreviewDirty = false; renderRemote(data)
     }, () => {
       caddyModePreviewDirty = false
@@ -4388,7 +4465,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     }
     setCaddyFormBusy(true)
     showCaddyFeedback(t('saving'))
-    void controlRequestJson('/api/mobile-access/remote/caddy/settings', { method: 'POST', body: JSON.stringify(body) })
+    void remotePairCode.replaceGateway('/api/mobile-access/remote/caddy/settings', { method: 'POST', body: JSON.stringify(body) })
       .then(data => {
         caddySecretId.value = ''; caddySecretKey.value = ''; caddyFormDirty = false
         caddyModePreviewDirty = false; renderRemote(data)
@@ -4399,7 +4476,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   caddyPurgeButton.addEventListener('click', () => {
     if (remoteProviderBusy || !window.confirm(t('caddyPurge'))) return
     setCaddyFormBusy(true)
-    void controlRequestJson('/api/mobile-access/remote/caddy/component/purge', { method: 'POST', body: JSON.stringify({ confirm: true }) })
+    void remotePairCode.replaceGateway('/api/mobile-access/remote/caddy/component/purge', { method: 'POST', body: JSON.stringify({ confirm: true }) })
       .then(data => { caddySecretId.value = ''; caddySecretKey.value = ''; caddyFormDirty = false; caddyModePreviewDirty = false; renderRemote(data) }, () => showCaddyFeedback(t('caddyPurgeFailed'), true))
       .finally(() => { setCaddyFormBusy(false); loadRemote() })
   })
@@ -4416,8 +4493,8 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     }
     setOriginFormBusy(true)
     showOriginFeedback(t('originSaving'))
-    void controlRequestJson('/api/mobile-access/remote/origin/configure', { method: 'POST', body: JSON.stringify(form) })
-      .then(() => controlRequestJson('/api/mobile-access/remote/origin/mode', { method: 'POST', body: JSON.stringify({ mode: 'external' }) }))
+    void remotePairCode.replaceGateway('/api/mobile-access/remote/origin/configure', { method: 'POST', body: JSON.stringify(form) })
+      .then(() => remotePairCode.replaceGateway('/api/mobile-access/remote/origin/mode', { method: 'POST', body: JSON.stringify({ mode: 'external' }) }))
       .then(() => controlRequestJson('/api/mobile-access/remote/control', { method: 'POST', body: JSON.stringify({ running: true }) }))
       .then(data => {
         originFormDirty = false
@@ -4436,7 +4513,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     if (remoteProviderBusy || !window.confirm(t('originPurgeConfirm'))) return
     setOriginFormBusy(true)
     showOriginFeedback(t('originPurging'))
-    void controlRequestJson('/api/mobile-access/remote/origin/purge', { method: 'POST', body: JSON.stringify({ confirm: true }) })
+    void remotePairCode.replaceGateway('/api/mobile-access/remote/origin/purge', { method: 'POST', body: JSON.stringify({ confirm: true }) })
       .then(data => {
         originFormDirty = false
         clearOriginValidation()
@@ -4462,8 +4539,8 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     // first: otherwise "Enable" would start the previously saved tunnel type while
     // the UI shows the newly selected one.
     const operation = nextRunning && provider === 'cloudflared' && cloudflaredModeDraft !== null && cloudflaredModeDraft !== cloudflaredTunnelMode
-      ? controlRequestJson('/api/mobile-access/remote/cloudflared/tunnel', { method: 'POST', body: JSON.stringify({ mode: cloudflaredModeDraft, connect: true }) })
-      : controlRequestJson('/api/mobile-access/remote/control', { method: 'POST', body: JSON.stringify({ running: nextRunning, provider }) })
+      ? remotePairCode.replaceGateway('/api/mobile-access/remote/cloudflared/tunnel', { method: 'POST', body: JSON.stringify({ mode: cloudflaredModeDraft, connect: true }) })
+      : remotePairCode.replaceGateway('/api/mobile-access/remote/control', { method: 'POST', body: JSON.stringify({ running: nextRunning, provider }) })
     void operation
       .then(renderRemote, error => {
         remoteFailureText = remoteFailureTextFor(error, 'requestFailed')
@@ -4481,16 +4558,18 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const reconnectRemote = (): void => {
     if (remoteReconnectBusy) return
     remoteReconnectBusy = true
+    remotePairCode.refresh()
     remoteReconnect.disabled = true
     remoteSetup.disabled = true
     remoteSetupRetry.disabled = true
     remoteStatus.textContent = remoteProvider === 'cpolar' ? t('reconnectingCpolar')
       : remoteProvider === 'cloudflared' ? t('reconnectingCloudflared')
         : remoteProvider === 'frp' ? t('reconnectingFrp') : remoteProvider === 'origin' ? t('reconnectingOrigin') : remoteProvider === 'iroh' ? t('reconnectingIroh') : t('reconnectingTailscale')
-    void controlRequestJson('/api/mobile-access/remote/reconnect', { method: 'POST', body: '{}' })
+    void remotePairCode.replaceGateway('/api/mobile-access/remote/reconnect', { method: 'POST', body: '{}' })
       .then(renderRemote, error => { remoteFailureText = remoteFailureTextFor(error, 'requestFailed'); remoteStatus.textContent = remoteFailureText })
       .finally(() => {
         remoteReconnectBusy = false
+        remotePairCode.refresh()
         remoteReconnect.disabled = false
         remoteSetup.disabled = remoteSetupUrl === ''
         remoteSetupRetry.disabled = false
@@ -4539,6 +4618,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     remotePairLink.hidden = true
     remotePairLink.textContent = ''
     showQr('', remoteQr)
+    const grantCode = remotePairCode.beginWindow()
     return controlRequestJson('/api/mobile-access/remote/pairing/open', { method: 'POST', body: '{}' }).then(async data => {
       if (lifecycle.signal.aborted || !remoteReady || provider !== remoteProvider || origin !== latestRemoteState.origin || generation !== remotePairingGeneration) return
       const pairUrl = typeof data.pairUrl === 'string' ? data.pairUrl : ''
@@ -4554,6 +4634,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       remotePairLink.textContent = pairUrl
       remotePairLink.classList.add('is-key')
       remotePairLink.hidden = false
+      grantCode()
       await copyRemotePairUrl()
     })
   }
@@ -4624,7 +4705,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       : remoteProvider === 'cloudflared' ? t('resetCloudflaredConfirm')
         : remoteProvider === 'frp' ? t('resetFrpConfirm') : remoteProvider === 'origin' ? t('resetOriginConfirm') : remoteProvider === 'iroh' ? t('resetIrohConfirm') : t('resetTailscaleConfirm')
     if (!window.confirm(prompt)) return
-    void controlRequestJson('/api/mobile-access/remote/reset', { method: 'POST', body: JSON.stringify({ confirm: true }) })
+    void remotePairCode.replaceGateway('/api/mobile-access/remote/reset', { method: 'POST', body: JSON.stringify({ confirm: true }) })
       .then(renderRemote, error => { remoteFailureText = remoteFailureTextFor(error, 'requestFailed'); remoteStatus.textContent = remoteFailureText })
   })
   const renderDiagnostics = (data: Record<string, unknown>): void => {
@@ -6167,6 +6248,7 @@ html[data-platform='darwin'] body > .dsh-mobile-control:not(#root){-webkit-app-r
 .dsh-mobile-control__origin-setup .dsh-mobile-control__actions.dsh-mobile-control__caddy-actions{margin-top:12px}
 .dsh-mobile-control__qr-zoom{pointer-events:auto}
 .dsh-mobile-control__iroh-pairing{border:0;border-radius:0;background:transparent;padding:0;margin:12px 0 0}
+.dsh-mobile-control__pair-code-copy{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:0 0 10px}.dsh-mobile-control__pair-code-copy[hidden]{display:none}.dsh-mobile-control__pair-code-copy button{min-height:44px}.dsh-mobile-control__pair-code-copy .dsh-mobile-control__component-status{margin:0}
 /* Config setup panels: drop the rounded card frame so provider configuration
    reads as one flat page with hairline dividers instead of nested boxes. */
 .dsh-mobile-control__lan-setup,.dsh-mobile-control__cpolar-setup,.dsh-mobile-control__frp-setup,.dsh-mobile-control__origin-setup{border:0;border-radius:0;background:transparent;padding:0;margin:0 0 12px}

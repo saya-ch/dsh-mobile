@@ -16,7 +16,13 @@ const modePath = `${prefix}/remote/origin/mode`
 const caddyPath = `${prefix}/remote/caddy/settings`
 const hostsPath = `${prefix}/extensions/hosts`
 const recoverPath = `${prefix}/extensions/recover`
+const lanResetPath = `${prefix}/lan/devices/reset`
 const fixtureHtml = '<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><section id="fixture-settings"></section><footer id="fixture-sidebar"></footer></body></html>'
+const fixturePairToken = 'Aa0_-bB9'.repeat(5) + 'Zx8'
+const fixturePairDeadline = Date.parse('2026-01-01T12:02:01Z')
+const copyPairingCode = 'Copy Mobile pairing code'
+const fixturePairReply = pairUrl => ({ pairUrl, expiresAt: fixturePairDeadline,
+  qrSvg: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/></svg>' })
 
 function remoteState() {
   return {
@@ -62,7 +68,7 @@ async function withControl(browser, name, options, run) {
     hosts: options.hosts ?? [], holdHosts: false, holdRecovery: options.holdRecovery === true,
     recoveryError: options.recoveryError,
     diagnostics: options.diagnostics,
-    pairingSequence: 0, holdCloudflared: false,
+    holdCloudflared: false, holdProvider: false,
     lanRunning: options.lanRunning !== false, lanOrigin: 'https://192.168.50.20:3443', lanInterface: 'fixture0',
     holdRebind: false, rebindError: undefined, lanRecoveryRequired: false,
   }
@@ -134,6 +140,15 @@ async function withControl(browser, name, options, run) {
         origin: state.lanRunning ? state.lanOrigin : undefined, ...(state.lanRecoveryRequired ? { recoveryRequired: true } : {}) })
       return
     }
+    if (pathname === `${prefix}/lan/devices` && request.method === 'GET') {
+      json(response, 200, { devices: [] })
+      return
+    }
+    if (pathname === lanResetPath && request.method === 'POST') {
+      assert.equal(body.confirm, true)
+      hold(entry, response)
+      return
+    }
     if (pathname === `${prefix}/lan/networks`) {
       json(response, 200, {
         supported: true,
@@ -154,10 +169,10 @@ async function withControl(browser, name, options, run) {
       return
     }
     if (/^\/api\/mobile-access\/(lan|remote)\/pairing\/open$/u.test(pathname) && request.method === 'POST') {
-      const token = `owned-pairing-fixture-${++state.pairingSequence}`
-      json(response, 201, { pairUrl: `https://fixture.example/mobile-access/pair#token=${token}`,
-        expiresAt: Date.parse('2026-01-01T12:00:01Z') + 120_000,
-        qrSvg: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/></svg>' })
+      if (state.holdPairing) { hold(entry, response); return }
+      const pairingOrigin = pathname.includes('/lan/') ? state.lanOrigin : state.remote.origin
+      const pairUrl = state.pairUrlOverride ?? `${pairingOrigin}/mobile-access/pair#token=${fixturePairToken}`
+      json(response, 201, fixturePairReply(pairUrl))
       return
     }
     if (pathname === trustedPath) {
@@ -212,7 +227,11 @@ async function withControl(browser, name, options, run) {
       json(response, 200, state.remote)
       return
     }
-    if (pathname === `${prefix}/remote/provider` && request.method === 'POST') state.remote.provider = body.provider
+    if (pathname === `${prefix}/remote/provider` && request.method === 'POST') {
+      if (state.holdProvider) { hold(entry, response); return }
+      state.remote.provider = body.provider
+    }
+    if (request.method === 'POST' && pathname === state.holdRemoteReplacement) { hold(entry, response); return }
     if (pathname.startsWith(`${prefix}/remote/`)) { json(response, 200, state.remote); return }
     errors.push(`Unexpected fixture request: ${request.method} ${pathname}`)
     json(response, 404, { error: 'fixture_route_missing' })
@@ -477,6 +496,7 @@ try {
       await row.getByRole('button', { name: 'Generate iroh pairing QR code', exact: true }).click()
       await settle(path, before)
       await pollRemote()
+      assert.equal(await page.getByRole('button', { name: copyPairingCode, exact: true }).count(), 0, 'An iroh descriptor offered browser-code copy')
       assert.equal(await copy.isEnabled(), true)
       await copy.click()
       await waitUntil(() => page.evaluate(() => window.fixtureCopiedIroh), value => typeof value === 'string', 'iroh descriptor copy')
@@ -523,8 +543,18 @@ try {
       const catalog = await page.evaluate(() => window.mobileClient.MOBILE_CONTROL_MESSAGES.en)
       const path = `${prefix}/${remote ? 'remote' : 'lan'}/pairing/open`
       const pane = page.locator(remote ? '.dsh-mobile-control__remote-workspace' : '.dsh-mobile-control__channel-pane > .dsh-mobile-control__view')
-      await page.evaluate(() => { Object.defineProperty(navigator, 'clipboard', { configurable: true,
-        value: { writeText: async text => { window.fixtureCopiedPairing = text } } }) })
+      const copyCode = pane.getByRole('button', { name: copyPairingCode, exact: true })
+      assert.equal(await copyCode.count(), 0, 'An unopened QR offered browser-code copy')
+      await page.evaluate(() => {
+        window.fixturePairCopyCalls = 0
+        window.fixturePairWindowCalls = 0
+        window.open = () => { window.fixturePairWindowCalls++; return null }
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => {
+          window.fixturePairCopyCalls++
+          if (window.fixtureDenyPairCopy) throw new Error('Fixture clipboard denied')
+          window.fixtureCopiedPairing = text
+        } } })
+      })
       const previous = await consumed(path)
       await pane.getByRole('button', { name: catalog[remote ? 'generateRemoteQr' : 'generateCopyKey'], exact: true }).click()
       await settle(path, previous)
@@ -538,11 +568,33 @@ try {
       assert.equal(await pane.locator('.dsh-mobile-control__stage-header').count(), 0, 'Removed current-connection row returned')
       await pollRemote()
       assert.equal(await pane.getByText(/^Pairing QR valid until/u).isVisible(), true, 'Poll hid a valid pairing deadline')
+      assert.equal(await copyCode.count(), 1, 'The active browser QR is missing its pairing-code copy action')
+      const qr = pane.locator('.dsh-mobile-control__qr img')
+      const qrSrc = await qr.getAttribute('src')
+      const pairLink = pane.locator('.dsh-mobile-control__status.is-key')
+      const linkBefore = await pairLink.allTextContents()
+      await copyCode.click()
+      await pane.getByText('Mobile pairing code copied.', { exact: true }).waitFor()
+      assert(await page.evaluate(token => window.fixtureCopiedPairing === token, fixturePairToken), 'Clipboard did not receive just the exact browser token')
+      assert(qrSrc === await qr.getAttribute('src'), 'Code copy changed the QR artwork')
+      assert(JSON.stringify(linkBefore) === JSON.stringify(await pairLink.allTextContents()), 'Code copy changed the pairing link')
+      assert.equal(count('POST', path), 1, 'Code copy unexpectedly invalidated the displayed QR')
+      await page.evaluate(() => { window.fixtureDenyPairCopy = true })
+      await copyCode.click()
+      await pane.getByText('Could not copy the Mobile pairing code. Try again or use the pairing link.', { exact: true }).waitFor()
+      await page.evaluate(() => { window.fixtureDenyPairCopy = false })
       await pane.getByRole('button', { name: catalog[remote ? 'copyRemoteLink' : 'copyPairLink'], exact: true }).click()
-      await waitUntil(() => page.evaluate(() => window.fixtureCopiedPairing), value => typeof value === 'string', 'explicit copy')
+      const pairOrigin = remote ? state.remote.origin : state.lanOrigin
+      await waitUntil(() => page.evaluate(link => window.fixtureCopiedPairing === link, `${pairOrigin}/mobile-access/pair#token=${fixturePairToken}`), Boolean, 'explicit pairing-link copy')
       assert.equal(count('POST', path), 1, 'Copy unexpectedly invalidated the displayed QR')
-      await page.clock.fastForward(120_000)
+      const staleCodeButton = await copyCode.elementHandle()
+      const copies = await page.evaluate(() => window.fixturePairCopyCalls)
+      await page.clock.setFixedTime(fixturePairDeadline)
+      await staleCodeButton.dispatchEvent('click')
+      assert.equal(await page.evaluate(() => window.fixturePairCopyCalls), copies, 'A click after expiry copied before the next poll')
+      assert.equal(await page.evaluate(() => window.fixturePairWindowCalls), 0, 'Code copy attempted to open a browser window')
       await pollRemote()
+      assert.equal(await copyCode.count(), 0, 'The expired QR kept its code action')
       assert.equal(await pane.locator('.dsh-mobile-control__qr img').count(), 0, 'Expired QR remained visible')
       assert.equal(await pane.getByText(catalog.pairingExpired, { exact: true }).first().isVisible(), true)
       await pollRemote()
@@ -551,6 +603,247 @@ try {
     })
     cases++
   }
+  await withControl(browser, 'Android key and non-browser pairing links do not offer code copy', {}, async ({ page, state, count, consumed, settle, openRemote }) => {
+    const origin = 'https://fixture.example:9443'
+    Object.assign(state.remote, { running: true, state: 'ready', origin })
+    await openRemote()
+    await page.evaluate(() => { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => {} } }) })
+    const path = `${prefix}/remote/pairing/open`
+    const pane = page.locator('.dsh-mobile-control__remote-workspace')
+    const link = `${origin}/mobile-access/pair`
+    const invalid = [
+      `${link}#key=dsh2.fixture.${fixturePairToken}`, `${link}#token=${fixturePairToken}&key=fixture`,
+      `${link}#token=${fixturePairToken}&token=${fixturePairToken}`, `${link}#token=${fixturePairToken.slice(1)}`,
+      `${link}#token=${fixturePairToken.slice(1)}!`, `${link}?token=${fixturePairToken}`,
+      `${link}/#token=${fixturePairToken}`, `https://fixture.example/mobile-access/pair#token=${fixturePairToken}`,
+      `https://other.example:9443/mobile-access/pair#token=${fixturePairToken}`,
+      `http://fixture.example:9443/mobile-access/pair#token=${fixturePairToken}`,
+      `https://fixture@fixture.example:9443/mobile-access/pair#token=${fixturePairToken}`,
+    ]
+    for (const [index, invalidLink] of invalid.entries()) {
+      state.pairUrlOverride = invalidLink
+      const before = await consumed(path)
+      await pane.getByRole('button', { name: 'Generate pairing QR code', exact: true }).click()
+      await settle(path, before)
+      assert.equal(await pane.locator('.dsh-mobile-control__qr img').count(), 1, 'Existing QR path changed')
+      assert.equal(await pane.getByRole('button', { name: copyPairingCode, exact: true }).count(), 0, `Invalid browser link case ${index + 1} was copyable`)
+    }
+    assert.equal(count('POST', path), invalid.length, 'An excluded link reopened its window')
+  })
+  cases++
+  await withControl(browser, 'switching routes invalidates pending pairing code copy feedback', {}, async ({ page, state, count, consumed, settle, waitRequest, openRemote, pollRemote }) => {
+    Object.assign(state.remote, { running: true, state: 'ready', origin: 'https://fixture.example' })
+    await openRemote()
+    await page.evaluate(() => {
+      window.fixturePairWrites = 0
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: text => {
+        if (text.startsWith('https:')) return Promise.resolve()
+        window.fixturePairWrites++
+        return new Promise(release => { window.fixtureCompleteCopy = release })
+      } } })
+    })
+    const path = `${prefix}/remote/pairing/open`
+    const providerPath = `${prefix}/remote/provider`
+    const pane = page.locator('.dsh-mobile-control__remote-workspace')
+    const copyCode = pane.getByRole('button', { name: copyPairingCode, exact: true })
+    const previous = await consumed(path)
+    await pane.getByRole('button', { name: 'Generate pairing QR code', exact: true }).click()
+    await settle(path, previous)
+    const oldButton = await copyCode.elementHandle()
+    await copyCode.click()
+    assert.equal(await page.evaluate(() => window.fixturePairWrites), 1)
+    await page.locator('.dsh-mobile-control__provider.is-lan').click()
+    await oldButton.dispatchEvent('click')
+    assert.equal(await page.evaluate(() => window.fixturePairWrites), 1, 'The hidden remote route was still copyable')
+    await openRemote()
+    await page.evaluate(async () => { window.fixtureCompleteCopy(); await Promise.resolve() })
+    assert.equal(await pane.getByText('Mobile pairing code copied.', { exact: true }).count(), 0, 'Feedback from a left route appeared on return')
+    state.holdProvider = true
+    const providerBefore = await consumed(providerPath)
+    await page.locator('.dsh-mobile-control__provider.is-iroh').click()
+    const switched = await waitRequest('POST', providerPath)
+    await oldButton.dispatchEvent('click')
+    assert.equal(await page.evaluate(() => window.fixturePairWrites), 1, 'The old provider stayed copyable during the switch request')
+    Object.assign(state.remote, { provider: 'iroh', running: false, state: 'off', origin: undefined })
+    switched.release()
+    await settle(providerPath, providerBefore)
+    await pollRemote()
+    await oldButton.dispatchEvent('click')
+    assert.equal(await page.evaluate(() => window.fixturePairWrites), 1, 'The old provider stayed copyable after switching')
+    assert.equal(await copyCode.count(), 0)
+    assert.equal(count('POST', path), 1, 'Switching replayed pairing')
+  })
+  cases++
+  await withControl(browser, 'LAN Clear all devices invalidates browser-code copy', {}, async ({ page, state, count, consumed, settle, waitRequest }) => {
+    const pane = page.locator('.dsh-mobile-control__channel-pane > .dsh-mobile-control__view')
+    const catalog = await page.evaluate(() => window.mobileClient.MOBILE_CONTROL_MESSAGES.en)
+    const generate = pane.getByRole('button', { name: catalog.generateCopyKey, exact: true })
+    const copyCode = pane.getByRole('button', { name: copyPairingCode, exact: true })
+    const copyLink = pane.getByRole('button', { name: catalog.copyPairLink, exact: true })
+    const path = `${prefix}/lan/pairing/open`
+    const qr = pane.locator('.dsh-mobile-control__qr img')
+    const issue = async () => {
+      const before = await consumed(path)
+      await generate.click()
+      await settle(path, before)
+    }
+    await page.evaluate(() => { Object.defineProperty(navigator, 'clipboard', { configurable: true,
+      value: { writeText: async text => { window.fixtureLanResetCopied = text } } }) })
+    await issue()
+    assert.equal(await copyCode.count(), 1, 'An active LAN window did not grant code copy')
+    const artwork = await qr.getAttribute('src')
+    const previousReset = await consumed(lanResetPath)
+    const previousDevices = await consumed(`${prefix}/lan/devices`)
+    await page.getByRole('button', { name: catalog.managePairedDevices, exact: true }).click()
+    await settle(`${prefix}/lan/devices`, previousDevices)
+    await page.getByRole('button', { name: catalog.clearAllDevices, exact: true }).click()
+    const reset = await waitRequest('POST', lanResetPath)
+    await page.getByRole('button', { name: catalog.backToMobile, exact: true }).click()
+    const shownWhilePending = await copyCode.count()
+    reset.release(200, { reset: true })
+    await settle(lanResetPath, previousReset)
+    await settle(`${prefix}/lan/devices`, previousDevices + 1)
+    const shownAfterReset = await copyCode.count()
+    assert(artwork === await qr.getAttribute('src'), 'Reset changed the legacy QR behavior')
+    await copyLink.click()
+    const link = `${state.lanOrigin}/mobile-access/pair#token=${fixturePairToken}`
+    await waitUntil(() => page.evaluate(expected => window.fixtureLanResetCopied === expected, link), Boolean, 'existing LAN Copy link behavior')
+    assert.equal(count('POST', path), 1, 'Reset or legacy copy reopened pairing')
+
+    state.holdPairing = true
+    const oldConsumed = await consumed(path)
+    await generate.click()
+    const lateWindow = await waitRequest('POST', path, 1)
+    await page.getByRole('button', { name: catalog.managePairedDevices, exact: true }).click()
+    await page.getByRole('button', { name: catalog.clearAllDevices, exact: true }).click()
+    const secondReset = await waitRequest('POST', lanResetPath, 1)
+    const previousSecondReset = await consumed(lanResetPath)
+    secondReset.release(200, { reset: true })
+    await settle(lanResetPath, previousSecondReset)
+    await page.getByRole('button', { name: catalog.backToMobile, exact: true }).click()
+    lateWindow.release(201, fixturePairReply(link))
+    await settle(path, oldConsumed)
+    assert.equal(await copyCode.count(), 0, 'Late pre-reset issuance restored stale code copy')
+    assert.equal(await qr.isVisible(), true, 'Reset changed legacy handling of the late QR')
+
+    state.holdPairing = false
+    await issue()
+    assert.equal(await copyCode.count(), 1, 'Fresh LAN issuance did not restore the action')
+    assert.equal(count('POST', path), 3)
+    assert.deepEqual([shownWhilePending, shownAfterReset], [0, 0], 'LAN reset restored stale code copy eligibility')
+  })
+  cases++
+  for (const operation of ['external save', 'reconnect']) {
+    await withControl(browser, `same-origin ${operation} invalidates only browser-code grants`, {}, async ({ page, state, count, consumed, settle, waitRequest, openRemote, pollRemote }) => {
+      const origin = state.remote.providers.origin.configuration.publicOrigin
+      Object.assign(state.remote, { running: true, state: 'ready', origin, originMode: 'external' })
+      Object.assign(state.remote.providers.origin, { running: true, state: 'ready' })
+      const replacement = `${prefix}/remote/${operation === 'external save' ? 'origin/configure' : 'reconnect'}`
+      state.holdRemoteReplacement = replacement
+      await openRemote()
+      const pane = page.locator('.dsh-mobile-control__remote-workspace')
+      const catalog = await page.evaluate(() => window.mobileClient.MOBILE_CONTROL_MESSAGES.en)
+      const control = pane.getByRole('button', { name: catalog[operation === 'external save' ? 'originSaveStart' : 'reconnect'], exact: true, includeHidden: true })
+      const generate = pane.getByRole('button', { name: catalog.generateRemoteQr, exact: true })
+      const copyLink = pane.getByRole('button', { name: catalog.copyRemoteLink, exact: true })
+      const copyCode = pane.getByRole('button', { name: copyPairingCode, exact: true })
+      const qr = pane.locator('.dsh-mobile-control__qr img')
+      const path = `${prefix}/remote/pairing/open`
+      const pairLink = `${origin}/mobile-access/pair#token=${fixturePairToken}`
+      await page.evaluate(() => { Object.defineProperty(navigator, 'clipboard', { configurable: true,
+        value: { writeText: async text => { window.fixtureReplacementCopied = text } } }) })
+      const generateWindow = async () => {
+        const before = await consumed(path)
+        await generate.click()
+        await settle(path, before)
+        await generate.waitFor()
+      }
+      const replaceGateway = async () => {
+        const previous = count('POST', replacement)
+        const before = await consumed(replacement)
+        // Reconnect is normally hidden in a ready snapshot. Deliver a queued event
+        // from that existing listener without changing controller visibility/readiness.
+        if (operation === 'reconnect') await control.dispatchEvent('click')
+        else await control.click()
+        const held = await waitRequest('POST', replacement, previous)
+        assert.equal(await copyCode.count(), 0, 'Code was exposed while the gateway replacement was pending')
+        held.release()
+        await settle(replacement, before)
+        if (operation === 'external save') await waitUntil(() => control.isEnabled(), Boolean, 'External HTTPS save completion')
+        await pollRemote()
+      }
+
+      await generateWindow()
+      assert.equal(await copyCode.count(), 1, 'The first window must grant browser-code copy')
+      const artwork = await qr.getAttribute('src')
+      await replaceGateway()
+      const staleAfterReady = await copyCode.count()
+      assert(artwork === await qr.getAttribute('src'), 'Replacement changed the legacy QR policy')
+      await copyLink.click()
+      assert(await page.evaluate(link => window.fixtureReplacementCopied === link, pairLink), 'Legacy Copy link changed')
+      assert.equal(count('POST', path), 1, 'Copy link regenerated a legacy pairing window')
+      await generateWindow()
+      assert.equal(await copyCode.count(), 1, 'A fresh issuance did not restore code copy')
+
+      state.holdPairing = true
+      const oldResponseCount = count('POST', path)
+      const oldConsumed = await consumed(path)
+      await generate.click()
+      const delayed = await waitRequest('POST', path, oldResponseCount)
+      await replaceGateway()
+      delayed.release(201, fixturePairReply(pairLink))
+      await settle(path, oldConsumed)
+      const staleFromOldResponse = await copyCode.count()
+      assert.equal(await qr.isVisible(), true, 'The late response changed the legacy QR policy')
+      state.holdPairing = false
+      await generateWindow()
+      assert.equal(await copyCode.count(), 1, 'Code copy did not recover after the late response')
+      assert.equal(count('POST', path), 4, 'The fixture opened a window without an explicit request')
+      assert.deepEqual([staleAfterReady, staleFromOldResponse], [0, 0], 'A same-provider, same-origin ready reply restored stale copy eligibility')
+    })
+    cases++
+  }
+  await withControl(browser, 'failed cloudflared component purge cannot expose code while status refresh is delayed', {}, async ({ page, state, count, consumed, settle, waitRequest, openRemote, pollRemote }) => {
+    await openRemote()
+    state.remote.providers.cloudflared = { component: { installed: true, supported: true }, configuration: { mode: 'quick', configured: true } }
+    Object.assign(state.remote, { running: true, state: 'ready', origin: 'https://cloudflared-fixture.example' })
+    const providerPath = `${prefix}/remote/provider`
+    const previousProvider = await consumed(providerPath)
+    await page.getByRole('radio', { name: /^cloudflared\b/u }).click()
+    await settle(providerPath, previousProvider)
+    await pollRemote()
+
+    const catalog = await page.evaluate(() => window.mobileClient.MOBILE_CONTROL_MESSAGES.en)
+    const pane = page.locator('.dsh-mobile-control__remote-workspace')
+    const path = `${prefix}/remote/pairing/open`
+    const purgePath = `${prefix}/remote/cloudflared/component/purge`
+    const copyCode = pane.getByRole('button', { name: copyPairingCode, exact: true })
+    await page.evaluate(() => { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => {} } }) })
+    const previous = await consumed(path)
+    await pane.getByRole('button', { name: catalog.generateRemoteQr, exact: true }).click()
+    await settle(path, previous)
+    assert.equal(await copyCode.count(), 1, 'An active cloudflared window did not grant code copy')
+    const purge = page.getByRole('button', { name: catalog.purgeCloudflared, exact: true, includeHidden: true })
+    await pane.locator('details').filter({ has: purge }).locator('summary').click()
+    state.holdRemoteReplacement = purgePath
+    await purge.click()
+    const request = await waitRequest('POST', purgePath)
+    const shownWhilePending = await copyCode.count()
+    const previousPoll = await consumed(remotePath)
+    const priorReads = count('GET', remotePath)
+    state.holdNextRemote = true
+    // The real controller has already stopped before component removal can fail.
+    Object.assign(state.remote, { running: false, state: 'off', origin: undefined })
+    request.release(500, { error: 'owned_fixture_purge_failed' })
+    const refresh = await waitRequest('GET', remotePath, priorReads)
+    const shownBeforeRefresh = await copyCode.count()
+    refresh.release()
+    await settle(remotePath, previousPoll)
+    assert.equal(await copyCode.count(), 0, 'Stopped cloudflared still exposed code copy')
+    assert.equal(count('POST', path), 1, 'Failed cleanup reopened a pairing window')
+    assert.deepEqual([shownWhilePending, shownBeforeRefresh], [0, 0], 'Cloudflared purge exposed stale code before status refresh')
+  })
+  cases++
   await withControl(browser, 'named cloudflared save-and-connect keeps one busy owner', {}, async ({ page, state, count, consumed, settle, waitRequest, openRemote, pollRemote }) => {
     await openRemote()
     state.remote.providers.cloudflared = { component: { installed: true, supported: true }, configuration: { mode: 'named', configured: false } }
