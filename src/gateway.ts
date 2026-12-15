@@ -2530,10 +2530,12 @@ export class MobileAccessGateway {
         const enrollment = parseApnsEnrollment(body)
         const result = await this.runInPushOwnerLane(this.pushOwnerKey(authorization.deviceId), 'mutation', async () => {
           const { owner } = await this.reauthorizePushOwner(request, authorization.deviceId)
+          if (response.destroyed || response.writableEnded) return
           const service = this.pushGateway
           if (service?.apnsEnroll === undefined) throw new HttpError(503, 'push_unavailable')
           return service.apnsEnroll(owner, enrollment)
         })
+        if (result === undefined) return
         sendJson(response, 200, projectApnsEnrollmentResult(result), this.tlsEnabled)
         return
       }

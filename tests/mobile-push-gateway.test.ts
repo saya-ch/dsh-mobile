@@ -1539,6 +1539,21 @@ describe('authenticated mobile push HTTP protocol', () => {
     expect(preferencesCalls).toBe(0)
   }, APNS_WIN_TEST_TIMEOUT_MS)
 
+  it.each(['queued', 'reauthorizing'])('does not enable APNs after the caller disconnects while %s', async phase => {
+    const fx = await apnsFixture()
+    const path = '/mobile-access/push/apns/enroll'
+    const secondId = '22222222-2222-4222-8222-222222222222'
+    const body = JSON.stringify({ ...validApnsEnrollment, installationId: secondId, deviceToken: apnsTokenNext })
+    await disconnectPushPost(fx, path, body, phase === 'reauthorizing')
+    expect(fx.apnsRegistry.snapshot().registrations).toMatchObject([{ installationId, enabled: true }])
+
+    const retry = await request(fx.gateway.address().port, path, {
+      method: 'POST', headers: { ...fx.headers, ...csrf(fx.paired.csrf) }, body,
+    })
+    expect(retry.status).toBe(200)
+    expect(fx.apnsRegistry.snapshot().registrations).toContainEqual(expect.objectContaining({ installationId: secondId, enabled: true }))
+  }, APNS_WIN_TEST_TIMEOUT_MS)
+
   it.each(['queued', 'reauthorizing'])('does not enable Web Push after the caller disconnects while %s', async phase => {
     const fx = await apnsFixture()
     const { gateway, headers, paired, coordinator, webStore } = fx
