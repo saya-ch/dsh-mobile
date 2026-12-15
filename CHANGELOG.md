@@ -2,6 +2,13 @@
 
 Notable changes are recorded here. GitHub Releases provide the downloadable packages and generated commit notes.
 
+## Unreleased
+
+### Plugin
+
+- **Copy the Mobile pairing code on a phone that opened the pairing link in another browser.** A pairing window for the current LAN or HTTPS remote gateway now offers **Copy Mobile pairing code**, which copies only the 43-character one-time token from that origin's link. The QR and link flows are unchanged. If the input looks like a DSH Web sign-in code or an Android key, the pairing page says so instead of a generic format error. Thanks @chintoleung for [#529](https://github.com/saya-ch/dsh-mobile/pull/529).
+- **A self-built iPhone preview shell.** The new `apps/ios` source preview is an unsigned, source-only iPhone wrapper for one enrolled gateway origin: the enrolled page is the only main frame it will host, external links are handed to the system after confirmation, and Forget Gateway clears the enrolled store. It is not an App Store or TestFlight deliverable and Apple's platform trust is the only certificate check; see the [preview guide](docs/IOS_SHELL.md). Thanks @chintoleung for [#530](https://github.com/saya-ch/dsh-mobile/pull/530).
+
 ## 0.9.17 - 2026-12-14
 
 ### Plugin

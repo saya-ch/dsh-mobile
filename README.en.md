@@ -32,7 +32,7 @@
   <a href="README.md">简体中文</a>
 </p>
 
-> DSH Mobile is a DeepSeek Harness community plugin. The native app currently ships for Android; there is also a **Windows client (alpha preview)** for Windows 10 / 11 x64: [download the installer](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.5-alpha/dsh-mobile-windows-v0.1.5-alpha-win-x64-setup.exe) · [guide](apps/windows/README.en.md). **Using an iPhone or iPad?** Use Safari or [add DSH Mobile to your Home Screen as a web app (PWA)](<#iphone-and-ipad-home-screen-web-app-pwa>)—no native iOS download needed.
+> DSH Mobile is a DeepSeek Harness community plugin. The native app currently ships for Android; there is also a **Windows client (alpha preview)** for Windows 10 / 11 x64: [download the installer](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.5-alpha/dsh-mobile-windows-v0.1.5-alpha-win-x64-setup.exe) · [guide](apps/windows/README.en.md). **Using an iPhone or iPad?** Use Safari or [add DSH Mobile to your Home Screen as a web app (PWA)](<#iphone-and-ipad-home-screen-web-app-pwa>)—no native iOS download is needed. A separate, optional iPhone shell exists as source that you build yourself ([guide](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.en.md)); it is not a download and is mostly unverified.
 >
 > **Current stable release: 0.9.17**. On DSH 0.3.0-rc.1 it restores connection diagnostics, the directory picker and the mobile composer layout; a schedule task's detail heading no longer inherits the page toolbar; and a foreground switch no longer interrupts a fresh reconnect.
 >
@@ -160,7 +160,7 @@ Registry-installed plugins check for updates when the desktop UI loads and show 
 
 ### iPhone and iPad: Home Screen web app (PWA)
 
-The plugin runs on the **computer**; Safari loads its mobile interface. There is no native iOS app to install.
+The plugin runs on the **computer**; Safari loads its mobile interface. This is the no-install route: nothing needs to be downloaded or installed.
 
 1. Install and enable the plugin on the computer as above. In **Mobile Access**, configure your [connection](<#connection-guide>); prefer a stable, trusted HTTPS address for a lasting Home Screen installation.
 2. Stay in that connection's panel: use **Copy pairing link** for LAN, or **Generate pairing QR code** (the same label as LAN; the button sits inside the Remote panel) then **Copy remote pairing link** for Remote. Open the resulting browser link in **Safari** and complete pairing. Use the dedicated Mobile Access link, not the computer's ordinary DSH page; Android `dsh1.`/`dsh2.` keys are not browser pairing codes.
@@ -172,6 +172,8 @@ You can also keep using Safari without installing an icon. The computer, DSH and
 **Enable Web Push on iPhone or iPad:** launch the Home Screen icon, open **DSH Settings → General → Web push notifications**, select **Enable**, allow notifications and choose your categories. This targets capable iOS/iPadOS **18.4+** Home Screen apps on trusted HTTPS. An ordinary Safari tab may show setup guidance or an unavailable explanation, but cannot enable Web Push. The native Android app does not show the browser Web Push row; it has separate **Task notifications**. Notifications are optional and are not required for ordinary access. [Full guide and troubleshooting](docs/WEB_PUSH.en.md).
 
 On Android, see the [Android Chrome Web Push candidate setup](docs/WEB_PUSH.en.md#enable-explicitly) for a paired Chrome tab without a Home Screen installation. Delivery and taps on physical Android devices are still unverified.
+
+**Optional: a self-built iPhone shell (source preview).** The repository also contains `DSH Mobile Preview`, an optional iPhone app that wraps the same gateway page in a native web view. It is source-only: there is no download, TestFlight or App Store listing, and nobody signs it for you — you build it in Xcode and development-sign it with your own Apple team. It opens one gateway origin, never bypasses certificate trust, and does not replace the Home Screen web app above. It has been verified on iOS Simulators; an earlier build was also development-signed and used on a physical iPhone over a private Tailscale Serve route. The revised icon, settings and pairing screens have not been verified on a device. See the [iOS shell guide](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.en.md) (source-repository documentation, not shipped in the npm package).
 
 ### Other platforms: Windows client (alpha preview)
 
@@ -441,7 +443,8 @@ Selection priority is device choice → computer defaults → plugin configurati
 | Client | Best for | Notes |
 | --- | --- | --- |
 | Android app | Everyday use | Separate Local and Remote entries at first pairing; LAN discovery, system trust for public remote certificates, and app-pinned CA for the self-signed FRP entry |
-| iPhone/iPad Safari or Home Screen web app (PWA) | Everyday iOS access and optional push | [Pair in Safari and add a Home Screen icon](<#iphone-and-ipad-home-screen-web-app-pwa>); no native iOS app. Capable Home Screen apps can enable [Web Push](docs/WEB_PUSH.en.md) |
+| iPhone/iPad Safari or Home Screen web app (PWA) | Everyday iOS access and optional push | [Pair in Safari and add a Home Screen icon](<#iphone-and-ipad-home-screen-web-app-pwa>); no native iOS app to download or install. Capable Home Screen apps can enable [Web Push](docs/WEB_PUSH.en.md) |
+| Optional iPhone shell (source preview) | Experimental; only if you are willing to build it in Xcode | Build it yourself from the repository source and development-sign it with your own Apple team; no download, TestFlight or App Store. Opens one trusted gateway origin and adds no certificate bypass. Verified on iOS Simulators; an earlier build was also development-signed and used on a physical iPhone over a private Tailscale Serve route; the revised icon, settings and pairing screens are unverified on a device. [Guide](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.en.md) (source-repository docs, not in the npm package) |
 | Mobile browser | Everyday or cross-platform access | Open the HTTPS origin shown by Mobile Access; a private LAN certificate may need confirmation, while a public remote certificate should not warn. Continuing through a certificate warning does not make the page eligible for Web Push |
 | [Windows client (alpha preview)](apps/windows/README.en.md) | Access from a Windows PC | [Download the installer](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.5-alpha/dsh-mobile-windows-v0.1.5-alpha-win-x64-setup.exe); a WebView2 shell that pins the computer's certificate at pairing. Supports the LAN, remote and iroh entry points with the same pairing links the phone uses. Still a preview |
 
