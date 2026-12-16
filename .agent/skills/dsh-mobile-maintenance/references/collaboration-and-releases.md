@@ -51,6 +51,10 @@ Read current values from `package.json`, `package-lock.json`, the Android build 
 
 The Windows release workflow is tag-triggered, derives the version from the tag and refuses to replace an existing release. A retry therefore needs a corrected version and a new tag rather than a re-run under the same name: check whether the earlier attempt published anything before creating another. Public availability is owned by the tag, release and its assets — a merged workflow, a bumped version or a green build publishes nothing, and a track with no release must not be described as a supported download.
 
+Integrating a branch and reading its check results — a green run covers the merge snapshot it ran on, not the
+merge with the base that exists when you integrate, and a dependency bump's green CI does not prove the tree can
+install — belong to [Continuous integration](continuous-integration.md).
+
 ## Concurrent maintainer edits
 
 More than one Agent can hold this working tree at once, and nothing on disk merges concurrent writes: a shell command, formatter, generator or second Agent replaces whole files or regions. The resulting failures look like product defects — a half-written page, a duplicated member, a missing method — and cost more rounds than the change itself.
@@ -60,6 +64,11 @@ Give each writer a disjoint file or region before work starts and record it in t
 Staging is where this breaks. `git add -A` sweeps whatever another writer left in the tree, so one commit can carry a teammate's whole restructure under a message that describes only your change. The content may be correct and the suite may pass, and the history still misstates what happened — and the teammate, seeing their work already pushed, cannot finish or correct it. Name the files you changed and stage exactly those: `git add <path> <path>`. Before committing, read `git status --porcelain` and confirm every staged path is one you edited; `git show --stat HEAD` afterwards shows what actually shipped. If a commit already carries someone else's work, say so in the next commit's message rather than leaving the record wrong.
 
 ## Prepare, then publish only when authorized
+
+The release workflows treat Sentry as optional. Check the job summary, actual release/deploy
+records and upload results separately. Read access to the project can coexist with an HTTP 403
+on artifact assembly. For missing Android mappings, the [release guide](../../../../CONTRIBUTING.md#verify-sentry-separately)
+describes the DEX and mapping checks needed before a rebuilt file can be paired with a published UUID.
 
 Follow the current procedure in `CONTRIBUTING.md` and the actual workflows rather than copying remembered commands or an old version number. Preparation leaves notes marked unreleased and retains public working downloads. Separate plugin `v<version>`, native `android-v<version>`, Windows `windows-v<version>` and optional-component releases; each tag's release carries only its own artifact, and a component distribution must not become the latest plugin/App release.
 

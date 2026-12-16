@@ -77,12 +77,16 @@ class NativeSessionRenewalWiringTest {
         assertFalse(bridge.contains("failure.message"))
     }
 
-    @Test fun rootBackExitsAfterWebLayersWithoutOpeningTheListOrRequiringSeveralPresses() {
+    @Test fun rootBackBackgroundsTheTaskOnlyAfterWebHistoryAndSetupNavigation() {
         val activity = source("java/io/github/sayach/dshmobile/MainActivity.kt")
         val back = method(activity, "handleNativeBack")
-        assertTrue(back.contains("browser.goBack()"))
-        assertTrue(back.contains("setupBackAction?.invoke()"))
-        assertTrue(back.contains("finish()"))
+        val history = back.indexOf("browser.goBack()")
+        val setup = back.indexOf("setupBackAction?.invoke()")
+        val background = back.indexOf("else if (!moveTaskToBack(false))")
+        assertTrue(history >= 0 && history < setup && setup < background)
+        assertTrue(back.indexOf("finish()") > background)
+        assertFalse(back.contains("destroyWebView"))
+        assertFalse(back.contains("finishAndRemoveTask"))
         assertFalse(activity.contains("backExitStage"))
         assertFalse(back.contains("open-sidebar"))
         assertFalse(activity.contains("back_press_again_to_exit"))

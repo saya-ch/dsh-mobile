@@ -6,9 +6,14 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
-- Feed remote gateways live task-progress snapshots for their full lifetime, including startup
-  before the controller exposes a ready gateway. Detach progress delivery before closing a gateway;
-  keep task-completion alerts on the existing controller path.
+- **Live task progress reaches the phone from remote gateways.** Feed remote gateways live
+  task-progress snapshots for their full lifetime, including startup before the controller
+  exposes a ready gateway. Detach progress delivery before closing a gateway; keep
+  task-completion alerts on the existing controller path.
+- **Copy the Mobile pairing code on a phone that opened the pairing link in another browser.** A pairing window for the current LAN or HTTPS remote gateway now offers **Copy Mobile pairing code**, which copies only the 43-character one-time token from that origin's link. The QR and link flows are unchanged. If the input looks like a DSH Web sign-in code or an Android key, the pairing page says so instead of a generic format error. Thanks @chintoleung for [#529](https://github.com/saya-ch/dsh-mobile/pull/529).
+- **A self-built iPhone preview shell.** The new `apps/ios` source preview is an unsigned, source-only iPhone wrapper for one enrolled gateway origin: the enrolled page is the only main frame it will host, external links are handed to the system after confirmation, and Forget Gateway clears the enrolled store. It is not an App Store or TestFlight deliverable and Apple's platform trust is the only certificate check; see the [preview guide](docs/IOS_SHELL.md). Thanks @chintoleung for [#530](https://github.com/saya-ch/dsh-mobile/pull/530).
+- **Opt-in direct APNs notifications for the self-built iPhone preview.** A paired iPhone can receive notifications sent directly from its gateway to Apple, with no hosted relay or browser subscription. The operator supplies a `.p8` key through local-only Mobile Access controls; the gateway signs provider tokens locally, keeps APNs registrations separate from Web Push, and the enrolled main frame can request permission, enable, repair, test, change categories or disable. A matching tap opens only a validated relative path. Signing a physical device still needs a paid Apple Developer team. Thanks @chintoleung for [#531](https://github.com/saya-ch/dsh-mobile/pull/531).
+- **The browser boot matrix covers the DSH 0.3.0 release candidates.** `0.3.0-rc.1` and `0.3.0-rc.2` now join the packed boot, live plugin graph and modern mobile layout lanes, and six earlier DSH versions were dropped after measuring that no check loses its last host version.
 
 ### Android
 
@@ -19,8 +24,9 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
   including a cold widget refresh. Require the same valid paired computer and existing ongoing
   system record; explicit session close, disable and dismissal still suppress restoration.
 - Use a system-theme DeepSeek whale for notification and island icons, widen the active/completed
-  count gap and place failures first. Give the recent-task window themed glass surfaces, state
-  cards and time/tool details; a task tap opens its conversation on the source paired computer.
+  count gap and keep the in-progress count after the App mark with question/error counts on the
+  right. Give the recent-task window themed glass surfaces, state cards and time/tool details; a
+  task tap opens its conversation on the source paired computer.
 - Select the ongoing notification shape using the running framework's promotion predicate.
   Early Android 16 requires colorization; newer frameworks including Android 17 reject it.
   Retain the promotion opt-in and use an ordinary ongoing record when neither shape qualifies.
@@ -34,8 +40,117 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
   events both redraw its island, without resuming the page or posting a duplicate ongoing record.
 - Keep Live Update capsule text compact in all eight languages, with full task counts in the
   notification body and a separate disconnected state. Long text could hide every capsule label.
+- Open the App from the task notification body, refresh the island and widgets every 15 seconds
+  while an App session runs, and remove the native task-list window; entering the App marks
+  completed tasks read.
 - Add device tests for the registered foreground service, its real LOW channel, promotion and
   idle withdrawal, plus framework eligibility, completion lifecycle and Xiaomi payload coverage.
+
+## 0.9.17 - 2026-12-14
+
+### Plugin
+
+- On the npm Web build of DSH `0.3.0-rc.1`, use the selected directory picker backend rather than the list of installed components. Phones retain an in-page folder picker when the computer uses a native dialog, and keep the upstream folder creation flow on browse hosts.
+- On the same Web release candidate, restore connection diagnostics for the signed-in desktop owner. Keep the mobile composer controls, extra dock rows and font setting aligned when list entries have individual wrappers.
+- Keep the schedule task detail header out of the page toolbar layout and retain legacy settings selectors for older hosts ([#496](https://github.com/saya-ch/dsh-mobile/issues/496)).
+- During an outage, coalesce foreground reconnect requests for two seconds, including right after the App renews its connection. This avoids interrupting a fresh connection attempt and leaves transport backoff to DSH. Reported by @longqingzhao in [#500](https://github.com/saya-ch/dsh-mobile/issues/500).
+- If another listener takes cpolar's reserved loopback port before the gateway binds, stop the owned child and retry once with a new port reservation. A second collision reports that the port is unavailable. This covers one failure mode from [#493](https://github.com/saya-ch/dsh-mobile/issues/493).
+- Default an omitted first-run LAN switch to off without overriding a saved choice. Explain overlapping Mobile service registrations and keep the original owner intact.
+- Keep device activity times consistent after a clock correction. Preserve damaged control files until a disabled preference is safely written, and allow a concurrent installation to finish writing its ID.
+- Explain Cloudflared and FRP download errors in the control panel and distinguish FRP archive, extraction and executable verification failures.
+- Release unused HTTP responses during update checks and error reporting. Reduce repeated port and firewall reports while keeping uncaught errors separate. When DSH cannot load the embedded question-card module, report whether its entry exists in the installed plugin.
+
+## 0.9.16 - 2026-12-12
+
+### Plugin
+
+- **Session tabs no longer enlarge the font to compensate for zoom.** On iPhone, Safari could shrink each tab's box while
+  leaving its enlarged text at 23.6px, reducing even “Chat” to “C…”. The row still gives DSH room
+  to show plugin views. The tab list and More button now cancel the row's zoom together, keeping
+  labels at 13px and letting longer names use the available space before shortening them.
+  Reported by @EnochxynL in [#524](https://github.com/saya-ch/dsh-mobile/issues/524).
+
+- **A revoked device's notification references are purged even when the push service is a class.** The
+  gateway detached `invalidateDevices` from its service before calling it, so an implementation that reads
+  its own delivery field failed and only logged a warning. The shipped facade never read that field, so no
+  user-visible failure was observed; the call now stays bound to its service. Thanks @chintoleung for
+  [#522](https://github.com/saya-ch/dsh-mobile/pull/522).
+
+- **The dedicated Mobile layout recognizes the Session DSH actually reports.** The layout read the Session
+  catalog's `current` field, which DSH replaced with a per-Session `retainedBy.mainView` reference count in
+  `0.1.6-alpha.2`. Every version this repository tests therefore looked like "no Session is active": the
+  `data-dsh-mobile-session` marker was absent, session prefetch (#291) never switched, reading mode (#194)
+  never engaged and the tab title never showed a Session name. The main-view owner is now resolved once and
+  shared by the marker, the active Session, the streaming flag and the title; a catalog that publishes no
+  retention at all is older than the rename and keeps the legacy field. Thanks @chintoleung for
+  [#523](https://github.com/saya-ch/dsh-mobile/pull/523).
+
+## Android 0.8.9 - 2026-12-12
+
+- **Back at the root moves the App's task to the background.** Reopening the App can now
+  reuse the live WebView, scroll position and draft. Page controls, WebView history and setup
+  navigation still take priority. Android can reclaim a background task. If this Activity is
+  inside another app's task or the system refuses the move, Back still finishes the Activity.
+  Suggested by @vrobec79-a11y in [#525](https://github.com/saya-ch/dsh-mobile/issues/525).
+
+- **Anonymous crash reports redact more local paths and request URLs.** The App keeps the R8
+  mapping identifier needed to decode stack traces while reducing recognized local paths in debug images to file
+  names. The Sentry Android core dependency moves from 8.66.0 to 8.67.0.
+
+- **A task notification no longer keeps pulling the App back to the Session it named.** The tap hands the
+  Session route to `MainActivity` as an Intent extra, and the Activity re-read that extra on every
+  `onCreate`. Rotation and keyboard changes never recreate it, but a system dark-mode switch, a font-size or
+  display-size change and a system language change do, because `configChanges` does not list them: after any
+  of those the App reloaded at the Session the notification had named, however far the user had moved on.
+  A recreation no longer reads that extra; it restores the route it has not opened yet, and nothing once it
+  has, while a new tap still arrives through `onNewIntent`. The restored route is validated again on the way
+  out of the saved state, so a damaged or edited restore cannot point the App at another origin. The page
+  still reloads on those configuration changes, as it already did; what changes is the address it lands on.
+
+## 0.9.15 - 2026-12-10
+
+### Plugin
+
+- Fix blank conversations and the missing composer in the dedicated Mobile layout with
+  `dsh-plugin-wallpaper-engine` 1.5.2. The right-sidebar fullscreen marker now appears only during fullscreen.
+  Thanks @novscorhw for [#520](https://github.com/saya-ch/dsh-mobile/pull/520).
+
+- **The fullscreen marker is now presence-based, not value-based.** `data-rightbar-fullscreen` is
+  present only while the right sidebar is fullscreen; it no longer toggles between `"true"` and
+  `"false"`. Skins matching `[data-rightbar-fullscreen="false"]` must migrate to
+  `:not([data-rightbar-fullscreen])` or another presence selector.
+
+- Update the `ws` runtime dependency from 8.22.0 to 8.23.1.
+
+## 0.9.14 - 2026-12-08
+
+### Plugin
+
+- **A LAN gateway that cannot bind now says why, in words.** The two failures that happen there -- the address
+  is not usable, or port 3443 is taken -- reached the panel as `Request failed: Error: listen_port_in_use`,
+  because the response carries only the code and no handler resolved it to text. Both now have a sentence in all
+  eight languages; the port one names 3443 so it matches what the person sees in `netstat`, and both point at the
+  Mobile panel. `listen_port_in_use` was the most frequent failure in the error tracker, at 256 occurrences when
+  this was written, so this was the common case rather than an edge.
+
+  The address case does not assert a single cause: `EADDRNOTAVAIL` also covers an interface that is down, IPv6
+  being disabled, and an address that was never assigned here -- not only one that changed.
+
+- **A component whose binary exists but cannot be executed is reported, not thrown.** `spawn` throws
+  synchronously in that case (Windows reports `UNKNOWN`), which happened before the `error` listener was attached
+  in the funnel, cloudflared and cpolar controllers, so the failure escaped as an uncaught exception and the
+  panel never learned why the channel did not start. All three now report their launch error instead. This is
+  the same defect fixed in the update path in 0.9.13.
+
+- **The archive-failure classification is now a function a test can call.** It lived inside a private extraction
+  helper that every test bypassed, so restoring `throw error`, accepting only one tar exit code, or falling back
+  to an open-only probe each left the suite green. It is now `classifyArchiveFailure`, and the new cases fail when
+  any of those three is reverted. No behaviour change: the classification itself shipped in 0.9.13.
+
+- **`web-push` is updated to 4.0.0.** Its default export was removed, so the import changed with it. The request
+  it generates was compared against 3.6.7 for the same subscription, payload and options: the same header names,
+  the same body length with the payload decrypting back identically, and the same VAPID JWT header, audience and
+  subject (`exp` differs only by the clock).
 
 ## 0.9.13 - 2026-12-07
 

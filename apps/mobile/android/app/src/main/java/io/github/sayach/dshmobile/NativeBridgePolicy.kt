@@ -224,6 +224,24 @@ internal object NativeBridgePolicy {
     private const val NOTIFICATION_INTENT_SCHEME = "dshmobile://task-notification/"
 
     /**
+     * Resolve the pending Session route for a new Activity instance.
+     *
+     * The launch Intent outlives the Activity. `MainActivity` handles rotation and keyboard changes
+     * itself, but a system dark-mode switch, font scale, locale or display-size change still recreates
+     * it with the same Intent, so reading the extra on every creation would send the user back to the
+     * Session a notification named long after they moved on. Only a real launch may act on the extra;
+     * a recreation restores the route it has not consumed yet, and nothing once it has.
+     */
+    fun resolvePendingNotificationNavigate(
+        launchExtra: String?,
+        restoredPending: String?,
+        isRecreation: Boolean,
+    ): String? {
+        val candidate = if (isRecreation) restoredPending else launchExtra
+        return candidate?.let(::sanitizeNotificationNavigate)?.ifEmpty { null }
+    }
+
+    /**
      * Bound page-supplied notification navigate target: only a same-origin relative path carrying the
      * built-in opaque Session route. `dsh-session` is the only route the plugin produces
      * (src/task-notify.ts `taskNotificationNavigate`); an unknown parameter is rejected, never coerced.

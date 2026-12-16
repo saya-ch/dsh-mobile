@@ -1235,5 +1235,11 @@ function workerLoggerAdapter(context: Context): WorkerParentLogger {
 
 /** Construct the service in a Cordis plugin without importing DSH internals. */
 export function createMobileAccessService(ctx: Context): MobileAccessService {
+  // Cordis reserves a provided service before its fiber becomes active. Never
+  // register against another owner or adopt its watchers during an overlapping reload.
+  if (ctx.get('mobileAccess', false) !== undefined) {
+    throw new Error('Duplicate DSH Mobile activation: mobileAccess is already registered. '
+      + 'Keep only one mobile-access plugin entry and let the previous instance finish unloading before retrying.')
+  }
   return new MobileAccessService(ctx)
 }

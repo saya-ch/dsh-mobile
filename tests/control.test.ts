@@ -220,12 +220,50 @@ describe('mobile-access control state', () => {
       .resolves.toEqual({ version: 1, enabled: false })
   })
 
-  it('rejects malformed or extended durable state', async () => {
+  it('keeps access off on restart when rewriting the damaged preference fails', async () => {
+    const file = await controlFile()
+    const warn = vi.fn()
+    const store = new JsonMobileAccessControlStore(file, true, { warn })
+    await store.save({ version: 1, enabled: false })
+    const damaged = Buffer.from([0xff, 0xfe, 0, 0x7b])
+    await writeFile(file, damaged)
+    vi.spyOn(store, 'save').mockRejectedValueOnce(new Error('fixture write failure'))
+
+    await expect(store.load()).resolves.toEqual({ version: 1, enabled: false })
+    expect(warn).toHaveBeenCalledWith('%s', expect.stringContaining('fixture write failure'))
+    await expect(new JsonMobileAccessControlStore(file, true).load()).resolves.toEqual({ version: 1, enabled: false })
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ version: 1, enabled: false })
+    const copies = (await readdir(dirname(file))).filter(name => name.startsWith('control.json.corrupt-'))
+    expect(copies.length).toBeGreaterThan(0)
+    for (const copy of copies) expect(await readFile(join(dirname(file), copy))).toEqual(damaged)
+  })
+
+  it('leaves a damaged preference untouched when the private backup cannot be prepared', async () => {
+    const file = await controlFile()
+    const store = new JsonMobileAccessControlStore(file, true)
+    await store.save({ version: 1, enabled: false })
+    await writeFile(file, 'broken')
+    const restrict = privateFiles.restrictPrivateFile
+    vi.spyOn(privateFiles, 'restrictPrivateFile').mockImplementation(async path => {
+      if (path.includes('.corrupt-')) throw new Error('fixture backup ACL failure')
+      await restrict(path)
+    })
+    await expect(store.load()).rejects.toThrow('could not be quarantined')
+    expect(await readFile(file, 'utf8')).toBe('broken')
+    expect(await readdir(dirname(file))).toEqual(['control.json'])
+  })
+
+  it.each([
+    ['{"version":2,"enabled":true}', 'version'],
+    ['{"version":1,"enabled":"off"}', 'enabled'],
+    ['{"version":1,"enabled":false,"extra":true}', 'unexpected fields'],
+  ])('preserves unsupported but valid JSON without resetting the preference (%s)', async (body, reason) => {
     const file = await controlFile()
     const store = new JsonMobileAccessControlStore(file, false)
     await store.save({ version: 1, enabled: false })
-    await writeFile(file, '{"version":1,"enabled":false,"extra":true}\n')
-    await expect(new JsonMobileAccessControlStore(file, false).load()).rejects.toThrow(/unsupported format/)
+    await writeFile(file, body)
+    await expect(new JsonMobileAccessControlStore(file, true).load()).rejects.toThrow(`unsupported format (${reason})`)
+    expect(await readFile(file, 'utf8')).toBe(body)
   })
 
   it('persists disabled state when an absent provider would otherwise start by default', async () => {

@@ -15,6 +15,7 @@ import {
 } from '../src/cloudflared.js'
 import type { CloudflaredTunnelSettings } from '../src/cloudflared-tunnel.js'
 import type { MobileAccessGateway } from '../src/gateway.js'
+import { assertPortReleased, startLoopbackGateway } from './helpers/loopback-lifecycle.js'
 
 const temporaryDirectories: string[] = []
 const controllers: CloudflaredController[] = []
@@ -107,7 +108,12 @@ async function fixture(
   createGateway: (origin: string, port: number) => Promise<MobileAccessGateway>,
   settings: CloudflaredTunnelSettings = { version: 1, mode: 'quick' },
   onDiagnostic?: (message: string) => void,
-  timing: { readonly startupTimeoutMs?: number; readonly maxStartupRounds?: number } = {},
+  timing: {
+    readonly startupTimeoutMs?: number
+    readonly maxStartupRounds?: number
+    /** When set, the injected `spawnProcess` throws it synchronously, as Windows does for a non-program. */
+    readonly spawnThrows?: Error
+  } = {},
 ): Promise<{
   readonly child: FakeChild
   readonly controller: CloudflaredController
@@ -135,6 +141,7 @@ async function fixture(
     onStatus: journal.publish,
     ...timing,
     spawnProcess: (_executable, args, environment) => {
+      if (timing.spawnThrows !== undefined) throw timing.spawnThrows
       startedArgs = [...args]
       startedEnvironment = environment
       return child as unknown as ChildProcessWithoutNullStreams
@@ -187,6 +194,23 @@ describe('cloudflared log protocol', () => {
 })
 
 describe('cloudflared provider lifecycle', () => {
+
+  it('reports a synchronous spawn failure instead of throwing out of the start', async () => {
+    // Windows throws synchronously with `UNKNOWN` when the binary exists but cannot execute -- the shape of a
+    // corrupted or intercepted download. The `error` listener is attached after `spawn`, so without the guard
+    // this escaped as an uncaught exception and the panel never learned why the channel did not start.
+    const thrown = Object.assign(new Error('spawn UNKNOWN'), { code: 'UNKNOWN' })
+    const { controller } = await fixture(
+      async () => { throw new Error('the gateway must not be created') },
+      undefined,
+      undefined,
+      { spawnThrows: thrown },
+    )
+    await expect(controller.setEnabled(true)).resolves.toBeDefined()
+    await vi.waitFor(() => {
+      expect(controller.status().errorCode).toBe('cloudflared_launch_failed')
+    })
+  })
   it('publishes the failure even when the diagnostic callback throws', async () => {
     const busy = Object.assign(new Error('listen EADDRINUSE: address already in use 127.0.0.1'), { code: 'EADDRINUSE' })
     // The named path reports before it publishes, so an unguarded throwing logger
@@ -252,6 +276,30 @@ describe('cloudflared provider lifecycle', () => {
     // No account, token, or origin TLS override belongs in a quick-tunnel launch.
     expect(args().join(' ')).not.toContain('--token')
     expect(args().join(' ')).not.toContain('no-tls-verify')
+  })
+
+  it('releases a live loopback gateway on provider exit, disable and disposal (#493)', async () => {
+    for (const action of ['exit', 'disable', 'dispose'] as const) {
+      const { child, controller, journal } = await fixture(startLoopbackGateway)
+      const ready = journal.waitFor(status => status.state === 'ready' || status.state === 'error')
+      child.writeBanner('https://owned-fixture.trycloudflare.com')
+      expect((await ready).state).toBe('ready')
+      const port = controller.gateway()!.address().port
+      if (action === 'exit') {
+        const failed = journal.waitFor(status => status.state === 'error')
+        child.exitCode = 1
+        child.emit('close', 1)
+        expect((await failed).errorCode).toBe('cloudflared_exited')
+      } else if (action === 'disable') {
+        await controller.setEnabled(false)
+      } else {
+        await controller.close()
+      }
+      expect(child.exitCode).not.toBeNull()
+      expect(controller.gateway()).toBeUndefined()
+      await assertPortReleased(port)
+      await controller.close()
+    }
   })
 
   it('rotates different origins in order on the same loopback port', async () => {

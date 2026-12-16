@@ -64,35 +64,49 @@ const page = await context.newPage()
 
 /** A header shaped like the session header or like a stock panel's, marked accordingly. */
 async function headerTabs({ sessionMarker }) {
-  const marker = sessionMarker ? ' data-dsh-mobile-session-header="true"' : ' data-dsh-mobile-header="true"'
-  await page.setContent(`<!doctype html><html><head></head><body>
+  const marker = sessionMarker ? ' data-dsh-mobile-session-header="true"' : ''
+  // SegmentedTabs is a grid. ConversationSession puts its tablist inside a
+  // flex row. Two unstyled block children instead stack and report two lines.
+  const tabs = sessionMarker
+    ? `<div class="_tabs_session" id="tabs" style="display:flex">
+        <div class="_viewTabs_session" role="tablist" data-conversation-tabs style="display:flex">
+          <button role="tab">对话</button><button role="tab">轨迹</button>
+        </div>
+      </div>`
+    : `<div class="${TABS}" id="tabs" role="tablist" style="grid-template-columns:repeat(2,minmax(0,1fr))">
+        <button role="tab" class="${TAB}">已安装</button><button role="tab" class="${TAB}">插件市场</button>
+      </div>`
+  await page.setContent(`<!doctype html><html><head><style>
+    * { box-sizing:border-box }
+    .${TABS} { display:grid; padding:4px }
+    .${TAB} { height:34px; padding:0 12px }
+  </style></head><body>
     <div class="dshm-shell" style="width:390px">
-      <header${marker}>
+      <header data-dsh-mobile-header${marker}>
         <div class="${TITLE_ROW}">Title</div>
-        <div class="${TABS}" id="tabs"><div class="${TAB}">已安装</div><div class="${TAB}">插件市场</div></div>
+        ${tabs}
       </header>
     </div></body></html>`)
   await page.addStyleTag({ content: nativeStyles })
-  return page.evaluate(tabClass => {
-    const tabs = document.querySelector(`[class*="${tabClass.slice(0, 5)}"]`)
-    const style = getComputedStyle(tabs)
-    return { height: style.height, maxWidth: style.maxWidth }
-  }, TABS)
+  return page.locator('#tabs').evaluate(row => ({
+    height: row.getBoundingClientRect().height,
+    padding: getComputedStyle(row).paddingLeft,
+  }))
 }
 
 // --- Defect 1: a stock page's tab pill must keep its own size ---
 const stock = await headerTabs({ sessionMarker: false })
 record(
   'a stock page header keeps its own tab size',
-  stock.height !== '28px',
-  `plugin-manager-shaped header with only the plain marker: height=${stock.height} (the bug compressed it to 28px)`,
+  stock.height === 42 && stock.padding === '4px',
+  `plugin manager: height=${stock.height}px, padding=${stock.padding}`,
 )
 
 const session = await headerTabs({ sessionMarker: true })
 record(
   'the session header still gets the compact tab rules',
-  session.height === '28px',
-  `session header: height=${session.height}, maxWidth=${session.maxWidth} (the 28px rule must still apply here)`,
+  Math.abs(session.height - 28) < 0.5,
+  `session header: visual height=${session.height}px (expected 28px)`,
 )
 
 // --- Defect 2: the two plan-approval buttons share a row ---

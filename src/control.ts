@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { lstat, mkdir, readFile, rename } from 'node:fs/promises'
+import { lstat, mkdir, readFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { restrictPrivateFile } from './private-file.js'
 import { parseJsonText } from './json-file.js'
@@ -113,9 +113,10 @@ export function parseMobileAccessControlState(value: unknown): MobileAccessContr
     throw new Error('mobile-access control state must be an object')
   }
   const record = value as Record<string, unknown>
-  if (record.version !== 1 || typeof record.enabled !== 'boolean'
-    || Reflect.ownKeys(record).some(key => key !== 'version' && key !== 'enabled')) {
-    throw new Error('mobile-access control state has an unsupported format')
+  if (record.version !== 1) throw new Error('mobile-access control state has an unsupported format (version)')
+  if (typeof record.enabled !== 'boolean') throw new Error('mobile-access control state has an unsupported format (enabled)')
+  if (Reflect.ownKeys(record).some(key => key !== 'version' && key !== 'enabled')) {
+    throw new Error('mobile-access control state has an unsupported format (unexpected fields)')
   }
   return Object.freeze({ version: 1, enabled: record.enabled })
 }
@@ -161,9 +162,9 @@ export class JsonMobileAccessControlStore implements MobileAccessControlStore {
     // Reading is separated from parsing on purpose, for the same reason as the device store: a read error
     // may be an antivirus scan or a backup agent holding the file for a moment, and quarantining on that
     // would move a healthy file aside and overturn a decision the person had already made.
-    let raw: string
+    let raw: Buffer
     try {
-      raw = await readFile(this.file, 'utf8')
+      raw = await readFile(this.file)
     } catch (error) {
       throw new Error('mobile-access control state could not be read', { cause: error })
     }
@@ -172,7 +173,7 @@ export class JsonMobileAccessControlStore implements MobileAccessControlStore {
       // A BOM is not valid JSON, but a Windows editor adds one when a person
       // saves this file by hand. Strip it before parsing rather than refusing to
       // start over a character the user cannot see.
-      parsed = parseJsonText(raw) as unknown
+      parsed = parseJsonText(raw.toString('utf8')) as unknown
     } catch (error) {
       // Same reasoning as the device store: this file gates whether the mobile runtime starts at all, so
       // refusing here would leave the plugin unable to activate with no in-app recovery. Fall back and keep
@@ -182,29 +183,23 @@ export class JsonMobileAccessControlStore implements MobileAccessControlStore {
       // "configured once and then damaged" are different situations, and the second one means the person
       // had made a decision that a corrupt file must not overturn — falling back to `initiallyEnabled`
       // would let a damaged file turn mobile access on, or off, against the user's own choice.
-      // A unique suffix, not a timestamp: two quarantines in the same millisecond would otherwise rename
-      // onto the same path and the second would overwrite the first damaged copy.
+      // Keep the original in place until the disabled preference replaces it atomically.
+      // Otherwise a failed save or a concurrent load can see ENOENT and enable the gateway
+      // via initiallyEnabled. Preserve the bytes even when they are not valid UTF-8.
       const quarantined = `${this.file}.corrupt-${randomBytes(6).toString('hex')}`
       try {
-        // Restricted before it is moved; see the device store for why the order matters.
-        await restrictPrivateFile(this.file)
-        await rename(this.file, quarantined)
+        await writePrivateStateDurably(quarantined, raw, restrictPrivateFile)
       } catch (quarantineError) {
         throw new Error('mobile-access control state is not valid JSON and could not be quarantined', {
           cause: new AggregateError([error, quarantineError], 'control state quarantine failed'),
         })
       }
-      const detail = 'mobile-access control state was not valid JSON and has been moved to %s; mobile access stays off until it is turned on again'
+      const detail = 'mobile-access control state was not valid JSON and has been copied to %s; mobile access stays off until it is turned on again'
       process.emitWarning(detail.replace('%s', quarantined), { code: 'DSH_MOBILE_CONTROL_STATE_CORRUPT' })
       // The Node warning goes to stderr, which the plugin's own log never sees; the reporter is what
       // actually reaches the person reading dsh-mobile.log.
       this.reporter?.warn(detail, quarantined)
-      // Off, not the configured default: the file existed and was readable once, so the person had made a
-      // decision, and a damaged file must not overturn it in either direction.
-      //
-      // Written back, not just returned. A caller that loads twice — activation does — would otherwise find
-      // no file the second time, take the ENOENT branch, and get `initiallyEnabled` instead: a different
-      // answer for the same situation, and with `initiallyEnabled: true` a worse one than the damage itself.
+      // Write back the disabled preference so later loads don't quarantine the same damage again.
       const fallback: MobileAccessControlState = Object.freeze({ version: 1, enabled: false })
       try {
         await this.save(fallback)

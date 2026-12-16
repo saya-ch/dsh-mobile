@@ -6,6 +6,14 @@ GitHub's Contributors graph counts commits on the default branch; issue reports 
 
 ## 未发布 / Unreleased
 
+感谢 [@chintoleung](https://github.com/chintoleung) 修复撤销设备时的推送清理调用和移动布局的当前会话识别（[#522](https://github.com/saya-ch/dsh-mobile/pull/522)、[#523](https://github.com/saya-ch/dsh-mobile/pull/523)）。
+
+Thanks [@chintoleung](https://github.com/chintoleung) for correcting push cleanup on device revocation and active Session detection in the mobile layout ([#522](https://github.com/saya-ch/dsh-mobile/pull/522), [#523](https://github.com/saya-ch/dsh-mobile/pull/523)).
+
+感谢 [@EnochxynL](https://github.com/EnochxynL) 提供 iPhone 标签截断的实机对照（[#524](https://github.com/saya-ch/dsh-mobile/issues/524)），感谢 [@vrobec79-a11y](https://github.com/vrobec79-a11y) 说明用手柄返回时需要保留 Android 页面状态的场景（[#525](https://github.com/saya-ch/dsh-mobile/issues/525)）。
+
+Thanks [@EnochxynL](https://github.com/EnochxynL) for the iPhone tab comparison in [#524](https://github.com/saya-ch/dsh-mobile/issues/524) and [@vrobec79-a11y](https://github.com/vrobec79-a11y) for describing how Android Back affects gamepad users in [#525](https://github.com/saya-ch/dsh-mobile/issues/525).
+
 感谢 [@LzBsA](https://github.com/LzBsA) 在 [#492](https://github.com/saya-ch/dsh-mobile/pull/492) 实现了统计栏显隐控制——工具栏按钮、按自有锚点关闭 DSH 的统计弹窗与上下文面板、同一地址跨标签同步，以及一条覆盖这些路径的浏览器冒烟。该功能以默认关闭的设置项形式发布，实现与测试来自这个 PR。
 
 Thanks [@LzBsA](https://github.com/LzBsA) for the statistics-dock control in [#492](https://github.com/saya-ch/dsh-mobile/pull/492) — the toolbar button, closing DSH's own statistics dialogs and context meter through their anchors, synchronising across tabs at one address, and a browser smoke that covers those paths. It ships as an off-by-default setting; the implementation and its tests come from this PR.
@@ -41,6 +49,10 @@ Thanks [@sgwyhwt](https://github.com/sgwyhwt) for [#509](https://github.com/saya
 感谢 [@chintoleung](https://github.com/chintoleung) 在 [#501](https://github.com/saya-ch/dsh-mobile/pull/501) 为 Android 稳定版 Google Chrome 实现可选的网页推送——独立打包的 Service Worker、先「准备浏览器」再「启用」的两步手势、订阅失配时的「修复」，并翻译进全部八种语言；他还从该 PR 的评审中提出并记录了两个边界缺陷：[#502](https://github.com/saya-ch/dsh-mobile/issues/502) 中 FCM 已淘汰（404/410）的订阅在再次启用后仍显示「已启用」却无法送达，[#503](https://github.com/saya-ch/dsh-mobile/issues/503) 中停滞的 API 请求因没有应用层时限而让设置页无限停在 pending。本版据此给每个请求加上 15 秒时限、超时报 `request_timeout`；退役订阅的修复由他在 [#505](https://github.com/saya-ch/dsh-mobile/pull/505) 中完整实现——Host 在删行之前把订阅指纹记入独立文件、并对该订阅的再次注册返回 409，设置页因此改显「修复」，而「修复」只移除被拒订阅，新的「启用」点击再重建一个。
 
 Thanks [@chintoleung](https://github.com/chintoleung) for the opt-in Web Push channel for stable Google Chrome on Android in [#501](https://github.com/saya-ch/dsh-mobile/pull/501) — a separately packaged Service Worker, a two-gesture Prepare-then-Enable flow, Repair when a subscription no longer matches, and all eight locales — and for raising and recording two edge cases from its review: in [#502](https://github.com/saya-ch/dsh-mobile/issues/502) a subscription FCM had retired (404/410) showed Enabled but never delivered when re-enabled, and in [#503](https://github.com/saya-ch/dsh-mobile/issues/503) a stalled API request left Settings stuck in pending indefinitely for lack of an application deadline. This release answers both: every request carries a 15-second deadline that reports `request_timeout`, and the Repair he implemented in [#505](https://github.com/saya-ch/dsh-mobile/pull/505) records a retired subscription on the Host — refusing to register it again with a 409 — so Repair removes only the rejected subscription and the next Enable tap builds a fresh one.
+
+感谢 [@novscorhw](https://github.com/novscorhw) 在 [#520](https://github.com/saya-ch/dsh-mobile/pull/520) 让右侧栏 fullscreen marker 只在全屏期间出现——非激活时省略该属性以匹配上游 AppFrame 的存在即全屏约定，并同步调整了单测与冒烟断言。
+
+Thanks [@novscorhw](https://github.com/novscorhw) for omitting the right-sidebar fullscreen marker while inactive in [#520](https://github.com/saya-ch/dsh-mobile/pull/520) — matching the stock AppFrame presence-means-fullscreen contract — with the unit and smoke assertions updated to match.
 
 ## 0.9.6 贡献 / Contributions in 0.9.6
 

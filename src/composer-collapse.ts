@@ -367,15 +367,47 @@ export function installComposerReadingMode(options: ComposerReadingModeOptions):
  */
 export interface ReadingModeSessionState {
   readonly current?: string
-  readonly byId: Readonly<Record<string, { readonly running?: boolean } | undefined>>
+  readonly byId: Readonly<Record<string, {
+    readonly running?: boolean
+    // DSH's reference-source map is declaration-merge extensible, so other
+    // sources share this shape; only `mainView` names the main view.
+    readonly retainedBy?: Readonly<Record<string, number>>
+  } | undefined>>
 }
 
 /**
  * Whether the active session is streaming a reply. A running reply is not a
  * composer phase: `data-phase` returns to `plain` as soon as the submission is
  * accepted, so this flag is the only truthful signal for the streaming window.
+ *
+ * The active session is the main-view owner. DSH reports that ownership as a per-Session
+ * reference count and dropped the older `current` field in 0.1.6-alpha.2, so a reader that
+ * still asks for `current` reports "no reply is running" on every supported release.
  */
 export function selectActiveSessionRunning(state: ReadingModeSessionState): boolean {
-  const current = state.current
-  return current !== undefined && state.byId[current]?.running === true
+  const id = selectMainViewSessionId(state)
+  return id !== undefined && state.byId[id]?.running === true
+}
+
+/**
+ * The Session that owns the main view, when the catalog says so unambiguously.
+ *
+ * DSH reports the main view as a per-Session reference count (`retainedBy.mainView`); it
+ * dropped the older `current` field in 0.1.6-alpha.2, so a reader that still asks for
+ * `current` sees no Session at all on every supported release. A catalog that projects no
+ * retention at all is older than that and keeps the legacy field.
+ */
+function selectMainViewSessionId(state: ReadingModeSessionState): string | undefined {
+  let projectsRetention = false
+  let mainId: string | undefined
+  for (const [id, row] of Object.entries(state.byId)) {
+    if (row?.retainedBy === undefined) continue
+    projectsRetention = true
+    if ((row.retainedBy.mainView ?? 0) > 0) {
+      // DSH can hold both references during a switch; this catalog cannot disambiguate them.
+      if (mainId !== undefined) return undefined
+      mainId = id
+    }
+  }
+  return projectsRetention ? mainId : state.current
 }

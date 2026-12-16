@@ -11,6 +11,7 @@ const connection = '@deepseek-ai/dsh-client-connection'
 const remotes = '@deepseek-ai/dsh-api-remotes'
 const gateway = '@deepseek-ai/dsh-api-gateway'
 const renderer = '@deepseek-ai/dsh-client-ui-renderer'
+const modules = '@deepseek-ai/dsh-client-modules'
 
 function manifest(version: string, inject?: string[]): string {
   return JSON.stringify({ version, dsh: { client: inject === undefined ? {} : { inject } } })
@@ -107,6 +108,21 @@ function hostSettingsFixture(version = '0.2.1-alpha.3'): Record<string, string> 
   return sources
 }
 
+function modulesRendererFixture(version = '0.2.3-alpha.2'): Record<string, string> {
+  const sources = hostSettingsFixture(version)
+  sources['packages/client/ui-renderer/package.json'] = manifest(version, [modules])
+  sources['packages/client/ui-renderer/src/client/index.ts'] = "export const inject: string[] = ['modules']\nnew SlotRegistry(ctx)"
+  sources['packages/client/modules/package.json'] = JSON.stringify({
+    name: modules, version, dsh: { client: { platform: 'web', inject: [], immediately: true } },
+  })
+  sources['packages/client/modules/src/client/index.ts'] = [
+    "export const inject = ['loader']",
+    'const modules = loader.internal',
+    "ctx.reflect.provide('modules', modules)",
+  ].join('\n')
+  return sources
+}
+
 async function check(sources: Record<string, string>): Promise<{ status: number | null; output: string }> {
   const directory = await mkdtemp(join(tmpdir(), 'dsh-mobile-contract-'))
   temporaryDirectories.push(directory)
@@ -127,6 +143,29 @@ afterEach(async () => {
 })
 
 describe('DSH source compatibility gate', () => {
+  it('accepts a renderer that depends only on the bootstrap module system', async () => {
+    const result = await check(modulesRendererFixture())
+    expect(result.output).toContain('DSH compatibility ok: 0.2.3-alpha.2 (renderer-v2)')
+    expect(result.status).toBe(0)
+  })
+
+  it.each([
+    ['renderer adds a second dependency', 'ui-renderer/package.json', JSON.stringify([modules]), JSON.stringify([modules, gateway]), 'renderer gained dependencies'],
+    ['renderer omits the declared service', 'ui-renderer/src/client/index.ts', "['modules']", '[]', 'UI renderer trust ordering'],
+    ['modules version drifts', 'modules/package.json', '0.2.3-alpha.2', '0.2.3-alpha.1', 'modules bootstrap'],
+    ['modules depend on the renderer', 'modules/package.json', '[]', JSON.stringify([renderer]), 'modules bootstrap'],
+    ['modules are no longer immediate', 'modules/package.json', 'true', 'false', 'modules bootstrap'],
+    ['modules require a second service', 'modules/src/client/index.ts', "['loader']", "['loader', 'remote']", 'modules bootstrap'],
+    ['modules stop publishing the service', 'modules/src/client/index.ts', "provide('modules'", "provide('other'", 'modules bootstrap'],
+  ] as const)('rejects the modules-based renderer when %s', async (_label, path, before, after, error) => {
+    const sources = modulesRendererFixture()
+    const file = 'packages/client/' + path
+    sources[file] = sources[file]!.replace(before, after)
+    const result = await check(sources)
+    expect(result.status).toBe(1)
+    expect(result.output).toContain(error)
+  })
+
   it.each(['0.2.1-alpha.3', '0.2.1-alpha.99'])('accepts %s only with Host-backed settings reads and writes', async version => {
     const result = await check(hostSettingsFixture(version))
     expect(result.status).toBe(0)
@@ -164,6 +203,19 @@ describe('DSH source compatibility gate', () => {
     const result = await check(sources)
     expect(result.status).toBe(1)
     expect(result.output).toContain(error)
+  })
+
+  it('follows the 0.3 preview client import and does not fall back to a stale PathLabel', async () => {
+    const sources = sourceFixture()
+    const preview = 'packages/client/ui-sidebar-documentpreview/src/client/PreviewFrame.tsx'
+    const moved = 'packages/client/ui-primitives/src/client/PathLabel.tsx'
+    sources[preview] = "import { PathLabel } from '@deepseek-ai/dsh-client-ui-primitives/client'\n" + sources[preview]
+    sources[moved] = sources['packages/client/ui-primitives/src/PathLabel.tsx']!
+    expect((await check(sources)).status).toBe(0)
+    sources[moved] = sources[moved]!.replace('title={path} ', '')
+    const result = await check(sources)
+    expect(result.status).toBe(1)
+    expect(result.output).toContain('binds its title')
   })
 
   it('accepts an older checkout that predates the preview header', async () => {

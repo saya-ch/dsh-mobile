@@ -44,5 +44,7 @@ dist/
 
 # The R8 mapping UUID of the current build. It is written before a release
 # build and read by the manifest, so it changes with every build and belongs to
-# the machine that produced the mapping, not to the repository.
-/apps/mobile/android/sentry-proguard-uuid.txt
+# the machine that produced the mapping, not to the repository. The two release
+# packages are built from different inputs and need a UUID each, so the name
+# carries the variant (`-iroh`, `-compat`); the bare name is the unvarianted form.
+/apps/mobile/android/sentry-proguard-uuid*.txt

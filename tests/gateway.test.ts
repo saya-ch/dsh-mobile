@@ -18,6 +18,8 @@ import { runInNewContext, Script } from 'node:vm'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parseGatewayConfig } from '../src/config.js'
+import { MobileAccessGatewayController } from '../src/control.js'
+import { assertPortReleased } from './helpers/loopback-lifecycle.js'
 import {
   bindFailureHint,
   explainBindFailure,
@@ -761,6 +763,44 @@ async function collectWebSocketStream(socket: Socket, remainder: Buffer): Promis
 }
 
 describe('HTTP gateway', () => {
+  it('rebinds the same loopback LAN port across rapid toggles and controller reload (#493)', async () => {
+    const inner = await upstream()
+    // Releasing and rebinding is the subject here. Isolate this listener from
+    // parallel ephemeral binds on 127.0.0.1 during those intentional gaps.
+    // macOS only configures 127.0.0.1 on loopback by default.
+    const host = process.platform === 'linux' || process.platform === 'win32' ? '127.0.0.2' : '127.0.0.1'
+    let port = 0
+    let enabled = true
+    const create = () => new MobileAccessGatewayController({
+      load: async () => ({ version: 1, enabled }),
+      save: async state => { enabled = state.enabled },
+    }, async () => {
+      const instance = await gateway(inner.port, {
+        listenHost: host, listenPort: port, publicAuthorities: [host], allowedCidrs: ['127.0.0.0/8'],
+      })
+      port = instance.address().port
+      return instance
+    })
+    for (let generation = 0; generation < 2; generation++) {
+      const owner = create()
+      try {
+        await owner.initialize()
+        expect(owner.isRunning()).toBe(true)
+        const assigned = port
+        for (let cycle = 0; cycle < 4; cycle++) {
+          await Promise.all([owner.setRunning(false), owner.setRunning(true)])
+          expect(port).toBe(assigned)
+          const response = await fetch(`http://${host}:${port}/mobile-access/health`, {
+            headers: { connection: 'close' }, signal: AbortSignal.timeout(3000),
+          })
+          await response.body?.cancel()
+          expect(response.status).toBe(200)
+        }
+      } finally { await owner.close() }
+      await assertPortReleased(port, host)
+    }
+  })
+
   it('passes through modules with zero-byte size probes instead of collapsing them into one batch', () => {
     const entries = Array.from({ length: 12 }, (_, index) => ({
       id: `module-${String(index)}`,
@@ -3387,7 +3427,8 @@ describe('HTTP gateway', () => {
     expect(landing.headers.location).toBe('/mobile-access/login?return=%2Fworkspace%2Fcurrent')
     const login = await request(instance.address().port, landing.headers.location!, { headers: base })
     expect(login.status).toBe(200)
-    expect(login.body).toContain('pair it again')
+    expect(login.body).toContain('open Mobile Access in DSH and start a new pairing window')
+    expect(login.body).toContain('href="/mobile-access/pair"')
     const loginScript = await request(instance.address().port, '/mobile-access/login.js', { headers: base })
     expect(loginScript.status).toBe(200)
     expect(() => new Script(loginScript.body)).not.toThrow()
@@ -3791,8 +3832,8 @@ describe('a refused bind explains itself without duplicating the failure', () =>
     const address = '100.104.155.29:3443'
     const hint = bindFailureHint('EADDRNOTAVAIL', address, 'win32') ?? ''
     expect(hint).toContain(address)
-    expect(hint).toContain('no longer assigned to this machine')
-    expect(hint).toContain('VPN')
+    expect(hint).toContain('is not available on this machine')
+    expect(hint).toMatch(/VPN|interface/u)
     expect(hint).toContain('Change network')
     // Advice about a taken port or a reserved range would send the reader to check something that is
     // not the cause.

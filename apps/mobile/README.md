@@ -4,14 +4,14 @@
 
 DeepSeek Harness is the display name of this community-maintained Android WebView app. It opens the plugin's authenticated HTTPS page rather than bundling another DSH frontend. The app and mobile browsers receive the same DSH features and computer-side mobile customizations.
 
-The current stable app is **0.8.8** (build 101). The plugin and the app update separately, and **a plugin update usually does not require reinstalling the app**. See the [0.8.6 changes](#086-update).
+The current stable app is **0.8.9** (build 102). The plugin and the app update separately, and **a plugin update usually does not require reinstalling the app**. See the [0.8.9 changes](#089-update).
 
 This APK supports Android 10 or later. iPhone and iPad use the [Safari Home Screen web app and optional Web Push](../../docs/WEB_PUSH.en.md), not this Android package; no native iOS app is distributed.
 
 ## Install and pair
 
 1. Install and enable the plugin using the [project quick start](../../README.en.md#quick-start). Complete LAN setup from the command line or the computer's **Mobile Access** panel.
-2. Install from [GitHub Releases](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.8). **The compatibility build is fine for normal use**; you only need the full `-iroh.apk` when the computer side has the experimental iroh channel enabled. Either build installs over the old one and keeps your pairings — **do not uninstall the old app or clear its data**, that loses them.
+2. Install from [GitHub Releases](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.9). **The compatibility build is fine for normal use**; you only need the full `-iroh.apk` when the computer side has the experimental iroh channel enabled. Either build installs over the old one and keeps your pairings — **do not uninstall the old app or clear its data**, that loses them.
 3. On the computer, generate a pairing key/link under **Mobile Access → Local network**, or configure a remote provider and generate a pairing QR code in its panel. In the app, choose the matching connection mode and scan or paste the link.
 4. Name the computer. The app stores each LAN or remote pairing as its own record. The phone does not need a cpolar, Cloudflare or Tailscale app.
 
@@ -40,9 +40,13 @@ Page zoom changes the whole page and is separate from per-address text preferenc
 Deleting a local record removes its saved token and pinned CA, not the computer's authorization or every short-lived WebView cookie. Use **Mobile Access** on the computer to revoke access immediately. A full Android clear-app-data reset removes all pairings and web data and is not a normal reconnection step.
 
 
+## 0.8.9 update
+
+At the root, Back now sends the App's task to the background so you can return to the same live WebView. Android may still reclaim it. A configuration change no longer sends you back to a Session from an earlier notification tap. Anonymous crash reports also redact more local paths and request URLs.
+
 ## 0.8.6 update
 
-The App reports an anonymous crash to the same Sentry project as the plugin and the Windows client. Only an error's stack leaves the device: screenshots, view hierarchy, interaction recording, the device block, the server name and the installation id are switched off or removed before sending. The paths inside an error are reduced to file names, the debug metadata is cleared so an ANR cannot carry the mapped path of every native frame, and no performance trace is sampled. The release also carries a mapping UUID, so the obfuscated names CI receives can be read back.
+The App reports an anonymous crash to the same Sentry project as the plugin and the Windows client. Only an error's stack leaves the device: screenshots, view hierarchy, interaction recording, the device block, the server name and the installation id are switched off or removed before sending. The paths inside an error are reduced to file names. On Android the debug metadata block is retained with only each image's `code_file`/`debug_file` reduced to its file name, while Windows drops its block entirely, so an ANR cannot carry the mapped path of every native frame, and no performance trace is sampled. The release also carries a mapping UUID, so the obfuscated names CI receives can be read back.
 
 Reporting can be turned off by calling `CrashReporting.setEnabled(context, false)`; a change takes effect on the next launch. There is no settings entry for it yet. The full statement is in [SECURITY.md](../../SECURITY.md).
 
@@ -195,7 +199,7 @@ DSH keeps its file action in **Add**; Mobile adds **Take photo** and **Gallery**
 
 ### Keyboard and page space
 
-System Back first dismisses supported webpage layers, then handles same-origin WebView history, and exits at the root. Model submenus return to their parent before closing. No extra native toolbar is shown above the WebView.
+System Back first dismisses supported webpage layers, then handles same-origin WebView history and setup navigation. Model submenus return to their parent before closing. Starting with 0.8.9, Back at the root moves the App's task to the background. Reopening it can preserve the page, scroll position and draft while Android keeps the Activity and WebView alive. If the App opened inside another task or Android refuses the move, Back exits the Activity. No extra native toolbar is shown above the WebView.
 
 The native soft-keyboard adapter uses plain Enter for a line break only with a visible inset-backed keyboard, no reported hardware keyboard, and a focused active-session composer. The plugin's separate touch-browser rule also uses Enter for draft line breaks, including external keyboards on touch-primary browsers. Menus, composition and modified shortcuts remain DSH-owned; non-touch desktop behavior is unchanged. Use Send for multiline messages or Shift+Enter where DSH's normal keyboard policy applies.
 
@@ -237,11 +241,11 @@ Computer-side `host.mjs` extensions are trusted Node.js code, separate from this
 | Downloads | Foreground GET from the exact Origin only; authentication-control paths are excluded. |
 | Storage | Keystore-encrypted pairings and sandboxed web data; cloud backup and device transfer are disabled. Signing/TLS private keys must stay outside the repository. |
 
-**Crash reporting.** The App sends an anonymous error report to Sentry: the error's stack plus a few diagnostic fields (version, platform, error type). Screenshots, view hierarchy, user-interaction recording, the device block and the breadcrumb trail are switched off, and the persistent anonymous installation id, the identity, the server name, the debug metadata and the local paths inside an error are removed before sending. Nothing is collected before a failure, and no performance trace is sampled. Reporting can be turned off with `CrashReporting.setEnabled(context, false)`, which persists across launches; there is no settings entry for it yet. The full statement is in `SECURITY.md` at the repository root.
+**Crash reporting.** The App sends an anonymous error report to Sentry: the error's stack plus a few diagnostic fields (version, platform, error type). Screenshots, view hierarchy, user-interaction recording, the device block and the breadcrumb trail are switched off, and the persistent anonymous installation id, the identity and the server name are removed before sending; the query string, fragment and a credential written in the request's URL's authority are stripped by reducing the request URL to its endpoint (scheme, host and path), and the local paths inside an error — including the frames of an ANR thread dump — are reduced to file names. The reduction reaches the paths this client recognises: the app's own install directory, shared storage, a home directory and a drive or UNC root. A native library under the App's own install directory is reduced to its file name, while a system library path — one under `/system`, `/apex`, `/vendor` or `/product` — is left as it stands, because it names no account. The request's endpoint survives: it is what says which call failed. The R8 mapping's UUID is kept, because it identifies a build rather than a person and is what makes a release stack readable. Nothing is collected before a failure, and no performance trace is sampled. Reporting can be turned off with `CrashReporting.setEnabled(context, false)`, which persists across launches; there is no settings entry for it yet. The full statement is in `SECURITY.md` at the repository root.
 
 ## Build
 
-Use Android Studio or Android SDK 36 and JDK 17. The repository includes the Gradle 9.8.2 Wrapper.
+Use Android Studio or Android SDK 36 and JDK 17. The repository includes the Gradle 9.9.3 Wrapper.
 
 ```powershell
 Set-Location apps/mobile/android
@@ -265,9 +269,11 @@ Current-source Debug builds use package `io.github.sayach.dshmobile.debug` with 
 
 The debug build number is the checked-in `debugBuildNumber = 4` in [app/build.gradle.kts](android/app/build.gradle.kts). Increment it for each subsequent Debug build (`5` produces `0.8.8-debug.5`); rebuilding without changing this value keeps the same number. This counter does not change the release version or `versionCode`.
 
-The verified stable release is [Android 0.8.8](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.8), build 101. The compatibility and full APKs each have a matching `.sha256` asset. Both public downloads retain the established release signer and package `io.github.sayach.dshmobile`. Earlier release history belongs in [CHANGELOG](../../CHANGELOG.md).
+The verified stable release is [Android 0.8.9](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.9), build 102. The compatibility and full APKs each have a matching `.sha256` asset. Both public downloads retain the established release signer and package `io.github.sayach.dshmobile`. Earlier release history belongs in [CHANGELOG](../../CHANGELOG.md).
 
 ## Acceptance and known limits
+
+- Both public 0.8.9 APKs match their SHA-256 files and the established signing certificate. The compatibility APK (`1b3103f4…`, 2,779,468 bytes) contains no JNI libraries. The full APK (`e064e268…`, 30,907,931 bytes) contains the arm64-v8a and x86_64 iroh libraries. Back and WebView retention were not tested on a physical device for this release.
 
 - Both public App 0.8.8 APKs passed the release job's signature and size checks. Both were downloaded
   again after publication and their SHA-256 matched the published checksums (compatibility

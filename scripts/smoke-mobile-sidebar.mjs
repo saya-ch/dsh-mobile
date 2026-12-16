@@ -597,7 +597,7 @@ try {
       })
       assert(Math.abs(full.left) < 1 && Math.abs(full.width - full.viewport) < 1 && full.inert, `Real fullscreen panel clipped: ${JSON.stringify(full)}`)
       await hit(nativePanel.locator('[data-sidebar-right-mode="push"]'), 'Real fullscreen exit')
-      await phone.waitForFunction(() => document.querySelector('.dshm-shell')?.dataset.rightbarFullscreen === 'false')
+      await phone.waitForFunction(() => document.querySelector('.dshm-shell')?.hasAttribute('data-rightbar-fullscreen') === false)
       const restored = await phone.locator('.dshm-details').evaluate(node => ({ width: node.getBoundingClientRect().width, viewport: innerWidth, inert: document.querySelector('.dshm-main')?.inert }))
       assert(restored.width < restored.viewport && !restored.inert, 'Leaving fullscreen did not restore the conversation')
       await hit(nativePanel.locator('[data-sidebar-right-toggle]'), 'Real right panel close')

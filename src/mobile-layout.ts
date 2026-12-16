@@ -27,7 +27,44 @@ export { installComposerReadingMode, readComposerCollapseEnabled, selectActiveSe
 
 interface SessionState {
   readonly current?: string
-  readonly byId: Readonly<Record<string, { readonly blank?: boolean; readonly title?: string; readonly running?: boolean } | undefined>>
+  readonly byId: Readonly<Record<string, {
+    readonly blank?: boolean
+    readonly title?: string
+    readonly running?: boolean
+    // DSH's reference-source map is declaration-merge extensible, so other
+    // sources share this shape; only `mainView` names the main view.
+    readonly retainedBy?: Readonly<Record<string, number>>
+  } | undefined>>
+}
+
+/**
+ * The Session that owns the main view, when the catalog says so unambiguously.
+ *
+ * DSH reports the main view as a per-Session reference count (`retainedBy.mainView`); it
+ * dropped the older `current` field in 0.1.6-alpha.2, so a reader that still asks for
+ * `current` sees no Session at all on every supported release. A catalog that projects no
+ * retention at all is older than that and keeps the legacy field.
+ */
+function selectMainViewSessionId(state: SessionState): string | undefined {
+  let projectsRetention = false
+  let mainId: string | undefined
+  for (const [id, row] of Object.entries(state.byId)) {
+    if (row?.retainedBy === undefined) continue
+    projectsRetention = true
+    if ((row.retainedBy.mainView ?? 0) > 0) {
+      // DSH can hold both references during a switch. Its renderer knows the
+      // previous binding; this catalog alone cannot disambiguate the owners.
+      if (mainId !== undefined) return undefined
+      mainId = id
+    }
+  }
+  return projectsRetention ? mainId : state.current
+}
+
+/** Publish only a known nonblank main-view identity. */
+function selectSessionMarkerId(state: SessionState): string | undefined {
+  const id = selectMainViewSessionId(state)
+  return id !== undefined && state.byId[id]?.blank === false ? id : undefined
 }
 
 interface MobileRootProps {
@@ -952,10 +989,15 @@ function MobileAppFrame(props: MobileRootProps & {
   const language = resolveMobileLayoutLanguage(documentLanguage, browserLanguages)
   const messages = MOBILE_LAYOUT_MESSAGES[language]
   const scrimOpen = !rightbarFullWidth && isMobileScrimOpen(state.sidebarOpen, state.detailsOpen && !rightbarDocked, wideViewport)
+  // The active Session is the main-view owner that holds real content. DSH dropped the
+  // `current` field this used to read in 0.1.6-alpha.2, so on every supported release the
+  // old selector found no Session and silently disabled details, prefetch and reading mode.
   const activeSessionId = props.useSessions(session => {
-    const current = session.current
-    return current !== undefined && session.byId[current]?.blank === false ? current : undefined
+    const id = selectMainViewSessionId(session)
+    return id !== undefined && session.byId[id]?.blank === false ? id : undefined
   })
+  // Do not enable legacy details, prefetch or reading mode from the new marker.
+  const sessionMarkerId = props.useSessions(selectSessionMarkerId)
   const hasSession = activeSessionId !== undefined
 
   // Warm DSH session-query's prepared-session cache for the session the user just
@@ -1057,9 +1099,12 @@ function MobileAppFrame(props: MobileRootProps & {
 
   // Mirror the stock layout: project the current session title into the
   // browser tab, restoring the product title when no session is selected.
-  const sessionTitle = props.useSessions(session =>
-    session.current === undefined ? undefined : session.byId[session.current]?.title,
-  )
+  // The stock layout reads the main-view owner without excluding a blank Session, so the
+  // title of a freshly created conversation is projected as well.
+  const sessionTitle = props.useSessions(session => {
+    const id = selectMainViewSessionId(session)
+    return id === undefined ? undefined : session.byId[id]?.title
+  })
   useEffect(() => {
     const productTitle = document.title
     if (sessionTitle !== undefined) document.title = `${sessionTitle} — ${productTitle}`
@@ -1180,12 +1225,13 @@ function MobileAppFrame(props: MobileRootProps & {
     // the value the stylesheet matches would depend on React's coercion rather than
     // on the decision made above. Keep the marker and the resolver in step.
     'data-rightbar-docked': rightbarDocked ? 'true' : 'false',
-    'data-rightbar-fullscreen': rightbarFullscreen ? 'true' : 'false',
+    // Match the stock AppFrame contract: a present marker means fullscreen.
+    'data-rightbar-fullscreen': rightbarFullscreen ? 'true' : undefined,
     style: { '--dshm-rightbar-width': `${rightbar.width}px` },
   },
     createElement('main', {
       className: 'dshm-main',
-      'data-dsh-mobile-session': activeSessionId,
+      'data-dsh-mobile-session': sessionMarkerId,
       ...(rightbarFullWidth ? { inert: 'true', 'aria-hidden': true } : {}),
       // Legacy dsh-web community plugins use semantic pane attributes as their
       // compatibility path when the stock CSS-module column names are absent.

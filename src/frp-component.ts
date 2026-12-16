@@ -183,6 +183,16 @@ export function isRefusal(error: unknown): boolean {
   return process.platform === 'win32' && (code === 'EACCES' || code === 'EPERM')
 }
 
+// bsdtar exits 1 for a rejected archive and GNU tar exits 2 on fatal errors.
+const ARCHIVE_EXIT_CODES = new Set(['1', '2'])
+
+/** A missing or interrupted tool gives no evidence about the archive. */
+export function classifyArchiveFailure(exitCode: string, refused: boolean, stage: 'list' | 'extract' = 'list'): string | undefined {
+  if (!ARCHIVE_EXIT_CODES.has(exitCode)) return undefined
+  if (refused) return 'frp_archive_blocked'
+  return stage === 'list' ? 'frp_archive_unreadable' : 'frp_archive_extract_failed'
+}
+
 /**
  * Whether something outside this process refuses to read the file.
  *
@@ -212,33 +222,41 @@ export async function archiveIsRefused(file: string): Promise<boolean> {
   }
 }
 
-async function defaultExtractArtifact(archive: string, destination: string, executableName: string): Promise<void> {
-  // Resolved through SystemRoot rather than by name: a GNU tar earlier on the
-  // PATH reads the absolute archive path as the remote host `C`, and the
-  // extraction fails with `tar: Cannot connect to C: resolve failed`.
-  const tar = process.platform === 'win32' ? windowsSystemTool('tar.exe') : 'tar'
-  let listing: string
-  try {
-    listing = await runCapture(tar, ['-tf', archive])
-  } catch (error) {
-    // A nonzero exit means tar ran and rejected the archive, which is the case worth classifying: either the
-    // file is being held back (Windows Defender flags the official FRP release as PUA:Win32/FRProxy and
-    // refuses reads, surfacing here as a bare `Failed to open`) or its content is not a readable archive. A
-    // spawn failure such as a missing tar is neither, so it is rethrown unchanged.
-    //
-    // Measured, because the two binaries disagree: bsdtar (Windows) exits 1 for a rejected archive, GNU tar
-    // (Linux) exits 2. Accepting only 1 would leave every Linux failure unclassified. `execFile` types `code` as
-    // a string but a nonzero exit carries the number, so both spellings are accepted.
-    const exitCode = String((error as NodeJS.ErrnoException).code)
-    if (exitCode !== '1' && exitCode !== '2') throw error
-    if (await archiveIsRefused(archive)) throw new Error('frp_archive_blocked', { cause: error })
-    throw new Error('frp_archive_unreadable', { cause: error })
+/** Keep the process result for diagnostics without logging the command, private paths or stderr. */
+function commandResult(error: unknown): string {
+  if (error !== null && typeof error === 'object') {
+    const code = 'code' in error ? error.code : undefined
+    if (typeof code === 'number' && Number.isSafeInteger(code)) return String(code)
+    if (typeof code === 'string' && /^(?:\d{1,10}|UNKNOWN|E[A-Z0-9_]{1,63})$/u.test(code)) return code
+    if ('signal' in error && typeof error.signal === 'string' && /^SIG[A-Z0-9]{1,16}$/u.test(error.signal)) return error.signal
   }
+  return 'unknown'
+}
+
+async function runFrpTar(archive: string, member?: { directory: string; entry: string }): Promise<string> {
+  try {
+    // A PATH-selected GNU tar on Windows can interpret the drive letter as a remote hostname.
+    const tar = process.platform === 'win32' ? windowsSystemTool('tar.exe') : 'tar'
+    return await runCapture(tar, member === undefined
+      ? ['-tf', archive]
+      : ['-xf', archive, '-C', member.directory, member.entry])
+  } catch (error) {
+    const stage = member === undefined ? 'list' : 'extract'
+    const result = commandResult(error)
+    const refused = ARCHIVE_EXIT_CODES.has(result) && await archiveIsRefused(archive)
+    const code = classifyArchiveFailure(result, refused, stage) ?? 'frp_archive_tool_failed'
+    // The component logger prints the direct cause first. Keep the classification visible there.
+    throw new Error(code, { cause: new Error(`${code} (tar ${stage}, ${result})`) })
+  }
+}
+
+async function defaultExtractArtifact(archive: string, destination: string, executableName: string): Promise<void> {
+  const listing = await runFrpTar(archive)
   const entries = listing.split(/\r?\n/u).filter(entry => entry.length > 0)
   const executableEntry = selectFrpExecutableEntry(entries, executableName)
   const unpacked = join(destination, 'archive')
   await mkdir(unpacked, { recursive: true, mode: 0o700 })
-  await runCapture(tar, ['-xf', archive, '-C', unpacked, executableEntry])
+  await runFrpTar(archive, { directory: unpacked, entry: executableEntry })
   const extracted = join(unpacked, ...validatedArchiveEntry(executableEntry))
   if (!await regularFile(extracted)) throw new Error('frp_archive_executable_invalid')
   await copyFile(extracted, join(destination, executableName))
@@ -260,7 +278,14 @@ async function defaultFetchArtifact(
 }
 
 async function defaultInspectExecutable(executable: string): Promise<string> {
-  return (await runCapture(executable, ['--version'])).trim()
+  try {
+    return (await runCapture(executable, ['--version'])).trim()
+  } catch (error) {
+    const result = commandResult(error)
+    const code = ['UNKNOWN', 'ENOENT', 'EACCES', 'EPERM', 'ENOEXEC'].includes(result)
+      ? 'frp_component_launch_failed' : 'frp_component_verify_failed'
+    throw new Error(code, { cause: new Error(`${code} (frpc version, ${result})`) })
+  }
 }
 
 /** Owns the optional official frpc binary inside the DSH Mobile state directory. */

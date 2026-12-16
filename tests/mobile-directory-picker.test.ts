@@ -11,6 +11,17 @@ describe('upstream browse picker detection', () => {
     expect(hasUpstreamBrowsePicker(view([{ id: '@deepseek-ai/dsh-client-ui-directory-picker-browse' }]))).toBe(true)
   })
 
+  it('uses the advertised backend when the adaptive host loads both factories', () => {
+    const graph = view([
+      { id: '@deepseek-ai/dsh-client-ui-directory-picker-browse' },
+      { id: '@deepseek-ai/dsh-client-ui-directory-picker-native' },
+      { id: '@deepseek-ai/dsh-host-directory-picker-auto' },
+    ])
+    expect(hasUpstreamBrowsePicker({ ...graph, __DSH_DIRECTORY_PICKER_BACKEND__: { kind: 'browse' } })).toBe(true)
+    expect(hasUpstreamBrowsePicker({ ...graph, __DSH_DIRECTORY_PICKER_BACKEND__: { kind: 'native' } })).toBe(false)
+    expect(hasUpstreamBrowsePicker(graph)).toBe(false)
+  })
+
   it('ignores the native surface, which a remote browser cannot open', () => {
     expect(hasUpstreamBrowsePicker(view([{ id: '@deepseek-ai/dsh-client-ui-directory-picker-native' }]))).toBe(false)
   })

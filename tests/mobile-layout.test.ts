@@ -1,5 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
+import { createElement, type ComponentType } from 'react'
+// @ts-expect-error - react-dom/server ships no types here; verified at runtime
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { parseMobileBootPlan, rewriteMobileIndex, splitMobileBootBatch } from '../src/gateway.js'
 import { CSRF_COOKIE, CSRF_HEADER } from '../src/http-security.js'
@@ -27,6 +30,17 @@ import {
   resolveMobileLayoutLanguage,
   resolveMobileRightbarLayout,
 } from '../src/mobile-layout.js'
+
+// The dedicated frame is client-only. Let the static render read the real
+// client snapshot for hooks that do not provide an SSR snapshot.
+vi.mock('react', async importOriginal => {
+  const react = await importOriginal<typeof import('react')>()
+  return {
+    ...react,
+    useSyncExternalStore: <T>(subscribe: (listener: () => void) => () => void, getSnapshot: () => T, getServerSnapshot = getSnapshot): T =>
+      react.useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot),
+  }
+})
 
 function index(entries: unknown[]): string {
   return `<!doctype html><html><head><script>window.__DSH_BOOT__ = ${JSON.stringify({ rev: 'stock', entries })};</script></head><body></body></html>`
@@ -80,6 +94,147 @@ function stubClientGlobals(viewport = { wide: false }): () => void {
     }
   }
 }
+
+type MarkerSessions = {
+  readonly current?: string
+  readonly byId: Readonly<Record<string, {
+    readonly blank?: boolean
+    readonly id?: string
+    readonly retainedBy?: Readonly<Record<string, number>>
+  }>>
+}
+
+/** Render the actual registered Mobile root without requiring a browser or DSH server. */
+function renderSessionMarkers(snapshots: readonly MarkerSessions[]): (string | undefined)[] {
+  return renderSessionRoot(snapshots).map(root => root.marker)
+}
+
+/** What one rendered Mobile root exposes: its marker and the seats it asked for. */
+type RenderedSessionRoot = { readonly marker: string | undefined; readonly seats: readonly string[] }
+
+/**
+ * Render the registered Mobile root and report both the published marker and the slots the
+ * layout requested. The details seat is requested only while a Session is active, so it shows
+ * whether the layout recognized one.
+ */
+function renderSessionRoot(snapshots: readonly MarkerSessions[]): RenderedSessionRoot[] {
+  const restore = stubClientGlobals()
+  const cleanups: Array<() => void> = []
+  type RootProps = {
+    renderSlot: (name: string) => null
+    useSessions: <T>(selector: (state: MarkerSessions) => T) => T
+  }
+  let Root: ComponentType<RootProps> | undefined
+  try {
+    applyMobileLayout({
+      effect: (effect: () => void | (() => void)) => {
+        const cleanup = effect()
+        if (typeof cleanup === 'function') cleanups.push(cleanup)
+      },
+      get: () => undefined,
+      on: () => () => {},
+      reflect: { provide: () => () => {} },
+      slots: {
+        register: (options: { name: string }, component: ComponentType<RootProps>) => {
+          if (options.name === 'root') Root = component
+          return () => {}
+        },
+        entries: () => [],
+        subscribe: () => () => {},
+      },
+      theme: { getTheme: () => ({ active: { colorScheme: 'light', tokens: {} } }) },
+    } as never)
+    const Layout = Root
+    if (Layout === undefined) throw new Error('Mobile layout did not register its root')
+    return snapshots.map(state => {
+      const seats: string[] = []
+      const markup = renderToStaticMarkup(createElement(Layout, {
+        renderSlot: (name: string) => {
+          seats.push(name)
+          return null
+        },
+        useSessions: selector => selector(state),
+      })) as string
+      const main = /<main\b[^>]*>/u.exec(markup)?.[0]
+      if (main === undefined) throw new Error('Mobile layout did not render its main element')
+      return { marker: /\bdata-dsh-mobile-session="([^"]*)"/u.exec(main)?.[1], seats }
+    })
+  } finally {
+    for (const cleanup of cleanups.reverse()) cleanup()
+    restore()
+  }
+}
+
+function retainedSession(id: string, retainedBy: Readonly<Record<string, number>>, blank = false) {
+  return { id, retainedBy, blank, displayTitle: id, running: false, updatedAt: 0 }
+}
+
+describe('dedicated mobile layout session marker', () => {
+  it('renders the exact main-view Session for each selection without a legacy current field', () => {
+    expect(renderSessionMarkers([
+      { byId: { a: retainedSession('a', { mainView: 1 }), b: retainedSession('b', {}) } },
+      { byId: { a: retainedSession('a', { recentViews: 1 }), b: retainedSession('b', { mainView: 2 }) } },
+    ])).toEqual(['a', 'b'])
+  })
+
+  it('does not fall back to legacy current when the list projects main-view ownership', () => {
+    const a = retainedSession('a', { recentViews: 1 })
+    expect(renderSessionMarkers([
+      { current: 'a', byId: { a, b: retainedSession('b', { mainView: 1 }) } },
+      { current: 'a', byId: { a, b: retainedSession('b', {}) } },
+      { current: 'a', byId: { a, b: retainedSession('b', { mainView: 1 }, true) } },
+    ])).toEqual(['b', undefined, undefined])
+  })
+
+  it.each([false, true])('omits the marker while distinct Sessions hold main-view references (one blank: %s)', blank => {
+    expect(renderSessionMarkers([{
+      byId: {
+        b: retainedSession('b', { mainView: 1 }, blank),
+        a: retainedSession('a', { mainView: 1 }),
+      },
+    }])).toEqual([undefined])
+  })
+
+  it('preserves legacy current only for a known nonblank Session', () => {
+    const byId = { a: { blank: false }, b: { blank: true }, c: {} }
+    expect(renderSessionMarkers([
+      { current: 'a', byId }, { current: 'b', byId }, { current: 'c', byId },
+      { current: 'missing', byId }, { byId },
+    ])).toEqual(['a', undefined, undefined, undefined, undefined])
+  })
+})
+
+describe('dedicated mobile layout active Session', () => {
+  // DSH dropped the `current` field in 0.1.6-alpha.2, so every reader that still asked for
+  // it found no Session on all supported releases: the details seat was never requested and
+  // prefetch and reading mode stayed off.
+  it('recognizes the main-view owner without a legacy current field', () => {
+    const roots = renderSessionRoot([
+      { byId: { a: retainedSession('a', { mainView: 1 }), b: retainedSession('b', {}) } },
+      { byId: { a: retainedSession('a', { recentViews: 1 }), b: retainedSession('b', { mainView: 2 }) } },
+    ])
+    expect(roots.map(root => root.seats.includes('details'))).toEqual([true, true])
+  })
+
+  it('requests no details seat while no Session owns the main view', () => {
+    const roots = renderSessionRoot([
+      { byId: { a: retainedSession('a', { recentViews: 1 }) } },
+      { byId: { a: retainedSession('a', { mainView: 1 }, true) } },
+      { byId: {} },
+    ])
+    expect(roots.map(root => root.seats.includes('details'))).toEqual([false, false, false])
+  })
+
+  it('requests no details seat while two Sessions hold the main view', () => {
+    const roots = renderSessionRoot([{
+      byId: {
+        a: retainedSession('a', { mainView: 1 }),
+        b: retainedSession('b', { mainView: 1 }),
+      },
+    }])
+    expect(roots[0]?.seats.includes('details')).toBe(false)
+  })
+})
 
 interface BootEntry {
   id: string
@@ -914,27 +1069,16 @@ describe('dedicated mobile layout boot', () => {
     }
   })
 
-  it('writes the right-panel markers as explicit strings', () => {
-    // React stringifies a boolean on a `data-*` attribute, so a bare boolean is not
-    // broken — but the rendered value then depends on React's coercion rules rather
-    // than on this module, and the selectors read `=true` / `=false` either way. The
-    // markers are written explicitly so the value the CSS matches is the value the
-    // layout resolver decided on. A substring check cannot guard this (both forms
-    // contain the property name), so the source is parsed.
-    //
-    // Scope: only the three right-panel markers are covered. `data-right-modal` and
-    // `data-shell-overlay` stay booleans on purpose and are asserted elsewhere; this
-    // case is about keeping the docked/fullscreen decision and its marker in step,
-    // not about a general attribute convention.
+  it('writes explicit right-panel marker values and omits inactive fullscreen', () => {
+    // Dock and open styles match string values. The fullscreen marker also serves
+    // presence-based selectors written for the stock AppFrame.
     const source = readFileSync(new URL('../src/mobile-layout.ts', import.meta.url), 'utf8')
-    const markers = ['data-open', 'data-rightbar-docked', 'data-rightbar-fullscreen']
-    const assignments = [...source.matchAll(/['"](data-open|data-rightbar-docked|data-rightbar-fullscreen)['"]\s*:\s*([^,\n]+)/gu)]
-    expect(assignments.length).toBeGreaterThanOrEqual(5)
+    const assignments = [...source.matchAll(/['"](data-open|data-rightbar-docked)['"]\s*:\s*([^,\n]+)/gu)]
+    expect(assignments.length).toBeGreaterThanOrEqual(4)
     for (const [, marker, value] of assignments) {
-      expect(markers).toContain(marker)
-      // The value must be a ternary producing the strings 'true'/'false'.
       expect(value, `${marker} must be coerced to a string`).toMatch(/\?\s*'true'\s*:\s*'false'$/u)
     }
+    expect(source).toContain("'data-rightbar-fullscreen': rightbarFullscreen ? 'true' : undefined")
   })
 
   it('suppresses the fixed whale toggle only while the right modal is open', () => {
@@ -1057,7 +1201,11 @@ describe('dedicated mobile layout boot', () => {
 
   it('projects the current session title into the browser tab like the stock layout', () => {
     const source = readFileSync(new URL('../src/mobile-layout.ts', import.meta.url), 'utf8')
-    expect(source).toContain('session.byId[session.current]?.title')
+    // The stock layout reads the main-view owner, not the field DSH removed in
+    // 0.1.6-alpha.2, so the title follows the Session the user is looking at.
+    expect(source).toContain('const id = selectMainViewSessionId(session)')
+    expect(source).toContain('session.byId[id]?.title')
+    expect(source).not.toContain('session.byId[session.current]?.title')
     expect(source).toContain('document.title = `${sessionTitle} — ${productTitle}`')
     expect(source).toContain('return () => { document.title = productTitle }')
   })

@@ -64,8 +64,11 @@ function parseDevice(value: unknown): StoredDevice {
   assertInteger(record.expiresAt, 'expiresAt')
   assertInteger(record.lastSeenAt, 'lastSeenAt')
   if (record.revokedAt !== undefined) assertInteger(record.revokedAt, 'revokedAt')
-  if (record.expiresAt <= record.createdAt || record.lastSeenAt < record.createdAt) {
-    throw new Error('device state contains inconsistent timestamps')
+  if (record.expiresAt <= record.createdAt) {
+    throw new Error('device state contains inconsistent timestamps (expiresAt must be after createdAt)')
+  }
+  if (record.lastSeenAt < record.createdAt) {
+    throw new Error('device state contains inconsistent timestamps (lastSeenAt precedes createdAt)')
   }
   return Object.freeze({
     id: record.id,

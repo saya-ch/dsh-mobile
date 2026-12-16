@@ -1,11 +1,29 @@
 import https, { type RequestOptions as HttpsRequestOptions } from 'node:https'
 import type { ClientRequest, IncomingMessage } from 'node:http'
 import type { LookupFunction } from 'node:net'
-import webPush from 'web-push'
+// A namespace import, not the default one: web-push 4.0.0 dropped its default export, so
+// `import webPush from 'web-push'` yields undefined at runtime and every call throws. The type
+// declarations still permit the default form, so this is only caught by running the code.
+import * as webPushNamespace from 'web-push'
 import type { RequestOptions as WebPushOptions } from 'web-push'
 import { ATTEMPT_TIMEOUT_MS, MAX_PAYLOAD_BYTES, type PushRegistration, type VapidKeys, isPushLocale } from './contracts.js'
 import { isLoopbackAddress } from '../network.js'
 import { resolvePushEndpoint, validatePushSubscription, type PushEndpointResolver } from './endpoint.js'
+
+/**
+ * The web-push API, tolerating either module shape.
+ *
+ * 4.0.0 is ESM and exposes only named exports; 3.6.7 is CommonJS, and under Node's ESM interop its named exports
+ * are not statically detectable -- a namespace import of it yields `default` (the whole API) and nothing else. A
+ * profile that still resolves 3.6.7 would therefore have `generateRequestDetails` undefined, which fails inside a
+ * try/catch and silently turns every push into a permanent failure. Reading `default` when the named form is
+ * absent costs one line and makes an old install degrade to working rather than to silent.
+ */
+const webPush: typeof webPushNamespace = (
+  typeof webPushNamespace.generateRequestDetails === 'function'
+    ? webPushNamespace
+    : (webPushNamespace as unknown as { default: typeof webPushNamespace }).default
+)
 
 const MAX_RESPONSE_BYTES = 8192
 const MAX_TTL_SECONDS = 1800

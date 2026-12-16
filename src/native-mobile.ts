@@ -105,7 +105,10 @@ export const NATIVE_MOBILE_STYLES = `
  .dsh-mobile-push-categoryName { flex:1 1 auto; min-width:0; color:var(--dsw-alias-label-primary,#171a21); font-size:14px; line-height:20px; font-weight:400; overflow-wrap:anywhere; }
  html.dsh-native-mobile-active [data-dsh-mobile-settings-header] { box-sizing:border-box !important; height:56px !important; min-height:56px !important; padding:4px 12px !important; }
  html.dsh-native-mobile-active [data-dsh-mobile-settings-header] [class*="_close"] { box-sizing:border-box !important; flex:none !important; width:48px !important; min-width:48px !important; height:48px !important; min-height:48px !important; }
- /* The mobile row replaces the Host-backed font control, not the theme selector. */
+ /* 0.3.0-rc.1 adds a display:contents anchor per list item. Style the
+    immediate rendered row in either shape, not arbitrary nested controls.
+    The mobile row replaces the Host-backed font control, not the theme selector. */
+ html.dsh-native-mobile-active [data-slot="settings.general.item"]:has([data-mobile-font-setting]) > [data-slot-item][data-plugin] > :not([data-mobile-font-setting])[class*="_row"]:has([class*="_control"] > [class*="_stepper"] > [class*="_arrows"]),
  html.dsh-native-mobile-active [data-slot="settings.general.item"]:has([data-mobile-font-setting]) > :not([data-mobile-font-setting])[class*="_row"]:has([class*="_control"] > [class*="_stepper"] > [class*="_arrows"]) { display:none !important; }
 /* The injected attachment actions exist on every viewport, not only under the
    narrow overlay: a tablet shows the same Add menu, and with no native item to
@@ -195,12 +198,9 @@ ${sidebarFlowStyles('html.dsh-native-mobile-active')}
      clientWidth would be the enlarged one and the row would try to show more tabs than fit. The upstream
      repository has issues disabled, so a Discussion is the channel.
 
-     Two dependencies worth knowing: clientWidth reporting the unzoomed layout width under zoom is a
-     Chromium implementation detail rather than a guarantee, so a browser that returned the visual width
-     would make this quietly ineffective — it would not break anything, the row would simply show as many
-     views as it did before. And every size below is multiplied by 1/zoom, so the compensation depends on
-     the upstream geometry (tab min-height, gap, hit padding) staying as it is; a change upstream moves
-     these numbers, and they are derived from the zoom value so the two cannot drift apart. */
+     Keep the zoom on the measured row and cancel it at both child boxes. In iPhone Safari the
+     row scaled while its text stayed unscaled (#524), so increasing the font by 1/zoom turned
+     13px into 23.6px. The controls now use ordinary pixels even when text ignores zoom. */
   [data-dsh-mobile-session-header] [class*="_tabs"] { box-sizing:border-box !important; width:100% !important; min-height:28px !important; margin-top:0 !important; padding-left:6px !important; padding-right:6px !important; overflow-x:auto; scrollbar-width:none; }
   /* Keep the tabs on one line and reachable: upstream lets the list wrap and then the
      header clips the extra line, while a horizontally scrollable list keeps every
@@ -213,11 +213,9 @@ ${sidebarFlowStyles('html.dsh-native-mobile-active')}
   @media (max-width: 768px) {
     @supports (zoom: 0.55) and selector(:has(> [data-conversation-tabs])) {
       [data-dsh-mobile-session-header] [class*="_tabs"]:has(> [data-conversation-tabs]) {
-        /* One number, not two: the compensation multiplier is derived from the zoom below, so changing the
-           zoom cannot leave the two out of step. Measured in Chromium, the visual font size lands on 13px. */
         --dsh-mobile-session-tab-zoom: 0.55;
         --dsh-mobile-session-tab-unit: calc(1 / var(--dsh-mobile-session-tab-zoom));
-        --dsh-mobile-session-tab-content-offset: calc(-6px * var(--dsh-mobile-session-tab-unit));
+        --dsh-mobile-session-tab-content-offset: -6px;
         zoom: var(--dsh-mobile-session-tab-zoom);
         align-items: center !important;
         justify-content: flex-start !important;
@@ -226,38 +224,36 @@ ${sidebarFlowStyles('html.dsh-native-mobile-active')}
         padding: 0 calc(6px * var(--dsh-mobile-session-tab-unit)) !important;
         column-gap: calc(6px * var(--dsh-mobile-session-tab-unit)) !important;
       }
+      [data-dsh-mobile-session-header] [class*="_tabs"] > [data-conversation-tabs],
+      [data-dsh-mobile-session-header] [class*="_tabs"] > [data-conversation-tabs] + [class*="_viewsMoreAnchor"] {
+        zoom: var(--dsh-mobile-session-tab-unit);
+      }
       [data-dsh-mobile-session-header] [data-conversation-tabs] {
         flex: 0 1 auto !important;
         width: max-content !important;
         min-width: 0 !important;
-        min-height: calc(28px * var(--dsh-mobile-session-tab-unit)) !important;
-        gap: calc(10px * var(--dsh-mobile-session-tab-unit)) !important;
+        min-height: 28px !important;
+        gap: 10px !important;
         overflow: visible !important;
       }
       [data-dsh-mobile-session-header] [data-conversation-tabs] > [role="tab"] {
-        --dsh-tab-hit-inline: calc(5px * var(--dsh-mobile-session-tab-unit));
+        --dsh-tab-hit-inline: 5px;
         box-sizing: border-box !important;
-        flex: 0 0 auto !important;
-        min-width: calc(44px * var(--dsh-mobile-session-tab-unit)) !important;
-        max-width: calc(52px * var(--dsh-mobile-session-tab-unit)) !important;
-        min-height: calc(28px * var(--dsh-mobile-session-tab-unit)) !important;
+        flex: 0 1 auto !important;
+        min-width: 44px !important;
+        min-height: 28px !important;
         margin: 0 !important;
         padding: 0 var(--dsh-tab-hit-inline) !important;
-        font-size: calc(13px * var(--dsh-mobile-session-tab-unit)) !important;
-        line-height: calc(16px * var(--dsh-mobile-session-tab-unit)) !important;
+        font-size: 13px !important;
+        line-height: 16px !important;
         display: flex !important;
         align-items: center !important;
         justify-content: center !important;
         white-space: nowrap !important;
       }
-      [data-dsh-mobile-session-header] [data-conversation-tabs] > [role="tab"]::after {
-        /* Preserve the host indicator geometry under the row's zoom. */
-        height: calc(2px * var(--dsh-mobile-session-tab-unit)) !important;
-        border-radius: calc(2px * var(--dsh-mobile-session-tab-unit)) !important;
-        bottom: calc(-1px * var(--dsh-mobile-session-tab-unit)) !important;
-      }
       [data-dsh-mobile-session-header] [data-conversation-tabs] > [role="tab"] [class*="_tabLabel"] {
-        max-width: calc(42px * var(--dsh-mobile-session-tab-unit)) !important;
+        /* Keep the host's label cap and ellipsize only when the row runs out of room. */
+        min-width: 0 !important;
         /* Match the original mobile text at the top of the strip. */
         padding-bottom: 0 !important;
         position: relative;
@@ -274,16 +270,16 @@ ${sidebarFlowStyles('html.dsh-native-mobile-active')}
         display: inline-flex !important;
         align-items: center !important;
         justify-content: center !important;
-        width: calc(28px * var(--dsh-mobile-session-tab-unit)) !important;
-        height: calc(28px * var(--dsh-mobile-session-tab-unit)) !important;
+        width: 28px !important;
+        height: 28px !important;
         min-width: 0 !important;
         min-height: 0 !important;
         margin: 0 !important;
         padding: 0 !important;
       }
       [data-dsh-mobile-session-header] [data-conversation-tabs] + [class*="_viewsMoreAnchor"] button[aria-haspopup="menu"] > svg {
-        width: calc(13px * var(--dsh-mobile-session-tab-unit)) !important;
-        height: calc(13px * var(--dsh-mobile-session-tab-unit)) !important;
+        width: 13px !important;
+        height: 13px !important;
         position: relative;
         inset-block-start: var(--dsh-mobile-session-tab-content-offset);
       }
@@ -334,6 +330,8 @@ ${sidebarFlowStyles('html.dsh-native-mobile-active')}
      these rules matched nothing; re-pointing them at the track would fight
      upstream's own presentation. Only the drag handle stays plugin-owned. */
   [data-dsh-mobile-handle] { display:none !important; }
+  /* Legacy two-column SettingsRoot (through DSH 0.2.1-rc.5): the four-seat grid
+     receives only the shared header marker, never these nav/content markers. */
   [data-dsh-mobile-settings="true"] { flex-direction:column !important; width:100vw !important; height:100dvh !important; max-width:none !important; border-radius:0 !important; animation:dsh-mobile-panel-in var(--dsh-mobile-motion-duration) var(--dsh-mobile-motion-ease); }
   [data-dsh-mobile-settings-nav] { flex:none !important; width:100% !important; padding:max(14px,env(safe-area-inset-top)) 12px 8px !important; gap:10px !important; border-bottom:1px solid var(--dsw-alias-border-l2,#e8ebef); }
   [data-dsh-mobile-settings-nav] [class*="_navTitle"] { padding:0 8px !important; font-size:18px !important; line-height:28px !important; }
@@ -344,6 +342,7 @@ ${sidebarFlowStyles('html.dsh-native-mobile-active')}
   [data-dsh-mobile-settings-content] { flex:1 1 auto !important; width:100% !important; min-height:0 !important; }
    [data-dsh-mobile-settings-options] { box-sizing:border-box !important; width:100% !important; padding:4px 16px max(24px,env(safe-area-inset-bottom)) !important; overflow-x:hidden !important; }
    [data-dsh-mobile-settings-options] > * { width:100% !important; min-width:0 !important; }
+   [data-dsh-mobile-settings-options] [data-slot="settings.general.item"] > [data-slot-item][data-plugin] > [class*="_row"],
    [data-dsh-mobile-settings-options] [data-slot="settings.general.item"] > [class*="_row"] { flex-direction:column !important; align-items:stretch !important; gap:12px !important; }
   [data-dsh-mobile-settings-options] [data-slot="settings.general.item"] [class*="_rowText"] { width:100% !important; padding-right:0 !important; }
   [data-dsh-mobile-settings-options] [data-slot="settings.general.item"] [class*="_selector"] { box-sizing:border-box !important; align-self:flex-start !important; justify-content:space-between !important; min-width:0 !important; min-height:48px !important; max-width:100% !important; }
@@ -415,7 +414,9 @@ ${sidebarFlowStyles('html.dsh-native-mobile-active')}
   [data-dsh-mobile-center] [class*="_dock"]:has(:is([data-composer-stat],[data-composer-stats])) { display:flex !important; flex-wrap:wrap !important; justify-content:flex-start !important; align-items:center !important; column-gap:12px !important; row-gap:2px !important; width:100% !important; max-width:100% !important; }
   /* Dock row gaps replace the single-row metadata's negative margin. */
   [data-dsh-mobile-center] [class*="_dock"]:has(:is([data-composer-stat],[data-composer-stats])) > *,
+  [data-dsh-mobile-center] [class*="_dock"]:has(:is([data-composer-stat],[data-composer-stats])) [data-slot="conversation.composer.dock"] > [data-slot-item][data-plugin] > *,
   [data-dsh-mobile-center] [class*="_dock"]:has(:is([data-composer-stat],[data-composer-stats])) [data-slot="conversation.composer.dock"] > * { margin-bottom:0 !important; }
+  [data-dsh-mobile-center] [class*="_dock"]:has(:is([data-composer-stat],[data-composer-stats])) [data-slot="conversation.composer.dock"] > [data-slot-item][data-plugin] > :not([data-composer-stat]):not([data-composer-stats]),
   [data-dsh-mobile-center] [class*="_dock"]:has(:is([data-composer-stat],[data-composer-stats])) [data-slot="conversation.composer.dock"] > :not([data-composer-stat]):not([data-composer-stats]) { flex:0 1 100% !important; min-width:0 !important; max-width:100% !important; }
   [data-dsh-mobile-center] [class*="_dock"]:has(:is([data-composer-stat],[data-composer-stats])) :is([data-composer-stat],[data-composer-stats]) { order:-2 !important; }
   [data-dsh-mobile-center] [class*="_dock"]:has(:is([data-composer-stat],[data-composer-stats])) > [class*="_root"]:has(> [class*="_trigger"][aria-haspopup="dialog"]) { order:-1 !important; }
@@ -646,7 +647,7 @@ export function isConversationHeaderNode(
 /**
  * Set or clear the header markers for one pass of the shell.
  *
- * `data-dsh-mobile-header` marks whichever header the shared centre column shows. The
+ * `data-dsh-mobile-header` marks the page bar, not a header inside a detail card. The
  * session-tab rules must not use it: a main panel such as the plugin manager has its
  * own `header` there, with its own `_tabs` SegmentedTabs, and a rule scoped to the
  * plain marker shrank that page's tab strip (issue #495). `isConversationHeader` comes
@@ -1983,6 +1984,9 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
   })
   const syncPanHeader = (header: HTMLElement | undefined): void => {
     if (header !== stripHeader) {
+      // React can retain the same node when a page bar becomes a detail heading.
+      stripHeader?.removeAttribute('data-dsh-mobile-header')
+      stripHeader?.removeAttribute('data-dsh-mobile-session-header')
       pan.dispose()
       stripHeader = header
     }
@@ -2215,7 +2219,10 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
     if (center !== undefined) {
       if (nativeDrawer) center.removeAttribute('data-dsh-mobile-center')
       else center.dataset.dshMobileCenter = 'true'
-      const header = center.querySelector<HTMLElement>('header') ?? undefined
+      // Schedule's TaskDetail renders a card header inside its own scrolling panel
+      // (#496). It isn't the page bar, even when it is the first or only header.
+      const header = Array.from(center.querySelectorAll<HTMLElement>('header')).find(candidate =>
+        !classToken(candidate, '_detailHeader') || candidate.closest('[role="tabpanel"], [class*="_detailScroll"]') === null)
       const conversation = center.querySelector<HTMLElement>('[data-conversation-scroll]')
       // Both setting and clearing happen in one place: a page switch can reuse this
       // header element, and a stale marker would re-apply the session-tab rules to a

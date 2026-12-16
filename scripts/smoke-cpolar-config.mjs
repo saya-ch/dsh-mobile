@@ -82,6 +82,16 @@ try {
   const en = guideConfig(await readFile(join(installed, 'docs', 'CPOLAR_SUBDOMAIN.en.md'), 'utf8'))
   assert.equal(zh, en, 'Chinese and English guides must execute the same complete config')
   const patchFile = join(profile, 'cordis.patch.yml')
+  // Exercise first boot before any saved control decision can mask the default.
+  const legacy = zh.replace(/^ +initiallyEnabled: false\n/mu, '')
+  assert.notEqual(legacy, zh)
+  await writeFile(patchFile, legacy)
+  owner = launchDsh(root, home, dshBin)
+  const firstBoot = await control(await authenticate(await owner.ready()), 'lan/control')
+  assert.equal(firstBoot.status, 200, 'Missing initiallyEnabled must not prevent activation')
+  assert.equal(JSON.parse(firstBoot.text).running, false, 'Missing initiallyEnabled must default to disabled')
+  await stopDsh()
+
   await writeFile(patchFile, zh)
   owner = launchDsh(root, home, dshBin)
   const session = await authenticate(await owner.ready())

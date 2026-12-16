@@ -4,14 +4,14 @@
 
 DeepSeek Harness 是这个社区维护的 Android WebView App 的显示名称。它直接打开插件提供的已认证 HTTPS 页面，不打包另一套 DSH 前端；App 与手机浏览器获得相同的 DSH 功能，以及电脑端配置的移动页面定制。
 
-当前正式 App 为 **0.8.8**；构建号为 101。插件和 App 各自更新，**升级插件一般不需要重装 App**。此次改进见 [0.8.6 更新](#086-更新)。
+当前正式 App 为 **0.8.9**；构建号为 102。插件和 App 各自更新，**升级插件一般不需要重装 App**。此次改进见 [0.8.9 更新](#089-更新)。
 
 此 APK 支持 Android 10 及以上系统。iPhone 和 iPad 使用 [Safari 主屏幕 Web App 与可选网页推送](../../docs/WEB_PUSH.md)，不安装 Android 包；本项目不分发原生 iOS App。
 
 ## 安装与配对
 
 1. 按[项目快速开始](../../README.md#快速开始)安装并启用插件。局域网配置可通过命令行或电脑端的 **移动访问** 面板完成。
-2. 从 [GitHub Releases](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.8) 下载安装。**平时用兼容版就行**；只有电脑端开了实验性 iroh 通道，才需要完整版 `-iroh.apk`。两个包装哪个都可以直接覆盖旧版，配对会保留——**不要卸载旧版或清除数据**，那会丢配对。
+2. 从 [GitHub Releases](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.9) 下载安装。**平时用兼容版就行**；只有电脑端开了实验性 iroh 通道，才需要完整版 `-iroh.apk`。两个包装哪个都可以直接覆盖旧版，配对会保留——**不要卸载旧版或清除数据**，那会丢配对。
 3. 在电脑 **移动访问 → 局域网访问** 中生成密钥／配对链接，或配置远程通道并在其面板生成配对二维码。在 App 选择对应方式，扫码或粘贴链接。
 4. 为电脑命名。每条局域网或远程配对单独保存；手机无需安装 cpolar、Cloudflare 或 Tailscale App。
 
@@ -40,9 +40,13 @@ DeepSeek Harness 是这个社区维护的 Android WebView App 的显示名称。
 删除本机记录会移除保存的设备令牌和固定 CA，不等于撤销电脑授权或清除所有 WebView 短期 Cookie。需要立即终止访问时，请在电脑的 **移动访问** 中撤销设备。Android“清除应用数据”会删除全部配对和网页数据，不是普通重连的处理步骤。
 
 
+## 0.8.9 更新
+
+在根页面按返回键会将 App 自己的任务移到后台，重新打开时可以继续使用原来的 WebView。Android 仍可能回收后台进程。系统配置变化后，App 不会再跳回此前点击通知打开的会话。匿名崩溃上报也增加了对本机路径和请求网址的脱敏处理。
+
 ## 0.8.6 更新
 
-App 会把匿名崩溃上报到插件与 Windows 客户端共用的 Sentry 项目。只发送错误堆栈：截屏、视图层级、交互记录、设备信息块、主机名与安装标识均已关闭或移除；错误里的本机路径压成文件名，调试元数据被清除，ANR 事件不会携带每个原生帧的映射路径，也不采样性能数据。本次发布还带上了映射 UUID，CI 收到的混淆类名因此可以被还原。
+App 会把匿名崩溃上报到插件与 Windows 客户端共用的 Sentry 项目。只发送错误堆栈：截屏、视图层级、交互记录、设备信息块、主机名与安装标识均已关闭或移除；错误里的本机路径压成文件名；Android 保留调试元数据整块、仅把每 image 的 `code_file`/`debug_file` 缩减为文件名，Windows 则整块丢弃，因此 ANR 事件不会携带每个原生帧的映射路径；也不采样性能数据。本次发布还带上了映射 UUID，CI 收到的混淆类名因此可以被还原。
 
 可用 `CrashReporting.setEnabled(context, false)` 关闭，改动在下次启动生效；目前设置页暂无入口。完整说明见 [SECURITY.md](../../SECURITY.md)。
 
@@ -195,7 +199,7 @@ DSH 的文件入口仍在 **添加** 组；当前附件 owner 支持图片时，
 
 ### 键盘与页面空间
 
-系统返回键先关闭支持的网页层级，再处理同源 WebView 历史，根页面退出；模型子菜单先退回上一级再关闭。WebView 上方不显示额外原生工具栏。
+系统返回键先关闭支持的网页层级，再处理同源 WebView 历史和设置页导航。模型子菜单先退回上一级再关闭。从 0.8.9 起，在根页面返回会将 App 自己的任务移到后台。只要 Android 仍保留 Activity 和 WebView，重新打开时就能继续使用原页面，保留滚动位置和草稿。如果 App 在其他应用的任务中打开，或系统拒绝将任务移到后台，返回键会退出当前 Activity。WebView 上方不显示额外原生工具栏。
 
 原生软键盘适配只在屏幕键盘占据窗口、未报告实体键盘且活动会话输入框聚焦时，把普通 Enter 用作换行。插件另有触屏浏览器规则，也将 Enter 用于草稿换行，触屏设备的外置键盘同样可能使用该规则。菜单、输入法组合和组合键仍交给 DSH，非触屏桌面行为不变；多行消息请点发送，DSH 常规键盘策略下也可用 Shift+Enter 换行。
 
@@ -237,11 +241,11 @@ Bridge 文件／相机操作串行执行，最长等待五分钟。取消、文�
 | 下载 | 仅当前精确 Origin 的前台 GET，排除认证控制路径。 |
 | 存储 | 配对使用 Keystore 加密，网页数据位于沙箱；关闭云备份和设备迁移，签名／TLS 私钥不得进入仓库。 |
 
-**崩溃上报。** App 会把错误堆栈匿名上报到 Sentry，只含堆栈和少量诊断字段（版本、平台、错误类型）。截屏、视图层级、交互记录、设备信息块与面包屑轨迹均已关闭，持久安装标识、身份信息、主机名、调试元数据与错误内容里的本机路径在发送前移除；出错之前不采集任何内容，也不采样性能数据。可用 `CrashReporting.setEnabled(context, false)` 关闭（改动在下次启动生效），目前设置页暂无对应入口。完整说明见仓库根目录的 `SECURITY.md`。
+**崩溃上报。** App 会把错误堆栈匿名上报到 Sentry，只含堆栈和少量诊断字段（版本、平台、错误类型）。截屏、视图层级、交互记录、设备信息块与面包屑轨迹均已关闭，持久安装标识、身份信息、主机名在发送前移除；请求 URL 里的查询串、片段，以及写在 URL authority 里的凭据通过把请求 URL 缩减到端点（保留 scheme/host/path）去掉，错误内容里的本机路径（含 ANR 线程转储的帧路径）压成文件名；路径缩减只覆盖本客户端认识的那些：App 自己的安装目录、共享存储、home 目录以及盘符与 UNC 根。App 自己安装目录下的 native 库路径会被压成文件名，而系统库路径（`/system`、`/apex`、`/vendor`、`/product` 下的）原样保留，因为它们不包含账户信息。请求的端点会保留，因为它说明是哪一次调用失败。R8 映射的 UUID 会保留：它标识的是一次构建而不是一个人，而且正是它让发布版堆栈可读。出错之前不采集任何内容，也不采样性能数据。可用 `CrashReporting.setEnabled(context, false)` 关闭（改动在下次启动生效），目前设置页暂无对应入口。完整说明见仓库根目录的 `SECURITY.md`。
 
 ## 构建
 
-使用 Android Studio 或 Android SDK 36 与 JDK 17；仓库包含 Gradle 9.8.2 Wrapper。
+使用 Android Studio 或 Android SDK 36 与 JDK 17。仓库包含 Gradle 9.9.3 Wrapper。
 
 ```powershell
 Set-Location apps/mobile/android
@@ -265,9 +269,11 @@ Set-Location apps/mobile/android
 
 Debug 构建序号来自 [app/build.gradle.kts](android/app/build.gradle.kts) 中已提交的 `debugBuildNumber = 4`。后续每个 Debug 构建都应手动递增此值（改为 `5` 即得到 `0.8.8-debug.5`）；不修改此值而重新构建，序号保持不变。该计数不改变正式版本或 `versionCode`。
 
-已核验的正式版本为 [Android 0.8.8](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.8)，构建 101。兼容版与完整版分别附有对应的 `.sha256` 校验文件；两个公开下载均沿用正式发布签名及包名 `io.github.sayach.dshmobile`。旧版本历史集中在 [CHANGELOG](../../CHANGELOG.md)。
+已核验的正式版本为 [Android 0.8.9](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.9)，构建 102。兼容版与完整版分别附有对应的 `.sha256` 校验文件；两个公开下载均沿用正式发布签名及包名 `io.github.sayach.dshmobile`。旧版本历史集中在 [CHANGELOG](../../CHANGELOG.md)。
 
 ## 验收与已知限制
+
+- App 0.8.9 的两份公开 APK 均与对应的 SHA-256 校验文件一致，并沿用正式签名证书。兼容版（`1b3103f4…`，2,779,468 字节）不含 JNI 库。完整版（`e064e268…`，30,907,931 字节）包含 arm64-v8a 和 x86_64 两种架构的 iroh 库。本次未在真机上验证返回键和 WebView 保留行为。
 
 - App 0.8.8 的两份公开 APK 通过发布任务的签名与体积校验。发布后重新下载两份并与公开校验和逐一比对：兼容版 `6effa1c8…`、2,777,176 B，不含 `lib/` 条目，即不携带 JNI 库；完整版 `647b4848…`、30,907,931 B。v2 签名证书与已发布的 0.8.7 包比对一致（`f46bbee7…`），既有安装可覆盖升级。本次未在真机上复检界面语言，也没有设备可用来实测新增的「保存页面文件」路径。
 - App 0.8.5 的两份公开 APK 在发布后重新下载核验：兼容版 2,121,185 B 且不含原生库，完整版 30,241,760 B 只携带 arm64-v8a/x86_64 两个 iroh 传输库，均由 `f46bbee7dbe47d18f49f…` 签名，`versionCode 98` / `0.8.5`，SHA-256 与各自的 `.sha256` 文件一致。

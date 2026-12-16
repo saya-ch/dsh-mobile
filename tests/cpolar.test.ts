@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events'
+import { createServer } from 'node:net'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -8,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MobileAccessControlState, MobileAccessControlStore } from '../src/control.js'
 import { CpolarController, type CpolarStatus, parseCpolarOrigin } from '../src/cpolar.js'
 import type { MobileAccessGateway } from '../src/gateway.js'
+import { assertPortReleased, startLoopbackGateway } from './helpers/loopback-lifecycle.js'
 
 const temporaryDirectories: string[] = []
 const controllers: CpolarController[] = []
@@ -98,6 +100,9 @@ async function fixture(
     readonly region?: string
     readonly subdomain?: string
     readonly onDiagnostic?: (message: string) => void
+    readonly onSpawn?: (child: FakeChild, port: number) => void
+    /** When set, the injected `spawnProcess` throws it synchronously, as Windows does for a non-program. */
+    readonly spawnThrows?: Error
   } = {},
 ): Promise<{
   readonly child: FakeChild
@@ -112,7 +117,7 @@ async function fixture(
   const configFile = join(directory, 'config', 'cpolar.yml')
   await Promise.all([mkdir(dirname(executable), { recursive: true }), mkdir(dirname(configFile), { recursive: true })])
   await Promise.all([writeFile(executable, 'fake-cpolar'), writeFile(configFile, 'fake-config')])
-  const child = new FakeChild()
+  let child = new FakeChild()
   let startedArgs: readonly string[] = []
   const journal = new StatusJournal()
   const diagnostics: string[] = []
@@ -126,7 +131,10 @@ async function fixture(
     ...(options.subdomain === undefined ? {} : { subdomain: options.subdomain }),
     onStatus: journal.publish,
     spawnProcess: (_executable, args) => {
+      if (options.spawnThrows !== undefined) throw options.spawnThrows
+      if (startedArgs.length > 0) child = new FakeChild()
       startedArgs = [...args]
+      options.onSpawn?.(child, Number(args.at(-1)))
       return child as unknown as ChildProcessWithoutNullStreams
     },
   })
@@ -152,6 +160,54 @@ describe('cpolar log protocol', () => {
 })
 
 describe('cpolar provider lifecycle', () => {
+  it('hands the actual reserved port to one loopback listener across origin rotation (#493)', async () => {
+    const bound: number[] = []
+    const closed: number[] = []
+    const { child, controller, journal, args } = await fixture(async (origin, port) => {
+      const listener = createServer(socket => socket.destroy())
+      await new Promise<void>((resolve, reject) => {
+        listener.once('error', reject)
+        listener.listen(port, '127.0.0.1', resolve)
+      })
+      bound.push(port)
+      return gateway(origin, port, () => new Promise<void>((resolve, reject) => {
+        listener.close(error => {
+          if (error) { reject(error); return }
+          closed.push(port)
+          resolve()
+        })
+      }))
+    })
+    const port = Number(args().at(-1))
+    expect(port).toBeGreaterThan(0)
+    for (const origin of ['https://first.r8.cpolar.cn', 'https://second.r8.cpolar.cn']) {
+      const transition = journal.waitFor(status => status.state === 'error'
+        || (status.state === 'ready' && status.origin === origin))
+      child.writeOrigin(origin)
+      await transition
+      expect(controller.status()).toMatchObject({ state: 'ready', origin })
+    }
+    expect(bound).toEqual([port, port])
+    expect(closed).toEqual([port])
+    await controller.close()
+    expect(closed).toEqual([port, port])
+  })
+
+
+  it('reports a synchronous spawn failure instead of throwing out of the start', async () => {
+    // Windows throws synchronously with `UNKNOWN` when the binary exists but cannot execute -- the shape of a
+    // corrupted or intercepted download. The `error` listener is attached after `spawn`, so without the guard
+    // this escaped as an uncaught exception and the panel never learned why the channel did not start.
+    const thrown = Object.assign(new Error('spawn UNKNOWN'), { code: 'UNKNOWN' })
+    const { controller } = await fixture(
+      async () => { throw new Error('the gateway must not be created') },
+      { spawnThrows: thrown },
+    )
+    await expect(controller.setEnabled(true)).resolves.toBeDefined()
+    await vi.waitFor(() => {
+      expect(controller.status().errorCode).toBe('cpolar_launch_failed')
+    })
+  })
   it('lets cpolar choose its default region unless one is explicitly configured', async () => {
     const automatic = await fixture(async () => gateway('https://automatic.r8.cpolar.cn', 1))
     expect(automatic.args()).not.toContain('-region=cn')
@@ -289,6 +345,72 @@ describe('cpolar provider lifecycle', () => {
     expect(diagnostics()[0]).not.toContain('EADDRINUSE')
     expect(diagnostics()[0]).not.toContain('another process holds that port')
     expect(diagnostics()[0]).toContain('check the gateway configuration')
+  })
+
+  it.each([1, 2])('restarts at most once when the actual loopback handoff collides %i time(s) (#493)', async collisions => {
+    const held: ReturnType<typeof createServer>[] = []
+    const children: FakeChild[] = []
+    const ports: number[] = []
+    try {
+      const { controller, journal, diagnostics } = await fixture(async (origin, port) => {
+        if (held.length < collisions) {
+          // Occupy the selected port after reservation release but before the real gateway binds.
+          const other = createServer(socket => socket.destroy())
+          await new Promise<void>((resolve, reject) => {
+            other.once('error', reject)
+            other.listen(port, '127.0.0.1', resolve)
+          })
+          held.push(other)
+        }
+        return startLoopbackGateway(origin, port)
+      }, {
+        onSpawn(child, port) {
+          children.push(child)
+          ports.push(port)
+          setImmediate(() => child.writeOrigin(`https://attempt${children.length}.cpolar.cn`))
+        },
+      })
+      const state = await journal.waitFor(status => status.state === 'ready' || status.state === 'error')
+      expect(children).toHaveLength(2)
+      expect(children[0]!.exitCode).not.toBeNull()
+      expect(ports[1]).not.toBe(ports[0])
+      expect(diagnostics()).toHaveLength(collisions)
+      expect(held.every(server => server.listening)).toBe(true)
+      if (collisions === 1) {
+        expect(state).toMatchObject({ state: 'ready', origin: 'https://attempt2.cpolar.cn' })
+        expect(controller.gateway()?.address().port).toBe(ports[1])
+      } else {
+        expect(state).toMatchObject({ state: 'error', errorCode: 'cpolar_port_unavailable' })
+        expect(children[1]!.exitCode).not.toBeNull()
+        expect(controller.gateway()).toBeUndefined()
+      }
+    } finally {
+      await Promise.all(held.map(server => new Promise<void>(resolve => server.close(() => resolve()))))
+    }
+  })
+
+  it('releases a live loopback gateway on provider exit, disable and disposal (#493)', async () => {
+    for (const action of ['exit', 'disable', 'dispose'] as const) {
+      const { child, controller, journal } = await fixture(startLoopbackGateway)
+      const ready = journal.waitFor(status => status.state === 'ready' || status.state === 'error')
+      child.writeOrigin('https://owned-fixture.r8.cpolar.cn')
+      expect((await ready).state).toBe('ready')
+      const port = controller.gateway()!.address().port
+      if (action === 'exit') {
+        const failed = journal.waitFor(status => status.state === 'error')
+        child.exitCode = 1
+        child.emit('close', 1)
+        expect((await failed).errorCode).toBe('cpolar_exited')
+      } else if (action === 'disable') {
+        await controller.setEnabled(false)
+      } else {
+        await controller.close()
+      }
+      expect(child.exitCode).not.toBeNull()
+      expect(controller.gateway()).toBeUndefined()
+      await assertPortReleased(port)
+      await controller.close()
+    }
   })
 
   it('rotates different origins in order on the same loopback port', async () => {

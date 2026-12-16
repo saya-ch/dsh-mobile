@@ -158,7 +158,11 @@ if (previewFrameSource !== undefined) {
   if (!deliverablesSources.some(source => source.includes('data-changes-review'))) {
     throw new Error('DSH deliverables contract changed: missing data-changes-review')
   }
-  const pathLabelSource = await text('packages/client/ui-primitives/src/PathLabel.tsx')
+  // The rc.1 client entry moved PathLabel under src/client. Check the
+  // implementation used by PreviewFrame, not a stale copy at the old path.
+  const pathLabelSource = await text(previewFrameSource.includes('@deepseek-ai/dsh-client-ui-primitives/client')
+    ? 'packages/client/ui-primitives/src/client/PathLabel.tsx'
+    : 'packages/client/ui-primitives/src/PathLabel.tsx')
   if (!/<span\b(?=[^>]*\btitle=\{path\})(?=[^>]*\bdata-path-label\b)[^>]*>/u.test(pathLabelSource)) {
     throw new Error('DSH PathLabel no longer binds its title to the displayed path')
   }
@@ -236,7 +240,25 @@ if (directSettingsTrust && !remoteSettingsTrust && !hostSettingsMirror) {
   }
   const rendererManifest = await json('packages/client/ui-renderer/package.json')
   const rendererInject = rendererManifest.dsh?.client?.inject
-  if (rendererInject !== undefined && (!Array.isArray(rendererInject) || rendererInject.length !== 0)) {
+  // The renderer now gets document styles from ctx.modules. That service can
+  // precede Connection and Remote only when it comes from the boot Loader.
+  const usesModules = Array.isArray(rendererInject) && rendererInject.length === 1
+    && rendererInject[0] === '@deepseek-ai/dsh-client-modules'
+  if (usesModules) {
+    const modules = await optionalJson('packages/client/modules/package.json')
+    const client = modules?.dsh?.client
+    if (modules?.name !== rendererInject[0] || modules.version !== root.version
+      || client?.platform !== 'web' || client.immediately !== true
+      || !Array.isArray(client.inject) || client.inject.length !== 0) {
+      throw new Error('DSH client modules bootstrap dependency changed')
+    }
+    const source = await optionalText('packages/client/modules/src/client/index.ts')
+    if (!source?.includes("export const inject = ['loader']")
+      || !source.includes('const modules = loader.internal')
+      || !source.includes("ctx.reflect.provide('modules', modules)")) {
+      throw new Error('DSH client modules bootstrap service changed')
+    }
+  } else if (rendererInject !== undefined && (!Array.isArray(rendererInject) || rendererInject.length !== 0)) {
     throw new Error('DSH UI renderer gained dependencies; authenticated trust ordering must be reviewed')
   }
   const rendererSource = await text('packages/client/ui-renderer/src/client/index.ts')
@@ -244,7 +266,10 @@ if (directSettingsTrust && !remoteSettingsTrust && !hostSettingsMirror) {
   const gatewaySource = await text('packages/api/gateway/src/client/index.ts')
   for (const [source, label, declarations] of [
     [settingsSource, 'settings Remote trust', ["export const inject = ['remote', 'remote.settings']"]],
-    [rendererSource, 'UI renderer trust ordering', ['export const inject: string[] = []', 'new SlotRegistry(ctx)']],
+    [rendererSource, 'UI renderer trust ordering', [
+      usesModules ? "export const inject: string[] = ['modules']" : 'export const inject: string[] = []',
+      'new SlotRegistry(ctx)',
+    ]],
     [remotesSource, 'Remote assembly', ["export const inject = ['remote']", 'ctx.remote.$mount(contribution)']],
     [gatewaySource, 'API Gateway Host facts', [
       "export const inject = ['typert', 'connection']",
