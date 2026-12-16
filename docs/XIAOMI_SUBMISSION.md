@@ -4,20 +4,15 @@ What is already in the tree and what still needs the Xiaomi console.
 
 ## Signing
 
-The release APK is signed with a locally generated key (the repository had none):
+Xiaomi authorizes the exact package and signing certificate. Preserve the established
+release signer described in the [Android App guide](../apps/mobile/README.md#build);
+the official key is held in repository Secrets. A key generated for an earlier local
+build is not that identity and must not be submitted as the official release signer.
 
-| Item | Value |
-| --- | --- |
-| Keystore | `D:\work\ds1\build-output\dsh-mobile-release.jks` |
-| Alias | `dsh-mobile` |
-| Credentials | `D:\work\ds1\build-output\release-keystore.txt` |
-| Certificate SHA-256 | `01:18:A8:5A:54:D6:6B:E5:90:5D:F0:61:FD:6B:FA:BF:31:0B:3B:1D:0A:9F:49:7E:98:37:89:BC:E9:7A:77:EA` |
-| Package | `io.github.sayach.dshmobile` |
-| versionCode / versionName | `101` / `0.8.8` |
-
-Back up the keystore and password: an app update must carry the same key.
-Register this SHA-256 fingerprint (and, for debug testing, the debug one) on the
-Xiaomi platform.
+Local Debug builds use `io.github.sayach.dshmobile.debug`, a Debug certificate and
+separate app storage. Register that exact package/certificate only for its own test
+configuration. Release builds keep `io.github.sayach.dshmobile` and the established
+signer. Do not replace a signing key or clear installed app data to test an island.
 
 ## MiPush
 
@@ -26,26 +21,133 @@ the server-side sender needs AppID/AppKey/AppSecret plus a RegID reported by the
 phone, and none of that exists yet. The integration was removed; re-adding it is
 a deliberate later step.
 
+## When an island is requested
+
+DSH requests a Live Update only while its native task snapshot contains at least
+one root task in `running` or `waiting`. This is an active-task policy, not an
+always-on connection indicator. Merely enabling Live Updates in Android settings
+or receiving a task-completion alert does not create an active task.
+
+| Native task state | Request an island? |
+| --- | --- |
+| Root task `running` | Yes |
+| Root task `waiting` for approval/input | Yes |
+| Root task `completed`, `failed`, `cancelled` or idle | No |
+| Only a child/subagent is active, with no active root | No |
+| No task-progress snapshot has reached the App | No |
+
+To observe the actual path: install the current APK, connect to the paired DSH,
+enable background reminders, and keep a root task running long enough for its
+progress snapshot to reach the App. Return to the home screen before it finishes.
+Allow for system foreground-notification deferral: the reference AVD took about
+ten seconds to publish a newly started service record. A task that settles earlier
+may produce only a completion alert. Check the task widget/progress state; the
+`task-notify` event and the `task-progress` snapshot are different delivery paths.
+While the background service runs, its one notification (ID 7100) carries the
+Live Update; without the service, the standalone task record is ID 7101. A
+service connection notice with no active task is intentionally ordinary.
+
+Compare notification permission, `hasPromotableCharacteristics()`,
+`canPostPromotedNotifications()` and the posted `FLAG_PROMOTED_ONGOING` separately.
+The [Android Live Updates guide](https://developer.android.google.cn/develop/ui/views/notifications/live-update)
+requires a standard supported style, a title, ongoing state, a promotion request,
+no custom views/group summary, and an eligible channel; OEMs can add conditions.
+AOSP channel `IMPORTANCE_LOW` is above `IMPORTANCE_MIN` and is not by itself proof
+of a promotion failure. The system UI decides where and whether to show its chip;
+a Pixel status chip does not establish HyperOS Super Island rendering.
+
+AgentMonitor is a useful reference for separating three things: its default
+`ALWAYS` trigger can keep an idle connected session promoted; its real service
+still requires `CONNECTED`, while its sample preview bypasses connection state;
+and ordinary event alerts never request promotion. Its status notification uses
+a silent DEFAULT channel, standard BigText style, ongoing/public state and short
+critical text. It has no Xiaomi focus payload. DSH retains its active-task policy;
+copying the sample preview or the `ALWAYS` default would change the trigger, not
+prove that an actual task notification was promoted.
+
+Keep critical capsule text separate from detailed notification content. Android may
+show only the icon when a long label cannot fit. Both publishers use compact
+localized running/waiting labels (with a bounded count); the service uses a short
+disconnected label while retaining counts and connection detail in the full body.
+The registered-service regression exercises the real LOW channel, verifies both
+foreground-service and promoted flags, and verifies idle withdrawal. That proves
+the actual publisher on the reference AVD, not live snapshot delivery or HyperOS UI.
+
+## Background refresh and visual limits
+
+The native background stream receives full task snapshots without a visible WebView.
+The 15-minute WorkManager schedule is a fallback; opening the App or tapping widget
+refresh enqueues a one-shot request. "Enabled" stores the opt-in, while "connected"
+describes the current stream, and unrestricted battery settings do not imply either.
+The service observes the shared validated snapshot for its entire lifetime, so a
+polling result also redraws its owned notification instead of updating only the widget.
+It unregisters the observer on teardown. A real HTTPS stream fixture must verify
+background changes separately from the disconnected promotion-policy fixture above.
+
+The system draws the island outline and animation. The public Android and Xiaomi
+contracts checked here expose no control for an outer RGB ring, a completion RGB
+breathing outline, or their simultaneous composition. Android Live Updates require
+an ongoing activity; settled results use ordinary notifications. Xiaomi template
+designs advertise dynamic icons, but that does not establish an outer-ring API or
+a complete public animation asset/playback contract. Do not invent animation fields
+or imitate a native animation with frequent notification bitmap replacements. See
+the [Android guide](https://developer.android.google.cn/develop/ui/views/notifications/live-update),
+[Xiaomi template guide](https://dev.mi.com/xiaomihyperos/documentation/detail?pId=2131)
+and [Xiaomi FAQ](https://dev.mi.com/xiaomihyperos/documentation/detail?pId=2146).
+
 ## Super Island
 
-The client side is implemented in `TaskProgressLiveUpdate`:
+The client sends one ongoing task notification through two paths:
 
-- AOSP Live Updates: promotion is requested on API 36+ even before the user grants
-  it, because the request is what exposes the per-app switch.
-- Xiaomi focus notification: `miui.focus.param` with `param_v2` follows the
-  published template example; the focus permission is queried before attaching it.
+- Android Live Updates: the manifest declares `POST_PROMOTED_NOTIFICATIONS` (introduced in
+  Android 16 QPR / API 36.1), and the notification requests promotion on API 36+ even
+  before the user enables it, so the per-app control can appear.
+- Early Android 16 requires colorization, while newer frameworks including Android 17
+  reject it for promotion. `TaskProgressLiveUpdate` asks the running framework's
+  `hasPromotableCharacteristics()` for the uncolorized and legacy colorized shapes,
+  preferring the uncolorized one. If neither qualifies, it keeps an ordinary ongoing
+  notification. Structural eligibility, app/channel permission and actual system
+  promotion are separate observations; inspect all three when debugging.
+- Xiaomi focus notifications: `XiaomiFocusNotification` queries protocol 3+ and
+  `canShowFocus`, then adds the existing `miui.focus.param` / `param_v2` template and
+  icon bundle. Permission decisions are cached for one minute. Main-thread callers
+  reuse a fresh result without issuing or waiting for a provider call; stale or
+  unknown results are denied until a worker refreshes them. Missing providers,
+  missing result keys and exceptions fail closed, with a diagnostic reason.
 
-Island authorization is a Xiaomi-side service, not a runtime permission:
+The foreground service owns the ongoing record while it is running; widget polling
+must not post another ongoing record beside it. When tasks settle, the completion
+record uses the same tag and ID as the per-turn task notification. Dismissing it
+suppresses that record until new activity, without disabling future task notices.
 
-1. Certified Xiaomi developer account, application created and reviewed.
-2. MiPush service enabled (for server push).
-3. Super Island service enabled, certificate fingerprints configured.
-4. Scenario pre-review and full plan review.
-5. Device whitelist for testing (OAID, 30 days, up to 10 devices).
-6. Add `com.xiaomi.xms.APP_ID` and `com.xiaomi.xms.BUILD_TYPE_DEBUG` meta-data
-   for the testing build.
-7. Online verification, then release.
+Local focus payloads and Android Live Updates do not depend on MiPush. MiPush is a
+separate server-push integration and remains absent from this tree.
 
-I cannot register the app on the Xiaomi platform: it requires your account,
-identity certification and console approvals. The APK, fingerprint and package
-identity above are the inputs that step needs.
+For Xiaomi's proprietary focus-notification route, follow the current console's
+requirements for the package, signing certificate, scenario review and test-device
+whitelist. The official [integration guide](https://dev.mi.com/xiaomihyperos/documentation/detail?pId=2132)
+requires `com.xiaomi.xms.APP_ID` authentication metadata and `com.xiaomi.xms.BUILD_TYPE_DEBUG`
+to match the submitted signing certificate for this route, including production builds.
+This repository has no issued App ID and does not invent one. The local client route
+does not require MiPush. The [development guide](https://dev.mi.com/xiaomihyperos/documentation/detail?pId=2131)
+defines the provider, protocol and `param_v2` fields, including `ticker` inside `param_v2`
+and `islandTimeout` in seconds. Android Live Updates can also be supported by HyperOS
+independently of this proprietary route. A provider decision or a successful
+notify() call alone does not prove that HyperOS rendered an island.
+
+For camera-side summary placement, the development guide links the official
+template library: the `imageTextInfoLeft` component is the left A region and the
+sibling `bigIslandArea.textInfo` component is the right B region. The task island
+uses A for nonzero failed/waiting-decision counts and B for active/unread-completion
+counts. A retains the whale icon with no attention items or with exactly one
+nonzero attention category, alongside that category's indicator. When both failed
+and waiting-decision counts are nonzero, A omits the whale to fit both indicators.
+Keep this split
+separate from Android's single `shortCriticalText` string; neither API lets the
+App promise a particular island width or prevent SystemUI's symmetric expansion.
+
+An ordinary Android Studio image exercises Android's notification framework, not
+Xiaomi's provider, authorization service or SystemUI. Final Xiaomi acceptance requires
+a compatible HyperOS device or Xiaomi image and the corresponding package/signer
+configuration. Local tests cover cache behavior, payload/icon consistency and
+notification publication; they do not establish Xiaomi-side approval.

@@ -2,6 +2,41 @@
 
 Notable changes are recorded here. GitHub Releases provide the downloadable packages and generated commit notes.
 
+## Unreleased
+
+### Plugin
+
+- Feed remote gateways live task-progress snapshots for their full lifetime, including startup
+  before the controller exposes a ready gateway. Detach progress delivery before closing a gateway;
+  keep task-completion alerts on the existing controller path.
+
+### Android
+
+- Keep unchanged task notifications in place instead of reposting them on periodic refreshes,
+  including while locked. Compare the rendered record with the active system notification so
+  real task, unread-count, connection, language and system-theme changes still update.
+- Recover a surviving resident island and its native task stream after process state is lost,
+  including a cold widget refresh. Require the same valid paired computer and existing ongoing
+  system record; explicit session close, disable and dismissal still suppress restoration.
+- Use a system-theme DeepSeek whale for notification and island icons, widen the active/completed
+  count gap and place failures first. Give the recent-task window themed glass surfaces, state
+  cards and time/tool details; a task tap opens its conversation on the source paired computer.
+- Select the ongoing notification shape using the running framework's promotion predicate.
+  Early Android 16 requires colorization; newer frameworks including Android 17 reject it.
+  Retain the promotion opt-in and use an ordinary ongoing record when neither shape qualifies.
+- Reuse fresh Xiaomi focus permission decisions on the main thread without provider calls;
+  fail closed on unknown/expired decisions and report protocol, query and attachment failures.
+  Put ticker fields inside the documented param_v2 envelope and remove unverified
+  experimental promotion flags.
+- Give the foreground service ownership of the ongoing notification so widget polling cannot
+  recreate a second record. Completion replaces the per-turn record and respects dismissal.
+- Observe validated task snapshots for the foreground service lifetime so polling and live
+  events both redraw its island, without resuming the page or posting a duplicate ongoing record.
+- Keep Live Update capsule text compact in all eight languages, with full task counts in the
+  notification body and a separate disconnected state. Long text could hide every capsule label.
+- Add device tests for the registered foreground service, its real LOW channel, promotion and
+  idle withdrawal, plus framework eligibility, completion lifecycle and Xiaomi payload coverage.
+
 ## 0.9.13 - 2026-12-07
 
 ### Plugin
