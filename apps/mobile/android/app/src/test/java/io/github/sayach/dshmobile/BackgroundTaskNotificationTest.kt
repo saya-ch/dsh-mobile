@@ -110,8 +110,10 @@ class BackgroundTaskNotificationTest {
     fun backgroundTagUsesThePageNamespace() {
         // Same prefix, digest and turn shape as `taskCompletionTag` in
         // src/task-notify.ts, so a completion seen by both paths is one record.
-        val background = BackgroundTaskNotification.tag("session-a", 3)
-        assertTrue(Regex("^dsh-task-done-[0-9a-f]{32}-3$").matches(background))
+        // Fixed cross-language vectors: sha256(JSON.stringify(id))[0..16) in hex.
+        assertEquals("dsh-task-done-87a30b60acd1d5bacecf99e4e88a639e-3", BackgroundTaskNotification.tag("session-a", 3))
+        // JSON.stringify keeps '/' literal; org.json escapes it unless normalized.
+        assertEquals("dsh-task-done-f5effa31772a3689cb116700c569f4b7-1", BackgroundTaskNotification.tag("a/b", 1))
     }
 
     @Test

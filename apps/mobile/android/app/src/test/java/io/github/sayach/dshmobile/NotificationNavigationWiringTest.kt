@@ -22,7 +22,9 @@ class NotificationNavigationWiringTest {
         // identifier, not a call site: a method reference (`NativeBridgePolicy::sanitize…`) is a
         // second, recreation-blind reader with no `(` after its name.
         assertFalse(create.contains("sanitizeNotificationNavigate"))
-        assertEquals(1, occurrences(create, "EXTRA_NOTIFICATION_NAVIGATE"))
+        assertEquals(1, occurrences(create, "getStringExtra(NativeBridgePolicy.EXTRA_NOTIFICATION_NAVIGATE)"))
+        // Consumed once so a recreated Activity cannot inherit a stale route.
+        assertEquals(1, occurrences(create, "removeExtra(NativeBridgePolicy.EXTRA_NOTIFICATION_NAVIGATE)"))
         // One assignment, so no later branch can overwrite what the resolver decided.
         assertEquals(1, occurrences(create, "pendingNotificationNavigate ="))
         val save = memberBody(activity, "fun onSaveInstanceState(")

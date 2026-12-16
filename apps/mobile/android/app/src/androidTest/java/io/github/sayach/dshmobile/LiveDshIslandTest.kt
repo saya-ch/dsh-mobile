@@ -16,6 +16,8 @@ import android.view.ViewGroup
 import android.webkit.WebView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.net.URI
 import org.json.JSONObject
 import org.junit.Assert.assertTrue
@@ -184,8 +186,20 @@ class LiveDshIslandTest {
 
     private fun shellBytes(command: String, maxBytes: Int): ByteArray = sanitized("isolated emulator secret-file operation") {
         ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command)).use {
-            it.readNBytes(maxBytes + 1)
+            it.readAtMost(maxBytes)
         }
+    }
+
+    /** Bounded read that stays on API 29: InputStream.readNBytes(Int) is API 33. */
+    private fun InputStream.readAtMost(maxBytes: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(minOf(8192, maxBytes + 1))
+        while (out.size() < maxBytes + 1) {
+            val read = read(buffer, 0, minOf(buffer.size, maxBytes + 1 - out.size()))
+            if (read < 0) break
+            out.write(buffer, 0, read)
+        }
+        return out.toByteArray()
     }
 
     private fun launchMainActivity(device: PairedDeviceRecord, sessionId: String) {

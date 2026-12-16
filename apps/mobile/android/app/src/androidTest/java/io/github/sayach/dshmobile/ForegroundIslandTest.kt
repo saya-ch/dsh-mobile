@@ -149,7 +149,8 @@ class ForegroundIslandTest {
             manager.cancel(7100)
             awaitPlainService("dismissed island retains the mandatory service record")
 
-            assertTrue(store.save("""{"version":1,"generatedAt":7,"tasks":[{"sessionId":"foreground-island-qa","title":"Foreground island QA","state":"running","turn":1,"startedAt":1,"updatedAt":7}]}"""))
+            val connectedAt = nextGeneratedAt()
+            assertTrue(store.save("""{"version":1,"generatedAt":$connectedAt,"tasks":[{"sessionId":"foreground-island-qa","title":"Foreground island QA","state":"running","turn":1,"startedAt":1,"updatedAt":$connectedAt}]}"""))
             instrumentation.runOnMainSync {
                 TaskProgressLiveUpdate.setAppRunning(context, true)
                 TaskProgressLiveUpdate.update(context)
@@ -168,7 +169,8 @@ class ForegroundIslandTest {
             }
             assertTrue(TaskProgressLiveUpdate.isDismissed(context, store.load()))
 
-            assertTrue(store.save("""{"version":1,"generatedAt":8,"tasks":[{"sessionId":"foreground-island-qa","title":"Foreground island QA","state":"waiting","turn":1,"startedAt":1,"updatedAt":8}]}"""))
+            val waitingAt = nextGeneratedAt()
+            assertTrue(store.save("""{"version":1,"generatedAt":$waitingAt,"tasks":[{"sessionId":"foreground-island-qa","title":"Foreground island QA","state":"waiting","turn":1,"startedAt":1,"updatedAt":$waitingAt}]}"""))
             awaitDecoratedService("real state change restores the island", "▶1   ?1   ✓0")
             assertFalse(TaskProgressLiveUpdate.isDismissed(context, store.load()))
             instrumentation.runOnMainSync { TaskProgressLiveUpdate.setEnabled(context, false) }
@@ -176,7 +178,8 @@ class ForegroundIslandTest {
             instrumentation.runOnMainSync { TaskProgressLiveUpdate.setEnabled(context, true) }
             awaitDecoratedService("switch on restores without another snapshot", "▶1   ?1   ✓0")
 
-            assertTrue(store.save("""{"version":1,"generatedAt":9,"tasks":[{"sessionId":"foreground-island-qa","title":"Foreground island QA","state":"completed","turn":1,"startedAt":1,"updatedAt":9}]}"""))
+            val completedAt = nextGeneratedAt()
+            assertTrue(store.save("""{"version":1,"generatedAt":$completedAt,"tasks":[{"sessionId":"foreground-island-qa","title":"Foreground island QA","state":"completed","turn":1,"startedAt":1,"updatedAt":$completedAt}]}"""))
             awaitDecoratedService("completed task begins unread", "▶0   ✓1")
             assertTrue(TaskCompletionReadStore(context).markRead(requireNotNull(store.load()).tasks))
             awaitDecoratedService("read receipt alone repaints the service island", "▶0   ✓0")
@@ -268,7 +271,8 @@ class ForegroundIslandTest {
                 assertServiceUnchanged(focused, 1_200)
                 assertTrue("hosted unknown decision starts the shared eligibility worker", pending())
                 // No explicit refresh: the store listener must get past the pending OEM query.
-                assertTrue(TaskProgressWidgetStore(context).save("""{"version":1,"generatedAt":5,"tasks":[{"sessionId":"foreground-island-qa","title":"Foreground island QA","state":"running","turn":1,"startedAt":1,"updatedAt":5},{"sessionId":"foreground-pending-qa","title":"New task while OEM waits","state":"running","turn":1,"startedAt":5,"updatedAt":5}]}"""))
+                val pendingAt = nextGeneratedAt()
+                assertTrue(TaskProgressWidgetStore(context).save("""{"version":1,"generatedAt":$pendingAt,"tasks":[{"sessionId":"foreground-island-qa","title":"Foreground island QA","state":"running","turn":1,"startedAt":1,"updatedAt":$pendingAt},{"sessionId":"foreground-pending-qa","title":"New task while OEM waits","state":"running","turn":1,"startedAt":5,"updatedAt":$pendingAt}]}"""))
                 val fallback = awaitDecoratedService("real hosted snapshot bypasses pending OEM query", "▶2   ✓0")
                 assertTrue(fallback.postTime > focused.postTime)
                 assertFalse("real change has no stale focus grant", fallback.notification.extras.containsKey(XiaomiFocusNotification.PARAM_KEY))
@@ -283,11 +287,17 @@ class ForegroundIslandTest {
             }
             assertServiceUnchanged(redecorated, 1_100)
         } finally {
-            await("hosted eligibility worker releases test cache") { !pending() }
-            snapshot.set(cache, previous)
-            assertTrue(TaskProgressWidgetStore(context).save("""{"version":1,"generatedAt":6,"tasks":[{"sessionId":"foreground-island-qa","title":"Foreground island QA","state":"running","turn":1,"startedAt":1,"updatedAt":6}]}"""))
-            instrumentation.runOnMainSync { BackgroundNotificationService.requestIslandRefresh() }
-            awaitDecoratedService("restore original hosted task after pending-query fixture", "▶1   ✓0")
+            // Restore the fixture even when the wait fails, so a timeout cannot
+            // leave the next test with this one's cache decision.
+            try {
+                await("hosted eligibility worker releases test cache") { !pending() }
+            } finally {
+                snapshot.set(cache, previous)
+                val restoreAt = nextGeneratedAt()
+                assertTrue(TaskProgressWidgetStore(context).save("""{"version":1,"generatedAt":$restoreAt,"tasks":[{"sessionId":"foreground-island-qa","title":"Foreground island QA","state":"running","turn":1,"startedAt":1,"updatedAt":$restoreAt}]}"""))
+                instrumentation.runOnMainSync { BackgroundNotificationService.requestIslandRefresh() }
+                awaitDecoratedService("restore original hosted task after pending-query fixture", "▶1   ✓0")
+            }
         }
     }
 
@@ -357,6 +367,10 @@ class ForegroundIslandTest {
         await(reason) { manager.activeNotifications.firstOrNull(predicate).also { found = it } != null }
         return requireNotNull(found)
     }
+
+    /** The store rejects a rewind, and the Host stream is already past the emulator clock. */
+    private fun nextGeneratedAt(): Long =
+        maxOf(System.currentTimeMillis(), (TaskProgressWidgetStore(context).load()?.generatedAt ?: 0L) + 1)
 
     private fun await(reason: String, condition: () -> Boolean) {
         // Android may defer a new foreground-service notification by ten seconds.

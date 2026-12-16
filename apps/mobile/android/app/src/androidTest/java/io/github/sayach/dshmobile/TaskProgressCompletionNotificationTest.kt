@@ -133,7 +133,9 @@ class TaskProgressCompletionNotificationTest {
                 .put("state", state).put("turn", 42).put("updatedAt", updatedAt)))
             .toString()
         assertTrue(TaskProgressWidgetStore(context).save(raw))
-        TaskProgressLiveUpdate.update(context)
+        // Run on main so the publish decision is complete before the assertions,
+        // not merely queued behind them.
+        instrumentation.runOnMainSync { TaskProgressLiveUpdate.update(context) }
         // Exercise the real NotificationManager without crossing its per-package enqueue rate limit.
         android.os.SystemClock.sleep(350L)
     }

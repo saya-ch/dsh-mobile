@@ -344,18 +344,6 @@ class TaskProgressLiveUpdateTest {
         fun decision(allowed: Boolean, expired: Boolean = false) {
             snapshot.set(cache, constructor.newInstance(SystemClock.elapsedRealtime() - if (expired) 60_000L else 0L, allowed))
         }
-        fun pending(): Boolean {
-            var value = false
-            onMain { value = TaskProgressLiveUpdate::class.java.getDeclaredField("eligibilityPending")
-                .apply { isAccessible = true }.getBoolean(TaskProgressLiveUpdate) }
-            return value
-        }
-        fun waitResolved() {
-            val deadline = SystemClock.elapsedRealtime() + 5_000
-            while (pending() && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(25)
-            assertFalse("eligibility callback has finished", pending())
-            instrumentation.waitForIdleSync()
-        }
         val previous = snapshot.get(cache)
         try {
             // These are controlled cache fixtures, independent of the device's Xiaomi provider.
@@ -419,8 +407,13 @@ class TaskProgressLiveUpdateTest {
             }
             waitResolved()
         } finally {
-            waitResolved()
-            snapshot.set(cache, previous)
+            // Restore the cache even when the wait itself fails, so one test cannot
+            // leak its fixture into the next.
+            try {
+                waitResolved()
+            } finally {
+                snapshot.set(cache, previous)
+            }
         }
     }
 
@@ -430,7 +423,9 @@ class TaskProgressLiveUpdateTest {
         assertTrue(store.save(snapshot("running")))
         onMain { TaskProgressLiveUpdate.setAppRunning(context, true) }
         awaitIsland(1, 0)
-        SystemClock.sleep(300) // Let the initial off-main OEM eligibility callback settle.
+        // Bounded wait for the initial off-main OEM eligibility callback; a timeout
+        // fails instead of leaving a cached decision to be mistaken for a repaint.
+        waitResolved()
         var record = islandRecord()
         val delete = record.notification.deleteIntent
         val lock = InstrumentationRegistry.getArguments().getString("dedupLocked") == "true"
@@ -529,6 +524,21 @@ class TaskProgressLiveUpdateTest {
         .toString()
 
     private fun onMain(action: () -> Unit) = instrumentation.runOnMainSync { action() }
+
+    private fun pending(): Boolean {
+        var value = false
+        onMain { value = TaskProgressLiveUpdate::class.java.getDeclaredField("eligibilityPending")
+            .apply { isAccessible = true }.getBoolean(TaskProgressLiveUpdate) }
+        return value
+    }
+
+    /** Bounded wait for the off-main OEM eligibility callback; a timeout fails the test. */
+    private fun waitResolved() {
+        val deadline = SystemClock.elapsedRealtime() + 5_000
+        while (pending() && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(25)
+        assertFalse("eligibility callback has finished", pending())
+        instrumentation.waitForIdleSync()
+    }
 
     private fun awaitIsland(active: Int, completed: Int, waiting: Int = 0): Notification {
         val resources = LocalePreference.resources(context)
@@ -708,7 +718,7 @@ class TaskProgressLiveUpdateTest {
             assertEquals("Island QA", records.single().notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
             manager.cancel(tag, NativeBridgePolicy.TASK_NOTIFICATION_ID)
             awaitRecords { records -> records.none { it.tag == tag } }
-            TaskProgressLiveUpdate.update(context)
+            onMain { TaskProgressLiveUpdate.update(context) }
             assertFalse(manager.activeNotifications.any { it.tag == tag })
 
             // This is a genuinely newer retry of the same turn, not a delayed copy.
