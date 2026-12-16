@@ -70,8 +70,8 @@ class InterfaceLanguageCoverageTest {
         val service = sourceFile("BackgroundNotificationService.kt")
         assertTrue(
             "the background channel must be localised",
-            service.contains("localisedString(R.string.notification_channel_background)")
-                || service.contains("localeResources.getString(R.string.notification_channel_background)"),
+            service.contains("TaskNotificationPublisher.ensureChannel(") &&
+                service.contains("R.string.notification_channel_background"),
         )
     }
 

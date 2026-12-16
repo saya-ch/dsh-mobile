@@ -83,29 +83,38 @@ internal object TaskNotificationPublisher {
 
     fun ensureChannel(context: Context, manager: NotificationManager) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val resources = LocalePreference.resources(context)
         val id = NativeBridgePolicy.TASK_NOTIFICATION_CHANNEL_ID
-        val current = manager.getNotificationChannel(id)
-        if (current == null) {
-            // Carry a user's "off" choice over from the retired v1 channel: upgrading
-            // must not revive notifications they already blocked.
-            val legacy = manager.getNotificationChannel("dsh_task_completion")
-            val importance = if (legacy?.importance == NotificationManager.IMPORTANCE_NONE) {
-                NotificationManager.IMPORTANCE_NONE
-            } else NotificationManager.IMPORTANCE_DEFAULT
-            manager.createNotificationChannel(
-                NotificationChannel(id, resources.getString(R.string.notification_channel_tasks), importance)
-                    .apply { description = resources.getString(R.string.notification_channel_tasks_description) },
-            )
-        } else {
-            // Re-creating an existing channel keeps the user's importance; it only
-            // refreshes the localized name and description.
-            manager.createNotificationChannel(current.apply {
-                name = resources.getString(R.string.notification_channel_tasks)
-                description = resources.getString(R.string.notification_channel_tasks_description)
-            })
-        }
+        // Carry a user's "off" choice over from the retired v1 channel: upgrading
+        // must not revive notifications they already blocked.
+        val importance = if (manager.getNotificationChannel(id) == null &&
+            manager.getNotificationChannel("dsh_task_completion")?.importance == NotificationManager.IMPORTANCE_NONE) {
+            NotificationManager.IMPORTANCE_NONE
+        } else NotificationManager.IMPORTANCE_DEFAULT
+        ensureChannel(context, manager, id, R.string.notification_channel_tasks,
+            R.string.notification_channel_tasks_description, importance)
         // Remove the retired v1 channel so the settings list shows one row per purpose.
         manager.deleteNotificationChannel("dsh_task_completion")
+    }
+
+    /** Creates [id] once, or refreshes only its localized copy; a user's importance always wins. */
+    internal fun ensureChannel(
+        context: Context, manager: NotificationManager, id: String,
+        name: Int, description: Int, importance: Int,
+        configure: NotificationChannel.() -> Unit = {},
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val resources = LocalePreference.resources(context)
+        val current = manager.getNotificationChannel(id)
+        if (current == null) {
+            manager.createNotificationChannel(NotificationChannel(id, resources.getString(name), importance).apply {
+                this.description = resources.getString(description)
+                configure()
+            })
+        } else {
+            manager.createNotificationChannel(current.apply {
+                this.name = resources.getString(name)
+                this.description = resources.getString(description)
+            })
+        }
     }
 }

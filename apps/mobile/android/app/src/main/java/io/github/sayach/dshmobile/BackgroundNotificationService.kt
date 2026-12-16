@@ -506,15 +506,10 @@ internal class BackgroundNotificationService : Service() {
         if (hosting) refreshForegroundNotification()
     }
     private fun ensureChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.createNotificationChannel(
-            NotificationChannel(
-                CHANNEL_ID,
-                localeResources.getString(R.string.notification_channel_background),
-                NotificationManager.IMPORTANCE_LOW,
-            ).apply { description = localeResources.getString(R.string.notification_channel_background_description) },
-        )
+        TaskNotificationPublisher.ensureChannel(this, manager, CHANNEL_ID,
+            R.string.notification_channel_background, R.string.notification_channel_background_description,
+            NotificationManager.IMPORTANCE_LOW)
         TaskNotificationPublisher.ensureChannel(this, manager)
         TaskProgressLiveUpdate.ensureChannel(this, manager)
     }

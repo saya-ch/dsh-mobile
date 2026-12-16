@@ -219,18 +219,13 @@ internal object TaskProgressLiveUpdate {
         // The first APK shipped "dsh-mobile-live" with the same display name but a
         // lower importance; leaving it behind showed two identical channel rows.
         manager.deleteNotificationChannel("dsh-mobile-live")
-        val resources = LocalePreference.resources(context)
-        manager.createNotificationChannel(
-            NotificationChannel(
-                CHANNEL_ID,
-                resources.getString(R.string.notification_channel_live),
-                NotificationManager.IMPORTANCE_DEFAULT,
-            ).apply {
-                description = resources.getString(R.string.notification_channel_live_description)
-                setSound(null, null)
-                enableVibration(false)
-            },
-        )
+        TaskNotificationPublisher.ensureChannel(
+            context, manager, CHANNEL_ID, R.string.notification_channel_live,
+            R.string.notification_channel_live_description, NotificationManager.IMPORTANCE_DEFAULT,
+        ) {
+            setSound(null, null)
+            enableVibration(false)
+        }
     }
 
     /** One glyph per task state, shared by the island summary and the notification lines. */
