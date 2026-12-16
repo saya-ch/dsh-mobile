@@ -174,7 +174,11 @@ describe('task progress hub channel', () => {
     const hub = new TaskEventHub()
     const received: string[] = []
     hub.add({ broadcastTaskEvent: () => undefined })
-    hub.add({ broadcastTaskEvent: () => undefined, broadcastTaskProgress: snapshot => { received.push(String(snapshot.tasks.length)) } })
+    const progressSink = {
+      broadcastTaskEvent: () => undefined,
+      broadcastTaskProgress: (snapshot: TaskProgressSnapshot) => { received.push(String(snapshot.tasks.length)) },
+    }
+    hub.add(progressSink)
     hub.broadcastProgress(emptyTaskProgress())
     // The sink without the channel is skipped and the next sink still receives it.
     expect(received).toEqual(['0'])
