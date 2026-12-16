@@ -33,6 +33,8 @@ import { CaddyComponentManager, CADDY_VERSION, type CaddyArtifact } from '../src
 import { FunnelController, type FunnelControllerOptions } from '../src/funnel.js'
 import { FrpController, type FrpControllerOptions } from '../src/frp.js'
 import { MobileAccessGateway } from '../src/gateway.js'
+import { TaskProgressTracker, TASK_PROGRESS_RETENTION_MS, type TaskProgressSnapshot } from '../src/task-progress.js'
+import { TaskEventHub } from '../src/task-events.js'
 import { PushGatewayCoordinator, type PushGatewayOriginBinding } from '../src/mobile-push/gateway.js'
 import { PushDelivery } from '../src/mobile-push/delivery.js'
 import { PushRegistry, vapidFingerprint } from '../src/mobile-push/registry.js'
@@ -2315,6 +2317,99 @@ describe('stock DSH lifecycle', () => {
       form: 'notice',
       summary: '/mobile 把手机端改成深色主题',
     })
+  })
+})
+
+
+
+describe('remote factory live task progress', () => {
+  async function fixture() {
+    let create: FunnelControllerOptions['createGateway'] | undefined
+    let tracker: TaskProgressTracker | undefined
+    const initialize = FunnelController.prototype.initialize
+    const snapshot = TaskProgressTracker.prototype.snapshot
+    vi.spyOn(FunnelController.prototype, 'initialize').mockImplementation(function (this: FunnelController, initialState) {
+      create = (Reflect.get(this, 'options') as FunnelControllerOptions).createGateway
+      return initialize.call(this, initialState)
+    })
+    vi.spyOn(TaskProgressTracker.prototype, 'snapshot').mockImplementation(function (this: TaskProgressTracker) {
+      tracker = this
+      return snapshot.call(this)
+    })
+    const mounted = await mount()
+    if (create === undefined || tracker === undefined) throw new Error('Plugin did not compose remote progress tracking')
+    return { create, tracker, mounted }
+  }
+
+  function latest(gateway: MobileAccessGateway): TaskProgressSnapshot | undefined {
+    return Reflect.get(gateway, 'latestTaskProgress') as TaskProgressSnapshot | undefined
+  }
+
+  it('subscribes before gateway start, updates without controller publication, and detaches on close', async () => {
+    const { create, tracker } = await fixture()
+    let candidate: MobileAccessGateway | undefined
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    vi.spyOn(MobileAccessGateway.prototype, 'start').mockImplementation(function (this: MobileAccessGateway) {
+      candidate = this
+      return held
+    })
+    const opening = create('https://progress-fixture.example.com')
+    try {
+      await vi.waitFor(() => expect(candidate).toBeDefined())
+      const gateway = candidate!
+      expect(latest(gateway)).toMatchObject({ version: 1, tasks: [] })
+      const progress = vi.spyOn(gateway, 'broadcastTaskProgress')
+      const completion = vi.spyOn(gateway, 'broadcastTaskEvent')
+      tracker.observe({ id: 'live-root' }, { type: 'turn/start', data: { turn: 1 } })
+      await vi.waitFor(() => expect(latest(gateway)?.tasks).toMatchObject([{ sessionId: 'live-root', state: 'running' }]), { timeout: 2_000 })
+      expect(progress).toHaveBeenCalledTimes(1)
+      expect(completion).not.toHaveBeenCalled()
+      release()
+      expect(await opening).toBe(gateway)
+      await gateway.close()
+      progress.mockClear()
+      const emitted = vi.spyOn(TaskEventHub.prototype, 'broadcastProgress')
+      tracker.observe({ id: 'live-root' }, { type: 'tool/call', data: { turn: 1, step: 1, name: 'ask_user' } })
+      await vi.waitFor(() => expect(emitted).toHaveBeenCalled(), { timeout: 2_000 })
+      expect(progress).not.toHaveBeenCalled()
+    } finally {
+      release()
+      await (await opening).close()
+    }
+  })
+
+  it('removes the progress subscription when gateway start fails', async () => {
+    const { create, tracker } = await fixture()
+    let candidate: MobileAccessGateway | undefined
+    vi.spyOn(MobileAccessGateway.prototype, 'start').mockImplementation(function (this: MobileAccessGateway) {
+      candidate = this
+      return Promise.reject(new Error('fixture-start-failed'))
+    })
+    await expect(create('https://progress-fixture.example.com')).rejects.toThrow('fixture-start-failed')
+    expect(candidate).toBeDefined()
+    const progress = vi.spyOn(candidate!, 'broadcastTaskProgress')
+    const emitted = vi.spyOn(TaskEventHub.prototype, 'broadcastProgress')
+    tracker.observe({ id: 'after-failure' }, { type: 'turn/start', data: { turn: 1 } })
+    await vi.waitFor(() => expect(emitted).toHaveBeenCalled(), { timeout: 2_000 })
+    expect(progress).not.toHaveBeenCalled()
+  })
+
+  it('freshly seeds a replacement gateway after settled tasks expire from the tracker', async () => {
+    let now = Date.now()
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const { create, tracker } = await fixture()
+    const emitted = vi.spyOn(TaskEventHub.prototype, 'broadcastProgress')
+    tracker.observe({ id: 'settled-root' }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+    await vi.waitFor(() => expect(emitted).toHaveBeenCalledWith(expect.objectContaining({ tasks: [expect.objectContaining({ state: 'completed' })] })), { timeout: 2_000 })
+    now += TASK_PROGRESS_RETENTION_MS + 1
+    vi.spyOn(MobileAccessGateway.prototype, 'start').mockResolvedValue()
+    const gateway = await create('https://progress-fixture.example.com')
+    try {
+      expect(latest(gateway)).toEqual({ version: 1, generatedAt: now, tasks: [] })
+    } finally {
+      await gateway.close()
+    }
   })
 })
 

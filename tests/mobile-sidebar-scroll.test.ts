@@ -31,10 +31,15 @@ class FakePort {
     if (name === 'data-dshm-wide') return this.wideBand
     return null
   }
+  hasAttribute(name: string): boolean {
+    return name === 'data-sidebar-scrollport' ? this.dataset.sidebarScrollport !== undefined
+      : name === 'data-sidebar-list-area' && this.dataset.sidebarListArea !== undefined
+  }
   contains(node: unknown): boolean { return node === this || this.children.some(child => child.contains(node)) || this.rows.includes(node as FakePort) }
   closest(selector: string): FakePort | null {
     if (selector === '[data-open="false"]') return this.closed ? this : null
     if (selector === '[data-pane="sidebar"]') return this.inDrawer ? this : null
+    if (selector === '[data-sidebar-list-area]') return this.hasAttribute('data-sidebar-list-area') ? this : this.parent?.closest(selector) ?? null
     return null
   }
   querySelectorAll(selector: string): FakePort[] {
@@ -120,6 +125,32 @@ describe('sidebar scroll memory', () => {
     memory.dispose()
     expect(f.frames.size).toBe(0)
     expect(f.listeners.size).toBe(0)
+  })
+
+  it('restores modern navigation and listArea independently without scrolling their inner content list', () => {
+    const f = fixture()
+    const mount = (): { navigation: FakePort; area: FakePort; content: FakePort } => {
+      const area = f.list(); area.classList = ['test_listArea']; area.dataset.sidebarListArea = ''
+      const content = new FakePort(); content.parent = area; content.rows = area.rows
+      const navigation = new FakePort(); navigation.classList = ['test_scrollArea']; navigation.dataset.sidebarScrollport = ''
+      // The test query returns every descendant, including the non-scrolling _list.
+      f.root.children = [navigation, area, content]
+      return { navigation, area, content }
+    }
+    const original = mount(), memory = installMobileSidebarScrollMemory()
+    memory.sync(); f.tick()
+    f.root.scrollTop = 45; original.navigation.scrollTop = 72; original.area.scrollTop = 647
+    f.event('scroll', f.root); f.event('scroll', original.navigation); f.event('scroll', original.area)
+    // If the legacy _list is still observed, this bogus scroll would overwrite its memory.
+    original.content.scrollTop = 180; f.event('scroll', original.content)
+    f.root.closed = true; memory.sync()
+    const next = mount(); f.root.scrollTop = 0; f.root.closed = false
+    memory.sync(); f.tick()
+    expect(f.root.scrollTop).toBe(45)
+    expect(next.navigation.scrollTop).toBe(72)
+    expect(next.area.scrollTop).toBe(647)
+    expect(next.content.scrollTop).toBe(0)
+    memory.dispose()
   })
 
   it('keeps text-input search positions separate even when the list element is reused', () => {

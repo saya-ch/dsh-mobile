@@ -29,7 +29,7 @@ import { collectConnectionDiagnostics, hasCompetingRemoteChannelBoot } from './d
 import { MacFileAccessProbe, openMacFullDiskAccessSettings } from './macos-file-access.js'
 import { buildMobileGuide, type MobileGuideState } from './mobile-guide.js'
 import { createVpsUninstallScript, deployVps, fetchVpsHostKeys, parseVpsDeploymentInput, uninstallVps } from './vps-deploy.js'
-import { TaskEventHub, watchTaskCompletions } from './task-events.js'
+import { TaskEventHub, watchTaskCompletions, type TaskEventSink, type TaskProgressSink } from './task-events.js'
 import { TaskProgressTracker } from './task-progress.js'
 import {
   FollowingMobileAccessRuntime,
@@ -1028,6 +1028,22 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     lanConfigurationWork = run.then(() => {}, () => {})
     return run
   }
+  const registerRemoteTaskProgress = (candidate: MobileAccessGateway): void => {
+    const progressSink: TaskEventSink & TaskProgressSink = {
+      broadcastTaskEvent: () => undefined,
+      broadcastTaskProgress: snapshot => { candidate.broadcastTaskProgress(snapshot) },
+    }
+    const remove = taskEventHub.add(progressSink)
+    candidate.broadcastTaskProgress(taskProgress.snapshot())
+    const close = candidate.close.bind(candidate)
+    Object.defineProperty(candidate, 'close', {
+      configurable: true,
+      value: async () => {
+        remove()
+        await close()
+      },
+    })
+  }
   const startGateway = async (candidateConfig: PluginConfig): Promise<MobileAccessRuntime> => {
     const resolved = withInstallationIdentity(parseGatewayConfig({
       ...candidateConfig,
@@ -1147,7 +1163,11 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
         entry => { logger.warn('slow api %s', JSON.stringify(entry)) },
         pushGatewayFacade,
       )
-      await candidate.start()
+      registerRemoteTaskProgress(candidate)
+      try { await candidate.start() } catch (error) {
+        await candidate.close()
+        throw error
+      }
       return candidate
   }
   /**
@@ -1176,6 +1196,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       entry => { logger.warn('http failure %s', JSON.stringify(entry)) },
       entry => { logger.info('upstream auth %s', JSON.stringify(entry)) },
     )
+    registerRemoteTaskProgress(candidate)
     try { await candidate.start() } catch (error) {
       await candidate.close()
       throw error
@@ -1209,6 +1230,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       entry => { logger.warn('slow api %s', JSON.stringify(entry)) },
       pushGatewayFacade,
     )
+    registerRemoteTaskProgress(candidate)
     try { await candidate.start() } catch (error) {
       await candidate.close()
       throw error
@@ -1226,6 +1248,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       entry => { logger.warn('slow api %s', JSON.stringify(entry)) },
       pushGatewayFacade,
     )
+    registerRemoteTaskProgress(candidate)
     try { await candidate.start() } catch (error) {
       await candidate.close()
       throw error
@@ -1333,7 +1356,10 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
   // current instance so stale gateways never receive events.
   for (const provider of REMOTE_PROVIDERS) {
     const controller = remoteControllers[provider]
-    taskEventHub.add({ broadcastTaskEvent: event => { controller.gateway()?.broadcastTaskEvent(event) } })
+    const taskSink: TaskEventSink = {
+      broadcastTaskEvent: event => { controller.gateway()?.broadcastTaskEvent(event) },
+    }
+    taskEventHub.add(taskSink)
   }
   const remotePayload = (): Record<string, unknown> => ({ ...remoteControlPayload(
     remoteProviders.selected,

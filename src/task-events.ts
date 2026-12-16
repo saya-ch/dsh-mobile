@@ -198,6 +198,11 @@ function sessionTitle(
 export function watchTaskCompletions(ctx: TaskEventContext, options: TaskEventWatcherOptions): () => void {
   const debounceMs = options.debounceMs ?? TASK_EVENT_DEBOUNCE_MS
   const pending = new Map<string, ReturnType<typeof setTimeout>>()
+  const cancelPending = (sessionId: string): void => {
+    const timer = pending.get(sessionId)
+    if (timer !== undefined) clearTimeout(timer)
+    pending.delete(sessionId)
+  }
   /** First non-empty assistant line of the latest turn per root Session. */
   const assistantLines = new Map<string, { turn: number; line: string }>()
   const rememberLine = (sessionId: string, turn: number, line: string): void => {
@@ -212,6 +217,7 @@ export function watchTaskCompletions(ctx: TaskEventContext, options: TaskEventWa
     if (session.header?.parentSession !== undefined && session.header?.parentSession !== null) return
     const sessionId = String(session.id)
     if (event.type === 'turn/start') {
+      cancelPending(sessionId)
       assistantLines.delete(sessionId)
       return
     }
@@ -224,6 +230,7 @@ export function watchTaskCompletions(ctx: TaskEventContext, options: TaskEventWa
     if (event.type !== 'turn/end') return
     const { turn, completed } = turnData(event.data)
     if (!completed) {
+      cancelPending(sessionId)
       assistantLines.delete(sessionId)
       return
     }
@@ -233,8 +240,7 @@ export function watchTaskCompletions(ctx: TaskEventContext, options: TaskEventWa
       pendingLine?.turn === turn ? pendingLine.line : undefined,
     )
     assistantLines.delete(sessionId)
-    const previous = pending.get(sessionId)
-    if (previous !== undefined) clearTimeout(previous)
+    cancelPending(sessionId)
     pending.set(sessionId, setTimeout(() => {
       pending.delete(sessionId)
       options.log?.('task-completed-announced', { sessionId, turn })
