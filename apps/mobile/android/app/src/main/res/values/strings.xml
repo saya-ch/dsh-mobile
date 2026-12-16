@@ -271,12 +271,10 @@
     <string name="widget_task_large_description">A larger board of running DSH tasks.</string>
     <string name="widget_task_refresh">Refresh</string>
     <string name="widget_task_empty_hint">No tasks yet · tap refresh to sync</string>
-    <string name="widget_task_footer_hint">Tap a task to open · tap refresh to sync</string>
     <string name="widget_task_status_connected">Connected</string>
     <string name="widget_task_status_disconnected">Not connected</string>
     <string name="widget_task_status_off">Reminders off</string>
     <string name="widget_task_counts_waiting">%1$d needs input</string>
-    <string name="widget_task_counts_running">%1$d running</string>
     <string name="widget_task_counts_failed">%1$d failed</string>
     <string name="widget_task_counts_done">Unread %1$d</string>
     <string name="widget_task_counts_empty">No tasks yet</string>
@@ -294,9 +292,6 @@
     <string name="widget_task_notice_done_title">Task finished</string>
     <string name="widget_task_notice_failed_title">Task failed</string>
     <string name="widget_task_notice_cancelled_title">Task cancelled</string>
-    <string name="live_update_chip_running">%1$s run</string>
-    <string name="live_update_chip_waiting">%1$s wait</string>
-    <string name="live_update_chip_disconnected">Offline</string>
     <string name="task_island_title">Task island</string>
     <string name="task_island_on">On</string>
     <string name="task_island_off">Off</string>
@@ -318,7 +313,6 @@
     <string name="task_list_completed">Unread completed</string>
     <string name="task_list_unavailable">This task’s computer is unavailable. Select the paired computer and try again.</string>
     <string name="widget_task_large_counts_active">Active %1$d</string>
-    <string name="widget_task_large_counts_done">Unread %1$d</string>
     <string name="widget_task_large_counts_waiting">Input %1$d</string>
     <string name="widget_task_large_counts_failed">Failed %1$d</string>
 </resources>

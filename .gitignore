@@ -7,6 +7,9 @@ coverage/
 .vscode/
 local/
 *.p12
+# The instrumented tests need this dedicated self-signed fixture; it is not a
+# real credential and a clean checkout must be able to run them.
+!apps/mobile/android/app/src/androidTest/assets/background-live-test-server.p12
 *.pfx
 *.key
 *.pem

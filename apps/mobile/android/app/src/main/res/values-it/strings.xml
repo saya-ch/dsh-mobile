@@ -272,12 +272,10 @@
     <string name="widget_task_large_description">Un pannello più grande delle attività DSH in corso.</string>
     <string name="widget_task_refresh">Aggiorna</string>
     <string name="widget_task_empty_hint">Nessuna attività · tocca aggiorna per sincronizzare</string>
-    <string name="widget_task_footer_hint">Tocca un’attività per aprirla · tocca aggiorna per sincronizzare</string>
     <string name="widget_task_status_connected">Connesso</string>
     <string name="widget_task_status_disconnected">Non connesso</string>
     <string name="widget_task_status_off">Promemoria disattivati</string>
     <string name="widget_task_counts_waiting">In attesa di risposta: %1$d</string>
-    <string name="widget_task_counts_running">%1$d in corso</string>
     <string name="widget_task_counts_failed">%1$d non riuscite</string>
     <string name="widget_task_counts_empty">Nessuna attività</string>
     <string name="widget_task_state_waiting">In attesa di risposta</string>
@@ -291,9 +289,6 @@
     <string name="widget_task_footer_stale">Non aggiornato · %1$s</string>
     <string name="notification_channel_live">Stato delle attività in tempo reale</string>
     <string name="notification_channel_live_description">Mostra l’avanzamento delle attività nella barra di stato e negli aggiornamenti in tempo reale</string>
-    <string name="live_update_chip_running">%1$s att.</string>
-    <string name="live_update_chip_waiting">%1$s asp.</string>
-    <string name="live_update_chip_disconnected">Offline</string>
     <string name="widget_task_notice_done_title">Attività completata</string>
     <string name="widget_task_notice_failed_title">Attività non riuscita</string>
     <string name="widget_task_notice_cancelled_title">Attività annullata</string>
@@ -319,7 +314,6 @@
     <string name="task_list_completed">Completate non lette</string>
     <string name="task_list_unavailable">Il computer di questa attività non è disponibile. Seleziona il computer associato e riprova.</string>
     <string name="widget_task_large_counts_active">Attive %1$d</string>
-    <string name="widget_task_large_counts_done">Non lette %1$d</string>
     <string name="widget_task_large_counts_waiting">Attesa %1$d</string>
     <string name="widget_task_large_counts_failed">Errori %1$d</string>
 </resources>

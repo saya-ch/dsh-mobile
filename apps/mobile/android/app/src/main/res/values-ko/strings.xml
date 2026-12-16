@@ -270,12 +270,10 @@
     <string name="widget_task_large_description">진행 중인 DSH 작업을 더 큰 보드에 표시합니다.</string>
     <string name="widget_task_refresh">새로고침</string>
     <string name="widget_task_empty_hint">아직 작업 없음 · 새로고침을 눌러 동기화</string>
-    <string name="widget_task_footer_hint">작업을 눌러 열기 · 새로고침을 눌러 동기화</string>
     <string name="widget_task_status_connected">연결됨</string>
     <string name="widget_task_status_disconnected">연결되지 않음</string>
     <string name="widget_task_status_off">알림 꺼짐</string>
     <string name="widget_task_counts_waiting">입력 대기 %1$d개</string>
-    <string name="widget_task_counts_running">진행 중 %1$d개</string>
     <string name="widget_task_counts_failed">실패 %1$d개</string>
     <string name="widget_task_counts_empty">아직 작업 없음</string>
     <string name="widget_task_state_waiting">입력 대기</string>
@@ -289,9 +287,6 @@
     <string name="widget_task_footer_stale">오래된 정보 · %1$s</string>
     <string name="notification_channel_live">실시간 작업 상태</string>
     <string name="notification_channel_live_description">진행 중인 작업의 상태를 상태 표시줄과 실시간 업데이트에 표시합니다</string>
-    <string name="live_update_chip_running">실행 %1$s</string>
-    <string name="live_update_chip_waiting">대기 %1$s</string>
-    <string name="live_update_chip_disconnected">연결 끊김</string>
     <string name="widget_task_notice_done_title">작업 완료</string>
     <string name="widget_task_notice_failed_title">작업 실패</string>
     <string name="widget_task_notice_cancelled_title">작업 취소됨</string>
@@ -317,7 +312,6 @@
     <string name="task_list_completed">읽지 않은 완료</string>
     <string name="task_list_unavailable">작업의 컴퓨터를 사용할 수 없습니다. 페어링된 컴퓨터를 선택한 후 다시 시도하세요.</string>
     <string name="widget_task_large_counts_active">진행 %1$d</string>
-    <string name="widget_task_large_counts_done">미확인 %1$d</string>
     <string name="widget_task_large_counts_waiting">대기 %1$d</string>
     <string name="widget_task_large_counts_failed">실패 %1$d</string>
 </resources>

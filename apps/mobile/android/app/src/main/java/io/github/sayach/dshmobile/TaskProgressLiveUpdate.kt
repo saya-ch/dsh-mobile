@@ -102,7 +102,11 @@ internal object TaskProgressLiveUpdate {
 
     /** Persist user-established residency, never infer a session from a widget alone. */
     fun rememberAppSession(context: Context) {
-        val device = if (appRunning) BackgroundNotificationService.activeDevice(context)?.key else null
+        // A revoked or expired record is not a resident owner, even if it is still selected.
+        val device = if (appRunning) BackgroundNotificationService.activeDevice(context)?.takeIf {
+            it.status != PairedDeviceStatus.REVOKED && it.status != PairedDeviceStatus.EXPIRED &&
+                it.expiresAt > System.currentTimeMillis()
+        }?.key else null
         preferences(context).edit().apply {
             if (device == null) remove("resident_session_device") else putString("resident_session_device", device)
         }.apply()
@@ -407,13 +411,13 @@ internal object TaskProgressLiveUpdate {
     }
 
     /** Cancel both records when the device is unpaired or the stream is stopped. */
-    fun cancelAll(context: Context) {
+    fun cancelAll(context: Context, forget: Boolean = true) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
         manager?.cancel(ISLAND_ID)
         preferences(context).getString(KEY_COMPLETION, null)?.let { tag ->
             manager?.cancel(tag, NativeBridgePolicy.TASK_NOTIFICATION_ID)
         }
-        preferences(context).edit().remove(KEY_COMPLETION).remove(KEY_COMPLETION_STATE).apply()
+        if (forget) preferences(context).edit().remove(KEY_COMPLETION).remove(KEY_COMPLETION_STATE).apply()
     }
 
     /** The same standard template is used by polling and by the foreground-service owner. */
@@ -517,6 +521,10 @@ internal object TaskProgressLiveUpdate {
             else -> return
         }
         val resources = LocalePreference.resources(context)
+        // A blocked permission or channel makes notify() a silent no-op. Saving the
+        // dedupe keys then would suppress the record forever after it is restored.
+        if (!manager.areNotificationsEnabled() ||
+            manager.getNotificationChannel(CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE) return
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_task_notification)
             .setContentTitle(resources.getString(title))
@@ -534,6 +542,12 @@ internal object TaskProgressLiveUpdate {
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .build()
         manager.notify(key, NativeBridgePolicy.TASK_NOTIFICATION_ID, notification)
+        // The previous turn's record uses another tag; replace it instead of
+        // leaving a stale notification beside the new one.
+        val previousKey = prefs.getString(KEY_COMPLETION, null)
+        if (previousKey != null && previousKey != key) {
+            manager.cancel(previousKey, NativeBridgePolicy.TASK_NOTIFICATION_ID)
+        }
         prefs.edit().putString(KEY_COMPLETION, key)
             .putString(KEY_COMPLETION_STATE, recent.state.name).apply()
         Log.i(LOG_TAG, "completion posted for a settled task")

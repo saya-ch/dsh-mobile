@@ -271,12 +271,10 @@
     <string name="widget_task_large_description">Eine größere Übersicht der laufenden DSH-Aufgaben.</string>
     <string name="widget_task_refresh">Aktualisieren</string>
     <string name="widget_task_empty_hint">Noch keine Aufgaben · zum Synchronisieren auf Aktualisieren tippen</string>
-    <string name="widget_task_footer_hint">Aufgabe zum Öffnen antippen · zum Synchronisieren auf Aktualisieren tippen</string>
     <string name="widget_task_status_connected">Verbunden</string>
     <string name="widget_task_status_disconnected">Nicht verbunden</string>
     <string name="widget_task_status_off">Erinnerungen aus</string>
     <string name="widget_task_counts_waiting">Eingabe erforderlich: %1$d</string>
-    <string name="widget_task_counts_running">Laufend: %1$d</string>
     <string name="widget_task_counts_failed">%1$d fehlgeschlagen</string>
     <string name="widget_task_counts_empty">Noch keine Aufgaben</string>
     <string name="widget_task_state_waiting">Eingabe erforderlich</string>
@@ -290,9 +288,6 @@
     <string name="widget_task_footer_stale">Veraltet · %1$s</string>
     <string name="notification_channel_live">Live-Aufgabenstatus</string>
     <string name="notification_channel_live_description">Zeigt den Fortschritt laufender Aufgaben in der Statusleiste und in Live-Updates</string>
-    <string name="live_update_chip_running">%1$s akt.</string>
-    <string name="live_update_chip_waiting">%1$s wart</string>
-    <string name="live_update_chip_disconnected">Offline</string>
     <string name="widget_task_notice_done_title">Aufgabe abgeschlossen</string>
     <string name="widget_task_notice_failed_title">Aufgabe fehlgeschlagen</string>
     <string name="widget_task_notice_cancelled_title">Aufgabe abgebrochen</string>
@@ -318,7 +313,6 @@
     <string name="task_list_completed">Ungelesen erledigt</string>
     <string name="task_list_unavailable">Der Computer dieser Aufgabe ist nicht verfügbar. Wähle den gekoppelten Computer und versuche es erneut.</string>
     <string name="widget_task_large_counts_active">Aktiv %1$d</string>
-    <string name="widget_task_large_counts_done">Ungelesen %1$d</string>
     <string name="widget_task_large_counts_waiting">Eingabe %1$d</string>
     <string name="widget_task_large_counts_failed">Fehler %1$d</string>
 </resources>

@@ -64,11 +64,6 @@ internal object NotificationRenderIdentity {
         return notification
     }
 
-    /** Conservatively retain an existing record if Android cannot answer during a pending query. */
-    fun hasActive(manager: NotificationManager, id: Int): Boolean = runCatching {
-        manager.activeNotifications.any { it.id == id && it.tag == null }
-    }.getOrDefault(true)
-
     /** Read the OS record every time: a removed notification must not stay suppressed by a cache. */
     fun matchesActive(manager: NotificationManager, id: Int, candidate: Notification): Boolean =
         matches(manager, id, candidate, KEY)

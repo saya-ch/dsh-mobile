@@ -103,7 +103,7 @@ internal object TaskProgressWidgetRenderer {
         views.setTextViewText(
             if (large) R.id.widget_task_summary_done else R.id.widget_task_header_counts,
             context.getString(
-                if (large) R.string.widget_task_large_counts_done else R.string.widget_task_counts_done,
+                R.string.widget_task_counts_done,
                 summary.completed,
             ),
         )
@@ -246,8 +246,8 @@ internal object TaskProgressWidgetRenderer {
 
     private fun stateColor(state: WidgetTaskState): Int = when (state) {
         WidgetTaskState.WAITING -> R.color.widget_waiting_text
-        WidgetTaskState.RUNNING -> R.color.app_accent
-        WidgetTaskState.FAILED -> R.color.app_error
+        WidgetTaskState.RUNNING -> R.color.widget_running_text
+        WidgetTaskState.FAILED -> R.color.widget_failed_text
         WidgetTaskState.DONE -> R.color.app_success
         WidgetTaskState.CANCELLED, WidgetTaskState.IDLE -> R.color.app_secondary
     }
@@ -259,12 +259,7 @@ internal object TaskProgressWidgetRenderer {
         else -> android.R.color.transparent
     }
 
-    private fun chipBackground(state: WidgetTaskState): Int = when (state) {
-        WidgetTaskState.WAITING -> R.drawable.widget_task_row_attention
-        WidgetTaskState.FAILED -> R.drawable.widget_task_row_failed
-        WidgetTaskState.RUNNING -> R.drawable.widget_task_row_running
-        else -> android.R.color.transparent
-    }
+    private fun chipBackground(state: WidgetTaskState): Int = rowBackground(state)
 
     private fun stateIcon(state: WidgetTaskState): Int = when (state) {
         WidgetTaskState.WAITING -> R.drawable.ic_task_notification

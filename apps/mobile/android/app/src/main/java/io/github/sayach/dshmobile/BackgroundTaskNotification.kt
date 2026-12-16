@@ -34,8 +34,11 @@ internal object BackgroundTaskNotification {
      * not change the key of a record already dismissed or still shown.
      */
     fun tag(sessionId: String, turn: Int): String {
+        // org.json escapes '/' and JSON.stringify does not; the page digests the
+        // plain JSON string, so normalize before hashing to keep one record.
+        val encoded = JSONObject.quote(sessionId).replace("\\/", "/")
         val digest = MessageDigest.getInstance("SHA-256")
-            .digest(JSONObject.quote(sessionId).toByteArray(Charsets.UTF_8))
+            .digest(encoded.toByteArray(Charsets.UTF_8))
             .take(16)
             .joinToString("") { "%02x".format(it) }
         return TAG_PREFIX + digest + "-" + turn.coerceAtLeast(0)

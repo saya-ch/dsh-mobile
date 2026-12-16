@@ -151,16 +151,25 @@ internal object TaskProgressForegroundSync {
         // Home stops visibility but leaves the Activity and App session alive.
         // Only the final Activity destruction ends this owner; a headless widget
         // worker cannot start a new session and create an island on its own.
-        val running = activities.isNotEmpty() || (keepSession && sessionRunning)
+        // A revoked or expired record must not restart the session on Home.
+        val selected = BackgroundNotificationService.activeDevice(app)
+        val unusable = selected != null && (selected.status == PairedDeviceStatus.REVOKED ||
+            selected.status == PairedDeviceStatus.EXPIRED || selected.expiresAt <= System.currentTimeMillis())
+        val running = (activities.isNotEmpty() || (keepSession && sessionRunning)) && !unusable
         if (sessionRunning != running) {
             sessionRunning = running
             manualRefreshPending = false
             pollGeneration++
             main.removeCallbacks(pollTick)
             TaskProgressLiveUpdate.setAppRunning(app, running)
-            if (running) main.post(pollTick)
+            if (running) main.post(pollTick) else refreshWidgetOnce(app)
         }
         refresh(app)
+    }
+
+    /** One repaint after the session ends; it must not restart polling or the island. */
+    private fun refreshWidgetOnce(app: Context) {
+        main.post { runCatching { TaskProgressWidgetUpdater.refreshAll(app) } }
     }
 
     fun isConnected(): Boolean = connected
@@ -192,7 +201,10 @@ internal object TaskProgressForegroundSync {
         // Pairing may be selected after MainActivity started; keep its intent computer-scoped.
         if (sessionRunning && activities.isNotEmpty()) TaskProgressLiveUpdate.rememberAppSession(app)
         val device = if (sessionRunning && !BackgroundNotificationService.isHosting()) {
-            BackgroundNotificationService.activeDevice(app)?.takeIf { it.iroh == null }
+            BackgroundNotificationService.activeDevice(app)?.takeIf {
+                it.iroh == null && it.status != PairedDeviceStatus.REVOKED &&
+                    it.status != PairedDeviceStatus.EXPIRED && it.expiresAt > System.currentTimeMillis()
+            }
         } else null
         if (device == null && current == null) return
         if (device != null && current?.device?.let { sameTransport(it, device) } == true) return
@@ -316,6 +328,7 @@ internal object TaskProgressForegroundSync {
                     pollGeneration++
                     main.removeCallbacks(pollTick)
                     store.clear()
+                    refreshWidgetOnce(app)
                 }
                 render()
             }

@@ -270,12 +270,10 @@
     <string name="widget_task_large_description">更大尺寸的 DSH 任务看板。</string>
     <string name="widget_task_refresh">刷新</string>
     <string name="widget_task_empty_hint">暂无任务 · 点刷新同步</string>
-    <string name="widget_task_footer_hint">点任务跳转 · 点刷新同步</string>
     <string name="widget_task_status_connected">已连接</string>
     <string name="widget_task_status_disconnected">未连接</string>
     <string name="widget_task_status_off">后台提醒未开启</string>
     <string name="widget_task_counts_waiting">%1$d 待处理</string>
-    <string name="widget_task_counts_running">%1$d 运行中</string>
     <string name="widget_task_counts_failed">%1$d 失败</string>
     <string name="widget_task_counts_done">未读 %1$d</string>
     <string name="widget_task_counts_empty">暂无任务</string>
@@ -293,9 +291,6 @@
     <string name="widget_task_notice_done_title">任务完成</string>
     <string name="widget_task_notice_failed_title">任务失败</string>
     <string name="widget_task_notice_cancelled_title">任务已取消</string>
-    <string name="live_update_chip_running">运行 %1$s</string>
-    <string name="live_update_chip_waiting">待办 %1$s</string>
-    <string name="live_update_chip_disconnected">未连接</string>
     <string name="task_island_title">任务动态岛</string>
     <string name="task_island_on">开启</string>
     <string name="task_island_off">关闭</string>
@@ -317,7 +312,6 @@
     <string name="task_list_completed">未读完成</string>
     <string name="task_list_unavailable">任务所属电脑暂不可用，请选择对应的已配对电脑后重试。</string>
     <string name="widget_task_large_counts_active">进行 %1$d</string>
-    <string name="widget_task_large_counts_done">未读 %1$d</string>
     <string name="widget_task_large_counts_waiting">待决 %1$d</string>
     <string name="widget_task_large_counts_failed">失败 %1$d</string>
 </resources>

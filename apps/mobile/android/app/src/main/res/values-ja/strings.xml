@@ -270,12 +270,10 @@
     <string name="widget_task_large_description">実行中の DSH タスクを大きなボードで表示します。</string>
     <string name="widget_task_refresh">更新</string>
     <string name="widget_task_empty_hint">タスクはまだありません · 更新をタップして同期</string>
-    <string name="widget_task_footer_hint">タスクをタップして開く · 更新をタップして同期</string>
     <string name="widget_task_status_connected">接続済み</string>
     <string name="widget_task_status_disconnected">未接続</string>
     <string name="widget_task_status_off">通知オフ</string>
     <string name="widget_task_counts_waiting">入力待ち %1$d</string>
-    <string name="widget_task_counts_running">実行中 %1$d</string>
     <string name="widget_task_counts_failed">失敗 %1$d</string>
     <string name="widget_task_counts_empty">タスクはまだありません</string>
     <string name="widget_task_state_waiting">入力待ち</string>
@@ -289,9 +287,6 @@
     <string name="widget_task_footer_stale">古い情報 · %1$s</string>
     <string name="notification_channel_live">タスクのリアルタイム状況</string>
     <string name="notification_channel_live_description">実行中のタスクの進捗をステータスバーとライブ アップデートに表示します</string>
-    <string name="live_update_chip_running">実行 %1$s</string>
-    <string name="live_update_chip_waiting">待機 %1$s</string>
-    <string name="live_update_chip_disconnected">未接続</string>
     <string name="widget_task_notice_done_title">タスク完了</string>
     <string name="widget_task_notice_failed_title">タスク失敗</string>
     <string name="widget_task_notice_cancelled_title">タスクをキャンセルしました</string>
@@ -317,7 +312,6 @@
     <string name="task_list_completed">未読の完了</string>
     <string name="task_list_unavailable">このタスクのパソコンに接続できません。ペアリング済みのパソコンを選択して再試行してください。</string>
     <string name="widget_task_large_counts_active">進行 %1$d</string>
-    <string name="widget_task_large_counts_done">未読 %1$d</string>
     <string name="widget_task_large_counts_waiting">入力 %1$d</string>
     <string name="widget_task_large_counts_failed">失敗 %1$d</string>
 </resources>

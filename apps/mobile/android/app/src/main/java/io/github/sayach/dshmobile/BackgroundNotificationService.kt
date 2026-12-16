@@ -260,8 +260,12 @@ internal class BackgroundNotificationService : Service() {
     }
 
     private fun markEventDelivered() {
-        preferences().edit()
+        val prefs = preferences()
+        // The delivery time belongs to the computer it came from; another binding
+        // must not inherit it just because it is selected now.
+        prefs.edit()
             .putLong(KEY_LAST_EVENT_AT, System.currentTimeMillis())
+            .putString(KEY_LAST_EVENT_DEVICE, prefs.getString(KEY_DEVICE, null))
             .remove(KEY_LAST_ERROR)
             .apply()
         Log.i(LOG_TAG, "background task event delivered")
@@ -545,6 +549,7 @@ internal class BackgroundNotificationService : Service() {
         private const val KEY_DEVICE = "device"
         private const val KEY_CONNECTED = "connected"
         private const val KEY_LAST_EVENT_AT = "lastEventAt"
+        private const val KEY_LAST_EVENT_DEVICE = "lastEventDevice"
         private const val KEY_LAST_ERROR = "lastError"
         private const val BACKGROUND_EVENT_PATH = "/mobile-access/background-events"
         private const val LOG_TAG = "DshMobileBg"
@@ -590,7 +595,11 @@ internal class BackgroundNotificationService : Service() {
                 .put("canPromote", Build.VERSION.SDK_INT >= 36 && manager?.canPostPromotedNotifications() == true)
                 .put(
                     "lastEventAt",
-                    if (matchesSource && prefs.contains(KEY_LAST_EVENT_AT)) prefs.getLong(KEY_LAST_EVENT_AT, 0) else JSONObject.NULL,
+                    // A record written before the per-device marker belongs to the bound device.
+                    if (matchesSource && prefs.getString(KEY_LAST_EVENT_DEVICE, prefs.getString(KEY_DEVICE, null)) ==
+                        prefs.getString(KEY_DEVICE, null) && prefs.contains(KEY_LAST_EVENT_AT)) {
+                        prefs.getLong(KEY_LAST_EVENT_AT, 0)
+                    } else JSONObject.NULL,
                 )
                 .put("lastError", if (matchesSource) prefs.getString(KEY_LAST_ERROR, null) ?: JSONObject.NULL else JSONObject.NULL)
         }
@@ -686,7 +695,9 @@ internal class BackgroundNotificationService : Service() {
             context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit()
                 .putBoolean(KEY_ENABLED, enabled)
                 .apply()
-            if (!enabled) clearWidgetSnapshot(context)
+            // Turning reminders off is not unpairing: keep the completion dedupe
+            // state, or the next poll would repost a notification the user cleared.
+            if (!enabled) clearWidgetSnapshot(context, forgetCompletion = false)
         }
 
         /** Withdraw the opt-in flag and its device binding so no reader can report an enabled service. */
@@ -700,11 +711,11 @@ internal class BackgroundNotificationService : Service() {
         }
 
         /** Forget the last snapshot so an unpaired phone keeps no task titles. */
-        private fun clearWidgetSnapshot(context: Context) {
+        private fun clearWidgetSnapshot(context: Context, forgetCompletion: Boolean = true) {
             runCatching {
                 TaskProgressWidgetStore(context).clear()
                 TaskProgressWidgetUpdater.refreshAll(context)
-                TaskProgressLiveUpdate.cancelAll(context)
+                TaskProgressLiveUpdate.cancelAll(context, forget = forgetCompletion)
             }
         }
 

@@ -271,12 +271,10 @@
     <string name="widget_task_large_description">Un panel más grande de las tareas de DSH en curso.</string>
     <string name="widget_task_refresh">Actualizar</string>
     <string name="widget_task_empty_hint">Aún no hay tareas · toca actualizar para sincronizar</string>
-    <string name="widget_task_footer_hint">Toca una tarea para abrirla · toca actualizar para sincronizar</string>
     <string name="widget_task_status_connected">Conectado</string>
     <string name="widget_task_status_disconnected">Sin conexión</string>
     <string name="widget_task_status_off">Recordatorios desactivados</string>
     <string name="widget_task_counts_waiting">Esperando respuesta: %1$d</string>
-    <string name="widget_task_counts_running">%1$d en curso</string>
     <string name="widget_task_counts_failed">%1$d fallidas</string>
     <string name="widget_task_counts_empty">Aún no hay tareas</string>
     <string name="widget_task_state_waiting">Esperando respuesta</string>
@@ -290,9 +288,6 @@
     <string name="widget_task_footer_stale">Sin actualizar · %1$s</string>
     <string name="notification_channel_live">Estado de tareas en tiempo real</string>
     <string name="notification_channel_live_description">Muestra el progreso de las tareas en la barra de estado y en las actualizaciones en tiempo real</string>
-    <string name="live_update_chip_running">%1$s act.</string>
-    <string name="live_update_chip_waiting">%1$s pend</string>
-    <string name="live_update_chip_disconnected">Sin red</string>
     <string name="widget_task_notice_done_title">Tarea finalizada</string>
     <string name="widget_task_notice_failed_title">La tarea falló</string>
     <string name="widget_task_notice_cancelled_title">Tarea cancelada</string>
@@ -318,7 +313,6 @@
     <string name="task_list_completed">Finalizadas sin leer</string>
     <string name="task_list_unavailable">El equipo de esta tarea no está disponible. Selecciona el equipo vinculado y vuelve a intentarlo.</string>
     <string name="widget_task_large_counts_active">Activas %1$d</string>
-    <string name="widget_task_large_counts_done">Sin leer %1$d</string>
     <string name="widget_task_large_counts_waiting">Espera %1$d</string>
     <string name="widget_task_large_counts_failed">Fallo %1$d</string>
 </resources>

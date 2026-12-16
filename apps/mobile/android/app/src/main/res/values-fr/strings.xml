@@ -271,12 +271,10 @@
     <string name="widget_task_large_description">Un tableau plus grand des tâches DSH en cours.</string>
     <string name="widget_task_refresh">Actualiser</string>
     <string name="widget_task_empty_hint">Aucune tâche pour le moment · touchez actualiser pour synchroniser</string>
-    <string name="widget_task_footer_hint">Touchez une tâche pour l’ouvrir · touchez actualiser pour synchroniser</string>
     <string name="widget_task_status_connected">Connecté</string>
     <string name="widget_task_status_disconnected">Non connecté</string>
     <string name="widget_task_status_off">Rappels désactivés</string>
     <string name="widget_task_counts_waiting">Réponse attendue : %1$d</string>
-    <string name="widget_task_counts_running">%1$d en cours</string>
     <string name="widget_task_counts_failed">%1$d en échec</string>
     <string name="widget_task_counts_empty">Aucune tâche pour le moment</string>
     <string name="widget_task_state_waiting">Réponse attendue</string>
@@ -290,9 +288,6 @@
     <string name="widget_task_footer_stale">Non actualisé · %1$s</string>
     <string name="notification_channel_live">État des tâches en temps réel</string>
     <string name="notification_channel_live_description">Affiche la progression des tâches dans la barre d’état et les mises à jour en direct</string>
-    <string name="live_update_chip_running">%1$s act.</string>
-    <string name="live_update_chip_waiting">%1$s att.</string>
-    <string name="live_update_chip_disconnected">Hors l.</string>
     <string name="widget_task_notice_done_title">Tâche terminée</string>
     <string name="widget_task_notice_failed_title">Échec de la tâche</string>
     <string name="widget_task_notice_cancelled_title">Tâche annulée</string>
@@ -318,7 +313,6 @@
     <string name="task_list_completed">Terminées non lues</string>
     <string name="task_list_unavailable">L’ordinateur de cette tâche est indisponible. Sélectionnez l’ordinateur associé et réessayez.</string>
     <string name="widget_task_large_counts_active">Actif %1$d</string>
-    <string name="widget_task_large_counts_done">Non lues %1$d</string>
     <string name="widget_task_large_counts_waiting">Attente %1$d</string>
     <string name="widget_task_large_counts_failed">Échec %1$d</string>
 </resources>

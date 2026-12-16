@@ -317,6 +317,7 @@ class MainActivity : Activity() {
         pendingNotificationDeviceKey = (if (savedInstanceState == null) intent.getStringExtra(TaskSessionNavigation.EXTRA_DEVICE_KEY)
             else savedInstanceState.getString(STATE_NOTIFICATION_DEVICE_KEY))
             ?.takeIf { pendingNotificationNavigate != null && it.length in 1..256 }
+        intent.removeExtra(NativeBridgePolicy.EXTRA_NOTIFICATION_NAVIGATE)
         intent.removeExtra(TaskSessionNavigation.EXTRA_DEVICE_KEY)
         val retainedHandoff = lastNonConfigurationInstance as? RetainedBridgeHandoff
         restoredNativeBridgeState = retainedHandoff?.bridgeState
@@ -5543,6 +5544,10 @@ class MainActivity : Activity() {
     private fun requestBatteryOptimizationExemption() {
         val power = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
         if (power.isIgnoringBatteryOptimizations(packageName)) return
+        // One automatic ask per install: a refusal must not be re-prompted every time
+        // the reminder switch is turned back on. The system settings page stays manual.
+        if (preferences.getBoolean(PREFERENCE_BATTERY_EXEMPTION_REQUESTED, false)) return
+        preferences.edit().putBoolean(PREFERENCE_BATTERY_EXEMPTION_REQUESTED, true).apply()
         runCatching {
             startActivity(Intent(
                 Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
@@ -6123,6 +6128,7 @@ class MainActivity : Activity() {
         const val PREFERENCE_LAUNCH_BEHAVIOR = "launch_behavior"
         const val PREFERENCE_NEARBY_PERMISSION_LIMITED = "nearby_permission_limited"
         const val PREFERENCE_NOTIFICATION_PERMISSION_REQUESTED = "notification_permission_requested"
+        const val PREFERENCE_BATTERY_EXEMPTION_REQUESTED = "battery_exemption_requested"
         const val PREFERENCE_WEB_CHROME_COLOR = "web_chrome_color"
         const val PREFERENCE_APP_ICON = "app_icon"
         const val EXTRA_REOPEN_SETTINGS = "reopen_settings"
