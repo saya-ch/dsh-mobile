@@ -42,10 +42,15 @@ class WidgetRemoteViewsLayoutTest {
         val large = ids(File(dir, "widget_task_progress_4x4.xml"))
 
         assertTrue(strip.containsAll(setOf("widget_task_summary_active", "widget_task_summary_done", "widget_task_compact_title")))
-        assertTrue(board.containsAll(setOf("widget_task_header_counts", "widget_task_row_0", "widget_task_row_1", "widget_task_row_2")))
+        assertTrue(board.containsAll(setOf("widget_task_header_counts", "widget_task_rows")))
         assertTrue(large.containsAll(setOf(
             "widget_task_summary_active", "widget_task_summary_done", "widget_task_summary_waiting", "widget_task_summary_failed",
-            "widget_task_row_0", "widget_task_row_1", "widget_task_row_2", "widget_task_row_3", "widget_task_row_4", "widget_task_row_5",
+            "widget_task_rows",
+        )))
+        // The board layouts add this one row layout per task instead of repeating rows.
+        val row = ids(File(dir, "widget_task_row.xml"))
+        assertTrue(row.containsAll(setOf(
+            "widget_task_row", "widget_task_row_icon", "widget_task_row_title", "widget_task_row_state", "widget_task_row_time",
         )))
     }
 
@@ -57,6 +62,7 @@ class WidgetRemoteViewsLayoutTest {
             "widget_task_progress_4x2.xml",
             "widget_task_progress_4x4.xml",
             "widget_task_progress_loading.xml",
+            "widget_task_row.xml",
         )
         val factory = DocumentBuilderFactory.newInstance()
         for (name in names) {

@@ -28,27 +28,6 @@ internal object TaskProgressWidgetRenderer {
     private const val BOARD_ROWS = 3
     private const val LARGE_ROWS = 6
 
-    private val ROW_IDS = intArrayOf(
-        R.id.widget_task_row_0, R.id.widget_task_row_1, R.id.widget_task_row_2,
-        R.id.widget_task_row_3, R.id.widget_task_row_4, R.id.widget_task_row_5,
-    )
-    private val ICON_IDS = intArrayOf(
-        R.id.widget_task_row_icon_0, R.id.widget_task_row_icon_1, R.id.widget_task_row_icon_2,
-        R.id.widget_task_row_icon_3, R.id.widget_task_row_icon_4, R.id.widget_task_row_icon_5,
-    )
-    private val TITLE_IDS = intArrayOf(
-        R.id.widget_task_row_title_0, R.id.widget_task_row_title_1, R.id.widget_task_row_title_2,
-        R.id.widget_task_row_title_3, R.id.widget_task_row_title_4, R.id.widget_task_row_title_5,
-    )
-    private val STATE_IDS = intArrayOf(
-        R.id.widget_task_row_state_0, R.id.widget_task_row_state_1, R.id.widget_task_row_state_2,
-        R.id.widget_task_row_state_3, R.id.widget_task_row_state_4, R.id.widget_task_row_state_5,
-    )
-    private val TIME_IDS = intArrayOf(
-        R.id.widget_task_row_time_0, R.id.widget_task_row_time_1, R.id.widget_task_row_time_2,
-        R.id.widget_task_row_time_3, R.id.widget_task_row_time_4, R.id.widget_task_row_time_5,
-    )
-
     private class Facts(
         val progress: WidgetProgress?,
         val savedAt: Long,
@@ -83,15 +62,8 @@ internal object TaskProgressWidgetRenderer {
         )
         val facts = facts(context)
 
-        val statusLabel: Int
-        val statusColor: Int
-        when {
-            facts.connected -> { statusLabel = R.string.widget_task_status_connected; statusColor = R.color.app_success }
-            facts.enabled -> { statusLabel = R.string.widget_task_status_disconnected; statusColor = R.color.app_error }
-            else -> { statusLabel = R.string.widget_task_status_off; statusColor = R.color.app_secondary }
-        }
-        views.setTextViewText(R.id.widget_task_header_status, context.getString(statusLabel))
-        views.setTextColor(R.id.widget_task_header_status, ContextCompat.getColor(context, statusColor))
+        views.setTextViewText(R.id.widget_task_header_status, context.getString(connectionLabel(facts)))
+        views.setTextColor(R.id.widget_task_header_status, ContextCompat.getColor(context, connectionColor(facts)))
         val summary = TaskCompletionReadStore(context).summary(facts.progress)
         views.setTextViewText(
             R.id.widget_task_summary_active,
@@ -120,24 +92,22 @@ internal object TaskProgressWidgetRenderer {
         val tasks = TaskProgressWidgetModel.recentTasks(facts.progress, if (large) LARGE_ROWS else BOARD_ROWS)
         views.setViewVisibility(R.id.widget_task_rows, if (tasks.isEmpty()) View.GONE else View.VISIBLE)
         views.setViewVisibility(R.id.widget_task_empty, if (tasks.isEmpty()) View.VISIBLE else View.GONE)
-        for (index in 0 until (if (large) LARGE_ROWS else BOARD_ROWS)) {
-            val task = tasks.getOrNull(index)
-            if (task == null) {
-                views.setViewVisibility(ROW_IDS[index], View.GONE)
-                continue
-            }
-            views.setViewVisibility(ROW_IDS[index], View.VISIBLE)
-            views.setInt(ROW_IDS[index], "setBackgroundResource", rowBackground(task.state))
-            views.setInt(STATE_IDS[index], "setBackgroundResource", chipBackground(task.state))
-            views.setImageViewResource(ICON_IDS[index], stateIcon(task.state))
-            views.setTextViewText(TITLE_IDS[index], task.title)
-            views.setTextViewText(STATE_IDS[index], stateText(context, task))
-            views.setTextColor(STATE_IDS[index], ContextCompat.getColor(context, stateColor(task.state)))
-            views.setTextViewText(TIME_IDS[index], TaskProgressWidgetModel.elapsedLabel(elapsedOf(task, facts.now)))
-            views.setOnClickPendingIntent(
-                ROW_IDS[index],
+        views.removeAllViews(R.id.widget_task_rows)
+        for ((index, task) in tasks.withIndex()) {
+            // Every row is the same layout; RemoteViews.addView is a standard action.
+            val row = RemoteViews(context.packageName, R.layout.widget_task_row)
+            row.setInt(R.id.widget_task_row, "setBackgroundResource", rowBackground(task.state))
+            row.setInt(R.id.widget_task_row_state, "setBackgroundResource", chipBackground(task.state))
+            row.setImageViewResource(R.id.widget_task_row_icon, stateIcon(task.state))
+            row.setTextViewText(R.id.widget_task_row_title, task.title)
+            row.setTextViewText(R.id.widget_task_row_state, stateText(context, task))
+            row.setTextColor(R.id.widget_task_row_state, ContextCompat.getColor(context, stateColor(task.state)))
+            row.setTextViewText(R.id.widget_task_row_time, TaskProgressWidgetModel.elapsedLabel(elapsedOf(task, facts.now)))
+            row.setOnClickPendingIntent(
+                R.id.widget_task_row,
                 openSession(context, appWidgetId, index, task.sessionId) ?: openApp(context, appWidgetId),
             )
+            views.addView(R.id.widget_task_rows, row)
         }
 
         views.setTextViewText(R.id.widget_task_footer, footer(context, facts.savedAt, facts.now))
@@ -205,6 +175,12 @@ internal object TaskProgressWidgetRenderer {
         facts.connected -> R.string.widget_task_status_connected
         facts.enabled -> R.string.widget_task_status_disconnected
         else -> R.string.widget_task_status_off
+    }
+
+    private fun connectionColor(facts: Facts): Int = when {
+        facts.connected -> R.color.app_success
+        facts.enabled -> R.color.app_error
+        else -> R.color.app_secondary
     }
 
     /** State plus the tool that is running, bounded so the chip cannot crowd out the title. */
