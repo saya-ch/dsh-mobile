@@ -73,6 +73,20 @@ class TaskProgressWidgetModelTest {
     }
 
     @Test
+    fun parsesTheFullHostApiBoundForHonestAggregateCounts() {
+        assertEquals(32, TaskProgressWidgetModel.MAX_PARSED_TASKS)
+        val tasks = (0..32).map { index ->
+            task(sessionId = "session-$index", state = "completed", updatedAt = index.toLong())
+        }
+        val progress = TaskProgressWidgetModel.parse(snapshot(*tasks.toTypedArray()))!!
+
+        assertEquals(32, progress.tasks.size)
+        assertEquals(32, TaskProgressWidgetModel.summary(progress).total)
+        assertEquals(32, TaskProgressWidgetModel.summary(progress).completed)
+        assertFalse(progress.tasks.any { it.sessionId == "session-32" })
+    }
+
+    @Test
     fun mapsUnknownStateToIdleAndDropsNonStructuralToolNames() {
         val progress = TaskProgressWidgetModel.parse(snapshot(
             task(state = "something-new", tool = "bash --token=abc"),
@@ -99,6 +113,34 @@ class TaskProgressWidgetModelTest {
             task(sessionId = "run-new", state = "running", updatedAt = 8_000L),
         ))
         assertEquals(listOf("wait", "run-new", "run-old"), TaskProgressWidgetModel.visibleTasks(progress).map { it.sessionId })
+    }
+
+    @Test
+    fun recentTasksAreRootOnlyNewestFirstAndCapped() {
+        val progress = TaskProgressWidgetModel.parse(snapshot(
+            task(sessionId = "old-done", state = "completed", updatedAt = 1_000L),
+            task(sessionId = "new-wait", state = "waiting", updatedAt = 5_000L),
+            task(sessionId = "child-newest", parentSessionId = "root", state = "completed", updatedAt = 9_000L),
+            task(sessionId = "middle-failed", state = "failed", updatedAt = 3_000L),
+            task(sessionId = "newest-running", state = "running", updatedAt = 8_000L),
+        ))!!
+
+        assertEquals(listOf("newest-running", "new-wait", "middle-failed"), TaskProgressWidgetModel.recentTasks(progress, 3).map { it.sessionId })
+        assertEquals(listOf("newest-running"), TaskProgressWidgetModel.recentTasks(progress, 1).map { it.sessionId })
+        assertTrue(TaskProgressWidgetModel.recentTasks(progress, 0).isEmpty())
+    }
+
+    @Test
+    fun summaryCountsCompletedRootTasksOnly() {
+        val progress = TaskProgressWidgetModel.parse(snapshot(
+            task(sessionId = "running", state = "running"),
+            task(sessionId = "waiting", state = "waiting"),
+            task(sessionId = "failed", state = "failed"),
+            task(sessionId = "done", state = "completed"),
+            task(sessionId = "child-done", parentSessionId = "running", state = "completed"),
+        ))!!
+
+        assertEquals(WidgetSummary(waiting = 1, running = 1, failed = 1, total = 4, completed = 1), TaskProgressWidgetModel.summary(progress))
     }
 
     @Test

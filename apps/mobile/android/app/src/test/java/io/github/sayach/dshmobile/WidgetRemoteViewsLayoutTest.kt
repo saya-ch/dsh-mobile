@@ -25,6 +25,30 @@ class WidgetRemoteViewsLayoutTest {
         File("apps/mobile/android/app/src/main/res/layout"),
     ).firstOrNull { it.isDirectory } ?: error("widget layout directory not found from ${File(".").absolutePath}")
 
+    private fun ids(layout: File): Set<String> {
+        val document = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(layout)
+        val nodes = document.getElementsByTagName("*")
+        return (0 until nodes.length).mapNotNull { index ->
+            val id = (nodes.item(index) as Element).getAttribute("android:id")
+            id.substringAfterLast('/').takeIf { it.isNotEmpty() }
+        }.toSet()
+    }
+
+    @Test
+    fun eachWidgetSizeDeclaresItsSummaryAndRecentTaskRows() {
+        val dir = layoutDir()
+        val strip = ids(File(dir, "widget_task_progress_4x1.xml"))
+        val board = ids(File(dir, "widget_task_progress_4x2.xml"))
+        val large = ids(File(dir, "widget_task_progress_4x4.xml"))
+
+        assertTrue(strip.containsAll(setOf("widget_task_summary_active", "widget_task_summary_done", "widget_task_compact_title")))
+        assertTrue(board.containsAll(setOf("widget_task_header_counts", "widget_task_row_0", "widget_task_row_1", "widget_task_row_2")))
+        assertTrue(large.containsAll(setOf(
+            "widget_task_summary_active", "widget_task_summary_done", "widget_task_summary_waiting", "widget_task_summary_failed",
+            "widget_task_row_0", "widget_task_row_1", "widget_task_row_2", "widget_task_row_3", "widget_task_row_4", "widget_task_row_5",
+        )))
+    }
+
     @Test
     fun widgetLayoutsUseOnlyRemoteViewsSupportedViews() {
         val dir = layoutDir()

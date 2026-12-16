@@ -36,7 +36,7 @@ class PlainTextDraftTransferWiringTest {
         assertTrue(stage.contains("lifecycleOwner == sameHostGate.generation"))
         assertTrue(stage.contains("PairedDeviceStatusPolicy.mayApplyResult(it, saved)"))
         assertTrue(stage.contains("target.destroy(); parent.removeView(shield)"))
-        assertTrue(text.contains("if (stagedBrowser == null) browser.loadUrl(initialUrl)"))
+        assertTrue(text.contains("if (stagedBrowser == null || notificationRoute != null) browser.loadUrl(initialUrl)"))
     }
 
     @Test fun stagedPromotionReusesThePreNavigationBridgeAndInitializesDisplayScaleWithoutReload() {
@@ -44,7 +44,8 @@ class PlainTextDraftTransferWiringTest {
         val show = activity.substringAfter("private fun showBrowser(").substringBefore("private fun openTaskNotificationSettings")
         assertTrue(show.contains("stagedBrowser: StagedBrowser? = null"))
         assertTrue(show.contains("val browser = stagedBrowser?.browser ?: WebView(this)"))
-        assertTrue(show.contains("nativeBridge = (stagedBrowser?.bridge ?: NativeBridge(this, browser, origin, bridgeState))"))
+        assertTrue(show.contains("nativeBridge = (stagedBrowser?.bridge ?: NativeBridge("))
+        assertTrue(show.contains("this, browser, origin, bridgeState, sourceDeviceKey = browserDeviceKey,"))
         assertTrue(show.contains("if (stagedBrowser == null) installBrowserCompatibilityShim(browser, origin)"))
         assertTrue(show.contains("else { displayScale.onDocumentReady(); nativeBridge?.injectPage(); finishConnectionAttempt() }"))
     }

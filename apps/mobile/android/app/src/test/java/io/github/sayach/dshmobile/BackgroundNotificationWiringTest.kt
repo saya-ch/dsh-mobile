@@ -46,7 +46,7 @@ class BackgroundNotificationWiringTest {
         val notification = source("java/io/github/sayach/dshmobile/BackgroundTaskNotification.kt")
         val bridge = source("java/io/github/sayach/dshmobile/NativeBridge.kt")
         val activity = source("java/io/github/sayach/dshmobile/MainActivity.kt")
-        assertTrue(service.contains("fun status(context: Context): JSONObject"))
+        assertTrue(service.contains("fun status(context: Context, sourceDeviceKey: String? = null): JSONObject"))
         assertTrue(service.contains("\"connected\""))
         assertTrue(service.contains("\"lastEventAt\""))
         assertTrue(service.contains("\"lastError\""))
@@ -70,7 +70,7 @@ class BackgroundNotificationWiringTest {
         assertTrue(service.contains("Log.w(LOG_TAG"))
         assertTrue(bridge.contains("var onGetBackgroundNotificationStatus"))
         assertTrue(bridge.contains("status?.invoke()"))
-        assertTrue(activity.contains("BackgroundNotificationService.status(this)"))
+        assertTrue(activity.contains("BackgroundNotificationService.status(this, browserDeviceKey.orEmpty())"))
         assertTrue(activity.contains("resumeIfEnabled"))
     }
 
@@ -79,7 +79,9 @@ class BackgroundNotificationWiringTest {
         val activity = source("java/io/github/sayach/dshmobile/MainActivity.kt")
         assertTrue(activity.contains("window.__dshMobileOpenSession"))
         assertTrue(activity.contains("evaluateJavascript(script)"))
-        assertTrue(activity.contains("if (!handled) browser.loadUrl(full)"))
+        assertTrue(activity.contains("if (handled) clearPendingNotificationNavigation()"))
+        assertTrue(activity.contains("else browser.loadUrl(full)"))
+        assertTrue(activity.contains("notificationNavigationGeneration != requestGeneration"))
         // The cold-start path still owns its pending route through showBrowser().
         assertTrue(activity.contains("pendingNotificationNavigate"))
     }
