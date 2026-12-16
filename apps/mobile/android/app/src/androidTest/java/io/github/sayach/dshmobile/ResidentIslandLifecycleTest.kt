@@ -286,7 +286,6 @@ class ResidentIslandLifecycleTest {
     }
 
     private fun field(owner: Any, name: String) = owner.javaClass.getDeclaredField(name).apply { isAccessible = true }
-    private fun onMain(action: () -> Unit) = instrumentation.runOnMainSync { action() }
     private fun island() = manager.activeNotifications.firstOrNull { it.id == 7101 && it.tag == null }
     private fun hosted() = manager.activeNotifications.firstOrNull { it.id == 7100 && it.tag == null }
     private fun hostedHasCounts(active: Int, completed: Int): Boolean {

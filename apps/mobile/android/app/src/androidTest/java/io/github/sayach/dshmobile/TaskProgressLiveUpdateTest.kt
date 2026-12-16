@@ -526,8 +526,6 @@ class TaskProgressLiveUpdateTest {
             .put("state", state).put("turn", 42).put("startedAt", startedAt).put("updatedAt", updatedAt)))
         .toString()
 
-    private fun onMain(action: () -> Unit) = instrumentation.runOnMainSync { action() }
-
     private fun pending(): Boolean {
         var value = false
         onMain { value = TaskProgressLiveUpdate::class.java.getDeclaredField("eligibilityPending")

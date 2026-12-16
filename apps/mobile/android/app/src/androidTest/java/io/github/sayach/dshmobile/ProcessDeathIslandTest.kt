@@ -253,8 +253,6 @@ class ProcessDeathIslandTest {
         putBoolean("serviceHosting", BackgroundNotificationService.isHosting())
         putString("records", manager.activeNotifications.joinToString { "id=" + it.id + ",flags=" + it.notification.flags })
     })
-
-    private fun onMain(action: () -> Unit) = instrumentation.runOnMainSync(action)
     private fun await(reason: String, condition: () -> Boolean) =
         await(reason, 30_000, onTimeout = { fail("Timed out: $reason") }, condition = condition)
 }

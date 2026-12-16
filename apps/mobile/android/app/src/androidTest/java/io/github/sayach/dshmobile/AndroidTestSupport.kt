@@ -2,6 +2,12 @@ package io.github.sayach.dshmobile
 
 import android.content.Context
 import android.os.SystemClock
+import androidx.test.platform.app.InstrumentationRegistry
+
+/** Runs [action] on the main thread, where Activity and notification ownership live. */
+internal fun onMain(action: () -> Unit) {
+    InstrumentationRegistry.getInstrumentation().runOnMainSync(action)
+}
 
 /**
  * Polls [condition] until it holds. [onTimeout] runs first so each suite keeps
