@@ -160,7 +160,7 @@ platform.setColorized(true).build()   // 不满足时再试旧版要求的彩色
 
 ### 4.3 岛策略
 
-只有快照中存在 `running` 或 `waiting` 的根任务时才请求岛；仅子代理运行、已结束的任务或只有连接状态都不请求。用户划掉后，相同内容不会因重复快照或重连再次出现，真实内容变化或重新开启开关才会恢复。
+App 会话存活、任务岛开关已启用且当前内容未被划掉时，就会显示任务岛；根任务状态只决定计数和摘要文字，没有快照时也会显示 `▶0   ✓0`。仅子代理运行、已结束的任务或只有连接状态都不单独创建会话。用户划掉后，相同内容不会因重复快照或重连再次出现，真实内容变化或重新开启开关才会恢复。
 
 ### 4.4 摘要文案
 
@@ -213,7 +213,7 @@ AOSP 镜像上也能看到 Live Update 胶囊（回到桌面/状态栏），但�
 
 ### 5.5 调试探针
 
-Debug 构建可用 `TaskProgressLiveUpdate.probe()` 打印框架对每种通知形状的 promotable 判断，以及 `isRequestPromotedOngoing`、`hasPromotableStyle`、`containsCustomViews` 等逐项条件。
+Debug 构建中的 `TaskProgressLiveUpdate.probe()` 会打印框架对每种通知形状的 promotable 判断，以及 `isRequestPromotedOngoing`、`hasPromotableStyle`、`containsCustomViews` 等逐项条件。仅安装 Debug 包不会自动输出：需要在 API 36 及以上通过调试器或临时调用点执行该函数，并在 `DshMobileBg` 日志中查看结果。
 
 ## 6. 已知限制与坑
 

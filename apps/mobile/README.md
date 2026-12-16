@@ -265,9 +265,9 @@ Pass `-PirohNative=false` for a fast toolchain-free lane that builds the origina
 
 Native builds also include the JVM TLS verifier matching `native/Cargo.lock`, from the revision-pinned official Maven archive. Preserve its JNI/Proguard rules: compiling and packaging the `.so` alone is insufficient. The APK verifier checks the retained JVM classes and native entry names in both Debug and minified Release builds.
 
-Current-source Debug builds use package `io.github.sayach.dshmobile.debug` with a `-debug.<number>` version suffix, currently `0.8.8-debug.4`. They install beside the official App with separate storage and pairings. They do not upgrade or migrate an older unsuffixed Debug installation; preserve that app and its data rather than uninstalling or clearing it to switch packages. Release builds keep `io.github.sayach.dshmobile` and the established signer.
+Current-source Debug builds use package `io.github.sayach.dshmobile.debug` with a `-debug.<number>` version suffix, currently `0.8.9-debug.9`. They install beside the official App with separate storage and pairings. They do not upgrade or migrate an older unsuffixed Debug installation; preserve that app and its data rather than uninstalling or clearing it to switch packages. Release builds keep `io.github.sayach.dshmobile` and the established signer.
 
-The debug build number is the checked-in `debugBuildNumber = 4` in [app/build.gradle.kts](android/app/build.gradle.kts). Increment it for each subsequent Debug build (`5` produces `0.8.8-debug.5`); rebuilding without changing this value keeps the same number. This counter does not change the release version or `versionCode`.
+The debug build number is the checked-in `debugBuildNumber = 9` in [app/build.gradle.kts](android/app/build.gradle.kts). Increment it for each subsequent Debug build (`10` produces `0.8.9-debug.10`); rebuilding without changing this value keeps the same number. This counter does not change the release version or `versionCode`.
 
 The verified stable release is [Android 0.8.9](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.9), build 102. The compatibility and full APKs each have a matching `.sha256` asset. Both public downloads retain the established release signer and package `io.github.sayach.dshmobile`. Earlier release history belongs in [CHANGELOG](../../CHANGELOG.md).
 

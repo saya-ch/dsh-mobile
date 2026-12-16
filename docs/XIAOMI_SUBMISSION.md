@@ -23,18 +23,20 @@ a deliberate later step.
 
 ## When an island is requested
 
-DSH requests a Live Update only while its native task snapshot contains at least
-one root task in `running` or `waiting`. This is an active-task policy, not an
-always-on connection indicator. Merely enabling Live Updates in Android settings
-or receiving a task-completion alert does not create an active task.
+While the App session is resident, DSH requests the task island whenever the
+island switch is on and the current content has not been swiped away. Root task
+states only feed the counts and the summary text: with no snapshot at all the
+island still shows `▶0   ✓0`. Merely enabling Live Updates in Android settings or
+receiving a task-completion alert does not create an App session.
 
-| Native task state | Request an island? |
+| Native task state | Effect on the island |
 | --- | --- |
-| Root task `running` | Yes |
-| Root task `waiting` for approval/input | Yes |
-| Root task `completed`, `failed`, `cancelled` or idle | No |
-| Only a child/subagent is active, with no active root | No |
-| No task-progress snapshot has reached the App | No |
+| Root task `running` | Counted in the `▶` in-progress total |
+| Root task `waiting` for approval/input | Counted in `▶`, also shown as `?` |
+| Root task `completed` | A successful unread completion adds to `✓` |
+| Root task `failed` / `cancelled` | Shown as `✕` / not counted as completed |
+| Only a child/subagent is active | Not counted; the island keeps the last counts |
+| No task-progress snapshot | `▶0   ✓0` while the App session runs |
 
 To observe the actual path: install the current APK, connect to the paired DSH,
 enable background reminders, and keep a root task running long enough for its
@@ -61,17 +63,19 @@ AgentMonitor is a useful reference for separating three things: its default
 still requires `CONNECTED`, while its sample preview bypasses connection state;
 and ordinary event alerts never request promotion. Its status notification uses
 a silent DEFAULT channel, standard BigText style, ongoing/public state and short
-critical text. It has no Xiaomi focus payload. DSH retains its active-task policy;
-copying the sample preview or the `ALWAYS` default would change the trigger, not
-prove that an actual task notification was promoted.
+critical text. It has no Xiaomi focus payload. DSH keeps the island tied to an
+App session instead of an always-on connection indicator; copying the sample
+preview or the `ALWAYS` default would change the trigger, not prove that an
+actual task notification was promoted.
 
 Keep critical capsule text separate from detailed notification content. Android may
 show only the icon when a long label cannot fit. Both publishers use compact
 localized running/waiting labels (with a bounded count); the service uses a short
 disconnected label while retaining counts and connection detail in the full body.
 The registered-service regression exercises the real LOW channel, verifies both
-foreground-service and promoted flags, and verifies idle withdrawal. That proves
-the actual publisher on the reference AVD, not live snapshot delivery or HyperOS UI.
+foreground-service and promoted flags, and verifies the resident zero-count island
+after tasks settle. That proves the actual publisher on the reference AVD, not
+live snapshot delivery or HyperOS UI.
 
 ## Background refresh and visual limits
 
@@ -81,8 +85,11 @@ refresh enqueues a one-shot request. "Enabled" stores the opt-in, while "connect
 describes the current stream, and unrestricted battery settings do not imply either.
 The service observes the shared validated snapshot for its entire lifetime, so a
 polling result also redraws its owned notification instead of updating only the widget.
-It unregisters the observer on teardown. A real HTTPS stream fixture must verify
-background changes separately from the disconnected promotion-policy fixture above.
+It unregisters the observer on teardown. After the App session ends, a service that is
+still running ignores `task-progress` snapshots and does not update the widget cache;
+the periodic refresh or the next App session updates it later. A real HTTPS stream
+fixture must verify background changes separately from the disconnected
+promotion-policy fixture above.
 
 The system draws the island outline and animation. The public Android and Xiaomi
 contracts checked here expose no control for an outer RGB ring, a completion RGB
@@ -138,11 +145,10 @@ notify() call alone does not prove that HyperOS rendered an island.
 For camera-side summary placement, the development guide links the official
 template library: the `imageTextInfoLeft` component is the left A region and the
 sibling `bigIslandArea.textInfo` component is the right B region. The task island
-uses A for nonzero failed/waiting-decision counts and B for active/unread-completion
-counts. A retains the whale icon with no attention items or with exactly one
-nonzero attention category, alongside that category's indicator. When both failed
-and waiting-decision counts are nonzero, A omits the whale to fit both indicators.
-Keep this split
+puts the in-progress count in A after its icon, and the question/error indicators
+(when any) plus the unread-completion count in B, completed at the right edge.
+A must carry an icon: the template has no text-only A component, and the collapsed
+capsule falls back to A's icon and then to the App's desktop icon. Keep this split
 separate from Android's single `shortCriticalText` string; neither API lets the
 App promise a particular island width or prevent SystemUI's symmetric expansion.
 

@@ -265,9 +265,9 @@ Set-Location apps/mobile/android
 
 原生构建还会从固定提交的官方 Maven 归档引入与 `native/Cargo.lock` 匹配的 JVM TLS 校验组件。必须保留其 JNI／Proguard 规则，仅打包 `.so` 不足以完成接入。APK 验证会检查 Debug 和压缩后的 Release 是否保留所需 JVM 类和原生入口名称。
 
-当前源码的 Debug 构建使用包名 `io.github.sayach.dshmobile.debug` 与 `-debug.<数字>` 版本后缀，当前版本为 `0.8.8-debug.4`，可与正式 App 并存，存储和配对彼此独立。它不会升级或迁移旧版无后缀 Debug 应用；切换包名时应保留旧应用和数据，不要为此卸载或清除。Release 构建继续使用 `io.github.sayach.dshmobile` 与既定正式签名。
+当前源码的 Debug 构建使用包名 `io.github.sayach.dshmobile.debug` 与 `-debug.<数字>` 版本后缀，当前版本为 `0.8.9-debug.9`，可与正式 App 并存，存储和配对彼此独立。它不会升级或迁移旧版无后缀 Debug 应用；切换包名时应保留旧应用和数据，不要为此卸载或清除。Release 构建继续使用 `io.github.sayach.dshmobile` 与既定正式签名。
 
-Debug 构建序号来自 [app/build.gradle.kts](android/app/build.gradle.kts) 中已提交的 `debugBuildNumber = 4`。后续每个 Debug 构建都应手动递增此值（改为 `5` 即得到 `0.8.8-debug.5`）；不修改此值而重新构建，序号保持不变。该计数不改变正式版本或 `versionCode`。
+Debug 构建序号来自 [app/build.gradle.kts](android/app/build.gradle.kts) 中已提交的 `debugBuildNumber = 9`。后续每个 Debug 构建都应手动递增此值（改为 `10` 即得到 `0.8.9-debug.10`）；不修改此值而重新构建，序号保持不变。该计数不改变正式版本或 `versionCode`。
 
 已核验的正式版本为 [Android 0.8.9](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.9)，构建 102。兼容版与完整版分别附有对应的 `.sha256` 校验文件；两个公开下载均沿用正式发布签名及包名 `io.github.sayach.dshmobile`。旧版本历史集中在 [CHANGELOG](../../CHANGELOG.md)。
 
