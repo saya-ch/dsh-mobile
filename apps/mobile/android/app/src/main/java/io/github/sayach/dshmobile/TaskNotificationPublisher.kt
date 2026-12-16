@@ -83,20 +83,29 @@ internal object TaskNotificationPublisher {
 
     fun ensureChannel(context: Context, manager: NotificationManager) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        // The v1 channel is retired: it was shared by every task notification
-        // and the user already turned it off once. Remove it so the settings
-        // list shows exactly one live row per purpose.
-        manager.deleteNotificationChannel("dsh_task_completion")
-        // The channel name and description appear in Android's own notification settings, so
-        // they follow the interface language like every other string. Re-creating an existing
-        // channel updates both, which is how a language change reaches them.
         val resources = LocalePreference.resources(context)
-        manager.createNotificationChannel(
-            NotificationChannel(
-                NativeBridgePolicy.TASK_NOTIFICATION_CHANNEL_ID,
-                resources.getString(R.string.notification_channel_tasks),
-                NotificationManager.IMPORTANCE_DEFAULT,
-            ).apply { description = resources.getString(R.string.notification_channel_tasks_description) },
-        )
+        val id = NativeBridgePolicy.TASK_NOTIFICATION_CHANNEL_ID
+        val current = manager.getNotificationChannel(id)
+        if (current == null) {
+            // Carry a user's "off" choice over from the retired v1 channel: upgrading
+            // must not revive notifications they already blocked.
+            val legacy = manager.getNotificationChannel("dsh_task_completion")
+            val importance = if (legacy?.importance == NotificationManager.IMPORTANCE_NONE) {
+                NotificationManager.IMPORTANCE_NONE
+            } else NotificationManager.IMPORTANCE_DEFAULT
+            manager.createNotificationChannel(
+                NotificationChannel(id, resources.getString(R.string.notification_channel_tasks), importance)
+                    .apply { description = resources.getString(R.string.notification_channel_tasks_description) },
+            )
+        } else {
+            // Re-creating an existing channel keeps the user's importance; it only
+            // refreshes the localized name and description.
+            manager.createNotificationChannel(current.apply {
+                name = resources.getString(R.string.notification_channel_tasks)
+                description = resources.getString(R.string.notification_channel_tasks_description)
+            })
+        }
+        // Remove the retired v1 channel so the settings list shows one row per purpose.
+        manager.deleteNotificationChannel("dsh_task_completion")
     }
 }

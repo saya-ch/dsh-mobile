@@ -160,7 +160,10 @@ class TaskProgressLiveUpdateTest {
         assertTrue("A must carry an icon, otherwise HyperOS falls back to the App icon", left.has("picInfo"))
         assertEquals(5, left.getInt("type"))
         assertEquals("?1 ✕1   ✓1", island.getJSONObject("textInfo").getString("title"))
-        assertEquals("▶2   ?1 ✕1   ✓1", notification.extras.getCharSequence("android.shortCriticalText").toString())
+        // The AOSP field exists only from API 36; older hosts still get the Xiaomi payload above.
+        if (Build.VERSION.SDK_INT >= 36) {
+            assertEquals("▶2   ?1 ✕1   ✓1", notification.extras.getCharSequence("android.shortCriticalText").toString())
+        }
         assertFalse("private task titles must not widen the summary island", island.toString().contains("Private task"))
         assertNull(notification.contentView)
         assertNull(notification.bigContentView)
