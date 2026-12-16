@@ -4,6 +4,9 @@ plugins {
     id("com.android.application")
 }
 
+// Increment for each subsequent Debug build.
+val debugBuildNumber = 9
+
 val releaseStoreFile = providers.environmentVariable("DSH_ANDROID_KEYSTORE_FILE")
 val releaseStorePassword = providers.environmentVariable("DSH_ANDROID_KEYSTORE_PASSWORD")
 val releaseKeyAlias = providers.environmentVariable("DSH_ANDROID_KEY_ALIAS")
@@ -110,7 +113,7 @@ android {
             // Installable beside the release app: a distinct applicationId makes
             // Android treat this as a separate app with its own data and pairing.
             applicationIdSuffix = ".debug"
-            versionNameSuffix = "-debug"
+            versionNameSuffix = "-debug.$debugBuildNumber"
         }
         release {
             isMinifyEnabled = true

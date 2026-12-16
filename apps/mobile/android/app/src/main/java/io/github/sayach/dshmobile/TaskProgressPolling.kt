@@ -40,6 +40,7 @@ internal object TaskProgressPolling {
 
     /** User tapped refresh: replace any queued one-shot with a fresh attempt. */
     fun refreshNow(context: Context) {
+        if (TaskProgressForegroundSync.requestSnapshotRefresh()) return
         val request = OneTimeWorkRequestBuilder<TaskProgressWorker>()
             .setConstraints(NETWORK_CONSTRAINT)
             .build()
@@ -57,74 +58,77 @@ internal object TaskProgressPolling {
  * (the user must re-pair), everything else retries with WorkManager's backoff.
  */
 internal class TaskProgressWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
-    override fun doWork(): Result {
-        val context = applicationContext
-        // Temporary differential probe (debug only): compare AOSP with HyperOS.
-        if (BuildConfig.DEBUG) TaskProgressLiveUpdate.probe(context)
-        val device = BackgroundNotificationService.activeDevice(context)
-        if (device == null) {
-            Log.i(LOG_TAG, "poll: no paired device")
-            return Result.success()
-        }
-        if (device.iroh != null) {
-            Log.i(LOG_TAG, "poll: iroh transport is unsupported")
-            return Result.success()
-        }
-        return try {
-            val session = NativeAuthClient.renew(device.origin, device.deviceToken, device.caCertificate, device.instanceId)
-            val payload = fetch(device, session)
-            if (payload == null) {
-                Log.i(LOG_TAG, "poll: snapshot unavailable")
-                return Result.retry()
-            }
-            val saved = TaskProgressWidgetStore(context).save(payload)
-            if (saved) {
-                TaskProgressWidgetUpdater.refreshAll(context)
-                TaskProgressLiveUpdate.update(context)
-            }
-            Log.i(LOG_TAG, "poll: saved=$saved")
-            Result.success()
-        } catch (failure: NativeAuthFailure) {
-            Log.i(LOG_TAG, "poll: auth failure ${failure.kind}")
-            when (failure.kind) {
-                NativeAuthFailureKind.DEVICE_REVOKED,
-                NativeAuthFailureKind.DEVICE_EXPIRED,
-                NativeAuthFailureKind.PAIRING_EXPIRED,
-                    -> Result.success()
-                else -> Result.retry()
-            }
-        } catch (error: Exception) {
-            Log.i(LOG_TAG, "poll: failed ${error.javaClass.simpleName}")
-            Result.retry()
-        }
-    }
+    override fun doWork(): Result = refresh(applicationContext)
 
-    private fun fetch(device: PairedDeviceRecord, session: NativeSession): String? {
-        val connection = LocalTransport.open(device.origin, TASKS_PATH)
-        device.caCertificate?.let { connection.sslSocketFactory = PinnedTls.socketFactory(it) }
-        connection.requestMethod = "GET"
-        connection.connectTimeout = 15_000
-        connection.readTimeout = 20_000
-        connection.instanceFollowRedirects = false
-        connection.setRequestProperty("Accept", "application/json")
-        connection.setRequestProperty("Cache-Control", "no-cache")
-        connection.setRequestProperty("Origin", device.origin.serialized)
-        connection.setRequestProperty(
-            "Cookie",
-            "dsh_ma_session=${session.sessionToken}; __Host-dsh_ma_session=${session.sessionToken}",
-        )
-        return try {
-            if (connection.responseCode != HttpURLConnection.HTTP_OK) return null
-            connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
-                reader.readText().takeIf { it.length <= TaskProgressWidgetModel.MAX_PAYLOAD_CHARS }
+    companion object {
+        /** Also used by the running-session 60s fallback; never 60s periodic WorkManager work. */
+        fun refresh(context: Context, allowSave: () -> Boolean = { true }): Result {
+            if (!allowSave()) return Result.success()
+            val device = BackgroundNotificationService.activeDevice(context)
+            if (device == null) {
+                Log.i(LOG_TAG, "poll: no paired device")
+                return Result.success()
             }
-        } finally {
-            connection.disconnect()
+            if (device.iroh != null) {
+                Log.i(LOG_TAG, "poll: iroh transport is unsupported")
+                return Result.success()
+            }
+            return try {
+                val session = NativeAuthClient.renew(device.origin, device.deviceToken, device.caCertificate, device.instanceId)
+                if (!allowSave()) return Result.success()
+                val payload = fetch(device, session)
+                if (payload == null) {
+                    Log.i(LOG_TAG, "poll: snapshot unavailable")
+                    return Result.retry()
+                }
+                if (!allowSave()) return Result.success()
+                val saved = TaskProgressWidgetStore(context).save(payload, deviceKey = device.key)
+                if (saved) {
+                    TaskProgressWidgetUpdater.refreshAll(context)
+                    TaskProgressLiveUpdate.update(context)
+                }
+                Log.i(LOG_TAG, "poll: saved=$saved")
+                Result.success()
+            } catch (failure: NativeAuthFailure) {
+                Log.i(LOG_TAG, "poll: auth failure ${failure.kind}")
+                when (failure.kind) {
+                    NativeAuthFailureKind.DEVICE_REVOKED,
+                    NativeAuthFailureKind.DEVICE_EXPIRED,
+                    NativeAuthFailureKind.PAIRING_EXPIRED,
+                        -> Result.success()
+                    else -> Result.retry()
+                }
+            } catch (error: Exception) {
+                Log.i(LOG_TAG, "poll: failed ${error.javaClass.simpleName}")
+                Result.retry()
+            }
         }
-    }
 
-    private companion object {
-        const val TASKS_PATH = "/mobile-access/tasks"
-        const val LOG_TAG = "DshMobilePoll"
+        private fun fetch(device: PairedDeviceRecord, session: NativeSession): String? {
+            val connection = LocalTransport.open(device.origin, TASKS_PATH)
+            device.caCertificate?.let { connection.sslSocketFactory = PinnedTls.socketFactory(it) }
+            connection.requestMethod = "GET"
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 20_000
+            connection.instanceFollowRedirects = false
+            connection.setRequestProperty("Accept", "application/json")
+            connection.setRequestProperty("Cache-Control", "no-cache")
+            connection.setRequestProperty("Origin", device.origin.serialized)
+            connection.setRequestProperty(
+                "Cookie",
+                "dsh_ma_session=${session.sessionToken}; __Host-dsh_ma_session=${session.sessionToken}",
+            )
+            return try {
+                if (connection.responseCode != HttpURLConnection.HTTP_OK) return null
+                connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                    reader.readText().takeIf { it.length <= TaskProgressWidgetModel.MAX_PAYLOAD_CHARS }
+                }
+            } finally {
+                connection.disconnect()
+            }
+        }
+
+        private const val TASKS_PATH = "/mobile-access/tasks"
+        private const val LOG_TAG = "DshMobilePoll"
     }
 }

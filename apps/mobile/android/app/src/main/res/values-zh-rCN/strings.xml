@@ -277,7 +277,7 @@
     <string name="widget_task_counts_waiting">%1$d 待处理</string>
     <string name="widget_task_counts_running">%1$d 运行中</string>
     <string name="widget_task_counts_failed">%1$d 失败</string>
-    <string name="widget_task_counts_done">%1$d 已完成</string>
+    <string name="widget_task_counts_done">未读 %1$d</string>
     <string name="widget_task_counts_empty">暂无任务</string>
     <string name="widget_task_state_waiting">待输入</string>
     <string name="widget_task_state_running">运行中</string>
@@ -291,4 +291,33 @@
     <string name="notification_channel_live">任务实时状态</string>
     <string name="notification_channel_live_description">在状态栏和 Live Updates 中显示运行中的任务进度</string>
     <string name="widget_task_notice_done_title">任务完成</string>
+    <string name="widget_task_notice_failed_title">任务失败</string>
+    <string name="widget_task_notice_cancelled_title">任务已取消</string>
+    <string name="live_update_chip_running">运行 %1$s</string>
+    <string name="live_update_chip_waiting">待办 %1$s</string>
+    <string name="live_update_chip_disconnected">未连接</string>
+    <string name="task_island_title">任务动态岛</string>
+    <string name="task_island_on">开启</string>
+    <string name="task_island_off">关闭</string>
+    <string name="task_island_description">在动态岛中显示任务进度。空闲时显示进行 0、完成 0；手动划掉后，直到任务内容更新才重新出现。关闭此开关将隐藏任务岛。</string>
+    <string name="live_update_chip_counts">"▶%1$s   ✓%2$s"</string>
+    <string name="live_update_counts">%1$d 进行中，%2$d 完成未读</string>
+    <string name="live_update_recent_tasks">最近任务</string>
+    <string name="live_update_failed_waiting_title">%1$d项失败 · %2$d项待决策</string>
+    <plurals name="live_update_failed_title">
+        <item quantity="one">%1$d项任务失败</item>
+        <item quantity="other">%1$d项任务失败</item>
+    </plurals>
+    <plurals name="live_update_waiting_title">
+        <item quantity="one">%1$d项任务等待输入</item>
+        <item quantity="other">%1$d项任务等待输入</item>
+    </plurals>
+    <string name="live_update_empty">没有进行中的任务</string>
+    <string name="widget_task_counts_active">进行中 %1$d</string>
+    <string name="task_list_completed">未读完成</string>
+    <string name="task_list_unavailable">任务所属电脑暂不可用，请选择对应的已配对电脑后重试。</string>
+    <string name="widget_task_large_counts_active">进行 %1$d</string>
+    <string name="widget_task_large_counts_done">未读 %1$d</string>
+    <string name="widget_task_large_counts_waiting">待决 %1$d</string>
+    <string name="widget_task_large_counts_failed">失败 %1$d</string>
 </resources>

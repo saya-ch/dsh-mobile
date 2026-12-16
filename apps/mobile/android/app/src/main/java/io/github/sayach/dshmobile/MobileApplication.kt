@@ -15,9 +15,9 @@ internal class MobileApplication : Application() {
         // Before any Activity, so a failure while opening the first screen is
         // still reported.
         CrashReporting.install(this)
+        TaskProgressForegroundSync.install(this)
         // The widget is passive: this is what keeps it fresh without a service.
         TaskProgressPolling.schedule(this)
-        // Temporary differential probe (debug only): compare AOSP with HyperOS.
-        if (BuildConfig.DEBUG) TaskProgressLiveUpdate.probe(this)
+
     }
 }

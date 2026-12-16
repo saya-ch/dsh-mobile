@@ -71,6 +71,15 @@ internal object BackgroundTaskNotification {
     fun eventText(event: JSONObject, key: String): String? =
         if (event.isNull(key)) null else (event.opt(key) as? String)?.takeIf { it.isNotEmpty() }
 
+    /** The completion-only stream cannot override a known failed/cancelled root or a newer turn. */
+    fun acceptsCompletion(progress: WidgetProgress?, sessionId: String, turn: Int): Boolean {
+        val cached = progress?.tasks?.firstOrNull { it.sessionId == sessionId } ?: return true
+        if (cached.parentSessionId != null || cached.turn > turn) return false
+        if (cached.turn != turn) return true
+        return cached.state != WidgetTaskState.FAILED && cached.state != WidgetTaskState.CANCELLED &&
+            cached.state != WidgetTaskState.IDLE
+    }
+
     /**
      * Whether a completion record would actually become visible.
      *

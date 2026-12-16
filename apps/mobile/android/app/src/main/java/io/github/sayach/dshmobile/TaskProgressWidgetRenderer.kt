@@ -60,12 +60,15 @@ internal object TaskProgressWidgetRenderer {
     private fun facts(context: Context): Facts {
         val store = TaskProgressWidgetStore(context)
         val status = runCatching { BackgroundNotificationService.status(context) }.getOrNull()
+        val sessionRunning = runCatching { TaskProgressForegroundSync.isSessionRunning() }.getOrDefault(false)
+        val foregroundEnabled = sessionRunning
+        val foregroundConnected = runCatching { TaskProgressForegroundSync.isConnected() }.getOrDefault(false)
         return Facts(
             progress = store.load(),
             savedAt = store.savedAt(),
             now = System.currentTimeMillis(),
-            enabled = status?.optBoolean("enabled") == true,
-            connected = status?.optBoolean("connected") == true,
+            enabled = status?.optBoolean("enabled") == true || foregroundEnabled,
+            connected = status?.optBoolean("connected") == true || foregroundConnected,
         )
     }
 
@@ -89,16 +92,32 @@ internal object TaskProgressWidgetRenderer {
         }
         views.setTextViewText(R.id.widget_task_header_status, context.getString(statusLabel))
         views.setTextColor(R.id.widget_task_header_status, ContextCompat.getColor(context, statusColor))
-        views.setTextViewText(R.id.widget_task_header_counts, countsLabel(context, facts.progress))
+        val summary = TaskCompletionReadStore(context).summary(facts.progress)
+        views.setTextViewText(
+            R.id.widget_task_summary_active,
+            context.getString(
+                if (large) R.string.widget_task_large_counts_active else R.string.widget_task_counts_active,
+                summary.running + summary.waiting,
+            ),
+        )
+        views.setTextViewText(
+            if (large) R.id.widget_task_summary_done else R.id.widget_task_header_counts,
+            context.getString(
+                if (large) R.string.widget_task_large_counts_done else R.string.widget_task_counts_done,
+                summary.completed,
+            ),
+        )
         if (large) {
-            // The 4x4 has room for the facts the 4x2 can only hint at.
-            val summary = TaskProgressWidgetModel.summary(facts.progress)
-            views.setTextViewText(R.id.widget_task_summary_running, context.getString(R.string.widget_task_counts_running, summary.running))
-            views.setTextViewText(R.id.widget_task_summary_waiting, context.getString(R.string.widget_task_counts_waiting, summary.waiting))
-            views.setTextViewText(R.id.widget_task_summary_failed, context.getString(R.string.widget_task_counts_failed, summary.failed))
+            // The larger board also shows the waiting and failed subsets as detail.
+            views.setTextViewText(R.id.widget_task_summary_waiting, context.getString(R.string.widget_task_large_counts_waiting, summary.waiting))
+            views.setTextViewText(R.id.widget_task_summary_failed, context.getString(R.string.widget_task_large_counts_failed, summary.failed))
+            views.setContentDescription(R.id.widget_task_summary_active, context.getString(R.string.widget_task_counts_active, summary.running + summary.waiting))
+            views.setContentDescription(R.id.widget_task_summary_done, context.getString(R.string.task_list_completed) + " " + summary.completed)
+            views.setContentDescription(R.id.widget_task_summary_waiting, context.getString(R.string.widget_task_counts_waiting, summary.waiting))
+            views.setContentDescription(R.id.widget_task_summary_failed, context.getString(R.string.widget_task_counts_failed, summary.failed))
         }
 
-        val tasks = TaskProgressWidgetModel.visibleTasks(facts.progress, if (large) LARGE_ROWS else BOARD_ROWS)
+        val tasks = TaskProgressWidgetModel.recentTasks(facts.progress, if (large) LARGE_ROWS else BOARD_ROWS)
         views.setViewVisibility(R.id.widget_task_rows, if (tasks.isEmpty()) View.GONE else View.VISIBLE)
         views.setViewVisibility(R.id.widget_task_empty, if (tasks.isEmpty()) View.VISIBLE else View.GONE)
         for (index in 0 until (if (large) LARGE_ROWS else BOARD_ROWS)) {
@@ -130,14 +149,17 @@ internal object TaskProgressWidgetRenderer {
     private fun renderStrip(context: Context, appWidgetId: Int): RemoteViews {
         val views = RemoteViews(context.packageName, R.layout.widget_task_progress_4x1)
         val facts = facts(context)
-        val task = TaskProgressWidgetModel.visibleTasks(facts.progress, 1).firstOrNull()
+        val task = TaskProgressWidgetModel.recentTasks(facts.progress, 1).firstOrNull()
 
-        val dotColor = when {
-            facts.connected -> R.color.app_success
-            facts.enabled -> R.color.app_error
-            else -> R.color.app_secondary
-        }
-        views.setTextColor(R.id.widget_task_compact_dot, ContextCompat.getColor(context, dotColor))
+        val summary = TaskCompletionReadStore(context).summary(facts.progress)
+        views.setTextViewText(
+            R.id.widget_task_summary_active,
+            context.getString(R.string.widget_task_counts_active, summary.running + summary.waiting),
+        )
+        views.setTextViewText(
+            R.id.widget_task_summary_done,
+            context.getString(R.string.widget_task_counts_done, summary.completed),
+        )
         views.setTextViewText(
             R.id.widget_task_compact_title,
             task?.title ?: context.getString(R.string.widget_task_counts_empty),
@@ -202,17 +224,6 @@ internal object TaskProgressWidgetRenderer {
         } else {
             TaskProgressWidgetModel.elapsed(task.updatedAt, now)
         }
-
-    private fun countsLabel(context: Context, progress: WidgetProgress?): String {
-        val summary = TaskProgressWidgetModel.summary(progress)
-        return when {
-            summary.waiting > 0 -> context.getString(R.string.widget_task_counts_waiting, summary.waiting)
-            summary.running > 0 -> context.getString(R.string.widget_task_counts_running, summary.running)
-            summary.failed > 0 -> context.getString(R.string.widget_task_counts_failed, summary.failed)
-            summary.total > 0 -> context.getString(R.string.widget_task_counts_done, summary.total)
-            else -> context.getString(R.string.widget_task_counts_empty)
-        }
-    }
 
     private fun footer(context: Context, savedAt: Long, now: Long): String {
         if (savedAt <= 0L) return context.getString(R.string.widget_task_footer_waiting)

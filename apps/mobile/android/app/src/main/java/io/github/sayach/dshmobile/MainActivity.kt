@@ -228,6 +228,21 @@ class MainActivity : Activity() {
     private var audioCaptureGrantedBrowser: WebView? = null
     private var gatewayOrigin: GatewayOrigin? = null
     private var pendingNotificationNavigate: String? = null
+    private var pendingNotificationDeviceKey: String? = null
+    private var notificationNavigationGeneration = 0L
+    private class NotificationDocument(
+        val browser: WebView,
+        val origin: GatewayOrigin,
+        val route: String,
+        val deviceKey: String?,
+        val requestGeneration: Long,
+        val documentGeneration: Int,
+    ) {
+        var probing = false
+        var retry: Runnable? = null
+        var loadHooksHandled = false
+    }
+    private var notificationDocument: NotificationDocument? = null
     private var accessMode = AccessMode.LAN
     private var setupBackAction: (() -> Unit)? = null
     private data class PendingWebFileChooser(
@@ -295,8 +310,14 @@ class MainActivity : Activity() {
         nearbyPermissionLimited = preferences.getBoolean(PREFERENCE_NEARBY_PERMISSION_LIMITED, false)
         migrateLegacyDeviceSlots()
         pendingNotificationNavigate = NativeBridgePolicy.sanitizeNotificationNavigate(
-            intent.getStringExtra(NativeBridgePolicy.EXTRA_NOTIFICATION_NAVIGATE).orEmpty(),
+            (if (savedInstanceState == null) intent.getStringExtra(NativeBridgePolicy.EXTRA_NOTIFICATION_NAVIGATE)
+             else savedInstanceState.getString(STATE_NOTIFICATION_NAVIGATE)).orEmpty(),
         ).ifEmpty { null }
+        pendingNotificationDeviceKey = (if (savedInstanceState == null) intent.getStringExtra(TaskSessionNavigation.EXTRA_DEVICE_KEY)
+            else savedInstanceState.getString(STATE_NOTIFICATION_DEVICE_KEY))
+            ?.takeIf { pendingNotificationNavigate != null && it.length in 1..256 }
+        intent.removeExtra(NativeBridgePolicy.EXTRA_NOTIFICATION_NAVIGATE)
+        intent.removeExtra(TaskSessionNavigation.EXTRA_DEVICE_KEY)
         val retainedHandoff = lastNonConfigurationInstance as? RetainedBridgeHandoff
         restoredNativeBridgeState = retainedHandoff?.bridgeState
             ?: savedInstanceState?.getBundle(STATE_NATIVE_BRIDGE)
@@ -334,6 +355,7 @@ class MainActivity : Activity() {
         val reopenSettings = savedInstanceState != null && intent.getBooleanExtra(EXTRA_REOPEN_SETTINGS, false)
         if (reopenSettings) intent.removeExtra(EXTRA_REOPEN_SETTINGS)
         when {
+            pendingNotificationDeviceKey != null -> openNotificationDevice()
             reopenSettings -> showSettings(animate = false)
             savedInstanceState?.getBoolean(STATE_SHOWING_SETUP) == true -> showConnectionCenter()
             else -> restoreColdStartConnection(
@@ -354,6 +376,13 @@ class MainActivity : Activity() {
             intent.getStringExtra(NativeBridgePolicy.EXTRA_NOTIFICATION_NAVIGATE).orEmpty(),
         ).ifEmpty { return }
         pendingNotificationNavigate = navigate
+        pendingNotificationDeviceKey = intent.getStringExtra(TaskSessionNavigation.EXTRA_DEVICE_KEY)
+            ?.takeIf { it.length in 1..256 }
+        val requestGeneration = ++notificationNavigationGeneration
+        discardNotificationDocument()
+        intent.removeExtra(NativeBridgePolicy.EXTRA_NOTIFICATION_NAVIGATE)
+        intent.removeExtra(TaskSessionNavigation.EXTRA_DEVICE_KEY)
+        if (openNotificationDevice()) return
         val origin = gatewayOrigin
         val browser = webView
         if (origin != null && browser != null && !isFinishing) {
@@ -365,9 +394,11 @@ class MainActivity : Activity() {
                     org.json.JSONObject.quote(navigate) + ")"
                 browser.evaluateJavascript(script) { result ->
                     val handled = result == "true"
-                    if (webView !== browser || isFinishing) return@evaluateJavascript
-                    if (!handled) browser.loadUrl(full)
-                    pendingNotificationNavigate = null
+                    if (webView !== browser || isFinishing || isDestroyed ||
+                        notificationNavigationGeneration != requestGeneration || pendingNotificationNavigate != navigate ||
+                        (pendingNotificationDeviceKey != null && pendingNotificationDeviceKey != activeDeviceKey)) return@evaluateJavascript
+                    if (handled) clearPendingNotificationNavigation()
+                    else browser.loadUrl(full)
                 }
             }
         }
@@ -375,6 +406,8 @@ class MainActivity : Activity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putInt(STATE_NEXT_FILE_CHOOSER_CODE, webFileChooserRequestCodes.nextCode())
+        outState.putString(STATE_NOTIFICATION_NAVIGATE, pendingNotificationNavigate)
+        outState.putString(STATE_NOTIFICATION_DEVICE_KEY, pendingNotificationDeviceKey)
         outState.putBoolean(STATE_SHOWING_SETUP, showingSetup)
         outState.putString(STATE_ACCESS_MODE, accessMode.name)
         (nativeBridge?.saveState() ?: restoredNativeBridgeState)?.let { outState.putBundle(STATE_NATIVE_BRIDGE, it) }
@@ -443,9 +476,20 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         activityResumed = true
-        // Opening the App is a natural moment to freshen the widget and the
-        // island snapshot; the worker is bounded and no-ops without a device.
-        TaskProgressPolling.refreshNow(this)
+        if (TaskProgressLiveUpdate.isEnabled(this) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+            !preferences.getBoolean(PREFERENCE_NOTIFICATION_PERMISSION_REQUESTED, false)
+        ) openTaskNotificationSettings()
+        // The application lifecycle owns immediate + 15s visible-app snapshot reads.
+        // WorkManager remains the 15-minute widget fallback after this Activity stops.
+        // Entering the App acknowledges completed tasks: the removed task list
+        // window owned this receipt, so the summary count would never clear.
+        runCatching {
+            val progress = TaskProgressWidgetStore(this).load()
+            if (progress != null && TaskCompletionReadStore(this).markRead(progress.tasks)) {
+                TaskProgressLiveUpdate.update(this)
+            }
+        }
         // A dismissed or expanded floating window must not leave the page marked live.
         if (!isInPictureInPictureMode) pictureInPictureRequested = false
         sameHostGate.resume()
@@ -1027,6 +1071,104 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun clearPendingNotificationNavigation() {
+        discardNotificationDocument()
+        pendingNotificationNavigate = null
+        pendingNotificationDeviceKey = null
+        notificationNavigationGeneration++
+        intent.removeExtra(NativeBridgePolicy.EXTRA_NOTIFICATION_NAVIGATE)
+        intent.removeExtra(TaskSessionNavigation.EXTRA_DEVICE_KEY)
+    }
+
+    private fun discardNotificationDocument() {
+        notificationDocument?.retry?.let(restoreUiHandler::removeCallbacks)
+        notificationDocument = null
+    }
+
+    private fun captureNotificationDocument(browser: WebView, origin: GatewayOrigin, url: String, generation: Int) {
+        discardNotificationDocument()
+        val route = pendingNotificationNavigate ?: return
+        val source = pendingNotificationDeviceKey
+        if (source != null && source != activeDeviceKey) return
+        val destination = origin.serialized.trimEnd('/') + route
+        if (!sameMainDocumentUrl(origin, url, destination)) return
+        notificationDocument = NotificationDocument(browser, origin, route, source,
+            notificationNavigationGeneration, generation)
+    }
+
+    private fun ownsNotificationDocument(document: NotificationDocument): Boolean =
+        notificationDocument === document && webView === document.browser && gatewayOrigin == document.origin &&
+            !isFinishing && !isDestroyed && notificationNavigationGeneration == document.requestGeneration &&
+            pendingNotificationNavigate == document.route && pendingNotificationDeviceKey == document.deviceKey &&
+            (document.deviceKey == null || activeDeviceKey == document.deviceKey) &&
+            secureWebViewClient?.currentDocumentGeneration == document.documentGeneration
+
+    private fun notificationDocumentUrl(document: NotificationDocument, url: String): Boolean =
+        sameMainDocumentUrl(document.origin, url, document.origin.serialized.trimEnd('/') + document.route) ||
+            // The frontend removes only the task reference with history.replaceState before load completion.
+            sameMainDocumentUrl(document.origin, url, document.origin.serialized.trimEnd('/') + "/")
+
+    private fun inspectNotificationDocument(browser: WebView, generation: Int, url: String) {
+        val document = notificationDocument ?: return
+        if (document.browser !== browser || document.documentGeneration != generation ||
+            !ownsNotificationDocument(document) || !notificationDocumentUrl(document, url) ||
+            !notificationDocumentUrl(document, browser.url.orEmpty())) return
+        probeNotificationDocument(document)
+    }
+
+    /** Independent of a connection attempt: a warm fallback also needs an accepted document. */
+    private fun probeNotificationDocument(document: NotificationDocument) {
+        if (!ownsNotificationDocument(document) || document.probing ||
+            !notificationDocumentUrl(document, document.browser.url.orEmpty())) return
+        document.retry?.let(restoreUiHandler::removeCallbacks)
+        document.retry = null
+        document.probing = true
+        probeMountedDshPage(document.browser, document.origin, INITIAL_DSH_READY_PROBE) { mounted ->
+            document.probing = false
+            if (!ownsNotificationDocument(document) ||
+                !notificationDocumentUrl(document, document.browser.url.orEmpty())) return@probeMountedDshPage
+            if (mounted) {
+                if (secureWebViewClient?.confirmContentReady(document.documentGeneration) == true) {
+                    LastDocumentUrlPolicy.saveable(document.origin, document.browser.url)?.let {
+                        preferences.edit().putString(PREFERENCE_LAST_DOCUMENT_URL, it).apply()
+                    }
+                    if (!document.loadHooksHandled) {
+                        displayScale?.onDocumentReady()
+                        retryUrl = document.origin.serialized
+                        CookieManager.getInstance().flush()
+                        nativeBridge?.injectPage()
+                        bootAssetCache?.let(::logBootAssetMetrics)
+                        document.loadHooksHandled = true
+                    }
+                    clearPendingNotificationNavigation()
+                    loadingConnectionAttempt?.takeIf { connectionAttempts.isCurrent(it) }?.let { attempt ->
+                        finishConnectionAttempt(attempt)
+                    }
+                }
+            } else {
+                document.retry = Runnable { probeNotificationDocument(document) }
+                    .also { restoreUiHandler.postDelayed(it, PAGE_READY_POLL_MS) }
+            }
+        }
+    }
+
+    /** A row can originate from the background-bound computer while another page is open. */
+    private fun openNotificationDevice(): Boolean {
+        val key = pendingNotificationDeviceKey ?: return false
+        val device = pairedDeviceStore.load().firstOrNull { it.key == key }
+        if (device == null || device.status == PairedDeviceStatus.REVOKED || device.status == PairedDeviceStatus.EXPIRED
+            || device.status == PairedDeviceStatus.ADDRESS_CHANGED) {
+            clearPendingNotificationNavigation()
+            showDeviceList()
+            Toast.makeText(this, R.string.task_list_unavailable, Toast.LENGTH_LONG).show()
+            return true
+        }
+        if (activeDeviceKey == key && gatewayOrigin == device.origin && webView != null) return false
+        showRestoringTrust()
+        connectPairedDevice(device)
+        return true
+    }
+
     private fun restoreColdStartConnection(preferredMode: AccessMode?) {
         val devices = pairedDeviceStore.load()
         if (legacyStorageUnavailable || pairedDeviceStore.storageUnavailable) {
@@ -1260,6 +1402,14 @@ class MainActivity : Activity() {
         )
         divider()
         group.addView(
+            settingsRow(
+                R.drawable.ic_bolt,
+                R.string.task_island_title,
+                getString(if (TaskProgressLiveUpdate.isEnabled(this)) R.string.task_island_on else R.string.task_island_off),
+            ) { showTaskIslandSettings() },
+        )
+        divider()
+        group.addView(
             settingsRow(R.drawable.ic_refresh, R.string.check_for_updates, "v" + BuildConfig.VERSION_NAME) { checkForAppUpdate() },
         )
         screen.content.addView(group, fullWidth())
@@ -1296,6 +1446,62 @@ class MainActivity : Activity() {
             if (pictureInPictureEnabled()) 1 else 0,
         ) { which ->
             preferences.edit().putBoolean(PREFERENCE_PICTURE_IN_PICTURE, which == 1).apply()
+        }
+    }
+
+    private fun showTaskIslandSettings() {
+        val selected = if (TaskProgressLiveUpdate.isEnabled(this)) 1 else 0
+        showBottomSheet(getString(R.string.task_island_title)) { sheet, dialog ->
+            sheet.addView(
+                TextView(this).apply {
+                    setText(R.string.task_island_description)
+                    textSize = UiTokens.bodySp
+                    setTextColor(getColor(R.color.app_secondary))
+                },
+                fullWidth().apply { bottomMargin = dp(UiTokens.gap) },
+            )
+            listOf(getString(R.string.task_island_off), getString(R.string.task_island_on)).forEachIndexed { index, label ->
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(UiTokens.gap), dp(12), dp(UiTokens.gap), dp(12))
+                    minimumHeight = dp(48)
+                    background = roundedRipple(Color.TRANSPARENT, UiTokens.iconRadius)
+                    isClickable = true
+                    isFocusable = true
+                    isSelected = index == selected
+                    contentDescription = label
+                }
+                row.addView(
+                    TextView(this).apply {
+                        text = label
+                        textSize = UiTokens.itemTitleSp
+                        setTextColor(getColor(if (index == selected) R.color.app_accent else R.color.app_foreground))
+                        if (index == selected) setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    },
+                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+                )
+                if (index == selected) {
+                    row.addView(selectionMark(), LinearLayout.LayoutParams(dp(8), dp(8)).apply {
+                        leftMargin = dp(UiTokens.gap)
+                    })
+                }
+                row.setOnClickListener {
+                    dismissSheet(dialog)
+                    TaskProgressLiveUpdate.setEnabled(this, index == 1)
+                    if (index == 1 && !TaskProgressLiveUpdate.canPost(this)) openTaskNotificationSettings()
+                    showSettings(animate = false)
+                }
+                sheet.addView(row, fullWidth())
+            }
+            sheet.addView(
+                sheetRow(getString(R.string.cancel), onClick = { dismissSheet(dialog) }).apply {
+                    setTextColor(getColor(R.color.app_secondary))
+                },
+                fullWidth(),
+            )
         }
     }
 
@@ -3824,6 +4030,8 @@ class MainActivity : Activity() {
         }
         when (requestCode) {
             TASK_NOTIFICATION_PERMISSION_REQUEST -> {
+                TaskProgressLiveUpdate.update(this)
+                BackgroundNotificationService.requestIslandRefresh()
                 toast(
                     if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
                         R.string.task_notifications_enabled
@@ -4301,7 +4509,7 @@ class MainActivity : Activity() {
         // Keep the staged document inert until this exact browser becomes the active page.
         val targetBridge = NativeBridge(this, target, targetOrigin, activeOwner = {
             webView === target && gatewayOrigin == targetOrigin && !isFinishing && !isDestroyed
-        })
+        }, sourceDeviceKey = saved.key)
         if (!runCatching { targetBridge.install() }.getOrDefault(false)) {
             targetBridge.dispose(); parent.removeView(target); target.destroy(); parent.removeView(shield)
             releaseCapturedDraft(); settled()
@@ -5090,6 +5298,7 @@ class MainActivity : Activity() {
                 if (ownsBrowser()) toastError(R.string.blocked_navigation)
             },
             onFailure = { failure ->
+                if (ownsBrowser()) discardNotificationDocument()
                 if (ownsBrowser() && recoveryStoppedBrowser !== browser) showLoadFailure(failure)
             },
             onRendererGone = {
@@ -5097,6 +5306,7 @@ class MainActivity : Activity() {
             },
             onTopLevelUrlChanged = {
                 if (ownsBrowser()) {
+                    captureNotificationDocument(browser, origin, it, secureWebViewClient?.currentDocumentGeneration ?: -1)
                     cancelPageSessionRenewal()
                     withdrawPageReadiness()
                     if (fileChooserNavigationListener == null) invalidateWebFileChooser()
@@ -5110,8 +5320,15 @@ class MainActivity : Activity() {
             onLoaded = {
                 if (ownsBrowser()) {
                     displayScale.onDocumentReady()
+                    secureWebViewClient?.currentDocumentGeneration?.let { generation ->
+                        notificationDocument?.takeIf { it.browser === browser && it.documentGeneration == generation }
+                            ?.loadHooksHandled = true
+                    }
                     LastDocumentUrlPolicy.saveable(origin, browser.url)?.let {
                         preferences.edit().putString(PREFERENCE_LAST_DOCUMENT_URL, it).apply()
+                    }
+                    secureWebViewClient?.currentDocumentGeneration?.let {
+                        inspectNotificationDocument(browser, it, browser.url.orEmpty())
                     }
                     retryUrl = origin.serialized
                     CookieManager.getInstance().flush()
@@ -5119,6 +5336,9 @@ class MainActivity : Activity() {
                     secureWebViewClient?.currentDocumentGeneration?.let(::inspectVisibleContent)
                     bootAssetCache?.let(::logBootAssetMetrics)
                 }
+            },
+            onDocumentCommitVisible = { url, generation ->
+                if (ownsBrowser()) inspectNotificationDocument(browser, generation, url)
             },
             onContentVisible = { generation ->
                 if (ownsBrowser()) {
@@ -5170,7 +5390,10 @@ class MainActivity : Activity() {
         }
         nativeBridge?.dispose()
         val bridgeState = restoredNativeBridgeState.also { restoredNativeBridgeState = null }
-        nativeBridge = (stagedBrowser?.bridge ?: NativeBridge(this, browser, origin, bridgeState)).also { bridge ->
+        val browserDeviceKey = activeDeviceKey
+        nativeBridge = (stagedBrowser?.bridge ?: NativeBridge(
+            this, browser, origin, bridgeState, sourceDeviceKey = browserDeviceKey,
+        )).also { bridge ->
             bridge.onPageBackgroundColor = { color ->
                 root.setBackgroundColor(color)
                 statusBarBackdrop.setBackgroundColor(color)
@@ -5188,7 +5411,7 @@ class MainActivity : Activity() {
                 BackgroundNotificationService.isEnabled(this) && activeDeviceKey != null
             }
             bridge.onGetBackgroundNotificationStatus = {
-                BackgroundNotificationService.status(this)
+                BackgroundNotificationService.status(this, browserDeviceKey.orEmpty())
             }
             bridge.onSetBackgroundNotifications = ::setBackgroundNotifications
             bridge.onGetDisplayScale = { displayScale.percent }
@@ -5246,14 +5469,17 @@ class MainActivity : Activity() {
         val baseUrl = requestedInitialUrl.takeIf { GatewayUrlPolicy.isSameOrigin(origin, it) }
             ?: restoredUrl
             ?: origin.serialized
-        val initialUrl = pendingNotificationNavigate?.let { nav ->
+        val notificationRoute = pendingNotificationNavigate?.takeIf {
+            pendingNotificationDeviceKey == null || pendingNotificationDeviceKey == activeDeviceKey
+        }
+        val initialUrl = notificationRoute?.let { nav ->
             val full = origin.serialized.trimEnd('/') + nav
             if (GatewayUrlPolicy.isSameOrigin(origin, full)) full else baseUrl
         } ?: baseUrl
-        pendingNotificationNavigate = null
+        // Retain the explicit destination through loading so recreation can resume it.
         retryUrl = initialUrl
         startIrohStatusMonitor()
-        if (stagedBrowser == null) browser.loadUrl(initialUrl)
+        if (stagedBrowser == null || notificationRoute != null) browser.loadUrl(initialUrl)
         else { displayScale.onDocumentReady(); nativeBridge?.injectPage(); finishConnectionAttempt() }
     }
 
@@ -5568,6 +5794,7 @@ class MainActivity : Activity() {
     }
 
     private fun destroyWebView(changingConfigurations: Boolean = false, rendererGone: Boolean = false) {
+        discardNotificationDocument()
         displayScale = null
         stopIrohStatusMonitor()
         cancelPageSessionRenewal()
@@ -5907,6 +6134,8 @@ class MainActivity : Activity() {
         const val STATE_PENDING_UPDATE_CODE = "pending_update_code"
         const val STATE_PENDING_UPDATE_TAG = "pending_update_tag"
         private const val STATE_NEXT_FILE_CHOOSER_CODE = "next_file_chooser_request_code"
+        private const val STATE_NOTIFICATION_NAVIGATE = "pending_notification_navigate"
+        private const val STATE_NOTIFICATION_DEVICE_KEY = "pending_notification_device_key"
         private val webFileChooserRequestCodes = WebFileChooserRequestCodes()
         const val DOWNLOAD_DESTINATION_REQUEST = 4102
         const val SCAN_CAMERA_REQUEST = 4103

@@ -32,23 +32,19 @@ internal object TaskNotificationPublisher {
         return BackgroundTaskNotification.canPost(notificationsEnabled, channelBlocked)
     }
 
-    fun post(context: Context, title: String, body: String, tag: String, navigate: String) {
+    fun post(
+        context: Context,
+        title: String,
+        body: String,
+        tag: String,
+        navigate: String,
+        deviceKey: String?,
+    ) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             ?: throw IllegalStateException("notification service is unavailable")
         ensureChannel(context, manager)
-        val openApp = PendingIntent.getActivity(
-            context,
-            NativeBridgePolicy.notificationRequestCode(tag),
-            Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                // PendingIntent identity ignores extras, so two tags whose request codes collide would
-                // overwrite each other's navigation target. The tag in the data URI keeps them apart;
-                // the Activity reads only its extras, so navigation itself is unchanged.
-                data = Uri.parse(NativeBridgePolicy.notificationIntentData(tag))
-                if (navigate.isNotEmpty()) putExtra(NativeBridgePolicy.EXTRA_NOTIFICATION_NAVIGATE, navigate)
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        // The producer owns this identity: a page and the background stream may use different computers.
+        val openApp = contentIntent(context, tag, navigate, deviceKey)
         val shownTitle = title.ifEmpty { body }
         val shownBody = if (title.isEmpty() || body.isEmpty()) "" else body
         val notification = NotificationCompat.Builder(context, NativeBridgePolicy.TASK_NOTIFICATION_CHANNEL_ID)
@@ -61,6 +57,29 @@ internal object TaskNotificationPublisher {
             .build()
         manager.notify(tag, NativeBridgePolicy.TASK_NOTIFICATION_ID, notification)
     }
+
+    /** Both completion publishers must retain the same per-task navigation target and source computer. */
+    fun contentIntent(
+        context: Context,
+        tag: String,
+        navigate: String,
+        deviceKey: String?,
+    ): PendingIntent = PendingIntent.getActivity(
+        context,
+        NativeBridgePolicy.notificationRequestCode(tag),
+        Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            // Extras do not distinguish PendingIntents. Keep same-ID tasks on two computers separate.
+            val sourceDeviceKey = deviceKey?.takeIf { it.length in 1..256 }
+            data = Uri.parse(NativeBridgePolicy.notificationIntentData(tag)).buildUpon()
+                .appendQueryParameter("device", sourceDeviceKey.orEmpty()).build()
+            if (navigate.isNotEmpty() && sourceDeviceKey != null) {
+                putExtra(NativeBridgePolicy.EXTRA_NOTIFICATION_NAVIGATE, navigate)
+                putExtra(TaskSessionNavigation.EXTRA_DEVICE_KEY, sourceDeviceKey)
+            }
+        },
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
 
     fun ensureChannel(context: Context, manager: NotificationManager) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return

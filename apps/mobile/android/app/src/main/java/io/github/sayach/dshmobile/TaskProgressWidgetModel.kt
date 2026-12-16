@@ -37,13 +37,14 @@ internal data class WidgetSummary(
     val running: Int,
     val failed: Int,
     val total: Int,
+    val completed: Int = 0,
 )
 
 internal object TaskProgressWidgetModel {
     /** Rows the 4x2 card can show without shrinking text below a readable size. */
     const val MAX_ROWS = 3
-    /** Sessions parsed from one payload; the API already caps at 32, this bounds widget work. */
-    const val MAX_PARSED_TASKS = 8
+    /** Parse every session the Host API can return so aggregate counts stay accurate. */
+    const val MAX_PARSED_TASKS = 32
     const val MAX_PAYLOAD_CHARS = 64 * 1024
     const val MAX_SESSION_ID_CHARS = 128
     const val MAX_TITLE_CHARS = 48
@@ -121,6 +122,7 @@ internal object TaskProgressWidgetModel {
             running = tasks.count { it.state == WidgetTaskState.RUNNING },
             failed = tasks.count { it.state == WidgetTaskState.FAILED },
             total = tasks.size,
+            completed = tasks.count { it.state == WidgetTaskState.DONE },
         )
     }
 
@@ -128,6 +130,12 @@ internal object TaskProgressWidgetModel {
     fun visibleTasks(progress: WidgetProgress?, max: Int = MAX_ROWS): List<WidgetTask> =
         progress?.tasks.orEmpty().filter { it.parentSessionId == null }
             .sortedWith(compareBy<WidgetTask> { STATE_ORDER[it.state] ?: Int.MAX_VALUE }.thenByDescending { it.updatedAt })
+            .take(max.coerceAtLeast(0))
+
+    /** Most recently updated root sessions, regardless of state. */
+    fun recentTasks(progress: WidgetProgress?, max: Int): List<WidgetTask> =
+        progress?.tasks.orEmpty().filter { it.parentSessionId == null }
+            .sortedByDescending { it.updatedAt }
             .take(max.coerceAtLeast(0))
 
     /** Non-negative elapsed milliseconds, safe for a clock that moved backwards. */

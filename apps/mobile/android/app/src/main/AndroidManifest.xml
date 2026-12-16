@@ -12,8 +12,8 @@
          at install, while RECORD_AUDIO still controls microphone access. -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- API 37: declaring this is what makes the per-app "Live updates"
-         switch appear in system settings. Older systems ignore it. -->
+    <!-- Android 16 QPR / API 36.1+: opt in to the per-app Live Updates
+         control. Older systems ignore this normal permission. -->
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <!-- In-app update: installing the verified APK downloaded from the release
          page. Android 8+ asks the user once on first use; the check dialog
@@ -209,6 +209,7 @@
             android:foregroundServiceType="dataSync" />
         <!-- 4x2 task-progress card. It only reads the snapshot the background
              stream stores; it never starts a service or opens a connection. -->
+        <receiver android:name=".TaskIslandDismissReceiver" android:exported="false" />
         <receiver
             android:name=".TaskProgressWidgetProvider"
             android:exported="false"

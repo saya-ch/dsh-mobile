@@ -6,25 +6,24 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.graphics.drawable.Icon
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
-import android.provider.Settings
+import android.net.Uri
+import java.util.UUID
+import java.util.concurrent.Executors
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import org.json.JSONObject
 
 /**
- * Ongoing "island" notification for active tasks, and its completion record.
+ * Resident task island during the app session, and independent completion records.
  *
  * Product rules:
- * - a task is active: keep the island notification;
- * - every task has ended: keep one dismissible completion notification;
- * - the user dismissed it: stay silent until new activity.
+ * - running App session, including Home: show active and completed counts, including zero;
+ * - switch disabled or same content manually dismissed: suppress the island only;
+ * - the first real root-task change after dismissal: show the new generation.
  *
  * Two island surfaces are targeted with the same notification:
  * - **Android 16 Live Updates** through `setShortCriticalText` /
@@ -37,19 +36,180 @@ internal object TaskProgressLiveUpdate {
     private const val CHANNEL_ID = "dsh-mobile-live-v2"
     private const val ISLAND_ID = 7101
     private const val LOG_TAG = "DshMobileBg"
-    private const val FOCUS_PARAM = "miui.focus.param"
-    private const val FOCUS_PICS = "miui.focus.pics"
-    private const val FOCUS_PROTOCOL_SETTING = "notification_focus_protocol"
-    private const val FOCUS_PROVIDER = "content://miui.statusbar.notification.public"
-    private const val FOCUS_PIC_TEXT = "miui.focus.pic_imageText"
     private const val PREFERENCES = "dsh_mobile_island"
     private const val KEY_COMPLETION = "completion"
-    /** The permission query is a binder call; one minute of caching is plenty. */
-    private const val FOCUS_CACHE_MS = 60_000L
+    private const val KEY_COMPLETION_STATE = "completion_state"
+    private const val KEY_ENABLED = "enabled"
+    private const val KEY_DISMISSED = "dismissed_content"
+    private const val KEY_OBSERVED = "observed_content"
+    private const val KEY_POSTED_TOKEN = "posted_token"
+    private const val KEY_POSTED_CONTENT = "posted_content"
+    private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile private var appRunning = false
+    private val eligibilityWorker = Executors.newSingleThreadExecutor()
+    private var eligibilityPending = false
 
-    private var focusCheckedAt = 0L
-    private var focusAllowed = false
+    /** Query OEM permission off-main, including offline idle launches and cache-expiry redraws. */
+    private fun warmEligibility(context: Context) {
+        if (eligibilityPending) return
+        eligibilityPending = true
+        eligibilityWorker.execute {
+            val result = runCatching { XiaomiFocusNotification.supports(context) }
+            mainHandler.post {
+                eligibilityPending = false
+                if (result.isSuccess) {
+                    update(context)
+                    BackgroundNotificationService.requestIslandRefresh()
+                }
+            }
+        }
+    }
 
+    /** Keep the current OS record while unknown; only a fresh sampled decision may decorate it. */
+    fun focusEligibility(context: Context): Boolean? = XiaomiFocusNotification.cachedEligibility().also {
+        if (it == null) warmEligibility(context.applicationContext)
+    }
+
+    fun isEnabled(context: Context): Boolean = preferences(context).getBoolean(KEY_ENABLED, true)
+
+    fun canPost(context: Context): Boolean {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return false
+        val channel = if (BackgroundNotificationService.isHosting()) "dsh-mobile-service-v2" else CHANNEL_ID
+        return manager.areNotificationsEnabled() && manager.getNotificationChannel(channel)?.importance != NotificationManager.IMPORTANCE_NONE
+    }
+
+    fun setEnabled(context: Context, enabled: Boolean) {
+        preferences(context).edit().putBoolean(KEY_ENABLED, enabled).apply {
+            // An explicit enable is a request to show the current content again.
+            if (enabled) remove(KEY_DISMISSED)
+            remove(KEY_POSTED_TOKEN)
+            remove(KEY_POSTED_CONTENT)
+        }.apply()
+        if (!enabled) cancelIsland(context)
+        update(context)
+        BackgroundNotificationService.requestIslandRefresh()
+        TaskProgressForegroundSync.refresh(context)
+    }
+
+    fun isAppRunning(): Boolean = appRunning
+
+    fun setAppRunning(context: Context, running: Boolean) {
+        appRunning = running
+        rememberAppSession(context)
+        update(context)
+        BackgroundNotificationService.requestIslandRefresh()
+    }
+
+    /** Persist user-established residency, never infer a session from a widget alone. */
+    fun rememberAppSession(context: Context) {
+        val device = if (appRunning) BackgroundNotificationService.activeDevice(context)?.key else null
+        preferences(context).edit().apply {
+            if (device == null) remove("resident_session_device") else putString("resident_session_device", device)
+        }.apply()
+    }
+
+    /** A surviving OS island proves that a cold headless process is continuing an App session. */
+    /** Terminal auth failure withdraws only the exact credential that failed. */
+    fun withdrawAppSession(context: Context, captured: PairedDeviceRecord, terminalStatus: PairedDeviceStatus): Boolean {
+        val store = PairedDeviceStore(context)
+        val exact = store.load().firstOrNull { it.key == captured.key }?.takeIf {
+            it.deviceToken == captured.deviceToken && it.deviceId == captured.deviceId &&
+                it.origin == captured.origin && java.util.Arrays.equals(it.caCertificate, captured.caCertificate)
+        } ?: return false
+        store.update(exact.key) { it.copy(status = terminalStatus) }
+        val selected = BackgroundNotificationService.activeDevice(context)
+        val ownsSession = selected?.key == captured.key &&
+            selected.deviceToken == captured.deviceToken &&
+            preferences(context).getString("resident_session_device", null) == captured.key
+        if (ownsSession) {
+            appRunning = false
+            preferences(context).edit().remove("resident_session_device").apply()
+            cancelIsland(context)
+        }
+        return ownsSession
+    }
+
+    fun restoreAppSession(context: Context, serviceRestartDeviceKey: String? = null): Boolean {
+        val device = BackgroundNotificationService.activeDevice(context)?.takeIf {
+            it.iroh == null && it.expiresAt > System.currentTimeMillis() &&
+                it.status != PairedDeviceStatus.REVOKED && it.status != PairedDeviceStatus.EXPIRED
+        }
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val residentRecord = runCatching {
+            manager?.activeNotifications?.any {
+                it.id == ISLAND_ID && it.tag == null &&
+                    (it.notification.flags and Notification.FLAG_ONGOING_EVENT) != 0
+            } == true
+        }.getOrDefault(false)
+        // Android may remove the hosted notification when its process dies. Only an actual
+        // sticky restart of the enabled, matching service can replace that OS-record evidence.
+        // The saved resident owner and dismissal policy still distinguish an explicit close.
+        val restartingOwner = serviceRestartDeviceKey != null && serviceRestartDeviceKey == device?.key &&
+            BackgroundNotificationService.isEnabled(context)
+        val restore = ResidentIslandSessionPolicy.shouldRestore(
+            preferences(context).getString("resident_session_device", null), device?.key,
+            isEnabled(context), isDismissed(context, TaskProgressWidgetStore(context).load()), residentRecord || restartingOwner,
+        )
+        if (restore) appRunning = true
+        return restore
+    }
+
+    fun contentFingerprint(context: Context, progress: WidgetProgress?): String =
+        TaskIslandPolicy.fingerprint(progress, BackgroundNotificationService.activeDevice(context)?.key)
+
+    fun shouldShow(context: Context, progress: WidgetProgress?): Boolean {
+        val prefs = preferences(context)
+        val fingerprint = contentFingerprint(context, progress)
+        val dismissed = prefs.getString(KEY_DISMISSED, null)
+        val active = TaskProgressWidgetModel.summary(progress).let { it.running + it.waiting }
+        return TaskIslandPolicy.shouldShow(
+            isEnabled(context), appRunning, active, fingerprint, dismissed,
+        )
+    }
+
+    /** Observe every accepted store transition before render coalescing can hide B in A → B → A. */
+    fun onContentChanged(context: Context, progress: WidgetProgress?) {
+        val prefs = preferences(context)
+        val fingerprint = contentFingerprint(context, progress)
+        val previous = prefs.getString(KEY_OBSERVED, null) ?: prefs.getString(KEY_POSTED_CONTENT, null)
+        prefs.edit().putString(KEY_OBSERVED, fingerprint).apply {
+            if (previous != fingerprint) remove(KEY_DISMISSED).remove(KEY_POSTED_TOKEN).remove(KEY_POSTED_CONTENT)
+        }.apply()
+    }
+
+    fun isDismissed(context: Context, progress: WidgetProgress?): Boolean =
+        preferences(context).getString(KEY_DISMISSED, null) == contentFingerprint(context, progress)
+
+    /** Only the notification actually swiped may suppress content; stale delete intents cannot hide a newer record. */
+    fun onDismissed(context: Context, token: String, fingerprint: String) {
+        val prefs = preferences(context)
+        if (prefs.getString(KEY_POSTED_TOKEN, null) != token ||
+            prefs.getString(KEY_POSTED_CONTENT, null) != fingerprint ||
+            contentFingerprint(context, TaskProgressWidgetStore(context).load()) != fingerprint) return
+        prefs.edit().putString(KEY_DISMISSED, fingerprint).putString(KEY_OBSERVED, fingerprint).apply()
+        update(context)
+        BackgroundNotificationService.requestIslandRefresh()
+    }
+
+    private fun deleteIntent(context: Context, progress: WidgetProgress?): PendingIntent {
+        val fingerprint = contentFingerprint(context, progress)
+        val prefs = preferences(context)
+        val token = prefs.getString(KEY_POSTED_TOKEN, null)
+            .takeIf { prefs.getString(KEY_POSTED_CONTENT, null) == fingerprint }
+            ?: UUID.randomUUID().toString()
+        preferences(context).edit().putString(KEY_POSTED_CONTENT, fingerprint)
+            .putString(KEY_POSTED_TOKEN, token).apply()
+        return PendingIntent.getBroadcast(
+            context, ISLAND_ID,
+            Intent(context, TaskIslandDismissReceiver::class.java).apply {
+                action = TaskIslandDismissReceiver.ACTION_DISMISSED
+                data = Uri.parse("dsh-mobile://task-island/$token")
+                putExtra("token", token)
+                putExtra("content", fingerprint)
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+    }
     /** Create the silent channel; the old one is removed so settings shows one row. */
     fun ensureChannel(context: Context, manager: NotificationManager) {
         // The first APK shipped "dsh-mobile-live" with the same display name but a
@@ -69,6 +229,46 @@ internal object TaskProgressLiveUpdate {
         )
     }
 
+    /** One glyph per task state, shared by the island summary and the notification lines. */
+    internal fun stateGlyph(state: WidgetTaskState): String = when (state) {
+        WidgetTaskState.RUNNING -> "▶"
+        WidgetTaskState.WAITING -> "?"
+        WidgetTaskState.FAILED -> "✕"
+        WidgetTaskState.CANCELLED -> "–"
+        WidgetTaskState.DONE -> "✓"
+        WidgetTaskState.IDLE -> "·"
+    }
+
+    /** Xiaomi exposes camera-left A and camera-right B as separate regions. */
+    internal fun islandSummaryParts(context: Context, summary: WidgetSummary): XiaomiFocusNotification.SummaryParts {
+        fun compact(value: Int) = if (value > 9) "9+" else value.toString()
+        val runningCount = compact(summary.running + summary.waiting)
+        val completedCount = compact(summary.completed)
+        val counts = LocalePreference.resources(context).getString(
+            R.string.live_update_chip_counts, runningCount, completedCount,
+        )
+        // A follows the App mark with the in-progress count; B carries the
+        // question/error indicators (when any) and the completed count at the right.
+        val attention = listOfNotNull(
+            if (summary.waiting > 0) "?${compact(summary.waiting)}" else null,
+            if (summary.failed > 0) "✕${compact(summary.failed)}" else null,
+        ).joinToString(" ")
+        return XiaomiFocusNotification.SummaryParts(
+            attention, counts,
+            left = runningCount,
+            right = if (attention.isEmpty()) "✓$completedCount" else "$attention   ✓$completedCount",
+            critical = buildString {
+                append('▶').append(runningCount)
+                if (attention.isNotEmpty()) append("   ").append(attention)
+                append("   ✓").append(completedCount)
+            },
+        )
+    }
+
+    /** AOSP accepts one short string; it mirrors the island's A then B order. */
+    fun criticalText(context: Context, summary: WidgetSummary, connected: Boolean = true): String =
+        islandSummaryParts(context, summary).critical
+
     /**
      * Decorate an ongoing notification for both island surfaces: the AOSP Live
      * Update fields and, on HyperOS, the focus-notification extras.
@@ -76,17 +276,25 @@ internal object TaskProgressLiveUpdate {
      * Returns the input unchanged when neither surface applies, so callers can
      * pass the result straight to notify()/startForeground().
      */
-    fun decorate(context: Context, notification: Notification, short: String, top: String?): Notification {
+    fun decorate(
+        context: Context, notification: Notification, short: String, top: String?,
+        focusEligible: Boolean = XiaomiFocusNotification.supports(context),
+        summaryParts: XiaomiFocusNotification.SummaryParts? = null,
+    ): Notification {
         val aosp = Build.VERSION.SDK_INT >= 36
         var result = notification
         if (aosp) {
             val platform = Notification.Builder.recoverBuilder(context, notification)
-            platform.setColorized(true)
             platform.setShortCriticalText(short)
-            // Android 17 exposes setRequestPromotedOngoing(); its implementation
-            // may read a builder field rather than the extra, so prefer the
-            // setter by reflection (compileSdk 36 does not declare it) and keep
-            // the documented extra as the Android 16.0 fallback.
+            // Keep a standard template for both publishers while preserving any
+            // style the caller already chose. AOSP also accepts a missing style.
+            if (notification.extras.getString(Notification.EXTRA_TEMPLATE).isNullOrEmpty()) {
+                platform.setStyle(
+                    Notification.BigTextStyle().bigText(notification.extras.getCharSequence(Notification.EXTRA_TEXT)),
+                )
+            }
+            // compileSdk 36 does not expose the platform setter. Use it where
+            // available and otherwise retain its documented request extra.
             val applied = runCatching {
                 platform.javaClass
                     .getMethod("setRequestPromotedOngoing", Boolean::class.javaPrimitiveType)
@@ -96,9 +304,22 @@ internal object TaskProgressLiveUpdate {
             if (!applied) {
                 platform.addExtras(Bundle().apply { putBoolean("android.requestPromotedOngoing", true) })
             }
-            result = platform.build()
+            // Early Android 16 requires colorization; Android 17 rejects it.
+            // OEM backports do not necessarily follow the SDK level, so ask the
+            // framework which shape qualifies. Clone before reusing the builder
+            // because build() may share its notification/extras with the builder.
+            val standard = platform.setColorized(false).build().clone()
+            result = if (standard.hasPromotableCharacteristics()) {
+                standard
+            } else {
+                val legacy = platform.setColorized(true).build()
+                if (legacy.hasPromotableCharacteristics()) legacy else standard
+            }
         }
-        if (xiaomiFocusSupported(context)) attachFocusExtras(context, result, short, top)
+        if (focusEligible) {
+            val attached = XiaomiFocusNotification.attach(context, result, short, top, summaryParts)
+            Log.i(LOG_TAG, "Xiaomi focus extras attached=$attached")
+        }
         return result
     }
 
@@ -123,7 +344,7 @@ internal object TaskProgressLiveUpdate {
         val decoratedBase = decorate(context, base, "1 running", "Probe")
         val conditions = listOf(
             "isRequestPromotedOngoing", "isOngoingEvent", "hasTitle",
-            "hasPromotableStyle", "isGroupSummary", "containsCustomViews",
+            "hasPromotableStyle", "isGroupSummary", "containsCustomViews", "isColorizedRequested",
         ).joinToString(" ") { name ->
             val value = runCatching { decoratedBase.javaClass.getMethod(name).invoke(decoratedBase) }
                 .getOrElse { "err:${it.javaClass.simpleName}" }
@@ -146,23 +367,38 @@ internal object TaskProgressLiveUpdate {
         report("not-ongoing", card { })
     }
 
-    /** Recompute both records from the stored snapshot. */
+    /** Main-thread serialization prevents a slow poll from publishing after a switch-off or swipe. */
     fun update(context: Context) {
-        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        val progress = TaskProgressWidgetStore(context).load()
-        // summary() is root-only, so a subagent never inflates the island count.
-        val summary = TaskProgressWidgetModel.summary(progress)
-        val active = summary.waiting + summary.running
-        if (active == 0) {
-            manager.cancel(ISLAND_ID)
-            postCompletion(context, manager, progress)
+        val app = context.applicationContext
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { update(app) }
             return
         }
-        preferences(context).getString(KEY_COMPLETION, null)?.let { tag ->
-            manager.cancel(tag, NativeBridgePolicy.TASK_NOTIFICATION_ID)
+        val manager = app.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val snapshot = TaskProgressWidgetStore(app).loadSnapshot()
+        val progress = snapshot?.progress
+        val summary = TaskProgressWidgetModel.summary(progress)
+        val active = summary.waiting + summary.running
+        ensureChannel(app, manager)
+        if (active == 0) {
+            postCompletion(app, manager, progress, snapshot?.deviceKey)
+        } else {
+            preferences(app).getString(KEY_COMPLETION, null)?.let { tag ->
+                manager.cancel(tag, NativeBridgePolicy.TASK_NOTIFICATION_ID)
+            }
+            preferences(app).edit().remove(KEY_COMPLETION).remove(KEY_COMPLETION_STATE).apply()
         }
-        preferences(context).edit().remove(KEY_COMPLETION).apply()
-        postIsland(context, manager, progress, summary, active)
+        if (BackgroundNotificationService.isHosting() || !shouldShow(app, progress)) {
+            manager.cancel(ISLAND_ID)
+        } else {
+            val focusEligible = focusEligibility(app)
+            if (focusEligible == null) {
+                val candidate = islandNotification(app, progress, CHANNEL_ID, TaskProgressForegroundSync.isConnected(), false)
+                if (NotificationRenderIdentity.matchesBaseActive(manager, ISLAND_ID, candidate)) return
+            }
+            // New content and OS removal must not wait for an unavailable provider.
+            postIsland(app, manager, progress, focusEligible ?: false)
+        }
     }
 
     /** Drop only the ongoing island; the completion record stays until the user clears it. */
@@ -177,68 +413,89 @@ internal object TaskProgressLiveUpdate {
         preferences(context).getString(KEY_COMPLETION, null)?.let { tag ->
             manager?.cancel(tag, NativeBridgePolicy.TASK_NOTIFICATION_ID)
         }
-        preferences(context).edit().remove(KEY_COMPLETION).apply()
+        preferences(context).edit().remove(KEY_COMPLETION).remove(KEY_COMPLETION_STATE).apply()
     }
 
-    private fun postIsland(
-        context: Context,
-        manager: NotificationManager,
-        progress: WidgetProgress?,
-        summary: WidgetSummary,
-        active: Int,
-    ) {
+    /** The same standard template is used by polling and by the foreground-service owner. */
+    fun islandNotification(
+        context: Context, progress: WidgetProgress?, channel: String, connected: Boolean = true,
+        focusEligible: Boolean = XiaomiFocusNotification.supports(context),
+    ): Notification {
         val resources = LocalePreference.resources(context)
-        val short = if (summary.waiting > 0) {
-            resources.getString(R.string.widget_task_counts_waiting, summary.waiting)
-        } else {
-            resources.getString(R.string.widget_task_counts_running, summary.running)
+        val summary = TaskCompletionReadStore(context).summary(progress)
+        val counts = resources.getString(R.string.live_update_counts, summary.running + summary.waiting, summary.completed)
+        val title = when {
+            summary.failed > 0 && summary.waiting > 0 -> resources.getString(
+                R.string.live_update_failed_waiting_title, summary.failed, summary.waiting,
+            )
+            summary.failed > 0 -> resources.getQuantityString(
+                R.plurals.live_update_failed_title, summary.failed, summary.failed,
+            )
+            summary.waiting > 0 -> resources.getQuantityString(
+                R.plurals.live_update_waiting_title, summary.waiting, summary.waiting,
+            )
+            else -> resources.getString(R.string.live_update_recent_tasks)
         }
-        val top = TaskProgressWidgetModel.visibleTasks(progress, 1).firstOrNull()
-        // canPostPromotedNotifications() is API 36; the focus path exists on OS2+.
-        val aosp = Build.VERSION.SDK_INT >= 36
-        val canPromote = aosp && manager.canPostPromotedNotifications()
-        val xiaomi = xiaomiFocusSupported(context)
-        if (!canPromote && !xiaomi) {
-            Log.i(LOG_TAG, "island unavailable: no Live Update permission and no Xiaomi focus permission")
-            manager.cancel(ISLAND_ID)
-            return
-        }
-        val open = openApp(context, ISLAND_ID)
-        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+        val status = if (summary.failed > 0)
+            resources.getString(R.string.widget_task_counts_failed, summary.failed) + " · " + counts else counts
+        val detail = if (connected) status else "$status · " + resources.getString(R.string.widget_task_status_disconnected)
+        val recent = TaskProgressWidgetModel.recentTasks(progress, 4)
+        // One line per task: state glyph, two spaces, task name.
+        val lines = recent.map { task -> stateGlyph(task.state) + "  " + task.title }
+            .ifEmpty { listOf(resources.getString(R.string.live_update_empty)) }
+        val top = recent.firstOrNull()
+        val redacted = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_task_notification)
-            .setContentTitle(top?.title ?: resources.getString(R.string.app_name))
-            .setContentText(short)
+            .setContentTitle(resources.getString(R.string.live_update_recent_tasks))
+            .setContentText(counts).setOngoing(true).setSilent(true).build()
+        val builder = NotificationCompat.Builder(context, channel)
+            .setSmallIcon(R.drawable.ic_task_notification)
+            .setLargeIcon(NotificationWhale.icon(context))
+            .setContentTitle(title)
+            .setContentText(detail)
+            .setStyle(NotificationCompat.BigTextStyle().bigText((listOf(detail) + lines).joinToString("\n")))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setShowWhen(false)
             .setColor(ContextCompat.getColor(context, R.color.app_accent))
-            .setContentIntent(open)
+            .setContentIntent(openApp(context, ISLAND_ID))
+            .setDeleteIntent(deleteIntent(context, progress))
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setProgress(active, summary.running, false)
-            // An explicit BigTextStyle is as important as the text: HyperOS's
-            // hasPromotableStyle() does not accept the null style that AOSP's
-            // implementation allows, while BigTextStyle is on both lists.
-            .setStyle(NotificationCompat.BigTextStyle().bigText(short))
-        val notification = decorate(context, builder.build(), short, top?.title)
-        Log.i(LOG_TAG, "island record promotable=${aosp && notification.hasPromotableCharacteristics()}")
-        manager.notify(ISLAND_ID, notification)
-        Log.i(
-            LOG_TAG,
-            "island posted for $active active task(s) (aosp=$canPromote xiaomi=$xiaomi)",
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(redacted)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+        return NotificationRenderIdentity.mark(
+            context, decorate(
+                context, builder.build(), criticalText(context, summary), top?.title, focusEligible,
+                islandSummaryParts(context, summary),
+            ),
+            contentFingerprint(context, progress),
         )
+    }
+
+    private fun postIsland(
+        context: Context, manager: NotificationManager, progress: WidgetProgress?, focusEligible: Boolean,
+    ) {
+        if (!shouldShow(context, progress)) return
+        val notification = islandNotification(context, progress, CHANNEL_ID, TaskProgressForegroundSync.isConnected(), focusEligible)
+        if (!NotificationRenderIdentity.matchesActive(manager, ISLAND_ID, notification)) {
+            manager.notify(ISLAND_ID, notification)
+        }
+        // A service may claim the record during a worker result; retain one ongoing owner.
+        if (BackgroundNotificationService.isHosting() || !shouldShow(context, progress)) manager.cancel(ISLAND_ID)
     }
 
     /**
      * One completion record, kept until the user dismisses it.
      *
-     * The record is keyed by the latest settled Session and update time: a
-     * dismissal leaves the key in place, so the next poll does not resurrect
-     * it. New activity clears the key.
+     * The record is keyed by the latest settled Session and turn, with its
+     * terminal state tracked separately. A dismissal stays dismissed on the
+     * next poll, while a corrected outcome can replace the same record.
      */
-    private fun postCompletion(context: Context, manager: NotificationManager, progress: WidgetProgress?) {
+    private fun postCompletion(context: Context, manager: NotificationManager, progress: WidgetProgress?, deviceKey: String?) {
         val recent = progress?.tasks.orEmpty()
+            .filter { it.parentSessionId == null }
             .filter { it.state == WidgetTaskState.DONE || it.state == WidgetTaskState.FAILED || it.state == WidgetTaskState.CANCELLED }
             .maxByOrNull { it.updatedAt }
             ?: return
@@ -246,11 +503,23 @@ internal object TaskProgressLiveUpdate {
         // completion record then replaces it rather than appearing beside it.
         val key = BackgroundTaskNotification.tag(recent.sessionId, recent.turn)
         val prefs = preferences(context)
-        if (prefs.getString(KEY_COMPLETION, null) == key) return
+        if (prefs.getString(KEY_COMPLETION, null) == key) {
+            val previousState = prefs.getString(KEY_COMPLETION_STATE, null)
+            if (previousState == recent.state.name) return
+            // An older version did not store the state. Keep a dismissed
+            // success dismissed, but let failure/cancellation correct its text.
+            if (previousState == null && recent.state == WidgetTaskState.DONE) return
+        }
+        val title = when (recent.state) {
+            WidgetTaskState.FAILED -> R.string.widget_task_notice_failed_title
+            WidgetTaskState.CANCELLED -> R.string.widget_task_notice_cancelled_title
+            WidgetTaskState.DONE -> R.string.widget_task_notice_done_title
+            else -> return
+        }
         val resources = LocalePreference.resources(context)
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_task_notification)
-            .setContentTitle(resources.getString(R.string.widget_task_notice_done_title))
+            .setContentTitle(resources.getString(title))
             .setContentText(recent.title)
             .setAutoCancel(true)
             .setOngoing(false)
@@ -258,15 +527,19 @@ internal object TaskProgressLiveUpdate {
             .setShowWhen(true)
             .setWhen(recent.updatedAt)
             .setColor(ContextCompat.getColor(context, R.color.app_accent))
-            .setContentIntent(openApp(context, NativeBridgePolicy.TASK_NOTIFICATION_ID))
+            .setContentIntent(TaskNotificationPublisher.contentIntent(
+                context, key, BackgroundNotificationService.sessionRoute(recent.sessionId), deviceKey,
+            ))
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .build()
         manager.notify(key, NativeBridgePolicy.TASK_NOTIFICATION_ID, notification)
-        prefs.edit().putString(KEY_COMPLETION, key).apply()
+        prefs.edit().putString(KEY_COMPLETION, key)
+            .putString(KEY_COMPLETION_STATE, recent.state.name).apply()
         Log.i(LOG_TAG, "completion posted for a settled task")
     }
 
+    /** The notification body opens the App; the detailed task list stays an explicit action. */
     private fun openApp(context: Context, requestCode: Int): PendingIntent =
         PendingIntent.getActivity(
             context,
@@ -280,81 +553,5 @@ internal object TaskProgressLiveUpdate {
     private fun preferences(context: Context) =
         context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
 
-    /**
-     * Whether HyperOS will accept a focus notification from this app.
-     *
-     * The permission query is a binder call, so it is skipped on the UI thread
-     * and cached for a minute. Protocol 3 is the first version with island
-     * templates; lower versions only know the older focus notification.
-     */
-    private fun xiaomiFocusSupported(context: Context): Boolean {
-        if (Looper.myLooper() == Looper.getMainLooper()) return false
-        val now = SystemClock.elapsedRealtime()
-        if (now - focusCheckedAt < FOCUS_CACHE_MS) return focusAllowed
-        val protocol = runCatching {
-            Settings.System.getInt(context.contentResolver, FOCUS_PROTOCOL_SETTING, 0)
-        }.getOrDefault(0)
-        focusAllowed = protocol >= 3 && runCatching {
-            val extras = Bundle().apply { putString("package", context.packageName) }
-            context.contentResolver.call(Uri.parse(FOCUS_PROVIDER), "canShowFocus", null, extras)
-                ?.getBoolean("canShowFocus", false) == true
-        }.getOrDefault(false)
-        focusCheckedAt = now
-        return focusAllowed
-    }
 
-    /** Add the documented `miui.focus.param` payload and its icon bundle. */
-    private fun attachFocusExtras(context: Context, notification: Notification, short: String, top: String?): Boolean =
-        runCatching {
-            val pictures = Bundle()
-            pictures.putParcelable(FOCUS_PIC_TEXT, Icon.createWithResource(context, R.drawable.ic_task_notification))
-            notification.extras.putBundle(FOCUS_PICS, pictures)
-            notification.extras.putString(FOCUS_PARAM, islandParams(context, short, top))
-            // Experimental: SystemUI reads these flags from the notification.
-            // The public doc does not require them; this build tests whether
-            // they are what turns PARAMS into a displayed focus notification.
-            notification.extras.putBoolean("miui.focus.isFocus", true)
-            notification.extras.putBoolean("miui.focus.isPromoted", true)
-            true
-        }.getOrDefault(false)
-
-    /**
-     * Island payload modeled on the system clock timer's working focus notification.
-     *
-     * Kept intentionally generic: business identity, one image-text block, a
-     * small-island icon and a bounded timeout. Template-specific blocks
-     * (timer/action) are omitted rather than faked.
-     */
-    private fun islandParams(context: Context, short: String, top: String?): String {
-        val picInfo = JSONObject().put("type", 1).put("pic", FOCUS_PIC_TEXT)
-        val textInfo = JSONObject()
-            .put("frontTitle", context.getString(R.string.app_name))
-            .put("title", short)
-            .put("content", top ?: short)
-            .put("useHighLight", false)
-        val bigIslandArea = JSONObject()
-            .put("imageTextInfoLeft", JSONObject().put("type", 1).put("picInfo", picInfo).put("textInfo", textInfo))
-        val paramIsland = JSONObject()
-            .put("islandProperty", 1)
-            .put("islandOrder", true)
-            .put("bigIslandArea", bigIslandArea)
-            .put("smallIslandArea", JSONObject().put("picInfo", picInfo))
-            .put("islandTimeout", 3600)
-        val paramV2 = JSONObject()
-            .put("protocol", 1)
-            .put("business", "dsh-mobile")
-            .put("enableFloat", false)
-            .put("updatable", true)
-            .put("aodTitle", short)
-            .put("aodPic", FOCUS_PIC_TEXT)
-            .put("islandFirstFloat", false)
-            .put("param_island", paramIsland)
-        return JSONObject()
-            .put("protocol", 1)
-            .put("scene", "status")
-            .put("ticker", short)
-            .put("content", top ?: short)
-            .put("param_v2", paramV2)
-            .toString()
-    }
 }
