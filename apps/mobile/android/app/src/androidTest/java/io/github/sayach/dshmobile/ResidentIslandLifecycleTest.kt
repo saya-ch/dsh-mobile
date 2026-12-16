@@ -206,7 +206,7 @@ class ResidentIslandLifecycleTest {
         assertEquals(0, fixture.streams.get())
     }
 
-    private fun withFixture(body: (NativeFixture) -> Unit) {
+    private fun withFixture(body: (NativeSseFixture) -> Unit) {
         assumeTrue("isolated lifecycle fixture requires no active foreground-service owner",
             !BackgroundNotificationService.isHosting())
         assumeTrue("isolated lifecycle fixture requires no existing MainActivity session",
@@ -214,7 +214,7 @@ class ResidentIslandLifecycleTest {
         val backup = names.associateWith { context.getSharedPreferences(it, Context.MODE_PRIVATE).all.toMap() }
         if (Build.VERSION.SDK_INT >= 33) instrumentation.uiAutomation.grantRuntimePermission(
             context.packageName, Manifest.permission.POST_NOTIFICATIONS)
-        val fixture = NativeFixture(instrumentation.context)
+        val fixture = NativeSseFixture(instrumentation.context, strict = false, polling = true)
         var primary: Throwable? = null
         try {
             names.filter { it != "dsh_mobile_devices_v1" }.forEach {
@@ -321,129 +321,4 @@ class ResidentIslandLifecycleTest {
     }
 
     /** Real pinned native renewal, task GET and SSE; no WebView or production DSH writes. */
-    private class NativeFixture(assets: Context) : Closeable {
-        private val closed = AtomicBoolean(false)
-        private val workers = Executors.newFixedThreadPool(4)
-        private val sockets = ConcurrentHashMap.newKeySet<SSLSocket>()
-        private val lock = Any()
-        private val server: SSLServerSocket
-        private val acceptor: Thread
-        private val certificate: X509Certificate
-        val peer: PairedDeviceRecord
-        val polls = AtomicInteger()
-        val streams = AtomicInteger()
-        @Volatile var latest = ""
-        @Volatile private var events: BufferedOutputStream? = null
-        @Volatile private var failure: Throwable? = null
-        private val sessionToken = "s".repeat(43)
-
-        init {
-            val password = "dsh-mobile-test-only".toCharArray()
-            val keys = KeyStore.getInstance("PKCS12").apply {
-                assets.assets.open("background-live-test-server.p12").use { load(it, password) }
-            }
-            certificate = keys.getCertificate("background-live-test-server") as X509Certificate
-            val keyManagers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
-                init(keys, password)
-            }.keyManagers
-            val tls = SSLContext.getInstance("TLS").apply { init(keyManagers, null, null) }
-            server = tls.serverSocketFactory.createServerSocket(0, 8, InetAddress.getByName("127.0.0.1")) as SSLServerSocket
-            val origin = requireNotNull(GatewayOrigin.parse("https://127.0.0.1:" + server.localPort))
-            peer = PairedDeviceRecord(PairingTrust.fingerprint(certificate), "2".repeat(32), "Resident recovery fixture",
-                AccessMode.LAN, origin, "d".repeat(43), System.currentTimeMillis() + 600_000L,
-                certificate.encoded, null, null, PairedDeviceStatus.UNKNOWN)
-            acceptor = Thread({
-                while (!closed.get()) {
-                    try {
-                        val socket = server.accept() as SSLSocket
-                        sockets += socket
-                        workers.execute {
-                            try { handle(socket) }
-                            catch (error: Throwable) { if (!closed.get()) failure = error }
-                        }
-                    } catch (error: IOException) { if (!closed.get()) failure = error }
-                }
-            }, "resident-recovery-tls").apply { isDaemon = true; start() }
-        }
-
-        fun assertHealthy() { failure?.let { throw AssertionError("native fixture failed", it) } }
-        fun push(payload: String) = synchronized(lock) {
-            latest = payload
-            requireNotNull(events).apply {
-                write(("event: task-progress\ndata: " + payload + "\n\n").toByteArray(Charsets.UTF_8)); flush()
-            }
-        }
-
-        fun pushDeviceRevoked() = synchronized(lock) {
-            requireNotNull(events).apply {
-                write("event: device-revoked\ndata: \n\n".toByteArray(Charsets.UTF_8)); flush()
-            }
-        }
-
-        private fun handle(socket: SSLSocket) {
-            socket.soTimeout = 5_000
-            val input = BufferedInputStream(socket.inputStream)
-            val request = line(input)?.split(' ') ?: throw IOException("empty request")
-            val headers = mutableMapOf<String, String>()
-            while (true) {
-                val row = line(input) ?: throw IOException("incomplete headers")
-                if (row.isEmpty()) break
-                headers[row.substringBefore(':').lowercase()] = row.substringAfter(':').trim()
-            }
-            check(headers["origin"] == peer.origin.serialized)
-            when (request[0] + " " + request[1]) {
-                "POST /mobile-access/auth/native-renew" -> {
-                    val body = ByteArray(requireNotNull(headers["content-length"]?.toInt()))
-                    DataInputStream(input).readFully(body)
-                    check(JSONObject(body.toString(Charsets.UTF_8)).getString("deviceToken") == peer.deviceToken)
-                    response(socket, JSONObject().put("instanceId", peer.instanceId).put("deviceId", peer.deviceId)
-                        .put("sessionToken", sessionToken).put("csrfToken", "c".repeat(43))
-                        .put("sessionExpiresAt", System.currentTimeMillis() + 3_600_000L).toString())
-                }
-                "GET /mobile-access/tasks" -> {
-                    check(headers["cookie"].orEmpty().contains("dsh_ma_session=$sessionToken"))
-                    polls.incrementAndGet()
-                    response(socket, latest)
-                }
-                "GET /mobile-access/background-events" -> synchronized(lock) {
-                    check(headers["cookie"].orEmpty().contains("dsh_ma_session=$sessionToken"))
-                    val output = BufferedOutputStream(socket.outputStream)
-                    output.write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nConnection: keep-alive\r\n\r\n".toByteArray(Charsets.US_ASCII))
-                    output.flush()
-                    events = output
-                    streams.incrementAndGet()
-                }
-                else -> throw IOException("unexpected fixture route: " + request.take(2))
-            }
-        }
-
-        private fun response(socket: SSLSocket, text: String) {
-            val body = text.toByteArray(Charsets.UTF_8)
-            val output = BufferedOutputStream(socket.outputStream)
-            output.write(("HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: " +
-                body.size + "\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
-            output.write(body); output.flush(); socket.close(); sockets -= socket
-        }
-
-        private fun line(input: BufferedInputStream): String? {
-            val output = ByteArrayOutputStream()
-            while (output.size() < 16 * 1024) {
-                val next = input.read()
-                if (next < 0) return null
-                if (next == 10) return output.toString("ISO-8859-1").removeSuffix("\r")
-                output.write(next)
-            }
-            throw IOException("oversized header")
-        }
-
-        override fun close() {
-            closed.set(true)
-            server.close()
-            sockets.forEach { runCatching { it.close() } }
-            workers.shutdownNow()
-            check(workers.awaitTermination(2, TimeUnit.SECONDS))
-            acceptor.join(2_000L)
-            check(!acceptor.isAlive)
-        }
-    }
 }
