@@ -308,14 +308,8 @@ class ResidentIslandLifecycleTest {
             (Build.VERSION.SDK_INT < 36 || extras.getCharSequence("android.shortCriticalText")?.toString() == critical)
     }
 
-    private fun await(reason: String, condition: () -> Boolean) {
-        val deadline = SystemClock.elapsedRealtime() + 15_000L
-        while (SystemClock.elapsedRealtime() < deadline) {
-            if (condition()) return
-            SystemClock.sleep(30)
-        }
-        fail("Timed out: $reason; OS island=" + island()?.notification?.extras)
-    }
+    private fun await(reason: String, condition: () -> Boolean) = await(reason, 15_000, 30,
+        onTimeout = { fail("Timed out: $reason; OS island=" + island()?.notification?.extras) }, condition = condition)
 
     private fun snapshot(count: Int, completeFirst: Boolean = false): String {
         val now = System.currentTimeMillis()

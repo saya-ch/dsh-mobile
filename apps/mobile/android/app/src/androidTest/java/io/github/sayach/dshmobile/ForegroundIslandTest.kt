@@ -356,19 +356,14 @@ class ForegroundIslandTest {
     private fun nextGeneratedAt(): Long =
         maxOf(System.currentTimeMillis(), (TaskProgressWidgetStore(context).load()?.generatedAt ?: 0L) + 1)
 
-    private fun await(reason: String, condition: () -> Boolean) {
+    private fun await(reason: String, condition: () -> Boolean) = await(reason, 30_000, onTimeout = {
         // Android may defer a new foreground-service notification by ten seconds.
-        val deadline = SystemClock.elapsedRealtime() + 30_000
-        while (SystemClock.elapsedRealtime() < deadline) {
-            if (condition()) return
-            SystemClock.sleep(25)
-        }
         fail("Timed out waiting for " + reason + "; records=" + manager.activeNotifications.joinToString {
             "id=" + it.id + " flags=" + it.notification.flags + " structural=" +
                 it.notification.hasPromotableCharacteristics() + " critical=" +
                 it.notification.extras.getCharSequence("android.shortCriticalText")
         })
-    }
+    }, condition = condition)
 
     private fun capture() {
         instrumentation.uiAutomation.executeShellCommand("input keyevent KEYCODE_HOME").use { descriptor ->

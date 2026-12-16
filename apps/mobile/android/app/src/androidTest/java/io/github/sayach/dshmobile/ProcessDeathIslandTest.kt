@@ -255,12 +255,6 @@ class ProcessDeathIslandTest {
     })
 
     private fun onMain(action: () -> Unit) = instrumentation.runOnMainSync(action)
-    private fun await(reason: String, condition: () -> Boolean) {
-        val deadline = SystemClock.elapsedRealtime() + 30_000L
-        while (SystemClock.elapsedRealtime() < deadline) {
-            if (condition()) return
-            SystemClock.sleep(25L)
-        }
-        fail("Timed out: " + reason)
-    }
+    private fun await(reason: String, condition: () -> Boolean) =
+        await(reason, 30_000, onTimeout = { fail("Timed out: $reason") }, condition = condition)
 }

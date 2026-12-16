@@ -470,18 +470,14 @@ class BackgroundLiveProgressTest {
         }
     }
 
-    private fun await(reason: String, timeoutMs: Long = TIMEOUT_MS, condition: () -> Boolean) {
-        val deadline = SystemClock.elapsedRealtime() + timeoutMs
-        while (SystemClock.elapsedRealtime() < deadline) {
-            if (condition()) return
-            SystemClock.sleep(40)
-        }
-        val records = manager.activeNotifications.joinToString {
-            "id=" + it.id + " text=" + it.notification.extras.getCharSequence(Notification.EXTRA_TEXT) +
-                " critical=" + it.notification.extras.getCharSequence(SHORT_CRITICAL_TEXT)
-        }
-        fail("Timed out waiting for " + reason + "; hosting=" + BackgroundNotificationService.isHosting() + " records=" + records)
-    }
+    private fun await(reason: String, timeoutMs: Long = TIMEOUT_MS, condition: () -> Boolean) =
+        await(reason, timeoutMs, 40, onTimeout = {
+            val records = manager.activeNotifications.joinToString {
+                "id=" + it.id + " text=" + it.notification.extras.getCharSequence(Notification.EXTRA_TEXT) +
+                    " critical=" + it.notification.extras.getCharSequence(SHORT_CRITICAL_TEXT)
+            }
+            fail("Timed out waiting for " + reason + "; hosting=" + BackgroundNotificationService.isHosting() + " records=" + records)
+        }, condition = condition)
 
     private class HttpsBackgroundFixture(instrumentationContext: Context, private val allowPolling: Boolean = false) : Closeable {
         @Volatile private var latestSnapshot = snapshot("idle", taskCount = 0)

@@ -366,12 +366,6 @@ class TaskNotificationSourceTest {
         }
     }
 
-    private fun await(description: String, condition: () -> Boolean) {
-        val deadline = SystemClock.elapsedRealtime() + 5_000L
-        do {
-            if (condition()) return
-            SystemClock.sleep(25L)
-        } while (SystemClock.elapsedRealtime() < deadline)
-        throw AssertionError("Timed out waiting for $description")
-    }
+    private fun await(description: String, condition: () -> Boolean) =
+        await(description, 5_000, onTimeout = { throw AssertionError("Timed out waiting for $description") }, condition = condition)
 }

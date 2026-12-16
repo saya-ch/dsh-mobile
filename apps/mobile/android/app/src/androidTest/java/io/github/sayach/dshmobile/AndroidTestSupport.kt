@@ -1,6 +1,27 @@
 package io.github.sayach.dshmobile
 
 import android.content.Context
+import android.os.SystemClock
+
+/**
+ * Polls [condition] until it holds. [onTimeout] runs first so each suite keeps
+ * its own diagnostics, and a handler that returns still fails the test.
+ */
+internal fun await(
+    reason: String,
+    timeoutMs: Long = 15_000,
+    intervalMs: Long = 25,
+    onTimeout: () -> Unit = {},
+    condition: () -> Boolean,
+) {
+    val deadline = SystemClock.elapsedRealtime() + timeoutMs
+    while (SystemClock.elapsedRealtime() < deadline) {
+        if (condition()) return
+        SystemClock.sleep(intervalMs)
+    }
+    onTimeout()
+    throw AssertionError("Timed out waiting for $reason")
+}
 
 /**
  * Whole-file preference backup for instrumentation tests.

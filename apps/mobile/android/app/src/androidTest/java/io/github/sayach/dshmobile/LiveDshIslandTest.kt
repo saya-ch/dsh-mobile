@@ -267,12 +267,7 @@ class LiveDshIslandTest {
         return notification
     }
 
-    private fun await(label: String, predicate: () -> Boolean) {
-        val deadline = SystemClock.elapsedRealtime() + 45_000L
-        while (SystemClock.elapsedRealtime() < deadline) {
-            if (predicate()) return
-            SystemClock.sleep(100)
-        }
+    private fun await(label: String, predicate: () -> Boolean) = await(label, 45_000, 100, onTimeout = {
         val snapshot = TaskProgressWidgetStore(context).load()
         val roots = snapshot?.tasks.orEmpty().filter { it.parentSessionId == null }
         val target = roots.firstOrNull { it.sessionId == arguments.getString("liveSessionId").orEmpty() }
@@ -280,7 +275,7 @@ class LiveDshIslandTest {
             putString("liveDshTimeout", "label=$label connected=${TaskProgressForegroundSync.isConnected()} count=${roots.size} target=${target != null} state=${target?.state}")
         })
         throw AssertionError("Timed out waiting for $label")
-    }
+    }, condition = predicate)
 
     private inline fun <T> sanitized(stage: String, action: () -> T): T = try {
         action()
