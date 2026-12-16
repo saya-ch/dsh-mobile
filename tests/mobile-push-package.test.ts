@@ -29,7 +29,12 @@ it('serves the original icons and worker bytes from an extracted npm package out
     const npm = process.env.npm_execpath
     if (!npm) throw new Error('Run this package test through npm so npm_execpath identifies its CLI')
     const packed = await run(process.execPath, [npm, 'pack', '--ignore-scripts', '--json', '--pack-destination', root], { cwd: staging })
-    const record = (JSON.parse(packed.stdout) as { filename: string; files: { path: string }[] }[])[0]!
+    // npm 12 keys the JSON by package name; npm 11 and earlier returned an array.
+    const packResult = JSON.parse(packed.stdout) as unknown
+    const packedEntries: unknown[] = Array.isArray(packResult) ? packResult
+      : packResult !== null && typeof packResult === 'object' ? Object.values(packResult) : []
+    expect(packedEntries).toHaveLength(1)
+    const record = packedEntries[0] as { filename: string; files: { path: string }[] }
     expect(record.files.map(file => file.path)).toEqual(expect.arrayContaining([
       'assets/mobile-push/icon-180.png', 'assets/mobile-push/icon-192.png', 'assets/mobile-push/icon-512.png', 'assets/mobile-push/sw.js',
     ]))
