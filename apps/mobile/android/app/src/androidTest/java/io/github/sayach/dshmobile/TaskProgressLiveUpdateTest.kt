@@ -535,8 +535,7 @@ class TaskProgressLiveUpdateTest {
         val counts = resources.getString(R.string.live_update_counts, active, completed)
         val detail = if (TaskProgressForegroundSync.isConnected()) counts
             else "$counts · " + resources.getString(R.string.widget_task_status_disconnected)
-        val critical = (if (waiting > 0) "?$waiting   " else "") +
-            resources.getString(R.string.live_update_chip_counts, active.toString(), completed.toString())
+        val critical = "▶$active" + (if (waiting > 0) "   ?$waiting" else "") + "   ✓$completed"
         return awaitRecords { records -> records.any {
             it.tag == null && it.id == 7101 &&
                 it.notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() == detail &&

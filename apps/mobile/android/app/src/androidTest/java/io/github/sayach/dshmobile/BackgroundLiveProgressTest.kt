@@ -54,7 +54,7 @@ class BackgroundLiveProgressTest {
         awaitSnapshotAndNotification(store, "running", 1, 0, "1 active, 0 unread completed", "▶1   ✓0")
 
         fixture.pushSnapshot(snapshot("waiting"))
-        awaitSnapshotAndNotification(store, "waiting", 0, 1, "1 active, 0 unread completed", "▶1   ✓0")
+        awaitSnapshotAndNotification(store, "waiting", 0, 1, "1 active, 0 unread completed", "▶1   ?1   ✓0")
         saveWaitingScreenshot()
 
         fixture.pushSnapshot(snapshot("running", taskCount = 2))
@@ -93,7 +93,7 @@ class BackgroundLiveProgressTest {
             val summary = TaskProgressWidgetModel.summary(store.load())
             summary.waiting == 1 && summary.running == 0
         }
-        awaitNotification("1 active, 0 unread completed", "▶1   ✓0", state = "waiting")
+        awaitNotification("1 active, 0 unread completed", "▶1   ?1   ✓0", state = "waiting")
         fixture.awaitHeartbeatAfter(heartbeatCount + 1)
         assertEquals("refresh did not need an SSE progress event", eventCount, fixture.progressEventCount.get())
         fixture.assertHealthy()
@@ -220,13 +220,13 @@ class BackgroundLiveProgressTest {
             live.pushSnapshot(snapshot("waiting", taskCount = 2))
             await("background task changes update the retained island without manual refresh") {
                 live.assertHealthy()
-                TaskProgressWidgetModel.summary(store.load()).waiting == 2 && standaloneHasCounts(2, 0)
+                TaskProgressWidgetModel.summary(store.load()).waiting == 2 && standaloneHasCounts(2, 0, waiting = 2)
             }
             val manualPollCount = live.snapshotRequestCount.get()
             context.sendBroadcast(Intent(context, TaskProgressWidgetProvider::class.java)
                 .setAction(TaskProgressWidgetProviderBase.ACTION_REFRESH))
             await("widget refresh does not withdraw the background island") {
-                live.snapshotRequestCount.get() > manualPollCount && standaloneHasCounts(2, 0)
+                live.snapshotRequestCount.get() > manualPollCount && standaloneHasCounts(2, 0, waiting = 2)
             }
             val pollCount = live.snapshotRequestCount.get()
             val fallbackStarted = SystemClock.elapsedRealtime()
@@ -301,13 +301,13 @@ class BackgroundLiveProgressTest {
         }
     }
 
-    private fun standaloneHasCounts(active: Int, completed: Int): Boolean {
+    private fun standaloneHasCounts(active: Int, completed: Int, waiting: Int = 0): Boolean {
         val notification = manager.activeNotifications.singleOrNull { it.id == 7101 && it.tag == null }?.notification ?: return false
         val resources = LocalePreference.resources(context)
         val counts = resources.getString(R.string.live_update_counts, active, completed)
+        val critical = "▶$active" + (if (waiting > 0) "   ?$waiting" else "") + "   ✓$completed"
         return notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.startsWith(counts) == true &&
-            (Build.VERSION.SDK_INT < 36 || notification.extras.getCharSequence(SHORT_CRITICAL_TEXT)?.toString() ==
-                resources.getString(R.string.live_update_chip_counts, active.toString(), completed.toString()))
+            (Build.VERSION.SDK_INT < 36 || notification.extras.getCharSequence(SHORT_CRITICAL_TEXT)?.toString() == critical)
     }
 
     private fun withHostedFixture(body: (HttpsBackgroundFixture, TaskProgressWidgetStore) -> Unit) {
@@ -457,7 +457,7 @@ class BackgroundLiveProgressTest {
     private fun saveWaitingScreenshot() {
         await("system promotion for the live waiting record") {
             foregroundRecord()?.notification?.flags?.and(0x00040000) != 0 &&
-                hasNotification("1 active, 0 unread completed", "▶1   ✓0") && notificationShowsState("waiting")
+                hasNotification("1 active, 0 unread completed", "▶1   ?1   ✓0") && notificationShowsState("waiting")
         }
         // The notification manager acknowledges before SystemUI draws its animation.
         SystemClock.sleep(1_000)
