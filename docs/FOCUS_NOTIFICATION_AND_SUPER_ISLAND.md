@@ -228,10 +228,7 @@ Debug 构建中的 `TaskProgressLiveUpdate.probe()` 会打印框架对每种通�
 
 ## 7. 提交与审核
 
-- 保留既有正式签名与包名；debug 包使用独立的 `io.github.sayach.dshmobile.debug`，不要为了测试岛而清除已安装数据或配对。
-- 焦点通知需要在小程序台上按包名/签名/场景申请并加入测试设备白名单。
-- MiPush 已被评估并移除：服务端发送需要 AppID/AppKey/AppSecret 与手机上报的 RegID，当前都不存在；焦点通知不依赖 MiPush。
-- Xiaomi 的集成指南还要求 `com.xiaomi.xms.APP_ID` 元数据与 `com.xiaomi.xms.BUILD_TYPE_DEBUG` 与提交证书匹配。
+签名、包名、协议版本和小米控制台的场景申请见 `docs/XIAOMI_SUBMISSION.md`；这里不重复。
 
 ## 8. 参考资料
 
