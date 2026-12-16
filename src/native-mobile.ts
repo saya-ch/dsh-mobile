@@ -13,7 +13,6 @@ import { MOBILE_COMPOSER_TOOLBAR_STYLES } from './mobile-composer-toolbar.js'
 import { MOBILE_STATS_DISCLOSURE_STYLES } from './mobile-stats-disclosure.js'
 import { pickBrowserFiles } from './browser-file-picker.js'
 import { installMobileSidebarScrollMemory } from './mobile-sidebar-scroll.js'
-import { installMobileSidebarPagination } from './mobile-sidebar-pagination.js'
 import { WIDE_LAYOUT_ATTRIBUTE } from './mobile-layout-attributes.js'
 import { installMobilePathCopy, PATH_COPY_TOUCH_QUERY } from './mobile-path-copy.js'
 
@@ -2049,7 +2048,6 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
   document.addEventListener('click', onStripClickCapture, true)
   document.addEventListener('click', onBranchClick, true)
   const sidebarScrollMemory = installMobileSidebarScrollMemory()
-  const sidebarPagination = installMobileSidebarPagination()
   let frame: HTMLElement | undefined
   let sidebar: HTMLElement | undefined
   let sidebarRoot: HTMLElement | undefined
@@ -2311,7 +2309,7 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
       }
     }
     if (handle !== undefined) handle.dataset.dshMobileHandle = 'true'
-    if (sidebar === undefined) { sidebarScrollMemory.sync(); sidebarPagination.sync(); return }
+    if (sidebar === undefined) { sidebarScrollMemory.sync(); return }
     sidebar.dataset.dshMobileSidebar = 'true'
     toggle = firstByClassSuffix(sidebar, '_toggle') as HTMLButtonElement | undefined
     let candidate = toggle?.parentElement
@@ -2328,7 +2326,6 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
     if (frame !== undefined) sidebar.dataset.open = String(!classToken(sidebarRoot, '_collapsed'))
     backdrop.hidden = frame === undefined || !drawerScrimVisible(classToken(sidebarRoot, '_collapsed'), overlayQuery.matches)
     sidebarScrollMemory.sync()
-    sidebarPagination.sync()
   }
   const schedule = (): void => { if (scheduled === 0) scheduled = requestAnimationFrame(sync) }
   const observer = new MutationObserver(schedule)
@@ -2386,7 +2383,6 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
     disposed = true
     stopStockBack()
     sidebarScrollMemory.dispose()
-    sidebarPagination.dispose()
     menu.dispose(); nativeHandoff.dispose(); nativeSave.dispose(); disposePathCopy()
     disposeTaskWatcher()
     mediaRequestGeneration += 1
