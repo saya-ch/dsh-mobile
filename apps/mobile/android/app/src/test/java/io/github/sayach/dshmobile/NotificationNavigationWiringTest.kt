@@ -33,13 +33,16 @@ class NotificationNavigationWiringTest {
 
     @Test
     fun aRouteIsConsumedByTheBrowserItOpens() {
-        val browser = memberBody(activitySource(), "fun showBrowser(")
-        val read = browser.indexOf("val initialUrl = pendingNotificationNavigate")
-        assertTrue("showBrowser must build its first URL from the pending route", read >= 0)
-        assertTrue(
-            "showBrowser must clear the route it opened, or a later device inherits it",
-            browser.indexOf("pendingNotificationNavigate = null", read) > read,
-        )
+        val activity = activitySource()
+        // The route now reaches the browser through the owned notification document:
+        // capture binds it to the exact WebView document, and clearing is the single
+        // place that drops the route and its source computer.
+        val capture = memberBody(activity, "fun captureNotificationDocument(")
+        assertTrue("capture must read the pending route", capture.contains("val route = pendingNotificationNavigate ?: return"))
+        assertTrue(capture.contains("notificationDocument = NotificationDocument("))
+        val clear = memberBody(activity, "fun clearPendingNotificationNavigation(")
+        assertTrue("clearing must drop the route it opened", clear.contains("pendingNotificationNavigate = null"))
+        assertTrue(clear.contains("pendingNotificationDeviceKey = null"))
     }
 
     private fun occurrences(haystack: String, needle: String): Int = haystack.windowed(needle.length).count { it == needle }

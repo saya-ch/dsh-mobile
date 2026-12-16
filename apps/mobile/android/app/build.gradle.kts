@@ -162,7 +162,7 @@ kotlin {
 }
 
 dependencies {
-    implementation("androidx.core:core-ktx:1.17.0")
+    implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.webkit:webkit:1.18.0")
     // Periodic widget refresh with no resident service; Android's floor is 15 minutes.
     implementation("androidx.work:work-runtime-ktx:2.10.1")

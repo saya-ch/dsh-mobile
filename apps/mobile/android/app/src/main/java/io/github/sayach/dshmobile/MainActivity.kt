@@ -317,7 +317,6 @@ class MainActivity : Activity() {
         pendingNotificationDeviceKey = (if (savedInstanceState == null) intent.getStringExtra(TaskSessionNavigation.EXTRA_DEVICE_KEY)
             else savedInstanceState.getString(STATE_NOTIFICATION_DEVICE_KEY))
             ?.takeIf { pendingNotificationNavigate != null && it.length in 1..256 }
-        intent.removeExtra(NativeBridgePolicy.EXTRA_NOTIFICATION_NAVIGATE)
         intent.removeExtra(TaskSessionNavigation.EXTRA_DEVICE_KEY)
         val retainedHandoff = lastNonConfigurationInstance as? RetainedBridgeHandoff
         restoredNativeBridgeState = retainedHandoff?.bridgeState
