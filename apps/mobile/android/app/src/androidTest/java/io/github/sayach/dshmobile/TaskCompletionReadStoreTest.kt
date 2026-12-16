@@ -23,36 +23,17 @@ class TaskCompletionReadStoreTest {
         WIDGET_PREFERENCES, "dsh_mobile_background_notifications", LocalePreference.PREFERENCES_NAME,
         "dsh_mobile_devices_v1",
     )
-    private lateinit var backup: Map<String, Map<String, *>>
+    private lateinit var backup: PreferencesBackup
 
     @Before
     fun prepare() {
-        backup = preferenceNames.associateWith { name ->
-            context.getSharedPreferences(name, Context.MODE_PRIVATE).all.mapValues { (_, value) ->
-                if (value is Set<*>) value.toSet() else value
-            }
-        }
-        preferenceNames.forEach { name ->
-            assertTrue(context.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().commit())
-        }
+        backup = PreferencesBackup(context, preferenceNames)
+        backup.clearExcept()
     }
 
     @After
     fun restore() {
-        backup.forEach { (name, values) ->
-            val editor = context.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear()
-            values.forEach { (key, value) ->
-                when (value) {
-                    is String -> editor.putString(key, value)
-                    is Long -> editor.putLong(key, value)
-                    is Int -> editor.putInt(key, value)
-                    is Boolean -> editor.putBoolean(key, value)
-                    is Float -> editor.putFloat(key, value)
-                    is Set<*> -> editor.putStringSet(key, value.filterIsInstance<String>().toSet())
-                }
-            }
-            assertTrue(editor.commit())
-        }
+        backup.restore { error -> throw error }
     }
 
     @Test

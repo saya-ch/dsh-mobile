@@ -43,17 +43,14 @@ class ForegroundIslandTest {
         assumeTrue(manager.activeNotifications.isEmpty())
         instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
         assertTrue("Enable Live Updates in the isolated AVD before this policy test", manager.canPostPromotedNotifications())
-        val names = listOf("dsh_mobile_background_notifications", "dsh_mobile_task_progress_widget",
-            "dsh_mobile_island", "dsh_mobile_devices_v1", LocalePreference.PREFERENCES_NAME)
-        val backup = names.associateWith { context.getSharedPreferences(it, Context.MODE_PRIVATE).all.toMap() }
+        val backup = PreferencesBackup(context, listOf("dsh_mobile_background_notifications", "dsh_mobile_task_progress_widget",
+            "dsh_mobile_island", "dsh_mobile_devices_v1", LocalePreference.PREFERENCES_NAME))
         val service = Intent(context, BackgroundNotificationService::class.java)
         var started = false
         var primaryFailure: Throwable? = null
         try {
             instrumentation.runOnMainSync { TaskProgressLiveUpdate.setAppRunning(context, false) }
-            names.filter { it != "dsh_mobile_devices_v1" && it != LocalePreference.PREFERENCES_NAME }.forEach {
-                context.getSharedPreferences(it, Context.MODE_PRIVATE).edit().clear().commit()
-            }
+            backup.clearExcept("dsh_mobile_devices_v1", LocalePreference.PREFERENCES_NAME)
             val language = context.getSharedPreferences(LocalePreference.PREFERENCES_NAME, Context.MODE_PRIVATE)
             val runningSummary = WidgetSummary(waiting = 0, running = 1, failed = 0, total = 1)
             val mixed = WidgetSummary(waiting = 1, running = 3, failed = 2, total = 11, completed = 5)
@@ -216,20 +213,7 @@ class ForegroundIslandTest {
             // Do not restore a real device binding while a failed service could still consume it.
             if (!BackgroundNotificationService.isHosting()) {
                 clean { TaskProgressLiveUpdate.cancelAll(context) }
-                backup.forEach { (name, values) -> clean {
-                    val editor = context.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear()
-                    values.forEach { (key, value) ->
-                        when (value) {
-                            is String -> editor.putString(key, value)
-                            is Long -> editor.putLong(key, value)
-                            is Int -> editor.putInt(key, value)
-                            is Boolean -> editor.putBoolean(key, value)
-                            is Float -> editor.putFloat(key, value)
-                            is Set<*> -> editor.putStringSet(key, value.filterIsInstance<String>().toSet())
-                        }
-                    }
-                    assertTrue(editor.commit())
-                } }
+                clean { backup.restore { cleanupErrors += it } }
             } else cleanupErrors += AssertionError("Service still hosted; fixture bindings retained for diagnosis")
             if (cleanupErrors.isNotEmpty()) {
                 val error = primaryFailure ?: cleanupErrors.first()
