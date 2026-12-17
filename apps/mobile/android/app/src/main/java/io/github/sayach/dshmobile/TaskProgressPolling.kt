@@ -158,11 +158,25 @@ internal class TaskProgressWorker(context: Context, params: WorkerParameters) : 
             return try {
                 if (connection.responseCode != HttpURLConnection.HTTP_OK) return null
                 connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
-                    reader.readText().takeIf { it.length <= TaskProgressWidgetModel.MAX_PAYLOAD_CHARS }
+                    readBounded(reader)
                 }
             } finally {
                 connection.disconnect()
             }
+        }
+
+        /** Read at most the allowed payload plus one character, so an oversized body is never buffered whole. */
+        private fun readBounded(reader: java.io.Reader): String? {
+            val limit = TaskProgressWidgetModel.MAX_PAYLOAD_CHARS
+            val buffer = CharArray(limit + 1)
+            var total = 0
+            while (total < buffer.size) {
+                val read = reader.read(buffer, total, buffer.size - total)
+                if (read < 0) break
+                total += read
+            }
+            // Exactly the limit is a valid snapshot; one extra character proves it is too large.
+            return if (total > limit) null else String(buffer, 0, total)
         }
 
         private const val TASKS_PATH = "/mobile-access/tasks"
