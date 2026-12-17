@@ -516,11 +516,14 @@ internal object TaskProgressLiveUpdate {
             // The attempt last observed for this record: a late snapshot of an earlier
             // attempt must not replace it, and a legacy bare state belongs to the earlier one.
             val observed = prefs.getLong(KEY_COMPLETION_ATTEMPT, -1L)
-            if (observed >= 0L && recent.startedAt != observed) return
+            // Only an older attempt is stale. A newer terminal attempt may arrive without
+            // its RUNNING snapshot (a stream gap), and must still be published.
+            if (observed >= 0L && recent.startedAt < observed) return
+            val newer = observed >= 0L && recent.startedAt > observed
             val previous = prefs.getString(KEY_COMPLETION_STATE, null)
             val token = completionToken(recent)
-            if (previous == token) return
-            if (observed < 0L) {
+            if (!newer && previous == token) return
+            if (!newer && observed < 0L) {
                 // An older version stored only the outcome, or nothing. Keep the same
                 // attempt dismissed, but let a corrected outcome replace its text.
                 if (previous != null && !previous.contains(':') && previous == recent.state.name) return

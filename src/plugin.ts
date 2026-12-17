@@ -1908,9 +1908,16 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     // LAN reads and stream replays follow the tracker's retention rule too, not the
     // last broadcast, which may already contain an expired settled task.
     candidate.setTaskProgressSource(() => taskProgress.snapshot())
-    await candidate.start()
-    lanGateway = candidate
+    // Register the sink before the listener starts: a client connected during start()
+    // must not receive the fresh read-time snapshot and then a stale hub replay.
     const removeTaskSink = taskEventHub.add(candidate)
+    try {
+      await candidate.start()
+    } catch (error) {
+      removeTaskSink()
+      throw error
+    }
+    lanGateway = candidate
     return {
       close: async () => {
         if (lanGateway === candidate) lanGateway = undefined

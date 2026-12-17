@@ -519,11 +519,17 @@ class TaskProgressLiveUpdateTest {
         return snapshotClock
     }
 
-    private fun snapshot(state: String, updatedAt: Long = nextSnapshotTime(), startedAt: Long = taskStartedAt): String = JSONObject()
+    private fun snapshot(
+        state: String,
+        updatedAt: Long = nextSnapshotTime(),
+        startedAt: Long = taskStartedAt,
+        sessionId: String = "island-qa",
+        turn: Int = 42,
+    ): String = JSONObject()
         .put("version", 1).put("generatedAt", updatedAt)
         .put("tasks", JSONArray().put(JSONObject()
-            .put("sessionId", "island-qa").put("title", "Island QA")
-            .put("state", state).put("turn", 42).put("startedAt", startedAt).put("updatedAt", updatedAt)))
+            .put("sessionId", sessionId).put("title", "Island QA")
+            .put("state", state).put("turn", turn).put("startedAt", startedAt).put("updatedAt", updatedAt)))
         .toString()
 
     private fun pending(): Boolean {
@@ -754,26 +760,60 @@ class TaskProgressLiveUpdateTest {
     }
 
     @Test
+    fun aNewerTerminalAttemptPublishesWithoutAnObservedRunningSnapshot() {
+        val tag = BackgroundTaskNotification.tag("island-qa", 42)
+        try {
+            store.clear()
+            onMain { TaskProgressLiveUpdate.cancelAll(context) }
+            assertTrue(store.save(snapshot("completed")))
+            onMain { TaskProgressLiveUpdate.update(context) }
+            awaitRecords { records -> records.any { it.tag == tag } }
+            manager.cancel(tag, NativeBridgePolicy.TASK_NOTIFICATION_ID)
+            awaitRecords { records -> records.none { it.tag == tag } }
+
+            // A stream gap hides the retry's running state; only its newer terminal arrives.
+            val retryStartedAt = nextSnapshotTime()
+            assertTrue(store.save(snapshot("completed", updatedAt = nextSnapshotTime(), startedAt = retryStartedAt)))
+            onMain { TaskProgressLiveUpdate.update(context) }
+            assertTrue("a newer terminal attempt must be published",
+                awaitRecords { records -> records.any { it.tag == tag } }.any { it.tag == tag })
+
+            // The same attempt repeated after dismissal stays suppressed.
+            manager.cancel(tag, NativeBridgePolicy.TASK_NOTIFICATION_ID)
+            awaitRecords { records -> records.none { it.tag == tag } }
+            assertTrue(store.save(snapshot("completed", updatedAt = nextSnapshotTime(), startedAt = retryStartedAt)))
+            onMain { TaskProgressLiveUpdate.update(context) }
+            assertFalse("the same attempt must not be reposted",
+                manager.activeNotifications.any { it.tag == tag })
+        } finally {
+            manager.cancel(tag, NativeBridgePolicy.TASK_NOTIFICATION_ID)
+        }
+    }
+
+    @Test
     fun legacyCompletionStateDoesNotSuppressARetry() {
         // Values written by an older version: only the outcome, or nothing at all.
         for (legacy in listOf("DONE", null)) {
-            val tag = BackgroundTaskNotification.tag("island-qa", 42)
+            // A private Session keeps this record out of every other test's tag.
+            val session = "legacy-qa-" + (legacy ?: "missing")
+            val tag = BackgroundTaskNotification.tag(session, 43)
             try {
                 store.clear()
                 onMain { TaskProgressLiveUpdate.cancelAll(context) }
-                assertTrue(store.save(snapshot("completed")))
+                assertTrue(store.save(snapshot("completed", sessionId = session, turn = 43)))
                 onMain { TaskProgressLiveUpdate.update(context) }
                 awaitRecords { records -> records.any { it.tag == tag } }
+                // An older version wrote only this state; the attempt marker did not exist.
                 context.getSharedPreferences("dsh_mobile_island", Context.MODE_PRIVATE).edit()
-                    .putString("completion_state", legacy).commit()
+                    .putString("completion_state", legacy).remove("completion_attempt").commit()
                 manager.cancel(tag, NativeBridgePolicy.TASK_NOTIFICATION_ID)
                 awaitRecords { records -> records.none { it.tag == tag } }
 
                 val retryStartedAt = nextSnapshotTime()
-                assertTrue(store.save(snapshot("running", retryStartedAt, retryStartedAt)))
+                assertTrue(store.save(snapshot("running", retryStartedAt, retryStartedAt, session, 43)))
                 onMain { TaskProgressLiveUpdate.update(context) }
                 // The retry ends with the same outcome the legacy record described.
-                assertTrue(store.save(snapshot("completed", startedAt = retryStartedAt)))
+                assertTrue(store.save(snapshot("completed", startedAt = retryStartedAt, sessionId = session, turn = 43)))
                 onMain { TaskProgressLiveUpdate.update(context) }
                 assertTrue("legacy state $legacy must not suppress the retry",
                     awaitRecords { records -> records.any { it.tag == tag } }.any { it.tag == tag })
