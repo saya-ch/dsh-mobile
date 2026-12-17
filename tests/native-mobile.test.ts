@@ -40,8 +40,21 @@ describe('native mobile presentation', () => {
   it('keeps a scrollable workspace seat when a narrow drawer has long panel and footer seats', () => {
     const [, overlay] = NATIVE_MOBILE_STYLES.split(`@media ${NATIVE_MOBILE_OVERLAY_QUERY}`)
     expect(overlay).toContain('[data-dsh-mobile-sidebar][data-open="true"]:not(:has([data-dsh-mobile-settings])) [data-dsh-mobile-sidebar-root] { overflow-y:auto !important; overscroll-behavior-y:contain; }')
-    expect(overlay).toContain('[data-dsh-mobile-sidebar][data-open="true"]:not(:has([data-dsh-mobile-settings])) [data-dsh-mobile-sidebar-root] > [class*="_regionArea"] { flex:1 0 50% !important; }')
+    expect(overlay).toContain('[data-sidebar-scrollport] { overflow-y:auto !important; scrollbar-width:thin !important; }')
+    expect(overlay).toContain(':has(> [data-sidebar-list-area]) { max-height:none !important; height:auto !important; }')
+    expect(overlay).toContain('[data-sidebar-list-area] { overflow:visible !important; flex:none !important; }')
+    expect(overlay).toContain('[data-dsh-mobile-sidebar][data-open="true"]:not(:has([data-dsh-mobile-settings])) [data-dsh-mobile-sidebar-root] > [class*="_regionArea"],')
+    expect(overlay).toContain('[data-dsh-mobile-sidebar][data-open="true"]:not(:has([data-dsh-mobile-settings])) [data-dsh-mobile-sidebar-root] > [class*="_scrollRegion"] { flex:1 0 50% !important; }')
     expect(overlay).not.toContain('min-height:220px')
+  })
+
+  it('keeps the dedicated overlay scroll seat in phone landscape above the stock width breakpoint', () => {
+    const [dedicated] = NATIVE_MOBILE_STYLES.split(`@media ${NATIVE_MOBILE_OVERLAY_QUERY}`)
+    expect(dedicated).toContain(':where(.dshm-shell[data-dshm-wide="0"]) [data-dsh-mobile-sidebar][data-open="true"]:not(:has([data-dsh-mobile-settings])) [data-dsh-mobile-sidebar-root] { overflow-y:auto !important; overscroll-behavior-y:contain; }')
+    expect(dedicated).toContain(':where(.dshm-shell[data-dshm-wide="0"]) [data-dsh-mobile-sidebar-root] { position:fixed !important; z-index:241 !important; inset:max(env(safe-area-inset-top),0px) auto 0 0 !important; height:auto !important; font-size:var(--dsh-content-font-size,14px) !important; }')
+    expect(dedicated).toContain(':where(.dshm-shell[data-dshm-wide="0"]) [data-dsh-mobile-sidebar][data-open="false"] [data-dsh-mobile-sidebar-root] > :has([data-dsh-mobile-toggle]) { position:fixed !important; z-index:244 !important;')
+    expect(dedicated).toContain(':where(.dshm-shell[data-dshm-wide="0"]) [data-dsh-mobile-sidebar][data-open="true"]:not(:has([data-dsh-mobile-settings])) [data-dsh-mobile-sidebar-root] > [class*="_scrollRegion"] { flex:1 0 50% !important; }')
+    expect(dedicated).not.toContain('.dshm-shell[data-dshm-wide="1"]')
   })
 
   it('scales the sidebar with the content-font preference instead of a fixed size', () => {

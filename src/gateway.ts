@@ -20,6 +20,7 @@ import { connect, type AddressInfo, type Socket } from 'node:net'
 import { describeClient } from './client-platform.js'
 import { isIP } from './ip.js'
 import { TASK_ANNOUNCEMENT_LIMITS } from './task-events.js'
+import { emptyTaskProgress, type TaskProgressSnapshot } from './task-progress.js'
 import { Transform, type TransformCallback } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { promisify } from 'node:util'
@@ -189,6 +190,8 @@ const MOBILE_PUSH_APNS_TEST_PATH = `${AUTH_PREFIX}/push/apns/test`
 const MAX_PUSH_OWNER_PENDING_MUTATIONS = 8
 const MAX_PUSH_OWNER_PENDING_LOGOUTS = 4
 const BACKGROUND_EVENT_PATH = `${AUTH_PREFIX}/background-events`
+/** Live task-progress snapshot; same paired-session auth as the background stream. */
+const TASK_PROGRESS_PATH = `${AUTH_PREFIX}/tasks`
 const MOBILE_PUSH_PREFERENCE_KEYS = ['question', 'plan', 'approval', 'response', 'goal', 'failure'] as const
 const DEFAULT_PUSH_PREFERENCES: PushPreferences = Object.freeze({ question: true, plan: true, approval: true, response: true, goal: true, failure: true })
 const APNS_TOKEN_KEYS = ['installationId', 'deviceToken', 'bundleId', 'environment'] as const
@@ -1726,6 +1729,14 @@ export class MobileAccessGateway {
   private readonly extensionEventListeners = new Set<(revision: number) => void>()
   private extensionEventRevision = 0
   private readonly taskEventListeners = new Set<(payload: string) => void>()
+  private readonly taskProgressListeners = new Set<(payload: string) => void>()
+  private latestTaskProgress: TaskProgressSnapshot | undefined
+  /**
+   * Live source for a reader of task progress. The tracker owns the retention
+   * rule, so a read must ask it instead of replaying a cached snapshot that may
+   * already be past the retention window.
+   */
+  private taskProgressSource: (() => TaskProgressSnapshot) | undefined
   private readonly deviceEventListeners = new Map<string, Set<(payload: string) => void>>()
   private readonly pendingDeviceRevocations = new Set<string>()
   private extensionChangeTimer: NodeJS.Timeout | undefined
@@ -2849,6 +2860,7 @@ export class MobileAccessGateway {
     const clientModules = target.decodedPathname === `${AUTH_PREFIX}/client-modules`
     const clientGraph = target.decodedPathname === MOBILE_CLIENT_GRAPH_PATH
     const backgroundEvents = target.decodedPathname === BACKGROUND_EVENT_PATH
+    const taskProgress = target.decodedPathname === TASK_PROGRESS_PATH
     const mobilePushRoute = [MOBILE_PUSH_CONFIG_PATH, MOBILE_PUSH_SUBSCRIPTION_PATH, MOBILE_PUSH_PREFERENCES_PATH,
       MOBILE_PUSH_DISABLE_PATH, MOBILE_PUSH_TEST_PATH, MOBILE_PUSH_RESOLVE_PATH,
       MOBILE_PUSH_APNS_CONFIG_PATH, MOBILE_PUSH_APNS_ENROLL_PATH, MOBILE_PUSH_APNS_TOKEN_PATH,
@@ -2898,7 +2910,7 @@ export class MobileAccessGateway {
                     digest: requestedCompatRevision,
                   }
       : undefined
-    if (customAsset === undefined && requestedMobileBootBatch === undefined && !computerImages && !computerImage && !workspaceDirectories && !clientModules && !clientGraph && !backgroundEvents && !mobilePushRoute
+    if (customAsset === undefined && requestedMobileBootBatch === undefined && !computerImages && !computerImage && !workspaceDirectories && !clientModules && !clientGraph && !backgroundEvents && !taskProgress && !mobilePushRoute
       && extensionTarget(target.decodedPathname) === undefined
       && (target.decodedPathname === AUTH_PREFIX || target.decodedPathname.startsWith(`${AUTH_PREFIX}/`))) {
       throw new HttpError(404, 'not_found')
@@ -2951,6 +2963,16 @@ export class MobileAccessGateway {
         throw new HttpError(request.method === 'GET' ? 400 : 405, request.method === 'GET' ? 'bad_request' : 'method_not_allowed')
       }
       this.openBackgroundEventStream(request, response, authorization)
+      return
+    }
+    if (taskProgress) {
+      if (request.method !== 'GET' || target.search !== '') {
+        throw new HttpError(request.method === 'GET' ? 400 : 405, request.method === 'GET' ? 'bad_request' : 'method_not_allowed')
+      }
+      // A widget has no WebView and therefore no mobile document view; the
+      // paired-session authorization above is the whole requirement, like the
+      // background event stream.
+      sendJson(response, 200, this.currentTaskProgress() ?? emptyTaskProgress(), this.tlsEnabled)
       return
     }
     if (clientGraph) {
@@ -4754,6 +4776,35 @@ export class MobileAccessGateway {
     for (const listener of this.taskEventListeners) listener(serialized)
   }
 
+  /**
+   * Cache and fan out the latest live task-progress snapshot.
+   *
+   * The tracker bounds count and text and only emits closed enums, so the
+   * payload needs no second redaction here. It is serialized once per gateway
+   * and replayed to a stream that opens after the last change.
+   */
+  broadcastTaskProgress(snapshot: TaskProgressSnapshot): void {
+    if (this.closing) return
+    this.latestTaskProgress = snapshot
+    const serialized = JSON.stringify(snapshot)
+    for (const listener of this.taskProgressListeners) listener(serialized)
+  }
+
+  /**
+   * Read task progress through the owner of the retention rule.
+   *
+   * Every gateway that receives tracker updates is given a source, so a reader
+   * never replays a cached snapshot that has outlived the retention window.
+   * Without one the last broadcast is returned unchanged.
+   */
+  setTaskProgressSource(source: () => TaskProgressSnapshot): void {
+    this.taskProgressSource = source
+  }
+
+  private currentTaskProgress(): TaskProgressSnapshot | undefined {
+    return this.taskProgressSource?.() ?? this.latestTaskProgress
+  }
+
   /** Notify only the device whose persistent credential was revoked by the Host. */
   private broadcastDeviceRevoked(deviceId: string): void {
     const listeners = this.deviceEventListeners.get(deviceId)
@@ -4860,6 +4911,7 @@ export class MobileAccessGateway {
       closed = true
       if (heartbeat !== undefined) clearInterval(heartbeat)
       this.taskEventListeners.delete(sendTask)
+      this.taskProgressListeners.delete(sendProgress)
       const deviceListeners = this.deviceEventListeners.get(authorization.deviceId)
       deviceListeners?.delete(sendDevice)
       if (deviceListeners?.size === 0) this.deviceEventListeners.delete(authorization.deviceId)
@@ -4870,6 +4922,10 @@ export class MobileAccessGateway {
     const sendTask = (payload: string): void => {
       if (closed || response.destroyed || response.writableEnded) return
       response.write(`event: task-notify\ndata: ${payload}\n\n`)
+    }
+    const sendProgress = (payload: string): void => {
+      if (closed || response.destroyed || response.writableEnded) return
+      response.write(`event: task-progress\ndata: ${payload}\n\n`)
     }
     const sendDevice = (payload: string): void => {
       if (closed || response.destroyed || response.writableEnded) return
@@ -4884,6 +4940,11 @@ export class MobileAccessGateway {
     })
     response.write('retry: 2000\n: ready\n\n')
     this.taskEventListeners.add(sendTask)
+    this.taskProgressListeners.add(sendProgress)
+    const replayed = this.currentTaskProgress()
+    if (replayed !== undefined) {
+      response.write(`event: task-progress-snapshot\ndata: ${JSON.stringify(replayed)}\n\n`)
+    }
     const deviceListeners = this.deviceEventListeners.get(authorization.deviceId) ?? new Set<(payload: string) => void>()
     deviceListeners.add(sendDevice)
     this.deviceEventListeners.set(authorization.deviceId, deviceListeners)

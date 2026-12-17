@@ -187,7 +187,7 @@ class NativeBridgePolicyTest {
 
     @Test
     fun taskNotificationChannelStaysStable() {
-        assertEquals("dsh_task_completion", NativeBridgePolicy.TASK_NOTIFICATION_CHANNEL_ID)
+        assertEquals("dsh_task_completion_v2", NativeBridgePolicy.TASK_NOTIFICATION_CHANNEL_ID)
         assertEquals(7101, NativeBridgePolicy.TASK_NOTIFICATION_ID)
         assertEquals(NativeBridgePolicy.notificationRequestCode("same"), NativeBridgePolicy.notificationRequestCode("same"))
         assertTrue(NativeBridgePolicy.notificationRequestCode("first") != NativeBridgePolicy.notificationRequestCode("second"))

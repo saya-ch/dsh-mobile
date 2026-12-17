@@ -363,7 +363,10 @@ describe('task completion tracker', () => {
   })
 
   it('keeps completed turns separate with bounded native tags', () => {
-    expect(taskCompletionTag('session-a', 1)).toMatch(/^dsh-task-done-[a-f0-9]{32}-1$/u)
+    // Fixed cross-language vector shared with BackgroundTaskNotificationTest.kt:
+    // sha256(JSON.stringify('session-a'))[0..16) in hex.
+    expect(taskCompletionTag('session-a', 1)).toBe('dsh-task-done-87a30b60acd1d5bacecf99e4e88a639e-1')
+    expect(taskCompletionTag('a/b', 1)).toBe('dsh-task-done-f5effa31772a3689cb116700c569f4b7-1')
     expect(taskCompletionTag('session-a', 2)).not.toBe(taskCompletionTag('session-a', 1))
     const sharedPrefix = 'x'.repeat(200)
     const first = parseTaskNotifyPayload({ sessionId: `${sharedPrefix}-one`, turn: Number.MAX_SAFE_INTEGER })!

@@ -22,7 +22,9 @@ class NotificationNavigationWiringTest {
         // identifier, not a call site: a method reference (`NativeBridgePolicy::sanitize…`) is a
         // second, recreation-blind reader with no `(` after its name.
         assertFalse(create.contains("sanitizeNotificationNavigate"))
-        assertEquals(1, occurrences(create, "EXTRA_NOTIFICATION_NAVIGATE"))
+        assertEquals(1, occurrences(create, "getStringExtra(NativeBridgePolicy.EXTRA_NOTIFICATION_NAVIGATE)"))
+        // Consumed once so a recreated Activity cannot inherit a stale route.
+        assertEquals(1, occurrences(create, "removeExtra(NativeBridgePolicy.EXTRA_NOTIFICATION_NAVIGATE)"))
         // One assignment, so no later branch can overwrite what the resolver decided.
         assertEquals(1, occurrences(create, "pendingNotificationNavigate ="))
         val save = memberBody(activity, "fun onSaveInstanceState(")
@@ -33,13 +35,16 @@ class NotificationNavigationWiringTest {
 
     @Test
     fun aRouteIsConsumedByTheBrowserItOpens() {
-        val browser = memberBody(activitySource(), "fun showBrowser(")
-        val read = browser.indexOf("val initialUrl = pendingNotificationNavigate")
-        assertTrue("showBrowser must build its first URL from the pending route", read >= 0)
-        assertTrue(
-            "showBrowser must clear the route it opened, or a later device inherits it",
-            browser.indexOf("pendingNotificationNavigate = null", read) > read,
-        )
+        val activity = activitySource()
+        // The route now reaches the browser through the owned notification document:
+        // capture binds it to the exact WebView document, and clearing is the single
+        // place that drops the route and its source computer.
+        val capture = memberBody(activity, "fun captureNotificationDocument(")
+        assertTrue("capture must read the pending route", capture.contains("val route = pendingNotificationNavigate ?: return"))
+        assertTrue(capture.contains("notificationDocument = NotificationDocument("))
+        val clear = memberBody(activity, "fun clearPendingNotificationNavigation(")
+        assertTrue("clearing must drop the route it opened", clear.contains("pendingNotificationNavigate = null"))
+        assertTrue(clear.contains("pendingNotificationDeviceKey = null"))
     }
 
     private fun occurrences(haystack: String, needle: String): Int = haystack.windowed(needle.length).count { it == needle }

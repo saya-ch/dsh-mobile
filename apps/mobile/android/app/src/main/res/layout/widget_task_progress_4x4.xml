@@ -1,0 +1,177 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Task-progress card. RemoteViews-supported views only: no Compose, no Glance.
+     The same ids repeat in the 4x2 and 4x4 layouts; the renderer iterates only the
+     rows that layout declares. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_task_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_task_background"
+    android:orientation="vertical"
+    android:padding="12dp">
+
+    <!-- RemoteViews rejects the plain View class; a textless TextView draws the bar. -->
+    <TextView
+        android:layout_width="36dp"
+        android:layout_height="3dp"
+        android:background="@drawable/widget_task_accent_bar" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <ImageView
+            android:id="@+id/widget_task_header_icon"
+            android:layout_width="18dp"
+            android:layout_height="18dp"
+            android:importantForAccessibility="no"
+            android:src="@drawable/ic_launcher_whale_mono"
+            android:tint="@color/app_accent" />
+
+        <TextView
+            android:id="@+id/widget_task_header_title"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:maxLines="1"
+            android:text="@string/widget_task_title"
+            android:textColor="@color/app_foreground"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/widget_task_header_status"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:background="@drawable/widget_task_chip"
+            android:maxLines="1"
+            android:paddingStart="7dp"
+            android:paddingTop="2dp"
+            android:paddingEnd="7dp"
+            android:paddingBottom="2dp"
+            android:textColor="@color/app_secondary"
+            android:textSize="12sp" />
+
+        <ImageView
+            android:id="@+id/widget_task_refresh"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:layout_marginStart="4dp"
+            android:clickable="true"
+            android:contentDescription="@string/widget_task_refresh"
+            android:focusable="true"
+            android:padding="6dp"
+            android:src="@drawable/ic_refresh" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/widget_task_summary_active"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:background="@drawable/widget_task_chip"
+            android:ellipsize="middle"
+            android:gravity="center"
+            android:maxLines="1"
+            android:minHeight="33dp"
+            android:paddingTop="4.5dp"
+            android:paddingBottom="4.5dp"
+            android:textColor="@color/app_accent"
+            android:textSize="18sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/widget_task_summary_done"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="5dp"
+            android:layout_weight="1"
+            android:background="@drawable/widget_task_chip"
+            android:ellipsize="middle"
+            android:gravity="center"
+            android:maxLines="1"
+            android:minHeight="33dp"
+            android:paddingTop="4.5dp"
+            android:paddingBottom="4.5dp"
+            android:textColor="@color/app_success"
+            android:textSize="18sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/widget_task_summary_waiting"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="5dp"
+            android:layout_weight="1"
+            android:background="@drawable/widget_task_chip"
+            android:ellipsize="middle"
+            android:gravity="center"
+            android:maxLines="1"
+            android:minHeight="33dp"
+            android:paddingTop="4.5dp"
+            android:paddingBottom="4.5dp"
+            android:textColor="@color/widget_waiting_text"
+            android:textSize="18sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/widget_task_summary_failed"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="5dp"
+            android:layout_weight="1"
+            android:background="@drawable/widget_task_chip"
+            android:ellipsize="middle"
+            android:gravity="center"
+            android:maxLines="1"
+            android:minHeight="33dp"
+            android:paddingTop="4.5dp"
+            android:paddingBottom="4.5dp"
+            android:textColor="@color/app_error"
+            android:textSize="18sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/widget_task_rows"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_marginTop="6dp"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/widget_task_empty"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:gravity="center"
+        android:text="@string/widget_task_empty_hint"
+        android:textColor="@color/app_secondary"
+        android:textSize="13sp"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/widget_task_footer"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="5dp"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:textColor="@color/app_secondary"
+        android:textSize="12sp" />
+</LinearLayout>

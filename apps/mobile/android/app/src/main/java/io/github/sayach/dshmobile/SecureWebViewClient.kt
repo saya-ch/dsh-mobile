@@ -79,6 +79,7 @@ internal class SecureWebViewClient(
     private val onLoaded: () -> Unit,
     private val onBeforeTopLevelNavigation: () -> Unit,
     private val onContentVisible: (documentGeneration: Int) -> Unit = {},
+    private val onDocumentCommitVisible: (url: String, documentGeneration: Int) -> Unit = { _, _ -> },
     private val connectionDeadlineActive: () -> Boolean = { false },
     private val bootAssets: BootAssetResponder? = null,
 ) : WebViewClient() {
@@ -143,6 +144,10 @@ internal class SecureWebViewClient(
     }
 
     override fun onPageCommitVisible(view: WebView, url: String) {
+        // Task navigation captures the request at start; its query may already be consumed by the page.
+        if (document.generation > 0 && isDshDocumentUrl(origin, url) && isDshDocumentUrl(origin, view.url ?: url)) {
+            onDocumentCommitVisible(url, document.generation)
+        }
         if (document.canInspectContent(url, view.url ?: url)) {
             onContentVisible(document.generation)
         }

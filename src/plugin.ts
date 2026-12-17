@@ -29,7 +29,8 @@ import { collectConnectionDiagnostics, hasCompetingRemoteChannelBoot } from './d
 import { MacFileAccessProbe, openMacFullDiskAccessSettings } from './macos-file-access.js'
 import { buildMobileGuide, type MobileGuideState } from './mobile-guide.js'
 import { createVpsUninstallScript, deployVps, fetchVpsHostKeys, parseVpsDeploymentInput, uninstallVps } from './vps-deploy.js'
-import { TaskEventHub, watchTaskCompletions } from './task-events.js'
+import { TaskEventHub, watchTaskCompletions, type TaskEventSink, type TaskProgressSink } from './task-events.js'
+import { TaskProgressTracker } from './task-progress.js'
 import {
   FollowingMobileAccessRuntime,
   JsonMobileAccessControlStore,
@@ -1271,19 +1272,39 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
   // Completed root turns fan out to every live mobile gateway, whose phones
   // render the notification text locally. One subscription serves all paths.
   const taskEventHub = new TaskEventHub()
+  // The title projection is the same Session title the dedicated layout shows.
+  // Read the service lazily: it is optional on older DSH hosts, and its absence
+  // must simply omit the optional wire text.
+  const readSessionTitle = (session: { readonly id: unknown; readonly header?: { readonly parentSession?: unknown } | null | undefined }): unknown => {
+    const projections = (ctx as unknown as {
+      get?: (name: string) => { stateOf?: (session: unknown, key: string) => unknown } | undefined
+    }).get?.('sessionProjections')
+    return projections?.stateOf?.(session, 'title')
+  }
   const disposeTaskEvents = watchTaskCompletions(ctx, {
     onTaskCompleted: event => taskEventHub.broadcast(event),
-    // The title projection is the same Session title the dedicated layout shows.
-    // Read the service lazily: it is optional on older DSH hosts, and its absence
-    // must simply omit the optional wire text.
-    readSessionTitle: session => {
-      const projections = (ctx as unknown as {
-        get?: (name: string) => { stateOf?: (session: unknown, key: string) => unknown } | undefined
-      }).get?.('sessionProjections')
-      return projections?.stateOf?.(session, 'title')
-    },
+    readSessionTitle,
     log(event, fields) { logger.info('task event=%s fields=%o', event, fields) },
   })
+  // Live progress rides the same hub: the phone and its widget read one bounded
+  // snapshot instead of inferring state from the rendered page. Only structural
+  // metadata and the bounded title leave the Host (see task-progress.ts).
+  const taskProgress = new TaskProgressTracker({
+    readSessionTitle,
+    log(event, fields) { logger.info('task progress event=%s fields=%o', event, fields) },
+  })
+  const disposeTaskProgress = (() => {
+    const unsubscribe = taskProgress.subscribe(snapshot => taskEventHub.broadcastProgress(snapshot))
+    const disposeListener = ctx.on('session/event', (session, event) => taskProgress.observe(session, event))
+    // Publish the initial (possibly empty) view so a gateway started later can
+    // replay it instead of waiting for the first change.
+    taskEventHub.broadcastProgress(taskProgress.snapshot())
+    return () => {
+      disposeListener()
+      unsubscribe()
+      taskProgress.dispose()
+    }
+  })()
   let pushHost: ReturnType<typeof createPushHost> | undefined
   let pushRegistry: PushRegistry | undefined
   let pushDelivery: PushDelivery | undefined
@@ -1865,6 +1886,25 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     lanConfigurationWork = run.then(() => {}, () => {})
     return run
   }
+  const registerRemoteTaskProgress = (candidate: MobileAccessGateway): void => {
+    const progressSink: TaskEventSink & TaskProgressSink = {
+      broadcastTaskEvent: () => undefined,
+      broadcastTaskProgress: snapshot => { candidate.broadcastTaskProgress(snapshot) },
+    }
+    const remove = taskEventHub.add(progressSink)
+    // Reads and stream replays must follow the tracker's retention rule instead
+    // of the last broadcast, which may already contain an expired task.
+    candidate.setTaskProgressSource(() => taskProgress.snapshot())
+    candidate.broadcastTaskProgress(taskProgress.snapshot())
+    const close = candidate.close.bind(candidate)
+    Object.defineProperty(candidate, 'close', {
+      configurable: true,
+      value: async () => {
+        remove()
+        await close()
+      },
+    })
+  }
   const startGateway = async (candidateConfig: PluginConfig): Promise<MobileAccessRuntime> => {
     const resolved = withInstallationIdentity(parseGatewayConfig({
       ...candidateConfig,
@@ -1885,9 +1925,19 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       entry => { logger.warn('slow api %s', JSON.stringify(entry)) },
       pushGatewayFacade,
     )
-    await candidate.start()
-    lanGateway = candidate
+    // LAN reads and stream replays follow the tracker's retention rule too, not the
+    // last broadcast, which may already contain an expired settled task.
+    candidate.setTaskProgressSource(() => taskProgress.snapshot())
+    // Register the sink before the listener starts: a client connected during start()
+    // must not receive the fresh read-time snapshot and then a stale hub replay.
     const removeTaskSink = taskEventHub.add(candidate)
+    try {
+      await candidate.start()
+    } catch (error) {
+      removeTaskSink()
+      throw error
+    }
+    lanGateway = candidate
     return {
       close: async () => {
         if (lanGateway === candidate) lanGateway = undefined
@@ -1984,7 +2034,11 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
         entry => { logger.warn('slow api %s', JSON.stringify(entry)) },
         pushGatewayFacade,
       )
-      await candidate.start()
+      registerRemoteTaskProgress(candidate)
+      try { await candidate.start() } catch (error) {
+        await candidate.close()
+        throw error
+      }
       return candidate
   }
   /**
@@ -2013,6 +2067,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       entry => { logger.warn('http failure %s', JSON.stringify(entry)) },
       entry => { logger.info('upstream auth %s', JSON.stringify(entry)) },
     )
+    registerRemoteTaskProgress(candidate)
     try { await candidate.start() } catch (error) {
       await candidate.close()
       throw error
@@ -2046,6 +2101,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       entry => { logger.warn('slow api %s', JSON.stringify(entry)) },
       pushGatewayFacade,
     )
+    registerRemoteTaskProgress(candidate)
     try { await candidate.start() } catch (error) {
       await candidate.close()
       throw error
@@ -2063,6 +2119,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       entry => { logger.warn('slow api %s', JSON.stringify(entry)) },
       pushGatewayFacade,
     )
+    registerRemoteTaskProgress(candidate)
     try { await candidate.start() } catch (error) {
       await candidate.close()
       throw error
@@ -2170,7 +2227,10 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
   // current instance so stale gateways never receive events.
   for (const provider of REMOTE_PROVIDERS) {
     const controller = remoteControllers[provider]
-    taskEventHub.add({ broadcastTaskEvent: event => { controller.gateway()?.broadcastTaskEvent(event) } })
+    const taskSink: TaskEventSink = {
+      broadcastTaskEvent: event => { controller.gateway()?.broadcastTaskEvent(event) },
+    }
+    taskEventHub.add(taskSink)
   }
   const remotePayload = (): Record<string, unknown> => ({ ...remoteControlPayload(
     remoteProviders.selected,
@@ -3271,6 +3331,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
           () => lanConfigurationWork,
           disposeMobileCommand,
           disposeTaskEvents,
+          disposeTaskProgress,
           async () => {
             const results = await Promise.allSettled(Object.values(remoteControllers).map(controller => controller.close()))
             const failures = results.filter(result => result.status === 'rejected').map(result => result.reason as unknown)
@@ -3297,6 +3358,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
         () => lanConfigurationWork,
         disposeMobileCommand,
         disposeTaskEvents,
+        disposeTaskProgress,
         async () => {
           const results = await Promise.allSettled(Object.values(remoteControllers).map(controller => controller.close()))
           const failures = results.filter(result => result.status === 'rejected').map(result => result.reason as unknown)

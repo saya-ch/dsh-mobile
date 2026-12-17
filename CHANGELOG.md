@@ -6,10 +6,45 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
+- **Live task progress reaches the phone from remote gateways.** Feed remote gateways live
+  task-progress snapshots for their full lifetime, including startup before the controller
+  exposes a ready gateway. Detach progress delivery before closing a gateway; keep
+  task-completion alerts on the existing controller path.
 - **Copy the Mobile pairing code on a phone that opened the pairing link in another browser.** A pairing window for the current LAN or HTTPS remote gateway now offers **Copy Mobile pairing code**, which copies only the 43-character one-time token from that origin's link. The QR and link flows are unchanged. If the input looks like a DSH Web sign-in code or an Android key, the pairing page says so instead of a generic format error. Thanks @chintoleung for [#529](https://github.com/saya-ch/dsh-mobile/pull/529).
 - **A self-built iPhone preview shell.** The new `apps/ios` source preview is an unsigned, source-only iPhone wrapper for one enrolled gateway origin: the enrolled page is the only main frame it will host, external links are handed to the system after confirmation, and Forget Gateway clears the enrolled store. It is not an App Store or TestFlight deliverable and Apple's platform trust is the only certificate check; see the [preview guide](docs/IOS_SHELL.md). Thanks @chintoleung for [#530](https://github.com/saya-ch/dsh-mobile/pull/530).
 - **Opt-in direct APNs notifications for the self-built iPhone preview.** A paired iPhone can receive notifications sent directly from its gateway to Apple, with no hosted relay or browser subscription. The operator supplies a `.p8` key through local-only Mobile Access controls; the gateway signs provider tokens locally, keeps APNs registrations separate from Web Push, and the enrolled main frame can request permission, enable, repair, test, change categories or disable. A matching tap opens only a validated relative path. Signing a physical device still needs a paid Apple Developer team. Thanks @chintoleung for [#531](https://github.com/saya-ch/dsh-mobile/pull/531).
 - **The browser boot matrix covers the DSH 0.3.0 release candidates.** `0.3.0-rc.1` and `0.3.0-rc.2` now join the packed boot, live plugin graph and modern mobile layout lanes, and six earlier DSH versions were dropped after measuring that no check loses its last host version.
+
+### Android
+
+- Keep unchanged task notifications in place instead of reposting them on periodic refreshes,
+  including while locked. Compare the rendered record with the active system notification so
+  real task, unread-count, connection, language and system-theme changes still update.
+- Recover a surviving resident island and its native task stream after process state is lost,
+  including a cold widget refresh. Require the same valid paired computer and existing ongoing
+  system record; explicit session close, disable and dismissal still suppress restoration.
+- Use a system-theme DeepSeek whale for notification and island icons, widen the active/completed
+  count gap and keep the in-progress count after the App mark with question/error counts on the
+  right. Give the recent-task window themed glass surfaces, state cards and time/tool details; a
+  task tap opens its conversation on the source paired computer.
+- Select the ongoing notification shape using the running framework's promotion predicate.
+  Early Android 16 requires colorization; newer frameworks including Android 17 reject it.
+  Retain the promotion opt-in and use an ordinary ongoing record when neither shape qualifies.
+- Reuse fresh Xiaomi focus permission decisions on the main thread without provider calls;
+  fail closed on unknown/expired decisions and report protocol, query and attachment failures.
+  Put ticker fields inside the documented param_v2 envelope and remove unverified
+  experimental promotion flags.
+- Give the foreground service ownership of the ongoing notification so widget polling cannot
+  recreate a second record. Completion replaces the per-turn record and respects dismissal.
+- Observe validated task snapshots for the foreground service lifetime so polling and live
+  events both redraw its island, without resuming the page or posting a duplicate ongoing record.
+- Keep Live Update capsule text compact in all eight languages, with full task counts in the
+  notification body and a separate disconnected state. Long text could hide every capsule label.
+- Open the App from the task notification body, refresh the island and widgets every 15 seconds
+  while an App session runs, and remove the native task-list window; entering the App marks
+  completed tasks read.
+- Add device tests for the registered foreground service, its real LOW channel, promotion and
+  idle withdrawal, plus framework eligibility, completion lifecycle and Xiaomi payload coverage.
 
 ## 0.9.17 - 2026-12-14
 

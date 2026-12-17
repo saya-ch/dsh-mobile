@@ -175,7 +175,7 @@ internal object NativeBridgePolicy {
     }
 
     // Stable task-notification identifiers shared by the bridge and the release checker.
-    const val TASK_NOTIFICATION_CHANNEL_ID = "dsh_task_completion"
+    const val TASK_NOTIFICATION_CHANNEL_ID = "dsh_task_completion_v2"
     const val TASK_NOTIFICATION_ID = 7101
     const val TASK_NOTIFICATION_TITLE_CHARS = 80
     const val TASK_NOTIFICATION_BODY_CHARS = 200

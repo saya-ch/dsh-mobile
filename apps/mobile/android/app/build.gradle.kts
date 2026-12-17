@@ -4,6 +4,9 @@ plugins {
     id("com.android.application")
 }
 
+// Increment for each subsequent Debug build.
+val debugBuildNumber = 9
+
 val releaseStoreFile = providers.environmentVariable("DSH_ANDROID_KEYSTORE_FILE")
 val releaseStorePassword = providers.environmentVariable("DSH_ANDROID_KEYSTORE_PASSWORD")
 val releaseKeyAlias = providers.environmentVariable("DSH_ANDROID_KEY_ALIAS")
@@ -78,6 +81,7 @@ android {
         targetSdk = 36
         versionCode = 102
         versionName = "0.8.9"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("boolean", "IROH_NATIVE_ENABLED", irohNativeEnabled.toString())
         // The UUID of the R8 mapping this build produces. The SDK sends it with
         // a crash, and the server matches the obfuscated names to the mapping
@@ -109,7 +113,7 @@ android {
             // Installable beside the release app: a distinct applicationId makes
             // Android treat this as a separate app with its own data and pairing.
             applicationIdSuffix = ".debug"
-            versionNameSuffix = "-debug"
+            versionNameSuffix = "-debug.$debugBuildNumber"
         }
         release {
             isMinifyEnabled = true
@@ -160,6 +164,8 @@ kotlin {
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.webkit:webkit:1.18.0")
+    // Periodic widget refresh with no resident service; Android's floor is 15 minutes.
+    implementation("androidx.work:work-runtime-ktx:2.10.1")
     implementation("com.google.zxing:core:3.5.4")
     // Crash reporting for the Java/Kotlin side only. `io.sentry:sentry-android`
     // is the aggregate artifact: it also pulls in `sentry-android-replay`,
@@ -175,5 +181,7 @@ dependencies {
         implementation("org.rustls:rustls-platform-verifier:${shim.groupValues[1]}")
     }
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
     testImplementation("org.json:json:20260814")
 }

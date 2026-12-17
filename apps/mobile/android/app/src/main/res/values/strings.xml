@@ -263,4 +263,56 @@
     <string name="language_spanish">Español</string>
     <string name="language_french">Français</string>
     <string name="language_german">Deutsch</string>
+    <!-- Task progress widget -->
+    <string name="widget_task_title">DSH Mobile</string>
+    <string name="widget_task_description">Shows what your DSH tasks are doing right now.</string>
+    <string name="widget_task_loading">Loading…</string>
+    <string name="widget_task_compact_description">One-line summary of the most urgent DSH task.</string>
+    <string name="widget_task_large_description">A larger board of running DSH tasks.</string>
+    <string name="widget_task_refresh">Refresh</string>
+    <string name="widget_task_empty_hint">No tasks yet · tap refresh to sync</string>
+    <string name="widget_task_status_connected">Connected</string>
+    <string name="widget_task_status_disconnected">Not connected</string>
+    <string name="widget_task_status_off">Reminders off</string>
+    <string name="widget_task_counts_waiting">%1$d needs input</string>
+    <string name="widget_task_counts_failed">%1$d failed</string>
+    <string name="widget_task_counts_done">Unread %1$d</string>
+    <string name="widget_task_counts_empty">No tasks yet</string>
+    <string name="widget_task_state_waiting">Needs input</string>
+    <string name="widget_task_state_running">Running</string>
+    <string name="widget_task_state_failed">Failed</string>
+    <string name="widget_task_state_cancelled">Cancelled</string>
+    <string name="widget_task_state_done">Done</string>
+    <string name="widget_task_state_idle">Idle</string>
+    <string name="widget_task_footer_waiting">Waiting for the computer</string>
+    <string name="widget_task_footer_updated">Updated %1$s</string>
+    <string name="widget_task_footer_stale">Stale · %1$s</string>
+    <string name="notification_channel_live">Live task status</string>
+    <string name="notification_channel_live_description">Shows running task progress in the status bar and Live Updates</string>
+    <string name="widget_task_notice_done_title">Task finished</string>
+    <string name="widget_task_notice_failed_title">Task failed</string>
+    <string name="widget_task_notice_cancelled_title">Task cancelled</string>
+    <string name="task_island_title">Task island</string>
+    <string name="task_island_on">On</string>
+    <string name="task_island_off">Off</string>
+    <string name="task_island_description">Shows task progress in the island. When idle, it shows 0 active and 0 completed; dismissing it keeps it hidden until the task state changes.</string>
+    <string name="live_update_chip_counts">"▶%1$s   ✓%2$s"</string>
+    <string name="live_update_counts">%1$d active, %2$d unread completed</string>
+    <string name="live_update_recent_tasks">Recent tasks</string>
+    <string name="live_update_failed_waiting_title">%1$d failed · %2$d awaiting input</string>
+    <plurals name="live_update_failed_title">
+        <item quantity="one">%1$d task failed</item>
+        <item quantity="other">%1$d tasks failed</item>
+    </plurals>
+    <plurals name="live_update_waiting_title">
+        <item quantity="one">%1$d task needs input</item>
+        <item quantity="other">%1$d tasks need input</item>
+    </plurals>
+    <string name="live_update_empty">No active tasks</string>
+    <string name="widget_task_counts_active">Active %1$d</string>
+    <string name="task_list_completed">Unread completed</string>
+    <string name="task_list_unavailable">This task’s computer is unavailable. Select the paired computer and try again.</string>
+    <string name="widget_task_large_counts_active">Active %1$d</string>
+    <string name="widget_task_large_counts_waiting">Input %1$d</string>
+    <string name="widget_task_large_counts_failed">Failed %1$d</string>
 </resources>

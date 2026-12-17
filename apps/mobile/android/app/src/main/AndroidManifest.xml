@@ -12,10 +12,15 @@
          at install, while RECORD_AUDIO still controls microphone access. -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Android 16 QPR / API 36.1+: opt in to the per-app Live Updates
+         control. Older systems ignore this normal permission. -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <!-- In-app update: installing the verified APK downloaded from the release
          page. Android 8+ asks the user once on first use; the check dialog
          sends them to Settings and resumes the download when they return. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Asks the user once to exempt the background event stream from OEM power freezing. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-feature
@@ -202,6 +207,44 @@
             android:name=".BackgroundNotificationService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <!-- 4x2 task-progress card. It only reads the snapshot the background
+             stream stores; it never starts a service or opens a connection. -->
+        <receiver android:name=".TaskIslandDismissReceiver" android:exported="false" />
+        <receiver
+            android:name=".TaskProgressWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_task_title">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/task_progress_widget_info" />
+        </receiver>
+        <!-- 4x4 board: the same read-only snapshot with a larger row budget. -->
+        <receiver
+            android:name=".TaskProgressLargeWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_task_title">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/task_progress_large_widget_info" />
+        </receiver>
+        <!-- 4x1 strip: the same read-only snapshot, one row. -->
+        <receiver
+            android:name=".TaskProgressCompactWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_task_title">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/task_progress_compact_widget_info" />
+        </receiver>
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

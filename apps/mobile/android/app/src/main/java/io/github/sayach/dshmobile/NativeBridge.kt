@@ -48,6 +48,7 @@ internal class NativeBridge(
     private val origin: GatewayOrigin,
     restoredState: Bundle? = null,
     private val activeOwner: () -> Boolean = { true },
+    private val sourceDeviceKey: String? = null,
 ) {
     private data class Pending(
         val action: String,
@@ -1299,7 +1300,7 @@ internal class NativeBridge(
     }
 
     private fun postTaskNotification(requestId: String, title: String, body: String, tag: String, navigate: String) {
-        TaskNotificationPublisher.post(activity, title, body, tag, navigate)
+        TaskNotificationPublisher.post(activity, title, body, tag, navigate, sourceDeviceKey)
         finishPending(requestId, successJson(requestId, JSONObject().put("ok", true)))
     }
 

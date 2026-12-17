@@ -46,13 +46,13 @@ class BackgroundNotificationWiringTest {
         val notification = source("java/io/github/sayach/dshmobile/BackgroundTaskNotification.kt")
         val bridge = source("java/io/github/sayach/dshmobile/NativeBridge.kt")
         val activity = source("java/io/github/sayach/dshmobile/MainActivity.kt")
-        assertTrue(service.contains("fun status(context: Context): JSONObject"))
+        assertTrue(service.contains("fun status(context: Context, sourceDeviceKey: String? = null): JSONObject"))
         assertTrue(service.contains("\"connected\""))
         assertTrue(service.contains("\"lastEventAt\""))
         assertTrue(service.contains("\"lastError\""))
-        // The page-side completion tag keeps `dsh-task-done-…`; the background key must not collide
-        // and must stay the single record key for one Session+turn (issue #400).
-        assertTrue(notification.contains("dsh-task-bg-"))
+        // The page-side completion tag and the background key share one namespace so the
+        // same Session+turn stays a single record (issue #400).
+        assertTrue(notification.contains("dsh-task-done-"))
         assertTrue(service.contains("BackgroundTaskNotification.tag(sessionId, turn)"))
         // The service is the only delivery decision-maker; the page yields on the published
         // `enabled && connected && canPost` status, and the OS-level gate lives in one helper.
@@ -70,7 +70,7 @@ class BackgroundNotificationWiringTest {
         assertTrue(service.contains("Log.w(LOG_TAG"))
         assertTrue(bridge.contains("var onGetBackgroundNotificationStatus"))
         assertTrue(bridge.contains("status?.invoke()"))
-        assertTrue(activity.contains("BackgroundNotificationService.status(this)"))
+        assertTrue(activity.contains("BackgroundNotificationService.status(this, browserDeviceKey.orEmpty())"))
         assertTrue(activity.contains("resumeIfEnabled"))
     }
 
@@ -79,7 +79,9 @@ class BackgroundNotificationWiringTest {
         val activity = source("java/io/github/sayach/dshmobile/MainActivity.kt")
         assertTrue(activity.contains("window.__dshMobileOpenSession"))
         assertTrue(activity.contains("evaluateJavascript(script)"))
-        assertTrue(activity.contains("if (!handled) browser.loadUrl(full)"))
+        assertTrue(activity.contains("if (handled) clearPendingNotificationNavigation()"))
+        assertTrue(activity.contains("else browser.loadUrl(full)"))
+        assertTrue(activity.contains("notificationNavigationGeneration != requestGeneration"))
         // The cold-start path still owns its pending route through showBrowser().
         assertTrue(activity.contains("pendingNotificationNavigate"))
     }

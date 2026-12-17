@@ -18,13 +18,14 @@ import java.security.MessageDigest
  */
 internal object BackgroundTaskNotification {
     /**
-     * The background stream keeps its own prefix so the origin of a record stays identifiable; the
-     * page path posts `dsh-task-done-…` and must never collide with this one.
+     * Shared with the page path (`task-notify.ts`): the same Session and turn must resolve to the
+     * same notification key, so a completion seen by both the page and the background stream
+     * replaces one record instead of posting two.
      */
-    const val TAG_PREFIX = "dsh-task-bg-"
+    const val TAG_PREFIX = "dsh-task-done-"
 
     /**
-     * Notification key for one finished turn: `dsh-task-bg-<32 hex digest>-<turn>`.
+     * Notification key for one finished turn: `dsh-task-done-<32 hex digest>-<turn>`.
      *
      * Android keys a notification record by (tag, id) and [TaskNotificationPublisher] always posts
      * with [NativeBridgePolicy.TASK_NOTIFICATION_ID], so two events for the same Session and turn
@@ -33,8 +34,11 @@ internal object BackgroundTaskNotification {
      * not change the key of a record already dismissed or still shown.
      */
     fun tag(sessionId: String, turn: Int): String {
+        // org.json escapes '/' and JSON.stringify does not; the page digests the
+        // plain JSON string, so normalize before hashing to keep one record.
+        val encoded = JSONObject.quote(sessionId).replace("\\/", "/")
         val digest = MessageDigest.getInstance("SHA-256")
-            .digest(JSONObject.quote(sessionId).toByteArray(Charsets.UTF_8))
+            .digest(encoded.toByteArray(Charsets.UTF_8))
             .take(16)
             .joinToString("") { "%02x".format(it) }
         return TAG_PREFIX + digest + "-" + turn.coerceAtLeast(0)
@@ -69,6 +73,22 @@ internal object BackgroundTaskNotification {
      */
     fun eventText(event: JSONObject, key: String): String? =
         if (event.isNull(key)) null else (event.opt(key) as? String)?.takeIf { it.isNotEmpty() }
+
+    /**
+     * Whether a completion the Host already announced may still be delivered.
+     *
+     * A newer cached round protects the snapshot from an older event, but it does
+     * not prove the received event was handled: the store rejects that merge by
+     * turn, and the event keeps its own per-turn record key. Only a conflicting
+     * outcome for the same turn, or a child Session, suppresses delivery.
+     */
+    fun acceptsCompletion(progress: WidgetProgress?, sessionId: String, turn: Int): Boolean {
+        val cached = progress?.tasks?.firstOrNull { it.sessionId == sessionId } ?: return true
+        if (cached.parentSessionId != null) return false
+        if (cached.turn != turn) return true
+        return cached.state != WidgetTaskState.FAILED && cached.state != WidgetTaskState.CANCELLED &&
+            cached.state != WidgetTaskState.IDLE
+    }
 
     /**
      * Whether a completion record would actually become visible.

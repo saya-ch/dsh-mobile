@@ -263,4 +263,56 @@
     <string name="language_spanish">Español</string>
     <string name="language_french">Français</string>
     <string name="language_german">Deutsch</string>
+    <!-- Task progress widget -->
+    <string name="widget_task_title">DSH Mobile</string>
+    <string name="widget_task_description">Zeigt den aktuellen Status deiner DSH-Aufgaben.</string>
+    <string name="widget_task_loading">Wird geladen…</string>
+    <string name="widget_task_compact_description">Einzeilige Übersicht der dringendsten DSH-Aufgabe.</string>
+    <string name="widget_task_large_description">Eine größere Übersicht der laufenden DSH-Aufgaben.</string>
+    <string name="widget_task_refresh">Aktualisieren</string>
+    <string name="widget_task_empty_hint">Noch keine Aufgaben · zum Synchronisieren auf Aktualisieren tippen</string>
+    <string name="widget_task_status_connected">Verbunden</string>
+    <string name="widget_task_status_disconnected">Nicht verbunden</string>
+    <string name="widget_task_status_off">Erinnerungen aus</string>
+    <string name="widget_task_counts_waiting">Eingabe erforderlich: %1$d</string>
+    <string name="widget_task_counts_failed">%1$d fehlgeschlagen</string>
+    <string name="widget_task_counts_empty">Noch keine Aufgaben</string>
+    <string name="widget_task_state_waiting">Eingabe erforderlich</string>
+    <string name="widget_task_state_running">Läuft</string>
+    <string name="widget_task_state_failed">Fehlgeschlagen</string>
+    <string name="widget_task_state_cancelled">Abgebrochen</string>
+    <string name="widget_task_state_done">Erledigt</string>
+    <string name="widget_task_state_idle">Inaktiv</string>
+    <string name="widget_task_footer_waiting">Warten auf den Computer</string>
+    <string name="widget_task_footer_updated">Aktualisiert %1$s</string>
+    <string name="widget_task_footer_stale">Veraltet · %1$s</string>
+    <string name="notification_channel_live">Live-Aufgabenstatus</string>
+    <string name="notification_channel_live_description">Zeigt den Fortschritt laufender Aufgaben in der Statusleiste und in Live-Updates</string>
+    <string name="widget_task_notice_done_title">Aufgabe abgeschlossen</string>
+    <string name="widget_task_notice_failed_title">Aufgabe fehlgeschlagen</string>
+    <string name="widget_task_notice_cancelled_title">Aufgabe abgebrochen</string>
+    <string name="task_island_title">Aufgabeninsel</string>
+    <string name="task_island_on">Ein</string>
+    <string name="task_island_off">Aus</string>
+    <string name="task_island_description">Zeigt den Aufgabenfortschritt in der Insel. Im Leerlauf werden 0 aktive und 0 erledigte Aufgaben angezeigt. Nach dem Wegwischen bleibt sie verborgen, bis sich der Aufgabenstatus ändert. Wenn diese Option ausgeschaltet ist, bleibt sie immer verborgen.</string>
+    <string name="live_update_chip_counts">"▶%1$s   ✓%2$s"</string>
+    <string name="live_update_counts">%1$d aktiv, %2$d abgeschlossen ungelesen</string>
+    <string name="live_update_recent_tasks">Letzte Aufgaben</string>
+    <string name="live_update_failed_waiting_title">%1$d fehlgeschlagen · %2$d warten auf Eingabe</string>
+    <plurals name="live_update_failed_title">
+        <item quantity="one">%1$d Aufgabe fehlgeschlagen</item>
+        <item quantity="other">%1$d Aufgaben fehlgeschlagen</item>
+    </plurals>
+    <plurals name="live_update_waiting_title">
+        <item quantity="one">%1$d Aufgabe wartet auf Eingabe</item>
+        <item quantity="other">%1$d Aufgaben warten auf Eingabe</item>
+    </plurals>
+    <string name="live_update_empty">Keine aktiven Aufgaben</string>
+    <string name="widget_task_counts_done">Ungelesen %1$d</string>
+    <string name="widget_task_counts_active">Aktiv %1$d</string>
+    <string name="task_list_completed">Ungelesen erledigt</string>
+    <string name="task_list_unavailable">Der Computer dieser Aufgabe ist nicht verfügbar. Wähle den gekoppelten Computer und versuche es erneut.</string>
+    <string name="widget_task_large_counts_active">Aktiv %1$d</string>
+    <string name="widget_task_large_counts_waiting">Eingabe %1$d</string>
+    <string name="widget_task_large_counts_failed">Fehler %1$d</string>
 </resources>

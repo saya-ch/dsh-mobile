@@ -80,8 +80,12 @@ export async function packBundle(source, destination) {
   const output = await runPackagingCommand(process.execPath, [
     await npmCli(), 'pack', '--ignore-scripts', '--json', '--pack-destination', destination,
   ], source)
-  const [packed] = JSON.parse(output)
-  if (typeof packed?.filename !== 'string' || /[/\\]/u.test(packed.filename)) {
+  // npm 12 keys the JSON by package name; npm 11 and earlier returned an array.
+  const result = JSON.parse(output)
+  const entries = Array.isArray(result) ? result
+    : result !== null && typeof result === 'object' ? Object.values(result) : []
+  const packed = entries.length === 1 ? entries[0] : undefined
+  if (packed === null || typeof packed !== 'object' || typeof packed.filename !== 'string' || /[/\\]/u.test(packed.filename)) {
     throw new Error('npm pack returned no package filename')
   }
   return join(destination, packed.filename)

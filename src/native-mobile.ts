@@ -17,6 +17,17 @@ import { WIDE_LAYOUT_ATTRIBUTE } from './mobile-layout-attributes.js'
 import { installMobilePathCopy, PATH_COPY_TOUCH_QUERY } from './mobile-path-copy.js'
 
 export const NATIVE_MOBILE_OVERLAY_QUERY = '(max-width:768px)'
+const DEDICATED_SIDEBAR_SCOPE = `:where(.dshm-shell[${WIDE_LAYOUT_ATTRIBUTE}=\"0\"])`
+
+/** Keep mobile rows in the navigation flow instead of a second capped viewport. */
+function sidebarFlowStyles(scope: string): string {
+  const drawer = `${scope} [data-dsh-mobile-sidebar][data-open="true"]:not(:has([data-dsh-mobile-settings])) [data-dsh-mobile-sidebar-root]`
+  return `
+${drawer} [data-sidebar-scrollport] { overflow-y:auto !important; scrollbar-width:thin !important; }
+${drawer} :has(> [data-sidebar-list-area]) { max-height:none !important; height:auto !important; }
+${drawer} [data-sidebar-list-area] { overflow:visible !important; flex:none !important; }
+`
+}
 
 /** Mobile feature and compatibility rules applied to DSH React surfaces. */
 export const NATIVE_MOBILE_STYLES = `
@@ -108,7 +119,26 @@ export const NATIVE_MOBILE_STYLES = `
 .dsh-mobile-media-action:disabled { cursor:default; opacity:.38; }
 .dsh-mobile-media-action svg { flex:none; width:16px; height:16px; color:var(--dsw-alias-label-tertiary,currentColor); }
 .dsh-mobile-media-action span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+/* The dedicated phone drawer remains an overlay in landscape. */
+${sidebarFlowStyles(DEDICATED_SIDEBAR_SCOPE)}
+@media (max-height:600px) {
+/* Dedicated phone drawers remain overlays in wide landscape viewports too.
+   Follow their committed band instead of the stock shell's width breakpoint. */
+:where(.dshm-shell[${WIDE_LAYOUT_ATTRIBUTE}="0"]) [data-dsh-mobile-sidebar] { position:fixed !important; z-index:240 !important; inset:0 auto 0 0 !important; width:0 !important; overflow:visible !important; }
+:where(.dshm-shell[${WIDE_LAYOUT_ATTRIBUTE}="0"]) [data-dsh-mobile-sidebar-root] { position:fixed !important; z-index:241 !important; inset:max(env(safe-area-inset-top),0px) auto 0 0 !important; height:auto !important; font-size:var(--dsh-content-font-size,14px) !important; }
+:where(.dshm-shell[${WIDE_LAYOUT_ATTRIBUTE}="0"]) [data-dsh-mobile-sidebar][data-open="true"] [data-dsh-mobile-sidebar-root] { width:min(88vw,340px) !important; padding-top:0 !important; box-shadow:18px 0 46px rgb(15 23 42 / 18%); }
+:where(.dshm-shell[${WIDE_LAYOUT_ATTRIBUTE}="0"]) [data-dsh-mobile-sidebar][data-open="true"]:not(:has([data-dsh-mobile-settings])) [data-dsh-mobile-sidebar-root] { overflow-y:auto !important; overscroll-behavior-y:contain; }
+:where(.dshm-shell[${WIDE_LAYOUT_ATTRIBUTE}="0"]) [data-dsh-mobile-sidebar][data-open="true"]:not(:has([data-dsh-mobile-settings])) [data-dsh-mobile-sidebar-root] > [class*="_regionArea"],
+:where(.dshm-shell[${WIDE_LAYOUT_ATTRIBUTE}="0"]) [data-dsh-mobile-sidebar][data-open="true"]:not(:has([data-dsh-mobile-settings])) [data-dsh-mobile-sidebar-root] > [class*="_scrollRegion"] { flex:1 0 50% !important; }
+:where(.dshm-shell[${WIDE_LAYOUT_ATTRIBUTE}="0"]) [data-dsh-mobile-sidebar][data-open="false"] [data-dsh-mobile-sidebar-root] { width:0 !important; border:0 !important; background:transparent !important; box-shadow:none !important; overflow:visible !important; }
+:where(.dshm-shell[${WIDE_LAYOUT_ATTRIBUTE}="0"]) [data-dsh-mobile-sidebar][data-open="false"]:not(:has([data-dsh-mobile-settings])) [data-dsh-mobile-sidebar-root] { box-sizing:border-box !important; min-width:0 !important; padding:0 !important; pointer-events:none !important; }
+:where(.dshm-shell[${WIDE_LAYOUT_ATTRIBUTE}="0"]) [data-dsh-mobile-sidebar][data-open="false"] [data-dsh-mobile-toggle] { pointer-events:auto !important; width:44px !important; height:44px !important; min-width:44px !important; min-height:44px !important; }
+:where(.dshm-shell[${WIDE_LAYOUT_ATTRIBUTE}="0"]) [data-dsh-mobile-sidebar][data-open="false"] [data-dsh-mobile-sidebar-root] > :not(:has([data-dsh-mobile-toggle])) { display:none !important; }
+:where(.dshm-shell[${WIDE_LAYOUT_ATTRIBUTE}="0"]) [data-dsh-mobile-sidebar][data-open="false"] [data-dsh-mobile-sidebar-root] > :has([data-dsh-mobile-toggle]) { position:fixed !important; z-index:244 !important; top:env(safe-area-inset-top) !important; left:0 !important; box-sizing:border-box !important; width:50px !important; height:52px !important; padding:4px !important; border:0 !important; background:transparent !important; }
+:where(.dshm-shell[${WIDE_LAYOUT_ATTRIBUTE}="0"]) [data-dsh-mobile-sidebar][data-open="false"] [data-dsh-mobile-sidebar-root] > :has([data-dsh-mobile-toggle]) > :not([data-dsh-mobile-toggle]) { display:none !important; }
+}
 @media ${NATIVE_MOBILE_OVERLAY_QUERY} {
+${sidebarFlowStyles('html.dsh-native-mobile-active')}
   html.dsh-native-mobile-active,html.dsh-native-mobile-active body { width:100%; height:100%; overflow:hidden; }
   html.dsh-native-mobile-active { --dsh-mobile-motion-duration:200ms; --dsh-mobile-motion-ease:cubic-bezier(.22,1,.36,1); }
   html.dsh-native-mobile-active :is(a,button,[role="button"],[role="tab"],[tabindex]) { -webkit-tap-highlight-color:transparent; }
@@ -267,7 +297,10 @@ export const NATIVE_MOBILE_STYLES = `
   /* Extra panel/footer seats may exceed a short drawer. Keep a bounded
      workspace scrollport and let the drawer scroll to the remaining seats. */
   [data-dsh-mobile-sidebar][data-open="true"]:not(:has([data-dsh-mobile-settings])) [data-dsh-mobile-sidebar-root] { overflow-y:auto !important; overscroll-behavior-y:contain; }
-  [data-dsh-mobile-sidebar][data-open="true"]:not(:has([data-dsh-mobile-settings])) [data-dsh-mobile-sidebar-root] > [class*="_regionArea"] { flex:1 0 50% !important; }
+  /* Newer SidebarRoot wraps regionArea in a bounded scrollRegion. Preserve
+     that seat, including its size container and native scroll handoff. */
+  [data-dsh-mobile-sidebar][data-open="true"]:not(:has([data-dsh-mobile-settings])) [data-dsh-mobile-sidebar-root] > [class*="_regionArea"],
+  [data-dsh-mobile-sidebar][data-open="true"]:not(:has([data-dsh-mobile-settings])) [data-dsh-mobile-sidebar-root] > [class*="_scrollRegion"] { flex:1 0 50% !important; }
   [data-dsh-mobile-sidebar][data-open="true"] [data-dsh-mobile-sidebar-root] [class*="_logoRow"] { height:52px !important; padding:4px 0 4px 4px !important; margin-bottom:4px !important; }
   [data-dsh-mobile-sidebar][data-open="false"] [data-dsh-mobile-sidebar-root] { width:0 !important; border:0 !important; background:transparent !important; box-shadow:none !important; overflow:visible !important; }
   [data-dsh-mobile-sidebar][data-open="false"]:not(:has([data-dsh-mobile-settings])) [data-dsh-mobile-sidebar-root] { box-sizing:border-box !important; min-width:0 !important; padding:0 !important; pointer-events:none !important; }

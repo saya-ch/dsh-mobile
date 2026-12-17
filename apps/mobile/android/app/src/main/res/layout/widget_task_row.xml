@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- One recent-task row. The board layouts add copies of this through
+     RemoteViews.addView, so the ids are fixed instead of index-suffixed. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_task_row"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginTop="1dp"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingStart="8dp"
+    android:paddingTop="1dp"
+    android:paddingEnd="8dp"
+    android:paddingBottom="1dp">
+
+    <ImageView
+        android:id="@+id/widget_task_row_icon"
+        android:layout_width="14dp"
+        android:layout_height="14dp"
+        android:background="@drawable/widget_task_icon_box"
+        android:importantForAccessibility="no"
+        android:padding="3dp"
+        android:src="@drawable/ic_task_notification" />
+
+    <TextView
+        android:id="@+id/widget_task_row_title"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="6dp"
+        android:layout_weight="1"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:textColor="@color/app_foreground"
+        android:textSize="13sp" />
+
+    <TextView
+        android:id="@+id/widget_task_row_state"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="6dp"
+        android:maxLines="1"
+        android:paddingStart="6dp"
+        android:paddingTop="1dp"
+        android:paddingEnd="6dp"
+        android:paddingBottom="1dp"
+        android:textColor="@color/widget_running_text"
+        android:textSize="11sp" />
+
+    <TextView
+        android:id="@+id/widget_task_row_time"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="6dp"
+        android:gravity="end"
+        android:maxLines="1"
+        android:minWidth="30dp"
+        android:textColor="@color/app_secondary"
+        android:textSize="11sp" />
+</LinearLayout>

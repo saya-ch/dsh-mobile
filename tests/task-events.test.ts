@@ -43,6 +43,41 @@ const root = { id: 'session-1', header: {} }
 const child = { id: 'session-2', header: { parentSession: 'session-1' } }
 
 describe('task completion watcher', () => {
+  it.each(['error', 'aborted'])('cancels a queued success when the turn ends with %s', reason => {
+    vi.useFakeTimers()
+    const { handlers, announced, dispose } = context()
+    try {
+      handlers.forEach(handler => {
+        handler(root, turnEnd({ kind: 'completed' }))
+        handler(root, turnEnd({ kind: reason }))
+      })
+      vi.runAllTimers()
+      expect(announced).toEqual([])
+    } finally {
+      dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('cancels a queued success when another turn starts and announces only its outcome', () => {
+    vi.useFakeTimers()
+    const { handlers, announced, dispose } = context()
+    try {
+      handlers.forEach(handler => {
+        handler(root, turnEnd({ kind: 'completed' }, 3))
+        handler(root, { type: 'turn/start', data: { turn: 4 } })
+      })
+      vi.runAllTimers()
+      expect(announced).toEqual([])
+      handlers.forEach(handler => { handler(root, turnEnd({ kind: 'completed' }, 4)) })
+      vi.runAllTimers()
+      expect(announced).toEqual([{ sessionId: 'session-1', turn: 4 }])
+    } finally {
+      dispose()
+      vi.useRealTimers()
+    }
+  })
+
   it('announces a completed root turn after debouncing', async () => {
     const { handlers, announced } = context()
     handlers.forEach(handler => { handler(root, turnEnd({ kind: 'completed' })) })

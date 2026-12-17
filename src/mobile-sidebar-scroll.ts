@@ -104,10 +104,13 @@ export function installMobileSidebarScrollMemory(): { sync: () => void; dispose:
     frame = 0
     pending.clear()
   }
+  const isShellPort = (port: HTMLElement): boolean => port === root || port.hasAttribute('data-sidebar-scrollport')
+  const capturePort = (port: HTMLElement): SidebarScrollSnapshot => isShellPort(port)
+    ? { top: port.scrollTop } : captureSidebarScroll(port)
   const remember = (): void => {
     if (!open || !isOpen()) return
     for (const [port, key] of ports) {
-      if (!pending.has(port) && visible(port)) memories.set(key, port === root ? { top: port.scrollTop } : captureSidebarScroll(port))
+      if (!pending.has(port) && visible(port)) memories.set(key, capturePort(port))
     }
   }
   const restore = (): void => {
@@ -117,7 +120,7 @@ export function installMobileSidebarScrollMemory(): { sync: () => void; dispose:
       if (!visible(port)) continue
       const snapshot = state.snapshot
       if (snapshot === undefined) {
-        if (port === root) { pending.delete(port); continue }
+        if (isShellPort(port)) { pending.delete(port); continue }
         // A mounted current row is a safe fallback. Hidden/collapsed groups and
         // off-window virtual rows are not expanded/searched by this adapter.
         const selected = port.querySelector<HTMLElement>('[role="treeitem"][aria-selected="true"]')
@@ -154,13 +157,16 @@ export function installMobileSidebarScrollMemory(): { sync: () => void; dispose:
     const reopening = !open
     open = true
     if (root === undefined) return
-    // Match the actual Workspace list, not panels/footer lists. The outer
-    // root can scroll independently in short drawers and owns separate memory.
-    const candidates = [root, ...root.querySelectorAll<HTMLElement>('[class*="_regionArea"] [class*="_list"]')]
-      .filter(port => port === root || hasSuffix(port, '_list'))
+    // Modern DSH has a navigation scrollport and a separate Workspace listArea.
+    // Its inner _list is only content; retain that selector for legacy DSH alone.
+    const candidates = [root, ...root.querySelectorAll<HTMLElement>('[data-sidebar-scrollport], [class*="_regionArea"] [data-sidebar-list-area], [class*="_regionArea"] [class*="_list"]')]
+      .filter(port => port === root || port.hasAttribute('data-sidebar-scrollport')
+        || port.hasAttribute('data-sidebar-list-area')
+        || hasSuffix(port, '_list') && port.closest('[data-sidebar-list-area]') === null)
     const nextPorts = new Map<HTMLElement, string>()
     for (const port of candidates) {
-      const key = port === root ? 'outer' : `workspace:${[...port.classList].sort().join(' ')}:${root.querySelector<HTMLInputElement>('[class*="_regionArea"] input')?.value ?? ''}`
+      const key = port === root ? 'outer' : port.hasAttribute('data-sidebar-scrollport') ? 'navigation'
+        : `workspace:${[...port.classList].sort().join(' ')}:${root.querySelector<HTMLInputElement>('[class*="_regionArea"] input')?.value ?? ''}`
       nextPorts.set(port, key)
       if (reopening || ports.get(port) !== key) {
         pending.set(port, { snapshot: memories.get(key), stable: 0 })
@@ -182,7 +188,7 @@ export function installMobileSidebarScrollMemory(): { sync: () => void; dispose:
     const port = event.target
     if (!(port instanceof HTMLElement) || !open || !isOpen() || pending.has(port) || !visible(port)) return
     const key = ports.get(port)
-    if (key !== undefined) memories.set(key, port === root ? { top: port.scrollTop } : captureSidebarScroll(port))
+    if (key !== undefined) memories.set(key, capturePort(port))
   }
   const onIntent = (event: Event): void => {
     if (!(event.target instanceof Node) || !root?.contains(event.target)) return

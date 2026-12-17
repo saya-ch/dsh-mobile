@@ -646,6 +646,7 @@ describe('Gradle reader keeps every declaration the old reader found', () => {
     expect(coordinates).toEqual([
       'androidx.core:core-ktx:1.15.0',
       'androidx.webkit:webkit:1.18.0',
+      'androidx.work:work-runtime-ktx:2.10.1',
       'com.google.zxing:core:3.5.4',
       'io.sentry:sentry-android-core:8.67.0',
       'org.rustls:rustls-platform-verifier:${shim.groupValues[1]}',

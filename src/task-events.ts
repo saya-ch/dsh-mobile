@@ -13,6 +13,8 @@
  * fields are absent, so older Apps that ignore the new fields keep working.
  */
 
+import type { TaskProgressSnapshot } from './task-progress.js'
+
 /** A completed root turn worth announcing on paired phones. */
 export interface TaskCompletionEvent {
   readonly sessionId: string
@@ -196,6 +198,11 @@ function sessionTitle(
 export function watchTaskCompletions(ctx: TaskEventContext, options: TaskEventWatcherOptions): () => void {
   const debounceMs = options.debounceMs ?? TASK_EVENT_DEBOUNCE_MS
   const pending = new Map<string, ReturnType<typeof setTimeout>>()
+  const cancelPending = (sessionId: string): void => {
+    const timer = pending.get(sessionId)
+    if (timer !== undefined) clearTimeout(timer)
+    pending.delete(sessionId)
+  }
   /** First non-empty assistant line of the latest turn per root Session. */
   const assistantLines = new Map<string, { turn: number; line: string }>()
   const rememberLine = (sessionId: string, turn: number, line: string): void => {
@@ -210,6 +217,7 @@ export function watchTaskCompletions(ctx: TaskEventContext, options: TaskEventWa
     if (session.header?.parentSession !== undefined && session.header?.parentSession !== null) return
     const sessionId = String(session.id)
     if (event.type === 'turn/start') {
+      cancelPending(sessionId)
       assistantLines.delete(sessionId)
       return
     }
@@ -222,6 +230,7 @@ export function watchTaskCompletions(ctx: TaskEventContext, options: TaskEventWa
     if (event.type !== 'turn/end') return
     const { turn, completed } = turnData(event.data)
     if (!completed) {
+      cancelPending(sessionId)
       assistantLines.delete(sessionId)
       return
     }
@@ -231,8 +240,7 @@ export function watchTaskCompletions(ctx: TaskEventContext, options: TaskEventWa
       pendingLine?.turn === turn ? pendingLine.line : undefined,
     )
     assistantLines.delete(sessionId)
-    const previous = pending.get(sessionId)
-    if (previous !== undefined) clearTimeout(previous)
+    cancelPending(sessionId)
     pending.set(sessionId, setTimeout(() => {
       pending.delete(sessionId)
       options.log?.('task-completed-announced', { sessionId, turn })
@@ -256,13 +264,31 @@ export interface TaskEventSink {
   broadcastTaskEvent(event: TaskCompletionEvent): void
 }
 
+/** Optional second channel for live progress; sinks that do not implement it are skipped. */
+export interface TaskProgressSink {
+  broadcastTaskProgress(snapshot: TaskProgressSnapshot): void
+}
+
 /** One subscription feeding every live gateway; gateways register on start. */
 export class TaskEventHub {
   private readonly sinks = new Set<TaskEventSink>()
+  private latestProgress: TaskProgressSnapshot | undefined
 
-  /** Register a sink; returns its disposer. */
+  /**
+   * Register a sink; returns its disposer.
+   *
+   * A gateway created after the last progress change still needs the current
+   * view, so the cached snapshot is replayed into a progress-capable sink on
+   * registration instead of waiting for the next event.
+   */
   add(sink: TaskEventSink): () => void {
     this.sinks.add(sink)
+    const progress = this.latestProgress
+    if (progress !== undefined) {
+      try { (sink as TaskEventSink & Partial<TaskProgressSink>).broadcastTaskProgress?.(progress) } catch {
+        /* A failing gateway must not break its siblings. */
+      }
+    }
     return () => { this.sinks.delete(sink) }
   }
 
@@ -270,6 +296,16 @@ export class TaskEventHub {
   broadcast(event: TaskCompletionEvent): void {
     for (const sink of [...this.sinks]) {
       try { sink.broadcastTaskEvent(event) } catch { /* A failing gateway must not break its siblings. */ }
+    }
+  }
+
+  /** Cache and fan out live progress; sinks without the channel ignore it. */
+  broadcastProgress(snapshot: TaskProgressSnapshot): void {
+    this.latestProgress = snapshot
+    for (const sink of [...this.sinks]) {
+      try { (sink as TaskEventSink & Partial<TaskProgressSink>).broadcastTaskProgress?.(snapshot) } catch {
+        /* A failing gateway must not break its siblings. */
+      }
     }
   }
 

@@ -107,12 +107,13 @@ class BackgroundTaskNotificationTest {
     }
 
     @Test
-    fun backgroundTagNeverLooksLikeAPageTag() {
-        val background = BackgroundTaskNotification.tag("session-a", 3)
-        val page = "dsh-task-done-0123456789abcdef0123456789abcdef-3"
-        assertNotEquals(page, background)
-        assertFalse(background.startsWith("dsh-task-done-"))
-        assertTrue(page.startsWith("dsh-task-done-"))
+    fun backgroundTagUsesThePageNamespace() {
+        // Same prefix, digest and turn shape as `taskCompletionTag` in
+        // src/task-notify.ts, so a completion seen by both paths is one record.
+        // Fixed cross-language vectors: sha256(JSON.stringify(id))[0..16) in hex.
+        assertEquals("dsh-task-done-87a30b60acd1d5bacecf99e4e88a639e-3", BackgroundTaskNotification.tag("session-a", 3))
+        // JSON.stringify keeps '/' literal; org.json escapes it unless normalized.
+        assertEquals("dsh-task-done-f5effa31772a3689cb116700c569f4b7-1", BackgroundTaskNotification.tag("a/b", 1))
     }
 
     @Test

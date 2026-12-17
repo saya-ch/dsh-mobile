@@ -35,4 +35,14 @@
     <color name="app_card_edge_bottom">#0AFFFFFF</color>
     <color name="app_dialog_surface">#FFFFFF</color>
     <color name="app_card_fill">#FFFFFF</color>
+    <color name="widget_card_surface">#FFFFFF</color>
+    <color name="widget_card_tinted">#EEF3FB</color>
+    <!-- Severity tint stays in the hue; the alpha keeps label text at >=4.5:1
+         even where the state chip stacks on the same row tint. -->
+    <color name="widget_waiting_fill">#24F59E0B</color>
+    <color name="widget_waiting_text">#92400E</color>
+    <color name="widget_running_fill">#242563EB</color>
+    <color name="widget_running_text">#1E40AF</color>
+    <color name="widget_failed_fill">#24DC2626</color>
+    <color name="widget_failed_text">#991B1B</color>
 </resources>
