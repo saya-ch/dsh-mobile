@@ -98,13 +98,47 @@ internal class TaskProgressWorker(context: Context, params: WorkerParameters) : 
                     NativeAuthFailureKind.DEVICE_REVOKED,
                     NativeAuthFailureKind.DEVICE_EXPIRED,
                     NativeAuthFailureKind.PAIRING_EXPIRED,
-                        -> Result.success()
+                        -> {
+                            clearRevokedCopy(context, device, source, failure.kind)
+                            Result.success()
+                        }
                     else -> Result.retry()
                 }
             } catch (error: Exception) {
                 Log.i(LOG_TAG, "poll: failed ${error.javaClass.simpleName}")
                 Result.retry()
             }
+        }
+
+        /**
+         * A revoked or expired pairing can no longer own the cached task copy.
+         *
+         * Clear it only when this request still owns the copy: a newer pairing must keep
+         * its own snapshot and notifications. Marking the exact row terminal also makes
+         * later reads and writes reject it.
+         */
+        private fun clearRevokedCopy(
+            context: Context,
+            device: PairedDeviceRecord,
+            source: TaskProgressWidgetStore.Source,
+            kind: NativeAuthFailureKind,
+        ) {
+            val store = TaskProgressWidgetStore(context)
+            if (!store.isCurrent(source)) return
+            if (!DeviceBindingPolicy.authorizes(device, BackgroundNotificationService.activeDevice(context))) return
+            val terminal = if (kind == NativeAuthFailureKind.DEVICE_REVOKED) {
+                PairedDeviceStatus.REVOKED
+            } else {
+                PairedDeviceStatus.EXPIRED
+            }
+            runCatching {
+                PairedDeviceStore(context.applicationContext).update(device.key) { row ->
+                    if (row.sameCredential(device)) row.copy(status = terminal) else row
+                }
+            }
+            store.clear()
+            TaskProgressWidgetUpdater.refreshAll(context)
+            TaskProgressLiveUpdate.update(context)
         }
 
         private fun fetch(device: PairedDeviceRecord, session: NativeSession): String? {

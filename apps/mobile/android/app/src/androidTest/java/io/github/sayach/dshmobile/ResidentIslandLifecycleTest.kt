@@ -91,6 +91,16 @@ class ResidentIslandLifecycleTest {
         await("the rebound stream saves again") { TaskProgressWidgetModel.summary(store.load()).running == 2 }
     }
 
+    @Test fun aRevokedUnattendedPollClearsItsOwnCopyAndMarksTheRow() = withFixture { fixture ->
+        val store = TaskProgressWidgetStore(context)
+        assertTrue(store.save(snapshot(2), source = store.capture(fixture.peer)))
+        fixture.renewError = "device_revoked"
+        // The passive widget path has no service or Activity to do this cleanup for it.
+        TaskProgressWorker.refresh(context)
+        await("the revoked poll clears the copy it owns") { store.load() == null }
+        assertEquals(PairedDeviceStatus.REVOKED, PairedDeviceStore(context).load().single().status)
+    }
+
     @Test fun stickyServiceRestartRestoresWithoutOsRecordAndExplicitFinishBlocksRestore() = withFixture { fixture ->
         assumeTrue("hosted island decoration requires API 36", Build.VERSION.SDK_INT >= 36)
         val store = TaskProgressWidgetStore(context)

@@ -71,7 +71,11 @@ internal object TaskProgressForegroundSync {
     }
     private val choiceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == "last_device_key" || key == "enabled" || key == "device" || key == "payload" || key == null) {
-            application?.let { refresh(it) }
+            application?.let {
+                // A device change can make the current session usable or unusable while an
+                // Activity stays open. Without one, refresh() must not start a new session.
+                if (activities.isNotEmpty()) lifecycleChanged(it) else refresh(it)
+            }
         }
     }
 

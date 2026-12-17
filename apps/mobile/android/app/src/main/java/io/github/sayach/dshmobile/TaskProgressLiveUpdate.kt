@@ -519,7 +519,9 @@ internal object TaskProgressLiveUpdate {
             // Only an older attempt is stale. A newer terminal attempt may arrive without
             // its RUNNING snapshot (a stream gap), and must still be published.
             if (observed >= 0L && recent.startedAt < observed) return
-            val newer = observed >= 0L && recent.startedAt > observed
+            // An equal start/update pair is the model's fallback, not an attempt identity:
+            // a repeated snapshot of the same closed turn must stay dismissed.
+            val newer = observed >= 0L && recent.startedAt > observed && recent.startedAt != recent.updatedAt
             val previous = prefs.getString(KEY_COMPLETION_STATE, null)
             val token = completionToken(recent)
             if (!newer && previous == token) return
@@ -537,11 +539,14 @@ internal object TaskProgressLiveUpdate {
             else -> return
         }
         val resources = LocalePreference.resources(context)
-        // A blocked permission or channel makes notify() a silent no-op. Saving the
-        // dedupe keys then would suppress the record forever after it is restored.
-        if (!manager.areNotificationsEnabled() ||
-            manager.getNotificationChannel(CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE) return
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        // A completion is a task reminder, not island decoration: it obeys the
+        // task-reminders channel, which the user can switch off independently of
+        // the island channel. A blocked channel makes notify() a silent no-op, and
+        // saving the dedupe keys then would suppress the record forever after it is
+        // restored.
+        if (!TaskNotificationPublisher.canPost(context)) return
+        TaskNotificationPublisher.ensureChannel(context, manager)
+        val notification = NotificationCompat.Builder(context, NativeBridgePolicy.TASK_NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_task_notification)
             .setContentTitle(resources.getString(title))
             .setContentText(recent.title)

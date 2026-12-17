@@ -1,6 +1,7 @@
 package io.github.sayach.dshmobile
 
 import android.app.Notification
+import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
@@ -109,6 +110,27 @@ class TaskProgressCompletionNotificationTest {
             awaitAbsent(tag)
             post(state, session, updatedAt = now + 1_000L)
             assertFalse(manager.activeNotifications.any { it.tag == tag })
+        }
+    }
+
+    @Test
+    fun completionObeysTheTaskRemindersChannelNotTheIslandChannel() {
+        val session = "terminal-channel-qa"
+        val tag = BackgroundTaskNotification.tag(session, 42)
+        val id = NativeBridgePolicy.TASK_NOTIFICATION_CHANNEL_ID
+        TaskNotificationPublisher.ensureChannel(context, manager)
+        try {
+            // The island channel stays enabled in @Before; only the reminders channel is off.
+            manager.deleteNotificationChannel(id)
+            manager.createNotificationChannel(
+                NotificationChannel(id, "blocked by test", NotificationManager.IMPORTANCE_NONE),
+            )
+            post("completed", session, updatedAt = System.currentTimeMillis())
+            assertFalse("a blocked task-reminders channel suppresses the completion",
+                manager.activeNotifications.any { it.tag == tag })
+        } finally {
+            manager.deleteNotificationChannel(id)
+            TaskNotificationPublisher.ensureChannel(context, manager)
         }
     }
 

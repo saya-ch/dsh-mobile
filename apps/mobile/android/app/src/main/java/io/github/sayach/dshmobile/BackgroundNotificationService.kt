@@ -280,13 +280,12 @@ internal class BackgroundNotificationService : Service() {
         requestProgressRender()
     }
 
-    private fun markEventDelivered() {
-        val prefs = preferences()
+    private fun markEventDelivered(deviceKey: String) {
         // The delivery time belongs to the computer it came from; another binding
         // must not inherit it just because it is selected now.
-        prefs.edit()
+        preferences().edit()
             .putLong(KEY_LAST_EVENT_AT, System.currentTimeMillis())
-            .putString(KEY_LAST_EVENT_DEVICE, prefs.getString(KEY_DEVICE, null))
+            .putString(KEY_LAST_EVENT_DEVICE, deviceKey)
             .remove(KEY_LAST_ERROR)
             .apply()
         Log.i(LOG_TAG, "background task event delivered")
@@ -463,7 +462,7 @@ internal class BackgroundNotificationService : Service() {
                 navigate,
                 record.key,
             )
-            markEventDelivered()
+            markEventDelivered(record.key)
         } catch (_: Exception) {
             // The stream can still be connected while the notification channel or payload is
             // unusable; keep that distinction visible instead of dropping the event silently.

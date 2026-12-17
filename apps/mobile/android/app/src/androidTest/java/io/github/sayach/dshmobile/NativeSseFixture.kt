@@ -69,6 +69,8 @@ internal class NativeSseFixture(
     @Volatile private var fixtureFailure: Throwable? = null
     @Volatile var latest: String = JSONObject().put("version", 1).put("generatedAt", 0)
         .put("tasks", JSONArray()).toString()
+    /** Host error code the next renew answers with 401, for revocation cleanup tests. */
+    @Volatile var renewError: String? = null
     val origin: GatewayOrigin
     val peer: PairedDeviceRecord
 
@@ -246,6 +248,14 @@ internal class NativeSseFixture(
     private fun handleRenew(socket: SSLSocket, input: BufferedInputStream, headers: Map<String, String>) {
         validateDeviceRequest(input, headers)
         renewCount.incrementAndGet()
+        renewError?.let { error ->
+            writeResponse(
+                socket, "application/json; charset=utf-8",
+                JSONObject().put("error", error).toString().toByteArray(Charsets.UTF_8),
+                "401 Unauthorized",
+            )
+            return
+        }
         val response = JSONObject()
             .put("instanceId", peer.instanceId)
             .put("deviceId", peer.deviceId)
@@ -300,9 +310,9 @@ internal class NativeSseFixture(
         }, 250, 1_000, TimeUnit.MILLISECONDS)
     }
 
-    private fun writeResponse(socket: SSLSocket, contentType: String, body: ByteArray) {
+    private fun writeResponse(socket: SSLSocket, contentType: String, body: ByteArray, status: String = "200 OK") {
         val output = BufferedOutputStream(socket.outputStream)
-        output.write(("HTTP/1.1 200 OK\r\nContent-Type: " + contentType + "\r\nContent-Length: " + body.size + "\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
+        output.write(("HTTP/1.1 " + status + "\r\nContent-Type: " + contentType + "\r\nContent-Length: " + body.size + "\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
         output.write(body)
         output.flush()
     }
