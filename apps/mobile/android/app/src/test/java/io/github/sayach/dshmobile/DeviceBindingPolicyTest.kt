@@ -82,6 +82,17 @@ class DeviceBindingPolicyTest {
         assertTrue(DeviceBindingPolicy.ownsBinding(null, "lan:" + "a".repeat(64), null))
     }
 
+    @Test fun aLiveStreamIsReboundOnlyWhenItsCredentialWasReplaced() {
+        val streamed = record()
+        assertFalse(DeviceBindingPolicy.streamNeedsRebind(streamed, record()))
+        // A re-pair keeps the key and replaces the token.
+        assertTrue(DeviceBindingPolicy.streamNeedsRebind(streamed, record(deviceToken = "B".repeat(43))))
+        assertTrue(DeviceBindingPolicy.streamNeedsRebind(streamed, record(instanceId = "b".repeat(64))))
+        // A missing side cannot prove a mismatch; the existing key path keeps its behavior.
+        assertFalse(DeviceBindingPolicy.streamNeedsRebind(null, record()))
+        assertFalse(DeviceBindingPolicy.streamNeedsRebind(streamed, null))
+    }
+
     @Test fun snapshotReadRejectsARevokedSelectionButKeepsTheLegacyEmptyKey() {
         val selected = record()
         assertTrue(DeviceBindingPolicy.matchesSnapshot(selected.key, selected, now))

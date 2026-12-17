@@ -70,6 +70,27 @@ class ResidentIslandLifecycleTest {
             TaskProgressForegroundSync.requestSnapshotRefresh())
     }
 
+    @Test fun aClearedCopyRebindsTheLiveStreamInsteadOfKeepingAStaleSubscription() = withFixture { fixture ->
+        val store = TaskProgressWidgetStore(context)
+        assertTrue(store.save(snapshot(1), source = store.capture(fixture.peer)))
+        onMain { TaskProgressLiveUpdate.setAppRunning(context, true) }
+        onMain {
+            TaskProgressWidgetProvider().onReceive(context, Intent(context, TaskProgressWidgetProvider::class.java)
+                .setAction(TaskProgressWidgetProviderBase.ACTION_REFRESH))
+        }
+        await("initial resident stream") { fixture.streams.get() > 0 && TaskProgressForegroundSync.isConnected() }
+        val streamsBefore = fixture.streams.get()
+        store.clear()
+        // This event reaches the connection whose captured generation is gone; it must be
+        // dropped and the subscription replaced rather than silently saving into the void.
+        fixture.push(snapshot(2))
+        await("the stale generation reconnects with a fresh source") {
+            fixture.streams.get() > streamsBefore && TaskProgressForegroundSync.isConnected()
+        }
+        fixture.push(snapshot(2))
+        await("the rebound stream saves again") { TaskProgressWidgetModel.summary(store.load()).running == 2 }
+    }
+
     @Test fun stickyServiceRestartRestoresWithoutOsRecordAndExplicitFinishBlocksRestore() = withFixture { fixture ->
         assumeTrue("hosted island decoration requires API 36", Build.VERSION.SDK_INT >= 36)
         val store = TaskProgressWidgetStore(context)

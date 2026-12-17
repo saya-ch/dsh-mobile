@@ -35,6 +35,8 @@ internal class BackgroundNotificationService : Service() {
     @Volatile private var bindingGeneration = 0
     private val worker = Executors.newSingleThreadExecutor()
     @Volatile private var connection: HttpURLConnection? = null
+    // The credential the current stream was opened with; compared before keeping a binding.
+    @Volatile private var streamedRecord: PairedDeviceRecord? = null
     private val progressStore by lazy { TaskProgressWidgetStore(this) }
     private val mainHandler = Handler(Looper.getMainLooper())
     // The stream worker blocks in readLine(); permission checks need a separate worker.
@@ -126,6 +128,7 @@ internal class BackgroundNotificationService : Service() {
         hosting = false
         activeService = null
         running.set(false)
+        streamedRecord = null
         progressStore.removeChangeListener(progressListener)
         progressRenderer.shutdownNow()
         mainHandler.removeCallbacksAndMessages(null)
@@ -212,6 +215,7 @@ internal class BackgroundNotificationService : Service() {
                 if (generation != bindingGeneration || !ownsBinding(record)) continue
                 stage = "stream"
                 connection = openEventStream(record, session)
+                streamedRecord = record
                 failedAttempts = 0
                 markConnected()
                 stage = "stream:read"
@@ -693,16 +697,20 @@ internal class BackgroundNotificationService : Service() {
             val prefs = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
             if (!prefs.getBoolean(KEY_ENABLED, false)) return
             val bound = prefs.getString(KEY_DEVICE, null)
+            val device = runCatching {
+                PairedDeviceStore(context.applicationContext).load().firstOrNull { it.key == deviceKey }
+            }.getOrNull()
             // An opt-in kept through a temporary stop is retried here rather than waiting for the
             // next package launch. A stream this process is already serving is left alone: a
             // reconnect in progress reports connected=false, so ask the live flag instead.
-            if (bound == deviceKey && hosting) return
-            if (bound != deviceKey) {
+            if (bound == deviceKey && hosting) {
+                // A re-pair keeps the row key but replaces the credential; the live stream would
+                // keep the old one and its completion events would fail the exact check.
+                if (!DeviceBindingPolicy.streamNeedsRebind(activeService?.streamedRecord, device)) return
+                runCatching { context.stopService(Intent(context, BackgroundNotificationService::class.java)) }
+            } else if (bound != deviceKey) {
                 // The active paired computer changed while the opt-in was on. Rebind a service
                 // that is still enabled instead of leaving it retrying the previous Origin.
-                val device = runCatching {
-                    PairedDeviceStore(context.applicationContext).load().firstOrNull { it.key == deviceKey }
-                }.getOrNull()
                 if (deviceKey.isEmpty() || device == null) {
                     clearEnabled(context)
                     recordStatusError(context, "device:missing")

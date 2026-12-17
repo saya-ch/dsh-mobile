@@ -40,6 +40,15 @@ internal object DeviceBindingPolicy {
         return selected.sameCredential(attempt)
     }
 
+    /**
+     * Whether a live stream must be rebound.
+     *
+     * A re-pair keeps the row key, so the key comparison in `resumeIfEnabled` would keep a
+     * stream bound to the replaced credential and silently drop its completion events.
+     */
+    fun streamNeedsRebind(streamed: PairedDeviceRecord?, selected: PairedDeviceRecord?): Boolean =
+        streamed != null && selected != null && !streamed.sameCredential(selected)
+
     /** Whether a stored snapshot still belongs to the selected, usable credential. */
     fun matchesSnapshot(
         storedKey: String?,

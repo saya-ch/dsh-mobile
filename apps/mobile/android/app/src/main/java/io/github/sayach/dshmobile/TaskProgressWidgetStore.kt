@@ -28,6 +28,9 @@ internal class TaskProgressWidgetStore(context: Context) {
         Source(device, generation)
     }
 
+    /** Whether a captured request still belongs to the current copy generation. */
+    fun isCurrent(source: Source): Boolean = synchronized(WRITE_LOCK) { source.generation == generation }
+
     /**
      * A response is accepted only for its still-selected credential, the copy generation it
      * read, and without rewinding Host time. A null [source] keeps the legacy key check for

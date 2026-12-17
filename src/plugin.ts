@@ -1905,6 +1905,9 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       entry => { logger.warn('slow api %s', JSON.stringify(entry)) },
       pushGatewayFacade,
     )
+    // LAN reads and stream replays follow the tracker's retention rule too, not the
+    // last broadcast, which may already contain an expired settled task.
+    candidate.setTaskProgressSource(() => taskProgress.snapshot())
     await candidate.start()
     lanGateway = candidate
     const removeTaskSink = taskEventHub.add(candidate)

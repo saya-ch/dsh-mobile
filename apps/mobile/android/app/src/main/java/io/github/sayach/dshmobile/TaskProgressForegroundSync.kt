@@ -248,8 +248,9 @@ internal object TaskProgressForegroundSync {
                                 if ((event == "task-progress" || event == "task-progress-snapshot") && data.isNotEmpty()) {
                                     val payload = data.toString()
                                     main.post {
-                                        if (current === subscription && !subscription.cancelled &&
-                                            BackgroundNotificationService.activeDevice(app)?.key == device.key) {
+                                        if (current !== subscription || subscription.cancelled) return@post
+                                        if (!store.isCurrent(source)) { restartStaleSubscription(); return@post }
+                                        if (BackgroundNotificationService.activeDevice(app)?.key == device.key) {
                                             store.save(payload, source = source)
                                         }
                                     }
@@ -257,7 +258,9 @@ internal object TaskProgressForegroundSync {
                                 if (event == "task-notify" && data.isNotEmpty()) {
                                     val payload = data.toString()
                                     main.post {
-                                        if (current === subscription && !subscription.cancelled) runCatching {
+                                        if (current !== subscription || subscription.cancelled) return@post
+                                        if (!store.isCurrent(source)) { restartStaleSubscription(); return@post }
+                                        runCatching {
                                             val completion = JSONObject(payload)
                                             val id = completion.optString("sessionId").trim()
                                             val turn = completion.optInt("turn", 0).coerceAtLeast(0)
@@ -305,6 +308,23 @@ internal object TaskProgressForegroundSync {
             try { Thread.sleep(minOf(15_000L, 1_000L shl failures.coerceAtMost(4))) }
             catch (_: InterruptedException) { return }
         }
+    }
+
+    /**
+     * Replace a connection whose captured copy generation was cleared.
+     *
+     * The old callbacks stay bound to their generation: once the subscription is replaced
+     * they fail the identity check instead of recapturing the new one.
+     */
+    private fun restartStaleSubscription() {
+        val app = application ?: return
+        if (!sessionRunning) return
+        val subscription = current ?: return
+        current = null
+        subscription.cancel()
+        connected = false
+        render()
+        refresh(app)
     }
 
     private fun setConnected(subscription: Subscription, value: Boolean) {

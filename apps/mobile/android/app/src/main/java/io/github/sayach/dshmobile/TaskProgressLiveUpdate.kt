@@ -39,6 +39,7 @@ internal object TaskProgressLiveUpdate {
     private const val PREFERENCES = "dsh_mobile_island"
     private const val KEY_COMPLETION = "completion"
     private const val KEY_COMPLETION_STATE = "completion_state"
+    private const val KEY_COMPLETION_ATTEMPT = "completion_attempt"
     private const val KEY_ENABLED = "enabled"
     private const val KEY_DISMISSED = "dismissed_content"
     private const val KEY_OBSERVED = "observed_content"
@@ -177,7 +178,19 @@ internal object TaskProgressLiveUpdate {
         val fingerprint = contentFingerprint(context, progress)
         val previous = prefs.getString(KEY_OBSERVED, null) ?: prefs.getString(KEY_POSTED_CONTENT, null)
         prefs.edit().putString(KEY_OBSERVED, fingerprint).apply {
-            if (previous != fingerprint) remove(KEY_DISMISSED).remove(KEY_POSTED_TOKEN).remove(KEY_POSTED_CONTENT)
+            if (previous != fingerprint) {
+                remove(KEY_DISMISSED).remove(KEY_POSTED_TOKEN).remove(KEY_POSTED_CONTENT)
+                // A running retry of the recorded turn is a new attempt. Remember it so a
+                // legacy bare outcome (or a missing state) from the previous attempt cannot
+                // suppress the retry's notification; the unread system record stays.
+                val completion = prefs.getString(KEY_COMPLETION, null)
+                val retried = progress?.tasks.orEmpty().firstOrNull {
+                    completion != null && it.parentSessionId == null &&
+                        (it.state == WidgetTaskState.RUNNING || it.state == WidgetTaskState.WAITING) &&
+                        BackgroundTaskNotification.tag(it.sessionId, it.turn) == completion
+                }
+                if (retried != null) putLong(KEY_COMPLETION_ATTEMPT, retried.startedAt)
+            }
         }.apply()
     }
 
@@ -500,16 +513,19 @@ internal object TaskProgressLiveUpdate {
         val key = BackgroundTaskNotification.tag(recent.sessionId, recent.turn)
         val prefs = preferences(context)
         if (prefs.getString(KEY_COMPLETION, null) == key) {
+            // The attempt last observed for this record: a late snapshot of an earlier
+            // attempt must not replace it, and a legacy bare state belongs to the earlier one.
+            val observed = prefs.getLong(KEY_COMPLETION_ATTEMPT, -1L)
+            if (observed >= 0L && recent.startedAt != observed) return
             val previous = prefs.getString(KEY_COMPLETION_STATE, null)
             val token = completionToken(recent)
-            // A re-paired retry of the same turn keeps the tag but starts a new
-            // attempt, so it deserves a fresh record; a delayed copy does not.
-            val sameContent = previous == token ||
-                (previous != null && !previous.contains(':') && previous == recent.state.name)
-            if (sameContent) return
-            // An older version did not store the state. Keep a dismissed
-            // success dismissed, but let failure/cancellation correct its text.
-            if (previous == null && recent.state == WidgetTaskState.DONE) return
+            if (previous == token) return
+            if (observed < 0L) {
+                // An older version stored only the outcome, or nothing. Keep the same
+                // attempt dismissed, but let a corrected outcome replace its text.
+                if (previous != null && !previous.contains(':') && previous == recent.state.name) return
+                if (previous == null && recent.state == WidgetTaskState.DONE) return
+            }
         }
         val title = when (recent.state) {
             WidgetTaskState.FAILED -> R.string.widget_task_notice_failed_title
@@ -546,7 +562,8 @@ internal object TaskProgressLiveUpdate {
             manager.cancel(previousKey, NativeBridgePolicy.TASK_NOTIFICATION_ID)
         }
         prefs.edit().putString(KEY_COMPLETION, key)
-            .putString(KEY_COMPLETION_STATE, completionToken(recent)).apply()
+            .putString(KEY_COMPLETION_STATE, completionToken(recent))
+            .putLong(KEY_COMPLETION_ATTEMPT, recent.startedAt).apply()
         Log.i(LOG_TAG, "completion posted for a settled task")
     }
 

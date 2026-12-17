@@ -735,4 +735,53 @@ class TaskProgressLiveUpdateTest {
             manager.cancel(tag, NativeBridgePolicy.TASK_NOTIFICATION_ID)
         }
     }
+
+    @Test
+    fun aNewRunningTaskKeepsAnUnreadCompletionRecord() {
+        val tag = BackgroundTaskNotification.tag("island-qa", 42)
+        try {
+            assertTrue(store.save(snapshot("completed")))
+            onMain { TaskProgressLiveUpdate.update(context) }
+            awaitRecords { records -> records.any { it.tag == tag } }
+            val retryStartedAt = nextSnapshotTime()
+            assertTrue(store.save(snapshot("running", retryStartedAt, retryStartedAt)))
+            onMain { TaskProgressLiveUpdate.update(context) }
+            assertTrue("a running retry must not withdraw the unread record",
+                manager.activeNotifications.any { it.tag == tag && it.id == NativeBridgePolicy.TASK_NOTIFICATION_ID })
+        } finally {
+            manager.cancel(tag, NativeBridgePolicy.TASK_NOTIFICATION_ID)
+        }
+    }
+
+    @Test
+    fun legacyCompletionStateDoesNotSuppressARetry() {
+        // Values written by an older version: only the outcome, or nothing at all.
+        for (legacy in listOf("DONE", null)) {
+            val tag = BackgroundTaskNotification.tag("island-qa", 42)
+            try {
+                store.clear()
+                onMain { TaskProgressLiveUpdate.cancelAll(context) }
+                assertTrue(store.save(snapshot("completed")))
+                onMain { TaskProgressLiveUpdate.update(context) }
+                awaitRecords { records -> records.any { it.tag == tag } }
+                context.getSharedPreferences("dsh_mobile_island", Context.MODE_PRIVATE).edit()
+                    .putString("completion_state", legacy).commit()
+                manager.cancel(tag, NativeBridgePolicy.TASK_NOTIFICATION_ID)
+                awaitRecords { records -> records.none { it.tag == tag } }
+
+                val retryStartedAt = nextSnapshotTime()
+                assertTrue(store.save(snapshot("running", retryStartedAt, retryStartedAt)))
+                onMain { TaskProgressLiveUpdate.update(context) }
+                // The retry ends with the same outcome the legacy record described.
+                assertTrue(store.save(snapshot("completed", startedAt = retryStartedAt)))
+                onMain { TaskProgressLiveUpdate.update(context) }
+                assertTrue("legacy state $legacy must not suppress the retry",
+                    awaitRecords { records -> records.any { it.tag == tag } }.any { it.tag == tag })
+            } finally {
+                manager.cancel(tag, NativeBridgePolicy.TASK_NOTIFICATION_ID)
+                context.getSharedPreferences("dsh_mobile_island", Context.MODE_PRIVATE).edit()
+                    .remove("completion").remove("completion_state").remove("completion_attempt").commit()
+            }
+        }
+    }
 }
