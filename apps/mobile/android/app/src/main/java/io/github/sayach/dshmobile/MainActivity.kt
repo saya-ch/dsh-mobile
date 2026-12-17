@@ -5177,7 +5177,7 @@ class MainActivity : Activity() {
     private fun showBrowser(
         origin: GatewayOrigin,
         caCertificate: ByteArray?,
-        requestedInitialUrl: String = origin.serialized,
+        requestedInitialUrl: String? = null,
         stagedBrowser: StagedBrowser? = null,
     ) {
         if (!isOriginAllowedForAccessMode(origin)) {
@@ -5472,7 +5472,8 @@ class MainActivity : Activity() {
             origin,
             preferences.getString(PREFERENCE_LAST_DOCUMENT_URL, null),
         )
-        val baseUrl = requestedInitialUrl.takeIf { GatewayUrlPolicy.isSameOrigin(origin, it) }
+        // An omitted URL is not an explicit origin: only then may the saved document win.
+        val baseUrl = requestedInitialUrl?.takeIf { GatewayUrlPolicy.isSameOrigin(origin, it) }
             ?: restoredUrl
             ?: origin.serialized
         val notificationRoute = pendingNotificationNavigate?.takeIf {
