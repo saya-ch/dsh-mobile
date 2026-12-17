@@ -327,7 +327,7 @@ class BackgroundLiveProgressTest {
             assertTrue(context.getSharedPreferences(BACKGROUND_PREFERENCES, Context.MODE_PRIVATE).edit()
                 .putBoolean("enabled", true).putString("device", peer.key).commit())
             instrumentation.runOnMainSync { TaskProgressLiveUpdate.setAppRunning(context, true) }
-            assertTrue("seed a validated running snapshot", store.save(snapshot("running"), deviceKey = peer.key))
+            assertTrue("seed a validated running snapshot", store.save(snapshot("running"), source = store.capture(peer)))
             assertNotNull("seed binds to the selected fixture computer", store.load())
 
             // Exercise the service stream while the visible-App flag is explicitly controlled.

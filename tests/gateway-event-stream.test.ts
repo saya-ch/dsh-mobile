@@ -10,6 +10,7 @@ import { parseGatewayConfig } from '../src/config.js'
 import { LEGACY_CUSTOM_ASSET_LIMIT } from '../src/extension-limits.js'
 import { MobileAccessGateway } from '../src/gateway.js'
 import { CSRF_HEADER, SESSION_COOKIE } from '../src/http-security.js'
+import { TaskProgressTracker } from '../src/task-progress.js'
 import { DSH_MOBILE_VERSION } from '../src/version.js'
 import { MemoryDeviceStore } from '../src/storage.js'
 
@@ -803,5 +804,39 @@ describe('authenticated DSH graph event streams', () => {
       expect((await followUp.response).statusCode).toBe(200)
       await within(followUp.closed, 'Drained projection did not release its request slot')
     }
+  })
+})
+
+describe('task progress retention on live gateway reads', () => {
+  it('expires a settled task for both the HTTP read and the stream replay', async () => {
+    const test = await fixture()
+    let now = 10_000
+    const tracker = new TaskProgressTracker({ coalesceMs: 0, now: () => now, retentionMs: 100 })
+    test.gateway.setTaskProgressSource(() => tracker.snapshot())
+
+    tracker.observe({ id: 'settled-task' }, { type: 'turn/start', data: { turn: 1 } })
+    tracker.observe({ id: 'settled-task' }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+    // The cache holds what was already broadcast; only a live read can expire it.
+    test.gateway.broadcastTaskProgress(tracker.snapshot())
+
+    const readTasks = async (): Promise<{ tasks: Array<{ sessionId: string }> }> => {
+      const read = test.probe('/mobile-access/tasks')
+      expect((await read.response).statusCode).toBe(200)
+      await within(read.closed, 'Task progress read did not finish')
+      return JSON.parse(read.text()) as { tasks: Array<{ sessionId: string }> }
+    }
+
+    expect((await readTasks()).tasks.map(task => task.sessionId)).toEqual(['settled-task'])
+
+    now += 101
+
+    expect((await readTasks()).tasks).toEqual([])
+
+    const stream = test.probe('/mobile-access/background-events')
+    await stream.response
+    await stream.received('event: task-progress-snapshot')
+    expect(stream.text()).not.toContain('settled-task')
+    stream.request.destroy()
+    await within(stream.closed, 'Background event stream did not close')
   })
 })

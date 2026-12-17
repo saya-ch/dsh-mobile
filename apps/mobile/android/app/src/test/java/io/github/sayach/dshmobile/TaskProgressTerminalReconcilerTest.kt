@@ -45,14 +45,17 @@ class TaskProgressTerminalReconcilerTest {
         assertEquals(listOf(WidgetTaskState.FAILED), states(TaskProgressTerminalReconciler.merge(old, snapshot(delayed))))
     }
 
-    @Test fun completionEventCannotOverrideAFailureChildOrNewerTurn() {
+    @Test fun completionEventCannotOverrideAFailureOrChildButANewerTurnStillDelivers() {
         fun accepts(task: JSONObject, turn: Int = 1) = BackgroundTaskNotification.acceptsCompletion(
             TaskProgressWidgetModel.parse(snapshot(task)), "one", turn,
         )
         assertFalse(accepts(task("one", "failed")))
         assertFalse(accepts(task("one", "cancelled")))
         assertFalse(accepts(task("one", "idle")))
-        assertFalse(accepts(task("one", turn = 2)))
+        // The newer round still protects the snapshot from the old event...
+        assertNull(TaskProgressTerminalReconciler.complete(snapshot(task("one", turn = 2)), "one", 1))
+        // ...but the already-received event keeps its own per-turn record instead of being dropped.
+        assertTrue(accepts(task("one", turn = 2)))
         assertFalse(accepts(task("one", parent = "root")))
         assertTrue(accepts(task("one", "completed")))
         assertTrue(accepts(task("one")))

@@ -726,7 +726,8 @@ class TaskProgressLiveUpdateTest {
             val retryStartedAt = nextSnapshotTime()
             assertTrue(store.save(snapshot("running", retryStartedAt, retryStartedAt)))
             onMain { TaskProgressLiveUpdate.update(context) }
-            assertNull(context.getSharedPreferences("dsh_mobile_island", Context.MODE_PRIVATE).getString("completion", null))
+            // A new running attempt no longer withdraws the unread completion record.
+            assertEquals(tag, context.getSharedPreferences("dsh_mobile_island", Context.MODE_PRIVATE).getString("completion", null))
             assertTrue(store.save(snapshot("completed", startedAt = retryStartedAt)))
             TaskProgressLiveUpdate.update(context)
             assertEquals(1, awaitRecords { records -> records.count { it.tag == tag } == 1 }.count { it.tag == tag })

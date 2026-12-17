@@ -74,10 +74,17 @@ internal object BackgroundTaskNotification {
     fun eventText(event: JSONObject, key: String): String? =
         if (event.isNull(key)) null else (event.opt(key) as? String)?.takeIf { it.isNotEmpty() }
 
-    /** The completion-only stream cannot override a known failed/cancelled root or a newer turn. */
+    /**
+     * Whether a completion the Host already announced may still be delivered.
+     *
+     * A newer cached round protects the snapshot from an older event, but it does
+     * not prove the received event was handled: the store rejects that merge by
+     * turn, and the event keeps its own per-turn record key. Only a conflicting
+     * outcome for the same turn, or a child Session, suppresses delivery.
+     */
     fun acceptsCompletion(progress: WidgetProgress?, sessionId: String, turn: Int): Boolean {
         val cached = progress?.tasks?.firstOrNull { it.sessionId == sessionId } ?: return true
-        if (cached.parentSessionId != null || cached.turn > turn) return false
+        if (cached.parentSessionId != null) return false
         if (cached.turn != turn) return true
         return cached.state != WidgetTaskState.FAILED && cached.state != WidgetTaskState.CANCELLED &&
             cached.state != WidgetTaskState.IDLE

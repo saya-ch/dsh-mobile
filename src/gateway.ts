@@ -1731,6 +1731,12 @@ export class MobileAccessGateway {
   private readonly taskEventListeners = new Set<(payload: string) => void>()
   private readonly taskProgressListeners = new Set<(payload: string) => void>()
   private latestTaskProgress: TaskProgressSnapshot | undefined
+  /**
+   * Live source for a reader of task progress. The tracker owns the retention
+   * rule, so a read must ask it instead of replaying a cached snapshot that may
+   * already be past the retention window.
+   */
+  private taskProgressSource: (() => TaskProgressSnapshot) | undefined
   private readonly deviceEventListeners = new Map<string, Set<(payload: string) => void>>()
   private readonly pendingDeviceRevocations = new Set<string>()
   private extensionChangeTimer: NodeJS.Timeout | undefined
@@ -2966,7 +2972,7 @@ export class MobileAccessGateway {
       // A widget has no WebView and therefore no mobile document view; the
       // paired-session authorization above is the whole requirement, like the
       // background event stream.
-      sendJson(response, 200, this.latestTaskProgress ?? emptyTaskProgress(), this.tlsEnabled)
+      sendJson(response, 200, this.currentTaskProgress() ?? emptyTaskProgress(), this.tlsEnabled)
       return
     }
     if (clientGraph) {
@@ -4784,6 +4790,21 @@ export class MobileAccessGateway {
     for (const listener of this.taskProgressListeners) listener(serialized)
   }
 
+  /**
+   * Read task progress through the owner of the retention rule.
+   *
+   * Every gateway that receives tracker updates is given a source, so a reader
+   * never replays a cached snapshot that has outlived the retention window.
+   * Without one the last broadcast is returned unchanged.
+   */
+  setTaskProgressSource(source: () => TaskProgressSnapshot): void {
+    this.taskProgressSource = source
+  }
+
+  private currentTaskProgress(): TaskProgressSnapshot | undefined {
+    return this.taskProgressSource?.() ?? this.latestTaskProgress
+  }
+
   /** Notify only the device whose persistent credential was revoked by the Host. */
   private broadcastDeviceRevoked(deviceId: string): void {
     const listeners = this.deviceEventListeners.get(deviceId)
@@ -4920,8 +4941,9 @@ export class MobileAccessGateway {
     response.write('retry: 2000\n: ready\n\n')
     this.taskEventListeners.add(sendTask)
     this.taskProgressListeners.add(sendProgress)
-    if (this.latestTaskProgress !== undefined) {
-      response.write(`event: task-progress-snapshot\ndata: ${JSON.stringify(this.latestTaskProgress)}\n\n`)
+    const replayed = this.currentTaskProgress()
+    if (replayed !== undefined) {
+      response.write(`event: task-progress-snapshot\ndata: ${JSON.stringify(replayed)}\n\n`)
     }
     const deviceListeners = this.deviceEventListeners.get(authorization.deviceId) ?? new Set<(payload: string) => void>()
     deviceListeners.add(sendDevice)

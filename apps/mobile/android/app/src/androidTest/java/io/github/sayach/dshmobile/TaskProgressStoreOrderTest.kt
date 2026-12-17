@@ -48,9 +48,35 @@ class TaskProgressStoreOrderTest {
         assertEquals(8, store.load()!!.tasks.single().step)
     }
 
+    @Test fun responseCapturedBeforeAClearCannotRefillTheCopy() {
+        val source = store.capture()
+        assertTrue(store.save(snapshot(200L, 7), source = source))
+        store.clear()
+        // The credential is unchanged, but the copy this request read is gone.
+        assertFalse(store.save(snapshot(300L, 8), source = source))
+        assertNull(store.load())
+        // A request captured after the clear starts from the new generation.
+        assertTrue(store.save(snapshot(400L, 9), source = store.capture()))
+    }
+
     @Test fun staleComputerResponseCannotOverwriteSelectedComputer() {
         assertTrue(store.save(snapshot(200L, 7)))
-        assertFalse(store.save(snapshot(300L, 9), deviceKey = "unselected-order-test-computer"))
+        assertFalse(store.save(snapshot(300L, 9), source = store.capture(otherComputer())))
         assertEquals(7, store.load()!!.tasks.single().step)
     }
+
+    /** A row for a computer this test never selects; key alone must not authorize the write. */
+    private fun otherComputer() = PairedDeviceRecord(
+        instanceId = "a".repeat(64),
+        deviceId = "",
+        displayName = "Other computer",
+        mode = AccessMode.LAN,
+        origin = GatewayOrigin.parse("https://192.0.2.10:3443")!!,
+        deviceToken = "A".repeat(43),
+        expiresAt = Long.MAX_VALUE,
+        caCertificate = null,
+        lastConnectedAt = null,
+        lastReachableAt = null,
+        status = PairedDeviceStatus.REACHABLE,
+    )
 }

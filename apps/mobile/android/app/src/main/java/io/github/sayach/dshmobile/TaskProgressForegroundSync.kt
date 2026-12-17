@@ -228,6 +228,8 @@ internal object TaskProgressForegroundSync {
     private fun run(app: Context, device: PairedDeviceRecord, subscription: Subscription) {
         var failures = 0
         while (valid(subscription)) {
+            // One attempt's authority: a teardown during it advances the generation.
+            val source = store.capture(device)
             try {
                 val session = NativeAuthClient.renew(device.origin, device.deviceToken, device.caCertificate, device.instanceId)
                 if (!valid(subscription)) return
@@ -248,7 +250,7 @@ internal object TaskProgressForegroundSync {
                                     main.post {
                                         if (current === subscription && !subscription.cancelled &&
                                             BackgroundNotificationService.activeDevice(app)?.key == device.key) {
-                                            store.save(payload, deviceKey = device.key)
+                                            store.save(payload, source = source)
                                         }
                                     }
                                 }
@@ -260,7 +262,7 @@ internal object TaskProgressForegroundSync {
                                             val id = completion.optString("sessionId").trim()
                                             val turn = completion.optInt("turn", 0).coerceAtLeast(0)
                                             if (id.isNotEmpty() && BackgroundTaskNotification.acceptsCompletion(store.load(), id, turn)) {
-                                                store.complete(id, turn, deviceKey = device.key)
+                                                store.complete(id, turn, source = source)
                                             }
                                         }
                                     }

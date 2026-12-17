@@ -1872,6 +1872,9 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       broadcastTaskProgress: snapshot => { candidate.broadcastTaskProgress(snapshot) },
     }
     const remove = taskEventHub.add(progressSink)
+    // Reads and stream replays must follow the tracker's retention rule instead
+    // of the last broadcast, which may already contain an expired task.
+    candidate.setTaskProgressSource(() => taskProgress.snapshot())
     candidate.broadcastTaskProgress(taskProgress.snapshot())
     const close = candidate.close.bind(candidate)
     Object.defineProperty(candidate, 'close', {

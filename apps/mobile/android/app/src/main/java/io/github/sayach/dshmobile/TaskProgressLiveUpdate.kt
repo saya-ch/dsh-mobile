@@ -379,14 +379,11 @@ internal object TaskProgressLiveUpdate {
         val summary = TaskProgressWidgetModel.summary(progress)
         val active = summary.waiting + summary.running
         ensureChannel(app, manager)
-        if (active == 0) {
-            postCompletion(app, manager, progress, snapshot?.deviceKey)
-        } else {
-            preferences(app).getString(KEY_COMPLETION, null)?.let { tag ->
-                manager.cancel(tag, NativeBridgePolicy.TASK_NOTIFICATION_ID)
-            }
-            preferences(app).edit().remove(KEY_COMPLETION).remove(KEY_COMPLETION_STATE).apply()
-        }
+        // A completion record is not this renderer's to withdraw: it is shared with the
+        // page and the background service, and a new running task must not cancel an
+        // unread reminder (or a record the service has since replaced). Only the user's
+        // dismissal, a newer completion and an explicit teardown remove it.
+        if (active == 0) postCompletion(app, manager, progress, snapshot?.deviceKey)
         if (BackgroundNotificationService.isHosting() || !shouldShow(app, progress)) {
             manager.cancel(ISLAND_ID)
         } else {
@@ -503,11 +500,16 @@ internal object TaskProgressLiveUpdate {
         val key = BackgroundTaskNotification.tag(recent.sessionId, recent.turn)
         val prefs = preferences(context)
         if (prefs.getString(KEY_COMPLETION, null) == key) {
-            val previousState = prefs.getString(KEY_COMPLETION_STATE, null)
-            if (previousState == recent.state.name) return
+            val previous = prefs.getString(KEY_COMPLETION_STATE, null)
+            val token = completionToken(recent)
+            // A re-paired retry of the same turn keeps the tag but starts a new
+            // attempt, so it deserves a fresh record; a delayed copy does not.
+            val sameContent = previous == token ||
+                (previous != null && !previous.contains(':') && previous == recent.state.name)
+            if (sameContent) return
             // An older version did not store the state. Keep a dismissed
             // success dismissed, but let failure/cancellation correct its text.
-            if (previousState == null && recent.state == WidgetTaskState.DONE) return
+            if (previous == null && recent.state == WidgetTaskState.DONE) return
         }
         val title = when (recent.state) {
             WidgetTaskState.FAILED -> R.string.widget_task_notice_failed_title
@@ -544,9 +546,19 @@ internal object TaskProgressLiveUpdate {
             manager.cancel(previousKey, NativeBridgePolicy.TASK_NOTIFICATION_ID)
         }
         prefs.edit().putString(KEY_COMPLETION, key)
-            .putString(KEY_COMPLETION_STATE, recent.state.name).apply()
+            .putString(KEY_COMPLETION_STATE, completionToken(recent)).apply()
         Log.i(LOG_TAG, "completion posted for a settled task")
     }
+
+    /**
+     * Identity of one settled attempt: the state alone cannot tell a retry from a late copy.
+     *
+     * The model fills a missing `startedAt` from `updatedAt`, so an equal pair is not usable
+     * as attempt identity: a repeated snapshot of the same closed turn must stay dismissed.
+     */
+    private fun completionToken(task: WidgetTask): String =
+        if (task.startedAt == task.updatedAt) task.state.name
+        else task.state.name + ":" + task.startedAt
 
     /** The notification body opens the App; the detailed task list stays an explicit action. */
     private fun openApp(context: Context, requestCode: Int): PendingIntent =

@@ -30,7 +30,7 @@ class ResidentIslandLifecycleTest {
 
     @Test fun coldWidgetRefreshRetainsBothTasksAndRestartsNativeProgress() = withFixture { fixture ->
         val store = TaskProgressWidgetStore(context)
-        assertTrue(store.save(snapshot(1), deviceKey = fixture.peer.key))
+        assertTrue(store.save(snapshot(1), source = store.capture(fixture.peer)))
         // This is the residency the user established before Android reclaimed the process.
         onMain { TaskProgressLiveUpdate.setAppRunning(context, true) }
         await("initial OS island") { hasCounts(1, 0) }
@@ -74,7 +74,7 @@ class ResidentIslandLifecycleTest {
         assumeTrue("hosted island decoration requires API 36", Build.VERSION.SDK_INT >= 36)
         val store = TaskProgressWidgetStore(context)
         fixture.latest = snapshot(2, completeFirst = true)
-        assertTrue(store.save(fixture.latest, deviceKey = fixture.peer.key))
+        assertTrue(store.save(fixture.latest, source = store.capture(fixture.peer)))
         onMain { TaskProgressLiveUpdate.setAppRunning(context, true) }
         instrumentation.uiAutomation.adoptShellPermissionIdentity(
             "android.permission.START_FOREGROUND_SERVICES_FROM_BACKGROUND")
@@ -135,7 +135,7 @@ class ResidentIslandLifecycleTest {
 
     @Test fun terminalDeviceRevocationWithdrawsResidentOwnerAndBlocksColdRestore() = withFixture { fixture ->
         val store = TaskProgressWidgetStore(context)
-        assertTrue(store.save(snapshot(2), deviceKey = fixture.peer.key))
+        assertTrue(store.save(snapshot(2), source = store.capture(fixture.peer)))
         onMain { TaskProgressLiveUpdate.setAppRunning(context, true) }
         await("initial resident") { island() != null }
         onMain {
@@ -163,7 +163,7 @@ class ResidentIslandLifecycleTest {
 
     @Test fun disabledOrDismissedResidentCannotBeRestoredFromStaleOsRecord() = withFixture { fixture ->
         val store = TaskProgressWidgetStore(context)
-        assertTrue(store.save(snapshot(2), deviceKey = fixture.peer.key))
+        assertTrue(store.save(snapshot(2), source = store.capture(fixture.peer)))
         onMain { TaskProgressLiveUpdate.setAppRunning(context, true) }
         await("initial resident") { island() != null }
         val oldRecord = requireNotNull(island()).notification

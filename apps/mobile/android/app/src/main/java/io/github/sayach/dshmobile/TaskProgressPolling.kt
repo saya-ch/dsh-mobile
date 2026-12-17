@@ -73,6 +73,9 @@ internal class TaskProgressWorker(context: Context, params: WorkerParameters) : 
                 Log.i(LOG_TAG, "poll: iroh transport is unsupported")
                 return Result.success()
             }
+            val store = TaskProgressWidgetStore(context)
+            // Capture before the network read: a teardown during it must reject this answer.
+            val source = store.capture(device)
             return try {
                 val session = NativeAuthClient.renew(device.origin, device.deviceToken, device.caCertificate, device.instanceId)
                 if (!allowSave()) return Result.success()
@@ -82,7 +85,7 @@ internal class TaskProgressWorker(context: Context, params: WorkerParameters) : 
                     return Result.retry()
                 }
                 if (!allowSave()) return Result.success()
-                val saved = TaskProgressWidgetStore(context).save(payload, deviceKey = device.key)
+                val saved = store.save(payload, source = source)
                 if (saved) {
                     TaskProgressWidgetUpdater.refreshAll(context)
                     TaskProgressLiveUpdate.update(context)

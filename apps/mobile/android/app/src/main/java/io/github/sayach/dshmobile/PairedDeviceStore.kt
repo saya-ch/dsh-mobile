@@ -35,6 +35,20 @@ internal data class PairedDeviceRecord(
     val key: String get() = iroh?.let { "iroh:${it.endpointId}:$instanceId" }
         ?: "${mode.name.lowercase()}:$instanceId"
 
+    /**
+     * Exact credential identity for one request.
+     *
+     * [key] is deliberately stable across a re-pair and an origin rotation, so it can
+     * merge the row but cannot prove which credential a response belongs to. A late
+     * response is accepted only while the selected row is still this same credential.
+     */
+    fun sameCredential(other: PairedDeviceRecord?): Boolean = other != null && key == other.key &&
+        origin == other.origin && deviceToken == other.deviceToken && deviceId == other.deviceId &&
+        java.util.Arrays.equals(caCertificate, other.caCertificate)
+
+    /** Whether this row can still authorize a read or write right now. */
+    fun isUsable(now: Long = System.currentTimeMillis()): Boolean =
+        status != PairedDeviceStatus.REVOKED && status != PairedDeviceStatus.EXPIRED && expiresAt > now
 }
 
 /** Serializes encrypted row mutations and one-time migration from the two legacy slots. */

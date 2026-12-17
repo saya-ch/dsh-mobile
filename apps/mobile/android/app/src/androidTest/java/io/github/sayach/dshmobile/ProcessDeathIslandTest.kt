@@ -113,7 +113,7 @@ class ProcessDeathIslandTest {
             val tasks = JSONArray().put(task(nonce + "-running", "running", now))
                 .put(task(nonce + "-done", "completed", now))
             check(TaskProgressWidgetStore(context).save(JSONObject().put("version", 1)
-                .put("generatedAt", now).put("tasks", tasks).toString(), deviceKey = device.key))
+                .put("generatedAt", now).put("tasks", tasks).toString(), source = TaskProgressWidgetStore(context).capture(device)))
             if (deferredService) {
                 check(context.getSharedPreferences("dsh_mobile_background_notifications", Context.MODE_PRIVATE).edit()
                     .putBoolean("enabled", true).putString("device", device.key).commit())

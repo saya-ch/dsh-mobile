@@ -30,6 +30,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 internal class BackgroundNotificationService : Service() {
     private val running = AtomicBoolean(false)
+    // Every accepted start rebinds the service; an attempt started before it must not
+    // clear the state the newer binding owns.
+    @Volatile private var bindingGeneration = 0
     private val worker = Executors.newSingleThreadExecutor()
     @Volatile private var connection: HttpURLConnection? = null
     private val progressStore by lazy { TaskProgressWidgetStore(this) }
@@ -95,6 +98,7 @@ internal class BackgroundNotificationService : Service() {
             return START_NOT_STICKY
         }
         preferences().edit().putString(KEY_DEVICE, key).apply()
+        bindingGeneration++
         if (intent == null) TaskProgressForegroundSync.restoreAfterServiceRestart(this, key)
         val foreground = runCatching { startForeground(FOREGROUND_ID, foregroundNotification()) }
         if (foreground.isFailure) {
@@ -179,31 +183,39 @@ internal class BackgroundNotificationService : Service() {
         while (running.get()) {
             var stage = "renew"
             var stopReason: BackgroundStopReason? = null
+            var attempt: PairedDeviceRecord? = null
+            val generation = bindingGeneration
             try {
                 val record = readDevice()
+                attempt = record
                 if (record == null) {
                     markDisconnected("device:missing")
-                    withdrawOptInUnless(BackgroundStopReason.DEVICE_MISSING)
+                    if (ownsBinding(null)) withdrawOptInUnless(BackgroundStopReason.DEVICE_MISSING)
                     break
                 }
                 if (record.iroh != null) {
                     markDisconnected("device:iroh-unsupported")
-                    withdrawOptInUnless(BackgroundStopReason.DEVICE_IROH_UNSUPPORTED)
+                    if (ownsBinding(record)) withdrawOptInUnless(BackgroundStopReason.DEVICE_IROH_UNSUPPORTED)
                     break
                 }
                 stage = "renew"
+                // Captured before the network read: a teardown during it rejects the answer.
+                val source = progressStore.capture(record)
                 val session = NativeAuthClient.renew(
                     record.origin,
                     record.deviceToken,
                     record.caCertificate,
                     record.instanceId,
                 )
+                // A rebind can replace this credential while the renewal is in flight;
+                // the late answer must not open a stream for the previous pairing.
+                if (generation != bindingGeneration || !ownsBinding(record)) continue
                 stage = "stream"
                 connection = openEventStream(record, session)
                 failedAttempts = 0
                 markConnected()
                 stage = "stream:read"
-                readEvents(connection!!, record.key)
+                readEvents(connection!!, record, source)
                 lastFailure = "stream:closed"
             } catch (failure: NativeAuthFailure) {
                 lastFailure = "renew:${failure.kind.name.lowercase()}"
@@ -224,11 +236,16 @@ internal class BackgroundNotificationService : Service() {
             }
             if (!running.get()) break
             Log.w(LOG_TAG, "background attempt ended: $lastFailure")
-            markDisconnected(lastFailure)
+            if (generation == bindingGeneration && ownsBinding(attempt)) markDisconnected(lastFailure)
             val unrecoverable = stopReason
             if (unrecoverable != null) {
-                withdrawOptInUnless(unrecoverable)
-                break
+                // A late answer for a replaced credential must not clear the opt-in or
+                // the copy and notifications that the newer binding owns. The same
+                // exact-credential rule the foreground session applies.
+                if (generation == bindingGeneration && ownsBinding(attempt)) {
+                    withdrawOptInUnless(unrecoverable)
+                    break
+                }
             }
             try {
                 Thread.sleep(minOf(30_000L, 1_000L shl failedAttempts))
@@ -323,6 +340,19 @@ internal class BackgroundNotificationService : Service() {
         return PairedDeviceStore(applicationContext).load().firstOrNull { it.key == key }
     }
 
+    /**
+     * Whether an in-flight attempt still speaks for the selected pairing.
+     *
+     * The stable row key merges a re-pair and an origin rotation, so it cannot prove
+     * which credential a late renewal answer belongs to; compare the exact record,
+     * exactly as the foreground session does before withdrawing its island.
+     */
+    private fun ownsBinding(record: PairedDeviceRecord?): Boolean = DeviceBindingPolicy.ownsBinding(
+        record,
+        preferences().getString(KEY_DEVICE, null),
+        activeDevice(this),
+    )
+
     private fun preferences() = getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
 
     private fun openEventStream(record: PairedDeviceRecord, session: NativeSession): HttpURLConnection {
@@ -352,7 +382,7 @@ internal class BackgroundNotificationService : Service() {
         return connection
     }
 
-    private fun readEvents(connection: HttpURLConnection, deviceKey: String) {
+    private fun readEvents(connection: HttpURLConnection, record: PairedDeviceRecord, source: TaskProgressWidgetStore.Source) {
         connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
             var event = ""
             val data = StringBuilder()
@@ -360,7 +390,7 @@ internal class BackgroundNotificationService : Service() {
                 val line = reader.readLine() ?: return
                 when {
                     line.isBlank() -> {
-                        if (event == "task-notify" && data.isNotEmpty()) notifyTask(data.toString(), deviceKey)
+                        if (event == "task-notify" && data.isNotEmpty()) notifyTask(data.toString(), record, source)
                         if ((event == "task-progress" || event == "task-progress-snapshot") && data.isNotEmpty() &&
                             TaskProgressLiveUpdate.isAppRunning()) {
                             // Home-screen bookkeeping must never break the stream that
@@ -368,10 +398,13 @@ internal class BackgroundNotificationService : Service() {
                             runCatching {
                                 // The store listener redraws the widget and FGS record for
                                 // both SSE and polling; neither path depends on the WebView.
-                                progressStore.save(data.toString(), deviceKey = deviceKey)
+                                progressStore.save(data.toString(), source = source)
                             }
                         }
                         if (event == "device-revoked" && data.isNotEmpty()) {
+                            // The revoke frame is authoritative only for the credential
+                            // that received it; a rebound service keeps the new state.
+                            if (!ownsBinding(record)) return
                             setEnabled(this, false)
                             throw IOException("device revoked")
                         }
@@ -388,8 +421,9 @@ internal class BackgroundNotificationService : Service() {
         }
     }
 
-    private fun notifyTask(payload: String, deviceKey: String) {
-        if (activeDevice(this)?.key != deviceKey) return
+    private fun notifyTask(payload: String, record: PairedDeviceRecord, source: TaskProgressWidgetStore.Source) {
+        val selected = activeDevice(this)
+        if (selected == null || !record.sameCredential(selected) || !selected.isUsable()) return
         try {
             val event = JSONObject(payload)
             val sessionId = event.optString("sessionId", "").trim()
@@ -401,7 +435,7 @@ internal class BackgroundNotificationService : Service() {
             }
             // Completion delivery can precede (or outlive) the progress stream.
             // Join by identity even when alerts are disabled; never settle another turn.
-            progressStore.complete(sessionId, turn, deviceKey = deviceKey)
+            progressStore.complete(sessionId, turn, source = source)
             // The service is the only delivery decision-maker: it posts for every announced event and
             // the record key collapses a repeated Session+turn into one notification. The page yields
             // while the App reports `enabled && connected && canPost`; when a record cannot appear the
@@ -423,7 +457,7 @@ internal class BackgroundNotificationService : Service() {
                 ),
                 BackgroundTaskNotification.tag(sessionId, turn),
                 navigate,
-                deviceKey,
+                record.key,
             )
             markEventDelivered()
         } catch (_: Exception) {
