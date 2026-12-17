@@ -53,6 +53,7 @@ describe('task progress tracker', () => {
     const cases: Array<[unknown, string]> = [
       [{ kind: 'completed' }, 'completed'],
       [{ kind: 'error' }, 'failed'],
+      [{ kind: 'blocked' }, 'failed'],
       [{ kind: 'max_turns' }, 'failed'],
       [{ kind: 'aborted' }, 'cancelled'],
       [{ kind: 'rejected' }, 'cancelled'],

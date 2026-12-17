@@ -42,7 +42,9 @@ internal object TaskProgressTerminalReconciler {
             // Late snapshots of the closed attempt retain its original start time.
             val oldStart = old.optLong("startedAt", 0L)
             val newStart = task.optLong("startedAt", 0L)
-            if (oldStart > 0L && newStart > oldStart && newStart > old.optLong("updatedAt", 0L)) continue
+            // A retry can start in the same millisecond the closed attempt last updated;
+            // equality is still a real turn/start, while a late copy keeps the old start.
+            if (oldStart > 0L && newStart > oldStart && newStart >= old.optLong("updatedAt", 0L)) continue
             val state = task.optString("state")
             if (state in active || (state == "completed" && old.optString("state") in setOf("failed", "cancelled"))) {
                 tasks.put(index, old)

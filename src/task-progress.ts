@@ -136,6 +136,9 @@ function stateForTurnEnd(reason: unknown): TaskProgressState {
     case 'max_turns':
     case 'quota_exceeded':
     case 'context_overflow':
+    // The push outcome classifier already treats a blocked turn as a failure;
+    // leaving it idle here hid the failed count and its terminal notice.
+    case 'blocked':
       return 'failed'
     case 'aborted':
     case 'cancelled':

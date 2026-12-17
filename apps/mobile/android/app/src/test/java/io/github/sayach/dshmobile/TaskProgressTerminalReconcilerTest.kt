@@ -37,6 +37,16 @@ class TaskProgressTerminalReconcilerTest {
         assertTrue(states(TaskProgressTerminalReconciler.merge(old, snapshot())).isEmpty())
     }
 
+    @Test fun sameMillisecondRetryIsStillANewAttempt() {
+        val old = snapshot(task("one", "failed").put("startedAt", 1000L).put("updatedAt", 3000L))
+        // A turn/start at exactly the closed attempt's last update is a real restart.
+        val retried = task("one").put("startedAt", 3000L).put("updatedAt", 3000L)
+        assertEquals(listOf(WidgetTaskState.RUNNING), states(TaskProgressTerminalReconciler.merge(old, snapshot(retried))))
+        // A late copy keeps the original start time and stays closed.
+        val late = task("one", "failed").put("startedAt", 1000L).put("updatedAt", 4000L)
+        assertEquals(listOf(WidgetTaskState.FAILED), states(TaskProgressTerminalReconciler.merge(old, snapshot(late))))
+    }
+
     @Test fun explicitSameTurnRestartCanRunAfterATerminalAttempt() {
         val old = snapshot(task("one", "failed"))
         val restarted = task("one").put("startedAt", 3000L).put("updatedAt", 4000L)
