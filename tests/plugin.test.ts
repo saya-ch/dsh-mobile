@@ -700,6 +700,66 @@ describe('upstream browser authentication', () => {
     expect(entries).toHaveBeenCalledExactlyOnceWith(boundOrigin.origin)
   })
 
+  it('rebuilds a remote-channel token for a loopback upstream origin', () => {
+    // cpolar/FRP/own-reverse-proxy publish the advertised public origin through
+    // webserver/entry-url, while the gateway authenticates the loopback WebServer.
+    const ctx = withEntryUrls(() => ['https://phone.example.com/?token=remote-launch-token'])
+    expect(upstreamAuthenticatedUrl(ctx, upstreamOrigin))
+      .toBe('http://127.0.0.1:3080/?token=remote-launch-token')
+  })
+
+  it('prefers an exact-origin entry over a remote-channel token', () => {
+    const ctx = withEntryUrls(() => [
+      'https://phone.example.com/?token=remote-token',
+      'http://127.0.0.1:3080/?token=exact-token',
+    ])
+    expect(upstreamAuthenticatedUrl(ctx, upstreamOrigin))
+      .toBe('http://127.0.0.1:3080/?token=exact-token')
+  })
+
+  it('keeps the strict audience check when the upstream is bound to a non-loopback origin', () => {
+    const boundOrigin = new URL('http://192.168.50.23:28000')
+    const ctx = withEntryUrls(() => ['https://phone.example.com/?token=remote-token'])
+    expect(upstreamAuthenticatedUrl(ctx, boundOrigin)).toBeUndefined()
+  })
+
+  it('ignores remote-channel entries that are not clean root token URLs', () => {
+    const ctx = withEntryUrls(() => [
+      'https://user:pass@phone.example.com/?token=credentials',
+      'https://phone.example.com/not-root?token=wrong-path',
+      'https://phone.example.com/?token=wrong#fragment',
+      'https://phone.example.com/?other=value',
+      'https://phone.example.com/?token=usable-token',
+    ])
+    expect(upstreamAuthenticatedUrl(ctx, upstreamOrigin))
+      .toBe('http://127.0.0.1:3080/?token=usable-token')
+  })
+
+  it('rebuilds a remote-channel token for localhost and IPv6 loopback upstream origins', () => {
+    const ctx = withEntryUrls(() => ['https://phone.example.com/?token=remote-launch-token'])
+    expect(upstreamAuthenticatedUrl(ctx, new URL('http://localhost:3080')))
+      .toBe('http://localhost:3080/?token=remote-launch-token')
+    const ctx6 = withEntryUrls(() => ['https://phone.example.com/?token=remote-launch-token'])
+    expect(upstreamAuthenticatedUrl(ctx6, new URL('http://[::1]:3080')))
+      .toBe('http://[::1]:3080/?token=remote-launch-token')
+  })
+
+  it('does not replay a token originally minted for another loopback origin', () => {
+    const ctx = withEntryUrls(() => ['http://127.0.0.1:9999/?token=other-loopback-token'])
+    expect(upstreamAuthenticatedUrl(ctx, upstreamOrigin)).toBeUndefined()
+  })
+
+  it('preserves token characters when rebuilding the upstream URL', () => {
+    const ctx = withEntryUrls(() => ['https://phone.example.com/?token=a%2Bb%20c%25d'])
+    expect(upstreamAuthenticatedUrl(ctx, upstreamOrigin))
+      .toBe('http://127.0.0.1:3080/?token=a%2Bb+c%25d')
+  })
+
+  it('fails closed for a loopback upstream when no entry carries a token', () => {
+    const ctx = withEntryUrls(() => ['https://phone.example.com/?other=value', 'http://127.0.0.1:9999/'])
+    expect(upstreamAuthenticatedUrl(ctx, upstreamOrigin)).toBeUndefined()
+  })
+
   it('does not silently downgrade to unauthenticated access if a modern entry listener throws', () => {
     const ctx = withEntryUrls(() => { throw new Error('provider unavailable') })
     expect(() => upstreamAuthenticatedUrl(ctx, upstreamOrigin)).toThrow('provider unavailable')
