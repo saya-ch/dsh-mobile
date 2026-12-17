@@ -253,6 +253,8 @@ interface DiagnosticIndexCollector {
  * resolves this function only when it needs a new cookie and otherwise answers the
  * sanitized `upstream_unavailable` without contacting the upstream.
  */
+const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]'])
+
 export function upstreamAuthenticatedUrl(ctx: Context, upstreamOrigin: URL): string | undefined {
   // Reflection rather than the proxy, for the same reason as the diagnostics route: reading a service the
   // proxy considers uninjected throws, and this is called while the gateway is resolving a cookie. The
@@ -276,12 +278,30 @@ export function upstreamAuthenticatedUrl(ctx: Context, upstreamOrigin: URL): str
   if (webServer === undefined || typeof ctx.emit !== 'function') return undefined
   const emit = ctx.emit as unknown as (server: typeof webServer, event: string, baseUrl: string, contributions: typeof entries) => void
   emit.call(ctx, webServer, 'webserver/entry-url', upstreamOrigin.origin, entries)
+  // A remote channel (cpolar/FRP/own reverse proxy) advertises its public origin in this event
+  // while the gateway still authenticates the loopback WebServer. Strict origin equality drops the
+  // only token-bearing entry and fails every route with upstream_unavailable/invalid-target.
+  // Keep an exact match first for compatibility, then rebuild a token published by a non-loopback
+  // entry (remote channel / paired LAN) only for a loopback upstream: the gateway authenticates the
+  // loopback WebServer, so a token minted for another loopback service must not be replayed here.
+  // A bound LAN/public upstream keeps its strict audience check.
+  let remoteToken: string | undefined
   for (const entry of entries) {
     if (typeof entry?.url !== 'string') continue
     const url = URL.parse(entry.url)
-    if (url !== null && url.origin === upstreamOrigin.origin && url.pathname === '/'
-      && url.username === '' && url.password === '' && url.hash === ''
-      && (url.searchParams.get('token')?.length ?? 0) > 0) return entry.url
+    if (url === null || url.pathname !== '/'
+      || url.username !== '' || url.password !== '' || url.hash !== '') continue
+    const token = url.searchParams.get('token') ?? undefined
+    if ((token?.length ?? 0) === 0) continue
+    if (url.origin === upstreamOrigin.origin) return entry.url
+    if (remoteToken === undefined
+      && LOOPBACK_HOSTNAMES.has(upstreamOrigin.hostname)
+      && !LOOPBACK_HOSTNAMES.has(url.hostname)) remoteToken = token
+  }
+  if (remoteToken !== undefined) {
+    const rebuilt = new URL(upstreamOrigin.origin)
+    rebuilt.searchParams.set('token', remoteToken)
+    return rebuilt.href
   }
   return undefined
 }
