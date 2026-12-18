@@ -93,6 +93,15 @@ export function verifyNativeDex(bytes) {
   }
 }
 
+/** Room instantiates this exact class by reflection during AndroidX Startup. */
+export function hasWorkDatabaseConstructor(dump) {
+  const database = dump.split(/^\s*Class descriptor\s*:\s*/mu)
+    .find(block => block.startsWith("'Landroidx/work/impl/WorkDatabase_Impl;'"))
+  return database !== undefined
+    && /Superclass\s*:\s*'Landroidx\/work\/impl\/WorkDatabase;'/u.test(database)
+    && /name\s*:\s*'<init>'\s+type\s*:\s*'\(\)V'\s+access\s*:\s*0x[\da-fA-F]+\s+\(PUBLIC\b/u.test(database)
+}
+
 function run(command, args, env = process.env, capture = false) {
   const result = spawnSync(command, args, { cwd: ROOT, env, encoding: 'utf8', stdio: capture ? 'pipe' : 'inherit' })
   if (result.error) throw result.error
@@ -114,20 +123,28 @@ async function main() {
     // Android builds already require a JDK; its archive reader avoids an owned ZIP parser.
     const entries = run('jar', ['tf', options.apk], process.env, true).split(/\r?\n/u).filter(Boolean)
     if (options.variant === 'compatibility') verifyCompatibilityApkEntries(entries)
-    else {
-      verifyApkEntries(entries, options.abis)
-      const dexEntries = entries.filter(entry => /^classes(?:[1-9]\d*)?\.dex$/u.test(entry))
-      if (dexEntries.length === 0) throw new Error('APK has no DEX entries')
-      const temporary = await mkdtemp(join(tmpdir(), 'dsh-mobile-apk-dex-'))
-      try {
-        const result = spawnSync('jar', ['xf', options.apk, ...dexEntries], { cwd: temporary, encoding: 'utf8', windowsHide: true })
-        if (result.error) throw result.error
-        if (result.status !== 0) throw new Error('Cannot extract APK DEX for JNI/TLS verification')
-        verifyNativeDex(Buffer.concat(await Promise.all(dexEntries.map(entry => readFile(join(temporary, entry))))))
-      } finally {
-        if (dirname(temporary) !== resolve(tmpdir())) throw new Error('Unowned APK verification directory')
-        await rm(temporary, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 })
-      }
+    else verifyApkEntries(entries, options.abis)
+    const dexEntries = entries.filter(entry => /^classes(?:[1-9]\d*)?\.dex$/u.test(entry))
+    if (dexEntries.length === 0) throw new Error('APK has no DEX entries')
+    const temporary = await mkdtemp(join(tmpdir(), 'dsh-mobile-apk-dex-'))
+    try {
+      const result = spawnSync('jar', ['xf', options.apk, ...dexEntries], { cwd: temporary, encoding: 'utf8', windowsHide: true })
+      if (result.error) throw result.error
+      if (result.status !== 0) throw new Error('Cannot extract APK DEX for JNI/TLS verification')
+      const dexdump = join(options.buildTools, process.platform === 'win32' ? 'dexdump.exe' : 'dexdump')
+      const callable = dexEntries.some(entry => {
+        const dump = spawnSync(dexdump, [join(temporary, entry)], {
+          encoding: 'utf8', windowsHide: true, maxBuffer: 128 * 1024 * 1024,
+        })
+        if (dump.error) throw dump.error
+        if (dump.status !== 0) throw new Error('Cannot inspect APK startup classes')
+        return hasWorkDatabaseConstructor(dump.stdout)
+      })
+      if (!callable) throw new Error('Missing public WorkDatabase_Impl() required by AndroidX Startup')
+      if (options.variant !== 'compatibility') verifyNativeDex(Buffer.concat(await Promise.all(dexEntries.map(entry => readFile(join(temporary, entry))))))
+    } finally {
+      if (dirname(temporary) !== resolve(tmpdir())) throw new Error('Unowned APK verification directory')
+      await rm(temporary, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 })
     }
     if (entries.filter(entry => entry === 'assets/THIRD_PARTY_NOTICES.txt').length !== 1) {
       throw new Error('APK must contain its third-party notices')
