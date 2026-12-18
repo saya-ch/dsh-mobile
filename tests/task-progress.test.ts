@@ -54,8 +54,10 @@ describe('task progress tracker', () => {
       [{ kind: 'completed' }, 'completed'],
       [{ kind: 'error' }, 'failed'],
       [{ kind: 'blocked' }, 'failed'],
+      [{ kind: 'max-tokens' }, 'failed'],
       [{ kind: 'max_turns' }, 'failed'],
       [{ kind: 'aborted' }, 'cancelled'],
+      [{ kind: 'forked' }, 'cancelled'],
       [{ kind: 'rejected' }, 'cancelled'],
       [{ kind: 'something-new' }, 'idle'],
     ]
@@ -91,6 +93,26 @@ describe('task progress tracker', () => {
     expect(wire).toContain('bash')
     expect(wire).not.toContain('/etc/shadow')
     expect(wire).not.toContain('command')
+  })
+
+  it('drops a Session title with a path, URL or credential shape like the completion announcement', () => {
+    const titles = [
+      'Fix the crash in C:\\Users\\alice\\secret-project\\app.ts',
+      'Review https://internal.example.com/token?x=1',
+      'Deploy with token sk-live-abcdefghijkl',
+    ]
+    for (const title of titles) {
+      const { instance } = make({ readSessionTitle: () => title })
+      instance.observe(root, event('turn/start', { turn: 1 }))
+      expect(instance.snapshot().tasks[0]?.title).toBeUndefined()
+    }
+  })
+
+  it('survives a throwing title reader without aborting event handling', () => {
+    const { instance } = make({ readSessionTitle: () => { throw new Error('fixture title projection unavailable') } })
+    expect(() => instance.observe(root, event('turn/start', { turn: 1 }))).not.toThrow()
+    expect(instance.snapshot().tasks[0]).toMatchObject({ sessionId: 'session-1', state: 'running' })
+    expect(instance.snapshot().tasks[0]?.title).toBeUndefined()
   })
 
   it('drops a tool name that is not a structural identifier', () => {

@@ -391,9 +391,7 @@ export class CloudflaredComponentManager {
           bytes = await this.fetchArtifact(
             release.downloadUrl,
             controller.signal,
-            options.onProgress === undefined ? undefined : (received, total) => {
-              options.onProgress?.(received, total)
-            },
+            options.onProgress,
           )
         } catch (error) {
           // A caller that asked to stop reads as stopped, not as a timeout; the
@@ -451,7 +449,18 @@ export class CloudflaredComponentManager {
         } catch (_inspectionError) { this.installed = false }
         throw error
       } finally {
-        await removeManagedTree(this.stateDirectory, staging, 'cloudflared')
+        // The antivirus that holds the downloaded binary can also hold its
+        // staging directory, so this removal can fail. Thrown from `finally`
+        // it would replace a successful install or the original error with a
+        // bare EPERM; warn and leave the leftover for a later purge instead.
+        try {
+          await removeManagedTree(this.stateDirectory, staging, 'cloudflared')
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error)
+          process.emitWarning(`cloudflared staging directory remains at ${staging}; cleanup failed: ${reason}`, {
+            code: 'DSH_MOBILE_COMPONENT_CLEANUP_FAILED',
+          })
+        }
       }
     })
   }

@@ -6,11 +6,17 @@ import { inspect } from 'node:util'
 const commands = vi.hoisted(() => ({
   exec: vi.fn(),
   chmod: vi.fn().mockResolvedValue(undefined),
+  lstat: vi.fn(),
+  readdir: vi.fn(),
 }))
 const nativeWhoami = 'C:\\Windows\\System32\\whoami.exe'
 const nativeIcacls = 'C:\\Windows\\System32\\icacls.exe'
 vi.mock('node:child_process', () => ({ execFile: commands.exec }))
-vi.mock('node:fs/promises', () => ({ chmod: commands.chmod }))
+vi.mock('node:fs/promises', () => ({
+  chmod: commands.chmod,
+  lstat: commands.lstat,
+  readdir: commands.readdir,
+}))
 
 beforeEach(() => {
   vi.resetModules()
@@ -20,7 +26,9 @@ beforeEach(() => {
     env: { ...process.env, SystemRoot: 'C:\\Windows', WINDIR: 'C:\\OtherWindows', PATH: 'C:\\Program Files\\Git\\usr\\bin' },
   })
   commands.exec.mockReset()
-  commands.chmod.mockClear()
+  commands.chmod.mockReset().mockResolvedValue(undefined)
+  commands.lstat.mockReset().mockResolvedValue({ isDirectory: () => true, isSymbolicLink: () => false })
+  commands.readdir.mockReset().mockResolvedValue([])
   commands.exec.mockImplementation((file, _args, _options, callback) => {
     callback(null, file === nativeWhoami ? '"desktop\\user","S-1-5-21-123-456-789-1001"\r\n' : '', '')
   })
@@ -37,6 +45,54 @@ describe('Windows private files under a desktop execFile wrapper', () => {
     ]), expect.objectContaining({ timeout: 10_000, windowsHide: true }), expect.any(Function))
     await restrictPrivateFile('second.json')
     expect(commands.exec.mock.calls.filter(call => call[0] === nativeWhoami)).toHaveLength(1)
+  })
+
+  it.each(['EPERM', 'EACCES', 'EBUSY'] as const)(
+    'still applies the Windows ACL when chmod is refused with %s',
+    async (code) => {
+      // On Windows chmod only touches the read-only attribute and can fail for
+      // reasons unrelated to access control; icacls is the protection boundary.
+      commands.chmod.mockRejectedValueOnce(Object.assign(new Error(`chmod ${code}`), { code }))
+      const warning = vi.spyOn(process, 'emitWarning').mockImplementation(() => {})
+      const { restrictPrivateFile, privateFileProtection } = await import('../src/private-file.js')
+      await expect(restrictPrivateFile('fixture.json')).resolves.toBeUndefined()
+      expect(commands.chmod).toHaveBeenCalledWith('fixture.json', 0o600)
+      expect(commands.exec).toHaveBeenLastCalledWith(nativeIcacls, expect.arrayContaining([
+        'fixture.json', '/inheritance:r', '*S-1-5-21-123-456-789-1001:(F)', '/remove:g', '*S-1-1-0',
+      ]), expect.objectContaining({ timeout: 10_000, windowsHide: true }), expect.any(Function))
+      expect(privateFileProtection()).toEqual({ degraded: false })
+      expect(warning).not.toHaveBeenCalled()
+    },
+  )
+
+  it('keeps a non-Windows chmod refusal fatal and does not run Windows ACL tools', async () => {
+    vi.stubGlobal('process', { ...process, platform: 'linux' })
+    const failure = Object.assign(new Error('chmod denied'), { code: 'EPERM' })
+    commands.chmod.mockRejectedValueOnce(failure)
+    const { restrictPrivateFile } = await import('../src/private-file.js')
+    await expect(restrictPrivateFile('fixture.json')).rejects.toBe(failure)
+    expect(commands.exec).not.toHaveBeenCalled()
+  })
+
+  it('still fails closed on Windows when chmod fails for an unexpected reason', async () => {
+    const failure = Object.assign(new Error('missing file'), { code: 'ENOENT' })
+    commands.chmod.mockRejectedValueOnce(failure)
+    const { restrictPrivateFile } = await import('../src/private-file.js')
+    await expect(restrictPrivateFile('fixture.json')).rejects.toBe(failure)
+    expect(commands.exec).not.toHaveBeenCalled()
+  })
+
+  it('still applies the Windows directory ACL when chmod is refused with EPERM', async () => {
+    commands.chmod.mockRejectedValueOnce(Object.assign(new Error('chmod denied'), { code: 'EPERM' }))
+    const warning = vi.spyOn(process, 'emitWarning').mockImplementation(() => {})
+    const { restrictPrivateDirectory, privateFileProtection } = await import('../src/private-file.js')
+    await expect(restrictPrivateDirectory('private-dir')).resolves.toBeUndefined()
+    expect(commands.chmod).toHaveBeenCalledWith('private-dir', 0o700)
+    expect(commands.exec).toHaveBeenLastCalledWith(nativeIcacls, expect.arrayContaining([
+      'private-dir', '/inheritance:r', '*S-1-5-21-123-456-789-1001:(OI)(CI)(F)', '/remove:g', '*S-1-1-0',
+    ]), expect.objectContaining({ timeout: 10_000, windowsHide: true }), expect.any(Function))
+    expect(privateFileProtection()).toEqual({ degraded: false })
+    expect(warning).not.toHaveBeenCalled()
   })
 
   it('rejects an invalid SID without running icacls and retries on the next request', async () => {

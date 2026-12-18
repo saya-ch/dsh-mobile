@@ -44,6 +44,16 @@ class SecureWebViewClientTest {
     }
 
     @Test
+    fun interactiveHtmlPreviewAllowsOnlySameOriginBlobDocuments() {
+        val origin = GatewayOrigin.parse("https://trusted.example:3443")!!
+        assertFalse(shouldBlockSubframeNavigation(origin, "blob:https://trusted.example:3443/2d6f1c7e-preview"))
+        assertTrue(shouldBlockSubframeNavigation(origin, "blob:https://other.example:3443/preview"))
+        assertTrue(shouldBlockSubframeNavigation(origin, "blob:https://trusted.example/preview"))
+        assertTrue(shouldBlockSubframeNavigation(origin, "blob:http://trusted.example:3443/preview"))
+        assertTrue(shouldBlockSubframeNavigation(origin, "blob:null/preview"))
+    }
+
+    @Test
     fun visibleContentStartsAnOwnedProbeWithoutWaitingForAllResources() {
         val source = clientSource()
         val visible = source.substringAfter("override fun onPageCommitVisible(").substringBefore("\n    override fun ")

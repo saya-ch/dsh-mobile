@@ -1,5 +1,5 @@
 /** Fixed outcomes of the Gateway's private DSH launch-token exchange. */
-export type UpstreamAuthOutcome = 'accepted' | 'invalid-target' | 'unexpected-status' | 'invalid-cookie' | 'timeout' | 'transport-error'
+export type UpstreamAuthOutcome = 'accepted' | 'target-unavailable' | 'invalid-target' | 'unexpected-status' | 'invalid-cookie' | 'timeout' | 'transport-error'
 
 /** Exchange metadata only: no URL, header, Cookie, Token or raw error is retained. */
 export interface UpstreamAuthEntry {

@@ -12,6 +12,8 @@
  * paired phone or a home-screen widget.
  */
 
+import { boundedSensitiveText } from './sensitive-text.js'
+
 /** Coarse lifecycle of one root or child Session. */
 export type TaskProgressState = 'running' | 'waiting' | 'idle' | 'completed' | 'failed' | 'cancelled'
 
@@ -101,18 +103,13 @@ function nonNegativeInt(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
 }
 
-/** Whole-value normalization: control characters are folded, never partially rewritten. */
+/**
+ * Whole-value normalization: control characters are folded, never partially
+ * rewritten. The same screening as the completion notification applies, because
+ * this title reaches a lock screen and a home-screen widget.
+ */
 function boundedTitle(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined
-  const normalized = value.normalize('NFC')
-    .replace(/[\u0000-\u001f\u007f-\u009f]/gu, ' ')
-    .replace(/\s+/gu, ' ')
-    .trim()
-  if (normalized === '') return undefined
-  const characters = Array.from(normalized)
-  return characters.length > TASK_PROGRESS_TITLE_LIMIT
-    ? characters.slice(0, TASK_PROGRESS_TITLE_LIMIT).join('')
-    : normalized
+  return boundedSensitiveText(value, TASK_PROGRESS_TITLE_LIMIT)
 }
 
 /** Tool names are structural identifiers; anything else is dropped rather than truncated. */
@@ -133,6 +130,9 @@ function stateForTurnEnd(reason: unknown): TaskProgressState {
     case 'completed': return 'completed'
     case 'error':
     case 'failed':
+    // DSH emits `max-tokens`; the older `max_turns` aliases stay accepted.
+    case 'max-tokens':
+    case 'max_tokens':
     case 'max_turns':
     case 'quota_exceeded':
     case 'context_overflow':
@@ -143,6 +143,8 @@ function stateForTurnEnd(reason: unknown): TaskProgressState {
     case 'aborted':
     case 'cancelled':
     case 'interrupted':
+    // A fork seed closes a turn that was still open at the fork boundary.
+    case 'forked':
     case 'rejected':
       return 'cancelled'
     default:
@@ -273,7 +275,12 @@ export class TaskProgressTracker {
     // the projection is cheap but the value cannot change within one turn.
     let title = sameTurn ? existing?.title : undefined
     if (title === undefined && this.readSessionTitle !== undefined) {
-      title = boundedTitle(this.readSessionTitle(session))
+      try {
+        title = boundedTitle(this.readSessionTitle(session))
+      } catch {
+        // A broken optional projection must not escape the Host event bus.
+        title = undefined
+      }
     }
     const next: TaskProgress = {
       sessionId,

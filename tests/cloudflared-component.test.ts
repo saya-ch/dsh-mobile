@@ -96,6 +96,22 @@ describe('managed cloudflared component', () => {
     expect(fetchArtifact).not.toHaveBeenCalled()
   })
 
+  it('forwards the download attempt to the progress panel', async () => {
+    const directory = await stateDirectory()
+    const manager = new CloudflaredComponentManager({
+      stateDirectory: directory, platform: 'win32', arch: 'x64',
+      fetchArtifact: async (_url, _signal, onProgress) => {
+        onProgress?.(25, 100, 1)
+        onProgress?.(5, 100, 2)
+        throw new Error('fixture stopped after progress')
+      },
+    })
+    await manager.initialize()
+    const onProgress = vi.fn()
+    await expect(manager.install({ onProgress })).rejects.toThrow('fixture stopped after progress')
+    expect(onProgress.mock.calls).toEqual([[25, 100, 1], [5, 100, 2]])
+  })
+
   it('refuses unsupported hosts before downloading anything', async () => {
     const directory = await stateDirectory()
     const fetchArtifact = vi.fn()

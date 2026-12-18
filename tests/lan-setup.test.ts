@@ -51,6 +51,16 @@ describe('elevated launcher', () => {
     expect(command).toContain("-EncodedCommand','QUJD'")
     expect(command).toContain('exit $process.ExitCode')
   })
+
+  it('quotes a resolved PowerShell path for the elevated Start-Process', () => {
+    const executable = "C:\\Program Files\\PowerShell's Tools\\powershell.exe"
+    const command = elevatedLauncherCommand('QUJD', executable)
+    expect(command).toContain(
+      "Start-Process -FilePath 'C:\\Program Files\\PowerShell''s Tools\\powershell.exe' -Verb RunAs",
+    )
+    // Callers that do not resolve a path keep the previous bare-name default.
+    expect(elevatedLauncherCommand('QUJD')).toContain("Start-Process -FilePath 'powershell.exe' -Verb RunAs")
+  })
 })
 
 describe('declined elevation', () => {

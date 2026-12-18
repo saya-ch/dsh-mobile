@@ -63,9 +63,9 @@ internal fun webViewLoadTimeoutMs(host: String): Long = when {
     else -> 15_000L
 }
 
-/** Subframes may load only resources and documents from the authenticated gateway. */
+/** Subframes may load only same-origin documents or same-origin Blob preview documents. */
 internal fun shouldBlockSubframeNavigation(origin: GatewayOrigin, candidate: String): Boolean =
-    !GatewayUrlPolicy.isSameOrigin(origin, candidate)
+    !GatewayUrlPolicy.isSameOrigin(origin, candidate) && !GatewayUrlPolicy.isSameOriginBlob(origin, candidate)
 
 /** Enforces exact-origin navigation and optionally accepts the LAN pairing CA. */
 internal class SecureWebViewClient(

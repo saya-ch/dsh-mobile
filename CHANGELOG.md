@@ -6,6 +6,16 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
+- Restore loopback authentication when a remote channel supplies only a public token URL. Thanks @liren2272-hue for [#542](https://github.com/saya-ch/dsh-mobile/pull/542).
+- If the host supplies no usable login URL, the gateway now logs `target-unavailable` and retries on the next request. Hosts without a browser sign-in provider remain affected, as reported by @alicejwang1122 in [#540](https://github.com/saya-ch/dsh-mobile/issues/540).
+- On Windows, retry temporary file replacement conflicts and still apply private-file ACLs when a scanner blocks the read-only attribute change. Use the resolved PowerShell path for elevated LAN setup.
+- Report a local port conflict if another listener takes the gateway port while cpolar changes its public URL. The tunnel stops without disturbing the other listener. Related to [#493](https://github.com/saya-ch/dsh-mobile/issues/493).
+- Treat a failed OS network-interface scan as temporarily unavailable. Managed LAN access can retry its saved interface when the OS can enumerate addresses again.
+- Stop component downloads immediately when cancelled before a request or during retry backoff. Cloudflared also reports when a new download attempt starts.
+- Keep a successful iroh/cloudflared install successful when its temporary staging directory cannot be cleaned: report the leftover as a warning instead of replacing the install result (or its original error). Retry transient Windows rename contention when saving private state, apply the Windows ACL even when the preliminary chmod is refused, and launch the elevated firewall helper through the resolved PowerShell path.
+- Treat an EISDIR hard-link refusal as an installation-identity fallback to exclusive create, without turning a directory at the identity path into a misleading link error.
+- Screen task-progress titles with the same sensitive-text rule as completion notifications, classify DSH's `max-tokens` and `forked` turn outcomes, and ignore a failing optional title projection.
+- Share the host's `@deepseek-ai/schemastery` through an optional peer dependency and keep standalone CLI extension validation independent of host modules. Reported by @ymtao0908-lgtm in [#541](https://github.com/saya-ch/dsh-mobile/issues/541).
 - **Live task progress reaches the phone from remote gateways.** Feed remote gateways live
   task-progress snapshots for their full lifetime, including startup before the controller
   exposes a ready gateway. Detach progress delivery before closing a gateway; keep
@@ -17,6 +27,8 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Android
 
+- Add live task notifications and home screen widgets, and improve sidebar access on short screens. Thanks @zlqd123 for [#537](https://github.com/saya-ch/dsh-mobile/pull/537).
+- Allow same-origin `blob:` documents in subframes so DSH's interactive HTML preview (developer-tools view) loads in the App WebView; cross-origin, wrong-port, non-HTTPS and `blob:null` documents stay blocked. Reported by @gtdsj in [#539](https://github.com/saya-ch/dsh-mobile/issues/539).
 - Keep unchanged task notifications in place instead of reposting them on periodic refreshes,
   including while locked. Compare the rendered record with the active system notification so
   real task, unread-count, connection, language and system-theme changes still update.

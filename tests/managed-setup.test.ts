@@ -1,8 +1,8 @@
 import { X509Certificate } from 'node:crypto'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { networkInterfaces, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   availableLanNetworks,
   ensureManagedCa,
@@ -19,7 +19,12 @@ import {
 import { addressAllowed, parseCidr } from '../src/network.js'
 
 const temporaryDirectories: string[] = []
+vi.mock('node:os', async () => {
+  const os = await vi.importActual<typeof import('node:os')>('node:os')
+  return { ...os, networkInterfaces: vi.fn(os.networkInterfaces) }
+})
 afterEach(async () => {
+  vi.mocked(networkInterfaces).mockReset()
   await Promise.all(temporaryDirectories.splice(0).map(directory => rm(directory, { recursive: true, force: true })))
 })
 
@@ -66,6 +71,27 @@ async function fixture(): Promise<ManagedSetup> {
 }
 
 describe('managed DHCP setup', () => {
+  it('keeps a failed OS interface scan out of the address list and retries on the next selection', () => {
+    const fail = () => {
+      throw Object.assign(new Error('A system error occurred: uv_interface_addresses returned Unknown error'), {
+        code: 'ERR_SYSTEM_ERROR', info: { syscall: 'uv_interface_addresses' },
+      })
+    }
+    vi.mocked(networkInterfaces).mockImplementationOnce(fail).mockImplementationOnce(fail)
+      .mockReturnValueOnce(interfaceTable('192.168.50.23'))
+    expect(availableLanNetworks()).toEqual([])
+    let failed: unknown
+    try { selectLanNetwork(undefined, 'WLAN') } catch (error) { failed = error }
+    expect(isNetworkSelectionError(failed)).toBe(true)
+    expect(selectLanNetwork(undefined, 'WLAN').address).toBe('192.168.50.23')
+  })
+
+  it('does not hide unrelated errors or read the OS when a table was supplied', () => {
+    vi.mocked(networkInterfaces).mockImplementationOnce(() => { throw new Error('unrelated failure') })
+    expect(availableLanNetworks({})).toEqual([])
+    expect(() => availableLanNetworks()).toThrow('unrelated failure')
+  })
+
   it('adds only explicitly trusted tunnel networks and preserves them while following DHCP', async () => {
     const setup = { ...await fixture(), extraAllowedCidrs: ['11.24.0.0/24', '192.168.50.0/24', '2001:db8::/32'] }
     await ensureManagedCa(setup.tls)

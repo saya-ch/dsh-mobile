@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { preferredLanInterfaceNames, selectLanNetwork } from './managed-setup.js'
 import { prepareManagedLanSetup, removeWindowsFirewall } from './lan-setup.js'
-import { assertExtensionId } from './extensions.js'
+import { isExtensionId } from './extension-id.js'
 import { restrictPrivateFile } from './private-file.js'
 
 interface SetupOptions {
@@ -115,7 +115,7 @@ async function setup(args: readonly string[]): Promise<void> {
 }
 
 async function createExtensionScaffold(root: string, id: string, name: string, refuseExisting = true): Promise<void> {
-  assertExtensionId(id)
+  if (!isExtensionId(id)) throw new Error('extension id is invalid')
   await mkdir(root, { recursive: true, mode: 0o700 })
   const directory = join(root, id)
   try {

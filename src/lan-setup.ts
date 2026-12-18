@@ -207,9 +207,12 @@ async function runElevatedPowerShell(script: string): Promise<void> {
     '}',
   ].join('\n')
   const encoded = Buffer.from(wrapped, 'utf16le').toString('base64')
-  const launch = elevatedLauncherCommand(encoded)
   try {
-    await execFile(await windowsPowerShell(), ['-NoProfile', '-NonInteractive', '-Command', launch], { windowsHide: true })
+    // Resolve once: the launcher and the elevated child it starts must both use
+    // the same absolute path, because the child's PATH is not the launcher's.
+    const powershell = await windowsPowerShell()
+    const launch = elevatedLauncherCommand(encoded, powershell)
+    await execFile(powershell, ['-NoProfile', '-NonInteractive', '-Command', launch], { windowsHide: true })
   } catch (error) {
     let innerError = ''
     try {
@@ -247,11 +250,17 @@ async function runElevatedPowerShell(script: string): Promise<void> {
  * encoding to UTF-8 makes the bytes agree; on a host already running UTF-8 it
  * changes nothing, and it is guarded so a host without a console cannot fail the
  * command over it.
+ *
+ * `executable` is the PowerShell path for the elevated child; its single quotes
+ * are doubled for the PowerShell string. The default keeps the bare-name form
+ * for callers that have no resolved path.
  */
-export function elevatedLauncherCommand(encoded: string): string {
+export function elevatedLauncherCommand(encoded: string, executable = 'powershell.exe'): string {
+  // PowerShell single-quoted strings escape a quote by doubling it.
+  const quotedExecutable = executable.replaceAll("'", "''")
   return [
     "try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {};",
-    "$ErrorActionPreference = 'Stop'; $process = Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -Wait -PassThru",
+    `$ErrorActionPreference = 'Stop'; $process = Start-Process -FilePath '${quotedExecutable}' -Verb RunAs -WindowStyle Hidden -Wait -PassThru`,
     `  -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand','${encoded}')`,
     '; exit $process.ExitCode',
   ].join(' ')

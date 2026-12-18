@@ -26,7 +26,7 @@ async function listen(server: Server): Promise<number> {
   return address.port
 }
 
-async function fixture(mode: ExchangeMode, observe?: (entry: UpstreamAuthEntry) => void, invalidTarget = false) {
+async function fixture(mode: ExchangeMode, observe?: (entry: UpstreamAuthEntry) => void, target: 'valid' | 'invalid' | 'late' = 'valid') {
   const root = await mkdtemp(join(tmpdir(), 'dsh-mobile-upstream-auth-log-'))
   cleanups.push(() => rm(root, { recursive: true, force: true }))
   let exchanges = 0
@@ -66,7 +66,13 @@ async function fixture(mode: ExchangeMode, observe?: (entry: UpstreamAuthEntry) 
     stateFile: join(root, 'devices.json'), tls: { mode: 'disabled' }, upstreamTimeoutMs: 1000,
   })
   const entries: UpstreamAuthEntry[] = []
-  const authenticatedUrl = invalidTarget ? 'http://private.invalid/?token=private-token' : `${config.upstreamOrigin.origin}/?token=private-token`
+  const validUrl = `${config.upstreamOrigin.origin}/?token=private-token`
+  let ready = false
+  const authenticatedUrl = target === 'late' ? () => {
+    if (ready) return validUrl
+    ready = true
+    return undefined
+  } : target === 'invalid' ? 'http://private.invalid/?token=private-token' : validUrl
   const gateway = new MobileAccessGateway({ ...config, discovery: false }, new MemoryDeviceStore(),
     undefined, authenticatedUrl, undefined, undefined, undefined, undefined, undefined, undefined,
     observe ?? (entry => { entries.push(entry) }))
@@ -137,8 +143,20 @@ describe('Gateway private upstream exchange diagnostics', () => {
     expectSafe(f.entries)
   })
 
+  it('fails closed without a usable launch URL and retries when the provider appears', async () => {
+    const f = await fixture('accepted', undefined, 'late')
+    expect((await f.request()).status).toBe(502)
+    expect(f.entries).toEqual([{ sequence: 1, outcome: 'target-unavailable', stage: 'target', durationMs: expect.any(Number) }])
+    expect(f.exchanges()).toBe(0)
+    expect(f.forwarded()).toBe(0)
+    expect((await f.request()).status).toBe(200)
+    expect(f.exchanges()).toBe(1)
+    expect(f.forwarded()).toBe(1)
+    expectSafe(f.entries)
+  })
+
   it('records an invalid internal target without connecting to it or logging it', async () => {
-    const f = await fixture('accepted', undefined, true)
+    const f = await fixture('accepted', undefined, 'invalid')
     expect((await f.request()).status).toBe(502)
     expect(f.entries).toEqual([{ sequence: 1, outcome: 'invalid-target', stage: 'target', durationMs: expect.any(Number) }])
     expect(f.exchanges()).toBe(0)

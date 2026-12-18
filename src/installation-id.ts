@@ -13,9 +13,14 @@ const INSTALLATION_ID_BYTES = 65
  *
  * `EACCES` and `EPERM` are here because a mount without link support reports the
  * refusal that way rather than as `ENOTSUP`; if the directory is genuinely not
- * writable the fallback fails too and the real error surfaces.
+ * writable the fallback fails too and the real error surfaces. `EISDIR` is here
+ * because 0.9.17 saw some volumes report it from `link`: the fallback still
+ * reports a directory occupying the target as an invalid marker, while an
+ * absent target is published by exclusive create. `ENOSYS` is deliberately not
+ * included: no observed host reports it, and an unimplemented runtime should
+ * not be mistaken for a filesystem that only refuses links.
  */
-const LINK_UNSUPPORTED = new Set(['EACCES', 'EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EMLINK'])
+const LINK_UNSUPPORTED = new Set(['EACCES', 'EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EMLINK', 'EISDIR'])
 
 async function readInstallationId(file: string, initial?: Stats): Promise<string> {
   let entry = initial ?? await lstat(file)
@@ -40,6 +45,8 @@ async function readInstallationId(file: string, initial?: Stats): Promise<string
  *
  * `open` with `wx` fails when the target exists, which is the property the hard
  * link provided; a writer that loses that race simply reads the winner's file.
+ * `EEXIST` and `EISDIR` from `open` mean the target is occupied (possibly by a
+ * directory), so the caller reads it and reports an invalid marker instead.
  */
 async function publishWithoutLink(temporary: string, target: string): Promise<void> {
   const contents = await readFile(temporary)
@@ -47,8 +54,10 @@ async function publishWithoutLink(temporary: string, target: string): Promise<vo
   try {
     handle = await open(target, 'wx', 0o600)
   } catch (error) {
-    // Another writer published first; the caller reads that file.
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return
+    // Another writer published first, or a directory occupies the target. The
+    // caller reads the target, which rejects a non-file as installation_id_invalid.
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'EEXIST' || code === 'EISDIR') return
     throw error
   }
   try {

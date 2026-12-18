@@ -111,6 +111,21 @@ internal object GatewayUrlPolicy {
     }
 
     /**
+     * Returns whether a `blob:` URL was created by the configured gateway origin.
+     *
+     * DSH's interactive HTML preview puts the packed document in a same-origin Blob URL
+     * (`blob:https://host:port/<uuid>`) inside a sandboxed iframe. The URL itself is opaque
+     * to [isSameOrigin], but its embedded origin is still the gateway.
+     */
+    fun isSameOriginBlob(origin: GatewayOrigin, rawCandidate: String): Boolean {
+        val candidate = parseCandidate(rawCandidate) ?: return false
+        if (candidate.scheme?.lowercase() != "blob") return false
+        val inner = parseCandidate(candidate.rawSchemeSpecificPart) ?: return false
+        if (inner.scheme?.lowercase() != "https") return false
+        return GatewayOrigin.fromCandidate(inner) == origin
+    }
+
+    /**
      * Returns whether a URL addresses the configured gateway over a secure scheme.
      *
      * Chromium reports WebSocket certificate errors to `onReceivedSslError` with a `wss:` URL while

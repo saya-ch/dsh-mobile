@@ -286,8 +286,19 @@ function networkCidr(address: string, cidr: string): string {
   return `${[24, 16, 8, 0].map(shift => (network >>> shift) & 255).join('.')}/${String(prefix)}`
 }
 
+/** A failed libuv scan supplies no usable addresses. Never cache a stale
+ * address or broaden the listener while the OS changes its adapters. */
+function readLanInterfaces(): InterfaceTable | undefined {
+  try { return networkInterfaces() } catch (error) {
+    const failure = error as (NodeJS.ErrnoException & { info?: { syscall?: string } }) | null
+    if (failure?.code !== 'ERR_SYSTEM_ERROR' || (failure.syscall !== 'uv_interface_addresses'
+      && failure.info?.syscall !== 'uv_interface_addresses' && !failure.message?.includes('uv_interface_addresses'))) throw error
+    return undefined
+  }
+}
+
 /** List current private IPv4 candidates with their interface identity. */
-export function availableLanNetworks(table: InterfaceTable = networkInterfaces()): LanNetwork[] {
+export function availableLanNetworks(table: InterfaceTable = readLanInterfaces() ?? {}): LanNetwork[] {
   const candidates = Object.entries(table).flatMap(([name, entries]) => (entries ?? [])
     .filter(entry => entry.family === 'IPv4' && !entry.internal && privateIpv4(entry.address) && entry.cidr !== null)
     .map(entry => ({ name, address: entry.address, cidr: networkCidr(entry.address, entry.cidr!) })))
@@ -358,7 +369,9 @@ export function selectLanNetwork(
   table?: InterfaceTable,
   preferredInterfaces: readonly string[] = [],
 ): LanNetwork {
-  const candidates = availableLanNetworks(table)
+  const interfaces = table ?? readLanInterfaces()
+  if (interfaces === undefined) throw new Error('could not enumerate LAN interfaces (uv_interface_addresses)')
+  const candidates = availableLanNetworks(interfaces)
   if (requestedAddress !== undefined) {
     const match = candidates.find(candidate => candidate.address === requestedAddress)
     if (match === undefined) throw new Error(`--address ${requestedAddress} is not an active private LAN address`)
@@ -391,7 +404,8 @@ export function selectLanNetwork(
  */
 export function isNetworkSelectionError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error ?? '')
-  return message.includes('is not connected')
+  return message === 'could not enumerate LAN interfaces (uv_interface_addresses)'
+    || message.includes('is not connected')
     || message.includes('no active private LAN address was found')
     || message.includes('more than one LAN address is active')
     || message.includes('has more than one private IPv4 address')

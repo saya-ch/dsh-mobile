@@ -378,12 +378,22 @@ export class IrohComponentManager {
       }
       this.publishInstalled(artifact, this.executablePath, artifact.version, 'state')
     } finally {
+      // Antivirus that blocks the staged binary can also hold its directory, so
+      // removal can fail. Throwing from `finally` would replace a successful
+      // install (or the original failure) with a bare EPERM; warn and leave the
+      // leftover for a later purge instead.
       const leftovers = movedPrevious ? [staging, backup] : [staging]
-      const failures: unknown[] = []
       for (const path of leftovers) {
-        try { await removeIrohTree(this.stateDirectory, path) } catch (error) { failures.push(error) }
+        try {
+          await removeIrohTree(this.stateDirectory, path)
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error)
+          const label = path === staging ? 'staging directory' : 'previous component'
+          process.emitWarning(`iroh ${label} remains at ${path}; cleanup failed: ${reason}`, {
+            code: 'DSH_MOBILE_COMPONENT_CLEANUP_FAILED',
+          })
+        }
       }
-      if (failures.length > 0) throw new AggregateError(failures, 'iroh_component_cleanup_failed')
     }
   }
 

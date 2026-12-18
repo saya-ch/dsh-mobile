@@ -226,9 +226,17 @@ async function checkSidebarScrollMemory(frontend, sessions) {
       const root = document.querySelector('[data-dsh-mobile-sidebar-root]')
       const list = [...root.querySelectorAll('[class*="_regionArea"] [class]')].find(node => [...node.classList].some(token => token.endsWith('_list')))
       const row = list && [...list.querySelectorAll('[data-row-key]')].find(node => node.dataset.rowKey === `session:${id}`)
-      return row !== undefined && Math.abs(list.scrollTop - before.top) <= 2
-        && Math.abs(root.scrollTop - before.outer) <= 2
-        && Math.abs(row.getBoundingClientRect().top - list.getBoundingClientRect().top - before.offset) <= 2
+      if (!row || !list || list.scrollTop <= 0 || Math.abs(root.scrollTop - before.outer) > 2) return false
+      // Reopening can increase the list's clientHeight. The browser clamps
+      // scrollTop to the new maximum and moves the row down by exactly the
+      // lost scroll distance. Still require the same row at its content offset.
+      const expectedTop = Math.min(before.top, list.scrollHeight - list.clientHeight)
+      const expectedOffset = before.offset + before.top - expectedTop
+      const bounds = list.getBoundingClientRect()
+      const rect = row.getBoundingClientRect()
+      return Math.abs(list.scrollTop - expectedTop) <= 2
+        && rect.height > 0 && rect.bottom > bounds.top && rect.top < bounds.bottom
+        && Math.abs(rect.top - bounds.top - expectedOffset) <= 2
     }, { id, before }, { timeout: 5000 }).catch(async error => {
       const after = await sidebarRetentionDiagnostics(frontend, id)
       throw new Error(`${frontend}: sidebar retention failed ${JSON.stringify({ before, after })}`, { cause: error })

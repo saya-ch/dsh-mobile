@@ -6,6 +6,7 @@ import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
+import { isExtensionId } from './extension-id.js'
 import { finished, type Readable } from 'node:stream'
 import { defaultExtensionWorkerModule, ExtensionWorkerBudget, ExtensionWorkerHost, type WorkerParentLogger } from './extension-worker.js'
 import { resolveHostExecution, type HostExecutionConfig, type ResolvedHostExecutionConfig } from './extension-worker-config.js'
@@ -209,7 +210,7 @@ function text(value: unknown, field: string, maximum: number, required: boolean)
 
 /** Validate a stable extension id. */
 export function assertExtensionId(value: unknown): string {
-  if (typeof value !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/u.test(value)) {
+  if (!isExtensionId(value)) {
     throw new MobileExtensionError('invalid_manifest', 'extension id is invalid')
   }
   return value

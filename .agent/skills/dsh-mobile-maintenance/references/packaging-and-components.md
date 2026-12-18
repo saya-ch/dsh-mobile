@@ -30,6 +30,12 @@ development fallback kept for a checkout that builds there; it is no longer publ
 
 ## Source, package and live installation are separate
 
+When moving a host dependency to optional peers, install the tarball in an empty directory outside the checkout
+and run [the CLI](../../../../src/cli.ts) with `--help` before testing a DSH profile. A value import from the host
+extension service can pull Cordis into the standalone CLI even when only [ID validation](../../../../src/extension-id.ts)
+is needed. Set `DSH_HOME` to a fresh fixture before exercising any command that writes files. The CLI uses the
+user's home independently of the working directory.
+
 `npm ci` workspace links can hide a distribution defect. Test `npm pack` output installed into an owned profile, and verify the actual Host and Client selected by DSH. Preserve the question-card component's identity and independent off/on behavior; disabling it must dispose listeners/styles rather than leave hidden state behind.
 
 Node can resolve an installed npm dependency that the browser's DSH module loader cannot supply. Bundle browser-used runtime libraries explicitly, keep DSH-supplied peers external, and inspect the final imports. [The client bundle gate](../../../../scripts/check-client-bundle.mjs) rejects unbundled runtime imports; a source unit test alone cannot validate module registration in the packed browser.
@@ -37,6 +43,14 @@ Node can resolve an installed npm dependency that the browser's DSH module loade
 The embedded `packages/question-fixes` component is private and belongs to the main plugin artifact. The relative file entry in `cordis.patch.yml` is anchored by DSH to the installed bundle directory. Keep the component manifest, Host, Client and license inside the tarball. Do not restore a private `file:` dependency plus nested `bundledDependencies` that depends on pnpm's linker layout, or assume a public package subpath is discoverable as a DSH client module.
 
 Use `scripts/packed-profile.mjs`, `scripts/check-packed-profile.mjs`, `scripts/check-companion-package.mjs` and `scripts/smoke-plugin-installation.mjs`. The live smoke covers the plugin-manager operation, persisted bundle, DSH-selected Host/Client and component toggle. An upgrade can legitimately return `restart-required`; restart only the owned fixture before completing acceptance. Keep a fresh-install failure distinct from that upgrade result.
+
+An installed companion file can still be absent at the path an old Host tries to load. DSH
+`0.1.1-rc.2` resolves the relative `dsh-ui-fixes` entry from the web profile. The upstream patch
+parser gained bundle-relative anchoring in
+[`5f60e50d71`](https://github.com/deepseek-ai/deepseek-harness/commit/5f60e50d71).
+Use [the isolated reproduction](../../../../scripts/repro-legacy-question-loader.mjs) with the legacy
+Host and a verified plugin tarball. Keep the embedded component and its own client discovery intact
+when investigating a Host outside the boot matrix.
 
 For installation/upgrade fixes, cover hoisted and isolated pnpm, a fresh install and an existing published installation. Old nested files may remain after an upgrade; verify the new artifact is selected rather than deleting user installation directories. For a market-install report, test a registry package spec as well as a local tarball; the loopback registry fixture supplies the same real artifact without publishing it.
 

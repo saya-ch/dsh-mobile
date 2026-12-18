@@ -37,6 +37,40 @@ afterEach(async () => {
 })
 
 describe('pinned component download', () => {
+  it('does not start a request when the install is already cancelled', async () => {
+    const reason = new Error('tool_component_closed')
+    const fetch = vi.fn(async () => response(200, {}))
+    vi.stubGlobal('fetch', fetch)
+    await expect(downloadPinnedArtifact({
+      url: URL_PINNED, expectedBytes: BYTES.byteLength, errorPrefix: 'tool', signal: AbortSignal.abort(reason),
+    })).rejects.toBe(reason)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it.each(['iroh', 'cpolar', 'cloudflared'])('does not retry %s after cancellation during backoff', async errorPrefix => {
+    vi.useFakeTimers()
+    try {
+      const controller = new AbortController()
+      const reason = new Error(`${errorPrefix}_component_closed`)
+      const fetch = vi.fn().mockRejectedValueOnce(new TypeError('fetch failed'))
+        .mockResolvedValueOnce(response(200, {}))
+      vi.stubGlobal('fetch', fetch)
+      const pending = downloadPinnedArtifact({
+        url: URL_PINNED, expectedBytes: BYTES.byteLength, errorPrefix, signal: controller.signal,
+      })
+      const outcome = pending.then(value => ({ value }), error => ({ error }))
+      await vi.advanceTimersByTimeAsync(1)
+      controller.abort(reason)
+      // Flush the cancellation without advancing the 750ms retry timer.
+      const marker = Promise.resolve().then(() => Promise.resolve()).then(() => 'pending')
+      await vi.advanceTimersByTimeAsync(1)
+      const settled = await Promise.race([outcome, marker])
+      await vi.runAllTimersAsync()
+      expect(settled).toEqual({ error: reason })
+      expect(fetch).toHaveBeenCalledOnce()
+    } finally { vi.useRealTimers() }
+  })
+
   it('reports a caller cancellation under the name the caller gave it', async () => {
     // A real server that accepts the connection and never answers, driven by a real abort with a
     // reason. Stubbing fetch here would hide exactly the hop this test is about.

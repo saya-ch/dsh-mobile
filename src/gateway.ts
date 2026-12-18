@@ -3402,7 +3402,10 @@ export class MobileAccessGateway {
     try {
       const source = this.upstreamAuthenticatedUrl
       const authenticatedUrl = typeof source === 'function' ? source() : source
-      if (authenticatedUrl === undefined) throw new HttpError(502, 'upstream_unavailable')
+      if (authenticatedUrl === undefined) {
+        outcome = 'target-unavailable'
+        throw new HttpError(502, 'upstream_unavailable')
+      }
       let target: URL
       try {
         target = new URL(authenticatedUrl)

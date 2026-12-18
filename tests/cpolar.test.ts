@@ -469,6 +469,31 @@ describe('cpolar provider lifecycle', () => {
     ])
   })
 
+  it('reports a stolen port on origin rotation and leaves the other listener alone (#493)', async () => {
+    const other = createServer(socket => socket.destroy())
+    try {
+      const { child, controller, journal } = await fixture(async (origin, port) => {
+        if (origin === 'https://second.r8.cpolar.cn') {
+          await new Promise<void>((resolve, reject) => {
+            other.once('error', reject)
+            other.listen(port, '127.0.0.1', resolve)
+          })
+        }
+        return startLoopbackGateway(origin, port)
+      })
+      child.writeOrigin('https://first.r8.cpolar.cn')
+      await journal.waitFor(status => status.state === 'ready')
+      child.writeOrigin('https://second.r8.cpolar.cn')
+      const failed = await journal.waitFor(status => status.state === 'error')
+      expect(failed.errorCode).toBe('cpolar_port_unavailable')
+      expect(child.exitCode).not.toBeNull()
+      expect(controller.gateway()).toBeUndefined()
+      expect(other.listening).toBe(true)
+    } finally {
+      if (other.listening) await new Promise<void>(resolve => other.close(() => resolve()))
+    }
+  })
+
   it('stops the owned process when a rotated gateway cannot start', async () => {
     let created: FakeGateway | undefined
     const createGateway = vi.fn(async (origin: string, port: number): Promise<MobileAccessGateway> => {

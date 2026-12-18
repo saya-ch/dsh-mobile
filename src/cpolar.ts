@@ -84,6 +84,12 @@ export function parseCpolarOrigin(line: string): string | undefined {
   return url.origin
 }
 
+function isLoopbackCollision(error: unknown, port: number): boolean {
+  const bind = error as (NodeJS.ErrnoException & { address?: string; port?: number }) | null
+  return bind?.code === 'EADDRINUSE' && bind.syscall === 'listen'
+    && bind.address === '127.0.0.1' && bind.port === port
+}
+
 async function reserveLoopbackPort(): Promise<PortReservation> {
   const server: Server = createServer(socket => { socket.destroy() })
   await new Promise<void>((resolveListen, reject) => {
@@ -355,9 +361,7 @@ export class CpolarController implements RemoteProviderController {
       // cpolar already forwards to this port. If another listener won the
       // handoff, a new port requires a new child and a fresh announced origin.
       // Do this once, only for the exact initial bind, never on origin rotation.
-      const bind = error as (NodeJS.ErrnoException & { address?: string; port?: number }) | null
-      if (bind?.code === 'EADDRINUSE' && bind.syscall === 'listen'
-        && bind.address === '127.0.0.1' && bind.port === reservation.port) {
+      if (isLoopbackCollision(error, reservation.port)) {
         if (!this.canRetryHandoff || this.child === undefined || this.disposed) {
           await this.failGeneration(generation, 'cpolar_port_unavailable', error, reservation.port)
           return
@@ -408,7 +412,8 @@ export class CpolarController implements RemoteProviderController {
     try {
       replacement = await this.options.createGateway(origin, listenPort)
     } catch (error) {
-      await this.failGeneration(generation, 'gateway_start_failed', error, listenPort)
+      const code = isLoopbackCollision(error, listenPort) ? 'cpolar_port_unavailable' : 'gateway_start_failed'
+      await this.failGeneration(generation, code, error, listenPort)
       return
     }
     if (generation !== this.generation || !this.enabled || this.disposed || this.child === undefined) {

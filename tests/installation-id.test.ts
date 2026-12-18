@@ -15,7 +15,11 @@ const publication = vi.hoisted(() => ({
   rejectClose: false,
   rejectPermissions: false,
   rejectLink: false,
+  rejectLinkCode: undefined as string | undefined,
   rejectLinkFatal: false,
+  rejectOpenTarget: undefined as string | undefined,
+  rejectOpenCode: undefined as string | undefined,
+  beforeLink: undefined as (() => Promise<void>) | undefined,
   rejectCleanup: false,
   successfulLinks: 0,
 }))
@@ -30,6 +34,9 @@ vi.mock('node:fs/promises', async () => {
       return entry
     },
     async open(...args: Parameters<typeof actual.open>) {
+      if (publication.rejectOpenCode !== undefined && args[0] === publication.rejectOpenTarget) {
+        throw Object.assign(new Error('fixture exclusive create failure'), { code: publication.rejectOpenCode })
+      }
       const handle = await actual.open(...args)
       const write = handle.writeFile.bind(handle)
       if (publication.pauseNextWrite && (publication.pauseTarget === undefined || publication.pauseTarget === args[0])) {
@@ -55,6 +62,8 @@ vi.mock('node:fs/promises', async () => {
       return handle
     },
     async link(...args: Parameters<typeof actual.link>) {
+      await publication.beforeLink?.()
+      if (publication.rejectLinkCode !== undefined) throw Object.assign(new Error('fixture hard links unavailable'), { code: publication.rejectLinkCode })
       if (publication.rejectLinkFatal) throw Object.assign(new Error('fixture link failure'), { code: 'EIO' })
       if (publication.rejectLink) throw Object.assign(new Error('fixture hard links unavailable'), { code: 'ENOTSUP' })
       await actual.link(...args)
@@ -91,7 +100,11 @@ afterEach(async () => {
   publication.rejectClose = false
   publication.rejectPermissions = false
   publication.rejectLink = false
+  publication.rejectLinkCode = undefined
   publication.rejectLinkFatal = false
+  publication.rejectOpenTarget = undefined
+  publication.rejectOpenCode = undefined
+  publication.beforeLink = undefined
   publication.rejectCleanup = false
   publication.successfulLinks = 0
   vi.restoreAllMocks()
@@ -188,6 +201,45 @@ describe('plugin installation identity', () => {
     expect(await readdir(dirname(file))).toEqual(['installation-id'])
   })
 
+  it('publishes by exclusive create when link is refused with EISDIR', async () => {
+    // 0.9.17 saw EISDIR from link on volumes that refuse hard links even though
+    // the target does not exist. The linkless fallback must still create one
+    // complete identity instead of failing activation.
+    const file = await installationFile()
+    publication.rejectLinkCode = 'EISDIR'
+    const id = await loadOrCreateInstallationId(file)
+    expect(id).toMatch(/^[a-f0-9]{64}$/u)
+    expect(await readFile(file, 'utf8')).toBe(`${id}\n`)
+    expect((await lstat(file)).isFile()).toBe(true)
+    expect(publication.successfulLinks).toBe(0)
+    // The identity persists, so a later load does not rotate it.
+    expect(await loadOrCreateInstallationId(file)).toBe(id)
+    expect(await readdir(dirname(file))).toEqual(['installation-id'])
+  })
+
+  it('reports an invalid marker instead of EISDIR when a directory takes the target after the initial stat', async () => {
+    const file = await installationFile()
+    publication.rejectLinkCode = 'EISDIR'
+    publication.beforeLink = async () => { await mkdir(file) }
+    await expect(loadOrCreateInstallationId(file)).rejects.toThrow('installation_id_invalid (expected a regular file)')
+    expect((await lstat(file)).isDirectory()).toBe(true)
+    expect(publication.successfulLinks).toBe(0)
+    // The candidate is cleaned up and the directory is left in place.
+    expect(await readdir(dirname(file))).toEqual(['installation-id'])
+  })
+
+  it.each(['EEXIST', 'EISDIR'] as const)('reports an invalid marker when the exclusive-create fallback finds the target occupied with %s', async code => {
+    const file = await installationFile()
+    publication.rejectLinkCode = 'EISDIR'
+    publication.beforeLink = async () => { await mkdir(file) }
+    publication.rejectOpenTarget = file
+    publication.rejectOpenCode = code
+    await expect(loadOrCreateInstallationId(file)).rejects.toThrow('installation_id_invalid (expected a regular file)')
+    expect((await lstat(file)).isDirectory()).toBe(true)
+    expect(publication.successfulLinks).toBe(0)
+    expect(await readdir(dirname(file))).toEqual(['installation-id'])
+  })
+
   it('rechecks the marker if a concurrent linkless writer has created it but not yet written the ID', async () => {
     const file = await installationFile()
     const started = Promise.withResolvers<void>()
@@ -243,6 +295,15 @@ describe('plugin installation identity', () => {
     publication.rejectLinkFatal = true
     await expect(loadOrCreateInstallationId(file)).rejects.toThrow('must support hard links')
     await expect(lstat(file)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readdir(dirname(file))).toEqual([])
+  })
+
+  it('still fails when link reports ENOSYS', async () => {
+    const file = await installationFile()
+    publication.rejectLinkCode = 'ENOSYS'
+    await expect(loadOrCreateInstallationId(file)).rejects.toThrow('must support hard links')
+    await expect(lstat(file)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(publication.successfulLinks).toBe(0)
     expect(await readdir(dirname(file))).toEqual([])
   })
 

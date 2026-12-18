@@ -40,6 +40,10 @@ Page zoom changes the whole page and is separate from per-address text preferenc
 Deleting a local record removes its saved token and pinned CA, not the computer's authorization or every short-lived WebView cookie. Use **Mobile Access** on the computer to revoke access immediately. A full Android clear-app-data reset removes all pairings and web data and is not a normal reconnection step.
 
 
+## Unreleased Android changes
+
+Follow running tasks in the ongoing notification or add a task widget from the home screen. Tap a task to open its conversation on the paired computer. Android and the device manufacturer decide whether the notification also appears as a Live Update. Interactive HTML previews can now open same-origin Blob documents in the embedded frame.
+
 ## 0.8.9 update
 
 At the root, Back now sends the App's task to the background so you can return to the same live WebView. Android may still reclaim it. A configuration change no longer sends you back to a Session from an earlier notification tap. Anonymous crash reports also redact more local paths and request URLs.

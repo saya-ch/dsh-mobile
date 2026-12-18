@@ -119,6 +119,27 @@ async function permissionOperation<T>(stage: PrivateFilePermissionStage, operati
   }
 }
 
+/** Windows chmod failures that must not skip the ACL step that actually protects the file. */
+const WINDOWS_CHMOD_TOLERATED = new Set(['EPERM', 'EACCES', 'EBUSY'])
+
+/**
+ * Apply the portable mode, tolerating the failures Windows reports for it.
+ *
+ * On Windows `chmod` only toggles the read-only attribute and is not the access
+ * control boundary — `icacls` is. A scanner or inherited ACL can make it fail
+ * with EPERM/EACCES/EBUSY; failing the whole restriction there would skip the
+ * ACL step entirely. Everywhere else, and for any other error, the mode is
+ * still part of the protection and a failure stays fatal.
+ */
+async function applyPrivateMode(target: string, mode: number): Promise<void> {
+  try {
+    await chmod(target, mode)
+  } catch (error) {
+    const code = error !== null && typeof error === 'object' ? (error as NodeJS.ErrnoException).code : undefined
+    if (process.platform !== 'win32' || typeof code !== 'string' || !WINDOWS_CHMOD_TOLERATED.has(code)) throw error
+  }
+}
+
 function windowsSystemTool(name: 'whoami.exe' | 'icacls.exe'): string {
   const systemRoot = process.env.SystemRoot ?? process.env.WINDIR
   if (systemRoot === undefined || !win32.isAbsolute(systemRoot)) {
@@ -164,7 +185,7 @@ async function permittedUserSid(): Promise<string | undefined> {
 
 /** Restrict a sensitive regular file to the current user and Windows administrators; reject Windows permission failures with redacted phase and duration. */
 export async function restrictPrivateFile(file: string, mode = 0o600): Promise<void> {
-  await chmod(file, mode)
+  await applyPrivateMode(file, mode)
   if (process.platform !== 'win32') return
   const userSid = await permittedUserSid()
   if (userSid === undefined) return
@@ -196,7 +217,7 @@ export async function restrictPrivateFile(file: string, mode = 0o600): Promise<v
  * closed downstream instead of being repaired here.
  */
 export async function restrictPrivateDirectory(directory: string): Promise<void> {
-  await chmod(directory, 0o700)
+  await applyPrivateMode(directory, 0o700)
   const entry = await lstat(directory)
   if (!entry.isDirectory() || entry.isSymbolicLink()) {
     throw Object.assign(new Error('private directory is not a real directory'), { code: 'PRIVATE_DIRECTORY_INVALID' })

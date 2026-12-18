@@ -1,3 +1,5 @@
+import { setTimeout as wait } from 'node:timers/promises'
+
 /**
  * Hosts a pinned GitHub release download may redirect to.
  *
@@ -99,10 +101,6 @@ function isRetryable(error: unknown): boolean {
   if (error instanceof TypeError) return true
   if (error instanceof Error && /_download_http_5\d\d$/u.test(error.message)) return true
   return false
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise(resolve => { setTimeout(resolve, ms) })
 }
 
 async function attemptDownload(request: PinnedDownloadRequest, attempt: number): Promise<Uint8Array> {
@@ -249,12 +247,19 @@ async function transferWithIdleDeadline(
 export async function downloadPinnedArtifact(request: PinnedDownloadRequest): Promise<Uint8Array> {
   let lastError: unknown
   for (let attempt = 1; attempt <= DOWNLOAD_ATTEMPTS; attempt += 1) {
+    request.signal.throwIfAborted()
     try {
-      return await attemptDownload(request, attempt)
+      const bytes = await attemptDownload(request, attempt)
+      request.signal.throwIfAborted()
+      return bytes
     } catch (error) {
+      request.signal.throwIfAborted()
       lastError = error
       if (attempt === DOWNLOAD_ATTEMPTS || !isRetryable(error)) throw error
-      await delay(RETRY_DELAY_MS)
+      try { await wait(RETRY_DELAY_MS, undefined, { signal: request.signal }) } catch (waitError) {
+        request.signal.throwIfAborted()
+        throw waitError
+      }
     }
   }
   throw lastError

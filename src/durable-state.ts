@@ -17,6 +17,42 @@
 import { open, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { randomBytes } from 'node:crypto'
+import { setTimeout as wait } from 'node:timers/promises'
+
+/** Total attempts for a Windows rename held up by a scanner or indexer. */
+const WINDOWS_RENAME_ATTEMPTS = 8
+/** First retry delay; doubles per attempt up to the cap below. */
+const WINDOWS_RENAME_RETRY_BASE_MS = 50
+/** Longest wait between two rename attempts. */
+const WINDOWS_RENAME_RETRY_MAX_MS = 400
+
+/**
+ * Rename the temporary file into place, retrying transient Windows contention.
+ *
+ * Antivirus scanners and search indexers briefly hold a handle on the freshly
+ * written file, so `rename` can fail with EPERM or EBUSY even though the file is
+ * ours. On Windows only, retry a bounded number of times with exponential
+ * backoff, matching `mutateManagedPath` in managed-files.ts: 50 ms doubling to
+ * a 400 ms cap, eight attempts in total. Other platforms and other errors fail
+ * immediately. If every attempt is refused, the first error is thrown, again
+ * like `mutateManagedPath`: it is the one that explains why the rename started
+ * failing rather than only how the final attempt looked.
+ */
+async function renamePrivateState(temporary: string, file: string): Promise<void> {
+  let original: unknown
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rename(temporary, file)
+      return
+    } catch (error) {
+      const code = error !== null && typeof error === 'object' ? (error as NodeJS.ErrnoException).code : undefined
+      if (process.platform !== 'win32' || (code !== 'EPERM' && code !== 'EBUSY')) throw error
+      if (attempt === 0) original = error
+      if (attempt === WINDOWS_RENAME_ATTEMPTS - 1) throw original
+      await wait(Math.min(WINDOWS_RENAME_RETRY_BASE_MS * 2 ** attempt, WINDOWS_RENAME_RETRY_MAX_MS))
+    }
+  }
+}
 
 /**
  * Flush a directory so that a rename inside it survives a power loss.
@@ -76,7 +112,7 @@ export async function writePrivateStateDurably(
     } finally {
       await handle.close()
     }
-    await rename(temporary, file)
+    await renamePrivateState(temporary, file)
     return { directorySynced: await syncDirectory(directory) }
   } catch (error) {
     try {

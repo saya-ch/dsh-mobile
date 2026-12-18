@@ -72,7 +72,7 @@ GET /mobile-access/background-events
 
 | Event | When | Data |
 | --- | --- | --- |
-| `task-progress-snapshot` | once on connect | the current snapshot (same schema as above) |
+| `task-progress-snapshot` | once on connect when a snapshot exists | the current snapshot (same schema as above) |
 | `task-progress` | on every coalesced change | the full snapshot (not a delta) |
 | `task-notify` | unchanged | completed root turn |
 | `device-revoked` | unchanged | this device was revoked |
@@ -90,7 +90,7 @@ unknown event names, so the stream stays backward compatible.
 | `assistant/message` | `thinking` (does not clear `waiting`) |
 | `tool/call` | `tool` + tool name; a user-question tool becomes `waiting` |
 | `tool/result` | back to `thinking`, clears the tool |
-| `turn/end` | `completed` / `failed` / `cancelled` / `idle` from the reason kind |
+| `turn/end` | `completed` / `failed` / `cancelled` / `idle` from the reason kind (including DSH's `max-tokens` and `forked`) |
 | anything else | only `updatedAt` advances |
 
 A closed turn stays closed: late events of the same turn cannot revive activity

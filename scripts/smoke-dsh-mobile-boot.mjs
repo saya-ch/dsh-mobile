@@ -23,6 +23,7 @@ const filePreview = process.argv.includes('--file-preview')
 const missingCompanion = process.argv.includes('--negative-control-companion')
 const compressedWebSocket = process.argv.includes('--compressed-websocket')
 const checkDiagnostics = process.argv.includes('--diagnostics')
+const compareFrontends = process.argv.includes('--compare-frontends')
 const liveGraph = process.argv.includes('--live-graph')
 const blockedCompatibility = process.argv.includes('--negative-control-compat')
 const legacyWebView = blockedCompatibility || process.argv.includes('--legacy-webview')
@@ -172,6 +173,45 @@ async function observeWebSocketCompression(page) {
   }
 }
 
+// #532: capture the document markers and loader state from the same tab.
+// A live module table alone does not mean the application actually mounted.
+async function compareGatewayFrontends(phone) {
+  const origin = new URL(phone.url()).origin
+  for (const stock of [true, false]) {
+    const tab = await phone.context().newPage()
+    const stream = observeWorkspaceStream(tab)
+    const mode = stock ? 'stock' : 'dedicated'
+    const snapshot = () => tab.evaluate(() => ({
+      authenticated: !!document.querySelector('meta[name="dsh-mobile-gateway"][content="authenticated"]'),
+      dedicated: window.__DSH_MOBILE_FRONTEND__ === 'dedicated',
+      hasTransport: typeof window.__DSH_TRANSPORT__ !== 'undefined',
+      feedback: document.documentElement.hasAttribute('data-dsh-mobile-boot-feedback-installed'),
+      loading: !!document.querySelector('[data-dsh-boot]'),
+      shell: !!document.querySelector('#root .dshm-shell'),
+      live: window.__ModuleLoader__?.mode === 'live',
+      pending: window.__ModuleLoader__?.pendingQueue?.length,
+      revisionLength: window.__DSH_BOOT__?.rev?.length,
+      mobileBatch: window.__DSH_BOOT__?.batches?.some(batch => batch.url.includes('/mobile-access/mobile-boot/')),
+    }))
+    try {
+      await tab.goto(origin + (stock ? '/?frontend=stock' : '/'), { waitUntil: 'domcontentloaded' })
+      await tab.waitForFunction(() => document.querySelector('#root')?.childElementCount > 0
+        && !document.querySelector('[data-dsh-boot]'), undefined, { timeout: CLIENT_TIMEOUT_MS })
+      const baseline = await within(stream.baseline, CLIENT_TIMEOUT_MS, () => 'Workspace baseline missing')
+      const state = await snapshot()
+      if (baseline.socket.isClosed() || !state.authenticated || state.loading || !state.live
+        || state.dedicated !== !stock || state.shell !== !stock || state.feedback !== !stock
+        || state.hasTransport !== !stock || state.mobileBatch !== !stock) {
+        throw new Error('Gateway mode or mounted client mismatch')
+      }
+      console.log(`Gateway ${mode} mounted with Workspace baseline: ${JSON.stringify(state)}`)
+    } catch (error) {
+      const state = await snapshot().catch(() => ({ unavailable: true }))
+      throw new Error(`Gateway ${mode} boot failed: ${JSON.stringify(state)}`, { cause: error })
+    } finally { await tab.close() }
+  }
+}
+
 async function inspectBrowser(baseUrl, logs, directoryRoot) {
   const browser = await chromium.launch({ headless: true })
   let compression
@@ -208,7 +248,8 @@ async function inspectBrowser(baseUrl, logs, directoryRoot) {
     const pairUrl = await openPairing(desktop, undefined, logs)
 
     // Back-layer assertions depend on open state, not on drawer animation timing.
-    const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce' })
+    const phoneContext = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce' })
+    const phone = await phoneContext.newPage()
     if (legacyWebView) {
       await phone.route('**/mobile-access/workspace-directories*', route => {
         const url = new URL(route.request().url())
@@ -386,6 +427,7 @@ async function inspectBrowser(baseUrl, logs, directoryRoot) {
     }
     const mobileFrontend = await phone.evaluate(() => window.__DSH_MOBILE_FRONTEND__)
     if (mobileFrontend !== 'dedicated') throw new Error('Mobile gateway did not select the dedicated frontend')
+    if (compareFrontends) await compareGatewayFrontends(phone)
     if (filePreview) await verifyMobileFilePreview(phone, directoryRoot, logs)
     const back = () => phone.evaluate(() => {
       const event = new Event('dsh-mobile:native-back', { cancelable: true })
