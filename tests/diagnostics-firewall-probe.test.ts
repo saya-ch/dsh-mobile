@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { windowsFirewallProbeScript } from '../src/diagnostics.js'
+import { firewallProbeState, windowsFirewallProbeScript } from '../src/diagnostics.js'
 
 describe('diagnostics firewall probe script', () => {
   it('judges the same scope the managed LAN setup enforces', () => {
@@ -19,5 +19,19 @@ describe('diagnostics firewall probe script', () => {
     const script = windowsFirewallProbeScript(3443)
     expect(script).not.toMatch(/(?:New|Set|Remove|Enable|Disable|Rename|Copy)-NetFirewall/u)
     expect(script).not.toContain('Remove-NetFirewallRule')
+  })
+
+  it('reports an unreadable firewall as unknown instead of missing', () => {
+    const script = windowsFirewallProbeScript(3443)
+    // A non-elevated desktop cannot read the rules. SilentlyContinue turns
+    // that refusal into an empty result, which used to look like missing rules.
+    expect(script).not.toContain('-ErrorAction SilentlyContinue')
+    expect(script.match(/-ErrorAction Stop/g)).toHaveLength(2)
+    expect(script).toContain("$_.CategoryInfo.Category -eq 'ObjectNotFound'")
+    expect(script).toContain("'unknown'")
+    expect(firewallProbeState('ready\n')).toBe('ready')
+    expect(firewallProbeState('missing')).toBe('missing')
+    expect(firewallProbeState('unknown')).toBe('unknown')
+    expect(firewallProbeState('')).toBe('unknown')
   })
 })

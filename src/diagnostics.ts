@@ -219,16 +219,30 @@ export function windowsFirewallProbeScript(port: number): string {
   return [
     "$specs = @(@{ Name = 'DSH Mobile HTTPS'; Protocol = 'TCP' }, @{ Name = 'DSH Mobile Discovery'; Protocol = 'UDP' })",
     '$ready = $true',
-    '$specs | ForEach-Object {',
-    '  $spec = $_',
-    "  $rule = Get-NetFirewallRule -DisplayName $spec.Name -ErrorAction SilentlyContinue | Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' -and $_.Profile -eq 'Any' } | Select-Object -First 1",
-    '  if ($null -eq $rule) { $ready = $false; return }',
-    '  $filters = @($rule | Get-NetFirewallPortFilter -ErrorAction SilentlyContinue)',
-    `  $matching = @($filters | Where-Object { $_.Protocol -eq $spec.Protocol -and ($_.LocalPort -eq 'Any' -or $_.LocalPort -eq '${String(port)}') })`,
-    '  if ($matching.Count -eq 0) { $ready = $false }',
+    'try {',
+    '  foreach ($spec in $specs) {',
+    '    try {',
+    "      $rule = Get-NetFirewallRule -DisplayName $spec.Name -ErrorAction Stop | Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' -and $_.Profile -eq 'Any' } | Select-Object -First 1",
+    '    } catch {',
+    "      if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { $ready = $false; continue }",
+    '      throw',
+    '    }',
+    '    if ($null -eq $rule) { $ready = $false; continue }',
+    '    $filters = @($rule | Get-NetFirewallPortFilter -ErrorAction Stop)',
+    `    $matching = @($filters | Where-Object { $_.Protocol -eq $spec.Protocol -and ($_.LocalPort -eq 'Any' -or $_.LocalPort -eq '${String(port)}') })`,
+    '    if ($matching.Count -eq 0) { $ready = $false }',
+    '  }',
+    "  if ($ready) { 'ready' } else { 'missing' }",
+    '} catch {',
+    "  'unknown'",
     '}',
-    "if ($ready) { 'ready' } else { 'missing' }",
-  ].join('; ')
+  ].join('\n')
+}
+
+/** Keep an unreadable or unexpected probe result unknown rather than reporting the rules missing. */
+export function firewallProbeState(stdout: string): 'ready' | 'missing' | 'unknown' {
+  const verdict = stdout.trim()
+  return verdict === 'ready' || verdict === 'missing' ? verdict : 'unknown'
 }
 
 function defaultFirewallProbe(platform: NodeJS.Platform = process.platform): (port: number | undefined) => Promise<FirewallObservation> {
@@ -242,7 +256,7 @@ function defaultFirewallProbe(platform: NodeJS.Platform = process.platform): (po
         timeout: 3_000,
         windowsHide: true,
       })
-      return { state: result.stdout.trim() === 'ready' ? 'ready' : 'missing' }
+      return { state: firewallProbeState(result.stdout) }
     } catch {
       return { state: 'unknown' }
     }
