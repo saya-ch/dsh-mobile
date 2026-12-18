@@ -28,13 +28,13 @@
   <a href="#compatibility">Compatibility</a> ·
   <a href="docs/README.md">Documentation</a> ·
   <a href="#contributors">Contributors</a> ·
-  <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.17">Release notes</a> ·
+  <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.18">Release notes</a> ·
   <a href="README.md">简体中文</a>
 </p>
 
 > DSH Mobile is a DeepSeek Harness community plugin. The native app currently ships for Android; there is also a **Windows client (alpha preview)** for Windows 10 / 11 x64: [download the installer](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.5-alpha/dsh-mobile-windows-v0.1.5-alpha-win-x64-setup.exe) · [guide](apps/windows/README.en.md). **Using an iPhone or iPad?** Use Safari or [add DSH Mobile to your Home Screen as a web app (PWA)](<#iphone-and-ipad-home-screen-web-app-pwa>)—no native iOS download is needed. The optional [iPhone shell](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.en.md) is a source preview, not a download.
 >
-> **Current stable release: 0.9.17**. On DSH 0.3.0-rc.1 it restores connection diagnostics, the directory picker and the mobile composer layout; a schedule task's detail heading no longer inherits the page toolbar; and a foreground switch no longer interrupts a fresh reconnect.
+> **Current stable release: 0.9.18**. Follow remote tasks live and copy a pairing code from the browser. This release fixes authentication failures on some remote channels and improves component installation and port conflict diagnostics on Windows.
 >
 > **Not sure which remote channel to pick?** See the [channel selection guide](https://github.com/saya-ch/dsh-mobile/discussions/479) — from "configure nothing" to "I already have a domain and a reverse proxy", with the recommendation, the cost and the platform limits for each.
 >
