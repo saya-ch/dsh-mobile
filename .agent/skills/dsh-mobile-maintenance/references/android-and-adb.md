@@ -4,6 +4,12 @@ Building, installing and debugging the App on a device, and what a device observ
 page runtime belongs to [Runtime and connectivity](runtime-and-connectivity.md); its presentation belongs to
 [Mobile presentation](mobile-presentation.md).
 
+For a launch crash before Application.onCreate, check the authorized crash buffer for AndroidX Startup failures.
+An initializer can fail before crash reporting starts. Verify the final minified APKs with
+[the APK checker](../../../../scripts/build-android-transport.mjs). Room needs the public no-argument constructor
+of WorkDatabase_Impl, even if the class name survives shrinking. Keep the
+[release rules](../../../../apps/mobile/android/app/proguard-rules.pro) and the artifact check together.
+
 ## Android and ADB
 
 A saved preference records what the user asked for; it is not a claim that the feature is running right now. Keeping both meanings in one flag meant every service stop wrote the opt-in off, including the temporary ones, so a package replacement — which kills the process, makes the system's sticky restart land while the app is in the background, and hits Android 12+'s refusal to start a foreground service from there — silently turned the background task notification switch off on every upgrade (#442). Only a stop that cannot heal on its own may withdraw the opt-in; a rejected start, a spent foreground budget and a reconnect keep it and record a stage code instead, and the in-app retry re-arms it on resume rather than waiting for the next launch. Decide this in one policy object with a test that pins each reason, and check that the consumer reads the whole condition: the page yields only on `enabled && connected && canPost`, so a kept opt-in with `connected=false` still lets the page deliver. [BackgroundOptInPolicy](../../../../apps/mobile/android/app/src/main/java/io/github/sayach/dshmobile/BackgroundOptInPolicy.kt), [its test](../../../../apps/mobile/android/app/src/test/java/io/github/sayach/dshmobile/BackgroundOptInPolicyTest.kt) and [BackgroundNotificationService](../../../../apps/mobile/android/app/src/main/java/io/github/sayach/dshmobile/BackgroundNotificationService.kt) own this.

@@ -8,6 +8,7 @@ const transport = await import(new URL('../scripts/build-android-transport.mjs',
   verifyApkEntries: (entries: readonly string[], abis: readonly string[]) => void
   verifyCompatibilityApkEntries: (entries: readonly string[]) => void
   verifyNativeDex: (bytes: Buffer) => void
+  hasWorkDatabaseConstructor: (dump: string) => boolean
 }
 
 function elf64(machine: number): Buffer {
@@ -29,6 +30,15 @@ function elf64(machine: number): Buffer {
 }
 
 describe('android transport build helpers', () => {
+  it('requires the public no-argument Room constructor on the startup database itself', () => {
+    const header = "Class descriptor  : 'Landroidx/work/impl/WorkDatabase_Impl;'\nSuperclass : 'Landroidx/work/impl/WorkDatabase;'\n"
+    const ctor = "name : '<init>'\ntype : '()V'\naccess : 0x10001 (PUBLIC CONSTRUCTOR)"
+    expect(transport.hasWorkDatabaseConstructor(header + ctor)).toBe(true)
+    expect(transport.hasWorkDatabaseConstructor(header + ctor.replace('PUBLIC', 'PRIVATE'))).toBe(false)
+    expect(transport.hasWorkDatabaseConstructor(header + ctor.replace('()V', '(I)V'))).toBe(false)
+    expect(transport.hasWorkDatabaseConstructor(header + "Class descriptor : 'LOther;'\n" + ctor)).toBe(false)
+  })
+
   it('pins both supported ABIs to Android API 29 toolchains', () => {
     expect(Object.keys(transport.ABI_TARGETS).sort()).toEqual(['arm64-v8a', 'x86_64'])
     expect(transport.ABI_TARGETS['arm64-v8a']).toMatchObject({ rust: 'aarch64-linux-android', machine: 183 })

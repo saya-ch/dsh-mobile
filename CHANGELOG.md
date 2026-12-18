@@ -2,6 +2,10 @@
 
 Notable changes are recorded here. GitHub Releases provide the downloadable packages and generated commit notes.
 
+## Android 0.8.11 - 2026-12-18
+
+- Fix a launch crash in both Android 0.8.10 APKs. Keep the Room constructor used by WorkManager during startup and check it in both release artifacts. Upgrade in place to retain existing pairings.
+
 ## 0.9.18 - 2026-12-18
 
 ### Plugin
