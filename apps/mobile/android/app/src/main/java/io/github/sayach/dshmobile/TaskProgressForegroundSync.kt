@@ -12,6 +12,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
 
 /** Running App session progress via SSE plus a 60s snapshot fallback, including Home. */
@@ -69,14 +70,25 @@ internal object TaskProgressForegroundSync {
     private val progressListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == TaskProgressWidgetStore.KEY_SNAPSHOT || key == TaskCompletionReadStore.KEY_READ_RECEIPTS || key == null) render()
     }
-    private val choiceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == "last_device_key" || key == "enabled" || key == "device" || key == "payload" || key == null) {
+    /**
+     * SharedPreferences runs this listener inside commit() while
+     * AndroidCredentialPreferences holds its preferences monitor. Never take
+     * TaskProgressWidgetStore.WRITE_LOCK from that callback: a worker holding
+     * the store lock reads device preferences and the two threads deadlock.
+     * Deferring to the main queue also lets repeated key writes coalesce.
+     */
+    private val choiceRefresh = TaskProgressChoiceRefresh(
+        post = { main.post(it) },
+        refresh = {
             application?.let {
                 // A device change can make the current session usable or unusable while an
                 // Activity stays open. Without one, refresh() must not start a new session.
                 if (activities.isNotEmpty()) lifecycleChanged(it) else refresh(it)
             }
-        }
+        },
+    )
+    private val choiceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        choiceRefresh.onPreferenceChanged(key)
     }
 
     fun install(app: Application) {
@@ -407,5 +419,26 @@ internal object TaskProgressForegroundSync {
                 runCatching { TaskProgressWidgetUpdater.refreshAll(app) }
             }
         }
+    }
+}
+
+/** Defers preference-change work out of the synchronous SharedPreferences callback. */
+internal class TaskProgressChoiceRefresh(
+    private val post: (Runnable) -> Unit,
+    private val refresh: () -> Unit,
+) {
+    private val pending = AtomicBoolean(false)
+
+    fun onPreferenceChanged(key: String?) {
+        if (key != null && key !in CHOICE_KEYS) return
+        if (!pending.compareAndSet(false, true)) return
+        post(Runnable {
+            pending.set(false)
+            refresh()
+        })
+    }
+
+    private companion object {
+        val CHOICE_KEYS = setOf("last_device_key", "enabled", "device", "payload")
     }
 }

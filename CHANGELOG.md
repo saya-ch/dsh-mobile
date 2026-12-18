@@ -2,6 +2,10 @@
 
 Notable changes are recorded here. GitHub Releases provide the downloadable packages and generated commit notes.
 
+## Android 0.8.12 - 2026-12-18
+
+- Fix a background ANR in Android 0.8.11. Device-preference change callbacks no longer re-enter the task-progress store lock, and the store publishes progress only after releasing that lock. This removes a lock-order deadlock between the main thread and WorkManager. Upgrade in place to retain existing pairings.
+
 ## Android 0.8.11 - 2026-12-18
 
 - Fix a launch crash in both Android 0.8.10 APKs. Keep the Room constructor used by WorkManager during startup and check it in both release artifacts. Upgrade in place to retain existing pairings.
