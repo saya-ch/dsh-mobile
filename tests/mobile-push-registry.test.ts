@@ -71,6 +71,37 @@ describe('push registration ownership and consent', () => {
     await service.close()
   })
 
+  it('projects Apple opt-out ahead of retained suspension until explicit re-enrollment', async () => {
+    const store = new MemoryPushStore()
+    const service = registry(store)
+    await service.initialize()
+    try {
+      const key = { ...owner, installationId: 'install-a' }
+      const first = await service.upsert(owner, enrollment())
+      await service.settleRecipient(key, first.registration.generation, 'suspended')
+      expect((await service.config(owner, key.installationId)).status).toBe('suspended')
+      await service.disable(key)
+      expect(store.inspect().registrations[0]).toMatchObject({ enabled: false, health: 'suspended' })
+      const disabled = await service.config(owner, key.installationId)
+      expect(disabled.status).toBe('disabled')
+      await service.upsert(owner, enrollment({ ownerGeneration: disabled.ownerGeneration, registrationGeneration: disabled.registrationGeneration }))
+      expect((await service.config(owner, key.installationId)).status).toBe('enabled')
+    } finally { await service.close() }
+  })
+
+  it.each([
+    { provider: 'Apple', sub: subscription, status: 'repair-required' },
+    { provider: 'FCM', sub: fcmSubscription, status: 'disabled' },
+  ])('preserves the opted-out $provider projection when repair is required', async ({ sub, status }) => {
+    const service = registry(new MemoryPushStore(pushSnapshot({ registrations: [
+      { ...storedRegistration(owner, 'install-a', 1, sub.endpoint), subscription: sub, enabled: false, health: 'repair-required' },
+    ] })))
+    await service.initialize()
+    try {
+      expect(await service.config(owner, 'install-a')).toMatchObject({ available: false, status })
+    } finally { await service.close() }
+  })
+
   it('does not allow an enrollment queued behind a durable Disable to resurrect consent', async () => {
     const backing = new MemoryPushStore()
     let arm = false
