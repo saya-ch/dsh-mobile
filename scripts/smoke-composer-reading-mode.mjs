@@ -68,10 +68,11 @@ try {
       window.__sessions = { current: 'live', byId: { live: { running } } }
     }
     window.setRunning(false)
-    window.disposeReadingMode = window.mobileLayout.installComposerReadingMode({
+    window.installReadingMode = () => window.mobileLayout.installComposerReadingMode({
       restoreLabel: 'Show composer',
       isRunning: () => window.mobileLayout.selectActiveSessionRunning(window.__sessions),
-    }).dispose;
+    }).dispose
+    window.disposeReadingMode = window.installReadingMode()
     // The two bundles inline their own copy of composer-collapse.ts; this is the
     // shipped shape, so the toggle has to travel through the persisted flag.
     return window.mobileClient !== window.mobileLayout
@@ -96,10 +97,46 @@ try {
     return window.mobileLayout.readComposerCollapseEnabled()
   })
   assert.equal(toggled, true, 'layout bundle must observe the switch without a reload')
+  await scrollBy(600)
+  assert.equal(await readAttribute(), 'true', 'the existing installation must react to the switch')
+  await scrollBy(-600)
+  assert.equal(await readAttribute(), 'false', 'the editor must be open before switching owners')
+  cases += 1
+
+  // Switch owners before the queued scroll sample runs. Keep a copy to exercise
+  // late delivery separately from the browser's actual frame cancellation.
+  const remount = await page.evaluate(async () => {
+    const port = document.querySelector('[data-conversation-scroll]')
+    const request = window.requestAnimationFrame
+    let sample
+    let delivered = false
+    window.requestAnimationFrame = callback => {
+      sample = callback
+      return request.call(window, time => { delivered = true; callback(time) })
+    }
+    try {
+      port.scrollTop += 600
+      port.dispatchEvent(new Event('scroll'))
+    } finally {
+      window.requestAnimationFrame = request
+    }
+    const disposeOld = window.disposeReadingMode
+    disposeOld()
+    window.disposeReadingMode = window.installReadingMode()
+    disposeOld() // A repeated cleanup must not strip the replacement's restore label.
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    const visible = () => document.querySelector('#editor').getBoundingClientRect().height > 0
+    const afterFlush = visible()
+    sample(performance.now())
+    return { afterFlush, delivered, afterLateSample: visible() }
+  })
+  assert.equal(remount.afterFlush, true, 'an obsolete scroll must not hide the replacement editor')
+  assert.equal(remount.delivered, false, 'disposal must cancel the queued scroll frame')
+  assert.equal(remount.afterLateSample, true, 'a late callback must leave the replacement editor visible')
   cases += 1
 
   await scrollBy(600)
-  assert.equal(await readAttribute(), 'true', 'scrolling the real scroller must collapse the composer')
+  assert.equal(await readAttribute(), 'true', 'a fresh scroll must collapse the replacement composer')
   const painted = await page.evaluate(() => {
     const editor = document.querySelector('#editor')
     const stop = document.querySelector('#stop')
