@@ -2187,11 +2187,20 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const wsPathsAdd = element('button', 'dsh-mobile-control__primary'); wsPathsAdd.type = 'button'; wsPathsAdd.textContent = t('wsPathsAdd')
   const wsPathsStatus = element('p', 'dsh-mobile-control__status'); wsPathsStatus.hidden = true; wsPathsStatus.setAttribute('aria-live', 'polite')
   wsPathsRow.append(wsPathsInput, wsPathsAdd)
-  wsPathsAdvanced.append(wsPathsAdvancedSummary, wsPathsAdvancedHint, wsPathsRow, wsPathsStatus)
-  wsPathsSection.append(wsPathsTitle, wsPathsIntro, wsPathsDetected, wsPathsList, wsPathsAdvanced)
+  wsPathsAdvanced.append(wsPathsAdvancedSummary, wsPathsAdvancedHint, wsPathsRow)
+  wsPathsSection.append(wsPathsTitle, wsPathsIntro, wsPathsDetected, wsPathsList, wsPathsAdvanced, wsPathsStatus)
   let wsPathsCurrent: string[] = []
   let wsPathsBlocked: { readonly path: string; readonly attempts: number }[] = []
   let wsPathsLoaded = false
+  // POST replaces the whole list. Never overlap a read or write with another replacement.
+  let wsPathsBusy = false
+  const canEditWsPaths = (): boolean => wsPathsLoaded && !wsPathsBusy && !lifecycle.signal.aborted
+  const syncWsPathsControls = (): void => {
+    const disabled = !canEditWsPaths()
+    wsPathsInput.disabled = disabled
+    for (const button of wsPathsSection.querySelectorAll('button')) button.disabled = disabled
+  }
+  syncWsPathsControls()
   const renderWsPaths = (paths: readonly string[]): void => {
     wsPathsCurrent = [...paths]
     wsPathsList.replaceChildren()
@@ -2269,13 +2278,37 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       }
       wsPathsDetectedList.append(groupItem)
     }
+    syncWsPathsControls()
     renderWsDot()
   }
+  const acceptWsPaths = (paths: unknown): boolean => {
+    if (!Array.isArray(paths) || !paths.every(entry => typeof entry === 'string' && entry.startsWith('/'))) {
+      wsPathsLoaded = false
+      wsPathsStatus.hidden = false
+      wsPathsStatus.textContent = t('invalidResponse')
+      return false
+    }
+    wsPathsLoaded = true
+    wsPathsStatus.hidden = true
+    renderWsPaths(paths)
+    renderWsBlocked(wsPathsBlocked)
+    return true
+  }
+  const finishWsPaths = (): void => {
+    wsPathsBusy = false
+    syncWsPathsControls()
+  }
+  const failWsPaths = (error: unknown): void => {
+    // A failed acknowledgement does not prove the replacement was rolled back.
+    wsPathsLoaded = false
+    wsPathsStatus.hidden = false
+    wsPathsStatus.textContent = remoteFailureTextFor(error, 'requestFailed')
+  }
   const loadWsPaths = (): void => {
+    if (wsPathsBusy) return
+    wsPathsBusy = true
     void controlRequestJson('/api/mobile-access/remote/websocket-paths').then(data => {
-      wsPathsLoaded = true
-      wsPathsStatus.hidden = true
-      renderWsPaths(Array.isArray(data.paths) ? data.paths.filter((entry): entry is string => typeof entry === 'string') : [])
+      if (!acceptWsPaths(data.paths)) return
       void controlRequestJson('/api/mobile-access/remote/websocket-paths/blocked').then(blocked => {
         const entries = Array.isArray(blocked.blocked) ? blocked.blocked : []
         wsPathsBlocked = entries.filter((entry): entry is { path: string; attempts: number } =>
@@ -2284,31 +2317,26 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
           && typeof (entry as { attempts?: unknown }).attempts === 'number')
         renderWsBlocked(wsPathsBlocked)
       }, () => { /* approved list already rendered; detected list stays hidden */ })
-    }, error => {
-      wsPathsStatus.hidden = false
-      wsPathsStatus.textContent = remoteFailureTextFor(error, 'requestFailed')
-    })
+    }, failWsPaths).finally(finishWsPaths)
   }
-  const saveWsPaths = (paths: readonly string[]): void => {
+  const saveWsPaths = (paths: readonly string[], manualInput?: string): void => {
+    if (!canEditWsPaths()) return
+    wsPathsBusy = true
+    syncWsPathsControls()
     wsPathsStatus.hidden = true
     void controlRequestJson('/api/mobile-access/remote/websocket-paths', { method: 'POST', body: JSON.stringify({ paths }) }).then(data => {
-      wsPathsLoaded = true
-      renderWsPaths(Array.isArray(data.paths) ? data.paths.filter((entry): entry is string => typeof entry === 'string') : [])
-      renderWsBlocked(wsPathsBlocked)
-    }, error => {
-      wsPathsStatus.hidden = false
-      wsPathsStatus.textContent = remoteFailureTextFor(error, 'requestFailed')
-    })
+      if (acceptWsPaths(data.paths) && wsPathsInput.value === manualInput) wsPathsInput.value = ''
+    }, failWsPaths).finally(finishWsPaths)
   }
   wsPathsAdd.addEventListener('click', () => {
+    if (!canEditWsPaths()) return
     const value = wsPathsInput.value.trim()
     if (value === '') {
       wsPathsStatus.hidden = false
       wsPathsStatus.textContent = t('wsPathsInvalid')
       return
     }
-    wsPathsInput.value = ''
-    saveWsPaths([...wsPathsCurrent, value])
+    saveWsPaths([...wsPathsCurrent, value], wsPathsInput.value)
   })
   const remoteWorkspace = element('div', 'dsh-mobile-control__remote-workspace')
   // Provider component install buttons live below the QR / above the enable row,
@@ -4843,8 +4871,11 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     if (!devicesView.hidden) { selectView(previousAccessView); return }
     selectView('devices'); showDevicesGroup('lan')
   })
-  diagnosticsRun.addEventListener('click', loadDiagnostics)
-  diagnosticsRun.addEventListener('click', () => { void extensionRecovery.refresh() })
+  diagnosticsRun.addEventListener('click', () => {
+    loadDiagnostics()
+    if (!wsPathsLoaded) loadWsPaths()
+    void extensionRecovery.refresh()
+  })
   const closeUpdateCard = (): void => {
     updateCard.hidden = true
     if (pluginUpdateAvailable && pluginLatestVersion !== '') updatePlugin.hidden = !diagnosticsView.hidden
