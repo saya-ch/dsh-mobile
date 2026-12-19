@@ -988,6 +988,48 @@ try {
     })
     cases++
   }
+  for (const provider of ['cpolar', 'frp', 'origin']) {
+    await withControl(browser, `${provider} Save & Connect stays bound to the submitted provider`, { frpFixture: true }, async ({ page, state, ui, count, waitRequest, openRemote, pollRemote }) => {
+      state.remote.provider = provider
+      state.remote.originMode = 'external'
+      state.remote.providers.cpolar = { component: { installed: true, supported: true, configured: false } }
+      await openRemote()
+      const path = `${prefix}/remote/${provider}/configure`
+      state.holdRemoteReplacement = path
+      state.holdFrpConfigure = true
+      if (provider === 'cpolar') {
+        await page.getByLabel('Authtoken', { exact: true }).fill('fixture-token-not-a-secret-012345')
+        await page.locator('.dsh-mobile-control__cpolar-connect').click()
+      } else if (provider === 'frp') {
+        await page.locator('#dsh-mobile-frp-serverAddress').fill('frp.example.com')
+        await page.locator('#dsh-mobile-frp-serverPort').fill('7000')
+        await page.locator('#dsh-mobile-frp-token').fill('fixture-token-not-a-secret-012345')
+        await page.locator('#dsh-mobile-frp-publicOrigin').fill('https://1.2.3.4')
+        await page.locator('button[aria-describedby="dsh-mobile-frp-action-hint"]').click()
+      } else {
+        await ui.originPublic.fill('https://new-proxy.example.com:8815')
+        await page.getByRole('button', { name: 'Save and start backend', exact: true }).click()
+      }
+      const held = await waitRequest('POST', path)
+      assert.equal(count('POST', remotePath), 0, 'Activation preceded configuration')
+      // Another panel switches providers while this save is pending. Only the origin form suppresses polling.
+      state.remote.provider = 'tailscale'
+      if (provider !== 'origin') {
+        await pollRemote()
+        assert.equal(await page.getByRole('radio', { name: /^Tailscale Funnel/u }).isChecked(), true)
+      }
+      state.holdRemoteReplacement = remotePath
+      held.release()
+      const activation = await waitRequest('POST', remotePath)
+      assert.deepEqual(activation.body, { running: true, provider })
+      state.holdRemoteReplacement = undefined
+      activation.release(409, { error: 'remote_provider_changed' })
+      const selected = page.getByRole('radio', { name: /^Tailscale Funnel/u, checked: true, disabled: false })
+      await selected.waitFor({ state: 'visible' })
+      assert.equal(count('POST', remotePath), 1, 'Retried activation after a provider mismatch')
+    })
+    cases++
+  }
   for (const language of ['en', 'it', 'zh']) {
     await withControl(browser, `FRP field validation ${language}`, {
       layoutFixture: true, frpFixture: true, language, width: 360,

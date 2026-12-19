@@ -3865,7 +3865,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       .then(() => {
         cpolarToken.value = ''
         remoteStatus.textContent = t('configuredConnecting')
-        return controlRequestJson('/api/mobile-access/remote/control', { method: 'POST', body: JSON.stringify({ running: true }) })
+        return controlRequestJson('/api/mobile-access/remote/control', { method: 'POST', body: JSON.stringify({ running: true, provider: 'cpolar' }) })
       })
       .then(renderRemote, error => { remoteFailureText = t('configureFailed', { error: String(error) }); remoteStatus.textContent = remoteFailureText })
       .finally(() => { remoteProviderBusy = false; cpolarConfigure.setAttribute('aria-busy', 'false'); cpolarConfigure.textContent = t('saveConnect'); loadRemote() })
@@ -4365,7 +4365,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     void configure.then(() => {
       frpToken.value = ''
       remoteStatus.textContent = t('frpSavingConnecting')
-      return controlRequestJson('/api/mobile-access/remote/control', { method: 'POST', body: JSON.stringify({ running: true }) })
+      return controlRequestJson('/api/mobile-access/remote/control', { method: 'POST', body: JSON.stringify({ running: true, provider: 'frp' }) })
     }).then(renderRemote, error => {
       const code = error instanceof Error ? error.message : String(error)
       if (FRP_FORM_ERRORS[code] !== undefined) showFrpAttachError(code)
@@ -4507,7 +4507,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     showOriginFeedback(t('originSaving'))
     void remotePairCode.replaceGateway('/api/mobile-access/remote/origin/configure', { method: 'POST', body: JSON.stringify(form) })
       .then(() => remotePairCode.replaceGateway('/api/mobile-access/remote/origin/mode', { method: 'POST', body: JSON.stringify({ mode: 'external' }) }))
-      .then(() => controlRequestJson('/api/mobile-access/remote/control', { method: 'POST', body: JSON.stringify({ running: true }) }))
+      .then(() => controlRequestJson('/api/mobile-access/remote/control', { method: 'POST', body: JSON.stringify({ running: true, provider: 'origin' }) }))
       .then(data => {
         originFormDirty = false
         renderRemote(data)
