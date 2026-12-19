@@ -288,6 +288,49 @@ describe('iroh controller', () => {
     await controller.close()
   })
 
+  it('keeps only lifetime child listeners after ready, repeated pairings and a rejected pairing', async () => {
+    const root = await fixtureDir()
+    const tls = await ensureIrohTls(ENDPOINT, join(root, 'remote', 'devices.json'), root)
+    const der = new X509Certificate(await readFile(tls.paths.caCertFile)).raw
+    const gateway = {
+      ...fakeGateway(),
+      access: { openPairing: async (ttlMs: number) => ({ token: randomBytes(32).toString('base64url'), expiresAt: Date.now() + ttlMs }) },
+    }
+    const child = new FakeChild()
+    const listeners = () => ({ close: child.listenerCount('close'), error: child.listenerCount('error') })
+    const controller = new IrohController({
+      store: fakeStore(true), component: fakeComponent(), dataDirectory: await fixtureDir(),
+      createGateway: async () => gateway as never,
+      resolveIdentity: async () => ENDPOINT,
+      resolvePairingCa: async () => ({ der, fingerprint: tls.caFingerprint }),
+      launchSidecar: () => {
+        queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ version: 1, type: 'ready', endpoint_id: ENDPOINT, direct_addresses: [], local_only: false })}\n`))
+        return child as never
+      },
+    })
+    try {
+      await controller.initialize()
+      expect(controller.status().state).toBe('ready')
+      expect.soft(listeners()).toEqual({ close: 1, error: 1 })
+      for (let i = 0; i < 12; i++) {
+        const pairing = controller.beginPairing()
+        const code = String(482916 + i)
+        queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ version: 1, type: 'pairing', code, expires_in_sec: 300 })}\n`))
+        await expect(pairing).resolves.toMatchObject({ code })
+      }
+      expect.soft(listeners()).toEqual({ close: 1, error: 1 })
+      const rejected = controller.beginPairing()
+      queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ version: 1, type: 'error', code: 'pairing_busy', message: 'busy' })}\n`))
+      await expect(rejected).rejects.toThrow('iroh_pairing_failed')
+      expect(listeners()).toEqual({ close: 1, error: 1 })
+
+      child.emit('error', new Error('unexpected sidecar failure'))
+      await expect.poll(() => controller.status().errorCode).toBe('iroh_exited')
+    } finally {
+      await controller.close()
+    }
+  })
+
   it('mints a bounded descriptor binding the sidecar code and gateway token', async () => {
     const tlsRoot = await fixtureDir()
     const tlsStateFile = join(tlsRoot, 'remote', 'devices.json')
