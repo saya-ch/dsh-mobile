@@ -41,19 +41,24 @@ describe('SessionPrefetchTracker', () => {
     expect(tracker.switchTo('session-b')).toEqual({ action: 'skip', reason: 'disabled' })
   })
 
-  it('enforces a per-session cooldown', () => {
-    let now = 1_000_000
-    const config = { ...SESSION_PREFETCH_DEFAULTS, enabled: true, cooldownMs: 60_000 }
-    const tracker = new SessionPrefetchTracker(config, { now: () => now })
+  it('keeps a rejected attempt on per-session cooldown until reset', async () => {
+    vi.useFakeTimers()
+    const tracker = new SessionPrefetchTracker(sessionPrefetchConfigFrom(true))
     tracker.switchTo('session-a')
-    expect(tracker.switchTo('session-b').action).toBe('warm') // warms a, a enters cooldown
-    // Switch back: warms b (the just-left session), b enters cooldown.
-    expect(tracker.switchTo('session-a').action).toBe('warm')
-    // Switch back again within the cooldown: a is still cooling down -> skipped.
-    expect(tracker.switchTo('session-b')).toEqual({ action: 'skip', reason: 'cooldown' })
-    // After the cooldown the session may be warmed again.
-    now += 60_001
-    expect(tracker.switchTo('session-a').action).toBe('warm') // warms b again
+    const request = vi.fn().mockRejectedValue(new Error('offline'))
+    const cleanup = tracker.schedulePrefetch('session-b', request)
+    try {
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(request).toHaveBeenCalledTimes(1)
+      expect(tracker.switchTo('session-a')).toEqual({ action: 'warm', target: 'session-b' })
+      expect(tracker.switchTo('session-b')).toEqual({ action: 'skip', reason: 'cooldown' })
+      tracker.reset()
+      expect(tracker.switchTo('session-a')).toEqual({ action: 'skip', reason: 'no-previous' })
+      expect(tracker.switchTo('session-b')).toEqual({ action: 'warm', target: 'session-a' })
+    } finally {
+      cleanup?.()
+      vi.useRealTimers()
+    }
   })
 
   it('reports the settle window', () => {
@@ -70,6 +75,64 @@ describe('SessionPrefetchTracker', () => {
     tracker.switchTo('session-b')
     tracker.reset()
     expect(tracker.switchTo('session-c')).toEqual({ action: 'skip', reason: 'no-previous' })
+  })
+})
+
+describe('session prefetch scheduling', () => {
+  it('starts cooldown only when the settled switch dispatches a request', async () => {
+    vi.useFakeTimers({ now: 0 })
+    const tracker = new SessionPrefetchTracker(sessionPrefetchConfigFrom(true))
+    const targets: string[] = []
+    const signals: AbortSignal[] = []
+    const request: typeof fetch = (_path, init) => {
+      targets.push(JSON.parse(init?.body as string).payload.args.request.sessionId)
+      const signal = init!.signal!
+      signals.push(signal)
+      return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
+    }
+    let cleanup: (() => void) | undefined
+    const select = (sessionId: string): void => {
+      cleanup?.()
+      cleanup = tracker.schedulePrefetch(sessionId, request)
+    }
+    try {
+      select('A')
+      vi.advanceTimersByTime(200)
+      select('B')
+      vi.advanceTimersByTime(200)
+      select('A')
+      vi.advanceTimersByTime(200)
+      select('B')
+      vi.advanceTimersByTime(1499)
+      expect(targets).toEqual([])
+      vi.advanceTimersByTime(1)
+      expect(targets).toEqual(['A'])
+
+      vi.advanceTimersByTime(19_999)
+      expect(signals[0]?.aborted).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(signals[0]?.aborted).toBe(true)
+
+      // 60s since the switch, but only 58.5s since dispatch. Even a timed-out attempt counts.
+      vi.advanceTimersByTime(38_500)
+      select('A')
+      select('B')
+      vi.advanceTimersByTime(1500)
+      expect(targets).toEqual(['A'])
+
+      // Exactly 60s since dispatch: A is eligible again.
+      select('A')
+      select('B')
+      vi.advanceTimersByTime(1500)
+      expect(targets).toEqual(['A', 'A'])
+      cleanup?.()
+      expect(signals[1]?.aborted).toBe(true)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      cleanup?.()
+      await Promise.resolve()
+      vi.useRealTimers()
+    }
   })
 })
 

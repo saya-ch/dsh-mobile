@@ -10,9 +10,7 @@ import {
   subscribeComposerCollapseEnabled,
 } from './composer-collapse.js'
 import {
-  SESSION_PREFETCH_DEFAULTS,
   SessionPrefetchTracker,
-  prefetchSession,
   readSessionPrefetchEnabled,
   sessionPrefetchConfigFrom,
   subscribeSessionPrefetchEnabled,
@@ -1010,8 +1008,6 @@ function MobileAppFrame(props: MobileRootProps & {
     () => false,
   )
   const prefetchTracker = useRef<SessionPrefetchTracker | undefined>(undefined)
-  const prefetchTimer = useRef<number | undefined>(undefined)
-  const prefetchDispose = useRef<(() => void) | undefined>(undefined)
   // Rebuild the tracker when the opt-in flips: the switch is part of the config,
   // and a stale tracker would keep answering `skip('disabled')` (or keep warming
   // after the user turned it off).
@@ -1020,22 +1016,7 @@ function MobileAppFrame(props: MobileRootProps & {
   }
   useEffect(() => {
     if (activeSessionId === undefined) return
-    const decision = prefetchTracker.current!.switchTo(activeSessionId)
-    if (decision.action !== 'warm') return
-    const target = decision.target
-    if (prefetchTimer.current !== undefined) clearTimeout(prefetchTimer.current)
-    prefetchTimer.current = window.setTimeout(() => {
-      prefetchTimer.current = undefined
-      // Keep the disposer: leaving the session (or unmounting) should abort a
-      // request that would otherwise run to its timeout in the background.
-      prefetchDispose.current?.()
-      prefetchDispose.current = prefetchSession(fetch, target, SESSION_PREFETCH_DEFAULTS.timeoutMs)
-    }, SESSION_PREFETCH_DEFAULTS.settleMs)
-    return () => {
-      if (prefetchTimer.current !== undefined) { clearTimeout(prefetchTimer.current); prefetchTimer.current = undefined }
-      prefetchDispose.current?.()
-      prefetchDispose.current = undefined
-    }
+    return prefetchTracker.current!.schedulePrefetch(activeSessionId, (path, init) => fetch(path, init))
   }, [activeSessionId, prefetchEnabled])
   // Reading mode (issue #194): while the user scrolls down a long conversation,
   // collapse the composer editor so the reading area is unobstructed; tapping the
