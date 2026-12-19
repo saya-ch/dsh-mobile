@@ -114,9 +114,13 @@ describe('AtomGit release mirror', () => {
 })
 
 describe('independent plugin and Android release workflows', () => {
-  it('checks the current rc.1 candidate without dependency overrides or an ignored compatibility failure', async () => {
+  it('checks the DSH 0.3.0 release-candidate matrix and the original rc.1 candidate', async () => {
     const ci = await workflow('ci')
     const boot = ci.jobs['mobile-client-boot']!
+    expect(boot.strategy!.matrix.dsh).toContain('0.3.0-rc.1')
+    expect(boot.strategy!.matrix.dsh).toContain('0.3.0-rc.2')
+    expect(boot.strategy!.matrix.dsh).toContain('0.3.0-rc.3')
+    expect(boot.strategy!.matrix.dsh).toContain('0.3.0-rc.4')
     expect(boot.strategy!.matrix.dsh).toContain('0.2.2-rc.1')
     expect(boot.strategy!.matrix.dsh).not.toContain('0.2.2-alpha.2')
     const installation = boot.steps.find(step => step.name === 'Install DSH and pack the Mobile bundle')!.run!
