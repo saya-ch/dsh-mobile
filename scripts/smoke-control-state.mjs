@@ -989,7 +989,7 @@ try {
     cases++
   }
   for (const provider of ['cpolar', 'frp', 'origin']) {
-    await withControl(browser, `${provider} Save & Connect stays bound to the submitted provider`, { frpFixture: true }, async ({ page, state, ui, count, waitRequest, openRemote, pollRemote }) => {
+    await withControl(browser, `${provider} Save & Connect stays bound to the submitted provider`, { frpFixture: true }, async ({ page, state, ui, count, waitRequest, consumed, settle, openRemote, pollRemote }) => {
       state.remote.provider = provider
       state.remote.originMode = 'external'
       state.remote.providers.cpolar = { component: { installed: true, supported: true, configured: false } }
@@ -1023,9 +1023,22 @@ try {
       const activation = await waitRequest('POST', remotePath)
       assert.deepEqual(activation.body, { running: true, provider })
       state.holdRemoteReplacement = undefined
+      const priorReads = count('GET', remotePath)
+      state.holdNextRemote = true
       activation.release(409, { error: 'remote_provider_changed' })
+      const refresh = await waitRequest('GET', remotePath, priorReads)
+      const beforeRefresh = await consumed(remotePath)
+      refresh.release()
+      await settle(remotePath, beforeRefresh)
       const selected = page.getByRole('radio', { name: /^Tailscale Funnel/u, checked: true, disabled: false })
       await selected.waitFor({ state: 'visible' })
+      assert.equal(await page.locator('.dsh-mobile-control__origin-setup').isVisible(), false)
+      const status = page.locator('.dsh-mobile-control__remote-workspace > .dsh-mobile-control__status[aria-live="polite"]')
+      assert.equal(await status.isVisible(), true)
+      assert.match(await status.innerText(), /Configuration failed: .*remote_provider_changed/u, `${provider}: lost the conflict on refresh`)
+      await pollRemote()
+      assert.doesNotMatch(await status.innerText(), /remote_provider_changed/u, 'Stale conflict survived the next poll')
+      assert.equal(count('POST', `${prefix}/remote/provider`), 0, 'Rolled back the provider selection')
       assert.equal(count('POST', remotePath), 1, 'Retried activation after a provider mismatch')
     })
     cases++
