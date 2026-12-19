@@ -3222,6 +3222,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     }
     const drainRemoteWork = async (): Promise<void> => {
       const draining = remoteProviders.close()
+      for (const tracker of componentInstallProgress.values()) tracker.cancel()
       caddyController.cancelPendingStart()
       await settleCleanupSteps([
         () => caddyComponent.close(),
