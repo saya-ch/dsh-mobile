@@ -20,24 +20,23 @@ class TaskIslandPolicyTest {
             TaskIslandPolicy.fingerprint(content(listOf(other, task))))
     }
 
-    @Test fun renderedRootFieldsAndAttemptChangesChangeContentIdentity() {
+    @Test fun meaningfulRootFieldsAndComputerChangeContentIdentity() {
         val original = TaskIslandPolicy.fingerprint(content(), "computer")
         val changes = listOf(task.copy(state = WidgetTaskState.WAITING), task.copy(title = "New title"),
-            task.copy(turn = 3), task.copy(startedAt = 200L))
+            task.copy(tool = "edit"), task.copy(turn = 3), task.copy(step = 5), task.copy(startedAt = 200L))
         changes.forEach { assertNotEquals(original, TaskIslandPolicy.fingerprint(content(listOf(it)), "computer")) }
         assertNotEquals(original, TaskIslandPolicy.fingerprint(content(), "other-computer"))
     }
 
-    @Test fun stepAndToolProgressDoNotChangeTheIslandIdentity() {
-        val original = TaskIslandPolicy.fingerprint(content(), "computer")
-        val progress = content(listOf(task.copy(tool = "edit", step = 99)))
-        assertEquals(original, TaskIslandPolicy.fingerprint(progress, "computer"))
-    }
-
-    @Test fun legacyFingerprintStillRecognisesItsOriginalProgressFields() {
-        val original = TaskIslandPolicy.legacyFingerprint(content(), "computer")
-        assertNotEquals(original, TaskIslandPolicy.legacyFingerprint(content(listOf(task.copy(tool = "edit"))), "computer"))
-        assertNotEquals(original, TaskIslandPolicy.legacyFingerprint(content(listOf(task.copy(step = 99))), "computer"))
+    @Test fun notificationFingerprintIgnoresStepAndToolButKeepsVisibleAndAttemptGenerations() {
+        val original = TaskIslandPolicy.notificationFingerprint(content(), "computer")
+        assertEquals(original, TaskIslandPolicy.notificationFingerprint(
+            content(listOf(task.copy(tool = "edit", step = 99))), "computer"))
+        val changes = listOf(task.copy(state = WidgetTaskState.WAITING), task.copy(title = "New title"),
+            task.copy(turn = 3), task.copy(startedAt = 200L))
+        changes.forEach { assertNotEquals(original,
+            TaskIslandPolicy.notificationFingerprint(content(listOf(it)), "computer")) }
+        assertNotEquals(original, TaskIslandPolicy.notificationFingerprint(content(), "other-computer"))
     }
 
     @Test fun idleResidencySwitchAndDismissalAreIndependent() {
