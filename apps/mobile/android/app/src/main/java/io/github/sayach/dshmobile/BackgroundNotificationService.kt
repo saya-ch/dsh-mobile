@@ -575,7 +575,7 @@ internal class BackgroundNotificationService : Service() {
         private const val ACTION_STOP = "io.github.sayach.dshmobile.BACKGROUND_NOTIFY_STOP"
         private const val EXTRA_DEVICE_KEY = "deviceKey"
         private const val CHANNEL_ID = "dsh-mobile-service-v2"
-        private const val FOREGROUND_ID = 7100
+        internal const val FOREGROUND_ID = 7100
         private const val PREFERENCES = "dsh_mobile_background_notifications"
         private const val KEY_ENABLED = "enabled"
         private const val KEY_DEVICE = "device"

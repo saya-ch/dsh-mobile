@@ -692,6 +692,29 @@ class TaskProgressLiveUpdateTest {
     }
 
     @Test
+    fun repostAfterSystemRemovalRotatesTokenSoOldDeleteCannotDismiss() {
+        assertTrue(store.save(snapshot("running", step = 1, tool = "read")))
+        onMain { TaskProgressLiveUpdate.setAppRunning(context, true) }
+        awaitIsland(1, 0)
+        waitResolved()
+        val old = islandRecord().notification
+
+        manager.cancel(7101)
+        awaitRecords { records -> records.none { it.id == 7101 } }
+        assertTrue(store.save(snapshot("running", step = 2, tool = "edit")))
+        onMain { TaskProgressLiveUpdate.update(context) }
+        awaitIsland(1, 0)
+        assertNotEquals("a re-post after OS removal uses a fresh delete token",
+            old.deleteIntent, islandRecord().notification.deleteIntent)
+
+        deliverDelete(old)
+        onMain { TaskProgressLiveUpdate.update(context) }
+        assertFalse("a stale delete cannot dismiss the re-posted record",
+            TaskProgressLiveUpdate.isDismissed(context, store.load()))
+        awaitIsland(1, 0)
+    }
+
+    @Test
     fun swipedAReappearsAfterBThenA() {
         assertTrue(store.save(snapshot("running")))
         onMain { TaskProgressLiveUpdate.setAppRunning(context, true) }

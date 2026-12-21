@@ -165,6 +165,14 @@ internal object TaskProgressLiveUpdate {
     private fun notificationFingerprint(context: Context, progress: WidgetProgress?): String =
         TaskIslandPolicy.notificationFingerprint(progress, BackgroundNotificationService.activeDevice(context)?.key)
 
+    /** A reuse is only safe while the record that carries the token is still the active island. */
+    private fun hasActiveIslandRecord(context: Context): Boolean = runCatching {
+        context.getSystemService(NotificationManager::class.java)?.activeNotifications?.any {
+            it.tag == null && (it.id == ISLAND_ID || it.id == BackgroundNotificationService.FOREGROUND_ID) &&
+                it.notification.deleteIntent != null
+        } == true
+    }.getOrDefault(false)
+
     fun shouldShow(context: Context, progress: WidgetProgress?): Boolean {
         val prefs = preferences(context)
         val fingerprint = contentFingerprint(context, progress)
@@ -221,7 +229,7 @@ internal object TaskProgressLiveUpdate {
         val fingerprint = notificationFingerprint(context, progress)
         val prefs = preferences(context)
         val token = prefs.getString(KEY_POSTED_TOKEN, null)
-            .takeIf { prefs.getString(KEY_POSTED_CONTENT, null) == fingerprint }
+            .takeIf { prefs.getString(KEY_POSTED_CONTENT, null) == fingerprint && hasActiveIslandRecord(context) }
             ?: UUID.randomUUID().toString()
         preferences(context).edit().putString(KEY_POSTED_CONTENT, fingerprint)
             .putString(KEY_POSTED_TOKEN, token).apply()
