@@ -33,6 +33,12 @@ import { SESSION_COOKIE } from '../src/http-security.js'
 import { buildExtensionWorkerEntry } from './helpers/extension-worker-build.js'
 import { parseUnavailableExtensionHosts } from '../src/extension-recovery-ui.js'
 import { CaddyComponentManager, CADDY_VERSION, type CaddyArtifact } from '../src/caddy-component.js'
+import * as cloudflared from '../src/cloudflared-component.js'
+import * as cpolar from '../src/cpolar-component.js'
+import * as frp from '../src/frp-component.js'
+import * as iroh from '../src/iroh-component.js'
+import { PluginReleaseManager } from '../src/release-update.js'
+import { RemoteProviderCoordinator } from '../src/remote.js'
 import { FunnelController, type FunnelControllerOptions } from '../src/funnel.js'
 import { FrpController, type FrpControllerOptions } from '../src/frp.js'
 import { MobileAccessGateway } from '../src/gateway.js'
@@ -1150,6 +1156,65 @@ describe('stock DSH lifecycle', () => {
     expect((await installing).status).not.toBe(200)
     expect(inspect).not.toHaveBeenCalled()
     await expect(lstat(join(mounted.directory, 'components', 'caddy', CADDY_VERSION))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it.each(['cpolar', 'cloudflared', 'frp', 'iroh'])('aborts and drains the active %s download without starting a queued install on unload', async component => {
+    // Test cancellation, not the host's release catalog. All four managers have Linux x64 pins.
+    const target = { platform: 'linux', arch: 'x64' } as const
+    class FixtureCpolar extends cpolar.CpolarComponentManager {
+      constructor(options: { stateDirectory: string }) { super({ ...options, ...target }) }
+    }
+    class FixtureCloudflared extends cloudflared.CloudflaredComponentManager {
+      constructor(options: { stateDirectory: string }) { super({ ...options, ...target }) }
+    }
+    class FixtureFrp extends frp.FrpComponentManager {
+      constructor(options: { stateDirectory: string }) { super({ ...options, ...target }) }
+    }
+    class FixtureIroh extends iroh.IrohComponentManager {
+      constructor(options: iroh.IrohComponentManagerOptions) {
+        super({ ...options, ...target, locateCompanionRoots: () => [] })
+      }
+    }
+    vi.spyOn(cpolar, 'CpolarComponentManager').mockImplementation(FixtureCpolar)
+    vi.spyOn(cloudflared, 'CloudflaredComponentManager').mockImplementation(FixtureCloudflared)
+    vi.spyOn(frp, 'FrpComponentManager').mockImplementation(FixtureFrp)
+    vi.spyOn(iroh, 'IrohComponentManager').mockImplementation(FixtureIroh)
+    const mounted = await mount()
+    const release = deferredSignal()
+    const download = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      // Hold settlement even after abort so returning early from disposal is observable.
+      await release.promise
+      init?.signal?.throwIfAborted()
+      return new Response(null, { status: 404 })
+    })
+    const mutations = vi.spyOn(RemoteProviderCoordinator.prototype, 'mutate')
+    const queuedRejection = vi.fn()
+    // Later cleanup can itself delay disposal, so observe the first step after the provider drain.
+    const nextCleanup = vi.spyOn(PluginReleaseManager.prototype, 'dispose')
+    const install = () => invoke(mounted.route, 'POST', `/api/mobile-access/remote/${component}/component/install`, '{"confirm":true}')
+    const active = install()
+    let queued: ReturnType<typeof install> | undefined
+    let disposing: Promise<void> | undefined
+    try {
+      const signal = await vi.waitUntil(() => download.mock.calls[0]?.[1]?.signal, { timeout: 3000 })
+      expect(signal.aborted).toBe(false)
+      queued = install()
+      const admission = await vi.waitUntil(() => mutations.mock.results[1])
+      if (admission.type !== 'return') throw new Error('Second install did not enter the provider queue')
+      void admission.value.catch(queuedRejection)
+      disposing = mounted.context.fiber.dispose()
+      expect((await install()).status).toBe(503)
+      expect(signal.aborted).toBe(true)
+      expect(nextCleanup).not.toHaveBeenCalled()
+    } finally {
+      release.resolve()
+      await Promise.all([active, queued, disposing])
+    }
+    expect(queuedRejection).toHaveBeenCalledWith(expect.objectContaining({ message: 'remote_provider_closed' }))
+    expect(nextCleanup).toHaveBeenCalledOnce()
+    expect(queuedRejection).toHaveBeenCalledBefore(nextCleanup)
+    expect(JSON.parse((await active).body)).toEqual({ error: `${component}_download_cancelled` })
+    expect(download).toHaveBeenCalledTimes(1)
   })
 
   it('keeps a loopback control route available while the LAN listener is stopped', async () => {
