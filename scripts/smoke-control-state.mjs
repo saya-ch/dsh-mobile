@@ -131,6 +131,11 @@ async function withControl(browser, name, options, run) {
     const entry = { method: request.method, pathname, body, headers: { ...request.headers } }
     requests.push(entry)
     if (pathname === `${prefix}/release`) { json(response, 200, {}); return }
+    if (pathname === `${prefix}/remote/websocket-paths` || pathname === `${prefix}/remote/websocket-paths/blocked`) {
+      if (options.holdWsPaths) { hold(entry, response); return }
+      json(response, 200, pathname.endsWith('/blocked') ? { blocked: [] } : { paths: [] })
+      return
+    }
     if (pathname === `${prefix}/diagnostics`) {
       if (state.diagnostics === undefined) json(response, 503, { error: 'diagnostic_fixture_unavailable' })
       else json(response, 200, state.diagnostics)
@@ -1144,6 +1149,153 @@ try {
     assert.match(await hint.textContent(), /Install.*frpc/u)
     assert.equal(await page.locator('button[aria-describedby="dsh-mobile-frp-action-hint"]').isDisabled(), true)
   })
+  cases++
+  await withControl(browser, 'WebSocket path replacements require a known list and an idle editor', { holdWsPaths: true },
+    async ({ page, waitRequest, count, consumed, settle }) => {
+      const path = `${prefix}/remote/websocket-paths`
+      const saved = '/fixture/a'
+      const draft = '/fixture/b'
+      const next = '/fixture/c'
+      const section = page.locator('.dsh-mobile-control__ws-paths')
+      const input = section.locator('input')
+      const add = section.getByRole('button', { name: 'Allow path', exact: true })
+      const status = section.locator('.dsh-mobile-control__status')
+      const savedPaths = section.locator(':scope > ul code')
+      const copy = await page.evaluate(() => window.mobileClient.MOBILE_CONTROL_MESSAGES.en)
+      const open = () => page.getByRole('button', { name: copy.openDiagnostics, exact: true }).click()
+      const reopen = async () => {
+        // Activate Back itself, not the nested badge that opens Diagnostics.
+        await page.getByRole('button', { name: copy.backToMobile, exact: true }).press('Enter')
+        await open()
+      }
+      // Observe dispatch synchronously: a negative assertion at the HTTP listener could race the network.
+      await page.evaluate(path => {
+        const fetch = window.fetch
+        window.wsPosts = []
+        window.fetch = (url, init) => {
+          if (url === path && init?.method === 'POST') window.wsPosts.push(JSON.parse(init.body).paths)
+          return fetch(url, init)
+        }
+      }, path)
+      const posts = () => page.evaluate(() => window.wsPosts)
+      const tryAddBeforeLoad = async () => {
+        await input.evaluate((node, value) => { node.value = value }, draft)
+        await add.dispatchEvent('click')
+        assert.deepEqual(await posts(), [], 'Add replaced unread saved paths')
+        assert.equal(await add.isDisabled(), true)
+        assert.equal(await input.isDisabled(), true)
+        assert.equal(await input.inputValue(), draft)
+      }
+      await open()
+      const first = await waitRequest('GET', path)
+      await section.locator('summary').click()
+      await tryAddBeforeLoad()
+      await reopen()
+      first.release(503, { error: 'fixture_unavailable' })
+      await settle(path, 0)
+      assert.equal(count('GET', path), 1, 'Reopening started a competing list read')
+      assert.equal(await status.isVisible(), true)
+      await tryAddBeforeLoad()
+      await reopen()
+      const malformed = await waitRequest('GET', path, 1)
+      malformed.release(200, { paths: [saved, null] })
+      await settle(path, 1)
+      await tryAddBeforeLoad()
+      await reopen()
+      const read = await waitRequest('GET', path, 2)
+      read.release(200, { paths: [saved] })
+      await settle(path, 2)
+      assert.deepEqual(await savedPaths.allTextContents(), [saved])
+      assert.equal(await input.isEnabled(), true)
+      await input.fill(draft)
+      await add.click()
+      const write = await waitRequest('POST', path)
+      assert.deepEqual(write.body.paths, [saved, draft])
+      const blocked = await waitRequest('GET', `${path}/blocked`)
+      blocked.release(200, { blocked: [next, '/fixture/d'].map(path => ({ path, attempts: 1, firstSeen: 1, lastSeen: 1 })) })
+      await settle(`${path}/blocked`, 0)
+      const buttons = section.locator('button')
+      assert.equal(await buttons.count(), 5, 'Expected Add, Remove, Allow all and two detected paths')
+      assert.equal(await input.isDisabled(), true)
+      for (const button of await buttons.all()) {
+        assert.equal(await button.isDisabled(), true)
+        await button.dispatchEvent('click')
+      }
+      assert.deepEqual(await posts(), [[saved, draft]], 'A queued click raced the pending replacement')
+      // The host persisted A+B but the client cannot parse its acknowledgement.
+      const persisted = write.body.paths
+      write.release(200, 'bad envelope')
+      await settle(path, 3)
+      assert.equal(await status.isVisible(), true)
+      assert.equal(await input.inputValue(), draft)
+      assert.deepEqual(await savedPaths.allTextContents(), [saved])
+      await section.getByRole('button', { name: `Allow: ${next}` }).dispatchEvent('click')
+      assert.deepEqual(await posts(), [[saved, draft]], 'Allow overwrote the unconfirmed path before readback')
+      const readBack = async (attempt, expectedDraft) => {
+        assert.equal(await input.isDisabled(), true)
+        const previous = await consumed(path)
+        const reads = count('GET', path)
+        await reopen()
+        const refresh = await waitRequest('GET', path, reads)
+        assert.equal(await add.isDisabled(), true)
+        refresh.release(200, { paths: persisted })
+        await settle(path, previous)
+        const detected = await waitRequest('GET', `${path}/blocked`, attempt)
+        detected.release(200, { blocked: [] })
+        await settle(`${path}/blocked`, attempt)
+        assert.deepEqual(await savedPaths.allTextContents(), [saved, draft])
+        assert.equal(await input.inputValue(), expectedDraft)
+        assert.equal(await input.isEnabled(), true)
+        assert.equal((await posts()).length, attempt, 'Readback replayed a write')
+      }
+      await readBack(1, draft)
+      await input.fill(next)
+      await add.click()
+      const refused = await waitRequest('POST', path, 1)
+      assert.deepEqual(refused.body.paths, [saved, draft, next])
+      refused.release(503, { error: 'fixture_rejected' })
+      await settle(path, 5)
+      assert.equal(await status.isVisible(), true)
+      assert.equal(await input.inputValue(), next)
+      await readBack(2, next)
+      await add.click()
+      const retry = await waitRequest('POST', path, 2)
+      assert.deepEqual(retry.body.paths, [saved, draft, next])
+      retry.release(200, { paths: [saved, draft, next] })
+      await settle(path, 7)
+      assert.deepEqual(await savedPaths.allTextContents(), [saved, draft, next])
+      assert.equal(await input.inputValue(), '')
+      await input.fill('/fixture/another')
+      await section.locator('summary').click()
+      assert.equal(await input.isVisible(), false)
+      const removeNext = section.getByRole('button', { name: `Remove: ${next}` })
+      await removeNext.click()
+      const remove = await waitRequest('POST', path, 3)
+      assert.deepEqual(remove.body.paths, [saved, draft])
+      remove.release(503, { error: 'fixture_rejected' })
+      await settle(path, 8)
+      assert.equal(await status.isVisible(), true, 'Failed Remove hid the error inside collapsed Advanced')
+      assert.equal(await removeNext.isDisabled(), true)
+      const run = page.getByRole('button', { name: copy.diagnosticsRetry, exact: true })
+      const reads = count('GET', path)
+      await run.click()
+      const refresh = await waitRequest('GET', path, reads)
+      await run.click()
+      assert.equal(await removeNext.isDisabled(), true)
+      refresh.release(200, { paths: [saved, draft, next] })
+      await settle(path, 9)
+      assert.equal(count('GET', path), reads + 1, 'Retry started competing reads')
+      assert.equal(await status.isVisible(), false)
+      assert.equal(await removeNext.isEnabled(), true)
+      assert.equal((await posts()).length, 4, 'Retry replayed Remove')
+      await removeNext.click()
+      const removeRetry = await waitRequest('POST', path, 4)
+      assert.deepEqual(removeRetry.body.paths, [saved, draft])
+      removeRetry.release(200, { paths: [saved, draft] })
+      await settle(path, 10)
+      assert.equal(await input.inputValue(), '/fixture/another', 'Remove cleared an unrelated draft')
+      assert.equal(count('POST', path), 5)
+    })
   cases++
   for (const language of ['en', 'it', 'zh']) {
     const codes = ['sidecar_exited', 'some_unknown_future_code', 'funnel_https_required', 'cloudflared_invalid_output', 'future_<img src=x onerror=alert(1)>']
