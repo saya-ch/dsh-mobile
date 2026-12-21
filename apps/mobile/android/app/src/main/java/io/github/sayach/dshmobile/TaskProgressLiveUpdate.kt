@@ -180,6 +180,9 @@ internal object TaskProgressLiveUpdate {
         val prefs = preferences(context)
         val fingerprint = contentFingerprint(context, progress)
         val legacyFingerprint = legacyContentFingerprint(context, progress)
+        // A matching legacy dismissal owns the observed generation too; migrate it
+        // before a step/tool-only save could otherwise clear that state.
+        isDismissed(context, progress)
         val previous = prefs.getString(KEY_OBSERVED, null) ?: prefs.getString(KEY_POSTED_CONTENT, null)
         prefs.edit().putString(KEY_OBSERVED, fingerprint).apply {
             if (previous != fingerprint && previous != legacyFingerprint) {
@@ -204,8 +207,9 @@ internal object TaskProgressLiveUpdate {
         val current = contentFingerprint(context, progress)
         if (dismissed == current) return true
         if (dismissed != legacyContentFingerprint(context, progress)) return false
-        // Migrate a matching 0.8.12 fingerprint before any later step/tool snapshot can change it.
-        prefs.edit().putString(KEY_DISMISSED, current).apply()
+        // Migrate the dismissal and its observed generation together before any
+        // later step/tool snapshot can make the old observed value look new.
+        prefs.edit().putString(KEY_DISMISSED, current).putString(KEY_OBSERVED, current).apply()
         return true
     }
 

@@ -693,15 +693,23 @@ class TaskProgressLiveUpdateTest {
 
     @Test
     fun legacyDismissedFingerprintSurvivesUpgradeAndStepProgress() {
-        val progress = requireNotNull(TaskProgressWidgetModel.parse(snapshot("running", step = 1, tool = "read")))
+        assertTrue(store.save(snapshot("running", step = 1, tool = "read")))
+        val progress = requireNotNull(store.load())
         val legacy = TaskIslandPolicy.legacyFingerprint(progress, BackgroundNotificationService.activeDevice(context)?.key)
         val prefs = context.getSharedPreferences("dsh_mobile_island", Context.MODE_PRIVATE)
-        assertTrue(prefs.edit().putString("dismissed_content", legacy).commit())
+        assertTrue(prefs.edit().putString("dismissed_content", legacy)
+            .putString("observed_content", legacy).commit())
 
         assertTrue("the previous release's swipe dismissal is recognised", TaskProgressLiveUpdate.isDismissed(context, progress))
-        val next = requireNotNull(TaskProgressWidgetModel.parse(snapshot("running", step = 2, tool = "edit")))
+        assertTrue(store.save(snapshot("running", step = 2, tool = "edit")))
+        val next = requireNotNull(store.load())
         assertTrue("migrated dismissal survives later step/tool progress", TaskProgressLiveUpdate.isDismissed(context, next))
         assertEquals(TaskProgressLiveUpdate.contentFingerprint(context, next), prefs.getString("dismissed_content", null))
+        assertEquals(TaskProgressLiveUpdate.contentFingerprint(context, next), prefs.getString("observed_content", null))
+
+        assertTrue(store.save(snapshot("waiting", step = 3, tool = "ask_user_question")))
+        assertFalse("a real state change still expires the migrated dismissal",
+            TaskProgressLiveUpdate.isDismissed(context, store.load()))
     }
 
     @Test
