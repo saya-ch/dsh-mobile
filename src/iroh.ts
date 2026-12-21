@@ -571,9 +571,12 @@ export class IrohController implements RemoteProviderController {
         settled = true
         clearTimeout(deadline)
         child.stdout.off('data', onData)
+        child.off('error', onChildFailure)
+        child.off('close', onChildFailure)
         resolve(ready)
       }
-      const deadline = setTimeout(() => finish(false), timeoutMs)
+      const onChildFailure = (): void => finish(false)
+      const deadline = setTimeout(onChildFailure, timeoutMs)
       deadline.unref?.()
       const onData = (chunk: Buffer | string): void => {
         const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
@@ -600,8 +603,8 @@ export class IrohController implements RemoteProviderController {
         }
       }
       child.stdout.on('data', onData)
-      child.once('error', () => finish(false))
-      child.once('close', () => finish(false))
+      child.once('error', onChildFailure)
+      child.once('close', onChildFailure)
     })
   }
 
@@ -617,9 +620,12 @@ export class IrohController implements RemoteProviderController {
         settled = true
         clearTimeout(deadline)
         child.stdout.off('data', onData)
+        child.off('error', onChildFailure)
+        child.off('close', onChildFailure)
         resolve(pairing)
       }
-      const deadline = setTimeout(() => finish(undefined), timeoutMs)
+      const onChildFailure = (): void => finish(undefined)
+      const deadline = setTimeout(onChildFailure, timeoutMs)
       deadline.unref?.()
       const onData = (chunk: Buffer | string): void => {
         const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
@@ -646,8 +652,8 @@ export class IrohController implements RemoteProviderController {
         }
       }
       child.stdout.on('data', onData)
-      child.once('error', () => finish(undefined))
-      child.once('close', () => finish(undefined))
+      child.once('error', onChildFailure)
+      child.once('close', onChildFailure)
     })
   }
 }
