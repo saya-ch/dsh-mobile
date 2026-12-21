@@ -166,14 +166,11 @@ async function verifyNativePaging(phone, native) {
     sessionId, { timeout: CLIENT_TIMEOUT_MS })
   const port = phone.locator('[data-conversation-scroll]')
   const paragraph = n => port.getByText(`Reply paragraph ${n} with a line of text.`, { exact: true })
-  const clientHeight = (await scrollMetrics(phone)).client
   const visibleY = (target) => target.evaluate(node => {
     const rect = node.getBoundingClientRect()
     const bounds = node.closest('[data-conversation-scroll]').getBoundingClientRect()
     return rect.bottom > bounds.top && rect.top < bounds.bottom ? rect.top - bounds.top : null
   })
-  /** A node's top offset from the scrollport top; negative once it has scrolled past. */
-  const offsetFromTop = target => target.evaluate(node => node.getBoundingClientRect().top - node.closest('[data-conversation-scroll]').getBoundingClientRect().top)
   /** Poll the real viewport: DSH restores the tail across frames, so a fixed frame count can observe it early. */
   const waitVisibleY = (target, label) => within(CLIENT_TIMEOUT_MS, label, (async () => {
     for (;;) { const y = await visibleY(target); if (y !== null) return y; await settleFrames(phone) }
@@ -196,7 +193,7 @@ async function verifyNativePaging(phone, native) {
   }
   const autoClicks = () => phone.evaluate(() => window.historyAutoClicks)
   const assertNativeRequests = label => assert(pageRequests.length > 0
-    && pageRequests.every(request => request.method === 'POST' && request.url === '/api/session/page'),
+    && pageRequests.every(request => request.method === 'POST' && request.url === '/api/session/page' && request.ordinary),
   `${label}: unexpected history transport: ${JSON.stringify(pageRequests)}`)
   if (compact) {
     // Folded tool calls keep each native page short: a short swipe starts a native
@@ -235,11 +232,11 @@ async function verifyNativePaging(phone, native) {
     const pointersBefore = await phone.evaluate(() => window.historyPointers.length)
     await phone.mouse.move(point.x, point.y)
     await phone.mouse.down()
-    await waitFor(phone, 'held pointer never reached the page', count => window.historyPointers.length > count, pointersBefore, 5_000)
-    const blocker = (await phone.evaluate(() => window.historyPointers)).at(-1)
-    assert(blocker.type === 'mouse' && blocker.inside && !blocker.control,
-      `held pointer missed conversation content: ${JSON.stringify(blocker)}`)
     try {
+      await waitFor(phone, 'held pointer never reached the page', count => window.historyPointers.length > count, pointersBefore, 5_000)
+      const blocker = (await phone.evaluate(() => window.historyPointers)).at(-1)
+      assert(blocker.type === 'mouse' && blocker.inside && !blocker.control,
+        `held pointer missed conversation content: ${JSON.stringify(blocker)}`)
       releaseFirstPage()
       await waitForHistoryState(phone, 'pendingConsumption', 'held pointer')
       // DSH abandons its automatic intent on the frame after the page lands.
@@ -249,10 +246,14 @@ async function verifyNativePaging(phone, native) {
     await waitForQuietScroll(phone)
     await assertHistoryState(phone, 'pendingConsumption', 'pointer release or scripted move to the top consumed the prepared page')
     assert.deepEqual(await autoClicks(), [], 'synthetic click while the prepared page waited')
+    // Check the immediately preceding turn, not a later chained prefetch.
+    const turns = await port.getByText(/^History fixture turn \d{3}$/).allTextContents()
+    const firstTurn = Math.min(...turns.map(text => Number(text.trim().slice(-3))))
+    assert(Number.isFinite(firstTurn) && firstTurn > 1, 'no earlier fixture turn available')
     // An outward pull at the hard top may emit no scroll at all.
     await swipe(5)
     await waitFor(phone, 'stalled page not recovered by a fresh pull', () => window.historyAutoClicks.length > 0, undefined, 10_000)
-    await port.getByText(turnText(37), { exact: true }).waitFor({ timeout: CLIENT_TIMEOUT_MS })
+    await port.getByText(turnText(firstTurn - 1), { exact: true }).waitFor({ timeout: CLIENT_TIMEOUT_MS })
     await settleFrames(phone)
     // Exactly one click, made while the row waited: none during loading, none chained after.
     assert.deepEqual(await autoClicks(), ['pendingConsumption'], 'recovery was not exactly one click on the prepared page')
@@ -261,11 +262,11 @@ async function verifyNativePaging(phone, native) {
     return
   }
   // Short swipes stay inside the last reply; reaching its head must not fetch older turns.
-  for (let pulls = 0; await offsetFromTop(paragraph(1)) >= clientHeight && pulls < 4; pulls++) {
+  for (let pulls = 0; pulls < 4 && await visibleY(paragraph(1)) === null; pulls++) {
     await swipe()
     await waitForQuietScroll(phone)
   }
-  assert((await offsetFromTop(paragraph(1))) < clientHeight, 'four short swipes missed the reply head')
+  assert.notEqual(await visibleY(paragraph(1)), null, 'four short swipes missed the reply head')
   assert.equal(pageRequests.length, 0, 'reading the last reply fetched older turns')
 
   // DSH starts fetching before the top. Hold that page across a settled drag
@@ -359,7 +360,11 @@ async function run() {
   const firstPageGate = new Promise(resolveGate => { releaseFirstPage = resolveGate })
   const firstPageRequested = new Promise(resolveRequest => { markFirstPageRequest = resolveRequest })
   await phone.route('**/api/session/page', async route => {
-    pageRequests.push({ method: route.request().method(), url: new URL(route.request().url()).pathname })
+    const request = route.request()
+    const page = request.postDataJSON()?.payload?.args?.request
+    const ordinary = page?.address?.sessionId === ownedSession.sessionId && Number.isSafeInteger(page.beforeSeq)
+      && page.beforeSeq >= 0 && page.turnWindow?.minMessages === 50
+    pageRequests.push({ method: request.method(), url: new URL(request.url()).pathname, ordinary })
     if (pageRequests.length === 1) { markFirstPageRequest(); await firstPageGate }
     await route.continue()
   })

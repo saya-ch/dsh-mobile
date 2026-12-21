@@ -1580,7 +1580,7 @@ describe('history auto-load gate', () => {
     const recover = vi.fn()
     const h = historyGateHarness({ top: 0, recover })
     const touch = (type: string, clientY: number) => h.gate.handleEvent({ type, changedTouches: [{ identifier: 1, clientX: 10, clientY }] })
-    for (const [end, y] of [['touchend', 100], ['touchend', 60], ['touchcancel', 150]] as const) {
+    for (const [end, y] of [['touchend', 100], ['touchend', 131], ['touchend', 60], ['touchcancel', 150]] as const) {
       touch('touchstart', 100)
       touch('touchmove', y)
       touch(end, y)
@@ -1623,6 +1623,38 @@ describe('history auto-load gate', () => {
     if (scenario === 'dispose') h.gate.dispose()
     vi.advanceTimersByTime(HISTORY_SCROLL_QUIET_MS)
     expect(recover).not.toHaveBeenCalled()
+  })
+
+  it.each(['held mouse', 'new pen', 'visibilitychange', 'pagehide', 'blur'])('does not recover after %s interrupts a pull', scenario => {
+    vi.useFakeTimers()
+    const recover = vi.fn()
+    const h = historyGateHarness({ top: 0, recover })
+    const doc = Object.assign(new EventTarget(), { defaultView: new EventTarget() })
+    Object.assign(h.scroller, { ownerDocument: doc })
+    const unbind = h.bind()
+    const pointer = (type: string, pointerType: string) => doc.dispatchEvent(Object.assign(new Event(type), { pointerType, pointerId: 2 }))
+    const pull = () => {
+      doc.dispatchEvent(Object.assign(new Event('pointerdown'), { pointerType: 'touch', pointerId: 1 }))
+      for (const type of ['touchstart', 'touchend']) {
+        const event = Object.assign(new Event(type), {
+          touches: { length: type === 'touchstart' ? 1 : 0 },
+          changedTouches: [{ identifier: 1, clientX: 0, clientY: type === 'touchstart' ? 0 : 60 }],
+        })
+        h.scroller.dispatchEvent(event)
+      }
+    }
+    if (scenario === 'held mouse') pointer('pointerdown', 'mouse')
+    pull()
+    if (scenario === 'new pen') pointer('pointerdown', 'pen')
+    if (scenario === 'visibilitychange') doc.dispatchEvent(new Event('visibilitychange'))
+    if (scenario === 'pagehide' || scenario === 'blur') doc.defaultView.dispatchEvent(new Event(scenario))
+    vi.advanceTimersByTime(HISTORY_SCROLL_QUIET_MS)
+    expect(recover).not.toHaveBeenCalled()
+    pointer('pointerup', scenario === 'new pen' ? 'pen' : 'mouse')
+    pull()
+    vi.advanceTimersByTime(HISTORY_SCROLL_QUIET_MS)
+    expect(recover).toHaveBeenCalledOnce()
+    unbind()
   })
 
   it('a pull without scroll movement never extends the legacy arm past scrollend', () => {

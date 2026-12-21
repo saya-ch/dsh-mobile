@@ -1118,7 +1118,7 @@ export function createHistoryAutoLoadGate(hooks: HistoryAutoLoadHooks): HistoryA
         case 'touchmove':
           if (Array.from(event.changedTouches ?? []).some(touch => touchIds.has(touch.identifier))) arm(false)
           break
-        case 'nested-scroll':
+        case 'interrupt-pull':
           pull = undefined
           break
         case 'wheel':
@@ -1195,16 +1195,36 @@ export function createHistoryAutoLoadGate(hooks: HistoryAutoLoadHooks): HistoryA
 }
 
 /** Observe descendant input but only this scroller's movement; return its listener disposer. */
-export function bindHistoryAutoLoadGate(scroller: EventTarget, gate: Pick<HistoryAutoLoadGate, 'handleEvent'>): () => void {
+export function bindHistoryAutoLoadGate(scroller: EventTarget & { ownerDocument?: Document }, gate: Pick<HistoryAutoLoadGate, 'handleEvent'>): () => void {
+  // Don't spend a pull after switching apps or while another pointer owns the page.
+  // Invalidate only native recovery; the legacy gate owns its own contact rules.
+  const interrupt = () => gate.handleEvent({ type: 'interrupt-pull' })
+  const pointers = new Set<number>()
+  const doc = scroller.ownerDocument
+  const controller = new AbortController()
+  const options = { ...HISTORY_INTENT_LISTENER_OPTIONS, signal: controller.signal }
+  doc?.addEventListener('pointerdown', event => {
+    if (event.pointerType !== 'touch') pointers.add(event.pointerId)
+    interrupt()
+  }, options)
+  const release = (event: PointerEvent) => { pointers.delete(event.pointerId) }
+  doc?.addEventListener('pointerup', release, options)
+  doc?.addEventListener('pointercancel', release, options)
+  const suspend = () => { pointers.clear(); interrupt() }
+  doc?.addEventListener('visibilitychange', suspend, options)
+  doc?.defaultView?.addEventListener('pagehide', suspend, options)
+  doc?.defaultView?.addEventListener('blur', suspend, options)
   const onEvent = (event: Event): void => {
     if ((event.type === 'scroll' || event.type === 'scrollend') && event.target !== scroller) {
-      if (event.type === 'scroll') gate.handleEvent({ type: 'nested-scroll' })
+      if (event.type === 'scroll') interrupt()
       return
     }
     gate.handleEvent(event)
+    if (event.type === 'touchstart' && pointers.size > 0) interrupt()
   }
   for (const type of HISTORY_INTENT_EVENTS) scroller.addEventListener(type, onEvent, HISTORY_INTENT_LISTENER_OPTIONS)
   return () => {
+    controller.abort()
     for (const type of HISTORY_INTENT_EVENTS) scroller.removeEventListener(type, onEvent, HISTORY_INTENT_LISTENER_OPTIONS)
   }
 }
