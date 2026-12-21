@@ -188,6 +188,8 @@ async function verifyNativePaging(phone, native) {
       await session.send('Input.dispatchTouchEvent', {
         type: step ? 'touchMove' : 'touchStart', touchPoints: [{ x: bounds.x, y: bounds.y + step * 32, id: 1 }],
       })
+      // Back-to-back moves can turn a short reading drag into a fling past the reply head.
+      if (!compact && step > 0) await settleFrames(phone)
     }
     await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
   }
@@ -262,11 +264,13 @@ async function verifyNativePaging(phone, native) {
     return
   }
   // Short swipes stay inside the last reply; reaching its head must not fetch older turns.
+  const readingPositions = [await scrollMetrics(phone)]
   for (let pulls = 0; pulls < 4 && await visibleY(paragraph(1)) === null; pulls++) {
     await swipe()
     await waitForQuietScroll(phone)
+    readingPositions.push(await scrollMetrics(phone))
   }
-  assert.notEqual(await visibleY(paragraph(1)), null, 'four short swipes missed the reply head')
+  assert.notEqual(await visibleY(paragraph(1)), null, `four short swipes missed the reply head: ${JSON.stringify(readingPositions)}`)
   assert.equal(pageRequests.length, 0, 'reading the last reply fetched older turns')
 
   // DSH starts fetching before the top. Hold that page across a settled drag
