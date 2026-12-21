@@ -2,12 +2,6 @@
 
 Notable changes are recorded here. GitHub Releases provide the downloadable packages and generated commit notes.
 
-## 0.9.19 - 2026-12-21
-
-### Plugin
-
-- Retry transient Windows `EPERM`/`EBUSY` contention when promoting or rolling back the managed server certificate pair and when writing managed setup files. Use the same bounded eight-attempt exponential retry as other private-state writes, retaining the first error and the existing rollback behavior after exhaustion. This fixes repeated managed LAN certificate rename failures on Windows.
-
 ## Android 0.8.13 - 2026-12-21
 
 - Stop the task-island notification from posting again when only `step` or `tool` changes. Those fields are not rendered in the notification, but were part of its content identity and rotated the delete token on every event. Same-turn step/tool progress now leaves the record and its delete token in place, so a locked screen is not woken by unchanged ongoing content; real task, count, connection, language and theme changes still update. Reported by @owenzhao in [#558](https://github.com/saya-ch/dsh-mobile/issues/558).
