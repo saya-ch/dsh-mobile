@@ -20,12 +20,18 @@ class TaskIslandPolicyTest {
             TaskIslandPolicy.fingerprint(content(listOf(other, task))))
     }
 
-    @Test fun meaningfulRootFieldsAndComputerChangeContentIdentity() {
+    @Test fun renderedRootFieldsAndAttemptChangesChangeContentIdentity() {
         val original = TaskIslandPolicy.fingerprint(content(), "computer")
         val changes = listOf(task.copy(state = WidgetTaskState.WAITING), task.copy(title = "New title"),
-            task.copy(tool = "edit"), task.copy(turn = 3), task.copy(step = 5), task.copy(startedAt = 200L))
+            task.copy(turn = 3), task.copy(startedAt = 200L))
         changes.forEach { assertNotEquals(original, TaskIslandPolicy.fingerprint(content(listOf(it)), "computer")) }
         assertNotEquals(original, TaskIslandPolicy.fingerprint(content(), "other-computer"))
+    }
+
+    @Test fun stepAndToolProgressDoNotChangeTheIslandIdentity() {
+        val original = TaskIslandPolicy.fingerprint(content(), "computer")
+        val progress = content(listOf(task.copy(tool = "edit", step = 99)))
+        assertEquals(original, TaskIslandPolicy.fingerprint(progress, "computer"))
     }
 
     @Test fun idleResidencySwitchAndDismissalAreIndependent() {

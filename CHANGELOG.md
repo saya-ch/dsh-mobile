@@ -2,6 +2,10 @@
 
 Notable changes are recorded here. GitHub Releases provide the downloadable packages and generated commit notes.
 
+## Android 0.8.13 - 2026-12-21
+
+- Stop the task-island notification from posting again when only `step` or `tool` changes. Those fields are not rendered in the notification, but were part of its content identity and rotated the delete token on every event. Same-turn step/tool progress now leaves the record and its delete token in place, so a locked screen is not woken by unchanged ongoing content; real task, count, connection, language and theme changes still update. Reported by @owenzhao in [#558](https://github.com/saya-ch/dsh-mobile/issues/558).
+
 ## Android 0.8.12 - 2026-12-18
 
 - Fix a background ANR in Android 0.8.11. Device-preference change callbacks no longer re-enter the task-progress store lock, and the store publishes progress only after releasing that lock. This removes a lock-order deadlock between the main thread and WorkManager. Upgrade in place to retain existing pairings.

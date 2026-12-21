@@ -474,12 +474,13 @@ internal object TaskProgressLiveUpdate {
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(redacted)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
+        // The render identity covers the actual notification fields and the same-turn
+        // delete token; do not also pass the swipe-generation fingerprint here.
         return NotificationRenderIdentity.mark(
             context, decorate(
                 context, builder.build(), criticalText(context, summary), top?.title, focusEligible,
                 islandSummaryParts(context, summary),
             ),
-            contentFingerprint(context, progress),
         )
     }
 

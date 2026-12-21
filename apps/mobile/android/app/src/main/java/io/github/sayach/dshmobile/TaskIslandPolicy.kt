@@ -2,7 +2,14 @@ package io.github.sayach.dshmobile
 
 import java.security.MessageDigest
 
-/** Stable content identity: transport clocks, age labels and child events never undo a swipe. */
+/**
+ * Stable island identity for swipe dismissal and delete-token scope.
+ *
+ * `tool` and `step` advance on every task-progress event but are not rendered by
+ * the island, so they must not make an unchanged notification look new. Transport
+ * clocks, age labels and child events are excluded for the same reason. A new
+ * turn or attempt still starts a new generation.
+ */
 internal object TaskIslandPolicy {
     fun fingerprint(progress: WidgetProgress?, deviceKey: String? = null): String {
         val content = buildString {
@@ -16,9 +23,7 @@ internal object TaskIslandPolicy {
                     field(task.sessionId)
                     field(task.title)
                     field(task.state.name)
-                    field(task.tool)
                     field(task.turn)
-                    field(task.step)
                     field(task.startedAt)
                 }
         }
