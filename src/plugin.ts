@@ -129,6 +129,7 @@ import {
   configuredRemoteProvider,
   JsonRemoteProviderStore,
   prepareDisabledRemoteProviders,
+  RemoteProviderChangedError,
   RemoteProviderCoordinator,
   REMOTE_PROVIDERS,
   type RemoteProvider,
@@ -324,7 +325,7 @@ function mapAdminError(error: unknown): HttpError {
     return new HttpError(error.code === 'apns_config_conflict' ? 409 : error.code === 'apns_admin_unavailable' ? 503 : 400, error.code)
   }
   if (error instanceof MobileExtensionError) return new HttpError(error.status, error.code)
-  if (error instanceof Error && error.message === 'remote_provider_changed') return new HttpError(409, 'remote_provider_changed')
+  if (error instanceof RemoteProviderChangedError) return new HttpError(409, 'remote_provider_changed')
   const code = (error as NodeJS.ErrnoException).code
   if (error instanceof Error && error.message.includes('spawn UNKNOWN')) {
     return new HttpError(409, 'component_launch_failed')

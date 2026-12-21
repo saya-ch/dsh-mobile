@@ -3402,11 +3402,6 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     remoteStatus.textContent = remoteSetupPending && needsFunnelSetup
       ? t('setupOpened')
       : (state === 'error' ? (errorLabels[errorCode] ?? labels.error!) : (labels[state] ?? labels.error!))
-    // Keep a just-failed action's message for this one repaint, then release it.
-    if (remoteFailureText !== undefined) {
-      remoteStatus.textContent = remoteFailureText
-      remoteFailureText = undefined
-    }
     remoteGuide.hidden = !needsFunnelSetup
     remoteSetup.disabled = remoteSetupUrl === '' || remoteReconnectBusy
     remoteSetupRetry.disabled = remoteReconnectBusy
@@ -3417,10 +3412,14 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
         : frp ? frpInstalled && frpConfigured : origin ? originPrepared : iroh ? irohInstalled : true
     const namedUnconfigured = cloudflared && cloudflaredShownMode === 'named' && cloudflaredTunnelMode !== 'named' && !remoteRunning
     remoteToggle.disabled = remoteProviderBusy || (!providerPrepared && !(origin && remoteRunning)) || namedUnconfigured
-    if (namedUnconfigured) {
+    // A pending action failure takes precedence over setup hints for one repaint.
+    if (namedUnconfigured && !remoteFailureText) {
       remoteStatus.textContent = t('cloudflaredEnableNeedsConfig')
       if (remoteStatus.style) remoteStatus.style.display = ''
+    } else if (remoteFailureText !== undefined) {
+      remoteStatus.textContent = remoteFailureText
     }
+    remoteFailureText = undefined
     remoteLogin.hidden = !tailscale || state !== 'needs-login' || remoteLoginUrl === ''
     remoteReconnect.hidden = needsFunnelSetup || (state !== 'error' && state !== 'unavailable')
       || !providerPrepared
@@ -3529,7 +3528,9 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     remoteLoadInFlight = true
     void controlRequestJson('/api/mobile-access/remote/control')
       .then(data => { if (epoch === remoteSnapshotEpoch) renderRemote(data) }, error => {
-        if (epoch === remoteSnapshotEpoch) remoteStatus.textContent = remoteFailureTextFor(error, 'requestFailed')
+        if (epoch !== remoteSnapshotEpoch) return
+        remoteStatus.textContent = remoteFailureText || remoteFailureTextFor(error, 'requestFailed')
+        if (remoteStatus.style) remoteStatus.style.display = ''
       })
       .finally(() => { remoteLoadInFlight = false })
   }
@@ -3893,7 +3894,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       .then(() => {
         cpolarToken.value = ''
         remoteStatus.textContent = t('configuredConnecting')
-        return controlRequestJson('/api/mobile-access/remote/control', { method: 'POST', body: JSON.stringify({ running: true }) })
+        return controlRequestJson('/api/mobile-access/remote/control', { method: 'POST', body: JSON.stringify({ running: true, provider: 'cpolar' }) })
       })
       .then(renderRemote, error => { remoteFailureText = t('configureFailed', { error: String(error) }); remoteStatus.textContent = remoteFailureText })
       .finally(() => { remoteProviderBusy = false; cpolarConfigure.setAttribute('aria-busy', 'false'); cpolarConfigure.textContent = t('saveConnect'); loadRemote() })
@@ -4393,7 +4394,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     void configure.then(() => {
       frpToken.value = ''
       remoteStatus.textContent = t('frpSavingConnecting')
-      return controlRequestJson('/api/mobile-access/remote/control', { method: 'POST', body: JSON.stringify({ running: true }) })
+      return controlRequestJson('/api/mobile-access/remote/control', { method: 'POST', body: JSON.stringify({ running: true, provider: 'frp' }) })
     }).then(renderRemote, error => {
       const code = error instanceof Error ? error.message : String(error)
       if (FRP_FORM_ERRORS[code] !== undefined) showFrpAttachError(code)
@@ -4531,19 +4532,30 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       publicOrigin: originPublic.value.trim(), listenHost: originHost.value.trim(),
       listenPort: Number(originPort.value), allowedCidrs: originCidrs.value.trim().split(/[\s,]+/u).filter(Boolean),
     }
+    let providerConflict: string | undefined
     setOriginFormBusy(true)
     showOriginFeedback(t('originSaving'))
     void remotePairCode.replaceGateway('/api/mobile-access/remote/origin/configure', { method: 'POST', body: JSON.stringify(form) })
       .then(() => remotePairCode.replaceGateway('/api/mobile-access/remote/origin/mode', { method: 'POST', body: JSON.stringify({ mode: 'external' }) }))
-      .then(() => controlRequestJson('/api/mobile-access/remote/control', { method: 'POST', body: JSON.stringify({ running: true }) }))
+      .then(() => controlRequestJson('/api/mobile-access/remote/control', { method: 'POST', body: JSON.stringify({ running: true, provider: 'origin' }) }))
       .then(data => {
         originFormDirty = false
         renderRemote(data)
         if (data.state === 'error') showOriginError(new Error(typeof data.errorCode === 'string' ? data.errorCode : 'origin_gateway_start_failed'))
         else originFeedback.hidden = true
-      }, showOriginError)
+      }, error => {
+        if (error instanceof Error && error.message === 'remote_provider_changed') {
+          originFeedback.hidden = true
+          providerConflict = remoteFailureTextFor(error, 'configureFailed')
+        } else showOriginError(error)
+      })
       .finally(() => {
         setOriginFormBusy(false)
+        // Clearing busy repaints the old provider. Reserve the message for the refresh that hides this form.
+        if (providerConflict !== undefined) {
+          remoteFailureText = providerConflict
+          remoteStatus.textContent = providerConflict
+        }
         const invalidInput = [originPublic, originHost, originPort, originCidrs].find(input => input.getAttribute('aria-invalid') === 'true')
         invalidInput?.focus()
         loadRemote()
