@@ -1657,6 +1657,47 @@ describe('history auto-load gate', () => {
     unbind()
   })
 
+  it('waits a full quiet interval after the last rubber-band scroll without rearming legacy loading', () => {
+    vi.useFakeTimers()
+    const recover = vi.fn()
+    const h = historyGateHarness({ top: 0, recover })
+    h.bind()
+    h.gate.handleEvent({ type: 'touchstart', changedTouches: [{ identifier: 1, clientX: 0, clientY: 0 }] })
+    h.gate.handleEvent({ type: 'touchend', changedTouches: [{ identifier: 1, clientX: 0, clientY: 40 }] })
+    h.input('scrollend')
+    for (const top of [-12, 0]) {
+      vi.advanceTimersByTime(HISTORY_SCROLL_QUIET_MS - 100)
+      h.scroll(top) // WebKit can keep emitting scroll while the clamped top is zero.
+      expect(h.gate.state()).toMatchObject({ armed: false, pendingIntent: false })
+      expect(recover).not.toHaveBeenCalled()
+    }
+    vi.advanceTimersByTime(HISTORY_SCROLL_QUIET_MS - 1)
+    expect(recover).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(recover).toHaveBeenCalledOnce()
+    h.scroll(0)
+    h.input('scrollend')
+    vi.advanceTimersByTime(HISTORY_SCROLL_QUIET_MS * 2)
+    expect(recover).toHaveBeenCalledOnce()
+    expect(h.clicks()).toBe(0)
+    expect(h.pending()).toBe(0)
+  })
+
+  it.each([40, 80])('does not restart a settled pull timer after a drag to %ipx', top => {
+    vi.useFakeTimers()
+    const h = historyGateHarness({ top: 90 })
+    h.bind()
+    h.gate.handleEvent({ type: 'touchstart', changedTouches: [{ identifier: 1, clientX: 0, clientY: 0 }] })
+    h.scroll(top)
+    h.gate.handleEvent({ type: 'touchend', changedTouches: [{ identifier: 1, clientX: 0, clientY: 50 }] })
+    h.input('scrollend')
+    const expectedClicks = top === 40 ? 1 : 0
+    expect(h.clicks()).toBe(expectedClicks)
+    h.scroll(20)
+    expect(h.pending()).toBe(0)
+    expect(h.clicks()).toBe(expectedClicks)
+  })
+
   it('a pull without scroll movement never extends the legacy arm past scrollend', () => {
     vi.useFakeTimers()
     const h = historyGateHarness({ top: 0 })

@@ -257,7 +257,8 @@ async function verifyNativePaging(phone, native) {
     await waitFor(phone, 'stalled page not recovered by a fresh pull', () => window.historyAutoClicks.length > 0, undefined, 10_000)
     await port.getByText(turnText(firstTurn - 1), { exact: true }).waitFor({ timeout: CLIENT_TIMEOUT_MS })
     await settleFrames(phone)
-    // Exactly one click, made while the row waited: none during loading, none chained after.
+    // Observe a full quiet interval after insertion to catch a delayed second click.
+    await waitForQuietScroll(phone)
     assert.deepEqual(await autoClicks(), ['pendingConsumption'], 'recovery was not exactly one click on the prepared page')
     assertNativeRequests('compact')
     console.log(`Compact history: one recovery click consumed the prepared page after a pull; ${pageRequests.length} total native requests`)

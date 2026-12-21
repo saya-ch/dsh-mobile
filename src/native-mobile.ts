@@ -1091,10 +1091,9 @@ export function createHistoryAutoLoadGate(hooks: HistoryAutoLoadHooks): HistoryA
         pendingIntent = true
       }
     }
-    // Momentum keeps the scroller emitting `scroll` after the fingers lift. Every
-    // one is the gesture still unfolding, so it restarts the quiet window while
-    // the arm is live; a disarmed scroll must never re-arm it.
-    if (armed) restartQuiet()
+    // Rubber-band scrolling can outlast scrollend at a clamped top of zero.
+    // Postpone a pending recovery without rearming legacy loading.
+    if (armed || (quietPending && pull?.released)) restartQuiet()
   }
 
   return {
@@ -1155,6 +1154,7 @@ export function createHistoryAutoLoadGate(hooks: HistoryAutoLoadHooks): HistoryA
         }
         case 'scrollend': {
           if (pendingIntent && settle()) {
+            pull = undefined
             armed = false
             cancelQuiet()
             break
