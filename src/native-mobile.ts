@@ -947,7 +947,7 @@ export interface HistoryAutoLoadHooks {
 export interface HistoryIntentEvent {
   readonly type: string
   readonly changedTouches?: ArrayLike<{ readonly identifier: number; readonly clientX?: number; readonly clientY?: number }>
-  readonly touches?: { readonly length: number }
+  readonly touches?: ArrayLike<{ readonly identifier: number }>
 }
 
 export interface HistoryAutoLoadGate {
@@ -1104,6 +1104,13 @@ export function createHistoryAutoLoadGate(hooks: HistoryAutoLoadHooks): HistoryA
         case 'touchstart': {
           const changed = Array.from(event.changedTouches ?? [])
           if (changed.length === 0) break
+          // A detached row can take its touchend with it. Keep only contacts
+          // still down from before this start; a new finger can reuse an ID.
+          if (touchIds.size > 0 && event.touches) {
+            const continuing = new Set(Array.from(event.touches, touch => touch.identifier))
+            for (const touch of changed) continuing.delete(touch.identifier)
+            for (const id of touchIds) if (!continuing.has(id)) touchIds.delete(id)
+          }
           // A new gesture cannot spend an intent left by a previously refused load.
           if (touchIds.size === 0) pendingIntent = false
           const first = changed[0]

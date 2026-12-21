@@ -1637,7 +1637,7 @@ describe('history auto-load gate', () => {
       doc.dispatchEvent(Object.assign(new Event('pointerdown'), { pointerType: 'touch', pointerId: 1 }))
       for (const type of ['touchstart', 'touchend']) {
         const event = Object.assign(new Event(type), {
-          touches: { length: type === 'touchstart' ? 1 : 0 },
+          touches: type === 'touchstart' ? [{ identifier: 1 }] : [],
           changedTouches: [{ identifier: 1, clientX: 0, clientY: type === 'touchstart' ? 0 : 60 }],
         })
         h.scroller.dispatchEvent(event)
@@ -2119,6 +2119,37 @@ describe('history auto-load gate', () => {
     expect(harness.pending()).toBe(0)
   })
 
+  it.each([7, 8])('recovers on the first hard-top pull after a lost touchend (next id %i)', identifier => {
+    vi.useFakeTimers()
+    const recover = vi.fn()
+    const h = historyGateHarness({ top: 0, recover })
+    h.bind()
+    h.touch('touchstart', [7], [7])
+    // The row is removed, so its end never reaches the scroller.
+    vi.advanceTimersByTime(HISTORY_SCROLL_QUIET_MS)
+    expect(recover).not.toHaveBeenCalled()
+    h.gate.handleEvent({ type: 'touchstart', touches: [{ identifier }], changedTouches: [{ identifier, clientX: 0, clientY: 0 }] })
+    h.gate.handleEvent({ type: 'touchend', touches: [], changedTouches: [{ identifier, clientX: 0, clientY: 40 }] })
+    vi.advanceTimersByTime(HISTORY_SCROLL_QUIET_MS)
+    expect(recover).toHaveBeenCalledOnce()
+    expect(h.clicks()).toBe(0)
+  })
+
+  it('retains a held legacy contact while pruning a lost one on a new touchstart', () => {
+    vi.useFakeTimers()
+    const h = historyGateHarness()
+    h.bind()
+    h.touch('touchstart', [1, 2], [1, 2])
+    h.touch('touchstart', [3], [2, 3]) // only 1 disappeared
+    h.scroll(30)
+    h.touch('touchend', [3], [2])
+    h.input('scrollend')
+    expect(h.clicks()).toBe(0)
+    h.touch('touchend', [2], [])
+    h.input('scrollend')
+    expect(h.clicks()).toBe(1)
+  })
+
   it('expires when a detached original target delivers its ending outside the scroller', () => {
     vi.useFakeTimers()
     const harness = historyGateHarness({ top: 400 })
@@ -2134,15 +2165,9 @@ describe('history auto-load gate', () => {
     expect(harness.clicks()).toBe(0)
     harness.touch('touchstart', [8], [8])
     harness.scroll(20)
-    // The ghosted contact keeps the lease from consuming under a listed finger;
-    // the intent dies with the arm, and a fresh gesture loads.
-    harness.touch('touchend', [8], [])
-    vi.advanceTimersByTime(HISTORY_SCROLL_QUIET_MS + 1)
+    // The new start proves the old contact ended. No extra gesture is required.
     expect(harness.clicks()).toBe(0)
-    harness.touch('touchstart', [9], [9])
-    harness.touch('touchmove', [9], [9])
-    harness.scroll(15)
-    harness.touch('touchend', [9], [])
+    harness.touch('touchend', [8], [])
     vi.advanceTimersByTime(HISTORY_SCROLL_QUIET_MS + 1)
     expect(harness.clicks()).toBe(1)
   })
