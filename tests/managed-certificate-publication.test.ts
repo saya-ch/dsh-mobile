@@ -143,10 +143,13 @@ describe('managed server certificate publication', () => {
     const oldKey = await readFile(files.keyFile)
     fault.destination = files.keyFile
     fault.remaining = -1
+    fault.codes = ['EBUSY']
 
-    await expect(issueServerCertificate(files, { commonName: 'replacement', ipAddresses: ['8.8.8.8'] }, files))
-      .rejects.toThrow('injected key promotion failure')
+    const failure: unknown = await issueServerCertificate(
+      files, { commonName: 'replacement', ipAddresses: ['8.8.8.8'] }, files,
+    ).then(() => undefined, (error: unknown) => error)
 
+    expect(failure).toMatchObject({ code: 'EBUSY', message: 'injected key promotion failure' })
     expect(fault.attempts).toBe(8)
     expect(fault.wait.mock.calls.map(call => call[0])).toEqual([50, 100, 200, 400, 400, 400, 400])
     expect(await readFile(files.certFile)).toEqual(oldCert)
