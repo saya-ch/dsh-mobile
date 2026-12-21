@@ -87,6 +87,8 @@ It also lets you customize the phone from a DSH conversation: `/mobile <what you
       <a href="https://www.infistar.cc/register?aff=BU7LK7UG&ref_source=link"><b>Infistar</b></a>
       <br>
       <sub>One key, 200+ models across Claude, GPT, Gemini and DeepSeek — up to 99% off official pricing, ¥5 free on sign-up for dsh-mobile users.</sub>
+      <br>
+      <sub><a href="https://github.com/saya-ch/dsh-mobile/discussions/559">Setup guide →</a></sub>
     </td>
   </tr>
 </table>

@@ -87,6 +87,8 @@ DSH Mobile 是一个 DeepSeek Harness 插件，让手机浏览器或 Android App
       <a href="https://www.infistar.cc/register?aff=BU7LK7UG&ref_source=link"><b>Infistar 无限星河AI</b></a>
       <br>
       <sub>一个 Key 调用 Claude、GPT、Gemini、DeepSeek 等 200+ 模型，官方价零头，dsh-mobile 用户注册送 ¥5</sub>
+      <br>
+      <sub><a href="https://github.com/saya-ch/dsh-mobile/discussions/559">使用指南 →</a></sub>
     </td>
   </tr>
 </table>

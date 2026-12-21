@@ -61,6 +61,14 @@
 - [安全说明](../SECURITY.md)：配对授权、TLS、组件清理与私密漏洞反馈。
 - [贡献记录](../CONTRIBUTORS.md)与[更新记录](../CHANGELOG.md)：分别查看社区参与和版本变化。
 
+## 赞助商接入 / Sponsor setup
+
+README 赞助商提供的接入说明：
+
+| 服务 | 中文 | English |
+| --- | --- | --- |
+| Infistar 无限星河AI（模型 API） | [接入说明](INFISTAR.md) | [Infistar setup](INFISTAR.en.md) |
+
 ## 历史验证 / Historical records
 
 以下记录保留原来的版本和测试范围，不能当作当前版本或你的网络环境已验证的证明。
