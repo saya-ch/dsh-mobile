@@ -27,7 +27,7 @@ const WINDOWS_RENAME_RETRY_BASE_MS = 50
 const WINDOWS_RENAME_RETRY_MAX_MS = 400
 
 /**
- * Rename the temporary file into place, retrying transient Windows contention.
+ * Rename a private temporary file into place, retrying transient Windows contention.
  *
  * Antivirus scanners and search indexers briefly hold a handle on the freshly
  * written file, so `rename` can fail with EPERM or EBUSY even though the file is
@@ -38,7 +38,7 @@ const WINDOWS_RENAME_RETRY_MAX_MS = 400
  * like `mutateManagedPath`: it is the one that explains why the rename started
  * failing rather than only how the final attempt looked.
  */
-async function renamePrivateState(temporary: string, file: string): Promise<void> {
+export async function renamePrivateFileWithRetry(temporary: string, file: string): Promise<void> {
   let original: unknown
   for (let attempt = 0; ; attempt++) {
     try {
@@ -112,7 +112,7 @@ export async function writePrivateStateDurably(
     } finally {
       await handle.close()
     }
-    await renamePrivateState(temporary, file)
+    await renamePrivateFileWithRetry(temporary, file)
     return { directorySynced: await syncDirectory(directory) }
   } catch (error) {
     try {
