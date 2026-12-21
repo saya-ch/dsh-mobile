@@ -92,6 +92,8 @@ Those gesture and request limits describe **legacy** history controls. With a co
 
 Recovery is a one-time check after 1600 ms of quiet, not a retry loop. A page still loading then needs another pull or a manual tap. Mouse and keyboard users retain the manual button. Recheck this workaround if DSH starts retrying insertion itself or changes the history labels.
 
+For iOS WebKit with scroll anchoring, also test a cold reopen with a single swipe toward older messages as soon as the chat appears. Track one visible paragraph through insertion and the rest of the fling: the first frame and `scrollend` alone can both be misleading. Mobile starts the request immediately but can hold a matching history response until 200 ms of quiet (3 s maximum). Verify a second swipe and separately check returning to a warm conversation: in-memory pages bypass the transport. The Chromium smoke does not model WebKit momentum.
+
 `smoke:layout-ownership` captures the built layout stylesheet and checks an owned display-contents/virtualized-view fixture under broad unlayered skin overrides. It observes visible, scrollable and clickable content, narrow/wide geometry and an unchanged stock-layout control. Its controlled collapse case removes only the ownership layer and requires a zero-height ledger before reporting success. This is CSS regression evidence, not full compatibility with any particular skin.
 
 The same smoke checks panel touch-size overrides, complete root/nested opt-out, unchanged fine-pointer geometry, native switch/range sizes, real action clicks and content scrolling. It also executes the baseline guide's CSS against an owned labeled-checkbox/icon-action fixture; string-presence assertions alone do not establish hit testing or accessible names.

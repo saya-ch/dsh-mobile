@@ -546,7 +546,11 @@ function mobileCsrfFetchBootstrap(cookieName: string): string {
 function mobileAuthenticatedTransportBootstrap(viewId?: string): string {
   const fetch = viewId === undefined ? '(input,init)=>window.fetch(input,init)'
     : `(input,init)=>{const source=input instanceof Request?input:undefined;const method=String(init?.method??source?.method??'GET').toUpperCase();const raw=typeof input==='string'?input:input instanceof URL?input.href:source?.url;if(raw!==undefined&&method==='GET'){const target=new URL(raw,location.href);if(target.origin===location.origin&&target.pathname==='/plugins/events'){const headers=new Headers(init?.headers??source?.headers);headers.set(${JSON.stringify(MOBILE_DOCUMENT_VIEW_HEADER)},${JSON.stringify(viewId)});return window.fetch(input,{...init,headers})}}return window.fetch(input,init)}`
-  return `(()=>{if(window.__DSH_TRANSPORT__!==undefined)throw new Error('DSH Mobile cannot replace an existing transport override');window.__DSH_TRANSPORT__={fetch:${fetch},ownsHost:true},window.__DSH_FILE_UPLOAD__={fetch:(input,init)=>window.fetch(input,init)}})();`
+  return `(()=>{if(window.__DSH_TRANSPORT__!==undefined)throw new Error('DSH Mobile cannot replace an existing transport override');const send=${fetch};let historyFilter;window.__DSH_TRANSPORT__={fetch:(input,init)=>{
+    const result=send(input,init),filter=historyFilter;
+    if(!filter||typeof input!=='string'||!input.endsWith('/session/page'))return result;
+    return result.then(response=>filter===historyFilter?filter(input,init,response):response)
+  },ownsHost:true,bindMobileHistory(filter){historyFilter=filter;return ()=>{if(historyFilter===filter)historyFilter=undefined}}},window.__DSH_FILE_UPLOAD__={fetch:(input,init)=>window.fetch(input,init)}})();`
 }
 /** Use this page's gateway health, rather than OS internet validation, for DSH reconnects. */
 const MOBILE_GATEWAY_REACHABILITY_BOOTSTRAP = `(()=>{

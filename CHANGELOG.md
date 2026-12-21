@@ -6,6 +6,7 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
+- Keep the reading position stable when older messages arrive during an iPhone or iPad swipe. This covers history fetched through Mobile, not pages already in memory.
 - Let DSH load earlier messages when it has its own automatic pager. If a fetched page remains stuck at “Load earlier”, a downward pull near the top can reveal it after scrolling settles. Older clients keep their existing gesture controls.
 
 ## Android 0.8.13 - 2026-12-21

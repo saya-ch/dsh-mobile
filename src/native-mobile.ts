@@ -1,3 +1,4 @@
+import { bindMomentum } from './history-momentum.js'
 import { viewerMenu, type ViewerServices } from './mobile-viewer-file-menu.js'
 import { bindViewerNativeHandoff, type ViewerNativeBridge } from './mobile-viewer-native-share.js'
 import { bindViewerNativeSave, type ViewerNativeSaveBridge } from './mobile-viewer-native-save.js'
@@ -2119,6 +2120,7 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
   let historyScroller: HTMLElement | undefined
   let historySessionId: string | null = null
   let disposeHistoryGate: (() => void) | undefined
+  let disposeMomentum: (() => void) | undefined
   let historyLoaderBinding: { readonly element: HTMLElement; readonly originalLabel: string | undefined } | undefined
   const historyLabelObserver = new MutationObserver(() => schedule())
   const bindHistoryLoader = (next: HTMLElement | undefined): void => {
@@ -2151,7 +2153,8 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
    * composer is this pass's own resolution, never the media binding's capture.
    */
   const bindHistoryScroller = (next: HTMLElement | undefined, composer: Element | null): void => {
-    if (historyScroller !== next) {
+    const changed = historyScroller !== next
+    if (changed) {
       disposeHistoryGate?.()
       disposeHistoryGate = undefined
       historyScroller = next
@@ -2165,6 +2168,10 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
       selectedRowToken: sessionRowToken,
     })
     historySessionId = identity.sessionId
+    if (changed || identity.sessionChanged) {
+      disposeMomentum?.()
+      disposeMomentum = next && bindMomentum(next)
+    }
     if (!identity.sessionChanged) return
     historyAutoLoadGate.reset(historyScroller?.scrollTop ?? 0)
   }
@@ -2470,6 +2477,7 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
     transitionTarget?.removeAttribute('data-dsh-mobile-view-transition')
     disposeHistoryGate?.()
     disposeHistoryGate = undefined
+    disposeMomentum?.()
     historyAutoLoadGate.dispose()
     bindHistoryLoader(undefined)
     document.removeEventListener('pointerdown', onPointerDown, true)
