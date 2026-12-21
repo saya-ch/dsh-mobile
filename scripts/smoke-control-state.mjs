@@ -988,11 +988,46 @@ try {
     })
     cases++
   }
-  for (const provider of ['cpolar', 'frp', 'origin']) {
-    await withControl(browser, `${provider} Save & Connect stays bound to the submitted provider`, { frpFixture: true }, async ({ page, state, ui, count, waitRequest, consumed, settle, openRemote, pollRemote }) => {
-      state.remote.provider = provider
+  await withControl(browser, 'clearing saved cloudflared settings does not hide a subsequent refresh error', {}, async ({ page, state, count, waitRequest, consumed, settle, openRemote }) => {
+    state.remote.provider = 'cloudflared'
+    state.remote.providers.cloudflared = { component: { installed: true, supported: true }, configuration: { mode: 'named', configured: true, hostname: 'https://owned-fixture.example', port: 3444 } }
+    await openRemote()
+    await page.getByRole('button', { name: /^Show settings/u }).click()
+    const reads = count('GET', remotePath)
+    const before = await consumed(remotePath)
+    state.holdNextRemote = true
+    state.remote.providers.cloudflared.configuration = { mode: 'quick', configured: false }
+    await page.getByRole('button', { name: 'Remove the saved token', exact: true }).click()
+    const refresh = await waitRequest('GET', remotePath, reads)
+    const status = page.locator('.dsh-mobile-control__remote-workspace > .dsh-mobile-control__status[aria-live="polite"]')
+    assert.equal(await status.isVisible(), false)
+    refresh.release(503, { error: 'fixture_poll_failed' })
+    await settle(remotePath, before)
+    assert.equal(await status.innerText(), 'Request failed: fixture_poll_failed')
+    assert.equal(await status.isVisible(), true, 'The successful clear hid a later GET error')
+  })
+  cases++
+  for (const { provider, namedDraft, failedRefresh } of [
+    { provider: 'cpolar' }, { provider: 'frp' }, { provider: 'origin' },
+    { provider: 'origin', namedDraft: true },
+    { provider: 'origin', failedRefresh: true },
+  ]) {
+    const scenario = namedDraft ? 'named cloudflared draft' : failedRefresh ? 'failed refresh' : 'Tailscale'
+    await withControl(browser, `${provider} Save & Connect stays bound to the submitted provider (${scenario})`, { frpFixture: true }, async ({ page, state, ui, count, waitRequest, consumed, settle, openRemote, pollRemote }) => {
+      const status = page.locator('.dsh-mobile-control__remote-workspace > .dsh-mobile-control__status[aria-live="polite"]')
+      const enable = page.getByRole('button', { name: 'Enable remote access', exact: true })
+      const named = page.getByRole('button', { name: 'Named', exact: true })
+      const hint = await page.evaluate(() => window.mobileClient.MOBILE_CONTROL_MESSAGES.en.cloudflaredEnableNeedsConfig)
+      state.remote.provider = namedDraft ? 'cloudflared' : provider
       state.remote.originMode = 'external'
       state.remote.providers.cpolar = { component: { installed: true, supported: true, configured: false } }
+      if (namedDraft) {
+        state.remote.providers.cloudflared = { component: { installed: true, supported: true }, configuration: { mode: 'quick', configured: false } }
+        await openRemote()
+        await named.click()
+        assert.equal(await status.innerText(), hint)
+        assert.equal(await enable.isDisabled(), true)
+      }
       await openRemote()
       const path = `${prefix}/remote/${provider}/configure`
       state.holdRemoteReplacement = path
@@ -1013,7 +1048,7 @@ try {
       const held = await waitRequest('POST', path)
       assert.equal(count('POST', remotePath), 0, 'Activation preceded configuration')
       // Another panel switches providers while this save is pending. Only the origin form suppresses polling.
-      state.remote.provider = 'tailscale'
+      state.remote.provider = namedDraft ? 'cloudflared' : 'tailscale'
       if (provider !== 'origin') {
         await pollRemote()
         assert.equal(await page.getByRole('radio', { name: /^Tailscale Funnel/u }).isChecked(), true)
@@ -1028,17 +1063,34 @@ try {
       activation.release(409, { error: 'remote_provider_changed' })
       const refresh = await waitRequest('GET', remotePath, priorReads)
       const beforeRefresh = await consumed(remotePath)
-      refresh.release()
-      await settle(remotePath, beforeRefresh)
-      const selected = page.getByRole('radio', { name: /^Tailscale Funnel/u, checked: true, disabled: false })
+      const conflict = /Configuration failed: .*remote_provider_changed/u
+      if (failedRefresh) {
+        assert.match(await status.innerText(), conflict)
+        refresh.release(503, { error: 'fixture_refresh_failed' })
+        await settle(remotePath, beforeRefresh)
+        assert.equal(await status.isVisible(), true)
+        assert.match(await status.innerText(), conflict, 'The failed refresh replaced the activation conflict')
+        await pollRemote()
+      } else {
+        refresh.release()
+        await settle(remotePath, beforeRefresh)
+      }
+      const selected = page.getByRole('radio', { name: namedDraft ? /^cloudflared\b/u : /^Tailscale Funnel/u, checked: true, disabled: false })
       await selected.waitFor({ state: 'visible' })
       assert.equal(await page.locator('.dsh-mobile-control__origin-setup').isVisible(), false)
-      const status = page.locator('.dsh-mobile-control__remote-workspace > .dsh-mobile-control__status[aria-live="polite"]')
+      if (namedDraft) {
+        assert.equal(await named.getAttribute('aria-pressed'), 'true')
+        assert.equal(await enable.isDisabled(), true)
+      }
       assert.equal(await status.isVisible(), true)
-      assert.match(await status.innerText(), /Configuration failed: .*remote_provider_changed/u, `${provider}: lost the conflict on refresh`)
+      assert.match(await status.innerText(), conflict, `${provider}: lost the conflict on refresh`)
       await pollRemote()
       assert.doesNotMatch(await status.innerText(), /remote_provider_changed/u, 'Stale conflict survived the next poll')
-      assert.equal(count('POST', `${prefix}/remote/provider`), 0, 'Rolled back the provider selection')
+      if (namedDraft) {
+        assert.equal(await status.innerText(), hint)
+        assert.equal(await enable.isDisabled(), true)
+      }
+      assert.equal(count('POST', `${prefix}/remote/provider`), namedDraft ? 1 : 0, 'Rolled back the provider selection')
       assert.equal(count('POST', remotePath), 1, 'Retried activation after a provider mismatch')
     })
     cases++

@@ -3374,11 +3374,6 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     remoteStatus.textContent = remoteSetupPending && needsFunnelSetup
       ? t('setupOpened')
       : (state === 'error' ? (errorLabels[errorCode] ?? labels.error!) : (labels[state] ?? labels.error!))
-    // Keep a just-failed action's message for this one repaint, then release it.
-    if (remoteFailureText !== undefined) {
-      remoteStatus.textContent = remoteFailureText
-      remoteFailureText = undefined
-    }
     remoteGuide.hidden = !needsFunnelSetup
     remoteSetup.disabled = remoteSetupUrl === '' || remoteReconnectBusy
     remoteSetupRetry.disabled = remoteReconnectBusy
@@ -3389,10 +3384,14 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
         : frp ? frpInstalled && frpConfigured : origin ? originPrepared : iroh ? irohInstalled : true
     const namedUnconfigured = cloudflared && cloudflaredShownMode === 'named' && cloudflaredTunnelMode !== 'named' && !remoteRunning
     remoteToggle.disabled = remoteProviderBusy || (!providerPrepared && !(origin && remoteRunning)) || namedUnconfigured
-    if (namedUnconfigured) {
+    // A pending action failure takes precedence over setup hints for one repaint.
+    if (namedUnconfigured && !remoteFailureText) {
       remoteStatus.textContent = t('cloudflaredEnableNeedsConfig')
       if (remoteStatus.style) remoteStatus.style.display = ''
+    } else if (remoteFailureText !== undefined) {
+      remoteStatus.textContent = remoteFailureText
     }
+    remoteFailureText = undefined
     remoteLogin.hidden = !tailscale || state !== 'needs-login' || remoteLoginUrl === ''
     remoteReconnect.hidden = needsFunnelSetup || (state !== 'error' && state !== 'unavailable')
       || !providerPrepared
@@ -3501,7 +3500,9 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     remoteLoadInFlight = true
     void controlRequestJson('/api/mobile-access/remote/control')
       .then(data => { if (epoch === remoteSnapshotEpoch) renderRemote(data) }, error => {
-        if (epoch === remoteSnapshotEpoch) remoteStatus.textContent = remoteFailureTextFor(error, 'requestFailed')
+        if (epoch !== remoteSnapshotEpoch) return
+        remoteStatus.textContent = remoteFailureText || remoteFailureTextFor(error, 'requestFailed')
+        if (remoteStatus.style) remoteStatus.style.display = ''
       })
       .finally(() => { remoteLoadInFlight = false })
   }
