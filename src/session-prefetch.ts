@@ -108,7 +108,9 @@ export interface PrefetchClock {
   now(): number
 }
 
-/** In-memory per-session cooldown ledger plus MRU switch tracking (pure). */
+type PrefetchRequest = (path: string, init?: RequestInit) => Promise<Response>
+
+/** In-memory per-session cooldown ledger plus MRU switch tracking. */
 export class SessionPrefetchTracker {
   private readonly cooldownUntil = new Map<string, number>()
   private previousSession: string | undefined
@@ -135,8 +137,23 @@ export class SessionPrefetchTracker {
     if (!this.config.enabled) return { action: 'skip', reason: 'disabled' }
     const cooldownUntil = this.cooldownUntil.get(previous) ?? 0
     if (this.clock.now() < cooldownUntil) return { action: 'skip', reason: 'cooldown' }
-    this.cooldownUntil.set(previous, this.clock.now() + this.config.cooldownMs)
     return { action: 'warm', target: previous }
+  }
+
+  /** Each layout effect owns its settle timer and any request it starts. */
+  schedulePrefetch(sessionId: string, request: PrefetchRequest): (() => void) | undefined {
+    const decision = this.switchTo(sessionId)
+    if (decision.action !== 'warm') return
+    let dispose: (() => void) | undefined
+    const timer = setTimeout(() => {
+      // Canceled timers cost nothing; even a failed or aborted request counts.
+      this.cooldownUntil.set(decision.target, this.clock.now() + this.config.cooldownMs)
+      dispose = prefetchSession(request, decision.target, this.config.timeoutMs)
+    }, this.config.settleMs)
+    return () => {
+      clearTimeout(timer)
+      dispose?.()
+    }
   }
 
   /** Whether the switch already passed the settle window (pure predicate). */
@@ -161,7 +178,7 @@ export class SessionPrefetchTracker {
  * this repo uses (scripts/smoke-client-module-settings.mjs, smoke-draft-transfer.mjs).
  * A bare `args.sessionId` is rejected with `gateway/arguments-invalid`.
  */
-export function prefetchSession(request: (path: string, init?: RequestInit) => Promise<Response>, sessionId: string, timeoutMs: number): () => void {
+export function prefetchSession(request: PrefetchRequest, sessionId: string, timeoutMs: number): () => void {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   void (async () => {
