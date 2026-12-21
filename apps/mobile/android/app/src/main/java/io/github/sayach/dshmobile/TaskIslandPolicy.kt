@@ -12,6 +12,15 @@ import java.security.MessageDigest
  */
 internal object TaskIslandPolicy {
     fun fingerprint(progress: WidgetProgress?, deviceKey: String? = null): String {
+        return buildFingerprint(progress, deviceKey, legacyProgressFields = false)
+    }
+
+    /** The 0.8.12-and-earlier fingerprint; read only to recognise its persisted swipe state. */
+    fun legacyFingerprint(progress: WidgetProgress?, deviceKey: String? = null): String {
+        return buildFingerprint(progress, deviceKey, legacyProgressFields = true)
+    }
+
+    private fun buildFingerprint(progress: WidgetProgress?, deviceKey: String?, legacyProgressFields: Boolean): String {
         val content = buildString {
             fun field(value: Any?) {
                 val text = value?.toString().orEmpty()
@@ -23,7 +32,9 @@ internal object TaskIslandPolicy {
                     field(task.sessionId)
                     field(task.title)
                     field(task.state.name)
+                    if (legacyProgressFields) field(task.tool)
                     field(task.turn)
+                    if (legacyProgressFields) field(task.step)
                     field(task.startedAt)
                 }
         }

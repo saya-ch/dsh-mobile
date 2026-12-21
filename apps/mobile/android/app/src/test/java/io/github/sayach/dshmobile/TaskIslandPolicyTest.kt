@@ -34,6 +34,12 @@ class TaskIslandPolicyTest {
         assertEquals(original, TaskIslandPolicy.fingerprint(progress, "computer"))
     }
 
+    @Test fun legacyFingerprintStillRecognisesItsOriginalProgressFields() {
+        val original = TaskIslandPolicy.legacyFingerprint(content(), "computer")
+        assertNotEquals(original, TaskIslandPolicy.legacyFingerprint(content(listOf(task.copy(tool = "edit"))), "computer"))
+        assertNotEquals(original, TaskIslandPolicy.legacyFingerprint(content(listOf(task.copy(step = 99))), "computer"))
+    }
+
     @Test fun idleResidencySwitchAndDismissalAreIndependent() {
         assertTrue(TaskIslandPolicy.shouldShow(true, true, 0, "A", null))
         assertFalse(TaskIslandPolicy.shouldShow(false, true, 2, "A", null))

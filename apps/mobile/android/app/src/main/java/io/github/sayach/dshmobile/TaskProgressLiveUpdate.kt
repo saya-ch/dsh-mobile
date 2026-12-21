@@ -162,13 +162,16 @@ internal object TaskProgressLiveUpdate {
     fun contentFingerprint(context: Context, progress: WidgetProgress?): String =
         TaskIslandPolicy.fingerprint(progress, BackgroundNotificationService.activeDevice(context)?.key)
 
+    /** Fingerprint written by 0.8.12 and earlier; accept only to keep its swipe dismissal across upgrade. */
+    private fun legacyContentFingerprint(context: Context, progress: WidgetProgress?): String =
+        TaskIslandPolicy.legacyFingerprint(progress, BackgroundNotificationService.activeDevice(context)?.key)
+
     fun shouldShow(context: Context, progress: WidgetProgress?): Boolean {
-        val prefs = preferences(context)
         val fingerprint = contentFingerprint(context, progress)
-        val dismissed = prefs.getString(KEY_DISMISSED, null)
         val active = TaskProgressWidgetModel.summary(progress).let { it.running + it.waiting }
+        if (isDismissed(context, progress)) return false
         return TaskIslandPolicy.shouldShow(
-            isEnabled(context), appRunning, active, fingerprint, dismissed,
+            isEnabled(context), appRunning, active, fingerprint, null,
         )
     }
 
@@ -176,9 +179,10 @@ internal object TaskProgressLiveUpdate {
     fun onContentChanged(context: Context, progress: WidgetProgress?) {
         val prefs = preferences(context)
         val fingerprint = contentFingerprint(context, progress)
+        val legacyFingerprint = legacyContentFingerprint(context, progress)
         val previous = prefs.getString(KEY_OBSERVED, null) ?: prefs.getString(KEY_POSTED_CONTENT, null)
         prefs.edit().putString(KEY_OBSERVED, fingerprint).apply {
-            if (previous != fingerprint) {
+            if (previous != fingerprint && previous != legacyFingerprint) {
                 remove(KEY_DISMISSED).remove(KEY_POSTED_TOKEN).remove(KEY_POSTED_CONTENT)
                 // A running retry of the recorded turn is a new attempt. Remember it so a
                 // legacy bare outcome (or a missing state) from the previous attempt cannot
@@ -194,16 +198,26 @@ internal object TaskProgressLiveUpdate {
         }.apply()
     }
 
-    fun isDismissed(context: Context, progress: WidgetProgress?): Boolean =
-        preferences(context).getString(KEY_DISMISSED, null) == contentFingerprint(context, progress)
+    fun isDismissed(context: Context, progress: WidgetProgress?): Boolean {
+        val prefs = preferences(context)
+        val dismissed = prefs.getString(KEY_DISMISSED, null) ?: return false
+        val current = contentFingerprint(context, progress)
+        if (dismissed == current) return true
+        if (dismissed != legacyContentFingerprint(context, progress)) return false
+        // Migrate a matching 0.8.12 fingerprint before any later step/tool snapshot can change it.
+        prefs.edit().putString(KEY_DISMISSED, current).apply()
+        return true
+    }
 
     /** Only the notification actually swiped may suppress content; stale delete intents cannot hide a newer record. */
     fun onDismissed(context: Context, token: String, fingerprint: String) {
         val prefs = preferences(context)
+        val progress = TaskProgressWidgetStore(context).load()
+        val current = contentFingerprint(context, progress)
         if (prefs.getString(KEY_POSTED_TOKEN, null) != token ||
             prefs.getString(KEY_POSTED_CONTENT, null) != fingerprint ||
-            contentFingerprint(context, TaskProgressWidgetStore(context).load()) != fingerprint) return
-        prefs.edit().putString(KEY_DISMISSED, fingerprint).putString(KEY_OBSERVED, fingerprint).apply()
+            (current != fingerprint && legacyContentFingerprint(context, progress) != fingerprint)) return
+        prefs.edit().putString(KEY_DISMISSED, current).putString(KEY_OBSERVED, current).apply()
         update(context)
         BackgroundNotificationService.requestIslandRefresh()
     }

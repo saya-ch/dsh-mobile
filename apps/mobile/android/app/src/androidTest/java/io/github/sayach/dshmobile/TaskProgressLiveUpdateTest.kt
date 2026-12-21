@@ -671,6 +671,7 @@ class TaskProgressLiveUpdateTest {
         assertTrue(store.save(snapshot("running", step = 1, tool = "read")))
         onMain { TaskProgressLiveUpdate.setAppRunning(context, true) }
         awaitIsland(1, 0)
+        waitResolved()
         val before = islandRecord()
         val beforeToken = before.notification.deleteIntent
 
@@ -682,7 +683,25 @@ class TaskProgressLiveUpdateTest {
 
         assertTrue(store.save(snapshot("waiting", step = 3, tool = "ask_user_question")))
         onMain { TaskProgressLiveUpdate.update(context) }
+        val waitingTitle = LocalePreference.resources(context).getQuantityString(R.plurals.live_update_waiting_title, 1, 1)
+        awaitRecords { records -> records.any { it.id == 7101 && it.tag == null &&
+            it.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() == waitingTitle } }
         awaitIsland(1, 0, waiting = 1)
+        assertTrue("a visible waiting-state change still republishes the record",
+            islandRecord().postTime > before.postTime)
+    }
+
+    @Test
+    fun legacyDismissedFingerprintSurvivesUpgradeAndStepProgress() {
+        val progress = requireNotNull(TaskProgressWidgetModel.parse(snapshot("running", step = 1, tool = "read")))
+        val legacy = TaskIslandPolicy.legacyFingerprint(progress, BackgroundNotificationService.activeDevice(context)?.key)
+        val prefs = context.getSharedPreferences("dsh_mobile_island", Context.MODE_PRIVATE)
+        assertTrue(prefs.edit().putString("dismissed_content", legacy).commit())
+
+        assertTrue("the previous release's swipe dismissal is recognised", TaskProgressLiveUpdate.isDismissed(context, progress))
+        val next = requireNotNull(TaskProgressWidgetModel.parse(snapshot("running", step = 2, tool = "edit")))
+        assertTrue("migrated dismissal survives later step/tool progress", TaskProgressLiveUpdate.isDismissed(context, next))
+        assertEquals(TaskProgressLiveUpdate.contentFingerprint(context, next), prefs.getString("dismissed_content", null))
     }
 
     @Test
