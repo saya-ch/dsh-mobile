@@ -705,6 +705,7 @@ export function markNativeMobileSettings(root: ParentNode): number {
 }
 
 const AUTO_HISTORY_THRESHOLD_PX = 64
+const HISTORY_PULL_DISTANCE_PX = 32
 
 /** Travel, in CSS pixels, that separates a header strip pan from a tap on a chip. */
 const STRIP_DRAG_THRESHOLD_PX = 8
@@ -872,6 +873,27 @@ export function shouldAutoLoadEarlier(previousTop: number, currentTop: number): 
   return currentTop <= AUTO_HISTORY_THRESHOLD_PX && currentTop < previousTop - 0.5
 }
 
+/** Leave native prefetch to DSH. A transient blocker can drop its automatic
+ * intent while the page stays buffered; only then try the manual control. */
+export function tryAutoLoadEarlier(loader: Element | undefined, mode: 'legacy' | 'recover'): boolean {
+  if (loader === undefined) return false
+  if (mode === 'legacy' && loader.hasAttribute('data-chat-history')) return false
+  if (mode === 'recover' && (!loader.isConnected || loader.getAttribute('data-chat-history') !== 'pendingConsumption'
+    || loader.closest('[data-chat-following-tail]') !== null)) return false
+  const button = loader.querySelector<HTMLButtonElement>('button')
+  if (button === null || button.disabled || button.getAttribute('aria-disabled') === 'true') return false
+  // ChatView renders the idle action first, followed by loading, processing,
+  // error and exhausted labels. Input held can also expose the first label,
+  // so check this only after a quiet release. Unknown markup stays manual.
+  if (mode === 'recover') {
+    const labels = Array.from(button.children)
+    if (labels.length !== 5 || !labels.every((label, index) => label.tagName === 'SPAN'
+      && label.getAttribute('aria-hidden') === String(index !== 0))) return false
+  }
+  button.click()
+  return true
+}
+
 /**
  * Retain the native idle label's wrapping space while its button displays a shorter busy label.
  * @param loader - the row whose hidden sizing text shares the button's grid cell.
@@ -913,6 +935,9 @@ export interface HistoryAutoLoadHooks {
   readonly shouldLoad: (previousTop: number, currentTop: number) => boolean
   /** Click the loader button when it accepts a click; report `false` otherwise. */
   readonly tryLoad: () => boolean
+  /** Read the live session before and after a pull, even before the next render pass. */
+  readonly session: () => string | null
+  readonly recover: () => void
   readonly schedule: (fn: () => void, ms: number) => unknown
   readonly cancel: (id: unknown) => void
 }
@@ -920,7 +945,8 @@ export interface HistoryAutoLoadHooks {
 /** Touch changes identify the contacts whose start/end this scroller actually observed. */
 export interface HistoryIntentEvent {
   readonly type: string
-  readonly changedTouches?: ArrayLike<{ readonly identifier: number }>
+  readonly changedTouches?: ArrayLike<{ readonly identifier: number; readonly clientX?: number; readonly clientY?: number }>
+  readonly touches?: { readonly length: number }
 }
 
 export interface HistoryAutoLoadGate {
@@ -980,6 +1006,9 @@ export function resolveHistoryGateIdentity(input: HistoryGateIdentityInput): His
  */
 export function createHistoryAutoLoadGate(hooks: HistoryAutoLoadHooks): HistoryAutoLoadGate {
   let armed = false
+  // Native recovery needs stronger evidence than a scroll delta: a single
+  // deliberate downward drag, not a tap followed by a layout adjustment.
+  let pull: { x: number; y: number; atTop: boolean; session: string; released: boolean } | undefined
   let armedByWheel = false
   let pendingIntent = false
   const touchIds = new Set<number>()
@@ -1012,6 +1041,8 @@ export function createHistoryAutoLoadGate(hooks: HistoryAutoLoadHooks): HistoryA
   const onQuiet = (): void => {
     quietPending = false
     quietId = undefined
+    const gesture = pull
+    pull = undefined
     if (touchIds.size > 0) {
       // A listed contact keeps the gesture open: never click under a finger. An
       // intent held by the lease dies here, and its ownership is re-anchored, so
@@ -1021,7 +1052,8 @@ export function createHistoryAutoLoadGate(hooks: HistoryAutoLoadHooks): HistoryA
       armed = false
       return
     }
-    settle()
+    if (!settle() && gesture?.released && (pendingIntent || gesture.atTop)
+      && hooks.getTop() <= AUTO_HISTORY_THRESHOLD_PX && hooks.session() === gesture.session) hooks.recover()
     armed = false
     pendingIntent = false
   }
@@ -1038,6 +1070,7 @@ export function createHistoryAutoLoadGate(hooks: HistoryAutoLoadHooks): HistoryA
   }
   const onScroll = (): void => {
     const top = hooks.getTop()
+    if (top > previousTop + 0.5) pull = undefined
     const eligible = armed && hooks.shouldLoad(previousTop, top)
     // Track the top while disarmed too: a script-driven write is a fact about the
     // viewport, and hiding it would let the next drag look like a longer upward move.
@@ -1072,6 +1105,11 @@ export function createHistoryAutoLoadGate(hooks: HistoryAutoLoadHooks): HistoryA
           if (changed.length === 0) break
           // A new gesture cannot spend an intent left by a previously refused load.
           if (touchIds.size === 0) pendingIntent = false
+          const first = changed[0]
+          const session = hooks.session()
+          pull = session && touchIds.size === 0 && changed.length === 1 && (event.touches?.length ?? 1) === 1
+            && first?.clientX !== undefined && first.clientY !== undefined
+            ? { x: first.clientX, y: first.clientY, atTop: hooks.getTop() <= 0.5, session, released: false } : undefined
           for (const touch of changed) touchIds.add(touch.identifier)
           arm(false)
           break
@@ -1079,7 +1117,11 @@ export function createHistoryAutoLoadGate(hooks: HistoryAutoLoadHooks): HistoryA
         case 'touchmove':
           if (Array.from(event.changedTouches ?? []).some(touch => touchIds.has(touch.identifier))) arm(false)
           break
+        case 'nested-scroll':
+          pull = undefined
+          break
         case 'wheel':
+          pull = undefined
           // A listed contact keeps wheel input on the deferred path even after
           // an unused arm expires. Contact-free wheel input still loads immediately.
           if (touchIds.size === 0) pendingIntent = false
@@ -1089,7 +1131,16 @@ export function createHistoryAutoLoadGate(hooks: HistoryAutoLoadHooks): HistoryA
         case 'touchcancel': {
           let endedOwnedTouch = false
           for (const touch of Array.from(event.changedTouches ?? [])) {
-            if (touchIds.delete(touch.identifier)) endedOwnedTouch = true
+            if (!touchIds.delete(touch.identifier)) continue
+            endedOwnedTouch = true
+            // At the hard top, iOS can deliver a pull without any scroll delta.
+            // Keep this intent separate: it must never load a legacy page.
+            if (event.type === 'touchend' && (event.touches?.length ?? 0) === 0 && pull
+              && touch.clientX !== undefined && touch.clientY !== undefined) {
+              const dy = touch.clientY - pull.y
+              pull.released = dy >= HISTORY_PULL_DISTANCE_PX && dy > Math.abs(touch.clientX - pull.x)
+              pull.atTop &&= hooks.getTop() <= 0.5
+            } else pull = undefined
           }
           if (endedOwnedTouch) restartQuiet()
           break
@@ -1107,7 +1158,10 @@ export function createHistoryAutoLoadGate(hooks: HistoryAutoLoadHooks): HistoryA
             break
           }
           armed = false
-          cancelQuiet()
+          // A pull at zero can recover a buffered page, but must not arm a
+          // later scripted scroll to start a legacy request.
+          if (pull?.released && pull.atTop) restartQuiet()
+          else cancelQuiet()
           break
         }
         case 'scroll':
@@ -1118,6 +1172,7 @@ export function createHistoryAutoLoadGate(hooks: HistoryAutoLoadHooks): HistoryA
       }
     },
     reset: top => {
+      pull = undefined
       armed = false
       armedByWheel = false
       pendingIntent = false
@@ -1141,7 +1196,10 @@ export function createHistoryAutoLoadGate(hooks: HistoryAutoLoadHooks): HistoryA
 /** Observe descendant input but only this scroller's movement; return its listener disposer. */
 export function bindHistoryAutoLoadGate(scroller: EventTarget, gate: Pick<HistoryAutoLoadGate, 'handleEvent'>): () => void {
   const onEvent = (event: Event): void => {
-    if ((event.type === 'scroll' || event.type === 'scrollend') && event.target !== scroller) return
+    if ((event.type === 'scroll' || event.type === 'scrollend') && event.target !== scroller) {
+      if (event.type === 'scroll') gate.handleEvent({ type: 'nested-scroll' })
+      return
+    }
     gate.handleEvent(event)
   }
   for (const type of HISTORY_INTENT_EVENTS) scroller.addEventListener(type, onEvent, HISTORY_INTENT_LISTENER_OPTIONS)
@@ -2075,19 +2133,14 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
     // Native locale changes may replace only the button's text node.
     if (next !== undefined) historyLabelObserver.observe(next, { childList: true, characterData: true, subtree: true })
   }
-  const historyLoadButton = (): HTMLButtonElement | undefined => {
-    const loader = historyScroller === undefined ? undefined : firstByClassSuffix(historyScroller, '_older')
-    return loader?.querySelector<HTMLButtonElement>('button') ?? undefined
-  }
+  const liveHistoryLoader = () => historyScroller === undefined ? undefined : firstByClassSuffix(historyScroller, '_older')
   const historyAutoLoadGate = createHistoryAutoLoadGate({
     getTop: () => Math.max(0, historyScroller?.scrollTop ?? 0),
     shouldLoad: shouldAutoLoadEarlier,
-    tryLoad: () => {
-      const button = historyLoadButton()
-      if (button === undefined || button.disabled || button.getAttribute('aria-disabled') === 'true') return false
-      button.click()
-      return true
-    },
+    tryLoad: () => tryAutoLoadEarlier(liveHistoryLoader(), 'legacy'),
+    session: () => document.hidden ? null : historyScroller?.closest('[data-conversation-session]')
+      ?.getAttribute('data-conversation-session') ?? null,
+    recover: () => tryAutoLoadEarlier(liveHistoryLoader(), 'recover'),
     schedule: (fn, ms) => window.setTimeout(fn, ms),
     cancel: id => { window.clearTimeout(id as number) },
   })

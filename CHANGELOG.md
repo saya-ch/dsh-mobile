@@ -2,6 +2,12 @@
 
 Notable changes are recorded here. GitHub Releases provide the downloadable packages and generated commit notes.
 
+## Unreleased
+
+### Plugin
+
+- Let DSH load earlier messages when it has its own automatic pager. If a fetched page remains stuck at “Load earlier”, a downward pull near the top can reveal it after scrolling settles. Older clients keep their existing gesture controls.
+
 ## Android 0.8.13 - 2026-12-21
 
 - Stop the task-island notification from posting again when only `step` or `tool` changes. Those fields are not rendered in the notification, but were part of its content identity and rotated the delete token on every event. Same-turn step/tool progress now leaves the record and its delete token in place, so a locked screen is not woken by unchanged ongoing content; real task, count, connection, language and theme changes still update. Reported by @owenzhao in [#558](https://github.com/saya-ch/dsh-mobile/issues/558).

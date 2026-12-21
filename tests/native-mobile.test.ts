@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { stockOwnsMobileDrawer } from '../src/native-mobile.js'
+import { stockOwnsMobileDrawer, tryAutoLoadEarlier } from '../src/native-mobile.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { activeSessionForSoftEnter, BROWSER_COMPOSER_EDITOR_QUERY, bindBrowserComposerSoftEnter, bindComposerSoftEnter, bindHistoryAutoLoadGate, composerIsLandingHero, createDocumentCompositionGuard, createHeaderStripPanController, createHistoryAutoLoadGate, createSwitchComputerHold, dispatchComposerImageDrop, drawerScrimVisible, HISTORY_INTENT_LISTENER_OPTIONS, HISTORY_SCROLL_QUIET_MS, installNativeMobileSurface, installStockMobileBack, isBrowserTouchEnterLineBreak, isComposerMediaOriginCurrent, isSoftKeyboardEnterLineBreak, markNativeMobileSettings, measureHeaderStripOverflow, mediaActionClassName, nativeAppOwnsComposerEnter, NATIVE_MOBILE_OVERLAY_QUERY, NATIVE_MOBILE_STYLES, NATIVE_MOBILE_TOGGLE_QUERY, preflightComposerImageDrop, resolveBrowserComposerEditor, resolveComposerSessionOrigin, resolveHistoryGateIdentity, resolveNativeMobileFrame, resolveNativeMobileLanguage, shouldAutoLoadEarlier, stockMainPanelOpen, syncHistoryLoaderLabel, SWITCH_COMPUTER_CLICK_SUPPRESSION_MS, SWITCH_COMPUTER_LONG_PRESS_MS, SWITCH_COMPUTER_MOVE_TOLERANCE_PX, SWITCH_COMPUTER_NATIVE_ACTION } from '../src/native-mobile.js'
 
@@ -671,6 +671,57 @@ describe('native mobile presentation', () => {
     expect(source).toMatch(/label\(\s*['\"]Allegati immagine non disponibili['\"]\s*,\s*['\"]Image attachments are unavailable['\"]\s*,\s*['\"]图片附件不可用['\"]/)
     expect(source).not.toContain('AttachmentOwner')
     expect(source).toMatch(/label\(\s*['\"]Ramo corrente['\"]\s*,\s*['\"]Current branch['\"]\s*,\s*['\"]当前分支['\"]/)
+  })
+
+  it('only recovers a prepared native page with the idle action exposed', () => {
+    const click = vi.fn()
+    const row = (status: string | null, current = 'more') => {
+      const states = ['more', 'loading', 'processing', 'error', 'start']
+      const visible = states.includes(current) ? current : 'more'
+      const children = states.map(state => ({
+        tagName: 'SPAN', getAttribute: (name: string) => name === 'aria-hidden' ? String(state !== visible) : null,
+      }))
+      const button = {
+        click, children, disabled: current === 'disabled',
+        getAttribute: (name: string) => name === 'aria-disabled' && current === 'aria-disabled' ? 'true' : null,
+      }
+      return {
+        isConnected: current !== 'detached',
+        getAttribute: (name: string) => name === 'data-chat-history' ? status : null,
+        closest: (selector: string) => selector === '[data-chat-following-tail]' && current === 'following' ? {} : null,
+        querySelector: (selector: string) => selector === 'button' && current !== 'missing' ? button : null,
+      } as unknown as Element
+    }
+    for (const state of [null, 'idle', 'loading', 'error', 'unknown']) {
+      expect(tryAutoLoadEarlier(row(state), 'recover')).toBe(false)
+    }
+    for (const state of ['loading', 'processing', 'error', 'start', 'missing', 'following', 'disabled', 'aria-disabled', 'detached']) {
+      expect(tryAutoLoadEarlier(row('pendingConsumption', state), 'recover')).toBe(false)
+    }
+    expect(click).not.toHaveBeenCalled()
+    expect(tryAutoLoadEarlier(row('pendingConsumption'), 'recover')).toBe(true)
+    expect(click).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves automatic paging to marked history controls and clicks only enabled legacy buttons', () => {
+    let clicks = 0
+    const row = (status?: string, disabled = false, ariaDisabled = false) => ({
+      hasAttribute: (name: string) => name === 'data-chat-history' && status !== undefined,
+      querySelector: () => ({
+        disabled,
+        getAttribute: (name: string) => name === 'aria-disabled' && ariaDisabled ? 'true' : null,
+        click: () => { clicks++ },
+      }),
+    }) as unknown as Element
+    for (const status of ['idle', 'loading', 'pendingConsumption', 'error']) {
+      expect(tryAutoLoadEarlier(row(status), 'legacy')).toBe(false)
+    }
+    expect(tryAutoLoadEarlier(undefined, 'legacy')).toBe(false)
+    expect(tryAutoLoadEarlier(row(undefined, true), 'legacy')).toBe(false)
+    expect(tryAutoLoadEarlier(row(undefined, false, true), 'legacy')).toBe(false)
+    expect(clicks).toBe(0)
+    expect(tryAutoLoadEarlier(row(), 'legacy')).toBe(true)
+    expect(clicks).toBe(1)
   })
 
   it('loads older history only after an upward scroll reaches the top zone', () => {
@@ -1414,6 +1465,8 @@ const HISTORY_INTENT_EVENTS = ['touchstart', 'touchmove', 'wheel', 'scroll', 'sc
 
 interface HistoryGateHarnessOptions {
   readonly top?: number
+  readonly session?: () => string | null
+  readonly recover?: () => void
   /** Whether the loader button accepts a click; an absent hook always accepts it. */
   readonly loadable?: () => boolean
 }
@@ -1426,6 +1479,8 @@ function historyGateHarness(options: HistoryGateHarnessOptions = {}) {
   let clicks = 0
   const gate = createHistoryAutoLoadGate({
     getTop: () => Math.max(0, top),
+    session: options.session ?? (() => 'first'),
+    recover: () => options.recover?.(),
     shouldLoad: shouldAutoLoadEarlier,
     tryLoad: () => {
       if (options.loadable !== undefined && !options.loadable()) return false
@@ -1519,6 +1574,103 @@ describe('history loader label', () => {
 
 describe('history auto-load gate', () => {
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
+
+  it('checks for stalled native history only after a quiet released pull at the hard top', () => {
+    vi.useFakeTimers()
+    const recover = vi.fn()
+    const h = historyGateHarness({ top: 0, recover })
+    const touch = (type: string, clientY: number) => h.gate.handleEvent({ type, changedTouches: [{ identifier: 1, clientX: 10, clientY }] })
+    for (const [end, y] of [['touchend', 100], ['touchend', 60], ['touchcancel', 150]] as const) {
+      touch('touchstart', 100)
+      touch('touchmove', y)
+      touch(end, y)
+      vi.advanceTimersByTime(HISTORY_SCROLL_QUIET_MS)
+    }
+    expect(recover).not.toHaveBeenCalled()
+    touch('touchstart', 100)
+    touch('touchmove', 150)
+    touch('touchend', 150)
+    h.gate.handleEvent({ type: 'scrollend' })
+    vi.advanceTimersByTime(HISTORY_SCROLL_QUIET_MS - 1)
+    expect(recover).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(recover).toHaveBeenCalledTimes(1)
+    expect(h.clicks()).toBe(0)
+  })
+
+  it.each(['horizontal', 'cancelled pinch', 'tap before layout', 'held too long', 'reversal', 'wheel', 'nested scroll', 'dispose'])('ignores %s for native recovery', scenario => {
+    vi.useFakeTimers()
+    const recover = vi.fn()
+    const atTop = scenario === 'horizontal' || scenario === 'nested scroll'
+    const h = historyGateHarness({ top: atTop ? 0 : 80, loadable: () => false, recover })
+    const added = vi.spyOn(h.scroller, 'addEventListener')
+    h.bind()
+    const touch = (type: string, clientX: number, clientY: number) => h.gate.handleEvent({ type, changedTouches: [{ identifier: 1, clientX, clientY }] })
+    touch('touchstart', 0, 0)
+    if (scenario === 'held too long') vi.advanceTimersByTime(HISTORY_SCROLL_QUIET_MS)
+    if (scenario === 'cancelled pinch') h.touch('touchstart', [2], [1, 2])
+    if (!atTop && scenario !== 'tap before layout') h.scroll(10)
+    if (scenario === 'nested scroll') {
+      const listener = added.mock.calls.find(call => call[0] === 'scroll')?.[1]
+      if (typeof listener !== 'function') throw new Error('History scroll listener was not bound')
+      listener(new Event('scroll')) // target differs from the conversation scrollport
+    }
+    if (scenario === 'cancelled pinch') h.touch('touchcancel', [2], [1])
+    if (scenario === 'reversal') h.scroll(55)
+    touch('touchend', scenario === 'horizontal' ? 120 : 0, scenario === 'tap before layout' ? 0 : 40)
+    if (scenario === 'tap before layout') h.scroll(10)
+    if (scenario === 'wheel') h.input('wheel')
+    if (scenario === 'dispose') h.gate.dispose()
+    vi.advanceTimersByTime(HISTORY_SCROLL_QUIET_MS)
+    expect(recover).not.toHaveBeenCalled()
+  })
+
+  it('a pull without scroll movement never extends the legacy arm past scrollend', () => {
+    vi.useFakeTimers()
+    const h = historyGateHarness({ top: 0 })
+    h.bind()
+    h.gate.handleEvent({ type: 'touchstart', changedTouches: [{ identifier: 1, clientX: 0, clientY: 0 }] })
+    h.gate.handleEvent({ type: 'touchend', changedTouches: [{ identifier: 1, clientX: 0, clientY: 100 }] })
+    h.input('scrollend')
+    h.scroll(100)
+    h.scroll(20)
+    h.input('scrollend')
+    vi.advanceTimersByTime(HISTORY_SCROLL_QUIET_MS)
+    expect(h.clicks()).toBe(0)
+  })
+
+  it('does not recover across a reused conversation before the next binding pass', () => {
+    vi.useFakeTimers()
+    let session = 'first'
+    const recover = vi.fn()
+    const h = historyGateHarness({ top: 0, session: () => session, recover })
+    h.gate.handleEvent({ type: 'touchstart', changedTouches: [{ identifier: 1, clientX: 0, clientY: 0 }] })
+    h.gate.handleEvent({ type: 'touchend', changedTouches: [{ identifier: 1, clientX: 0, clientY: 100 }] })
+    session = 'second'
+    vi.advanceTimersByTime(HISTORY_SCROLL_QUIET_MS)
+    expect(recover).not.toHaveBeenCalled()
+  })
+
+  it('rechecks a refused touch load after quiet, never across a session switch or zone exit', () => {
+    vi.useFakeTimers()
+    const recover = vi.fn()
+    const h = historyGateHarness({ loadable: () => false, recover })
+    h.bind()
+    for (const action of ['reset', 'exit', 'cancel', 'stay', 'momentum']) {
+      recover.mockClear()
+      h.scroll(200)
+      h.gate.handleEvent({ type: 'touchstart', changedTouches: [{ identifier: 1, clientX: 10, clientY: 80 }] })
+      h.scroll(action === 'momentum' ? 90 : 10)
+      h.gate.handleEvent({ type: action === 'cancel' ? 'touchcancel' : 'touchend', changedTouches: [{ identifier: 1, clientX: 10, clientY: 270 }] })
+      if (action === 'momentum') h.scroll(10)
+      h.input('scrollend')
+      if (action === 'reset') h.gate.reset(10)
+      if (action === 'exit') h.scroll(120)
+      expect(recover).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(HISTORY_SCROLL_QUIET_MS)
+      expect(recover).toHaveBeenCalledTimes(action === 'stay' || action === 'momentum' ? 1 : 0)
+    }
+  })
 
   it('never chains loads without fresh user input', () => {
     vi.useFakeTimers()

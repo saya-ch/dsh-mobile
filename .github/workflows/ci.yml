@@ -269,8 +269,11 @@ jobs:
           fi
           node scripts/negative-control.mjs "$RUNNER_TEMP/scroll-negative.log" "Viewport negative control detected"
       - name: Verify history auto-load scroll stability
-        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-rc.3'
+        if: matrix.dsh == '0.2.0-rc.2' || matrix.dsh == '0.2.1-rc.3' || matrix.dsh == '0.3.0-rc.4'
         run: npm run smoke:history-scroll
+      - name: Verify recovery of buffered native history after a pull
+        if: matrix.dsh == '0.3.0-rc.4'
+        run: npm run smoke:history-scroll -- --compact
       - name: Capture credential-masked Mobile surfaces
         if: matrix.dsh == '0.2.0-rc.2'
         run: npm run capture:screenshots -- --out "$RUNNER_TEMP/mobile-capture"
