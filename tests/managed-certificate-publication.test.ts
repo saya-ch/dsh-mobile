@@ -17,6 +17,9 @@ vi.mock('node:timers/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:timers/promises')>()
   return { ...actual, setTimeout: fault.wait }
 })
+// This fixture runs the retry branches with a Windows platform stub on every OS;
+// ACL behavior is covered by private-file-desktop.test.ts.
+vi.mock('../src/private-file.js', () => ({ restrictPrivateFile: vi.fn(async () => undefined) }))
 vi.mock('node:fs/promises', async () => {
   const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
   return {
