@@ -6,12 +6,13 @@ import {
   randomBytes,
 } from 'node:crypto'
 import { execFileText as execFile } from './exec-file.js'
-import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { networkInterfaces, type NetworkInterfaceInfo } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { generate } from 'selfsigned'
 import { restrictPrivateFile } from './private-file.js'
 import { formatHostname, parseCidr } from './network.js'
+import { renamePrivateFileWithRetry } from './durable-state.js'
 
 /** One active private IPv4 address tied to a stable operating-system interface name. */
 export interface LanNetwork {
@@ -454,7 +455,7 @@ async function stagePrivateFile(file: string, contents: string | Uint8Array): Pr
 async function atomicWrite(file: string, contents: string | Uint8Array): Promise<void> {
   const temporary = await stagePrivateFile(file, contents)
   try {
-    await rename(temporary, file)
+    await renamePrivateFileWithRetry(temporary, file)
     await restrictPrivateFile(file)
   } finally { await rm(temporary, { force: true }) }
 }
@@ -488,7 +489,7 @@ async function installServerCertificatePair(output: ServerCertificateFiles, cert
         backups.push(old === undefined ? undefined : await stagePrivateFile(file, old))
       }
       for (let index = 0; index < files.length; index += 1) {
-        await rename(staged[index]!, files[index]!)
+        await renamePrivateFileWithRetry(staged[index]!, files[index]!)
         promoted += 1
       }
     } catch (error) {
@@ -497,7 +498,7 @@ async function installServerCertificatePair(output: ServerCertificateFiles, cert
         try {
           const backup = backups[index]
           if (backup === undefined) await rm(files[index]!, { force: true })
-          else await rename(backup, files[index]!)
+          else await renamePrivateFileWithRetry(backup, files[index]!)
         } catch (restoreError) { restored = false; failures.push(restoreError) }
       }
     } finally {

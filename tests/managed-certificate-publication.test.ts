@@ -5,15 +5,28 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ensureManagedCa, issueServerCertificate } from '../src/managed-setup.js'
 
-const fault = vi.hoisted(() => ({ destination: '', enabled: false, cleanupFailure: false }))
+const fault = vi.hoisted(() => ({
+  destination: '',
+  remaining: 0,
+  codes: [] as string[],
+  cleanupFailure: false,
+  attempts: 0,
+  wait: vi.fn(async (_delay: number) => undefined),
+}))
+vi.mock('node:timers/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:timers/promises')>()
+  return { ...actual, setTimeout: fault.wait }
+})
 vi.mock('node:fs/promises', async () => {
   const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
   return {
     ...actual,
     rename: async (source: string, destination: string): Promise<void> => {
-      if (fault.enabled && destination === fault.destination) {
-        fault.enabled = false
-        throw Object.assign(new Error('injected key promotion failure'), { code: 'EPERM' })
+      if (fault.remaining !== 0 && destination === fault.destination) {
+        const code = fault.codes.shift() ?? 'EPERM'
+        if (fault.remaining > 0) fault.remaining -= 1
+        fault.attempts += 1
+        throw Object.assign(new Error('injected key promotion failure'), { code })
       }
       await actual.rename(source, destination)
     },
@@ -29,9 +42,13 @@ vi.mock('node:fs/promises', async () => {
 
 const roots: string[] = []
 afterEach(async () => {
-  fault.enabled = false
   fault.destination = ''
+  fault.remaining = 0
+  fault.codes = []
+  fault.attempts = 0
   fault.cleanupFailure = false
+  fault.wait.mockClear()
+  vi.unstubAllGlobals()
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
 })
 
@@ -50,7 +67,7 @@ describe('managed server certificate publication', () => {
     const oldCert = await readFile(files.certFile)
     const oldKey = await readFile(files.keyFile)
     fault.destination = files.keyFile
-    fault.enabled = true
+    fault.remaining = -1
     fault.cleanupFailure = true
     const failure = await issueServerCertificate(files, { commonName: 'replacement', ipAddresses: ['8.8.8.8'] }, files).catch(error => error)
     expect(failure).toBeInstanceOf(AggregateError)
@@ -67,7 +84,7 @@ describe('managed server certificate publication', () => {
     const oldCert = await readFile(files.certFile)
     const oldKey = await readFile(files.keyFile)
     fault.destination = files.keyFile
-    fault.enabled = true
+    fault.remaining = -1
     await expect(issueServerCertificate(files, { commonName: 'replacement', ipAddresses: ['8.8.8.8'] }, files))
       .rejects.toThrow('injected key promotion failure')
     expect(await readFile(files.certFile)).toEqual(oldCert)
@@ -76,6 +93,7 @@ describe('managed server certificate publication', () => {
     expect(certificate.checkPrivateKey(createPrivateKey(await readFile(files.keyFile)))).toBe(true)
     expect(certificate.verify(ca.publicKey)).toBe(true)
     expect((await readdir(root)).filter(name => name.endsWith('.tmp'))).toEqual([])
+    fault.remaining = 0
     await issueServerCertificate(files, { commonName: 'retry', ipAddresses: ['8.8.8.8'] }, files)
     expect(new X509Certificate(await readFile(files.certFile)).subjectAltName).toContain('IP Address:8.8.8.8')
   })
@@ -83,15 +101,69 @@ describe('managed server certificate publication', () => {
   it('withdraws the first file after an interrupted initial installation and allows retry', async () => {
     const { root, files, ca } = await fixture()
     fault.destination = files.keyFile
-    fault.enabled = true
+    fault.remaining = -1
     await expect(issueServerCertificate(files, { commonName: 'initial', ipAddresses: ['1.2.3.4'] }, files))
       .rejects.toThrow('injected key promotion failure')
     await expect(readFile(files.certFile)).rejects.toMatchObject({ code: 'ENOENT' })
     await expect(readFile(files.keyFile)).rejects.toMatchObject({ code: 'ENOENT' })
     expect(new X509Certificate(await readFile(files.caCertFile)).fingerprint256).toBe(ca.fingerprint256)
     expect((await readdir(root)).filter(name => name.endsWith('.tmp'))).toEqual([])
+    fault.remaining = 0
     await issueServerCertificate(files, { commonName: 'retry', ipAddresses: ['1.2.3.4'] }, files)
     const certificate = new X509Certificate(await readFile(files.certFile))
     expect(certificate.checkPrivateKey(createPrivateKey(await readFile(files.keyFile)))).toBe(true)
+  })
+
+  it('retries transient Windows certificate promotion contention and then installs the new pair', async () => {
+    vi.stubGlobal('process', { ...process, platform: 'win32' })
+    const { root, files } = await fixture()
+    await issueServerCertificate(files, { commonName: 'original', ipAddresses: ['1.2.3.4'] }, files)
+    fault.destination = files.keyFile
+    fault.remaining = 2
+    fault.codes = ['EPERM', 'EBUSY']
+
+    await issueServerCertificate(files, { commonName: 'replacement', ipAddresses: ['8.8.8.8'] }, files)
+
+    expect(fault.attempts).toBe(2)
+    expect(fault.wait.mock.calls.map(call => call[0])).toEqual([50, 100])
+    const certificate = new X509Certificate(await readFile(files.certFile))
+    expect(certificate.subjectAltName).toContain('IP Address:8.8.8.8')
+    expect(certificate.checkPrivateKey(createPrivateKey(await readFile(files.keyFile)))).toBe(true)
+    expect((await readdir(root)).filter(name => name.endsWith('.tmp'))).toEqual([])
+  })
+
+  it('gives up after eight Windows promotion attempts and restores the old pair', async () => {
+    vi.stubGlobal('process', { ...process, platform: 'win32' })
+    const { root, files } = await fixture()
+    await issueServerCertificate(files, { commonName: 'original', ipAddresses: ['1.2.3.4'] }, files)
+    const oldCert = await readFile(files.certFile)
+    const oldKey = await readFile(files.keyFile)
+    fault.destination = files.keyFile
+    fault.remaining = -1
+
+    await expect(issueServerCertificate(files, { commonName: 'replacement', ipAddresses: ['8.8.8.8'] }, files))
+      .rejects.toThrow('injected key promotion failure')
+
+    expect(fault.attempts).toBe(8)
+    expect(fault.wait.mock.calls.map(call => call[0])).toEqual([50, 100, 200, 400, 400, 400, 400])
+    expect(await readFile(files.certFile)).toEqual(oldCert)
+    expect(await readFile(files.keyFile)).toEqual(oldKey)
+    expect((await readdir(root)).filter(name => name.endsWith('.tmp'))).toEqual([])
+  })
+
+  it('does not retry a Windows-only EPERM on other platforms', async () => {
+    vi.stubGlobal('process', { ...process, platform: 'linux' })
+    const { files } = await fixture()
+    await issueServerCertificate(files, { commonName: 'original', ipAddresses: ['1.2.3.4'] }, files)
+    const oldCert = await readFile(files.certFile)
+    fault.destination = files.keyFile
+    fault.remaining = 1
+
+    await expect(issueServerCertificate(files, { commonName: 'replacement', ipAddresses: ['8.8.8.8'] }, files))
+      .rejects.toThrow('injected key promotion failure')
+
+    expect(fault.attempts).toBe(1)
+    expect(fault.wait).not.toHaveBeenCalled()
+    expect(await readFile(files.certFile)).toEqual(oldCert)
   })
 })
