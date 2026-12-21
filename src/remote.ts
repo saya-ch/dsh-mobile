@@ -52,6 +52,11 @@ export interface RemoteProviderStore {
   save(state: RemoteProviderState): Promise<void>
 }
 
+/** Only a rejected selection check represents a conflict with the caller's provider. */
+export class RemoteProviderChangedError extends Error {
+  constructor() { super('remote_provider_changed') }
+}
+
 function aggregateErrors(errors: readonly unknown[], message: string): Error | undefined {
   if (errors.length === 0) return undefined
   if (errors.length === 1 && errors[0] instanceof Error) return errors[0]
@@ -130,7 +135,7 @@ export class RemoteProviderCoordinator {
    */
   mutateSelected<T>(provider: RemoteProvider, operation: (controller: RemoteProviderController) => Promise<T>): Promise<T> {
     return this.enqueue(async () => {
-      if (provider !== this.selectedValue) throw new Error('remote_provider_changed')
+      if (provider !== this.selectedValue) throw new RemoteProviderChangedError()
       return operation(this.controller())
     })
   }
@@ -184,10 +189,13 @@ export class RemoteProviderCoordinator {
         .filter(provider => provider !== this.selectedValue)
         .map(provider => this.controllers[provider].setEnabled(false)),
     )
-    const errors = [
-      ...(operationError === undefined ? [] : [operationError]),
-      ...results.filter(result => result.status === 'rejected').map(result => result.reason as unknown),
-    ]
+    const errors = results.filter(result => result.status === 'rejected').map(result => result.reason as unknown)
+    if (operationError instanceof RemoteProviderChangedError) {
+      // Activation never ran. Keep the conflict primary and retain any cleanup failures for diagnosis.
+      if (errors.length > 0) operationError.cause = new AggregateError(errors, 'remote provider cleanup failed')
+      throw operationError
+    }
+    if (operationError !== undefined) errors.unshift(operationError)
     const failure = aggregateErrors(errors, 'remote provider operation failed')
     if (failure !== undefined) throw failure
     return value as T

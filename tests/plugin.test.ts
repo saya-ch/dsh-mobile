@@ -2140,6 +2140,32 @@ describe('stock DSH lifecycle', () => {
     expect(JSON.parse(lan.body)).toEqual({ running: false, rebindSupported: false })
   })
 
+  it('reports a provider mismatch even when disabling FRP fails, without exposing cleanup details', async () => {
+    const { route } = await mount()
+    const selected = vi.spyOn(FunnelController.prototype, 'setEnabled').mockRejectedValue(new Error('unexpected activation'))
+    const inactive = vi.spyOn(FrpController.prototype, 'setEnabled').mockRejectedValueOnce(new Error('private cleanup detail'))
+    const response = await invoke(route, 'POST', '/api/mobile-access/remote/control', '{"provider":"frp","running":true}')
+    expect(selected).not.toHaveBeenCalled()
+    expect(inactive.mock.calls).toEqual([[false]])
+    expect(response.status).toBe(409)
+    expect(JSON.parse(response.body)).toEqual({ error: 'remote_provider_changed' })
+    expect(JSON.parse((await invoke(route, 'GET', '/api/mobile-access/remote/control')).body)).toMatchObject({ provider: 'tailscale', running: false })
+  })
+
+  it('does not classify incidental cleanup errors as provider mismatches', async () => {
+    const { route } = await mount()
+    const incidental = new Error('remote_provider_changed')
+    const inactive = vi.spyOn(FrpController.prototype, 'setEnabled')
+    for (const failure of [incidental, new AggregateError([incidental], 'remote provider operation failed')]) {
+      inactive.mockClear().mockRejectedValueOnce(failure)
+      const response = await invoke(route, 'POST', '/api/mobile-access/remote/control', '{"provider":"tailscale","running":false}')
+      expect(inactive.mock.calls).toEqual([[false]])
+      expect(inactive.mock.settledResults).toEqual([{ type: 'rejected', value: failure }])
+      expect(response.status).toBe(500)
+      expect(JSON.parse(response.body)).toEqual({ error: 'internal_error' })
+    }
+  })
+
   it('does not create control files for remote providers that were never enabled', async () => {
     const mounted = await mount()
     for (const provider of ['cpolar', 'cloudflared', 'frp', 'origin', 'iroh']) {

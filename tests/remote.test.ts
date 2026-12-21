@@ -218,6 +218,36 @@ describe('remote provider selection', () => {
     expect(controllers.cpolar.enabled).toBe(false)
   })
 
+  it('settles all inactive providers and retains cleanup errors behind a rejected selection', async () => {
+    const controllers = { tailscale: new FakeRemoteController(), cpolar: new FakeRemoteController(), cloudflared: new FakeRemoteController(), frp: new FakeRemoteController(), origin: new FakeRemoteController(), iroh: new FakeRemoteController() }
+    const coordinator = new RemoteProviderCoordinator('tailscale', controllers, { save: async () => {} })
+    const activate = vi.fn(async () => {})
+    const first = new Error('cpolar cleanup failed')
+    const second = new Error('frp cleanup failed')
+    let release!: () => void
+    const barrier = new Promise<void>(resolve => { release = resolve })
+    const cpolar = vi.spyOn(controllers.cpolar, 'setEnabled').mockRejectedValueOnce(first)
+    const frp = vi.spyOn(controllers.frp, 'setEnabled').mockImplementationOnce(async () => { await barrier; throw second })
+    let settled = false
+    const result = coordinator.mutateSelected('origin', activate).catch((error: unknown) => error).finally(() => { settled = true })
+    try {
+      await new Promise<void>(resolve => { setImmediate(resolve) })
+      expect(cpolar.mock.calls).toEqual([[false]])
+      expect(frp.mock.calls).toEqual([[false]])
+      expect(settled).toBe(false)
+    } finally { release() }
+    const error = await result as Error
+    expect(activate).not.toHaveBeenCalled()
+    expect(controllers.tailscale.changes).toEqual([])
+    for (const controller of [controllers.cloudflared, controllers.origin, controllers.iroh]) expect(controller.changes).toEqual([false])
+    expect(error.message).toBe('remote_provider_changed')
+    expect(error.cause).toBeInstanceOf(AggregateError)
+    const failures = (error.cause as AggregateError).errors
+    expect(failures).toHaveLength(2)
+    expect(failures[0]).toBe(first)
+    expect(failures[1]).toBe(second)
+  })
+
   it('keeps configuration and activation in one queue item before a later provider selection', async () => {
     const controllers = { tailscale: new FakeRemoteController(), cpolar: new FakeRemoteController(), cloudflared: new FakeRemoteController(), frp: new FakeRemoteController(), origin: new FakeRemoteController(), iroh: new FakeRemoteController() }
     const coordinator = new RemoteProviderCoordinator('origin', controllers, { save: async () => {} })
