@@ -268,9 +268,11 @@ export function installComposerReadingMode(options: ComposerReadingModeOptions):
   // overflow:hidden); the conversation scrolls inside the container above, so its
   // scrollTop is the only truthful reading progress.
   let lastTop = scroller()?.scrollTop ?? 0
-  let rafPending = false
+  let frame: number | undefined
+  let disposed = false
   const sample = (): void => {
-    rafPending = false
+    if (disposed) return
+    frame = undefined
     const port = scroller()
     if (port === undefined) return
     const top = port.scrollTop
@@ -289,10 +291,9 @@ export function installComposerReadingMode(options: ComposerReadingModeOptions):
   const onScroll = (event: Event): void => {
     const target = event.target
     if (target === null || !(target as Element).hasAttribute?.(CONVERSATION_SCROLL_SELECTOR.slice(1, -1))) return
-    if (rafPending) return
-    rafPending = true
+    if (frame !== undefined) return
     if (view === null) { sample(); return }
-    view.requestAnimationFrame(sample)
+    frame = view.requestAnimationFrame(sample)
   };
   // A draft or an in-flight submission is only visible in the composer, so a
   // collapse there would look like data loss.
@@ -349,6 +350,9 @@ export function installComposerReadingMode(options: ComposerReadingModeOptions):
   return {
     expand,
     dispose(): void {
+      if (disposed) return
+      disposed = true
+      if (frame !== undefined) view?.cancelAnimationFrame(frame)
       doc.removeEventListener('scroll', onScroll, { capture: true })
       doc.removeEventListener('pointerdown', onPointerDown, true)
       doc.removeEventListener('focusin', onFocusIn, true)
