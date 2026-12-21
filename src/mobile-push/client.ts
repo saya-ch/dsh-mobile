@@ -406,6 +406,7 @@ export function createMobilePushController(api: MobilePushApiAdapter, environmen
   let testInFlight = false
   let testOwner = 0
   let attempt = 0
+  let refreshRevision = 0
   let ownedSubscription: BrowserPushSubscription | undefined
   let currentHostSubscription: BrowserPushSubscription | undefined
   const consentedSubscriptions = new WeakSet<BrowserPushSubscription>()
@@ -435,12 +436,15 @@ export function createMobilePushController(api: MobilePushApiAdapter, environmen
     return undefined
   }
   const refresh = async (token: number): Promise<boolean> => {
+    // Reads may supersede other reads, but never a newer mutation or controller lifetime.
+    const revision = ++refreshRevision, operation = attempt
+    const currentRead = () => current(token) && revision === refreshRevision && operation === attempt
     const blocked = detect()
-    if (blocked) { if (current(token)) publish({ state: blocked }); return false }
+    if (blocked) { if (currentRead()) publish({ state: blocked }); return false }
     try {
       const requestedInstallId = identity.get()
       const [nextConfig, subscription] = await Promise.all([api.getConfig(requestedInstallId), environment.pushManager!.getSubscription()])
-      if (!current(token)) return false
+      if (!currentRead()) return false
       config = nextConfig
       existing = subscription
       preparedInstallId = nextConfig.installationId || requestedInstallId
@@ -463,9 +467,9 @@ export function createMobilePushController(api: MobilePushApiAdapter, environmen
         publish({ state: 'ready', preferences: nextConfig.preferences })
       }
       return true
-    } catch (error) { if (current(token)) publish({ state: 'failed', error: safeError(error) }); return false }
+    } catch (error) { if (currentRead()) publish({ state: 'failed', error: safeError(error) }); return false }
   }
-  const refreshNow = (): void => { if (active) void refresh(generation) }
+  const refreshNow = (): void => { if (active && !mutationBusy) void refresh(generation) }
   return {
     start() { active = true; generation += 1; config = undefined; ownedSubscription = undefined; publish({ state: 'pending' }); refreshNow() },
     stop() {

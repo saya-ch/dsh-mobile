@@ -162,9 +162,9 @@ export class PushRegistry {
       ...(currentFingerprint === undefined ? {} : { subscriptionFingerprint: currentFingerprint }),
       ...(retiredFingerprints.length === 0 ? {} : { retiredSubscriptionFingerprints: retiredFingerprints }),
       installationId, ownerGeneration: this.ownerGeneration(owner), registrationGeneration: registration?.generation ?? 0,
-      // Retained FCM health does not make explicitly withdrawn consent active.
-      status: isFcm && !registration?.enabled ? 'disabled'
-        : registration?.health === 'repair-required' ? 'repair-required' : registration?.health === 'suspended' ? 'suspended' : registration?.enabled ? 'enabled' : 'disabled',
+      // Apple key repair stays visible, but retained suspension never overrides opt-out.
+      status: !isFcm && registration?.health === 'repair-required' ? 'repair-required'
+        : !registration?.enabled ? 'disabled' : registration.health === 'ready' ? 'enabled' : registration.health,
       preferences: clone(registration?.preferences ?? defaultPreferences),
     }
   }

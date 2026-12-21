@@ -421,6 +421,85 @@ describe('mobile push browser controller', () => {
     controller.stop()
   })
 
+  it.each(['resolve', 'reject'] as const)('ignores a late page refresh (%s) after Disable reads back fresh guards', async outcome => {
+    const enabled = { ...config, status: 'enabled' as const, registrationGeneration: 4 }
+    const held = Promise.withResolvers<PushConfig>()
+    const getConfig = vi.fn<MobilePushApiAdapter['getConfig']>().mockResolvedValueOnce(enabled).mockReturnValueOnce(held.promise)
+      .mockResolvedValue({ ...config, ownerGeneration: 2, registrationGeneration: 5 })
+    const { controller, api } = setup({}, { getConfig })
+    controller.start()
+    await flush()
+    expect(controller.getSnapshot().state).toBe('enabled')
+    controller.refresh()
+    expect(getConfig).toHaveBeenCalledTimes(2)
+    await controller.disable()
+    expect(controller.getSnapshot().state).toBe('disabled')
+    if (outcome === 'resolve') held.resolve(enabled)
+    else held.reject(new Error('old read failed'))
+    await flush()
+    expect(controller.getSnapshot().state).toBe('disabled')
+    await controller.enableFromGesture()
+    expect(api.enroll).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ownerGeneration: 2, registrationGeneration: 5 }))
+    expect(controller.getSnapshot().state).toBe('enabled')
+    controller.stop()
+  })
+
+  it('does not let a focus refresh supersede the Disable read-back', async () => {
+    const held = deferred<PushConfig>()
+    const reading = deferred<void>()
+    const getConfig = vi.fn<MobilePushApiAdapter['getConfig']>().mockResolvedValueOnce({ ...config, status: 'enabled' })
+      .mockImplementationOnce(() => { reading.resolve(); return held.promise }).mockResolvedValue(config)
+    const { controller, api } = setup({}, { getConfig })
+    controller.start()
+    await flush()
+    const disabling = controller.disable()
+    await reading.promise
+    controller.refresh()
+    await flush()
+    const duringReadBack = controller.getSnapshot().state
+    held.resolve({ ...config, ownerGeneration: 2, registrationGeneration: 3 })
+    await disabling
+    expect(duringReadBack).toBe('disabled')
+    await controller.enableFromGesture()
+    expect(api.enroll).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ownerGeneration: 2, registrationGeneration: 3 }))
+    controller.stop()
+  })
+
+  it('keeps the newest page refresh when two reads finish in reverse order', async () => {
+    const held = deferred<PushConfig>()
+    const getConfig = vi.fn<MobilePushApiAdapter['getConfig']>().mockReturnValueOnce(held.promise).mockResolvedValue(config)
+    const { controller } = setup({}, { getConfig })
+    controller.start()
+    controller.refresh()
+    await flush()
+    expect(controller.getSnapshot().state).toBe('ready')
+    held.resolve({ ...config, status: 'enabled' })
+    await flush()
+    expect(controller.getSnapshot().state).toBe('ready')
+    controller.stop()
+  })
+
+  it('keeps an explicit Enable ahead of page reads started before and during enrollment', async () => {
+    const held = deferred<PushConfig>()
+    const ack = deferred<PushEnrollmentResult>()
+    const getConfig = vi.fn<MobilePushApiAdapter['getConfig']>().mockResolvedValueOnce(config).mockReturnValueOnce(held.promise).mockResolvedValue(config)
+    const { controller } = setup({}, { getConfig, enroll: () => ack.promise })
+    controller.start()
+    await flush()
+    controller.refresh()
+    const enabling = controller.enableFromGesture()
+    controller.refresh()
+    await flush()
+    const duringEnrollment = controller.getSnapshot().state
+    ack.resolve(enrollment(1))
+    await enabling
+    held.resolve(config)
+    await flush()
+    expect(duringEnrollment).toBe('pending')
+    expect(controller.getSnapshot().state).toBe('enabled')
+    controller.stop()
+  })
+
   it('unsubscribes a subscription created by an attempt whose save fails', async () => {
     const { controller, subscription } = setup({}, { enroll: vi.fn(async () => { throw new Error('host failure') }) })
     controller.start()
