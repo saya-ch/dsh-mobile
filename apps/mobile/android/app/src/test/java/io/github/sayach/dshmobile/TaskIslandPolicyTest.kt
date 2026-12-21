@@ -28,6 +28,17 @@ class TaskIslandPolicyTest {
         assertNotEquals(original, TaskIslandPolicy.fingerprint(content(), "other-computer"))
     }
 
+    @Test fun notificationFingerprintIgnoresStepAndToolButKeepsVisibleAndAttemptGenerations() {
+        val original = TaskIslandPolicy.notificationFingerprint(content(), "computer")
+        assertEquals(original, TaskIslandPolicy.notificationFingerprint(
+            content(listOf(task.copy(tool = "edit", step = 99))), "computer"))
+        val changes = listOf(task.copy(state = WidgetTaskState.WAITING), task.copy(title = "New title"),
+            task.copy(turn = 3), task.copy(startedAt = 200L))
+        changes.forEach { assertNotEquals(original,
+            TaskIslandPolicy.notificationFingerprint(content(listOf(it)), "computer")) }
+        assertNotEquals(original, TaskIslandPolicy.notificationFingerprint(content(), "other-computer"))
+    }
+
     @Test fun idleResidencySwitchAndDismissalAreIndependent() {
         assertTrue(TaskIslandPolicy.shouldShow(true, true, 0, "A", null))
         assertFalse(TaskIslandPolicy.shouldShow(false, true, 2, "A", null))

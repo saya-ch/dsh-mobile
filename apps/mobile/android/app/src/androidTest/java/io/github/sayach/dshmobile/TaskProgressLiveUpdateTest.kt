@@ -525,12 +525,17 @@ class TaskProgressLiveUpdateTest {
         startedAt: Long = taskStartedAt,
         sessionId: String = "island-qa",
         turn: Int = 42,
-    ): String = JSONObject()
-        .put("version", 1).put("generatedAt", updatedAt)
-        .put("tasks", JSONArray().put(JSONObject()
+        step: Int = 0,
+        tool: String? = null,
+    ): String {
+        val task = JSONObject()
             .put("sessionId", sessionId).put("title", "Island QA")
-            .put("state", state).put("turn", turn).put("startedAt", startedAt).put("updatedAt", updatedAt)))
-        .toString()
+            .put("state", state).put("turn", turn).put("step", step)
+            .put("startedAt", startedAt).put("updatedAt", updatedAt)
+        if (tool != null) task.put("tool", tool)
+        return JSONObject().put("version", 1).put("generatedAt", updatedAt)
+            .put("tasks", JSONArray().put(task)).toString()
+    }
 
     private fun pending(): Boolean {
         var value = false
@@ -659,6 +664,54 @@ class TaskProgressLiveUpdateTest {
         onMain { TaskProgressLiveUpdate.update(context) }
         assertFalse("a stale delete cannot suppress the newer waiting record", TaskProgressLiveUpdate.isDismissed(context, store.load()))
         awaitIsland(1, 0, waiting = 1)
+    }
+
+    @Test
+    fun stepAndToolProgressDoNotRepostIslandOrRotateItsDeleteToken() {
+        assertTrue(store.save(snapshot("running", step = 1, tool = "read")))
+        onMain { TaskProgressLiveUpdate.setAppRunning(context, true) }
+        awaitIsland(1, 0)
+        waitResolved()
+        val before = islandRecord()
+        val beforeToken = before.notification.deleteIntent
+
+        assertTrue(store.save(snapshot("running", step = 2, tool = "edit")))
+        onMain { TaskProgressLiveUpdate.update(context) }
+        assertIslandUnchanged(before, 1_200)
+        assertEquals("same-turn step/tool progress keeps the delete token",
+            beforeToken, islandRecord().notification.deleteIntent)
+
+        assertTrue(store.save(snapshot("waiting", step = 3, tool = "ask_user_question")))
+        onMain { TaskProgressLiveUpdate.update(context) }
+        val waitingTitle = LocalePreference.resources(context).getQuantityString(R.plurals.live_update_waiting_title, 1, 1)
+        awaitRecords { records -> records.any { it.id == 7101 && it.tag == null &&
+            it.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() == waitingTitle } }
+        awaitIsland(1, 0, waiting = 1)
+        assertTrue("a visible waiting-state change still republishes the record",
+            islandRecord().postTime > before.postTime)
+    }
+
+    @Test
+    fun repostAfterSystemRemovalRotatesTokenSoOldDeleteCannotDismiss() {
+        assertTrue(store.save(snapshot("running", step = 1, tool = "read")))
+        onMain { TaskProgressLiveUpdate.setAppRunning(context, true) }
+        awaitIsland(1, 0)
+        waitResolved()
+        val old = islandRecord().notification
+
+        manager.cancel(7101)
+        awaitRecords { records -> records.none { it.id == 7101 } }
+        assertTrue(store.save(snapshot("running", step = 2, tool = "edit")))
+        onMain { TaskProgressLiveUpdate.update(context) }
+        awaitIsland(1, 0)
+        assertNotEquals("a re-post after OS removal uses a fresh delete token",
+            old.deleteIntent, islandRecord().notification.deleteIntent)
+
+        deliverDelete(old)
+        onMain { TaskProgressLiveUpdate.update(context) }
+        assertFalse("a stale delete cannot dismiss the re-posted record",
+            TaskProgressLiveUpdate.isDismissed(context, store.load()))
+        awaitIsland(1, 0)
     }
 
     @Test

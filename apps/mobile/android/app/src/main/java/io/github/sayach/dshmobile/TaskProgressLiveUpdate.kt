@@ -162,6 +162,17 @@ internal object TaskProgressLiveUpdate {
     fun contentFingerprint(context: Context, progress: WidgetProgress?): String =
         TaskIslandPolicy.fingerprint(progress, BackgroundNotificationService.activeDevice(context)?.key)
 
+    private fun notificationFingerprint(context: Context, progress: WidgetProgress?): String =
+        TaskIslandPolicy.notificationFingerprint(progress, BackgroundNotificationService.activeDevice(context)?.key)
+
+    /** A reuse is only safe while the record that carries the token is still the active island. */
+    private fun hasActiveIslandRecord(context: Context): Boolean = runCatching {
+        context.getSystemService(NotificationManager::class.java)?.activeNotifications?.any {
+            it.tag == null && (it.id == ISLAND_ID || it.id == BackgroundNotificationService.FOREGROUND_ID) &&
+                it.notification.deleteIntent != null
+        } == true
+    }.getOrDefault(false)
+
     fun shouldShow(context: Context, progress: WidgetProgress?): Boolean {
         val prefs = preferences(context)
         val fingerprint = contentFingerprint(context, progress)
@@ -176,10 +187,14 @@ internal object TaskProgressLiveUpdate {
     fun onContentChanged(context: Context, progress: WidgetProgress?) {
         val prefs = preferences(context)
         val fingerprint = contentFingerprint(context, progress)
+        val tokenFingerprint = notificationFingerprint(context, progress)
+        val posted = prefs.getString(KEY_POSTED_CONTENT, null)
+        val tokenGenerationChanged = posted != null && posted != tokenFingerprint
         val previous = prefs.getString(KEY_OBSERVED, null) ?: prefs.getString(KEY_POSTED_CONTENT, null)
         prefs.edit().putString(KEY_OBSERVED, fingerprint).apply {
+            if (tokenGenerationChanged) remove(KEY_POSTED_TOKEN).remove(KEY_POSTED_CONTENT)
             if (previous != fingerprint) {
-                remove(KEY_DISMISSED).remove(KEY_POSTED_TOKEN).remove(KEY_POSTED_CONTENT)
+                remove(KEY_DISMISSED)
                 // A running retry of the recorded turn is a new attempt. Remember it so a
                 // legacy bare outcome (or a missing state) from the previous attempt cannot
                 // suppress the retry's notification; the unread system record stays.
@@ -200,19 +215,21 @@ internal object TaskProgressLiveUpdate {
     /** Only the notification actually swiped may suppress content; stale delete intents cannot hide a newer record. */
     fun onDismissed(context: Context, token: String, fingerprint: String) {
         val prefs = preferences(context)
+        val progress = TaskProgressWidgetStore(context).load()
         if (prefs.getString(KEY_POSTED_TOKEN, null) != token ||
             prefs.getString(KEY_POSTED_CONTENT, null) != fingerprint ||
-            contentFingerprint(context, TaskProgressWidgetStore(context).load()) != fingerprint) return
-        prefs.edit().putString(KEY_DISMISSED, fingerprint).putString(KEY_OBSERVED, fingerprint).apply()
+            notificationFingerprint(context, progress) != fingerprint) return
+        val current = contentFingerprint(context, progress)
+        prefs.edit().putString(KEY_DISMISSED, current).putString(KEY_OBSERVED, current).apply()
         update(context)
         BackgroundNotificationService.requestIslandRefresh()
     }
 
     private fun deleteIntent(context: Context, progress: WidgetProgress?): PendingIntent {
-        val fingerprint = contentFingerprint(context, progress)
+        val fingerprint = notificationFingerprint(context, progress)
         val prefs = preferences(context)
         val token = prefs.getString(KEY_POSTED_TOKEN, null)
-            .takeIf { prefs.getString(KEY_POSTED_CONTENT, null) == fingerprint }
+            .takeIf { prefs.getString(KEY_POSTED_CONTENT, null) == fingerprint && hasActiveIslandRecord(context) }
             ?: UUID.randomUUID().toString()
         preferences(context).edit().putString(KEY_POSTED_CONTENT, fingerprint)
             .putString(KEY_POSTED_TOKEN, token).apply()
@@ -474,12 +491,13 @@ internal object TaskProgressLiveUpdate {
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(redacted)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
+        // The render identity covers the actual notification fields and the same-turn
+        // delete token; do not also pass the swipe-generation fingerprint here.
         return NotificationRenderIdentity.mark(
             context, decorate(
                 context, builder.build(), criticalText(context, summary), top?.title, focusEligible,
                 islandSummaryParts(context, summary),
             ),
-            contentFingerprint(context, progress),
         )
     }
 
