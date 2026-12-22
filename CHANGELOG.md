@@ -12,7 +12,13 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 - Keep an explicitly disabled push state visible after a historical suspension and ignore late refresh results ([#553](https://github.com/saya-ch/dsh-mobile/pull/553)); release iroh child-process listeners after ready/pairing waits, cancel obsolete reading-mode scroll frames, start session-prefetch cooldown on dispatch, and abort component downloads before shutdown drains ([#554](https://github.com/saya-ch/dsh-mobile/pull/554)–[#557](https://github.com/saya-ch/dsh-mobile/pull/557)).
 - Retry managed certificate rename contention on Windows while preserving the first error and cleaning up temporary files ([#562](https://github.com/saya-ch/dsh-mobile/pull/562)).
 - Keep the customization authentication notice hidden while the native App renews the Session and refreshes assets, with a 70-second fallback ([#564](https://github.com/saya-ch/dsh-mobile/pull/564)).
-- Reuse the Android task-progress Session across 15-second polls and stream reconnects. When the gateway Session pool is full, a device at its fair share rotates its own least-recently-used Session, and tied largest holders are compared by recent use, reducing cross-device eviction ([#561](https://github.com/saya-ch/dsh-mobile/issues/561), [#565](https://github.com/saya-ch/dsh-mobile/pull/565)).
+- Balance gateway Session eviction under load by per-device fair share and least-recently-used order, reducing cross-device eviction when a busy device renews ([#561](https://github.com/saya-ch/dsh-mobile/issues/561), [#565](https://github.com/saya-ch/dsh-mobile/pull/565)).
+
+## Android 0.8.14 - 2026-12-22
+
+- Reuse the task-progress Session across 15-second polls and stream reconnects instead of renewing for every request. Clear cached sessions and locks when a pairing is deleted, site data is cleared, or a device is revoked or expires, and prevent an in-flight renewal from repopulating the cache ([#561](https://github.com/saya-ch/dsh-mobile/issues/561), [#565](https://github.com/saya-ch/dsh-mobile/pull/565)).
+- Accept the previous task-island delete fingerprint after upgrade so the first swipe dismisses an existing notification. Disconnect failed background event-stream connections and reset the immediate 401 retry budget when the service rebinds ([#567](https://github.com/saya-ch/dsh-mobile/pull/567)).
+- Keep the existing Android package identity, established signer and stored pairings; upgrade in place.
 
 ## Android 0.8.13 - 2026-12-21
 
