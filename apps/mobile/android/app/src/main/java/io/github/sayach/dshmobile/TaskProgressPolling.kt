@@ -110,6 +110,7 @@ internal class TaskProgressWorker(context: Context, params: WorkerParameters) : 
                     NativeAuthFailureKind.DEVICE_EXPIRED,
                     NativeAuthFailureKind.PAIRING_EXPIRED,
                         -> {
+                            taskProgressSessionReuse.clear()
                             clearRevokedCopy(context, device, source, failure.kind)
                             Result.success()
                         }

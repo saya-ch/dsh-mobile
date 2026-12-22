@@ -183,6 +183,7 @@ internal class BackgroundNotificationService : Service() {
     private fun runLoop() {
         var failedAttempts = 0
         var authRetries = 0
+        var authRetryGeneration = bindingGeneration
         var lastFailure = "stream:closed"
         while (running.get()) {
             var stage = "renew"
@@ -190,6 +191,10 @@ internal class BackgroundNotificationService : Service() {
             var attempt: PairedDeviceRecord? = null
             var usedSession: NativeSession? = null
             val generation = bindingGeneration
+            if (generation != authRetryGeneration) {
+                authRetryGeneration = generation
+                authRetries = 0
+            }
             try {
                 val record = readDevice()
                 attempt = record
@@ -255,6 +260,7 @@ internal class BackgroundNotificationService : Service() {
                 // the copy and notifications that the newer binding owns. The same
                 // exact-credential rule the foreground session applies.
                 if (generation == bindingGeneration && ownsBinding(attempt)) {
+                    taskProgressSessionReuse.clear()
                     withdrawOptInUnless(unrecoverable)
                     break
                 }
@@ -368,31 +374,36 @@ internal class BackgroundNotificationService : Service() {
 
     private fun openEventStream(record: PairedDeviceRecord, session: NativeSession): HttpURLConnection {
         val connection = LocalTransport.open(record.origin, BACKGROUND_EVENT_PATH)
-        record.caCertificate?.let { connection.sslSocketFactory = PinnedTls.socketFactory(it) }
-        connection.requestMethod = "GET"
-        connection.connectTimeout = 15_000
-        connection.readTimeout = 45_000
-        connection.instanceFollowRedirects = false
-        connection.setRequestProperty("Accept", "text/event-stream")
-        connection.setRequestProperty("Cache-Control", "no-cache")
-        connection.setRequestProperty("Origin", record.origin.serialized)
-        connection.setRequestProperty("Sec-Fetch-Site", "same-origin")
-        connection.setRequestProperty(
-            "Cookie",
-            "dsh_ma_session=${session.sessionToken}; " +
-                "__Host-dsh_ma_session=${session.sessionToken}",
-        )
-        connection.connect()
-        val status = connection.responseCode
-        if (status == HttpURLConnection.HTTP_UNAUTHORIZED) throw NativeSessionRejectedException()
-        if (status != HttpURLConnection.HTTP_OK) {
-            throw IOException("background event stream rejected")
+        try {
+            record.caCertificate?.let { connection.sslSocketFactory = PinnedTls.socketFactory(it) }
+            connection.requestMethod = "GET"
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 45_000
+            connection.instanceFollowRedirects = false
+            connection.setRequestProperty("Accept", "text/event-stream")
+            connection.setRequestProperty("Cache-Control", "no-cache")
+            connection.setRequestProperty("Origin", record.origin.serialized)
+            connection.setRequestProperty("Sec-Fetch-Site", "same-origin")
+            connection.setRequestProperty(
+                "Cookie",
+                "dsh_ma_session=${session.sessionToken}; " +
+                    "__Host-dsh_ma_session=${session.sessionToken}",
+            )
+            connection.connect()
+            val status = connection.responseCode
+            if (status == HttpURLConnection.HTTP_UNAUTHORIZED) throw NativeSessionRejectedException()
+            if (status != HttpURLConnection.HTTP_OK) {
+                throw IOException("background event stream rejected")
+            }
+            if (!connection.contentType.orEmpty().substringBefore(';').trim()
+                    .equals("text/event-stream", ignoreCase = true)) {
+                throw IOException("background event stream returned the wrong content type")
+            }
+            return connection
+        } catch (failure: Exception) {
+            connection.disconnect()
+            throw failure
         }
-        if (!connection.contentType.orEmpty().substringBefore(';').trim()
-                .equals("text/event-stream", ignoreCase = true)) {
-            throw IOException("background event stream returned the wrong content type")
-        }
-        return connection
     }
 
     private fun readEvents(connection: HttpURLConnection, record: PairedDeviceRecord, source: TaskProgressWidgetStore.Source) {

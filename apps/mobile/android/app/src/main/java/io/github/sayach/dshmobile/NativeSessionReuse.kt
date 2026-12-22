@@ -2,6 +2,7 @@ package io.github.sayach.dshmobile
 
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /** A session was rejected with HTTP 401, as opposed to a network or server failure. */
 internal class NativeSessionRejectedException : IOException("native session rejected")
@@ -49,9 +50,11 @@ internal class NativeSessionReuse(
 
     private val entries = ConcurrentHashMap<CredentialKey, NativeSession>()
     private val deviceLocks = ConcurrentHashMap<CredentialKey, Any>()
+    private val generation = AtomicLong(0)
 
     fun session(device: PairedDeviceRecord, minRemainingMs: Long = MIN_REMAINING_MS): NativeSession {
         val key = keyOf(device)
+        val owner = generation.get()
         // A slow renewal for one credential (including an old address of the same
         // computer) must not hold up a different credential or overwrite its cache.
         synchronized(deviceLocks.computeIfAbsent(key) { Any() }) {
@@ -60,7 +63,9 @@ internal class NativeSessionReuse(
                 return existing
             }
             val renewed = renew(device)
-            entries[key] = renewed
+            // A local unpair/clear may race this network call; never repopulate a
+            // cache that was explicitly cleared while the renewal was in flight.
+            if (generation.get() == owner) entries[key] = renewed
             return renewed
         }
     }
@@ -71,7 +76,9 @@ internal class NativeSessionReuse(
     }
 
     fun clear() {
+        generation.incrementAndGet()
         entries.clear()
+        deviceLocks.clear()
     }
 
     private companion object {

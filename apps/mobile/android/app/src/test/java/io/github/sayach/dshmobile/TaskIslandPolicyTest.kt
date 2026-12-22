@@ -39,6 +39,19 @@ class TaskIslandPolicyTest {
         assertNotEquals(original, TaskIslandPolicy.notificationFingerprint(content(), "other-computer"))
     }
 
+    @Test fun acceptsCurrentAndLegacyPostedDeleteFingerprintsButNotStaleOnes() {
+        val progress = content()
+        val notification = TaskIslandPolicy.notificationFingerprint(progress, "computer")
+        val legacy = TaskIslandPolicy.fingerprint(progress, "computer")
+        assertNotEquals(notification, legacy)
+        assertTrue(TaskIslandPolicy.acceptsDismissal("token", notification, "token", notification, notification, legacy))
+        assertTrue(TaskIslandPolicy.acceptsDismissal("token", legacy, "token", legacy, notification, legacy))
+        assertFalse(TaskIslandPolicy.acceptsDismissal("old-token", legacy, "token", legacy, notification, legacy))
+        assertFalse(TaskIslandPolicy.acceptsDismissal("token", "other-content", "token", legacy, notification, legacy))
+        val changed = TaskIslandPolicy.fingerprint(content(listOf(task.copy(step = 99))), "computer")
+        assertFalse(TaskIslandPolicy.acceptsDismissal("token", legacy, "token", legacy, notification, changed))
+    }
+
     @Test fun idleResidencySwitchAndDismissalAreIndependent() {
         assertTrue(TaskIslandPolicy.shouldShow(true, true, 0, "A", null))
         assertFalse(TaskIslandPolicy.shouldShow(false, true, 2, "A", null))

@@ -316,23 +316,52 @@ describe('device and Session state', () => {
     await access.close()
   })
 
-  it('touchSession keeps a live streaming Session out of the LRU victim slot', async () => {
+  it('touchSession protects an active stream within a device share', async () => {
     let current = 10_000
-    const access = controller(new MemoryDeviceStore(), () => current, { maxSessions: 2 })
+    const access = controller(new MemoryDeviceStore(), () => current, { maxSessions: 3 })
     await access.initialize()
     const firstOpen = await access.openPairing()
     const stream = await access.pair('stream', firstOpen.token)
     const authorization = access.authorizeSession(stream.sessionToken)
     current += 1
+    const streamSecond = await access.renew(stream.deviceToken)
+    current += 1
     const secondOpen = await access.openPairing()
-    const churn = await access.pair('churn', secondOpen.token)
+    const other = await access.pair('other', secondOpen.token)
     current += 1
     access.touchSession(authorization)
     current += 1
-    const churnRenewed = await access.renew(churn.deviceToken)
+    const streamThird = await access.renew(stream.deviceToken)
     expect(access.authorizeSession(stream.sessionToken).deviceId).toBe(stream.deviceId)
-    expect(access.authorizeSession(churnRenewed.sessionToken).deviceId).toBe(churn.deviceId)
-    expect(access.metrics().sessions).toBe(2)
+    expect(() => access.authorizeSession(streamSecond.sessionToken)).toThrowError(AccessError)
+    expect(access.authorizeSession(streamThird.sessionToken).deviceId).toBe(stream.deviceId)
+    expect(access.authorizeSession(other.sessionToken).deviceId).toBe(other.deviceId)
+    expect(access.metrics().sessions).toBe(3)
+    await access.close()
+  })
+
+  it('keeps a device at fair share from evicting another device Session', async () => {
+    let current = 10_000
+    const access = controller(new MemoryDeviceStore(), () => current, { maxSessions: 3 })
+    await access.initialize()
+    const firstOpen = await access.openPairing()
+    const busy = await access.pair('busy', firstOpen.token)
+    current += 1
+    const secondOpen = await access.openPairing()
+    const other = await access.pair('other', secondOpen.token)
+    current += 1
+    const busySecond = await access.renew(busy.deviceToken)
+    current += 1
+    access.authorizeSession(busy.sessionToken)
+    current += 1
+    access.authorizeSession(busySecond.sessionToken)
+    current += 1
+    const busyThird = await access.renew(busy.deviceToken)
+    expect(() => access.authorizeSession(busy.sessionToken)).toThrowError(AccessError)
+    expect(access.authorizeSession(busySecond.sessionToken).deviceId).toBe(busy.deviceId)
+    expect(access.authorizeSession(busyThird.sessionToken).deviceId).toBe(busy.deviceId)
+    expect(access.authorizeSession(other.sessionToken).deviceId).toBe(other.deviceId)
+    expect(access.metrics().sessions).toBe(3)
     await access.close()
   })
 

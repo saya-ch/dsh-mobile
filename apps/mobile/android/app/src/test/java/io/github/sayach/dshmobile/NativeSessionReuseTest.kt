@@ -127,6 +127,34 @@ class NativeSessionReuseTest {
     }
 
     @Test
+    fun clearDuringRenewalPreventsLateSessionFromRepopulatingTheCache() {
+        val waiting = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val tokens = AtomicInteger()
+        val reuse = NativeSessionReuse(now = { 10_000L }, renew = {
+            if (tokens.get() == 0) {
+                waiting.countDown()
+                release.await(2, TimeUnit.SECONDS)
+            }
+            session("S${tokens.incrementAndGet()}".padEnd(43, 'x'), 60_000)
+        })
+        val pool = Executors.newSingleThreadExecutor()
+        try {
+            val inFlight = pool.submit<NativeSession> { reuse.session(device) }
+            assertTrue(waiting.await(2, TimeUnit.SECONDS))
+            reuse.clear()
+            release.countDown()
+            val stale = inFlight.get(2, TimeUnit.SECONDS)
+            val fresh = reuse.session(device)
+            assertNotSame("an in-flight renewal must not repopulate after clear()", stale, fresh)
+            assertEquals(2, tokens.get())
+        } finally {
+            release.countDown()
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
     fun pollingUsesTheReusableSessionAndRetriesOnceAfterUnauthorized() {
         val worker = File("src/main/java/io/github/sayach/dshmobile/TaskProgressPolling.kt").readText()
         assertTrue(worker.contains("taskProgressSessionReuse.session(device)"))
@@ -146,5 +174,7 @@ class NativeSessionReuseTest {
             .contains("if (authRetries == 0 && valid(subscription))"))
         assertTrue(File("src/main/java/io/github/sayach/dshmobile/BackgroundNotificationService.kt").readText()
             .contains("if (authRetries == 0 && running.get())"))
+        val activity = File("src/main/java/io/github/sayach/dshmobile/MainActivity.kt").readText()
+        assertTrue(activity.contains("taskProgressSessionReuse.clear()"))
     }
 }

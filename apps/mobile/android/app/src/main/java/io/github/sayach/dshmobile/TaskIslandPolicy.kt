@@ -53,4 +53,20 @@ internal object TaskIslandPolicy {
 
     fun shouldShow(enabled: Boolean, resident: Boolean, active: Int, fingerprint: String, dismissed: String?): Boolean =
         enabled && resident && fingerprint != dismissed
+
+    /**
+     * Accept the current delete token fingerprint, or the 0.8.13-and-earlier
+     * fingerprint that included tool/step. Both still require the exact posted
+     * token and content record, so a stale delete intent cannot dismiss a newer
+     * notification.
+     */
+    fun acceptsDismissal(
+        postedToken: String?,
+        postedContent: String?,
+        token: String,
+        fingerprint: String,
+        notificationFingerprint: String,
+        contentFingerprint: String,
+    ): Boolean = postedToken == token && postedContent == fingerprint &&
+        (notificationFingerprint == fingerprint || contentFingerprint == fingerprint)
 }
