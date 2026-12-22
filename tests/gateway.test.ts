@@ -1634,6 +1634,54 @@ describe('HTTP gateway', () => {
     expect(stock.body).not.toContain('__DSH_MOBILE_FRONTEND__')
   })
 
+  it('filters history through the live dedicated carrier without crossing a rebind', async () => {
+    const inner = await upstream('remote-settings')
+    const instance = await gateway(inner.port)
+    const paired = await pair(instance)
+    const headers = { ...browserHeaders(instance), accept: 'text/html', cookie: `${SESSION_COOKIE}=${paired.session}` }
+    const { body } = await request(instance.address().port, '/', { headers })
+    const start = body.indexOf('(()=>{if(window.__DSH_TRANSPORT__')
+    const end = body.indexOf('</script>', start)
+    expect(start).toBeGreaterThan(-1)
+    expect(end).toBeGreaterThan(start)
+    type Filter = (input: string, init: RequestInit, response: Response) => Promise<Response>
+    const page: {
+      fetch: typeof fetch
+      __DSH_TRANSPORT__?: { fetch: typeof fetch; bindMobileHistory?: (filter: Filter) => () => void }
+    } = { fetch: vi.fn() }
+    const { origin } = instance.address()
+    runInNewContext(body.slice(start, end), {
+      window: page, document: { cookie: '' }, location: { origin, href: `${origin}/` }, Request, Headers, URL,
+    })
+    const carrier = page.__DSH_TRANSPORT__!
+    expect(carrier.bindMobileHistory).toBeTypeOf('function')
+    const reply = new Response('page')
+    const send = vi.fn<typeof fetch>().mockResolvedValue(reply)
+    page.fetch = send
+    const route = 'api/session/page'
+    const init = { method: 'POST', signal: new AbortController().signal }
+    const first = vi.fn<Filter>()
+    const unbind = carrier.bindMobileHistory!(first)
+    const inFlight = carrier.fetch(route, init)
+    expect(send).toHaveBeenCalledWith(route, init)
+    const filtered = new Response('filtered')
+    const second = vi.fn<Filter>().mockResolvedValue(filtered)
+    const stop = carrier.bindMobileHistory!(second)
+    unbind()
+    expect(await inFlight).toBe(reply)
+    expect(first).not.toHaveBeenCalled()
+    expect(second).not.toHaveBeenCalled()
+    expect(await carrier.fetch(route, init)).toBe(filtered)
+    expect(second).toHaveBeenCalledWith(route, init, reply)
+    expect(await carrier.fetch('api/session/prompt', init)).toBe(reply)
+    const reason = new Error('cancelled')
+    send.mockRejectedValueOnce(reason)
+    await expect(carrier.fetch(route, init)).rejects.toBe(reason)
+    stop()
+    expect(await carrier.fetch(route, init)).toBe(reply)
+    expect(second).toHaveBeenCalledOnce()
+  })
+
   it('serves a DSH 0.1.2 mobile application batch without the stock layout factory', async () => {
     const inner = await upstream('batched')
     const directory = await mkdtemp(join(tmpdir(), 'dsh-mobile-batched-layout-'))
