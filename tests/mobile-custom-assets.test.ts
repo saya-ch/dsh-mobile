@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { installCustomAssets, startExtensionChangeStream } from '../src/client.js'
-import { installMobileConnectionRecovery, type MobileConnectionState } from '../src/client-recovery.js'
+import { installMobileConnectionRecovery, type MobileConnectionState, type MobileRecoveryBridge, type MobileRejectionHandler, type ObserveMobileRecoveryAction } from '../src/client-recovery.js'
 import { createMobileAssetLoadReporter, ownsMobileCustomization, readMobileAssetText } from '../src/mobile-custom-assets.js'
 import { ensureMobileGatewayMarker } from '../src/mobile-compat-bootstrap.js'
 import { EXTENSION_LIMITS, LEGACY_CUSTOM_ASSET_LIMIT } from '../src/extension-limits.js'
@@ -91,7 +91,7 @@ function manifest(revision = 'one'): Response {
   return Response.json({ protocol: 1, extensions: [], legacy: { scriptRevision: revision, styleRevision: revision } }, { headers: { etag: `"${revision}"` } })
 }
 
-function installAssetsWithConnection(view: AssetView, page: AssetPage, initial: MobileConnectionState) {
+function installAssetsWithConnection(view: AssetView, page: AssetPage, initial: MobileConnectionState, bridge?: MobileRecoveryBridge) {
   let snapshot = initial
   const changes = new EventTarget()
   const connection = {
@@ -104,14 +104,16 @@ function installAssetsWithConnection(view: AssetView, page: AssetPage, initial: 
       },
     },
   }
-  const recoveryPage = Object.assign(view, { document: page, location: { origin: 'https://fixture.invalid' } })
+  const recoveryPage = Object.assign(view, { document: page, location: { origin: 'https://fixture.invalid' }, __DSH_MOBILE_NATIVE__: bridge })
   let refresh: (() => void) | undefined
+  let rejected: MobileRejectionHandler | undefined
+  let retry: (() => boolean) | undefined
   const recovery = installMobileConnectionRecovery(
     () => connection, recoveryPage as unknown as Parameters<typeof installMobileConnectionRecovery>[1], page as unknown as Document,
-    undefined, undefined, () => { refresh?.() },
+    (onRejected, onRetry) => { rejected = onRejected; retry = onRetry }, () => { refresh?.() }, () => { refresh?.() },
   )
   cleanups.push(() => { void recovery?.() })
-  cleanups.push(installCustomAssets({ rejected: vi.fn(), retry: () => false, registerRefresh: fn => {
+  cleanups.push(installCustomAssets({ rejected: status => rejected?.(status), retry: () => retry?.() ?? false, registerRefresh: fn => {
     refresh = fn
     return () => { refresh = undefined }
   } }))
@@ -450,6 +452,163 @@ describe('mobile customization ownership and safe diagnostics', () => {
     expect(page.head.children.find(node => node.dataset.plugin === 'dsh-mobile-custom')?.textContent).toContain('--recovered: true')
     expect(AssetEvents.instances).toHaveLength(1)
     expect(JSON.stringify(warn.mock.calls)).not.toContain('secret-do-not-log')
+  })
+
+  it('holds the notice through native renewal and a full refresh without leaving the SSE open', async () => {
+    vi.useFakeTimers()
+    const { view, page, warn } = environment()
+    let phase = 'initial'
+    const renewal = Promise.withResolvers<unknown>()
+    const loadingCss = Promise.withResolvers<Response>()
+    const invoke = vi.fn(() => renewal.promise)
+    vi.stubGlobal('fetch', (path: string) => {
+      if (path.endsWith('/manifest')) return Promise.resolve(phase === 'rejected' ? new Response(null, { status: 401 }) : manifest(phase))
+      if (path.endsWith('.css') && phase === 'renewed') return loadingCss.promise
+      return Promise.resolve(new Response(''))
+    })
+    installAssetsWithConnection(view, page, 'connected', { capabilities: () => ['auth.renew'], invoke })
+    await vi.advanceTimersByTimeAsync(0)
+    const notice = page.body.children.find(node => node.getAttribute('data-dsh-mobile-customization-notice') !== null)
+    expect(AssetEvents.instances).toHaveLength(1)
+    expect(notice?.hidden).toBe(true)
+    phase = 'rejected'; view.dispatchEvent(new Event('focus'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(invoke).toHaveBeenCalledTimes(1)
+    expect(AssetEvents.instances[0]?.close).toHaveBeenCalledTimes(1)
+    expect(notice?.hidden).toBe(true)
+    await vi.advanceTimersByTimeAsync(6_000)
+    expect(notice?.hidden).toBe(true)
+    phase = 'renewed'; renewal.resolve({ renewed: true })
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(notice?.hidden).toBe(true)
+    loadingCss.resolve(new Response(':root { --auth-recovered: true; }'))
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(notice?.hidden).toBe(true)
+    expect(page.head.children.find(node => node.dataset.plugin === 'dsh-mobile-custom')?.textContent).toContain('--auth-recovered')
+    // A fresh refusal on a transport that never changed state cannot claim a
+    // second automatic attempt, and must therefore show its notice immediately.
+    phase = 'rejected'; view.dispatchEvent(new Event('focus'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(invoke).toHaveBeenCalledTimes(1)
+    expect(notice?.hidden).toBe(false)
+  })
+
+  it.each(['no-bridge', 'no-capability', 'authentication_failed', 'no_credential', 'cancelled', 'timeout'] as const)(
+    'shows an actionable 401 notice without waiting for the deadline: %s', async branch => {
+      vi.useFakeTimers()
+      const { view, page } = environment()
+      const invoke = vi.fn(async () => { throw Object.assign(new Error('fixture denial'), { code: branch }) })
+      const bridge = branch === 'no-bridge' ? undefined : { capabilities: () => branch === 'no-capability' ? [] : ['auth.renew'], invoke }
+      vi.stubGlobal('fetch', () => Promise.resolve(new Response(null, { status: 401 })))
+      installAssetsWithConnection(view, page, 'connected', bridge)
+      await vi.advanceTimersByTimeAsync(0)
+      const notice = page.body.children.find(node => node.getAttribute('data-dsh-mobile-customization-notice') !== null)
+      expect(notice?.hidden).toBe(false)
+      expect(notice?.children[0]?.textContent).toContain('Device authentication is unavailable')
+      expect(invoke).toHaveBeenCalledTimes(branch === 'no-bridge' || branch === 'no-capability' ? 0 : 1)
+    },
+  )
+
+  it.each(['busy', 'transient', 'unavailable'] as const)(
+    'keeps a native %s response quiet through a later reconnect and resource refresh', async branch => {
+      vi.useFakeTimers()
+      const { view, page, warn, info } = environment()
+      let authorized = false
+      const invoke = vi.fn(async () => { throw Object.assign(new Error('fixture result'), { code: branch }) })
+      vi.stubGlobal('fetch', (path: string) => Promise.resolve(path.endsWith('/manifest')
+        ? authorized ? manifest() : new Response(null, { status: 401 }) : new Response('')))
+      const setState = installAssetsWithConnection(view, page, 'connected', { capabilities: () => ['auth.renew'], invoke })
+      await vi.advanceTimersByTimeAsync(7_000)
+      const notice = page.body.children.find(node => node.getAttribute('data-dsh-mobile-customization-notice') !== null)
+      expect(notice?.hidden).toBe(true)
+      expect(warn).toHaveBeenCalledTimes(1)
+      // A second 401 before reconnect is evidence of the same episode, not an
+      // actionable failure and not a reason to start another native attempt.
+      view.dispatchEvent(new Event('focus'))
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(invoke).toHaveBeenCalledTimes(1)
+      expect(notice?.hidden).toBe(true)
+      authorized = true
+      setState('connecting'); setState('connected')
+      await vi.advanceTimersByTimeAsync(70_000)
+      expect(notice?.hidden).toBe(true)
+      expect(info).toHaveBeenCalledWith(expect.stringContaining('customization is available again'))
+    },
+  )
+
+  it('waits for the sustained-disconnect renewal and reveals a later terminal rejection', async () => {
+    vi.useFakeTimers()
+    const { view, page } = environment()
+    const invoke = vi.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('fixture transient'), { code: 'transient' }))
+      .mockRejectedValueOnce(Object.assign(new Error('fixture denied'), { code: 'device_revoked' }))
+    vi.stubGlobal('fetch', () => Promise.resolve(new Response(null, { status: 401 })))
+    installAssetsWithConnection(view, page, 'connecting', { capabilities: () => ['auth.renew'], invoke })
+    const notice = page.body.children.find(node => node.getAttribute('data-dsh-mobile-customization-notice') !== null)
+    await vi.advanceTimersByTimeAsync(5_999)
+    expect(notice?.hidden).toBe(true)
+    expect(invoke).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(invoke).toHaveBeenCalledTimes(1)
+    expect(notice?.hidden).toBe(true)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(invoke).toHaveBeenCalledTimes(2)
+    expect(notice?.hidden).toBe(false)
+  })
+
+  it('limits the wait to the original deadline across repeated refusals and clears after late recovery', async () => {
+    vi.useFakeTimers()
+    const { view, page } = environment()
+    let authorized = false
+    const renewal = Promise.withResolvers<unknown>()
+    const invoke = vi.fn(() => renewal.promise)
+    const fetch = vi.fn((path: string) => Promise.resolve(path.endsWith('/manifest')
+      ? authorized ? manifest() : new Response(null, { status: 401 }) : new Response('')))
+    vi.stubGlobal('fetch', fetch)
+    installAssetsWithConnection(view, page, 'connected', { capabilities: () => ['auth.renew'], invoke })
+    await vi.advanceTimersByTimeAsync(69_000)
+    const notice = page.body.children.find(node => node.getAttribute('data-dsh-mobile-customization-notice') !== null)
+    expect(notice?.hidden).toBe(true)
+    const requestsBeforeFocus = fetch.mock.calls.length
+    view.dispatchEvent(new Event('focus'))
+    await vi.advanceTimersByTimeAsync(999)
+    expect(fetch).toHaveBeenCalledTimes(requestsBeforeFocus + 1)
+    expect(invoke).toHaveBeenCalledTimes(1)
+    expect(notice?.hidden).toBe(true)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(notice?.hidden).toBe(false)
+    authorized = true; renewal.resolve({ renewed: true })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(notice?.hidden).toBe(true)
+  })
+
+  it('never lets an older renewal settle the notice for a new failure, or emit after disposal', async () => {
+    vi.useFakeTimers()
+    const reporter = createMobileAssetLoadReporter(() => 'en', { warn: vi.fn(), info: vi.fn() })
+    const signal = new AbortController().signal
+    const listeners = new Set<() => void>()
+    const earlier = { listener: () => {} }
+    const later = { listener: () => {} }
+    const subscribe = (ref: typeof earlier): ObserveMobileRecoveryAction => listener => {
+      ref.listener = listener
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    }
+    const observe = vi.fn()
+    reporter.subscribe(observe)
+    reporter.fail('authentication_required', signal, subscribe(earlier))
+    reporter.recover(signal)
+    reporter.fail('authentication_required', signal, subscribe(later))
+    expect(listeners.size).toBe(1)
+    earlier.listener()
+    expect(reporter.getState()).toBeUndefined()
+    reporter.dispose()
+    later.listener()
+    await vi.advanceTimersByTimeAsync(70_000)
+    expect(observe.mock.calls.flat()).toEqual([undefined, undefined, undefined])
+    expect(listeners.size).toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('retains already loaded CSS when the manifest becomes malformed or a later CSS request fails', async () => {

@@ -58,6 +58,11 @@ interface RecoveryPage extends EventTarget {
   readonly __DSH_MOBILE_NATIVE__?: MobileRecoveryBridge
 }
 
+// Presentation only: the customization notice can wait on this owner's wider
+// recovery episode, including attempts the native App already owns.
+export type ObserveMobileRecoveryAction = (listener: () => void) => () => void
+export type MobileRejectionHandler = (status: number) => ObserveMobileRecoveryAction | undefined
+
 const TRANSIENT_RENEWAL_BACKOFF_MS = 2_000
 // DSH owns transport backoff. Repeated foreground signals must not keep resetting it.
 const RESUME_NUDGE_COOLDOWN_MS = 2_000
@@ -78,7 +83,7 @@ export function installMobileConnectionRecovery(
   getConnection: () => MobileRecoveryConnection | undefined,
   page: RecoveryPage,
   document: Document,
-  onRejected?: (rejected: (status: number) => void, retry: () => boolean) => void,
+  onRejected?: (rejected: MobileRejectionHandler, retry: () => boolean) => void,
   onRenewed?: () => void,
   onReconnected?: () => void,
 ): (() => Promise<void>) | undefined {
@@ -102,6 +107,17 @@ export function installMobileConnectionRecovery(
   let pending: Promise<void> | undefined
   let pendingAbort: AbortController | undefined
   let cleanup: Promise<void> | undefined
+  let noticeRequiresAction = false
+  const actionListeners = new Set<() => void>()
+  const observeAction: ObserveMobileRecoveryAction = listener => {
+    actionListeners.add(listener)
+    if (noticeRequiresAction) listener()
+    return () => { actionListeners.delete(listener) }
+  }
+  const requireNoticeAction = (): void => {
+    noticeRequiresAction = true
+    for (const listener of actionListeners) listener()
+  }
 
   const current = (): boolean => !disposed && page.document === document
     && page.location.origin === origin && getConnection() === connection && connection.state === state
@@ -130,12 +146,13 @@ export function installMobileConnectionRecovery(
       // `attempted` follows the same rule. Resetting it on every refresh would let
       // a refused renewal (a revoked device also answers 401) retry forever.
       if (currentState !== next) {
-        if (next === 'connected') { rejectedSince = undefined; attempted = false }
+        if (next === 'connected') { rejectedSince = undefined; attempted = false; noticeRequiresAction = false }
         cancelPending()
       }
     } else if (downSince === undefined) {
       downSince = Date.now()
       attempted = false
+      noticeRequiresAction = false
     }
     currentState = next
     if (reconnected && document.visibilityState === 'visible' && current()) onReconnected?.()
@@ -146,6 +163,7 @@ export function installMobileConnectionRecovery(
     cancelPending()
     bridge = next
     attempted = false
+    noticeRequiresAction = false
   }
   const renew = (manual = false): boolean => {
     if (!current()) { void dispose(); return false }
@@ -168,6 +186,7 @@ export function installMobileConnectionRecovery(
     const isFollowUp = !manual && attempted
     const canScheduleFollowUp = !manual && !attempted && downLongEnough
     attempted = true
+    noticeRequiresAction = false
     retryAfter = undefined
     const owner = generation
     const abort = new AbortController()
@@ -178,10 +197,11 @@ export function installMobileConnectionRecovery(
     const owns = (): boolean => current() && !abort.signal.aborted && generation === owner
       && page.__DSH_MOBILE_NATIVE__ === adapter
     let invokingRenewal = false
-    const task = Promise.resolve().then(async () => {
+    const task = Promise.resolve().then(async (): Promise<void> => {
       if (!owns()) return
       const capabilities = await adapter.capabilities()
-      if (!owns() || !capabilities.includes('auth.renew')) return
+      if (!owns()) return
+      if (!capabilities.includes('auth.renew')) { requireNoticeAction(); return }
       if (isFollowUp) {
         if (!isDisconnected(state.getSnapshot())) return
         if (document.visibilityState !== 'visible') {
@@ -201,12 +221,18 @@ export function installMobileConnectionRecovery(
       reconnectRequestedAt = Date.now()
       connection.reconnect?.()
       if (current()) onRenewed?.()
-    }).catch((error: unknown) => {
+    }).catch((error: unknown): void => {
       if (!owns() || typeof error !== 'object' || error === null || !('code' in error)) return
       const code = error.code
       credentialsRejected = code === 'device_revoked' || code === 'device_expired' || code === 'authentication_failed'
       if (invokingRenewal && canScheduleFollowUp && code === 'transient' && isDisconnected(state.getSnapshot())) {
         retryAfter = Date.now() + TRANSIENT_RENEWAL_BACKOFF_MS
+      }
+      // `busy` can mean Android already owns a reconnect. A transient or
+      // ambiguous result also cannot say that the page needs manual recovery.
+      // Local aborts never get here: owns() rejected them above.
+      if (invokingRenewal && (credentialsRejected || code === 'no_credential' || code === 'timeout' || code === 'cancelled')) {
+        requireNoticeAction()
       }
     }).finally(() => {
       if (pending !== task) return
@@ -233,15 +259,22 @@ export function installMobileConnectionRecovery(
    * `auth.renew` and the attempt is not restarted.
    * @param status - HTTP status the gateway returned.
    */
-  const rejected = (status: number): void => {
-    if (!current()) return
+  const rejected: MobileRejectionHandler = status => {
+    if (!current() || (status !== 401 && status !== 403)) return undefined
     updateState()
     // The bridge can appear after the page booted (the App injects it), so refresh
     // it here before the attempt decides whether a renewal is possible at all.
     updateBridge()
-    if (!shouldRenewAfterRejection(status, state.getSnapshot())) return
-    rejectedSince ??= Date.now()
-    renew()
+    if (shouldRenewAfterRejection(status, state.getSnapshot())) {
+      rejectedSince ??= Date.now()
+      renew()
+    }
+    if (bridge === undefined || credentialsRejected || noticeRequiresAction) return undefined
+    // A rejection can arrive before the sustained-disconnect path admits its
+    // first renewal. Retain a single presentation subscription across attempts
+    // and through transport recovery; only a successful resource refresh clears it.
+    return pendingAbort?.signal.aborted === false
+      || (document.visibilityState === 'visible' && isDisconnected(currentState)) ? observeAction : undefined
   }
   const resume = (): void => {
     if (!current()) { void dispose(); return }
@@ -263,11 +296,12 @@ export function installMobileConnectionRecovery(
     disposed = true
     cancelPending()
     clearInterval(timer)
+    actionListeners.clear()
     stopState()
     document.removeEventListener('visibilitychange', resume)
     page.removeEventListener('dsh-mobile-native-ready', updateBridge)
     page.removeEventListener('pagehide', pagehide)
-    cleanup = Promise.resolve(pending)
+    cleanup = Promise.resolve(pending).then(() => undefined)
     return cleanup
   }
   document.addEventListener('visibilitychange', resume)
