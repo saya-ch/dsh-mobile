@@ -246,10 +246,12 @@ internal object TaskProgressForegroundSync {
         while (valid(subscription)) {
             // One attempt's authority: a teardown during it advances the generation.
             val source = store.capture(device)
+            var session: NativeSession? = null
             try {
-                val session = NativeAuthClient.renew(device.origin, device.deviceToken, device.caCertificate, device.instanceId)
+                val currentSession = taskProgressSessionReuse.session(device)
+                session = currentSession
                 if (!valid(subscription)) return
-                val connection = open(device, session)
+                val connection = open(device, currentSession)
                 subscription.connection = connection
                 if (!valid(subscription)) { connection.disconnect(); return }
                 setConnected(subscription, true)
@@ -302,6 +304,7 @@ internal object TaskProgressForegroundSync {
                     }
                 }
             } catch (failure: NativeAuthFailure) {
+                session?.let { taskProgressSessionReuse.invalidate(it) }
                 if (failure.kind == NativeAuthFailureKind.DEVICE_REVOKED ||
                     failure.kind == NativeAuthFailureKind.DEVICE_EXPIRED ||
                     failure.kind == NativeAuthFailureKind.PAIRING_EXPIRED) {
@@ -314,6 +317,7 @@ internal object TaskProgressForegroundSync {
                 }
                 failures++
             } catch (_: Exception) {
+                session?.let { taskProgressSessionReuse.invalidate(it) }
                 failures++
             } finally {
                 subscription.connection?.disconnect()

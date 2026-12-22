@@ -86,7 +86,9 @@ internal class TaskProgressWorker(context: Context, params: WorkerParameters) : 
                     taskProgressSessionReuse.invalidate(session)
                     if (!allowSave()) return Result.success()
                     session = taskProgressSessionReuse.session(device)
+                    if (!allowSave()) return Result.success()
                     fetched = fetch(device, session)
+                    if (fetched.rejectedSession) taskProgressSessionReuse.invalidate(session)
                 }
                 val payload = fetched.payload
                 if (payload == null) {

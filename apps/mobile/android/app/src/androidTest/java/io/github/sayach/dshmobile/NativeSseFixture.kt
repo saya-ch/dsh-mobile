@@ -42,7 +42,7 @@ internal class NativeSseFixture(
     private val heartbeat: Boolean = false,
 ) : Closeable {
     private val deviceToken = "d".repeat(43)
-    private val sessionToken = "s".repeat(43)
+    @Volatile private var sessionToken = "s".repeat(43)
     private val csrfToken = "c".repeat(43)
     private val certificate: X509Certificate
     private val serverSocket: SSLServerSocket
@@ -253,7 +253,8 @@ internal class NativeSseFixture(
 
     private fun handleRenew(socket: SSLSocket, input: BufferedInputStream, headers: Map<String, String>) {
         validateDeviceRequest(input, headers)
-        renewCount.incrementAndGet()
+        val generation = renewCount.incrementAndGet()
+        sessionToken = "s$generation".padEnd(43, 's')
         renewError?.let { error ->
             writeResponse(
                 socket, "application/json; charset=utf-8",

@@ -83,5 +83,9 @@ class NativeSessionReuseTest {
         assertTrue(worker.contains("rejectedSession = true"))
         assertTrue(worker.contains("if (fetched.rejectedSession)"))
         assertFalse("the 15-second poll must not renew on every request", worker.contains("val session = NativeAuthClient.renew("))
+        assertTrue(File("src/main/java/io/github/sayach/dshmobile/TaskProgressForegroundSync.kt").readText()
+            .contains("taskProgressSessionReuse.session(device)"))
+        assertTrue(File("src/main/java/io/github/sayach/dshmobile/BackgroundNotificationService.kt").readText()
+            .contains("taskProgressSessionReuse.session(record)"))
     }
 }

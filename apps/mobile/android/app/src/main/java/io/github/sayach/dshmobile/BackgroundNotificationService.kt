@@ -187,6 +187,7 @@ internal class BackgroundNotificationService : Service() {
             var stage = "renew"
             var stopReason: BackgroundStopReason? = null
             var attempt: PairedDeviceRecord? = null
+            var usedSession: NativeSession? = null
             val generation = bindingGeneration
             try {
                 val record = readDevice()
@@ -204,12 +205,8 @@ internal class BackgroundNotificationService : Service() {
                 stage = "renew"
                 // Captured before the network read: a teardown during it rejects the answer.
                 val source = progressStore.capture(record)
-                val session = NativeAuthClient.renew(
-                    record.origin,
-                    record.deviceToken,
-                    record.caCertificate,
-                    record.instanceId,
-                )
+                val session = taskProgressSessionReuse.session(record)
+                usedSession = session
                 // A rebind can replace this credential while the renewal is in flight;
                 // the late answer must not open a stream for the previous pairing.
                 if (generation != bindingGeneration || !ownsBinding(record)) continue
@@ -222,6 +219,7 @@ internal class BackgroundNotificationService : Service() {
                 readEvents(connection!!, record, source)
                 lastFailure = "stream:closed"
             } catch (failure: NativeAuthFailure) {
+                usedSession?.let { taskProgressSessionReuse.invalidate(it) }
                 lastFailure = "renew:${failure.kind.name.lowercase()}"
                 stopReason = when (failure.kind) {
                     NativeAuthFailureKind.DEVICE_REVOKED -> BackgroundStopReason.DEVICE_REVOKED
@@ -232,6 +230,7 @@ internal class BackgroundNotificationService : Service() {
                 }
                 if (stopReason == null) failedAttempts = (failedAttempts + 1).coerceAtMost(6)
             } catch (_: Exception) {
+                usedSession?.let { taskProgressSessionReuse.invalidate(it) }
                 lastFailure = "$stage:failed"
                 failedAttempts = (failedAttempts + 1).coerceAtMost(6)
             } finally {

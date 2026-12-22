@@ -113,8 +113,10 @@ class ResidentIslandLifecycleTest {
         assertEquals(3, fixture.polls.get() - pollsBefore)
 
         fixture.tasksUnauthorized.set(1)
+        fixture.setSnapshotForPolling(snapshot(2))
         TaskProgressWorker.refresh(context)
         assertEquals("a rejected cached Session is renewed once", 2, fixture.renewCount.get() - renewsBefore)
+        assertEquals(2, TaskProgressWidgetModel.summary(store.load()).running)
         TaskProgressWorker.refresh(context)
         assertEquals("the replacement Session is reused by the next poll", 2, fixture.renewCount.get() - renewsBefore)
         assertEquals(6, fixture.polls.get() - pollsBefore)
