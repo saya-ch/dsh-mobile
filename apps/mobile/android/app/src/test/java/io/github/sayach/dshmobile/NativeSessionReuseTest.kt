@@ -173,6 +173,20 @@ class NativeSessionReuseTest {
     }
 
     @Test
+    fun invalidatingOneSessionDoesNotFailWhileOtherCredentialsAreCached() {
+        val tokens = AtomicInteger()
+        val reuse = NativeSessionReuse(now = { 10_000L }, renew = {
+            session("S${tokens.incrementAndGet()}".padEnd(43, 'x'), 60_000)
+        })
+        val first = reuse.session(device)
+        val other = device.copy(instanceId = "f".repeat(64), deviceToken = "N".repeat(43), deviceId = "e".repeat(32))
+        val second = reuse.session(other)
+        reuse.invalidate(first)
+        assertNotSame(first, reuse.session(device))
+        assertSame(second, reuse.session(other))
+    }
+
+    @Test
     fun pollingUsesTheReusableSessionAndRetriesOnceAfterUnauthorized() {
         val worker = File("src/main/java/io/github/sayach/dshmobile/TaskProgressPolling.kt").readText()
         assertTrue(worker.contains("taskProgressSessionReuse.session(device)"))

@@ -47,23 +47,26 @@ internal class NativeSessionReuse(
     )
 
     private val stateLock = Any()
-    private var generation = 0L
+    private var globalGeneration = 0L
+    private val keyGenerations = HashMap<CredentialKey, Long>()
     private val entries = HashMap<CredentialKey, NativeSession>()
     private val deviceLocks = HashMap<CredentialKey, Any>()
 
     fun session(device: PairedDeviceRecord, minRemainingMs: Long = MIN_REMAINING_MS): NativeSession {
         val key = keyOf(device)
-        val owner: Long
+        val ownerGlobal: Long
+        val ownerKey: Long
         val lock: Any
         synchronized(stateLock) {
-            owner = generation
+            ownerGlobal = globalGeneration
+            ownerKey = keyGenerations[key] ?: 0L
             lock = deviceLocks.getOrPut(key) { Any() }
         }
         // A slow renewal for one credential (including an old address of the same
         // computer) must not hold up a different credential or overwrite its cache.
         synchronized(lock) {
             val existing = synchronized(stateLock) {
-                if (generation == owner) entries[key] else null
+                if (globalGeneration == ownerGlobal && (keyGenerations[key] ?: 0L) == ownerKey) entries[key] else null
             }
             if (existing != null && existing.sessionExpiresAt - now() > minRemainingMs) {
                 return existing
@@ -72,7 +75,7 @@ internal class NativeSessionReuse(
             // A local unpair/clear may race this network call; never repopulate a
             // cache that was explicitly cleared while the renewal was in flight.
             synchronized(stateLock) {
-                if (generation == owner) entries[key] = renewed
+                if (globalGeneration == ownerGlobal && (keyGenerations[key] ?: 0L) == ownerKey) entries[key] = renewed
             }
             return renewed
         }
@@ -81,12 +84,20 @@ internal class NativeSessionReuse(
     /** Clear only the exact Session that a request found rejected, never a newer replacement. */
     fun invalidate(session: NativeSession) {
         synchronized(stateLock) {
-            for ((key, entry) in entries) if (entry === session) entries.remove(key, entry)
+            val iterator = entries.entries.iterator()
+            while (iterator.hasNext()) {
+                if (iterator.next().value === session) iterator.remove()
+            }
         }
     }
 
     fun clear() {
-        clearMatching { true }
+        synchronized(stateLock) {
+            globalGeneration += 1
+            keyGenerations.clear()
+            entries.clear()
+            deviceLocks.clear()
+        }
     }
 
     fun clear(device: PairedDeviceRecord) {
@@ -100,9 +111,12 @@ internal class NativeSessionReuse(
 
     private fun clearMatching(predicate: (CredentialKey) -> Boolean) {
         synchronized(stateLock) {
-            generation += 1
-            for (key in entries.keys.filter(predicate)) entries.remove(key)
-            for (key in deviceLocks.keys.filter(predicate)) deviceLocks.remove(key)
+            val keys = (entries.keys + deviceLocks.keys + keyGenerations.keys).filter(predicate).toSet()
+            for (key in keys) {
+                keyGenerations[key] = (keyGenerations[key] ?: 0L) + 1
+                entries.remove(key)
+                deviceLocks.remove(key)
+            }
         }
     }
 
