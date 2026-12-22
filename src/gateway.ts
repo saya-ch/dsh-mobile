@@ -4869,14 +4869,17 @@ export class MobileAccessGateway {
     }
     const send = (revision: number): void => {
       if (closed || response.destroyed || response.writableEnded) return
+      this.access.touchSession(authorization)
       response.write(`id: ${String(revision)}\nevent: extensions-changed\ndata: {\"revision\":${String(revision)}}\n\n`)
     }
     const sendTask = (payload: string): void => {
       if (closed || response.destroyed || response.writableEnded) return
+      this.access.touchSession(authorization)
       response.write(`event: task-notify\ndata: ${payload}\n\n`)
     }
     const sendDevice = (payload: string): void => {
       if (closed || response.destroyed || response.writableEnded) return
+      this.access.touchSession(authorization)
       response.write(`event: device-revoked\ndata: ${payload}\n\n`)
     }
     setSecurityHeaders(response, this.tlsEnabled)
@@ -4893,7 +4896,10 @@ export class MobileAccessGateway {
     deviceListeners.add(sendDevice)
     this.deviceEventListeners.set(authorization.deviceId, deviceListeners)
     heartbeat = setInterval(() => {
-      if (!closed && !response.destroyed && !response.writableEnded) response.write(': heartbeat\n\n')
+      if (!closed && !response.destroyed && !response.writableEnded) {
+        this.access.touchSession(authorization)
+        response.write(': heartbeat\n\n')
+      }
     }, EXTENSION_EVENT_HEARTBEAT_MS)
     heartbeat.unref()
     request.once('aborted', close)
@@ -4928,14 +4934,17 @@ export class MobileAccessGateway {
     }
     const sendTask = (payload: string): void => {
       if (closed || response.destroyed || response.writableEnded) return
+      this.access.touchSession(authorization)
       response.write(`event: task-notify\ndata: ${payload}\n\n`)
     }
     const sendProgress = (payload: string): void => {
       if (closed || response.destroyed || response.writableEnded) return
+      this.access.touchSession(authorization)
       response.write(`event: task-progress\ndata: ${payload}\n\n`)
     }
     const sendDevice = (payload: string): void => {
       if (closed || response.destroyed || response.writableEnded) return
+      this.access.touchSession(authorization)
       response.write(`event: device-revoked\ndata: ${payload}\n\n`)
     }
     setSecurityHeaders(response, this.tlsEnabled)
@@ -4956,7 +4965,10 @@ export class MobileAccessGateway {
     deviceListeners.add(sendDevice)
     this.deviceEventListeners.set(authorization.deviceId, deviceListeners)
     heartbeat = setInterval(() => {
-      if (!closed && !response.destroyed && !response.writableEnded) response.write(': heartbeat\n\n')
+      if (!closed && !response.destroyed && !response.writableEnded) {
+        this.access.touchSession(authorization)
+        response.write(': heartbeat\n\n')
+      }
     }, EXTENSION_EVENT_HEARTBEAT_MS)
     heartbeat.unref()
     request.once('aborted', close)

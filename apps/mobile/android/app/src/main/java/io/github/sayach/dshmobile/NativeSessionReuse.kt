@@ -1,6 +1,7 @@
 package io.github.sayach.dshmobile
 
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 
 /** A session was rejected with HTTP 401, as opposed to a network or server failure. */
 internal class NativeSessionRejectedException : IOException("native session rejected")
@@ -28,29 +29,30 @@ internal class NativeSessionReuse(
         )
     },
 ) {
-    private var cached: Pair<PairedDeviceRecord, NativeSession>? = null
+    private val entries = ConcurrentHashMap<String, Pair<PairedDeviceRecord, NativeSession>>()
+    private val deviceLocks = ConcurrentHashMap<String, Any>()
 
-    @Synchronized
     fun session(device: PairedDeviceRecord, minRemainingMs: Long = MIN_REMAINING_MS): NativeSession {
-        val existing = cached
-        if (existing != null && existing.first.sameCredential(device) &&
-            existing.second.sessionExpiresAt - now() > minRemainingMs) {
-            return existing.second
+        // A slow renewal for one computer must not hold up a different paired computer.
+        synchronized(deviceLocks.computeIfAbsent(device.key) { Any() }) {
+            val existing = entries[device.key]
+            if (existing != null && existing.first.sameCredential(device) &&
+                existing.second.sessionExpiresAt - now() > minRemainingMs) {
+                return existing.second
+            }
+            val renewed = renew(device)
+            entries[device.key] = device to renewed
+            return renewed
         }
-        val renewed = renew(device)
-        cached = device to renewed
-        return renewed
     }
 
     /** Clear only the exact Session that a request found rejected, never a newer replacement. */
-    @Synchronized
     fun invalidate(session: NativeSession) {
-        if (cached?.second === session) cached = null
+        for ((key, entry) in entries) if (entry.second === session) entries.remove(key, entry)
     }
 
-    @Synchronized
     fun clear() {
-        cached = null
+        entries.clear()
     }
 
     private companion object {

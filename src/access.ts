@@ -471,6 +471,14 @@ export class AccessController {
     }
   }
 
+  /** Mark a long-lived authenticated stream as still using its Session. */
+  touchSession(authorization: SessionAuthorization): void {
+    const session = this.sessions.get(authorization.sessionKey)
+    if (session === undefined) return
+    const now = this.now()
+    if (session.lastUsedAt < now) this.sessions.set(session.key, Object.freeze({ ...session, lastUsedAt: now }))
+  }
+
   /** End one short Session and notify the gateway to abort its attached work. */
   logout(authorization: SessionAuthorization): void {
     this.removeSession(authorization.sessionKey, 'logout')

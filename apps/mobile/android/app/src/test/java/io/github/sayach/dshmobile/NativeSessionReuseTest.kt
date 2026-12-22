@@ -7,6 +7,10 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class NativeSessionReuseTest {
     private val origin = GatewayOrigin.parse("https://192.168.1.2:3443")!!
@@ -68,6 +72,35 @@ class NativeSessionReuseTest {
         val streamSession = reuse.session(device, TASK_PROGRESS_STREAM_SESSION_MARGIN_MS)
         assertNotSame(original, streamSession)
         assertEquals(2, renewals)
+    }
+
+    @Test
+    fun aSlowRenewalForOneComputerDoesNotBlockAnother() {
+        val waiting = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val tokens = AtomicInteger()
+        val reuse = NativeSessionReuse(now = { 10_000L }, renew = { current ->
+            if (current.instanceId == device.instanceId) {
+                waiting.countDown()
+                release.await(2, TimeUnit.SECONDS)
+            }
+            session("S${tokens.incrementAndGet()}".padEnd(43, 'x'), 60_000)
+        })
+        val pool = Executors.newSingleThreadExecutor()
+        try {
+            val first = pool.submit<NativeSession> { reuse.session(device) }
+            assertTrue(waiting.await(2, TimeUnit.SECONDS))
+            val other = device.copy(instanceId = "f".repeat(64))
+            val start = System.nanoTime()
+            val otherSession = reuse.session(other)
+            assertTrue("another computer must not wait for the slow renewal",
+                System.nanoTime() - start < 1_000_000_000L)
+            release.countDown()
+            assertNotSame(otherSession, first.get(2, TimeUnit.SECONDS))
+        } finally {
+            release.countDown()
+            pool.shutdownNow()
+        }
     }
 
     @Test
