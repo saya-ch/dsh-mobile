@@ -122,7 +122,7 @@ internal object TaskProgressLiveUpdate {
                 it.origin == captured.origin && java.util.Arrays.equals(it.caCertificate, captured.caCertificate)
         } ?: return false
         store.update(exact.key) { it.copy(status = terminalStatus) }
-        taskProgressSessionReuse.clear()
+        taskProgressSessionReuse.clear(captured)
         val selected = BackgroundNotificationService.activeDevice(context)
         val ownsSession = selected?.key == captured.key &&
             selected.deviceToken == captured.deviceToken &&

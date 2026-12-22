@@ -1,8 +1,6 @@
 package io.github.sayach.dshmobile
 
 import java.io.IOException
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicLong
 
 /** A session was rejected with HTTP 401, as opposed to a network or server failure. */
 internal class NativeSessionRejectedException : IOException("native session rejected")
@@ -48,37 +46,64 @@ internal class NativeSessionReuse(
         certificate = device.caCertificate?.toList(),
     )
 
-    private val entries = ConcurrentHashMap<CredentialKey, NativeSession>()
-    private val deviceLocks = ConcurrentHashMap<CredentialKey, Any>()
-    private val generation = AtomicLong(0)
+    private val stateLock = Any()
+    private var generation = 0L
+    private val entries = HashMap<CredentialKey, NativeSession>()
+    private val deviceLocks = HashMap<CredentialKey, Any>()
 
     fun session(device: PairedDeviceRecord, minRemainingMs: Long = MIN_REMAINING_MS): NativeSession {
         val key = keyOf(device)
-        val owner = generation.get()
+        val owner: Long
+        val lock: Any
+        synchronized(stateLock) {
+            owner = generation
+            lock = deviceLocks.getOrPut(key) { Any() }
+        }
         // A slow renewal for one credential (including an old address of the same
         // computer) must not hold up a different credential or overwrite its cache.
-        synchronized(deviceLocks.computeIfAbsent(key) { Any() }) {
-            val existing = entries[key]
+        synchronized(lock) {
+            val existing = synchronized(stateLock) {
+                if (generation == owner) entries[key] else null
+            }
             if (existing != null && existing.sessionExpiresAt - now() > minRemainingMs) {
                 return existing
             }
             val renewed = renew(device)
             // A local unpair/clear may race this network call; never repopulate a
             // cache that was explicitly cleared while the renewal was in flight.
-            if (generation.get() == owner) entries[key] = renewed
+            synchronized(stateLock) {
+                if (generation == owner) entries[key] = renewed
+            }
             return renewed
         }
     }
 
     /** Clear only the exact Session that a request found rejected, never a newer replacement. */
     fun invalidate(session: NativeSession) {
-        for ((key, entry) in entries) if (entry === session) entries.remove(key, entry)
+        synchronized(stateLock) {
+            for ((key, entry) in entries) if (entry === session) entries.remove(key, entry)
+        }
     }
 
     fun clear() {
-        generation.incrementAndGet()
-        entries.clear()
-        deviceLocks.clear()
+        clearMatching { true }
+    }
+
+    fun clear(device: PairedDeviceRecord) {
+        val key = keyOf(device)
+        clearMatching { it == key }
+    }
+
+    fun clearForDeviceKey(deviceKey: String) {
+        clearMatching { it.deviceKey == deviceKey }
+    }
+
+    private fun clearMatching(predicate: (CredentialKey) -> Boolean) {
+        synchronized(stateLock) {
+            generation += 1
+            for (key in entries.keys.filter(predicate)) entries.remove(key)
+            for (key in deviceLocks.keys.filter(predicate)) deviceLocks.remove(key)
+        }
     }
 
     private companion object {

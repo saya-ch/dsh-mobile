@@ -260,7 +260,7 @@ internal class BackgroundNotificationService : Service() {
                 // the copy and notifications that the newer binding owns. The same
                 // exact-credential rule the foreground session applies.
                 if (generation == bindingGeneration && ownsBinding(attempt)) {
-                    taskProgressSessionReuse.clear()
+                    attempt?.let { taskProgressSessionReuse.clear(it) }
                     withdrawOptInUnless(unrecoverable)
                     break
                 }

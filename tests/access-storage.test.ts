@@ -365,6 +365,35 @@ describe('device and Session state', () => {
     await access.close()
   })
 
+  it('compares all tied largest holders by recency when an under-share device arrives', async () => {
+    let current = 10_000
+    const access = controller(new MemoryDeviceStore(), () => current, { maxSessions: 4 })
+    await access.initialize()
+    const firstOpen = await access.openPairing()
+    const first = await access.pair('first', firstOpen.token)
+    current += 1
+    const secondOpen = await access.openPairing()
+    const second = await access.pair('second', secondOpen.token)
+    current += 1
+    const firstSecond = await access.renew(first.deviceToken)
+    current += 1
+    const secondSecond = await access.renew(second.deviceToken)
+    current += 1
+    access.authorizeSession(first.sessionToken)
+    current += 1
+    access.authorizeSession(firstSecond.sessionToken)
+    current += 1
+    const thirdOpen = await access.openPairing()
+    const third = await access.pair('third', thirdOpen.token)
+    expect(access.authorizeSession(first.sessionToken).deviceId).toBe(first.deviceId)
+    expect(access.authorizeSession(firstSecond.sessionToken).deviceId).toBe(first.deviceId)
+    expect(() => access.authorizeSession(second.sessionToken)).toThrowError(AccessError)
+    expect(access.authorizeSession(secondSecond.sessionToken).deviceId).toBe(second.deviceId)
+    expect(access.authorizeSession(third.sessionToken).deviceId).toBe(third.deviceId)
+    expect(access.metrics().sessions).toBe(4)
+    await access.close()
+  })
+
   it('rate-limits failed pairing without blocking the valid one-time secret', async () => {
     const access = controller(new MemoryDeviceStore(), () => 20_000, { maxPairingAttempts: 2 })
     await access.initialize()

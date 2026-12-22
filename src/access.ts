@@ -302,17 +302,16 @@ export class AccessController {
         // Session instead of taking a slot from a smaller device.
         candidates = sessions.filter(session => session.deviceId === device.id)
       } else {
-        // An under-share device takes from the largest holder, not from a peer
-        // that happens to have been idle for a little longer.
-        let holder: string | undefined
-        let holderCount = ownCount
+        // An under-share device takes from the largest holders, comparing all
+        // tied holders by recent use instead of letting map order pick one.
+        let largestOther = ownCount
         for (const [deviceId, count] of counts) {
-          if (deviceId !== device.id && count > holderCount) {
-            holder = deviceId
-            holderCount = count
-          }
+          if (deviceId !== device.id && count > largestOther) largestOther = count
         }
-        if (holder !== undefined) candidates = sessions.filter(session => session.deviceId === holder)
+        if (largestOther > ownCount) {
+          candidates = sessions.filter(session => session.deviceId !== device.id
+            && counts.get(session.deviceId) === largestOther)
+        }
       }
       const oldest = candidates.sort((left, right) =>
         left.lastUsedAt - right.lastUsedAt || left.createdAt - right.createdAt)[0]
