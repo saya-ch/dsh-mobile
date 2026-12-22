@@ -42,7 +42,7 @@ import { pickBrowserFiles } from './browser-file-picker.js'
 import { createMobileAssetLoadReporter, fetchMobileExtensionManifest, ownsMobileCustomization, readMobileAssetText, type MobileAssetLoadFailure } from './mobile-custom-assets.js'
 import { installCustomizationNotice } from './mobile-customization-notice.js'
 import { EXTENSION_LIMITS, LEGACY_CUSTOM_ASSET_LIMIT } from './extension-limits.js'
-import { installMobileConnectionRecovery, type MobileConnectionState } from './client-recovery.js'
+import { installMobileConnectionRecovery, type MobileConnectionState, type MobileRejectionHandler, type ObserveMobileRecoveryAction } from './client-recovery.js'
 import { installMobileUiLocalePersistence } from './mobile-ui-locale.js'
 import { createMobileApnsBrowserApi, createMobilePushBrowserApi, type MobilePushBrowserApi } from './mobile-push/browser-api.js'
 import { createMobileApnsController, detectApnsBridge } from './mobile-push/apns-client.js'
@@ -5557,7 +5557,7 @@ export class PerIdActivationLifecycle<T> {
  * @returns synchronous teardown for the customization UI and refresh admission.
  */
 export function installCustomAssets(recovery?: {
-  readonly rejected: (status: number) => void
+  readonly rejected: MobileRejectionHandler
   readonly retry: () => boolean
   readonly registerRefresh: (refresh: () => void) => () => void
 }): () => void {
@@ -5608,18 +5608,16 @@ export function installCustomAssets(recovery?: {
   let manifestEtag = ''
   let disposed = false
   let events: ReturnType<typeof startExtensionChangeStream> | undefined
-  const failed = (reason: MobileAssetLoadFailure, signal: AbortSignal): void => {
+  const failed = (reason: MobileAssetLoadFailure, signal: AbortSignal, observeAction?: ObserveMobileRecoveryAction): void => {
     if (disposed || signal.aborted) return
-    reporter.fail(reason, signal)
+    reporter.fail(reason, signal, observeAction)
     if (reason === 'authentication_required') events?.setEnabled(false)
   }
   const unavailable = (response: Response, signal: AbortSignal, fallback: MobileAssetLoadFailure): void => {
     const rejectedAuth = response.status === 401 || response.status === 403
-    failed(rejectedAuth ? 'authentication_required' : fallback, signal)
-    // Issue #298: a rejected authenticated request means the Session is gone even
-    // if the live transport still reports `connected`. Ask the single recovery
-    // owner for one renewal instead of waiting for a disconnect that may not come.
-    if (rejectedAuth && !disposed && !signal.aborted) recovery?.rejected(response.status)
+    // Ask the same recovery owner even if the transport still looks connected.
+    const observeAction = rejectedAuth && !disposed && !signal.aborted ? recovery?.rejected(response.status) : undefined
+    failed(rejectedAuth ? 'authentication_required' : fallback, signal, observeAction)
     void response.body?.cancel().catch((error: unknown) => {
       // Unread rejected bodies are disposed without replacing the reported HTTP failure.
       void error
@@ -6692,7 +6690,7 @@ export function installSessionPrefetchSettings(ctx: ClientContext, view: Window)
 
 /** Mount the desktop control or mobile feature enhancements. */
 export function apply(ctx: ClientContext): void {
-  let gatewayRejectionSink: ((status: number) => void) | undefined
+  let gatewayRejectionSink: MobileRejectionHandler | undefined
   let retryRecovery: (() => boolean) | undefined
   let refreshCustomization: (() => void) | undefined
   ctx.effect(() => installMobileUiLocalePersistence(document, window), 'dsh-mobile: browser UI locale persistence')
@@ -6706,7 +6704,7 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(() => {
     const gatewayPage = document.querySelector('meta[name="dsh-mobile-gateway"][content="authenticated"]') !== null
     if (!ownsMobileCustomization(gatewayPage, window.__DSH_MOBILE_FRONTEND__)) return
-    let ownedRejection: ((status: number) => void) | undefined
+    let ownedRejection: MobileRejectionHandler | undefined
     const recovery = installMobileConnectionRecovery(
       () => ctx.get('connection'), window, document,
       (rejected, retry) => { ownedRejection = rejected; gatewayRejectionSink = rejected; retryRecovery = retry },
@@ -6735,7 +6733,7 @@ export function apply(ctx: ClientContext): void {
     style.textContent += CLIENT_MODULE_STYLES
     document.head.append(style)
     const removeCustom = !desktopAdmin || gatewayCustomization ? installCustomAssets({
-      rejected: status => { gatewayRejectionSink?.(status) },
+      rejected: status => gatewayRejectionSink?.(status),
       retry: () => retryRecovery?.() ?? false,
       registerRefresh: refresh => {
         refreshCustomization = refresh

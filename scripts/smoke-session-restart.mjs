@@ -78,6 +78,15 @@ try {
   await phone.evaluate(() => { window.__restartQaDocument = {} })
   const original = await phone.evaluateHandle(() => window.__restartQaDocument)
   await phone.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--restart-qa').trim() === '1')
+  await phone.evaluate(() => {
+    window.__restartQaAuthNoticeShown = false
+    const observe = () => {
+      const notice = document.querySelector('[data-dsh-mobile-customization-notice]:not([hidden]) .dshm-notice-text')
+      if (notice?.textContent?.startsWith('Device authentication is unavailable.')) window.__restartQaAuthNoticeShown = true
+    }
+    new MutationObserver(observe).observe(document.body, { attributes: true, attributeFilter: ['hidden'], childList: true, subtree: true })
+    observe()
+  })
 
   // An ordinary browser keeps a separate short Session and cannot use the bridge.
   const browserPage = await browser.newPage({ viewport: { width: 375, height: 700 }, locale: 'en-US' })
@@ -104,12 +113,11 @@ try {
   host = launchDsh(root, home, dshBin)
   await host.ready()
   await browserPage.locator('[data-dsh-mobile-customization-notice]').waitFor({ state: 'visible', timeout: 90_000 })
-  if (await phone.evaluate(() => window.__restartQaRenewed !== 1)) {
-    await phone.locator('[data-dsh-mobile-customization-notice]').waitFor({ state: 'visible' })
-    await phone.locator('.dshm-notice-action').click()
-  }
+  // The native lane must recover without user action or a warning flash. The
+  // independent browser lane below still exercises explicit retry feedback.
   await phone.waitForFunction(() => window.__restartQaRenewed === 1, undefined, { timeout: 45_000 })
   assert.equal(await phone.evaluate(async () => (await fetch('/mobile-access/custom.css')).status), 200)
+  assert.equal(await phone.evaluate(() => window.__restartQaAuthNoticeShown), false, 'Automatic recovery showed a customization warning')
   assert(record.renewals <= 2, 'Restart should not create a renewal storm')
   assert.equal(await phone.evaluate(original => window.__restartQaDocument === original, original), true, 'Recovery replaced the document')
   assert.equal((await browserPage.request.get(new URL('/mobile-access/custom.css', origin).href)).status(), 401)

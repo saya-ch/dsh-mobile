@@ -1,4 +1,9 @@
 import type { MobileControlLocale } from './client-messages.js'
+import type { ObserveMobileRecoveryAction } from './client-recovery.js'
+
+// Last-resort UI deadline, not a retry timer. Leave room for Android's 60s
+// remote connection budget, the web owner's admission delay, and a resource read.
+const AUTH_NOTICE_LIMIT_MS = 70_000
 
 /** Failures that can be reported without exposing authentication or local file contents. */
 export type MobileAssetLoadFailure = 'gateway_required' | 'authentication_required' | 'manifest_unavailable' | 'manifest_invalid' | 'resource_unavailable' | 'refresh_failed'
@@ -99,7 +104,7 @@ export function createMobileAssetLoadReporter(
   locale: () => MobileControlLocale,
   output: Pick<Console, 'warn' | 'info'> = console,
 ): {
-  fail(reason: MobileAssetLoadFailure, signal?: AbortSignal): void
+  fail(reason: MobileAssetLoadFailure, signal?: AbortSignal, observeAction?: ObserveMobileRecoveryAction): void
   recover(signal: AbortSignal): void
   dispose(): void
   /** Current visible-notice state; `undefined` once everything recovered. */
@@ -112,12 +117,18 @@ export function createMobileAssetLoadReporter(
   const reported = new Set<MobileAssetLoadFailure>()
   const listeners = new Set<(state: MobileAssetLoadFailure | undefined) => void>()
   let disposed = false
-  // The notice must name the failure the user can act on, so prefer the
-  // authentication case over the generic resource failure it also produces.
+  let authNoticeWait: { readonly timer: ReturnType<typeof setTimeout>; stop: () => void } | undefined
+  const endAuthWait = (): void => {
+    const wait = authNoticeWait
+    authNoticeWait = undefined
+    if (wait !== undefined) { clearTimeout(wait.timer); wait.stop() }
+  }
+  // Other independent failures remain visible during quiet auth recovery.
   const visible = (): MobileAssetLoadFailure | undefined => {
-    if (reported.has('authentication_required')) return 'authentication_required'
+    if (reported.has('authentication_required') && authNoticeWait === undefined) return 'authentication_required'
     if (reported.has('gateway_required')) return 'gateway_required'
-    return reported.values().next().done === true ? undefined : reported.values().next().value
+    for (const reason of reported) if (reason !== 'authentication_required') return reason
+    return undefined
   }
   const publish = (): void => {
     const state = visible()
@@ -126,20 +137,37 @@ export function createMobileAssetLoadReporter(
     }
   }
   return {
-    fail(reason, signal) {
+    fail(reason, signal, observeAction) {
       if (disposed || signal?.aborted === true || reported.has(reason)) return
       if (reason === 'resource_unavailable' && reported.has('authentication_required')) return
       reported.add(reason)
+      // Log immediately and let the native Stop action speak for the reconnect.
+      // Neither new 401s nor later automatic attempts extend this episode.
       output.warn(`[DSH Mobile] ${COPY[locale()][reason]}`)
+      if (reason === 'authentication_required' && observeAction !== undefined) {
+        const reveal = (): void => {
+          if (disposed || authNoticeWait !== wait) return
+          endAuthWait()
+          publish()
+        }
+        const wait: { readonly timer: ReturnType<typeof setTimeout>; stop: () => void } = {
+          timer: setTimeout(reveal, AUTH_NOTICE_LIMIT_MS), stop: () => {},
+        }
+        authNoticeWait = wait
+        const stop = observeAction(reveal)
+        if (authNoticeWait === wait) wait.stop = stop
+        else { stop(); return }
+      }
       publish()
     },
     recover(signal) {
       if (disposed || signal.aborted || reported.size === 0) return
+      endAuthWait()
       reported.clear()
       output.info(`[DSH Mobile] ${COPY[locale()].recovered}`)
       publish()
     },
-    dispose() { disposed = true; reported.clear(); listeners.clear() },
+    dispose() { disposed = true; endAuthWait(); reported.clear(); listeners.clear() },
     getState() { return disposed ? undefined : visible() },
     subscribe(listener) {
       if (disposed) return () => {}
