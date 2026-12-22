@@ -4,14 +4,14 @@
 
 DeepSeek Harness is the display name of this community-maintained Android WebView app. It opens the plugin's authenticated HTTPS page rather than bundling another DSH frontend. The app and mobile browsers receive the same DSH features and computer-side mobile customizations.
 
-The current stable app is **0.8.13** (build 106). The plugin and the app update separately, and **a plugin update usually does not require reinstalling the app**. See the [0.8.13 changes](#0813-update).
+The current stable app is **0.8.14** (build 107). The plugin and the app update separately, and **a plugin update usually does not require reinstalling the app**. See the [0.8.14 changes](#0814-update).
 
 This APK supports Android 10 or later. iPhone and iPad use the [Safari Home Screen web app and optional Web Push](../../docs/WEB_PUSH.en.md), not this Android package; no native iOS app is distributed.
 
 ## Install and pair
 
 1. Install and enable the plugin using the [project quick start](../../README.en.md#quick-start). Complete LAN setup from the command line or the computer's **Mobile Access** panel.
-2. Install from [GitHub Releases](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.13). **The compatibility build is fine for normal use**; you only need the full `-iroh.apk` when the computer side has the experimental iroh channel enabled. Either build installs over the old one and keeps your pairings — **do not uninstall the old app or clear its data**, that loses them.
+2. Install from [GitHub Releases](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.14). **The compatibility build is fine for normal use**; you only need the full `-iroh.apk` when the computer side has the experimental iroh channel enabled. Either build installs over the old one and keeps your pairings — **do not uninstall the old app or clear its data**, that loses them.
 3. On the computer, generate a pairing key/link under **Mobile Access → Local network**, or configure a remote provider and generate a pairing QR code in its panel. In the app, choose the matching connection mode and scan or paste the link.
 4. Name the computer. The app stores each LAN or remote pairing as its own record. The phone does not need a cpolar, Cloudflare or Tailscale app.
 
@@ -39,6 +39,10 @@ Page zoom changes the whole page and is separate from per-address text preferenc
 
 Deleting a local record removes its saved token and pinned CA, not the computer's authorization or every short-lived WebView cookie. Use **Mobile Access** on the computer to revoke access immediately. A full Android clear-app-data reset removes all pairings and web data and is not a normal reconnection step.
 
+
+## 0.8.14 update
+
+Task-progress polling and background streams now reuse one short native Session instead of renewing on every request. Deleting a local pairing, clearing site data or a revoked/expired device clears its cached Session, and a late renewal cannot repopulate it. Background event-stream connections are closed when opening fails, and a fresh binding gets its own immediate 401 retry. After upgrading, the existing task-island notification's first swipe still dismisses it even though its old delete fingerprint includes `step`/`tool`. Update in place to keep existing pairings.
 
 ## 0.8.13 update
 
@@ -281,15 +285,15 @@ Pass `-PirohNative=false` for a fast toolchain-free lane that builds the origina
 
 Native builds also include the JVM TLS verifier matching `native/Cargo.lock`, from the revision-pinned official Maven archive. Preserve its JNI/Proguard rules: compiling and packaging the `.so` alone is insufficient. The APK verifier checks the retained JVM classes and native entry names in both Debug and minified Release builds.
 
-Current-source Debug builds use package `io.github.sayach.dshmobile.debug` with a `-debug.<number>` version suffix, currently `0.8.13-debug.9`. They install beside the official App with separate storage and pairings. They do not upgrade or migrate an older unsuffixed Debug installation; preserve that app and its data rather than uninstalling or clearing it to switch packages. Release builds keep `io.github.sayach.dshmobile` and the established signer.
+Current-source Debug builds use package `io.github.sayach.dshmobile.debug` with a `-debug.<number>` version suffix, currently `0.8.14-debug.9`. They install beside the official App with separate storage and pairings. They do not upgrade or migrate an older unsuffixed Debug installation; preserve that app and its data rather than uninstalling or clearing it to switch packages. Release builds keep `io.github.sayach.dshmobile` and the established signer.
 
-The debug build number is the checked-in `debugBuildNumber = 9` in [app/build.gradle.kts](android/app/build.gradle.kts). Increment it for each subsequent Debug build (`10` produces `0.8.13-debug.10`); rebuilding without changing this value keeps the same number. This counter does not change the release version or `versionCode`.
+The debug build number is the checked-in `debugBuildNumber = 9` in [app/build.gradle.kts](android/app/build.gradle.kts). Increment it for each subsequent Debug build (`10` produces `0.8.14-debug.10`); rebuilding without changing this value keeps the same number. This counter does not change the release version or `versionCode`.
 
-The verified stable release is [Android 0.8.13](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.13), build 106. The compatibility and full APKs each have a matching `.sha256` asset. Both public downloads retain the established release signer and package `io.github.sayach.dshmobile`. Earlier release history belongs in [CHANGELOG](../../CHANGELOG.md).
+The verified stable release is [Android 0.8.14](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.14), build 107. The compatibility and full APKs each have a matching `.sha256` asset. Both public downloads retain the established release signer and package `io.github.sayach.dshmobile`. Earlier release history belongs in [CHANGELOG](../../CHANGELOG.md).
 
 ## Acceptance and known limits
 
-- Both public 0.8.13 APKs match their SHA-256 files and the established signing certificate. The compatibility APK (`249e8bbe…`, 3,225,668 bytes) contains no JNI libraries. The full APK (`ac0c8a1c…`, 31,360,323 bytes) contains the arm64-v8a and x86_64 iroh libraries. Both APKs passed the release DEX guard. An on-device launch was not repeated for this release: no ADB device was attached during publication. The task-island notification dedup fix has JVM regression tests plus the signed release build as evidence; its instrumentation regression test compiles but was not run after release.
+- Both public 0.8.14 APKs match their SHA-256 files and the established signing certificate (`f46bbee7…`). The compatibility APK (`9c8ce267…`, 3,230,064 bytes) contains no JNI libraries. The full APK (`4459286a…`, 31,360,323 bytes) contains the arm64-v8a and x86_64 iroh libraries. Both APKs passed the release DEX guard. No on-device launch or instrumentation run was performed for this release. The task-island legacy-dismissal, Session cache lifecycle and background stream fixes have JVM regression tests plus the signed release build as evidence.
 
 - Both public App 0.8.8 APKs passed the release job's signature and size checks. Both were downloaded
   again after publication and their SHA-256 matched the published checksums (compatibility
