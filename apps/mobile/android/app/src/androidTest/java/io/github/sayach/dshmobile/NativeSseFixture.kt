@@ -42,7 +42,7 @@ internal class NativeSseFixture(
     private val heartbeat: Boolean = false,
 ) : Closeable {
     private val deviceToken = "d".repeat(43)
-    private val sessionToken = "s".repeat(43)
+    @Volatile private var sessionToken = "s".repeat(43)
     private val csrfToken = "c".repeat(43)
     private val certificate: X509Certificate
     private val serverSocket: SSLServerSocket
@@ -60,6 +60,8 @@ internal class NativeSseFixture(
     val eventConnectionCount = AtomicInteger()
     val snapshotRequestCount = AtomicInteger()
     val renewCount = AtomicInteger()
+    /** Make the next task snapshot requests answer 401, as an expired/evicted session does. */
+    val tasksUnauthorized = AtomicInteger()
     val eventPaths: MutableList<String> = Collections.synchronizedList(mutableListOf())
     // Names the resident-recovery regression already reads.
     val polls = snapshotRequestCount
@@ -217,6 +219,10 @@ internal class NativeSseFixture(
                     check(cookies.contains("dsh_ma_session=$sessionToken"))
                 }
                 snapshotRequestCount.incrementAndGet()
+                if (tasksUnauthorized.getAndDecrement() > 0) {
+                    writeResponse(socket, "application/json; charset=utf-8", "{}".toByteArray(Charsets.UTF_8), "401 Unauthorized")
+                    return
+                }
                 writeResponse(socket, "application/json; charset=utf-8", latest.toByteArray(Charsets.UTF_8))
             }
             else -> throw IOException("unexpected route " + request[0] + " " + request[1] + "; no page/document routes are served")
@@ -247,7 +253,8 @@ internal class NativeSseFixture(
 
     private fun handleRenew(socket: SSLSocket, input: BufferedInputStream, headers: Map<String, String>) {
         validateDeviceRequest(input, headers)
-        renewCount.incrementAndGet()
+        val generation = renewCount.incrementAndGet()
+        sessionToken = "s$generation".padEnd(43, 's')
         renewError?.let { error ->
             writeResponse(
                 socket, "application/json; charset=utf-8",

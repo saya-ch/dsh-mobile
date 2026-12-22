@@ -182,11 +182,13 @@ internal class BackgroundNotificationService : Service() {
 
     private fun runLoop() {
         var failedAttempts = 0
+        var authRetries = 0
         var lastFailure = "stream:closed"
         while (running.get()) {
             var stage = "renew"
             var stopReason: BackgroundStopReason? = null
             var attempt: PairedDeviceRecord? = null
+            var usedSession: NativeSession? = null
             val generation = bindingGeneration
             try {
                 val record = readDevice()
@@ -204,23 +206,29 @@ internal class BackgroundNotificationService : Service() {
                 stage = "renew"
                 // Captured before the network read: a teardown during it rejects the answer.
                 val source = progressStore.capture(record)
-                val session = NativeAuthClient.renew(
-                    record.origin,
-                    record.deviceToken,
-                    record.caCertificate,
-                    record.instanceId,
-                )
+                val session = taskProgressSessionReuse.session(record, TASK_PROGRESS_STREAM_SESSION_MARGIN_MS)
+                usedSession = session
                 // A rebind can replace this credential while the renewal is in flight;
                 // the late answer must not open a stream for the previous pairing.
                 if (generation != bindingGeneration || !ownsBinding(record)) continue
                 stage = "stream"
                 connection = openEventStream(record, session)
+                authRetries = 0
                 streamedRecord = record
                 failedAttempts = 0
                 markConnected()
                 stage = "stream:read"
                 readEvents(connection!!, record, source)
                 lastFailure = "stream:closed"
+            } catch (_: NativeSessionRejectedException) {
+                usedSession?.let { taskProgressSessionReuse.invalidate(it) }
+                if (authRetries == 0 && running.get()) {
+                    authRetries = 1
+                    continue
+                }
+                authRetries = 0
+                lastFailure = "$stage:session_rejected"
+                failedAttempts = (failedAttempts + 1).coerceAtMost(6)
             } catch (failure: NativeAuthFailure) {
                 lastFailure = "renew:${failure.kind.name.lowercase()}"
                 stopReason = when (failure.kind) {
@@ -375,7 +383,9 @@ internal class BackgroundNotificationService : Service() {
                 "__Host-dsh_ma_session=${session.sessionToken}",
         )
         connection.connect()
-        if (connection.responseCode != HttpURLConnection.HTTP_OK) {
+        val status = connection.responseCode
+        if (status == HttpURLConnection.HTTP_UNAUTHORIZED) throw NativeSessionRejectedException()
+        if (status != HttpURLConnection.HTTP_OK) {
             throw IOException("background event stream rejected")
         }
         if (!connection.contentType.orEmpty().substringBefore(';').trim()

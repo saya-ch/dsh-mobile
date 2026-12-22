@@ -243,13 +243,17 @@ internal object TaskProgressForegroundSync {
 
     private fun run(app: Context, device: PairedDeviceRecord, subscription: Subscription) {
         var failures = 0
+        var authRetries = 0
         while (valid(subscription)) {
             // One attempt's authority: a teardown during it advances the generation.
             val source = store.capture(device)
+            var session: NativeSession? = null
             try {
-                val session = NativeAuthClient.renew(device.origin, device.deviceToken, device.caCertificate, device.instanceId)
+                val currentSession = taskProgressSessionReuse.session(device, TASK_PROGRESS_STREAM_SESSION_MARGIN_MS)
+                session = currentSession
                 if (!valid(subscription)) return
-                val connection = open(device, session)
+                val connection = open(device, currentSession)
+                authRetries = 0
                 subscription.connection = connection
                 if (!valid(subscription)) { connection.disconnect(); return }
                 setConnected(subscription, true)
@@ -301,6 +305,14 @@ internal object TaskProgressForegroundSync {
                         }
                     }
                 }
+            } catch (_: NativeSessionRejectedException) {
+                session?.let { taskProgressSessionReuse.invalidate(it) }
+                if (authRetries == 0 && valid(subscription)) {
+                    authRetries = 1
+                    continue
+                }
+                authRetries = 0
+                failures++
             } catch (failure: NativeAuthFailure) {
                 if (failure.kind == NativeAuthFailureKind.DEVICE_REVOKED ||
                     failure.kind == NativeAuthFailureKind.DEVICE_EXPIRED ||
@@ -387,7 +399,9 @@ internal object TaskProgressForegroundSync {
         connection.setRequestProperty("Cookie", "dsh_ma_session=${session.sessionToken}; __Host-dsh_ma_session=${session.sessionToken}")
         try {
             connection.connect()
-            if (connection.responseCode != HttpURLConnection.HTTP_OK ||
+            val status = connection.responseCode
+            if (status == HttpURLConnection.HTTP_UNAUTHORIZED) throw NativeSessionRejectedException()
+            if (status != HttpURLConnection.HTTP_OK ||
                 !connection.contentType.orEmpty().substringBefore(';').trim().equals("text/event-stream", true)) {
                 throw IOException("progress stream rejected")
             }

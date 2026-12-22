@@ -101,6 +101,27 @@ class ResidentIslandLifecycleTest {
         assertEquals(PairedDeviceStatus.REVOKED, PairedDeviceStore(context).load().single().status)
     }
 
+    @Test fun repeatedPollsReuseTheNativeSessionAndRenewAfterUnauthorized() = withFixture { fixture ->
+        val store = TaskProgressWidgetStore(context)
+        assertTrue(store.save(snapshot(1), source = store.capture(fixture.peer)))
+        fixture.setSnapshotForPolling(snapshot(1))
+        val renewsBefore = fixture.renewCount.get()
+        val pollsBefore = fixture.polls.get()
+
+        repeat(3) { TaskProgressWorker.refresh(context) }
+        assertEquals("three task polls share one native Session", 1, fixture.renewCount.get() - renewsBefore)
+        assertEquals(3, fixture.polls.get() - pollsBefore)
+
+        fixture.tasksUnauthorized.set(1)
+        fixture.setSnapshotForPolling(snapshot(2))
+        TaskProgressWorker.refresh(context)
+        assertEquals("a rejected cached Session is renewed once", 2, fixture.renewCount.get() - renewsBefore)
+        assertEquals(2, TaskProgressWidgetModel.summary(store.load()).running)
+        TaskProgressWorker.refresh(context)
+        assertEquals("the replacement Session is reused by the next poll", 2, fixture.renewCount.get() - renewsBefore)
+        assertEquals(6, fixture.polls.get() - pollsBefore)
+    }
+
     @Test fun stickyServiceRestartRestoresWithoutOsRecordAndExplicitFinishBlocksRestore() = withFixture { fixture ->
         assumeTrue("hosted island decoration requires API 36", Build.VERSION.SDK_INT >= 36)
         val store = TaskProgressWidgetStore(context)

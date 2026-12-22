@@ -94,6 +94,8 @@ interface SessionRecord {
   readonly deviceId: string
   readonly csrfDigest: Buffer
   readonly createdAt: number
+  /** Last request that proved this Session still in use; protects active tabs and streams. */
+  readonly lastUsedAt: number
   readonly expiresAt: number
 }
 
@@ -289,7 +291,11 @@ export class AccessController {
   private createSession(device: StoredDevice, now: number): RenewalResult {
     this.pruneSessions(now)
     if (this.sessions.size >= this.options.maxSessions) {
-      const oldest = [...this.sessions.values()].sort((left, right) => left.createdAt - right.createdAt)[0]
+      // Evict the least-recently-used Session, not merely the oldest created:
+      // repeated renewals from a busy client leave a trail of never-used
+      // Sessions, while an active phone page keeps touching its own Session.
+      const oldest = [...this.sessions.values()].sort((left, right) =>
+        left.lastUsedAt - right.lastUsedAt || left.createdAt - right.createdAt)[0]
       if (oldest !== undefined) this.removeSession(oldest.key, 'evicted')
     }
     const sessionToken = opaqueToken()
@@ -300,6 +306,7 @@ export class AccessController {
       deviceId: device.id,
       csrfDigest: digest(csrfToken),
       createdAt: now,
+      lastUsedAt: now,
       expiresAt: Math.min(now + this.options.sessionTtlMs, device.expiresAt),
     })
     this.sessions.set(key, record)
@@ -449,6 +456,9 @@ export class AccessController {
       if (session !== undefined) this.removeSession(session.key, 'expired')
       throw new AccessError(401, 'authentication_failed')
     }
+    if (session.lastUsedAt < now) {
+      this.sessions.set(key, Object.freeze({ ...session, lastUsedAt: now }))
+    }
     return Object.freeze({ sessionKey: key, deviceId: session.deviceId, expiresAt: session.expiresAt })
   }
 
@@ -459,6 +469,14 @@ export class AccessController {
       || !matchesDigest(csrfToken, session.csrfDigest)) {
       throw new AccessError(403, 'forbidden')
     }
+  }
+
+  /** Mark a long-lived authenticated stream as still using its Session. */
+  touchSession(authorization: SessionAuthorization): void {
+    const session = this.sessions.get(authorization.sessionKey)
+    if (session === undefined) return
+    const now = this.now()
+    if (session.lastUsedAt < now) this.sessions.set(session.key, Object.freeze({ ...session, lastUsedAt: now }))
   }
 
   /** End one short Session and notify the gateway to abort its attached work. */

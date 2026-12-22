@@ -289,6 +289,53 @@ describe('device and Session state', () => {
     expect(limiter.size).toBe(2)
   })
 
+  it('evicts the least recently used Session so an active phone survives renewal churn', async () => {
+    let current = 10_000
+    const access = controller(new MemoryDeviceStore(), () => current, { maxSessions: 3 })
+    await access.initialize()
+    const firstOpen = await access.openPairing()
+    const android = await access.pair('android', firstOpen.token)
+    current += 1
+    const secondOpen = await access.openPairing()
+    const iphone = await access.pair('iphone', secondOpen.token)
+    current += 1
+    const androidSecond = await access.renew(android.deviceToken)
+    current += 1
+    const androidThird = await access.renew(android.deviceToken)
+    expect(() => access.authorizeSession(android.sessionToken)).toThrowError(AccessError)
+    expect(access.authorizeSession(iphone.sessionToken).deviceId).toBe(iphone.deviceId)
+    expect(access.authorizeSession(androidThird.sessionToken).deviceId).toBe(android.deviceId)
+
+    current += 1
+    const androidFourth = await access.renew(android.deviceToken)
+    expect(access.authorizeSession(iphone.sessionToken).deviceId).toBe(iphone.deviceId)
+    expect(() => access.authorizeSession(androidSecond.sessionToken)).toThrowError(AccessError)
+    expect(access.authorizeSession(androidThird.sessionToken).deviceId).toBe(android.deviceId)
+    expect(access.authorizeSession(androidFourth.sessionToken).deviceId).toBe(android.deviceId)
+    expect(access.metrics().sessions).toBe(3)
+    await access.close()
+  })
+
+  it('touchSession keeps a live streaming Session out of the LRU victim slot', async () => {
+    let current = 10_000
+    const access = controller(new MemoryDeviceStore(), () => current, { maxSessions: 2 })
+    await access.initialize()
+    const firstOpen = await access.openPairing()
+    const stream = await access.pair('stream', firstOpen.token)
+    const authorization = access.authorizeSession(stream.sessionToken)
+    current += 1
+    const secondOpen = await access.openPairing()
+    const churn = await access.pair('churn', secondOpen.token)
+    current += 1
+    access.touchSession(authorization)
+    current += 1
+    const churnRenewed = await access.renew(churn.deviceToken)
+    expect(access.authorizeSession(stream.sessionToken).deviceId).toBe(stream.deviceId)
+    expect(access.authorizeSession(churnRenewed.sessionToken).deviceId).toBe(churn.deviceId)
+    expect(access.metrics().sessions).toBe(2)
+    await access.close()
+  })
+
   it('rate-limits failed pairing without blocking the valid one-time secret', async () => {
     const access = controller(new MemoryDeviceStore(), () => 20_000, { maxPairingAttempts: 2 })
     await access.initialize()

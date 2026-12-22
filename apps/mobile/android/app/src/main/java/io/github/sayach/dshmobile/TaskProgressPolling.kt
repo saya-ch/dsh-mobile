@@ -77,9 +77,20 @@ internal class TaskProgressWorker(context: Context, params: WorkerParameters) : 
             // Capture before the network read: a teardown during it must reject this answer.
             val source = store.capture(device)
             return try {
-                val session = NativeAuthClient.renew(device.origin, device.deviceToken, device.caCertificate, device.instanceId)
+                var session = taskProgressSessionReuse.session(device)
                 if (!allowSave()) return Result.success()
-                val payload = fetch(device, session)
+                var fetched = fetch(device, session)
+                if (fetched.rejectedSession) {
+                    // The cached short Session expired or was evicted server-side. Rotate it
+                    // once; a valid cached Session is reused by all following 15s polls.
+                    taskProgressSessionReuse.invalidate(session)
+                    if (!allowSave()) return Result.success()
+                    session = taskProgressSessionReuse.session(device)
+                    if (!allowSave()) return Result.success()
+                    fetched = fetch(device, session)
+                    if (fetched.rejectedSession) taskProgressSessionReuse.invalidate(session)
+                }
+                val payload = fetched.payload
                 if (payload == null) {
                     Log.i(LOG_TAG, "poll: snapshot unavailable")
                     return Result.retry()
@@ -141,7 +152,9 @@ internal class TaskProgressWorker(context: Context, params: WorkerParameters) : 
             TaskProgressLiveUpdate.update(context)
         }
 
-        private fun fetch(device: PairedDeviceRecord, session: NativeSession): String? {
+        private data class FetchResult(val payload: String?, val rejectedSession: Boolean = false)
+
+        private fun fetch(device: PairedDeviceRecord, session: NativeSession): FetchResult {
             val connection = LocalTransport.open(device.origin, TASKS_PATH)
             device.caCertificate?.let { connection.sslSocketFactory = PinnedTls.socketFactory(it) }
             connection.requestMethod = "GET"
@@ -156,10 +169,13 @@ internal class TaskProgressWorker(context: Context, params: WorkerParameters) : 
                 "dsh_ma_session=${session.sessionToken}; __Host-dsh_ma_session=${session.sessionToken}",
             )
             return try {
-                if (connection.responseCode != HttpURLConnection.HTTP_OK) return null
-                connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                val status = connection.responseCode
+                if (status == HttpURLConnection.HTTP_UNAUTHORIZED) return FetchResult(null, rejectedSession = true)
+                if (status != HttpURLConnection.HTTP_OK) return FetchResult(null)
+                val payload = connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
                     readBounded(reader)
                 }
+                FetchResult(payload)
             } finally {
                 connection.disconnect()
             }

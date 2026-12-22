@@ -29,7 +29,7 @@ class BackgroundNotificationWiringTest {
     fun serviceUsesPairedCredentialsAndTheDedicatedBackgroundRoute() {
         val service = source("java/io/github/sayach/dshmobile/BackgroundNotificationService.kt")
         val activity = source("java/io/github/sayach/dshmobile/MainActivity.kt")
-        assertTrue(service.contains("NativeAuthClient.renew"))
+        assertTrue(service.contains("taskProgressSessionReuse.session(record, TASK_PROGRESS_STREAM_SESSION_MARGIN_MS)"))
         assertTrue(service.contains("PinnedTls.socketFactory"))
         assertTrue(service.contains("\"/mobile-access/background-events\""))
         assertTrue(service.contains("__Host-dsh_ma_session"))
