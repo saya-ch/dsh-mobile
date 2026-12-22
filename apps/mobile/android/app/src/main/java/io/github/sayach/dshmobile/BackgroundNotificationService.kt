@@ -182,6 +182,7 @@ internal class BackgroundNotificationService : Service() {
 
     private fun runLoop() {
         var failedAttempts = 0
+        var authRetries = 0
         var lastFailure = "stream:closed"
         while (running.get()) {
             var stage = "renew"
@@ -212,6 +213,7 @@ internal class BackgroundNotificationService : Service() {
                 if (generation != bindingGeneration || !ownsBinding(record)) continue
                 stage = "stream"
                 connection = openEventStream(record, session)
+                authRetries = 0
                 streamedRecord = record
                 failedAttempts = 0
                 markConnected()
@@ -220,6 +222,11 @@ internal class BackgroundNotificationService : Service() {
                 lastFailure = "stream:closed"
             } catch (_: NativeSessionRejectedException) {
                 usedSession?.let { taskProgressSessionReuse.invalidate(it) }
+                if (authRetries == 0 && running.get()) {
+                    authRetries = 1
+                    continue
+                }
+                authRetries = 0
                 lastFailure = "$stage:session_rejected"
                 failedAttempts = (failedAttempts + 1).coerceAtMost(6)
             } catch (failure: NativeAuthFailure) {

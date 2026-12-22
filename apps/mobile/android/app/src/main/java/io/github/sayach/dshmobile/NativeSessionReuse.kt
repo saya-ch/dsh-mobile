@@ -29,26 +29,45 @@ internal class NativeSessionReuse(
         )
     },
 ) {
-    private val entries = ConcurrentHashMap<String, Pair<PairedDeviceRecord, NativeSession>>()
-    private val deviceLocks = ConcurrentHashMap<String, Any>()
+    private data class CredentialKey(
+        val deviceKey: String,
+        val origin: String,
+        val instanceId: String,
+        val deviceId: String,
+        val deviceToken: String,
+        val certificate: List<Byte>?,
+    )
+
+    private fun keyOf(device: PairedDeviceRecord) = CredentialKey(
+        deviceKey = device.key,
+        origin = device.origin.serialized,
+        instanceId = device.instanceId,
+        deviceId = device.deviceId,
+        deviceToken = device.deviceToken,
+        certificate = device.caCertificate?.toList(),
+    )
+
+    private val entries = ConcurrentHashMap<CredentialKey, NativeSession>()
+    private val deviceLocks = ConcurrentHashMap<CredentialKey, Any>()
 
     fun session(device: PairedDeviceRecord, minRemainingMs: Long = MIN_REMAINING_MS): NativeSession {
-        // A slow renewal for one computer must not hold up a different paired computer.
-        synchronized(deviceLocks.computeIfAbsent(device.key) { Any() }) {
-            val existing = entries[device.key]
-            if (existing != null && existing.first.sameCredential(device) &&
-                existing.second.sessionExpiresAt - now() > minRemainingMs) {
-                return existing.second
+        val key = keyOf(device)
+        // A slow renewal for one credential (including an old address of the same
+        // computer) must not hold up a different credential or overwrite its cache.
+        synchronized(deviceLocks.computeIfAbsent(key) { Any() }) {
+            val existing = entries[key]
+            if (existing != null && existing.sessionExpiresAt - now() > minRemainingMs) {
+                return existing
             }
             val renewed = renew(device)
-            entries[device.key] = device to renewed
+            entries[key] = renewed
             return renewed
         }
     }
 
     /** Clear only the exact Session that a request found rejected, never a newer replacement. */
     fun invalidate(session: NativeSession) {
-        for ((key, entry) in entries) if (entry.second === session) entries.remove(key, entry)
+        for ((key, entry) in entries) if (entry === session) entries.remove(key, entry)
     }
 
     fun clear() {

@@ -75,12 +75,12 @@ class NativeSessionReuseTest {
     }
 
     @Test
-    fun aSlowRenewalForOneComputerDoesNotBlockAnother() {
+    fun aSlowRenewalForOneAddressDoesNotBlockANewBindingForTheSameComputer() {
         val waiting = CountDownLatch(1)
         val release = CountDownLatch(1)
         val tokens = AtomicInteger()
         val reuse = NativeSessionReuse(now = { 10_000L }, renew = { current ->
-            if (current.instanceId == device.instanceId) {
+            if (current.origin == device.origin) {
                 waiting.countDown()
                 release.await(2, TimeUnit.SECONDS)
             }
@@ -90,13 +90,15 @@ class NativeSessionReuseTest {
         try {
             val first = pool.submit<NativeSession> { reuse.session(device) }
             assertTrue(waiting.await(2, TimeUnit.SECONDS))
-            val other = device.copy(instanceId = "f".repeat(64))
+            val other = device.copy(origin = GatewayOrigin.parse("https://192.168.1.3:3443")!!)
             val start = System.nanoTime()
             val otherSession = reuse.session(other)
-            assertTrue("another computer must not wait for the slow renewal",
+            assertTrue("a new address must not wait for the old address's slow renewal",
                 System.nanoTime() - start < 1_000_000_000L)
             release.countDown()
             assertNotSame(otherSession, first.get(2, TimeUnit.SECONDS))
+            assertSame("the late old-address result must not overwrite the new cache entry",
+                otherSession, reuse.session(other))
         } finally {
             release.countDown()
             pool.shutdownNow()
@@ -140,5 +142,9 @@ class NativeSessionReuseTest {
             .contains("throw NativeSessionRejectedException()"))
         assertTrue(File("src/main/java/io/github/sayach/dshmobile/BackgroundNotificationService.kt").readText()
             .contains("throw NativeSessionRejectedException()"))
+        assertTrue(File("src/main/java/io/github/sayach/dshmobile/TaskProgressForegroundSync.kt").readText()
+            .contains("if (authRetries == 0 && valid(subscription))"))
+        assertTrue(File("src/main/java/io/github/sayach/dshmobile/BackgroundNotificationService.kt").readText()
+            .contains("if (authRetries == 0 && running.get())"))
     }
 }
