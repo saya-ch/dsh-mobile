@@ -494,30 +494,17 @@ function collectFailureMessages(testCaseNode) {
   return messages;
 }
 
-// Public failure vocabulary, decided in this priority order: fixture-removal, timeout,
-// assertion, unclassified. Only the label is ever published; the matched text stays in the
-// private failure summary. Evidence is the structured xcresult Failure Message nodes under
-// the known test case, never the build stream or the case duration.
-// - `fixture-removal`: the actual store/identifier removal did not complete
-//   (GatewayEnrollmentTests.swift: the XCTAssertFalse "Confirmed Forget must remove the
-//   actual WebKit identifier" at :240, the thrown FixtureStoreRemovalTimeout "Fixture store
-//   removal did not complete after …" at :1463). A skipped or unprovisioned fixture is not a
-//   removal failure.
-// - `timeout`: the suite's own deadline messages (waitForPreview "Preview did not reach
-//   expected state within …" at :1621, awaitRequests "Timed out waiting for fixture
-//   requests …" in GatewayRecoveryTests.swift) and XCTest's wait / execution-time-allowance
-//   markers (XCTestCase+Asynchronous.swift; the allowance message is recorded with or without
-//   the test name, so only its distinctive phrase is matched).
-// - `assertion`: a positive XCTest assertion marker only (XCTAssert… failed, XCTUnwrap failed).
-//   Arbitrary text, a skip or an unrelated thrown error stays `unclassified`.
+// Match structured failure nodes, never the build stream, duration or skip status.
+// Only the fixed category may leave the private report.
 const FIXTURE_REMOVAL_MARKERS = [
   /Confirmed Forget must remove the actual WebKit identifier/,
   /Fixture store removal did not complete after/,
 ];
 const TIMEOUT_MARKERS = [
   /Preview did not reach expected state within/,
-  /Timed out waiting for fixture requests/,
-  /^Asynchronous wait failed/,
+  // Recovery tests also quote this diagnostic as an expected value in XCTAssertEqual.
+  /(?:^|:\s+)Timed out waiting for fixture requests/,
+  /(?:^|:\s+)Asynchronous wait failed/,
   /exceeded execution time allowance of/i,
 ];
 const ASSERTION_MARKERS = [/XCTAssert[A-Za-z]* failed/, /XCTUnwrap failed/];

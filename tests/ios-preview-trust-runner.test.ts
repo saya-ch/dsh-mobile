@@ -1473,6 +1473,7 @@ describe('classifyFailure()', () => {
       { result: 'Failed', children: [message('threw error: Timed out waiting for fixture requests at /__preview/no-receipt: expected at least 1, observed 0.')] },
       { result: 'Failed', children: [message('Asynchronous wait failed: Exceeded timeout of 8 seconds, with unfulfilled expectations: "page"')] },
       { result: 'Failed', children: [message('Asynchronous wait failed - Exceeded timeout of 8 seconds, with unfulfilled expectations: "page".')] },
+      { result: 'Failed', children: [message('Fixture.swift:42: Asynchronous wait failed: Exceeded timeout of 8 seconds')] },
       { result: 'Failed', children: [message('Exceeded execution time allowance of 600.0 seconds')] },
       { result: 'Failed', children: [message('Test -[FooTests testBar] exceeded execution time allowance of 1 minute.')] },
       { result: 'Failed', children: [{ nodeType: 'Failure Message', details: 'Preview did not reach expected state within 1 seconds' }] },
@@ -1481,6 +1482,7 @@ describe('classifyFailure()', () => {
     ['assertion', [
       { result: 'Failed', children: [message('XCTAssertEqual failed: ("a") is not equal to ("b")')] },
       { result: 'Failed', children: [message('XCTAssertTrue failed')] },
+      { result: 'Failed', children: [message('XCTAssertEqual failed: ("unexpected") is not equal to ("Timed out waiting for fixture requests at /__preview/no-receipt")')] },
       { result: 'Failed', children: [message('XCTUnwrap failed: Missing required loopback HTTPS fixture map')] }, // unprovisioned is not removal
     ]],
     // Regression controls: only positive evidence classifies; everything else stays unclassified.
