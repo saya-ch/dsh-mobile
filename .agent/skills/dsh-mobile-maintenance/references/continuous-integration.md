@@ -44,6 +44,23 @@ only when that variable is set: a `browser boot` lane "passed" pinned-tooltip co
 it, because the workflow in that run's merge snapshot predated the variable. The lane's log is the evidence — if the
 variable does not appear in the `env:` block, the strict branch did not run.
 
+## When a run fails before tests start
+
+Use the [attempt comparison in CONTRIBUTING](../../../../CONTRIBUTING.md#diagnose-ci-failures). Check the run
+conclusion first, then the job annotations for that attempt. A cancelled job in a failed run is not the same as a
+cancelled run.
+
+| Evidence | Action |
+| --- | --- |
+| No jobs and a summary saying approval expired | Have a maintainer review the latest fork revision for approval. Zero jobs alone does not establish the cause. |
+| A newer run superseded this one in the same concurrency group | Check the replacement revision; do not count the superseded run as a test failure. |
+| A job has no steps and GitHub says the hosted runner was not acquired | No test started. Once capacity returns, an authorized maintainer can retry just the affected CI job on the same revision. Check that the new attempt actually ran it. |
+| A job was cancelled after a step started | Inspect the last step and run summary for a timeout, interruption or superseding run. Do not infer a runner shortage. |
+| A step ran and failed | Preserve the original failure and investigate that step. A later pass alone does not establish a fix. |
+
+For example, if all other jobs passed and the macOS runner was never assigned, increasing a test timeout cannot
+help. Avoid rerunning the whole matrix. This guidance is for CI checks, not releases or other publishing jobs.
+
 ## A failure that reads like a code fault may be a slow network
 
 A `browser boot` lane failed with `SIGKILL` and `timedOut: true` from [packed-profile.mjs](../../../../scripts/packed-profile.mjs).

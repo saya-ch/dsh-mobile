@@ -23,6 +23,31 @@ npm run verify
 
 `npm run check:attribution` is a separate, network-dependent check that compares every credited contributor handle with the actual author of the issue or pull request it cites, in the tracked Markdown. It caches the issue index under `local/`, needs the `gh` CLI or a `GITHUB_TOKEN`, and is a pre-release step rather than part of `verify`. `npm run check:attribution -- --self-test` proves the check still detects a wrong author, an unknown reference and a clause boundary without using the network. Run it after editing contributor credits in the changelog, the contributor table or a release note.
 
+## Diagnose CI failures
+
+Start with the failed **attempt**, not just the latest result. This Bash example compares the first and latest results for up to 20 completed CI runs. For the other checks substitute `ios-preview.yml` or `windows-client.yml`.
+
+```bash
+set -eo pipefail
+repo=saya-ch/dsh-mobile
+gh run list -R "$repo" --workflow ci.yml --status completed --limit 20 \
+  --json databaseId,attempt,conclusion --jq '.[] | [.databaseId, .attempt, .conclusion] | @tsv' |
+while read -r id attempt latest; do
+  first=$latest
+  if [ "$attempt" -gt 1 ]; then
+    first=$(gh run view "$id" -R "$repo" --attempt 1 --json conclusion --jq .conclusion)
+  fi
+  printf '%s first=%s latest=%s attempts=%s\n' "$id" "$first" "$latest" "$attempt"
+done
+```
+
+Count each run ID once per workflow, not once per matrix job or commit. Report first-attempt failures separately from final failures and cancellations. For a particular run:
+
+- Inspect `gh run view RUN_ID -R saya-ch/dsh-mobile --attempt 1` and add `--log-failed` for failed steps. With no logs, check the run summary (`--web`) and [distinguish scheduling failures from test failures](.agent/skills/dsh-mobile-maintenance/references/continuous-integration.md#when-a-run-fails-before-tests-start).
+- Get the job's `databaseId` from `gh run view RUN_ID -R saya-ch/dsh-mobile --attempt 1 --json jobs` and inspect `gh api repos/saya-ch/dsh-mobile/check-runs/JOB_ID/annotations --jq '.[].message'`. For confirmed runner shortages, a maintainer may request a targeted CI retry with `gh run rerun RUN_ID -R saya-ch/dsh-mobile --job JOB_ID`. Check the dependency graph first; related jobs can also run.
+
+The **Current DSH frontend contract** check also validates package versions and the embedded companion before the dependent matrix starts. Fix a failed prerequisite first; skipped jobs are not evidence that their tests passed. To reproduce the Ubuntu Node 24 Gateway coverage invocation, run `DSH_CI_COVERAGE=true npm run verify` in Bash. This runs the suite once. Check for a nonempty `coverage/lcov.info` even if the optional Codecov upload is unavailable. For local coverage alone use `npm run test:coverage`.
+
 ## Select behavior checks
 
 Browser checks consume built client files. Run `npm run build` and `npx playwright install chromium --only-shell`, then choose the affected checks:
