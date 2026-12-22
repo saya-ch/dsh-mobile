@@ -127,6 +127,66 @@ class NativeSessionReuseTest {
     }
 
     @Test
+    fun clearDuringRenewalPreventsLateSessionFromRepopulatingTheCache() {
+        val waiting = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val tokens = AtomicInteger()
+        val reuse = NativeSessionReuse(now = { 10_000L }, renew = {
+            if (tokens.get() == 0) {
+                waiting.countDown()
+                release.await(2, TimeUnit.SECONDS)
+            }
+            session("S${tokens.incrementAndGet()}".padEnd(43, 'x'), 60_000)
+        })
+        val pool = Executors.newSingleThreadExecutor()
+        try {
+            val inFlight = pool.submit<NativeSession> { reuse.session(device) }
+            assertTrue(waiting.await(2, TimeUnit.SECONDS))
+            reuse.clear()
+            release.countDown()
+            val stale = inFlight.get(2, TimeUnit.SECONDS)
+            val fresh = reuse.session(device)
+            assertNotSame("an in-flight renewal must not repopulate after clear()", stale, fresh)
+            assertEquals(2, tokens.get())
+        } finally {
+            release.countDown()
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun clearingOneCredentialDoesNotDropAnotherDevicesCachedSession() {
+        val tokens = AtomicInteger()
+        val reuse = NativeSessionReuse(now = { 10_000L }, renew = {
+            session("S${tokens.incrementAndGet()}".padEnd(43, 'x'), 60_000)
+        })
+        val first = reuse.session(device)
+        val other = device.copy(instanceId = "f".repeat(64), deviceToken = "N".repeat(43), deviceId = "e".repeat(32))
+        val second = reuse.session(other)
+        reuse.clear(device)
+        val firstAgain = reuse.session(device)
+        assertNotSame(first, firstAgain)
+        assertSame(second, reuse.session(other))
+        reuse.clearForDeviceKey(other.key)
+        assertSame(firstAgain, reuse.session(device))
+        assertNotSame(second, reuse.session(other))
+    }
+
+    @Test
+    fun invalidatingOneSessionDoesNotFailWhileOtherCredentialsAreCached() {
+        val tokens = AtomicInteger()
+        val reuse = NativeSessionReuse(now = { 10_000L }, renew = {
+            session("S${tokens.incrementAndGet()}".padEnd(43, 'x'), 60_000)
+        })
+        val first = reuse.session(device)
+        val other = device.copy(instanceId = "f".repeat(64), deviceToken = "N".repeat(43), deviceId = "e".repeat(32))
+        val second = reuse.session(other)
+        reuse.invalidate(first)
+        assertNotSame(first, reuse.session(device))
+        assertSame(second, reuse.session(other))
+    }
+
+    @Test
     fun pollingUsesTheReusableSessionAndRetriesOnceAfterUnauthorized() {
         val worker = File("src/main/java/io/github/sayach/dshmobile/TaskProgressPolling.kt").readText()
         assertTrue(worker.contains("taskProgressSessionReuse.session(device)"))
@@ -146,5 +206,7 @@ class NativeSessionReuseTest {
             .contains("if (authRetries == 0 && valid(subscription))"))
         assertTrue(File("src/main/java/io/github/sayach/dshmobile/BackgroundNotificationService.kt").readText()
             .contains("if (authRetries == 0 && running.get())"))
+        val activity = File("src/main/java/io/github/sayach/dshmobile/MainActivity.kt").readText()
+        assertTrue(activity.contains("taskProgressSessionReuse.clear()"))
     }
 }

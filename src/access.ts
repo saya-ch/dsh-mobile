@@ -291,10 +291,29 @@ export class AccessController {
   private createSession(device: StoredDevice, now: number): RenewalResult {
     this.pruneSessions(now)
     if (this.sessions.size >= this.options.maxSessions) {
-      // Evict the least-recently-used Session, not merely the oldest created:
-      // repeated renewals from a busy client leave a trail of never-used
-      // Sessions, while an active phone page keeps touching its own Session.
-      const oldest = [...this.sessions.values()].sort((left, right) =>
+      const sessions = [...this.sessions.values()]
+      const counts = new Map<string, number>()
+      for (const session of sessions) counts.set(session.deviceId, (counts.get(session.deviceId) ?? 0) + 1)
+      const fairShare = Math.max(1, Math.ceil(this.options.maxSessions / Math.max(1, counts.size)))
+      const ownCount = counts.get(device.id) ?? 0
+      let candidates = sessions
+      if (ownCount >= fairShare) {
+        // A device at or above its fair share rotates its own least-recently-used
+        // Session instead of taking a slot from a smaller device.
+        candidates = sessions.filter(session => session.deviceId === device.id)
+      } else {
+        // An under-share device takes from the largest holders, comparing all
+        // tied holders by recent use instead of letting map order pick one.
+        let largestOther = ownCount
+        for (const [deviceId, count] of counts) {
+          if (deviceId !== device.id && count > largestOther) largestOther = count
+        }
+        if (largestOther > ownCount) {
+          candidates = sessions.filter(session => session.deviceId !== device.id
+            && counts.get(session.deviceId) === largestOther)
+        }
+      }
+      const oldest = candidates.sort((left, right) =>
         left.lastUsedAt - right.lastUsedAt || left.createdAt - right.createdAt)[0]
       if (oldest !== undefined) this.removeSession(oldest.key, 'evicted')
     }

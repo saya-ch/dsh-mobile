@@ -256,12 +256,13 @@ async function checkAndroid() {
     fail(`the Android app must ship exactly ${Object.keys(ANDROID_LOCALE_LABEL).length} translated locales, `
       + `found ${discovered.length}: ${discovered.map(locale => locale.folder).join(', ')}`)
   }
-  const [gradle, manifest, networkSecurity, discovery, nativeAuth, nsdDiscovery, credentialStore, pairedDeviceStore, credentialStorage, webViewClient, scanActivity, qrDecoder, nativeBridge, taskNotificationPublisher, backgroundNotificationService, nativeBridgePolicy, mainActivity, defaultStrings, defaultColors, nightColors, clientSource, mobileLayoutSource, nativeMobileSource] = await Promise.all([
+  const [gradle, manifest, networkSecurity, discovery, nativeAuth, nativeSessionReuse, nsdDiscovery, credentialStore, pairedDeviceStore, credentialStorage, webViewClient, scanActivity, qrDecoder, nativeBridge, taskNotificationPublisher, backgroundNotificationService, nativeBridgePolicy, mainActivity, defaultStrings, defaultColors, nightColors, clientSource, mobileLayoutSource, nativeMobileSource] = await Promise.all([
     read('apps/mobile/android/app/build.gradle.kts', 'utf8'),
     read('apps/mobile/android/app/src/main/AndroidManifest.xml', 'utf8'),
     read('apps/mobile/android/app/src/main/res/xml/network_security_config.xml', 'utf8'),
     read('apps/mobile/android/app/src/main/java/io/github/sayach/dshmobile/LanDiscovery.kt', 'utf8'),
     read('apps/mobile/android/app/src/main/java/io/github/sayach/dshmobile/NativeAuthClient.kt', 'utf8'),
+    read('apps/mobile/android/app/src/main/java/io/github/sayach/dshmobile/NativeSessionReuse.kt', 'utf8'),
     read('apps/mobile/android/app/src/main/java/io/github/sayach/dshmobile/NsdDiscovery.kt', 'utf8'),
     read('apps/mobile/android/app/src/main/java/io/github/sayach/dshmobile/DeviceCredentialStore.kt', 'utf8'),
     read('apps/mobile/android/app/src/main/java/io/github/sayach/dshmobile/PairedDeviceStore.kt', 'utf8'),
@@ -357,6 +358,9 @@ async function checkAndroid() {
   }
   for (const marker of ['/mobile-access/background-events', 'taskProgressSessionReuse.session(record, TASK_PROGRESS_STREAM_SESSION_MARGIN_MS)', 'PinnedTls.socketFactory']) {
     if (!backgroundNotificationService.includes(marker)) fail(`Android background notification service is missing ${marker}`)
+  }
+  if (!nativeSessionReuse.includes('NativeAuthClient.renew(')) {
+    fail('Android native session reuse is missing NativeAuthClient.renew')
   }
   for (const marker of ['event.target instanceof Element', 'scrollPositions.get(scroller)', "event: 'page.scroll'"]) {
     if (!nativeBridge.includes(marker)) fail(`Android floating toolbar scroll tracking is missing ${marker}`)

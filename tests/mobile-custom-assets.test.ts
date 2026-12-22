@@ -494,6 +494,36 @@ describe('mobile customization ownership and safe diagnostics', () => {
     expect(notice?.hidden).toBe(false)
   })
 
+  it('keeps a hidden-page 401 notice hidden until native renewal settles after resume', async () => {
+    vi.useFakeTimers()
+    const { view, page, warn, info } = environment()
+    page.visibilityState = 'hidden'
+    let authorized = false
+    const renewal = Promise.withResolvers<unknown>()
+    const invoke = vi.fn(() => renewal.promise)
+    vi.stubGlobal('fetch', (path: string) => Promise.resolve(path.endsWith('/manifest')
+      ? authorized ? manifest() : new Response(null, { status: 401 })
+      : new Response('')))
+    installAssetsWithConnection(view, page, 'connected', { capabilities: () => ['auth.renew'], invoke })
+    await vi.advanceTimersByTimeAsync(0)
+    const notice = page.body.children.find(node => node.getAttribute('data-dsh-mobile-customization-notice') !== null)
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(invoke).not.toHaveBeenCalled()
+    expect(notice?.hidden).toBe(true)
+
+    page.visibilityState = 'visible'
+    page.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(invoke).toHaveBeenCalledTimes(1)
+    expect(notice?.hidden).toBe(true)
+
+    authorized = true
+    renewal.resolve({ renewed: true })
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(notice?.hidden).toBe(true)
+    expect(info).toHaveBeenCalledWith(expect.stringContaining('customization is available again'))
+  })
+
   it.each(['no-bridge', 'no-capability', 'authentication_failed', 'no_credential', 'cancelled', 'timeout'] as const)(
     'shows an actionable 401 notice without waiting for the deadline: %s', async branch => {
       vi.useFakeTimers()

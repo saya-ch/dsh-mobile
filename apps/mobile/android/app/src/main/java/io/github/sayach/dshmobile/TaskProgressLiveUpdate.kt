@@ -122,6 +122,7 @@ internal object TaskProgressLiveUpdate {
                 it.origin == captured.origin && java.util.Arrays.equals(it.caCertificate, captured.caCertificate)
         } ?: return false
         store.update(exact.key) { it.copy(status = terminalStatus) }
+        taskProgressSessionReuse.clear(captured)
         val selected = BackgroundNotificationService.activeDevice(context)
         val ownsSession = selected?.key == captured.key &&
             selected.deviceToken == captured.deviceToken &&
@@ -216,9 +217,10 @@ internal object TaskProgressLiveUpdate {
     fun onDismissed(context: Context, token: String, fingerprint: String) {
         val prefs = preferences(context)
         val progress = TaskProgressWidgetStore(context).load()
-        if (prefs.getString(KEY_POSTED_TOKEN, null) != token ||
-            prefs.getString(KEY_POSTED_CONTENT, null) != fingerprint ||
-            notificationFingerprint(context, progress) != fingerprint) return
+        if (!TaskIslandPolicy.acceptsDismissal(
+                prefs.getString(KEY_POSTED_TOKEN, null), prefs.getString(KEY_POSTED_CONTENT, null),
+                token, fingerprint, notificationFingerprint(context, progress), contentFingerprint(context, progress),
+            )) return
         val current = contentFingerprint(context, progress)
         prefs.edit().putString(KEY_DISMISSED, current).putString(KEY_OBSERVED, current).apply()
         update(context)

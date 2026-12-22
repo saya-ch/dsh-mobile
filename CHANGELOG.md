@@ -8,6 +8,11 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 - Reduce jumps during iPhone and iPad swipes when Mobile fetches older messages. Pages already in memory are unaffected.
 - Let DSH load earlier messages when it has its own automatic pager. If a fetched page remains stuck at “Load earlier”, a downward pull near the top can reveal it after scrolling settles. Older DSH versions keep their existing gesture controls.
+- Keep diagnostics WebSocket path editing disabled until the saved paths have loaded, and bind remote-provider Save/Connect to the provider submitted when the action started ([#551](https://github.com/saya-ch/dsh-mobile/pull/551), [#552](https://github.com/saya-ch/dsh-mobile/pull/552)).
+- Keep an explicitly disabled push state visible after a historical suspension and ignore late refresh results ([#553](https://github.com/saya-ch/dsh-mobile/pull/553)); release iroh child-process listeners after ready/pairing waits, cancel obsolete reading-mode scroll frames, start session-prefetch cooldown on dispatch, and abort component downloads before shutdown drains ([#554](https://github.com/saya-ch/dsh-mobile/pull/554)–[#557](https://github.com/saya-ch/dsh-mobile/pull/557)).
+- Retry managed certificate rename contention on Windows while preserving the first error and cleaning up temporary files ([#562](https://github.com/saya-ch/dsh-mobile/pull/562)).
+- Keep the customization authentication notice hidden while the native App renews the Session and refreshes assets, with a 70-second fallback ([#564](https://github.com/saya-ch/dsh-mobile/pull/564)).
+- Reuse the Android task-progress Session across 15-second polls and stream reconnects. When the gateway Session pool is full, a device at its fair share rotates its own least-recently-used Session, and tied largest holders are compared by recent use, reducing cross-device eviction ([#561](https://github.com/saya-ch/dsh-mobile/issues/561), [#565](https://github.com/saya-ch/dsh-mobile/pull/565)).
 
 ## Android 0.8.13 - 2026-12-21
 

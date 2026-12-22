@@ -1621,6 +1621,7 @@ class MainActivity : Activity() {
                 remoteCredentialStore.clear()
                 pairedDeviceStore.clear()
             } == null) return
+        taskProgressSessionReuse.clear()
         webView?.apply {
             stopLoading()
             clearHistory()
@@ -2353,6 +2354,7 @@ class MainActivity : Activity() {
             ?.takeIf { it.instanceId == device.instanceId }
         val legacyOrigin = preferences.getString(originPreference(device.mode), null)
         if (withCredentialStorage { pairedDeviceStore.remove(device.key) } != true) return
+        taskProgressSessionReuse.clearForDeviceKey(device.key)
         clearBootAssetStore()
         if (activeDeviceKey == device.key) {
             stopIrohTransport()
@@ -4243,6 +4245,7 @@ class MainActivity : Activity() {
     private fun handleDeviceRevoked() {
         val key = activeDeviceKey ?: return
         withCredentialStorage { pairedDeviceStore.update(key) { it.copy(status = PairedDeviceStatus.REVOKED) } }
+        taskProgressSessionReuse.clearForDeviceKey(key)
         runOnUiThread {
             if (activeDeviceKey != key || isFinishing || isDestroyed) return@runOnUiThread
             BackgroundNotificationService.disable(this)
@@ -4971,6 +4974,9 @@ class MainActivity : Activity() {
                             else -> if (instanceMismatch) PairedDeviceStatus.ADDRESS_CHANGED else PairedDeviceStatus.UNREACHABLE
                         }
                         withCredentialStorage { pairedDeviceStore.update(deviceKey) { it.copy(status = status) } }
+                        if (status == PairedDeviceStatus.REVOKED || status == PairedDeviceStatus.EXPIRED) {
+                            taskProgressSessionReuse.clearForDeviceKey(deviceKey)
+                        }
                     } else if (failureKind == NativeAuthFailureKind.PAIRING_EXPIRED) {
                         withCredentialStorage { credentialStore(mode).clear() }
                     }

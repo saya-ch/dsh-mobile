@@ -273,8 +273,15 @@ export function installMobileConnectionRecovery(
     // A rejection can arrive before the sustained-disconnect path admits its
     // first renewal. Retain a single presentation subscription across attempts
     // and through transport recovery; only a successful resource refresh clears it.
-    return pendingAbort?.signal.aborted === false
-      || (document.visibilityState === 'visible' && isDisconnected(currentState)) ? observeAction : undefined
+    // A hidden page can still be healed by the same owner: the rejection is
+    // recorded above, and resume() starts renewal once the page becomes visible.
+    // Only wait when an attempt is active or still available; after a spent
+    // one-shot attempt a fresh rejection must show the notice immediately.
+    const attemptPending = pendingAbort?.signal.aborted === false
+    const attemptAvailable = !attempted && (shouldRenewAfterRejection(status, state.getSnapshot())
+      || isDisconnected(currentState))
+    const reconnectPending = document.visibilityState === 'visible' && isDisconnected(currentState)
+    return attemptPending || attemptAvailable || reconnectPending ? observeAction : undefined
   }
   const resume = (): void => {
     if (!current()) { void dispose(); return }
