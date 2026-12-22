@@ -8,6 +8,7 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 - Reduce jumps during iPhone and iPad swipes when Mobile fetches older messages. Pages already in memory are unaffected.
 - Let DSH load earlier messages when it has its own automatic pager. If a fetched page remains stuck at “Load earlier”, a downward pull near the top can reveal it after scrolling settles. Older DSH versions keep their existing gesture controls.
+- Report unreadable Windows firewall probes as unknown instead of missing ([#548](https://github.com/saya-ch/dsh-mobile/pull/548)).
 - Keep diagnostics WebSocket path editing disabled until the saved paths have loaded, and bind remote-provider Save/Connect to the provider submitted when the action started ([#551](https://github.com/saya-ch/dsh-mobile/pull/551), [#552](https://github.com/saya-ch/dsh-mobile/pull/552)).
 - Keep an explicitly disabled push state visible after a historical suspension and ignore late refresh results ([#553](https://github.com/saya-ch/dsh-mobile/pull/553)); release iroh child-process listeners after ready/pairing waits, cancel obsolete reading-mode scroll frames, start session-prefetch cooldown on dispatch, and abort component downloads before shutdown drains ([#554](https://github.com/saya-ch/dsh-mobile/pull/554)–[#557](https://github.com/saya-ch/dsh-mobile/pull/557)).
 - Retry managed certificate rename contention on Windows while preserving the first error and cleaning up temporary files ([#562](https://github.com/saya-ch/dsh-mobile/pull/562)).
@@ -16,7 +17,7 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ## Android 0.8.14 - 2026-12-22
 
-- Reuse the task-progress Session across 15-second polls and stream reconnects instead of renewing for every request. Clear cached sessions and locks when a pairing is deleted, site data is cleared, or a device is revoked or expires, and prevent an in-flight renewal from repopulating the cache ([#561](https://github.com/saya-ch/dsh-mobile/issues/561), [#565](https://github.com/saya-ch/dsh-mobile/pull/565)).
+- Reuse the task-progress Session across 15-second polls and stream reconnects instead of renewing for every request. Clear cached sessions and locks when a pairing is deleted, site data is cleared, or a device is revoked or expires, and prevent an in-flight renewal from repopulating the cache ([#561](https://github.com/saya-ch/dsh-mobile/issues/561), [#565](https://github.com/saya-ch/dsh-mobile/pull/565)). Reported by [@owenzhao](https://github.com/owenzhao).
 - Accept the previous task-island delete fingerprint after upgrade so the first swipe dismisses an existing notification. Disconnect failed background event-stream connections and reset the immediate 401 retry budget when the service rebinds ([#567](https://github.com/saya-ch/dsh-mobile/pull/567)).
 - Keep the existing Android package identity, established signer and stored pairings; upgrade in place.
 

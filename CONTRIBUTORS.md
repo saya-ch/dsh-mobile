@@ -4,7 +4,21 @@ GitHub 的 [Contributors 图表](https://github.com/saya-ch/dsh-mobile/graphs/co
 
 GitHub's Contributors graph counts commits on the default branch; issue reports and PR proposals cannot be manually added to it. This page credits community members by how they contributed. The repository maintainer and automated dependency updates remain visible in GitHub's history.
 
-## 未发布 / Unreleased
+## 0.9.19 贡献 / Contributions in 0.9.19
+
+感谢 [@chintoleung](https://github.com/chintoleung) 在 [#551](https://github.com/saya-ch/dsh-mobile/pull/551)–[#557](https://github.com/saya-ch/dsh-mobile/pull/557)、[#563](https://github.com/saya-ch/dsh-mobile/pull/563)、[#566](https://github.com/saya-ch/dsh-mobile/pull/566) 修复诊断、远程提供方切换、推送停用、iroh 子进程监听、组件下载取消、阅读模式滚动、预取冷却与移动端历史消息加载，并降低 CI 重复与抖动。
+
+Thanks [@chintoleung](https://github.com/chintoleung) for fixing diagnostics, remote-provider binding, push opt-out, iroh listeners, component download cancellation, reading-mode scroll frames, prefetch cooldown and mobile history paging, and for reducing CI duplication and flakiness in [#551](https://github.com/saya-ch/dsh-mobile/pull/551)–[#557](https://github.com/saya-ch/dsh-mobile/pull/557), [#563](https://github.com/saya-ch/dsh-mobile/pull/563) and [#566](https://github.com/saya-ch/dsh-mobile/pull/566).
+
+感谢 [@NekogamiJam](https://github.com/NekogamiJam) 在 [#564](https://github.com/saya-ch/dsh-mobile/pull/564) 让自动认证恢复在后台保持安静，并在移动定制恢复后只保留可操作的提示。
+
+Thanks [@NekogamiJam](https://github.com/NekogamiJam) for keeping automatic auth recovery quiet in the background and leaving only actionable notices after mobile customization recovers in [#564](https://github.com/saya-ch/dsh-mobile/pull/564).
+
+感谢 [@owenzhao](https://github.com/owenzhao) 在 [#561](https://github.com/saya-ch/dsh-mobile/issues/561) 报告 Android 任务进度每 15 秒续期、填满网关会话池并挤掉其他设备的问题；修复随后在 App 侧复用会话，在网关侧按设备公平份额淘汰。
+
+Thanks [@owenzhao](https://github.com/owenzhao) for reporting in [#561](https://github.com/saya-ch/dsh-mobile/issues/561) that Android task progress renewed every 15 seconds, filled the gateway Session pool and pushed other devices out; the fix reuses the Session in the App and evicts by device fair share in the gateway.
+
+## 较早发布中的贡献 / Contributions in earlier releases
 
 感谢 [@chintoleung](https://github.com/chintoleung) 修复撤销设备时的推送清理调用和移动布局的当前会话识别（[#522](https://github.com/saya-ch/dsh-mobile/pull/522)、[#523](https://github.com/saya-ch/dsh-mobile/pull/523)）。
 
