@@ -1764,6 +1764,12 @@ describe('mobile-control localization', () => {
     expect(CONTROL_STYLES).toContain('dsh-mobile-control__qr img{border-radius:12px;background:#fff')
   })
 
+  it('gives LAN setup and network-change buttons equal column widths', () => {
+    expect(CONTROL_STYLES).toContain(
+      '.dsh-mobile-control__lan-setup-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}')
+    expect(CONTROL_STYLES).not.toContain('grid-template-columns:1fr 1.35fr')
+  })
+
   it('keeps the named-tunnel form behind an explicit mode choice and never persists the token in the DOM', () => {
     const source = readFileSync(new URL('../src/client.ts', import.meta.url), 'utf8')
     // The mode selector stages a choice; only Save reaches the provider, so clicking
