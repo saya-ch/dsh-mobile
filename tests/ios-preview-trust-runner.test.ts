@@ -72,6 +72,7 @@ const runner = await import(scriptUrl.href) as {
   ) => number
   isDirectEntrypoint: (argv1?: string, moduleUrl?: string) => boolean
   formatSanitizedFailureReport: (testResultsJson: unknown) => string
+  classifyFailure: (testCaseNode: unknown) => string
   runBuildForTesting: (
     runImpl: (bin: string, argv: string[], name: string, maxMs: number) => Promise<void>,
     budget: BudgetTracker,
@@ -725,7 +726,15 @@ describe('explicit --reuse-ci-build mode', () => {
 
   // Exercise argument, preflight, CA, invocation, result, report and cleanup together.
   // Stub system tools and network setup except for the opt-in Darwin plist check.
-  async function exercise(selection: string | undefined, fault = '', { brokenSummary = false, verifyFixturePlan = false } = {}) {
+  // `failure` replaces the failed case's result fields so one fake bundle carries one failure shape.
+  type FailureShape = { result?: string; children?: unknown[] }
+  // A failed case whose message carries no XCTest marker: public category=unclassified, text kept private.
+  const secretFailure: FailureShape = { children: [{ nodeType: 'Failure Message', name: '/Users/person/Test.swift:42: SECRET_ASSERTION' }] }
+  async function exercise(
+    selection: string | undefined,
+    fault = '',
+    { brokenSummary = false, verifyFixturePlan = false, failure = secretFailure }: { brokenSummary?: boolean; verifyFixturePlan?: boolean; failure?: FailureShape } = {},
+  ) {
     return withProductTree(async ({ env, products, root }) => {
       const evidence = join(root, 'private-evidence')
       const summaryPath = join(root, 'job-summary')
@@ -760,8 +769,8 @@ describe('explicit --reuse-ci-build mode', () => {
         const name = swap ? 'testUnselected()' : `${method}()`
         if (!suites.has(suite)) suites.set(suite, [])
         suites.get(suite)!.push({
-          nodeType: 'Test Case', name, nodeIdentifier: `${suite}/${name}`, result: failed ? 'Failed' : 'Passed', durationInSeconds: 3.5,
-          ...(failed ? { children: [{ nodeType: 'Failure Message', name: '/Users/person/Test.swift:42: SECRET_ASSERTION' }] } : {}),
+          nodeType: 'Test Case', name, nodeIdentifier: `${suite}/${name}`,
+          ...(failed ? { result: 'Failed', ...failure } : { result: 'Passed' }), durationInSeconds: 3.5,
           ...(fault === 'diagnostic-nested' ? { children: [{ nodeType: 'Test Case', result: 'Failed' }] } : {}),
         })
         if (failed) suites.get(suite)!.push({ nodeType: 'Test Case', nodeIdentifier: 'SECRET_IDENTIFIER', result: 'SECRET_RESULT' })
@@ -938,6 +947,29 @@ describe('explicit --reuse-ci-build mode', () => {
     expect(diagnostics).not.toContain('/Users/person')
     expect(report).toMatch(/GatewayWebNavigationTests\/testTLSUsesPlatformTrust.*3.50s/)
     expect(report).not.toContain('30/30')
+  })
+
+  it.each([
+    ['category=fixture-removal', { children: [{ nodeType: 'Failure Message', name: 'XCTAssertFalse failed - Confirmed Forget must remove the actual WebKit identifier /Users/runner/secrets' }] },
+      'Confirmed Forget must remove the actual WebKit identifier'],
+    ['category=timeout', { children: [{ nodeType: 'Failure Message', name: '/Users/runner/Fixture.swift:1621: Preview did not reach expected state within 30 seconds (SECRET_DETAIL)' }] },
+      'Preview did not reach expected state within'],
+    ['category=assertion', { children: [{ nodeType: 'Failure Message', name: 'XCTAssertEqual failed: ("SECRET_ACTUAL") is not equal to ("expected")' }] },
+      'XCTAssertEqual failed'],
+    ['category=unclassified', secretFailure, 'SECRET_ASSERTION'],
+  ])('publishes only %s for a failed known case, exits nonzero and cleans up', async (want, failure, privateDetail) => {
+    const { status, report, diagnostics, stdout, warnings } = await exercise('focused', 'xcodebuild', { failure })
+    expect(status).toBe(1)
+    expect(report).toContain(`Not passed: DSHMobilePreviewTests/GatewayWebNavigationTests/testTLSUsesPlatformTrust (3.50s) ${want}`)
+    expect(report).toMatch(/Controlled trust test: failed \(\d+ ms\)/)
+    expect(report).toMatch(/Controlled trust cleanup: passed \(\d+ ms\)/)
+    expect(report).not.toContain('executed/selected')
+    // The private summary keeps the detail; the public report carries only the fixed label.
+    expect(diagnostics).toContain(privateDetail)
+    for (const raw of ['WebKit identifier', 'Preview did not reach', 'XCTAssertEqual failed', 'SECRET_ASSERTION']) {
+      expect(report).not.toContain(raw)
+    }
+    expect([report, stdout, ...warnings].join('\n')).not.toMatch(/SECRET_|\/Users\/|private-evidence|job-summary/)
   })
 
   it('checks complete identities on older local runtimes without requiring CI summary metadata', async () => {
@@ -1422,5 +1454,60 @@ describe('formatSanitizedFailureReport()', () => {
     expect(report).not.toContain('Build and Test')
     expect(report).not.toContain('build and test')
     expect(report).not.toContain('/Users/runner')
+  })
+})
+
+describe('classifyFailure()', () => {
+  const message = (name: string) => ({ nodeType: 'Failure Message', name })
+  const webKitIdentifier = 'Confirmed Forget must remove the actual WebKit identifier'
+
+  it.each([
+    // GatewayEnrollmentTests.swift: the XCTAssertFalse at :240 and the FixtureStoreRemovalTimeout thrown at :1562.
+    ['fixture-removal', [
+      { result: 'Failed', children: [message(`XCTAssertFalse failed - ${webKitIdentifier}`)] },
+      { result: 'Failed', children: [message('threw error: Fixture store removal did not complete after 3 attempt(s) in 1.5s (preflight=0.1)')] },
+    ]],
+    // waitForPreview (GatewayEnrollmentTests.swift:1621), awaitRequests (GatewayRecoveryTests.swift:1021), then XCTest's own.
+    ['timeout', [
+      { result: 'Failed', children: [message('/Users/runner/Fixture.swift:1621: Preview did not reach expected state within 30 seconds (detail)')] },
+      { result: 'Failed', children: [message('threw error: Timed out waiting for fixture requests at /__preview/no-receipt: expected at least 1, observed 0.')] },
+      { result: 'Failed', children: [message('Asynchronous wait failed: Exceeded timeout of 8 seconds, with unfulfilled expectations: "page"')] },
+      { result: 'Failed', children: [message('Asynchronous wait failed - Exceeded timeout of 8 seconds, with unfulfilled expectations: "page".')] },
+      { result: 'Failed', children: [message('Exceeded execution time allowance of 600.0 seconds')] },
+      { result: 'Failed', children: [message('Test -[FooTests testBar] exceeded execution time allowance of 1 minute.')] },
+      { result: 'Failed', children: [{ nodeType: 'Failure Message', details: 'Preview did not reach expected state within 1 seconds' }] },
+      { result: 'Failed', children: [{ nodeType: 'Test Case Run', children: [{ nodeType: 'Test Step', children: [message('Exceeded execution time allowance of 2 seconds')] }] }] },
+    ]],
+    ['assertion', [
+      { result: 'Failed', children: [message('XCTAssertEqual failed: ("a") is not equal to ("b")')] },
+      { result: 'Failed', children: [message('XCTAssertTrue failed')] },
+      { result: 'Failed', children: [message('XCTUnwrap failed: Missing required loopback HTTPS fixture map')] }, // unprovisioned is not removal
+    ]],
+    // Regression controls: only positive evidence classifies; everything else stays unclassified.
+    ['unclassified', [
+      { result: 'Failed', children: [message('SECRET_ARBITRARY_TEXT')] },
+      { result: 'Skipped' }, // a skip is not a fixture removal
+      { result: 'Failed', children: [message('threw error: cancelled')] }, // unrelated thrown error
+      { result: 'Failed', children: [message('XCTAssertEqual')] }, // no "failed": not an assertion marker
+      { result: 'Failed', children: [{ nodeType: 'Attachment', name: 'crash.log' }] },
+      { result: 'Failed', children: [message('  ')] },
+      { result: 'Failed', durationInSeconds: 1_500 }, // duration alone never times out
+      {},
+      undefined,
+    ]],
+  ] as const)('classifies known failure shapes as %s', (want, nodes) => {
+    for (const node of nodes) expect(runner.classifyFailure(node), JSON.stringify(node)).toBe(want)
+  })
+
+  it.each([
+    ['fixture-removal', { result: 'Failed', children: [message(`XCTAssertFalse failed - ${webKitIdentifier}`), message('Preview did not reach expected state within 30 seconds')] }],
+    ['timeout', { result: 'Failed', children: [message('XCTAssertEqual failed: ("a") is not equal to ("b")'), message('Asynchronous wait failed: Exceeded timeout of 8 seconds')] }],
+  ] as const)('keeps the priority fixture-removal > timeout > assertion when %s and a lower marker coexist', (want, node) => {
+    expect(runner.classifyFailure(node)).toBe(want)
+  })
+
+  it('ignores a nested test case so an unselected case never classifies its parent', () => {
+    const node = { result: 'Failed', children: [{ nodeType: 'Test Case', result: 'Failed', children: [message('Exceeded execution time allowance of 600.0 seconds')] }] }
+    expect(runner.classifyFailure(node)).toBe('unclassified')
   })
 })

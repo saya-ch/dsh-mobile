@@ -494,6 +494,62 @@ function collectFailureMessages(testCaseNode) {
   return messages;
 }
 
+// Public failure vocabulary, decided in this priority order: fixture-removal, timeout,
+// assertion, unclassified. Only the label is ever published; the matched text stays in the
+// private failure summary. Evidence is the structured xcresult Failure Message nodes under
+// the known test case, never the build stream or the case duration.
+// - `fixture-removal`: the actual store/identifier removal did not complete
+//   (GatewayEnrollmentTests.swift: the XCTAssertFalse "Confirmed Forget must remove the
+//   actual WebKit identifier" at :240, the thrown FixtureStoreRemovalTimeout "Fixture store
+//   removal did not complete after …" at :1463). A skipped or unprovisioned fixture is not a
+//   removal failure.
+// - `timeout`: the suite's own deadline messages (waitForPreview "Preview did not reach
+//   expected state within …" at :1621, awaitRequests "Timed out waiting for fixture
+//   requests …" in GatewayRecoveryTests.swift) and XCTest's wait / execution-time-allowance
+//   markers (XCTestCase+Asynchronous.swift; the allowance message is recorded with or without
+//   the test name, so only its distinctive phrase is matched).
+// - `assertion`: a positive XCTest assertion marker only (XCTAssert… failed, XCTUnwrap failed).
+//   Arbitrary text, a skip or an unrelated thrown error stays `unclassified`.
+const FIXTURE_REMOVAL_MARKERS = [
+  /Confirmed Forget must remove the actual WebKit identifier/,
+  /Fixture store removal did not complete after/,
+];
+const TIMEOUT_MARKERS = [
+  /Preview did not reach expected state within/,
+  /Timed out waiting for fixture requests/,
+  /^Asynchronous wait failed/,
+  /exceeded execution time allowance of/i,
+];
+const ASSERTION_MARKERS = [/XCTAssert[A-Za-z]* failed/, /XCTUnwrap failed/];
+
+function failureTexts(testCaseNode) {
+  const texts = [];
+  function walk(list) {
+    if (!Array.isArray(list)) return;
+    for (const node of list) {
+      if (!node || typeof node !== 'object') continue;
+      // A nested test case is not this case's evidence; it keeps its own classification.
+      if (node.nodeType === 'Test Case') continue;
+      if (node.nodeType === 'Failure Message') {
+        for (const text of [node.name, node.details]) {
+          if (typeof text === 'string' && text.trim()) texts.push(text);
+        }
+      }
+      walk(node.children);
+    }
+  }
+  walk(testCaseNode?.children);
+  return texts;
+}
+
+export function classifyFailure(testCaseNode) {
+  const texts = failureTexts(testCaseNode);
+  const matches = markers => texts.some(text => markers.some(pattern => pattern.test(text)));
+  if (matches(FIXTURE_REMOVAL_MARKERS)) return 'fixture-removal';
+  if (matches(TIMEOUT_MARKERS)) return 'timeout';
+  return matches(ASSERTION_MARKERS) ? 'assertion' : 'unclassified';
+}
+
 function formatDurationSeconds(value) {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0
     ? `${value.toFixed(2)}s`
@@ -1021,11 +1077,13 @@ async function main(argv, env, { spawnSyncImpl = spawnSync, runImpl, startFixtur
       return;
     }
     // Assertion text can contain arbitrary page data even after path sanitization.
-    // Publish only known identifiers and durations; keep the detailed report private.
+    // Publish only known identifiers, durations and a fixed category; keep the detailed report private.
     const allowed = new Map(selected.map(id => [`${id.slice(id.indexOf('/') + 1)}()`, id]));
     for (const node of collectTestCases(json?.testNodes)) {
       const id = allowed.get(node.nodeIdentifier);
-      if (id && node.result !== 'Passed') report(`Not passed: ${id} (${formatDurationSeconds(node.durationInSeconds)})`);
+      if (id && node.result !== 'Passed') {
+        report(`Not passed: ${id} (${formatDurationSeconds(node.durationInSeconds)}) category=${classifyFailure(node)}`);
+      }
     }
     writeFileSync(join(evidence, 'failure-summary.txt'), formatSanitizedFailureReport(json), { mode: 0o600 });
   }
