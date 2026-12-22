@@ -355,7 +355,7 @@ async function checkAndroid() {
   if (!manifest.includes('android.permission.FOREGROUND_SERVICE_DATA_SYNC')) {
     fail('Android background notification service must declare FOREGROUND_SERVICE_DATA_SYNC')
   }
-  for (const marker of ['/mobile-access/background-events', 'NativeAuthClient.renew', 'PinnedTls.socketFactory']) {
+  for (const marker of ['/mobile-access/background-events', 'taskProgressSessionReuse.session(record)', 'PinnedTls.socketFactory']) {
     if (!backgroundNotificationService.includes(marker)) fail(`Android background notification service is missing ${marker}`)
   }
   for (const marker of ['event.target instanceof Element', 'scrollPositions.get(scroller)', "event: 'page.scroll'"]) {
