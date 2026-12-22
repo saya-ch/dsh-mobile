@@ -31,6 +31,7 @@ import { DESKTOP_ADMIN_HEADER, DESKTOP_ADMIN_MARKER, WEB_ADMIN_HEADER, WEB_ADMIN
 import { AccessController } from '../src/access.js'
 import { SESSION_COOKIE } from '../src/http-security.js'
 import { buildExtensionWorkerEntry } from './helpers/extension-worker-build.js'
+import { assertListenerStopped, captureGatewayListener, type CapturedListener } from './helpers/loopback-lifecycle.js'
 import { parseUnavailableExtensionHosts } from '../src/extension-recovery-ui.js'
 import { CaddyComponentManager, CADDY_VERSION, type CaddyArtifact } from '../src/caddy-component.js'
 import * as cloudflared from '../src/cloudflared-component.js'
@@ -2318,6 +2319,13 @@ describe('stock DSH lifecycle', () => {
   })
 
   it('runs and purges the origin independently of LAN while keeping shared remote pairings', async () => {
+    // Capture each listener the plugin starts, keyed by port, before anything tears it down.
+    const listeners = new Map<number, CapturedListener>()
+    const start = MobileAccessGateway.prototype.start
+    vi.spyOn(MobileAccessGateway.prototype, 'start').mockImplementation(async function (this: MobileAccessGateway) {
+      await start.call(this)
+      listeners.set(this.address().port, captureGatewayListener(this))
+    })
     const mounted = await mount(true)
     const lanBefore = JSON.parse((await invoke(mounted.route, 'GET', '/api/mobile-access/lan/control')).body)
     const selected = await invoke(mounted.route, 'POST', '/api/mobile-access/remote/provider', JSON.stringify({ provider: 'origin' }))
@@ -2339,6 +2347,9 @@ describe('stock DSH lifecycle', () => {
     expect(opened.pairUrl).toContain('#instance=')
     expect(opened.appPairUrl).toBe(opened.pairUrl)
     expect(await pairOriginBackend(port, opened.token)).toBe(201)
+    const originListener = listeners.get(port)
+    if (originListener === undefined) throw new Error('Origin listener was not captured before the purge')
+    expect(originListener.original.listening).toBe(true)
     const devices = JSON.parse((await invoke(mounted.route, 'GET', '/api/mobile-access/remote/devices')).body).devices
     expect(devices).toHaveLength(1)
     const deviceFile = join(metadata.storagePath, '..', '..', 'devices.json')
@@ -2349,7 +2360,13 @@ describe('stock DSH lifecycle', () => {
     expect(JSON.parse(purged.body)).toMatchObject({ running: false, state: 'off', providers: { origin: { configuration: { configured: false } } } })
     expect(JSON.parse(await readFile(deviceFile, 'utf8'))).toEqual(persistedDevices)
     await expect(readFile(join(metadata.storagePath, 'settings.json'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
-    await expect(pairOriginBackend(port, opened.token)).rejects.toMatchObject({ code: 'ECONNREFUSED' })
+    // The purge stopped this exact origin listener: its own close event fired. Whether the released
+    // number still refuses connections is availability of the number, not release — another
+    // loopback socket can take it and answer with a reset instead.
+    await assertListenerStopped(originListener)
+    // Stopping the captured socket is not the whole claim: a listener started again on the same port
+    // during the purge would have replaced this entry and still be serving.
+    expect(listeners.get(port)).toBe(originListener)
     const lanAfter = JSON.parse((await invoke(mounted.route, 'GET', '/api/mobile-access/lan/control')).body)
     expect(lanAfter).toEqual(lanBefore)
     await invoke(mounted.route, 'POST', '/api/mobile-access/remote/origin/configure', JSON.stringify(form))

@@ -19,7 +19,7 @@ import { gunzipSync, gzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parseGatewayConfig } from '../src/config.js'
 import { MobileAccessGatewayController } from '../src/control.js'
-import { assertPortReleased } from './helpers/loopback-lifecycle.js'
+import { assertPortReleased, startWithOccupiedDiscoveryPort, type OccupiedDiscovery } from './helpers/loopback-lifecycle.js'
 import {
   bindFailureHint,
   explainBindFailure,
@@ -59,8 +59,6 @@ type UpstreamCookieExchange = (request: IncomingMessage, response: ServerRespons
 
 const cleanups: Array<() => Promise<void>> = []
 const TEST_FAILED_START_PORT = 38081
-/** Held by a UDP occupant so the gateway's broadcast discovery socket cannot bind it. */
-const TEST_DISCOVERY_BUSY_PORT = 38099
 const COMPRESSIBLE_SCRIPT = 'globalThis.__compressionProbe = true;\n'.repeat(256)
 const UPSTREAM_LAUNCH_TOKEN = 'test-launch-token'
 const UPSTREAM_BROWSER_COOKIE = 'dsh-auth-test=v1.signed-cookie'
@@ -2680,23 +2678,28 @@ describe('HTTP gateway', () => {
     // Windows keeps separate TCP and UDP port-exclusion tables, so the port the OS handed
     // the TCP listener can be unavailable for the discovery socket, and another process may
     // already hold it. Broadcast discovery is a convenience: degrading must not fail start.
-    // reuseAddr is pinned off so the occupant really blocks the bind rather than relying on
-    // the helper's loopback listenHost to make the two addresses collide.
-    const occupant = createSocket({ type: 'udp4', reuseAddr: false })
-    await new Promise<void>((resolve, reject) => {
-      occupant.once('error', reject)
-      occupant.bind(TEST_DISCOVERY_BUSY_PORT, '127.0.0.1', () => resolve())
-    })
-    cleanups.push(async () => { occupant.close() })
-
+    // TCP does not reserve the same UDP number, so an instance-local hook in front of the
+    // discovery start holds the port the listening TCP server actually reports before the
+    // production discovery bind runs (reuseAddr off, so the occupant really blocks the bind).
+    // A fixed port would instead expose the TCP listener itself to whatever else holds it.
     const inner = await upstream()
-    const instance = await gateway(inner.port, { listenPort: TEST_DISCOVERY_BUSY_PORT })
-    expect(instance.address().port).toBe(TEST_DISCOVERY_BUSY_PORT)
+    let held: OccupiedDiscovery | undefined
+    const instance = await gateway(inner.port, {}, undefined, undefined, [], undefined, undefined, async candidate => {
+      held = await startWithOccupiedDiscoveryPort(candidate)
+    })
+    if (held === undefined) throw new Error('Discovery occupant did not run')
+    const occupant = held
+    cleanups.push(() => occupant.close())
+    const port = instance.address().port
+    expect(port).toBeGreaterThan(0)
+    // One discovery start, for the TCP port, while the owned occupant held it.
+    expect(occupant.ports).toEqual([port])
+    expect(occupant.occupant).toEqual({ address: '127.0.0.1', family: 'IPv4', port })
     const discovered = await request(instance.address().port, '/mobile-access/discovery', {
       headers: { host: new URL(instance.address().origin).host },
     })
     expect(discovered.status).toBe(200)
-    expect(JSON.parse(discovered.body)).toMatchObject({ port: TEST_DISCOVERY_BUSY_PORT, protocol: 1 })
+    expect(JSON.parse(discovered.body)).toMatchObject({ port, protocol: 1 })
     // Assert the degraded state itself. Checking only that the page still serves would keep
     // passing if the bind silently started succeeding, and the whole point of the
     // degradation is that it stays observable. The status route lives on the loopback
@@ -2712,6 +2715,8 @@ describe('HTTP gateway', () => {
     expect(JSON.parse(status.body)).toMatchObject({
       discovery: { broadcast: false, mdns: true, errorCode: 'discovery_broadcast_EADDRINUSE' },
     })
+    // Release the owned competitor and await its UDP close.
+    await occupant.close()
   })
 
   it('keeps the gateway alive when Bonjour reports a multicast response failure', async () => {

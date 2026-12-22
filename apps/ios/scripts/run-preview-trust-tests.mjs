@@ -494,6 +494,49 @@ function collectFailureMessages(testCaseNode) {
   return messages;
 }
 
+// Match structured failure nodes, never the build stream, duration or skip status.
+// Only the fixed category may leave the private report.
+const FIXTURE_REMOVAL_MARKERS = [
+  /Confirmed Forget must remove the actual WebKit identifier/,
+  /Fixture store removal did not complete after/,
+];
+const TIMEOUT_MARKERS = [
+  /Preview did not reach expected state within/,
+  // Recovery tests also quote this diagnostic as an expected value in XCTAssertEqual.
+  /(?:^|:\s+)Timed out waiting for fixture requests/,
+  /(?:^|:\s+)Asynchronous wait failed/,
+  /exceeded execution time allowance of/i,
+];
+const ASSERTION_MARKERS = [/XCTAssert[A-Za-z]* failed/, /XCTUnwrap failed/];
+
+function failureTexts(testCaseNode) {
+  const texts = [];
+  function walk(list) {
+    if (!Array.isArray(list)) return;
+    for (const node of list) {
+      if (!node || typeof node !== 'object') continue;
+      // A nested test case is not this case's evidence; it keeps its own classification.
+      if (node.nodeType === 'Test Case') continue;
+      if (node.nodeType === 'Failure Message') {
+        for (const text of [node.name, node.details]) {
+          if (typeof text === 'string' && text.trim()) texts.push(text);
+        }
+      }
+      walk(node.children);
+    }
+  }
+  walk(testCaseNode?.children);
+  return texts;
+}
+
+export function classifyFailure(testCaseNode) {
+  const texts = failureTexts(testCaseNode);
+  const matches = markers => texts.some(text => markers.some(pattern => pattern.test(text)));
+  if (matches(FIXTURE_REMOVAL_MARKERS)) return 'fixture-removal';
+  if (matches(TIMEOUT_MARKERS)) return 'timeout';
+  return matches(ASSERTION_MARKERS) ? 'assertion' : 'unclassified';
+}
+
 function formatDurationSeconds(value) {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0
     ? `${value.toFixed(2)}s`
@@ -1021,11 +1064,13 @@ async function main(argv, env, { spawnSyncImpl = spawnSync, runImpl, startFixtur
       return;
     }
     // Assertion text can contain arbitrary page data even after path sanitization.
-    // Publish only known identifiers and durations; keep the detailed report private.
+    // Publish only known identifiers, durations and a fixed category; keep the detailed report private.
     const allowed = new Map(selected.map(id => [`${id.slice(id.indexOf('/') + 1)}()`, id]));
     for (const node of collectTestCases(json?.testNodes)) {
       const id = allowed.get(node.nodeIdentifier);
-      if (id && node.result !== 'Passed') report(`Not passed: ${id} (${formatDurationSeconds(node.durationInSeconds)})`);
+      if (id && node.result !== 'Passed') {
+        report(`Not passed: ${id} (${formatDurationSeconds(node.durationInSeconds)}) category=${classifyFailure(node)}`);
+      }
     }
     writeFileSync(join(evidence, 'failure-summary.txt'), formatSanitizedFailureReport(json), { mode: 0o600 });
   }

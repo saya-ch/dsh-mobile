@@ -15,7 +15,7 @@ import {
 } from '../src/cloudflared.js'
 import type { CloudflaredTunnelSettings } from '../src/cloudflared-tunnel.js'
 import type { MobileAccessGateway } from '../src/gateway.js'
-import { assertPortReleased, startLoopbackGateway } from './helpers/loopback-lifecycle.js'
+import { assertListenerStopped, captureGatewayListener, startLoopbackGateway } from './helpers/loopback-lifecycle.js'
 
 const temporaryDirectories: string[] = []
 const controllers: CloudflaredController[] = []
@@ -284,7 +284,9 @@ describe('cloudflared provider lifecycle', () => {
       const ready = journal.waitFor(status => status.state === 'ready' || status.state === 'error')
       child.writeBanner('https://owned-fixture.trycloudflare.com')
       expect((await ready).state).toBe('ready')
-      const port = controller.gateway()!.address().port
+      const gateway = controller.gateway()!
+      const listener = captureGatewayListener(gateway)
+      expect(listener.port).toBe(gateway.address().port)
       if (action === 'exit') {
         const failed = journal.waitFor(status => status.state === 'error')
         child.exitCode = 1
@@ -297,7 +299,7 @@ describe('cloudflared provider lifecycle', () => {
       }
       expect(child.exitCode).not.toBeNull()
       expect(controller.gateway()).toBeUndefined()
-      await assertPortReleased(port)
+      await assertListenerStopped(listener)
       await controller.close()
     }
   })

@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MobileAccessControlState, MobileAccessControlStore } from '../src/control.js'
 import { CpolarController, type CpolarStatus, parseCpolarOrigin } from '../src/cpolar.js'
 import type { MobileAccessGateway } from '../src/gateway.js'
-import { assertPortReleased, startLoopbackGateway } from './helpers/loopback-lifecycle.js'
+import { assertListenerStopped, captureGatewayListener, startLoopbackGateway } from './helpers/loopback-lifecycle.js'
 
 const temporaryDirectories: string[] = []
 const controllers: CpolarController[] = []
@@ -163,7 +163,7 @@ describe('cpolar provider lifecycle', () => {
   it('hands the actual reserved port to one loopback listener across origin rotation (#493)', async () => {
     const bound: number[] = []
     const closed: number[] = []
-    const { child, controller, journal, args } = await fixture(async (origin, port) => {
+    const { child, controller, journal, args, diagnostics } = await fixture(async (origin, port) => {
       const listener = createServer(socket => socket.destroy())
       await new Promise<void>((resolve, reject) => {
         listener.once('error', reject)
@@ -185,10 +185,15 @@ describe('cpolar provider lifecycle', () => {
         || (status.state === 'ready' && status.origin === origin))
       child.writeOrigin(origin)
       await transition
-      expect(controller.status()).toMatchObject({ state: 'ready', origin })
+      // A rotation rebinds the number cpolar already forwards to, so a released port taken by an
+      // unrelated loopback socket is reported, not hidden. Keep the fixed, non-sensitive evidence
+      // beside the assertion: the controller's own diagnostic codes and the ports actually bound.
+      expect(controller.status(), `rotation to ${origin}: diagnostics=${JSON.stringify(diagnostics())} bound=${JSON.stringify(bound)} closed=${JSON.stringify(closed)}`)
+        .toMatchObject({ state: 'ready', origin })
     }
     expect(bound).toEqual([port, port])
     expect(closed).toEqual([port])
+    expect(diagnostics()).toEqual([])
     await controller.close()
     expect(closed).toEqual([port, port])
   })
@@ -395,7 +400,9 @@ describe('cpolar provider lifecycle', () => {
       const ready = journal.waitFor(status => status.state === 'ready' || status.state === 'error')
       child.writeOrigin('https://owned-fixture.r8.cpolar.cn')
       expect((await ready).state).toBe('ready')
-      const port = controller.gateway()!.address().port
+      const instance = controller.gateway()!
+      const listener = captureGatewayListener(instance)
+      expect(listener.port).toBe(instance.address().port)
       if (action === 'exit') {
         const failed = journal.waitFor(status => status.state === 'error')
         child.exitCode = 1
@@ -408,7 +415,7 @@ describe('cpolar provider lifecycle', () => {
       }
       expect(child.exitCode).not.toBeNull()
       expect(controller.gateway()).toBeUndefined()
-      await assertPortReleased(port)
+      await assertListenerStopped(listener)
       await controller.close()
     }
   })
