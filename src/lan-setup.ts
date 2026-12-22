@@ -180,7 +180,11 @@ export async function discardFirewallScratch(
  * stays as the fallback for a host that does not set it.
  */
 export async function windowsPowerShell(): Promise<string> {
-  const root = process.env.SystemRoot ?? process.env.windir
+  // A worker thread's `process.env` is a case-sensitive snapshot on Windows, so
+  // the inherited `SYSTEMROOT`/`WINDIR` keys do not answer to the mixed-case
+  // spellings that work through the main thread's case-insensitive proxy.
+  const root = process.env.SystemRoot ?? process.env.SYSTEMROOT
+    ?? process.env.windir ?? process.env.WINDIR
   if (root !== undefined && root !== '') {
     const absolute = join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
     try {
