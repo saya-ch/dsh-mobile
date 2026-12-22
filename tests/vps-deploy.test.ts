@@ -19,9 +19,15 @@ import {
 import { parseFrpSettings } from '../src/frp-config.js'
 
 const sshFixture=vi.hoisted(()=>({enabled:false,calls:[] as {args:string[];pins:string}[]}))
+/** A real child with an open handle, captured for the lifecycle test: only its owner's kill can end it. */
+const heldFixture=vi.hoisted(()=>({command:'held-vps-child',child:undefined as import('node:child_process').ChildProcess|undefined}))
 vi.mock('node:child_process',async()=>{
   const actual=await vi.importActual<typeof import('node:child_process')>('node:child_process')
   return {...actual,spawn(command:string,args:readonly string[]=[],options:import('node:child_process').SpawnOptions={}){
+    if(command===heldFixture.command){
+      heldFixture.child=actual.spawn(process.execPath,['-e','setInterval(()=>{},1000)'],options)
+      return heldFixture.child
+    }
     if(sshFixture.enabled&&/^ssh(?:\.exe)?$/u.test(command)){
       const pin=args.find(arg=>arg.startsWith('-o UserKnownHostsFile='))?.slice('-o UserKnownHostsFile='.length)
       sshFixture.calls.push({args:[...args],pins:pin===undefined?'':readFileSync(pin,'utf8')})
@@ -50,13 +56,52 @@ function sshInput(fingerprints: readonly string[] = [fingerprintA, fingerprintB]
 }
 
 const processDirectories:string[]=[]
-afterEach(async()=>{sshFixture.enabled=false;sshFixture.calls.length=0;for(const directory of processDirectories.splice(0)) await rm(directory,{recursive:true,force:true})})
+afterEach(async()=>{sshFixture.enabled=false;sshFixture.calls.length=0;heldFixture.child?.kill('SIGKILL');heldFixture.child=undefined;for(const directory of processDirectories.splice(0)) await rm(directory,{recursive:true,force:true})})
 
 describe('owned VPS utility lifecycle',()=>{
   it('contains early stdin closure and waits for the owned process to close',async()=>{
-    const root=await mkdtemp(join(tmpdir(),'dsh-vps-process-'));processDirectories.push(root)
-    const marker=join(root,'closed')
-    await expect(runVpsProcess(process.execPath,['-e',`process.stdin.destroy();setTimeout(()=>{require('node:fs').writeFileSync(${JSON.stringify(marker)},'done');process.exit(0)},50)`],'x'.repeat(8*1024*1024),5000)).rejects.toMatchObject({message:'vps_ssh_input_failed',timedOut:false})
+    const result=runVpsProcess(heldFixture.command,[],'payload',10_000)
+    const child=heldFixture.child
+    if(child===undefined)throw new Error('the held child was not captured')
+    heldFixture.child=undefined
+    let closed=false
+    const exited=new Promise<void>(resolve=>{child.once('close',()=>{closed=true;resolve()})})
+    // Recorded when the result settles: had the child's real close already fired?
+    let settledAfterClose: boolean | undefined
+    void result.then(()=>{settledAfterClose=closed},()=>{settledAfterClose=closed})
+    try {
+      // The child's input closes while it is alive and holding its interval:
+      // the write fails, runVpsProcess terminates the child, and only that
+      // real close may settle the call.
+      const input=child.stdin
+      if(input===null)throw new Error('the held child was spawned without an input pipe')
+      const inputClosed=new Promise<void>(resolve=>{input.once('close',resolve)})
+      input.destroy(Object.assign(new Error('write EPIPE'),{code:'EPIPE'}))
+      await inputClosed
+      await exited
+      expect(child.killed).toBe(true)
+      await expect(result).rejects.toMatchObject({message:'vps_ssh_input_failed',timedOut:false})
+      expect(settledAfterClose).toBe(true)
+      const outcome=await result.catch((error:unknown)=>error)
+      if(process.platform!=='win32')expect(outcome).toMatchObject({exitCode:null,signal:'SIGTERM'})
+    } finally {
+      // Nothing may outlive the test; a closed child ignores the kill.
+      child.kill('SIGKILL');await exited
+    }
+  })
+  it('returns the captured output of a real child that consumes its input and exits cleanly',async()=>{
+    const result=await runVpsProcess(process.execPath,['-e','let n=0;process.stdin.on("data",c=>n+=c.length);process.stdin.on("end",()=>{process.stdout.write("bytes="+n);process.stderr.write("checked")})'],'payload')
+    expect(result).toEqual({stdout:'bytes=7',stderr:'checked'})
+  })
+  it.runIf(process.platform !== 'win32')('terminates a real child that closed its input and keeps running',async()=>{
+    // process.stdin.destroy() leaves descriptor 0 open until exit; closing it
+    // explicitly fails the pending write while the child is alive and holding
+    // an interval, so only runVpsProcess's own termination can produce the
+    // close it awaits. Observed on macOS; hosted Windows CI instead saw early
+    // closure settle with the exit status, so the held-child case above owns
+    // the cross-platform contract and this seam stays POSIX-only.
+    const outcome=await runVpsProcess(process.execPath,['-e','require("node:fs").closeSync(0);setInterval(()=>{},1000)'],'x'.repeat(8*1024*1024),5000).catch((error:unknown)=>error)
+    expect(outcome).toMatchObject({message:'vps_ssh_input_failed',timedOut:false,exitCode:null,signal:'SIGTERM'})
   })
   it('keeps timeout distinct when a terminated child exits successfully',async()=>{
     const script = process.platform === 'win32' ? 'setInterval(()=>{},1000)' : 'process.on("SIGTERM",()=>process.exit(0));setInterval(()=>{},1000)'

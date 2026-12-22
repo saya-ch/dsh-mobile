@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Readable } from 'node:stream'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { buildExtensionWorkerArtifacts, buildExtensionWorkerEntry } from './helpers/extension-worker-build.js'
 import { WORKER_STREAM_AGGREGATE_BYTES, WORKER_STREAM_CREDIT_BYTES } from '../src/extension-worker-protocol.js'
 import { activeWorkerCount, ExtensionWorkerHost, PreparedJsonResult } from '../src/extension-worker.js'
@@ -507,8 +507,28 @@ export default (api) => {
     const brokenContext = new Context(); contexts.push(brokenContext)
     const brokenService = new MobileAccessService(brokenContext)
     services.push(brokenService)
-    await brokenService.startLocal(brokenRoot, brokenContext, { hostExecution: { mode: 'worker', workerModule } })
-    await new Promise(resolve => { setTimeout(resolve, 2_400) })
+    // Only the watcher's interval is faked: worker boot, failure and exit stay
+    // real, so the retry is observed by its own completion rather than by a
+    // sleep that may or may not outlast it.
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const refresh = vi.spyOn(brokenService, 'refreshLocal')
+    try {
+      await brokenService.startLocal(brokenRoot, brokenContext, { hostExecution: { mode: 'worker', workerModule } })
+      expect(refresh).toHaveBeenCalledTimes(1)
+      vi.advanceTimersByTime(2_000)
+      expect(refresh).toHaveBeenCalledTimes(2)
+      const second = refresh.mock.results[1]
+      if (second?.type !== 'return') throw new Error('the watcher interval did not schedule a second refresh')
+      await second.value
+      expect(brokenService.status()).toEqual({ loaded: 0, failed: 1 })
+      expect(brokenService.hostStatus().limits.workers).toBe(0)
+      expect(activeWorkerCount.current).toBe(before)
+    } finally {
+      // The watcher stops under the clock that scheduled its interval; the spy
+      // and timers are released even if that stop or an assertion above fails.
+      try { await brokenService.stopLocal() }
+      finally { refresh.mockRestore(); vi.useRealTimers() }
+    }
     expect(activeWorkerCount.current).toBe(before)
 
     // stopLocal awaits worker disposal: nothing may outlive it.
