@@ -9,12 +9,16 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  # `head_ref` is only a branch name, so two forks' `main` pull requests shared
+  # one group and cancelled each other. A pull request is its number; a push is
+  # its full ref.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   windows-client:
     name: Windows client build and unit tests
+    timeout-minutes: 15
     runs-on: windows-latest
     steps:
       # Pinned to a commit like every action in ci.yml: a floating tag lets an

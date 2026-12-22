@@ -24,6 +24,11 @@ export default defineConfig({
     pool: 'threads',
     maxWorkers: 4,
     coverage: {
+      // CI measures coverage inside the canonical `verify` run on one Gateway lane
+      // instead of running the whole suite a second time. Only the exact string
+      // 'true' from the matrix expression enables it; `npm run test:coverage` and
+      // `vitest run --coverage` still enable it from the command line.
+      enabled: process.env.DSH_CI_COVERAGE === 'true',
       provider: 'v8',
       // Only product source counts. The Android app, the Windows client and the
       // bundled sidecars have their own lanes and their own build artefacts;

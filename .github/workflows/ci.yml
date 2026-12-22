@@ -9,12 +9,15 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  # `head_ref` is only a branch name, so two forks' `main` pull requests shared one
+  # group and cancelled each other. A pull request is its number; a push is its full ref.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   dsh-compatibility:
     name: Current DSH frontend contract
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -36,9 +39,15 @@ jobs:
           node-version: 24.x
       - run: node mobile/scripts/check-dsh-compatibility.mjs dsh
       - run: node mobile/scripts/check-dsh-compatibility.mjs dsh-modules
+      # Skipped dependent jobs don't block merging. Fail the required check itself.
+      - name: Validate release versions and the embedded companion package
+        working-directory: mobile
+        run: npm run check:version && npm run check:companion-package
 
   mobile-client-boot:
     name: DSH Mobile browser boot (${{ matrix.dsh }})
+    needs: dsh-compatibility
+    timeout-minutes: 45
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -299,6 +308,8 @@ jobs:
 
   push-packed-rc3:
     name: Packed push lanes (DSH 0.2.1-rc.3)
+    needs: dsh-compatibility
+    timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -333,6 +344,8 @@ jobs:
 
   push-contract-platforms:
     name: Push contract (${{ matrix.os }})
+    needs: dsh-compatibility
+    timeout-minutes: 15
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -366,6 +379,8 @@ jobs:
 
   gateway:
     name: Gateway (${{ matrix.os }}, Node ${{ matrix.node }})
+    needs: dsh-compatibility
+    timeout-minutes: 30
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -382,19 +397,24 @@ jobs:
         if: runner.os == 'Windows'
         run: npm install --global pnpm@10.10.0
       - run: npm ci
+      # Measure the same suite that verify runs, not a second pass.
       - run: npm run verify
-      # `verify` runs the suite without coverage, so the report has to be
-      # produced by a second pass on exactly one lane. The duplication is the
-      # price of keeping `verify` as the single source of truth for the checks;
-      # copying its eleven steps into this workflow to save ~80s here would let
-      # the two lists drift, which is the failure mode this repository has
-      # already been bitten by.
-      - name: Collect coverage
+        env:
+          DSH_CI_COVERAGE: ${{ matrix.os == 'ubuntu-latest' && matrix.node == '24.x' }}
+      # The report is required even on forks without an upload token.
+      - name: Check the coverage report
         if: matrix.os == 'ubuntu-latest' && matrix.node == '24.x'
-        run: npm run test:coverage
-      # Coverage is uploaded from exactly one lane. The gateway job already runs
-      # the full suite on the canonical OS and Node, so adding a second uploader
-      # would only make the merged report race against itself.
+        shell: bash
+        run: |
+          set -euo pipefail
+          report=coverage/lcov.info
+          if [[ ! -s "$report" ]]; then
+            echo "::error::$report is missing or empty; the verify run did not measure coverage"
+            exit 1
+          fi
+          echo "coverage report ok: $(grep -c '^SF:' "$report") source files in $report"
+      # Coverage is uploaded from exactly one lane, the one that measured it; a second
+      # uploader would only make the merged report race against itself.
       #
       # `fail_ci_if_error: false` is deliberate: a Codecov outage, an expired
       # token or a fork's read-only secret must not turn an honest pull request
@@ -448,6 +468,7 @@ jobs:
 
   funnel-host:
     name: Funnel host
+    timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -494,6 +515,7 @@ jobs:
 
   iroh-host:
     name: iroh host (${{ matrix.target }})
+    timeout-minutes: 20
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -550,6 +572,8 @@ jobs:
 
   cloudflared-macos:
     name: macOS cloudflared component
+    needs: dsh-compatibility
+    timeout-minutes: 15
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -565,6 +589,7 @@ jobs:
 
   android:
     name: Android
+    timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -591,6 +616,7 @@ jobs:
 
   android-iroh-native:
     name: Android iroh native lane
+    timeout-minutes: 30
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

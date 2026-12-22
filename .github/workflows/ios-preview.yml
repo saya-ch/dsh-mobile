@@ -31,6 +31,7 @@ jobs:
   select:
     if: github.event_name != 'schedule' || (github.repository == 'saya-ch/dsh-mobile' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       selection: ${{ steps.route.outputs.selection }}
     steps:
