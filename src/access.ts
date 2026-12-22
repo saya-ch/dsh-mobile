@@ -289,7 +289,12 @@ export class AccessController {
   private createSession(device: StoredDevice, now: number): RenewalResult {
     this.pruneSessions(now)
     if (this.sessions.size >= this.options.maxSessions) {
-      const oldest = [...this.sessions.values()].sort((left, right) => left.createdAt - right.createdAt)[0]
+      const sessions = [...this.sessions.values()]
+      // A busy device must rotate its own oldest Sessions before it can take
+      // another device's slot. Otherwise repeated renewals from one client can
+      // eventually make another client's long-lived Session the oldest victim.
+      const own = sessions.filter(session => session.deviceId === device.id)
+      const oldest = (own.length > 0 ? own : sessions).sort((left, right) => left.createdAt - right.createdAt)[0]
       if (oldest !== undefined) this.removeSession(oldest.key, 'evicted')
     }
     const sessionToken = opaqueToken()

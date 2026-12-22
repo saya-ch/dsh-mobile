@@ -1,0 +1,87 @@
+package io.github.sayach.dshmobile
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+class NativeSessionReuseTest {
+    private val origin = GatewayOrigin.parse("https://192.168.1.2:3443")!!
+    private val device = PairedDeviceRecord(
+        "a".repeat(64), "b".repeat(32), "PC", AccessMode.LAN, origin, "D".repeat(43), 600_000,
+        byteArrayOf(1), null, null, PairedDeviceStatus.REACHABLE, "c".repeat(64),
+    )
+
+    private fun session(token: String, expiresAt: Long) = NativeSession(
+        origin = origin,
+        instanceId = device.instanceId,
+        deviceId = device.deviceId,
+        deviceToken = null,
+        deviceExpiresAt = null,
+        sessionToken = token,
+        csrfToken = "C".repeat(43),
+        sessionExpiresAt = expiresAt,
+    )
+
+    @Test
+    fun repeatedPollsReuseOneUnexpiredSessionUntilItIsInvalidatedOrExpires() {
+        var now = 10_000L
+        var renewals = 0
+        val reuse = NativeSessionReuse(now = { now }, renew = {
+            renewals += 1
+            session("S$renewals".padEnd(43, 'x'), now + 60_000)
+        })
+
+        val first = reuse.session(device)
+        repeat(8) { assertSame(first, reuse.session(device)) }
+        assertEquals(1, renewals)
+
+        now = first.sessionExpiresAt - 5_001
+        assertSame(first, reuse.session(device))
+        now += 1
+        val second = reuse.session(device)
+        assertNotSame(first, second)
+        assertEquals(2, renewals)
+
+        reuse.invalidate(first)
+        assertSame("a late rejection of the old session cannot clear its replacement", second, reuse.session(device))
+        reuse.invalidate(second)
+        val third = reuse.session(device)
+        assertNotSame(second, third)
+        assertEquals(3, renewals)
+    }
+
+    @Test
+    fun aChangedCredentialOriginOrDeviceDoesNotReuseTheOldSession() {
+        val variants = listOf(
+            device.copy(deviceToken = "N".repeat(43)),
+            device.copy(origin = GatewayOrigin.parse("https://192.168.1.3:3443")!!),
+            device.copy(deviceId = "e".repeat(32)),
+            device.copy(caCertificate = byteArrayOf(2)),
+        )
+        variants.forEach { changed ->
+            var renewals = 0
+            val reuse = NativeSessionReuse(now = { 10_000L }, renew = {
+                renewals += 1
+                session("S$renewals".padEnd(43, 'x'), 60_000)
+            })
+            val original = reuse.session(device)
+            val next = reuse.session(changed)
+            assertNotSame(original, next)
+            assertEquals(2, renewals)
+        }
+    }
+
+    @Test
+    fun pollingUsesTheReusableSessionAndRetriesOnceAfterUnauthorized() {
+        val worker = File("src/main/java/io/github/sayach/dshmobile/TaskProgressPolling.kt").readText()
+        assertTrue(worker.contains("taskProgressSessionReuse.session(device)"))
+        assertTrue(worker.contains("taskProgressSessionReuse.invalidate(session)"))
+        assertTrue(worker.contains("rejectedSession = true"))
+        assertTrue(worker.contains("if (fetched.rejectedSession)"))
+        assertFalse("the 15-second poll must not renew on every request", worker.contains("val session = NativeAuthClient.renew("))
+    }
+}

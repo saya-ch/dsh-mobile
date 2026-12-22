@@ -289,6 +289,33 @@ describe('device and Session state', () => {
     expect(limiter.size).toBe(2)
   })
 
+  it('rotates the renewing device own Sessions before evicting another device', async () => {
+    let current = 10_000
+    const access = controller(new MemoryDeviceStore(), () => current, { maxSessions: 3 })
+    await access.initialize()
+    const firstOpen = await access.openPairing()
+    const android = await access.pair('android', firstOpen.token)
+    current += 1
+    const secondOpen = await access.openPairing()
+    const iphone = await access.pair('iphone', secondOpen.token)
+    current += 1
+    const androidSecond = await access.renew(android.deviceToken)
+    current += 1
+    const androidThird = await access.renew(android.deviceToken)
+    expect(() => access.authorizeSession(android.sessionToken)).toThrowError(AccessError)
+    expect(access.authorizeSession(iphone.sessionToken).deviceId).toBe(iphone.deviceId)
+    expect(access.authorizeSession(androidThird.sessionToken).deviceId).toBe(android.deviceId)
+
+    current += 1
+    const androidFourth = await access.renew(android.deviceToken)
+    expect(access.authorizeSession(iphone.sessionToken).deviceId).toBe(iphone.deviceId)
+    expect(() => access.authorizeSession(androidSecond.sessionToken)).toThrowError(AccessError)
+    expect(access.authorizeSession(androidThird.sessionToken).deviceId).toBe(android.deviceId)
+    expect(access.authorizeSession(androidFourth.sessionToken).deviceId).toBe(android.deviceId)
+    expect(access.metrics().sessions).toBe(3)
+    await access.close()
+  })
+
   it('rate-limits failed pairing without blocking the valid one-time secret', async () => {
     const access = controller(new MemoryDeviceStore(), () => 20_000, { maxPairingAttempts: 2 })
     await access.initialize()
