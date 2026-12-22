@@ -46,7 +46,9 @@ Count each run ID once per workflow, not once per matrix job or commit. Report f
 - Inspect `gh run view RUN_ID -R saya-ch/dsh-mobile --attempt 1` and add `--log-failed` for failed steps. With no logs, check the run summary (`--web`) and [distinguish scheduling failures from test failures](.agent/skills/dsh-mobile-maintenance/references/continuous-integration.md#when-a-run-fails-before-tests-start).
 - Get the job's `databaseId` from `gh run view RUN_ID -R saya-ch/dsh-mobile --attempt 1 --json jobs` and inspect `gh api repos/saya-ch/dsh-mobile/check-runs/JOB_ID/annotations --jq '.[].message'`. For confirmed runner shortages, a maintainer may request a targeted CI retry with `gh run rerun RUN_ID -R saya-ch/dsh-mobile --job JOB_ID`. Check the dependency graph first; related jobs can also run.
 
-The **Current DSH frontend contract** check also validates package versions and the embedded companion before the dependent matrix starts. Fix a failed prerequisite first; skipped jobs are not evidence that their tests passed. To reproduce the Ubuntu Node 24 Gateway coverage invocation, run `DSH_CI_COVERAGE=true npm run verify` in Bash. This runs the suite once. Check for a nonempty `coverage/lcov.info` even if the optional Codecov upload is unavailable. For local coverage alone use `npm run test:coverage`.
+Keep **Current DSH frontend contract** required on `main`. This check also validates package versions and the embedded companion before the dependent [CI jobs](.github/workflows/ci.yml) start. Fix a failed prerequisite first: GitHub can accept skipped checks for merging even though their tests never ran.
+
+To reproduce the Ubuntu Node 24 Gateway coverage run, use `DSH_CI_COVERAGE=true npm run verify` in Bash. This runs the suite once. Check that `coverage/lcov.info` contains `SF:` source records even if the optional Codecov upload is unavailable. For local coverage alone use `npm run test:coverage`.
 
 ## Select behavior checks
 

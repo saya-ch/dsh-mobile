@@ -412,7 +412,13 @@ jobs:
             echo "::error::$report is missing or empty; the verify run did not measure coverage"
             exit 1
           fi
-          echo "coverage report ok: $(grep -c '^SF:' "$report") source files in $report"
+          # `grep -c` exits 1 on zero matches, but `echo "$(...)"` discarded that status, so a
+          # nonempty file without a source record passed as "0 source files".
+          sources=$(grep -c '^SF:.' "$report") || {
+            echo "::error::$report has no SF: source record; the verify run did not measure coverage"
+            exit 1
+          }
+          echo "coverage report ok: $sources source files in $report"
       # Coverage is uploaded from exactly one lane, the one that measured it; a second
       # uploader would only make the merged report race against itself.
       #

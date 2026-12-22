@@ -2364,6 +2364,9 @@ describe('stock DSH lifecycle', () => {
     // number still refuses connections is availability of the number, not release — another
     // loopback socket can take it and answer with a reset instead.
     await assertListenerStopped(originListener)
+    // Stopping the captured socket is not the whole claim: a listener started again on the same port
+    // during the purge would have replaced this entry and still be serving.
+    expect(listeners.get(port)).toBe(originListener)
     const lanAfter = JSON.parse((await invoke(mounted.route, 'GET', '/api/mobile-access/lan/control')).body)
     expect(lanAfter).toEqual(lanBefore)
     await invoke(mounted.route, 'POST', '/api/mobile-access/remote/origin/configure', JSON.stringify(form))

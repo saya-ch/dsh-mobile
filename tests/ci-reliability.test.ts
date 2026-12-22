@@ -186,5 +186,10 @@ describe('single-pass coverage', () => {
       expect(status).not.toBe(0)
       expect(output).toContain('coverage/lcov.info')
     })
+    it('fails on a nonempty report with no source record and names it', async () => {
+      const { status, output } = await check('TN:\nend_of_record\n')
+      expect(status).not.toBe(0)
+      expect(output).toContain('coverage/lcov.info')
+    })
   })
 })
