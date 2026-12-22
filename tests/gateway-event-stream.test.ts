@@ -13,6 +13,7 @@ import { CSRF_HEADER, SESSION_COOKIE } from '../src/http-security.js'
 import { TaskProgressTracker } from '../src/task-progress.js'
 import { DSH_MOBILE_VERSION } from '../src/version.js'
 import { MemoryDeviceStore } from '../src/storage.js'
+import { assertListenerStopped, captureGatewayListener } from './helpers/loopback-lifecycle.js'
 
 const cleanups: Array<() => Promise<void>> = []
 const TRANSPORT_IDLE_MS = 1000
@@ -65,15 +66,15 @@ async function closeListener(server: Server): Promise<void> {
   if (server.listening) await new Promise<void>((resolve, reject) => { server.close(error => error ? reject(error) : resolve()) })
 }
 
-async function checkReplacementBind(port: number, closeEvidence?: string): Promise<void> {
+/** Explicit replacement-bind control: availability is the subject, so a competitor must fail it. */
+async function checkReplacementBind(port: number): Promise<void> {
   const replacement = createServer()
   cleanups.push(() => closeListener(replacement))
   try {
     await once(replacement.listen(port, '127.0.0.1'), 'listening')
   } catch (cause) {
     const code = cause instanceof Error ? (cause as NodeJS.ErrnoException).code : undefined
-    const evidence = closeEvidence === undefined ? '' : `; ${closeEvidence}`
-    throw new Error(`Gateway replacement bind failed for 127.0.0.1:${port} (${code ?? 'unknown'})${evidence}`, { cause })
+    throw new Error(`Gateway replacement bind failed for 127.0.0.1:${port} (${code ?? 'unknown'})`, { cause })
   }
   expect(replacement.listening).toBe(true)
 }
@@ -566,25 +567,23 @@ describe('authenticated DSH graph event streams', () => {
     const active: unknown = activeRequests.values().next().value
     if (active === null || typeof active !== 'object') throw new Error('Live request owner missing')
     const timer: unknown = Reflect.get(active, 'timer')
-    const original: unknown = Reflect.get(test.gateway, 'server')
-    if (!(original instanceof Server)) throw new Error('Gateway HTTP listener owner changed')
-    let closeObserved = false
-    const markClosed = () => { closeObserved = true }
-    const closeEvidence = () => `original close event=${closeObserved}, listening=${original.listening}`
+    // Capture the real listener and its close event before close drops the server field. The
+    // original listener's own close is the release proof; a replacement bind of the number
+    // would only race unrelated sockets and Windows TIME_WAIT (that control lives below).
+    const listener = captureGatewayListener(test.gateway)
     const clear = vi.spyOn(globalThis, 'clearTimeout')
-    original.once('close', markClosed)
     try {
       await within(test.gateway.close(), 'Gateway close did not settle').catch((cause: unknown) => {
-        throw new Error(`Gateway original close failed for ${address.host}:${address.port}; ${closeEvidence()}`, { cause })
+        throw new Error(`Gateway original close failed for ${address.host}:${address.port}; original listening=${String(listener.original.listening)}`, { cause })
       })
       expect(clear).toHaveBeenCalledWith(timer)
     } finally {
-      original.off('close', markClosed)
       clear.mockRestore()
     }
     await within(stream.closed, 'Gateway close retained its SSE client')
     await within(route.closed, 'Gateway close retained its SSE upstream')
-    await checkReplacementBind(address.port, `original close settled; ${closeEvidence()}`)
+    await assertListenerStopped(listener)
+    expect(listener.port).toBe(address.port)
   })
 
   it('rejects replacement bind when a controlled competing listener owns the port', async () => {
