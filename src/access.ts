@@ -94,6 +94,8 @@ interface SessionRecord {
   readonly deviceId: string
   readonly csrfDigest: Buffer
   readonly createdAt: number
+  /** Last request that proved this Session still in use; protects active tabs and streams. */
+  readonly lastUsedAt: number
   readonly expiresAt: number
 }
 
@@ -289,12 +291,11 @@ export class AccessController {
   private createSession(device: StoredDevice, now: number): RenewalResult {
     this.pruneSessions(now)
     if (this.sessions.size >= this.options.maxSessions) {
-      const sessions = [...this.sessions.values()]
-      // A busy device must rotate its own oldest Sessions before it can take
-      // another device's slot. Otherwise repeated renewals from one client can
-      // eventually make another client's long-lived Session the oldest victim.
-      const own = sessions.filter(session => session.deviceId === device.id)
-      const oldest = (own.length > 0 ? own : sessions).sort((left, right) => left.createdAt - right.createdAt)[0]
+      // Evict the least-recently-used Session, not merely the oldest created:
+      // repeated renewals from a busy client leave a trail of never-used
+      // Sessions, while an active phone page keeps touching its own Session.
+      const oldest = [...this.sessions.values()].sort((left, right) =>
+        left.lastUsedAt - right.lastUsedAt || left.createdAt - right.createdAt)[0]
       if (oldest !== undefined) this.removeSession(oldest.key, 'evicted')
     }
     const sessionToken = opaqueToken()
@@ -305,6 +306,7 @@ export class AccessController {
       deviceId: device.id,
       csrfDigest: digest(csrfToken),
       createdAt: now,
+      lastUsedAt: now,
       expiresAt: Math.min(now + this.options.sessionTtlMs, device.expiresAt),
     })
     this.sessions.set(key, record)
@@ -453,6 +455,9 @@ export class AccessController {
     if (session === undefined || device === undefined || device.revokedAt !== undefined || device.expiresAt <= now) {
       if (session !== undefined) this.removeSession(session.key, 'expired')
       throw new AccessError(401, 'authentication_failed')
+    }
+    if (session.lastUsedAt < now) {
+      this.sessions.set(key, Object.freeze({ ...session, lastUsedAt: now }))
     }
     return Object.freeze({ sessionKey: key, deviceId: session.deviceId, expiresAt: session.expiresAt })
   }

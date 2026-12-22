@@ -289,7 +289,7 @@ describe('device and Session state', () => {
     expect(limiter.size).toBe(2)
   })
 
-  it('rotates the renewing device own Sessions before evicting another device', async () => {
+  it('evicts the least recently used Session so an active phone survives renewal churn', async () => {
     let current = 10_000
     const access = controller(new MemoryDeviceStore(), () => current, { maxSessions: 3 })
     await access.initialize()

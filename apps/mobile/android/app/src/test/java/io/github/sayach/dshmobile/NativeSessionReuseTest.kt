@@ -55,6 +55,22 @@ class NativeSessionReuseTest {
     }
 
     @Test
+    fun aStreamRenewsASessionWithTooLittleRemainingLife() {
+        var now = 10_000L
+        var renewals = 0
+        val reuse = NativeSessionReuse(now = { now }, renew = {
+            renewals += 1
+            session("S$renewals".padEnd(43, 'x'), now + 60_000)
+        })
+        val original = reuse.session(device)
+        now = original.sessionExpiresAt - 30_000
+        assertSame(original, reuse.session(device))
+        val streamSession = reuse.session(device, TASK_PROGRESS_STREAM_SESSION_MARGIN_MS)
+        assertNotSame(original, streamSession)
+        assertEquals(2, renewals)
+    }
+
+    @Test
     fun aChangedCredentialOriginOrDeviceDoesNotReuseTheOldSession() {
         val variants = listOf(
             device.copy(deviceToken = "N".repeat(43)),
@@ -84,8 +100,12 @@ class NativeSessionReuseTest {
         assertTrue(worker.contains("if (fetched.rejectedSession)"))
         assertFalse("the 15-second poll must not renew on every request", worker.contains("val session = NativeAuthClient.renew("))
         assertTrue(File("src/main/java/io/github/sayach/dshmobile/TaskProgressForegroundSync.kt").readText()
-            .contains("taskProgressSessionReuse.session(device)"))
+            .contains("taskProgressSessionReuse.session(device, TASK_PROGRESS_STREAM_SESSION_MARGIN_MS)"))
         assertTrue(File("src/main/java/io/github/sayach/dshmobile/BackgroundNotificationService.kt").readText()
-            .contains("taskProgressSessionReuse.session(record)"))
+            .contains("taskProgressSessionReuse.session(record, TASK_PROGRESS_STREAM_SESSION_MARGIN_MS)"))
+        assertTrue(File("src/main/java/io/github/sayach/dshmobile/TaskProgressForegroundSync.kt").readText()
+            .contains("throw NativeSessionRejectedException()"))
+        assertTrue(File("src/main/java/io/github/sayach/dshmobile/BackgroundNotificationService.kt").readText()
+            .contains("throw NativeSessionRejectedException()"))
     }
 }

@@ -248,7 +248,7 @@ internal object TaskProgressForegroundSync {
             val source = store.capture(device)
             var session: NativeSession? = null
             try {
-                val currentSession = taskProgressSessionReuse.session(device)
+                val currentSession = taskProgressSessionReuse.session(device, TASK_PROGRESS_STREAM_SESSION_MARGIN_MS)
                 session = currentSession
                 if (!valid(subscription)) return
                 val connection = open(device, currentSession)
@@ -303,8 +303,10 @@ internal object TaskProgressForegroundSync {
                         }
                     }
                 }
-            } catch (failure: NativeAuthFailure) {
+            } catch (_: NativeSessionRejectedException) {
                 session?.let { taskProgressSessionReuse.invalidate(it) }
+                failures++
+            } catch (failure: NativeAuthFailure) {
                 if (failure.kind == NativeAuthFailureKind.DEVICE_REVOKED ||
                     failure.kind == NativeAuthFailureKind.DEVICE_EXPIRED ||
                     failure.kind == NativeAuthFailureKind.PAIRING_EXPIRED) {
@@ -317,7 +319,6 @@ internal object TaskProgressForegroundSync {
                 }
                 failures++
             } catch (_: Exception) {
-                session?.let { taskProgressSessionReuse.invalidate(it) }
                 failures++
             } finally {
                 subscription.connection?.disconnect()
@@ -391,7 +392,9 @@ internal object TaskProgressForegroundSync {
         connection.setRequestProperty("Cookie", "dsh_ma_session=${session.sessionToken}; __Host-dsh_ma_session=${session.sessionToken}")
         try {
             connection.connect()
-            if (connection.responseCode != HttpURLConnection.HTTP_OK ||
+            val status = connection.responseCode
+            if (status == HttpURLConnection.HTTP_UNAUTHORIZED) throw NativeSessionRejectedException()
+            if (status != HttpURLConnection.HTTP_OK ||
                 !connection.contentType.orEmpty().substringBefore(';').trim().equals("text/event-stream", true)) {
                 throw IOException("progress stream rejected")
             }

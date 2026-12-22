@@ -205,7 +205,7 @@ internal class BackgroundNotificationService : Service() {
                 stage = "renew"
                 // Captured before the network read: a teardown during it rejects the answer.
                 val source = progressStore.capture(record)
-                val session = taskProgressSessionReuse.session(record)
+                val session = taskProgressSessionReuse.session(record, TASK_PROGRESS_STREAM_SESSION_MARGIN_MS)
                 usedSession = session
                 // A rebind can replace this credential while the renewal is in flight;
                 // the late answer must not open a stream for the previous pairing.
@@ -218,8 +218,11 @@ internal class BackgroundNotificationService : Service() {
                 stage = "stream:read"
                 readEvents(connection!!, record, source)
                 lastFailure = "stream:closed"
-            } catch (failure: NativeAuthFailure) {
+            } catch (_: NativeSessionRejectedException) {
                 usedSession?.let { taskProgressSessionReuse.invalidate(it) }
+                lastFailure = "$stage:session_rejected"
+                failedAttempts = (failedAttempts + 1).coerceAtMost(6)
+            } catch (failure: NativeAuthFailure) {
                 lastFailure = "renew:${failure.kind.name.lowercase()}"
                 stopReason = when (failure.kind) {
                     NativeAuthFailureKind.DEVICE_REVOKED -> BackgroundStopReason.DEVICE_REVOKED
@@ -230,7 +233,6 @@ internal class BackgroundNotificationService : Service() {
                 }
                 if (stopReason == null) failedAttempts = (failedAttempts + 1).coerceAtMost(6)
             } catch (_: Exception) {
-                usedSession?.let { taskProgressSessionReuse.invalidate(it) }
                 lastFailure = "$stage:failed"
                 failedAttempts = (failedAttempts + 1).coerceAtMost(6)
             } finally {
@@ -374,7 +376,9 @@ internal class BackgroundNotificationService : Service() {
                 "__Host-dsh_ma_session=${session.sessionToken}",
         )
         connection.connect()
-        if (connection.responseCode != HttpURLConnection.HTTP_OK) {
+        val status = connection.responseCode
+        if (status == HttpURLConnection.HTTP_UNAUTHORIZED) throw NativeSessionRejectedException()
+        if (status != HttpURLConnection.HTTP_OK) {
             throw IOException("background event stream rejected")
         }
         if (!connection.contentType.orEmpty().substringBefore(';').trim()
