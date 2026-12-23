@@ -35,12 +35,17 @@ export struct GatewayWebPage {
   @State showNotice: boolean = false
 
   aboutToAppear(): void {
-    if (!this.clearSslDecisions()) return
     this.active = true
     this.gatewayOrigin = normalizeOrigin(this.origin)
     this.downloadDelegate.onBeforeDownload((download: webview.WebDownloadItem) => {
-      this.showMessage($r('app.string.web_download_unsupported'))
-      download.cancel()
+      try {
+        download.cancel()
+        this.showMessage($r('app.string.web_download_unsupported'))
+      } catch (_) {
+        this.failed = true
+        this.progress = 100
+        this.onError('NETWORK')
+      }
     })
     if (this.gatewayOrigin === null || !isSameOrigin(this.gatewayOrigin, this.initialUrl)) {
       this.failed = true
@@ -209,6 +214,9 @@ export struct GatewayWebPage {
           .mixedMode(MixedMode.None)
           .multiWindowAccess(false)
           .onControllerAttached(() => {
+            // The controller must be attached before clearing SSL decisions.
+            // This happens before any authenticated navigation, not at mount time.
+            if (!this.clearSslDecisions()) return
             this.controller.setDownloadDelegate(this.downloadDelegate)
             this.loadInitialPage()
           })
