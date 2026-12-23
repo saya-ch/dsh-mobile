@@ -1950,6 +1950,8 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
   const startRuntime = async (): Promise<MobileAccessRuntime> => {
     if (loaded.kind === 'unconfigured') throw new Error(preparedLanSetup === undefined ? 'lan_setup_required' : 'lan_setup_restart_required')
     if (loaded.kind === 'fixed') return startGateway(loaded.config)
+    const refreshIntervalMs = 10_000
+    let refreshWarningShown = false
     const following = new FollowingMobileAccessRuntime(async () => {
       const { setup, fresh } = await readManagedSetupForStart(loaded.setupFile, managedSetupOverride ?? loaded.setup)
       const network = selectLanNetwork(undefined, setup.networkInterface)
@@ -1972,12 +1974,14 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
         },
       }
     }, (error) => {
+      if (refreshWarningShown) return
+      refreshWarningShown = true
       process.emitWarning(`DSH Mobile could not follow the current LAN address: ${error instanceof Error ? error.message : String(error)}`, {
         code: 'DSH_MOBILE_NETWORK_REFRESH',
       })
-    })
+    }, () => { refreshWarningShown = false })
     try {
-      await following.initialize(2_000)
+      await following.initialize(refreshIntervalMs)
     } catch (error) {
       // A missing saved interface (Wi-Fi/Ethernet switch, docked laptop…)
       // must not take down all of DSH: stay dormant with the poller armed so
@@ -1989,7 +1993,8 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
         `DSH Mobile: ${detail}; mobile access stays dormant until the network returns or setup is re-run — DSH itself keeps running.`,
         { code: 'DSH_MOBILE_NETWORK_UNAVAILABLE' },
       )
-      following.beginPolling(2_000)
+      refreshWarningShown = true
+      following.beginPolling(refreshIntervalMs)
     }
     return following
   }
