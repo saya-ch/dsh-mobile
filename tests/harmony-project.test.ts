@@ -37,6 +37,9 @@ describe('Harmony project invariants', () => {
     expect(page).toContain('clearSslCache()')
     expect(page).toContain("this.onError('TLS')")
     expect(page).toContain('CertificateTrust.verifyWebChain')
+    const client = read('entry/src/main/ets/model/GatewayClient.ets')
+    expect(client).not.toContain('certificatePinning')
+    expect(client).toContain('CertificateTrust.verifyRcpChain')
     expect(read('entry/src/main/ets/entryability/EntryAbility.ets')).toContain('setWebDebuggingAccess(false)')
   })
 
@@ -58,5 +61,7 @@ describe('Harmony project invariants', () => {
     expect(removeStart).toBeGreaterThanOrEqual(0)
     expect(expire).toBeGreaterThan(removeStart)
     expect(expire).toBeLessThan(conditional)
+    expect(page).toContain("errorKind = 'COOKIE_CLEANUP'")
+    expect(page).toContain('retryCookieCleanup')
   })
 })

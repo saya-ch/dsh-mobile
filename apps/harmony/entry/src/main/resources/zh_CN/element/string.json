@@ -36,6 +36,8 @@
     { "name": "error_device_limit", "value": "电脑已达到设备数量上限，请先在 Mobile Access 中移除不再使用的设备。" },
     { "name": "error_invalid_response", "value": "电脑返回了不符合协议的数据，请检查 DSH Mobile 是否为最新版本。" },
     { "name": "error_network", "value": "电脑不可达或连接超时。请确认 DSH 正在运行，并且手机能访问所选地址。" },
+    { "name": "error_cookie_cleanup", "value": "设备记录已删除，但网页会话清理失败。请重试清理；成功或会话自然过期前，旧会话可能仍可用。" },
+    { "name": "retry_cookie_cleanup", "value": "重试会话清理" },
     { "name": "web_external_error", "value": "无法打开外部链接。" },
     { "name": "web_download_unsupported", "value": "首版不支持应用内下载，已取消该下载任务。请在电脑端保存文件。" },
     { "name": "web_load_failed", "value": "无法加载电脑端页面。" }

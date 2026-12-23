@@ -21,13 +21,14 @@ The minimum is **HarmonyOS 6.0.0 (API 20)**. Older ArkWeb callbacks do not expos
 - Only `ohos.permission.INTERNET` is requested. System QR scanning does not grant the app its own camera permission. Web permission requests are denied in this version.
 - The complete pairing link and device token are secrets. Never include them in logs, issue reports, screenshots or test fixtures.
 - `/mobile-access/ca.cer` is the **only** request allowed to use API 18+'s `remoteValidation: 'skip'` bootstrap mode. Its response is bounded and its self-signed CA, validity and SHA-256 instance fingerprint must pass before any authenticated request. There is no trust-all authentication or WebView mode.
-- RCP uses the saved CA in memory, disables redirects for every native request, and additionally pins the root's SHA-256 SubjectPublicKeyInfo hash. A redirect cannot forward a pairing token to another origin, and a different certificate cannot silently replace the fingerprint-bound gateway.
+- RCP uses the saved CA in memory, disables redirects for every native request, and uses `ValidationCallback` to validate the chain, hostname and validity period against that CA. It does not assume a leaf-key SPKI pin is valid while gateway leaf keys rotate. A redirect cannot forward a pairing token to another origin.
 - Saved device records are encrypted, not just stored in preferences. Decryption failure is a storage error, not an empty device list, and must not overwrite existing data.
 - SSL exceptions require `Untrusted`, the paired HTTPS/WSS authority and successful chain/hostname/date validation against the saved anchor. Other SSL errors are cancelled.
 - Cookie host scope ignores ports, so alias batches are serialised per host. A batch that has begun must complete rather than leave a new Session with an old CSRF token.
 - Cookies do not provide port isolation: connecting to a different gateway on the same host replaces that host's aliases. Use distinct hostnames if two independent web sessions must remain alive at once; reconnecting installs the selected gateway's fresh aliases.
-- Failure to clear an old SSL decision closes the page rather than treating the cache as cleared. Whether a server that omits its root still matches the root-SPKI pin requires native/device verification.
+- Failure to clear an old SSL decision closes the page rather than treating the cache as cleared. RCP callback chain shapes and private-CA WSS behaviour still require native/device verification.
 - Removing a record only deletes the local encrypted credential. Revoke the device on the computer's Mobile Access page to revoke access.
+- Cookie expiry is reported separately from record deletion. If it fails, the list still refreshes and a retry action keeps the exact Origin pending instead of claiming that the old web Session is gone.
 - No signing private key, real CA, real device token or personal conversation belongs in this project. Debug web inspection is disabled by default.
 
 ## Build

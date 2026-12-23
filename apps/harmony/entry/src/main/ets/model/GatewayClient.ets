@@ -36,7 +36,6 @@ export interface ProbeResult {
 
 interface CaTrust {
   pem: string
-  pin: string
 }
 
 interface NativeResponse {
@@ -85,8 +84,8 @@ export class GatewayClient {
         timeout: { connectMs: isIpOrLocal(origin.host) ? 5000 : 10000, transferMs: 30000 },
       },
       security: bootstrap ? { remoteValidation: 'skip' } : trust === null ? { remoteValidation: 'system' } : {
-        remoteValidation: { content: trust.pem },
-        certificatePinning: { kind: 'public-key', publicKeyHash: trust.pin, hashAlgorithm: 'SHA-256' },
+        remoteValidation: (context: rcp.ValidationContext): Promise<boolean> =>
+          CertificateTrust.verifyRcpChain(context.pemCerts, context.x509Certs, origin.host, trust.pem),
       },
     }
     const headers: rcp.RequestHeaders = {
@@ -149,9 +148,7 @@ export class GatewayClient {
 
   private async trustAnchor(caPem: string): Promise<CaTrust | null> {
     if (caPem.length === 0) return null
-    const pin: string | null = await CertificateTrust.publicKeyPin(caPem)
-    if (pin === null) throw new GatewayError('TLS')
-    return { pem: caPem, pin }
+    return { pem: caPem }
   }
 
   private async fetchCa(origin: GatewayOrigin, generation: number): Promise<Uint8Array | null> {

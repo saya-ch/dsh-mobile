@@ -5,7 +5,7 @@ import { DeviceStore } from '../model/DeviceStore'
 import { DeviceStatus, PairedDevice, copyDevice, deviceUsable, sameCredential } from '../model/PairingModels'
 import { SessionCookies } from '../model/SessionCookies'
 import { GatewayWebPage } from '../view/GatewayWebPage'
-import { parsePairingTarget, PairingTarget } from '../security/GatewayPolicy'
+import { parsePairingTarget, PairingTarget, normalizeOrigin } from '../security/GatewayPolicy'
 import { OperationGate } from '../security/OperationGate'
 
 @Entry
@@ -20,6 +20,7 @@ struct Index {
   @State activeOrigin: string = ''
   @State activeCaPem: string = ''
   @State activeInitialUrl: string = ''
+  @State pendingCookieOrigins: string[] = []
   private activeDevice: PairedDevice | null = null
   private store: DeviceStore | null = null
   private readonly client: GatewayClient = new GatewayClient()
@@ -244,17 +245,51 @@ struct Index {
     if (this.store === null) return
     try {
       await this.store.remove(device.instanceId)
+    } catch (_) {
+      this.errorKind = 'STORAGE'
+      return
+    }
+    let cookieFailed: boolean = false
+    try {
       // Returning from the page clears activeDevice; removal must still expire
       // the exact host's persisted aliases rather than leaving a live Session.
       await SessionCookies.expire(device.origin)
-      if (this.activeDevice?.instanceId === device.instanceId) {
-        this.activeDevice = null
-        this.activeCaPem = ''
-        this.currentView = 'HOME'
-      }
-      await this.loadDevices()
     } catch (_) {
-      this.errorKind = 'STORAGE'
+      cookieFailed = true
+    }
+    if (cookieFailed && this.pendingCookieOrigins.indexOf(device.origin.serialized) < 0) {
+      this.pendingCookieOrigins = this.pendingCookieOrigins.concat([device.origin.serialized])
+    }
+    if (this.activeDevice?.instanceId === device.instanceId) {
+      this.activeDevice = null
+      this.activeCaPem = ''
+      this.currentView = 'HOME'
+    }
+    await this.loadDevices()
+    if (cookieFailed) this.errorKind = 'COOKIE_CLEANUP'
+  }
+
+  private async retryCookieCleanup(): Promise<void> {
+    const generation: number = this.startWork()
+    const remaining: string[] = []
+    try {
+      for (const originString of this.pendingCookieOrigins) {
+        if (!this.gate.current(generation)) return
+        const origin = normalizeOrigin(originString)
+        if (origin === null) {
+          remaining.push(originString)
+          continue
+        }
+        try {
+          await SessionCookies.expire(origin)
+        } catch (_) {
+          remaining.push(originString)
+        }
+      }
+      this.pendingCookieOrigins = remaining
+      this.errorKind = remaining.length > 0 ? 'COOKIE_CLEANUP' : ''
+    } finally {
+      if (this.gate.current(generation)) this.busy = false
     }
   }
 
@@ -279,6 +314,7 @@ struct Index {
       case 'STORAGE': return $r('app.string.error_storage')
       case 'SCAN_CANCELLED': return $r('app.string.error_scan_cancelled')
       case 'AUTH': return $r('app.string.error_auth')
+      case 'COOKIE_CLEANUP': return $r('app.string.error_cookie_cleanup')
       case 'DEVICE_LIMIT': return $r('app.string.error_device_limit')
       case 'INVALID_RESPONSE': return $r('app.string.error_invalid_response')
       default: return $r('app.string.error_network')
@@ -349,6 +385,11 @@ struct Index {
           .fontSize(14)
           .fontColor($r('app.color.danger'))
           .width('100%')
+      }
+      if (this.pendingCookieOrigins.length > 0) {
+        Button($r('app.string.retry_cookie_cleanup'))
+          .enabled(!this.busy)
+          .onClick(() => this.retryCookieCleanup())
       }
       if (this.devices.length === 0) {
         Text($r('app.string.empty_devices')).fontSize(15).fontColor($r('app.color.secondary')).margin({ top: 48 })

@@ -37,21 +37,6 @@ export class CertificateTrust {
     return '-----BEGIN CERTIFICATE-----\n' + lines.join('\n') + '\n-----END CERTIFICATE-----\n'
   }
 
-  /** Bind native Network Kit's system+caPath trust to this CA's SPKI too. */
-  static async publicKeyPin(pem: string): Promise<string | null> {
-    const der: Uint8Array | null = CertificateTrust.derFromPem(pem)
-    if (der === null) return null
-    try {
-      const anchor: cert.X509Cert = await cert.createX509Cert({ data: der, encodingFormat: cert.EncodingFormat.FORMAT_DER })
-      const encoded: cryptoFramework.DataBlob = await anchor.getPublicKey().getEncoded()
-      const digest: cryptoFramework.Md = cryptoFramework.createMd('SHA256')
-      await digest.update({ data: encoded.data })
-      return BASE64.encodeToStringSync((await digest.digest()).data)
-    } catch (_) {
-      return null
-    }
-  }
-
   private static async fingerprint(der: Uint8Array): Promise<string> {
     const digest: cryptoFramework.Md = cryptoFramework.createMd('SHA256')
     await digest.update({ data: der })
@@ -90,6 +75,27 @@ export class CertificateTrust {
     } catch (_) {
       return false
     }
+  }
+
+  /** RCP ValidationCallback receives PEM and/or parsed certificates; accept either shape. */
+  static async verifyRcpChain(pemCerts: string[] | undefined, x509Certs: cert.X509Cert[] | undefined,
+    originHost: string, caPem: string): Promise<boolean> {
+    if (pemCerts !== undefined && pemCerts.length > 6 || x509Certs !== undefined && x509Certs.length > 6) return false
+    const chain: Uint8Array[] = []
+    if (pemCerts !== undefined) {
+      for (const pem of pemCerts) {
+        const der: Uint8Array | null = CertificateTrust.derFromPem(pem)
+        if (der === null) return false
+        chain.push(der)
+      }
+    } else if (x509Certs !== undefined) {
+      try {
+        for (const item of x509Certs) chain.push((await item.getEncoded()).data)
+      } catch (_) {
+        return false
+      }
+    }
+    return CertificateTrust.verifyWebChain(chain, originHost, caPem)
   }
 
   /**
