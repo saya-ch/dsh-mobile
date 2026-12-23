@@ -33,6 +33,17 @@ A virtual LAN such as [StarVPN](https://doc.starvpn.cn/) can carry an existing M
 
 Adding a trusted subnet only changes which sources are allowed. It does not bind the service to another virtual IP or add that IP to its certificate. If the pairing link's address cannot be routed, use an existing controlled route to the original HTTPS address, or configure a reachable address with a valid certificate using the [own HTTPS reverse proxy guide](SELF_HOSTED_ORIGIN.en.md). Do not rewrite the pairing link to an arbitrary virtual IP, bypass certificate validation, or forward the DSH administration port.
 
+## Access through a VPN subnet proxy or mapped address
+
+Some overlay tools map the virtual address a phone uses to the computer's real LAN address at the gateway or peer, for example EasyTier subnet mapping `10.233.233.33 -> 192.168.3.33`. Traffic reaches the original LAN listener port, but the HTTPS server name and Host still carry the mapped address. A source-network rule alone cannot make that pass the certificate or Host check.
+
+1. Open **Mobile Access → LAN → Routed access addresses · Advanced**. This managed-LAN-only setting accepts explicit private unicast IP literals: RFC 1918 IPv4, shared address space `100.64.0.0/10`, or IPv6 ULA `fc00::/7`. Use one per line or separate them with spaces/commas, up to 16 entries. Do not enter ports, CIDRs, URLs, domain names, loopback or public addresses.
+2. Enter only `10.233.233.33`, for example, then select **Save addresses**. Make sure the phone's overlay route is reachable and EasyTier forwards that address to this computer's actual LAN listener address and port.
+3. Restart DSH so the new certificate and exact Host allowlist take effect. Using its existing CA, the plugin reissues the server leaf for the current LAN address and these mapped addresses, and appends the mapped addresses at the current listener port to the exact Host / HTTPS Origin allowlist. This does not add a listener, change system routes or firewall rules, or broaden `allowedCidrs`; the primary LAN address and existing pairing data remain.
+4. Return to the LAN panel and generate a pairing QR code or link. The LAN QR code still uses the real LAN address. For each configured mapped address, the new **Copy routed-address pairing link** button provides the same one-time pairing code with that mapped address as its HTTPS Origin. Pair from that entry on the phone, then verify page resources, a conversation and reconnection.
+
+Pairing sessions belong to browser cookies and their exact Origin. Replacing the host in an old pairing link does not move the old session to the new address. The mapped and LAN entries are separate; neither the old entry nor its pairings are removed. If the VPN already assigns this computer a directly reachable virtual network address, choose that adapter in ordinary LAN setup instead of listing it again here. Source admission still needs the ordinary LAN or explicitly trusted networks; certificate validation, device pairing, Origin/CSRF checks and Windows firewall requirements are unchanged. Never publish the mapped address to the internet, and never treat a certificate warning in an ordinary browser as a step to skip.
+
 ## Accessing the NAS administration page
 
 The administration page's `/api/mobile-access` and the phone Gateway are separate entries. The additional trusted networks above do not open the management API. By default, the management API still accepts only direct loopback peers.

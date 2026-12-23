@@ -2188,6 +2188,27 @@ export class MobileAccessGateway {
     return undefined
   }
 
+  /**
+   * Private routed aliases explicitly declared for this listener (for example an
+   * EasyTier subnet-proxy address). These are accepted HTTPS origins in the trust
+   * policy, but are not loopback tunnel origins and never advertise discovery.
+   */
+  routedOrigins(): string[] {
+    const port = this.listenerPort
+    if (this.policy === undefined || port === undefined) return []
+    const extras = this.config.additionalAuthorities
+    if (extras.length === 0) return []
+    const declared = new Set(extras.map(spec => resolveAuthority(spec, port).toLowerCase()))
+    const origins: string[] = []
+    for (const origin of this.policy.origins) {
+      const url = new URL(origin)
+      if (!declared.has(url.host.toLowerCase())) continue
+      if (isLoopbackAddress(url.hostname.replace(/^\[|\]$/gu, ''))) continue
+      origins.push(origin)
+    }
+    return origins
+  }
+
   /** Actual bound address, available after start and safe for loopback status output. */
   address(): { host: string; port: number; origin: string } {
     if (this.listenerPort === undefined || this.policy === undefined) throw new Error('gateway is not listening')
@@ -5249,6 +5270,10 @@ export class MobileAccessGateway {
             // one-time pairing fragment is valid there too; without the opt-in this is
             // undefined and no loopback address is ever advertised.
             const loopbackOrigin = this.loopbackOrigin()
+            // The same one-time pairing fragment is valid on administrator-declared
+            // private routed addresses. Only exact configured origins are emitted;
+            // the primary LAN origin remains first and still powers discovery.
+            const routedPairUrls = this.routedOrigins().map(origin => `${origin}/mobile-access/pair#${fragment}`)
             // The QR code is an enhancement; a failed render must not waste an opened window.
             // The reason is logged, though: an empty string here reaches the panel as
             // "no QR code", which looks like a rendering defect with no cause.
@@ -5268,6 +5293,7 @@ export class MobileAccessGateway {
               ...(loopbackOrigin === undefined
                 ? {}
                 : { loopbackPairUrl: `${loopbackOrigin}/mobile-access/pair#${fragment}` }),
+              ...(routedPairUrls.length === 0 ? {} : { routedPairUrls }),
               qrSvg,
             }, false)
             return

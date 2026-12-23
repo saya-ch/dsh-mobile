@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import z from '@deepseek-ai/schemastery'
 import { isIP } from './ip.js'
-import { isLoopbackAddress, parseAuthority, parseCidr, type AuthoritySpec, type ParsedCidr } from './network.js'
+import { isLoopbackAddress, isPrivateNetworkAddress, parseAuthority, parseCidr, type AuthoritySpec, type ParsedCidr } from './network.js'
 import { normalizeWebSocketPaths } from './websocket-paths.js'
 import { resolveHostExecution, type HostExecutionConfig, type ResolvedHostExecutionConfig } from './extension-worker-config.js'
 
@@ -58,9 +58,10 @@ export interface PluginConfig {
   publicAuthorities?: string[]
   /**
    * Extra exact authorities that reach the same listener, declared by the setup
-   * materializer (a loopback tunnel the administrator runs themselves). They add
-   * permitted names only: every one still has to match the listener port, and the
-   * Origin/CSRF/CIDR checks are unchanged.
+   * materializer: private overlay/routed addresses configured by the administrator,
+   * or a loopback tunnel they run themselves. They add permitted names only, and
+   * the Origin/CSRF/CIDR checks are unchanged. Private routed names must use the
+   * listener port; only loopback tunnel names may carry a different visitor port.
    */
   additionalAuthorities?: string[]
   allowedCidrs?: string[]
@@ -413,12 +414,19 @@ export function parseGatewayConfig(raw: unknown, trustedUpstreamOrigin?: string)
   const additionalAuthorities = additionalInput === undefined || additionalInput.length === 0
     ? []
     : stringArray(additionalInput, 'additionalAuthorities').map(parseAuthority)
-  // The field exists to accept a tunnel the administrator runs on their own loopback.
-  // Enforcing that here keeps a future caller from widening it into arbitrary names.
+  // Accept only explicit private literals for routed access, or loopback names for
+  // a tunnel the administrator runs themselves. This keeps callers from widening
+  // the field into arbitrary DNS names or public authorities.
   for (const authority of additionalAuthorities) {
     const host = authority.hostname.replace(/^\[|\]$/gu, '')
-    if (!isLoopbackAddress(host)) {
-      throw new Error('additionalAuthorities may only name a loopback address')
+    if (!isLoopbackAddress(host) && !isPrivateNetworkAddress(host)) {
+      throw new Error('additionalAuthorities may only name a loopback or private network address')
+    }
+    // A routed alias reaches this same TLS listener at its ordinary port. Allowing a
+    // second visitor port here would wrongly widen the exact Host policy.
+    if (!isLoopbackAddress(host) && authority.port !== undefined
+      && (listenPort === 0 || authority.port !== listenPort)) {
+      throw new Error('routed additionalAuthorities must use the listener port')
     }
   }
   // The declared public authorities keep the strict rule: their port is the listener port, so

@@ -71,6 +71,7 @@ export {
   addressAllowed,
   isGloballyRoutableIpv4,
   isLoopbackAddress,
+  isPrivateNetworkAddress,
   parseAuthority,
   parseCidr,
   RequestTrustPolicy,
@@ -143,7 +144,12 @@ export { CERT_EXPIRING_DAYS, evaluateCertificateLifetime, probeOriginCertificate
 export type { CertRenewalStatus } from './cert-renewal.js'
 export { ensureFrpIngressCertificate, frpIngressPaths, frpIngressSelfCheck } from './frp-ingress.js'
 export type { FrpIngressCertificate, FrpIngressPaths, FrpIngressSelfCheck } from './frp-ingress.js'
-export { issueServerCertificate } from './managed-setup.js'
+export {
+  MAX_EXTRA_ACCESS_ADDRESSES,
+  issueServerCertificate,
+  parseExtraAccessAddresses,
+  saveManagedAccessAddresses,
+} from './managed-setup.js'
 export type { ServerCertificateAuthority, ServerCertificateFiles, ServerCertificateTarget } from './managed-setup.js'
 export {
   FRP_CADDY_IMPORT_LINE,

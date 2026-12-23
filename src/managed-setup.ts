@@ -11,8 +11,9 @@ import { networkInterfaces, type NetworkInterfaceInfo } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { generate } from 'selfsigned'
 import { restrictPrivateFile } from './private-file.js'
-import { formatHostname, parseCidr } from './network.js'
 import { renamePrivateFileWithRetry } from './durable-state.js'
+import { isIP } from './ip.js'
+import { formatHostname, isPrivateNetworkAddress, parseCidr } from './network.js'
 
 /** One active private IPv4 address tied to a stable operating-system interface name. */
 export interface LanNetwork {
@@ -30,6 +31,13 @@ export interface ManagedSetup {
   readonly upstreamOrigin: string
   /** Additional admin-selected source networks; the active LAN subnet remains trusted. */
   readonly extraAllowedCidrs?: readonly string[]
+  /**
+   * Additional private addresses the phone can use to reach this same listener
+   * through an external subnet proxy or routed overlay (for example an EasyTier
+   * mapping). They are certificate SANs and exact Host authorities, never bind
+   * addresses or additional source-network permissions. The LAN address stays first.
+   */
+  readonly extraAccessAddresses?: readonly string[]
   /**
    * Also accept the gateway through a local tunnel the administrator runs themselves
    * (an frp stcp visitor on the phone, for example). It adds 127.0.0.1/::1 to the
@@ -76,7 +84,7 @@ export function parseManagedSetup(value: unknown): ManagedSetup {
   }
   const record = value as Record<string, unknown>
   if (record.version !== 2 || Reflect.ownKeys(record)
-    .some(key => typeof key !== 'string' || !['loopbackTunnelPort', 'version', 'networkInterface', 'listenPort', 'upstreamOrigin', 'tls', 'extraAllowedCidrs', 'loopbackTunnel'].includes(key))) {
+    .some(key => typeof key !== 'string' || !['loopbackTunnelPort', 'version', 'networkInterface', 'listenPort', 'upstreamOrigin', 'tls', 'extraAllowedCidrs', 'extraAccessAddresses', 'loopbackTunnel'].includes(key))) {
     throw new Error('mobile setup file has an unsupported format')
   }
   if (!Number.isSafeInteger(record.listenPort) || (record.listenPort as number) < 1024
@@ -101,6 +109,7 @@ export function parseManagedSetup(value: unknown): ManagedSetup {
       ? {}
       : { loopbackTunnelPort: parseLoopbackTunnelPort(record.loopbackTunnelPort) }),
     ...(record.extraAllowedCidrs === undefined ? {} : { extraAllowedCidrs: parseAdditionalTrustedNetworks(record.extraAllowedCidrs) }),
+    ...(record.extraAccessAddresses === undefined ? {} : { extraAccessAddresses: parseExtraAccessAddresses(record.extraAccessAddresses) }),
     tls: Object.freeze({
       mode: 'managed',
       caCertFile: requiredString(tls.caCertFile, 'mobile setup tls.caCertFile'),
@@ -164,6 +173,40 @@ export function parseAdditionalTrustedNetworks(value: unknown): readonly string[
   return Object.freeze(entries)
 }
 
+/** Bound the number of SANs and accepted aliases an operator can add. */
+export const MAX_EXTRA_ACCESS_ADDRESSES = 16
+
+/**
+ * Validate private overlay addresses that route to the same Mobile listener.
+ * These are bare unicast IP literals in RFC 1918, CGNAT/shared space or IPv6 ULA;
+ * domains, CIDRs, ports, URLs, loopback, public and link-local addresses are rejected.
+ * The result is deduplicated in input order with canonical IPv6 spelling.
+ */
+export function parseExtraAccessAddresses(value: unknown): readonly string[] {
+  if (!Array.isArray(value) || value.length > MAX_EXTRA_ACCESS_ADDRESSES) {
+    throw new Error(`extraAccessAddresses must be an array of at most ${String(MAX_EXTRA_ACCESS_ADDRESSES)} private IP addresses`)
+  }
+  const entries: string[] = []
+  const seen = new Set<string>()
+  for (const item of value) {
+    if (typeof item !== 'string' || item.trim() === '' || item.includes('%')) {
+      throw new Error('extraAccessAddresses must contain bare private IP addresses')
+    }
+    const trimmed = item.trim()
+    const version = isIP(trimmed)
+    if ((version !== 4 && version !== 6) || !isPrivateNetworkAddress(trimmed)) {
+      throw new Error('extraAccessAddresses must contain private IPv4 addresses, shared address space or IPv6 ULA literals')
+    }
+    const canonical = version === 6
+      ? new URL(`https://[${trimmed}]`).hostname.slice(1, -1)
+      : trimmed
+    if (seen.has(canonical)) continue
+    seen.add(canonical)
+    entries.push(canonical)
+  }
+  return Object.freeze(entries)
+}
+
 /**
  * Refresh the legacy `upstreamOrigin` snapshot to the DSH listener actually in use.
  *
@@ -204,6 +247,19 @@ export async function saveManagedTrustedNetworks(setupFile: string, values: unkn
   const extraAllowedCidrs = parseAdditionalTrustedNetworks(values)
   const setup = parseManagedSetup(parseJsonText(await readFile(setupFile, 'utf8')))
   const next = Object.freeze({ ...setup, extraAllowedCidrs })
+  await atomicWrite(setupFile, `${JSON.stringify(next, null, 2)}\n`)
+  await restrictPrivateFile(setupFile)
+  return next
+}
+
+/**
+ * Save routed-access aliases without replacing the interface or pairing identity.
+ * A restart re-issues the leaf and rebuilds the exact authority allowlist.
+ */
+export async function saveManagedAccessAddresses(setupFile: string, values: unknown): Promise<ManagedSetup> {
+  const extraAccessAddresses = parseExtraAccessAddresses(values)
+  const setup = parseManagedSetup(parseJsonText(await readFile(setupFile, 'utf8')))
+  const next = Object.freeze({ ...setup, extraAccessAddresses })
   await atomicWrite(setupFile, `${JSON.stringify(next, null, 2)}\n`)
   await restrictPrivateFile(setupFile)
   return next
@@ -636,9 +692,11 @@ export async function issueServerCertificate(
 export async function refreshManagedServerCertificate(setup: ManagedSetup, address: string): Promise<void> {
   // The LAN address always stays first: existing pairings pin a leaf for it, and the
   // loopback names are an addition, never a replacement.
-  const ipAddresses = setup.loopbackTunnel === true
-    ? [address, ...LOOPBACK_TUNNEL_ADDRESSES]
-    : [address]
+  const ipAddresses = [
+    address,
+    ...(setup.extraAccessAddresses ?? []).filter(alias => alias !== address),
+    ...(setup.loopbackTunnel === true ? LOOPBACK_TUNNEL_ADDRESSES : []),
+  ]
   await issueServerCertificate(
     { caCertFile: setup.tls.caCertFile, caKeyFile: setup.tls.caKeyFile },
     { commonName: 'DeepSeek Harness Mobile', ipAddresses },
@@ -654,6 +712,7 @@ export async function materializeManagedSetup(
   const network = selectLanNetwork(undefined, setup.networkInterface, table)
   await refreshManagedServerCertificate(setup, network.address)
   const ca = new X509Certificate(await readFile(setup.tls.caCertFile, 'utf8'))
+  const routed = (setup.extraAccessAddresses ?? []).filter(alias => alias !== network.address)
   return {
     publicOrigin: `https://${network.address}:${String(setup.listenPort)}`,
     listenHost: network.address,
@@ -664,10 +723,13 @@ export async function materializeManagedSetup(
     // bound to a port other than the listener port, so it is taken from the saved value and
     // never left to be inferred. Always emitted, empty when off, so a managed start cannot
     // inherit a stale additionalAuthorities value from the profile it spreads over.
-    additionalAuthorities: setup.loopbackTunnel === true
-      ? LOOPBACK_TUNNEL_ADDRESSES.map(address =>
-          `${formatHostname(address)}:${String(setup.loopbackTunnelPort ?? setup.listenPort)}`)
-      : [],
+    additionalAuthorities: [
+      ...routed.map(address => `${formatHostname(address)}:${String(setup.listenPort)}`),
+      ...(setup.loopbackTunnel === true
+        ? LOOPBACK_TUNNEL_ADDRESSES.map(address =>
+            `${formatHostname(address)}:${String(setup.loopbackTunnelPort ?? setup.listenPort)}`)
+        : []),
+    ],
     tls: {
       mode: 'provided',
       certFile: setup.tls.certFile,
