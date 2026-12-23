@@ -44,23 +44,87 @@ internal sealed class IrohCarrier : IDisposable
 
     /// <summary>True when the pinned sidecar can be told about a relay origin.</summary>
     internal static bool SidecarSupportsRelay =>
-        VersionAtLeast(SidecarProvisioner.Version, RelayCapableVersion);
+        SidecarSupportsRelayVersion(SidecarProvisioner.Version);
 
-    /// <summary>Compare two dotted versions numerically, ignoring any pre-release suffix.</summary>
-    private static bool VersionAtLeast(string version, string minimum)
+    /// <summary>Whether the given sidecar build understands --relay-url.</summary>
+    internal static bool SidecarSupportsRelayVersion(string version) =>
+        VersionAtLeast(version, RelayCapableVersion);
+
+    /// <summary>
+    /// Compare two dotted versions the way the plugin does, pre-release suffix
+    /// included: a release outranks its pre-releases, so 0.1.0 is newer than
+    /// 0.1.0-alpha.4, and pre-release parts are compared in order with numeric
+    /// parts compared numerically.
+    /// </summary>
+    internal static bool VersionAtLeast(string version, string minimum) =>
+        CompareVersions(version, minimum) >= 0;
+
+    /// <summary>Compare two versions; negative, zero or positive like a comparer.</summary>
+    internal static int CompareVersions(string left, string right)
     {
-        var parse = (string value) => value.Split('-')[0].Split('.')
-            .Select(part => int.TryParse(part, out var number) ? number : 0)
-            .ToArray();
-        var left = parse(version);
-        var right = parse(minimum);
-        for (var index = 0; index < Math.Max(left.Length, right.Length); index++)
+        var a = ParseVersion(left);
+        var b = ParseVersion(right);
+        for (var index = 0; index < 3; index++)
         {
-            var a = index < left.Length ? left[index] : 0;
-            var b = index < right.Length ? right[index] : 0;
-            if (a != b) return a > b;
+            var difference = CorePart(a.Core, index) - CorePart(b.Core, index);
+            if (difference != 0) return difference;
         }
-        return true;
+        // A version without a pre-release suffix is the newer one.
+        if (a.Pre.Length == 0 || b.Pre.Length == 0)
+        {
+            if (a.Pre.Length == b.Pre.Length) return 0;
+            return a.Pre.Length == 0 ? 1 : -1;
+        }
+        for (var index = 0; index < Math.Max(a.Pre.Length, b.Pre.Length); index++)
+        {
+            if (index >= a.Pre.Length) return -1;
+            if (index >= b.Pre.Length) return 1;
+            var leftPart = a.Pre[index];
+            var rightPart = b.Pre[index];
+            if (leftPart == rightPart) continue;
+            var leftNumeric = IsNumeric(leftPart);
+            var rightNumeric = IsNumeric(rightPart);
+            if (leftNumeric && rightNumeric) return CompareNumeric(leftPart, rightPart);
+            // A numeric part has a lower precedence than an alphanumeric one.
+            if (leftNumeric) return -1;
+            if (rightNumeric) return 1;
+            return string.CompareOrdinal(leftPart, rightPart) < 0 ? -1 : 1;
+        }
+        return 0;
+    }
+
+    private readonly record struct VersionParts(int[] Core, string[] Pre);
+
+    private static VersionParts ParseVersion(string value)
+    {
+        var text = value.Trim();
+        if (text.StartsWith("v", StringComparison.Ordinal)) text = text[1..];
+        var parts = text.Split('-');
+        var core = parts[0].Split('.').Select(CoreNumber).ToArray();
+        var pre = string.Join("-", parts.Skip(1)).Split('.').Where(part => part.Length > 0).ToArray();
+        return new VersionParts(core, pre);
+    }
+
+    private static int CorePart(int[] core, int index) => index < core.Length ? core[index] : 0;
+
+    private static int CoreNumber(string part)
+    {
+        var digits = 0;
+        while (digits < part.Length && char.IsDigit(part[digits])) digits++;
+        if (digits == 0) return 0;
+        return int.TryParse(part[..digits], out var number) ? number : 0;
+    }
+
+    private static bool IsNumeric(string part) =>
+        part.Length > 0 && part.All(char.IsDigit);
+
+    /// <summary>Compare two digit strings numerically, without an integer overflow.</summary>
+    private static int CompareNumeric(string left, string right)
+    {
+        var a = left.TrimStart('0');
+        var b = right.TrimStart('0');
+        if (a.Length != b.Length) return a.Length > b.Length ? 1 : -1;
+        return string.CompareOrdinal(a, b);
     }
 
     /// <summary>
@@ -90,7 +154,7 @@ internal sealed class IrohCarrier : IDisposable
     /// With a pairingCode the sidecar sends Wire::Pair (first-time pairing). Without it
     /// the sidecar sends Wire::Hello, which the Host accepts for an already-paired
     /// device without any pairing window. Both paths use n0 discovery and either the
-    /// saved relay URLs (with n0 fallback) or the stock n0 relay map.
+    /// saved relay URLs or the stock n0 relay map.
     /// </summary>
     internal async Task StartAsync(SavedDevice device, string? pairingCode, string dataDir, CancellationToken ct)
     {
