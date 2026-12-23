@@ -6,7 +6,7 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
-- Keep the iroh sidecar's stdout and stderr drained for the child's lifetime so full pipes cannot stall the tunnel, and treat stream failures like an unexpected sidecar exit ([#568](https://github.com/saya-ch/dsh-mobile/issues/568)).
+- Keep the iroh sidecar's stdout and stderr drained for the child's lifetime so full pipes cannot stall the tunnel, and report stream failures as an unexpected sidecar exit even while startup or pairing waits are pending ([#568](https://github.com/saya-ch/dsh-mobile/issues/568)).
 
 ## 0.9.19 - 2026-12-22
 

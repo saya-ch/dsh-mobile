@@ -346,9 +346,9 @@ describe('iroh controller', () => {
     }
   })
 
-  it('keeps sidecar stderr drained after ready so a full pipe cannot stall the child', async () => {
+  it('keeps sidecar stdout and stderr drained after ready so full pipes cannot stall the child', async () => {
     const root = await fixtureDir()
-    const marker = join(root, 'stderr-drained')
+    const marker = join(root, 'pipes-drained')
     const controller = new IrohController({
       store: fakeStore(false), component: fakeComponent('/sidecar/host'), dataDirectory: await fixtureDir(),
       createGateway: async () => fakeGateway() as never,
@@ -574,5 +574,84 @@ describe('iroh controller', () => {
     await expect.poll(() => controller.status().errorCode).toBe('iroh_exited')
     expect(gateway.close).toHaveBeenCalled()
     await controller.close()
+  })
+
+  it.each(['stdout', 'stderr'] as const)('ends a startup wait promptly as iroh_exited when %s errors', async stream => {
+    const gateway = fakeGateway()
+    const children: FakeChild[] = []
+    const failures: string[] = []
+    const controller = new IrohController({
+      store: fakeStore(false), component: fakeComponent('/sidecar/host'), dataDirectory: await fixtureDir(),
+      createGateway: async () => gateway as never,
+      launchSidecar: (() => {
+        const child = new FakeChild()
+        children.push(child)
+        return child
+      }) as never,
+      resolveIdentity: async () => ENDPOINT,
+      onFailure: failure => { failures.push(failure.errorCode) },
+      readyTimeoutMs: 2_000,
+    })
+    try {
+      await controller.initialize()
+      const pending = controller.setEnabled(true)
+      await expect.poll(() => children.length).toBe(1)
+      const child = children[0]
+      expect(child).toBeDefined()
+      child![stream].emit('error', new Error('controlled sidecar stream failure'))
+      const status = await pending
+      expect(status).toMatchObject({ enabled: true, state: 'error', errorCode: 'iroh_exited' })
+      expect(failures).toEqual(['iroh_exited'])
+      expect(gateway.close).toHaveBeenCalled()
+      expect(child?.exitCode).toBe(0)
+      expect(child?.stdout.listenerCount('data')).toBe(0)
+      expect(child?.stdout.listenerCount('error')).toBe(1)
+      expect(child?.stderr.listenerCount('error')).toBe(1)
+    } finally {
+      await controller.close()
+    }
+  })
+
+  it.each(['stdout', 'stderr'] as const)('ends a pairing wait promptly as iroh_exited when %s errors', async stream => {
+    const openPairing = vi.fn()
+    const gateway = { ...fakeGateway(), access: { openPairing } }
+    const children: FakeChild[] = []
+    const failures: string[] = []
+    const controller = new IrohController({
+      store: fakeStore(false), component: fakeComponent('/sidecar/host'), dataDirectory: await fixtureDir(),
+      createGateway: async () => gateway as never,
+      launchSidecar: (() => {
+        const child = new FakeChild()
+        children.push(child)
+        queueMicrotask(() => child.stdout.emit('data', Buffer.from(`${JSON.stringify({ version: 1, type: 'ready', endpoint_id: ENDPOINT, direct_addresses: [], local_only: false })}\n`)))
+        return child
+      }) as never,
+      resolveIdentity: async () => ENDPOINT,
+      resolvePairingCa: async () => { throw new Error('must not resolve pairing CA') },
+      onFailure: failure => { failures.push(failure.errorCode) },
+      readyTimeoutMs: 5_000,
+      pairingTimeoutMs: 2_000,
+    })
+    try {
+      await controller.initialize()
+      expect((await controller.setEnabled(true)).state).toBe('ready')
+      const child = children[0]
+      expect(child).toBeDefined()
+      const pairing = controller.beginPairing()
+      const rejected = expect(pairing).rejects.toThrow('iroh_not_ready')
+      await expect.poll(() => child?.stdin.written.join('')).toContain('pairing-begin')
+      child![stream].emit('error', new Error('controlled sidecar stream failure'))
+      await rejected
+      expect(controller.status()).toMatchObject({ enabled: true, state: 'error', errorCode: 'iroh_exited' })
+      expect(failures).toEqual(['iroh_exited'])
+      expect(gateway.close).toHaveBeenCalled()
+      expect(openPairing).not.toHaveBeenCalled()
+      expect(child?.exitCode).toBe(0)
+      expect(child?.stdout.listenerCount('data')).toBe(0)
+      expect(child?.stdout.listenerCount('error')).toBe(1)
+      expect(child?.stderr.listenerCount('error')).toBe(1)
+    } finally {
+      await controller.close()
+    }
   })
 })

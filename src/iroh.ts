@@ -360,6 +360,10 @@ export class IrohController implements RemoteProviderController {
         throw new Error('iroh_not_ready')
       }
       const pairing = await this.waitForPairingCode(child, this.options.pairingTimeoutMs ?? PAIRING_TIMEOUT_MS)
+      if (pairing === 'exited') {
+        await this.failGeneration(generation, 'iroh_exited', irohOrigin(endpointId))
+        throw new Error('iroh_not_ready')
+      }
       if (generation !== this.generation || !this.enabled || this.child !== child || this.gatewayValue !== gateway) {
         throw new Error('iroh_not_ready')
       }
@@ -559,6 +563,10 @@ export class IrohController implements RemoteProviderController {
     try {
       const ready = await this.waitForReady(child, endpointId, this.options.readyTimeoutMs ?? READY_TIMEOUT_MS)
       if (generation !== this.generation || !this.enabled) return
+      if (ready === 'exited') {
+        await this.failGeneration(generation, 'iroh_exited', origin)
+        return
+      }
       if (!ready) {
         await this.failGeneration(generation, 'iroh_start_timeout', origin)
         return
@@ -570,21 +578,27 @@ export class IrohController implements RemoteProviderController {
     }
   }
 
-  private waitForReady(child: ChildProcessWithoutNullStreams, endpointId: string, timeoutMs: number): Promise<boolean> {
-    return new Promise<boolean>(resolve => {
+  private waitForReady(
+    child: ChildProcessWithoutNullStreams,
+    endpointId: string,
+    timeoutMs: number,
+  ): Promise<boolean | 'exited'> {
+    return new Promise<boolean | 'exited'>(resolve => {
       let pending = Buffer.alloc(0)
       let settled = false
-      const finish = (ready: boolean): void => {
+      const finish = (ready: boolean | 'exited'): void => {
         if (settled) return
         settled = true
         clearTimeout(deadline)
         child.stdout.off('data', onData)
+        child.stdout.off('error', onChildFailure)
+        child.stderr.off('error', onChildFailure)
         child.off('error', onChildFailure)
         child.off('close', onChildFailure)
         resolve(ready)
       }
-      const onChildFailure = (): void => finish(false)
-      const deadline = setTimeout(onChildFailure, timeoutMs)
+      const onChildFailure = (): void => finish('exited')
+      const deadline = setTimeout(() => finish(false), timeoutMs)
       deadline.unref?.()
       const onData = (chunk: Buffer | string): void => {
         const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
@@ -611,6 +625,8 @@ export class IrohController implements RemoteProviderController {
         }
       }
       child.stdout.on('data', onData)
+      child.stdout.on('error', onChildFailure)
+      child.stderr.on('error', onChildFailure)
       child.once('error', onChildFailure)
       child.once('close', onChildFailure)
     })
@@ -619,21 +635,23 @@ export class IrohController implements RemoteProviderController {
   private waitForPairingCode(
     child: ChildProcessWithoutNullStreams,
     timeoutMs: number,
-  ): Promise<{ code: string; expiresInSec: number } | undefined> {
-    return new Promise(resolve => {
+  ): Promise<{ code: string; expiresInSec: number } | 'exited' | undefined> {
+    return new Promise<{ code: string; expiresInSec: number } | 'exited' | undefined>(resolve => {
       let pending = Buffer.alloc(0)
       let settled = false
-      const finish = (pairing: { code: string; expiresInSec: number } | undefined): void => {
+      const finish = (pairing: { code: string; expiresInSec: number } | 'exited' | undefined): void => {
         if (settled) return
         settled = true
         clearTimeout(deadline)
         child.stdout.off('data', onData)
+        child.stdout.off('error', onChildFailure)
+        child.stderr.off('error', onChildFailure)
         child.off('error', onChildFailure)
         child.off('close', onChildFailure)
         resolve(pairing)
       }
-      const onChildFailure = (): void => finish(undefined)
-      const deadline = setTimeout(onChildFailure, timeoutMs)
+      const onChildFailure = (): void => finish('exited')
+      const deadline = setTimeout(() => finish(undefined), timeoutMs)
       deadline.unref?.()
       const onData = (chunk: Buffer | string): void => {
         const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
@@ -660,6 +678,8 @@ export class IrohController implements RemoteProviderController {
         }
       }
       child.stdout.on('data', onData)
+      child.stdout.on('error', onChildFailure)
+      child.stderr.on('error', onChildFailure)
       child.once('error', onChildFailure)
       child.once('close', onChildFailure)
     })
