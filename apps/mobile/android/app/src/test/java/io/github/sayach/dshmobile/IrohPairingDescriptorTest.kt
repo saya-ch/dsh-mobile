@@ -213,7 +213,7 @@ class IrohPairingDescriptorTest {
         assertEquals(
             listOf("https://0xzz/", "https://0xzz.example.com/", "https://relay.example.com./"),
             IrohDeviceBinding.normalizeRelayUrls(
-                listOf("https://0xzz/", "https://0xzz.example.com/", "https://relay.example.com/")),
+                listOf("https://0xzz/", "https://0xzz.example.com/", "https://relay.example.com./")),
         )
     }
 
