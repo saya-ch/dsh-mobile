@@ -263,7 +263,7 @@ The certificate the **phone** pins is different: `<state>/iroh-tls/ca.pem` — a
 
 ### Relay choice
 
-The relay is optional and off by default. Three modes, stored in `<state>/remote/iroh/relay.json` (`{"version":1,"mode":"<default|official|custom>","urls":[...]}`) and changed only through `POST /api/mobile-access/remote/iroh/relay`:
+The relay choice is optional and `default` is preselected. Three modes, stored in `<state>/remote/iroh/relay.json` (`{"version":1,"mode":"<default|official|custom>","urls":[...]}`) and changed only through `POST /api/mobile-access/remote/iroh/relay`:
 
 | Mode | Relays used | Notes |
 |---|---|---|
@@ -271,9 +271,10 @@ The relay is optional and off by default. Three modes, stored in `<state>/remote
 | `official` | `https://relay.saya.work/` | Operator-run relay; the URL is fixed |
 | `custom` | your own origins | One to eight `https://` origins |
 
-- Every URL is an `https://` origin with a hostname and no path, credentials, query or fragment. IP literals are not accepted. Duplicates are removed, and at most 8 remain.
+- Every URL is an `https://` origin with a domain name and no path, credentials, query or fragment. A host that is an IP literal (`192.0.2.7`, `[2001:db8::1]`), an address shorthand (`2130706433`, `0177.0.0.1`) or a numeric last label (`relay.example.123`) is refused.
+- At most 8 URLs may be submitted. Duplicates are removed, and the remaining origins must total at most 512 UTF-8 bytes. The sidecar, the Android App and the Windows client apply the same limits.
 - The chosen relays join the n0 pool and race it by measured latency, so a configured relay is a candidate rather than a guarantee. n0 discovery stays enabled, so peers are still found by node ID.
-- Official and custom relays only take effect with a sidecar build that accepts relay arguments. The pinned `0.1.0-alpha.2` sidecar does not, so with it the channel fails to start (`iroh_start_timeout`) instead of using the relay.
+- Official and custom relays need a sidecar that understands `--relay-url` — `0.1.0-alpha.3` or newer. The pinned `0.1.0-alpha.2` sidecar does not, so with it the choice is refused with `iroh_relay_sidecar_required` instead of taking effect. `default` is unaffected.
 - A relay forwards only end-to-end encrypted traffic. It can see IP addresses, node IDs and traffic volume, never content.
 
 ### Pairing
@@ -288,6 +289,6 @@ The peer registry (`paired.json`) and the device store are separate authorizatio
 
 Component: `iroh_platform_unsupported`, `iroh_companion_missing`, `iroh_sidecar_invalid`, `iroh_artifact_invalid`, `iroh_download_failed`, `iroh_download_timeout`, `iroh_download_size_mismatch`, `iroh_download_hash_mismatch`, `iroh_download_http_<status>`, `iroh_download_redirect_*`, `iroh_component_cleanup_failed`.
 
-Runtime: `iroh_not_ready`, `iroh_pairing_failed`, `iroh_identity_timeout`, `iroh_identity_output_too_large`, `iroh_identity_failed`, `iroh_identity_invalid`, `iroh_data_directory_insecure`, `iroh_data_directory_invalid`, `iroh_launch_failed`, `iroh_start_timeout` (45 s), `iroh_start_failed`, `iroh_exited`, `iroh_cleanup_failed`, `gateway_start_failed` (hides the specific `iroh_tls_*` cause), `iroh_component_running` (HTTP 409), `iroh_relay_invalid` (a rejected relay configuration), `iroh_relay_unreachable` (the configured relay could not be reached).
+Runtime: `iroh_not_ready`, `iroh_pairing_failed`, `iroh_identity_timeout`, `iroh_identity_output_too_large`, `iroh_identity_failed`, `iroh_identity_invalid`, `iroh_data_directory_insecure`, `iroh_data_directory_invalid`, `iroh_launch_failed`, `iroh_start_timeout` (45 s), `iroh_start_failed`, `iroh_exited`, `iroh_cleanup_failed`, `gateway_start_failed` (hides the specific `iroh_tls_*` cause), `iroh_component_running` (HTTP 409), `iroh_relay_invalid` (a rejected relay configuration), `iroh_relay_unreachable` (the configured relay could not be reached), `iroh_relay_sidecar_required` (the chosen relay needs a newer sidecar than the installed one).
 
 `ready` means the sidecar connected and the loopback gateway is listening. It does **not** mean the phone can reach it.
