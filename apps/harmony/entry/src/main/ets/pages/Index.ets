@@ -75,7 +75,7 @@ struct Index {
       await this.store.load()
       if (!this.gate.current(generation)) return
       const savedCa: string = this.devices.find((row) => row.instanceId === target.instanceId)?.caPem ?? ''
-      const result = await this.client.pair(this.context(), target, this.pairingName, savedCa)
+      const result = await this.client.pair(target, this.pairingName, savedCa)
       if (!this.gate.current(generation) || this.store === null) return
       await this.store.upsert(result.device)
       if (!this.gate.current(generation)) return
@@ -118,7 +118,7 @@ struct Index {
       const latest: PairedDevice | undefined = latestRows.find((row) => row.instanceId === device.instanceId)
       if (latest === undefined || !sameCredential(latest, device)) throw new GatewayError('INVALID_RESPONSE')
       if (!this.gate.current(generation)) return
-      const session = await this.client.renew(this.context(), device)
+      const session = await this.client.renew(device)
       if (!this.gate.current(generation) || this.store === null) return
       if (session.deviceId !== device.deviceId) throw new GatewayError('INVALID_RESPONSE')
       const connected: PairedDevice = {
@@ -196,7 +196,7 @@ struct Index {
         if (!this.gate.current(generation) || this.store === null) return
         if (!deviceUsable(device, Date.now())) continue
         try {
-          const probe = await this.client.probe(this.context(), device)
+          const probe = await this.client.probe(device)
           if (!this.gate.current(generation)) return
           await this.store.upsert({ ...device, expiresAt: probe.expiresAt, installationId: probe.installationId, status: 'REACHABLE' })
         } catch (error) {

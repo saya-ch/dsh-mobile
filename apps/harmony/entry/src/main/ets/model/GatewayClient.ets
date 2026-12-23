@@ -1,10 +1,9 @@
-import { http } from '@kit.NetworkKit'
-import { fs } from '@kit.CoreFileKit'
-import { BusinessError } from '@kit.BasicServicesKit'
-import { common } from '@kit.AbilityKit'
+import { rcp } from '@kit.RemoteCommunicationKit'
+import { util } from '@kit.ArkTS'
 import {
   authFailureKind,
   GatewayOrigin,
+  isIpOrLocal,
   NativeSession,
   PairingTarget,
   parseNativeSession,
@@ -34,95 +33,120 @@ export interface ProbeResult {
   installationId: string | null
 }
 
-/** Owns native request cancellation; an old callback can never save a credential. */
+interface CaTrust {
+  pem: string
+  pin: string
+}
+
+interface NativeResponse {
+  statusCode: number
+  contentType: string
+  text: string
+  bytes: Uint8Array
+}
+
+/** One bounded, non-redirecting native request owns one RCP session. */
 export class GatewayClient {
-  private requests: Set<http.HttpRequest> = new Set<http.HttpRequest>()
+  private sessions: Set<rcp.Session> = new Set<rcp.Session>()
 
   cancelAll(): void {
-    for (const request of this.requests) request.destroy()
-    this.requests.clear()
+    for (const session of this.sessions) {
+      try {
+        session.cancel()
+        session.close()
+      } catch (_) {
+        // Logical cancellation is fenced by OperationGate even if transport cleanup races.
+      }
+    }
+    this.sessions.clear()
   }
 
-  private async request(origin: GatewayOrigin, path: string, body: string | null, caPath: string, bootstrap: boolean): Promise<http.HttpResponse> {
+  private async request(origin: GatewayOrigin, path: string, body: string | null, trust: CaTrust | null, bootstrap: boolean): Promise<NativeResponse> {
     if (path !== '/mobile-access/ca.cer' && path !== '/mobile-access/auth/native-pair' &&
       path !== '/mobile-access/auth/native-renew' && path !== '/mobile-access/auth/native-probe') {
       throw new GatewayError('INVALID_RESPONSE')
     }
     if (bootstrap && path !== '/mobile-access/ca.cer') throw new GatewayError('INVALID_RESPONSE')
-    const request: http.HttpRequest = http.createHttp()
-    this.requests.add(request)
+    const configuration: rcp.Configuration = {
+      transfer: {
+        autoRedirect: false,
+        timeout: { connectMs: isIpOrLocal(origin.host) ? 5000 : 10000, transferMs: 30000 },
+      },
+      security: bootstrap ? { remoteValidation: 'skip' } : trust === null ? { remoteValidation: 'system' } : {
+        remoteValidation: { content: trust.pem },
+        certificatePinning: { kind: 'public-key', publicKeyHash: trust.pin, hashAlgorithm: 'SHA-256' },
+      },
+    }
+    const headers: rcp.RequestHeaders = {
+      'accept': path === '/mobile-access/ca.cer' ? 'application/pkix-cert, application/octet-stream' : 'application/json',
+      'content-type': 'application/json',
+      'Origin': origin.serialized,
+      'Sec-Fetch-Site': 'same-origin',
+      'X-DSH-Mobile-Capabilities': 'installation-id',
+      'user-agent': 'DSHMobileHarmonyOS/0.1.0',
+    }
+    const request: rcp.Request = new rcp.Request(origin.serialized + path, body === null ? 'GET' : 'POST', headers, body ?? undefined)
+    request.configuration = configuration
+    const session: rcp.Session = rcp.createSession()
+    this.sessions.add(session)
     try {
-      const options: http.HttpRequestOptions = {
-        method: body === null ? http.RequestMethod.GET : http.RequestMethod.POST,
-        expectDataType: path === '/mobile-access/ca.cer' ? http.HttpDataType.ARRAY_BUFFER : http.HttpDataType.STRING,
-        usingCache: false,
-        usingProxy: false,
-        connectTimeout: origin.host.includes(':') || origin.host.includes('.') ? 10000 : 5000,
-        readTimeout: 30000,
-        maxLimit: path === '/mobile-access/ca.cer' ? 16385 : 40960,
-        header: {
-          'Accept': path === '/mobile-access/ca.cer' ? 'application/pkix-cert, application/octet-stream' : 'application/json',
-          'Content-Type': 'application/json',
-          'Origin': origin.serialized,
-          'Sec-Fetch-Site': 'same-origin',
-          'X-DSH-Mobile-Capabilities': 'installation-id',
-        },
+      // Bootstrap is limited to this fixed, credential-free CA GET. Authenticated
+      // requests use a CA plus its SPKI pin, never the bootstrap skip decision.
+      const response: rcp.Response = await session.fetch(request)
+      if (response.statusCode >= 300 && response.statusCode < 400) throw new GatewayError('INVALID_RESPONSE')
+      if (response.body === undefined || response.body.byteLength > (bootstrap ? 16385 : 40960)) {
+        throw new GatewayError('INVALID_RESPONSE')
       }
-      if (body !== null) options.extraData = body
-      if (caPath.length > 0 && !bootstrap) options.caPath = caPath
-      // API 18+: only the fixed public CA endpoint may bootstrap without trust.
-      // No device or pairing credential is sent on this request.
-      if (bootstrap) options.remoteValidation = 'skip'
-      const response: http.HttpResponse = await request.request(origin.serialized + path, options)
-      if (response.responseCode >= 300 && response.responseCode < 400) throw new GatewayError('INVALID_RESPONSE')
-      return response
+      const bytes: Uint8Array = new Uint8Array(response.body)
+      const contentType: Object = response.headers['content-type'] as Object
+      return {
+        statusCode: response.statusCode,
+        contentType: typeof contentType === 'string' ? contentType : '',
+        text: util.TextDecoder.create('utf-8').decodeWithStream(bytes),
+        bytes,
+      }
     } catch (error) {
-      const failure: BusinessError = error as BusinessError
-      if (failure.code === 2300028) throw new GatewayError('TIMEOUT')
-      if (failure.code === 2300058 || failure.code === 2300060 || failure.code === 2300077) throw new GatewayError('TLS')
       if (error instanceof GatewayError) throw error
+      // RCP errors are never guessed to be revocation or device expiry.
       throw new GatewayError('NETWORK')
     } finally {
-      this.requests.delete(request)
-      request.destroy()
+      this.sessions.delete(session)
+      try {
+        session.close()
+      } catch (_) {
+        // A response is not repeated just because native cleanup failed.
+      }
     }
   }
 
-  private async responseError(response: http.HttpResponse): Promise<never> {
+  private responseError(response: NativeResponse): never {
     let code: string = ''
     try {
-      if (typeof response.result === 'string' && response.result.length <= 8192) {
-        const parsed: Record<string, Object> = JSON.parse(response.result) as Record<string, Object>
+      if (response.text.length <= 8192) {
+        const parsed: Record<string, Object> = JSON.parse(response.text) as Record<string, Object>
         if (typeof parsed.error === 'string') code = parsed.error
       }
     } catch (_) {
-      // An invalid error body never downgrades TLS or turns a network failure into revocation.
+      // An invalid error body never downgrades TLS or turns a failure into revocation.
     }
-    throw new GatewayError(authFailureKind(response.responseCode, code))
+    throw new GatewayError(authFailureKind(response.statusCode, code))
   }
 
-  private async caFile(context: common.UIAbilityContext, caPem: string): Promise<string> {
-    if (caPem.length === 0) return ''
-    const path: string = context.filesDir + '/paired-gateway-ca.pem'
-    const file: fs.File = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.READ_WRITE)
-    try {
-      fs.writeSync(file.fd, caPem)
-    } finally {
-      fs.closeSync(file)
-    }
-    return path
+  private async trustAnchor(caPem: string): Promise<CaTrust | null> {
+    if (caPem.length === 0) return null
+    const pin: string | null = await CertificateTrust.publicKeyPin(caPem)
+    if (pin === null) throw new GatewayError('TLS')
+    return { pem: caPem, pin }
   }
 
   private async fetchCa(origin: GatewayOrigin): Promise<Uint8Array | null> {
-    const response: http.HttpResponse = await this.request(origin, '/mobile-access/ca.cer', null, '', true)
-    if (response.responseCode === 404) return null
-    if (response.responseCode !== 200 || !(response.result instanceof ArrayBuffer)) throw new GatewayError('INVALID_RESPONSE')
-    const bytes: Uint8Array = new Uint8Array(response.result)
-    if (bytes.length > 16384) throw new GatewayError('INVALID_RESPONSE')
-    return bytes
+    const response: NativeResponse = await this.request(origin, '/mobile-access/ca.cer', null, null, true)
+    if (response.statusCode === 404) return null
+    if (response.statusCode !== 200 || response.bytes.length > 16384) throw new GatewayError('INVALID_RESPONSE')
+    return response.bytes
   }
 
-  async pair(context: common.UIAbilityContext, target: PairingTarget, requestedName: string, savedCaPem: string): Promise<PairResult> {
+  async pair(target: PairingTarget, requestedName: string, savedCaPem: string): Promise<PairResult> {
     const der: Uint8Array | null = await this.fetchCa(target.origin)
     let caPem: string = ''
     if (der !== null) {
@@ -133,10 +157,10 @@ export class GatewayClient {
       // A missing CA never silently removes an existing pin or a dsh2 requirement.
       throw new GatewayError('IDENTITY_MISMATCH')
     }
-    const caPath: string = await this.caFile(context, caPem)
+    const trust: CaTrust | null = await this.trustAnchor(caPem)
     const body: string = JSON.stringify({ token: target.token, label: 'DeepSeek Harness HarmonyOS' })
-    const response: http.HttpResponse = await this.request(target.origin, '/mobile-access/auth/native-pair', body, caPath, false)
-    if (response.responseCode !== 201) await this.responseError(response)
+    const response: NativeResponse = await this.request(target.origin, '/mobile-access/auth/native-pair', body, trust, false)
+    if (response.statusCode !== 201) this.responseError(response)
     this.requireJson(response)
     const session: NativeSession = this.parseSession(response, target.instanceId, true)
     if (session.deviceToken === null || session.deviceExpiresAt === null) throw new GatewayError('INVALID_RESPONSE')
@@ -158,25 +182,27 @@ export class GatewayClient {
     }
   }
 
-  async renew(context: common.UIAbilityContext, device: PairedDevice): Promise<NativeSession> {
+  async renew(device: PairedDevice): Promise<NativeSession> {
     if (device.caPem.length > 0 && !await CertificateTrust.validateStoredCa(device.caPem, device.instanceId, new Date())) {
       throw new GatewayError('TLS')
     }
-    const caPath: string = await this.caFile(context, device.caPem)
-    const response: http.HttpResponse = await this.request(device.origin, '/mobile-access/auth/native-renew', JSON.stringify({ deviceToken: device.deviceToken }), caPath, false)
-    if (response.responseCode !== 200) await this.responseError(response)
+    const trust: CaTrust | null = await this.trustAnchor(device.caPem)
+    const response: NativeResponse = await this.request(device.origin, '/mobile-access/auth/native-renew', JSON.stringify({ deviceToken: device.deviceToken }), trust, false)
+    if (response.statusCode !== 200) this.responseError(response)
     this.requireJson(response)
     return this.parseSession(response, device.instanceId, false)
   }
 
-  async probe(context: common.UIAbilityContext, device: PairedDevice): Promise<ProbeResult> {
-    const caPath: string = await this.caFile(context, device.caPem)
-    const response: http.HttpResponse = await this.request(device.origin, '/mobile-access/auth/native-probe', JSON.stringify({ deviceToken: device.deviceToken }), caPath, false)
-    if (response.responseCode !== 200) await this.responseError(response)
+  async probe(device: PairedDevice): Promise<ProbeResult> {
+    if (device.caPem.length > 0 && !await CertificateTrust.validateStoredCa(device.caPem, device.instanceId, new Date())) {
+      throw new GatewayError('TLS')
+    }
+    const trust: CaTrust | null = await this.trustAnchor(device.caPem)
+    const response: NativeResponse = await this.request(device.origin, '/mobile-access/auth/native-probe', JSON.stringify({ deviceToken: device.deviceToken }), trust, false)
+    if (response.statusCode !== 200) this.responseError(response)
     this.requireJson(response)
-    if (typeof response.result !== 'string' || response.result.length > 32768) throw new GatewayError('INVALID_RESPONSE')
     try {
-      const value: Record<string, Object> = JSON.parse(response.result) as Record<string, Object>
+      const value: Record<string, Object> = JSON.parse(response.text) as Record<string, Object>
       const keys: string[] = Object.keys(value).filter((key) => key !== 'installationId').sort()
       if (keys.join(',') !== 'deviceExpiresAt,deviceId,instanceId') throw new Error('invalid_response')
       if (value.instanceId !== device.instanceId || value.deviceId !== device.deviceId || typeof value.deviceExpiresAt !== 'number' ||
@@ -188,18 +214,15 @@ export class GatewayClient {
     }
   }
 
-  private requireJson(response: http.HttpResponse): void {
-    const headers: Record<string, Object> = response.header as Record<string, Object>
-    const contentType: Object = headers['content-type']
-    if (typeof contentType !== 'string' || contentType.split(';')[0].trim().toLowerCase() !== 'application/json') {
+  private requireJson(response: NativeResponse): void {
+    if (response.contentType.split(';')[0].trim().toLowerCase() !== 'application/json') {
       throw new GatewayError('INVALID_RESPONSE')
     }
   }
 
-  private parseSession(response: http.HttpResponse, expectedId: string, requireCredential: boolean): NativeSession {
-    if (typeof response.result !== 'string') throw new GatewayError('INVALID_RESPONSE')
+  private parseSession(response: NativeResponse, expectedId: string, requireCredential: boolean): NativeSession {
     try {
-      return parseNativeSession(response.result, expectedId, requireCredential, Date.now())
+      return parseNativeSession(response.text, expectedId, requireCredential, Date.now())
     } catch (_) {
       throw new GatewayError('INVALID_RESPONSE')
     }

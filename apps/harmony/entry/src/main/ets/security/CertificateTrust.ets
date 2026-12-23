@@ -35,6 +35,21 @@ export class CertificateTrust {
     return '-----BEGIN CERTIFICATE-----\n' + lines.join('\n') + '\n-----END CERTIFICATE-----\n'
   }
 
+  /** Bind native Network Kit's system+caPath trust to this CA's SPKI too. */
+  static async publicKeyPin(pem: string): Promise<string | null> {
+    const der: Uint8Array | null = CertificateTrust.derFromPem(pem)
+    if (der === null) return null
+    try {
+      const anchor: cert.X509Cert = await cert.createX509Cert({ data: der, encodingFormat: cert.EncodingFormat.FORMAT_DER })
+      const encoded: cryptoFramework.DataBlob = await anchor.getPublicKey().getEncoded()
+      const digest: cryptoFramework.Md = cryptoFramework.createMd('SHA256')
+      await digest.update({ data: encoded.data })
+      return util.Base64Helper.encodeToStringSync((await digest.digest()).data)
+    } catch (_) {
+      return null
+    }
+  }
+
   private static async fingerprint(der: Uint8Array): Promise<string> {
     const digest: cryptoFramework.Md = cryptoFramework.createMd('SHA256')
     await digest.update({ data: der })

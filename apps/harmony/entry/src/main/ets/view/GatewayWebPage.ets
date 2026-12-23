@@ -28,7 +28,7 @@ export struct GatewayWebPage {
   private generation: number = 0
   private active: boolean = false
   private currentPageUrl: string = ''
-  private sslInFlight: boolean = false
+  private sslGeneration: number = -1
   @State progress: number = 0
   @State failed: boolean = false
   @State notice: ResourceStr = ''
@@ -63,6 +63,7 @@ export struct GatewayWebPage {
     if (!this.active || origin === null || !isSameOrigin(origin, this.initialUrl)) return
     try {
       // The controller is attached: set UA before the first real navigation.
+      this.currentPageUrl = this.initialUrl
       this.controller.setCustomUserAgent(this.controller.getUserAgent() + ' ' + USER_AGENT)
       this.controller.loadUrl(this.initialUrl)
     } catch (error) {
@@ -125,24 +126,24 @@ export struct GatewayWebPage {
   private handleSslError(event: webview.SslErrorEvent): void {
     const origin: GatewayOrigin | null = this.gatewayOrigin
     const chain: Array<Uint8Array> | undefined = event.certChainData
-    const pageUrl: string = this.currentPageUrl
+    const pageUrl: string = this.currentPageUrl || this.initialUrl
     const requestUrl: string = event.url
     if (!this.active || origin === null || event.error !== webview.SslError.Untrusted ||
       this.caPem.length === 0 || chain === undefined || chain.length === 0 ||
-      this.sslInFlight || !isPinnedAuthority(origin, requestUrl) ||
+      this.sslGeneration === this.generation || !isPinnedAuthority(origin, requestUrl) ||
       !isPinnedAuthority(origin, pageUrl)) {
       event.handler.handleCancel()
       return
     }
 
-    this.sslInFlight = true
     const generation: number = this.generation
+    this.sslGeneration = generation
     let verification: Promise<boolean>
     try {
       verification = CertificateTrust.verifyWebChain(chain, origin.host, this.caPem)
     } catch (error) {
       event.handler.handleCancel()
-      this.sslInFlight = false
+      this.sslGeneration = -1
       return
     }
 
@@ -151,16 +152,16 @@ export struct GatewayWebPage {
       const stillValid: boolean = verified && this.active && generation === this.generation &&
         currentOrigin !== null && isPinnedAuthority(currentOrigin, requestUrl) &&
         isPinnedAuthority(currentOrigin, pageUrl) &&
-        isPinnedAuthority(currentOrigin, this.currentPageUrl)
+        isPinnedAuthority(currentOrigin, this.currentPageUrl || this.initialUrl)
       if (stillValid) {
         event.handler.handleConfirm()
       } else {
         event.handler.handleCancel()
       }
-      this.sslInFlight = false
+      if (this.sslGeneration === generation) this.sslGeneration = -1
     }).catch((error: Object) => {
       event.handler.handleCancel()
-      this.sslInFlight = false
+      if (this.sslGeneration === generation) this.sslGeneration = -1
     })
   }
 
@@ -194,6 +195,7 @@ export struct GatewayWebPage {
           })
           .onPageBegin((event: OnPageBeginEvent) => {
             this.generation += 1
+            this.sslGeneration = -1
             this.clearSslDecisions()
             this.currentPageUrl = event.url
             this.progress = 0

@@ -24,22 +24,23 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '24'
           cache: npm
       - name: Restore the verified official CLI
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
-          path: .harmony-ci
+          path: ${{ runner.temp }}/dsh-harmony-cli
           key: harmony-api20-cli-e7259a012b0329267af6ac1c6885f3fcd4063c77c84c21999a9bbb5f2ee66e53
       - name: Compile the unsigned development HAP
         env:
           HARMONY_CLI_URL: 'https://contentcenter-vali-drcn.dbankcdn.cn/pvt_2/DeveloperAlliance_package_901_9/94/v3/sk4rFo0CRtSyMJjSv3-o2g/commandline-tools-linux-x64-6.0.0.878.zip?HW-CC-KV=V1&HW-CC-Date=20261223T073401Z&HW-CC-Expire=315360000&HW-CC-Sign=2143A674F7EC79DCE8A3837B4140051EFC06202CACEC05B8FBAE8CB9D99DC443'
+          HARMONY_CLI_DIR: ${{ runner.temp }}/dsh-harmony-cli
         run: bash scripts/build-harmony-linux.sh
       - name: Run portable policy and project tests
         run: |
@@ -52,3 +53,9 @@ jobs:
           path: apps/harmony/entry/build/default/outputs/default/*.hap
           if-no-files-found: error
           retention-days: 7
+      - name: Preserve the verified CLI even after a failed compile
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/dsh-harmony-cli
+          key: harmony-api20-cli-e7259a012b0329267af6ac1c6885f3fcd4063c77c84c21999a9bbb5f2ee66e53
