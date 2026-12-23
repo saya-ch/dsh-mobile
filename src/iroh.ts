@@ -662,7 +662,7 @@ export class IrohController implements RemoteProviderController {
             : event.code === 'relay_invalid' ? 'iroh_relay_invalid'
             : undefined
           if (code === undefined) { index = pending.indexOf(0x0a); continue }
-          void this.enqueue(() => this.failGeneration(generation, code)).catch(() => {
+          void this.enqueue(() => this.failGeneration(generation, code, this.latest.origin)).catch(() => {
             /* Cleanup failures cannot own runtime state. */
           })
         }

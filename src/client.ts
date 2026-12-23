@@ -1430,6 +1430,9 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const lanSetupForm = element('div', 'dsh-mobile-control__lan-setup-form')
   const lanSetupLabel = element('label', 'dsh-mobile-control__field'); lanSetupLabel.textContent = t('lanSetupNetwork')
   const lanSetupSelect = element('select'); lanSetupSelect.setAttribute('aria-label', t('lanSetupNetwork'))
+  // The options are kept by reference: whether a choice exists must not depend
+  // on the select's option collection being available.
+  const lanSetupOptions: HTMLOptionElement[] = []
   const lanSetupNote = element('p', 'dsh-mobile-control__component-note'); lanSetupNote.textContent = t('lanSetupFirewallNote')
   const lanSetupActions = element('div', 'dsh-mobile-control__lan-setup-actions')
   const lanSetupRefresh = element('button', 'dsh-mobile-control__secondary'); lanSetupRefresh.type = 'button'; lanSetupRefresh.textContent = t('lanSetupRefresh')
@@ -1442,6 +1445,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const lanChangeForm = element('div', 'dsh-mobile-control__lan-setup-form')
   const lanChangeLabel = element('label', 'dsh-mobile-control__field'); lanChangeLabel.textContent = t('lanChangeSelect')
   const lanChangeSelect = element('select'); lanChangeSelect.setAttribute('aria-label', t('lanChangeSelect'))
+  const lanChangeOptions: HTMLOptionElement[] = []
   lanChangeLabel.append(lanChangeSelect)
   const lanChangeActions = element('div', 'dsh-mobile-control__lan-setup-actions')
   const lanChangeRefresh = element('button', 'dsh-mobile-control__secondary'); lanChangeRefresh.type = 'button'; lanChangeRefresh.textContent = t('lanChangeRefresh')
@@ -2101,9 +2105,22 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     irohRelaySave.disabled = true
     irohRelayStatus.textContent = t('saving')
     void controlRequestJson('/api/mobile-access/remote/iroh/relay', { method: 'POST', body: JSON.stringify(body) })
-      .then(payload => { irohRelayDirty = false; irohRelayStatus.textContent = t('irohRelaySaved'); renderRemote(payload as Record<string, unknown>) },
+      .then(payload => {
+        // The busy flag is cleared before the panel is repainted: a repaint
+        // while the request is still busy skips the saved values and leaves
+        // the controls disabled for good.
+        irohRelayDirty = false
+        irohRelayBusy = false
+        irohRelayStatus.textContent = t('irohRelaySaved')
+        renderRemote(payload as Record<string, unknown>)
+      },
         error => { irohRelayStatus.textContent = remoteFailureTextFor(error, 'requestFailed') })
-      .finally(() => { irohRelayBusy = false; irohRelaySave.disabled = false })
+      .finally(() => {
+        irohRelayBusy = false
+        irohRelayMode.disabled = remoteProviderBusy
+        irohRelayCustom.disabled = remoteProviderBusy
+        irohRelaySave.disabled = remoteProviderBusy
+      })
   })
   const irohPairing = element('div', 'dsh-mobile-control__iroh-pairing')
   const irohPairingTitle = element('p', 'dsh-mobile-control__component-status'); irohPairingTitle.textContent = t('irohPairingTitle')
@@ -2718,9 +2735,11 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     }
     const networks = Array.isArray(data.networks) ? data.networks.filter((entry): entry is Record<string, unknown> => typeof entry === 'object' && entry !== null) : []
     lanSetupSelect.replaceChildren()
+    lanSetupOptions.length = 0
     const hasRecommended = networks.some(network => network.recommended === true)
     if (!hasRecommended && networks.length > 1) {
       const placeholder = element('option'); placeholder.value = ''; placeholder.textContent = t('lanSetupChooseNetwork'); placeholder.disabled = true; placeholder.selected = true
+      lanSetupOptions.push(placeholder)
       lanSetupSelect.append(placeholder)
     }
     for (const network of networks) {
@@ -2728,6 +2747,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       const option = element('option'); option.value = network.address
       option.textContent = `${network.name} · ${network.address}${network.recommended === true ? ` · ${t('lanSetupRecommended')}` : ''}`
       option.selected = network.recommended === true || (!hasRecommended && networks.length === 1)
+      lanSetupOptions.push(option)
       lanSetupSelect.append(option)
     }
     const available = networks.some(network => typeof network.address === 'string' && typeof network.name === 'string')
@@ -2758,20 +2778,21 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     }).finally(() => {
       lanSetupConfigure.textContent = t('lanSetupConfigure')
       lanSetupRefresh.disabled = false
-      lanSetupConfigure.disabled = lanRestartRequired || lanSetupSelect.options.length === 0
+      lanSetupConfigure.disabled = lanRestartRequired || lanSetupOptions.length === 0
     })
   })
   const syncLanChange = (): void => {
     const waiting = lanChangeBusy || lanChangeRequest !== undefined
     lanChangeSelect.disabled = waiting
     lanChangeRefresh.disabled = waiting
-    lanChangeConfirm.disabled = waiting || lanChangeSelect.options.length === 0
+    lanChangeConfirm.disabled = waiting || lanChangeOptions.length === 0
   }
   const renderLanChange = (data: Record<string, unknown>): void => {
     const networks = Array.isArray(data.networks)
       ? data.networks.filter((entry): entry is Record<string, unknown> => typeof entry === 'object' && entry !== null)
       : []
     lanChangeSelect.replaceChildren()
+    lanChangeOptions.length = 0
     for (const network of networks) {
       const name = typeof network.name === 'string' ? network.name : ''
       const address = typeof network.address === 'string' ? network.address : ''
@@ -2780,6 +2801,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       option.value = name
       option.textContent = `${name} · ${address}${network.current === true ? ` · ${t('lanChangeCurrent')}` : ''}`
       if (network.current === true) option.selected = true
+      lanChangeOptions.push(option)
       lanChangeSelect.append(option)
     }
     syncLanChange()
@@ -6375,7 +6397,7 @@ html[data-platform='darwin'] body > .dsh-mobile-control:not(#root){-webkit-app-r
 .dsh-mobile-control__iroh-relay .dsh-mobile-control__component-status,.dsh-mobile-control__iroh-relay .dsh-mobile-control__component-note{margin:0}
 .dsh-mobile-control__iroh-relay select,.dsh-mobile-control__iroh-relay input{width:100%;box-sizing:border-box;min-height:36px;padding:7px 9px;border:1px solid var(--dsw-alias-border-l3,#cfd5dd);border-radius:9px;background:var(--dsw-alias-bg-layer-3,var(--dsw-alias-bg-layer-2,#fff));color:var(--dsw-alias-label-primary,#16181d);font:13px/1.4 system-ui}
 .dsh-mobile-control__iroh-relay input[hidden]{display:none}
-.dsh-mobile-control__iroh-relay .dsh-mobile-control__secondary{justify-self:start;min-height:32px}
+.dsh-mobile-control__iroh-relay .dsh-mobile-control__secondary{align-self:flex-start;min-height:32px}
 .dsh-mobile-control__pair-code-copy{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:0 0 10px}.dsh-mobile-control__pair-code-copy[hidden]{display:none}.dsh-mobile-control__pair-code-copy button{min-height:44px}.dsh-mobile-control__pair-code-copy .dsh-mobile-control__component-status{margin:0}
 /* Config setup panels: drop the rounded card frame so provider configuration
    reads as one flat page with hairline dividers instead of nested boxes. */
