@@ -456,6 +456,53 @@ describe('FRP provider lifecycle', () => {
     expect(children[1]).not.toBe(first)
   })
 
+  it('keeps a failed re-enable retryable while the retained child still refuses to stop', async () => {
+    const { executable, config } = await fixture()
+    const children: FakeChild[] = []
+    let kills = 0
+    const controller = new FrpController({
+      store: new MemoryControlStore(),
+      executable,
+      config,
+      instanceId: 'a'.repeat(64),
+      createGateway: async () => gateway(),
+      probeVhostExposure: async () => false,
+      verifyConfig: async () => undefined,
+      launchClient: () => {
+        const child = new FakeChild()
+        children.push(child)
+        if (children.length === 1) {
+          const originalKill = child.kill.bind(child)
+          child.kill = (): boolean => {
+            kills += 1
+            return kills <= 4 ? true : originalKill()
+          }
+        }
+        return child as unknown as ChildProcessWithoutNullStreams
+      },
+      probeDiscovery: vi.fn(async () => false),
+      startTimeoutMs: 60_000,
+      retryIntervalMs: 1,
+    })
+    await controller.initialize()
+    await controller.setEnabled(true)
+    const first = children[0]!
+    await expect(controller.setEnabled(false)).rejects.toThrow('remote_process_stop_timeout')
+    expect(first.exitCode).toBeNull()
+
+    // Re-enabling has to stop the retained child; if that stop also fails, the
+    // switch must not be remembered as enabled, so the next Enable retries.
+    await expect(controller.setEnabled(true)).rejects.toThrow('remote_process_stop_timeout')
+    expect(kills).toBe(4)
+    expect(first.exitCode).toBeNull()
+    expect(children).toHaveLength(1)
+    await expect(controller.setEnabled(true)).resolves.toBeDefined()
+    expect(kills).toBe(5)
+    expect(first.exitCode).toBe(0)
+    expect(children).toHaveLength(2)
+    expect(children[1]).not.toBe(first)
+  })
+
   it('keeps a ready tunnel when frpc retries a login after a network blip', async () => {
     // Once the channel is ready, reconnection belongs to frpc: a roaming client
     // logs the very same line on every retry while `keepControllerWorking`

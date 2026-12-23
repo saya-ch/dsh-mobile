@@ -3,6 +3,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import {
   inheritPrivateFileProtection,
+  preparePrivateDirectoryMutation,
   promotePrivateFileProtection,
   restrictPrivateDirectory,
   restrictPrivateFile,
@@ -136,6 +137,7 @@ async function writePrivateJson(file: string, serialized: string, subject: strin
   } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
   const temporary = join(directory, `.${basename(file)}.${randomBytes(12).toString('hex')}.tmp`)
   try {
+    await preparePrivateDirectoryMutation(directory)
     await writeFile(temporary, '', { encoding: 'utf8', flag: 'wx', mode: 0o600 })
     const release = await inheritPrivateFileProtection(temporary)
     try {
@@ -144,6 +146,7 @@ async function writePrivateJson(file: string, serialized: string, subject: strin
       release()
     }
     await writeFile(temporary, serialized, { encoding: 'utf8', flag: 'r+' })
+    await preparePrivateDirectoryMutation(directory)
     await rename(temporary, file)
     await promotePrivateFileProtection(temporary, file)
   } catch (error) {

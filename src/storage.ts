@@ -4,6 +4,7 @@ import { lstat, mkdir, readFile, rename } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import {
   inheritPrivateFileProtection,
+  preparePrivateDirectoryMutation,
   promotePrivateFileProtection,
   restrictPrivateDirectory,
   restrictPrivateFile,
@@ -14,6 +15,9 @@ import { writePrivateStateDurably } from './durable-state.js'
 export const PRIVATE_STATE_WRITE_HOOKS = {
   prepareDirectory: (directory: string): Promise<void> =>
     process.platform === 'win32' ? restrictPrivateDirectory(directory, { recursive: false }) : Promise.resolve(),
+  verifyDirectory: async (directory: string): Promise<void> => {
+    if (process.platform === 'win32') await preparePrivateDirectoryMutation(directory)
+  },
   inheritTemporary: (temporary: string): Promise<() => void> => inheritPrivateFileProtection(temporary),
   promoteTemporary: (temporary: string, file: string): Promise<void> => promotePrivateFileProtection(temporary, file),
 }

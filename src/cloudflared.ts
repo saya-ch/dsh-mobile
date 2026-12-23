@@ -261,11 +261,13 @@ export class CloudflaredController implements RemoteProviderController {
     await this.enqueue(async () => {
       if (enabled) {
         if (this.enabled && this.child !== undefined) return
+        // A previous stop may have timed out and retained the old process; never
+        // overwrite that handle with a new spawn before it has terminated, and do
+        // not persist the enabled switch until that cleanup has succeeded so a
+        // failed retry stays retryable instead of short-circuiting on the next call.
+        if (this.child !== undefined || this.gatewayValue !== undefined) await this.stop()
         await this.options.store.save({ version: 1, enabled: true })
         this.enabled = true
-        // A previous stop may have timed out and retained the old process; never
-        // overwrite that handle with a new spawn before it has terminated.
-        if (this.child !== undefined || this.gatewayValue !== undefined) await this.stop()
         await this.start()
         return
       }

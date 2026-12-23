@@ -366,6 +366,51 @@ describe('cloudflared provider lifecycle', () => {
     expect(children[1]).not.toBe(first)
   })
 
+  it('keeps a failed re-enable retryable while the retained child still refuses to stop', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-mobile-cloudflared-reenable-'))
+    temporaryDirectories.push(directory)
+    const executable = join(directory, 'component', 'cloudflared.exe')
+    await mkdir(dirname(executable), { recursive: true })
+    await writeFile(executable, 'fake-cloudflared')
+    const children: FakeChild[] = []
+    let kills = 0
+    const controller = new CloudflaredController({
+      store: new MemoryControlStore(),
+      executable,
+      createGateway: startLoopbackGateway,
+      tunnel: { settings: () => ({ version: 1, mode: 'quick' } as const) },
+      spawnProcess: () => {
+        const child = new FakeChild()
+        children.push(child)
+        if (children.length === 1) {
+          const originalKill = child.kill.bind(child)
+          child.kill = (): boolean => {
+            kills += 1
+            return kills <= 4 ? true : originalKill()
+          }
+        }
+        return child as unknown as ChildProcessWithoutNullStreams
+      },
+    })
+    controllers.push(controller)
+    await controller.initialize()
+    const first = children[0]!
+    await expect(controller.setEnabled(false)).rejects.toThrow('remote_process_stop_timeout')
+    expect(first.exitCode).toBeNull()
+
+    // Re-enabling has to stop the retained child; if that stop also fails, the
+    // switch must not be remembered as enabled, so the next Enable retries.
+    await expect(controller.setEnabled(true)).rejects.toThrow('remote_process_stop_timeout')
+    expect(kills).toBe(4)
+    expect(first.exitCode).toBeNull()
+    expect(children).toHaveLength(1)
+    await expect(controller.setEnabled(true)).resolves.toBeDefined()
+    expect(kills).toBe(5)
+    expect(first.exitCode).toBe(0)
+    expect(children).toHaveLength(2)
+    expect(children[1]).not.toBe(first)
+  })
+
   it('rotates different origins in order on the same loopback port', async () => {
     const firstClose = deferred()
     const gateways: FakeGateway[] = []

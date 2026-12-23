@@ -478,4 +478,86 @@ describe('Windows private files under a desktop execFile wrapper', () => {
     await restrictPrivateDirectory(parent, { recursive: false })
     expect(icaclsCalls()).toBe(2)
   })
+
+  it('does not absorb an unexplained directory change time into the cache after a write', async () => {
+    const parent = 'guarded-dir'
+    const temporary = join(parent, 'state.tmp')
+    const final = join(parent, 'state.json')
+    const dirStat = (ctimeMs: number): Record<string, unknown> => ({
+      isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false,
+      dev: 5, ino: 31, ctimeMs, birthtimeMs: 1,
+    })
+    const stats = new Map<string, Record<string, unknown>>([[parent, dirStat(10)]])
+    commands.lstat.mockImplementation(async (path: string) => stats.get(path)
+      ?? { isDirectory: () => true, isSymbolicLink: () => false })
+    commands.exec.mockImplementation((tool, args, _options, callback) => {
+      if (tool === nativeWhoami) {
+        callback(null, '"user","S-1-5-21-123"', '')
+        return
+      }
+      if (String(args[0]) === parent) stats.set(parent, dirStat((stats.get(parent)!.ctimeMs as number) + 1))
+      callback(null, '', '')
+    })
+    const icaclsCalls = () => commands.exec.mock.calls.filter(call => call[0] === nativeIcacls).length
+    const {
+      inheritPrivateFileProtection, preparePrivateDirectoryMutation, promotePrivateFileProtection, restrictPrivateDirectory,
+    } = await import('../src/private-file.js')
+
+    await restrictPrivateDirectory(parent, { recursive: false })
+    expect(icaclsCalls()).toBe(1)
+    expect(await preparePrivateDirectoryMutation(parent)).toBe(true)
+
+    // Our own temporary creation moves the directory ctime and may refresh the cache.
+    stats.set(parent, dirStat(12))
+    const release = await inheritPrivateFileProtection(temporary)
+    expect(icaclsCalls()).toBe(1)
+
+    // An external ACL edit after that creation moves the ctime again, without a
+    // pre-mutation verification. Promote must drop the cache instead of absorbing it.
+    stats.set(parent, dirStat(50))
+    await promotePrivateFileProtection(temporary, final)
+    await restrictPrivateDirectory(parent, { recursive: false })
+    expect(icaclsCalls()).toBe(2)
+    release()
+  })
+
+  it('re-restricts a directory before a mutation when its change time moved since the last check', async () => {
+    const parent = 'recheck-dir'
+    const dirStat = (ctimeMs: number): Record<string, unknown> => ({
+      isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false,
+      dev: 6, ino: 32, ctimeMs, birthtimeMs: 1,
+    })
+    const stats = new Map<string, Record<string, unknown>>([[parent, dirStat(10)]])
+    commands.lstat.mockImplementation(async (path: string) => stats.get(path)
+      ?? { isDirectory: () => true, isSymbolicLink: () => false })
+    commands.exec.mockImplementation((tool, args, _options, callback) => {
+      if (tool === nativeWhoami) {
+        callback(null, '"user","S-1-5-21-123"', '')
+        return
+      }
+      if (String(args[0]) === parent) stats.set(parent, dirStat((stats.get(parent)!.ctimeMs as number) + 1))
+      callback(null, '', '')
+    })
+    const icaclsCalls = () => commands.exec.mock.calls.filter(call => call[0] === nativeIcacls).length
+    const {
+      inheritPrivateFileProtection, preparePrivateDirectoryMutation, promotePrivateFileProtection, restrictPrivateDirectory,
+    } = await import('../src/private-file.js')
+
+    await restrictPrivateDirectory(parent, { recursive: false })
+    expect(icaclsCalls()).toBe(1)
+    // An external edit happened before this write's mutation check; the directory
+    // is restricted again and the repaired identity is permitted for our write.
+    stats.set(parent, dirStat(50))
+    expect(await preparePrivateDirectoryMutation(parent)).toBe(true)
+    expect(icaclsCalls()).toBe(2)
+
+    const temporary = join(parent, 'state.tmp')
+    const final = join(parent, 'state.json')
+    stats.set(parent, dirStat(52))
+    const release = await inheritPrivateFileProtection(temporary)
+    await promotePrivateFileProtection(temporary, final)
+    await restrictPrivateDirectory(parent, { recursive: false })
+    expect(icaclsCalls()).toBe(2)
+    release()
+  })
 })

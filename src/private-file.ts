@@ -19,6 +19,13 @@ interface ProtectedDirectory {
   readonly stable: string
   /** Identity including the directory change time, which also changes on ACL edits. */
   readonly identity: string
+  /**
+   * One-shot marker issued immediately before this process creates or renames a
+   * child in the directory. Only a mutation carrying this marker may refresh the
+   * cached change time afterwards, so an unexplained concurrent ACL edit is not
+   * silently absorbed into the cache.
+   */
+  readonly permit?: boolean
 }
 interface VerifiedFile {
   readonly identity: string
@@ -400,6 +407,37 @@ export async function restrictPrivateDirectory(
 }
 
 /**
+ * Verify that a private directory still carries the protection recorded by its
+ * last restriction, immediately before this process creates or renames a child
+ * in it, and issue a one-shot permit for the write hooks to refresh the cached
+ * change time after that mutation. A change time that moved before the permit
+ * was issued is treated as a possible external ACL edit: the directory is
+ * restricted again, and the cache is dropped if verification still fails.
+ */
+export async function preparePrivateDirectoryMutation(directory: string): Promise<boolean> {
+  if (process.platform !== 'win32') return true
+  const key = normalizedPath(directory)
+  const cached = protectedDirectories.get(key)
+  if (cached === undefined) return false
+  const current = await directoryIdentityOf(directory)
+  if (current !== undefined && current.stable === cached.stable && current.identity === cached.identity) {
+    rememberProtectedDirectory(key, { ...current, permit: true })
+    return true
+  }
+  protectedDirectories.delete(key)
+  await restrictPrivateDirectory(directory, { recursive: false })
+  const repaired = protectedDirectories.get(key)
+  if (repaired === undefined) return false
+  const verified = await directoryIdentityOf(directory)
+  if (verified === undefined || verified.stable !== repaired.stable || verified.identity !== repaired.identity) {
+    protectedDirectories.delete(key)
+    return false
+  }
+  rememberProtectedDirectory(key, { ...verified, permit: true })
+  return true
+}
+
+/**
  * Register a freshly created temporary file as protected by its already
  * restricted parent directory. The returned disposer clears the registration
  * when the write ends, so an unrelated later file at the same path is not
@@ -417,11 +455,18 @@ export async function inheritPrivateFileProtection(file: string): Promise<() => 
     protectedDirectories.delete(parentKey)
     return () => {}
   }
-  // Creating this temporary file changed the parent directory's ctime. Callers run
-  // this only after the directory was restricted in the same write, so refresh the
-  // cached identity to the post-creation value; an external ACL edit before the next
-  // write still fails the comparison made by that write's directory restriction.
-  if (current.identity !== cached.identity) rememberProtectedDirectory(parentKey, current)
+  if (current.identity !== cached.identity) {
+    // Creating this temporary file changed the parent directory's ctime. Refresh
+    // the cached identity only when the directory was verified immediately before
+    // this mutation; otherwise an external ACL edit could have been the cause.
+    if (cached.permit !== true) {
+      protectedDirectories.delete(parentKey)
+      return () => {}
+    }
+    rememberProtectedDirectory(parentKey, { stable: current.stable, identity: current.identity })
+  } else if (cached.permit === true) {
+    rememberProtectedDirectory(parentKey, { stable: cached.stable, identity: cached.identity })
+  }
   inheritedFiles.set(key, parentKey)
   let active = true
   return () => {
@@ -443,14 +488,23 @@ export async function promotePrivateFileProtection(temporary: string, file: stri
   verifiedFiles.delete(temporaryKey)
   inheritedFiles.delete(temporaryKey)
   // The rename changed the parent directory's ctime; refresh its cached identity
-  // while the directory itself is unchanged, so the next write does not spawn icacls.
+  // only when the directory was verified immediately before the rename, so an
+  // external ACL edit between the earlier write hook and this rename is noticed.
   const parent = dirname(file)
   const parentKey = normalizedPath(parent)
   const cached = protectedDirectories.get(parentKey)
   if (cached !== undefined) {
     const current = await directoryIdentityOf(parent)
-    if (current !== undefined && current.stable === cached.stable && current.identity !== cached.identity) {
-      rememberProtectedDirectory(parentKey, current)
+    if (current === undefined || current.stable !== cached.stable) {
+      protectedDirectories.delete(parentKey)
+    } else if (current.identity !== cached.identity) {
+      if (cached.permit === true) {
+        rememberProtectedDirectory(parentKey, { stable: current.stable, identity: current.identity })
+      } else {
+        protectedDirectories.delete(parentKey)
+      }
+    } else if (cached.permit === true) {
+      rememberProtectedDirectory(parentKey, { stable: cached.stable, identity: cached.identity })
     }
   }
   if (verified === undefined) return

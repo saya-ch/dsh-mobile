@@ -87,6 +87,8 @@ async function syncDirectory(directory: string): Promise<boolean> {
 export interface PrivateStateWriteOptions {
   /** Runs before the temporary file is created, e.g. to apply the parent directory's inheritable ACL. */
   readonly prepareDirectory?: (directory: string) => Promise<void>
+  /** Runs immediately before each child creation/rename so the write hook may refresh the directory cache afterwards. */
+  readonly verifyDirectory?: (directory: string) => Promise<void>
   /** Marks the freshly created temporary file as protected by its parent; resolves to a disposer. */
   readonly inheritTemporary?: (temporary: string) => Promise<() => void>
   /** Runs after the temporary file is renamed into place, e.g. to carry over a verified-path cache entry. */
@@ -114,6 +116,7 @@ export async function writePrivateStateDurably(
   const temporary = join(directory, `.${basename(file)}.${randomBytes(12).toString('hex')}.tmp`)
   try {
     await options.prepareDirectory?.(directory)
+    await options.verifyDirectory?.(directory)
     await writeFile(temporary, contents, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
     const release = await options.inheritTemporary?.(temporary)
     try {
@@ -129,6 +132,7 @@ export async function writePrivateStateDurably(
     } finally {
       await handle.close()
     }
+    await options.verifyDirectory?.(directory)
     await renamePrivateFileWithRetry(temporary, file)
     if (options.promoteTemporary !== undefined) {
       // The rename already succeeded; a cache bookkeeping failure must not turn the save into an error.
