@@ -2,7 +2,7 @@ import { common } from '@kit.AbilityKit'
 import { scanBarcode, scanCore } from '@kit.ScanKit'
 import { GatewayClient, GatewayError } from '../model/GatewayClient'
 import { DeviceStore } from '../model/DeviceStore'
-import { DeviceStatus, PairedDevice, deviceUsable, sameCredential } from '../model/PairingModels'
+import { DeviceStatus, PairedDevice, copyDevice, deviceUsable, sameCredential } from '../model/PairingModels'
 import { SessionCookies } from '../model/SessionCookies'
 import { GatewayWebPage } from '../view/GatewayWebPage'
 import { parsePairingTarget, PairingTarget } from '../security/GatewayPolicy'
@@ -24,6 +24,7 @@ struct Index {
   private store: DeviceStore | null = null
   private readonly client: GatewayClient = new GatewayClient()
   private readonly gate: OperationGate = new OperationGate()
+  private deviceListVersion: number = 0
 
   private context(): common.UIAbilityContext {
     return this.getUIContext().getHostContext() as common.UIAbilityContext
@@ -46,10 +47,12 @@ struct Index {
 
   private async loadDevices(): Promise<void> {
     if (this.store === null) return
+    const version: number = ++this.deviceListVersion
     try {
-      this.devices = await this.store.load()
+      const devices: PairedDevice[] = await this.store.load()
+      if (version === this.deviceListVersion) this.devices = devices
     } catch (_) {
-      this.errorKind = 'STORAGE'
+      if (version === this.deviceListVersion) this.errorKind = 'STORAGE'
     }
   }
 
@@ -87,12 +90,12 @@ struct Index {
       if (!this.gate.current(generation)) return
       await SessionCookies.install(result.device.origin, result.session)
       if (!this.gate.current(generation)) return
-      this.devices = await this.store.load()
+      await this.loadDevices()
       this.openWeb(result.device)
       this.pairUrl = ''
       this.pairingName = ''
     } catch (error) {
-      this.showFailure(error)
+      if (this.gate.current(generation)) this.showFailure(error)
     } finally {
       if (this.gate.current(generation)) this.busy = false
     }
@@ -127,16 +130,14 @@ struct Index {
       const session = await this.client.renew(device, generation)
       if (!this.gate.current(generation) || this.store === null) return
       if (session.deviceId !== device.deviceId) throw new GatewayError('INVALID_RESPONSE')
-      const connected: PairedDevice = {
-        ...device,
-        installationId: session.installationId,
-        status: 'REACHABLE',
-      }
+      const connected: PairedDevice = copyDevice(device)
+      connected.installationId = session.installationId
+      connected.status = 'REACHABLE'
       await this.store.upsert(connected)
       if (!this.gate.current(generation)) return
       await SessionCookies.install(device.origin, session)
       if (!this.gate.current(generation)) return
-      this.devices = await this.store.load()
+      await this.loadDevices()
       this.openWeb(connected)
     } catch (error) {
       await this.showConnectionFailure(device, error, generation)
@@ -157,7 +158,9 @@ struct Index {
       const latest: PairedDevice | undefined = this.devices.find((row) => row.instanceId === device.instanceId)
       if (latest !== undefined && sameCredential(latest, device)) {
         try {
-          await this.store.upsert({ ...device, status })
+          const updated: PairedDevice = copyDevice(device)
+          updated.status = status
+          await this.store.upsert(updated)
           await this.loadDevices()
         } catch (_) {
           this.errorKind = 'STORAGE'
@@ -204,7 +207,11 @@ struct Index {
         try {
           const probe = await this.client.probe(device, generation)
           if (!this.gate.current(generation)) return
-          await this.store.upsert({ ...device, expiresAt: probe.expiresAt, installationId: probe.installationId, status: 'REACHABLE' })
+          const updated: PairedDevice = copyDevice(device)
+          updated.expiresAt = probe.expiresAt
+          updated.installationId = probe.installationId
+          updated.status = 'REACHABLE'
+          await this.store.upsert(updated)
         } catch (error) {
           await this.showConnectionFailure(device, error, generation)
         }

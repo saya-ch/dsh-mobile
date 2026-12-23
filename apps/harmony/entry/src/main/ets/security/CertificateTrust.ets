@@ -2,6 +2,8 @@ import { cert } from '@kit.DeviceCertificateKit'
 import { cryptoFramework } from '@kit.CryptoArchitectureKit'
 import { util } from '@kit.ArkTS'
 
+const BASE64: util.Base64Helper = new util.Base64Helper()
+
 function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
   if (left.length !== right.length) return false
   let difference: number = 0
@@ -21,7 +23,7 @@ export class CertificateTrust {
     const body: string = pem.replace('-----BEGIN CERTIFICATE-----', '').replace('-----END CERTIFICATE-----', '').replace(/\s/g, '')
     if (!/^[A-Za-z0-9+/]+={0,2}$/.test(body)) return null
     try {
-      const der: Uint8Array = util.Base64Helper.decodeSync(body)
+      const der: Uint8Array = BASE64.decodeSync(body)
       return der.length > 0 && der.length <= 16384 ? der : null
     } catch (_) {
       return null
@@ -29,7 +31,7 @@ export class CertificateTrust {
   }
 
   static pemFromDer(der: Uint8Array): string {
-    const encoded: string = util.Base64Helper.encodeToStringSync(der)
+    const encoded: string = BASE64.encodeToStringSync(der)
     const lines: string[] = []
     for (let offset: number = 0; offset < encoded.length; offset += 64) lines.push(encoded.substring(offset, offset + 64))
     return '-----BEGIN CERTIFICATE-----\n' + lines.join('\n') + '\n-----END CERTIFICATE-----\n'
@@ -44,7 +46,7 @@ export class CertificateTrust {
       const encoded: cryptoFramework.DataBlob = await anchor.getPublicKey().getEncoded()
       const digest: cryptoFramework.Md = cryptoFramework.createMd('SHA256')
       await digest.update({ data: encoded.data })
-      return util.Base64Helper.encodeToStringSync((await digest.digest()).data)
+      return BASE64.encodeToStringSync((await digest.digest()).data)
     } catch (_) {
       return null
     }

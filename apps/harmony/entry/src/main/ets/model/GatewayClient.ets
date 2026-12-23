@@ -117,7 +117,7 @@ export class GatewayClient {
       return {
         statusCode: response.statusCode,
         contentType: typeof contentType === 'string' ? contentType : '',
-        text: util.TextDecoder.create('utf-8').decodeWithStream(bytes),
+        text: util.TextDecoder.create('utf-8').decodeToString(bytes),
         bytes,
       }
     } catch (error) {
@@ -185,18 +185,8 @@ export class GatewayClient {
     if (session.deviceToken === null || session.deviceExpiresAt === null) throw new GatewayError('INVALID_RESPONSE')
     const displayName: string = normalizedDisplayName(requestedName) ?? target.origin.host
     return {
-      device: {
-        instanceId: target.instanceId,
-        installationId: session.installationId,
-        deviceId: session.deviceId,
-        displayName,
-        origin: target.origin,
-        deviceToken: session.deviceToken,
-        expiresAt: session.deviceExpiresAt,
-        caPem,
-        lastDocumentPath: '/',
-        status: 'REACHABLE',
-      },
+      device: new PairedDevice(target.instanceId, session.installationId, session.deviceId, displayName,
+        target.origin, session.deviceToken, session.deviceExpiresAt, caPem, '/', 'REACHABLE'),
       session,
     }
   }
@@ -232,8 +222,12 @@ export class GatewayClient {
       if (keys.join(',') !== 'deviceExpiresAt,deviceId,instanceId') throw new Error('invalid_response')
       if (value.instanceId !== device.instanceId || value.deviceId !== device.deviceId || typeof value.deviceExpiresAt !== 'number' ||
         !Number.isSafeInteger(value.deviceExpiresAt) || value.deviceExpiresAt <= Date.now()) throw new Error('invalid_response')
-      if (value.installationId !== undefined && (typeof value.installationId !== 'string' || !/^[a-f0-9]{64}$/.test(value.installationId))) throw new Error('invalid_response')
-      return { deviceId: device.deviceId, expiresAt: value.deviceExpiresAt, installationId: value.installationId === undefined ? null : value.installationId }
+      let installationId: string | null = null
+      if (value.installationId !== undefined) {
+        if (typeof value.installationId !== 'string' || !/^[a-f0-9]{64}$/.test(value.installationId)) throw new Error('invalid_response')
+        installationId = value.installationId
+      }
+      return { deviceId: device.deviceId, expiresAt: value.deviceExpiresAt, installationId }
     } catch (_) {
       throw new GatewayError('INVALID_RESPONSE')
     }

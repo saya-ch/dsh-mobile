@@ -2,7 +2,7 @@ import { GatewayOrigin, isPublicDocumentPath } from '../security/GatewayPolicy'
 
 export type DeviceStatus = 'UNKNOWN' | 'REACHABLE' | 'UNREACHABLE' | 'REVOKED' | 'EXPIRED'
 
-export interface PairedDevice {
+export class PairedDevice {
   instanceId: string
   installationId: string | null
   deviceId: string
@@ -13,6 +13,26 @@ export interface PairedDevice {
   caPem: string
   lastDocumentPath: string
   status: DeviceStatus
+
+  constructor(instanceId: string, installationId: string | null, deviceId: string, displayName: string,
+    origin: GatewayOrigin, deviceToken: string, expiresAt: number, caPem: string,
+    lastDocumentPath: string, status: DeviceStatus) {
+    this.instanceId = instanceId
+    this.installationId = installationId
+    this.deviceId = deviceId
+    this.displayName = displayName
+    this.origin = origin
+    this.deviceToken = deviceToken
+    this.expiresAt = expiresAt
+    this.caPem = caPem
+    this.lastDocumentPath = lastDocumentPath
+    this.status = status
+  }
+}
+
+export function copyDevice(device: PairedDevice): PairedDevice {
+  return new PairedDevice(device.instanceId, device.installationId, device.deviceId, device.displayName,
+    device.origin, device.deviceToken, device.expiresAt, device.caPem, device.lastDocumentPath, device.status)
 }
 
 export function deviceKey(device: PairedDevice): string {
