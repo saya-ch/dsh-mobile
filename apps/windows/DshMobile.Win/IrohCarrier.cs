@@ -37,6 +37,33 @@ internal sealed class IrohCarrier : IDisposable
     }
 
     /// <summary>
+    /// The first sidecar release that understands --relay-url. Older pinned
+    /// builds reject the flag, so a relay selection waits for a newer component.
+    /// </summary>
+    internal const string RelayCapableVersion = "0.1.0-alpha.3";
+
+    /// <summary>True when the pinned sidecar can be told about a relay origin.</summary>
+    internal static bool SidecarSupportsRelay =>
+        VersionAtLeast(SidecarProvisioner.Version, RelayCapableVersion);
+
+    /// <summary>Compare two dotted versions numerically, ignoring any pre-release suffix.</summary>
+    private static bool VersionAtLeast(string version, string minimum)
+    {
+        var parse = (string value) => value.Split('-')[0].Split('.')
+            .Select(part => int.TryParse(part, out var number) ? number : 0)
+            .ToArray();
+        var left = parse(version);
+        var right = parse(minimum);
+        for (var index = 0; index < Math.Max(left.Length, right.Length); index++)
+        {
+            var a = index < left.Length ? left[index] : 0;
+            var b = index < right.Length ? right[index] : 0;
+            if (a != b) return a > b;
+        }
+        return true;
+    }
+
+    /// <summary>
     /// With a pairingCode the sidecar sends Wire::Pair (first-time pairing). Without it
     /// the sidecar sends Wire::Hello, which the Host accepts for an already-paired
     /// device without any pairing window. Both paths use n0 discovery and either the
@@ -58,6 +85,14 @@ internal sealed class IrohCarrier : IDisposable
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
+        // The pinned sidecar predates --relay-url: passing the flag to it would
+        // fail with an unknown-argument error instead of a usable diagnosis.
+        if ((device.RelayUrls ?? []).Length > 0 && !SidecarSupportsRelay)
+        {
+            throw new InvalidOperationException(
+                "iroh relay selection needs a newer sidecar than " + SidecarProvisioner.Version +
+                "; update the iroh component before using a relay");
+        }
         var args = new List<string>
         {
             "phone-sim",

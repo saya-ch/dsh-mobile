@@ -35,7 +35,12 @@ internal enum class IrohTransportStatus {
 }
 
 /** An internal carrier address, deliberately separate from the HTTPS [GatewayOrigin]. */
-internal data class IrohCarrierSession(val requestId: Long, val endpoint: IrohEndpointMetadata)
+internal data class IrohCarrierSession(
+    val requestId: Long,
+    val endpoint: IrohEndpointMetadata,
+    /** Relay origins this session was dialled with; empty means the stock n0 relays. */
+    val relayUrls: List<String> = emptyList(),
+)
 
 /**
  * Owns one native transport independently of Activity and WebView policy.
@@ -72,7 +77,7 @@ internal class IrohConnectionController(
                     dispatch {
                         if (!owns(id)) { release(id); return@dispatch }
                         result.fold(
-                            onSuccess = { onConnected(IrohCarrierSession(id, it)) },
+                            onSuccess = { onConnected(IrohCarrierSession(id, it, request.relayUrls)) },
                             onFailure = {
                                 synchronized(this) { if (current == id) current = null }
                                 release(id)

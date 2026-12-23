@@ -249,6 +249,8 @@
     <string name="iroh_pairing_private">Ces informations contiennent des secrets à usage unique. Elles ne sont pas enregistrées dans la liste des appareils.</string>
     <string name="iroh_pairing_invalid">Les informations d\'appairage sont non valides ou expirées. Les générer à nouveau sur votre ordinateur.</string>
     <string name="iroh_pairing_retry_new">La connexion ou l\'appairage ne s\'est pas terminé. Générer de nouvelles informations d\'appairage sur l\'ordinateur et réessayer.</string>
+    <string name="iroh_relay_invalid">L'adresse du relais iroh n'est pas valide : seuls les noms de domaine de relais https sont acceptés. Demandez de nouvelles informations d'appairage à l'ordinateur.</string>
+    <string name="iroh_relay_unreachable">Impossible de joindre le relais iroh configuré. Vérifiez l'adresse du relais sur l'ordinateur ou revenez au relais par défaut (n0) et appariez à nouveau.</string>
     <string name="connection_mode_iroh">iroh</string>
     <string name="iroh_status_connect_to_check">Se connecter pour vérifier</string>
     <string name="session_storage_failed">Impossible de mettre à jour la session web de cet ordinateur sur l\'appareil. Rouvrir cet ordinateur depuis la liste des appareils ; ne pas supprimer l\'appairage.</string>

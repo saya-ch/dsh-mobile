@@ -249,6 +249,8 @@
     <string name="iroh_pairing_private">This contains one-time secrets. It is not saved in the device list.</string>
     <string name="iroh_pairing_invalid">Pairing information is invalid or expired. Generate it again on your computer.</string>
     <string name="iroh_pairing_retry_new">Connection or pairing did not finish. Generate fresh pairing information on the computer and try again.</string>
+    <string name="iroh_relay_invalid">The iroh relay address is invalid. Only https relay domain names are accepted, so ask the computer for new pairing information.</string>
+    <string name="iroh_relay_unreachable">The configured iroh relay could not be reached. Check the relay address on the computer, or switch the relay back to Default (n0) and pair again.</string>
     <string name="connection_mode_iroh">iroh</string>
     <string name="iroh_status_connect_to_check">Connect to check</string>
     <string name="session_storage_failed">Could not update this computer\'s web session on the device. Reopen the computer from the device list; do not delete the pairing.</string>

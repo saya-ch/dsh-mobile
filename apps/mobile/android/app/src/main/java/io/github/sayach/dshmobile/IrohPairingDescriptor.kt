@@ -25,7 +25,7 @@ internal data class IrohDeviceBinding(
         private val HEX = Regex("^[a-f0-9]{64}$")
         fun isIrohHost(host: String): Boolean = host == "iroh.localhost" || host.endsWith(".iroh.localhost")
 
-        /** Accept only canonical https origins, deduplicated in order; null means invalid. */
+        /** Accept only canonical https domain origins, deduplicated in order; null means invalid. */
         fun normalizeRelayUrls(values: List<String>): List<String>? {
             if (values.size > MAX_RELAYS) return null
             val out = mutableListOf<String>()
@@ -38,12 +38,26 @@ internal data class IrohDeviceBinding(
                     || (uri.rawPath != null && uri.rawPath != "/" && uri.rawPath.isNotEmpty())
                     || (uri.port != -1 && uri.port !in 1..65535)
                 ) return null
+                // Only relay domain names are accepted: an IP literal pins an
+                // address the operator cannot rename.
+                if (isIpLiteral(uri.host)) return null
                 val host = if (uri.host.contains(':')) "[${uri.host}]" else uri.host
                 val port = if (uri.port == -1 || uri.port == 443) "" else ":${uri.port}"
                 val normalized = "https://${host.lowercase()}$port/"
                 if (out.none { it == normalized }) out += normalized
             }
             return out
+        }
+
+        /** IPv4 and IPv6 literals, with or without brackets, are not relay host names. */
+        private fun isIpLiteral(host: String?): Boolean {
+            if (host.isNullOrEmpty()) return false
+            val bare = host.removeSurrounding("[", "]")
+            if (bare.isEmpty()) return false
+            if (bare.contains(':')) return bare.all { it.isDigit() || it in "abcdefABCDEF:." }
+            val parts = bare.split('.')
+            if (parts.size != 4) return false
+            return parts.all { part -> part.isNotEmpty() && part.length <= 3 && part.all { it.isDigit() } }
         }
     }
 }

@@ -74,14 +74,25 @@ pub const MAX_RELAY_URLS: usize = 8;
 
 /// Validate, normalise and deduplicate relay URLs. The result preserves caller
 /// order and is bounded so a descriptor or CLI cannot grow the relay map forever.
+///
+/// Only domain names are accepted: an IP literal (v4 or v6) is refused because a
+/// relay URL travels in pairing descriptors and would pin an address that the
+/// operator cannot rename.
 pub fn parse_relay_urls<I, S>(urls: I) -> Result<Vec<String>>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
+    let raw: Vec<String> = urls
+        .into_iter()
+        .map(|value| value.as_ref().trim().to_string())
+        .collect();
+    if raw.len() > MAX_RELAY_URLS {
+        bail!("too many relay URLs (maximum {MAX_RELAY_URLS})");
+    }
     let mut out: Vec<String> = Vec::new();
-    for raw in urls {
-        let text = raw.as_ref().trim();
+    for text in raw {
+        let text = text.as_str();
         if text.is_empty() {
             bail!("relay URL must not be empty");
         }
@@ -90,6 +101,12 @@ where
             .map_err(|_| anyhow::anyhow!("relay URL is not a valid URL"))?;
         if parsed.scheme() != "https" {
             bail!("relay URL must use https");
+        }
+        let host = parsed.host_str().unwrap_or_default();
+        // A bracketed IPv6 literal keeps its brackets in the URL host part.
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        if host.parse::<std::net::IpAddr>().is_ok() {
+            bail!("relay URL must use a domain name, not an IP address");
         }
         if parsed.host_str().is_none()
             || !parsed.username().is_empty()
@@ -102,17 +119,15 @@ where
         }
         let normalised = parsed.to_string();
         if !out.iter().any(|existing| existing == &normalised) {
-            if out.len() >= MAX_RELAY_URLS {
-                bail!("too many relay URLs (maximum {MAX_RELAY_URLS})");
-            }
             out.push(normalised);
         }
     }
     Ok(out)
 }
 
-/// Build the relay mode for a non-empty list: caller relays first, then the
-/// stock n0 relay map as a fallback. Discovery (n0 DNS/pkarr) remains enabled
+/// Build the relay mode for a non-empty list: the chosen relays join the stock
+/// n0 relay map in one candidate pool, and iroh picks a path by latency. There
+/// is no "preferred first" ordering. Discovery (n0 DNS/pkarr) remains enabled
 /// because the sidecar is still bootstrapped from presets::N0.
 pub fn relay_mode_from_urls(urls: &[String]) -> Result<Option<iroh::RelayMode>> {
     let urls = parse_relay_urls(urls.iter().map(String::as_str))?;
@@ -572,7 +587,7 @@ mod tests {
     }
 
     #[test]
-    fn relay_urls_are_validated_deduplicated_and_keep_n0_fallback() {
+    fn relay_urls_are_validated_deduplicated_and_join_the_n0_candidate_pool() {
         assert_eq!(parse_relay_urls(Vec::<String>::new()).unwrap(), Vec::<String>::new());
         assert!(relay_mode_from_urls(&[]).unwrap().is_none());
         let urls = vec![
@@ -593,15 +608,30 @@ mod tests {
         for bad in [
             "http://relay.example.com/",
             "https://relay.example.com/path",
-            "https://user:pass@relay.example.com/",
+            "https://user@relay.example.com/",
             "https://relay.example.com/?q=1",
             "https://relay.example.com/#x",
+            // IP literals are refused: only relay domain names are accepted.
+            "https://127.0.0.1/",
+            "https://203.0.113.9:7842/",
+            "https://[2001:db8::1]/",
+            "https://[::1]:7842/",
         ] {
             assert!(parse_relay_urls([bad]).is_err(), "{bad}");
         }
+        // A domain with a port stays allowed.
+        assert_eq!(
+            parse_relay_urls(["https://relay.example.com:8443/"]).unwrap(),
+            vec!["https://relay.example.com:8443/"]
+        );
+        // The bound is the raw list length, before deduplication.
         let too_many: Vec<String> = (0..=MAX_RELAY_URLS)
             .map(|i| format!("https://r{i}.example.com/"))
             .collect();
         assert!(parse_relay_urls(too_many.iter().map(String::as_str)).is_err());
+        let repeated: Vec<String> = (0..=MAX_RELAY_URLS)
+            .map(|_| "https://relay.example.com/".to_string())
+            .collect();
+        assert!(parse_relay_urls(repeated.iter().map(String::as_str)).is_err());
     }
 }

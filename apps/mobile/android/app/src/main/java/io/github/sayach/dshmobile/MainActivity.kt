@@ -2898,14 +2898,15 @@ class MainActivity : Activity() {
                 connect.isEnabled = true
                 return
             }
-            fun failed() {
+            fun failed(reason: Throwable? = null) {
                 if (!connectionAttempts.isCurrent(attempt) || generation != pairingGeneration || isFinishing || isDestroyed) return
                 stopIrohTransport()
                 finishConnectionAttempt(attempt)
                 pairingAttemptGate.complete(generation)
                 // Pairing may have committed remotely; do not replay either one-time secret.
                 input.text.clear()
-                showInlineError(input, inputError, getString(R.string.iroh_pairing_retry_new))
+                val relayText = reason?.let { irohFailureMessage(it) }
+                showInlineError(input, inputError, getString(relayText ?: R.string.iroh_pairing_retry_new))
                 connect.isEnabled = true
             }
             startIrohCarrier(descriptor.binding, descriptor.irohCode, attempt, onReady = { carrier ->
@@ -2959,7 +2960,7 @@ class MainActivity : Activity() {
                         }
                     }
                 }
-            }, onFailure = { failed() })
+            }, onFailure = { error -> failed(error) })
         }
         connect.setOnClickListener { submit() }
         card.addView(connect, fullWidth())
@@ -3100,6 +3101,7 @@ class MainActivity : Activity() {
         irohRequestId?.let { irohController.cancel(it) }
         irohRequestId = null
         activeIroh = null
+        activeIrohRelayUrls = emptyList()
     }
 
     private class IrohStatusOwner(val carrier: IrohCarrierSession, val browser: WebView, val documentGeneration: Int)
@@ -3160,9 +3162,9 @@ class MainActivity : Activity() {
         code: String?,
         attempt: ConnectionAttemptController.Attempt,
         onReady: (IrohCarrierSession) -> Unit,
-        onFailure: () -> Unit,
+        onFailure: (Throwable) -> Unit,
     ) {
-        if (!BuildConfig.IROH_NATIVE_ENABLED || !binding.isValid()) { onFailure(); return }
+        if (!BuildConfig.IROH_NATIVE_ENABLED || !binding.isValid()) { onFailure(IllegalStateException("iroh:unavailable")); return }
         activeIroh = null
         activeIrohRelayUrls = binding.relayUrls
         val request = IrohConnectionRequest(binding.endpointId, code,
@@ -3173,11 +3175,27 @@ class MainActivity : Activity() {
                 return@connect
             }
             activeIroh = session
+            activeIrohRelayUrls = session.relayUrls
             onReady(session)
-        }, { if (connectionAttempts.isCurrent(attempt) && !isFinishing && !isDestroyed) onFailure() })
+        }, { error ->
+            if (connectionAttempts.isCurrent(attempt) && !isFinishing && !isDestroyed) onFailure(error)
+        })
         irohRequestId = id
         irohCancellationRegistration?.invoke()
         irohCancellationRegistration = attempt.cancellation.onCancel { irohController.cancel(id) }
+    }
+
+    /**
+     * The native transport reports a reason per failure. A relay problem gets its
+     * own text; every other cause keeps the generic pairing advice.
+     */
+    private fun irohFailureMessage(error: Throwable): Int? {
+        val message = error.message ?: return null
+        return when {
+            message.contains("iroh:relay_unreachable") -> R.string.iroh_relay_unreachable
+            message.contains("iroh:invalid_relay") || message.contains("iroh:relay_invalid") -> R.string.iroh_relay_invalid
+            else -> null
+        }
     }
 
     private fun warnIfTailscale(origin: GatewayOrigin) {
@@ -4861,7 +4879,10 @@ class MainActivity : Activity() {
                 onFailure(RestoreFailureDisposition.RETRY_TRANSIENT)
             }
             startIrohCarrier(requestedDevice.iroh, null, transportAttempt,
-                onReady = { carrierReady.run() }, onFailure = carrierFailed::run)
+                onReady = { carrierReady.run() }, onFailure = { error ->
+                    irohFailureMessage(error)?.let { toastError(it) }
+                    carrierFailed.run()
+                })
             return
         }
         if (!isOriginAllowed(preferredOrigin, mode)) {

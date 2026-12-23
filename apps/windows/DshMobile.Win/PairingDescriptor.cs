@@ -51,6 +51,10 @@ internal sealed record PairingDescriptor(
                 uri.Fragment.Length > 0 || (uri.AbsolutePath.Length > 0 && uri.AbsolutePath != "/") ||
                 uri.Port is < 1 or > 65535)
                 throw new FormatException("relay URL must be an https origin without credentials, path, query or fragment");
+            // Only relay domain names are accepted: an IP literal pins an address
+            // the operator cannot rename.
+            if (IsIpLiteral(uri.Host))
+                throw new FormatException("relay URL must use a domain name, not an IP address");
             var host = uri.HostNameType == UriHostNameType.IPv6 ? $"[{uri.Host}]" : uri.Host.ToLowerInvariant();
             var port = uri.IsDefaultPort || uri.Port == 443 ? "" : $":{uri.Port}";
             var normalized = $"https://{host}{port}/";
@@ -58,6 +62,21 @@ internal sealed record PairingDescriptor(
         }
         return output.ToArray();
     }
+
+    /// <summary>IPv4 and IPv6 literals, with or without brackets, are not relay host names.</summary>
+    private static bool IsIpLiteral(string host)
+    {
+        var bare = host.StartsWith('[') && host.EndsWith(']') ? host[1..^1] : host;
+        if (bare.Length == 0) return false;
+        if (bare.Contains(':')) return bare.All(IsHexOrSeparator);
+        var parts = bare.Split('.');
+        return parts.Length == 4 && parts.All(part => part.Length is > 0 and <= 3 && part.All(char.IsDigit));
+    }
+
+    /// <summary>Hex digits and the separators an IPv6 literal may use.</summary>
+    private static bool IsHexOrSeparator(char c) =>
+        char.IsDigit(c) || c is ':' or '.' or '%' ||
+        (c is >= 'a' and <= 'f') || (c is >= 'A' and <= 'F');
 
     private static string Hex64(string value) =>
         value.Length == 64 && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f')

@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { parseGatewayConfig } from '../src/config.js'
 import {
   irohRelayConfiguration,
+  irohSidecarSupportsRelay,
   JsonIrohRelayStore,
   normalizeIrohRelayUrl,
   OFFICIAL_IROH_RELAY_URL,
@@ -25,9 +26,50 @@ describe('iroh relay configuration', () => {
     expect(parseIrohRelaySettings({ mode: 'official' })).toEqual({ mode: 'official', urls: [OFFICIAL_IROH_RELAY_URL] })
     expect(parseIrohRelaySettings({ mode: 'custom', urls: ['https://Relay.Example.com:443', 'https://relay.example.com/', 'https://b.example.com/'] }))
       .toEqual({ mode: 'custom', urls: ['https://relay.example.com/', 'https://b.example.com/'] })
-    expect(irohRelayConfiguration({ mode: 'official', urls: [OFFICIAL_IROH_RELAY_URL] })).toEqual({
+    expect(irohRelayConfiguration({ mode: 'official', urls: [OFFICIAL_IROH_RELAY_URL] }, '0.1.0-alpha.3')).toEqual({
       mode: 'official', urls: [OFFICIAL_IROH_RELAY_URL], officialUrl: OFFICIAL_IROH_RELAY_URL, maxUrls: 8,
+      sidecarVersion: '0.1.0-alpha.3', minSidecarVersion: '0.1.0-alpha.3', relaySupported: true,
     })
+  })
+
+  it('refuses relay origins that name an IP address instead of a domain', () => {
+    for (const value of [
+      'https://192.0.2.7/', 'https://192.0.2.7:7842/', 'https://[2001:db8::1]/', 'https://[2001:db8::1]:7842/',
+    ]) {
+      expect(() => normalizeIrohRelayUrl(value)).toThrow('iroh_relay_invalid')
+      expect(() => parseIrohRelaySettings({ mode: 'custom', urls: [value] })).toThrow('iroh_relay_invalid')
+    }
+    expect(normalizeIrohRelayUrl('https://relay.example.com/')).toBe('https://relay.example.com/')
+    expect(normalizeIrohRelayUrl('https://relay.example.com:8443/')).toBe('https://relay.example.com:8443/')
+  })
+
+  it('accepts an official relay without a url list and keeps the list budget bounded', () => {
+    expect(parseIrohRelaySettings({ mode: 'official' })).toEqual({ mode: 'official', urls: [OFFICIAL_IROH_RELAY_URL] })
+    expect(parseIrohRelaySettings({ mode: 'official', urls: [] })).toEqual({ mode: 'official', urls: [OFFICIAL_IROH_RELAY_URL] })
+    expect(parseIrohRelaySettings({ mode: 'official', urls: [OFFICIAL_IROH_RELAY_URL] }))
+      .toEqual({ mode: 'official', urls: [OFFICIAL_IROH_RELAY_URL] })
+    expect(() => parseIrohRelaySettings({ mode: 'official', urls: ['https://other.example.com/'] })).toThrow('iroh_relay_invalid')
+    // A saved list must still fit the pairing descriptor budget.
+    const longName = (index: number) => `https://relay-${index}-${'n'.repeat(60)}.example.com/`
+    expect(() => parseIrohRelaySettings({
+      mode: 'custom',
+      urls: Array.from({ length: 8 }, (_, i) => longName(i)),
+    })).toThrow('iroh_relay_invalid')
+    expect(parseIrohRelaySettings({
+      mode: 'custom',
+      urls: Array.from({ length: 4 }, (_, i) => longName(i)),
+    }).mode).toBe('custom')
+  })
+
+  it('reports a relay as supported only from the first sidecar that can carry it', () => {
+    expect(irohSidecarSupportsRelay('0.1.0-alpha.3')).toBe(true)
+    expect(irohSidecarSupportsRelay('0.1.0-alpha.4')).toBe(true)
+    expect(irohSidecarSupportsRelay('0.2.0')).toBe(true)
+    expect(irohSidecarSupportsRelay('0.1.0-alpha.2')).toBe(false)
+    expect(irohSidecarSupportsRelay('0.0.9')).toBe(false)
+    expect(irohSidecarSupportsRelay('')).toBe(false)
+    expect(irohRelayConfiguration({ mode: 'default', urls: [] }, '0.1.0-alpha.2').relaySupported).toBe(false)
+    expect(irohRelayConfiguration({ mode: 'default', urls: [] }, '').relaySupported).toBe(false)
   })
 
   it('rejects non-https, paths, credentials, queries, fragments and empty or oversized lists', () => {

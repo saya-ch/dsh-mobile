@@ -19,7 +19,7 @@ import type { IrohComponentManager } from './iroh-component.js'
 import { decodeIrohEvent, encodeIrohCommand, validateIrohProxyTarget, type IrohSidecarEvent } from './iroh-sidecar.js'
 import { DEFAULT_IROH_LOCAL_PORT, irohOrigin } from './iroh-origin.js'
 import { encodePairingDescriptor, MAX_PAIRING_LIFETIME_MS, type IrohPairingDescriptor } from './iroh-pairing.js'
-import { parseIrohRelaySettings, type IrohRelayMode, type IrohRelaySettings } from './iroh-relay-config.js'
+import { irohSidecarSupportsRelay, parseIrohRelaySettings, type IrohRelayMode, type IrohRelaySettings } from './iroh-relay-config.js'
 import { settleRemoteResources, terminateRemoteProcess, type RemoteProviderController, type RemoteProviderStatus } from './remote.js'
 
 const READY_TIMEOUT_MS = 45_000
@@ -273,7 +273,8 @@ export class IrohController implements RemoteProviderController {
   private closeTask: Promise<void> | undefined
   private endpointId: string | undefined
   private activeRelay: IrohRelaySettings = Object.freeze({ mode: 'default', urls: Object.freeze([]) })
-  private pathInfo: IrohPathStatus | undefined
+  /** One entry per connected peer; the panel shows the most recent path. */
+  private readonly pathByPeer = new Map<string, IrohPathStatus>()
 
   constructor(private readonly options: IrohControllerOptions) {
     if (typeof options.dataDirectory !== 'string' || options.dataDirectory === '') throw new Error('iroh data directory invalid')
@@ -433,9 +434,26 @@ export class IrohController implements RemoteProviderController {
     const base: Record<string, unknown> = { ...status }
     delete base.path
     if (status.state !== 'off') base.relay = Object.freeze({ mode: this.activeRelay.mode, urls: this.activeRelay.urls })
-    if (this.pathInfo !== undefined) base.path = this.pathInfo
+    const latestPath = this.latestPath()
+    if (latestPath !== undefined) base.path = latestPath
     this.latest = publicStatus(base as unknown as IrohStatus)
     try { this.options.onStatus?.(this.status()) } catch { /* UI observation cannot own runtime state. */ }
+  }
+
+  /** The installed sidecar version, or an empty string when it is unknown. */
+  private sidecarVersion(): string {
+    try {
+      return this.options.component.status().version
+    } catch {
+      return ''
+    }
+  }
+
+  /** The path of the peer that reported most recently, if any. */
+  private latestPath(): IrohPathStatus | undefined {
+    let latest: IrohPathStatus | undefined
+    for (const path of this.pathByPeer.values()) latest = path
+    return latest
   }
 
   private async failGeneration(generation: number, errorCode: string, origin?: string, diagnostic?: string): Promise<void> {
@@ -458,7 +476,7 @@ export class IrohController implements RemoteProviderController {
     const identityChild = this.identityChild
     const gateway = this.gatewayValue
     this.endpointId = undefined
-    this.pathInfo = undefined
+    this.pathByPeer.clear()
     await settleRemoteResources([
       async () => {
         if (child === undefined) return
@@ -531,7 +549,13 @@ export class IrohController implements RemoteProviderController {
       return
     }
     this.activeRelay = relaySettings
-    this.pathInfo = undefined
+    this.pathByPeer.clear()
+    // A relay choice needs a sidecar that understands --relay-url; the pinned
+    // release cannot be asked for a relay it does not know.
+    if (relaySettings.urls.length > 0 && !irohSidecarSupportsRelay(this.sidecarVersion())) {
+      await this.failGeneration(generation, 'iroh_relay_sidecar_required')
+      return
+    }
     const origin = irohOrigin(endpointId)
     this.publish({ enabled: true, state: 'starting', origin })
     let gateway: MobileAccessGateway
@@ -557,7 +581,13 @@ export class IrohController implements RemoteProviderController {
     let child: ChildProcessWithoutNullStreams
     try {
       const launcher = this.options.launchSidecar
-        ?? ((file, args) => spawn(file, [...args], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }))
+        ?? ((file, args) => {
+          // The relay list is configuration, not ambient state: an inherited
+          // DSH_IROH_RELAY_URL must not silently choose a relay for the user.
+          const environment = { ...process.env }
+          delete environment.DSH_IROH_RELAY_URL
+          return spawn(file, [...args], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: environment })
+        })
       child = launcher(executable, [
         '--lang', 'en', 'host', '--data-dir', this.options.dataDirectory,
         '--proxy-target', `127.0.0.1:${gateway.address().port}`,
@@ -588,7 +618,9 @@ export class IrohController implements RemoteProviderController {
       if (ready !== 'ready') {
         await this.failGeneration(
           generation,
-          ready === 'relay_unreachable' ? 'iroh_relay_unreachable' : 'iroh_start_timeout',
+          ready === 'relay_unreachable' ? 'iroh_relay_unreachable'
+            : ready === 'relay_invalid' ? 'iroh_relay_invalid'
+            : 'iroh_start_timeout',
           origin,
         )
         return
@@ -618,11 +650,21 @@ export class IrohController implements RemoteProviderController {
         let event: IrohSidecarEvent
         try { event = decodeIrohEvent(line) } catch { index = pending.indexOf(0x0a); continue }
         if (event.type === 'peer-path') {
-          this.pathInfo = Object.freeze({ kind: event.kind, remote: event.remote })
-          if (this.latest.state === 'ready') this.publish({ ...this.latest, path: this.pathInfo })
-        } else if (event.type === 'peer-disconnected') {
-          this.pathInfo = undefined
+          this.pathByPeer.set(event.peer, Object.freeze({ kind: event.kind, remote: event.remote }))
           if (this.latest.state === 'ready') this.publish({ ...this.latest })
+        } else if (event.type === 'peer-disconnected') {
+          this.pathByPeer.delete(event.peer)
+          if (this.latest.state === 'ready') this.publish({ ...this.latest })
+        } else if (event.type === 'error') {
+          // A relay-specific failure after startup is a channel failure, not a
+          // timeout: report it with its own code so the panel can explain it.
+          const code = event.code === 'relay_unreachable' ? 'iroh_relay_unreachable'
+            : event.code === 'relay_invalid' ? 'iroh_relay_invalid'
+            : undefined
+          if (code === undefined) { index = pending.indexOf(0x0a); continue }
+          void this.enqueue(() => this.failGeneration(generation, code)).catch(() => {
+            /* Cleanup failures cannot own runtime state. */
+          })
         }
         index = pending.indexOf(0x0a)
       }
@@ -634,11 +676,11 @@ export class IrohController implements RemoteProviderController {
     child: ChildProcessWithoutNullStreams,
     endpointId: string,
     timeoutMs: number,
-  ): Promise<'ready' | 'relay_unreachable' | 'timeout'> {
-    return new Promise<'ready' | 'relay_unreachable' | 'timeout'>(resolve => {
+  ): Promise<'ready' | 'relay_unreachable' | 'relay_invalid' | 'timeout'> {
+    return new Promise<'ready' | 'relay_unreachable' | 'relay_invalid' | 'timeout'>(resolve => {
       let pending = Buffer.alloc(0)
       let settled = false
-      const finish = (outcome: 'ready' | 'relay_unreachable' | 'timeout'): void => {
+      const finish = (outcome: 'ready' | 'relay_unreachable' | 'relay_invalid' | 'timeout'): void => {
         if (settled) return
         settled = true
         clearTimeout(deadline)
@@ -668,7 +710,9 @@ export class IrohController implements RemoteProviderController {
             return
           }
           if (event.type === 'error') {
-            finish(event.code === 'relay_unreachable' ? 'relay_unreachable' : 'timeout')
+            finish(event.code === 'relay_unreachable' ? 'relay_unreachable'
+              : event.code === 'relay_invalid' ? 'relay_invalid'
+              : 'timeout')
             return
           }
           index = pending.indexOf(0x0a)

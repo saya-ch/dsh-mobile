@@ -214,12 +214,11 @@ fn connect_request(
             {
                 dispose(state, resource);
             }
-            return Err(if matches!(failure, Ok(NativeResult::Cancelled)) {
-                "cancelled"
-            } else if relay_configured {
-                "relay_unreachable"
-            } else {
-                "connection_failed"
+            return Err(match failure {
+                Ok(NativeResult::Cancelled) => "cancelled",
+                Ok(NativeResult::Failed(error)) => classify_connect_failure(&error, relay_configured),
+                Ok(NativeResult::Connected(_, _)) => "connection_failed",
+                Err(_) => "connection_failed",
             });
         }
     };
@@ -250,10 +249,37 @@ fn connect_request(
     }
 }
 
+/// Map a failed connection onto one stable error code. The cause decides the
+/// code: a relay that cannot be reached is only reported as such when a relay
+/// was actually configured, and a wrong pairing code never looks like a relay
+/// problem.
+fn classify_connect_failure(error: &anyhow::Error, relay_configured: bool) -> &'static str {
+    let text = format!("{error:#}");
+    if text.contains("relay URL") {
+        return "invalid_relay";
+    }
+    if text.contains("pairing failed") {
+        return "pairing_failed";
+    }
+    if text.contains("loopback proxy port is unavailable") {
+        return "port_unavailable";
+    }
+    if text.contains("Android iroh connection timed out") || text.contains("timed out") {
+        return "timeout";
+    }
+    if text.contains("No addressing information available") {
+        return if relay_configured { "relay_unreachable" } else { "no_address" };
+    }
+    if text.contains("Unable to connect to remote") || text.contains("failed to connect to the paired host") {
+        return if relay_configured { "relay_unreachable" } else { "connection_failed" };
+    }
+    "connection_failed"
+}
+
 enum NativeResult {
     Connected(AndroidTransportSession, OwnedMutexGuard<()>),
     Cancelled,
-    Failed,
+    Failed(anyhow::Error),
 }
 
 async fn supervise_connection<F, Start>(
@@ -287,7 +313,8 @@ where
     cleanup.finish().await;
     match result {
         Ok(Ok(session)) => NativeResult::Connected(session, lifetime),
-        _ => NativeResult::Failed,
+        Ok(Err(error)) => NativeResult::Failed(error),
+        Err(_) => NativeResult::Failed(anyhow::anyhow!("the iroh connection task ended unexpectedly")),
     }
 }
 
@@ -488,5 +515,41 @@ mod tests {
                 ));
                 assert!(lifetime.try_lock().is_ok());
             });
+    }
+
+    #[test]
+    fn connect_failures_are_classified_by_their_actual_cause() {
+        let relay_failure = anyhow::anyhow!("Unable to connect to remote");
+        assert_eq!(classify_connect_failure(&relay_failure, true), "relay_unreachable");
+        assert_eq!(classify_connect_failure(&relay_failure, false), "connection_failed");
+        let no_address = anyhow::anyhow!("No addressing information available");
+        assert_eq!(classify_connect_failure(&no_address, true), "relay_unreachable");
+        assert_eq!(classify_connect_failure(&no_address, false), "no_address");
+        assert_eq!(
+            classify_connect_failure(&anyhow::anyhow!("pairing failed: expired"), true),
+            "pairing_failed"
+        );
+        assert_eq!(
+            classify_connect_failure(
+                &anyhow::anyhow!("the fixed Android loopback proxy port is unavailable"),
+                true
+            ),
+            "port_unavailable"
+        );
+        assert_eq!(
+            classify_connect_failure(
+                &anyhow::anyhow!("Android iroh connection timed out"),
+                true
+            ),
+            "timeout"
+        );
+        assert_eq!(
+            classify_connect_failure(&anyhow::anyhow!("relay URL must use https"), true),
+            "invalid_relay"
+        );
+        assert_eq!(
+            classify_connect_failure(&anyhow::anyhow!("something else happened"), true),
+            "connection_failed"
+        );
     }
 }

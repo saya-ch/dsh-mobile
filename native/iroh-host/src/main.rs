@@ -626,6 +626,15 @@ async fn host_main(
     let store = load_store(&store_path)?;
     let secret =
         tls::load_identity(&data_dir).map_err(|_| anyhow::anyhow!("host identity unavailable"))?;
+    // An unusable relay list is a configuration error the panel must see, not a
+    // silent fallback: report it as a structured event before the endpoint starts.
+    if let Err(error) = dsh_mobile_iroh_core::parse_relay_urls(relay_urls.iter().map(String::as_str)) {
+        emit(&PluginOut::Error {
+            code: "relay_invalid".to_string(),
+            message: format!("{error:#}"),
+        });
+        return Err(error);
+    }
     let endpoint = make_endpoint(secret, local_only, &relay_urls).await?;
     let (shutdown, mut shutdown_rx) = watch::channel(false);
     let mut state = HostState {
@@ -886,6 +895,20 @@ async fn authorize(
     })
 }
 
+/// Report a peer path without Rust debug formatting: a relay shows its host
+/// name, a direct path its socket address.
+fn describe_transport_addr(address: &TransportAddr) -> (String, String) {
+    match address {
+        TransportAddr::Relay(url) => (
+            "relay".to_string(),
+            url.host_str().unwrap_or_default().to_string(),
+        ),
+        TransportAddr::Ip(socket) => ("direct".to_string(), socket.to_string()),
+        TransportAddr::Custom(_) => ("direct".to_string(), address.to_string()),
+        _ => ("direct".to_string(), address.to_string()),
+    }
+}
+
 async fn serve_peer(
     conn: &Connection,
     remote: &str,
@@ -906,10 +929,7 @@ async fn serve_peer(
             result = &mut control => break result.and_then(|line| { decode_wire(&line)?; bail!("unexpected post-handshake control message") }),
             _ = conn.closed() => break Ok(()),
             _ = path_tick.tick() => {
-                let selected = conn.paths().iter().find(|p| p.is_selected()).map(|p| {
-                    let address = p.remote_addr();
-                    (if address.is_ip() { "direct" } else { "relay" }.to_string(), format!("{address:?}"))
-                });
+                let selected = conn.paths().iter().find(|p| p.is_selected()).map(|p| describe_transport_addr(&p.remote_addr()));
                 if selected != reported_path {
                     if let Some((kind, address)) = &selected { emit(&PluginOut::PeerPath { peer: remote.into(), kind: kind.clone(), remote: address.clone() }); }
                     reported_path = selected;
@@ -1005,9 +1025,15 @@ async fn phone_sim_main(
         &relay_urls,
     )
     .await?;
+    // Known relay origins are dialled directly as well, so a peer stays
+    // reachable when address discovery cannot resolve it.
     let address = addresses
         .into_iter()
         .fold(EndpointAddr::new(peer), |addr, ip| addr.with_ip_addr(ip));
+    let address = relay_urls
+        .iter()
+        .filter_map(|url| url.parse::<iroh::RelayUrl>().ok())
+        .fold(address, |addr, url| addr.with_relay_url(url));
     let result = async {
         let conn = match timeout(CONNECT_BUDGET, endpoint.connect(address, ALPN)).await {
             Ok(Ok(conn)) => conn,
@@ -1663,6 +1689,37 @@ mod tests {
             Command::Host { relay_url, .. } => assert!(relay_url.is_empty()),
             _ => panic!("expected host command"),
         }
+    }
+
+    #[test]
+    fn peer_path_reports_a_clean_relay_host_or_socket_address() {
+        let relay: TransportAddr = TransportAddr::Relay(
+            "https://relay.saya.work/".parse::<iroh::RelayUrl>().unwrap(),
+        );
+        assert_eq!(
+            describe_transport_addr(&relay),
+            ("relay".to_string(), "relay.saya.work".to_string())
+        );
+        let direct: TransportAddr =
+            TransportAddr::Ip("192.0.2.7:4433".parse::<SocketAddr>().unwrap());
+        assert_eq!(
+            describe_transport_addr(&direct),
+            ("direct".to_string(), "192.0.2.7:4433".to_string())
+        );
+        let event = PluginOut::PeerPath {
+            peer: "peer".to_string(),
+            kind: "relay".to_string(),
+            remote: "relay.saya.work".to_string(),
+        };
+        let value = serde_json::to_value(&event).unwrap();
+        assert_eq!(value.get("kind").and_then(|v| v.as_str()), Some("relay"));
+        assert_eq!(
+            value.get("remote").and_then(|v| v.as_str()),
+            Some("relay.saya.work")
+        );
+        assert!(!serde_json::to_string(&event)
+            .unwrap()
+            .contains("Relay("));
     }
 
     #[test]

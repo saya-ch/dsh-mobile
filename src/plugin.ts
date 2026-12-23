@@ -57,7 +57,7 @@ import { BlockedUpgradePathLog, WebSocketPathStore } from './websocket-paths.js'
 import { FunnelController, funnelExecutable } from './funnel.js'
 import { IrohComponentManager, type IrohComponentStatus } from './iroh-component.js'
 import { IrohController } from './iroh.js'
-import { irohRelayConfiguration, JsonIrohRelayStore, parseIrohRelaySettings, type IrohRelayConfiguration } from './iroh-relay-config.js'
+import { irohRelayConfiguration, irohSidecarSupportsRelay, JsonIrohRelayStore, parseIrohRelaySettings, type IrohRelayConfiguration } from './iroh-relay-config.js'
 import { ensureIrohTls, irohGatewayConfig, irohTlsPaths } from './iroh-tls.js'
 import { CpolarController } from './cpolar.js'
 import { CpolarComponentManager, type CpolarComponentStatus } from './cpolar-component.js'
@@ -2261,7 +2261,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     originConfig.status(),
     caddyComponent.status(),
     irohComponent.status(),
-    irohRelayConfiguration(irohRelayStore.get()),
+    irohRelayConfiguration(irohRelayStore.get(), irohComponent.status().version),
   ), originMode: originController.mode(), caddyConfiguration: caddyConfig.status(), caddyState: caddyController.status(),
   ...(macFileAccess.applicable ? { macosHost: true, macFileAccess: macFileAccess.status() } : {}) })
   const lanPayload = (): Record<string, unknown> => ({
@@ -2999,6 +2999,12 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
             settings = parseIrohRelaySettings(body)
           } catch {
             throw new HttpError(400, 'iroh_relay_invalid')
+          }
+          // A sidecar older than the first --relay-url release would ignore the
+          // argument and silently keep using n0, so the choice is refused with a
+          // clear reason instead of pretending the relay is in effect.
+          if (settings.urls.length > 0 && !irohSidecarSupportsRelay(irohComponent.status().version)) {
+            throw new HttpError(409, 'iroh_relay_sidecar_required')
           }
           await remoteProviders.mutate(async () => {
             await irohRelayStore.save(settings)

@@ -248,6 +248,8 @@
     <string name="iroh_pairing_private">1 回限りのシークレットを含みます。デバイス一覧には保存されません。</string>
     <string name="iroh_pairing_invalid">ペアリング情報が無効か、有効期限が切れています。コンピューターで再生成してください。</string>
     <string name="iroh_pairing_retry_new">接続またはペアリングが完了しませんでした。コンピューターで新しいペアリング情報を生成してから再試行してください。</string>
+    <string name="iroh_relay_invalid">iroh リレーアドレスが無効です。https のリレー ドメイン名のみ使用できます。コンピューターに新しいペアリング情報を依頼してください。</string>
+    <string name="iroh_relay_unreachable">設定された iroh リレーに接続できませんでした。コンピューター側のリレーアドレスを確認するか、リレーをデフォルト (n0) に戻して再度ペアリングしてください。</string>
     <string name="connection_mode_iroh">iroh</string>
     <string name="iroh_status_connect_to_check">接続して確認</string>
     <string name="session_storage_failed">このコンピューターの Web セッションをデバイス上で更新できませんでした。デバイス一覧からこのコンピューターを開き直してください。ペアリングは削除しないでください。</string>

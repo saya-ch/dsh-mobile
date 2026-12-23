@@ -1,4 +1,5 @@
 import { lstat, mkdir, readFile } from 'node:fs/promises'
+import { isIP } from 'node:net'
 import { dirname } from 'node:path'
 import { writePrivateStateDurably } from './durable-state.js'
 import { parseJsonText } from './json-file.js'
@@ -6,6 +7,10 @@ import { restrictPrivateFile } from './private-file.js'
 
 export const OFFICIAL_IROH_RELAY_URL = 'https://relay.saya.work/'
 export const MAX_IROH_RELAY_URLS = 8
+/** Keep the encoded relay list well inside the 2200-byte pairing descriptor budget. */
+export const MAX_IROH_RELAY_TOTAL_BYTES = 512
+/** First sidecar release that understands --relay-url. */
+export const IROH_RELAY_MIN_SIDECAR_VERSION = '0.1.0-alpha.3'
 export type IrohRelayMode = 'default' | 'official' | 'custom'
 
 export interface IrohRelayConfig {
@@ -23,19 +28,71 @@ export interface IrohRelayConfiguration {
   readonly urls: readonly string[]
   readonly officialUrl: string
   readonly maxUrls: number
+  readonly sidecarVersion: string
+  readonly minSidecarVersion: string
+  readonly relaySupported: boolean
 }
 
-function invalid(): never {
-  throw new Error('iroh_relay_invalid')
+function invalid(message = 'iroh_relay_invalid'): never {
+  throw new Error(message)
 }
 
-/** Validate one https relay origin; query, fragment, credentials and paths are refused. */
+/** SemVer comparison sufficient for the pinned sidecar versions. */
+function compareVersions(left: string, right: string): number {
+  const parse = (value: string): { core: number[]; pre: string[] } => {
+    const [main = '', ...preParts] = value.trim().replace(/^v/u, '').split('-')
+    return { core: main.split('.').map(part => Number.parseInt(part, 10) || 0), pre: preParts.join('-').split('.').filter(part => part.length > 0) }
+  }
+  const a = parse(left)
+  const b = parse(right)
+  for (let index = 0; index < 3; index++) {
+    const difference = (a.core[index] ?? 0) - (b.core[index] ?? 0)
+    if (difference !== 0) return difference
+  }
+  if (a.pre.length === 0 || b.pre.length === 0) {
+    if (a.pre.length === b.pre.length) return 0
+    return a.pre.length === 0 ? 1 : -1
+  }
+  for (let index = 0; index < Math.max(a.pre.length, b.pre.length); index++) {
+    const leftPart = a.pre[index]
+    const rightPart = b.pre[index]
+    if (leftPart === undefined) return -1
+    if (rightPart === undefined) return 1
+    if (leftPart === rightPart) continue
+    const leftNumber = /^\d+$/u.test(leftPart) ? Number.parseInt(leftPart, 10) : undefined
+    const rightNumber = /^\d+$/u.test(rightPart) ? Number.parseInt(rightPart, 10) : undefined
+    if (leftNumber !== undefined && rightNumber !== undefined) return leftNumber - rightNumber
+    if (leftNumber !== undefined) return -1
+    if (rightNumber !== undefined) return 1
+    return leftPart < rightPart ? -1 : 1
+  }
+  return 0
+}
+
+/** Whether the installed sidecar understands --relay-url. */
+export function irohSidecarSupportsRelay(version: string): boolean {
+  if (typeof version !== 'string' || version.trim() === '') return false
+  return compareVersions(version, IROH_RELAY_MIN_SIDECAR_VERSION) >= 0
+}
+
+/** Validate one https relay origin; query, fragment, credentials, paths and IP literals are refused. */
 export function normalizeIrohRelayUrl(value: unknown): string {
-  if (typeof value !== 'string' || value !== value.trim() || value.length === 0 || value.length > 512) invalid()
+  if (typeof value !== 'string') invalid()
+  const text = value.trim()
+  if (text.length === 0 || text.length > 512) invalid()
   let url: URL
-  try { url = new URL(value) } catch { invalid() }
-  if (url.protocol !== 'https:' || url.hostname.length === 0 || url.username !== '' || url.password !== ''
-    || url.pathname !== '/' || url.search !== '' || url.hash !== '') invalid()
+  try { url = new URL(text) } catch { invalid() }
+  const bracketed = url.hostname.startsWith('[')
+  const host = bracketed ? url.hostname.slice(1, -1) : url.hostname
+  // An IP literal is refused on its own: it is a valid https origin, so it
+  // must be rejected before the origin-shape checks decide anything.
+  if (url.protocol === 'https:' && (bracketed || isIP(host) !== 0)) {
+    invalid('iroh_relay_invalid: relay URL must use a domain name, not an IP address')
+  }
+  if (url.protocol !== 'https:' || host.length === 0 || url.username !== '' || url.password !== ''
+    || url.pathname !== '/' || url.search !== '' || url.hash !== '') {
+    invalid()
+  }
   return `${url.origin}/`
 }
 
@@ -53,27 +110,33 @@ export function parseIrohRelaySettings(raw: unknown): IrohRelaySettings {
     return Object.freeze({ mode, urls: Object.freeze([]) })
   }
   if (mode === 'official') {
-    const valid = record.urls === undefined || (Array.isArray(record.urls) && record.urls.length === 1 && record.urls[0] === OFFICIAL_IROH_RELAY_URL)
+    const urls = record.urls
+    const valid = urls === undefined || (Array.isArray(urls)
+      && (urls.length === 0 || (urls.length === 1 && urls[0] === OFFICIAL_IROH_RELAY_URL)))
     if (!valid) invalid()
     return Object.freeze({ mode, urls: Object.freeze([OFFICIAL_IROH_RELAY_URL]) })
   }
-  if (!Array.isArray(record.urls) || record.urls.length === 0) invalid()
+  if (!Array.isArray(record.urls) || record.urls.length === 0 || record.urls.length > MAX_IROH_RELAY_URLS) invalid()
   const urls: string[] = []
   for (const item of record.urls) {
     const normalized = normalizeIrohRelayUrl(item)
     if (!urls.includes(normalized)) urls.push(normalized)
   }
-  if (urls.length > MAX_IROH_RELAY_URLS) invalid()
+  const totalBytes = urls.reduce((sum, url) => sum + Buffer.byteLength(url, 'utf8'), 0)
+  if (urls.length > MAX_IROH_RELAY_URLS || totalBytes > MAX_IROH_RELAY_TOTAL_BYTES) invalid()
   return Object.freeze({ mode, urls: Object.freeze(urls) })
 }
 
-export function irohRelayConfiguration(settings: IrohRelaySettings): IrohRelayConfiguration {
+export function irohRelayConfiguration(settings: IrohRelaySettings, sidecarVersion: string): IrohRelayConfiguration {
   const parsed = parseIrohRelaySettings(settings)
   return Object.freeze({
     mode: parsed.mode,
     urls: parsed.urls,
     officialUrl: OFFICIAL_IROH_RELAY_URL,
     maxUrls: MAX_IROH_RELAY_URLS,
+    sidecarVersion,
+    minSidecarVersion: IROH_RELAY_MIN_SIDECAR_VERSION,
+    relaySupported: irohSidecarSupportsRelay(sidecarVersion),
   })
 }
 

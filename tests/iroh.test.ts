@@ -66,15 +66,16 @@ function fakeStore(enabled = false): { load: () => Promise<{ version: 1; enabled
   }
 }
 
-function fakeComponent(executable: string | null = '/sidecar/host'): IrohComponentManager {
+function fakeComponent(executable: string | null = '/sidecar/host', version = '0.1.0-alpha.2'): IrohComponentManager {
   const status = () => {
     if (executable === null) throw new Error('iroh_companion_missing')
-    return { supported: true, installed: true, version: '0.1.0-alpha.2', downloadBytes: 128, installedBytes: 128, sourceUrl: '', releasePage: '', storagePath: executable }
+    return { supported: true, installed: true, version, downloadBytes: 128, installedBytes: 128, sourceUrl: '', releasePage: '', storagePath: executable }
   }
   return {
     executable: executable ?? undefined,
     install: async () => status(),
     ensureAvailable: async () => status(),
+    status: () => status(),
   } as unknown as IrohComponentManager
 }
 
@@ -538,7 +539,7 @@ describe('iroh controller', () => {
     const children: FakeChild[] = []
     let launchedArgs: readonly string[] = []
     const controller = new IrohController({
-      store: fakeStore(false), component: fakeComponent('/sidecar/host'), dataDirectory: await fixtureDir(),
+      store: fakeStore(false), component: fakeComponent('/sidecar/host', '0.1.0-alpha.3'), dataDirectory: await fixtureDir(),
       createGateway: async () => gateway as never,
       relaySettings: () => ({ mode: 'official', urls: ['https://relay.saya.work/'] }),
       launchSidecar: ((_file: string, args: readonly string[]) => {
@@ -561,6 +562,73 @@ describe('iroh controller', () => {
     expect(controller.status().path).toEqual({ kind: 'relay', remote: 'relay.saya.work' })
     child?.stdout.emit('data', Buffer.from(`${JSON.stringify({ version: 1, type: 'peer-disconnected', peer: ENDPOINT })}\n`))
     expect(controller.status().path).toBeUndefined()
+    await controller.close()
+  })
+
+  it('refuses a relay selection when the pinned sidecar cannot carry it', async () => {
+    const gateway = fakeGateway()
+    let launched = false
+    const controller = new IrohController({
+      store: fakeStore(false), component: fakeComponent('/sidecar/host', '0.1.0-alpha.2'), dataDirectory: await fixtureDir(),
+      createGateway: async () => gateway as never,
+      relaySettings: () => ({ mode: 'official', urls: ['https://relay.saya.work/'] }),
+      launchSidecar: (() => { launched = true; return new FakeChild() }) as never,
+      resolveIdentity: async () => ENDPOINT,
+      readyTimeoutMs: 5_000,
+    })
+    await controller.initialize()
+    const status = await controller.setEnabled(true)
+    expect(status.state).toBe('error')
+    expect(status.errorCode).toBe('iroh_relay_sidecar_required')
+    expect(launched).toBe(false)
+    await controller.close()
+  })
+
+  it('reports a sidecar relay configuration error instead of a timeout', async () => {
+    const gateway = fakeGateway()
+    const controller = new IrohController({
+      store: fakeStore(false), component: fakeComponent('/sidecar/host', '0.1.0-alpha.3'), dataDirectory: await fixtureDir(),
+      createGateway: async () => gateway as never,
+      relaySettings: () => ({ mode: 'custom', urls: ['https://relay.example.com/'] }),
+      launchSidecar: (() => {
+        const child = new FakeChild()
+        queueMicrotask(() => child.stdout.emit('data', Buffer.from(`${JSON.stringify({ version: 1, type: 'error', code: 'relay_invalid', message: 'relay URL must use https' })}\n`)))
+        return child
+      }) as never,
+      resolveIdentity: async () => ENDPOINT,
+      readyTimeoutMs: 5_000,
+    })
+    await controller.initialize()
+    const status = await controller.setEnabled(true)
+    expect(status.state).toBe('error')
+    expect(status.errorCode).toBe('iroh_relay_invalid')
+    await controller.close()
+  })
+
+  it('keeps one path per peer and drops it when that peer disconnects', async () => {
+    const gateway = fakeGateway()
+    const children: FakeChild[] = []
+    const controller = new IrohController({
+      store: fakeStore(false), component: fakeComponent('/sidecar/host'), dataDirectory: await fixtureDir(),
+      createGateway: async () => gateway as never,
+      launchSidecar: (() => {
+        const child = new FakeChild()
+        children.push(child)
+        queueMicrotask(() => child.stdout.emit('data', Buffer.from(`${JSON.stringify({ version: 1, type: 'ready', endpoint_id: ENDPOINT, direct_addresses: [], local_only: false })}\n`)))
+        return child
+      }) as never,
+      resolveIdentity: async () => ENDPOINT,
+      readyTimeoutMs: 5_000,
+    })
+    await controller.initialize()
+    await controller.setEnabled(true)
+    const child = children[0]
+    const other = 'b'.repeat(64)
+    child?.stdout.emit('data', Buffer.from(`${JSON.stringify({ version: 1, type: 'peer-path', peer: ENDPOINT, kind: 'direct', remote: '192.0.2.7:4433' })}\n`))
+    child?.stdout.emit('data', Buffer.from(`${JSON.stringify({ version: 1, type: 'peer-path', peer: other, kind: 'relay', remote: 'relay.example.com' })}\n`))
+    expect(controller.status().path).toEqual({ kind: 'relay', remote: 'relay.example.com' })
+    child?.stdout.emit('data', Buffer.from(`${JSON.stringify({ version: 1, type: 'peer-disconnected', peer: other })}\n`))
+    expect(controller.status().path).toEqual({ kind: 'direct', remote: '192.0.2.7:4433' })
     await controller.close()
   })
 })

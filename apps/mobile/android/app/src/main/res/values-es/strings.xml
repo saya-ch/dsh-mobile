@@ -249,6 +249,8 @@
     <string name="iroh_pairing_private">Contiene secretos de un solo uso. No se guarda en la lista de dispositivos.</string>
     <string name="iroh_pairing_invalid">La información de emparejamiento no es válida o caducó. Genérala de nuevo en la computadora.</string>
     <string name="iroh_pairing_retry_new">La conexión o el emparejamiento no finalizó. Genera nueva información de emparejamiento en la computadora y vuelve a intentarlo.</string>
+    <string name="iroh_relay_invalid">La dirección del relay iroh no es válida: solo se aceptan nombres de dominio de relay https. Pide información de emparejamiento nueva a la computadora.</string>
+    <string name="iroh_relay_unreachable">No se pudo alcanzar el relay iroh configurado. Comprueba la dirección del relay en la computadora o vuelve al relay predeterminado (n0) y vuelve a emparejar.</string>
     <string name="connection_mode_iroh">iroh</string>
     <string name="iroh_status_connect_to_check">Conéctate para comprobar</string>
     <string name="session_storage_failed">No se pudo actualizar la sesión web de esta computadora en el dispositivo. Vuelve a abrir la computadora desde la lista de dispositivos; no elimines el emparejamiento.</string>

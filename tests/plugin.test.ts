@@ -2302,6 +2302,43 @@ describe('stock DSH lifecycle', () => {
     }
   })
 
+  it('stores the iroh relay choice and refuses one the pinned sidecar cannot carry', async () => {
+    const previousCompanion = process.env.DSH_MOBILE_IROH_COMPANION
+    process.env.DSH_MOBILE_IROH_COMPANION = join(tmpdir(), 'dsh-mobile-no-companion-fixture')
+    let mounted: Awaited<ReturnType<typeof mount>>
+    try {
+      mounted = await mount()
+      const readConfiguration = async (): Promise<Record<string, unknown>> => {
+        const control = await invoke(mounted.route, 'GET', '/api/mobile-access/remote/control')
+        const providers = JSON.parse(control.body).providers as Record<string, Record<string, unknown>>
+        return providers.iroh.configuration as Record<string, unknown>
+      }
+      // The default (n0) choice needs no sidecar support and is always accepted.
+      const chosen = await invoke(mounted.route, 'POST', '/api/mobile-access/remote/iroh/relay', JSON.stringify({ mode: 'default' }))
+      expect(chosen.status).toBe(200)
+      expect(await readConfiguration()).toMatchObject({ mode: 'default', urls: [] })
+      // The panel sends only the mode for a non-custom choice; an empty list is
+      // the same request and must not be rejected as an invalid relay.
+      const official = await invoke(mounted.route, 'POST', '/api/mobile-access/remote/iroh/relay', JSON.stringify({ mode: 'official', urls: [] }))
+      expect(official.status).toBe(409)
+      expect(JSON.parse(official.body)).toEqual({ error: 'iroh_relay_sidecar_required' })
+      const custom = await invoke(mounted.route, 'POST', '/api/mobile-access/remote/iroh/relay', JSON.stringify({ mode: 'custom', urls: ['https://relay.example.com/'] }))
+      expect(custom.status).toBe(409)
+      expect(JSON.parse(custom.body)).toEqual({ error: 'iroh_relay_sidecar_required' })
+      const invalid = await invoke(mounted.route, 'POST', '/api/mobile-access/remote/iroh/relay', JSON.stringify({ mode: 'custom', urls: ['http://relay.example.com/'] }))
+      expect(invalid.status).toBe(400)
+      expect(JSON.parse(invalid.body)).toEqual({ error: 'iroh_relay_invalid' })
+      const literal = await invoke(mounted.route, 'POST', '/api/mobile-access/remote/iroh/relay', JSON.stringify({ mode: 'custom', urls: ['https://192.0.2.7/'] }))
+      expect(literal.status).toBe(400)
+      expect(JSON.parse(literal.body)).toEqual({ error: 'iroh_relay_invalid' })
+      // A rejected request never changes the stored choice.
+      expect(await readConfiguration()).toMatchObject({ mode: 'default', urls: [] })
+    } finally {
+      if (previousCompanion === undefined) delete process.env.DSH_MOBILE_IROH_COMPANION
+      else process.env.DSH_MOBILE_IROH_COMPANION = previousCompanion
+    }
+  })
+
   it.each([
     { kind: 'enabled', contents: '{"version":1,"enabled":true}' },
     { kind: 'malformed', contents: 'invalid JSON' },

@@ -249,6 +249,8 @@
     <string name="iroh_pairing_private">Dies enthält einmalige Geheimnisse. Es wird nicht in der Geräteliste gespeichert.</string>
     <string name="iroh_pairing_invalid">Die Kopplungsinformation ist ungültig oder abgelaufen. Erzeugen Sie sie auf Ihrem Computer erneut.</string>
     <string name="iroh_pairing_retry_new">Verbindung oder Kopplung wurde nicht abgeschlossen. Erzeugen Sie auf dem Computer neue Kopplungsinformationen und versuchen Sie es erneut.</string>
+    <string name="iroh_relay_invalid">Die iroh-Relay-Adresse ist ungültig: Es werden nur https-Relay-Domainnamen akzeptiert. Fordern Sie neue Kopplungsinformationen vom Computer an.</string>
+    <string name="iroh_relay_unreachable">Das konfigurierte iroh-Relay war nicht erreichbar. Prüfen Sie die Relay-Adresse auf dem Computer oder wechseln Sie zurück zum Standard-Relay (n0) und koppeln Sie erneut.</string>
     <string name="connection_mode_iroh">iroh</string>
     <string name="iroh_status_connect_to_check">Verbinden, um zu prüfen</string>
     <string name="session_storage_failed">Die Websitzung dieses Computers konnte auf dem Gerät nicht aktualisiert werden. Öffnen Sie den Computer erneut aus der Geräteliste; löschen Sie die Kopplung nicht.</string>
