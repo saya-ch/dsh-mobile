@@ -6,6 +6,7 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
+- Retry a component download once when the response body ends before the pinned length, and name the received and expected sizes in the failure detail so an interrupted transfer is distinguishable from a wrong-length response.
 - Add an optional iroh relay selector under **Mobile access → iroh → Relay**: Default (n0), Official relay (Hong Kong, `https://relay.saya.work/`), or a validated custom https relay list (up to 8, deduplicated, domain names only, and small enough to fit the pairing descriptor). Default remains n0 and off unless chosen. The selected relays join the candidate pool and compete with the n0 relays by latency. The panel reports direct vs relay path and relay hostname, and relay failures use distinguishable error codes. Pairing descriptors carry an optional `relay` field; legacy descriptors and clients remain compatible. The relay options need sidecar 0.1.0-alpha.3 or newer: while the pinned component is older the panel disables them and the API answers `iroh_relay_sidecar_required`; Default (n0) is unaffected.
 - Remove the experimental label and badge from the iroh channel across the panel, documentation and tests.
 - Resolve the Windows PowerShell path when the environment exposes only uppercase `SYSTEMROOT`/`WINDIR` keys, such as in a worker thread.
