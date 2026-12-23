@@ -547,6 +547,14 @@ export class IrohController implements RemoteProviderController {
     child.once('error', onFailure)
     child.once('close', onFailure)
     child.stdin.on('error', onFailure)
+    // The sidecar keeps writing protocol events and diagnostics for hours after
+    // the startup and pairing waits detach their parsers. Keep both pipes
+    // drained for the child's lifetime so a full pipe cannot stall it, and
+    // route stream failures through the same lifetime failure path.
+    child.stdout.resume()
+    child.stderr.resume()
+    child.stdout.on('error', onFailure)
+    child.stderr.on('error', onFailure)
     this.publish({ enabled: true, state: 'connecting', origin })
     try {
       const ready = await this.waitForReady(child, endpointId, this.options.readyTimeoutMs ?? READY_TIMEOUT_MS)

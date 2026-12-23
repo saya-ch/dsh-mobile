@@ -1,8 +1,10 @@
+import { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { randomBytes } from 'node:crypto'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { access, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { X509Certificate } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { IrohController, IrohIdentityProbeError } from '../src/iroh.js'
@@ -12,6 +14,7 @@ import { ensureIrohTls } from '../src/iroh-tls.js'
 import { decodePairingDescriptor } from '../src/iroh-pairing.js'
 
 const ENDPOINT = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+const sidecarPipeFixture = fileURLToPath(new URL('./fixtures/iroh-sidecar-pipe.mjs', import.meta.url))
 const roots: string[] = []
 const prefix = 'dsh-mobile-iroh-controller-test-'
 
@@ -28,6 +31,7 @@ class FakeStdio extends EventEmitter {
   writableLength = 0
   readonly written: string[] = []
   private readonly buffered: Array<string | Buffer> = []
+  resumeCalls = 0
   /** Simulate bytes already sitting in the OS pipe buffer. */
   stageInput(chunk: string | Buffer): void {
     this.buffered.push(chunk)
@@ -40,7 +44,7 @@ class FakeStdio extends EventEmitter {
     this.written.push(chunk)
     return true
   }
-  resume(): void { /* no-op */ }
+  resume(): void { this.resumeCalls++ }
 }
 
 class FakeChild extends EventEmitter {
@@ -288,7 +292,7 @@ describe('iroh controller', () => {
     await controller.close()
   })
 
-  it('keeps only lifetime child listeners after ready, repeated pairings and a rejected pairing', async () => {
+  it('drains the sidecar pipes and keeps only lifetime child listeners after ready, repeated pairings and a rejected pairing', async () => {
     const root = await fixtureDir()
     const tls = await ensureIrohTls(ENDPOINT, join(root, 'remote', 'devices.json'), root)
     const der = new X509Certificate(await readFile(tls.paths.caCertFile)).raw
@@ -297,7 +301,15 @@ describe('iroh controller', () => {
       access: { openPairing: async (ttlMs: number) => ({ token: randomBytes(32).toString('base64url'), expiresAt: Date.now() + ttlMs }) },
     }
     const child = new FakeChild()
-    const listeners = () => ({ close: child.listenerCount('close'), error: child.listenerCount('error') })
+    const listeners = () => ({
+      close: child.listenerCount('close'),
+      error: child.listenerCount('error'),
+      stdoutData: child.stdout.listenerCount('data'),
+      stderrData: child.stderr.listenerCount('data'),
+      stdoutError: child.stdout.listenerCount('error'),
+      stderrError: child.stderr.listenerCount('error'),
+    })
+    const drained = () => ({ stdout: child.stdout.resumeCalls, stderr: child.stderr.resumeCalls })
     const controller = new IrohController({
       store: fakeStore(true), component: fakeComponent(), dataDirectory: await fixtureDir(),
       createGateway: async () => gateway as never,
@@ -311,21 +323,46 @@ describe('iroh controller', () => {
     try {
       await controller.initialize()
       expect(controller.status().state).toBe('ready')
-      expect.soft(listeners()).toEqual({ close: 1, error: 1 })
+      expect.soft(listeners()).toEqual({ close: 1, error: 1, stdoutData: 0, stderrData: 0, stdoutError: 1, stderrError: 1 })
+      expect.soft(drained()).toEqual({ stdout: 1, stderr: 1 })
       for (let i = 0; i < 12; i++) {
         const pairing = controller.beginPairing()
         const code = String(482916 + i)
         queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ version: 1, type: 'pairing', code, expires_in_sec: 300 })}\n`))
         await expect(pairing).resolves.toMatchObject({ code })
       }
-      expect.soft(listeners()).toEqual({ close: 1, error: 1 })
+      expect.soft(listeners()).toEqual({ close: 1, error: 1, stdoutData: 0, stderrData: 0, stdoutError: 1, stderrError: 1 })
+      expect.soft(drained()).toEqual({ stdout: 1, stderr: 1 })
       const rejected = controller.beginPairing()
       queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ version: 1, type: 'error', code: 'pairing_busy', message: 'busy' })}\n`))
       await expect(rejected).rejects.toThrow('iroh_pairing_failed')
-      expect(listeners()).toEqual({ close: 1, error: 1 })
+      expect(listeners()).toEqual({ close: 1, error: 1, stdoutData: 0, stderrData: 0, stdoutError: 1, stderrError: 1 })
+      expect(drained()).toEqual({ stdout: 1, stderr: 1 })
 
       child.emit('error', new Error('unexpected sidecar failure'))
       await expect.poll(() => controller.status().errorCode).toBe('iroh_exited')
+    } finally {
+      await controller.close()
+    }
+  })
+
+  it('keeps sidecar stderr drained after ready so a full pipe cannot stall the child', async () => {
+    const root = await fixtureDir()
+    const marker = join(root, 'stderr-drained')
+    const controller = new IrohController({
+      store: fakeStore(false), component: fakeComponent('/sidecar/host'), dataDirectory: await fixtureDir(),
+      createGateway: async () => fakeGateway() as never,
+      resolveIdentity: async () => ENDPOINT,
+      launchSidecar: (() => spawn(process.execPath, [sidecarPipeFixture, marker, ENDPOINT], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+      })) as never,
+      readyTimeoutMs: 5_000,
+    })
+    try {
+      await controller.initialize()
+      expect((await controller.setEnabled(true)).state).toBe('ready')
+      await expect.poll(() => access(marker).then(() => true, () => false), { timeout: 3_000, interval: 50 }).toBe(true)
     } finally {
       await controller.close()
     }
@@ -509,6 +546,32 @@ describe('iroh controller', () => {
     await new Promise(resolve => setTimeout(resolve, 25))
     expect(controller.status()).toMatchObject({ enabled: true, state: 'error', errorCode: 'iroh_exited' })
     expect(statuses).toContain('error')
+    expect(gateway.close).toHaveBeenCalled()
+    await controller.close()
+  })
+
+  it('surfaces a sidecar stream error as an unexpected exit', async () => {
+    const gateway = fakeGateway()
+    const children: FakeChild[] = []
+    const controller = new IrohController({
+      store: fakeStore(false), component: fakeComponent('/sidecar/host'), dataDirectory: await fixtureDir(),
+      createGateway: async () => gateway as never,
+      launchSidecar: ((() => {
+        const child = new FakeChild()
+        children.push(child)
+        queueMicrotask(() => child.stdout.emit('data', Buffer.from(`${JSON.stringify({ version: 1, type: 'ready', endpoint_id: ENDPOINT, direct_addresses: [], local_only: false })}\n`)))
+        return child
+      }) as never),
+      resolveIdentity: async () => ENDPOINT,
+      readyTimeoutMs: 5_000,
+    })
+    await controller.initialize()
+    await controller.setEnabled(true)
+    expect(controller.status().state).toBe('ready')
+    const child = children[0]
+    expect(child).toBeDefined()
+    child?.stderr.emit('error', new Error('controlled sidecar stream failure'))
+    await expect.poll(() => controller.status().errorCode).toBe('iroh_exited')
     expect(gateway.close).toHaveBeenCalled()
     await controller.close()
   })
