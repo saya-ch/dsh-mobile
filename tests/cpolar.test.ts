@@ -296,7 +296,13 @@ describe('cpolar provider lifecycle', () => {
     // so the diagnostic must be written first — otherwise a start failure combined with
     // a failed cleanup logs nothing at all.
     const stubborn = new FakeChild()
-    stubborn.kill = (): boolean => true // accepts the signal, never exits
+    let killCalls = 0
+    stubborn.kill = (): boolean => {
+      killCalls += 1
+      // Ignore SIGTERM and SIGKILL for the first cleanup so it times out, then allow
+      // the retained child to be terminated when the test harness closes the controller.
+      return killCalls <= 2 ? true : FakeChild.prototype.kill.call(stubborn)
+    }
     const diagnostics: string[] = []
     const directory = await mkdtemp(join(tmpdir(), 'dsh-mobile-cpolar-'))
     temporaryDirectories.push(directory)
@@ -320,6 +326,24 @@ describe('cpolar provider lifecycle', () => {
     stubborn.writeOrigin('https://fixture.cpolar.top')
     await vi.waitFor(() => expect(diagnostics).toHaveLength(1), { timeout: 5_000 })
     expect(diagnostics[0]).toContain('could not start')
+  })
+
+  it('retains a process whose termination times out and terminates it on a later close', async () => {
+    const { child, controller } = await fixture(startLoopbackGateway)
+    let kills = 0
+    const originalKill = child.kill.bind(child)
+    child.kill = (): boolean => {
+      kills += 1
+      // Ignore SIGTERM and SIGKILL so the first cleanup times out with the process still alive.
+      return kills <= 2 ? true : originalKill()
+    }
+    await expect(controller.setEnabled(false)).rejects.toThrow('remote_process_stop_timeout')
+    expect(kills).toBe(2)
+    expect(child.exitCode).toBeNull()
+    // The failed cleanup must have retained the child so close() can retry termination.
+    await controller.close()
+    expect(kills).toBe(3)
+    expect(child.exitCode).toBe(0)
   })
 
   it('names what stopped the gateway instead of dropping the cause', async () => {

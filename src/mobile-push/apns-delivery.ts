@@ -216,6 +216,7 @@ export class ApnsDelivery {
       if (!origin.active || this.#origins.get(id) !== origin) return
       origin.active = false
       origin.generation += 1
+      this.#origins.delete(id)
       for (const work of this.#inFlight.values()) {
         if (work.origin === origin) work.controller.abort()
       }

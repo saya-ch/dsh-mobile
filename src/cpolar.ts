@@ -469,12 +469,14 @@ export class CpolarController implements RemoteProviderController {
     const reservation = this.reservation
     this.reservation = undefined
     const child = this.child
-    this.child = undefined
     const gateway = this.gatewayValue
     this.gatewayValue = undefined
     await settleRemoteResources([
       () => reservation?.release(),
-      () => child !== undefined && child.exitCode === null ? terminateRemoteProcess(child) : undefined,
+      async () => {
+        if (child !== undefined && child.exitCode === null) await terminateRemoteProcess(child)
+        if (this.child === child) this.child = undefined
+      },
       () => gateway?.close(),
     ], 'cpolar resource cleanup failed')
   }
