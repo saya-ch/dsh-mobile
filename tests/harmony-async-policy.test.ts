@@ -56,4 +56,21 @@ describe('Harmony async ownership', () => {
     owner.begin(2)
     expect(owner.admit(2, () => 'new session')).toBe('new session')
   })
+
+  it('preserves device fields through the native class copy and rejects encoded auth paths', async () => {
+    const models = await importArkts('../apps/harmony/entry/src/main/ets/model/PairingModels.ets') as {
+      PairedDevice: new (...args: Array<Object | null>) => { instanceId: string; status: string; deviceToken: string }
+      copyDevice(device: { instanceId: string; status: string; deviceToken: string }): { instanceId: string; status: string; deviceToken: string }
+      safeDocumentPath(path: string): string
+    }
+    const origin = { host: 'localhost', port: 3443, serialized: 'https://localhost:3443' }
+    const device = new models.PairedDevice('a'.repeat(64), null, 'b'.repeat(32), 'Workstation', origin, 'c'.repeat(43), 10_000, '', '/', 'REACHABLE')
+    const copy = models.copyDevice(device)
+    expect(copy).not.toBe(device)
+    expect(copy).toEqual(device)
+    expect(JSON.stringify(copy)).toContain('deviceToken')
+    expect(models.safeDocumentPath('/%6dobile-access/login')).toBe('/')
+    expect(models.safeDocumentPath('/safe/%2e%2e/mobile-access/login')).toBe('/')
+    expect(models.safeDocumentPath('/dsh/file?name=a%20b')).toBe('/dsh/file?name=a%20b')
+  })
 })

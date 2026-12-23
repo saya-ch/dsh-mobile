@@ -64,6 +64,8 @@ npx vitest run tests/harmony-gateway-policy.test.ts tests/harmony-project.test.t
 
 These tests execute the actual portable ArkTS policy through the repository's TypeScript toolchain, check URL/session rejection paths, resource parity, manifest restrictions and security wiring. They do **not** execute ArkUI, HUKS, X.509, ArkWeb cookies or TLS on HarmonyOS. Those still need the official native compiler and device tests, including pair → web → renew → revoke, private-CA WSS, certificate replacement, cancellation, keyboard/draft retention, and picker cancellation.
 
+The separate `HarmonyOS / verify` job runs the complete `npm run verify` on Ubuntu; a local Windows failure caused by filesystem permissions or a multicast service conflict is not treated as a green run.
+
 ## Repository tests and contribution
 
 No Android, plugin or Windows release version is advanced by this experiment. There is no published HarmonyOS download or release track yet. The project is Apache-2.0, like the repository; retain its licence and third-party notices.

@@ -64,6 +64,8 @@ npx vitest run tests/harmony-gateway-policy.test.ts tests/harmony-project.test.t
 
 这些测试通过仓库的 TypeScript 工具链运行实际的可移植 ArkTS 策略，覆盖 URL／会话拒绝路径、资源一致性、权限限制和安全接线，**不执行鸿蒙上的 ArkUI、HUKS、X.509、ArkWeb Cookie 或 TLS**。仍需官方原生编译器和真机检查：配对 → 网页 → 续期 → 撤销、私有 CA 的 WSS、换证书、取消、键盘与草稿保持、选择器取消等。
 
+独立的 `HarmonyOS / verify` 任务还会在 Ubuntu 上执行完整 `npm run verify`；本机 Windows 的文件权限或组播服务冲突不会被当成通过。
+
 ## 贡献边界
 
 此实验不推进 Android、插件或 Windows 的版本，也没有已发布的鸿蒙下载或发布轨道。工程与仓库一样采用 Apache-2.0，需保留许可证和第三方声明。
