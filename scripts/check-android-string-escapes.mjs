@@ -20,16 +20,17 @@ function fail(message) {
 // The apostrophe rule applies to the text of a resource, never to the
 // attributes of its tag and never to nested markup.
 const stringElement = /<string\b([^>]*)>/gu
-const pluralsElement = /<plurals\b[^>]*>([\s\S]*?)<\/plurals>/gu
+const pluralsElement = /<plurals\b([^>]*)>/gu
 const pluralItem = /<item\b([^>]*)>/gu
 const attribute = /\bname="([^"]*)"/u
+const quantity = /\bquantity="([^"]*)"/u
 
 function lineOf(source, index) {
   return source.slice(0, index).split('\n').length
 }
 
 function resourceName(attributes) {
-  return attribute.exec(attributes)?.[1] ?? '(unnamed)'
+  return attribute.exec(attributes)?.[1] ?? quantity.exec(attributes)?.[1] ?? '(unnamed)'
 }
 
 // Nested markup contributes its own text nodes; only those are resource text.
@@ -87,18 +88,21 @@ async function checkResourceFile(file) {
   }
 
   for (const plurals of source.matchAll(pluralsElement)) {
-    const body = plurals[1]
+    const attributes = plurals[1]
     const bodyStart = plurals.index + plurals[0].length
+    const end = source.indexOf('</plurals>', bodyStart)
+    if (end < 0) continue
+    const body = source.slice(bodyStart, end)
     for (const item of body.matchAll(pluralItem)) {
-      const attributes = item[1]
-      const itemStart = bodyStart + item.index + item[0].length
-      if (attributes.trimEnd().endsWith('/')) continue
-      const end = body.indexOf('</item>', itemStart - bodyStart)
-      if (end < 0) continue
-      const itemBody = body.slice(itemStart - bodyStart, end)
+      const itemAttributes = item[1]
+      const itemStart = item.index + item[0].length
+      if (itemAttributes.trimEnd().endsWith('/')) continue
+      const itemEnd = body.indexOf('</item>', itemStart)
+      if (itemEnd < 0) continue
+      const itemBody = body.slice(itemStart, itemEnd)
       for (const node of textNodes(itemBody)) {
         for (const offset of checkText(node)) {
-          failures.push(`${relative}:${lineOf(source, itemStart + offset)} <item name="${resourceName(attributes)}"> has an unescaped apostrophe`)
+          failures.push(`${relative}:${lineOf(source, bodyStart + itemStart + offset)} <item name="${resourceName(itemAttributes)}"> has an unescaped apostrophe`)
         }
       }
     }
