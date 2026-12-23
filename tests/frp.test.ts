@@ -28,6 +28,7 @@ class FakeChild extends EventEmitter {
   readonly stdout = new PassThrough()
   readonly stderr = new PassThrough()
   exitCode: number | null = null
+  signalCode: number | null = null
 
   kill(): boolean {
     if (this.exitCode !== null) return false
@@ -373,6 +374,40 @@ describe('FRP provider lifecycle', () => {
     child.stderr.write('[W] [client/service.go:239] connect to server error: EOF\n')
     await vi.waitFor(() => { expect(controller.status().errorCode).toBe('frp_login_failed') })
     await controller.close()
+  })
+
+  it('retains a process whose termination times out and terminates it on a later close', async () => {
+    const { executable, config } = await fixture()
+    const child = new FakeChild()
+    let kills = 0
+    const originalKill = child.kill.bind(child)
+    child.kill = (): boolean => {
+      kills += 1
+      // Ignore SIGTERM and SIGKILL so the first cleanup times out with the process still alive.
+      return kills <= 2 ? true : originalKill()
+    }
+    const controller = new FrpController({
+      store: new MemoryControlStore(),
+      executable,
+      config,
+      instanceId: 'a'.repeat(64),
+      createGateway: async () => gateway(),
+      probeVhostExposure: async () => false,
+      verifyConfig: async () => undefined,
+      launchClient: () => child as unknown as ChildProcessWithoutNullStreams,
+      probeDiscovery: vi.fn(async () => false),
+      startTimeoutMs: 60_000,
+      retryIntervalMs: 1,
+    })
+    await controller.initialize()
+    await controller.setEnabled(true)
+    await expect(controller.setEnabled(false)).rejects.toThrow('remote_process_stop_timeout')
+    expect(kills).toBe(2)
+    expect(child.exitCode).toBeNull()
+    // The failed cleanup must have retained the child so close() can retry termination.
+    await controller.close()
+    expect(kills).toBe(3)
+    expect(child.exitCode).toBe(0)
   })
 
   it('keeps a ready tunnel when frpc retries a login after a network blip', async () => {

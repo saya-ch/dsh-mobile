@@ -304,6 +304,24 @@ describe('cloudflared provider lifecycle', () => {
     }
   })
 
+  it('retains a process whose termination times out and terminates it on a later close', async () => {
+    const { child, controller } = await fixture(startLoopbackGateway)
+    let kills = 0
+    const originalKill = child.kill.bind(child)
+    child.kill = (): boolean => {
+      kills += 1
+      // Ignore SIGTERM and SIGKILL so the first cleanup times out with the process still alive.
+      return kills <= 2 ? true : originalKill()
+    }
+    await expect(controller.setEnabled(false)).rejects.toThrow('remote_process_stop_timeout')
+    expect(kills).toBe(2)
+    expect(child.exitCode).toBeNull()
+    // The failed cleanup must have retained the child so close() can retry termination.
+    await controller.close()
+    expect(kills).toBe(3)
+    expect(child.exitCode).toBe(0)
+  })
+
   it('rotates different origins in order on the same loopback port', async () => {
     const firstClose = deferred()
     const gateways: FakeGateway[] = []
