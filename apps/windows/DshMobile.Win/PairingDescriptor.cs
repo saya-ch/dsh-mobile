@@ -27,6 +27,8 @@ internal sealed record PairingDescriptor(
     internal const int MaxBytes = 2200;
     internal const int MaxCaBytes = 1536;
     internal const int MaxRelayUrls = 8;
+    /// <summary>The encoded relay list has to fit the pairing descriptor.</summary>
+    internal const int MaxRelayTotalBytes = 512;
     internal const long MaxLifetimeMs = 600_000L;
 
     private static readonly string[] Fields =
@@ -60,6 +62,11 @@ internal sealed record PairingDescriptor(
             var normalized = $"https://{host}{port}/";
             if (!output.Contains(normalized)) output.Add(normalized);
         }
+        // The encoded relay list has to fit the pairing descriptor, so its total
+        // size is bounded as well as its length.
+        var totalBytes = output.Sum(url => Encoding.UTF8.GetByteCount(url));
+        if (totalBytes > MaxRelayTotalBytes)
+            throw new FormatException("relay URLs exceed the pairing descriptor budget");
         return output.ToArray();
     }
 
@@ -69,6 +76,10 @@ internal sealed record PairingDescriptor(
         var bare = host.StartsWith('[') && host.EndsWith(']') ? host[1..^1] : host;
         if (bare.Length == 0) return false;
         if (bare.Contains(':')) return bare.All(IsHexOrSeparator);
+        // A host whose last label is only digits is an address shorthand
+        // (2130706433, 0177.0.0.1), never a relay domain name.
+        var lastLabel = bare[(bare.LastIndexOf('.') + 1)..];
+        if (lastLabel.Length > 0 && lastLabel.All(char.IsDigit)) return true;
         var parts = bare.Split('.');
         return parts.Length == 4 && parts.All(part => part.Length is > 0 and <= 3 && part.All(char.IsDigit));
     }

@@ -6,17 +6,17 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
-- Add an optional iroh relay selector under **Mobile access → iroh → Relay**: Default (n0), Official relay (Hong Kong, `https://relay.saya.work/`), or a validated custom https relay list (up to 8, deduplicated, domain names only). Default remains n0 and off unless chosen. The selected relays join the candidate pool and compete with the n0 relays by latency. The panel reports direct vs relay path and relay hostname, and relay failures use distinguishable error codes. Pairing descriptors carry an optional `relay` field; legacy descriptors and clients remain compatible. The relay options need sidecar 0.1.0-alpha.3 or newer: while the pinned component is older the panel disables them and the API answers `iroh_relay_sidecar_required`; Default (n0) is unaffected.
+- Add an optional iroh relay selector under **Mobile access → iroh → Relay**: Default (n0), Official relay (Hong Kong, `https://relay.saya.work/`), or a validated custom https relay list (up to 8, deduplicated, domain names only, and small enough to fit the pairing descriptor). Default remains n0 and off unless chosen. The selected relays join the candidate pool and compete with the n0 relays by latency. The panel reports direct vs relay path and relay hostname, and relay failures use distinguishable error codes. Pairing descriptors carry an optional `relay` field; legacy descriptors and clients remain compatible. The relay options need sidecar 0.1.0-alpha.3 or newer: while the pinned component is older the panel disables them and the API answers `iroh_relay_sidecar_required`; Default (n0) is unaffected.
 - Remove the experimental label and badge from the iroh channel across the panel, documentation and tests.
 
 ### Android
 
-- Carry optional iroh relay URLs through pairing descriptors and saved device bindings into the native transport; the descriptor relays join the candidate pool with the n0 relays.
+- Carry optional iroh relay URLs through pairing descriptors and saved device bindings into the native transport; the descriptor relays join the candidate pool with the n0 relays. A descriptor relay list is bounded like the other ends: at most 8 https domain names, small enough to fit the descriptor.
 - Report iroh failures by their actual cause instead of one generic code: an unreachable relay, an invalid relay URL, a wrong pairing code, a timeout and an occupied proxy port now have their own messages.
 
 ### Windows
 
-- Carry optional iroh relay URLs from pairing descriptors into saved devices and the `phone-sim` sidecar arguments; a saved relay against a sidecar that predates `--relay-url` fails with a clear "update the iroh component" error instead of an unknown-argument failure.
+- Carry optional iroh relay URLs from pairing descriptors into saved devices and the `phone-sim` sidecar arguments; a saved relay against a sidecar that predates `--relay-url` fails with a clear "update the iroh component" error instead of an unknown-argument failure. A saved relay list is bounded like the other ends, and an inherited `DSH_IROH_RELAY_URL` no longer chooses a relay behind the user's back.
 
 ## 0.9.19 - 2026-12-22
 

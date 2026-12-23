@@ -64,6 +64,29 @@ internal sealed class IrohCarrier : IDisposable
     }
 
     /// <summary>
+    /// Build the sidecar start info.
+    ///
+    /// The ambient DSH_IROH_RELAY_URL is dropped: the relay list is saved
+    /// configuration, and an inherited environment variable must not silently
+    /// choose a relay for the user.
+    /// </summary>
+    internal static ProcessStartInfo BuildStartInfo(string exePath)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = exePath,
+            WorkingDirectory = Path.GetDirectoryName(exePath)!,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        psi.Environment.Remove("DSH_IROH_RELAY_URL");
+        return psi;
+    }
+
+    /// <summary>
     /// With a pairingCode the sidecar sends Wire::Pair (first-time pairing). Without it
     /// the sidecar sends Wire::Hello, which the Host accepts for an already-paired
     /// device without any pairing window. Both paths use n0 discovery and either the
@@ -75,16 +98,7 @@ internal sealed class IrohCarrier : IDisposable
         // pinned upstream artifact, even if a caller bypassed SidecarProvisioner.
         if (!SidecarProvisioner.Verify(_exePath))
             throw new InvalidOperationException("iroh sidecar failed SHA-256 pin verification; refusing to launch");
-        var psi = new ProcessStartInfo
-        {
-            FileName = _exePath,
-            WorkingDirectory = Path.GetDirectoryName(_exePath)!,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-        };
+        var psi = BuildStartInfo(_exePath);
         // The pinned sidecar predates --relay-url: passing the flag to it would
         // fail with an unknown-argument error instead of a usable diagnosis.
         if ((device.RelayUrls ?? []).Length > 0 && !SidecarSupportsRelay)

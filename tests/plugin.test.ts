@@ -38,6 +38,7 @@ import * as cloudflared from '../src/cloudflared-component.js'
 import * as cpolar from '../src/cpolar-component.js'
 import * as frp from '../src/frp-component.js'
 import * as iroh from '../src/iroh-component.js'
+import { IrohController } from '../src/iroh.js'
 import { PluginReleaseManager } from '../src/release-update.js'
 import { RemoteProviderCoordinator } from '../src/remote.js'
 import { FunnelController, type FunnelControllerOptions } from '../src/funnel.js'
@@ -2311,17 +2312,21 @@ describe('stock DSH lifecycle', () => {
       const readConfiguration = async (): Promise<Record<string, unknown>> => {
         const control = await invoke(mounted.route, 'GET', '/api/mobile-access/remote/control')
         const providers = JSON.parse(control.body).providers as Record<string, Record<string, unknown>>
-        return providers.iroh.configuration as Record<string, unknown>
+        return providers.iroh?.configuration as Record<string, unknown>
       }
       // The default (n0) choice needs no sidecar support and is always accepted.
       const chosen = await invoke(mounted.route, 'POST', '/api/mobile-access/remote/iroh/relay', JSON.stringify({ mode: 'default' }))
       expect(chosen.status).toBe(200)
       expect(await readConfiguration()).toMatchObject({ mode: 'default', urls: [] })
-      // The panel sends only the mode for a non-custom choice; an empty list is
-      // the same request and must not be rejected as an invalid relay.
-      const official = await invoke(mounted.route, 'POST', '/api/mobile-access/remote/iroh/relay', JSON.stringify({ mode: 'official', urls: [] }))
+      // The panel sends only the mode for a non-custom choice; the empty list
+      // it used to send is the same request and must not be rejected as an
+      // invalid relay. The pinned sidecar still cannot carry it.
+      const official = await invoke(mounted.route, 'POST', '/api/mobile-access/remote/iroh/relay', JSON.stringify({ mode: 'official' }))
       expect(official.status).toBe(409)
       expect(JSON.parse(official.body)).toEqual({ error: 'iroh_relay_sidecar_required' })
+      const officialWithEmptyList = await invoke(mounted.route, 'POST', '/api/mobile-access/remote/iroh/relay', JSON.stringify({ mode: 'official', urls: [] }))
+      expect(officialWithEmptyList.status).toBe(409)
+      expect(JSON.parse(officialWithEmptyList.body)).toEqual({ error: 'iroh_relay_sidecar_required' })
       const custom = await invoke(mounted.route, 'POST', '/api/mobile-access/remote/iroh/relay', JSON.stringify({ mode: 'custom', urls: ['https://relay.example.com/'] }))
       expect(custom.status).toBe(409)
       expect(JSON.parse(custom.body)).toEqual({ error: 'iroh_relay_sidecar_required' })
@@ -2331,11 +2336,102 @@ describe('stock DSH lifecycle', () => {
       const literal = await invoke(mounted.route, 'POST', '/api/mobile-access/remote/iroh/relay', JSON.stringify({ mode: 'custom', urls: ['https://192.0.2.7/'] }))
       expect(literal.status).toBe(400)
       expect(JSON.parse(literal.body)).toEqual({ error: 'iroh_relay_invalid' })
+      // A numeric host is an address shorthand, not a relay domain name.
+      const numeric = await invoke(mounted.route, 'POST', '/api/mobile-access/remote/iroh/relay', JSON.stringify({ mode: 'custom', urls: ['https://2130706433/'] }))
+      expect(numeric.status).toBe(400)
+      expect(JSON.parse(numeric.body)).toEqual({ error: 'iroh_relay_invalid' })
+      // The relay list has to fit the pairing descriptor, so its total size is
+      // bounded before it is stored.
+      const oversized = await invoke(mounted.route, 'POST', '/api/mobile-access/remote/iroh/relay', JSON.stringify({
+        mode: 'custom',
+        urls: Array.from({ length: 6 }, (_, index) => `https://relay-${index}-${'n'.repeat(60)}.example.com/`),
+      }))
+      expect(oversized.status).toBe(400)
+      expect(JSON.parse(oversized.body)).toEqual({ error: 'iroh_relay_invalid' })
       // A rejected request never changes the stored choice.
       expect(await readConfiguration()).toMatchObject({ mode: 'default', urls: [] })
     } finally {
       if (previousCompanion === undefined) delete process.env.DSH_MOBILE_IROH_COMPANION
       else process.env.DSH_MOBILE_IROH_COMPANION = previousCompanion
+    }
+  })
+
+  it('stores the official and custom iroh relays once the sidecar understands them', async () => {
+    // A sidecar that understands --relay-url can carry the chosen relays.
+    const componentStatus = vi.spyOn(iroh.IrohComponentManager.prototype, 'status').mockReturnValue({
+      supported: true, installed: true, version: '0.1.0-alpha.3',
+      downloadBytes: 0, installedBytes: 0, sourceUrl: '', releasePage: '', storagePath: '',
+    })
+    try {
+      const mounted = await mount()
+      const readConfiguration = async (): Promise<Record<string, unknown>> => {
+        const control = await invoke(mounted.route, 'GET', '/api/mobile-access/remote/control')
+        const providers = JSON.parse(control.body).providers as Record<string, Record<string, unknown>>
+        return providers.iroh?.configuration as Record<string, unknown>
+      }
+      // The panel sends the mode alone for the official relay.
+      const official = await invoke(mounted.route, 'POST', '/api/mobile-access/remote/iroh/relay', JSON.stringify({ mode: 'official' }))
+      expect(official.status).toBe(200)
+      expect(await readConfiguration()).toMatchObject({
+        mode: 'official', urls: ['https://relay.saya.work/'], relaySupported: true,
+      })
+      const custom = await invoke(mounted.route, 'POST', '/api/mobile-access/remote/iroh/relay', JSON.stringify({
+        mode: 'custom', urls: ['https://relay.example.com/', 'https://relay.example.org/'],
+      }))
+      expect(custom.status).toBe(200)
+      expect(await readConfiguration()).toMatchObject({
+        mode: 'custom', urls: ['https://relay.example.com/', 'https://relay.example.org/'],
+      })
+      // An address is still refused even with a capable sidecar.
+      const literal = await invoke(mounted.route, 'POST', '/api/mobile-access/remote/iroh/relay', JSON.stringify({ mode: 'custom', urls: ['https://192.0.2.7/'] }))
+      expect(literal.status).toBe(400)
+      expect(JSON.parse(literal.body)).toEqual({ error: 'iroh_relay_invalid' })
+      expect(await readConfiguration()).toMatchObject({ mode: 'custom' })
+    } finally {
+      componentStatus.mockRestore()
+    }
+  })
+
+  it('restarts a running iroh provider when the relay choice changes', async () => {
+    const mounted = await mount()
+    // The restart is observed, not performed: the pinned sidecar is absent here.
+    const reconnect = vi.spyOn(IrohController.prototype, 'reconnect').mockResolvedValue(undefined as never)
+    try {
+      const selected = await invoke(mounted.route, 'POST', '/api/mobile-access/remote/provider', JSON.stringify({ provider: 'iroh' }))
+      expect(selected.status).toBe(200)
+      const enabled = await invoke(mounted.route, 'POST', '/api/mobile-access/remote/control', JSON.stringify({ running: true, provider: 'iroh' }))
+      expect(enabled.status).toBe(200)
+      const saved = await invoke(mounted.route, 'POST', '/api/mobile-access/remote/iroh/relay', JSON.stringify({ mode: 'default' }))
+      expect(saved.status).toBe(200)
+      // The new relay only takes effect after the sidecar is restarted.
+      expect(reconnect).toHaveBeenCalledTimes(1)
+    } finally {
+      reconnect.mockRestore()
+    }
+  })
+
+  it('keeps the stored iroh relay choice when the state file cannot be written', async () => {
+    const componentStatus = vi.spyOn(iroh.IrohComponentManager.prototype, 'status').mockReturnValue({
+      supported: true, installed: true, version: '0.1.0-alpha.3',
+      downloadBytes: 0, installedBytes: 0, sourceUrl: '', releasePage: '', storagePath: '',
+    })
+    try {
+      const mounted = await mount()
+      const first = await invoke(mounted.route, 'POST', '/api/mobile-access/remote/iroh/relay', JSON.stringify({ mode: 'official' }))
+      expect(first.status).toBe(200)
+      // A directory in place of the state file: the store refuses to write
+      // over anything that is not a regular file.
+      const stateFile = join(mounted.directory, 'remote', 'iroh', 'relay.json')
+      await rm(stateFile, { force: true })
+      await mkdir(stateFile, { recursive: true })
+      const failed = await invoke(mounted.route, 'POST', '/api/mobile-access/remote/iroh/relay', JSON.stringify({ mode: 'custom', urls: ['https://relay.example.com/'] }))
+      expect(failed.status).toBe(500)
+      // The choice that could not be written never replaces the stored one.
+      const control = await invoke(mounted.route, 'GET', '/api/mobile-access/remote/control')
+      const providers = JSON.parse(control.body).providers as Record<string, Record<string, unknown>>
+      expect(providers.iroh?.configuration).toMatchObject({ mode: 'official', urls: ['https://relay.saya.work/'] })
+    } finally {
+      componentStatus.mockRestore()
     }
   })
 

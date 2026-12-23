@@ -149,6 +149,12 @@ class IrohPairingDescriptorTest {
             org.json.JSONArray().put("https://relay.saya.work/path"),
             org.json.JSONArray().put("https://relay.saya.work/?q=1"),
             org.json.JSONArray().put("not-a-url"),
+            org.json.JSONArray().put("https://192.0.2.7/"),
+            org.json.JSONArray().put("https://[2001:db8::1]/"),
+            org.json.JSONArray().put("https://[::1]:7842/"),
+            org.json.JSONArray().put("https://2130706433/"),
+            org.json.JSONArray().put("https://0177.0.0.1/"),
+            org.json.JSONArray().put("https://relay.example.123/"),
             org.json.JSONArray().apply { repeat(9) { put("https://relay$it.example.com/") } },
             org.json.JSONArray().put("https://relay.saya.work/").put(1),
             "https://relay.saya.work/",
@@ -157,6 +163,33 @@ class IrohPairingDescriptorTest {
             assertThrows(IOException::class.java) { IrohPairingDescriptor.parse(mutated.toString(), now) }
         }
         assertThrows(IOException::class.java) { IrohPairingDescriptor.parse(valid.put("unknown", true).toString(), now) }
+    }
+
+    @Test
+    fun relayHostsAreDomainNamesAndTheListIsBounded() {
+        // A relay with a port is still a domain name.
+        assertEquals(
+            listOf("https://relay.example.com:8443/"),
+            IrohDeviceBinding.normalizeRelayUrls(listOf("https://relay.example.com:8443/")),
+        )
+        // An address is not a relay host name, in any of its spellings.
+        for (relay in listOf(
+            "https://192.0.2.7/",
+            "https://203.0.113.9:7842/",
+            "https://[2001:db8::1]/",
+            "https://[::1]:7842/",
+            "https://2130706433/",
+            "https://0177.0.0.1/",
+            "https://relay.example.123/",
+        )) {
+            assertNull(relay, IrohDeviceBinding.normalizeRelayUrls(listOf(relay)))
+        }
+        // The length is bounded before deduplication.
+        assertNull(IrohDeviceBinding.normalizeRelayUrls((0..8).map { "https://relay$it.example.com/" }))
+        // The encoded list has to fit the pairing descriptor.
+        val longName = { index: Int -> "https://relay-$index-${"n".repeat(60)}.example.com/" }
+        assertEquals(5, IrohDeviceBinding.normalizeRelayUrls((0..4).map(longName))?.size)
+        assertNull(IrohDeviceBinding.normalizeRelayUrls((0..5).map(longName)))
     }
 
     @Test

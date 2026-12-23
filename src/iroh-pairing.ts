@@ -11,7 +11,7 @@ import { createHash, X509Certificate } from 'node:crypto'
 // where a CommonJS package exposes only its default export.
 import QRCode from 'qrcode'
 import { DEFAULT_IROH_LOCAL_PORT, irohOrigin } from './iroh-origin.js'
-import { MAX_IROH_RELAY_URLS, normalizeIrohRelayUrl } from './iroh-relay-config.js'
+import { MAX_IROH_RELAY_TOTAL_BYTES, MAX_IROH_RELAY_URLS, normalizeIrohRelayUrl } from './iroh-relay-config.js'
 
 export const PAIRING_DESCRIPTOR_VERSION = 1
 export const PAIRING_DESCRIPTOR_TYPE = 'dsh-mobile-iroh-pairing'
@@ -116,6 +116,10 @@ export function validatePairingDescriptor(value: unknown, options: { now?: numbe
       }
     } catch { reject('invalid_pairing_relay') }
     if (normalized.length === 0 || normalized.length > MAX_IROH_RELAY_URLS) reject('invalid_pairing_relay')
+    // The encoded relay list has to fit the pairing descriptor, so its total
+    // size is bounded as well as its length.
+    const totalBytes = normalized.reduce((sum, url) => sum + Buffer.byteLength(url, 'utf8'), 0)
+    if (totalBytes > MAX_IROH_RELAY_TOTAL_BYTES) reject('invalid_pairing_relay')
     relay = Object.freeze(normalized)
   }
   if (record.version !== PAIRING_DESCRIPTOR_VERSION || record.type !== PAIRING_DESCRIPTOR_TYPE) reject('unsupported_pairing_descriptor')

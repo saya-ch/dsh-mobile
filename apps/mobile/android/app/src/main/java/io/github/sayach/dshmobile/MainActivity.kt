@@ -3189,14 +3189,12 @@ class MainActivity : Activity() {
      * The native transport reports a reason per failure. A relay problem gets its
      * own text; every other cause keeps the generic pairing advice.
      */
-    private fun irohFailureMessage(error: Throwable): Int? {
-        val message = error.message ?: return null
-        return when {
-            message.contains("iroh:relay_unreachable") -> R.string.iroh_relay_unreachable
-            message.contains("iroh:invalid_relay") || message.contains("iroh:relay_invalid") -> R.string.iroh_relay_invalid
-            else -> null
+    private fun irohFailureMessage(error: Throwable): Int? =
+        when (irohFailureReason(error)) {
+            IrohFailureReason.RELAY_UNREACHABLE -> R.string.iroh_relay_unreachable
+            IrohFailureReason.INVALID_RELAY -> R.string.iroh_relay_invalid
+            null -> null
         }
-    }
 
     private fun warnIfTailscale(origin: GatewayOrigin) {
         if (!RemoteHostPolicy.needsTailscaleVpnNotice(origin.host)) return

@@ -22,6 +22,8 @@ internal data class IrohDeviceBinding(
 
     companion object {
         const val MAX_RELAYS = 8
+        /** The encoded relay list has to fit the pairing descriptor. */
+        const val MAX_RELAY_TOTAL_BYTES = 512
         private val HEX = Regex("^[a-f0-9]{64}$")
         fun isIrohHost(host: String): Boolean = host == "iroh.localhost" || host.endsWith(".iroh.localhost")
 
@@ -46,6 +48,10 @@ internal data class IrohDeviceBinding(
                 val normalized = "https://${host.lowercase()}$port/"
                 if (out.none { it == normalized }) out += normalized
             }
+            // The encoded relay list has to fit the pairing descriptor, so its
+            // total size is bounded as well as its length.
+            val totalBytes = out.sumOf { it.toByteArray(Charsets.UTF_8).size }
+            if (totalBytes > MAX_RELAY_TOTAL_BYTES) return null
             return out
         }
 
@@ -55,6 +61,10 @@ internal data class IrohDeviceBinding(
             val bare = host.removeSurrounding("[", "]")
             if (bare.isEmpty()) return false
             if (bare.contains(':')) return bare.all { it.isDigit() || it in "abcdefABCDEF:." }
+            // A host whose last label is only digits is an address shorthand
+            // (2130706433, 0177.0.0.1), never a relay domain name.
+            val lastLabel = bare.substringAfterLast('.', bare)
+            if (lastLabel.isNotEmpty() && lastLabel.all { it.isDigit() }) return true
             val parts = bare.split('.')
             if (parts.size != 4) return false
             return parts.all { part -> part.isNotEmpty() && part.length <= 3 && part.all { it.isDigit() } }

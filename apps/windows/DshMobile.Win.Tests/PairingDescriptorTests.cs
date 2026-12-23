@@ -110,4 +110,30 @@ public class PairingDescriptorTests
         Assert.Throws<FormatException>(() => PairingDescriptor.NormalizeRelayUrls(
             Enumerable.Range(0, 9).Select(i => $"https://relay{i}.example.com/")));
     }
+
+    [Fact]
+    public void NormalizeRelayUrls_RejectsAddressSpellingsAndBoundsTheList()
+    {
+        // An address is not a relay host name, in any of its spellings.
+        foreach (var relay in new[]
+        {
+            "https://192.0.2.7/",
+            "https://203.0.113.9:7842/",
+            "https://[2001:db8::1]/",
+            "https://[::1]:7842/",
+            "https://2130706433/",
+            "https://0177.0.0.1/",
+            "https://relay.example.123/",
+        })
+        {
+            Assert.Throws<FormatException>(() => PairingDescriptor.NormalizeRelayUrls(new[] { relay }));
+        }
+        // A relay with a port is still a domain name.
+        Assert.Equal(new[] { "https://relay.example.com:8443/" },
+            PairingDescriptor.NormalizeRelayUrls(new[] { "https://relay.example.com:8443/" }));
+        // The encoded list has to fit the pairing descriptor.
+        var longName = (int index) => $"https://relay-{index}-{new string('n', 60)}.example.com/";
+        Assert.Equal(5, PairingDescriptor.NormalizeRelayUrls(Enumerable.Range(0, 5).Select(longName)).Length);
+        Assert.Throws<FormatException>(() => PairingDescriptor.NormalizeRelayUrls(Enumerable.Range(0, 6).Select(longName)));
+    }
 }

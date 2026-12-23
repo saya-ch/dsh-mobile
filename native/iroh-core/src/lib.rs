@@ -72,6 +72,9 @@ fn present_text<'de, D: serde::Deserializer<'de>>(
 
 pub const MAX_RELAY_URLS: usize = 8;
 
+/// The encoded relay list has to fit the pairing descriptor.
+pub const MAX_RELAY_TOTAL_BYTES: usize = 512;
+
 /// Validate, normalise and deduplicate relay URLs. The result preserves caller
 /// order and is bounded so a descriptor or CLI cannot grow the relay map forever.
 ///
@@ -108,6 +111,15 @@ where
         if host.parse::<std::net::IpAddr>().is_ok() {
             bail!("relay URL must use a domain name, not an IP address");
         }
+        // A host whose last label is only digits is an address shorthand
+        // (2130706433, 0177.0.0.1), never a relay domain name.
+        if host
+            .rsplit('.')
+            .next()
+            .is_some_and(|label| !label.is_empty() && label.bytes().all(|byte| byte.is_ascii_digit()))
+        {
+            bail!("relay URL must use a domain name, not an IP address");
+        }
         if parsed.host_str().is_none()
             || !parsed.username().is_empty()
             || parsed.password().is_some()
@@ -121,6 +133,12 @@ where
         if !out.iter().any(|existing| existing == &normalised) {
             out.push(normalised);
         }
+    }
+    // The encoded relay list has to fit the pairing descriptor, so its total
+    // size is bounded as well as its length.
+    let total_bytes: usize = out.iter().map(|url| url.len()).sum();
+    if total_bytes > MAX_RELAY_TOTAL_BYTES {
+        bail!("relay URLs exceed the {MAX_RELAY_TOTAL_BYTES} byte budget");
     }
     Ok(out)
 }
@@ -616,6 +634,12 @@ mod tests {
             "https://203.0.113.9:7842/",
             "https://[2001:db8::1]/",
             "https://[::1]:7842/",
+            // Address shorthands are addresses too, not domain names.
+            "https://2130706433/",
+            "https://0177.0.0.1/",
+            "https://1/",
+            // A numeric last label is never a domain name either.
+            "https://relay.example.123/",
         ] {
             assert!(parse_relay_urls([bad]).is_err(), "{bad}");
         }
@@ -633,5 +657,11 @@ mod tests {
             .map(|_| "https://relay.example.com/".to_string())
             .collect();
         assert!(parse_relay_urls(repeated.iter().map(String::as_str)).is_err());
+        // The encoded list is bounded so it still fits the pairing descriptor.
+        let long_name = |index: usize| format!("https://relay-{index}-{}.example.com/", "n".repeat(60));
+        let within: Vec<String> = (0..5).map(long_name).collect();
+        assert_eq!(parse_relay_urls(within.iter().map(String::as_str)).unwrap().len(), 5);
+        let oversized: Vec<String> = (0..6).map(long_name).collect();
+        assert!(parse_relay_urls(oversized.iter().map(String::as_str)).is_err());
     }
 }

@@ -35,6 +35,10 @@ describe('iroh relay configuration', () => {
   it('refuses relay origins that name an IP address instead of a domain', () => {
     for (const value of [
       'https://192.0.2.7/', 'https://192.0.2.7:7842/', 'https://[2001:db8::1]/', 'https://[2001:db8::1]:7842/',
+      // Address shorthands are addresses too, never relay domain names.
+      'https://2130706433/', 'https://0177.0.0.1/', 'https://1/', 'https://999.999.999.999/',
+      // A numeric last label is never a domain name either.
+      'https://relay.example.123/',
     ]) {
       expect(() => normalizeIrohRelayUrl(value)).toThrow('iroh_relay_invalid')
       expect(() => parseIrohRelaySettings({ mode: 'custom', urls: [value] })).toThrow('iroh_relay_invalid')

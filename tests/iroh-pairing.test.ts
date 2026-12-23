@@ -122,6 +122,16 @@ describe('iroh pairing descriptor', () => {
       .toBe('invalid_pairing_relay')
     expect(await codeOf(() => validatePairingDescriptor({ ...legacy, relay: [] }, { now })))
       .toBe('invalid_pairing_relay')
+    // An address is not a relay host name, in any of its spellings.
+    for (const value of ['https://192.0.2.7/', 'https://[2001:db8::1]/', 'https://2130706433/']) {
+      expect(await codeOf(() => validatePairingDescriptor({ ...legacy, relay: [value] }, { now })))
+        .toBe('invalid_pairing_relay')
+    }
+    // The encoded relay list has to fit the pairing descriptor.
+    const longName = (index: number) => `https://relay-${index}-${'n'.repeat(60)}.example.com/`
+    expect(await codeOf(() => validatePairingDescriptor({
+      ...legacy, relay: Array.from({ length: 6 }, (_, index) => longName(index)),
+    }, { now }))).toBe('invalid_pairing_relay')
     expect(await codeOf(() => validatePairingDescriptor({ ...legacy, unknown: true }, { now })))
       .toBe('invalid_pairing_fields')
     const duplicated = JSON.stringify(withRelay).replace('"version":1', '"version":1,"version":1')
