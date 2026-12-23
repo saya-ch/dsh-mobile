@@ -2251,7 +2251,7 @@ describe('stock DSH lifecycle', () => {
     expect(JSON.parse((await invoke(mounted.route, 'GET', '/api/mobile-access/remote/control')).body)).toMatchObject({ running: false })
   })
 
-  it('selects experimental iroh and fails closed without a sidecar', async () => {
+  it('selects iroh and fails closed without a sidecar', async () => {
     // Pin the companion lookup away from the checkout siblings so the
     // absence below holds on machines with a neighbouring companion clone.
     // The download is stubbed at the network edge so the install failure is

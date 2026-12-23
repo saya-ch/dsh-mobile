@@ -6,6 +6,7 @@ import { isIP } from './ip.js'
 import { isLoopbackAddress, parseAuthority, parseCidr, type AuthoritySpec, type ParsedCidr } from './network.js'
 import { normalizeWebSocketPaths } from './websocket-paths.js'
 import { resolveHostExecution, type HostExecutionConfig, type ResolvedHostExecutionConfig } from './extension-worker-config.js'
+import { parseIrohRelaySettings, type IrohRelayConfig, type IrohRelaySettings } from './iroh-relay-config.js'
 
 /** Optional compression for exact, already authorized WebSocket paths. */
 export interface WebSocketCompressionConfig {
@@ -102,6 +103,8 @@ export interface PluginConfig {
    * keep provider-selected allocation; credentials may still expire or be revoked.
    */
   cpolarSubdomain?: string
+  /** Optional iroh relay choice; absent or default keeps n0 relays. */
+  irohRelay?: IrohRelayConfig
   /** cpolar region for `-region`; use the region chosen when reserving the subdomain. */
   cpolarRegion?: string
   pairingTtlMs?: number
@@ -153,6 +156,8 @@ export interface ResolvedGatewayConfig {
   /** Identity returned only for authenticated legacy native credentials without a stored binding. */
   readonly legacyInstanceId?: string
   readonly pairingCaFile?: string
+  /** Validated default iroh relay selection; the runtime can override it in relay.json. */
+  readonly irohRelay: IrohRelaySettings
   readonly tls: TlsConfig
   /** Whether the public hop is HTTPS, even when a trusted loopback proxy terminates TLS. */
   readonly publicTls: boolean
@@ -225,6 +230,10 @@ export const Config: z<PluginConfig> = z.object({
   }),
   cpolarSubdomain: z.string(),
   cpolarRegion: z.string(),
+  irohRelay: z.object({
+    mode: z.union([z.const('default'), z.const('official'), z.const('custom')]),
+    urls: z.array(String).default(undefined as unknown as string[]),
+  }) as z<IrohRelayConfig>,
   pairingTtlMs: z.natural(),
   deviceTtlMs: z.natural(),
   sessionTtlMs: z.natural(),
@@ -501,6 +510,7 @@ export function parseGatewayConfig(raw: unknown, trustedUpstreamOrigin?: string)
         ? value.instanceId
         : (() => { throw new Error('instanceId must be a lowercase SHA-256 value') })(),
     ...(value.pairingCaFile === undefined ? {} : { pairingCaFile: absoluteFile(value.pairingCaFile, 'pairingCaFile') }),
+    irohRelay: parseIrohRelaySettings(value.irohRelay),
     tls,
     publicTls: tls.mode === 'provided',
     discovery: true,

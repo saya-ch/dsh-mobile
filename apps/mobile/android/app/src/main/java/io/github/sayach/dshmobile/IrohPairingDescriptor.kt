@@ -8,16 +8,43 @@ import java.util.Base64
 import org.json.JSONObject
 
 /** Non-secret persisted routing metadata; it cannot authorize an unpaired HTTPS request. */
-internal data class IrohDeviceBinding(val endpointId: String, val localPort: Int) {
+internal data class IrohDeviceBinding(
+    val endpointId: String,
+    val localPort: Int,
+    val relayUrls: List<String> = emptyList(),
+) {
     val origin: GatewayOrigin
         get() = GatewayOrigin.parse("https://${endpointId.take(32)}.${endpointId.drop(32)}.iroh.localhost:$localPort")
             ?: throw IOException("Invalid iroh device origin")
 
-    fun isValid(): Boolean = HEX.matches(endpointId) && localPort in 1024..65535
+    fun isValid(): Boolean = HEX.matches(endpointId) && localPort in 1024..65535 &&
+        relayUrls.size <= MAX_RELAYS && relayUrls == normalizeRelayUrls(relayUrls)
 
     companion object {
+        const val MAX_RELAYS = 8
         private val HEX = Regex("^[a-f0-9]{64}$")
         fun isIrohHost(host: String): Boolean = host == "iroh.localhost" || host.endsWith(".iroh.localhost")
+
+        /** Accept only canonical https origins, deduplicated in order; null means invalid. */
+        fun normalizeRelayUrls(values: List<String>): List<String>? {
+            if (values.size > MAX_RELAYS) return null
+            val out = mutableListOf<String>()
+            for (raw in values) {
+                val text = raw.trim()
+                if (text.isEmpty()) return null
+                val uri = runCatching { java.net.URI(text) }.getOrNull() ?: return null
+                if (!uri.isAbsolute || !uri.scheme.equals("https", ignoreCase = true) || uri.host.isNullOrEmpty()
+                    || uri.userInfo != null || uri.rawQuery != null || uri.rawFragment != null
+                    || (uri.rawPath != null && uri.rawPath != "/" && uri.rawPath.isNotEmpty())
+                    || (uri.port != -1 && uri.port !in 1..65535)
+                ) return null
+                val host = if (uri.host.contains(':')) "[${uri.host}]" else uri.host
+                val port = if (uri.port == -1 || uri.port == 443) "" else ":${uri.port}"
+                val normalized = "https://${host.lowercase()}$port/"
+                if (out.none { it == normalized }) out += normalized
+            }
+            return out
+        }
     }
 }
 
@@ -47,18 +74,27 @@ internal class IrohPairingDescriptor private constructor(
         // Android JSONObject accepts non-JSON syntax; the shared QR protocol does not.
         // Possessive token repetitions keep certificate-length strings off the regex call stack.
         // Android's ICU regex engine requires both literal object braces escaped.
-        private val FLAT_JSON = Regex("\\A$WS\\{$WS(?:$JSON_STRING$WS:$WS(?:$JSON_STRING|$JSON_NUMBER)$WS(?:,$WS$JSON_STRING$WS:$WS(?:$JSON_STRING|$JSON_NUMBER)$WS)*+)?\\}$WS\\z")
+        private val FLAT_VALUE = "(?:$JSON_STRING|$JSON_NUMBER|\\[$WS(?:$JSON_STRING$WS(?:,$WS$JSON_STRING$WS)*+)?\\])"
+        private val FLAT_JSON = Regex("\\A$WS\\{$WS(?:$JSON_STRING$WS:$WS$FLAT_VALUE$WS(?:,$WS$JSON_STRING$WS:$WS$FLAT_VALUE$WS)*+)?\\}$WS\\z")
 
         /** Validate exact flat fields, the scanned CA, full peer origin and a short future expiry. */
         fun parse(encoded: String, now: Long = System.currentTimeMillis()): IrohPairingDescriptor {
             fun reject(): Nothing = throw IOException("Invalid or expired iroh pairing information")
             if (now !in 0L..9_007_199_254_740_991L || encoded.toByteArray(Charsets.UTF_8).size > MAX_BYTES || !FLAT_JSON.matches(encoded)) reject()
             val json = try { JSONObject(encoded) } catch (_: Exception) { reject() }
-            if (json.keys().asSequence().toSet() != FIELDS || KEY.findAll(encoded).count() != FIELDS.size) reject()
+            val keys = json.keys().asSequence().toSet()
+            val hasRelay = "relay" in keys
+            if (keys != FIELDS + (if (hasRelay) setOf("relay") else emptySet()) || KEY.findAll(encoded).count() != FIELDS.size + (if (hasRelay) 1 else 0)) reject()
             if (integer(json.opt("version")) != 1L || json.opt("type") != "dsh-mobile-iroh-pairing") reject()
             val peer = json.opt("endpointId") as? String ?: reject()
             val port = integer(json.opt("localPort"))?.takeIf { it in 1024L..65535L }?.toInt() ?: reject()
-            val binding = IrohDeviceBinding(peer, port)
+            val relayUrls = if (hasRelay) {
+                val array = json.optJSONArray("relay") ?: reject()
+                if (array.length() == 0) reject()
+                val values = (0 until array.length()).map { array.opt(it) as? String ?: reject() }
+                IrohDeviceBinding.normalizeRelayUrls(values) ?: reject()
+            } else emptyList()
+            val binding = IrohDeviceBinding(peer, port, relayUrls)
             if (!binding.isValid() || json.opt("origin") != binding.origin.serialized) reject()
             val code = (json.opt("irohCode") as? String)?.takeIf(CODE::matches) ?: reject()
             val token = (json.opt("gatewayToken") as? String)?.takeIf(TOKEN::matches) ?: reject()

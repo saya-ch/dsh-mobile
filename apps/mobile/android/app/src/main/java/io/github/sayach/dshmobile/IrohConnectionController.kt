@@ -10,6 +10,7 @@ internal data class IrohConnectionRequest(
     val deviceName: String,
     val dataDirectory: String,
     val localPort: Int = 25443,
+    val relayUrls: List<String> = emptyList(),
 )
 
 /** Request ids scope cleanup so a late result cannot close the next computer's session. */

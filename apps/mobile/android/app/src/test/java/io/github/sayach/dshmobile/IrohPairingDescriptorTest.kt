@@ -132,6 +132,34 @@ class IrohPairingDescriptorTest {
     }
 
     @Test
+    fun optionalRelayIsNormalizedDeduplicatedAndBound() {
+        val withRelay = descriptor().put("relay", org.json.JSONArray().put("https://Relay.Saya.Work:443/").put("https://relay.saya.work/"))
+        val parsed = IrohPairingDescriptor.parse(withRelay.toString(), now)
+        assertEquals(listOf("https://relay.saya.work/"), parsed.binding.relayUrls)
+        assertEquals(emptyList<String>(), IrohPairingDescriptor.parse(descriptor().toString(), now).binding.relayUrls)
+    }
+
+    @Test
+    fun invalidRelayArraysAreRejected() {
+        val valid = descriptor()
+        for (relay in listOf<Any>(
+            org.json.JSONArray(),
+            org.json.JSONArray().put("http://relay.saya.work/"),
+            org.json.JSONArray().put("https://user@relay.saya.work/"),
+            org.json.JSONArray().put("https://relay.saya.work/path"),
+            org.json.JSONArray().put("https://relay.saya.work/?q=1"),
+            org.json.JSONArray().put("not-a-url"),
+            org.json.JSONArray().apply { repeat(9) { put("https://relay$it.example.com/") } },
+            org.json.JSONArray().put("https://relay.saya.work/").put(1),
+            "https://relay.saya.work/",
+        )) {
+            val mutated = descriptor().put("relay", relay)
+            assertThrows(IOException::class.java) { IrohPairingDescriptor.parse(mutated.toString(), now) }
+        }
+        assertThrows(IOException::class.java) { IrohPairingDescriptor.parse(valid.put("unknown", true).toString(), now) }
+    }
+
+    @Test
     fun rejectsIdentityOriginCodesExpiryAndCertificateSubstitution() {
         val mutations: List<(JSONObject) -> Unit> = listOf(
             { it.put("version", 2) }, { it.put("type", "other") },

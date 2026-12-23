@@ -1,4 +1,4 @@
-/** Experimental iroh remote transport as a first-class remote provider.
+/** iroh remote transport as a first-class remote provider.
  *
  * The sidecar is distributed by this plugin itself: an explicit install
  * downloads a pinned release into the plugin private directory (an installed
@@ -19,6 +19,7 @@ import type { IrohComponentManager } from './iroh-component.js'
 import { decodeIrohEvent, encodeIrohCommand, validateIrohProxyTarget, type IrohSidecarEvent } from './iroh-sidecar.js'
 import { DEFAULT_IROH_LOCAL_PORT, irohOrigin } from './iroh-origin.js'
 import { encodePairingDescriptor, MAX_PAIRING_LIFETIME_MS, type IrohPairingDescriptor } from './iroh-pairing.js'
+import { parseIrohRelaySettings, type IrohRelayMode, type IrohRelaySettings } from './iroh-relay-config.js'
 import { settleRemoteResources, terminateRemoteProcess, type RemoteProviderController, type RemoteProviderStatus } from './remote.js'
 
 const READY_TIMEOUT_MS = 45_000
@@ -39,12 +40,21 @@ export class IrohIdentityProbeError extends Error {
   }
 }
 
-/** Product-facing states for the experimental iroh transport. */
+/** Product-facing states for the iroh transport. */
 export type IrohState = 'off' | 'unavailable' | 'starting' | 'connecting' | 'ready' | 'error'
+
+export interface IrohPathStatus {
+  readonly kind: 'direct' | 'relay'
+  readonly remote: string
+}
 
 /** Safe iroh state returned only through the loopback DSH control route. */
 export interface IrohStatus extends RemoteProviderStatus {
   readonly state: IrohState
+  /** Relay mode/URLs the current sidecar was launched with. */
+  readonly relay?: { readonly mode: IrohRelayMode; readonly urls: readonly string[] }
+  /** Last path reported by the sidecar for a connected peer. */
+  readonly path?: IrohPathStatus
 }
 
 /** Inputs for one iroh sidecar process and dedicated DSH gateway. */
@@ -62,6 +72,8 @@ export interface IrohControllerOptions {
   readonly onFailure?: (failure: { readonly errorCode: string; readonly diagnostic?: string }) => void
   readonly readyTimeoutMs?: number
   readonly pairingTimeoutMs?: number
+  /** Current relay choice; re-read on every start/reconnect. */
+  readonly relaySettings?: () => IrohRelaySettings
 }
 
 /** Short-lived pairing material minted for one QR code. */
@@ -260,6 +272,8 @@ export class IrohController implements RemoteProviderController {
   private identityChild: ChildProcess | undefined
   private closeTask: Promise<void> | undefined
   private endpointId: string | undefined
+  private activeRelay: IrohRelaySettings = Object.freeze({ mode: 'default', urls: Object.freeze([]) })
+  private pathInfo: IrohPathStatus | undefined
 
   constructor(private readonly options: IrohControllerOptions) {
     if (typeof options.dataDirectory !== 'string' || options.dataDirectory === '') throw new Error('iroh data directory invalid')
@@ -386,6 +400,7 @@ export class IrohController implements RemoteProviderController {
         caCertificate: ca.der.toString('base64'),
         instanceId: ca.fingerprint,
         expiresAt,
+        ...(this.activeRelay.urls.length === 0 ? {} : { relay: [...this.activeRelay.urls] }),
       }
       const encoded = encodePairingDescriptor(descriptor)
       return { descriptor: JSON.parse(encoded) as IrohPairingDescriptor, encoded, code: pairing.code, expiresAt }
@@ -415,7 +430,11 @@ export class IrohController implements RemoteProviderController {
   }
 
   private publish(status: IrohStatus): void {
-    this.latest = publicStatus(status)
+    const base: Record<string, unknown> = { ...status }
+    delete base.path
+    if (status.state !== 'off') base.relay = Object.freeze({ mode: this.activeRelay.mode, urls: this.activeRelay.urls })
+    if (this.pathInfo !== undefined) base.path = this.pathInfo
+    this.latest = publicStatus(base as unknown as IrohStatus)
     try { this.options.onStatus?.(this.status()) } catch { /* UI observation cannot own runtime state. */ }
   }
 
@@ -439,6 +458,7 @@ export class IrohController implements RemoteProviderController {
     const identityChild = this.identityChild
     const gateway = this.gatewayValue
     this.endpointId = undefined
+    this.pathInfo = undefined
     await settleRemoteResources([
       async () => {
         if (child === undefined) return
@@ -503,6 +523,15 @@ export class IrohController implements RemoteProviderController {
       return
     }
     if (generation !== this.generation || !this.enabled) return
+    let relaySettings: IrohRelaySettings
+    try {
+      relaySettings = parseIrohRelaySettings(this.options.relaySettings?.() ?? undefined)
+    } catch {
+      await this.failGeneration(generation, 'iroh_relay_invalid')
+      return
+    }
+    this.activeRelay = relaySettings
+    this.pathInfo = undefined
     const origin = irohOrigin(endpointId)
     this.publish({ enabled: true, state: 'starting', origin })
     let gateway: MobileAccessGateway
@@ -529,12 +558,17 @@ export class IrohController implements RemoteProviderController {
     try {
       const launcher = this.options.launchSidecar
         ?? ((file, args) => spawn(file, [...args], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }))
-      child = launcher(executable, ['--lang', 'en', 'host', '--data-dir', this.options.dataDirectory, '--proxy-target', `127.0.0.1:${gateway.address().port}`])
+      child = launcher(executable, [
+        '--lang', 'en', 'host', '--data-dir', this.options.dataDirectory,
+        '--proxy-target', `127.0.0.1:${gateway.address().port}`,
+        ...relaySettings.urls.flatMap(url => ['--relay-url', url]),
+      ])
     } catch {
       await this.failGeneration(generation, 'iroh_launch_failed', origin)
       return
     }
     this.child = child
+    this.observeChildEvents(child, generation)
     // An unexpected exit must surface instead of stranding a stale ready
     // state: every path below re-checks the generation, so orderly stops
     // (which advance it first) stay silent.
@@ -551,8 +585,12 @@ export class IrohController implements RemoteProviderController {
     try {
       const ready = await this.waitForReady(child, endpointId, this.options.readyTimeoutMs ?? READY_TIMEOUT_MS)
       if (generation !== this.generation || !this.enabled) return
-      if (!ready) {
-        await this.failGeneration(generation, 'iroh_start_timeout', origin)
+      if (ready !== 'ready') {
+        await this.failGeneration(
+          generation,
+          ready === 'relay_unreachable' ? 'iroh_relay_unreachable' : 'iroh_start_timeout',
+          origin,
+        )
         return
       }
       this.endpointId = endpointId
@@ -562,26 +600,60 @@ export class IrohController implements RemoteProviderController {
     }
   }
 
-  private waitForReady(child: ChildProcessWithoutNullStreams, endpointId: string, timeoutMs: number): Promise<boolean> {
-    return new Promise<boolean>(resolve => {
+  /** Track peer-path events for the whole sidecar lifetime without consuming the stream. */
+  private observeChildEvents(child: ChildProcessWithoutNullStreams, generation: number): void {
+    let pending = Buffer.alloc(0)
+    const onData = (chunk: Buffer | string): void => {
+      if (generation !== this.generation) return
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+      if (pending.length + buffer.length > 64 * MAX_LINE_BYTES) {
+        pending = Buffer.alloc(0)
+        return
+      }
+      pending = Buffer.concat([pending, buffer])
+      let index = pending.indexOf(0x0a)
+      while (index !== -1) {
+        const line = pending.subarray(0, index).toString('utf8')
+        pending = pending.subarray(index + 1)
+        let event: IrohSidecarEvent
+        try { event = decodeIrohEvent(line) } catch { index = pending.indexOf(0x0a); continue }
+        if (event.type === 'peer-path') {
+          this.pathInfo = Object.freeze({ kind: event.kind, remote: event.remote })
+          if (this.latest.state === 'ready') this.publish({ ...this.latest, path: this.pathInfo })
+        } else if (event.type === 'peer-disconnected') {
+          this.pathInfo = undefined
+          if (this.latest.state === 'ready') this.publish({ ...this.latest })
+        }
+        index = pending.indexOf(0x0a)
+      }
+    }
+    child.stdout.on('data', onData)
+  }
+
+  private waitForReady(
+    child: ChildProcessWithoutNullStreams,
+    endpointId: string,
+    timeoutMs: number,
+  ): Promise<'ready' | 'relay_unreachable' | 'timeout'> {
+    return new Promise<'ready' | 'relay_unreachable' | 'timeout'>(resolve => {
       let pending = Buffer.alloc(0)
       let settled = false
-      const finish = (ready: boolean): void => {
+      const finish = (outcome: 'ready' | 'relay_unreachable' | 'timeout'): void => {
         if (settled) return
         settled = true
         clearTimeout(deadline)
         child.stdout.off('data', onData)
         child.off('error', onChildFailure)
         child.off('close', onChildFailure)
-        resolve(ready)
+        resolve(outcome)
       }
-      const onChildFailure = (): void => finish(false)
+      const onChildFailure = (): void => finish('timeout')
       const deadline = setTimeout(onChildFailure, timeoutMs)
       deadline.unref?.()
       const onData = (chunk: Buffer | string): void => {
         const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
         if (pending.length + buffer.length > 64 * MAX_LINE_BYTES) {
-          finish(false)
+          finish('timeout')
           return
         }
         pending = Buffer.concat([pending, buffer])
@@ -590,13 +662,13 @@ export class IrohController implements RemoteProviderController {
           const line = pending.subarray(0, index).toString('utf8')
           pending = pending.subarray(index + 1)
           let event: IrohSidecarEvent
-          try { event = decodeIrohEvent(line) } catch { finish(false); return }
+          try { event = decodeIrohEvent(line) } catch { finish('timeout'); return }
           if (event.type === 'ready') {
-            finish(event.endpoint_id === endpointId)
+            finish(event.endpoint_id === endpointId ? 'ready' : 'timeout')
             return
           }
           if (event.type === 'error') {
-            finish(false)
+            finish(event.code === 'relay_unreachable' ? 'relay_unreachable' : 'timeout')
             return
           }
           index = pending.indexOf(0x0a)

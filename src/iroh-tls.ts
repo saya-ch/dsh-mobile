@@ -1,4 +1,4 @@
-/** Self-signed TLS identity for the experimental iroh gateway.
+/** Self-signed TLS identity for the iroh gateway.
  *
  * Reuses this repository's managed CA path (`managed-setup.ts`) instead of
  * the companion's native TLS manager: the CA persists under the iroh state

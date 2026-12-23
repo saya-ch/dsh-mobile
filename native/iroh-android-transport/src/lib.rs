@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use anyhow::{bail, Context as _, Result};
 use dsh_mobile_iroh_core::{
-    decode_wire, encode_wire, load_or_create_secret, pair_fail_text, read_line_bounded, write_line,
-    Wire, ALPN, MAX_LINE,
+    decode_wire, encode_wire, load_or_create_secret, pair_fail_text, parse_relay_urls,
+    read_line_bounded, relay_mode_from_urls, write_line, Wire, ALPN, MAX_LINE,
 };
 use iroh::endpoint::{presets, Connection, ConnectionError, SendStream};
 use iroh::{Endpoint, EndpointAddr, EndpointId};
@@ -41,6 +41,8 @@ pub struct TransportOptions {
     pub max_proxy_streams: usize,
     /// Shutdown grace after proxy children have stopped.
     pub shutdown_timeout: Duration,
+    /// Optional relay URLs; empty keeps the stock n0 relay map.
+    pub relay_urls: Vec<String>,
 }
 
 impl Default for TransportOptions {
@@ -51,6 +53,7 @@ impl Default for TransportOptions {
             stream_open_timeout: Duration::from_secs(10),
             max_proxy_streams: 32,
             shutdown_timeout: Duration::from_secs(3),
+            relay_urls: Vec::new(),
         }
     }
 }
@@ -65,6 +68,7 @@ impl TransportOptions {
         {
             bail!("invalid Android transport budgets")
         }
+        parse_relay_urls(self.relay_urls.iter().map(String::as_str))?;
         Ok(())
     }
 }
@@ -245,7 +249,12 @@ pub(crate) async fn connect_with_options_tracked(
     validate_pairing(code, device_name)?;
     let secret = load_or_create_secret(&data_dir.join("identity.key"))?;
     timeout(options.connect_timeout, async {
-        let endpoint = Endpoint::builder(presets::N0)
+        let builder = Endpoint::builder(presets::N0);
+        let builder = match relay_mode_from_urls(&options.relay_urls)? {
+            Some(mode) => builder.relay_mode(mode),
+            None => builder,
+        };
+        let endpoint = builder
             .secret_key(secret)
             .alpns(vec![ALPN.to_vec()])
             .bind()
@@ -555,6 +564,41 @@ mod tests {
         assert_eq!(TransportOptions::default().local_port, 25_443);
         assert!(TransportOptions {
             local_port: 0,
+            ..TransportOptions::default()
+        }
+        .validate()
+        .is_err());
+    }
+
+    #[test]
+    fn relay_urls_are_validated_before_networking() {
+        assert!(TransportOptions {
+            relay_urls: vec!["https://relay.saya.work/".into()],
+            ..TransportOptions::default()
+        }
+        .validate()
+        .is_ok());
+        for invalid in [
+            "http://relay.saya.work/",
+            "https://user@relay.saya.work/",
+            "https://relay.saya.work/path",
+            "https://relay.saya.work/?query=1",
+            "not-a-url",
+        ] {
+            assert!(
+                TransportOptions {
+                    relay_urls: vec![invalid.into()],
+                    ..TransportOptions::default()
+                }
+                .validate()
+                .is_err(),
+                "{invalid} should be rejected"
+            );
+        }
+        assert!(TransportOptions {
+            relay_urls: (0..9)
+                .map(|index| format!("https://relay{index}.example.com/"))
+                .collect(),
             ..TransportOptions::default()
         }
         .validate()

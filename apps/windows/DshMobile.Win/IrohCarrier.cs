@@ -8,9 +8,10 @@ namespace DshMobile.Win;
 /// <summary>
 /// Runs the pinned dsh-mobile-iroh-host-win32-x64.exe "phone-sim" subcommand as the
 /// Windows client transport. It is already an authenticated iroh Endpoint + Pair/Hello
-/// handshake + loopback byte proxy (presets::N0, ALPN dsh-mobile-iroh/0), so no Rust
-/// build is needed. The local listener carries raw TLS bytes; TLS still ends at the
-/// remote Gateway. All state lives in an explicitly supplied data directory.
+/// handshake + loopback byte proxy (ALPN dsh-mobile-iroh/0), so no Rust build is needed.
+/// Saved relay URLs are passed as --relay-url; with none the sidecar keeps the stock n0
+/// discovery and relay defaults. The local listener carries raw TLS bytes; TLS still
+/// ends at the remote Gateway. All state lives in an explicitly supplied data directory.
 /// </summary>
 internal sealed class IrohCarrier : IDisposable
 {
@@ -38,7 +39,8 @@ internal sealed class IrohCarrier : IDisposable
     /// <summary>
     /// With a pairingCode the sidecar sends Wire::Pair (first-time pairing). Without it
     /// the sidecar sends Wire::Hello, which the Host accepts for an already-paired
-    /// device without any pairing window. Both paths use presets::N0 discovery + relay.
+    /// device without any pairing window. Both paths use n0 discovery and either the
+    /// saved relay URLs (with n0 fallback) or the stock n0 relay map.
     /// </summary>
     internal async Task StartAsync(SavedDevice device, string? pairingCode, string dataDir, CancellationToken ct)
     {
@@ -68,6 +70,11 @@ internal sealed class IrohCarrier : IDisposable
         {
             args.Add("--code");
             args.Add(pairingCode);
+        }
+        foreach (var relay in device.RelayUrls ?? [])
+        {
+            args.Add("--relay-url");
+            args.Add(relay);
         }
         foreach (var arg in args) psi.ArgumentList.Add(arg);
 

@@ -7,8 +7,9 @@ namespace DshMobile.Win;
 
 /// <summary>
 /// Strict parser for the dsh-mobile-iroh pairing QR payload.
-/// Mirrors src/iroh-pairing.ts and IrohPairingDescriptor.kt: exact flat field set,
-/// identity-derived origin, self-signed CA whose SHA-256 DER fingerprint is instanceId.
+/// Mirrors src/iroh-pairing.ts and IrohPairingDescriptor.kt: exact flat field set with
+/// optional relay array, identity-derived origin, self-signed CA whose SHA-256 DER
+/// fingerprint is instanceId.
 /// </summary>
 internal sealed record PairingDescriptor(
     string EndpointId,
@@ -20,10 +21,12 @@ internal sealed record PairingDescriptor(
     X509Certificate2 Ca,
     byte[] CaDer,
     string InstanceId,
-    long ExpiresAt)
+    long ExpiresAt,
+    string[]? RelayUrls = null)
 {
     internal const int MaxBytes = 2200;
     internal const int MaxCaBytes = 1536;
+    internal const int MaxRelayUrls = 8;
     internal const long MaxLifetimeMs = 600_000L;
 
     private static readonly string[] Fields =
@@ -31,6 +34,30 @@ internal sealed record PairingDescriptor(
         "version", "type", "endpointId", "origin", "localPort", "irohCode",
         "gatewayToken", "caCertificate", "instanceId", "expiresAt"
     ];
+
+    /// <summary>Canonical https origins only; preserves order, deduplicates, bounded.</summary>
+    internal static string[] NormalizeRelayUrls(IEnumerable<string> values)
+    {
+        var list = values.ToList();
+        if (list.Count > MaxRelayUrls) throw new FormatException("too many relay URLs");
+        var output = new List<string>();
+        foreach (var raw in list)
+        {
+            var text = raw.Trim();
+            if (text.Length == 0) throw new FormatException("relay URL is empty");
+            if (!Uri.TryCreate(text, UriKind.Absolute, out var uri) ||
+                !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+                string.IsNullOrEmpty(uri.Host) || uri.UserInfo.Length > 0 || uri.Query.Length > 0 ||
+                uri.Fragment.Length > 0 || (uri.AbsolutePath.Length > 0 && uri.AbsolutePath != "/") ||
+                uri.Port is < 1 or > 65535)
+                throw new FormatException("relay URL must be an https origin without credentials, path, query or fragment");
+            var host = uri.HostNameType == UriHostNameType.IPv6 ? $"[{uri.Host}]" : uri.Host.ToLowerInvariant();
+            var port = uri.IsDefaultPort || uri.Port == 443 ? "" : $":{uri.Port}";
+            var normalized = $"https://{host}{port}/";
+            if (!output.Contains(normalized)) output.Add(normalized);
+        }
+        return output.ToArray();
+    }
 
     private static string Hex64(string value) =>
         value.Length == 64 && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f')
@@ -69,9 +96,12 @@ internal sealed record PairingDescriptor(
             throw new FormatException("pairing descriptor must be a flat object");
 
         var props = doc.RootElement.EnumerateObject().ToList();
-        if (props.Count != Fields.Length ||
-            !props.Select(p => p.Name).OrderBy(n => n).SequenceEqual(Fields.OrderBy(n => n)) ||
-            props.Any(p => p.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array))
+        var hasRelay = props.Any(p => p.Name == "relay");
+        var expectedFields = hasRelay ? Fields.Append("relay").ToArray() : Fields;
+        if (props.Count != expectedFields.Length ||
+            !props.Select(p => p.Name).OrderBy(n => n).SequenceEqual(expectedFields.OrderBy(n => n)) ||
+            props.Any(p => p.Value.ValueKind == JsonValueKind.Object ||
+                (p.Value.ValueKind == JsonValueKind.Array && p.Name != "relay")))
             throw new FormatException("pairing descriptor fields do not match the contract");
 
         string Str(string name) => props.Single(p => p.Name == name).Value.ValueKind == JsonValueKind.String
@@ -130,6 +160,17 @@ internal sealed record PairingDescriptor(
             DateTimeOffset.FromUnixTimeMilliseconds(expiresAt).UtcDateTime > ca.NotAfter.ToUniversalTime())
             throw new FormatException("CA validity does not cover the pairing window");
 
-        return new PairingDescriptor(endpointId, port, hostname, origin, code, token, ca, der, instanceId, expiresAt);
+        string[]? relayUrls = null;
+        if (hasRelay)
+        {
+            var relayElement = props.Single(p => p.Name == "relay").Value;
+            if (relayElement.ValueKind != JsonValueKind.Array || relayElement.GetArrayLength() == 0 ||
+                relayElement.GetArrayLength() > MaxRelayUrls ||
+                relayElement.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.String))
+                throw new FormatException("relay must be a non-empty array of https URLs");
+            relayUrls = NormalizeRelayUrls(relayElement.EnumerateArray().Select(item => item.GetString()!));
+        }
+
+        return new PairingDescriptor(endpointId, port, hostname, origin, code, token, ca, der, instanceId, expiresAt, relayUrls);
     }
 }

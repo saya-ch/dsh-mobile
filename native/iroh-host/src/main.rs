@@ -66,6 +66,9 @@ enum Command {
         /// Disable relay and discovery, and bind iroh to loopback only.
         #[arg(long)]
         local_only: bool,
+        /// Optional relay URL; repeat for several. Defaults to n0 relays.
+        #[arg(long = "relay-url", action = clap::ArgAction::Append)]
+        relay_url: Vec<String>,
     },
     PhoneSim {
         #[arg(long)]
@@ -83,6 +86,9 @@ enum Command {
         proxy_listen: Option<SocketAddr>,
         #[arg(long)]
         local_only: bool,
+        /// Optional relay URL; repeat for several. Defaults to n0 relays.
+        #[arg(long = "relay-url", action = clap::ArgAction::Append)]
+        relay_url: Vec<String>,
     },
     Id {
         #[arg(long)]
@@ -444,13 +450,38 @@ fn device_views(state: &HostState) -> Vec<DeviceView> {
         .collect()
 }
 
-async fn make_endpoint(secret: iroh::SecretKey, local_only: bool) -> Result<Endpoint> {
+fn effective_relay_urls(cli_urls: Vec<String>) -> Vec<String> {
+    if !cli_urls.is_empty() {
+        return cli_urls;
+    }
+    std::env::var("DSH_IROH_RELAY_URL")
+        .ok()
+        .map(|value| {
+            value
+                .split(',')
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+async fn make_endpoint(
+    secret: iroh::SecretKey,
+    local_only: bool,
+    relay_urls: &[String],
+) -> Result<Endpoint> {
     let builder = if local_only {
         Endpoint::builder(presets::Minimal)
             .clear_ip_transports()
             .bind_addr(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))?
     } else {
-        Endpoint::builder(presets::N0)
+        let builder = Endpoint::builder(presets::N0);
+        match dsh_mobile_iroh_core::relay_mode_from_urls(relay_urls)? {
+            Some(mode) => builder.relay_mode(mode),
+            None => builder,
+        }
     };
     Ok(builder
         .secret_key(secret)
@@ -543,12 +574,14 @@ async fn main() -> Result<()> {
             pair,
             proxy_target,
             local_only,
+            relay_url,
         } => {
             host_main(
                 data_dir.unwrap_or_else(|| default_data_dir("dsh-mobile-iroh")),
                 pair,
                 proxy_target,
                 local_only,
+                effective_relay_urls(relay_url),
             )
             .await?
         }
@@ -560,6 +593,7 @@ async fn main() -> Result<()> {
             name,
             proxy_listen,
             local_only,
+            relay_url,
         } => {
             phone_sim_main(
                 data_dir.unwrap_or_else(|| default_data_dir("dsh-mobile-iroh-phone-sim")),
@@ -569,6 +603,7 @@ async fn main() -> Result<()> {
                 name,
                 proxy_listen,
                 local_only,
+                effective_relay_urls(relay_url),
             )
             .await?
         }
@@ -581,6 +616,7 @@ async fn host_main(
     pair: bool,
     proxy_target: Option<SocketAddr>,
     local_only: bool,
+    relay_urls: Vec<String>,
 ) -> Result<()> {
     let proxy_target = proxy_target
         .map(|target| check_loopback(target, false))
@@ -590,7 +626,7 @@ async fn host_main(
     let store = load_store(&store_path)?;
     let secret =
         tls::load_identity(&data_dir).map_err(|_| anyhow::anyhow!("host identity unavailable"))?;
-    let endpoint = make_endpoint(secret, local_only).await?;
+    let endpoint = make_endpoint(secret, local_only, &relay_urls).await?;
     let (shutdown, mut shutdown_rx) = watch::channel(false);
     let mut state = HostState {
         store_path,
@@ -949,6 +985,7 @@ async fn phone_sim_main(
     name: String,
     listen: Option<SocketAddr>,
     local_only: bool,
+    relay_urls: Vec<String>,
 ) -> Result<()> {
     validate_device_name(&name)?;
     let listen = listen
@@ -965,6 +1002,7 @@ async fn phone_sim_main(
     let endpoint = make_endpoint(
         tls::load_identity(&data_dir).map_err(|_| anyhow::anyhow!("host identity unavailable"))?,
         local_only,
+        &relay_urls,
     )
     .await?;
     let address = addresses
@@ -1061,7 +1099,7 @@ mod tests {
         async fn start(target: Option<SocketAddr>) -> Self {
             let key = iroh::SecretKey::generate();
             let root = test_root(&key.public().to_string());
-            let endpoint = make_endpoint(key, true).await.unwrap();
+            let endpoint = make_endpoint(key, true, &[]).await.unwrap();
             let (shutdown, _) = watch::channel(false);
             let state = Arc::new(Mutex::new(HostState {
                 store_path: root.join("paired.json"),
@@ -1111,7 +1149,7 @@ mod tests {
             iroh::endpoint::SendStream,
             iroh::endpoint::RecvStream,
         ) {
-            let endpoint = make_endpoint(key, true).await.unwrap();
+            let endpoint = make_endpoint(key, true, &[]).await.unwrap();
             let conn = timeout(
                 Duration::from_secs(5),
                 endpoint.connect(self.endpoint.addr(), ALPN),
@@ -1210,7 +1248,7 @@ mod tests {
     async fn dial_failure_reports_discovered_route() {
         let host = TestHost::start(None).await;
         // Unknown peer: nothing dialed yet, so the lookup found nothing.
-        let dialer = make_endpoint(iroh::SecretKey::generate(), true)
+        let dialer = make_endpoint(iroh::SecretKey::generate(), true, &[])
             .await
             .unwrap();
         assert_eq!(
@@ -1581,6 +1619,50 @@ mod tests {
         wait_until_empty(&host.state).await;
         ep.close().await;
         host.close().await;
+    }
+
+    #[test]
+    fn cli_accepts_repeatable_relay_urls_for_host_and_phone_sim() {
+        let host = Cli::try_parse_from([
+            "dsh-mobile-iroh-host",
+            "host",
+            "--relay-url",
+            "https://relay.saya.work/",
+            "--relay-url",
+            "https://relay.example.com/",
+        ])
+        .unwrap();
+        match host.command {
+            Command::Host { relay_url, .. } => assert_eq!(
+                relay_url,
+                vec![
+                    "https://relay.saya.work/".to_string(),
+                    "https://relay.example.com/".to_string()
+                ]
+            ),
+            _ => panic!("expected host command"),
+        }
+        let peer = iroh::SecretKey::generate().public().to_string();
+        let sim = Cli::try_parse_from([
+            "dsh-mobile-iroh-host",
+            "phone-sim",
+            "--peer",
+            &peer,
+            "--relay-url",
+            "https://relay.saya.work/",
+        ])
+        .unwrap();
+        match sim.command {
+            Command::PhoneSim { relay_url, .. } => {
+                assert_eq!(relay_url, vec!["https://relay.saya.work/".to_string()])
+            }
+            _ => panic!("expected phone-sim command"),
+        }
+        let default = Cli::try_parse_from(["dsh-mobile-iroh-host", "host"]).unwrap();
+        match default.command {
+            Command::Host { relay_url, .. } => assert!(relay_url.is_empty()),
+            _ => panic!("expected host command"),
+        }
     }
 
     #[test]

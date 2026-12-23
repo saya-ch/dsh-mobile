@@ -266,10 +266,16 @@ internal class PairedDeviceStore(
             installationId = if (value.has("installationId")) value.opt("installationId") as? String ?: return null else null,
             iroh = if (value.has("iroh")) {
                 val binding = value.optJSONObject("iroh") ?: return null
-                if (binding.keys().asSequence().toSet() != setOf("endpointId", "localPort")) return null
+                val keys = binding.keys().asSequence().toSet()
+                if (keys != setOf("endpointId", "localPort") && keys != setOf("endpointId", "localPort", "relay")) return null
                 val peer = binding.opt("endpointId") as? String ?: return null
                 val port = binding.opt("localPort") as? Int ?: return null
-                IrohDeviceBinding(peer, port).takeIf { it.isValid() } ?: return null
+                val relayUrls = if (keys.contains("relay")) {
+                    val array = binding.optJSONArray("relay") ?: return null
+                    val values = (0 until array.length()).map { array.opt(it) as? String ?: return null }
+                    IrohDeviceBinding.normalizeRelayUrls(values) ?: return null
+                } else emptyList()
+                IrohDeviceBinding(peer, port, relayUrls).takeIf { it.isValid() } ?: return null
             } else null,
         )
         return row.takeIf { isValid(it) }
@@ -289,7 +295,11 @@ internal class PairedDeviceStore(
         if (row.lastConnectedAt != null) put("lastConnectedAt", row.lastConnectedAt)
         if (row.lastReachableAt != null) put("lastReachableAt", row.lastReachableAt)
         put("status", row.status.name)
-        row.iroh?.let { put("iroh", JSONObject().put("endpointId", it.endpointId).put("localPort", it.localPort)) }
+        row.iroh?.let {
+            val json = JSONObject().put("endpointId", it.endpointId).put("localPort", it.localPort)
+            if (it.relayUrls.isNotEmpty()) json.put("relay", org.json.JSONArray(it.relayUrls))
+            put("iroh", json)
+        }
     }
 
     private fun requireValid(row: PairedDeviceRecord) {

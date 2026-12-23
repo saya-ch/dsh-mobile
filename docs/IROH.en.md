@@ -1,8 +1,8 @@
-# Experimental iroh connection
+# iroh connection
 
 iroh replaces public domains and tunnel accounts with an encrypted direct connection (relay fallback when direct fails): the phone finds the computer's cryptographic identity first, then traffic returns to the loopback gateway. You need no domain, port mapping, or separate HTTPS tunnel.
 
-> Plugin 0.7.0 and the full App 0.7.0 integrate the computer provider, pinned TLS, pairing UI and Android native transport; the feature is off by default and remains experimental. iroh has been available since 0.7.0; the plugin pins sidecar 0.1.0-alpha.2 (macOS is supported from plugin 0.9.0, and upgrading from an earlier plugin requires installing the component again). Direct connectivity, relay use and speed depend on both networks; availability on every campus, corporate or carrier network is not guaranteed.
+> Plugin 0.7.0 and the full App 0.7.0 integrate the computer provider, pinned TLS, pairing UI and Android native transport; the feature is off by default. iroh has been available since 0.7.0; the plugin pins sidecar 0.1.0-alpha.2 (macOS is supported from plugin 0.9.0, and upgrading from an earlier plugin requires installing the component again). Direct connectivity, relay use and speed depend on both networks; availability on every campus, corporate or carrier network is not guaranteed.
 > The design lives in the companion's [integration seam](https://github.com/saya-ch/dsh-mobile-iroh/blob/main/docs/INTEGRATION_SEAM.md).
 
 ## Prerequisites
@@ -14,7 +14,7 @@ iroh replaces public domains and tunnel accounts with an encrypted direct connec
 
 ## Usage
 
-1. Under **Mobile access**, pick `iroh (Experimental)`.
+1. Under **Mobile access**, pick `iroh`.
 2. Press **Install official component** (labelled with the download size): the first run downloads and verifies the sidecar; later runs reuse the verified copy. A hash mismatch or an unsupported platform stops here with a reason instead of a half-started channel. Merely switching the channel on never triggers a download.
 3. Turn remote access on: the plugin resolves the endpoint identity, issues the endpoint gateway certificate (own CA, 90-day leaf, 30-day renewal headroom), starts a dedicated gateway, launches the sidecar, and waits for `ready`. `ready` means the sidecar is connected and the gateway serves its loopback socket.
 4. Press **Generate iroh pairing QR code** and scan it with the full App. The descriptor binds the sidecar's six-digit code, the Gateway's one-time token and pinned CA. Generating another descriptor replaces the previous pairing window; pairing a phone redeems the Gateway token through the normal pair endpoint over iroh.
@@ -24,8 +24,21 @@ Main actions stay hidden before component installation. Afterwards, the toggle, 
 
 To reclaim component storage, turn off iroh remote access, expand the component details and choose **Remove the downloaded iroh component**. This removes only the pinned program downloaded by this plugin, keeping identities, pairings and external companion packages. Later use can reinstall it or reuse a verified external copy. Removal while enabled is refused by the management API as well as the panel.
 
+## Relay choice and privacy boundary
+
+Under **Mobile access → iroh → Relay** there are three choices, with **Default (n0)** selected by default (keeping the stock iroh n0 relays and existing behaviour):
+
+- **Default (n0)**: no custom relay arguments are sent; behaviour matches previous releases.
+- **Official relay (Hong Kong)**: fixed to `https://relay.saya.work/` (an optional switch, off by default; operator-run and not a replacement for direct connections).
+- **Custom URL**: one or more `https://` origins only (no path, credentials, query or fragment; at most 8, deduplicated).
+
+When a non-empty relay list is configured, the sidecar and Android/Windows clients put the chosen relays first and keep the n0 relays as fallback; n0 discovery (`dns.iroh.link` / pkarr) remains enabled so peers can still be found by node ID, while data uses direct paths or the selected relays. Relays and discovery services can therefore still see your IP address and node ID. The panel shows whether the current path is direct or via a relay, including the relay hostname. Pairing QR codes/descriptors gain an optional `relay` field (the host's current relay URL list): new clients prefer it and merge it into their local list (deduplicated, retaining n0 fallback). With Default (n0) the descriptor keeps the original 10 fields, so old clients keep working; choosing Official or Custom adds `relay` and requires an updated client; old descriptors without `relay` always remain valid.
+
+Privacy boundary: **a relay forwards only end-to-end encrypted traffic. It can see IP addresses, node IDs and traffic volume, never content.** TLS still terminates end to end between the phone and the computer gateway.
+
 ## Security boundaries
 
+- Relay URL validation, descriptor round-trips and legacy compatibility are covered by `tests/iroh-relay-config.test.ts`, `tests/iroh-pairing.test.ts`, and Rust/Android/Windows unit tests.
 - The sidecar proxies only to a `127.0.0.1`/`::1` loopback gateway with end-to-end TLS; commands and events are versioned and bounded (16 KiB command and event lines, 64 KiB peer lines), and rejected closed on unknown fields.
 - A rotated CA fingerprint, replaced binary, or moved file fails verification instead of silently running a stale one: a missing or damaged component parks the channel at `unavailable`; a mismatched CA certificate/fingerprint, or a corrupt or unreadable identity file, reports `error` and the panel shows the remote gateway failed to start (`gateway_start_failed`). Replacing the sidecar identity file does not fail; it creates a new identity and the old pairings stop matching.
 - Transport revocation and device-token revocation are separate authorizations; their unified management is Phase 2 work. Computer-side revocation keeps working through the existing device management.
@@ -44,6 +57,7 @@ Store the iroh identity and certificates in a directory tree writable only by th
 | `iroh_data_directory_insecure` | A Windows parent directory of the state path grants write or replacement rights to another account. Move `DSH_HOME` to private storage or correct those ACLs; the plugin log retains the sidecar's bounded stderr explanation. Do not switch locations by hand-editing `stateFile` or the state directory: that field selects the whole DSH Mobile state directory, so changing it recreates pairings, device tokens, TLS and the iroh identity under the new path and nothing is migrated from the old one — the phone has to pair again; use the normal configuration entry and back up first. When editing `config` in a profile patch, supply every field, because DSH replaces the whole entry config instead of merging keys (see the config-override rule in [trusted networks](TRUSTED_NETWORKS.en.md)) |
 | `iroh_identity_invalid` / `iroh_identity_failed` | Check private permissions on the state directory and its ancestors and check for damaged identity files, preserving originals. `id` reads an existing identity; first use invokes `tls-prepare`, not copying or deleting an identity |
 | `iroh_start_timeout` | Inspect iroh errors in the DSH log and network connectivity, and verify that the pinned component runs; repeated pairing is not a substitute for process diagnosis |
+| `iroh_relay_invalid` / `iroh_relay_unreachable` | The relay URL is invalid (https origins only, at most 8), or the configured relay cannot be reached; check the URL or switch back to Default (n0) and reconnect |
 | Channel `ready` but no phone connects | Check that the App is the full build, the device supports a packaged ABI and the descriptor is fresh. Computer readiness does not establish phone connectivity; a relay-service connection alone does not establish that data uses the relay |
 
 ## Ready channel but failed mobile customization
@@ -62,8 +76,8 @@ iroh prefers direct connections with relay fallback. Direct connections use QUIC
 
 Things to try (voluntary, subject to your own security policy):
 
-1. Add DSH Mobile (package `io.github.sayach.dshmobile`) to a per-app bypass/exclusion list in your VPN/proxy client; debug builds and the standalone experimental app use different package names. This is the community Android App, not the official DSH Desktop application; configure the one you actually installed.
-2. If your client supports per-domain rules, set discovery/relay domains to direct. Clash Meta example (illustrative; use your client's syntax): `DOMAIN-SUFFIX,iroh.link,DIRECT`; with fake-ip, add `+.iroh.link` to `fake-ip-filter`. Domain rules only cover client-side resolution — they **cannot** cover all direct peer IPs, relay services and loopback paths, and must not be summarized as "no UDP means it can never work".
+1. Add DSH Mobile (package `io.github.sayach.dshmobile`) to a per-app bypass/exclusion list in your VPN/proxy client; debug builds and the standalone app use different package names. This is the community Android App, not the official DSH Desktop application; configure the one you actually installed.
+2. If your client supports per-domain rules, set discovery/relay domains to direct. Clash Meta example (illustrative; use your client's syntax): `DOMAIN-SUFFIX,iroh.link,DIRECT`, `DOMAIN-SUFFIX,iroh.network,DIRECT` (relay hosts use `relay.iroh.network`, which is not under `iroh.link`); with fake-ip, add `+.iroh.link` and `+.iroh.network` to `fake-ip-filter`. Domain rules only cover client-side resolution — they **cannot** cover all direct peer IPs, relay services and loopback paths, and must not be summarized as "no UDP means it can never work".
 3. `*.iroh.localhost` is the app's local entry point and must not be sent to a remote proxy/DNS.
 4. Always-on/lockdown VPN policies may not allow per-app bypass; this plugin will not bypass system security policy, disable certificate verification, or force network switches.
 

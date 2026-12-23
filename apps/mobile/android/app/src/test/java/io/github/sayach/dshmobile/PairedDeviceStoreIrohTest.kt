@@ -60,6 +60,14 @@ class PairedDeviceStoreIrohTest {
         assertTrue(saved.caCertificate contentEquals loaded.caCertificate)
     }
 
+    @Test fun irohBindingRelayUrlsRoundTripWithItsOwnKey() {
+        val store = PairedDeviceStore(IrohMemoryPreferences(), IrohJvmEncryption())
+        val binding = IrohDeviceBinding(endpoint, 25443, listOf("https://relay.saya.work/"))
+        store.upsert(record(binding))
+        val loaded = store.load().single()
+        assertEquals(binding, loaded.iroh)
+    }
+
     @Test fun legacyRecordsWithoutBindingKeepTheirKeyAndStayReadable() {
         val store = PairedDeviceStore(IrohMemoryPreferences(), IrohJvmEncryption())
         val legacyOrigin = GatewayOrigin.parse("https://computer.example")!!

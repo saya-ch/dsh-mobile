@@ -171,6 +171,7 @@ class MainActivity : Activity() {
         )
     }
     @Volatile private var activeIroh: IrohCarrierSession? = null
+    @Volatile private var activeIrohRelayUrls: List<String> = emptyList()
     private var irohRequestId: Long? = null
     private var irohCancellationRegistration: (() -> Unit)? = null
     private var activityResumed = false
@@ -3163,8 +3164,9 @@ class MainActivity : Activity() {
     ) {
         if (!BuildConfig.IROH_NATIVE_ENABLED || !binding.isValid()) { onFailure(); return }
         activeIroh = null
+        activeIrohRelayUrls = binding.relayUrls
         val request = IrohConnectionRequest(binding.endpointId, code,
-            Build.MODEL.filterNot(Char::isISOControl).take(64).ifBlank { "Android" }, File(filesDir, "iroh").absolutePath, binding.localPort)
+            Build.MODEL.filterNot(Char::isISOControl).take(64).ifBlank { "Android" }, File(filesDir, "iroh").absolutePath, binding.localPort, binding.relayUrls)
         val id = irohController.connect(request, { session ->
             if (!connectionAttempts.isCurrent(attempt) || isFinishing || isDestroyed || session.endpoint.origin != binding.origin) {
                 irohController.cancel(session.requestId)
@@ -4148,7 +4150,7 @@ class MainActivity : Activity() {
     ): PairedDeviceRecord? {
         dismissDeviceUndo()
         val binding = activeIroh?.takeIf { it.endpoint.origin == origin && irohController.owns(it.requestId) }
-            ?.endpoint?.let { IrohDeviceBinding(it.peerId, it.localPort) }
+            ?.endpoint?.let { IrohDeviceBinding(it.peerId, it.localPort, activeIrohRelayUrls) }
         if (IrohDeviceBinding.isIrohHost(origin.host) && binding == null) return null
         val key = binding?.let { "iroh:${it.endpointId}:${session.instanceId}" } ?: "${mode.name.lowercase()}:${session.instanceId}"
         val existing = pairedDeviceStore.load().firstOrNull { it.key == key }

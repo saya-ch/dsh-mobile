@@ -2,6 +2,21 @@
 
 Notable changes are recorded here. GitHub Releases provide the downloadable packages and generated commit notes.
 
+## Unreleased
+
+### Plugin
+
+- Add an optional iroh relay selector under **Mobile access → iroh → Relay**: Default (n0), Official relay (Hong Kong, `https://relay.saya.work/`), or a validated custom https relay list (up to 8, deduplicated). Default remains n0 and off unless chosen. The panel reports direct vs relay path and relay hostname, and relay failures use distinguishable error codes. Pairing descriptors carry an optional `relay` field; legacy descriptors and clients remain compatible.
+- Remove the experimental label and badge from the iroh channel across the panel, documentation and tests.
+
+### Android
+
+- Carry optional iroh relay URLs through pairing descriptors and saved device bindings into the native transport, merging with n0 fallback.
+
+### Windows
+
+- Carry optional iroh relay URLs from pairing descriptors into saved devices and the `phone-sim` sidecar arguments.
+
 ## 0.9.19 - 2026-12-22
 
 ### Plugin

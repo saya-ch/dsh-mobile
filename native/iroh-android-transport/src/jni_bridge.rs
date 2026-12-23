@@ -14,6 +14,7 @@ use jni::JNIEnv;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{oneshot, Mutex as AsyncMutex, OwnedMutexGuard};
 
+use dsh_mobile_iroh_core::parse_relay_urls;
 use super::session_owner::SessionOwner;
 use super::{
     connect_with_options_tracked, AndroidTransportSession, EndpointCleanup, TransportOptions,
@@ -149,12 +150,14 @@ fn connect_request(
     device_name: String,
     data_dir: PathBuf,
     local_port: u16,
+    relay_urls: Vec<String>,
 ) -> Result<String, &'static str> {
     #[cfg(target_os = "android")]
     if ANDROID_CONTEXT.get().is_none() {
         return Err("not_initialized");
     }
     let state = state()?;
+    let relay_configured = !relay_urls.is_empty();
     let (start, started) = oneshot::channel();
     let (cancel, cancelled) = oneshot::channel();
     let lifetime = state.lifetime.clone();
@@ -162,7 +165,9 @@ fn connect_request(
         lifetime,
         started,
         cancelled,
-        move |connect_cleanup| async move {
+        move |connect_cleanup| {
+            let relay_urls = relay_urls.clone();
+            async move {
             connect_with_options_tracked(
                 &data_dir,
                 peer,
@@ -170,11 +175,13 @@ fn connect_request(
                 &device_name,
                 TransportOptions {
                     local_port,
+                    relay_urls,
                     ..TransportOptions::default()
                 },
                 Some(connect_cleanup),
             )
             .await
+            }
         },
     ));
     let pending = Resource::Pending(cancel);
@@ -209,6 +216,8 @@ fn connect_request(
             }
             return Err(if matches!(failure, Ok(NativeResult::Cancelled)) {
                 "cancelled"
+            } else if relay_configured {
+                "relay_unreachable"
             } else {
                 "connection_failed"
             });
@@ -293,6 +302,7 @@ pub extern "system" fn Java_io_github_sayach_dshmobile_IrohNative_nativeConnect(
     device_name: JString<'_>,
     data_dir: JString<'_>,
     local_port: jint,
+    relay_urls: JString<'_>,
 ) -> jstring {
     let result = catch_unwind(AssertUnwindSafe(|| {
         let id = u64::try_from(request_id)
@@ -310,7 +320,16 @@ pub extern "system" fn Java_io_github_sayach_dshmobile_IrohNative_nativeConnect(
             .ok()
             .filter(|port| *port >= 1024)
             .ok_or("invalid_argument")?;
-        connect_request(id, peer, code, device_name, data_dir, local_port)
+        let relay_text = text(&mut env, relay_urls)?;
+        let relay_urls: Vec<String> = relay_text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let relay_urls = parse_relay_urls(relay_urls.iter().map(String::as_str))
+            .map_err(|_| "invalid_relay")?;
+        connect_request(id, peer, code, device_name, data_dir, local_port, relay_urls)
     }));
     match result {
         Ok(Ok(url)) => match env.new_string(url) {

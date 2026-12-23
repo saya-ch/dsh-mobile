@@ -1235,6 +1235,8 @@ const REMOTE_ERROR_MESSAGE_KEYS: Readonly<Record<string, MessageKey>> = {
   iroh_not_ready: 'irohNotReady',
   iroh_pairing_failed: 'irohPairingFailed',
   iroh_component_running: 'irohComponentRunning',
+  iroh_relay_invalid: 'irohRelayInvalid',
+  iroh_relay_unreachable: 'irohRelayUnreachable',
   frp_server_address_invalid: 'frpServerAddressInvalid',
   frp_server_port_invalid: 'frpServerPortInvalid',
   frp_token_invalid: 'frpTokenInvalid',
@@ -1822,9 +1824,8 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const irohChoice = element('button', 'dsh-mobile-control__provider is-iroh'); irohChoice.type = 'button'; irohChoice.setAttribute('aria-pressed', 'false')
   const irohChoiceTop = element('span', 'dsh-mobile-control__provider-top')
   const irohChoiceName = element('strong'); irohChoiceName.textContent = t('irohName')
-  const irohChoiceBadge = element('span', 'dsh-mobile-control__provider-badge is-iroh'); irohChoiceBadge.textContent = t('irohExperimental')
   const irohChoiceDescription = element('span', 'dsh-mobile-control__provider-description'); irohChoiceDescription.textContent = t('irohDescription')
-  irohChoiceTop.append(irohChoiceName, irohChoiceBadge); irohChoice.append(irohChoiceTop, irohChoiceDescription)
+  irohChoiceTop.append(irohChoiceName); irohChoice.append(irohChoiceTop, irohChoiceDescription)
   // iroh is a peer-to-peer transport with relay fallback, not a self-hosted inbound
   // endpoint: keep it beside the other managed channels instead of filing it under
   // "self-hosted" (own VPS / reverse proxy).
@@ -2068,6 +2069,34 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const irohComponentStatus = element('p', 'dsh-mobile-control__component-status'); irohComponentStatus.textContent = t('checkingComponent'); irohComponentStatus.setAttribute('role', 'status'); irohComponentStatus.setAttribute('aria-live', 'polite')
   const irohInstall = element('button', 'dsh-mobile-control__primary'); irohInstall.type = 'button'; irohInstall.textContent = t('installOfficial')
   const irohInstallProgress = element('progress', 'dsh-mobile-control__progress'); irohInstallProgress.hidden = true; irohInstallProgress.setAttribute('aria-hidden', 'true')
+  const irohRelay = element('div', 'dsh-mobile-control__iroh-relay')
+  const irohRelayTitle = element('p', 'dsh-mobile-control__component-status'); irohRelayTitle.textContent = t('irohRelayTitle')
+  const irohRelayMode = element('select', 'dsh-mobile-control__input'); irohRelayMode.setAttribute('aria-label', t('irohRelayTitle'))
+  for (const [value, label] of [['default', t('irohRelayDefault')], ['official', t('irohRelayOfficial')], ['custom', t('irohRelayCustom')]] as const) {
+    const option = element('option'); option.value = value; option.textContent = label; option.selected = value === 'default'; irohRelayMode.append(option)
+  }
+  const irohRelayCustom = element('input', 'dsh-mobile-control__input'); irohRelayCustom.type = 'url'; irohRelayCustom.placeholder = t('irohRelayCustomPlaceholder'); irohRelayCustom.hidden = true; irohRelayCustom.setAttribute('aria-label', t('irohRelayCustom'))
+  const irohRelaySave = element('button', 'dsh-mobile-control__secondary'); irohRelaySave.type = 'button'; irohRelaySave.textContent = t('irohRelaySave')
+  const irohRelayStatus = element('p', 'dsh-mobile-control__component-status'); irohRelayStatus.setAttribute('role', 'status'); irohRelayStatus.setAttribute('aria-live', 'polite')
+  const irohPathStatus = element('p', 'dsh-mobile-control__component-status'); irohPathStatus.textContent = t('irohPathIdle')
+  const irohRelayPrivacy = element('p', 'dsh-mobile-control__component-note'); irohRelayPrivacy.textContent = t('irohRelayPrivacy')
+  irohRelay.append(irohRelayTitle, irohRelayMode, irohRelayCustom, irohRelaySave, irohRelayStatus, irohPathStatus, irohRelayPrivacy)
+  let irohRelayDirty = false
+  let irohRelayBusy = false
+  irohRelayMode.addEventListener('change', () => { irohRelayDirty = true; irohRelayCustom.hidden = irohRelayMode.value !== 'custom' })
+  irohRelayCustom.addEventListener('input', () => { irohRelayDirty = true })
+  irohRelaySave.addEventListener('click', () => {
+    if (irohRelayBusy || remoteProviderBusy) return
+    const mode = irohRelayMode.value === 'official' ? 'official' : irohRelayMode.value === 'custom' ? 'custom' : 'default'
+    const urls = mode === 'custom' ? irohRelayCustom.value.split(/[\s,]+/u).map(value => value.trim()).filter(value => value !== '') : []
+    irohRelayBusy = true
+    irohRelaySave.disabled = true
+    irohRelayStatus.textContent = t('saving')
+    void controlRequestJson('/api/mobile-access/remote/iroh/relay', { method: 'POST', body: JSON.stringify({ mode, urls }) })
+      .then(payload => { irohRelayDirty = false; irohRelayStatus.textContent = t('irohRelaySaved'); renderRemote(payload as Record<string, unknown>) },
+        error => { irohRelayStatus.textContent = remoteFailureTextFor(error, 'requestFailed') })
+      .finally(() => { irohRelayBusy = false; irohRelaySave.disabled = false; loadRemote() })
+  })
   const irohPairing = element('div', 'dsh-mobile-control__iroh-pairing')
   const irohPairingTitle = element('p', 'dsh-mobile-control__component-status'); irohPairingTitle.textContent = t('irohPairingTitle')
   const irohPair = element('button', 'dsh-mobile-control__primary'); irohPair.type = 'button'; irohPair.textContent = t('generateIrohQr')
@@ -2086,7 +2115,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const irohOfficial = element('a', 'dsh-mobile-control__text-link'); irohOfficial.href = 'https://www.npmjs.com/package/dsh-mobile-iroh'; irohOfficial.target = '_blank'; irohOfficial.rel = 'noopener noreferrer'; irohOfficial.textContent = t('officialDownload')
   const irohPurge = element('button', 'dsh-mobile-control__danger'); irohPurge.type = 'button'; irohPurge.textContent = t('purgeIroh')
   irohDetailsBody.append(irohDetailsText, irohInstallNote, irohStorage, irohOfficial, irohPurge); irohDetails.append(irohDetailsSummary, irohDetailsBody)
-  irohSetup.append(irohSetupTitle, irohPhaseNote, irohComponentStatus, irohInstall, irohInstallProgress, irohPairing)
+  irohSetup.append(irohSetupTitle, irohPhaseNote, irohComponentStatus, irohInstall, irohInstallProgress, irohRelay, irohPairing)
   providerSetupBody.append(cpolarSetup, cloudflaredSetup, frpSetup, originSetup, irohSetup, tailscaleInfo)
   // Fullscreen viewer for the dense iroh pairing QR: the encoded descriptor
   // is far too small to scan reliably at inline size.
@@ -3290,6 +3319,28 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     }
     irohStorage.textContent = irohStoragePath
     irohStorage.title = irohStoragePath
+    const irohRelayConfig = irohProvider.configuration !== null && typeof irohProvider.configuration === 'object'
+      ? irohProvider.configuration as Record<string, unknown> : {}
+    if (!irohRelayDirty && !irohRelayBusy) {
+      const mode = irohRelayConfig.mode === 'official' || irohRelayConfig.mode === 'custom' ? irohRelayConfig.mode : 'default'
+      irohRelayMode.value = mode
+      irohRelayCustom.hidden = mode !== 'custom'
+      irohRelayCustom.value = mode === 'custom' && Array.isArray(irohRelayConfig.urls)
+        ? irohRelayConfig.urls.filter((value): value is string => typeof value === 'string').join(', ')
+        : ''
+    }
+    irohRelayMode.disabled = remoteProviderBusy || irohRelayBusy
+    irohRelayCustom.disabled = remoteProviderBusy || irohRelayBusy
+    irohRelaySave.disabled = remoteProviderBusy || irohRelayBusy
+    const irohPath = irohProvider.path !== null && typeof irohProvider.path === 'object'
+      ? irohProvider.path as Record<string, unknown> : {}
+    if (irohProvider.running === true && irohProvider.state === 'ready' && irohPath.kind === 'direct') {
+      irohPathStatus.textContent = t('irohPathDirect')
+    } else if (irohProvider.running === true && irohProvider.state === 'ready' && irohPath.kind === 'relay') {
+      irohPathStatus.textContent = t('irohPathRelay', { remote: typeof irohPath.remote === 'string' ? irohPath.remote : '' })
+    } else {
+      irohPathStatus.textContent = t('irohPathIdle')
+    }
     const originProvider = providers.origin !== null && typeof providers.origin === 'object' ? providers.origin as Record<string, unknown> : {}
     const originConfiguration = originProvider.configuration !== null && typeof originProvider.configuration === 'object'
       ? originProvider.configuration as Record<string, unknown> : {}
@@ -3642,6 +3693,9 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     const fields = ['version', 'type', 'endpointId', 'origin', 'localPort', 'irohCode', 'gatewayToken', 'caCertificate', 'instanceId', 'expiresAt']
     const descriptor: Record<string, unknown> = {}
     for (const field of fields) descriptor[field] = record[field]
+    if (Array.isArray(record.relay) && record.relay.length > 0 && record.relay.every(item => typeof item === 'string')) {
+      descriptor.relay = record.relay
+    }
     activeIrohDescriptor = JSON.stringify(descriptor)
     activeIrohPairExpiresAt = expiresAt
     irohPairStatus.textContent = qrSvg === '' ? t('irohPairingCopyOnly') : t('irohPairingReady', { code })

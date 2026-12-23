@@ -70,6 +70,66 @@ fn present_text<'de, D: serde::Deserializer<'de>>(
     String::deserialize(deserializer).map(Some)
 }
 
+pub const MAX_RELAY_URLS: usize = 8;
+
+/// Validate, normalise and deduplicate relay URLs. The result preserves caller
+/// order and is bounded so a descriptor or CLI cannot grow the relay map forever.
+pub fn parse_relay_urls<I, S>(urls: I) -> Result<Vec<String>>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut out: Vec<String> = Vec::new();
+    for raw in urls {
+        let text = raw.as_ref().trim();
+        if text.is_empty() {
+            bail!("relay URL must not be empty");
+        }
+        let parsed = text
+            .parse::<iroh::RelayUrl>()
+            .map_err(|_| anyhow::anyhow!("relay URL is not a valid URL"))?;
+        if parsed.scheme() != "https" {
+            bail!("relay URL must use https");
+        }
+        if parsed.host_str().is_none()
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+            || parsed.path() != "/"
+        {
+            bail!("relay URL must be an https origin without credentials, path, query or fragment");
+        }
+        let normalised = parsed.to_string();
+        if !out.iter().any(|existing| existing == &normalised) {
+            if out.len() >= MAX_RELAY_URLS {
+                bail!("too many relay URLs (maximum {MAX_RELAY_URLS})");
+            }
+            out.push(normalised);
+        }
+    }
+    Ok(out)
+}
+
+/// Build the relay mode for a non-empty list: caller relays first, then the
+/// stock n0 relay map as a fallback. Discovery (n0 DNS/pkarr) remains enabled
+/// because the sidecar is still bootstrapped from presets::N0.
+pub fn relay_mode_from_urls(urls: &[String]) -> Result<Option<iroh::RelayMode>> {
+    let urls = parse_relay_urls(urls.iter().map(String::as_str))?;
+    if urls.is_empty() {
+        return Ok(None);
+    }
+    let map = iroh::RelayMap::empty();
+    for url in urls {
+        let relay: iroh::RelayUrl = url
+            .parse()
+            .map_err(|_| anyhow::anyhow!("relay URL is not a valid URL"))?;
+        map.insert(relay.clone(), std::sync::Arc::new(iroh::RelayConfig::from(relay)));
+    }
+    map.extend(&iroh::RelayMode::Default.relay_map());
+    Ok(Some(iroh::RelayMode::Custom(map)))
+}
+
 /// Validate names before storing or displaying them.
 pub fn validate_device_name(name: &str) -> Result<()> {
     if name.is_empty()
@@ -509,5 +569,39 @@ mod tests {
             .file_type()
             .is_symlink());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn relay_urls_are_validated_deduplicated_and_keep_n0_fallback() {
+        assert_eq!(parse_relay_urls(Vec::<String>::new()).unwrap(), Vec::<String>::new());
+        assert!(relay_mode_from_urls(&[]).unwrap().is_none());
+        let urls = vec![
+            "https://Relay.Example.com:443".to_string(),
+            "https://relay.example.com/".to_string(),
+            "https://relay.saya.work/".to_string(),
+        ];
+        assert_eq!(
+            parse_relay_urls(urls.iter().map(String::as_str)).unwrap(),
+            vec!["https://relay.example.com/", "https://relay.saya.work/"]
+        );
+        let mode = relay_mode_from_urls(&urls).unwrap().unwrap();
+        let map = mode.relay_map();
+        let custom: iroh::RelayUrl = "https://relay.saya.work/".parse().unwrap();
+        assert!(map.contains(&custom));
+        let n0: iroh::RelayUrl = "https://use1-1.relay.n0.iroh.link./".parse().unwrap();
+        assert!(map.contains(&n0));
+        for bad in [
+            "http://relay.example.com/",
+            "https://relay.example.com/path",
+            "https://user:pass@relay.example.com/",
+            "https://relay.example.com/?q=1",
+            "https://relay.example.com/#x",
+        ] {
+            assert!(parse_relay_urls([bad]).is_err(), "{bad}");
+        }
+        let too_many: Vec<String> = (0..=MAX_RELAY_URLS)
+            .map(|i| format!("https://r{i}.example.com/"))
+            .collect();
+        assert!(parse_relay_urls(too_many.iter().map(String::as_str)).is_err());
     }
 }

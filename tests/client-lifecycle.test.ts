@@ -2154,7 +2154,7 @@ describe('mobile-control localization', () => {
   it('keeps every iroh setup and runtime message translated in all locales', () => {
     for (const messages of Object.values(MOBILE_CONTROL_MESSAGES)) {
       const copy = messages as Record<string, string>
-      for (const key of ['irohName', 'irohExperimental', 'irohDescription', 'prepareIroh', 'irohInstallNote',
+      for (const key of ['irohName', 'irohDescription', 'prepareIroh', 'irohInstallNote',
         'irohComponentNote', 'irohPhaseNote', 'irohUnavailable', 'irohStarting', 'irohConnecting',
         'irohCompanionMissing', 'irohDataDirectoryInvalid', 'irohDataDirectoryInsecure', 'irohSidecarInvalid', 'irohDownloadFailed', 'irohPlatformUnsupported', 'irohIdentityFailed',
         'irohLaunchFailed', 'irohTimeout', 'irohInstallConfirm', 'installingIroh', 'switchingIroh',
