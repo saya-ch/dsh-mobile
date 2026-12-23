@@ -3,6 +3,7 @@
 
 mod operator_config;
 mod preferences;
+mod relay_probe;
 mod tls;
 
 use std::collections::{HashMap, HashSet};
@@ -281,6 +282,9 @@ enum PluginOut {
     Error {
         code: String,
         message: String,
+        /// Whether the failure ends the channel. An absent flag means fatal.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        fatal: Option<bool>,
     },
     Stopped,
     ProxyReady {
@@ -628,14 +632,19 @@ async fn host_main(
         tls::load_identity(&data_dir).map_err(|_| anyhow::anyhow!("host identity unavailable"))?;
     // An unusable relay list is a configuration error the panel must see, not a
     // silent fallback: report it as a structured event before the endpoint starts.
-    if let Err(error) = dsh_mobile_iroh_core::parse_relay_urls(relay_urls.iter().map(String::as_str)) {
-        emit(&PluginOut::Error {
-            code: "relay_invalid".to_string(),
-            message: format!("{error:#}"),
-        });
-        return Err(error);
-    }
-    let endpoint = make_endpoint(secret, local_only, &relay_urls).await?;
+    let configured =
+        match dsh_mobile_iroh_core::parse_relay_urls(relay_urls.iter().map(String::as_str)) {
+            Ok(urls) => urls,
+            Err(error) => {
+                emit(&PluginOut::Error {
+                    code: "relay_invalid".to_string(),
+                    message: format!("{error:#}"),
+                    fatal: None,
+                });
+                return Err(error);
+            }
+        };
+    let endpoint = make_endpoint(secret, local_only, &configured).await?;
     let (shutdown, mut shutdown_rx) = watch::channel(false);
     let mut state = HostState {
         store_path,
@@ -657,6 +666,18 @@ async fn host_main(
     if pair || state.store.devices.is_empty() {
         begin_pairing(&mut state);
     }
+    // The configured relays are watched in the background: a relay that stops
+    // answering is a degradation hint, not a reason to end the channel. The
+    // default n0 path configures no relay and therefore reports nothing.
+    let relay_watch = if local_only || configured.is_empty() {
+        None
+    } else {
+        Some(tokio::spawn(relay_probe::watch_relays(
+            endpoint.clone(),
+            configured.clone(),
+            relay_probe::tcp_probe(),
+        )))
+    };
     let state = Arc::new(Mutex::new(state));
     let mut stdin = Box::pin(stdin_loop(tokio::io::stdin(), state.clone()));
     let mut handlers = JoinSet::new();
@@ -690,6 +711,9 @@ async fn host_main(
         }
     }
     endpoint.close().await;
+    if let Some(watch) = relay_watch {
+        watch.abort();
+    }
     handlers.abort_all();
     while handlers.join_next().await.is_some() {}
     emit(&PluginOut::Stopped);
@@ -717,6 +741,7 @@ async fn stdin_loop<R: AsyncRead + Unpin>(
                 emit(&PluginOut::Error {
                     code: "invalid-command".into(),
                     message: "Invalid or unsupported sidecar command".into(),
+                    fatal: None,
                 });
                 return Err(anyhow::anyhow!("invalid sidecar command"));
             }

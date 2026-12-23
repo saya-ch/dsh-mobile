@@ -79,7 +79,7 @@ export type IrohSidecarEvent =
   | { readonly version: 1; readonly type: 'peer-disconnected'; readonly peer: string }
   | { readonly version: 1; readonly type: 'proxy-opened'; readonly peer: string }
   | { readonly version: 1; readonly type: 'devices'; readonly devices: readonly IrohSidecarDevice[] }
-  | { readonly version: 1; readonly type: 'error'; readonly code: string; readonly message: string }
+  | { readonly version: 1; readonly type: 'error'; readonly code: string; readonly message: string; readonly fatal?: boolean }
   | { readonly version: 1; readonly type: 'stopped' }
 
 function isDirectAddress(value: unknown): boolean {
@@ -111,7 +111,18 @@ export function decodeIrohEvent(line: string): IrohSidecarEvent {
     error: ['code', 'message'],
     stopped: [],
   }[(event.type as string)] as readonly string[] | undefined
-  if (fields === undefined || !hasExactFields(event, [...base, ...fields])) throw new Error('invalid sidecar event fields')
+  if (fields === undefined) throw new Error('invalid sidecar event fields')
+  const expected = [...base, ...fields]
+  if (event.type === 'error') {
+    // `fatal` is optional: an absent flag means the failure ends the channel,
+    // so a sidecar that only reports a degradation still says so explicitly.
+    if (!hasExactFields(event, expected) && !hasExactFields(event, [...expected, 'fatal'])) {
+      throw new Error('invalid sidecar event fields')
+    }
+    if ('fatal' in event && typeof event.fatal !== 'boolean') throw new Error('invalid sidecar error event')
+  } else if (!hasExactFields(event, expected)) {
+    throw new Error('invalid sidecar event fields')
+  }
   if ('peer' in event && !isEndpointId(event.peer)) throw new Error('invalid sidecar event peer')
   if ('name' in event && !isPlainText(event.name, 128)) throw new Error('invalid sidecar event name')
   switch (event.type) {
