@@ -2073,8 +2073,11 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const irohRelay = element('div', 'dsh-mobile-control__iroh-relay')
   const irohRelayTitle = element('p', 'dsh-mobile-control__component-status'); irohRelayTitle.textContent = t('irohRelayTitle')
   const irohRelayMode = element('select', 'dsh-mobile-control__input'); irohRelayMode.setAttribute('aria-label', t('irohRelayTitle'))
+  // The options are kept by reference: disabling a choice must not depend on
+  // the select's option collection being available.
+  const irohRelayModeOptions: HTMLOptionElement[] = []
   for (const [value, label] of [['default', t('irohRelayDefault')], ['official', t('irohRelayOfficial')], ['custom', t('irohRelayCustom')]] as const) {
-    const option = element('option'); option.value = value; option.textContent = label; option.selected = value === 'default'; irohRelayMode.append(option)
+    const option = element('option'); option.value = value; option.textContent = label; option.selected = value === 'default'; irohRelayModeOptions.push(option); irohRelayMode.append(option)
   }
   const irohRelayCustom = element('input', 'dsh-mobile-control__input'); irohRelayCustom.type = 'text'; irohRelayCustom.placeholder = t('irohRelayCustomPlaceholder'); irohRelayCustom.hidden = true; irohRelayCustom.setAttribute('aria-label', t('irohRelayCustom'))
   const irohRelaySave = element('button', 'dsh-mobile-control__secondary'); irohRelaySave.type = 'button'; irohRelaySave.textContent = t('irohRelaySave')
@@ -3330,7 +3333,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     // --relay-url; the pinned release cannot be asked for a relay it does not
     // know, so those choices stay unavailable until the component is updated.
     const irohRelaySupported = irohRelayConfig.relaySupported !== false
-    for (const option of Array.from(irohRelayMode.options)) {
+    for (const option of irohRelayModeOptions) {
       option.disabled = !irohRelaySupported && option.value !== 'default'
     }
     irohRelayNote.hidden = irohRelaySupported
