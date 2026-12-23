@@ -2,6 +2,34 @@
 
 Notable changes are recorded here. GitHub Releases provide the downloadable packages and generated commit notes.
 
+## Unreleased
+
+### Plugin
+
+- **Windows private state no longer spawns `icacls` for every read and write.** A private file is verified once and
+  remembered by its file identity, so a replaced or re-permissioned path is checked again instead of trusted. The
+  state directory is hardened once and its new children inherit that access list, and a renamed state file keeps its
+  verified entry. A refused or failed restriction is never cached and is retried.
+- Share the durable device-authorization metadata read by controllers using the same store for up to one second.
+  Pairing, revocation and reset invalidate the shared entry immediately, and expiry is always judged against the
+  current clock.
+- Local extension polling now compares a cheap metadata signature first, so an unchanged extension is not reread
+  and rehashed on every poll. The poll slows down while no local extension is installed, and speeds up again once one
+  is present.
+- Bound the gateway's boot batch and measured-entry-size caches: an idle batch expires, the assembled bodies obey a
+  total byte budget, and a changed upstream boot revision discards both caches. Only one representation is kept
+  resident, so a gzip copy is no longer held for every batch.
+- Bound the gateway's event streams for slow clients. A client whose queued bytes exceed the limit, or whose write
+  does not drain in time, is dropped instead of growing an unbounded buffer.
+- Skip re-reading and re-hashing unchanged custom assets during the gateway's legacy asset poll.
+- Rotate the runtime log file at 5 MB while it is being written, and queue the lines written during a rotation.
+- Poll the managed LAN address less often, back off further after consecutive failures and return to the base rate on
+  success. The stale-setup and LAN-address warnings are emitted when the state changes, not on every poll.
+- Keep a remote provider's child process handle until its termination has actually succeeded, so a failed stop is
+  retried against the same process instead of losing it.
+- Release the push delivery entry when its origin is unbound, so an inactive origin does not keep its registrations
+  alive.
+
 ## 0.9.19 - 2026-12-22
 
 ### Plugin
