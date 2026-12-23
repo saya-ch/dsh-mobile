@@ -576,6 +576,79 @@ describe('iroh controller', () => {
     await controller.close()
   })
 
+  it('reports a cleanup failure when a pairing wait ends the sidecar and cleanup is refused', async () => {
+    const gateway = { ...fakeGateway(), access: { openPairing: vi.fn() } }
+    const child = new FakeChild()
+    // The sidecar stays alive while the cleanup refuses to finish, so the
+    // controller keeps the child and a later stop can retry.
+    let refuseStop = true
+    const ordinaryKill = child.kill.bind(child)
+    child.kill = () => {
+      if (refuseStop) throw new Error('controlled stop failure')
+      return ordinaryKill()
+    }
+    const controller = new IrohController({
+      store: fakeStore(false), component: fakeComponent('/sidecar/host'), dataDirectory: await fixtureDir(),
+      createGateway: async () => gateway as never,
+      launchSidecar: (() => {
+        queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ version: 1, type: 'ready', endpoint_id: ENDPOINT, direct_addresses: [], local_only: false })}\n`))
+        return child as never
+      }) as never,
+      resolveIdentity: async () => ENDPOINT,
+      readyTimeoutMs: 5_000,
+      pairingTimeoutMs: 2_000,
+    })
+    try {
+      await controller.initialize()
+      expect((await controller.setEnabled(true)).state).toBe('ready')
+      const pairing = controller.beginPairing()
+      const rejected = expect(pairing).rejects.toThrow('iroh_not_ready')
+      await expect.poll(() => child.stdin.written.join('')).toContain('pairing-begin')
+      child.stderr.emit('error', new Error('controlled sidecar stream failure'))
+      await rejected
+      // The cleanup failure belongs to the caller that owns the cleanup: the
+      // queued lifetime handler already sees a stale generation and skips it.
+      await expect.poll(() => controller.status().errorCode).toBe('iroh_cleanup_failed')
+      expect(gateway.close).toHaveBeenCalled()
+      expect(gateway.access.openPairing).not.toHaveBeenCalled()
+      expect(child.exitCode).toBeNull()
+    } finally {
+      refuseStop = false
+      await controller.close()
+    }
+  })
+
+  it('reports a cleanup failure when a startup wait ends the sidecar and cleanup is refused', async () => {
+    const gateway = fakeGateway()
+    const child = new FakeChild()
+    let refuseStop = true
+    const ordinaryKill = child.kill.bind(child)
+    child.kill = () => {
+      if (refuseStop) throw new Error('controlled stop failure')
+      return ordinaryKill()
+    }
+    const controller = new IrohController({
+      store: fakeStore(false), component: fakeComponent('/sidecar/host'), dataDirectory: await fixtureDir(),
+      createGateway: async () => gateway as never,
+      launchSidecar: (() => child) as never,
+      resolveIdentity: async () => ENDPOINT,
+      readyTimeoutMs: 2_000,
+    })
+    try {
+      await controller.initialize()
+      const pending = controller.setEnabled(true)
+      await expect.poll(() => child.stdout.listenerCount('data')).toBeGreaterThan(0)
+      child.stderr.emit('error', new Error('controlled sidecar stream failure'))
+      const status = await pending
+      expect(status).toMatchObject({ enabled: true, state: 'error', errorCode: 'iroh_cleanup_failed' })
+      expect(gateway.close).toHaveBeenCalled()
+      expect(child.exitCode).toBeNull()
+    } finally {
+      refuseStop = false
+      await controller.close()
+    }
+  })
+
   it.each(['stdout', 'stderr'] as const)('ends a startup wait promptly as iroh_exited when %s errors', async stream => {
     const gateway = fakeGateway()
     const children: FakeChild[] = []

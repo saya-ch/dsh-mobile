@@ -361,7 +361,13 @@ export class IrohController implements RemoteProviderController {
       }
       const pairing = await this.waitForPairingCode(child, this.options.pairingTimeoutMs ?? PAIRING_TIMEOUT_MS)
       if (pairing === 'exited') {
-        await this.failGeneration(generation, 'iroh_exited', irohOrigin(endpointId))
+        const origin = irohOrigin(endpointId)
+        // The failure path advances the generation before it cleans up, so the
+        // queued lifetime handler skips this cleanup failure. The caller that
+        // owns the cleanup reports it instead of losing the state.
+        await this.failGeneration(generation, 'iroh_exited', origin).catch(() => {
+          this.reportCleanupFailure(generation, origin)
+        })
         throw new Error('iroh_not_ready')
       }
       if (generation !== this.generation || !this.enabled || this.child !== child || this.gatewayValue !== gateway) {
@@ -421,6 +427,20 @@ export class IrohController implements RemoteProviderController {
   private publish(status: IrohStatus): void {
     this.latest = publicStatus(status)
     try { this.options.onStatus?.(this.status()) } catch { /* UI observation cannot own runtime state. */ }
+  }
+
+  /**
+   * Report a cleanup failure that the failure path already handled.
+   *
+   * The failure path advances the generation before it cleans up, so a
+   * queued lifetime handler sees a stale generation and skips its own
+   * report. A caller that owns the cleanup must surface the cleanup
+   * failure itself, or the state keeps claiming a plain exit while the
+   * child and gateway stay alive.
+   */
+  private reportCleanupFailure(generation: number, origin?: string): void {
+    if (this.disposed || this.generation !== generation + 1) return
+    this.publish({ enabled: this.enabled, state: 'error', ...(origin === undefined ? {} : { origin }), errorCode: 'iroh_cleanup_failed' })
   }
 
   private async failGeneration(generation: number, errorCode: string, origin?: string, diagnostic?: string): Promise<void> {
@@ -545,7 +565,7 @@ export class IrohController implements RemoteProviderController {
     const onFailure = (): void => {
       if (this.disposed || generation !== this.generation) return
       void this.enqueue(() => this.failGeneration(generation, 'iroh_exited', origin)).catch(() => {
-        if (!this.disposed && this.generation === generation + 1) this.publish({ enabled: this.enabled, state: 'error', origin, errorCode: 'iroh_cleanup_failed' })
+        this.reportCleanupFailure(generation, origin)
       })
     }
     child.once('error', onFailure)
@@ -564,7 +584,12 @@ export class IrohController implements RemoteProviderController {
       const ready = await this.waitForReady(child, endpointId, this.options.readyTimeoutMs ?? READY_TIMEOUT_MS)
       if (generation !== this.generation || !this.enabled) return
       if (ready === 'exited') {
-        await this.failGeneration(generation, 'iroh_exited', origin)
+        // The failure path advances the generation before it cleans up, so the
+        // queued lifetime handler skips this cleanup failure. The caller that
+        // owns the cleanup reports it instead of losing the state.
+        await this.failGeneration(generation, 'iroh_exited', origin).catch(() => {
+          this.reportCleanupFailure(generation, origin)
+        })
         return
       }
       if (!ready) {
