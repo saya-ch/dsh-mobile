@@ -1,4 +1,4 @@
-import { GatewayOrigin } from '../security/GatewayPolicy'
+import { GatewayOrigin, isPublicDocumentPath } from '../security/GatewayPolicy'
 
 export type DeviceStatus = 'UNKNOWN' | 'REACHABLE' | 'UNREACHABLE' | 'REVOKED' | 'EXPIRED'
 
@@ -31,7 +31,6 @@ export function sameCredential(left: PairedDevice, right: PairedDevice): boolean
 export function safeDocumentPath(raw: string): string {
   if (raw.length > 4096 || !raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\') || /[\u0000-\u0020\u007f]/.test(raw)) return '/'
   const path: string = raw.split('#')[0].split('?')[0]
-  if (path.split('/').some((part) => part === '.' || part === '..')) return '/'
-  if (path === '/mobile-access' || path.startsWith('/mobile-access/')) return '/'
+  if (!isPublicDocumentPath(path)) return '/'
   return raw
 }

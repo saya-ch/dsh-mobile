@@ -12,6 +12,7 @@
 - 安装四个仅限主机的安全 Session/CSRF Cookie 别名，再打开其他客户端也在使用的同一套 DSH 移动网页。
 - 顶层导航限制在精确 HTTPS Origin；对私有 CA 的 HTTPS/WSS 证书错误做链式验证并清理旧 SSL 决策；只有用户明确点击的外部 HTTPS 链接才交给系统浏览器。
 - 使用 ArkWeb 默认的文件选择和拍照界面。首版不包含全局 JavaScript Bridge、后台任务服务、iroh 传输、语音权限或持续原生通知。
+- 首版不支持应用内下载：WebDownloadDelegate 会取消下载任务，不留下未开始的任务或临时文件。
 
 最低要求为 **HarmonyOS 6.0.0（API 20）**。更早版本的 ArkWeb 回调无法同时为主资源和 WSS 提供证书链，因此本工程不会声称在那些系统上安全支持私有 CA 配对；公共 CA 在旧系统上也没有经过验收，不能视为回退方案。
 
@@ -24,6 +25,8 @@
 - 设备记录经过加密，不是直接放在普通 preferences 里。解密失败属于存储故障，不等于设备列表为空，更不能因此覆盖原数据。
 - SSL 例外必须同时满足 `Untrusted`、配对的 HTTPS/WSS authority、基于已保存 CA 的链／主机名／有效期校验。其他 SSL 错误一律取消。
 - Cookie 主机作用域不区分端口，因此别名批次按主机串行执行；已经开始的批次必须写完，不能留下新 Session 搭配旧 CSRF 的状态。
+- Cookie 不提供端口隔离：连接同一主机的另一个网关会替换该主机的会话别名。若需要同时保留两个独立网页会话，请使用不同主机名；重新连接时会安装所选网关的新别名。
+- 清理旧 SSL 决策失败会关闭页面，不能将缓存视为已经清理。服务器省略根证书时能否匹配根公钥 pin，仍需原生／真机验证。
 - 删除本机记录只会删除本地加密凭据。如需撤销访问，请在电脑端 Mobile Access 页面撤销设备。
 - 工程不得包含签名私钥、真实 CA、真实设备令牌或私人对话。默认关闭 Web 调试。
 
@@ -56,7 +59,7 @@ Linux 下可用 `scripts/build-harmony-linux.sh` 完成带校验的下载和上�
 在仓库根目录：
 
 ```sh
-npx vitest run tests/harmony-gateway-policy.test.ts tests/harmony-project.test.ts
+npx vitest run tests/harmony-gateway-policy.test.ts tests/harmony-project.test.ts tests/harmony-async-policy.test.ts
 ```
 
 这些测试通过仓库的 TypeScript 工具链运行实际的可移植 ArkTS 策略，覆盖 URL／会话拒绝路径、资源一致性、权限限制和安全接线，**不执行鸿蒙上的 ArkUI、HUKS、X.509、ArkWeb Cookie 或 TLS**。仍需官方原生编译器和真机检查：配对 → 网页 → 续期 → 撤销、私有 CA 的 WSS、换证书、取消、键盘与草稿保持、选择器取消等。

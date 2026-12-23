@@ -3,7 +3,6 @@ import { common } from '@kit.AbilityKit'
 import {
   GatewayOrigin,
   NavigationAction,
-  isAllowedDownload,
   isExternalHttps,
   isPinnedAuthority,
   isSameOrigin,
@@ -29,13 +28,20 @@ export struct GatewayWebPage {
   private active: boolean = false
   private currentPageUrl: string = ''
   private sslGeneration: number = -1
+  private downloadDelegate: webview.WebDownloadDelegate = new webview.WebDownloadDelegate()
   @State progress: number = 0
   @State failed: boolean = false
   @State notice: ResourceStr = ''
+  @State showNotice: boolean = false
 
   aboutToAppear(): void {
+    if (!this.clearSslDecisions()) return
     this.active = true
     this.gatewayOrigin = normalizeOrigin(this.origin)
+    this.downloadDelegate.onBeforeDownload((download: webview.WebDownloadItem) => {
+      this.showMessage($r('app.string.web_download_unsupported'))
+      download.cancel()
+    })
     if (this.gatewayOrigin === null || !isSameOrigin(this.gatewayOrigin, this.initialUrl)) {
       this.failed = true
       this.progress = 100
@@ -49,13 +55,25 @@ export struct GatewayWebPage {
     this.clearSslDecisions()
   }
 
-  private clearSslDecisions(): void {
+  private clearSslDecisions(): boolean {
     try {
       this.controller.clearSslCache()
+      return true
     } catch (error) {
-      // Closing or an unattached controller needs no further cached decision cleanup.
-      return
+      // A failed clear is not proof that an older allow decision disappeared.
+      this.active = false
+      this.generation += 1
+      this.sslGeneration = -1
+      this.failed = true
+      this.progress = 100
+      this.onError('TLS')
+      return false
     }
+  }
+
+  private showMessage(message: ResourceStr): void {
+    this.notice = message
+    this.showNotice = true
   }
 
   private loadInitialPage(): void {
@@ -95,10 +113,10 @@ export struct GatewayWebPage {
     try {
       const context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext
       context.openLink(url).catch((error: Object) => {
-        this.notice = $r('app.string.web_external_error')
+        this.showMessage($r('app.string.web_external_error'))
       })
     } catch (error) {
-      this.notice = $r('app.string.web_external_error')
+      this.showMessage($r('app.string.web_external_error'))
     }
   }
 
@@ -123,12 +141,12 @@ export struct GatewayWebPage {
     return true
   }
 
-  private handleSslError(event: webview.SslErrorEvent): void {
+  private handleSslError(event: SslErrorEvent): void {
     const origin: GatewayOrigin | null = this.gatewayOrigin
     const chain: Array<Uint8Array> | undefined = event.certChainData
     const pageUrl: string = this.currentPageUrl || this.initialUrl
     const requestUrl: string = event.url
-    if (!this.active || origin === null || event.error !== webview.SslError.Untrusted ||
+    if (!this.active || origin === null || event.error !== SslError.Untrusted ||
       this.caPem.length === 0 || chain === undefined || chain.length === 0 ||
       this.sslGeneration === this.generation || !isPinnedAuthority(origin, requestUrl) ||
       !isPinnedAuthority(origin, pageUrl)) {
@@ -191,16 +209,18 @@ export struct GatewayWebPage {
           .mixedMode(MixedMode.None)
           .multiWindowAccess(false)
           .onControllerAttached(() => {
+            this.controller.setDownloadDelegate(this.downloadDelegate)
             this.loadInitialPage()
           })
           .onPageBegin((event: OnPageBeginEvent) => {
             this.generation += 1
             this.sslGeneration = -1
-            this.clearSslDecisions()
+            if (!this.clearSslDecisions()) return
             this.currentPageUrl = event.url
             this.progress = 0
             this.failed = false
             this.notice = ''
+            this.showNotice = false
           })
           .onPageEnd((event: OnPageEndEvent) => {
             this.currentPageUrl = event.url
@@ -215,7 +235,7 @@ export struct GatewayWebPage {
           .onOverrideUrlLoading((request: WebResourceRequest) => {
             return this.shouldBlockNavigation(request)
           })
-          .onSslErrorEvent((event: webview.SslErrorEvent) => {
+          .onSslErrorEvent((event: SslErrorEvent) => {
             this.handleSslError(event)
           })
           .onErrorReceive((event: OnErrorReceiveEvent) => {
@@ -234,11 +254,9 @@ export struct GatewayWebPage {
             }
           })
           .onDownloadStart((event: OnDownloadStartEvent) => {
-            const origin: GatewayOrigin | null = this.gatewayOrigin
-            if (origin === null || !isAllowedDownload(origin, event.url)) {
-              // No native download is started, and no completion is claimed.
-              this.notice = $r('app.string.web_download_blocked')
-            }
+            // WebDownloadDelegate.cancel() removes the temporary payload. This
+            // first version intentionally has no native download/save surface.
+            this.showMessage($r('app.string.web_download_unsupported'))
           })
           .onShowFileSelector((event: OnShowFileSelectorEvent) => {
             // ArkWeb owns the system picker; this shell grants no extra permission.
@@ -265,7 +283,7 @@ export struct GatewayWebPage {
       .layoutWeight(1)
       .width('100%')
 
-      if (this.notice.length > 0) {
+      if (this.showNotice) {
         Text(this.notice)
           .width('100%')
           .padding(8)

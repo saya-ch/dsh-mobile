@@ -19,6 +19,9 @@ describe('Harmony project invariants', () => {
     for (const permission of ['MICROPHONE', 'CAMERA', 'READ_IMAGEVIDEO', 'WRITE_IMAGEVIDEO', 'LOCATION']) {
       expect(manifest).not.toContain(permission)
     }
+    // The compiler rejects a top-level networkSecurityConfig field. The named
+    // resource file is discovered by Network Kit/RCP, not claimed as an ArkWeb flag.
+    expect(manifest).not.toContain('networkSecurityConfig')
     const network = JSON.parse(read('entry/src/main/resources/base/profile/network_config.json'))
     expect(network['network-security-config']['base-config'].cleartextTrafficPermitted).toBe(false)
     expect(network['trust-global-user-ca']).toBe(false)
@@ -32,6 +35,7 @@ describe('Harmony project invariants', () => {
     expect(page).toContain('.onSslErrorEvent(')
     expect(page).toContain('event.handler.handleCancel()')
     expect(page).toContain('clearSslCache()')
+    expect(page).toContain("this.onError('TLS')")
     expect(page).toContain('CertificateTrust.verifyWebChain')
     expect(read('entry/src/main/ets/entryability/EntryAbility.ets')).toContain('setWebDebuggingAccess(false)')
   })
@@ -44,5 +48,15 @@ describe('Harmony project invariants', () => {
     expect(store).toContain('await this.encrypt(serialized)')
     expect(store).not.toContain('this.store.put(STORE_KEY, serialized)')
     expect(store).toContain('DeviceStorageUnavailable')
+  })
+
+  it('expires cookies even after the page returned to the device list', () => {
+    const page = read('entry/src/main/ets/pages/Index.ets')
+    const removeStart = page.indexOf('private async remove(')
+    const expire = page.indexOf('await SessionCookies.expire(device.origin)', removeStart)
+    const conditional = page.indexOf('if (this.activeDevice?.instanceId', removeStart)
+    expect(removeStart).toBeGreaterThanOrEqual(0)
+    expect(expire).toBeGreaterThan(removeStart)
+    expect(expire).toBeLessThan(conditional)
   })
 })

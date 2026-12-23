@@ -37,7 +37,7 @@
     { "name": "error_invalid_response", "value": "电脑返回了不符合协议的数据，请检查 DSH Mobile 是否为最新版本。" },
     { "name": "error_network", "value": "电脑不可达或连接超时。请确认 DSH 正在运行，并且手机能访问所选地址。" },
     { "name": "web_external_error", "value": "无法打开外部链接。" },
-    { "name": "web_download_blocked", "value": "下载地址不属于已配对的网关，已阻止。" },
+    { "name": "web_download_unsupported", "value": "首版不支持应用内下载，已取消该下载任务。请在电脑端保存文件。" },
     { "name": "web_load_failed", "value": "无法加载电脑端页面。" }
   ]
 }

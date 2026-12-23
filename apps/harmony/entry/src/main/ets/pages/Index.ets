@@ -30,8 +30,13 @@ struct Index {
   }
 
   aboutToAppear(): void {
-    this.store = new DeviceStore(this.context())
-    this.loadDevices()
+    try {
+      this.store = new DeviceStore(this.context())
+      this.loadDevices()
+    } catch (_) {
+      this.store = null
+      this.errorKind = 'STORAGE'
+    }
   }
 
   aboutToDisappear(): void {
@@ -51,6 +56,7 @@ struct Index {
   private startWork(): number {
     const generation: number = this.gate.next()
     this.client.cancelAll()
+    this.client.begin(generation)
     this.busy = true
     this.errorKind = ''
     return generation
@@ -72,10 +78,10 @@ struct Index {
     try {
       if (this.store === null) throw new GatewayError('STORAGE')
       // Fail before spending the one-time token if saved credentials are unreadable.
-      await this.store.load()
+      const latestRows: PairedDevice[] = await this.store.load()
       if (!this.gate.current(generation)) return
-      const savedCa: string = this.devices.find((row) => row.instanceId === target.instanceId)?.caPem ?? ''
-      const result = await this.client.pair(target, this.pairingName, savedCa)
+      const savedCa: string = latestRows.find((row) => row.instanceId === target.instanceId)?.caPem ?? ''
+      const result = await this.client.pair(target, this.pairingName, savedCa, generation)
       if (!this.gate.current(generation) || this.store === null) return
       await this.store.upsert(result.device)
       if (!this.gate.current(generation)) return
@@ -118,7 +124,7 @@ struct Index {
       const latest: PairedDevice | undefined = latestRows.find((row) => row.instanceId === device.instanceId)
       if (latest === undefined || !sameCredential(latest, device)) throw new GatewayError('INVALID_RESPONSE')
       if (!this.gate.current(generation)) return
-      const session = await this.client.renew(device)
+      const session = await this.client.renew(device, generation)
       if (!this.gate.current(generation) || this.store === null) return
       if (session.deviceId !== device.deviceId) throw new GatewayError('INVALID_RESPONSE')
       const connected: PairedDevice = {
@@ -196,7 +202,7 @@ struct Index {
         if (!this.gate.current(generation) || this.store === null) return
         if (!deviceUsable(device, Date.now())) continue
         try {
-          const probe = await this.client.probe(device)
+          const probe = await this.client.probe(device, generation)
           if (!this.gate.current(generation)) return
           await this.store.upsert({ ...device, expiresAt: probe.expiresAt, installationId: probe.installationId, status: 'REACHABLE' })
         } catch (error) {
@@ -231,8 +237,10 @@ struct Index {
     if (this.store === null) return
     try {
       await this.store.remove(device.instanceId)
+      // Returning from the page clears activeDevice; removal must still expire
+      // the exact host's persisted aliases rather than leaving a live Session.
+      await SessionCookies.expire(device.origin)
       if (this.activeDevice?.instanceId === device.instanceId) {
-        await SessionCookies.expire(device.origin)
         this.activeDevice = null
         this.activeCaPem = ''
         this.currentView = 'HOME'

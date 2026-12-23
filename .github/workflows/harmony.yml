@@ -45,7 +45,7 @@ jobs:
       - name: Run portable policy and project tests
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
-          npx vitest run tests/harmony-gateway-policy.test.ts tests/harmony-project.test.ts
+          npx vitest run tests/harmony-gateway-policy.test.ts tests/harmony-project.test.ts tests/harmony-async-policy.test.ts
       - name: Retain the unsigned development artifact
         uses: actions/upload-artifact@v4
         with:

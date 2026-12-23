@@ -8,7 +8,6 @@
     deliveryWithInstall: true,
     installationFree: false,
     pages: '$profile:main_pages',
-    networkSecurityConfig: '$profile:network_config',
     abilities: [
       {
         name: 'EntryAbility',

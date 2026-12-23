@@ -12,6 +12,7 @@ This is an **unreleased community contribution**, not a published DSH Mobile app
 - Install the four host-only secure Session/CSRF cookie aliases, then open the same authenticated DSH mobile web page used by other clients.
 - Keep top-level navigation on the exact HTTPS origin, verify private-CA HTTPS and WSS certificate errors, clear old SSL decisions, and open only explicitly selected external HTTPS links in the system browser.
 - Use ArkWeb's normal file picker/camera UI. No global JavaScript bridge, background task service, iroh transport, voice permission or persistent native notification is included in this first version.
+- In-app downloads are outside this first version: a WebDownloadDelegate cancels them instead of leaving an unstarted task or temporary file behind.
 
 The minimum is **HarmonyOS 6.0.0 (API 20)**. Older ArkWeb callbacks do not expose the certificate chain for both main resources and WSS, so this project does not pretend to support secure private-CA pairing there. Public-CA operation on older systems is not a tested fallback.
 
@@ -24,6 +25,8 @@ The minimum is **HarmonyOS 6.0.0 (API 20)**. Older ArkWeb callbacks do not expos
 - Saved device records are encrypted, not just stored in preferences. Decryption failure is a storage error, not an empty device list, and must not overwrite existing data.
 - SSL exceptions require `Untrusted`, the paired HTTPS/WSS authority and successful chain/hostname/date validation against the saved anchor. Other SSL errors are cancelled.
 - Cookie host scope ignores ports, so alias batches are serialised per host. A batch that has begun must complete rather than leave a new Session with an old CSRF token.
+- Cookies do not provide port isolation: connecting to a different gateway on the same host replaces that host's aliases. Use distinct hostnames if two independent web sessions must remain alive at once; reconnecting installs the selected gateway's fresh aliases.
+- Failure to clear an old SSL decision closes the page rather than treating the cache as cleared. Whether a server that omits its root still matches the root-SPKI pin requires native/device verification.
 - Removing a record only deletes the local encrypted credential. Revoke the device on the computer's Mobile Access page to revoke access.
 - No signing private key, real CA, real device token or personal conversation belongs in this project. Debug web inspection is disabled by default.
 
@@ -56,7 +59,7 @@ The unsigned development HAP is only a build artifact. Physical-device installat
 From the repository root:
 
 ```sh
-npx vitest run tests/harmony-gateway-policy.test.ts tests/harmony-project.test.ts
+npx vitest run tests/harmony-gateway-policy.test.ts tests/harmony-project.test.ts tests/harmony-async-policy.test.ts
 ```
 
 These tests execute the actual portable ArkTS policy through the repository's TypeScript toolchain, check URL/session rejection paths, resource parity, manifest restrictions and security wiring. They do **not** execute ArkUI, HUKS, X.509, ArkWeb cookies or TLS on HarmonyOS. Those still need the official native compiler and device tests, including pair → web → renew → revoke, private-CA WSS, certificate replacement, cancellation, keyboard/draft retention, and picker cancellation.

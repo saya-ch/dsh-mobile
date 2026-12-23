@@ -12,6 +12,7 @@ import {
 } from '../security/GatewayPolicy'
 import { CertificateTrust } from '../security/CertificateTrust'
 import { PairedDevice } from './PairingModels'
+import { RequestOwner } from '../security/RequestOwner'
 
 export class GatewayError extends Error {
   readonly kind: string
@@ -48,8 +49,14 @@ interface NativeResponse {
 /** One bounded, non-redirecting native request owns one RCP session. */
 export class GatewayClient {
   private sessions: Set<rcp.Session> = new Set<rcp.Session>()
+  private owner: RequestOwner = new RequestOwner()
+
+  begin(generation: number): void {
+    this.owner.begin(generation)
+  }
 
   cancelAll(): void {
+    this.owner.cancel()
     for (const session of this.sessions) {
       try {
         session.cancel()
@@ -61,7 +68,12 @@ export class GatewayClient {
     this.sessions.clear()
   }
 
-  private async request(origin: GatewayOrigin, path: string, body: string | null, trust: CaTrust | null, bootstrap: boolean): Promise<NativeResponse> {
+  private requireOwner(generation: number): void {
+    this.owner.assert(generation)
+  }
+
+  private async request(origin: GatewayOrigin, path: string, body: string | null, trust: CaTrust | null, bootstrap: boolean, generation: number): Promise<NativeResponse> {
+    this.requireOwner(generation)
     if (path !== '/mobile-access/ca.cer' && path !== '/mobile-access/auth/native-pair' &&
       path !== '/mobile-access/auth/native-renew' && path !== '/mobile-access/auth/native-probe') {
       throw new GatewayError('INVALID_RESPONSE')
@@ -87,12 +99,15 @@ export class GatewayClient {
     }
     const request: rcp.Request = new rcp.Request(origin.serialized + path, body === null ? 'GET' : 'POST', headers, body ?? undefined)
     request.configuration = configuration
-    const session: rcp.Session = rcp.createSession()
+    this.requireOwner(generation)
+    const session: rcp.Session = this.owner.admit(generation, () => rcp.createSession())
     this.sessions.add(session)
     try {
       // Bootstrap is limited to this fixed, credential-free CA GET. Authenticated
       // requests use a CA plus its SPKI pin, never the bootstrap skip decision.
+      this.requireOwner(generation)
       const response: rcp.Response = await session.fetch(request)
+      this.requireOwner(generation)
       if (response.statusCode >= 300 && response.statusCode < 400) throw new GatewayError('INVALID_RESPONSE')
       if (response.body === undefined || response.body.byteLength > (bootstrap ? 16385 : 40960)) {
         throw new GatewayError('INVALID_RESPONSE')
@@ -139,15 +154,17 @@ export class GatewayClient {
     return { pem: caPem, pin }
   }
 
-  private async fetchCa(origin: GatewayOrigin): Promise<Uint8Array | null> {
-    const response: NativeResponse = await this.request(origin, '/mobile-access/ca.cer', null, null, true)
+  private async fetchCa(origin: GatewayOrigin, generation: number): Promise<Uint8Array | null> {
+    const response: NativeResponse = await this.request(origin, '/mobile-access/ca.cer', null, null, true, generation)
     if (response.statusCode === 404) return null
     if (response.statusCode !== 200 || response.bytes.length > 16384) throw new GatewayError('INVALID_RESPONSE')
     return response.bytes
   }
 
-  async pair(target: PairingTarget, requestedName: string, savedCaPem: string): Promise<PairResult> {
-    const der: Uint8Array | null = await this.fetchCa(target.origin)
+  async pair(target: PairingTarget, requestedName: string, savedCaPem: string, generation: number): Promise<PairResult> {
+    this.requireOwner(generation)
+    const der: Uint8Array | null = await this.fetchCa(target.origin, generation)
+    this.requireOwner(generation)
     let caPem: string = ''
     if (der !== null) {
       const validated: string | null = await CertificateTrust.validatePairingCa(der, target.instanceId)
@@ -158,8 +175,10 @@ export class GatewayClient {
       throw new GatewayError('IDENTITY_MISMATCH')
     }
     const trust: CaTrust | null = await this.trustAnchor(caPem)
+    this.requireOwner(generation)
     const body: string = JSON.stringify({ token: target.token, label: 'DeepSeek Harness HarmonyOS' })
-    const response: NativeResponse = await this.request(target.origin, '/mobile-access/auth/native-pair', body, trust, false)
+    const response: NativeResponse = await this.request(target.origin, '/mobile-access/auth/native-pair', body, trust, false, generation)
+    this.requireOwner(generation)
     if (response.statusCode !== 201) this.responseError(response)
     this.requireJson(response)
     const session: NativeSession = this.parseSession(response, target.instanceId, true)
@@ -182,23 +201,29 @@ export class GatewayClient {
     }
   }
 
-  async renew(device: PairedDevice): Promise<NativeSession> {
+  async renew(device: PairedDevice, generation: number): Promise<NativeSession> {
+    this.requireOwner(generation)
     if (device.caPem.length > 0 && !await CertificateTrust.validateStoredCa(device.caPem, device.instanceId, new Date())) {
       throw new GatewayError('TLS')
     }
     const trust: CaTrust | null = await this.trustAnchor(device.caPem)
-    const response: NativeResponse = await this.request(device.origin, '/mobile-access/auth/native-renew', JSON.stringify({ deviceToken: device.deviceToken }), trust, false)
+    this.requireOwner(generation)
+    const response: NativeResponse = await this.request(device.origin, '/mobile-access/auth/native-renew', JSON.stringify({ deviceToken: device.deviceToken }), trust, false, generation)
+    this.requireOwner(generation)
     if (response.statusCode !== 200) this.responseError(response)
     this.requireJson(response)
     return this.parseSession(response, device.instanceId, false)
   }
 
-  async probe(device: PairedDevice): Promise<ProbeResult> {
+  async probe(device: PairedDevice, generation: number): Promise<ProbeResult> {
+    this.requireOwner(generation)
     if (device.caPem.length > 0 && !await CertificateTrust.validateStoredCa(device.caPem, device.instanceId, new Date())) {
       throw new GatewayError('TLS')
     }
     const trust: CaTrust | null = await this.trustAnchor(device.caPem)
-    const response: NativeResponse = await this.request(device.origin, '/mobile-access/auth/native-probe', JSON.stringify({ deviceToken: device.deviceToken }), trust, false)
+    this.requireOwner(generation)
+    const response: NativeResponse = await this.request(device.origin, '/mobile-access/auth/native-probe', JSON.stringify({ deviceToken: device.deviceToken }), trust, false, generation)
+    this.requireOwner(generation)
     if (response.statusCode !== 200) this.responseError(response)
     this.requireJson(response)
     try {

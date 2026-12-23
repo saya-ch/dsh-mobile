@@ -5,6 +5,7 @@ import { util } from '@kit.ArkTS'
 import { common } from '@kit.AbilityKit'
 import { normalizedDisplayName, normalizeOrigin } from '../security/GatewayPolicy'
 import { CertificateTrust } from '../security/CertificateTrust'
+import { SerialQueue } from '../security/SerialQueue'
 import { DeviceStatus, PairedDevice, safeDocumentPath } from './PairingModels'
 
 const KEY_ALIAS: string = 'dsh_mobile_harmony_devices_v1'
@@ -15,7 +16,7 @@ export class DeviceStorageUnavailable extends Error {}
 
 export class DeviceStore {
   private store: preferences.Preferences
-  private writeChain: Promise<void> = Promise.resolve()
+  private queue: SerialQueue = new SerialQueue()
 
   constructor(context: common.UIAbilityContext) {
     this.store = preferences.getPreferencesSync(context, { name: 'paired_devices' })
@@ -118,7 +119,10 @@ export class DeviceStore {
   }
 
   async load(): Promise<PairedDevice[]> {
-    await this.writeChain
+    return this.queue.run(() => this.loadUnlocked())
+  }
+
+  private async loadUnlocked(): Promise<PairedDevice[]> {
     try {
       const encrypted: preferences.ValueType = await this.store.get(STORE_KEY, '')
       if (typeof encrypted !== 'string') throw new DeviceStorageUnavailable()
@@ -138,32 +142,28 @@ export class DeviceStore {
     }
   }
 
-  private saveAll(devices: PairedDevice[]): Promise<void> {
-    return this.enqueue(async () => {
-      if (devices.length > MAX_DEVICES) throw new DeviceStorageUnavailable()
-      const serialized: string = JSON.stringify(devices)
-      const encrypted: string = await this.encrypt(serialized)
-      await this.store.put(STORE_KEY, encrypted)
-      await this.store.flush()
-    })
+  private async saveAllUnlocked(devices: PairedDevice[]): Promise<void> {
+    if (devices.length > MAX_DEVICES) throw new DeviceStorageUnavailable()
+    const serialized: string = JSON.stringify(devices)
+    const encrypted: string = await this.encrypt(serialized)
+    await this.store.put(STORE_KEY, encrypted)
+    await this.store.flush()
   }
 
   async upsert(device: PairedDevice): Promise<void> {
-    const current: PairedDevice[] = await this.load()
-    const index: number = current.findIndex((row) => row.instanceId === device.instanceId)
-    if (index >= 0) current[index] = device
-    else current.push(device)
-    await this.saveAll(current)
+    return this.queue.run(async () => {
+      const current: PairedDevice[] = await this.loadUnlocked()
+      const index: number = current.findIndex((row) => row.instanceId === device.instanceId)
+      if (index >= 0) current[index] = device
+      else current.push(device)
+      await this.saveAllUnlocked(current)
+    })
   }
 
   async remove(instanceId: string): Promise<void> {
-    const current: PairedDevice[] = await this.load()
-    await this.saveAll(current.filter((row) => row.instanceId !== instanceId))
-  }
-
-  private enqueue(operation: () => Promise<void>): Promise<void> {
-    const next: Promise<void> = this.writeChain.then(operation, operation)
-    this.writeChain = next.catch(() => {})
-    return next
+    return this.queue.run(async () => {
+      const current: PairedDevice[] = await this.loadUnlocked()
+      await this.saveAllUnlocked(current.filter((row) => row.instanceId !== instanceId))
+    })
   }
 }

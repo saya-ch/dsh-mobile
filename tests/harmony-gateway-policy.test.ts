@@ -14,6 +14,7 @@ interface PolicyModule {
   isPinnedAuthority(origin: TestOrigin, value: string): boolean
   navigationDecision(origin: TestOrigin, value: string, mainFrame: boolean, userGesture: boolean): string
   isAllowedDownload(origin: TestOrigin, value: string): boolean
+  isPublicDocumentPath(value: string): boolean
   parsePairingTarget(value: string): TestPair | null
   requiresPrivateCa(target: TestPair): boolean
   parseNativeSession(value: string, instanceId: string, requireCredential: boolean, now: number): TestSession
@@ -97,6 +98,11 @@ describe('Harmony gateway origin policy', () => {
     expect(policy.isAllowedDownload(origin, 'https://192.168.1.8:3443/api/file?path=a')).toBe(true)
     expect(policy.isAllowedDownload(origin, 'https://192.168.1.8:3443/mobile-access/auth/native-pair')).toBe(false)
     expect(policy.isAllowedDownload(origin, 'https://192.168.1.8:3443/api/../secret')).toBe(false)
+    expect(policy.isAllowedDownload(origin, 'https://192.168.1.8:3443/%6dobile-access/login')).toBe(false)
+    expect(policy.isAllowedDownload(origin, 'https://192.168.1.8:3443/mobile-access%2flogin')).toBe(false)
+    expect(policy.isAllowedDownload(origin, 'https://192.168.1.8:3443/safe/%2e%2e/mobile-access/login')).toBe(false)
+    expect(policy.isAllowedDownload(origin, 'https://192.168.1.8:3443/api/%ZZ/file')).toBe(false)
+    expect(policy.isPublicDocumentPath('/dsh/file?name=a%20b')).toBe(true)
   })
 })
 

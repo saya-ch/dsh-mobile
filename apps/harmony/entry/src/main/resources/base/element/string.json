@@ -37,7 +37,7 @@
     { "name": "error_invalid_response", "value": "The computer returned an unexpected response. Check that DSH Mobile is up to date." },
     { "name": "error_network", "value": "The computer is unreachable or timed out. Check that DSH is running and both devices can reach the selected address." },
     { "name": "web_external_error", "value": "The external link could not be opened." },
-    { "name": "web_download_blocked", "value": "This download is outside the paired gateway and was blocked." },
+    { "name": "web_download_unsupported", "value": "In-app downloads are not included in this version. The pending download was cancelled; save the file on your computer instead." },
     { "name": "web_load_failed", "value": "The gateway page could not be loaded." }
   ]
 }

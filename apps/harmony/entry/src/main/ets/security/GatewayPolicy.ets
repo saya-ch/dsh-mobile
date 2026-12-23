@@ -189,6 +189,18 @@ export function isAllowedDownload(origin: GatewayOrigin, candidate: string): boo
   const pathAt: number = candidate.indexOf('/', pathStart)
   const queryAt: number = candidate.indexOf('?', pathStart)
   const path: string = pathAt < 0 ? '' : candidate.substring(pathAt, queryAt < 0 ? candidate.length : queryAt)
+  return isPublicDocumentPath(path)
+}
+
+/** Reject encoded separators, traversal and protected auth paths before a native write/read. */
+export function isPublicDocumentPath(rawPath: string): boolean {
+  let path: string
+  try {
+    path = decodeURIComponent(rawPath)
+  } catch (_) {
+    return false
+  }
+  if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\') || /[\u0000-\u001f\u007f]/.test(path)) return false
   if (path.split('/').some((part) => part === '.' || part === '..')) return false
   return path !== '/mobile-access' && !path.startsWith('/mobile-access/')
 }
