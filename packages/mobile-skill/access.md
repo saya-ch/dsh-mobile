@@ -79,7 +79,7 @@ Every file here is owned by the plugin. Do not hand-edit, move or delete one to 
 - Cloudflare already in use → **cloudflared**; quick tunnel for a one-off address, named tunnel for a stable hostname.
 - Already running frps → **frp** (attach mode touches nothing on their server).
 - Own reverse proxy with public HTTPS → **origin**.
-- No account anywhere and both ends can reach a relay → **iroh** (experimental; needs the full App, not a browser).
+- No account anywhere and both ends can reach a relay → **iroh** (needs the full App, not a browser).
 
 State the trade-off instead of choosing silently: a remote channel puts the desktop behind a public URL, and pairing is what keeps it private.
 

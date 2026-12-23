@@ -21,11 +21,11 @@
 - 希望用 stcp 的访问控制：只有持有同一 `sk` 的 visitor 才能接入；frp 客户端与服务端之间的连接默认启用 TLS，而 DSH 的 HTTPS 仍由电脑端网关终止，frps 不解析它。
 - 手机能运行 frpc（常见做法是 Termux），并接受在手机本地回环地址上访问 DSH。
 
-如果电脑端没有公网入口、也不想自己维护 frps，优先考虑 [iroh 实验性连接](IROH.md) 或其他远程通道。
+如果电脑端没有公网入口、也不想自己维护 frps，优先考虑 [iroh 连接](IROH.md) 或其他远程通道。
 
 ## 与 iroh 的区别
 
-| | 回环隧道接入 + 自己的 frp stcp | iroh（实验性） |
+| | 回环隧道接入 + 自己的 frp stcp | iroh |
 | --- | --- | --- |
 | 谁管理通道 | 你自己部署、配置和维护 frps 与两端 frpc | 插件下载并启动固定版本的 sidecar |
 | 手机端如何接入 | 在 Termux 或同类环境里运行 frpc visitor | 完整版 Android App 内置原生传输 |

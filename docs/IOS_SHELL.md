@@ -187,7 +187,7 @@ App 至少启动过一次后，长按 iPhone 主屏幕上的 App 本身图标，
 | 自有反向代理，包括架在你自己的 cloudflared 前面的（[指南](<SELF_HOSTED_ORIGIN.md>)） | 你的公开证书 | 预期受 iOS 信任。在本预览中未验证。 |
 | 托管 Caddy（[指南](<CADDY_MANAGED.md>)） | 公开证书 | 预期受 iOS 信任。在本预览中未验证。 |
 | 配合自己的 frp stcp 的回环隧道（[指南](<LOOPBACK_TUNNEL.md>)） | 插件的私有 CA，位于手机自己的 `127.0.0.1` 地址 | 默认不可用，同局域网。未验证。 |
-| iroh 实验性连接（[指南](<IROH.md>)） | 不是这个外壳可用的 HTTPS Origin | 不可用：它需要完整版 Android App。 |
+| iroh 连接（[指南](<IROH.md>)） | 不是这个外壳可用的 HTTPS Origin | 不可用：它需要完整版 Android App。 |
 | 额外可信网段（[指南](<TRUSTED_NETWORKS.md>)），例如 VPN | 取决于手机打开的地址 | 该设置改变网关接受哪些来源网段，不改变证书信任。未验证。 |
 
 各通道的操作步骤仍在所链接的指南中；除了一点——手机不信任的证书无法点击跳过——它们对本预览没有变化。

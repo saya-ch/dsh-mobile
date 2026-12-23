@@ -21,11 +21,11 @@ Be precise about what this is: the plugin does **not** support the stcp protocol
 - You want stcp's access control: only a visitor holding the same `sk` can connect. frp's client-to-server connection uses TLS by default, while DSH's HTTPS still ends at the computer's gateway and is not parsed by frps.
 - The phone can run frpc (typically in Termux) and you accept reaching DSH on a local loopback address.
 
-If the computer has no public ingress and you would rather not maintain frps, prefer the [experimental iroh connection](IROH.en.md) or another remote channel.
+If the computer has no public ingress and you would rather not maintain frps, prefer the [iroh connection](IROH.en.md) or another remote channel.
 
 ## Difference from iroh
 
-| | Loopback tunnel + your own frp stcp | iroh (experimental) |
+| | Loopback tunnel + your own frp stcp | iroh |
 | --- | --- | --- |
 | Who runs the channel | You deploy, configure and maintain frps and both frpc instances | The plugin downloads and starts a pinned sidecar |
 | Phone side | You run an frpc visitor in Termux or similar | The full Android app has a native transport |

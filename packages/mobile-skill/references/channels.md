@@ -236,7 +236,7 @@ Save-time: `origin_settings_invalid`, `origin_public_origin_invalid`, `origin_li
 
 ## iroh
 
-Experimental. The phone must run the full Android app; browsers cannot use it.
+The phone must run the full Android app; browsers cannot use it.
 
 ### Component
 
