@@ -55,6 +55,8 @@ export interface IrohStatus extends RemoteProviderStatus {
   readonly relay?: { readonly mode: IrohRelayMode; readonly urls: readonly string[] }
   /** Last path reported by the sidecar for a connected peer. */
   readonly path?: IrohPathStatus
+  /** Why the configured relays were reported unreachable; the channel still works. */
+  readonly relayDiagnostic?: string
 }
 
 /** Inputs for one iroh sidecar process and dedicated DSH gateway. */
@@ -662,6 +664,15 @@ export class IrohController implements RemoteProviderController {
             : event.code === 'relay_invalid' ? 'iroh_relay_invalid'
             : undefined
           if (code === undefined) { index = pending.indexOf(0x0a); continue }
+          // The sidecar may report an unreachable relay as a degradation: the
+          // configured relays are out of reach while the channel itself still
+          // works through the relays that won the race. The sidecar keeps
+          // running and the channel is not reported as failed.
+          if (event.code === 'relay_unreachable' && event.fatal === false && this.latest.state === 'ready') {
+            this.publish({ ...this.latest, errorCode: code, relayDiagnostic: event.message })
+            index = pending.indexOf(0x0a)
+            continue
+          }
           void this.enqueue(() => this.failGeneration(generation, code)).catch(() => {
             /* Cleanup failures cannot own runtime state. */
           })
