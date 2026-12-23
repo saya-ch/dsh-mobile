@@ -241,7 +241,7 @@
     <string name="same_host_detect">検出して確認</string>
     <string name="same_host_switched">接続を自動で切り替えています…</string>
     <string name="same_host_migration_retained">移行が完了しませんでした。元のページを保持しています。</string>
-    <string name="iroh_access_title">iroh アクセス（試験的）</string>
+    <string name="iroh_access_title">iroh アクセス</string>
     <string name="iroh_pairing_help">信頼できるコンピューターでペアリング情報を生成し、スキャンするか、ここに貼り付けてください。ペアリングの前に、ホストの証明書とコンピューターの身元が確認されます。</string>
     <string name="iroh_pairing_label">ペアリング情報</string>
     <string name="iroh_pairing_hint">コンピューターで生成した情報を貼り付けてください</string>

@@ -241,7 +241,7 @@
     <string name="same_host_detect">자동 감지 후 확인</string>
     <string name="same_host_switched">연결을 자동으로 전환하는 중…</string>
     <string name="same_host_migration_retained">이전이 완료되지 않았습니다. 원래 페이지를 유지했습니다.</string>
-    <string name="iroh_access_title">iroh 액세스 (실험적)</string>
+    <string name="iroh_access_title">iroh 액세스</string>
     <string name="iroh_pairing_help">신뢰하는 컴퓨터에서 페어링 정보를 생성한 후 여기에서 스캔하거나 붙여넣으십시오. 페어링 전에 호스트 인증서와 컴퓨터 신원을 확인합니다.</string>
     <string name="iroh_pairing_label">페어링 정보</string>
     <string name="iroh_pairing_hint">컴퓨터에서 생성한 정보를 붙여넣으십시오</string>

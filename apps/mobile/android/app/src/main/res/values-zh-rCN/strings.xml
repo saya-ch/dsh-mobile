@@ -241,7 +241,7 @@
     <string name="same_host_detect">自动检测并提示</string>
     <string name="same_host_switched">正在自动切换连接…</string>
     <string name="same_host_migration_retained">迁移未完成，已保留原页面。</string>
-    <string name="iroh_access_title">iroh 连接（实验）</string>
+    <string name="iroh_access_title">iroh 连接</string>
     <string name="iroh_pairing_help">在你信任的电脑上生成配对信息，然后扫码或粘贴到这里。App 会核对电脑身份和证书后再配对。</string>
     <string name="iroh_pairing_label">配对信息</string>
     <string name="iroh_pairing_hint">粘贴电脑端生成的配对信息</string>

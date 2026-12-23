@@ -243,7 +243,7 @@
     <string name="same_host_detect">Rileva e chiedi</string>
     <string name="same_host_switched">Cambio automatico della connessione in corso…</string>
     <string name="same_host_migration_retained">Migrazione non completata. La pagina originale è stata mantenuta.</string>
-    <string name="iroh_access_title">Accesso iroh (sperimentale)</string>
+    <string name="iroh_access_title">Accesso iroh</string>
     <string name="iroh_pairing_help">Genera le informazioni di abbinamento sul tuo computer fidato, poi scansionale o incollale qui. L’app verifica identità e certificato del computer prima dell’abbinamento.</string>
     <string name="iroh_pairing_label">Informazioni di abbinamento</string>
     <string name="iroh_pairing_hint">Incolla le informazioni generate dal computer</string>
