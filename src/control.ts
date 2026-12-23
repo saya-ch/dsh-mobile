@@ -43,11 +43,15 @@ export class FollowingMobileAccessRuntime implements MobileAccessRuntime {
   private key: string | undefined
   private queue: Promise<void> = Promise.resolve()
   private closed = false
-  private timer: ReturnType<typeof setInterval> | undefined
+  private timer: ReturnType<typeof setTimeout> | undefined
+  private polling = false
+  private pollIntervalMs = 0
+  private pollDelayMs = 0
 
   constructor(
     private readonly select: () => Promise<MobileAccessRuntimeSelection>,
     private readonly onRefreshError: (error: unknown) => void,
+    private readonly onRefreshSuccess?: () => void,
   ) {}
 
   /** Start the current selection and optionally poll for later changes. */
@@ -65,10 +69,31 @@ export class FollowingMobileAccessRuntime implements MobileAccessRuntime {
    * onRefreshError; close() stays the single teardown.
    */
   beginPolling(refreshIntervalMs: number): void {
-    if (this.timer !== undefined) return
-    this.timer = setInterval(() => {
-      void this.refresh().catch(this.onRefreshError)
-    }, refreshIntervalMs)
+    if (this.polling || this.closed) return
+    this.polling = true
+    this.pollIntervalMs = refreshIntervalMs
+    this.pollDelayMs = refreshIntervalMs
+    this.schedulePoll(refreshIntervalMs)
+  }
+
+  private schedulePoll(delayMs: number): void {
+    if (this.closed || !this.polling) return
+    this.timer = setTimeout(() => {
+      this.timer = undefined
+      void this.refresh().then(
+        () => {
+          this.pollDelayMs = this.pollIntervalMs
+          this.schedulePoll(this.pollDelayMs)
+        },
+        (error: unknown) => {
+          // Back off consecutive failures instead of repeating an expensive
+          // setup/network probe every interval, then return to the base rate on success.
+          this.pollDelayMs = Math.min(this.pollDelayMs * 2, this.pollIntervalMs * 4)
+          this.schedulePoll(this.pollDelayMs)
+          this.onRefreshError(error)
+        },
+      )
+    }, delayMs)
     this.timer.unref()
   }
 
@@ -77,13 +102,18 @@ export class FollowingMobileAccessRuntime implements MobileAccessRuntime {
     return this.enqueue(async () => {
       if (this.closed) return
       const selection = await this.select()
-      if (this.closed || (this.runtime !== undefined && this.key === selection.key)) return
+      if (this.closed) return
+      if (this.runtime !== undefined && this.key === selection.key) {
+        this.onRefreshSuccess?.()
+        return
+      }
       const previous = this.runtime
       this.runtime = undefined
       this.key = undefined
       if (previous !== undefined) await previous.close()
       this.runtime = await selection.start()
       this.key = selection.key
+      this.onRefreshSuccess?.()
     })
   }
 
@@ -91,7 +121,8 @@ export class FollowingMobileAccessRuntime implements MobileAccessRuntime {
   close(): Promise<void> {
     if (this.closed) return this.queue
     this.closed = true
-    if (this.timer !== undefined) clearInterval(this.timer)
+    this.polling = false
+    if (this.timer !== undefined) { clearTimeout(this.timer); this.timer = undefined }
     return this.enqueue(async () => {
       const runtime = this.runtime
       this.runtime = undefined
