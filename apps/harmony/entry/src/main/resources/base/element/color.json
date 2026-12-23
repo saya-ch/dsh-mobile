@@ -1,0 +1,10 @@
+{
+  "color": [
+    { "name": "background", "value": "#F6F7F9" },
+    { "name": "surface", "value": "#FFFFFF" },
+    { "name": "primary", "value": "#315EFB" },
+    { "name": "secondary", "value": "#68717D" },
+    { "name": "danger", "value": "#C93B46" },
+    { "name": "scrim", "value": "#F2F6F7F9" }
+  ]
+}

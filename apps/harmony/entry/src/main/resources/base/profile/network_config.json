@@ -1,0 +1,9 @@
+{
+  "network-security-config": {
+    "base-config": {
+      "cleartextTrafficPermitted": false
+    }
+  },
+  "trust-global-user-ca": false,
+  "trust-current-user-ca": false
+}

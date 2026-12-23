@@ -1,0 +1,8 @@
+{
+  name: 'entry',
+  version: '0.1.0-alpha.1',
+  description: 'DSH Mobile HarmonyOS entry module',
+  license: 'Apache-2.0',
+  dependencies: {},
+  devDependencies: {},
+}
