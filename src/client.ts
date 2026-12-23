@@ -3441,6 +3441,9 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     for (const input of [caddyDomain, caddyProvider, caddySecretId, caddySecretKey, caddyPort]) input.disabled = remoteProviderBusy || !caddySupported
     const state = typeof data.state === 'string' ? data.state : 'error'
     const errorCode = typeof data.errorCode === 'string' ? data.errorCode : ''
+    // The reason a relay was reported unreachable. It names the relay and the
+    // cause, never a credential, and it is plain text.
+    const relayDiagnostic = typeof data.relayDiagnostic === 'string' ? data.relayDiagnostic : ''
     const remoteOrigin = typeof data.origin === 'string' ? data.origin : ''
     remoteLoginUrl = typeof data.loginUrl === 'string' ? data.loginUrl : ''
     const candidateSetupUrl = tailscale ? officialFunnelSetupUrl(data.setupUrl) : ''
@@ -3488,9 +3491,18 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       error: t('remoteError'),
     }
     const errorLabels: Record<string, string> = translatedRemoteErrors()
+    // A relay that stayed unreachable is a degradation of the path, not a
+    // failure of the channel: the channel is still ready, so the status line
+    // names the unreachable relay instead of reporting a broken transport.
+    const relayUnreachableLabel = errorCode === 'iroh_relay_unreachable' && state !== 'error'
+      ? (errorLabels.iroh_relay_unreachable ?? t('irohRelayUnreachable'))
+      : undefined
     remoteStatus.textContent = remoteSetupPending && needsFunnelSetup
       ? t('setupOpened')
-      : (state === 'error' ? (errorLabels[errorCode] ?? labels.error!) : (labels[state] ?? labels.error!))
+      : (state === 'error' ? (errorLabels[errorCode] ?? labels.error!)
+        : relayUnreachableLabel !== undefined
+          ? (relayDiagnostic === '' ? relayUnreachableLabel : `${relayUnreachableLabel} · ${relayDiagnostic}`)
+          : (labels[state] ?? labels.error!))
     remoteGuide.hidden = !needsFunnelSetup
     remoteSetup.disabled = remoteSetupUrl === '' || remoteReconnectBusy
     remoteSetupRetry.disabled = remoteReconnectBusy

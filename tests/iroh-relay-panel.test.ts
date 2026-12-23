@@ -231,6 +231,35 @@ function remoteState(urls: string[]) {
   }
 }
 
+/**
+ * The remote state of a channel that is up, optionally carrying the hint
+ * that a configured relay stayed unreachable.
+ */
+function readyRemoteState(errorCode?: string, relayDiagnostic?: string) {
+  const base = remoteState([])
+  return {
+    ...base,
+    running: true,
+    state: 'ready',
+    origin: 'http://127.0.0.1:3444',
+    providers: {
+      iroh: { ...base.providers.iroh, running: true, state: 'ready' },
+    },
+    ...(errorCode === undefined ? {} : { errorCode }),
+    ...(relayDiagnostic === undefined ? {} : { relayDiagnostic }),
+  }
+}
+
+/** The status line of the remote provider, the first one in its workspace. */
+function remoteStatusLine(doc: FakeDocument): FakeElement {
+  return doc.querySelector('.dsh-mobile-control__remote-workspace')!.querySelectorAll('.dsh-mobile-control__status')[0]!
+}
+
+/** The tab that switches the panel to the remote view and loads its state. */
+function remoteViewTab(doc: FakeDocument): FakeElement {
+  return doc.querySelector('.dsh-mobile-control__switcher')!.querySelectorAll('.dsh-mobile-control__tab')[1]!
+}
+
 describe('iroh relay controls of the control panel', () => {
   it('keeps the relay controls editable and shows the saved relay URL after a save', async () => {
     const requests: Array<{ path: string; method: string; body: unknown }> = []
@@ -296,5 +325,41 @@ describe('iroh relay controls of the control panel', () => {
     await vi.waitFor(() => expect(save.disabled).toBe(false))
     expect(mode.disabled).toBe(false)
     expect(custom.disabled).toBe(false)
+  })
+
+  it('names the unreachable relay while the channel stays ready', async () => {
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const path = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url
+      if (path.endsWith('/api/mobile-access/remote/control')) {
+        return Response.json(readyRemoteState('iroh_relay_unreachable', 'relay.one.example: timed out'))
+      }
+      return Response.json({})
+    })
+
+    const { doc } = mountClientSurface(fetchMock as unknown as typeof fetch)
+    remoteViewTab(doc).click()
+
+    // An unreachable relay is a degradation of the path, not a failure of the
+    // channel: the status line names the relay instead of reporting a broken
+    // transport, and the reason travels with the hint.
+    const status = remoteStatusLine(doc)
+    await vi.waitFor(() => expect(status.textContent).toContain('The configured relay could not be reached'))
+    expect(status.textContent).toContain('relay.one.example: timed out')
+    expect(status.textContent).not.toContain('Remote access is ready')
+  })
+
+  it('keeps the ordinary ready status when no relay was reported unreachable', async () => {
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const path = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url
+      if (path.endsWith('/api/mobile-access/remote/control')) return Response.json(readyRemoteState())
+      return Response.json({})
+    })
+
+    const { doc } = mountClientSurface(fetchMock as unknown as typeof fetch)
+    remoteViewTab(doc).click()
+
+    const status = remoteStatusLine(doc)
+    await vi.waitFor(() => expect(status.textContent).toContain('Remote access is ready'))
+    expect(status.textContent).not.toContain('The configured relay could not be reached')
   })
 })

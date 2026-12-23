@@ -646,6 +646,9 @@ function remoteControlPayload(
     ...(status.loginUrl === undefined ? {} : { loginUrl: status.loginUrl }),
     ...(status.setupUrl === undefined ? {} : { setupUrl: status.setupUrl }),
     ...(status.errorCode === undefined ? {} : { errorCode: status.errorCode }),
+    // A relay that stayed unreachable is a degradation, not a failure: the
+    // channel keeps working, so the panel needs the reason next to the hint.
+    ...(('relayDiagnostic' in status) ? { relayDiagnostic: (status as { relayDiagnostic?: unknown }).relayDiagnostic } : {}),
     ...(gateway === undefined ? {} : { extensions: gateway.extensionStatus() }),
     providers: {
       tailscale: { bundled: true, running: providerStatuses.tailscale.enabled, state: providerStatuses.tailscale.state },
