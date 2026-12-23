@@ -686,6 +686,93 @@ describe('persistent device authorization metadata', () => {
     expect(calls).toEqual([])
     await access.close()
   })
+
+  it('shares authorization metadata reads for a short TTL and still filters expiry on every call', async () => {
+    let current = 20_000
+    const backing = new MemoryDeviceStore()
+    let loads = 0
+    const store: DeviceStore = {
+      async load() { loads++; return backing.load() },
+      async save(snapshot) { await backing.save(snapshot) },
+    }
+    const access = controller(store, () => current, { deviceTtlMs: 500 })
+    await access.initialize()
+    expect(loads).toBe(1)
+    const opened = await access.openPairing()
+    const paired = await access.pair('peer', opened.token)
+    const afterPairLoads = loads
+    const first = await access.authorizedDevices()
+    expect(first).toEqual([{ id: paired.deviceId, expiresAt: paired.deviceExpiresAt }])
+    expect(loads).toBe(afterPairLoads + 1)
+    expect(await access.authorizedDevices()).toEqual(first)
+    expect(loads).toBe(afterPairLoads + 1)
+
+    // Expiry is evaluated against the current clock even while cached metadata is still fresh.
+    current = paired.deviceExpiresAt
+    expect(await access.authorizedDevices()).toEqual([])
+    expect(loads).toBe(afterPairLoads + 1)
+
+    // Once the short TTL passes, the authoritative store is read again.
+    current = paired.deviceExpiresAt + 1_000
+    expect(await access.authorizedDevices()).toEqual([])
+    expect(loads).toBe(afterPairLoads + 2)
+    await access.close()
+  })
+
+  it('invalidates the shared authorization metadata cache on pair, revoke and reset across controllers', async () => {
+    let current = 100_000
+    const backing = new MemoryDeviceStore()
+    let loads = 0
+    const store: DeviceStore = {
+      async load() { loads++; return backing.load() },
+      async save(snapshot) { await backing.save(snapshot) },
+    }
+    const writer = controller(store, () => current)
+    const reader = controller(store, () => current)
+    await writer.initialize()
+    await reader.initialize()
+    const initialLoads = loads
+    expect(await reader.authorizedDevices()).toEqual([])
+    expect(loads).toBe(initialLoads + 1)
+    expect(await reader.authorizedDevices()).toEqual([])
+    expect(loads).toBe(initialLoads + 1)
+
+    const firstWindow = await writer.openPairing()
+    const first = await writer.pair('first', firstWindow.token)
+    expect(await reader.authorizedDevices()).toEqual([{ id: first.deviceId, expiresAt: first.deviceExpiresAt }])
+    expect(loads).toBe(initialLoads + 2)
+
+    const secondWindow = await writer.openPairing()
+    const second = await writer.pair('second', secondWindow.token)
+    expect(await reader.authorizedDevices()).toEqual([
+      { id: first.deviceId, expiresAt: first.deviceExpiresAt },
+      { id: second.deviceId, expiresAt: second.deviceExpiresAt },
+    ])
+    expect(loads).toBe(initialLoads + 3)
+
+    expect(await writer.revokeDevice(first.deviceId)).toBe(true)
+    expect(await reader.authorizedDevices()).toEqual([{ id: second.deviceId, expiresAt: second.deviceExpiresAt }])
+    expect(loads).toBe(initialLoads + 4)
+
+    await writer.resetDevices()
+    expect(await reader.authorizedDevices()).toEqual([])
+    expect(loads).toBe(initialLoads + 5)
+    await writer.close()
+    await reader.close()
+  })
+
+  it('invalidates cached authorization when a built-in store is saved directly', async () => {
+    const current = 100_000
+    const store = new MemoryDeviceStore()
+    const access = controller(store, () => current)
+    await access.initialize()
+    const opened = await access.openPairing()
+    const paired = await access.pair('peer', opened.token)
+    expect(await access.authorizedDevices()).toEqual([{ id: paired.deviceId, expiresAt: paired.deviceExpiresAt }])
+    await store.save({ version: 2, devices: [] })
+    expect(await access.authorizedDevices()).toEqual([])
+    await access.close()
+  })
 })
 
 describe('native credential identity', () => {
