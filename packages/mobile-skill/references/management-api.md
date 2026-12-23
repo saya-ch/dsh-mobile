@@ -77,8 +77,11 @@ The correct order is install, then configure, then `POST /remote/control {"runni
 | `POST /remote/iroh/component/install` | `{confirm:true}` — reuses a valid companion copy when one exists |
 | `POST /remote/iroh/component/purge` | `{confirm:true}` — refuses with `409 iroh_component_running` while the channel is on |
 | `POST /remote/iroh/pairing/begin` | `{}` — returns the descriptor and `qrSvg`; requires `state === 'ready'` |
+| `POST /remote/iroh/relay` | `{mode:"default"\|"official"\|"custom", urls?}` — `default` and `official` need no `urls`; `custom` needs one to eight `https://` origins |
 
 The descriptor contains the pairing code and the gateway token. Do not print it.
+
+The relay body replaces the whole choice: `default` sends no relay arguments, `official` resolves to `https://relay.saya.work/` (and accepts only that URL in `urls`), and `custom` takes your own origins — an `https://` origin with a hostname and no path, credentials, query or fragment, no IP literal, at most 8 after de-duplication. A successful write answers `200` with the whole remote payload and reconnects a running iroh channel. A rejected body answers `400 iroh_relay_invalid`. The setting is persisted in `<state>/remote/iroh/relay.json` and read back under `providers.iroh.configuration` (`mode`, `urls`, `officialUrl`, `maxUrls`); a running channel also reports the relays it was launched with and whether the current path is `direct` or via a `relay`.
 
 ### origin
 
@@ -119,7 +122,7 @@ Pairing is the step that actually lets a phone in, so when the user asks to pair
 | `POST /remote/pairing/open` | `{ttlMs?}` | The selected remote channel |
 | `POST /remote/iroh/pairing/begin` | `{}` | iroh — a descriptor instead of a URL; requires `state === 'ready'` |
 
-The first two answer `201` with `{token, expiresAt, appKey, pairUrl, appPairUrl, qrSvg}`. iroh answers with the ten descriptor fields plus `qrSvg`.
+The first two answer `201` with `{token, expiresAt, appKey, pairUrl, appPairUrl, qrSvg}`. iroh answers with the ten base descriptor fields — plus `relay` when a non-default relay is configured — and `qrSvg`.
 
 **The window is short.** 2 minutes by default (`pairingTtlMs`), 5 minutes on iroh. Ask whether the phone is ready *before* opening it; a code generated while the user is still looking for their phone has usually expired by the time they scan it. Say when it expires.
 
