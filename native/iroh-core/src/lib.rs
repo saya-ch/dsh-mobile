@@ -493,6 +493,44 @@ mod tests {
         create_private_directory(&dir).unwrap();
         dir
     }
+    /// The relay host policy the plugin, the Android app, the Windows client
+    /// and this crate share: an address is never a relay host name, in any
+    /// spelling.
+    #[test]
+    fn relay_hosts_follow_the_shared_address_policy() {
+        // The same table the plugin, the Android app and the Windows client
+        // assert. A relay origin never names an address, however it is spelled.
+        const REJECTED: &[&str] = &[
+            "https://2130706433./",
+            "https://0177.0.0.1./",
+            "https://1./",
+            "https://relay.example.123./",
+            "https://0x7f000001/",
+            "https://0xdeadbeef/",
+            "https://0x1ffffffff/",
+            "https://relay.example.0x7f/",
+            "https://1.2.3.4.5/",
+        ];
+        const ACCEPTED: &[(&str, &str)] = &[
+            ("https://0xzz/", "https://0xzz/"),
+            ("https://0xzz.example.com/", "https://0xzz.example.com/"),
+            ("https://relay.example.com./", "https://relay.example.com./"),
+        ];
+        for value in REJECTED {
+            assert!(
+                parse_relay_urls([*value]).is_err(),
+                "accepted the address {value}"
+            );
+        }
+        for (value, expected) in ACCEPTED {
+            // A name that only looks like an address stays a name.
+            assert_eq!(
+                parse_relay_urls([*value]).unwrap(),
+                vec![expected.to_string()],
+                "refused the name {value}"
+            );
+        }
+    }
     #[test]
     fn all_messages_round_trip() {
         for m in [
