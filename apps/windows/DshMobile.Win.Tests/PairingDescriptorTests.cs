@@ -136,4 +136,33 @@ public class PairingDescriptorTests
         Assert.Equal(5, PairingDescriptor.NormalizeRelayUrls(Enumerable.Range(0, 5).Select(longName)).Length);
         Assert.Throws<FormatException>(() => PairingDescriptor.NormalizeRelayUrls(Enumerable.Range(0, 6).Select(longName)));
     }
+
+    [Fact]
+    public void NormalizeRelayUrls_FollowsTheSharedRelayHostPolicy()
+    {
+        // The plugin, the sidecar, the Android app and the Windows client share
+        // one policy: an address is never a relay host name, in any spelling.
+        foreach (var relay in new[]
+        {
+            "https://2130706433./",
+            "https://0177.0.0.1./",
+            "https://1./",
+            "https://relay.example.123./",
+            "https://0x7f000001/",
+            "https://0xdeadbeef/",
+            "https://0x1ffffffff/",
+            "https://relay.example.0x7f/",
+            "https://1.2.3.4.5/",
+        })
+        {
+            Assert.Throws<FormatException>(() => PairingDescriptor.NormalizeRelayUrls(new[] { relay }));
+        }
+        // A name that only looks like an address stays a name.
+        Assert.Equal(
+            new[] { "https://0xzz/", "https://0xzz.example.com/", "https://relay.example.com./" },
+            PairingDescriptor.NormalizeRelayUrls(new[]
+            {
+                "https://0xzz/", "https://0xzz.example.com/", "https://relay.example.com./",
+            }));
+    }
 }

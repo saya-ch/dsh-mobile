@@ -25,6 +25,8 @@ internal data class IrohDeviceBinding(
         /** The encoded relay list has to fit the pairing descriptor. */
         const val MAX_RELAY_TOTAL_BYTES = 512
         private val HEX = Regex("^[a-f0-9]{64}$")
+        /** A host label spelled in hexadecimal, the shorthand for an IPv4 address. */
+        private val HEX_LABEL = Regex("^0[xX][0-9a-fA-F]+$")
         fun isIrohHost(host: String): Boolean = host == "iroh.localhost" || host.endsWith(".iroh.localhost")
 
         /** Accept only canonical https domain origins, deduplicated in order; null means invalid. */
@@ -43,7 +45,7 @@ internal data class IrohDeviceBinding(
                 // Only relay domain names are accepted: an IP literal pins an
                 // address the operator cannot rename.
                 if (isIpLiteral(uri.host)) return null
-                val host = if (uri.host.contains(':')) "[${uri.host}]" else uri.host
+                val host = uri.host
                 val port = if (uri.port == -1 || uri.port == 443) "" else ":${uri.port}"
                 val normalized = "https://${host.lowercase()}$port/"
                 if (out.none { it == normalized }) out += normalized
@@ -58,13 +60,18 @@ internal data class IrohDeviceBinding(
         /** IPv4 and IPv6 literals, with or without brackets, are not relay host names. */
         private fun isIpLiteral(host: String?): Boolean {
             if (host.isNullOrEmpty()) return false
-            val bare = host.removeSurrounding("[", "]")
+            // A trailing dot is the root label of a fully qualified name; it must
+            // not hide the address the name points at.
+            val bare = host.removeSurrounding("[", "]").trimEnd('.')
             if (bare.isEmpty()) return false
             if (bare.contains(':')) return bare.all { it.isDigit() || it in "abcdefABCDEF:." }
             // A host whose last label is only digits is an address shorthand
             // (2130706433, 0177.0.0.1), never a relay domain name.
             val lastLabel = bare.substringAfterLast('.', bare)
             if (lastLabel.isNotEmpty() && lastLabel.all { it.isDigit() }) return true
+            // A hexadecimal last label is an address shorthand too
+            // (0x7f000001, relay.example.0x7f), never a relay domain name.
+            if (HEX_LABEL.matches(lastLabel)) return true
             val parts = bare.split('.')
             if (parts.size != 4) return false
             return parts.all { part -> part.isNotEmpty() && part.length <= 3 && part.all { it.isDigit() } }

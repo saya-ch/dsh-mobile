@@ -47,6 +47,22 @@ describe('iroh relay configuration', () => {
     expect(normalizeIrohRelayUrl('https://relay.example.com:8443/')).toBe('https://relay.example.com:8443/')
   })
 
+  it('follows the relay host policy the sidecar and both clients share', () => {
+    // The plugin, the sidecar, the Android app and the Windows client refuse
+    // the same spellings of an address.
+    for (const value of [
+      'https://2130706433./', 'https://0177.0.0.1./', 'https://1./', 'https://relay.example.123./',
+      'https://0x7f000001/', 'https://0xdeadbeef/', 'https://0x1ffffffff/', 'https://relay.example.0x7f/',
+      'https://1.2.3.4.5/',
+    ]) {
+      expect(() => normalizeIrohRelayUrl(value)).toThrow('iroh_relay_invalid')
+    }
+    // A name that only looks like an address stays a name.
+    expect(normalizeIrohRelayUrl('https://0xzz/')).toBe('https://0xzz/')
+    expect(normalizeIrohRelayUrl('https://0xzz.example.com/')).toBe('https://0xzz.example.com/')
+    expect(normalizeIrohRelayUrl('https://relay.example.com./')).toBe('https://relay.example.com./')
+  })
+
   it('accepts an official relay without a url list and keeps the list budget bounded', () => {
     expect(parseIrohRelaySettings({ mode: 'official' })).toEqual({ mode: 'official', urls: [OFFICIAL_IROH_RELAY_URL] })
     expect(parseIrohRelaySettings({ mode: 'official', urls: [] })).toEqual({ mode: 'official', urls: [OFFICIAL_IROH_RELAY_URL] })

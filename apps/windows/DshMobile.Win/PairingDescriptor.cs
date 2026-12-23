@@ -55,11 +55,11 @@ internal sealed record PairingDescriptor(
                 throw new FormatException("relay URL must be an https origin without credentials, path, query or fragment");
             // Only relay domain names are accepted: an IP literal pins an address
             // the operator cannot rename.
-            if (IsIpLiteral(uri.Host))
+            var host = RelayHost(text);
+            if (IsIpLiteral(host))
                 throw new FormatException("relay URL must use a domain name, not an IP address");
-            var host = uri.HostNameType == UriHostNameType.IPv6 ? $"[{uri.Host}]" : uri.Host.ToLowerInvariant();
             var port = uri.IsDefaultPort || uri.Port == 443 ? "" : $":{uri.Port}";
-            var normalized = $"https://{host}{port}/";
+            var normalized = $"https://{host.ToLowerInvariant()}{port}/";
             if (!output.Contains(normalized)) output.Add(normalized);
         }
         // The encoded relay list has to fit the pairing descriptor, so its total
@@ -70,19 +70,53 @@ internal sealed record PairingDescriptor(
         return output.ToArray();
     }
 
+    /// <summary>
+    /// The host as the URL spells it. The parser canonicalizes a fully qualified
+    /// name by dropping its root label, and the relay list of a device has to
+    /// stay byte for byte the list the plugin sent.
+    /// </summary>
+    private static string RelayHost(string text)
+    {
+        var authority = text;
+        var scheme = authority.IndexOf("://", StringComparison.Ordinal);
+        if (scheme >= 0) authority = authority[(scheme + 3)..];
+        var end = authority.IndexOfAny(['/', '?', '#']);
+        if (end >= 0) authority = authority[..end];
+        var userInfo = authority.LastIndexOf('@');
+        if (userInfo >= 0) authority = authority[(userInfo + 1)..];
+        if (authority.StartsWith('['))
+        {
+            var close = authority.IndexOf(']');
+            return close >= 0 ? authority[..(close + 1)] : authority;
+        }
+        var colon = authority.LastIndexOf(':');
+        return colon >= 0 ? authority[..colon] : authority;
+    }
+
     /// <summary>IPv4 and IPv6 literals, with or without brackets, are not relay host names.</summary>
     private static bool IsIpLiteral(string host)
     {
         var bare = host.StartsWith('[') && host.EndsWith(']') ? host[1..^1] : host;
+        // A trailing dot is the root label of a fully qualified name; it must
+        // not hide the address the name points at.
+        bare = bare.TrimEnd('.');
         if (bare.Length == 0) return false;
         if (bare.Contains(':')) return bare.All(IsHexOrSeparator);
         // A host whose last label is only digits is an address shorthand
         // (2130706433, 0177.0.0.1), never a relay domain name.
         var lastLabel = bare[(bare.LastIndexOf('.') + 1)..];
         if (lastLabel.Length > 0 && lastLabel.All(char.IsDigit)) return true;
+        // A hexadecimal last label is an address shorthand too
+        // (0x7f000001, relay.example.0x7f), never a relay domain name.
+        if (IsHexadecimalLabel(lastLabel)) return true;
         var parts = bare.Split('.');
         return parts.Length == 4 && parts.All(part => part.Length is > 0 and <= 3 && part.All(char.IsDigit));
     }
+
+    /// <summary>Whether the label spells an address in hexadecimal (0x7f000001).</summary>
+    private static bool IsHexadecimalLabel(string label) =>
+        label.Length > 2 && label[0] == '0' && (label[1] == 'x' || label[1] == 'X') &&
+        label[2..].All(c => char.IsDigit(c) || c is >= 'a' and <= 'f' || c is >= 'A' and <= 'F');
 
     /// <summary>Hex digits and the separators an IPv6 literal may use.</summary>
     private static bool IsHexOrSeparator(char c) =>

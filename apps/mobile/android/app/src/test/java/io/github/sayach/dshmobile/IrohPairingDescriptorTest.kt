@@ -193,6 +193,31 @@ class IrohPairingDescriptorTest {
     }
 
     @Test
+    fun relayHostsFollowTheSharedAddressPolicy() {
+        // The plugin, the sidecar, the Android app and the Windows client share
+        // one policy: an address is never a relay host name, in any spelling.
+        for (relay in listOf(
+            "https://2130706433./",
+            "https://0177.0.0.1./",
+            "https://1./",
+            "https://relay.example.123./",
+            "https://0x7f000001/",
+            "https://0xdeadbeef/",
+            "https://0x1ffffffff/",
+            "https://relay.example.0x7f/",
+            "https://1.2.3.4.5/",
+        )) {
+            assertNull(relay, IrohDeviceBinding.normalizeRelayUrls(listOf(relay)))
+        }
+        // A name that only looks like an address stays a name.
+        assertEquals(
+            listOf("https://0xzz/", "https://0xzz.example.com/", "https://relay.example.com./"),
+            IrohDeviceBinding.normalizeRelayUrls(
+                listOf("https://0xzz/", "https://0xzz.example.com/", "https://relay.example.com/")),
+        )
+    }
+
+    @Test
     fun rejectsIdentityOriginCodesExpiryAndCertificateSubstitution() {
         val mutations: List<(JSONObject) -> Unit> = listOf(
             { it.put("version", 2) }, { it.put("type", "other") },
