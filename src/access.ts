@@ -1,4 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { deviceStoreGeneration } from './storage.js'
 import type { DeviceSnapshot, DeviceStore, StoredDevice } from './storage.js'
 
 /** Stable error categories converted to deliberately terse HTTP responses. */
@@ -67,6 +68,43 @@ export type SessionEndReason = 'logout' | 'expired' | 'evicted' | 'revoked'
 export interface PersistentDeviceAuthorization {
   readonly id: string
   readonly expiresAt: number
+}
+
+/** Short lifetime for the authorization metadata read shared by controllers using the same store. */
+const AUTHORIZED_DEVICES_TTL_MS = 1_000
+
+interface AuthorizedDevicesCache {
+  /** Bumped on every durable device mutation so a load that raced one is never cached. */
+  generation: number
+  entry: {
+    readonly loadedAt: number
+    /** Store revision at load time; a built-in store's direct save invalidates the entry at once. */
+    readonly storeGeneration: number
+    readonly devices: readonly PersistentDeviceAuthorization[]
+  } | undefined
+}
+
+/**
+ * Keyed by the authoritative store rather than by controller: two controllers
+ * sharing one store share the cache and each mutation invalidates it for both,
+ * preserving immediate revocation visibility.
+ */
+const authorizedDevicesCaches = new WeakMap<DeviceStore, AuthorizedDevicesCache>()
+
+function authorizedDevicesCache(store: DeviceStore): AuthorizedDevicesCache {
+  let cache = authorizedDevicesCaches.get(store)
+  if (cache === undefined) {
+    cache = { generation: 0, entry: undefined }
+    authorizedDevicesCaches.set(store, cache)
+  }
+  return cache
+}
+
+function invalidateAuthorizedDevices(store: DeviceStore): void {
+  const cache = authorizedDevicesCaches.get(store)
+  if (cache === undefined) return
+  cache.generation += 1
+  cache.entry = undefined
 }
 
 /** Why a persistent-device removal is durably committed. */
@@ -220,11 +258,15 @@ export class AccessController {
   /** Load and validate digest-only durable state before accepting traffic. */
   async initialize(): Promise<void> {
     if (this.initialized || this.closing) throw new Error('access controller cannot be initialized again')
+    invalidateAuthorizedDevices(this.store)
     const snapshot = await this.store.load()
     // Older releases retained revoked identities. Remove those tombstones on upgrade.
     const devices = snapshot.devices.filter(device => device.revokedAt === undefined)
     if (devices.length > this.options.maxDevices) throw new Error('device state exceeds configured maxDevices')
-    if (devices.length !== snapshot.devices.length) await this.store.save(this.snapshot(devices))
+    if (devices.length !== snapshot.devices.length) {
+      await this.store.save(this.snapshot(devices))
+      invalidateAuthorizedDevices(this.store)
+    }
     this.devices = devices
     this.initialized = true
   }
@@ -400,6 +442,7 @@ export class AccessController {
         const retained = this.devices.filter(candidate => candidate.revokedAt === undefined && candidate.expiresAt > now)
         const next = [...retained, device]
         await this.store.save(this.snapshot(next))
+        invalidateAuthorizedDevices(this.store)
         this.devices = next
         const session = this.createSession(device, now)
         return Object.freeze({
@@ -510,6 +553,7 @@ export class AccessController {
       const next = this.devices.filter(device => device.id !== deviceId)
       if (next.length === this.devices.length) return false
       await this.store.save(this.snapshot(next))
+      invalidateAuthorizedDevices(this.store)
       this.devices = next
       try {
         for (const [key, session] of this.sessions) {
@@ -528,6 +572,7 @@ export class AccessController {
     await this.exclusive(async () => {
       const removedIds = this.devices.map(device => device.id)
       await this.store.save(this.snapshot([]))
+      invalidateAuthorizedDevices(this.store)
       this.devices = []
       this.pairingWindow = undefined
       try {
@@ -540,16 +585,38 @@ export class AccessController {
 
   /**
    * Read fresh persistent-device authorization metadata without changing credentials,
-   * last-seen state, Session state, or the backing store.
+   * last-seen state, Session state, or the backing store. Reads are shared per store
+   * for at most one second; pairing, revocation and reset invalidate the entry at once,
+   * and expiry is always evaluated against the current clock.
    */
   async authorizedDevices(): Promise<readonly PersistentDeviceAuthorization[]> {
     this.requireInitialized()
+    const cache = authorizedDevicesCache(this.store)
+    const now = this.now()
+    const storeGeneration = deviceStoreGeneration(this.store)
+    const cached = cache.entry
+    if (cached !== undefined && cached.storeGeneration === storeGeneration
+      && now >= cached.loadedAt && now - cached.loadedAt < AUTHORIZED_DEVICES_TTL_MS) {
+      return this.authorizedDevicesAt(cached.devices, now)
+    }
+    const generation = cache.generation
     const snapshot = await this.store.load()
     this.requireInitialized()
-    const now = this.now()
-    return Object.freeze(snapshot.devices
-      .filter(device => device.revokedAt === undefined && device.expiresAt > now)
+    const devices = Object.freeze(snapshot.devices
+      .filter(device => device.revokedAt === undefined)
       .map(device => Object.freeze({ id: device.id, expiresAt: device.expiresAt })))
+    const loadedAt = this.now()
+    if (cache.generation === generation && deviceStoreGeneration(this.store) === storeGeneration) {
+      cache.entry = { loadedAt, storeGeneration, devices }
+    }
+    return this.authorizedDevicesAt(devices, loadedAt)
+  }
+
+  private authorizedDevicesAt(
+    devices: readonly PersistentDeviceAuthorization[],
+    now: number,
+  ): readonly PersistentDeviceAuthorization[] {
+    return Object.freeze(devices.filter(device => device.expiresAt > now))
   }
 
   /** Safe metadata for the loopback administration surface. */

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Context, Logger, type Exporter } from '@deepseek-ai/cordis'
+import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { inspect } from 'node:util'
 
@@ -296,5 +297,139 @@ describe('Windows private files under a desktop execFile wrapper', () => {
     const result = await restrictPrivateFile('fixture.json').catch((error: unknown) => error)
     expect(result).toMatchObject({ stage: 'sid-query', code: undefined })
     expect(inspect(result, { depth: 10 })).not.toContain('secret inspection failure')
+  })
+
+  it('caches a verified Windows file ACL by identity and retries changed or refused files', async () => {
+    const file = 'cached.json'
+    const stats = new Map<string, Record<string, unknown>>()
+    const identity = (version: number): Record<string, unknown> => ({
+      isDirectory: () => false, isFile: () => true, isSymbolicLink: () => false,
+      dev: 1, ino: 7, size: 1, mtimeMs: version, ctimeMs: version, birthtimeMs: 1,
+    })
+    stats.set(file, identity(1))
+    commands.lstat.mockImplementation(async (path: string) => stats.get(path)
+      ?? { isDirectory: () => true, isSymbolicLink: () => false })
+    const icaclsCalls = () => commands.exec.mock.calls.filter(call => call[0] === nativeIcacls).length
+    const { restrictPrivateFile } = await import('../src/private-file.js')
+
+    await restrictPrivateFile(file)
+    await restrictPrivateFile(file)
+    expect(icaclsCalls()).toBe(1)
+    expect(commands.chmod).toHaveBeenCalledTimes(2)
+
+    // An ACL edit or file replacement changes the identity and forces verification again.
+    stats.set(file, identity(2))
+    await restrictPrivateFile(file)
+    expect(icaclsCalls()).toBe(2)
+
+    // A refusal is never cached: the next call must try icacls again.
+    const warning = vi.spyOn(process, 'emitWarning').mockImplementation(() => {})
+    commands.exec.mockImplementation((tool, _args, _options, callback) => {
+      callback(tool === nativeIcacls ? Object.assign(new Error('ACL denied'), { code: 5 }) : null,
+        '"user","S-1-5-21-123"', '')
+    })
+    stats.set(file, identity(3))
+    await expect(restrictPrivateFile(file)).resolves.toBeUndefined()
+    expect(icaclsCalls()).toBe(3)
+    expect(warning).toHaveBeenCalledTimes(1)
+
+    commands.exec.mockImplementation((tool, _args, _options, callback) => {
+      callback(null, tool === nativeWhoami ? '"user","S-1-5-21-123"' : '', '')
+    })
+    await restrictPrivateFile(file)
+    expect(icaclsCalls()).toBe(4)
+    await restrictPrivateFile(file)
+    expect(icaclsCalls()).toBe(4)
+  })
+
+  it('protects a directory once, inherits that ACL for new temporary files, and promotes the verified target', async () => {
+    const parent = 'private-dir'
+    const temporary = join(parent, 'state.tmp')
+    const final = join(parent, 'state.json')
+    const existing = join(parent, 'existing.json')
+    const dirStat = (version: number): Record<string, unknown> => ({
+      isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false,
+      dev: 2, ino: 9, birthtimeMs: version,
+    })
+    const fileStat = (ino: number): Record<string, unknown> => ({
+      isDirectory: () => false, isFile: () => true, isSymbolicLink: () => false,
+      dev: 2, ino, size: 4, mtimeMs: 1, ctimeMs: 1, birthtimeMs: 1,
+    })
+    const stats = new Map<string, Record<string, unknown>>([[parent, dirStat(1)]])
+    commands.lstat.mockImplementation(async (path: string) => stats.get(path)
+      ?? { isDirectory: () => true, isSymbolicLink: () => false })
+    const icaclsCalls = () => commands.exec.mock.calls.filter(call => call[0] === nativeIcacls).length
+    const {
+      inheritPrivateFileProtection, promotePrivateFileProtection, restrictPrivateDirectory, restrictPrivateFile,
+    } = await import('../src/private-file.js')
+
+    await restrictPrivateDirectory(parent, { recursive: false })
+    await restrictPrivateDirectory(parent, { recursive: false })
+    expect(icaclsCalls()).toBe(1)
+    expect(commands.readdir).not.toHaveBeenCalled()
+
+    // A fresh temporary file in the protected directory inherits the ACL and needs no icacls spawn.
+    stats.set(temporary, fileStat(11))
+    const release = await inheritPrivateFileProtection(temporary)
+    await restrictPrivateFile(temporary)
+    expect(icaclsCalls()).toBe(1)
+    expect(commands.chmod).toHaveBeenLastCalledWith(temporary, 0o600)
+
+    // The promoted file keeps the verified cache entry, so later reads also skip icacls.
+    stats.set(final, fileStat(11))
+    await promotePrivateFileProtection(temporary, final)
+    await restrictPrivateFile(final)
+    expect(icaclsCalls()).toBe(1)
+    release()
+
+    // Existing or unrelated files are not trusted just because their parent is protected.
+    stats.set(existing, fileStat(12))
+    await restrictPrivateFile(existing)
+    expect(icaclsCalls()).toBe(2)
+
+    // Replacing the parent invalidates its cached identity, so inheritance is not assumed.
+    stats.set(parent, dirStat(2))
+    const replacedTemporary = join(parent, 'replaced.tmp')
+    const noInherit = await inheritPrivateFileProtection(replacedTemporary)
+    stats.set(replacedTemporary, fileStat(13))
+    await restrictPrivateFile(replacedTemporary)
+    expect(icaclsCalls()).toBe(3)
+    noInherit()
+    await restrictPrivateDirectory(parent, { recursive: false })
+    expect(icaclsCalls()).toBe(4)
+    const nextTemporary = join(parent, 'next.tmp')
+    stats.set(nextTemporary, fileStat(14))
+    const releaseNext = await inheritPrivateFileProtection(nextTemporary)
+    await restrictPrivateFile(nextTemporary)
+    expect(icaclsCalls()).toBe(4)
+    releaseNext()
+  })
+
+  it('still visits existing children when a directory was only protected non-recursively', async () => {
+    const parent = 'mixed-dir'
+    const child = join(parent, 'old.json')
+    const dirStat = { isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false, dev: 3, ino: 20, birthtimeMs: 1 }
+    const childStat = {
+      isDirectory: () => false, isFile: () => true, isSymbolicLink: () => false,
+      dev: 3, ino: 21, size: 2, mtimeMs: 1, ctimeMs: 1, birthtimeMs: 1,
+    }
+    const stats = new Map<string, Record<string, unknown>>([[parent, dirStat], [child, childStat]])
+    commands.lstat.mockImplementation(async (path: string) => stats.get(path)
+      ?? { isDirectory: () => true, isSymbolicLink: () => false })
+    commands.readdir.mockResolvedValue(['old.json'])
+    const icaclsCalls = () => commands.exec.mock.calls.filter(call => call[0] === nativeIcacls).length
+    const { restrictPrivateDirectory } = await import('../src/private-file.js')
+
+    await restrictPrivateDirectory(parent, { recursive: false })
+    expect(icaclsCalls()).toBe(1)
+    expect(commands.readdir).not.toHaveBeenCalled()
+
+    await restrictPrivateDirectory(parent)
+    expect(icaclsCalls()).toBe(2)
+    expect(commands.readdir).toHaveBeenCalledTimes(1)
+
+    await restrictPrivateDirectory(parent)
+    expect(icaclsCalls()).toBe(2)
+    expect(commands.readdir).toHaveBeenCalledTimes(1)
   })
 })

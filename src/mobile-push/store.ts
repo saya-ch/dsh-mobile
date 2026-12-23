@@ -1,7 +1,12 @@
 import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { randomBytes } from 'node:crypto'
-import { restrictPrivateFile } from '../private-file.js'
+import {
+  inheritPrivateFileProtection,
+  promotePrivateFileProtection,
+  restrictPrivateDirectory,
+  restrictPrivateFile,
+} from '../private-file.js'
 import { parseJsonText } from '../json-file.js'
 import { canonicalPushEndpoint } from './endpoint.js'
 import { isPushLocale, MAX_REGISTRATIONS_PER_DEVICE, MAX_REGISTRATIONS_PER_SCOPE } from './contracts.js'
@@ -17,6 +22,7 @@ async function ensurePrivateDirectory(directory: string): Promise<void> {
   const stat = await lstat(absolute)
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('push state parent must be a managed non-symlink directory')
   if (process.platform !== 'win32' && (stat.mode & 0o077) !== 0) throw new Error('push state parent permissions must be owner-only')
+  if (process.platform === 'win32') await restrictPrivateDirectory(absolute, { recursive: false })
 }
 
 function object(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value) }
@@ -131,9 +137,15 @@ async function writePrivateJson(file: string, serialized: string, subject: strin
   const temporary = join(directory, `.${basename(file)}.${randomBytes(12).toString('hex')}.tmp`)
   try {
     await writeFile(temporary, '', { encoding: 'utf8', flag: 'wx', mode: 0o600 })
-    await restrictPrivateFile(temporary)
+    const release = await inheritPrivateFileProtection(temporary)
+    try {
+      await restrictPrivateFile(temporary)
+    } finally {
+      release()
+    }
     await writeFile(temporary, serialized, { encoding: 'utf8', flag: 'r+' })
     await rename(temporary, file)
+    await promotePrivateFileProtection(temporary, file)
   } catch (error) {
     try { await rm(temporary, { force: true }) } catch (cleanupError) { throw new AggregateError([error, cleanupError], `${subject} write and cleanup both failed`) }
     throw error

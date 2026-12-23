@@ -1,9 +1,70 @@
 import { chmod, lstat, readdir } from 'node:fs/promises'
-import { join, win32 } from 'node:path'
+import { dirname, join, resolve, win32 } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { execFileText as execFile } from './exec-file.js'
 
 let userSidTask: Promise<string> | undefined
+
+/**
+ * Paths whose current file or directory identity already carries the restrictive
+ * Windows access list. The identity changes on rewrite, rename or ACL edits, so
+ * a replaced or re-permissioned path is verified again instead of trusted.
+ */
+const MAX_VERIFIED_FILES = 1024
+const MAX_PROTECTED_DIRECTORIES = 256
+interface ProtectedDirectory {
+  readonly identity: string
+  /** Whether every existing child was visited when the directory was protected. */
+  readonly recursive: boolean
+}
+const verifiedFiles = new Map<string, string>()
+const protectedDirectories = new Map<string, ProtectedDirectory>()
+const inheritedFiles = new Map<string, string>()
+const FILE_IDENTITY_FIELDS = ['dev', 'ino', 'size', 'mtimeMs', 'ctimeMs', 'birthtimeMs'] as const
+// Directory timestamps change whenever a child is created or renamed, so identity uses only
+// fields that survive child writes; replacing the directory still changes inode/birth time.
+const DIRECTORY_IDENTITY_FIELDS = ['dev', 'ino', 'birthtimeMs'] as const
+
+function normalizedPath(path: string): string {
+  return resolve(path)
+}
+
+/** A metadata signature that changes when the entry is replaced or its ACL is edited. */
+function statIdentity(stat: unknown, fields: readonly string[]): string | undefined {
+  if (stat === null || typeof stat !== 'object') return undefined
+  const record = stat as Record<string, unknown>
+  const values: string[] = []
+  for (const field of fields) {
+    const value = record[field]
+    if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
+    values.push(String(value))
+  }
+  return values.join(':')
+}
+
+async function identityOf(path: string, fields: readonly string[]): Promise<string | undefined> {
+  try { return statIdentity(await lstat(path), fields) } catch { return undefined }
+}
+
+function rememberVerifiedFile(key: string, identity: string): void {
+  verifiedFiles.delete(key)
+  verifiedFiles.set(key, identity)
+  while (verifiedFiles.size > MAX_VERIFIED_FILES) {
+    const oldest = verifiedFiles.keys().next().value
+    if (oldest === undefined) break
+    verifiedFiles.delete(oldest)
+  }
+}
+
+function rememberProtectedDirectory(key: string, value: ProtectedDirectory): void {
+  protectedDirectories.delete(key)
+  protectedDirectories.set(key, value)
+  while (protectedDirectories.size > MAX_PROTECTED_DIRECTORIES) {
+    const oldest = protectedDirectories.keys().next().value
+    if (oldest === undefined) break
+    protectedDirectories.delete(oldest)
+  }
+}
 
 /** Windows permission operation that failed before the private file became usable. */
 export type PrivateFilePermissionStage = 'sid-query' | 'acl-apply'
@@ -187,6 +248,16 @@ async function permittedUserSid(): Promise<string | undefined> {
 export async function restrictPrivateFile(file: string, mode = 0o600): Promise<void> {
   await applyPrivateMode(file, mode)
   if (process.platform !== 'win32') return
+  const key = normalizedPath(file)
+  const identity = await identityOf(file, FILE_IDENTITY_FIELDS)
+  if (inheritedFiles.has(key)) {
+    // The file was just created in a directory whose inheritable ACL was applied
+    // and verified; it already carries exactly those entries.
+    if (identity !== undefined) rememberVerifiedFile(key, identity)
+    return
+  }
+  if (identity !== undefined && verifiedFiles.get(key) === identity) return
+  verifiedFiles.delete(key)
   const userSid = await permittedUserSid()
   if (userSid === undefined) return
   try {
@@ -202,49 +273,72 @@ export async function restrictPrivateFile(file: string, mode = 0o600): Promise<v
       '*S-1-5-11',
       '*S-1-5-32-545',
     ], { encoding: 'utf8', windowsHide: true, timeout: 10_000 }))
+    if (identity !== undefined) rememberVerifiedFile(key, identity)
   } catch (error) {
     if (!isRefusedPermission(error)) throw error
     degradeProtection(error)
   }
 }
 
+/** Options for restricting a private directory. */
+export interface RestrictPrivateDirectoryOptions {
+  /**
+   * When false, only the directory itself is restricted and existing children
+   * are left untouched; files created later inherit its access list.
+   */
+  readonly recursive?: boolean
+}
+
 /**
- * Restrict a plugin-owned private directory (and what already sits inside it)
- * so a strict native consumer can verify every ancestor and the leaf itself.
- * Inheritance is disabled and re-granted to the current user, SYSTEM and
- * administrators only; future children inherit the same compliant entries.
- * Reparse points are never followed: a linked child is left alone and fails
- * closed downstream instead of being repaired here.
+ * Restrict a plugin-owned private directory (and, unless `recursive` is false,
+ * what already sits inside it) so a strict native consumer can verify every
+ * ancestor and the leaf itself. Inheritance is disabled and re-granted to the
+ * current user, SYSTEM and administrators only; future children inherit the
+ * same compliant entries. Reparse points are never followed: a linked child is
+ * left alone and fails closed downstream instead of being repaired here.
  */
-export async function restrictPrivateDirectory(directory: string): Promise<void> {
+export async function restrictPrivateDirectory(
+  directory: string,
+  options: RestrictPrivateDirectoryOptions = {},
+): Promise<void> {
   await applyPrivateMode(directory, 0o700)
   const entry = await lstat(directory)
   if (!entry.isDirectory() || entry.isSymbolicLink()) {
     throw Object.assign(new Error('private directory is not a real directory'), { code: 'PRIVATE_DIRECTORY_INVALID' })
   }
   if (process.platform !== 'win32') return
-  const userSid = await permittedUserSid()
-  if (userSid === undefined) return
-  const apply = (target: string): Promise<unknown> => permissionOperation('acl-apply', () => execFile(windowsSystemTool('icacls.exe'), [
-    target,
-    '/inheritance:r',
-    '/grant:r',
-    `*${userSid}:(OI)(CI)(F)`,
-    '*S-1-5-18:(OI)(CI)(F)',
-    '*S-1-5-32-544:(OI)(CI)(F)',
-    '/remove:g',
-    '*S-1-1-0',
-    '*S-1-5-11',
-    '*S-1-5-32-545',
-  ], { encoding: 'utf8', windowsHide: true, timeout: 10_000 }))
-  try {
-    await apply(directory)
-  } catch (error) {
-    if (!isRefusedPermission(error)) throw error
-    // The directory keeps its inherited access; its children are still visited,
-    // because a refusal here does not mean every child will be refused.
-    degradeProtection(error)
+  const key = normalizedPath(directory)
+  const identity = statIdentity(entry, DIRECTORY_IDENTITY_FIELDS)
+  const cached = identity === undefined ? undefined : protectedDirectories.get(key)
+  let protectedDirectory = cached !== undefined && cached.identity === identity
+  if (protectedDirectory && (options.recursive === false || cached?.recursive === true)) return
+  if (!protectedDirectory) {
+    const userSid = await permittedUserSid()
+    if (userSid !== undefined) {
+      try {
+        await permissionOperation('acl-apply', () => execFile(windowsSystemTool('icacls.exe'), [
+          directory,
+          '/inheritance:r',
+          '/grant:r',
+          `*${userSid}:(OI)(CI)(F)`,
+          '*S-1-5-18:(OI)(CI)(F)',
+          '*S-1-5-32-544:(OI)(CI)(F)',
+          '/remove:g',
+          '*S-1-1-0',
+          '*S-1-5-11',
+          '*S-1-5-32-545',
+        ], { encoding: 'utf8', windowsHide: true, timeout: 10_000 }))
+        protectedDirectory = true
+        if (identity !== undefined) rememberProtectedDirectory(key, { identity, recursive: false })
+      } catch (error) {
+        if (!isRefusedPermission(error)) throw error
+        // The directory keeps its inherited access; its children are still visited,
+        // because a refusal here does not mean every child will be refused.
+        degradeProtection(error)
+      }
+    }
   }
+  if (options.recursive === false) return
   for (const name of await readdir(directory)) {
     const child = join(directory, name)
     const info = await lstat(child)
@@ -252,4 +346,50 @@ export async function restrictPrivateDirectory(directory: string): Promise<void>
     if (info.isDirectory()) await restrictPrivateDirectory(child)
     else if (info.isFile()) await restrictPrivateFile(child)
   }
+  if (protectedDirectory && identity !== undefined) {
+    rememberProtectedDirectory(key, { identity, recursive: true })
+  }
+}
+
+/**
+ * Register a freshly created temporary file as protected by its already
+ * restricted parent directory. The returned disposer clears the registration
+ * when the write ends, so an unrelated later file at the same path is not
+ * trusted merely because it shares the name.
+ */
+export async function inheritPrivateFileProtection(file: string): Promise<() => void> {
+  if (process.platform !== 'win32') return () => {}
+  const key = normalizedPath(file)
+  const parent = dirname(file)
+  const parentKey = normalizedPath(parent)
+  const cached = protectedDirectories.get(parentKey)
+  if (cached === undefined) return () => {}
+  const identity = await identityOf(parent, DIRECTORY_IDENTITY_FIELDS)
+  if (identity === undefined || identity !== cached.identity) {
+    protectedDirectories.delete(parentKey)
+    return () => {}
+  }
+  inheritedFiles.set(key, parentKey)
+  let active = true
+  return () => {
+    if (!active) return
+    active = false
+    if (inheritedFiles.get(key) === parentKey) inheritedFiles.delete(key)
+  }
+}
+
+/**
+ * Carry a verified temporary file's cache entry to the path it was renamed to,
+ * so the next read of the promoted file does not spawn icacls again. A refused
+ * or failed restriction never enters the cache and is therefore retried.
+ */
+export async function promotePrivateFileProtection(temporary: string, file: string): Promise<void> {
+  if (process.platform !== 'win32') return
+  const temporaryKey = normalizedPath(temporary)
+  const verified = verifiedFiles.get(temporaryKey)
+  verifiedFiles.delete(temporaryKey)
+  inheritedFiles.delete(temporaryKey)
+  if (verified === undefined) return
+  const identity = await identityOf(file, FILE_IDENTITY_FIELDS)
+  if (identity !== undefined) rememberVerifiedFile(normalizedPath(file), identity)
 }
