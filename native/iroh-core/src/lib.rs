@@ -1,6 +1,7 @@
 //! Bounded transport messages and private endpoint identity persistence.
 
 pub mod i18n;
+pub mod relay_health;
 
 #[cfg(unix)]
 mod unix_private;
