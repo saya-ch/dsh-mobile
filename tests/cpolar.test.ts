@@ -346,6 +346,39 @@ describe('cpolar provider lifecycle', () => {
     expect(child.exitCode).toBe(0)
   })
 
+  it('retries a failed Disable on a repeated request and reports the disabled state', async () => {
+    const { child, controller } = await fixture(startLoopbackGateway)
+    let kills = 0
+    const originalKill = child.kill.bind(child)
+    child.kill = (): boolean => {
+      kills += 1
+      return kills <= 2 ? true : originalKill()
+    }
+    await expect(controller.setEnabled(false)).rejects.toThrow('remote_process_stop_timeout')
+    expect(child.exitCode).toBeNull()
+    await expect(controller.setEnabled(false)).resolves.toEqual({ enabled: false, state: 'off' })
+    expect(kills).toBe(3)
+    expect(child.exitCode).toBe(0)
+  })
+
+  it('terminates a retained child before spawning a replacement when enabled again', async () => {
+    const spawned: FakeChild[] = []
+    const { child, controller } = await fixture(startLoopbackGateway, { onSpawn: current => { spawned.push(current) } })
+    let kills = 0
+    const originalKill = child.kill.bind(child)
+    child.kill = (): boolean => {
+      kills += 1
+      return kills <= 2 ? true : originalKill()
+    }
+    await expect(controller.setEnabled(false)).rejects.toThrow('remote_process_stop_timeout')
+    expect(child.exitCode).toBeNull()
+    await expect(controller.setEnabled(true)).resolves.toBeDefined()
+    expect(kills).toBe(3)
+    expect(child.exitCode).toBe(0)
+    expect(spawned).toHaveLength(2)
+    expect(spawned[1]).not.toBe(child)
+  })
+
   it('names what stopped the gateway instead of dropping the cause', async () => {
     // The failure used to be caught and discarded, so the panel said only
     // `gateway_start_failed` and a busy port looked like a bad certificate. One

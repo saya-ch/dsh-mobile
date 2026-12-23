@@ -6,10 +6,12 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
-- **Windows private state no longer spawns `icacls` for every read and write.** A private file is verified once and
-  remembered by its file identity, so a replaced or re-permissioned path is checked again instead of trusted. The
-  state directory is hardened once and its new children inherit that access list, and a renamed state file keeps its
-  verified entry. A refused or failed restriction is never cached and is retried.
+- **Windows private state no longer spawns `icacls` for every read and write.** Device, push, control and
+  remote-provider state stores harden their directory once, and a temporary file created in it inherits that access
+  list. A private file is verified once and its post-`icacls` identity is remembered, so an unchanged file is not
+  rechecked on every read. An external ACL edit changes the directory's change time and is repaired on the next
+  restriction pass, a recursive pass still visits children so a newly added or moved-in file is restricted, and a
+  renamed state file keeps its verified entry. A refused or failed restriction is never cached and is retried.
 - Share the durable device-authorization metadata read by controllers using the same store for up to one second.
   Pairing, revocation and reset invalidate the shared entry immediately, and expiry is always judged against the
   current clock.
@@ -26,7 +28,8 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 - Poll the managed LAN address less often, back off further after consecutive failures and return to the base rate on
   success. The stale-setup and LAN-address warnings are emitted when the state changes, not on every poll.
 - Keep a remote provider's child process handle until its termination has actually succeeded, so a failed stop is
-  retried against the same process instead of losing it.
+  retried against the same process instead of losing it. A repeated Disable retries that retained child, and
+  re-enabling stops it before spawning a replacement.
 - Release the push delivery entry when its origin is unbound, so an inactive origin does not keep its registrations
   alive.
 

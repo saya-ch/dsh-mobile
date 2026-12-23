@@ -315,7 +315,8 @@ describe('Windows private files under a desktop execFile wrapper', () => {
     await restrictPrivateFile(file)
     await restrictPrivateFile(file)
     expect(icaclsCalls()).toBe(1)
-    expect(commands.chmod).toHaveBeenCalledTimes(2)
+    // An unchanged, already-verified file skips both icacls and chmod.
+    expect(commands.chmod).toHaveBeenCalledTimes(1)
 
     // An ACL edit or file replacement changes the identity and forces verification again.
     stats.set(file, identity(2))
@@ -349,7 +350,7 @@ describe('Windows private files under a desktop execFile wrapper', () => {
     const existing = join(parent, 'existing.json')
     const dirStat = (version: number): Record<string, unknown> => ({
       isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false,
-      dev: 2, ino: 9, birthtimeMs: version,
+      dev: 2, ino: 9, ctimeMs: 1, birthtimeMs: version,
     })
     const fileStat = (ino: number): Record<string, unknown> => ({
       isDirectory: () => false, isFile: () => true, isSymbolicLink: () => false,
@@ -408,11 +409,13 @@ describe('Windows private files under a desktop execFile wrapper', () => {
   it('still visits existing children when a directory was only protected non-recursively', async () => {
     const parent = 'mixed-dir'
     const child = join(parent, 'old.json')
-    const dirStat = { isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false, dev: 3, ino: 20, birthtimeMs: 1 }
+    const added = join(parent, 'added.json')
+    const dirStat = { isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false, dev: 3, ino: 20, ctimeMs: 1, birthtimeMs: 1 }
     const childStat = {
       isDirectory: () => false, isFile: () => true, isSymbolicLink: () => false,
       dev: 3, ino: 21, size: 2, mtimeMs: 1, ctimeMs: 1, birthtimeMs: 1,
     }
+    const addedStat = { ...childStat, ino: 22 }
     const stats = new Map<string, Record<string, unknown>>([[parent, dirStat], [child, childStat]])
     commands.lstat.mockImplementation(async (path: string) => stats.get(path)
       ?? { isDirectory: () => true, isSymbolicLink: () => false })
@@ -428,8 +431,51 @@ describe('Windows private files under a desktop execFile wrapper', () => {
     expect(icaclsCalls()).toBe(2)
     expect(commands.readdir).toHaveBeenCalledTimes(1)
 
+    // A recursive pass still walks children, but already-verified files skip icacls.
     await restrictPrivateDirectory(parent)
     expect(icaclsCalls()).toBe(2)
-    expect(commands.readdir).toHaveBeenCalledTimes(1)
+    expect(commands.readdir).toHaveBeenCalledTimes(2)
+
+    // A child added after the earlier pass is discovered and restricted instead of
+    // being assumed covered by a stale recursive directory entry.
+    stats.set(added, addedStat)
+    commands.readdir.mockResolvedValue(['old.json', 'added.json'])
+    await restrictPrivateDirectory(parent)
+    expect(icaclsCalls()).toBe(3)
+    expect(commands.readdir).toHaveBeenCalledTimes(3)
+  })
+
+  it('re-restricts a directory when its change time moves after an ACL edit', async () => {
+    const parent = 'edited-dir'
+    const stats = new Map<string, Record<string, unknown>>()
+    const dirStat = (ctimeMs: number): Record<string, unknown> => ({
+      isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false,
+      dev: 4, ino: 30, ctimeMs, birthtimeMs: 1,
+    })
+    stats.set(parent, dirStat(10))
+    commands.lstat.mockImplementation(async (path: string) => stats.get(path)
+      ?? { isDirectory: () => true, isSymbolicLink: () => false })
+    commands.exec.mockImplementation((tool, args, _options, callback) => {
+      if (tool === nativeWhoami) {
+        callback(null, '"user","S-1-5-21-123"', '')
+        return
+      }
+      // icacls updates the target's ctime; a second spawn must see the new value.
+      if (String(args[0]) === parent) stats.set(parent, dirStat((stats.get(parent)!.ctimeMs as number) + 1))
+      callback(null, '', '')
+    })
+    const icaclsCalls = () => commands.exec.mock.calls.filter(call => call[0] === nativeIcacls).length
+    const { restrictPrivateDirectory } = await import('../src/private-file.js')
+
+    await restrictPrivateDirectory(parent, { recursive: false })
+    await restrictPrivateDirectory(parent, { recursive: false })
+    expect(icaclsCalls()).toBe(1)
+
+    // An external ACL edit changes only the directory ctime, not dev/ino/birthtime.
+    stats.set(parent, dirStat(50))
+    await restrictPrivateDirectory(parent, { recursive: false })
+    expect(icaclsCalls()).toBe(2)
+    await restrictPrivateDirectory(parent, { recursive: false })
+    expect(icaclsCalls()).toBe(2)
   })
 })

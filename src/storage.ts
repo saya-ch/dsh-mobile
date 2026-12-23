@@ -11,7 +11,7 @@ import {
 import { writePrivateStateDurably } from './durable-state.js'
 
 /** Harden the state directory once on Windows; temporary files then inherit its ACL instead of spawning icacls each save. */
-const PRIVATE_STATE_WRITE_HOOKS = {
+export const PRIVATE_STATE_WRITE_HOOKS = {
   prepareDirectory: (directory: string): Promise<void> =>
     process.platform === 'win32' ? restrictPrivateDirectory(directory, { recursive: false }) : Promise.resolve(),
   inheritTemporary: (temporary: string): Promise<() => void> => inheritPrivateFileProtection(temporary),

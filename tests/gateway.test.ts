@@ -5077,6 +5077,52 @@ describe('gateway performance caches and streams', () => {
     expect(batches.get('d')?.body).toBeInstanceOf(Buffer)
   })
 
+  it('returns 404 instead of an undefined ETag when the revision changes during batch assembly', async () => {
+    let releaseBundles!: () => void
+    const bundlesReleased = new Promise<void>(resolve => { releaseBundles = resolve })
+    const fixture = await mobileBatchFixture(async (incoming) => {
+      if (incoming.headers['x-dsh-mobile-size-probe'] !== undefined || incoming.method !== 'GET') return false
+      await bundlesReleased
+      return false
+    })
+    const pending = beginRequest(fixture.instance.address().port, fixture.path, { headers: fixture.headers })
+    await vi.waitFor(() => {
+      expect(fixture.inner.observations.filter(
+        entry => entry.method === 'GET' && entry.headers['x-dsh-mobile-size-probe'] === undefined && entry.url.startsWith('/plugins/'),
+      )).toHaveLength(2)
+    })
+    const internals = fixture.instance as unknown as { syncMobileBootRevision(revision: string): void }
+    internals.syncMobileBootRevision('changed-during-assembly')
+    releaseBundles()
+    const result = await pending.result
+    expect(result.status).toBe(404)
+    expect(JSON.parse(result.body)).toEqual({ error: 'not_found' })
+    expect(result.headers.etag).toBeUndefined()
+  })
+
+  it('returns 404 instead of a stale batch when the cache is cleared during assembly', async () => {
+    let releaseBundles!: () => void
+    const bundlesReleased = new Promise<void>(resolve => { releaseBundles = resolve })
+    const fixture = await mobileBatchFixture(async (incoming) => {
+      if (incoming.headers['x-dsh-mobile-size-probe'] !== undefined || incoming.method !== 'GET') return false
+      await bundlesReleased
+      return false
+    })
+    const pending = beginRequest(fixture.instance.address().port, fixture.path, { headers: fixture.headers })
+    await vi.waitFor(() => {
+      expect(fixture.inner.observations.filter(
+        entry => entry.method === 'GET' && entry.headers['x-dsh-mobile-size-probe'] === undefined && entry.url.startsWith('/plugins/'),
+      )).toHaveLength(2)
+    })
+    const internals = fixture.instance as unknown as { clearMobileBootBatches(): void }
+    internals.clearMobileBootBatches()
+    releaseBundles()
+    const result = await pending.result
+    expect(result.status).toBe(404)
+    expect(JSON.parse(result.body)).toEqual({ error: 'not_found' })
+    expect(result.headers.etag).toBeUndefined()
+  })
+
   it('keys entry sizes by revision, reuses assembled body lengths, and bounds the size cache', async () => {
     const fixture = await mobileBatchFixture()
     const { inner, instance, headers, path } = fixture

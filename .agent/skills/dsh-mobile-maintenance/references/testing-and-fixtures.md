@@ -136,3 +136,9 @@ count that grows again after an identity change proves the cache is not the trus
 
 Use the same technique for a bounded resource: assert the queue's ceiling is enforced and that the slow consumer is
 dropped, rather than asserting that the slow consumer eventually received everything.
+
+A mock that replaces a system tool must reproduce the tool's observable side effects. A fake `icacls` that returns
+success without moving the target's change time makes a cache keyed on the pre-spawn identity look correct, while the
+real tool moves that time on every run and the cache misses every time; simulate the metadata side effect (for example
+with `utimes`) so the spawn count is real, and add a platform-gated real-tool check for the repair path when the host
+supports it. A test that only counts calls against a side-effect-free fake proves the wrapper, not the behavior.

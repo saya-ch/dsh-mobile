@@ -322,6 +322,50 @@ describe('cloudflared provider lifecycle', () => {
     expect(child.exitCode).toBe(0)
   })
 
+  it('retries a failed Disable on a repeated request and stops a retained child before re-enabling', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-mobile-cloudflared-retry-'))
+    temporaryDirectories.push(directory)
+    const executable = join(directory, 'component', 'cloudflared.exe')
+    await mkdir(dirname(executable), { recursive: true })
+    await writeFile(executable, 'fake-cloudflared')
+    const children: FakeChild[] = []
+    let kills = 0
+    const controller = new CloudflaredController({
+      store: new MemoryControlStore(),
+      executable,
+      createGateway: startLoopbackGateway,
+      tunnel: { settings: () => ({ version: 1, mode: 'quick' } as const) },
+      spawnProcess: () => {
+        const child = new FakeChild()
+        children.push(child)
+        if (children.length === 1) {
+          const originalKill = child.kill.bind(child)
+          child.kill = (): boolean => {
+            kills += 1
+            return kills <= 2 ? true : originalKill()
+          }
+        }
+        return child as unknown as ChildProcessWithoutNullStreams
+      },
+    })
+    controllers.push(controller)
+    await controller.initialize()
+    const first = children[0]!
+    await expect(controller.setEnabled(false)).rejects.toThrow('remote_process_stop_timeout')
+    expect(first.exitCode).toBeNull()
+
+    // A repeated Disable retries the retained child instead of short-circuiting.
+    await expect(controller.setEnabled(false)).resolves.toEqual({ enabled: false, state: 'off' })
+    expect(kills).toBe(3)
+    expect(first.exitCode).toBe(0)
+    expect(children).toHaveLength(1)
+
+    // Enabling again spawns a fresh process only after the old handle is gone.
+    await expect(controller.setEnabled(true)).resolves.toBeDefined()
+    expect(children).toHaveLength(2)
+    expect(children[1]).not.toBe(first)
+  })
+
   it('rotates different origins in order on the same loopback port', async () => {
     const firstClose = deferred()
     const gateways: FakeGateway[] = []

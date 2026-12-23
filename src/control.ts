@@ -4,7 +4,7 @@ import { dirname } from 'node:path'
 import { restrictPrivateFile } from './private-file.js'
 import { parseJsonText } from './json-file.js'
 import { writePrivateStateDurably } from './durable-state.js'
-import type { StoreReporter } from './storage.js'
+import { PRIVATE_STATE_WRITE_HOOKS, type StoreReporter } from './storage.js'
 
 /** Versioned durable preference for the resident mobile-access runtime. */
 export interface MobileAccessControlState {
@@ -219,7 +219,7 @@ export class JsonMobileAccessControlStore implements MobileAccessControlStore {
       // via initiallyEnabled. Preserve the bytes even when they are not valid UTF-8.
       const quarantined = `${this.file}.corrupt-${randomBytes(6).toString('hex')}`
       try {
-        await writePrivateStateDurably(quarantined, raw, restrictPrivateFile)
+        await writePrivateStateDurably(quarantined, raw, restrictPrivateFile, PRIVATE_STATE_WRITE_HOOKS)
       } catch (quarantineError) {
         throw new Error('mobile-access control state is not valid JSON and could not be quarantined', {
           cause: new AggregateError([error, quarantineError], 'control state quarantine failed'),
@@ -256,7 +256,7 @@ export class JsonMobileAccessControlStore implements MobileAccessControlStore {
     }
     // Durable write: the temporary file is restricted and flushed before the rename publishes it, so an
     // unclean shutdown cannot leave a zero-filled state file behind. See `writePrivateStateDurably`.
-    await writePrivateStateDurably(this.file, `${JSON.stringify(validated)}\n`, restrictPrivateFile)
+    await writePrivateStateDurably(this.file, `${JSON.stringify(validated)}\n`, restrictPrivateFile, PRIVATE_STATE_WRITE_HOOKS)
   }
 }
 

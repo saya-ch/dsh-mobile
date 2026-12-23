@@ -259,12 +259,23 @@ export class CloudflaredController implements RemoteProviderController {
   async setEnabled(enabled: boolean): Promise<CloudflaredStatus> {
     if (!this.initialized || this.disposed) throw new Error('cloudflared controller is unavailable')
     await this.enqueue(async () => {
-      if (this.enabled === enabled && (enabled === false || this.child !== undefined)) return
-      await this.options.store.save({ version: 1, enabled })
-      this.enabled = enabled
-      if (!enabled) await this.stop()
-      if (enabled) await this.start()
-      else this.publish({ enabled: false, state: 'off' })
+      if (enabled) {
+        if (this.enabled && this.child !== undefined) return
+        await this.options.store.save({ version: 1, enabled: true })
+        this.enabled = true
+        // A previous stop may have timed out and retained the old process; never
+        // overwrite that handle with a new spawn before it has terminated.
+        if (this.child !== undefined || this.gatewayValue !== undefined) await this.stop()
+        await this.start()
+        return
+      }
+      // A failed stop leaves `enabled` false with the child still retained, so a
+      // repeated Disable must retry cleanup rather than short-circuit on the switch.
+      if (!this.enabled && this.child === undefined && this.gatewayValue === undefined) return
+      await this.options.store.save({ version: 1, enabled: false })
+      this.enabled = false
+      await this.stop()
+      this.publish({ enabled: false, state: 'off' })
     })
     return this.status()
   }
@@ -314,6 +325,7 @@ export class CloudflaredController implements RemoteProviderController {
   }
 
   private async start(): Promise<void> {
+    if (this.child !== undefined || this.gatewayValue !== undefined) await this.stop()
     const generation = ++this.generation
     let executableEntry
     try { executableEntry = await lstat(this.options.executable) } catch {

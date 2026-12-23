@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -9,6 +9,7 @@ const nativeIcacls = 'C:\\Windows\\System32\\icacls.exe'
 vi.mock('node:child_process', () => ({ execFile: commands.exec }))
 
 const roots: string[] = []
+let icaclsTouches = 0
 beforeEach(() => {
   vi.resetModules()
   vi.stubGlobal('process', {
@@ -16,9 +17,22 @@ beforeEach(() => {
     platform: 'win32',
     env: { ...process.env, SystemRoot: 'C:\\Windows' },
   })
+  icaclsTouches = 0
   commands.exec.mockReset()
-  commands.exec.mockImplementation((file, _args, _options, callback) => {
-    callback(null, file === nativeWhoami ? '"desktop\\user","S-1-5-21-123-456-789-1001"\r\n' : '', '')
+  commands.exec.mockImplementation((file, args, _options, callback) => {
+    if (file === nativeWhoami) {
+      callback(null, '"desktop\\user","S-1-5-21-123-456-789-1001"\r\n', '')
+      return
+    }
+    // Real icacls updates the target's metadata (its ctime changes on every run).
+    // Simulate that side effect so an identity computed before the spawn cannot
+    // masquerade as the post-ACL identity and make the cache appear to hit.
+    const target = String(args[0])
+    const stamp = new Date(Date.now() + (++icaclsTouches) * 1000)
+    utimes(target, stamp, stamp).then(
+      () => callback(null, '', ''),
+      (error: unknown) => callback(error, '', ''),
+    )
   })
 })
 afterEach(async () => {
@@ -99,6 +113,19 @@ describe('Windows icacls spawn reduction', () => {
     // Replacing the contents changes the file identity, so the next read checks the ACL again.
     await writeFile(file, JSON.stringify({ version: 2, devices: [] }, null, 2))
     await store.load()
+    expect(icaclsCalls()).toHaveLength(2)
+  })
+
+  it('re-restricts a directory when an external ACL edit changes its metadata', async () => {
+    const directory = await root()
+    const { restrictPrivateDirectory } = await import('../src/private-file.js')
+    await restrictPrivateDirectory(directory, { recursive: false })
+    await restrictPrivateDirectory(directory, { recursive: false })
+    expect(icaclsCalls()).toHaveLength(1)
+    // An external ACL edit moves the directory ctime without replacing dev/ino/birthtime.
+    const later = new Date(Date.now() + 120_000)
+    await utimes(directory, later, later)
+    await restrictPrivateDirectory(directory, { recursive: false })
     expect(icaclsCalls()).toHaveLength(2)
   })
 })

@@ -410,6 +410,52 @@ describe('FRP provider lifecycle', () => {
     expect(child.exitCode).toBe(0)
   })
 
+  it('retries a failed Disable and terminates a retained child before re-enabling', async () => {
+    const { executable, config } = await fixture()
+    const children: FakeChild[] = []
+    let kills = 0
+    const controller = new FrpController({
+      store: new MemoryControlStore(),
+      executable,
+      config,
+      instanceId: 'a'.repeat(64),
+      createGateway: async () => gateway(),
+      probeVhostExposure: async () => false,
+      verifyConfig: async () => undefined,
+      launchClient: () => {
+        const child = new FakeChild()
+        children.push(child)
+        if (children.length === 1) {
+          const originalKill = child.kill.bind(child)
+          child.kill = (): boolean => {
+            kills += 1
+            return kills <= 2 ? true : originalKill()
+          }
+        }
+        return child as unknown as ChildProcessWithoutNullStreams
+      },
+      probeDiscovery: vi.fn(async () => false),
+      startTimeoutMs: 60_000,
+      retryIntervalMs: 1,
+    })
+    await controller.initialize()
+    await controller.setEnabled(true)
+    const first = children[0]!
+    await expect(controller.setEnabled(false)).rejects.toThrow('remote_process_stop_timeout')
+    expect(first.exitCode).toBeNull()
+
+    // A repeated Disable retries the retained child instead of short-circuiting.
+    await expect(controller.setEnabled(false)).resolves.toEqual({ enabled: false, state: 'off' })
+    expect(kills).toBe(3)
+    expect(first.exitCode).toBe(0)
+    expect(children).toHaveLength(1)
+
+    // Enabling again spawns a fresh process only after the old handle is gone.
+    await expect(controller.setEnabled(true)).resolves.toBeDefined()
+    expect(children).toHaveLength(2)
+    expect(children[1]).not.toBe(first)
+  })
+
   it('keeps a ready tunnel when frpc retries a login after a network blip', async () => {
     // Once the channel is ready, reconnection belongs to frpc: a roaming client
     // logs the very same line on every retry while `keepControllerWorking`

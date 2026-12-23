@@ -4257,9 +4257,21 @@ export class MobileAccessGateway {
       if (assembled === undefined || stored.etag === undefined || stored.layoutMtimeMs !== layoutStat.mtimeMs) {
         operation.signal.throwIfAborted()
         const assembly = stored.assembly ?? this.startMobileBootBatchAssembly(stored, layoutStat.mtimeMs)
-        assembled = await waitForRequestTask(assembly.task, operation.signal)
+        try {
+          assembled = await waitForRequestTask(assembly.task, operation.signal)
+        } catch (error) {
+          // A revision change, cache clear, TTL eviction or close removed this
+          // batch while it was assembling; answer that cleanly instead of a 500.
+          if (this.mobileBootBatches.get(key) !== stored) throw new HttpError(404, 'not_found')
+          throw error
+        }
       }
-      if (assembled === undefined) throw new HttpError(502, 'upstream_unavailable')
+      // The stored entry must still be the live one and carry the assembled body and
+      // its etag before any header is built; never emit an "undefined" ETag or stale body.
+      if (this.mobileBootBatches.get(key) !== stored || stored.body === undefined || stored.etag === undefined) {
+        throw new HttpError(404, 'not_found')
+      }
+      assembled = stored.body
       const compressed = acceptsGzip(request.headers['accept-encoding'])
       const etag = `"${compressed ? `${stored.etag}-gzip` : stored.etag}"`
       if (matchesIfNoneMatch(headerValue(request.headers, 'if-none-match'), etag)) {
@@ -4295,7 +4307,9 @@ export class MobileAccessGateway {
     const controller = new AbortController()
     const task = (async (): Promise<Buffer> => {
       const body = await this.assembleMobileBootBatch(stored.plan, controller.signal)
-      if (this.mobileBootBatches.get(stored.plan.key) !== stored) return body
+      // A revision change, clear or eviction removed this entry while assembling;
+      // fail explicitly instead of returning a body whose etag would never be stored.
+      if (this.mobileBootBatches.get(stored.plan.key) !== stored) throw new HttpError(404, 'not_found')
       stored.body = body
       stored.etag = createHash('sha256').update(body).digest('hex')
       stored.layoutMtimeMs = layoutMtimeMs
