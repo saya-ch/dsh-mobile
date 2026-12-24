@@ -6,10 +6,10 @@
  */
 import { parseJsonText } from './json-file.js'
 import { createHash } from 'node:crypto'
-import { chmod, lstat, mkdtemp, readFile, rename, writeFile } from 'node:fs/promises'
-import { isAbsolute, join, resolve } from 'node:path'
+import { chmod, lstat, mkdtemp, readFile, readdir, rename, writeFile } from 'node:fs/promises'
+import { basename, isAbsolute, join, resolve } from 'node:path'
 import { downloadPinnedArtifact, COMPONENT_TOTAL_BUDGET_MS } from './component-download.js'
-import { ensureIrohDirectory, removeIrohTree, renameIrohPath } from './iroh-files.js'
+import { assertIrohParents, ensureIrohDirectory, removeIrohTree, renameIrohPath } from './iroh-files.js'
 import { resolveIrohSidecarAt } from './iroh-manifest.js'
 
 /** How long the stream may deliver nothing before the attempt is abandoned. */
@@ -217,13 +217,18 @@ export class IrohComponentManager {
       const companion = await this.findCompanionExecutable().catch(() => undefined)
       if (companion !== undefined) {
         if (companion.valid) {
-          await this.publishBytes(artifact, await readFile(companion.executable))
-          return this.cached
+          const companionBytes = await readFile(companion.executable)
+          if (companionBytes.byteLength === artifact.executableBytes && digestBytes(companionBytes) === artifact.executableSha256) {
+            await this.publishBytes(artifact, companionBytes)
+            return this.cached
+          }
+          // A verified companion carrying another version must not block downloading the pinned artifact.
+        } else {
+          this.origin = undefined
+          this.cachedExecutable = undefined
+          this.cached = Object.freeze({ ...this.baseStatus(), installed: false, errorCode: 'irohSidecarInvalid' })
+          throw new Error('iroh_sidecar_invalid')
         }
-        this.origin = undefined
-        this.cachedExecutable = undefined
-        this.cached = Object.freeze({ ...this.baseStatus(), installed: false, errorCode: 'irohSidecarInvalid' })
-        throw new Error('iroh_sidecar_invalid')
       }
       let bytes: Uint8Array
       try {
@@ -377,6 +382,24 @@ export class IrohComponentManager {
         throw error
       }
       this.publishInstalled(artifact, this.executablePath, artifact.version, 'state')
+      // Best-effort removal of superseded sibling version directories and
+      // orphaned `.previous-*` backups from prior interrupted installs so
+      // upgrades do not keep 15–24 MB per old release on disk. The current
+      // attempt's `backup` is handled in `finally` below.
+      try {
+        const currentBackup = basename(backup)
+        for (const entry of await readdir(this.componentRoot)) {
+          if (entry === artifact.version || entry === currentBackup) continue
+          try {
+            await removeIrohTree(this.stateDirectory, join(this.componentRoot, entry))
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error)
+            process.emitWarning(`iroh previous version directory remains at ${join(this.componentRoot, entry)}; cleanup failed: ${reason}`, {
+              code: 'DSH_MOBILE_COMPONENT_CLEANUP_FAILED',
+            })
+          }
+        }
+      } catch { /* Listing failure cannot undo an already-verified promotion. */ }
     } finally {
       // Antivirus that blocks the staged binary can also hold its directory, so
       // removal can fail. Throwing from `finally` would replace a successful
@@ -401,8 +424,16 @@ export class IrohComponentManager {
   async purge(): Promise<IrohComponentStatus> {
     return this.enqueue(async () => {
       const failures: unknown[] = []
+      // Refuse a link-shaped component root before removing it, matching the
+      // parent-link guard that previously protected `this.componentStorage`.
       try {
-        await removeIrohTree(this.stateDirectory, this.componentStorage)
+        await assertIrohParents(this.stateDirectory, this.componentStorage)
+        await removeIrohTree(this.stateDirectory, this.componentRoot)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') failures.push(error)
+      }
+      try {
+        await removeIrohTree(this.stateDirectory, this.stagingRoot)
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') failures.push(error)
       }

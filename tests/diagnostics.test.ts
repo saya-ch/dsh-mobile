@@ -113,7 +113,46 @@ describe('connection diagnostics', () => {
       expect.objectContaining({ id: 'remote', status: 'info', reason: 'remote-iroh-ready', facts: { provider: 'iroh' } }),
     ]))
     expect(result.report).not.toContain(endpoint)
+    expect(result.report).toContain('endpoint=*.iroh.localhost（回环 TLS）')
     expect(result.checks.some(entry => entry.reason === 'remote-ready')).toBe(false)
+  })
+
+  it('emits a warning check when iroh is ready but the configured relay is unreachable', async () => {
+    const endpoint = '0'.repeat(64)
+    const origin = `https://${endpoint.slice(0, 32)}.${endpoint.slice(32)}.iroh.localhost:25443`
+    const result = await collectConnectionDiagnostics({
+      ...healthy,
+      remote: {
+        provider: 'iroh',
+        running: true,
+        state: 'ready',
+        origin,
+        errorCode: 'iroh_relay_unreachable',
+        relayDiagnostic: 'relay.example.com: timed out',
+      },
+    }, { firewall: async () => ({ state: 'ready' }), remote: async () => ({ state: 'not-applicable' }) })
+    expect(result.overall).toBe('attention')
+    expect(result.checks).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        id: 'remote',
+        status: 'warning',
+        reason: 'remote-iroh-relay-unreachable',
+        facts: { provider: 'iroh', controllerCode: 'iroh_relay_unreachable' },
+        detail: expect.stringContaining('relay.example.com: timed out'),
+      }),
+    ]))
+  })
+
+  it('provides specific guidance for iroh lifecycle and TLS renewal errors', async () => {
+    for (const code of ['iroh_cleanup_failed', 'iroh_tls_renewal_failed', 'iroh_download_cancelled', 'iroh_path_invalid', 'iroh_devices_failed', 'iroh_device_id_invalid']) {
+      const result = await collectConnectionDiagnostics({
+        ...healthy,
+        remote: { provider: 'iroh', running: true, state: 'error', errorCode: code },
+      }, { firewall: async () => ({ state: 'ready' }), remote: async () => ({ state: 'not-applicable' }) })
+      const remoteCheck = result.checks.find(entry => entry.id === 'remote')
+      expect(remoteCheck?.action).toBeTruthy()
+      expect(remoteCheck?.action).not.toBe('返回远程页点击“重新连接”。')
+    }
   })
 
   it('turns missing firewall rules and provider errors into shortest recovery actions', async () => {

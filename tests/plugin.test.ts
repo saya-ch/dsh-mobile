@@ -2479,6 +2479,43 @@ describe('stock DSH lifecycle', () => {
     }
   })
 
+  it('wires iroh device listing, forget validation, and reset cleanup of paired.json', async () => {
+    const peerId = 'd'.repeat(64)
+    const sample = [{ id: peerId, name: 'Phone', paired_at: '2026-01-01T00:00:00Z', online: true }]
+    const listSpy = vi.spyOn(IrohController.prototype, 'listDevices').mockResolvedValue(sample)
+    const forgetSpy = vi.spyOn(IrohController.prototype, 'forgetDevice').mockResolvedValue([])
+    try {
+      const mounted = await mount()
+      expect((await invoke(mounted.route, 'POST', '/api/mobile-access/remote/provider', JSON.stringify({ provider: 'iroh' }))).status).toBe(200)
+      const listed = await invoke(mounted.route, 'GET', '/api/mobile-access/remote/iroh/devices')
+      expect(listed.status).toBe(200)
+      expect(JSON.parse(listed.body)).toEqual({ devices: sample })
+      expect(listSpy).toHaveBeenCalledTimes(1)
+
+      const invalid = await invoke(mounted.route, 'POST', '/api/mobile-access/remote/iroh/devices/forget', JSON.stringify({ id: 'bad' }))
+      expect(invalid.status).toBe(400)
+      expect(JSON.parse(invalid.body)).toEqual({ error: 'bad_request' })
+      expect(forgetSpy).not.toHaveBeenCalled()
+
+      const forgotten = await invoke(mounted.route, 'POST', '/api/mobile-access/remote/iroh/devices/forget', JSON.stringify({ id: peerId }))
+      expect(forgotten.status).toBe(200)
+      expect(JSON.parse(forgotten.body)).toEqual({ devices: [] })
+      expect(forgetSpy).toHaveBeenCalledWith(peerId)
+
+      const sidecarDir = join(mounted.directory, 'remote', 'iroh', 'sidecar')
+      await mkdir(sidecarDir, { recursive: true })
+      await writeFile(join(sidecarDir, 'paired.json'), '[]')
+      await writeFile(join(sidecarDir, 'identity.key'), 'keep-identity')
+      const reset = await invoke(mounted.route, 'POST', '/api/mobile-access/remote/reset', JSON.stringify({ confirm: true }))
+      expect(reset.status).toBe(200)
+      await expect(readFile(join(sidecarDir, 'paired.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+      expect(await readFile(join(sidecarDir, 'identity.key'), 'utf8')).toBe('keep-identity')
+    } finally {
+      listSpy.mockRestore()
+      forgetSpy.mockRestore()
+    }
+  })
+
   it.each([
     { kind: 'enabled', contents: '{"version":1,"enabled":true}' },
     { kind: 'malformed', contents: 'invalid JSON' },

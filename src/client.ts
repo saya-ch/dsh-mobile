@@ -1234,10 +1234,22 @@ const REMOTE_ERROR_MESSAGE_KEYS: Readonly<Record<string, MessageKey>> = {
   iroh_exited: 'irohExited',
   iroh_not_ready: 'irohNotReady',
   iroh_pairing_failed: 'irohPairingFailed',
+  iroh_devices_failed: 'irohDevicesFailed',
+  iroh_device_id_invalid: 'irohDeviceIdInvalid',
   iroh_component_running: 'irohComponentRunning',
   iroh_relay_invalid: 'irohRelayInvalid',
   iroh_relay_unreachable: 'irohRelayUnreachable',
   iroh_relay_sidecar_required: 'irohRelaySidecarRequired',
+  iroh_cleanup_failed: 'irohCleanupFailed',
+  iroh_identity_cleanup_failed: 'irohIdentityCleanupFailed',
+  iroh_identity_output_too_large: 'irohIdentityOutputTooLarge',
+  iroh_component_cleanup_failed: 'irohComponentCleanupFailed',
+  iroh_download_cancelled: 'irohDownloadCancelled',
+  iroh_download_redirect_missing: 'irohDownloadRedirectMissing',
+  iroh_download_redirect_invalid: 'irohDownloadRedirectInvalid',
+  iroh_download_redirect_rejected: 'irohDownloadRedirectRejected',
+  iroh_path_invalid: 'irohPathInvalid',
+  iroh_tls_renewal_failed: 'irohTlsRenewalFailed',
   frp_server_address_invalid: 'frpServerAddressInvalid',
   frp_server_port_invalid: 'frpServerPortInvalid',
   frp_token_invalid: 'frpTokenInvalid',
@@ -1284,6 +1296,17 @@ const DIAGNOSTIC_CONTROLLER_ACTION_CODES: ReadonlySet<string> = new Set([
   'frp_attach_mode_requires_vhost_port', 'frp_attach_cert_unknown', 'frp_entry_tls_invalid',
   'frp_self_signed_requires_public_ipv4', 'frp_ingress_ca_expired', 'frp_ingress_ca_invalid',
   'frp_ingress_ca_changed', 'frp_ingress_renewal_failed',
+  'iroh_companion_missing', 'iroh_data_directory_invalid', 'iroh_data_directory_insecure',
+  'iroh_sidecar_invalid', 'iroh_download_failed', 'iroh_download_size_mismatch',
+  'iroh_download_hash_mismatch', 'iroh_download_timeout', 'iroh_download_cancelled',
+  'iroh_download_redirect_missing', 'iroh_download_redirect_invalid', 'iroh_download_redirect_rejected',
+  'iroh_platform_unsupported', 'iroh_identity_failed', 'iroh_identity_timeout', 'iroh_identity_invalid',
+  'iroh_identity_cleanup_failed', 'iroh_identity_output_too_large', 'iroh_launch_failed',
+  'iroh_start_timeout', 'iroh_start_failed', 'iroh_exited', 'iroh_cleanup_failed',
+  'iroh_component_cleanup_failed', 'iroh_path_invalid', 'iroh_not_ready', 'iroh_pairing_failed',
+  'iroh_devices_failed', 'iroh_device_id_invalid',
+  'iroh_component_running', 'iroh_relay_invalid', 'iroh_relay_unreachable',
+  'iroh_relay_sidecar_required', 'iroh_tls_renewal_failed',
 ])
 
 /** Resolve the next-step text for a remote-controller diagnostic. */
@@ -1364,6 +1387,8 @@ export function localizedRemoteFailure(error: unknown, fallbackKey: MessageKey, 
   if (download?.[2] !== undefined) {
     return t('githubComponentDownloadHttp', { component: download[1] === 'frp' ? 'FRP' : 'cloudflared', status: download[2] })
   }
+  const irohHttpStatus = /^iroh_download_http_(\d{3})$/u.exec(message)?.[1]
+  if (irohHttpStatus !== undefined) return t('irohDownloadHttp', { status: irohHttpStatus })
   const key = REMOTE_ERROR_MESSAGE_KEYS[message]
   return key === undefined ? t(fallbackKey, { error: message }) : t(key)
 }
@@ -2180,7 +2205,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
         irohRelayBusy = false
         irohRelayMode.disabled = remoteProviderBusy
         irohRelayCustom.disabled = remoteProviderBusy
-        irohRelaySave.disabled = remoteProviderBusy
+        irohRelaySave.disabled = !irohInstalled || remoteProviderBusy
       })
   })
   const irohPairing = element('div', 'dsh-mobile-control__iroh-pairing')
@@ -2192,6 +2217,97 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   // The pairing trigger sits beside enable/disable remote access; the QR code and
   // its status stay in the card below as the result area.
   irohPairing.append(irohPairingTitle, irohQr, irohPairStatus)
+  const irohPeers = element('div', 'dsh-mobile-control__iroh-peers')
+  const irohPeersHeader = element('div', 'dsh-mobile-control__iroh-peers-header')
+  const irohPeersTitle = element('p', 'dsh-mobile-control__component-status'); irohPeersTitle.textContent = t('irohPeersTitle')
+  const irohPeersRefresh = element('button', 'dsh-mobile-control__secondary'); irohPeersRefresh.type = 'button'; irohPeersRefresh.textContent = t('irohPeersRefresh')
+  irohPeersHeader.append(irohPeersTitle, irohPeersRefresh)
+  const irohPeersStatus = element('p', 'dsh-mobile-control__component-note'); irohPeersStatus.setAttribute('role', 'status'); irohPeersStatus.setAttribute('aria-live', 'polite')
+  const irohPeersList = element('ul', 'dsh-mobile-control__iroh-peers-list')
+  irohPeers.append(irohPeersHeader, irohPeersStatus, irohPeersList)
+  let irohPeerRows: HTMLElement[] = []
+  let irohPeerForgetButtons: HTMLButtonElement[] = []
+  let irohPeersBusy = false
+  let irohPeersGeneration = 0
+  const syncIrohPeersControls = (): void => {
+    irohPeersRefresh.disabled = remoteProvider !== 'iroh' || !irohInstalled || !remoteReady || remoteProviderBusy || irohPeersBusy
+    for (const button of irohPeerForgetButtons) button.disabled = remoteProviderBusy || irohPeersBusy
+  }
+  const renderIrohPeers = (devices: readonly unknown[]): void => {
+    for (const row of irohPeerRows) row.remove()
+    irohPeerRows = []
+    irohPeerForgetButtons = []
+    if (devices.length === 0) {
+      irohPeersStatus.textContent = t('irohPeersEmpty')
+      return
+    }
+    irohPeersStatus.textContent = ''
+    for (const entry of devices) {
+      if (entry === null || typeof entry !== 'object') continue
+      const record = entry as Record<string, unknown>
+      const id = typeof record.id === 'string' ? record.id : ''
+      if (!/^[0-9a-f]{64}$/u.test(id)) continue
+      const name = typeof record.name === 'string' && record.name !== '' ? record.name : id.slice(0, 12)
+      const online = record.online === true
+      const item = element('li', 'dsh-mobile-control__iroh-peer')
+      const meta = element('span', 'dsh-mobile-control__iroh-peer-meta')
+      const nameEl = element('strong'); nameEl.textContent = name
+      const stateEl = element('span', 'dsh-mobile-control__component-note'); stateEl.textContent = `${id.slice(0, 12)} · ${online ? t('irohPeersOnline') : t('irohPeersOffline')}`
+      meta.append(nameEl, stateEl)
+      const forget = element('button', 'dsh-mobile-control__secondary'); forget.type = 'button'; forget.textContent = t('irohPeersForget')
+      forget.disabled = irohPeersBusy || remoteProviderBusy
+      forget.addEventListener('click', () => {
+        if (irohPeersBusy || remoteProviderBusy) return
+        if (!window.confirm(t('irohPeersForgetConfirm', { name }))) return
+        const generation = ++irohPeersGeneration
+        irohPeersBusy = true
+        syncIrohPeersControls()
+        void controlRequestJson('/api/mobile-access/remote/iroh/devices/forget', { method: 'POST', body: JSON.stringify({ id }) })
+          .then(
+            payload => {
+              if (generation !== irohPeersGeneration || remoteProvider !== 'iroh') return
+              renderIrohPeers(Array.isArray(payload.devices) ? payload.devices : [])
+            },
+            error => {
+              if (generation !== irohPeersGeneration || remoteProvider !== 'iroh') return
+              irohPeersStatus.textContent = remoteFailureTextFor(error, 'requestFailed')
+            },
+          )
+          .finally(() => {
+            if (generation !== irohPeersGeneration) return
+            irohPeersBusy = false
+            syncIrohPeersControls()
+          })
+      })
+      irohPeerForgetButtons.push(forget)
+      item.append(meta, forget)
+      irohPeerRows.push(item)
+      irohPeersList.append(item)
+    }
+  }
+  const loadIrohPeers = (): void => {
+    if (irohPeersBusy || remoteProvider !== 'iroh' || !remoteReady || !irohInstalled) return
+    const generation = ++irohPeersGeneration
+    irohPeersBusy = true
+    syncIrohPeersControls()
+    void controlRequestJson('/api/mobile-access/remote/iroh/devices')
+      .then(
+        payload => {
+          if (generation !== irohPeersGeneration || remoteProvider !== 'iroh') return
+          renderIrohPeers(Array.isArray(payload.devices) ? payload.devices : [])
+        },
+        error => {
+          if (generation !== irohPeersGeneration || remoteProvider !== 'iroh') return
+          irohPeersStatus.textContent = remoteFailureTextFor(error, 'requestFailed')
+        },
+      )
+      .finally(() => {
+        if (generation !== irohPeersGeneration) return
+        irohPeersBusy = false
+        syncIrohPeersControls()
+      })
+  }
+  irohPeersRefresh.addEventListener('click', () => { loadIrohPeers() })
   const irohDetails = element('details', 'dsh-mobile-control__details')
   const irohDetailsSummary = element('summary'); irohDetailsSummary.textContent = t('componentDetails')
   const irohDetailsBody = element('div', 'dsh-mobile-control__details-body')
@@ -2201,7 +2317,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const irohOfficial = element('a', 'dsh-mobile-control__text-link'); irohOfficial.href = 'https://www.npmjs.com/package/dsh-mobile-iroh'; irohOfficial.target = '_blank'; irohOfficial.rel = 'noopener noreferrer'; irohOfficial.textContent = t('officialDownload')
   const irohPurge = element('button', 'dsh-mobile-control__danger'); irohPurge.type = 'button'; irohPurge.textContent = t('purgeIroh')
   irohDetailsBody.append(irohDetailsText, irohInstallNote, irohStorage, irohOfficial, irohPurge); irohDetails.append(irohDetailsSummary, irohDetailsBody)
-  irohSetup.append(irohSetupTitle, irohPhaseNote, irohComponentStatus, irohInstall, irohInstallProgress, irohRelay, irohPairing)
+  irohSetup.append(irohSetupTitle, irohPhaseNote, irohComponentStatus, irohInstall, irohInstallProgress, irohRelay, irohPairing, irohPeers)
   providerSetupBody.append(cpolarSetup, cloudflaredSetup, frpSetup, originSetup, irohSetup, tailscaleInfo)
   // Fullscreen viewer for the dense iroh pairing QR: the encoded descriptor
   // is far too small to scan reliably at inline size.
@@ -3463,7 +3579,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     for (const option of irohRelayModeOptions) {
       option.disabled = !irohRelaySupported && option.value !== 'default'
     }
-    irohRelayNote.hidden = irohRelaySupported
+    irohRelayNote.hidden = !irohInstalled || irohRelaySupported
     if (!irohRelayDirty && !irohRelayBusy) {
       const mode = irohRelayConfig.mode === 'official' || irohRelayConfig.mode === 'custom' ? irohRelayConfig.mode : 'default'
       irohRelayMode.value = mode
@@ -3474,7 +3590,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     }
     irohRelayMode.disabled = remoteProviderBusy || irohRelayBusy
     irohRelayCustom.disabled = remoteProviderBusy || irohRelayBusy
-    irohRelaySave.disabled = remoteProviderBusy || irohRelayBusy
+    irohRelaySave.disabled = !irohInstalled || remoteProviderBusy || irohRelayBusy
     const irohPath = irohProvider.path !== null && typeof irohProvider.path === 'object'
       ? irohProvider.path as Record<string, unknown> : {}
     if (irohProvider.running === true && irohProvider.state === 'ready' && irohPath.kind === 'direct') {
@@ -3548,7 +3664,13 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     const errorCode = typeof data.errorCode === 'string' ? data.errorCode : ''
     // The reason a relay was reported unreachable. It names the relay and the
     // cause, never a credential, and it is plain text.
-    const relayDiagnostic = typeof data.relayDiagnostic === 'string' ? data.relayDiagnostic : ''
+    const rawRelayDiagnostic = typeof data.relayDiagnostic === 'string' ? data.relayDiagnostic : ''
+    const relayDiagnostic = rawRelayDiagnostic === '' ? '' : rawRelayDiagnostic
+      .replaceAll('DNS lookup failed', t('irohRelayReasonDns'))
+      .replaceAll('connection refused', t('irohRelayReasonRefused'))
+      .replaceAll('timed out', t('irohRelayReasonTimeout'))
+      .replaceAll('authentication denied', t('irohRelayReasonAuth'))
+      .replaceAll('transport error', t('irohRelayReasonTransport'))
     const remoteOrigin = typeof data.origin === 'string' ? data.origin : ''
     remoteLoginUrl = typeof data.loginUrl === 'string' ? data.loginUrl : ''
     const candidateSetupUrl = tailscale ? officialFunnelSetupUrl(data.setupUrl) : ''
@@ -3662,6 +3784,16 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       else irohQr.hidden = true
     }
     irohCopyDescriptor.disabled = !iroh || !remoteReady || remoteProviderBusy || activeIrohDescriptor === '' || activeIrohPairExpiresAt <= Date.now()
+    irohPeers.hidden = !iroh || !irohInstalled
+    if (!iroh || !irohInstalled || !remoteReady) {
+      irohPeersGeneration += 1
+      irohPeersBusy = false
+      for (const row of irohPeerRows) row.remove()
+      irohPeerRows = []
+      irohPeerForgetButtons = []
+      irohPeersStatus.textContent = iroh && irohInstalled ? t('irohPeersNotReady') : ''
+    }
+    syncIrohPeersControls()
     if (origin) { remoteReconnect.disabled = remoteProviderBusy || remoteReconnectBusy; remoteReset.disabled = remoteProviderBusy }
     else remoteReset.disabled = false
     if (!remoteReady) {
@@ -3744,6 +3876,9 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     if (remoteProviderBusy || provider === remoteProvider) return
     if (remoteRunning && !window.confirm(t('switchProviderConfirm'))) return
     remoteProviderBusy = true
+    irohPeersGeneration += 1
+    irohPeersBusy = false
+    syncIrohPeersControls()
     remotePairCode.refresh()
     tailscaleChoice.disabled = true
     cpolarChoice.disabled = true
@@ -6515,6 +6650,14 @@ html[data-platform='darwin'] body > .dsh-mobile-control:not(#root){-webkit-app-r
 .dsh-mobile-control__iroh-relay select,.dsh-mobile-control__iroh-relay input{width:100%;box-sizing:border-box;min-height:36px;padding:7px 9px;border:1px solid var(--dsw-alias-border-l3,#cfd5dd);border-radius:9px;background:var(--dsw-alias-bg-layer-3,var(--dsw-alias-bg-layer-2,#fff));color:var(--dsw-alias-label-primary,#16181d);font:13px/1.4 system-ui}
 .dsh-mobile-control__iroh-relay input[hidden]{display:none}
 .dsh-mobile-control__iroh-relay .dsh-mobile-control__secondary{align-self:flex-start;min-height:32px}
+.dsh-mobile-control__iroh-peers{display:flex;flex-direction:column;gap:6px;margin:12px 0 0;padding:0}
+.dsh-mobile-control__iroh-peers[hidden]{display:none}
+.dsh-mobile-control__iroh-peers-header{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.dsh-mobile-control__iroh-peers-header .dsh-mobile-control__component-status,.dsh-mobile-control__iroh-peers .dsh-mobile-control__component-note{margin:0}
+.dsh-mobile-control__iroh-peers-list{display:flex;flex-direction:column;gap:6px;margin:0;padding:0;list-style:none}
+.dsh-mobile-control__iroh-peer{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid var(--dsw-alias-border-l2,#e5e7eb)}
+.dsh-mobile-control__iroh-peer-meta{display:flex;flex-direction:column;min-width:0;gap:2px}
+.dsh-mobile-control__iroh-peer-meta strong{font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dsh-mobile-control__pair-code-copy{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:0 0 10px}.dsh-mobile-control__pair-code-copy[hidden]{display:none}.dsh-mobile-control__pair-code-copy button{min-height:44px}.dsh-mobile-control__pair-code-copy .dsh-mobile-control__component-status{margin:0}
 /* Config setup panels: drop the rounded card frame so provider configuration
    reads as one flat page with hairline dividers instead of nested boxes. */

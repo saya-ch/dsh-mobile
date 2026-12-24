@@ -332,4 +332,49 @@ describe('iroh component manager', () => {
     await manager.initialize()
     expect(manager.status()).toMatchObject({ installed: false, errorCode: 'irohSidecarInvalid' })
   })
+
+  it('removes sibling old version directories and orphaned .previous-* backups after promotion', async () => {
+    const stateDirectory = await fixtureState()
+    const { artifact, bytes } = fixtureArtifact({ version: '0.2.0-fixture' })
+    const oldVersionDir = join(stateDirectory, 'components', 'iroh', '0.1.0-old')
+    const orphanBackupDir = join(stateDirectory, 'components', 'iroh', '.previous-orphan')
+    const stagingLeftover = join(stateDirectory, 'staging', 'iroh', 'leftover')
+    await mkdir(oldVersionDir, { recursive: true })
+    await writeFile(join(oldVersionDir, artifact.executableName), 'old')
+    await mkdir(orphanBackupDir, { recursive: true })
+    await writeFile(join(orphanBackupDir, artifact.executableName), 'orphan')
+    await mkdir(stagingLeftover, { recursive: true })
+    await writeFile(join(stagingLeftover, 'part'), 'tmp')
+    const manager = new IrohComponentManager({
+      stateDirectory, platform: 'win32', arch: 'x64', artifact,
+      locateCompanionRoots: () => [], fetchArtifact: async () => bytes,
+    })
+    await manager.install()
+    await expect(readFile(join(oldVersionDir, artifact.executableName))).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(readFile(join(orphanBackupDir, artifact.executableName))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(manager.executable!)).toEqual(bytes)
+    await mkdir(stagingLeftover, { recursive: true })
+    await writeFile(join(stagingLeftover, 'part'), 'tmp')
+    await manager.purge()
+    await expect(readFile(join(stateDirectory, 'components', 'iroh'))).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(readFile(join(stateDirectory, 'staging', 'iroh'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('falls through to download when a valid companion carries a different version than the pinned artifact', async () => {
+    const companionRoot = await fixtureCompanion()
+    const { artifact, bytes } = fixtureArtifact({ version: '9.9.9-fixture' })
+    const fetchArtifact = vi.fn(async () => bytes)
+    const manager = new IrohComponentManager({
+      stateDirectory: await fixtureState(),
+      platform: 'win32',
+      arch: 'x64',
+      locateCompanionRoots: () => [companionRoot],
+      artifact,
+      fetchArtifact,
+    })
+    const installed = await manager.install()
+    expect(fetchArtifact).toHaveBeenCalledTimes(1)
+    expect(installed).toMatchObject({ installed: true, version: '9.9.9-fixture' })
+    expect(await readFile(manager.executable!)).toEqual(bytes)
+  })
 })

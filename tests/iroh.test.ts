@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { randomBytes } from 'node:crypto'
-import { access, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -345,7 +345,7 @@ describe('iroh controller', () => {
     try {
       await controller.initialize()
       expect(controller.status().state).toBe('ready')
-      expect.soft(listeners()).toEqual({ close: 1, error: 1, stdoutData: 0, stderrData: 0, stdoutError: 1, stderrError: 1 })
+      expect.soft(listeners()).toEqual({ close: 1, error: 1, stdoutData: 1, stderrData: 0, stdoutError: 1, stderrError: 1 })
       expect.soft(drained()).toEqual({ stdout: 1, stderr: 1 })
       for (let i = 0; i < 12; i++) {
         const pairing = controller.beginPairing()
@@ -353,16 +353,17 @@ describe('iroh controller', () => {
         queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ version: 1, type: 'pairing', code, expires_in_sec: 300 })}\n`))
         await expect(pairing).resolves.toMatchObject({ code })
       }
-      expect.soft(listeners()).toEqual({ close: 1, error: 1, stdoutData: 0, stderrData: 0, stdoutError: 1, stderrError: 1 })
+      expect.soft(listeners()).toEqual({ close: 1, error: 1, stdoutData: 1, stderrData: 0, stdoutError: 1, stderrError: 1 })
       expect.soft(drained()).toEqual({ stdout: 1, stderr: 1 })
       const rejected = controller.beginPairing()
       queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ version: 1, type: 'error', code: 'pairing_busy', message: 'busy' })}\n`))
       await expect(rejected).rejects.toThrow('iroh_pairing_failed')
-      expect(listeners()).toEqual({ close: 1, error: 1, stdoutData: 0, stderrData: 0, stdoutError: 1, stderrError: 1 })
+      expect(listeners()).toEqual({ close: 1, error: 1, stdoutData: 1, stderrData: 0, stdoutError: 1, stderrError: 1 })
       expect(drained()).toEqual({ stdout: 1, stderr: 1 })
 
       child.emit('error', new Error('unexpected sidecar failure'))
       await expect.poll(() => controller.status().errorCode).toBe('iroh_exited')
+      expect(child.stdout.listenerCount('data')).toBe(0)
     } finally {
       await controller.close()
     }
@@ -1004,6 +1005,342 @@ describe('iroh controller', () => {
     } finally {
       closePending = false
       resolveClose()
+      await controller.close()
+    }
+  })
+
+  it('publishes iroh_data_directory_invalid instead of throwing when dataDirectory cannot be created', async () => {
+    const root = await fixtureDir()
+    const blockingFile = join(root, 'not-a-directory')
+    await writeFile(blockingFile, 'x')
+    const controller = new IrohController({
+      store: fakeStore(false), component: fakeComponent(), dataDirectory: blockingFile,
+      createGateway: async () => { throw new Error('must not create') },
+      resolveIdentity: async () => { throw new Error('must not resolve') },
+    })
+    await controller.initialize()
+    const status = await controller.setEnabled(true)
+    expect(status).toMatchObject({ enabled: true, state: 'error', errorCode: 'iroh_data_directory_invalid' })
+    await controller.close()
+  })
+
+  it('preserves iroh_* error codes thrown by ensureAvailable', async () => {
+    const component = {
+      executable: undefined,
+      ensureAvailable: async () => { throw new Error('iroh_platform_unsupported') },
+      status: () => ({ supported: false, installed: false, version: '', downloadBytes: 0, installedBytes: 0, sourceUrl: '', releasePage: '', storagePath: '' }),
+    } as unknown as IrohComponentManager
+    const controller = new IrohController({
+      store: fakeStore(false), component, dataDirectory: await fixtureDir(),
+      createGateway: async () => { throw new Error('must not create') },
+    })
+    await controller.initialize()
+    const status = await controller.setEnabled(true)
+    expect(status).toMatchObject({ enabled: true, state: 'unavailable', errorCode: 'iroh_platform_unsupported' })
+    await controller.close()
+  })
+
+  it('forwards createGateway error message as failure diagnostic', async () => {
+    const failures: Array<{ errorCode: string; diagnostic?: string }> = []
+    const controller = new IrohController({
+      store: fakeStore(false), component: fakeComponent(), dataDirectory: await fixtureDir(),
+      resolveIdentity: async () => ENDPOINT,
+      createGateway: async () => { throw new Error('loopback listen EADDRINUSE') },
+      onFailure: failure => { failures.push(failure) },
+    })
+    await controller.initialize()
+    const status = await controller.setEnabled(true)
+    expect(status).toMatchObject({ enabled: true, state: 'error', errorCode: 'gateway_start_failed' })
+    expect(failures).toEqual([{ errorCode: 'gateway_start_failed', diagnostic: 'loopback listen EADDRINUSE' }])
+    await controller.close()
+  })
+
+  it('ignores a startup pairing event emitted before beginPairing arms its waiter', async () => {
+    const tlsRoot = await fixtureDir()
+    const tls = await ensureIrohTls(ENDPOINT, join(tlsRoot, 'remote', 'devices.json'), tlsRoot)
+    const caDer = new X509Certificate(await readFile(tls.paths.caCertFile)).raw
+    const gateway = {
+      ...fakeGateway(),
+      config: { instanceId: tls.caFingerprint },
+      access: { openPairing: vi.fn(async (ttlMs: number) => ({ token: randomBytes(32).toString('base64url'), expiresAt: Date.now() + ttlMs })) },
+    }
+    const child = new FakeChild()
+    const controller = new IrohController({
+      store: fakeStore(false), component: fakeComponent(), dataDirectory: await fixtureDir(),
+      createGateway: async () => gateway as never,
+      launchSidecar: (() => {
+        queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ version: 1, type: 'ready', endpoint_id: ENDPOINT, direct_addresses: [], local_only: false })}\n`))
+        return child
+      }) as never,
+      resolveIdentity: async () => ENDPOINT,
+      resolvePairingCa: async () => ({ der: caDer, fingerprint: tls.caFingerprint }),
+    })
+    try {
+      await controller.initialize()
+      await controller.setEnabled(true)
+      // Emitted spontaneously before beginPairing() runs.
+      child.stdout.emit('data', `${JSON.stringify({ version: 1, type: 'pairing', code: '111111', expires_in_sec: 300 })}\n`)
+      const pairing = controller.beginPairing()
+      queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ version: 1, type: 'pairing', code: '222222', expires_in_sec: 300 })}\n`))
+      await expect(pairing).resolves.toMatchObject({ code: '222222' })
+    } finally {
+      await controller.close()
+    }
+  })
+
+  it('schedules TLS renewal checks while ready and fails closed when renewal fails', async () => {
+    let calls = 0
+    const maintainTls = vi.fn(async () => {
+      calls += 1
+      if (calls === 2) throw new Error('iroh_tls_ca_invalid')
+    })
+    const controller = new IrohController({
+      store: fakeStore(false), component: fakeComponent(), dataDirectory: await fixtureDir(),
+      createGateway: async () => fakeGateway() as never,
+      resolveIdentity: async () => ENDPOINT,
+      launchSidecar: (() => {
+        const child = new FakeChild()
+        queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ version: 1, type: 'ready', endpoint_id: ENDPOINT, direct_addresses: [], local_only: false })}\n`))
+        return child
+      }) as never,
+      maintainTls,
+      tlsCheckIntervalMs: 15,
+    })
+    try {
+      await controller.initialize()
+      expect((await controller.setEnabled(true)).state).toBe('ready')
+      await expect.poll(() => controller.status().errorCode, { timeout: 2_000 }).toBe('iroh_tls_renewal_failed')
+      expect(maintainTls).toHaveBeenCalledTimes(2)
+    } finally {
+      await controller.close()
+    }
+  })
+
+  it('restarts automatically with bounded backoff after an unexpected exit of a ready sidecar', async () => {
+    const children: FakeChild[] = []
+    const controller = new IrohController({
+      store: fakeStore(false), component: fakeComponent(), dataDirectory: await fixtureDir(),
+      createGateway: async () => fakeGateway() as never,
+      resolveIdentity: async () => ENDPOINT,
+      launchSidecar: (() => {
+        const child = new FakeChild()
+        children.push(child)
+        queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ version: 1, type: 'ready', endpoint_id: ENDPOINT, direct_addresses: [], local_only: false })}\n`))
+        return child
+      }) as never,
+      restartBackoffMs: [20, 20],
+      healthyResetMs: 60_000,
+    })
+    try {
+      await controller.initialize()
+      expect((await controller.setEnabled(true)).state).toBe('ready')
+      expect(children).toHaveLength(1)
+      children[0]!.emit('close', 1, null)
+      await expect.poll(() => children.length, { timeout: 2_000 }).toBe(2)
+      await expect.poll(() => controller.status().state, { timeout: 2_000 }).toBe('ready')
+      children[1]!.emit('close', 1, null)
+      await expect.poll(() => children.length, { timeout: 2_000 }).toBe(3)
+      await expect.poll(() => controller.status().state, { timeout: 2_000 }).toBe('ready')
+      // Backoff budget exhausted (2 attempts): stays in error state.
+      children[2]!.emit('close', 1, null)
+      await expect.poll(() => controller.status().errorCode, { timeout: 2_000 }).toBe('iroh_exited')
+      await new Promise(resolve => setTimeout(resolve, 60))
+      expect(children).toHaveLength(3)
+    } finally {
+      await controller.close()
+    }
+  })
+
+  it('does not auto-restart after cleanup failure on unexpected exit', async () => {
+    const children: FakeChild[] = []
+    let refuseStop = true
+    const controller = new IrohController({
+      store: fakeStore(false), component: fakeComponent(), dataDirectory: await fixtureDir(),
+      createGateway: async () => fakeGateway() as never,
+      resolveIdentity: async () => ENDPOINT,
+      launchSidecar: (() => {
+        const child = new FakeChild()
+        const ordinaryKill = child.kill.bind(child)
+        child.kill = () => {
+          if (refuseStop) throw new Error('controlled stop failure')
+          return ordinaryKill()
+        }
+        children.push(child)
+        queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ version: 1, type: 'ready', endpoint_id: ENDPOINT, direct_addresses: [], local_only: false })}\n`))
+        return child
+      }) as never,
+      restartBackoffMs: [20],
+    })
+    try {
+      await controller.initialize()
+      expect((await controller.setEnabled(true)).state).toBe('ready')
+      children[0]!.stderr.emit('error', new Error('boom'))
+      await expect.poll(() => controller.status().errorCode, { timeout: 2_000 }).toBe('iroh_cleanup_failed')
+      await new Promise(resolve => setTimeout(resolve, 60))
+      expect(children).toHaveLength(1)
+    } finally {
+      refuseStop = false
+      await controller.close()
+    }
+  })
+
+  it('lists, forgets, and clears transport devices while keeping identity.key intact', async () => {
+    const dataDir = await fixtureDir()
+    const peerId = 'c'.repeat(64)
+    const child = new FakeChild()
+    const controller = new IrohController({
+      store: fakeStore(false), component: fakeComponent(), dataDirectory: dataDir,
+      createGateway: async () => fakeGateway() as never,
+      resolveIdentity: async () => ENDPOINT,
+      launchSidecar: (() => {
+        queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ version: 1, type: 'ready', endpoint_id: ENDPOINT, direct_addresses: [], local_only: false })}\n`))
+        return child
+      }) as never,
+    })
+    try {
+      await controller.initialize()
+      await writeFile(join(dataDir, 'paired.json'), '[]')
+      await writeFile(join(dataDir, 'identity.key'), 'keep-identity')
+      expect((await controller.setEnabled(true)).state).toBe('ready')
+      const listPromise = controller.listDevices()
+      queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({
+        version: 1, type: 'devices',
+        devices: [{ id: peerId, name: 'Pixel', paired_at: '2026-01-01T00:00:00Z', online: true }],
+      })}\n`))
+      await expect(listPromise).resolves.toEqual([{ id: peerId, name: 'Pixel', paired_at: '2026-01-01T00:00:00Z', online: true }])
+      await expect(controller.forgetDevice('not-hex')).rejects.toThrow('iroh_device_id_invalid')
+      const forgetPromise = controller.forgetDevice(peerId)
+      queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ version: 1, type: 'devices', devices: [] })}\n`))
+      await expect(forgetPromise).resolves.toEqual([])
+      expect(child.stdin.written.join('')).toContain('device-list')
+      expect(child.stdin.written.join('')).toContain('device-forget')
+      await controller.clearTransportDevices()
+      await expect(access(join(dataDir, 'paired.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+      expect(await readFile(join(dataDir, 'identity.key'), 'utf8')).toBe('keep-identity')
+    } finally {
+      await controller.close()
+    }
+  })
+
+  it('cancels a stale restart timer when setEnabled(true) runs during backoff and fails before ready', async () => {
+    const children: FakeChild[] = []
+    let launchCount = 0
+    let failIdentity = false
+    const controller = new IrohController({
+      store: fakeStore(false), component: fakeComponent(), dataDirectory: await fixtureDir(),
+      createGateway: async () => fakeGateway() as never,
+      resolveIdentity: async () => {
+        if (failIdentity) throw new Error('boom')
+        return ENDPOINT
+      },
+      launchSidecar: (() => {
+        launchCount += 1
+        const child = new FakeChild()
+        children.push(child)
+        queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ version: 1, type: 'ready', endpoint_id: ENDPOINT, direct_addresses: [], local_only: false })}\n`))
+        return child
+      }) as never,
+      restartBackoffMs: [80],
+    })
+    try {
+      await controller.initialize()
+      expect((await controller.setEnabled(true)).state).toBe('ready')
+      children[0]!.emit('close', 1, null)
+      await expect.poll(() => controller.status().errorCode, { timeout: 2_000 }).toBe('iroh_exited')
+      // Trigger a manual start during the backoff window that fails before reaching ready.
+      failIdentity = true
+      const manual = await controller.setEnabled(true)
+      expect(manual.state).toBe('error')
+      expect(manual.errorCode).toBe('iroh_identity_failed')
+      // Past the backoff window, no stale restartTimer may relaunch the sidecar.
+      await new Promise(resolve => setTimeout(resolve, 140))
+      expect(launchCount).toBe(1)
+    } finally {
+      await controller.close()
+    }
+  })
+
+  it('cancels an armed restart timer when clearTransportDevices runs with no active child or gateway', async () => {
+    const children: FakeChild[] = []
+    const controller = new IrohController({
+      store: fakeStore(false), component: fakeComponent(), dataDirectory: await fixtureDir(),
+      createGateway: async () => fakeGateway() as never,
+      resolveIdentity: async () => ENDPOINT,
+      launchSidecar: (() => {
+        const child = new FakeChild()
+        children.push(child)
+        queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ version: 1, type: 'ready', endpoint_id: ENDPOINT, direct_addresses: [], local_only: false })}\n`))
+        return child
+      }) as never,
+      restartBackoffMs: [80],
+    })
+    try {
+      await controller.initialize()
+      expect((await controller.setEnabled(true)).state).toBe('ready')
+      children[0]!.emit('close', 1, null)
+      await expect.poll(() => controller.status().errorCode, { timeout: 2_000 }).toBe('iroh_exited')
+      // Child and gateway have already been torn down; the restart timer is still armed.
+      await controller.clearTransportDevices()
+      await new Promise(resolve => setTimeout(resolve, 140))
+      expect(children).toHaveLength(1)
+    } finally {
+      await controller.close()
+    }
+  })
+
+  it('cancels a pending waiter immediately inside stopResources', async () => {
+    const child = new FakeChild()
+    const controller = new IrohController({
+      store: fakeStore(false), component: fakeComponent(), dataDirectory: await fixtureDir(),
+      createGateway: async () => fakeGateway() as never,
+      resolveIdentity: async () => ENDPOINT,
+      launchSidecar: (() => {
+        queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ version: 1, type: 'ready', endpoint_id: ENDPOINT, direct_addresses: [], local_only: false })}\n`))
+        return child
+      }) as never,
+      devicesTimeoutMs: 15_000,
+      pairingTimeoutMs: 15_000,
+    })
+    try {
+      await controller.initialize()
+      expect((await controller.setEnabled(true)).state).toBe('ready')
+      const pendingDevices = controller.listDevices()
+      // Let the queued listDevices call arm its waiter and write to stdin.
+      await expect.poll(() => child.stdin.written.some(line => line.includes('device-list')), { timeout: 2_000 }).toBe(true)
+      const started = Date.now()
+      await (controller as unknown as { stopResources: () => Promise<void> }).stopResources()
+      await expect(pendingDevices).rejects.toThrow('iroh_devices_failed')
+      expect(Date.now() - started).toBeLessThan(2_000)
+    } finally {
+      await controller.close()
+    }
+  })
+
+  it('discards the remainder of an oversized line before resuming stdout event parsing', async () => {
+    const child = new FakeChild()
+    const controller = new IrohController({
+      store: fakeStore(false), component: fakeComponent(), dataDirectory: await fixtureDir(),
+      createGateway: async () => fakeGateway() as never,
+      resolveIdentity: async () => ENDPOINT,
+      launchSidecar: (() => {
+        queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ version: 1, type: 'ready', endpoint_id: ENDPOINT, direct_addresses: [], local_only: false })}\n`))
+        return child
+      }) as never,
+      devicesTimeoutMs: 1_000,
+    })
+    try {
+      await controller.initialize()
+      expect((await controller.setEnabled(true)).state).toBe('ready')
+      const firstList = controller.listDevices()
+      await expect.poll(() => child.stdin.written.some(line => line.includes('device-list')), { timeout: 2_000 }).toBe(true)
+      // Send >1 MiB without newline, then tail ending in newline followed by a valid event.
+      child.stdout.emit('data', Buffer.alloc(1024 * 1024 + 128, 0x41))
+      await expect(firstList).rejects.toThrow('iroh_devices_failed')
+      const secondList = controller.listDevices()
+      await expect.poll(() => child.stdin.written.filter(line => line.includes('device-list')).length, { timeout: 2_000 }).toBe(2)
+      child.stdout.emit('data', Buffer.from(`tail-of-oversized-line\n${JSON.stringify({ version: 1, type: 'devices', devices: [] })}\n`))
+      await expect(secondList).resolves.toEqual([])
+    } finally {
       await controller.close()
     }
   })

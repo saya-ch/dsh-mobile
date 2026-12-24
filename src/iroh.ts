@@ -11,12 +11,13 @@
  * its loopback socket.
  */
 import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { mkdir, readFile } from 'node:fs/promises'
+import { mkdir, readFile, rm } from 'node:fs/promises'
+import { join } from 'node:path'
 import { restrictPrivateDirectory } from './private-file.js'
 import type { MobileAccessControlState, MobileAccessControlStore } from './control.js'
 import type { MobileAccessGateway } from './gateway.js'
 import type { IrohComponentManager } from './iroh-component.js'
-import { decodeIrohEvent, encodeIrohCommand, validateIrohProxyTarget, type IrohSidecarEvent } from './iroh-sidecar.js'
+import { decodeIrohEvent, encodeIrohCommand, validateIrohProxyTarget, type IrohSidecarDevice, type IrohSidecarEvent } from './iroh-sidecar.js'
 import { DEFAULT_IROH_LOCAL_PORT, irohOrigin } from './iroh-origin.js'
 import { encodePairingDescriptor, MAX_PAIRING_LIFETIME_MS, type IrohPairingDescriptor } from './iroh-pairing.js'
 import { irohSidecarReportsRelayRecovery, irohSidecarSupportsRelay, parseIrohRelaySettings, type IrohRelayMode, type IrohRelaySettings } from './iroh-relay-config.js'
@@ -27,6 +28,10 @@ const IDENTITY_TIMEOUT_MS = 15_000
 const IDENTITY_METADATA_MAX_BYTES = 8192
 const IDENTITY_DIAGNOSTIC_MAX_BYTES = 4096
 const PAIRING_TIMEOUT_MS = 15_000
+const DEVICES_TIMEOUT_MS = 15_000
+const TLS_CHECK_INTERVAL_MS = 12 * 60 * 60_000
+const DEFAULT_RESTART_BACKOFF_MS: readonly number[] = Object.freeze([5_000, 15_000, 30_000, 60_000, 60_000])
+const DEFAULT_HEALTHY_RESET_MS = 60_000
 const MAX_LINE_BYTES = 16 * 1024
 /** Gateway pairing windows default to five minutes; the descriptor caps at ten. */
 const MAX_PAIRING_WINDOW_MS = 300_000
@@ -74,8 +79,17 @@ export interface IrohControllerOptions {
   readonly onFailure?: (failure: { readonly errorCode: string; readonly diagnostic?: string }) => void
   readonly readyTimeoutMs?: number
   readonly pairingTimeoutMs?: number
+  readonly devicesTimeoutMs?: number
   /** Current relay choice; re-read on every start/reconnect. */
   readonly relaySettings?: () => IrohRelaySettings
+  /** Renew the gateway's loopback TLS leaf certificate while the channel runs. */
+  readonly maintainTls?: (endpointId: string, gateway: MobileAccessGateway) => Promise<void>
+  /** How often to check the TLS leaf certificate for renewal. */
+  readonly tlsCheckIntervalMs?: number
+  /** Backoff delays before restarting after an unexpected exit of a ready sidecar. */
+  readonly restartBackoffMs?: readonly number[]
+  /** Duration a sidecar must stay ready before resetting restart backoff attempts. */
+  readonly healthyResetMs?: number
 }
 
 /** Short-lived pairing material minted for one QR code. */
@@ -157,6 +171,8 @@ async function hostIdentityDiagnostic(
     })
     child.once('error', () => { finish(diagnosticText(stderrOutput, dataDir)) })
     child.once('close', () => { finish(diagnosticText(stderrOutput, dataDir)) })
+    child.stdout?.resume()
+    child.stdin?.on('error', () => {})
     // The host waits on stdin after a successful startup. Closing it makes a
     // successful diagnostic finite instead of leaving an idle local endpoint.
     child.stdin?.end()
@@ -277,6 +293,25 @@ export class IrohController implements RemoteProviderController {
   private activeRelay: IrohRelaySettings = Object.freeze({ mode: 'default', urls: Object.freeze([]) })
   /** One entry per connected peer; the panel shows the most recent path. */
   private readonly pathByPeer = new Map<string, IrohPathStatus>()
+  private detachStdout: (() => void) | undefined
+  private readyWaiter: {
+    readonly generation: number
+    readonly endpointId: string
+    readonly finish: (outcome: 'ready' | 'relay_unreachable' | 'relay_invalid' | 'timeout' | 'exited') => void
+  } | undefined
+  private pairingWaiter: {
+    readonly generation: number
+    readonly finish: (pairing: { code: string; expiresInSec: number } | 'exited' | undefined) => void
+  } | undefined
+  private devicesWaiter: {
+    readonly generation: number
+    readonly finish: (devices: readonly IrohSidecarDevice[] | 'exited' | undefined) => void
+  } | undefined
+  private tlsCheckTimer: ReturnType<typeof setTimeout> | undefined
+  private wasReady = false
+  private restartAttempts = 0
+  private restartTimer: ReturnType<typeof setTimeout> | undefined
+  private healthyTimer: ReturnType<typeof setTimeout> | undefined
 
   constructor(private readonly options: IrohControllerOptions) {
     if (typeof options.dataDirectory !== 'string' || options.dataDirectory === '') throw new Error('iroh data directory invalid')
@@ -312,6 +347,7 @@ export class IrohController implements RemoteProviderController {
         : this.child === undefined && this.identityChild === undefined && this.gatewayValue === undefined)) return
       await this.options.store.save({ version: 1, enabled })
       this.enabled = enabled
+      this.restartAttempts = 0
       if (!enabled) await this.stop()
       if (enabled) await this.start()
       else this.publish({ enabled: false, state: 'off' })
@@ -327,6 +363,7 @@ export class IrohController implements RemoteProviderController {
         await this.options.store.save({ version: 1, enabled: true })
         this.enabled = true
       }
+      this.restartAttempts = 0
       await this.stop()
       await this.start()
     })
@@ -339,6 +376,7 @@ export class IrohController implements RemoteProviderController {
     await this.enqueue(async () => {
       await this.options.store.save({ version: 1, enabled: false })
       this.enabled = false
+      this.restartAttempts = 0
       await this.stop()
       this.publish({ enabled: false, state: 'off' })
     })
@@ -364,21 +402,23 @@ export class IrohController implements RemoteProviderController {
       if (!this.enabled || child === undefined || gateway === undefined || endpointId === undefined) {
         throw new Error('iroh_not_ready')
       }
-      // The sidecar emits one pairing window on its own at startup when no
-      // devices are paired yet, and every completed pairing leaves its own
-      // terminal events behind. Drain anything already buffered so the code
-      // below always redeems a window this call minted; otherwise the panel
-      // would render a stale code the sidecar has already replaced.
-      let buffered: unknown
-      do { buffered = child.stdout.read() } while (buffered !== null)
+      // The pairing waiter is armed right before writing `pairing-begin`, so
+      // any earlier startup pairing event already dispatched through the single
+      // stdout listener is ignored instead of replacing this window.
+      // Follow-up (sidecar protocol): an automatic startup `pairing` event that
+      // arrives after `pairing-begin` is written can still race ahead of the
+      // requested response until the sidecar CLI/wire protocol adds request
+      // correlation or suppresses unsolicited startup pairing events.
+      const waiter = this.armPairingWaiter(child, generation, this.options.pairingTimeoutMs ?? PAIRING_TIMEOUT_MS)
       try {
         child.stdin.write(encodeIrohCommand({ version: 1, type: 'pairing-begin' }))
       } catch {
+        waiter.cancel()
         throw new Error('iroh_not_ready')
       }
-      const pairing = await this.waitForPairingCode(child, this.options.pairingTimeoutMs ?? PAIRING_TIMEOUT_MS)
+      const pairing = await waiter.promise
       if (pairing === 'exited') {
-        // Every exit and stream listener attached by waitForPairingCode is
+        // Every exit and stream listener attached by armPairingWaiter is
         // already wired to onFailure in start(), so leaving this.generation
         // unchanged lets the queued lifetime handler clean up asynchronously
         // without holding the shared provider coordinator queue during teardown.
@@ -417,10 +457,37 @@ export class IrohController implements RemoteProviderController {
     })
   }
 
+  /** Ask the live sidecar for its paired transport peer list. */
+  async listDevices(): Promise<readonly IrohSidecarDevice[]> {
+    if (!this.initialized || this.disposed) throw new Error('iroh controller is unavailable')
+    return this.requestDevices({ version: 1, type: 'device-list' })
+  }
+
+  /** Forget one paired transport peer on the live sidecar and return the updated list. */
+  async forgetDevice(id: string): Promise<readonly IrohSidecarDevice[]> {
+    if (!this.initialized || this.disposed) throw new Error('iroh controller is unavailable')
+    if (typeof id !== 'string' || !/^[0-9a-f]{64}$/u.test(id)) throw new Error('iroh_device_id_invalid')
+    return this.requestDevices({ version: 1, type: 'device-forget', id })
+  }
+
+  /** Stop active iroh resources and delete the sidecar's paired device list while keeping its identity. */
+  async clearTransportDevices(): Promise<void> {
+    if (!this.initialized || this.disposed) throw new Error('iroh controller is unavailable')
+    await this.enqueue(async () => {
+      this.clearRestartTimers()
+      if (this.child !== undefined || this.identityChild !== undefined || this.gatewayValue !== undefined) {
+        await this.stop()
+      }
+      await rm(join(this.options.dataDirectory, 'paired.json'), { force: true })
+    })
+  }
+
   /** Stop all iroh resources without changing the remembered switch. */
   async close(): Promise<void> {
     if (this.closeTask !== undefined) return this.closeTask
     this.disposed = true
+    this.restartAttempts = 0
+    this.clearRestartTimers()
     this.generation += 1
     const close = this.queue.then(() => this.stop(), () => this.stop())
     this.closeTask = close
@@ -479,22 +546,103 @@ export class IrohController implements RemoteProviderController {
     this.publish({ enabled: this.enabled, state: 'error', ...(origin === undefined ? {} : { origin }), errorCode: 'iroh_cleanup_failed' })
   }
 
+  private clearRestartTimers(): void {
+    if (this.restartTimer !== undefined) {
+      clearTimeout(this.restartTimer)
+      this.restartTimer = undefined
+    }
+    if (this.healthyTimer !== undefined) {
+      clearTimeout(this.healthyTimer)
+      this.healthyTimer = undefined
+    }
+  }
+
+  private scheduleRestart(generation: number): void {
+    if (this.disposed || !this.enabled || this.generation !== generation + 1) return
+    const backoff = this.options.restartBackoffMs ?? DEFAULT_RESTART_BACKOFF_MS
+    if (this.restartAttempts >= backoff.length) return
+    const delay = backoff[this.restartAttempts]
+    if (delay === undefined) return
+    this.restartAttempts += 1
+    if (this.restartTimer !== undefined) clearTimeout(this.restartTimer)
+    const timer = setTimeout(() => {
+      if (this.restartTimer !== timer) return
+      this.restartTimer = undefined
+      void this.enqueue(async () => {
+        if (this.disposed || !this.enabled) return
+        if (this.latest.state !== 'error' || this.latest.errorCode !== 'iroh_exited') return
+        await this.start()
+      }).catch(() => { /* Restart errors are surfaced via controller state. */ })
+    }, delay)
+    timer.unref?.()
+    this.restartTimer = timer
+  }
+
+  private scheduleTlsCheck(generation: number, endpointId: string, gateway: MobileAccessGateway, origin: string): void {
+    const maintain = this.options.maintainTls
+    if (maintain === undefined) return
+    if (this.tlsCheckTimer !== undefined) clearTimeout(this.tlsCheckTimer)
+    const timer = setTimeout(() => {
+      if (this.tlsCheckTimer !== timer) return
+      this.tlsCheckTimer = undefined
+      void this.enqueue(async () => {
+        if (generation !== this.generation || !this.enabled || this.disposed || this.gatewayValue !== gateway) return
+        try {
+          await maintain(endpointId, gateway)
+        } catch (error) {
+          await this.failGeneration(generation, 'iroh_tls_renewal_failed', origin, error instanceof Error ? error.message : undefined)
+          return
+        }
+        if (generation === this.generation && this.enabled && !this.disposed && this.gatewayValue === gateway) {
+          this.scheduleTlsCheck(generation, endpointId, gateway, origin)
+        }
+      }).catch(() => { /* Cleanup failures cannot own runtime state. */ })
+    }, this.options.tlsCheckIntervalMs ?? TLS_CHECK_INTERVAL_MS)
+    timer.unref?.()
+    this.tlsCheckTimer = timer
+  }
+
   private async failGeneration(generation: number, errorCode: string, origin?: string, diagnostic?: string): Promise<void> {
     if (generation !== this.generation) return
+    const shouldScheduleRestart = this.wasReady && errorCode === 'iroh_exited' && this.enabled && !this.disposed
+    this.wasReady = false
     this.generation += 1
     try {
       this.options.onFailure?.({ errorCode, ...(diagnostic === undefined ? {} : { diagnostic }) })
     } catch { /* Logging cannot own runtime state. */ }
     this.publish({ enabled: this.enabled, state: 'error', ...(origin === undefined ? {} : { origin }), errorCode })
     await this.stopResources()
+    if (shouldScheduleRestart) this.scheduleRestart(generation)
   }
 
   private async stop(): Promise<void> {
+    this.wasReady = false
+    this.clearRestartTimers()
     this.generation += 1
     await this.stopResources()
   }
 
   private async stopResources(): Promise<void> {
+    if (this.tlsCheckTimer !== undefined) {
+      clearTimeout(this.tlsCheckTimer)
+      this.tlsCheckTimer = undefined
+    }
+    if (this.healthyTimer !== undefined) {
+      clearTimeout(this.healthyTimer)
+      this.healthyTimer = undefined
+    }
+    const detachStdout = this.detachStdout
+    this.detachStdout = undefined
+    detachStdout?.()
+    const readyWaiter = this.readyWaiter
+    this.readyWaiter = undefined
+    readyWaiter?.finish('exited')
+    const pairingWaiter = this.pairingWaiter
+    this.pairingWaiter = undefined
+    pairingWaiter?.finish('exited')
+    const devicesWaiter = this.devicesWaiter
+    this.devicesWaiter = undefined
+    devicesWaiter?.finish(undefined)
     const child = this.child
     const identityChild = this.identityChild
     const gateway = this.gatewayValue
@@ -520,7 +668,9 @@ export class IrohController implements RemoteProviderController {
   }
 
   private async start(): Promise<void> {
+    this.clearRestartTimers()
     await this.stopResources()
+    this.wasReady = false
     if (this.disposed || !this.enabled) return
     const generation = ++this.generation
     let executable: string | undefined
@@ -529,8 +679,9 @@ export class IrohController implements RemoteProviderController {
       // fetch the pinned sidecar.
       const available = await this.options.component.ensureAvailable()
       executable = this.options.component.executable ?? available.storagePath
-    } catch {
-      this.publish({ enabled: true, state: 'unavailable', errorCode: 'iroh_companion_missing' })
+    } catch (error) {
+      const errorCode = error instanceof Error && error.message.startsWith('iroh_') ? error.message : 'iroh_companion_missing'
+      this.publish({ enabled: true, state: 'unavailable', errorCode })
       return
     }
     if (generation !== this.generation || !this.enabled) return
@@ -538,12 +689,17 @@ export class IrohController implements RemoteProviderController {
       this.publish({ enabled: true, state: 'unavailable', errorCode: 'iroh_companion_missing' })
       return
     }
-    await mkdir(this.options.dataDirectory, { recursive: true, mode: 0o700 }).catch(() => { throw new Error('iroh_data_directory_invalid') })
-    // The sidecar verifies the data directory and every ancestor before it
-    // trusts any identity material: lock our own leaf up front so an
-    // inherited group grant cannot fail the launch opaquely later.
-    // Ancestors outside the plugin state stay untouched.
-    await restrictPrivateDirectory(this.options.dataDirectory).catch(() => { throw new Error('iroh_data_directory_invalid') })
+    try {
+      await mkdir(this.options.dataDirectory, { recursive: true, mode: 0o700 })
+      // The sidecar verifies the data directory and every ancestor before it
+      // trusts any identity material: lock our own leaf up front so an
+      // inherited group grant cannot fail the launch opaquely later.
+      // Ancestors outside the plugin state stay untouched.
+      await restrictPrivateDirectory(this.options.dataDirectory)
+    } catch {
+      await this.failGeneration(generation, 'iroh_data_directory_invalid')
+      return
+    }
     if (generation !== this.generation || !this.enabled) return
     let endpointId: string
     try {
@@ -589,8 +745,8 @@ export class IrohController implements RemoteProviderController {
     let gateway: MobileAccessGateway
     try {
       gateway = await this.options.createGateway(endpointId)
-    } catch {
-      await this.failGeneration(generation, 'gateway_start_failed', origin)
+    } catch (error) {
+      await this.failGeneration(generation, 'gateway_start_failed', origin, error instanceof Error ? error.message : undefined)
       return
     }
     if (generation !== this.generation || !this.enabled) {
@@ -627,7 +783,7 @@ export class IrohController implements RemoteProviderController {
       return
     }
     this.child = child
-    this.observeChildEvents(child, generation)
+    this.attachSidecarOutput(child, generation)
     // An unexpected exit must surface instead of stranding a stale ready
     // state: every path below re-checks the generation, so orderly stops
     // (which advance it first) stay silent.
@@ -650,7 +806,7 @@ export class IrohController implements RemoteProviderController {
     child.stderr.on('error', onFailure)
     this.publish({ enabled: true, state: 'connecting', origin })
     try {
-      const ready = await this.waitForReady(child, endpointId, this.options.readyTimeoutMs ?? READY_TIMEOUT_MS)
+      const ready = await this.waitForReady(child, generation, endpointId, this.options.readyTimeoutMs ?? READY_TIMEOUT_MS)
       if (generation !== this.generation || !this.enabled) return
       if (ready === 'exited') {
         // The failure path advances the generation before it cleans up, so the
@@ -672,29 +828,115 @@ export class IrohController implements RemoteProviderController {
         return
       }
       this.endpointId = endpointId
+      this.wasReady = true
       this.publish({ enabled: true, state: 'ready', origin })
+      this.scheduleTlsCheck(generation, endpointId, gateway, origin)
+      const healthyTimer = setTimeout(() => {
+        if (this.healthyTimer !== healthyTimer) return
+        this.healthyTimer = undefined
+        if (generation === this.generation && !this.disposed && this.enabled) this.restartAttempts = 0
+      }, this.options.healthyResetMs ?? DEFAULT_HEALTHY_RESET_MS)
+      healthyTimer.unref?.()
+      this.healthyTimer = healthyTimer
     } catch {
       await this.failGeneration(generation, 'iroh_start_failed', origin)
     }
   }
 
-  /** Track peer-path events for the whole sidecar lifetime without consuming the stream. */
-  private observeChildEvents(child: ChildProcessWithoutNullStreams, generation: number): void {
-    let pending = Buffer.alloc(0)
+  /**
+   * Single per-generation line-buffered stdout dispatcher.
+   *
+   * Routes parsed sidecar events to the active ready/pairing/devices waiter
+   * first and then applies steady-state path, recovery and fatal relay
+   * handling. Detached automatically in {@link stopResources}.
+   */
+  private attachSidecarOutput(child: ChildProcessWithoutNullStreams, generation: number): void {
+    let pending: Buffer = Buffer.alloc(0)
+    let discardingLine = false
     const onData = (chunk: Buffer | string): void => {
       if (generation !== this.generation) return
-      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+      let buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+      if (discardingLine) {
+        const newline = buffer.indexOf(0x0a)
+        if (newline === -1) return
+        discardingLine = false
+        buffer = buffer.subarray(newline + 1)
+      }
       if (pending.length + buffer.length > 64 * MAX_LINE_BYTES) {
         pending = Buffer.alloc(0)
-        return
+        if (this.readyWaiter?.generation === generation) this.readyWaiter.finish('timeout')
+        if (this.pairingWaiter?.generation === generation) this.pairingWaiter.finish(undefined)
+        if (this.devicesWaiter?.generation === generation) this.devicesWaiter.finish(undefined)
+        const newline = buffer.indexOf(0x0a)
+        if (newline === -1) {
+          discardingLine = true
+          return
+        }
+        const remainder = buffer.subarray(newline + 1)
+        if (remainder.length > 64 * MAX_LINE_BYTES) {
+          discardingLine = true
+          return
+        }
+        pending = remainder
+      } else {
+        pending = Buffer.concat([pending, buffer])
       }
-      pending = Buffer.concat([pending, buffer])
       let index = pending.indexOf(0x0a)
       while (index !== -1) {
         const line = pending.subarray(0, index).toString('utf8')
         pending = pending.subarray(index + 1)
         let event: IrohSidecarEvent
-        try { event = decodeIrohEvent(line) } catch { index = pending.indexOf(0x0a); continue }
+        try {
+          event = decodeIrohEvent(line)
+        } catch {
+          if (this.readyWaiter?.generation === generation) this.readyWaiter.finish('timeout')
+          if (this.pairingWaiter?.generation === generation) this.pairingWaiter.finish(undefined)
+          if (this.devicesWaiter?.generation === generation) this.devicesWaiter.finish(undefined)
+          index = pending.indexOf(0x0a)
+          continue
+        }
+        const nonFatalDegradation = (event.type === 'error' && event.fatal === false) || event.type === 'relay-recovered'
+        const readyWaiter = this.readyWaiter?.generation === generation ? this.readyWaiter : undefined
+        if (readyWaiter !== undefined && !nonFatalDegradation) {
+          if (event.type === 'ready') {
+            readyWaiter.finish(event.endpoint_id === readyWaiter.endpointId ? 'ready' : 'timeout')
+            index = pending.indexOf(0x0a)
+            continue
+          }
+          if (event.type === 'error') {
+            readyWaiter.finish(event.code === 'relay_unreachable' ? 'relay_unreachable'
+              : event.code === 'relay_invalid' ? 'relay_invalid'
+              : 'timeout')
+            index = pending.indexOf(0x0a)
+            continue
+          }
+        }
+        const pairingWaiter = this.pairingWaiter?.generation === generation ? this.pairingWaiter : undefined
+        if (pairingWaiter !== undefined && !nonFatalDegradation) {
+          if (event.type === 'pairing') {
+            pairingWaiter.finish({ code: event.code, expiresInSec: event.expires_in_sec })
+            index = pending.indexOf(0x0a)
+            continue
+          }
+          if (event.type === 'error') {
+            pairingWaiter.finish(undefined)
+            index = pending.indexOf(0x0a)
+            continue
+          }
+        }
+        const devicesWaiter = this.devicesWaiter?.generation === generation ? this.devicesWaiter : undefined
+        if (devicesWaiter !== undefined && !nonFatalDegradation) {
+          if (event.type === 'devices') {
+            devicesWaiter.finish(event.devices)
+            index = pending.indexOf(0x0a)
+            continue
+          }
+          if (event.type === 'error') {
+            devicesWaiter.finish(undefined)
+            index = pending.indexOf(0x0a)
+            continue
+          }
+        }
         if (event.type === 'peer-path') {
           this.pathByPeer.set(event.peer, Object.freeze({ kind: event.kind, remote: event.remote }))
           if (this.latest.state === 'ready') this.publish({ ...this.latest })
@@ -735,57 +977,36 @@ export class IrohController implements RemoteProviderController {
       }
     }
     child.stdout.on('data', onData)
+    this.detachStdout = () => { child.stdout.off('data', onData) }
   }
 
   private waitForReady(
     child: ChildProcessWithoutNullStreams,
+    generation: number,
     endpointId: string,
     timeoutMs: number,
   ): Promise<'ready' | 'relay_unreachable' | 'relay_invalid' | 'timeout' | 'exited'> {
     return new Promise<'ready' | 'relay_unreachable' | 'relay_invalid' | 'timeout' | 'exited'>(resolve => {
-      let pending = Buffer.alloc(0)
       let settled = false
-      const finish = (outcome: 'ready' | 'relay_unreachable' | 'relay_invalid' | 'timeout' | 'exited'): void => {
-        if (settled) return
-        settled = true
-        clearTimeout(deadline)
-        child.stdout.off('data', onData)
-        child.stdout.off('error', onChildFailure)
-        child.stderr.off('error', onChildFailure)
-        child.off('error', onChildFailure)
-        child.off('close', onChildFailure)
-        resolve(outcome)
+      const waiter = {
+        generation,
+        endpointId,
+        finish: (outcome: 'ready' | 'relay_unreachable' | 'relay_invalid' | 'timeout' | 'exited'): void => {
+          if (settled) return
+          settled = true
+          clearTimeout(deadline)
+          if (this.readyWaiter === waiter) this.readyWaiter = undefined
+          child.stdout.off('error', onChildFailure)
+          child.stderr.off('error', onChildFailure)
+          child.off('error', onChildFailure)
+          child.off('close', onChildFailure)
+          resolve(outcome)
+        },
       }
-      const onChildFailure = (): void => finish('exited')
-      const deadline = setTimeout(() => finish('timeout'), timeoutMs)
+      const onChildFailure = (): void => { waiter.finish('exited') }
+      const deadline = setTimeout(() => { waiter.finish('timeout') }, timeoutMs)
       deadline.unref?.()
-      const onData = (chunk: Buffer | string): void => {
-        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-        if (pending.length + buffer.length > 64 * MAX_LINE_BYTES) {
-          finish('timeout')
-          return
-        }
-        pending = Buffer.concat([pending, buffer])
-        let index = pending.indexOf(0x0a)
-        while (index !== -1) {
-          const line = pending.subarray(0, index).toString('utf8')
-          pending = pending.subarray(index + 1)
-          let event: IrohSidecarEvent
-          try { event = decodeIrohEvent(line) } catch { finish('timeout'); return }
-          if (event.type === 'ready') {
-            finish(event.endpoint_id === endpointId ? 'ready' : 'timeout')
-            return
-          }
-          if (event.type === 'error') {
-            finish(event.code === 'relay_unreachable' ? 'relay_unreachable'
-              : event.code === 'relay_invalid' ? 'relay_invalid'
-              : 'timeout')
-            return
-          }
-          index = pending.indexOf(0x0a)
-        }
-      }
-      child.stdout.on('data', onData)
+      this.readyWaiter = waiter
       child.stdout.on('error', onChildFailure)
       child.stderr.on('error', onChildFailure)
       child.once('error', onChildFailure)
@@ -793,63 +1014,98 @@ export class IrohController implements RemoteProviderController {
     })
   }
 
-  private waitForPairingCode(
+  private armPairingWaiter(
     child: ChildProcessWithoutNullStreams,
+    generation: number,
     timeoutMs: number,
-  ): Promise<{ code: string; expiresInSec: number } | 'exited' | undefined> {
-    return new Promise<{ code: string; expiresInSec: number } | 'exited' | undefined>(resolve => {
-      let pending = Buffer.alloc(0)
+  ): { promise: Promise<{ code: string; expiresInSec: number } | 'exited' | undefined>; cancel: () => void } {
+    let cancel!: () => void
+    const promise = new Promise<{ code: string; expiresInSec: number } | 'exited' | undefined>(resolve => {
       let settled = false
-      const finish = (pairing: { code: string; expiresInSec: number } | 'exited' | undefined): void => {
-        if (settled) return
-        settled = true
-        clearTimeout(deadline)
-        child.stdout.off('data', onData)
-        child.stdout.off('error', onChildFailure)
-        child.stderr.off('error', onChildFailure)
-        child.off('error', onChildFailure)
-        child.off('close', onChildFailure)
-        resolve(pairing)
+      const waiter = {
+        generation,
+        finish: (pairing: { code: string; expiresInSec: number } | 'exited' | undefined): void => {
+          if (settled) return
+          settled = true
+          clearTimeout(deadline)
+          if (this.pairingWaiter === waiter) this.pairingWaiter = undefined
+          child.stdout.off('error', onChildFailure)
+          child.stderr.off('error', onChildFailure)
+          child.off('error', onChildFailure)
+          child.off('close', onChildFailure)
+          resolve(pairing)
+        },
       }
-      const onChildFailure = (): void => finish('exited')
-      const deadline = setTimeout(() => finish(undefined), timeoutMs)
+      cancel = () => { waiter.finish(undefined) }
+      const onChildFailure = (): void => { waiter.finish('exited') }
+      const deadline = setTimeout(() => { waiter.finish(undefined) }, timeoutMs)
       deadline.unref?.()
-      const onData = (chunk: Buffer | string): void => {
-        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-        if (pending.length + buffer.length > 64 * MAX_LINE_BYTES) {
-          finish(undefined)
-          return
-        }
-        pending = Buffer.concat([pending, buffer])
-        let index = pending.indexOf(0x0a)
-        while (index !== -1) {
-          const line = pending.subarray(0, index).toString('utf8')
-          pending = pending.subarray(index + 1)
-          let event: IrohSidecarEvent
-          try { event = decodeIrohEvent(line) } catch { finish(undefined); return }
-          if (event.type === 'pairing') {
-            finish({ code: event.code, expiresInSec: event.expires_in_sec })
-            return
-          }
-          if (event.type === 'error') {
-            // A non-fatal error is a degradation hint (an unreachable relay),
-            // not a pairing failure: the sidecar keeps running and the pairing
-            // window is still coming, so the wait must survive the event.
-            if (event.fatal === false) {
-              index = pending.indexOf(0x0a)
-              continue
-            }
-            finish(undefined)
-            return
-          }
-          index = pending.indexOf(0x0a)
-        }
-      }
-      child.stdout.on('data', onData)
+      this.pairingWaiter = waiter
       child.stdout.on('error', onChildFailure)
       child.stderr.on('error', onChildFailure)
       child.once('error', onChildFailure)
       child.once('close', onChildFailure)
+    })
+    return { promise, cancel }
+  }
+
+  private armDevicesWaiter(
+    child: ChildProcessWithoutNullStreams,
+    generation: number,
+    timeoutMs: number,
+  ): { promise: Promise<readonly IrohSidecarDevice[] | 'exited' | undefined>; cancel: () => void } {
+    let cancel!: () => void
+    const promise = new Promise<readonly IrohSidecarDevice[] | 'exited' | undefined>(resolve => {
+      let settled = false
+      const waiter = {
+        generation,
+        finish: (devices: readonly IrohSidecarDevice[] | 'exited' | undefined): void => {
+          if (settled) return
+          settled = true
+          clearTimeout(deadline)
+          if (this.devicesWaiter === waiter) this.devicesWaiter = undefined
+          child.stdout.off('error', onChildFailure)
+          child.stderr.off('error', onChildFailure)
+          child.off('error', onChildFailure)
+          child.off('close', onChildFailure)
+          resolve(devices)
+        },
+      }
+      cancel = () => { waiter.finish(undefined) }
+      const onChildFailure = (): void => { waiter.finish('exited') }
+      const deadline = setTimeout(() => { waiter.finish(undefined) }, timeoutMs)
+      deadline.unref?.()
+      this.devicesWaiter = waiter
+      child.stdout.on('error', onChildFailure)
+      child.stderr.on('error', onChildFailure)
+      child.once('error', onChildFailure)
+      child.once('close', onChildFailure)
+    })
+    return { promise, cancel }
+  }
+
+  private requestDevices(command: { readonly version: 1; readonly type: 'device-list' } | { readonly version: 1; readonly type: 'device-forget'; readonly id: string }): Promise<readonly IrohSidecarDevice[]> {
+    return this.enqueue(async () => {
+      const generation = this.generation
+      const child = this.child
+      const gateway = this.gatewayValue
+      const endpointId = this.endpointId
+      if (!this.enabled || this.latest.state !== 'ready' || child === undefined || gateway === undefined || endpointId === undefined) {
+        throw new Error('iroh_not_ready')
+      }
+      const waiter = this.armDevicesWaiter(child, generation, this.options.devicesTimeoutMs ?? DEVICES_TIMEOUT_MS)
+      try {
+        child.stdin.write(encodeIrohCommand(command))
+      } catch {
+        waiter.cancel()
+        throw new Error('iroh_not_ready')
+      }
+      const devices = await waiter.promise
+      if (devices === 'exited' || generation !== this.generation || !this.enabled || this.child !== child || this.gatewayValue !== gateway) {
+        throw new Error('iroh_not_ready')
+      }
+      if (devices === undefined) throw new Error('iroh_devices_failed')
+      return devices
     })
   }
 }

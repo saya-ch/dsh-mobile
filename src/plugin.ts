@@ -2087,6 +2087,8 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       entry => { logger.warn('auth failure %s', JSON.stringify(entry)) },
       entry => { logger.warn('http failure %s', JSON.stringify(entry)) },
       entry => { logger.info('upstream auth %s', JSON.stringify(entry)) },
+      entry => { logger.warn('slow api %s', JSON.stringify(entry)) },
+      pushGatewayFacade,
     )
     registerRemoteTaskProgress(candidate)
     try { await candidate.start() } catch (error) {
@@ -2173,6 +2175,10 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     component: irohComponent,
     dataDirectory: join(remoteDirectory, 'iroh', 'sidecar'),
     createGateway: endpointId => createIrohGateway(endpointId),
+    maintainTls: async (endpointId, gateway) => {
+      await ensureIrohTls(endpointId, remoteDeviceFile, stateDirectory)
+      await gateway.refreshProvidedTls()
+    },
     relaySettings: () => irohRelayStore.get(),
     onFailure: ({ errorCode, diagnostic }) => {
       logger.warn('iroh startup failed: %s%s', errorCode, diagnostic === undefined ? '' : `; ${diagnostic}`)
@@ -2427,6 +2433,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
         state: remote.state,
         ...(remote.origin === undefined ? {} : { origin: remote.origin }),
         ...(remote.errorCode === undefined ? {} : { errorCode: remote.errorCode }),
+        ...(('relayDiagnostic' in remote && typeof remote.relayDiagnostic === 'string') ? { relayDiagnostic: remote.relayDiagnostic } : {}),
       },
     }, pinnedFrpProbe === undefined ? {} : { remote: pinnedFrpProbe }) as unknown as Record<string, unknown>
   }
@@ -3060,6 +3067,22 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
           sendJson(response, 200, remotePayload(), false)
           return
         }
+        if (request.method === 'GET' && target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/remote/iroh/devices`) {
+          if (remoteProviders.selected !== 'iroh') throw new HttpError(409, 'iroh_not_ready')
+          const devices = await irohController.listDevices()
+          sendJson(response, 200, { devices }, false)
+          return
+        }
+        if (request.method === 'POST' && target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/remote/iroh/devices/forget`) {
+          const body = await readJsonObject(request, 4096)
+          if (typeof body.id !== 'string' || !/^[0-9a-f]{64}$/u.test(body.id)) {
+            throw new HttpError(400, 'bad_request')
+          }
+          const id = body.id
+          const devices = await remoteProviders.mutateSelected('iroh', async () => irohController.forgetDevice(id))
+          sendJson(response, 200, { devices }, false)
+          return
+        }
         if (request.method === 'POST' && target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/remote/iroh/pairing/begin`) {
           await readJsonObject(request, 4096)
           logger.info('iroh pairing window requested')
@@ -3255,6 +3278,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
           if (body.confirm !== true) throw new HttpError(400, 'bad_request')
           await remoteProviders.mutate(async controller => {
             await controller.reset()
+            await irohController.clearTransportDevices()
             await rm(remoteDeviceFile, { force: true })
           })
           sendJson(response, 200, remotePayload(), false)
