@@ -1971,5 +1971,40 @@ describe('capacity-aware wake scheduling', () => {
   })
 })
 
+describe('origin attachment lifecycle', () => {
+  it('releases detached origins across rotation and still delivers to a freshly attached origin', async () => {
+    const { registry, store, registrations } = await makeRegistry()
+    const send = vi.fn(async () => ({ kind: 'accepted' as const }))
+    const delivery = new PushDelivery({ host: hostDouble(), registry, sender: senderDouble(send) })
+    opened.push(() => delivery.close())
+    const staleReaders = Array.from({ length: 32 }, (_, index) => {
+      const authorizedDevices = vi.fn(async () => [])
+      const detach = delivery.attachOrigin({
+        scopeId: 'scope-a',
+        origin: `https://rotated-${index}.example.test`,
+        authorizedDevices,
+      })
+      detach()
+      return authorizedDevices
+    })
+    await delivery.start()
+    // If detached entries stay in the origin map, startup reconciliation selects the oldest
+    // inactive entry as the scope fallback, reads empty authorization and purges the device.
+    for (const reader of staleReaders) expect(reader).not.toHaveBeenCalled()
+    expect(registry.snapshot().registrations.map(row => row.deviceId)).toEqual(['device-a'])
+    delivery.attachOrigin({
+      scopeId: 'scope-a',
+      origin: 'https://mobile.example.test',
+      authorizedDevices: async () => [{ id: 'device-a', expiresAt: Date.now() + 120_000 }],
+    })
+    delivery.observe(source('after-rotation'))
+    await vi.waitFor(() => {
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(store.inspect().receipts.map(row => row.sourceId)).toEqual(['after-rotation'])
+    }, { timeout: 5_000 })
+    expect(registrations).toHaveLength(1)
+  })
+})
+
 // Compile-time anchor: persistent authorization is distinct from an expiring Session.
 void AccessController

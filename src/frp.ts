@@ -363,6 +363,7 @@ export class FrpController implements RemoteProviderController {
   private generation = 0
   private latest: FrpStatus = publicStatus({ enabled: false, state: 'off' })
   private queue: Promise<void> = Promise.resolve()
+  private closeTask: Promise<void> | undefined
   private startupAbort: AbortController | undefined
   private ingressCertificateTimer: NodeJS.Timeout | undefined
 
@@ -399,12 +400,25 @@ export class FrpController implements RemoteProviderController {
   async setEnabled(enabled: boolean): Promise<FrpStatus> {
     if (!this.initialized || this.disposed) throw new Error('FRP controller is unavailable')
     await this.enqueue(async () => {
-      if (this.enabled === enabled && (enabled === false || this.child !== undefined)) return
-      await this.options.store.save({ version: 1, enabled })
-      this.enabled = enabled
-      if (!enabled) await this.stop()
-      if (enabled) await this.start()
-      else this.publish({ enabled: false, state: 'off' })
+      if (enabled) {
+        if (this.enabled && this.child !== undefined) return
+        // A previous stop may have timed out and retained the old process; never
+        // overwrite that handle with a new spawn before it has terminated, and do
+        // not persist the enabled switch until that cleanup has succeeded so a
+        // failed retry stays retryable instead of short-circuiting on the next call.
+        if (this.child !== undefined || this.gatewayValue !== undefined) await this.stop()
+        await this.options.store.save({ version: 1, enabled: true })
+        this.enabled = true
+        await this.start()
+        return
+      }
+      // A failed stop leaves `enabled` false with the child still retained, so a
+      // repeated Disable must retry cleanup rather than short-circuit on the switch.
+      if (!this.enabled && this.child === undefined && this.gatewayValue === undefined) return
+      await this.options.store.save({ version: 1, enabled: false })
+      this.enabled = false
+      await this.stop()
+      this.publish({ enabled: false, state: 'off' })
     })
     return this.status()
   }
@@ -413,11 +427,11 @@ export class FrpController implements RemoteProviderController {
   async reconnect(): Promise<FrpStatus> {
     if (!this.initialized || this.disposed) throw new Error('FRP controller is unavailable')
     await this.enqueue(async () => {
+      await this.stop()
       if (!this.enabled) {
         await this.options.store.save({ version: 1, enabled: true })
         this.enabled = true
       }
-      await this.stop()
       await this.start()
     })
     return this.status()
@@ -437,9 +451,15 @@ export class FrpController implements RemoteProviderController {
 
   /** Stop all FRP resources without changing the remembered switch. */
   async close(): Promise<void> {
-    if (this.disposed) return
+    if (this.closeTask !== undefined) return this.closeTask
     this.disposed = true
-    await this.enqueue(() => this.stop())
+    this.generation += 1
+    const close = this.queue.then(() => this.stop(), () => this.stop())
+    this.closeTask = close
+    try { await close } catch (error) {
+      this.closeTask = undefined
+      throw error
+    }
   }
 
   private enqueue(operation: () => Promise<void>): Promise<void> {
@@ -454,6 +474,7 @@ export class FrpController implements RemoteProviderController {
   }
 
   private async start(): Promise<void> {
+    if (this.child !== undefined || this.gatewayValue !== undefined) await this.stop()
     const generation = ++this.generation
     let executableEntry
     try { executableEntry = await lstat(this.options.executable) } catch {
@@ -706,8 +727,12 @@ export class FrpController implements RemoteProviderController {
 
   private async failGeneration(generation: number, code: string): Promise<void> {
     if (generation !== this.generation) return
-    await this.stopProcessAndGateway()
-    if (this.enabled) this.publish({ enabled: true, state: 'error', errorCode: code })
+    this.generation += 1
+    try {
+      await this.stopProcessAndGateway()
+    } finally {
+      if (this.enabled && !this.disposed) this.publish({ enabled: true, state: 'error', errorCode: code })
+    }
   }
 
   private async stop(): Promise<void> {
@@ -721,11 +746,13 @@ export class FrpController implements RemoteProviderController {
     this.startupAbort?.abort()
     this.startupAbort = undefined
     const child = this.child
-    this.child = undefined
     const gateway = this.gatewayValue
     this.gatewayValue = undefined
     await settleRemoteResources([
-      () => child !== undefined && child.exitCode === null ? terminateRemoteProcess(child) : undefined,
+      async () => {
+        if (child !== undefined && child.exitCode === null) await terminateRemoteProcess(child)
+        if (this.child === child) this.child = undefined
+      },
       () => gateway?.close(),
       () => rm(this.options.config.runtimeConfigFile, { force: true }),
     ], 'FRP resource cleanup failed')

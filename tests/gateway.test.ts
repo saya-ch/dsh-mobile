@@ -660,9 +660,9 @@ function activeRequestCount(instance: MobileAccessGateway): number {
   return (instance as unknown as { readonly activeRequests: ReadonlyMap<number, unknown> }).activeRequests.size
 }
 
-function activeMobileBatchTask(instance: MobileAccessGateway): Promise<Buffer> | undefined {
+function activeMobileBatchTask(instance: MobileAccessGateway): Promise<{ readonly body: Buffer; readonly etag: string }> | undefined {
   const batches = (instance as unknown as {
-    readonly mobileBootBatches: ReadonlyMap<string, { readonly assembly?: { readonly task: Promise<Buffer> } }>
+    readonly mobileBootBatches: ReadonlyMap<string, { readonly assembly?: { readonly task: Promise<{ readonly body: Buffer; readonly etag: string }> } }>
   }).mobileBootBatches
   return [...batches.values()].find(batch => batch.assembly !== undefined)?.assembly?.task
 }
@@ -4994,5 +4994,284 @@ describe('HTTP gateway catalog SWR cache', () => {
     expect(parseGatewayConfig(base).catalogCache).toBe(true)
     expect(parseGatewayConfig({ ...base, catalogCache: false }).catalogCache).toBe(false)
     expect(() => parseGatewayConfig({ ...base, catalogCache: 'yes' })).toThrow()
+  })
+})
+
+describe('gateway performance caches and streams', () => {
+  it('keeps one batch representation, expires idle batches, and clears caches on close', async () => {
+    const fixture = await mobileBatchFixture()
+    const { inner, instance, headers, path } = fixture
+    const identity = await request(instance.address().port, path, { headers })
+    expect(identity.status).toBe(200)
+    const compressed = await request(instance.address().port, path, {
+      headers: { ...headers, 'accept-encoding': 'gzip' },
+    })
+    expect(compressed.status).toBe(200)
+    expect(compressed.headers['content-encoding']).toBe('gzip')
+    expect(gunzipSync(compressed.rawBody)).toEqual(identity.rawBody)
+
+    const batches = (instance as unknown as {
+      readonly mobileBootBatches: Map<string, {
+        body?: Buffer
+        gzipBody?: Buffer
+        lastAccessAt: number
+        plan: { key: string }
+      }>
+    }).mobileBootBatches
+    const stored = [...batches.values()][0]!
+    expect(stored.body).toBeInstanceOf(Buffer)
+    expect('gzipBody' in stored).toBe(false)
+
+    // An idle batch past its TTL is dropped rather than served from stale memory.
+    stored.lastAccessAt = Date.now() - 6 * 60_000
+    const expired = await request(instance.address().port, path, { headers })
+    expect(expired.status).toBe(404)
+    expect(batches.size).toBe(0)
+
+    // Re-requesting the page re-registers the plan; closing clears plans and sizes.
+    const again = await request(instance.address().port, '/', { headers })
+    expect(again.status).toBe(200)
+    const batchAgain = await request(instance.address().port, path, { headers })
+    expect(batchAgain.status).toBe(200)
+    const cache = (instance as unknown as {
+      readonly bootEntrySizeCache: Map<string, unknown>
+    }).bootEntrySizeCache
+    expect(batches.size).toBeGreaterThan(0)
+    expect(cache.size).toBeGreaterThan(0)
+    await instance.close()
+    expect(batches.size).toBe(0)
+    expect(cache.size).toBe(0)
+    expect(inner.observations.length).toBeGreaterThan(0)
+  })
+
+  it('evicts least-recently-used batch bodies to stay within the total byte budget', async () => {
+    const fixture = await mobileBatchFixture()
+    const { instance } = fixture
+    const batches = (instance as unknown as {
+      readonly mobileBootBatches: Map<string, {
+        body?: Buffer
+        etag?: string
+        layoutMtimeMs?: number
+        lastAccessAt: number
+      }>
+    }).mobileBootBatches
+    const remember = (instance as unknown as {
+      rememberMobileBootBatch(plan: { key: string; path: string; entries: [] }): void
+    }).rememberMobileBootBatch.bind(instance)
+    batches.clear()
+    const tenMegabytes = 10 * 1024 * 1024
+    for (const key of ['a', 'b', 'c', 'd']) {
+      remember({ key, path: `/mobile-access/mobile-boot/${key}.js`, entries: [] })
+      const stored = batches.get(key)!
+      stored.body = Buffer.alloc(tenMegabytes, 1)
+      stored.etag = key
+      stored.layoutMtimeMs = 1
+      stored.lastAccessAt = Date.now()
+    }
+    // Adding another plan trims the oldest assembled body first, keeping its plan.
+    remember({ key: 'e', path: '/mobile-access/mobile-boot/e.js', entries: [] })
+    const cachedBytes = [...batches.values()].reduce((total, stored) => total + (stored.body?.byteLength ?? 0), 0)
+    expect(cachedBytes).toBeLessThanOrEqual(32 * 1024 * 1024)
+    expect(batches.get('a')?.body).toBeUndefined()
+    expect(batches.get('a')).toBeDefined()
+    expect(batches.get('d')?.body).toBeInstanceOf(Buffer)
+  })
+
+  it('returns 404 instead of an undefined ETag when the revision changes during batch assembly', async () => {
+    let releaseBundles!: () => void
+    const bundlesReleased = new Promise<void>(resolve => { releaseBundles = resolve })
+    const fixture = await mobileBatchFixture(async (incoming) => {
+      if (incoming.headers['x-dsh-mobile-size-probe'] !== undefined || incoming.method !== 'GET') return false
+      await bundlesReleased
+      return false
+    })
+    const pending = beginRequest(fixture.instance.address().port, fixture.path, { headers: fixture.headers })
+    await vi.waitFor(() => {
+      expect(fixture.inner.observations.filter(
+        entry => entry.method === 'GET' && entry.headers['x-dsh-mobile-size-probe'] === undefined && entry.url.startsWith('/plugins/'),
+      )).toHaveLength(2)
+    })
+    const internals = fixture.instance as unknown as { syncMobileBootRevision(revision: string): void }
+    internals.syncMobileBootRevision('changed-during-assembly')
+    releaseBundles()
+    const result = await pending.result
+    expect(result.status).toBe(404)
+    expect(JSON.parse(result.body)).toEqual({ error: 'not_found' })
+    expect(result.headers.etag).toBeUndefined()
+  })
+
+  it('returns 404 instead of a stale batch when the cache is cleared during assembly', async () => {
+    let releaseBundles!: () => void
+    const bundlesReleased = new Promise<void>(resolve => { releaseBundles = resolve })
+    const fixture = await mobileBatchFixture(async (incoming) => {
+      if (incoming.headers['x-dsh-mobile-size-probe'] !== undefined || incoming.method !== 'GET') return false
+      await bundlesReleased
+      return false
+    })
+    const pending = beginRequest(fixture.instance.address().port, fixture.path, { headers: fixture.headers })
+    await vi.waitFor(() => {
+      expect(fixture.inner.observations.filter(
+        entry => entry.method === 'GET' && entry.headers['x-dsh-mobile-size-probe'] === undefined && entry.url.startsWith('/plugins/'),
+      )).toHaveLength(2)
+    })
+    const internals = fixture.instance as unknown as { clearMobileBootBatches(): void }
+    internals.clearMobileBootBatches()
+    releaseBundles()
+    const result = await pending.result
+    expect(result.status).toBe(404)
+    expect(JSON.parse(result.body)).toEqual({ error: 'not_found' })
+    expect(result.headers.etag).toBeUndefined()
+  })
+
+  it('keys entry sizes by revision, reuses assembled body lengths, and bounds the size cache', async () => {
+    const fixture = await mobileBatchFixture()
+    const { inner, instance, headers, path } = fixture
+    const probes = (): number => inner.observations.filter(
+      observation => observation.headers['x-dsh-mobile-size-probe'] === '1',
+    ).length
+    const initialProbes = probes()
+    expect(initialProbes).toBeGreaterThan(0)
+
+    const sizeCache = (instance as unknown as {
+      readonly bootEntrySizeCache: Map<string, { at: number }>
+      rememberBootEntrySize(source: string, rev: string | undefined, size: number): void
+      resolveMobileBootSizes(entries: readonly { id: string; url: string; rev: string }[], signal?: AbortSignal): Promise<{
+        sizes: Map<string, number>
+        passThrough: Set<string>
+      }>
+      readonly mobileBootBatches: Map<string, { plan: { entries: readonly { id: string; url: string; rev: string }[] } }>
+    }).bootEntrySizeCache
+    for (const entry of sizeCache.values()) entry.at -= 60_000
+
+    // A revision-keyed size stays valid past the legacy 30 second TTL.
+    const repeated = await request(instance.address().port, '/', { headers })
+    expect(repeated.status).toBe(200)
+    expect(probes()).toBe(initialProbes)
+
+    // Clearing for a new upstream revision forces a fresh probe.
+    const internals = instance as unknown as { syncMobileBootRevision(revision: string): void }
+    internals.syncMobileBootRevision('next-revision')
+    const afterRevision = await request(instance.address().port, '/', { headers })
+    expect(afterRevision.status).toBe(200)
+    expect(probes()).toBeGreaterThan(initialProbes)
+
+    // After an assembled batch reads the bundles, projection reuses those lengths.
+    sizeCache.clear()
+    const batch = await request(instance.address().port, path, { headers })
+    expect(batch.status).toBe(200)
+    const probesAfterBatch = probes()
+    const entries = [...(instance as unknown as {
+      readonly mobileBootBatches: Map<string, { plan: { entries: readonly { id: string; url: string; rev: string }[] } }>
+    }).mobileBootBatches.values()][0]!.plan.entries
+    const resolved = await (instance as unknown as {
+      resolveMobileBootSizes(entries: readonly { id: string; url: string; rev: string }[], signal?: AbortSignal): Promise<{
+        sizes: Map<string, number>
+      }>
+    }).resolveMobileBootSizes(entries, new AbortController().signal)
+    expect(probes()).toBe(probesAfterBatch)
+    expect(resolved.sizes.size).toBeGreaterThan(0)
+
+    // The size cache has a hard LRU bound.
+    const internalsWithSize = instance as unknown as {
+      rememberBootEntrySize(source: string, rev: string | undefined, size: number): void
+    }
+    for (let index = 0; index < 300; index++) {
+      internalsWithSize.rememberBootEntrySize(`/plugins/extra-${String(index)}.js`, `rev-${String(index)}`, 10)
+    }
+    expect(sizeCache.size).toBe(256)
+    expect([...sizeCache.keys()][0]).not.toContain('extra-0.js')
+  })
+
+  it('refreshes MRU on assembly completion and still serves a batch whose body was trimmed under budget', async () => {
+    let releaseBundles!: () => void
+    const bundlesReleased = new Promise<void>(resolve => { releaseBundles = resolve })
+    const fixture = await mobileBatchFixture(async (incoming) => {
+      if (incoming.headers['x-dsh-mobile-size-probe'] !== undefined || incoming.method !== 'GET') return false
+      await bundlesReleased
+      return false
+    })
+    const internals = fixture.instance as unknown as {
+      readonly mobileBootBatches: Map<string, {
+        body?: Buffer
+        etag?: string
+        layoutMtimeMs?: number
+        lastAccessAt: number
+      }>
+      rememberMobileBootBatch(plan: { key: string; path: string; entries: [] }): void
+      trimMobileBootBatchCache(): void
+    }
+    const batches = internals.mobileBootBatches
+    const targetKey = [...batches.keys()][0]!
+    const targetStored = batches.get(targetKey)!
+    const pending = beginRequest(fixture.instance.address().port, fixture.path, { headers: fixture.headers })
+    await vi.waitFor(() => {
+      expect(fixture.inner.observations.filter(
+        entry => entry.method === 'GET' && entry.headers['x-dsh-mobile-size-probe'] === undefined && entry.url.startsWith('/plugins/'),
+      )).toHaveLength(2)
+    })
+
+    // Fill the cache above 32 MiB after the target started assembling so target is older
+    // in Map order, and age target's lastAccessAt past the TTL while assembly is in flight.
+    targetStored.lastAccessAt = Date.now() - 10 * 60_000
+    const twelveMegabytes = 12 * 1024 * 1024
+    for (const filler of ['fill-1', 'fill-2', 'fill-3']) {
+      internals.rememberMobileBootBatch({ key: filler, path: `/mobile-access/mobile-boot/${filler}.js`, entries: [] })
+      const stored = batches.get(filler)!
+      stored.body = Buffer.alloc(twelveMegabytes, 1)
+      stored.etag = filler
+      stored.layoutMtimeMs = 1
+      stored.lastAccessAt = Date.now()
+    }
+    internals.trimMobileBootBatchCache()
+    // An in-flight assembly must not be TTL-evicted.
+    expect(batches.get(targetKey)).toBe(targetStored)
+
+    releaseBundles()
+    const result = await pending.result
+    expect(result.status).toBe(200)
+    expect(result.headers.etag).toMatch(/^"[0-9a-f]{64}"$/u)
+    expect(result.body.length).toBeGreaterThan(0)
+    // Assembly completion moved the target to MRU before trimming, so it stayed resident.
+    expect([...batches.keys()].at(-1)).toBe(targetKey)
+    expect(batches.get(targetKey)?.body).toBeInstanceOf(Buffer)
+    expect(batches.get('fill-1')?.body).toBeUndefined()
+  })
+
+  it('delivers 200 with ETag when a live entry body is trimmed right before the waiter resumes', async () => {
+    let releaseBundles!: () => void
+    const bundlesReleased = new Promise<void>(resolve => { releaseBundles = resolve })
+    const fixture = await mobileBatchFixture(async (incoming) => {
+      if (incoming.headers['x-dsh-mobile-size-probe'] !== undefined || incoming.method !== 'GET') return false
+      await bundlesReleased
+      return false
+    })
+    const batches = (fixture.instance as unknown as {
+      readonly mobileBootBatches: Map<string, {
+        body?: Buffer
+        etag?: string
+        layoutMtimeMs?: number
+        assembly?: { readonly task: Promise<{ readonly body: Buffer; readonly etag: string }> }
+      }>
+    }).mobileBootBatches
+    const targetKey = [...batches.keys()][0]!
+    const targetStored = batches.get(targetKey)!
+    const pending = beginRequest(fixture.instance.address().port, fixture.path, { headers: fixture.headers })
+    await vi.waitFor(() => {
+      expect(targetStored.assembly).toBeDefined()
+    })
+    // Simulate another entry trimming this live entry's resident body/etag after
+    // assembly resolves but before serveMobileBootBatch continues its microtask.
+    targetStored.assembly!.task.then(() => {
+      delete targetStored.body
+      delete targetStored.etag
+      delete targetStored.layoutMtimeMs
+    })
+    releaseBundles()
+    const result = await pending.result
+    expect(result.status).toBe(200)
+    expect(result.headers.etag).toMatch(/^"[0-9a-f]{64}"$/u)
+    expect(result.body.length).toBeGreaterThan(0)
+    expect(batches.get(targetKey)).toBe(targetStored)
+    expect(targetStored.body).toBeUndefined()
   })
 })

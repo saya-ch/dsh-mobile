@@ -1,12 +1,34 @@
 import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { getEventListeners, once } from 'node:events'
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { combineSignals, createMobileAccessService, disposeLateExtensionResponse, EXTENSION_LIMITS, MobileAccessService, MobileExtensionError, parseExtensionManifest } from '../src/extensions.js'
+
+const ioActivity = vi.hoisted(() => ({ reads: 0, hashes: 0 }))
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...actual,
+    readFile: ((...args: unknown[]) => {
+      ioActivity.reads += 1
+      return (actual.readFile as (...input: unknown[]) => unknown)(...args)
+    }) as typeof actual.readFile,
+  }
+})
+vi.mock('node:crypto', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:crypto')>()
+  return {
+    ...actual,
+    createHash: ((...args: unknown[]) => {
+      ioActivity.hashes += 1
+      return (actual.createHash as (...input: unknown[]) => unknown)(...args)
+    }) as typeof actual.createHash,
+  }
+})
 
 const contexts: Context[] = []
 const directories: string[] = []
@@ -516,6 +538,116 @@ describe('mobile extension registry', () => {
     await expect(service.invoke('demo', 'ping', {}, request, first)).rejects.toMatchObject({ code: 'extension_not_found' })
   })
 
+  it('skips rereading and hashing unchanged local extension files', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const root = await mkdtemp(join(tmpdir(), 'dsh-mobile-extension-stat-cache-')); directories.push(root)
+    const directory = await createExtension(root, 'export default async api => api.action("ping", { async run() { return "one" } })')
+    await mkdir(join(directory, 'assets', 'nested'), { recursive: true })
+    await writeFile(join(directory, 'assets', 'nested', 'data.txt'), 'asset')
+    const context = new Context(); contexts.push(context)
+    const service = createService(context)
+    await service.startLocal(root, context)
+    const generation = service.manifest()[0]?.generation
+    let changes = 0
+    service.onContentChanged(() => { changes += 1 })
+
+    ioActivity.reads = 0
+    ioActivity.hashes = 0
+    await service.refreshLocal()
+    await service.refreshLocal()
+
+    expect(ioActivity.reads).toBe(0)
+    // Only the aggregate content digest is hashed; no file or manifest digest is recomputed.
+    expect(ioActivity.hashes).toBe(2)
+    expect(service.manifest()[0]?.generation).toBe(generation)
+    expect(changes).toBe(0)
+  })
+
+  it('detects content, addition, removal and rename changes after a cached fingerprint', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-mobile-extension-stat-change-')); directories.push(root)
+    const directory = await createExtension(root, 'export default async api => api.action("ping", { async run() { return "v1" } })')
+    await mkdir(join(directory, 'assets'), { recursive: true })
+    await writeFile(join(directory, 'assets', 'keep.txt'), 'one')
+    const context = new Context(); contexts.push(context)
+    const service = createService(context)
+    await service.startLocal(root, context)
+    const request = { deviceId: 'device', signal: new AbortController().signal }
+    const first = service.manifest()[0]?.generation
+    await service.refreshLocal()
+    await expect(service.invoke('demo', 'ping', {}, request)).resolves.toBe('v1')
+
+    // Same-size rewrite must still change the metadata signature and reload the host.
+    await writeFile(join(directory, 'host.mjs'), 'export default async api => api.action("ping", { async run() { return "v2" } })')
+    await service.refreshLocal()
+    const second = service.manifest()[0]?.generation
+    expect(second).not.toBe(first)
+    await expect(service.invoke('demo', 'ping', {}, request)).resolves.toBe('v2')
+
+    await writeFile(join(directory, 'assets', 'added.txt'), 'new')
+    await service.refreshLocal()
+    const third = service.manifest()[0]?.generation
+    expect(third).not.toBe(second)
+    expect((await service.readAsset('demo', 'added.txt', undefined, third)).body.toString()).toBe('new')
+
+    await rename(join(directory, 'assets', 'added.txt'), join(directory, 'assets', 'renamed.txt'))
+    await service.refreshLocal()
+    const fourth = service.manifest()[0]?.generation
+    expect(fourth).not.toBe(third)
+    await expect(service.readAsset('demo', 'added.txt', undefined, fourth)).rejects.toMatchObject({ code: 'extension_asset_not_found' })
+    expect((await service.readAsset('demo', 'renamed.txt', undefined, fourth)).body.toString()).toBe('new')
+
+    await rm(join(directory, 'assets', 'keep.txt'))
+    await service.refreshLocal()
+    const fifth = service.manifest()[0]?.generation
+    expect(fifth).not.toBe(fourth)
+    await expect(service.readAsset('demo', 'keep.txt', undefined, fifth)).rejects.toMatchObject({ code: 'extension_asset_not_found' })
+  })
+
+  it('discovers an extension added after the watcher started and removes it when deleted', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-mobile-extension-stat-root-')); directories.push(root)
+    const context = new Context(); contexts.push(context)
+    const service = createService(context)
+    await service.startLocal(root, context)
+    expect(service.manifest()).toEqual([])
+    let changes = 0
+    service.onContentChanged(() => { changes += 1 })
+
+    await createExtension(root, 'export default async api => api.action("ping", { async run() { return "added" } })')
+    await service.refreshLocal()
+    expect(service.manifest()).toMatchObject([{ id: 'demo' }])
+    expect(changes).toBe(1)
+    await expect(service.invoke('demo', 'ping', {}, { deviceId: 'device', signal: new AbortController().signal })).resolves.toBe('added')
+
+    await rm(join(root, 'demo'), { recursive: true, force: true })
+    await service.refreshLocal()
+    expect(service.manifest()).toEqual([])
+    expect(changes).toBe(2)
+  })
+
+  it('slows polling with no local extensions and resumes the active interval after one loads', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const root = await mkdtemp(join(tmpdir(), 'dsh-mobile-extension-idle-poll-')); directories.push(root)
+    const context = new Context(); contexts.push(context)
+    const service = createService(context)
+    await service.startLocal(root, context)
+
+    const idle = vi.spyOn(service, 'refreshLocal')
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(idle).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(8_000)
+    expect(idle).toHaveBeenCalledTimes(1)
+    idle.mockRestore()
+    await service.refreshLocal()
+
+    await createExtension(root, 'export default async api => api.action("ping", { async run() { return true } })')
+    await service.refreshLocal()
+    const active = vi.spyOn(service, 'refreshLocal')
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(active).toHaveBeenCalledTimes(1)
+    active.mockRestore()
+    await service.refreshLocal()
+  })
+
   it('removes a deleted extension generation immediately', async () => {
     const globals = globalThis as typeof globalThis & { __removedCleanup?: number; __removedSignal?: AbortSignal }
     globals.__removedCleanup = 0
@@ -846,5 +978,22 @@ describe('mobile extension registry', () => {
     request.abort('request stopped')
     expect(combined.aborted).toBe(true)
     expect(combined.reason).toBe('request stopped')
+  })
+
+  it('rejects oversized asset trees during signature scan without reading any files', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-mobile-extension-oversized-')); directories.push(root)
+    const directory = join(root, 'demo')
+    const assets = join(directory, 'assets')
+    await mkdir(assets, { recursive: true })
+    await writeFile(join(directory, 'extension.json'), JSON.stringify({ schemaVersion: 1, id: 'demo', name: 'Demo', version: '1.0.0' }))
+    for (let index = 0; index < EXTENSION_LIMITS.assetFiles + 1; index += 1) {
+      await writeFile(join(assets, `a-${String(index)}.txt`), 'x')
+    }
+    const context = new Context(); contexts.push(context)
+    const service = createService(context)
+    ioActivity.reads = 0
+    await service.startLocal(root, context)
+    expect(ioActivity.reads).toBe(0)
+    expect(service.status()).toEqual({ loaded: 0, failed: 1 })
   })
 })

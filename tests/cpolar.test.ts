@@ -296,7 +296,13 @@ describe('cpolar provider lifecycle', () => {
     // so the diagnostic must be written first — otherwise a start failure combined with
     // a failed cleanup logs nothing at all.
     const stubborn = new FakeChild()
-    stubborn.kill = (): boolean => true // accepts the signal, never exits
+    let killCalls = 0
+    stubborn.kill = (): boolean => {
+      killCalls += 1
+      // Ignore SIGTERM and SIGKILL for the first cleanup so it times out, then allow
+      // the retained child to be terminated when the test harness closes the controller.
+      return killCalls <= 2 ? true : FakeChild.prototype.kill.call(stubborn)
+    }
     const diagnostics: string[] = []
     const directory = await mkdtemp(join(tmpdir(), 'dsh-mobile-cpolar-'))
     temporaryDirectories.push(directory)
@@ -320,6 +326,57 @@ describe('cpolar provider lifecycle', () => {
     stubborn.writeOrigin('https://fixture.cpolar.top')
     await vi.waitFor(() => expect(diagnostics).toHaveLength(1), { timeout: 5_000 })
     expect(diagnostics[0]).toContain('could not start')
+  })
+
+  it('retains a process whose termination times out and terminates it on a later close', async () => {
+    const { child, controller } = await fixture(startLoopbackGateway)
+    let kills = 0
+    const originalKill = child.kill.bind(child)
+    child.kill = (): boolean => {
+      kills += 1
+      // Ignore SIGTERM and SIGKILL so the first cleanup times out with the process still alive.
+      return kills <= 2 ? true : originalKill()
+    }
+    await expect(controller.setEnabled(false)).rejects.toThrow('remote_process_stop_timeout')
+    expect(kills).toBe(2)
+    expect(child.exitCode).toBeNull()
+    // The failed cleanup must have retained the child so close() can retry termination.
+    await controller.close()
+    expect(kills).toBe(3)
+    expect(child.exitCode).toBe(0)
+  })
+
+  it('retries a failed Disable on a repeated request and reports the disabled state', async () => {
+    const { child, controller } = await fixture(startLoopbackGateway)
+    let kills = 0
+    const originalKill = child.kill.bind(child)
+    child.kill = (): boolean => {
+      kills += 1
+      return kills <= 2 ? true : originalKill()
+    }
+    await expect(controller.setEnabled(false)).rejects.toThrow('remote_process_stop_timeout')
+    expect(child.exitCode).toBeNull()
+    await expect(controller.setEnabled(false)).resolves.toEqual({ enabled: false, state: 'off' })
+    expect(kills).toBe(3)
+    expect(child.exitCode).toBe(0)
+  })
+
+  it('terminates a retained child before spawning a replacement when enabled again', async () => {
+    const spawned: FakeChild[] = []
+    const { child, controller } = await fixture(startLoopbackGateway, { onSpawn: current => { spawned.push(current) } })
+    let kills = 0
+    const originalKill = child.kill.bind(child)
+    child.kill = (): boolean => {
+      kills += 1
+      return kills <= 2 ? true : originalKill()
+    }
+    await expect(controller.setEnabled(false)).rejects.toThrow('remote_process_stop_timeout')
+    expect(child.exitCode).toBeNull()
+    await expect(controller.setEnabled(true)).resolves.toBeDefined()
+    expect(kills).toBe(3)
+    expect(child.exitCode).toBe(0)
+    expect(spawned).toHaveLength(2)
+    expect(spawned[1]).not.toBe(child)
   })
 
   it('names what stopped the gateway instead of dropping the cause', async () => {
@@ -551,5 +608,97 @@ describe('cpolar provider lifecycle', () => {
     expect(gateways[0]!.close).toHaveBeenCalledOnce()
     expect(child.exitCode).toBe(0)
     expect(controller.gateway()).toBeUndefined()
+  })
+
+  it('keeps enabled false on failed reconnect, retries close, and preserves the original failGeneration errorCode', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-mobile-cpolar-retry-'))
+    temporaryDirectories.push(directory)
+    const executable = join(directory, 'component', 'cpolar.exe')
+    const configFile = join(directory, 'config', 'cpolar.yml')
+    await Promise.all([mkdir(dirname(executable), { recursive: true }), mkdir(dirname(configFile), { recursive: true })])
+    await Promise.all([writeFile(executable, 'fake-cpolar'), writeFile(configFile, 'fake-config')])
+    const store = new MemoryControlStore()
+    let kills = 0
+    let child!: FakeChild
+    const statuses: CpolarStatus[] = []
+    let releaseClose!: () => void
+    const closeGate = new Promise<void>(resolve => { releaseClose = resolve })
+    const controller = new CpolarController({
+      store,
+      executable,
+      configFile,
+      createGateway: async (origin, port) => gateway(origin, port, () => closeGate),
+      onStatus: status => { statuses.push(status) },
+      spawnProcess: () => {
+        child = new FakeChild()
+        const originalKill = child.kill.bind(child)
+        child.kill = (): boolean => {
+          kills += 1
+          return kills <= 4 ? true : originalKill()
+        }
+        return child as unknown as ChildProcessWithoutNullStreams
+      },
+    })
+    await controller.initialize()
+    try {
+      await controller.setEnabled(true)
+      await expect(controller.setEnabled(false)).rejects.toThrow('remote_process_stop_timeout')
+      expect((await store.load()).enabled).toBe(false)
+
+      // Failed reconnect must not persist enabled = true before stop() succeeds.
+      await expect(controller.reconnect()).rejects.toThrow('remote_process_stop_timeout')
+      expect((await store.load()).enabled).toBe(false)
+      expect(child.exitCode).toBeNull()
+
+      // First close() rejects while kill is still refused; retrying finishes cleanup.
+      kills = 0
+      releaseClose()
+      await expect(controller.close()).rejects.toThrow('remote_process_stop_timeout')
+      expect(child.exitCode).toBeNull()
+      kills = Number.POSITIVE_INFINITY
+      await expect(controller.close()).resolves.toBeUndefined()
+      expect(child.exitCode).toBe(0)
+    } finally {
+      releaseClose()
+      kills = Number.POSITIVE_INFINITY
+      await controller.close()
+    }
+
+    // failGeneration must bump generation immediately so a second call cannot overwrite errorCode.
+    const secondDirectory = await mkdtemp(join(tmpdir(), 'dsh-mobile-cpolar-fail-'))
+    temporaryDirectories.push(secondDirectory)
+    const secondExecutable = join(secondDirectory, 'component', 'cpolar.exe')
+    const secondConfig = join(secondDirectory, 'config', 'cpolar.yml')
+    await Promise.all([mkdir(dirname(secondExecutable), { recursive: true }), mkdir(dirname(secondConfig), { recursive: true })])
+    await Promise.all([writeFile(secondExecutable, 'fake-cpolar'), writeFile(secondConfig, 'fake-config')])
+    const secondStatuses: CpolarStatus[] = []
+    let releaseSecondClose!: () => void
+    const secondCloseGate = new Promise<void>(resolve => { releaseSecondClose = resolve })
+    let secondChild!: FakeChild
+    const secondController = new CpolarController({
+      store: new MemoryControlStore(),
+      executable: secondExecutable,
+      configFile: secondConfig,
+      createGateway: async (origin, port) => gateway(origin, port, () => secondCloseGate),
+      onStatus: status => { secondStatuses.push(status) },
+      spawnProcess: () => {
+        secondChild = new FakeChild()
+        return secondChild as unknown as ChildProcessWithoutNullStreams
+      },
+    })
+    controllers.push(secondController)
+    await secondController.initialize()
+    secondChild.writeOrigin('https://fail-race.r8.cpolar.cn')
+    await vi.waitFor(() => { expect(secondController.gateway()).toBeDefined() })
+    const internals = secondController as unknown as {
+      readonly generation: number
+      failGeneration(generation: number, code: string): Promise<void>
+    }
+    const generation = internals.generation
+    const firstFail = internals.failGeneration(generation, 'cpolar_invalid_origin')
+    await internals.failGeneration(generation, 'cpolar_start_timeout')
+    releaseSecondClose()
+    await firstFail
+    expect(secondStatuses.at(-1)).toEqual({ enabled: true, state: 'error', errorCode: 'cpolar_invalid_origin' })
   })
 })

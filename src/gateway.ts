@@ -452,9 +452,14 @@ const CLIENT_MODULE_SIZE_TTL_MS = 10 * 60_000
 /** Explicit metadata measurement is optional and must fit one short UI operation. */
 export const CLIENT_MODULE_MEASUREMENT_BUDGET_MS = 5_000
 const MOBILE_BOOT_SIZE_CACHE_TTL_MS = 30_000
+const MAX_MOBILE_BOOT_SIZE_CACHE_ENTRIES = 256
 /** Marker header distinguishing size probes from ordinary proxied bundle fetches. */
 const MOBILE_BOOT_SIZE_PROBE_HEADER = 'x-dsh-mobile-size-probe'
 const MAX_MOBILE_BOOT_BATCHES = 16
+/** Idle lifetime of an assembled batch; an expired plan is re-requested from upstream. */
+const MOBILE_BOOT_BATCH_TTL_MS = 5 * 60_000
+/** Total bytes of assembled batch bodies kept per gateway, regardless of batch count. */
+const MAX_MOBILE_BOOT_BATCH_CACHE_BYTES = 32 * 1024 * 1024
 const MOBILE_BOOT_UPSTREAM_ATTEMPTS = 4
 const MOBILE_BOOT_RETRY_DELAY_MS = 150
 
@@ -509,6 +514,10 @@ const CUSTOM_STYLE_FALLBACK = '/* Add mobile overrides in the DSH home mobile-ac
 const CUSTOM_SCRIPT_FALLBACK = 'window.dshMobile?.register(() => undefined)\n'
 const EXTENSION_CHANGE_POLL_MS = 2_000
 const EXTENSION_EVENT_HEARTBEAT_MS = 15_000
+/** Slow event-stream clients are dropped once this many bytes are queued unwritten. */
+const MAX_EXTENSION_EVENT_BUFFER_BYTES = 1024 * 1024
+/** Or once a write has not drained within this window. */
+const EXTENSION_EVENT_DRAIN_TIMEOUT_MS = 30_000
 const MOBILE_CLIENT_MODULE = 'dsh-mobile'
 const CONNECTION_MODULE = '@deepseek-ai/dsh-client-connection'
 const RUNTIME_MODULE = '@deepseek-ai/dsh-client-runtime'
@@ -672,16 +681,29 @@ interface SplitMobileBootBatch {
 interface StoredMobileBootBatch {
   readonly plan: MobileBootBatchPlan
   body?: Buffer
-  gzipBody?: Buffer
   etag?: string
   layoutMtimeMs?: number
+  /** Last time a page or batch request referenced this plan, for TTL and LRU order. */
+  lastAccessAt: number
   /** In-flight assembly shared by every concurrent requester of this batch. */
   assembly?: MobileBootBatchAssembly
 }
 
+interface BootEntrySizeCacheEntry {
+  readonly size: number
+  readonly at: number
+  readonly source: string
+  readonly rev?: string
+}
+
+interface AssembledMobileBootBatch {
+  readonly body: Buffer
+  readonly etag: string
+}
+
 interface MobileBootBatchAssembly {
   readonly controller: AbortController
-  readonly task: Promise<Buffer>
+  readonly task: Promise<AssembledMobileBootBatch>
 }
 
 const gzipBuffer = promisify(gzip)
@@ -1728,8 +1750,12 @@ export class MobileAccessGateway {
   private readonly mobileDocumentViews = new Map<string, MobileDocumentView>()
   private readonly mobileGraphTasks = new Set<Promise<unknown>>()
   private readonly workspaceDirectoryTasks = new Set<Promise<PromiseSettledResult<void>>>()
-  /** Cached upstream bundle byte sizes (HEAD probes), keyed by resource URL. */
-  private readonly bootEntrySizeCache = new Map<string, { size: number; at: number }>()
+  /** Cached upstream bundle byte sizes, keyed by revision and resource URL. */
+  private readonly bootEntrySizeCache = new Map<string, BootEntrySizeCacheEntry>()
+  /** Revision whose assembled batches and size measurements are cached. */
+  private mobileBootRevision: string | undefined
+  /** Last stat signature and content digest per legacy custom asset. */
+  private readonly legacyCustomFileDigests = new Map<string, { signature: string; digest: string }>()
   private readonly extensionEventListeners = new Set<(revision: number) => void>()
   private extensionEventRevision = 0
   private readonly taskEventListeners = new Set<(payload: string) => void>()
@@ -1980,7 +2006,10 @@ export class MobileAccessGateway {
       }
       if (this.config.discovery) await this.startDiscovery(address.port)
       await this.pollLegacyCustomChanges()
-      this.extensionChangeTimer = setInterval(() => { void this.pollLegacyCustomChanges() }, EXTENSION_CHANGE_POLL_MS)
+      this.extensionChangeTimer = setInterval(() => {
+        void this.pollLegacyCustomChanges()
+        this.trimMobileBootBatchCache()
+      }, EXTENSION_CHANGE_POLL_MS)
       this.extensionChangeTimer.unref()
     } catch (error) {
       await this.closeFailedStart()
@@ -3831,6 +3860,7 @@ export class MobileAccessGateway {
         try {
           const html = index.html
           const plan = parseMobileBootPlan(html, excludedClientModules)
+          this.syncMobileBootRevision(plan.parsed.rev)
           const options = plan.rewrittenBatchEntries === undefined
             ? { excludedClientModules }
             : { ...await this.resolveMobileBootSizes(plan.rewrittenBatchEntries.flatMap(batch => batch.entries), operation.signal), excludedClientModules }
@@ -3974,6 +4004,7 @@ export class MobileAccessGateway {
   }
 
   private async projectMobileDocumentGraph(view: MobileDocumentView, plan: MobileBootGraphPlan, signal: AbortSignal): Promise<unknown> {
+    this.syncMobileBootRevision(plan.parsed.rev)
     const options = plan.rewrittenBatchEntries === undefined ? {}
       : await this.resolveMobileBootSizes(plan.rewrittenBatchEntries.flatMap(batch => batch.entries), signal)
     const projected = projectMobileBootGraph(plan, options)
@@ -3986,15 +4017,94 @@ export class MobileAccessGateway {
     return plan.parsed
   }
 
+  private removeMobileBootBatch(key: string): void {
+    const stored = this.mobileBootBatches.get(key)
+    if (stored === undefined) return
+    this.mobileBootBatches.delete(key)
+    stored.assembly?.controller.abort()
+  }
+
+  private clearMobileBootBatches(): void {
+    for (const stored of this.mobileBootBatches.values()) stored.assembly?.controller.abort()
+    this.mobileBootBatches.clear()
+  }
+
+  /** A changed upstream boot revision invalidates both batch bodies and measured entry sizes. */
+  private syncMobileBootRevision(revision: string): void {
+    if (this.mobileBootRevision === revision) return
+    this.mobileBootRevision = revision
+    this.clearMobileBootBatches()
+    this.bootEntrySizeCache.clear()
+  }
+
+  /**
+   * Enforce the idle TTL and the total assembled-body budget. Eviction releases the
+   * body while retaining the plan, so a later request can re-assemble it.
+   */
+  private trimMobileBootBatchCache(): void {
+    const now = Date.now()
+    let bytes = 0
+    for (const [key, stored] of this.mobileBootBatches) {
+      if (stored.assembly === undefined && now - stored.lastAccessAt > MOBILE_BOOT_BATCH_TTL_MS) {
+        this.removeMobileBootBatch(key)
+        continue
+      }
+      if (stored.body !== undefined) bytes += stored.body.byteLength
+    }
+    for (const stored of this.mobileBootBatches.values()) {
+      if (bytes <= MAX_MOBILE_BOOT_BATCH_CACHE_BYTES) break
+      if (stored.body === undefined) continue
+      bytes -= stored.body.byteLength
+      delete stored.body
+      delete stored.etag
+      delete stored.layoutMtimeMs
+    }
+  }
+
   private rememberMobileBootBatch(plan: MobileBootBatchPlan): void {
+    this.trimMobileBootBatchCache()
     const existing = this.mobileBootBatches.get(plan.key)
     this.mobileBootBatches.delete(plan.key)
-    this.mobileBootBatches.set(plan.key, existing ?? { plan })
+    const stored = existing ?? { plan, lastAccessAt: 0 }
+    stored.lastAccessAt = Date.now()
+    this.mobileBootBatches.set(plan.key, stored)
     while (this.mobileBootBatches.size > MAX_MOBILE_BOOT_BATCHES) {
       const oldest = this.mobileBootBatches.keys().next().value as string | undefined
       if (oldest === undefined) break
-      this.mobileBootBatches.get(oldest)?.assembly?.controller.abort()
-      this.mobileBootBatches.delete(oldest)
+      this.removeMobileBootBatch(oldest)
+    }
+  }
+
+  private bootEntrySizeCacheKey(source: string, rev?: string): string {
+    return rev === undefined ? source : `${rev}\u0000${source}`
+  }
+
+  private cachedBootEntrySize(source: string, rev?: string): number | undefined {
+    const key = this.bootEntrySizeCacheKey(source, rev)
+    const cached = this.bootEntrySizeCache.get(key)
+    if (cached === undefined) return undefined
+    if (rev === undefined && Date.now() - cached.at >= MOBILE_BOOT_SIZE_CACHE_TTL_MS) {
+      this.bootEntrySizeCache.delete(key)
+      return undefined
+    }
+    // Refresh LRU position on every hit.
+    this.bootEntrySizeCache.delete(key)
+    this.bootEntrySizeCache.set(key, cached)
+    return cached.size
+  }
+
+  private rememberBootEntrySize(source: string, rev: string | undefined, size: number): void {
+    if (size <= 0) return
+    const key = this.bootEntrySizeCacheKey(source, rev)
+    for (const [entryKey, entry] of this.bootEntrySizeCache) {
+      if (entry.source === source && entryKey !== key) this.bootEntrySizeCache.delete(entryKey)
+    }
+    this.bootEntrySizeCache.delete(key)
+    this.bootEntrySizeCache.set(key, { size, at: Date.now(), source, ...(rev === undefined ? {} : { rev }) })
+    while (this.bootEntrySizeCache.size > MAX_MOBILE_BOOT_SIZE_CACHE_ENTRIES) {
+      const oldest = this.bootEntrySizeCache.keys().next().value as string | undefined
+      if (oldest === undefined) break
+      this.bootEntrySizeCache.delete(oldest)
     }
   }
 
@@ -4017,8 +4127,9 @@ export class MobileAccessGateway {
       while (cursor < candidates.length) {
         signal?.throwIfAborted()
         const index = cursor++
-        const source = candidates[index]!.url
-        const size = await this.upstreamBundleSize(source, signal)
+        const entry = candidates[index]!
+        const source = entry.url
+        const size = await this.upstreamBundleSize(source, signal, entry.rev)
         if (size === undefined || size <= 0 || size >= MAX_MOBILE_BOOT_ENTRY_BYTES) passThrough.add(source)
         else sizes.set(source, size)
       }
@@ -4033,14 +4144,14 @@ export class MobileAccessGateway {
    * Measure one upstream bundle by reading its body. The upstream serves
    * `/plugins` bundles as chunked streams without a Content-Length, so a probe
    * counts bytes; it aborts instantly past the per-entry cap. Measurements are
-   * cached for a short window.
+   * cached until that revision changes; unrevisioned probes keep the short window.
    */
-  private async upstreamBundleSize(source: string, signal?: AbortSignal): Promise<number | undefined> {
+  private async upstreamBundleSize(source: string, signal?: AbortSignal, rev?: string): Promise<number | undefined> {
     signal?.throwIfAborted()
     const target = upstreamPluginBundleUrl(source, this.config.upstreamOrigin)
     if (target === undefined) return undefined
-    const cached = this.bootEntrySizeCache.get(source)
-    if (cached !== undefined && Date.now() - cached.at < MOBILE_BOOT_SIZE_CACHE_TTL_MS) return cached.size
+    const cachedSize = this.cachedBootEntrySize(source, rev)
+    if (cachedSize !== undefined) return cachedSize
     let upstreamRequest: ClientRequest | undefined
     let upstreamClosed: Promise<void> | undefined
     const abort = (): void => { upstreamRequest?.destroy(requestAbortedError()) }
@@ -4092,7 +4203,7 @@ export class MobileAccessGateway {
         proxied.once('error', reject)
       })
       if (size === undefined) return undefined
-      this.bootEntrySizeCache.set(source, { size, at: Date.now() })
+      this.rememberBootEntrySize(source, rev, size)
       return size
     } catch (error) {
       if (signal?.aborted === true) throw error
@@ -4136,24 +4247,48 @@ export class MobileAccessGateway {
     if (request.method !== 'GET' && request.method !== 'HEAD') throw new HttpError(405, 'method_not_allowed')
     const stored = this.mobileBootBatches.get(key)
     if (stored === undefined) throw new HttpError(404, 'not_found')
+    if (Date.now() - stored.lastAccessAt > MOBILE_BOOT_BATCH_TTL_MS) {
+      this.removeMobileBootBatch(key)
+      throw new HttpError(404, 'not_found')
+    }
+    stored.lastAccessAt = Date.now()
+    this.mobileBootBatches.delete(key)
+    this.mobileBootBatches.set(key, stored)
     const operation = this.allocateRequest(authorization, response, {})
     response.once('close', operation.abort)
     try {
       const layoutStat = await stat(this.config.mobileLayoutFile)
-      if (stored.body === undefined || stored.etag === undefined || stored.layoutMtimeMs !== layoutStat.mtimeMs) {
+      if (this.mobileBootBatches.get(key) !== stored) throw new HttpError(404, 'not_found')
+      let assembled: AssembledMobileBootBatch
+      if (stored.body !== undefined && stored.etag !== undefined && stored.layoutMtimeMs === layoutStat.mtimeMs) {
+        assembled = { body: stored.body, etag: stored.etag }
+      } else {
         operation.signal.throwIfAborted()
         const assembly = stored.assembly ?? this.startMobileBootBatchAssembly(stored, layoutStat.mtimeMs)
-        await waitForRequestTask(assembly.task, operation.signal)
+        try {
+          assembled = await waitForRequestTask(assembly.task, operation.signal)
+        } catch (error) {
+          // A revision change, cache clear, TTL eviction or close removed this
+          // batch while it was assembling; answer that cleanly instead of a 500.
+          if (this.mobileBootBatches.get(key) !== stored) throw new HttpError(404, 'not_found')
+          throw error
+        }
+      }
+      // The stored entry must still be the live one; a body/etag trimmed under
+      // the byte budget does not invalidate the result this request just obtained.
+      if (this.mobileBootBatches.get(key) !== stored) {
+        throw new HttpError(404, 'not_found')
       }
       const compressed = acceptsGzip(request.headers['accept-encoding'])
-      // The assembly above assigns stored.body; TypeScript cannot narrow a
-      // property written inside an awaited closure, so read it once here.
-      const assembled = stored.body
-      if (assembled === undefined) throw new HttpError(502, 'upstream_unavailable')
-      const body = compressed
-        ? stored.gzipBody ??= await gzipBuffer(assembled)
-        : assembled
-      const etag = `"${compressed ? `${stored.etag}-gzip` : stored.etag}"`
+      const etag = `"${compressed ? `${assembled.etag}-gzip` : assembled.etag}"`
+      if (matchesIfNoneMatch(headerValue(request.headers, 'if-none-match'), etag)) {
+        setSecurityHeaders(response, this.tlsEnabled)
+        response.writeHead(304, { ETag: etag, 'Cache-Control': 'private, max-age=30, must-revalidate', Vary: 'Accept-Encoding' })
+        response.end()
+        return
+      }
+      // Only one representation is resident: gzip on demand for callers that accept it.
+      const body = compressed ? await gzipBuffer(assembled.body) : assembled.body
       const headers: OutgoingHttpHeaders = {
         'Content-Type': 'text/javascript; charset=utf-8',
         'Content-Length': body.byteLength,
@@ -4162,12 +4297,6 @@ export class MobileAccessGateway {
       }
       if (compressed) headers['Content-Encoding'] = 'gzip'
       addVaryAcceptEncoding(headers)
-      if (matchesIfNoneMatch(headerValue(request.headers, 'if-none-match'), etag)) {
-        setSecurityHeaders(response, this.tlsEnabled)
-        response.writeHead(304, { ETag: etag, 'Cache-Control': 'private, max-age=30, must-revalidate', Vary: String(headers.vary) })
-        response.end()
-        return
-      }
       setSecurityHeaders(response, this.tlsEnabled)
       response.writeHead(200, headers)
       if (request.method === 'HEAD') response.end()
@@ -4183,13 +4312,22 @@ export class MobileAccessGateway {
 
   private startMobileBootBatchAssembly(stored: StoredMobileBootBatch, layoutMtimeMs: number): MobileBootBatchAssembly {
     const controller = new AbortController()
-    const task = (async (): Promise<Buffer> => {
+    const task = (async (): Promise<AssembledMobileBootBatch> => {
       const body = await this.assembleMobileBootBatch(stored.plan, controller.signal)
+      // A revision change, clear or eviction removed this entry while assembling;
+      // fail explicitly instead of returning a body whose etag would never be stored.
+      if (this.mobileBootBatches.get(stored.plan.key) !== stored) throw new HttpError(404, 'not_found')
+      const etag = createHash('sha256').update(body).digest('hex')
       stored.body = body
-      delete stored.gzipBody
-      stored.etag = createHash('sha256').update(body).digest('hex')
+      stored.etag = etag
       stored.layoutMtimeMs = layoutMtimeMs
-      return body
+      stored.lastAccessAt = Date.now()
+      // Move to the MRU position before trimming so this freshly assembled batch is
+      // not evicted ahead of older entries when the cache is over its byte budget.
+      this.mobileBootBatches.delete(stored.plan.key)
+      this.mobileBootBatches.set(stored.plan.key, stored)
+      this.trimMobileBootBatchCache()
+      return { body, etag }
     })()
     const assembly = Object.freeze({ controller, task })
     stored.assembly = assembly
@@ -4212,7 +4350,12 @@ export class MobileAccessGateway {
            : entry.url === MOBILE_GRAPH_FOLLOWER_PATH
              ? await readFile(this.config.mobileGraphFollowerFile, { signal })
           : await this.readUpstreamClientBundleWithRetry(entry.url, signal)
-        if (bodies[index]!.byteLength > MAX_MOBILE_BOOT_ENTRY_BYTES) throw new HttpError(502, 'upstream_unavailable')
+        const body = bodies[index]!
+        if (body.byteLength > MAX_MOBILE_BOOT_ENTRY_BYTES) throw new HttpError(502, 'upstream_unavailable')
+        // Reuse the bytes just read for later size resolution instead of probing again.
+        if (entry.id !== MOBILE_LAYOUT_MODULE && entry.url !== MOBILE_GRAPH_FOLLOWER_PATH) {
+          this.rememberBootEntrySize(entry.url, entry.rev, body.byteLength)
+        }
       }
     }
     // Three workers keep the fan-out gentle: the upstream resets a fraction of
@@ -4824,10 +4967,22 @@ export class MobileAccessGateway {
     if (this.extensionChangeTask !== undefined) return this.extensionChangeTask
     const digestFile = async (path: string, fallback: string): Promise<string> => {
       try {
-        const info = await stat(path)
-        if (!info.isFile() || info.size > LEGACY_CUSTOM_ASSET_LIMIT) return `invalid:${String(info.size)}:${String(info.mtimeMs)}`
-        return createHash('sha256').update(await readFile(path)).digest('hex')
+        const info = await stat(path, { bigint: true })
+        if (!info.isFile() || info.size > BigInt(LEGACY_CUSTOM_ASSET_LIMIT)) {
+          this.legacyCustomFileDigests.delete(path)
+          return `invalid:${String(info.size)}:${String(info.mtimeMs)}`
+        }
+        // Reading and hashing an unchanged file every two seconds is needless
+        // filesystem work; the stat signature covers content edits, replacements
+        // and truncation.
+        const signature = `${String(info.dev)}:${String(info.ino)}:${String(info.size)}:${String(info.mtimeNs)}:${String(info.ctimeNs)}`
+        const cached = this.legacyCustomFileDigests.get(path)
+        if (cached?.signature === signature) return cached.digest
+        const digest = createHash('sha256').update(await readFile(path)).digest('hex')
+        this.legacyCustomFileDigests.set(path, { signature, digest })
+        return digest
       } catch (error) {
+        this.legacyCustomFileDigests.delete(path)
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return createHash('sha256').update(fallback).digest('hex')
         return `error:${String((error as NodeJS.ErrnoException).code ?? 'unknown')}`
       }
@@ -4854,10 +5009,18 @@ export class MobileAccessGateway {
     const operation = this.allocateRequest(authorization, response, {})
     let closed = false
     let heartbeat: NodeJS.Timeout | undefined
+    let drainTimer: NodeJS.Timeout | undefined
+    const clearDrainTimer = (): void => {
+      if (drainTimer === undefined) return
+      clearTimeout(drainTimer)
+      drainTimer = undefined
+    }
     const close = (): void => {
       if (closed) return
       closed = true
       if (heartbeat !== undefined) clearInterval(heartbeat)
+      clearDrainTimer()
+      response.removeListener('drain', onDrain)
       this.extensionEventListeners.delete(send)
       this.taskEventListeners.delete(sendTask)
       const deviceListeners = this.deviceEventListeners.get(authorization.deviceId)
@@ -4867,20 +5030,37 @@ export class MobileAccessGateway {
       response.removeListener('close', close)
       operation.release()
     }
+    const onDrain = (): void => { clearDrainTimer() }
+    const abandonSlowClient = (): void => {
+      if (!response.destroyed) response.destroy()
+      close()
+    }
+    const writeFrame = (frame: string): void => {
+      if (closed || response.destroyed || response.writableEnded) return
+      const flushed = response.write(frame)
+      if (response.writableLength > MAX_EXTENSION_EVENT_BUFFER_BYTES) {
+        abandonSlowClient()
+        return
+      }
+      if (!flushed && drainTimer === undefined) {
+        drainTimer = setTimeout(abandonSlowClient, EXTENSION_EVENT_DRAIN_TIMEOUT_MS)
+        drainTimer.unref()
+      }
+    }
     const send = (revision: number): void => {
       if (closed || response.destroyed || response.writableEnded) return
       this.access.touchSession(authorization)
-      response.write(`id: ${String(revision)}\nevent: extensions-changed\ndata: {\"revision\":${String(revision)}}\n\n`)
+      writeFrame(`id: ${String(revision)}\nevent: extensions-changed\ndata: {\"revision\":${String(revision)}}\n\n`)
     }
     const sendTask = (payload: string): void => {
       if (closed || response.destroyed || response.writableEnded) return
       this.access.touchSession(authorization)
-      response.write(`event: task-notify\ndata: ${payload}\n\n`)
+      writeFrame(`event: task-notify\ndata: ${payload}\n\n`)
     }
     const sendDevice = (payload: string): void => {
       if (closed || response.destroyed || response.writableEnded) return
       this.access.touchSession(authorization)
-      response.write(`event: device-revoked\ndata: ${payload}\n\n`)
+      writeFrame(`event: device-revoked\ndata: ${payload}\n\n`)
     }
     setSecurityHeaders(response, this.tlsEnabled)
     response.writeHead(200, {
@@ -4889,7 +5069,9 @@ export class MobileAccessGateway {
       Connection: 'keep-alive',
       'X-Accel-Buffering': 'no',
     })
-    response.write('retry: 2000\n: ready\n\n')
+    response.on('drain', onDrain)
+    writeFrame('retry: 2000\n: ready\n\n')
+    if (closed) return
     this.extensionEventListeners.add(send)
     this.taskEventListeners.add(sendTask)
     const deviceListeners = this.deviceEventListeners.get(authorization.deviceId) ?? new Set<(payload: string) => void>()
@@ -4898,7 +5080,7 @@ export class MobileAccessGateway {
     heartbeat = setInterval(() => {
       if (!closed && !response.destroyed && !response.writableEnded) {
         this.access.touchSession(authorization)
-        response.write(': heartbeat\n\n')
+        writeFrame(': heartbeat\n\n')
       }
     }, EXTENSION_EVENT_HEARTBEAT_MS)
     heartbeat.unref()
@@ -4919,10 +5101,18 @@ export class MobileAccessGateway {
     const operation = this.allocateRequest(authorization, response, {})
     let closed = false
     let heartbeat: NodeJS.Timeout | undefined
+    let drainTimer: NodeJS.Timeout | undefined
+    const clearDrainTimer = (): void => {
+      if (drainTimer === undefined) return
+      clearTimeout(drainTimer)
+      drainTimer = undefined
+    }
     const close = (): void => {
       if (closed) return
       closed = true
       if (heartbeat !== undefined) clearInterval(heartbeat)
+      clearDrainTimer()
+      response.removeListener('drain', onDrain)
       this.taskEventListeners.delete(sendTask)
       this.taskProgressListeners.delete(sendProgress)
       const deviceListeners = this.deviceEventListeners.get(authorization.deviceId)
@@ -4932,20 +5122,37 @@ export class MobileAccessGateway {
       response.removeListener('close', close)
       operation.release()
     }
+    const onDrain = (): void => { clearDrainTimer() }
+    const abandonSlowClient = (): void => {
+      if (!response.destroyed) response.destroy()
+      close()
+    }
+    const writeFrame = (frame: string): void => {
+      if (closed || response.destroyed || response.writableEnded) return
+      const flushed = response.write(frame)
+      if (response.writableLength > MAX_EXTENSION_EVENT_BUFFER_BYTES) {
+        abandonSlowClient()
+        return
+      }
+      if (!flushed && drainTimer === undefined) {
+        drainTimer = setTimeout(abandonSlowClient, EXTENSION_EVENT_DRAIN_TIMEOUT_MS)
+        drainTimer.unref()
+      }
+    }
     const sendTask = (payload: string): void => {
       if (closed || response.destroyed || response.writableEnded) return
       this.access.touchSession(authorization)
-      response.write(`event: task-notify\ndata: ${payload}\n\n`)
+      writeFrame(`event: task-notify\ndata: ${payload}\n\n`)
     }
     const sendProgress = (payload: string): void => {
       if (closed || response.destroyed || response.writableEnded) return
       this.access.touchSession(authorization)
-      response.write(`event: task-progress\ndata: ${payload}\n\n`)
+      writeFrame(`event: task-progress\ndata: ${payload}\n\n`)
     }
     const sendDevice = (payload: string): void => {
       if (closed || response.destroyed || response.writableEnded) return
       this.access.touchSession(authorization)
-      response.write(`event: device-revoked\ndata: ${payload}\n\n`)
+      writeFrame(`event: device-revoked\ndata: ${payload}\n\n`)
     }
     setSecurityHeaders(response, this.tlsEnabled)
     response.writeHead(200, {
@@ -4954,12 +5161,15 @@ export class MobileAccessGateway {
       Connection: 'keep-alive',
       'X-Accel-Buffering': 'no',
     })
-    response.write('retry: 2000\n: ready\n\n')
+    response.on('drain', onDrain)
+    writeFrame('retry: 2000\n: ready\n\n')
+    if (closed) return
     this.taskEventListeners.add(sendTask)
     this.taskProgressListeners.add(sendProgress)
     const replayed = this.currentTaskProgress()
     if (replayed !== undefined) {
-      response.write(`event: task-progress-snapshot\ndata: ${JSON.stringify(replayed)}\n\n`)
+      writeFrame(`event: task-progress-snapshot\ndata: ${JSON.stringify(replayed)}\n\n`)
+      if (closed) return
     }
     const deviceListeners = this.deviceEventListeners.get(authorization.deviceId) ?? new Set<(payload: string) => void>()
     deviceListeners.add(sendDevice)
@@ -4967,7 +5177,7 @@ export class MobileAccessGateway {
     heartbeat = setInterval(() => {
       if (!closed && !response.destroyed && !response.writableEnded) {
         this.access.touchSession(authorization)
-        response.write(': heartbeat\n\n')
+        writeFrame(': heartbeat\n\n')
       }
     }, EXTENSION_EVENT_HEARTBEAT_MS)
     heartbeat.unref()
@@ -5334,7 +5544,9 @@ export class MobileAccessGateway {
     this.pendingDeviceRevocations.clear()
     for (const view of this.mobileDocumentViews.values()) this.removeMobileDocumentView(view)
     const accessClose = this.access.close().catch((error: unknown) => { failures.push(error) })
-    for (const stored of this.mobileBootBatches.values()) stored.assembly?.controller.abort()
+    this.clearMobileBootBatches()
+    this.bootEntrySizeCache.clear()
+    this.legacyCustomFileDigests.clear()
     for (const request of this.activeRequests.values()) {
       clearTimeout(request.timer)
       request.abort()

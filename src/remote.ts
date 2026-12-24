@@ -7,7 +7,7 @@ import type { MobileAccessGateway } from './gateway.js'
 import type { MobileAccessControlState } from './control.js'
 import { restrictPrivateFile } from './private-file.js'
 import { writePrivateStateDurably } from './durable-state.js'
-import type { StoreReporter } from './storage.js'
+import { PRIVATE_STATE_WRITE_HOOKS, type StoreReporter } from './storage.js'
 
 /** Remote transports supported by the desktop plugin and Android client. */
 export type RemoteProvider = 'tailscale' | 'cpolar' | 'cloudflared' | 'frp' | 'origin' | 'iroh'
@@ -336,7 +336,7 @@ export class JsonRemoteProviderStore {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
     // Flushed before the rename publishes it, so an unclean shutdown cannot leave a zero-filled file.
-    await writePrivateStateDurably(this.file, `${JSON.stringify(validated)}\n`, restrictPrivateFile)
+    await writePrivateStateDurably(this.file, `${JSON.stringify(validated)}\n`, restrictPrivateFile, PRIVATE_STATE_WRITE_HOOKS)
   }
 }
 

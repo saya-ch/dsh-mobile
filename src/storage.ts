@@ -2,8 +2,16 @@ import { parseJsonText } from './json-file.js'
 import { randomBytes } from 'node:crypto'
 import { lstat, mkdir, readFile, rename } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import { restrictPrivateFile } from './private-file.js'
+import {
+  promotePrivateFileProtection,
+  restrictPrivateFile,
+} from './private-file.js'
 import { writePrivateStateDurably } from './durable-state.js'
+
+/** Carry a verified temporary file's cache entry onto the renamed state file on Windows. */
+export const PRIVATE_STATE_WRITE_HOOKS = {
+  promoteTemporary: (temporary: string, file: string): Promise<void> => promotePrivateFileProtection(temporary, file),
+}
 
 /** Persistent record containing only a digest of the long-lived device credential. */
 export interface StoredDevice {
@@ -38,6 +46,17 @@ export interface DeviceStore {
   load(): Promise<DeviceSnapshot>
   /** Validate and persist version 2, retaining any credential identity bindings. */
   save(snapshot: DeviceSnapshot): Promise<void>
+}
+
+const deviceStoreGenerations = new WeakMap<DeviceStore, number>()
+
+/** Bumped by built-in stores on every save so authorization caches notice direct writes immediately. */
+export function deviceStoreGeneration(store: DeviceStore): number {
+  return deviceStoreGenerations.get(store) ?? 0
+}
+
+function bumpDeviceStoreGeneration(store: DeviceStore): void {
+  deviceStoreGenerations.set(store, deviceStoreGeneration(store) + 1)
 }
 
 function assertInteger(value: unknown, name: string): asserts value is number {
@@ -203,7 +222,8 @@ export class JsonDeviceStore implements DeviceStore {
     }
     // Durable write: the temporary file is restricted and flushed before the rename publishes it, so an
     // unclean shutdown cannot leave a zero-filled state file behind. See `writePrivateStateDurably`.
-    await writePrivateStateDurably(this.file, `${JSON.stringify(validated)}\n`, restrictPrivateFile)
+    await writePrivateStateDurably(this.file, `${JSON.stringify(validated)}\n`, restrictPrivateFile, PRIVATE_STATE_WRITE_HOOKS)
+    bumpDeviceStoreGeneration(this)
   }
 }
 
@@ -221,6 +241,7 @@ export class MemoryDeviceStore implements DeviceStore {
 
   async save(snapshot: DeviceSnapshot): Promise<void> {
     this.snapshot = structuredClone(snapshotForSave(snapshot))
+    bumpDeviceStoreGeneration(this)
   }
 
   /** Return a defensive copy for assertions or administrative export. */
