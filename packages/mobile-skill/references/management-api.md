@@ -29,7 +29,7 @@ A successful configuration call answers `200` with the whole remote payload (`pr
 | `POST /remote/provider` | `{"provider":"tailscale"\|"cpolar"\|"cloudflared"\|"frp"\|"origin"\|"iroh"}` | Select the channel; disables the others |
 | `POST /remote/control` | `{"running":true\|false,"provider"?:…}` | Turn the selected (or named) channel on or off |
 | `POST /remote/reconnect` | `{}` | Restart the channel, keeping its identity and pairings |
-| `POST /remote/reset` | `{"confirm":true}` | Turn off and delete `remote/devices.json` — **every remote pairing is lost** |
+| `POST /remote/reset` | `{"confirm":true}` | Turn off and delete `remote/devices.json` plus `remote/iroh/sidecar/paired.json` (preserving `identity.key`) — **every remote pairing is lost** |
 
 ## Per-channel configuration
 
@@ -77,6 +77,8 @@ The correct order is install, then configure, then `POST /remote/control {"runni
 | `POST /remote/iroh/component/install` | `{confirm:true}` — reuses a valid companion copy when one exists |
 | `POST /remote/iroh/component/purge` | `{confirm:true}` — refuses with `409 iroh_component_running` while the channel is on |
 | `POST /remote/iroh/pairing/begin` | `{}` — returns the descriptor and `qrSvg`; requires `state === 'ready'` |
+| `GET /remote/iroh/devices` | — list transport-layer authorized iroh peers (`paired.json`); requires iroh selected and `state === 'ready'` |
+| `POST /remote/iroh/devices/forget` | `{"id":"<64 hex>"}` — remove one peer from `paired.json` and disconnect its live session; requires iroh selected and `state === 'ready'` |
 | `POST /remote/iroh/relay` | `{mode:"default"\|"official"\|"custom", urls?}` — `default` and `official` need no `urls`; `custom` needs one to eight `https://` origins |
 
 The descriptor contains the pairing code and the gateway token. Do not print it.

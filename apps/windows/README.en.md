@@ -10,7 +10,7 @@ A Windows client for DSH Mobile. It connects through the authenticated HTTPS pag
 
 ## Download
 
-**[Download the installer](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.5-alpha/dsh-mobile-windows-v0.1.5-alpha-win-x64-setup.exe)** (49.2 MB) · [SHA-256 checksum](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.5-alpha/dsh-mobile-windows-v0.1.5-alpha-win-x64-setup.exe.sha256) · [all releases](https://github.com/saya-ch/dsh-mobile/releases)
+**[Download the installer](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.5-alpha/dsh-mobile-windows-v0.1.5-alpha-win-x64-setup.exe)** (49.0 MB) · [SHA-256 checksum](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.5-alpha/dsh-mobile-windows-v0.1.5-alpha-win-x64-setup.exe.sha256) · [all releases](https://github.com/saya-ch/dsh-mobile/releases)
 
 Run it, **choose the install location** in the wizard (the default is `%LocalAppData%\Programs\DshMobile`; no administrator rights needed), then launch from the Start Menu. You can also tick the desktop shortcut.
 
@@ -23,7 +23,7 @@ The device token in `data\devices.json` is sealed with the current Windows accou
 <details>
 <summary>Need the portable build (no registry writes, folder you can carry)?</summary>
 
-[Download the portable zip](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.5-alpha/dsh-mobile-windows-v0.1.5-alpha-win-x64.zip) (65.8 MB, about 149 MB unzipped) · [checksum](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.5-alpha/dsh-mobile-windows-v0.1.5-alpha-win-x64.zip.sha256)
+[Download the portable zip](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.5-alpha/dsh-mobile-windows-v0.1.5-alpha-win-x64.zip) (65.6 MB, about 149 MB unzipped) · [checksum](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.5-alpha/dsh-mobile-windows-v0.1.5-alpha-win-x64.zip.sha256)
 
 Unzip into any writable folder and run `DshMobile.Win.exe`. Nothing is installed and nothing is written to the registry; the whole folder can be carried on a stick, with `data\` sitting beside the program.
 
@@ -43,13 +43,13 @@ To verify a download, compare `Get-FileHash <file> -Algorithm SHA256` with the c
 | Architecture | **x64** only (no ARM64; cannot run or be built on Linux/macOS) |
 | Runtime | No .NET install needed (self-contained publish) |
 | WebView2 | Evergreen Runtime. Included in Windows 11; install it once on Windows 10 — see https://developer.microsoft.com/microsoft-edge/webview2 |
-| First iroh connection | Downloads and verifies the official component (about 14.8 MB) |
+| First iroh connection | Downloads and verifies the official component (about 14.2 MiB / 14.9 MB; reuses the plugin's installed copy when available) |
 
 ## Features
 
 ### Connecting
 
-- **Three transports**: `LAN`, `remote` (both paste a `https://…/mobile-access/pair#…` pairing link), and `iroh` (paste iroh pairing content; the official component builds the encrypted tunnel).
+- **Three transports**: `LAN`, `remote` (both paste a `https://…/mobile-access/pair#…` pairing link), and `iroh` (paste iroh pairing content; the official component builds the encrypted tunnel). Optional `relay` URLs from a pairing descriptor are saved as `RelayUrls` and forwarded to the `phone-sim` sidecar via `--relay-url`. Because `--relay-url` requires sidecar **0.1.0-alpha.3 or newer**, connecting with saved `RelayUrls` against an older pinned component fails clearly asking you to update the component (Default n0 is unaffected). The Windows client currently runs the sidecar via `phone-sim` and does not yet expose `PeerPath` reporting or relay outage probing.
 - **LAN discovery**: scan the network or type an address to find a computer, then paste that computer's pairing link. A link whose address disagrees with the discovery result asks for confirmation.
 - **No re-scanning**: pair once, then just press Connect.
 - **Address tracking**: when a remote address changes or a credential expires, paste that computer's current link to update the address and keep its name. A computer with a pinned certificate only accepts links that also require pinning; it is never downgraded.
@@ -88,7 +88,7 @@ To verify a download, compare `Get-FileHash <file> -Algorithm SHA256` with the c
 2. In the computer's DSH "mobile access" panel, generate a pairing, paste the link into the client and press "Pair and connect";
 3. Afterwards just press Connect.
 
-Runtime data lives in `data\` beside the executable:
+Runtime data defaults to `data\` beside the executable; if that directory is not writable, the client falls back to `%LOCALAPPDATA%\DshMobile\data` and migrates existing data, and the UI footer shows the active directory:
 
 | Path | Contents |
 | --- | --- |
@@ -98,7 +98,7 @@ Runtime data lives in `data\` beside the executable:
 | `data\components\iroh\` | Verified iroh component cache |
 | `data\webview2\` | WebView2 user folder (cache and cookies) |
 
-The iroh client identity is kept by the component in `%USERPROFILE%\.dsh-mobile-win\iroh`, so another machine means pairing again.
+The iroh client identity is kept by the component in `%USERPROFILE%\.dsh-mobile-win\iroh`, so another machine means pairing again. When reusing the DSH Mobile plugin's installed sidecar copy, the client looks under `DSH_HOME\mobile-access\components\iroh\` (falling back to `%USERPROFILE%\.dsh` when `DSH_HOME` is unset).
 
 ## Building from source
 
