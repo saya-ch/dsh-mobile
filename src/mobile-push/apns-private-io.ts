@@ -82,7 +82,8 @@ async function verifyWindowsAcl(path: string): Promise<void> {
   if (!windows) return
   // chmod on Windows is not an ACL check, and restrictPrivateFile may degrade on
   // a locked-down host. Verify the descriptor before reading or writing any key bytes.
-  const root = process.env.SystemRoot ?? process.env.WINDIR
+  const root = [process.env.SystemRoot, process.env.SYSTEMROOT, process.env.WINDIR, process.env.windir]
+    .find(value => typeof value === 'string' && value.length > 0)
   if (!root || !win32.isAbsolute(root)) throw unavailable()
   const check = [
     "$ErrorActionPreference = 'Stop'",
