@@ -210,6 +210,18 @@ pub struct RelayHealth {
     reported: bool,
 }
 
+/// What one observation round decided about the configured relays.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RelayTransition {
+    /// Nothing to report: the outage is still forming or already reported,
+    /// or the observations do not cover the configuration.
+    Quiet,
+    /// Every configured relay stayed unreachable for the whole dwell.
+    Unreachable(RelayUnreachable),
+    /// The reported outage ended: a relay answered again.
+    Recovered,
+}
+
 impl RelayHealth {
     /// A health tracker without an open outage.
     pub fn new() -> Self {
@@ -226,26 +238,47 @@ impl RelayHealth {
         configured: &[String],
         observations: &[RelayObservation],
     ) -> Option<RelayUnreachable> {
+        match self.observe_transition(elapsed, configured, observations) {
+            RelayTransition::Unreachable(report) => Some(report),
+            _ => None,
+        }
+    }
+
+    /// Like [`RelayHealth::observe`], but also names the recovery transition.
+    ///
+    /// A recovery is named once per outage: only an outage that was reported
+    /// can recover, and recovering re-arms the tracker for the next outage.
+    pub fn observe_transition(
+        &mut self,
+        elapsed: Duration,
+        configured: &[String],
+        observations: &[RelayObservation],
+    ) -> RelayTransition {
         if configured.is_empty() || configured.len() != observations.len() {
             // Without a complete observation set there is nothing to decide,
             // and an open outage keeps its place until the set is complete.
-            return None;
+            return RelayTransition::Quiet;
         }
         let Some(report) = unreachable_relays(configured, observations) else {
             // A relay answered: the outage is over and the next one may be
-            // reported again.
+            // reported again. Only an outage that was reported recovers.
+            let recovered = self.reported;
             *self = Self::default();
-            return None;
+            return if recovered {
+                RelayTransition::Recovered
+            } else {
+                RelayTransition::Quiet
+            };
         };
         if self.reported {
-            return None;
+            return RelayTransition::Quiet;
         }
         let since = *self.since.get_or_insert(elapsed);
         if elapsed.saturating_sub(since) < RELAY_UNREACHABLE_DWELL {
-            return None;
+            return RelayTransition::Quiet;
         }
         self.reported = true;
-        Some(report)
+        RelayTransition::Unreachable(report)
     }
 }
 
@@ -478,6 +511,95 @@ mod tests {
         assert_eq!(
             health.observe(Duration::from_secs(40), &relays, &failed),
             None
+        );
+    }
+
+    #[test]
+    fn a_reported_outage_recovers_once_and_re_arms_for_the_next_one() {
+        let relays = configured(&["relay.one.example"]);
+        let failed = [RelayObservation::ProbeFailed(RelayFailure::Timeout)];
+        let reachable = [RelayObservation::ProbeReachable];
+        let mut health = RelayHealth::new();
+        // A relay that answers before anything was reported is not a recovery.
+        assert_eq!(
+            health.observe_transition(Duration::from_secs(0), &relays, &reachable),
+            RelayTransition::Quiet
+        );
+        // The outage starts and is reported once the dwell has passed.
+        assert_eq!(
+            health.observe_transition(Duration::from_secs(0), &relays, &failed),
+            RelayTransition::Quiet
+        );
+        assert!(matches!(
+            health.observe_transition(Duration::from_secs(10), &relays, &failed),
+            RelayTransition::Unreachable(_)
+        ));
+        // The same outage is not reported again while it lasts.
+        assert_eq!(
+            health.observe_transition(Duration::from_secs(15), &relays, &failed),
+            RelayTransition::Quiet
+        );
+        // A relay answers again: the recovery is named once.
+        assert_eq!(
+            health.observe_transition(Duration::from_secs(20), &relays, &reachable),
+            RelayTransition::Recovered
+        );
+        assert_eq!(
+            health.observe_transition(Duration::from_secs(25), &relays, &reachable),
+            RelayTransition::Quiet
+        );
+        // A new outage is reported and recovers again.
+        assert_eq!(
+            health.observe_transition(Duration::from_secs(30), &relays, &failed),
+            RelayTransition::Quiet
+        );
+        assert!(matches!(
+            health.observe_transition(Duration::from_secs(40), &relays, &failed),
+            RelayTransition::Unreachable(_)
+        ));
+        assert_eq!(
+            health.observe_transition(Duration::from_secs(45), &relays, &reachable),
+            RelayTransition::Recovered
+        );
+    }
+
+    #[test]
+    fn an_incomplete_observation_set_never_reports_a_recovery() {
+        let relays = configured(&["relay.one.example", "relay.two.example"]);
+        let failed = [
+            RelayObservation::ProbeFailed(RelayFailure::Timeout),
+            RelayObservation::ProbeFailed(RelayFailure::Timeout),
+        ];
+        let mut health = RelayHealth::new();
+        assert_eq!(
+            health.observe_transition(Duration::from_secs(0), &relays, &failed),
+            RelayTransition::Quiet
+        );
+        assert!(matches!(
+            health.observe_transition(Duration::from_secs(10), &relays, &failed),
+            RelayTransition::Unreachable(_)
+        ));
+        // An incomplete set decides nothing: it is not a recovery.
+        assert_eq!(
+            health.observe_transition(Duration::from_secs(11), &relays, &failed[..1]),
+            RelayTransition::Quiet
+        );
+        // The reported outage is still open until a complete set shows a relay
+        // answering again.
+        assert_eq!(
+            health.observe_transition(Duration::from_secs(12), &relays, &failed),
+            RelayTransition::Quiet
+        );
+        assert_eq!(
+            health.observe_transition(
+                Duration::from_secs(13),
+                &relays,
+                &[
+                    RelayObservation::ProbeReachable,
+                    RelayObservation::ProbeReachable,
+                ],
+            ),
+            RelayTransition::Recovered
         );
     }
 }

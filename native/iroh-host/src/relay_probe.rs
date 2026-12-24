@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use dsh_mobile_iroh_core::relay_health::{
     home_relay_state, relay_host, relay_unreachable_message, HomeRelayState, RelayFailure,
-    RelayHealth, RelayObservation, RelayUnreachable,
+    RelayHealth, RelayObservation, RelayTransition, RelayUnreachable,
 };
 use iroh::endpoint::RelayStatus;
 use iroh::{Endpoint, RelayUrl, Watcher};
@@ -151,11 +151,41 @@ pub fn relay_unreachable_event(report: &RelayUnreachable) -> PluginOut {
     }
 }
 
+/// The event the host emits when the reported relay outage ends.
+///
+/// It carries no payload: the panel only needs to know that the configured
+/// relays answer again, and no host name or credential belongs in it.
+pub fn relay_recovered_event() -> PluginOut {
+    PluginOut::RelayRecovered
+}
+
+/// The event a health transition produces, if any.
+///
+/// The recovery event is opt-in: a plugin that predates it rejects an unknown
+/// event type while it waits for the pairing code, so the host only sends it
+/// when the plugin asked for it with `--relay-recovery`.
+pub fn relay_transition_event(
+    transition: RelayTransition,
+    recovery_enabled: bool,
+) -> Option<PluginOut> {
+    match transition {
+        RelayTransition::Unreachable(report) => Some(relay_unreachable_event(&report)),
+        RelayTransition::Recovered if recovery_enabled => Some(relay_recovered_event()),
+        _ => None,
+    }
+}
+
 /// Watch the configured relays and report a sustained outage.
 ///
 /// The task ends with the endpoint: it never keeps the host alive and never
-/// delays the startup.
-pub async fn watch_relays(endpoint: Endpoint, configured: Vec<String>, probe: RelayProbe) {
+/// delays the startup. `recovery_enabled` is the plugin's opt-in for the
+/// recovery event; the unreachable hint is reported either way.
+pub async fn watch_relays(
+    endpoint: Endpoint,
+    configured: Vec<String>,
+    probe: RelayProbe,
+    recovery_enabled: bool,
+) {
     let mut status = endpoint.home_relay_status();
     let mut health = RelayHealth::new();
     let started = tokio::time::Instant::now();
@@ -167,8 +197,11 @@ pub async fn watch_relays(endpoint: Endpoint, configured: Vec<String>, probe: Re
             _ = endpoint.closed() => return,
             observations = observe_relays(&configured, &home, &probe) => observations,
         };
-        if let Some(report) = health.observe(started.elapsed(), &configured, &observations) {
-            emit(&relay_unreachable_event(&report));
+        if let Some(event) = relay_transition_event(
+            health.observe_transition(started.elapsed(), &configured, &observations),
+            recovery_enabled,
+        ) {
+            emit(&event);
         }
         tokio::select! {
             _ = endpoint.closed() => return,
@@ -348,5 +381,40 @@ mod tests {
         })
         .unwrap();
         assert!(value.get("fatal").is_none());
+    }
+
+    #[test]
+    fn the_recovery_event_is_an_empty_relay_recovered_event() {
+        let value = serde_json::to_value(relay_recovered_event()).unwrap();
+        assert_eq!(
+            value.get("type").and_then(|v| v.as_str()),
+            Some("relay-recovered")
+        );
+        // No host name, credential or other payload travels with the recovery:
+        // the event is only its type (emit adds the protocol version).
+        assert_eq!(value.as_object().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_recovery_event_is_only_sent_when_the_plugin_asked_for_it() {
+        let report = dsh_mobile_iroh_core::relay_health::unreachable_relays(
+            &[url("relay.one.example")],
+            &[RelayObservation::ProbeFailed(RelayFailure::Timeout)],
+        )
+        .expect("the relay failed");
+        // The unreachable hint is reported whether or not the plugin asked for
+        // the recovery event: an old plugin keeps its existing behaviour.
+        assert!(relay_transition_event(RelayTransition::Unreachable(report), false).is_some());
+        // An old plugin would reject an unknown event type while it waits for
+        // the pairing code, so the recovery event is opt-in.
+        assert!(relay_transition_event(RelayTransition::Recovered, false).is_none());
+        let recovered = relay_transition_event(RelayTransition::Recovered, true).unwrap();
+        let value = serde_json::to_value(&recovered).unwrap();
+        assert_eq!(
+            value.get("type").and_then(|v| v.as_str()),
+            Some("relay-recovered")
+        );
+        assert!(relay_transition_event(RelayTransition::Quiet, false).is_none());
+        assert!(relay_transition_event(RelayTransition::Quiet, true).is_none());
     }
 }

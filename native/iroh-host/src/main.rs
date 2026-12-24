@@ -70,6 +70,10 @@ enum Command {
         /// Optional relay URL; repeat for several. Defaults to n0 relays.
         #[arg(long = "relay-url", action = clap::ArgAction::Append)]
         relay_url: Vec<String>,
+        /// Report a recovery event after a reported unreachable relay set
+        /// recovers. The plugin opts in only when it can handle the event.
+        #[arg(long)]
+        relay_recovery: bool,
     },
     PhoneSim {
         #[arg(long)]
@@ -286,6 +290,8 @@ enum PluginOut {
         #[serde(skip_serializing_if = "Option::is_none")]
         fatal: Option<bool>,
     },
+    /// The reported unreachable relay set recovered; carries no payload.
+    RelayRecovered,
     Stopped,
     ProxyReady {
         origin: String,
@@ -579,6 +585,7 @@ async fn main() -> Result<()> {
             proxy_target,
             local_only,
             relay_url,
+            relay_recovery,
         } => {
             host_main(
                 data_dir.unwrap_or_else(|| default_data_dir("dsh-mobile-iroh")),
@@ -586,6 +593,7 @@ async fn main() -> Result<()> {
                 proxy_target,
                 local_only,
                 effective_relay_urls(relay_url),
+                relay_recovery,
             )
             .await?
         }
@@ -621,6 +629,7 @@ async fn host_main(
     proxy_target: Option<SocketAddr>,
     local_only: bool,
     relay_urls: Vec<String>,
+    relay_recovery: bool,
 ) -> Result<()> {
     let proxy_target = proxy_target
         .map(|target| check_loopback(target, false))
@@ -676,6 +685,7 @@ async fn host_main(
             endpoint.clone(),
             configured.clone(),
             relay_probe::tcp_probe(),
+            relay_recovery,
         )))
     };
     let state = Arc::new(Mutex::new(state));
@@ -1711,7 +1721,33 @@ mod tests {
         }
         let default = Cli::try_parse_from(["dsh-mobile-iroh-host", "host"]).unwrap();
         match default.command {
-            Command::Host { relay_url, .. } => assert!(relay_url.is_empty()),
+            Command::Host {
+                relay_url,
+                relay_recovery,
+                ..
+            } => {
+                assert!(relay_url.is_empty());
+                assert!(!relay_recovery);
+            }
+            _ => panic!("expected host command"),
+        }
+        let recovery = Cli::try_parse_from([
+            "dsh-mobile-iroh-host",
+            "host",
+            "--relay-url",
+            "https://relay.saya.work/",
+            "--relay-recovery",
+        ])
+        .unwrap();
+        match recovery.command {
+            Command::Host {
+                relay_url,
+                relay_recovery,
+                ..
+            } => {
+                assert_eq!(relay_url, vec!["https://relay.saya.work/".to_string()]);
+                assert!(relay_recovery);
+            }
             _ => panic!("expected host command"),
         }
     }
