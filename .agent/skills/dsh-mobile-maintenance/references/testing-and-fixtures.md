@@ -121,3 +121,25 @@ Do not make a deterministic regression pass by adding blind retries, sleeps, bro
 Diagnose each new failure independently instead of attributing it to the last repaired case. A synchronous test can exceed the runner's deadline too; the timeout alone does not establish hidden asynchronous work, a product race or host contention. Compare the exact test, implementation, runner configuration and runtime with earlier evidence. Without a stack, timing breakdown or controlled reproduction, keep a suspected native initialization or scheduling delay unclassified. Preserve the failed run and leave an unresolved integration gate visible rather than rerunning until green.
 
 Record redacted evidence and the commands actually run, including skips, pending CI and physical-device limits. Keep candidate versions, hashes, timings and one-off results in local evidence or release records, not this skill. After a relevant change, earlier passing evidence applies only to the unchanged surface.
+
+## Count the work a fix removes
+
+A performance change is only observable as a count of the work it stopped doing: the spawned processes, the
+subprocesses per minute, the bytes held, the reads per poll. A test that asserts the result is still correct
+passes both before and after the fix, so it cannot distinguish them.
+
+Count the actual operation rather than a proxy for it — the number of `execFile` calls that reach the system tool,
+not the number of times the wrapper was entered — and assert the count for a workload that would have produced many
+of them before the change. Then assert the boundary that makes the count legitimate: the entry is reused while the
+identity it describes still holds, and a changed identity, a replaced file or a refused operation produces another
+call instead of a stale reuse. A count of zero proves nothing; a count that never grows proves the cache, and the
+count that grows again after an identity change proves the cache is not the trust.
+
+Use the same technique for a bounded resource: assert the queue's ceiling is enforced and that the slow consumer is
+dropped, rather than asserting that the slow consumer eventually received everything.
+
+A mock that replaces a system tool must reproduce the tool's observable side effects. A fake `icacls` that returns
+success without moving the target's change time makes a cache keyed on the pre-spawn identity look correct, while the
+real tool moves that time on every run and the cache misses every time; simulate the metadata side effect (for example
+with `utimes`) so the spawn count is real, and add a platform-gated real-tool check for the repair path when the host
+supports it. A test that only counts calls against a side-effect-free fake proves the wrapper, not the behavior.

@@ -20,6 +20,12 @@ apps/mobile/android/.gradle/
 apps/mobile/android/.kotlin/
 apps/mobile/android/local.properties
 apps/mobile/android/**/build/
+apps/harmony/.hvigor/
+apps/harmony/.ohpm/
+apps/harmony/**/build/
+apps/harmony/**/oh_modules/
+apps/harmony/.cxx/
+.harmony-ci/
 .tmp-signature-check/
 # The iOS experiment is intentionally outside the Android-only alpha.
 apps/mobile/ios/

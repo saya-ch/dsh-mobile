@@ -1,7 +1,10 @@
 import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { randomBytes } from 'node:crypto'
-import { restrictPrivateFile } from '../private-file.js'
+import {
+  promotePrivateFileProtection,
+  restrictPrivateFile,
+} from '../private-file.js'
 import { parseJsonText } from '../json-file.js'
 import { canonicalPushEndpoint } from './endpoint.js'
 import { isPushLocale, MAX_REGISTRATIONS_PER_DEVICE, MAX_REGISTRATIONS_PER_SCOPE } from './contracts.js'
@@ -134,6 +137,7 @@ async function writePrivateJson(file: string, serialized: string, subject: strin
     await restrictPrivateFile(temporary)
     await writeFile(temporary, serialized, { encoding: 'utf8', flag: 'r+' })
     await rename(temporary, file)
+    try { await promotePrivateFileProtection(temporary, file) } catch { /* cache only */ }
   } catch (error) {
     try { await rm(temporary, { force: true }) } catch (cleanupError) { throw new AggregateError([error, cleanupError], `${subject} write and cleanup both failed`) }
     throw error

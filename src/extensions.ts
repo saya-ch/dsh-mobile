@@ -1,6 +1,6 @@
 import { parseJsonText } from './json-file.js'
 import { createHash } from 'node:crypto'
-import type { Dirent } from 'node:fs'
+import type { BigIntStats, Dirent } from 'node:fs'
 import { lstat, mkdir, opendir, readFile, realpath } from 'node:fs/promises'
 import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -22,6 +22,12 @@ const RETIRED_GENERATION_TTL_MS = 10 * 60_000
 
 /** Extension teardown is advisory and must never stop watcher progress. */
 const HOST_TEARDOWN_TIMEOUT_MS = 2_000
+
+/** Poll interval while a local extension is active or failing. */
+const LOCAL_POLL_MS = 2_000
+
+/** Slower fallback poll while no local extension is present, so a first install is still discovered. */
+const LOCAL_IDLE_POLL_MS = 10_000
 
 /** Default budget for one extension action or route-handler execution. */
 export const HOST_OPERATION_TIMEOUT_MS = 30_000
@@ -295,6 +301,8 @@ async function realExtensionRoot(directory: string): Promise<string> {
   return realpath(root)
 }
 
+const MAX_ASSET_TREE_ENTRIES = EXTENSION_LIMITS.assetFiles * (EXTENSION_LIMITS.assetDepth + 1)
+
 async function assetSnapshot(extensionRootReal: string): Promise<ReadonlyMap<string, LocalAssetSnapshot>> {
   const assetsPath = join(extensionRootReal, 'assets')
   let assetsInfo
@@ -309,6 +317,7 @@ async function assetSnapshot(extensionRootReal: string): Promise<ReadonlyMap<str
   assertRealPathWithin(extensionRootReal, assetsReal, 'assets')
   const snapshots = new Map<string, LocalAssetSnapshot>()
   let totalBytes = 0
+  let visitedEntries = 0
   const visit = async (directoryReal: string, prefix: string, depth: number): Promise<void> => {
     if (depth > EXTENSION_LIMITS.assetDepth) {
       throw new MobileExtensionError('invalid_extension', 'asset tree exceeds its depth limit')
@@ -316,8 +325,15 @@ async function assetSnapshot(extensionRootReal: string): Promise<ReadonlyMap<str
     assertRealPathWithin(extensionRootReal, directoryReal, 'asset directory')
     const handle = await opendir(directoryReal)
     const entries: Dirent[] = []
-    try { for await (const entry of handle) entries.push(entry) }
-    finally { await handle.close().catch(() => undefined) }
+    try {
+      for await (const entry of handle) {
+        visitedEntries += 1
+        if (visitedEntries > MAX_ASSET_TREE_ENTRIES) {
+          throw new MobileExtensionError('invalid_extension', 'asset tree exceeds its entry limit')
+        }
+        entries.push(entry)
+      }
+    } finally { await handle.close().catch(() => undefined) }
     entries.sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0)
     for (const entry of entries) {
       const path = join(directoryReal, entry.name)
@@ -351,6 +367,106 @@ interface LocalExtensionFingerprint {
   readonly scriptBody?: Buffer
   readonly styleBody?: Buffer
   readonly assets: ReadonlyMap<string, LocalAssetSnapshot>
+}
+
+interface CachedLocalFingerprint {
+  readonly signature: string
+  readonly fingerprint: LocalExtensionFingerprint
+}
+
+function statToken(info: BigIntStats): string {
+  return `${info.mode}:${info.size}:${info.mtimeNs}:${info.ctimeNs}:${info.dev}:${info.ino}`
+}
+
+async function optionalFileSignature(path: string): Promise<string> {
+  let info: BigIntStats
+  try { info = await lstat(path, { bigint: true }) } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'missing'
+    throw error
+  }
+  if (info.isSymbolicLink()) {
+    let targetPath: string | undefined
+    let target: BigIntStats | undefined
+    try {
+      targetPath = await realpath(path)
+      target = await lstat(targetPath, { bigint: true })
+    } catch { /* The fingerprint pass reports unresolved or escaping links. */ }
+    return `link:${statToken(info)}:${targetPath ?? ''}:${target === undefined ? 'unresolved' : statToken(target)}`
+  }
+  return `${info.isFile() ? 'file' : info.isDirectory() ? 'dir' : 'other'}:${statToken(info)}`
+}
+
+async function assetTreeSignature(root: string): Promise<string> {
+  const assetsPath = join(root, 'assets')
+  let info: BigIntStats
+  try { info = await lstat(assetsPath, { bigint: true }) } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'assets:missing'
+    throw error
+  }
+  if (!info.isDirectory() || info.isSymbolicLink()) {
+    throw new MobileExtensionError('invalid_extension', 'assets must be a real directory')
+  }
+  const parts = [`assets:${statToken(info)}`]
+  let visitedEntries = 0
+  let fileCount = 0
+  let totalBytes = 0n
+  const maxAssetBytes = BigInt(EXTENSION_LIMITS.asset)
+  const maxTotalBytes = BigInt(EXTENSION_LIMITS.assetBytes)
+  const visit = async (directory: string, prefix: string, depth: number): Promise<void> => {
+    if (depth > EXTENSION_LIMITS.assetDepth) {
+      throw new MobileExtensionError('invalid_extension', 'asset tree exceeds its depth limit')
+    }
+    const handle = await opendir(directory)
+    const entries: Dirent[] = []
+    try {
+      for await (const entry of handle) {
+        visitedEntries += 1
+        if (visitedEntries > MAX_ASSET_TREE_ENTRIES) {
+          throw new MobileExtensionError('invalid_extension', 'asset tree exceeds its entry limit')
+        }
+        entries.push(entry)
+      }
+    } finally { await handle.close().catch(() => undefined) }
+    entries.sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0)
+    for (const entry of entries) {
+      const path = join(directory, entry.name)
+      const stat = await lstat(path, { bigint: true })
+      if (stat.isSymbolicLink()) {
+        throw new MobileExtensionError('invalid_extension_path', 'asset escapes extension directory')
+      }
+      const key = prefix === '' ? entry.name : `${prefix}/${entry.name}`
+      if (stat.isDirectory()) {
+        parts.push(`d:${key}:${statToken(stat)}`)
+        await visit(path, key, depth + 1)
+        continue
+      }
+      if (!stat.isFile() || stat.size > maxAssetBytes) {
+        throw new MobileExtensionError('invalid_extension', 'asset must be a regular file within its size limit')
+      }
+      fileCount += 1
+      totalBytes += stat.size
+      if (fileCount > EXTENSION_LIMITS.assetFiles || totalBytes > maxTotalBytes) {
+        throw new MobileExtensionError('invalid_extension', 'asset tree exceeds its aggregate limit')
+      }
+      parts.push(`f:${key}:${statToken(stat)}`)
+    }
+  }
+  await visit(assetsPath, '', 0)
+  return parts.join('\n')
+}
+
+/** Cheap metadata signature used to skip full reads and hashing while an extension is unchanged. */
+async function extensionSignature(directory: string): Promise<string> {
+  const root = await realExtensionRoot(directory)
+  const rootInfo = await lstat(root, { bigint: true })
+  const [manifest, host, script, style, assets] = await Promise.all([
+    optionalFileSignature(join(root, 'extension.json')),
+    optionalFileSignature(join(root, 'host.mjs')),
+    optionalFileSignature(join(root, 'mobile.js')),
+    optionalFileSignature(join(root, 'mobile.css')),
+    assetTreeSignature(root),
+  ])
+  return `root:${statToken(rootInfo)}\nmanifest:${manifest}\nhost:${host}\nscript:${script}\nstyle:${style}\n${assets}`
 }
 
 async function extensionFingerprint(directory: string): Promise<LocalExtensionFingerprint> {
@@ -497,8 +613,10 @@ export class MobileAccessService extends Service {
   private localRoot: string | undefined
   private localContext: Context | undefined
   private localTimer: NodeJS.Timeout | undefined
+  private localPollDelayMs: number | undefined
   private localRefreshing: Promise<void> | undefined
   private localRefreshAbort: AbortController | undefined
+  private readonly localFingerprints = new Map<string, CachedLocalFingerprint>()
   private localLifecycle = 0
   private localClosed = true
   private localExecution: LocalExecutionOptions | undefined
@@ -784,6 +902,8 @@ export class MobileAccessService extends Service {
     const executionKey = JSON.stringify({ limits, module: options?.hostExecution?.workerModule })
     if (this.localRoot !== undefined && (resolve(this.localRoot) !== targetRoot || this.localExecutionKey !== executionKey)) await this.stopLocal()
     if (this.localTimer !== undefined) clearInterval(this.localTimer)
+    this.localTimer = undefined
+    this.localPollDelayMs = undefined
     const lifecycle = ++this.localLifecycle
     this.workerBudget ??= new ExtensionWorkerBudget(limits.maxWorkers)
     this.localRoot = targetRoot; this.localContext = context; this.localExecution = { ...options, workerBudget: this.workerBudget }; this.localExecutionKey = executionKey; this.localClosed = false
@@ -791,8 +911,25 @@ export class MobileAccessService extends Service {
     if (this.localClosed || this.localLifecycle !== lifecycle || this.localRoot !== targetRoot || this.localContext !== context) return
     await this.refreshLocal()
     if (this.localClosed || this.localLifecycle !== lifecycle || this.localRoot !== targetRoot || this.localContext !== context) return
-    this.localTimer = setInterval(() => { void this.refreshLocal() }, 2_000)
+    this.armLocalPoll(this.localPollDelay())
+  }
+
+  private localPollDelay(): number {
+    return this.local.size === 0 && this.failures.size === 0 ? LOCAL_IDLE_POLL_MS : LOCAL_POLL_MS
+  }
+
+  private armLocalPoll(delay: number): void {
+    if (this.localClosed || this.localRoot === undefined) return
+    if (this.localTimer !== undefined) clearInterval(this.localTimer)
+    this.localTimer = setInterval(() => { void this.refreshLocal() }, delay)
     this.localTimer.unref()
+    this.localPollDelayMs = delay
+  }
+
+  private syncLocalPoll(): void {
+    if (this.localTimer === undefined || this.localClosed) return
+    const delay = this.localPollDelay()
+    if (this.localPollDelayMs !== delay) this.armLocalPoll(delay)
   }
 
   /** Stop the watcher and abort every local host generation. */
@@ -801,10 +938,12 @@ export class MobileAccessService extends Service {
     const lifecycle = ++this.localLifecycle
     if (this.localTimer !== undefined) clearInterval(this.localTimer)
     this.localTimer = undefined
+    this.localPollDelayMs = undefined
     const refreshing = this.localRefreshing
     this.localRefreshAbort?.abort()
     const previous = [...this.local.values(), ...[...this.retired.values()].map(entry => entry.active)]
     this.local.clear()
+    this.localFingerprints.clear()
     for (const entry of this.retired.values()) clearTimeout(entry.timer)
     this.retired.clear()
     this.failures.clear()
@@ -816,6 +955,7 @@ export class MobileAccessService extends Service {
     if (this.localLifecycle !== lifecycle) return
     const late = [...this.local.values(), ...[...this.retired.values()].map(entry => entry.active)]
     this.local.clear()
+    this.localFingerprints.clear()
     for (const entry of this.retired.values()) clearTimeout(entry.timer)
     this.retired.clear()
     this.failures.clear()
@@ -825,6 +965,7 @@ export class MobileAccessService extends Service {
     this.workerBudget = undefined
     if (this.localTimer !== undefined) clearInterval(this.localTimer)
     this.localTimer = undefined
+    this.localPollDelayMs = undefined
   }
 
   /** Refresh all local extensions atomically; failures keep the previous snapshot. */
@@ -835,9 +976,19 @@ export class MobileAccessService extends Service {
     const refreshing = this.stageAndCommit(controller.signal).finally(() => {
       if (this.localRefreshing === refreshing) this.localRefreshing = undefined
       if (this.localRefreshAbort === controller) this.localRefreshAbort = undefined
+      this.syncLocalPoll()
     })
     this.localRefreshing = refreshing
     return refreshing
+  }
+
+  private async cachedFingerprint(name: string, directory: string, signal: AbortSignal): Promise<LocalExtensionFingerprint> {
+    const signature = await extensionSignature(directory)
+    const cached = this.localFingerprints.get(name)
+    if (cached !== undefined && cached.signature === signature) return cached.fingerprint
+    const fingerprint = await extensionFingerprint(directory)
+    if (!this.localClosed && !signal.aborted) this.localFingerprints.set(name, { signature, fingerprint })
+    return fingerprint
   }
 
   private async stageAndCommit(signal: AbortSignal): Promise<void> {
@@ -852,12 +1003,16 @@ export class MobileAccessService extends Service {
     const staged: ActiveLocalExtension[] = []
     const stagedFresh: ActiveLocalExtension[] = []
     let failingName = 'local'
+    const present = new Set(names)
+    for (const name of this.localFingerprints.keys()) {
+      if (!present.has(name)) this.localFingerprints.delete(name)
+    }
     try {
       for (const name of names) {
         signal.throwIfAborted()
         failingName = name
         const directory = join(this.localRoot, name)
-        const fingerprint = await extensionFingerprint(directory)
+        const fingerprint = await this.cachedFingerprint(name, directory, signal)
         const current = this.local.get(fingerprint.manifest.id)
         const retired = this.retired.get(fingerprint.manifest.id)?.active
         const previous = current?.digest === fingerprint.digest ? current : retired?.digest === fingerprint.digest ? retired : undefined
