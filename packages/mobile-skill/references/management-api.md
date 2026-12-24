@@ -108,7 +108,7 @@ Empty `secretId` and `secretKey` together keep the stored credentials. Note that
 | `POST /remote/devices/revoke` | `{"deviceId":"<32 hex>"}` — the remote store |
 | `POST /remote/devices/reset` | `{"confirm":true}` — remote devices only; the LAN store is untouched |
 
-`lan/loopback-tunnel` and `lan/access-addresses` answer with a boolean `restartRequired` that is true only when the saved value actually changed — re-saving the same value answers `false`. `lan/trusted-networks` sets the flag after every successful write, so re-saving an identical list still answers `true`; do not read that as a failed write. In all cases the change applies after a DSH restart; a LAN rebind or an off/on cycle also rebuilds the managed listener when supported. Routed addresses are certificate SANs and exact Host authorities, never bind addresses or source CIDRs.
+`lan/access-addresses` compares the saved list against the snapshot applied when the listener started, so `restartRequired` stays `true` while they differ (including re-saving an unapplied value) and returns to `false` once the saved list matches the applied snapshot again or the listener is rebuilt. `lan/loopback-tunnel` sets `restartRequired` to `true` only when the saved value actually changes — re-saving the same value answers `false`. `lan/trusted-networks` sets the flag after every successful write, so re-saving an identical list still answers `true`; do not read that as a failed write. In all cases the change applies after a DSH restart; a LAN rebind or an off/on cycle also rebuilds the managed listener when supported. Routed addresses are certificate SANs and exact Host authorities, never bind addresses or source CIDRs.
 
 ## Pairing
 

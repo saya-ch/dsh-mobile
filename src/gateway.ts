@@ -2167,6 +2167,15 @@ export class MobileAccessGateway {
     })
   }
 
+  private declaredAdditionalOrigins(): ReadonlySet<string> {
+    const port = this.listenerPort
+    if (port === undefined) return new Set()
+    const extras = this.config.additionalAuthorities
+    if (extras.length === 0) return new Set()
+    const scheme = this.tlsEnabled ? 'https' : 'http'
+    return new Set(extras.map(spec => new URL(`${scheme}://${resolveAuthority(spec, port)}`).origin.toLowerCase()))
+  }
+
   /**
    * The loopback origin this gateway additionally accepts, when the administrator enabled
    * a local tunnel. It must be one of the declared extra authorities, not merely a loopback
@@ -2174,14 +2183,12 @@ export class MobileAccessGateway {
    * loopback origin without any tunnel, and advertising it as one would be misleading.
    */
   loopbackOrigin(): string | undefined {
-    const port = this.listenerPort
-    if (this.policy === undefined || port === undefined) return undefined
-    const extras = this.config.additionalAuthorities
-    if (extras.length === 0) return undefined
-    const declared = new Set(extras.map(spec => resolveAuthority(spec, port).toLowerCase()))
+    if (this.policy === undefined) return undefined
+    const declared = this.declaredAdditionalOrigins()
+    if (declared.size === 0) return undefined
     for (const origin of this.policy.origins) {
+      if (!declared.has(origin.toLowerCase())) continue
       const url = new URL(origin)
-      if (!declared.has(url.host.toLowerCase())) continue
       if (!isLoopbackAddress(url.hostname.replace(/^\[|\]$/gu, ''))) continue
       return origin
     }
@@ -2194,15 +2201,13 @@ export class MobileAccessGateway {
    * policy, but are not loopback tunnel origins and never advertise discovery.
    */
   routedOrigins(): string[] {
-    const port = this.listenerPort
-    if (this.policy === undefined || port === undefined) return []
-    const extras = this.config.additionalAuthorities
-    if (extras.length === 0) return []
-    const declared = new Set(extras.map(spec => resolveAuthority(spec, port).toLowerCase()))
+    if (this.policy === undefined) return []
+    const declared = this.declaredAdditionalOrigins()
+    if (declared.size === 0) return []
     const origins: string[] = []
     for (const origin of this.policy.origins) {
+      if (!declared.has(origin.toLowerCase())) continue
       const url = new URL(origin)
-      if (!declared.has(url.host.toLowerCase())) continue
       if (isLoopbackAddress(url.hostname.replace(/^\[|\]$/gu, ''))) continue
       origins.push(origin)
     }

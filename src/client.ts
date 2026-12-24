@@ -1613,13 +1613,20 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     routedAccessStatus.textContent = !routedAccessSupported ? t('routedAccessUnavailable') : data.restartRequired === true ? t('routedAccessRestart') : ''
   }
   routedAccess.addEventListener('toggle', () => {
-    if (!routedAccess.open || routedAccessLoaded || routedAccessLoading) return
+    if (!routedAccess.open || routedAccessLoading || routedAccessBusy) return
     routedAccessLoading = true
     syncRoutedAccessControls()
     routedAccessStatus.textContent = t('loadingStatus')
-    void controlRequestJson('/api/mobile-access/lan/access-addresses').then(renderRoutedAccess, () => {
+    void controlRequestJson('/api/mobile-access/lan/access-addresses').then(data => {
+      if (lifecycle.signal.aborted) return
+      renderRoutedAccess(data)
+    }, () => {
+      if (lifecycle.signal.aborted) return
       routedAccessLoaded = false; routedAccessSupported = false; routedAccessStatus.textContent = t('routedAccessFailed')
-    }).finally(() => { routedAccessLoading = false; syncRoutedAccessControls() })
+    }).finally(() => {
+      if (lifecycle.signal.aborted) return
+      routedAccessLoading = false; syncRoutedAccessControls()
+    })
   })
   routedAccessInput.addEventListener('input', () => { routedAccessDirty = true; routedAccessInput.removeAttribute('aria-invalid') })
   routedAccessSave.addEventListener('click', () => {
@@ -1627,8 +1634,13 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     routedAccessBusy = true; syncRoutedAccessControls()
     const extraAccessAddresses = routedAccessInput.value.trim().split(/[\s,]+/u).filter(Boolean)
     void controlRequestJson('/api/mobile-access/lan/access-addresses', { method: 'POST', body: JSON.stringify({ extraAccessAddresses }) }).then(data => {
+      if (lifecycle.signal.aborted) return
       routedAccessDirty = false; routedAccessInput.removeAttribute('aria-invalid'); renderRoutedAccess(data)
-    }, () => { routedAccessStatus.textContent = t('routedAccessInvalid'); routedAccessInput.setAttribute('aria-invalid', 'true') }).finally(() => {
+    }, () => {
+      if (lifecycle.signal.aborted) return
+      routedAccessStatus.textContent = t('routedAccessInvalid'); routedAccessInput.setAttribute('aria-invalid', 'true')
+    }).finally(() => {
+      if (lifecycle.signal.aborted) return
       routedAccessBusy = false; syncRoutedAccessControls()
     })
   })
@@ -2662,9 +2674,29 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const clearRoutedPairButtons = (): void => {
     for (const button of routedPairButtons.splice(0)) button.remove()
   }
+  const clearLanPairing = (advanceGeneration: boolean): void => {
+    if (advanceGeneration) lanPairingGeneration += 1
+    activeLanPairUrl = ''
+    activeLanLoopbackPairUrl = ''
+    activeLanRoutedPairUrls = []
+    loopbackPair.hidden = true
+    clearRoutedPairButtons()
+    activeLanPairExpiresAt = 0
+    lanPairingValidity.hidden = true
+    status.classList.remove('is-key')
+    showQr('')
+    lanPairCode.refresh()
+  }
+  const canShowRoutedPairFeedback = (generation: number, value: string): boolean =>
+    !lifecycle.signal.aborted
+    && running
+    && generation === lanPairingGeneration
+    && activeLanPairExpiresAt > Date.now()
+    && activeLanRoutedPairUrls.includes(value)
   const renderRoutedPairButtons = (): void => {
     clearRoutedPairButtons()
     if (!running || activeLanPairExpiresAt <= Date.now()) return
+    const generation = lanPairingGeneration
     for (const value of activeLanRoutedPairUrls) {
       let address: string
       try { address = new URL(value).host } catch { continue }
@@ -2673,10 +2705,13 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       button.textContent = t('routedPairCopy', { address })
       button.addEventListener('click', () => {
         // This is the same one-time pairing window as the LAN link, bound to the alias origin.
-        if (activeLanPairExpiresAt <= Date.now() || !activeLanRoutedPairUrls.includes(value)) { renderRoutedPairButtons(); return }
-        void navigator.clipboard.writeText(value).then(() => {
+        if (!canShowRoutedPairFeedback(generation, value)) { renderRoutedPairButtons(); return }
+        void Promise.resolve().then(() => navigator.clipboard.writeText(value)).then(() => {
+          if (!canShowRoutedPairFeedback(generation, value)) return
+          status.classList.remove('is-key')
           status.textContent = t('linkCopied')
         }, () => {
+          if (!canShowRoutedPairFeedback(generation, value)) return
           status.textContent = t('copySecret', { kind: t('pairingLink'), value })
           status.classList.add('is-key')
         })
@@ -2734,16 +2769,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       extensionStatus.textContent = failed === 0 ? t('extensionsLoaded', { loaded }) : t('extensionsFailed', { loaded, failed })
     } else extensionStatus.hidden = true
     if (!running || previousOrigin !== origin) {
-      lanPairingGeneration += 1
-      activeLanPairUrl = ''
-      activeLanLoopbackPairUrl = ''
-      activeLanRoutedPairUrls = []
-      loopbackPair.hidden = true
-      clearRoutedPairButtons()
-      activeLanPairExpiresAt = 0
-      lanPairingValidity.hidden = true
-      showQr('')
-      lanPairCode.refresh()
+      clearLanPairing(true)
     } else renderLanPairingExpiry()
     toggle.textContent = running ? t('disableLan') : t('enableLan')
     actions.hidden = !lanConfigured || lanRestartRequired
@@ -2946,16 +2972,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     const pairingOrigin = origin
     const generation = lanPairingGeneration
     if (target === 'key' || activeLanPairExpiresAt <= Date.now()) {
-      activeLanPairUrl = ''
-      activeLanLoopbackPairUrl = ''
-      activeLanRoutedPairUrls = []
-      loopbackPair.hidden = true
-      clearRoutedPairButtons()
-      activeLanPairExpiresAt = 0
-      lanPairingValidity.hidden = true
-      status.classList.remove('is-key')
-      showQr('')
-      lanPairCode.refresh()
+      clearLanPairing(false)
     }
     const reuseLink = target === 'link' && activeLanPairUrl !== '' && activeLanPairExpiresAt > Date.now()
     const grantCode = reuseLink ? undefined : lanPairCode.beginWindow()
@@ -3058,7 +3075,11 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     if (!window.confirm(t('confirmResetDevices'))) return
     // Reset also closes the current one-time pairing window.
     void lanPairCode.replaceGateway('/api/mobile-access/lan/devices/reset', { method: 'POST', body: JSON.stringify({ confirm: true }) })
-      .then(loadDevices, error => { status.textContent = remoteFailureTextFor(error, 'requestFailed') })
+      .then(() => {
+        if (lifecycle.signal.aborted) return
+        clearLanPairing(true)
+        loadDevices()
+      }, error => { status.textContent = remoteFailureTextFor(error, 'requestFailed') })
   })
   const renderRemote = (data: Record<string, unknown>): void => {
     if (data.provider !== latestRemoteState.provider || data.origin !== latestRemoteState.origin) {
@@ -6375,7 +6396,7 @@ html[data-platform='darwin'] body > .dsh-mobile-control:not(#root){-webkit-app-r
 .dsh-mobile-control__provider:hover{border-color:transparent;background:var(--dsw-alias-interactive-bg-hover,#f1f5f9)}
 .dsh-mobile-control__provider.is-selected{border-color:transparent;background:var(--dsw-alias-interactive-bg-active,#f5f8ff);box-shadow:none}
 .dsh-mobile-control__provider.is-lan:not(.is-selected):not(:hover){border-color:transparent;background:transparent}
-.dsh-mobile-control__view:not(.is-remote)>.dsh-mobile-control__actions{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.dsh-mobile-control__view:not(.is-remote)>.dsh-mobile-control__actions>.dsh-mobile-control__loopback-pair{grid-column:1/-1}
+.dsh-mobile-control__view:not(.is-remote)>.dsh-mobile-control__actions{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.dsh-mobile-control__view:not(.is-remote)>.dsh-mobile-control__actions>.dsh-mobile-control__loopback-pair,.dsh-mobile-control__view:not(.is-remote)>.dsh-mobile-control__actions>.dsh-mobile-control__routed-pair{grid-column:1/-1}
 .dsh-mobile-control__view.is-diagnostics,.dsh-mobile-control__view.is-devices{flex:1;min-height:0;overflow-y:auto;padding:14px 20px}
 .dsh-mobile-control__view.is-devices .dsh-mobile-control__devices{max-height:none;margin-top:0}
 .dsh-mobile-control__actions button{white-space:normal;overflow:visible;text-overflow:clip;line-height:1.25;height:auto;padding-top:8px;padding-bottom:8px;word-break:break-word}
