@@ -68,3 +68,40 @@ describe('the path selection in CI', () => {
     expect(jobs['windows-client']!.if).toContain("needs.select.outputs['needs-windows-client']")
   })
 })
+
+/** The DSH versions of a matrix, whether they are a list or a matrix expression. @param {unknown} matrix The matrix of a job. */
+function versions(matrix: unknown): string[] {
+  if (Array.isArray(matrix)) return [...matrix] as string[]
+  const match = /(\[[^\]]+\])/u.exec(String(matrix))
+  if (match === null) throw new Error('The matrix does not list its versions')
+  return JSON.parse(match[1]!) as string[]
+}
+
+describe('the scheduled sweep', () => {
+  it('runs on the upstream main branch only and never on a pull request', async () => {
+    const scheduled = await workflow('ci-matrix-schedule')
+    expect(scheduled.on.pull_request).toBeUndefined()
+    expect(scheduled.on.schedule).toBeDefined()
+    expect(scheduled.on.workflow_dispatch).toBeDefined()
+    const job = scheduled.jobs['scheduled-matrix']!
+    expect(job.if).toContain("github.repository == 'saya-ch/dsh-mobile'")
+    expect(job.if).toContain("github.ref == 'refs/heads/main'")
+    // A check name of its own: the sweep never reports a required check.
+    expect(job.name).toBe('Scheduled DSH Mobile browser boot (${{ matrix.dsh }})')
+    expect(job['timeout-minutes']).toBeGreaterThan(0)
+  })
+
+  it('covers the same versions and the same steps as the pull request matrix', async () => {
+    const { jobs } = await workflow('ci')
+    const scheduled = await workflow('ci-matrix-schedule')
+    const pullRequest = jobs['mobile-client-boot']!
+    const sweep = scheduled.jobs['scheduled-matrix']!
+    expect(versions(sweep.strategy!.matrix.dsh)).toEqual(versions(pullRequest.strategy!.matrix.dsh))
+    const describe_ = (job: typeof sweep) => job.steps.map(step => ({ name: step.name ?? '', run: step.run ?? '', if: step.if ?? '' }))
+    // The sweep checks out the candidate commit itself; every other step is the
+    // step of the pull request lane, in the same order and with the same
+    // conditions.
+    const sweepSteps = describe_(sweep).filter(step => step.name !== 'Verify the candidate commit')
+    expect(sweepSteps.slice(1)).toEqual(describe_(pullRequest).slice(1))
+  })
+})
