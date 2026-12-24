@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createPushHost } from '../src/mobile-push/host.js'
-import { REQUEST_SETTLE_MS } from '../src/mobile-push/contracts.js'
+import { OUTCOME_COALESCE_MS, REQUEST_SETTLE_MS } from '../src/mobile-push/contracts.js'
 import type { ContextLike, PublicAgentLike, PushHost, PushSource } from '../src/mobile-push/contracts.js'
 
 const cleanups: Array<() => Promise<void>> = []
@@ -518,6 +518,75 @@ describe('public ownership on hosts without roots/isOwnedBy (DSH 0.2.2-rc.2)', (
     expect(missingGet.start().available).toBe(false)
     const missingList = context({ agents: { get: () => undefined } as any })
     expect(missingList.start().available).toBe(false)
+  })
+})
+
+describe('optional subagent runtime root', () => {
+  afterEach(() => { vi.useRealTimers() })
+
+  const subagent = (id: string, parentSession: string): PublicAgentLike => ({ id, session: { id, header: { parentSession, origin: 'subagent' } } })
+  const fork = (id: string, parentSession: string): PublicAgentLike => ({ id, session: { id, header: { parentSession } } })
+  const unauthorized = () => Object.assign(new Error('agent has no active runtime owner'), { code: 'UNAUTHORIZED' })
+  /** `session/event` delivers the Session; its header is only reachable through the live registry. */
+  const complete = (h: ReturnType<typeof context>, id: string) =>
+    h.emit('session/event', { id }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+
+  it('suppresses a session-shaped nested completion whose intermediate parent is absent and keeps an independent fork', async () => {
+    vi.useFakeTimers()
+    const root = agent('root')
+    const nested = subagent('nested', 'child') // `child` is offline, so no header walk reaches `root`.
+    const independent = fork('fork', 'root')
+    const live = [root, nested, independent]
+    const rootOf = vi.fn((caller: PublicAgentLike) => caller.id === nested.id ? root : caller)
+    const get = vi.fn((name: string) => name === 'subagents' ? { rootOf } : undefined)
+    const h = context({ get, agents: { get: id => live.find(candidate => candidate.id === id), list: () => live } })
+    h.start()
+    complete(h, nested.id)
+    complete(h, independent.id)
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    expect(h.emitted.map(s => s.sessionId)).toEqual(['fork'])
+    expect(h.emitted[0]?.targetSessionId).toBe('fork')
+    expect(rootOf).toHaveBeenCalledTimes(2)
+    expect(rootOf.mock.calls[0]?.[0]).toBe(nested) // the exact live Agent, not the Session-shaped event subject
+  })
+
+  it('consults the runtime root for an ordinary response only', async () => {
+    vi.useFakeTimers()
+    const live = [agent('root'), subagent('nested', 'child')]
+    const rootOf = vi.fn((): PublicAgentLike => live[0]!)
+    const h = context({ get: (name: string) => name === 'subagents' ? { rootOf } : undefined, agents: { get: id => live.find(candidate => candidate.id === id), list: () => live } })
+    h.start()
+    complete(h, 'nested')
+    h.emit('session/event', { id: 'nested' }, { type: 'turn/end', data: { turn: 2, reason: { kind: 'error', error: { code: 'X', message: 'hidden' } } } })
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    expect(h.emitted.map(s => s.category)).toEqual(['failure'])
+    expect(rootOf).toHaveBeenCalledTimes(1)
+  })
+
+  /** A fork, a direct child and an orphan complete; legacy ownership admits the fork and the orphan only. */
+  const settleWithoutRuntimeAnswer = async (get: NonNullable<ContextLike['get']>) => {
+    vi.useFakeTimers()
+    const live = [agent('root'), subagent('child', 'root'), subagent('orphan', 'gone'), fork('fork', 'root')]
+    const h = context({ get, agents: { get: id => live.find(candidate => candidate.id === id), list: () => live } })
+    h.start()
+    for (const id of ['fork', 'child', 'orphan']) complete(h, id)
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    return h
+  }
+
+  const missingServices: Array<[string, (name: string) => unknown]> = [['absent', () => undefined], ['present without rootOf', () => ({})]]
+  it.each(missingServices)('keeps legacy ownership when the optional service is %s', async (_label, get) => {
+    const h = await settleWithoutRuntimeAnswer(get)
+    // Without a runtime answer the legacy rules stand: a live parent suppresses, an orphan is its own root.
+    expect(h.emitted.map(s => s.sessionId)).toEqual(['fork', 'orphan'])
+    expect(h.emitted[1]?.targetSessionId).toBe('orphan')
+  })
+
+  it('keeps legacy ownership when the optional service throws', async () => {
+    const rootOf = vi.fn((): PublicAgentLike => { throw unauthorized() })
+    const h = await settleWithoutRuntimeAnswer(name => name === 'subagents' ? { rootOf } : undefined)
+    expect(rootOf).toHaveBeenCalled()
+    expect(h.emitted.map(s => s.sessionId)).toEqual(['fork', 'orphan'])
   })
 })
 

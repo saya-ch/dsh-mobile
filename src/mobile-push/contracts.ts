@@ -161,6 +161,8 @@ export interface PublicSessionObservation {
 }
 export interface PublicEventContext {
   on(event: string, listener: (...args: any[]) => unknown, options?: boolean | { readonly prepend?: boolean; readonly global?: boolean }): (() => void) | void
+  /** Optional public service lookup; absent on runtimes that predate it. */
+  get?: (name: string) => unknown
   userQuestions?: Record<string, unknown>
   approval?: Record<string, unknown>
   sessionProjections?: {
@@ -178,5 +180,10 @@ export interface PublicEventContext {
     isOwnedBy?: (id: string, owner: PublicAgentLike) => boolean
   }
 }
+/**
+ * The optional public subagent runtime (`ctx.get('subagents')`). `rootOf` accepts only the
+ * exact live Agent from the registry and may throw when the caller has no active runtime owner.
+ */
+export interface PublicSubagentsLike { readonly rootOf?: (agent: PublicAgentLike) => PublicAgentLike }
 /** Public structural context keeps the adapter optional on older DSH runtimes. */
 export type ContextLike = PublicEventContext

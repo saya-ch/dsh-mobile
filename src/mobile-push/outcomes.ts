@@ -1,6 +1,6 @@
 import { OUTCOME_COALESCE_MS, OUTCOME_TTL_MS } from './contracts.js'
 import type { ContextLike, PublicAgentLike, PushReconcileResult, PushSource } from './contracts.js'
-import { isPushRuntimeChild, pushRootAgent } from './ownership.js'
+import { isPushRuntimeChild, isRuntimeTreeChild, pushRootAgent } from './ownership.js'
 
 type Candidate = { source: PushSource; timer?: ReturnType<typeof setTimeout> | undefined; active: boolean }
 type Emit = (source: PushSource) => void
@@ -119,7 +119,7 @@ export class OutcomeLifetimes {
   }
 
   #schedule(agent: PublicAgentLike, category: PushSource['category'], turn?: number, goal?: { id: string; revision: number }): void {
-    if (this.#closed || this.#isRuntimeChild(agent)) return
+    if (this.#closed || this.#isRuntimeChild(agent, category)) return
     const createdAt = Date.now()
     const goalKey = goal ? `${goal.id}:${goal.revision}` : ''
     const sourceId = `${category}:${agent.id}:${turn ?? 'goal'}:${goalKey}`
@@ -149,8 +149,11 @@ export class OutcomeLifetimes {
       this.#pending.delete(id)
     }
   }
-  #isRuntimeChild(agent: PublicAgentLike): boolean {
-    return isPushRuntimeChild(this.#ctx.agents, agent)
+  #isRuntimeChild(agent: PublicAgentLike, category: PushSource['category']): boolean {
+    if (isPushRuntimeChild(this.#ctx.agents, agent)) return true
+    // Only an ordinary response consults the runtime tree root: an intermediate team turn is
+    // not a lead answer even when its creator is offline. Other categories keep their rules.
+    return category === 'response' && isRuntimeTreeChild(this.#ctx, agent)
   }
   #root(agent: PublicAgentLike): PublicAgentLike {
     return pushRootAgent(this.#ctx.agents, agent)
