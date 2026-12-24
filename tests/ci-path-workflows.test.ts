@@ -56,4 +56,15 @@ describe('the path selection in CI', () => {
       '0.2.3-alpha.2', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4',
     ])
   })
+
+  it('trims the Windows client lane by the changed paths', async () => {
+    const { jobs } = await workflow('windows-client')
+    const select = jobs.select!
+    expect(select.if).toBeUndefined()
+    expect(select.needs).toBeUndefined()
+    // Its own name, so the two selection jobs never report the same check.
+    expect(select.name).toBe('Windows client path selection')
+    expect(jobs['windows-client']!.needs).toBe('select')
+    expect(jobs['windows-client']!.if).toContain("needs.select.outputs['needs-windows-client']")
+  })
 })
