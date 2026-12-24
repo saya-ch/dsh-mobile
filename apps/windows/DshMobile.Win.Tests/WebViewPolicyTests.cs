@@ -23,6 +23,8 @@ public class WebViewPolicyTests
     [InlineData("https://evil.example/")]        // unrelated host
     [InlineData("https://@192.168.1.18:3443/")]  // empty explicit userinfo
     [InlineData("https://u:p@192.168.1.18:3443/")] // explicit userinfo
+    [InlineData(@"https:\\@192.168.1.18:3443/")]   // backslash-introduced authority
+    [InlineData(@"https://evil.example\@192.168.1.18:3443/")] // backslash in authority
     [InlineData("blob:https://192.168.1.18:3443/1234")] // blob is not a navigation/permission origin
     [InlineData("")]
     [InlineData("   ")]

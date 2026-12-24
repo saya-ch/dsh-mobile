@@ -1820,16 +1820,17 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
     () => window.__DSH_MOBILE_NATIVE__ as ViewerNativeSaveBridge | undefined,
     window,
   )
-  const blobDownloadToast = createPathCopyToast(document)
+  const sharedToast = createPathCopyToast(document)
+  sharedToast.node.lang = language
   const disposeNativeBlobDownload = installNativeBlobDownload({
     document,
     window,
     nativeSave,
-    showToast: blobDownloadToast.show,
+    showToast: sharedToast.show,
     labels: {
       saved: label('File salvato.', 'File saved.', '文件已保存。', 'ファイルを保存しました。', '파일이 저장되었습니다.', 'Archivo guardado.', 'Fichier enregistré.', 'Datei gespeichert.'),
       tooLarge: label('Dimensione sconosciuta o superiore a 8 MiB.', 'Size unknown or larger than 8 MiB.', '文件大小未知或超过 8 MiB。', 'サイズが不明か、8 MiB を超えています。', '크기를 알 수 없거나 8 MiB를 초과합니다.', 'Tamaño desconocido o superior a 8 MiB.', 'Taille inconnue ou supérieure à 8 MiB.', 'Größe unbekannt oder größer als 8 MiB.'),
-      busy: label('Salvataggio già in corso.', 'A save is already in progress.', '正在保存另一个文件，请稍候。', '別のファイルを保存中です。', '다른 파일을 저장하는 중입니다.', 'Ya hay una descarga en curso.', 'Un enregistrement est déjà en cours.', 'Ein Speichervorgang läuft bereits.'),
+      busy: label('Salvataggio già in corso.', 'A save is already in progress.', '正在保存另一个文件，请稍候。', '別のファイルを保存中です。', '다른 파일을 저장하는 중입니다.', 'Ya hay un guardado en curso.', 'Un enregistrement est déjà en cours.', 'Ein Speichervorgang läuft bereits.'),
       failed: label('Impossibile salvare il file.', 'Could not save this file.', '无法保存此文件。', 'このファイルを保存できませんでした。', '이 파일을 저장할 수 없습니다.', 'No se pudo guardar este archivo.', 'Impossible d’enregistrer ce fichier.', 'Diese Datei konnte nicht gespeichert werden.'),
     },
   })
@@ -1844,6 +1845,7 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
   const disposePathCopy = installMobilePathCopy({
     openMenu: menu.open,
     document,
+    toast: sharedToast,
     isTouchPrimary: () => window.matchMedia(PATH_COPY_TOUCH_QUERY).matches,
     labels: {
       copied: label('Copiato: {path}', 'Copied: {path}', '已复制：{path}', 'コピーしました：{path}', '복사됨: {path}', 'Copiado: {path}', 'Copié : {path}', 'Kopiert: {path}'),
@@ -2484,7 +2486,7 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
     disposed = true
     stopStockBack()
     sidebarScrollMemory.dispose()
-    menu.dispose(); nativeHandoff.dispose(); disposeNativeBlobDownload(); blobDownloadToast.dispose(); nativeSave.dispose(); disposePathCopy()
+    menu.dispose(); nativeHandoff.dispose(); disposeNativeBlobDownload(); nativeSave.dispose(); disposePathCopy(); sharedToast.dispose()
     disposeTaskWatcher()
     mediaRequestGeneration += 1
     mediaPickerAbortController.abort()

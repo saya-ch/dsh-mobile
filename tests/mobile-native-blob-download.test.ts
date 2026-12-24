@@ -404,6 +404,29 @@ describe('installNativeBlobDownload', () => {
     expect(Object.prototype.hasOwnProperty.call(hInherited.FakeAnchorElement.prototype, 'click')).toBe(false)
   })
 
+  it('prefers parsed anchor.href over raw attribute and falls back to valid response content-type', async () => {
+    const h = createHarness({
+      response: async () => new Response(new Blob(['pdf-bytes'], { type: 'not a mime' }), {
+        status: 200,
+        headers: { 'content-type': 'application/pdf; charset=binary' },
+      }),
+    })
+    const anchor = h.makeAnchor({
+      href: `  BLOB:${ORIGIN}/normalized-id  `,
+      download: 'doc.pdf',
+      connected: false,
+    })
+    // Simulate the browser's parsed URL property normalizing whitespace and scheme case.
+    anchor.href = `blob:${ORIGIN}/normalized-id`
+    anchor.click()
+    expect(h.fetchSpy).toHaveBeenCalledTimes(1)
+    expect(h.fetchSpy.mock.calls[0]![0]).toBe(`blob:${ORIGIN}/normalized-id`)
+    await flush()
+    expect(h.savedFiles[0]!.name).toBe('doc.pdf')
+    expect(h.savedFiles[0]!.type).toBe('application/pdf')
+    h.dispose()
+  })
+
   it('does not overwrite a later wrapper on dispose', () => {
     const h = createHarness()
     const replacement = vi.fn()

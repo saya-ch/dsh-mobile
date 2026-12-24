@@ -123,9 +123,9 @@ export interface NativeBlobDownloadDeps {
 }
 
 function anchorHref(anchor: HTMLAnchorElement): string {
+  if (typeof anchor.href === 'string' && anchor.href !== '') return anchor.href
   const attr = anchor.getAttribute('href')
-  if (typeof attr === 'string') return attr
-  return typeof anchor.href === 'string' ? anchor.href : ''
+  return typeof attr === 'string' ? attr : ''
 }
 
 /**
@@ -168,10 +168,13 @@ export function installNativeBlobDownload(deps: NativeBlobDownloadDeps): () => v
           showToast(labels.tooLarge)
           return
         }
+        const blobType = normalizeNativeDownloadMime(blob.type)
+        const headerType = normalizeNativeDownloadMime(response.headers?.get?.('content-type'))
+        const type = blobType !== 'application/octet-stream' ? blobType : headerType
         const file = new File(
           [blob],
           sanitizeNativeDownloadFilename(rawName),
-          { type: normalizeNativeDownloadMime(blob.type || response.headers?.get?.('content-type')) },
+          { type },
         )
         const result = await nativeSave.save(
           file,

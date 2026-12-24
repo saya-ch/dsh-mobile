@@ -13,7 +13,8 @@ internal static class WebViewPolicy
     private static bool HasExplicitUserInfo(string raw)
     {
         var schemeEnd = raw.IndexOf("://", StringComparison.Ordinal);
-        if (schemeEnd < 0) return false;
+        if (schemeEnd < 0)
+            return raw.Contains('\\');
         var authorityStart = schemeEnd + 3;
         var authorityEnd = raw.Length;
         foreach (var delimiter in new[] { '/', '?', '#' })
@@ -21,7 +22,8 @@ internal static class WebViewPolicy
             var idx = raw.IndexOf(delimiter, authorityStart);
             if (idx >= 0 && idx < authorityEnd) authorityEnd = idx;
         }
-        return raw.IndexOf('@', authorityStart, authorityEnd - authorityStart) >= 0;
+        var authority = raw[authorityStart..authorityEnd];
+        return authority.Contains('@') || authority.Contains('\\');
     }
 
     internal static bool IsSameGatewayOrigin(string? raw, string? gatewayOrigin)
