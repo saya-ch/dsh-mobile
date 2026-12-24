@@ -2683,7 +2683,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     clearRoutedPairButtons()
     activeLanPairExpiresAt = 0
     lanPairingValidity.hidden = true
-    status.classList.remove('is-key')
+    status.classList.toggle('is-key', false)
     showQr('')
     lanPairCode.refresh()
   }
@@ -2708,12 +2708,12 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
         if (!canShowRoutedPairFeedback(generation, value)) { renderRoutedPairButtons(); return }
         void Promise.resolve().then(() => navigator.clipboard.writeText(value)).then(() => {
           if (!canShowRoutedPairFeedback(generation, value)) return
-          status.classList.remove('is-key')
+          status.classList.toggle('is-key', false)
           status.textContent = t('linkCopied')
         }, () => {
           if (!canShowRoutedPairFeedback(generation, value)) return
           status.textContent = t('copySecret', { kind: t('pairingLink'), value })
-          status.classList.add('is-key')
+          status.classList.toggle('is-key', true)
         })
       })
       actions.append(button)
@@ -3078,6 +3078,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       .then(() => {
         if (lifecycle.signal.aborted) return
         clearLanPairing(true)
+        status.textContent = running ? t('lanOn') : t('lanOff')
         loadDevices()
       }, error => { status.textContent = remoteFailureTextFor(error, 'requestFailed') })
   })
