@@ -3077,8 +3077,8 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     void lanPairCode.replaceGateway('/api/mobile-access/lan/devices/reset', { method: 'POST', body: JSON.stringify({ confirm: true }) })
       .then(() => {
         if (lifecycle.signal.aborted) return
-        clearLanPairing(true)
-        status.textContent = running ? t('lanOn') : t('lanOff')
+        activeLanRoutedPairUrls = []
+        clearRoutedPairButtons()
         loadDevices()
       }, error => { status.textContent = remoteFailureTextFor(error, 'requestFailed') })
   })
