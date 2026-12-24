@@ -304,6 +304,113 @@ describe('cloudflared provider lifecycle', () => {
     }
   })
 
+  it('retains a process whose termination times out and terminates it on a later close', async () => {
+    const { child, controller } = await fixture(startLoopbackGateway)
+    let kills = 0
+    const originalKill = child.kill.bind(child)
+    child.kill = (): boolean => {
+      kills += 1
+      // Ignore SIGTERM and SIGKILL so the first cleanup times out with the process still alive.
+      return kills <= 2 ? true : originalKill()
+    }
+    await expect(controller.setEnabled(false)).rejects.toThrow('remote_process_stop_timeout')
+    expect(kills).toBe(2)
+    expect(child.exitCode).toBeNull()
+    // The failed cleanup must have retained the child so close() can retry termination.
+    await controller.close()
+    expect(kills).toBe(3)
+    expect(child.exitCode).toBe(0)
+  })
+
+  it('retries a failed Disable on a repeated request and stops a retained child before re-enabling', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-mobile-cloudflared-retry-'))
+    temporaryDirectories.push(directory)
+    const executable = join(directory, 'component', 'cloudflared.exe')
+    await mkdir(dirname(executable), { recursive: true })
+    await writeFile(executable, 'fake-cloudflared')
+    const children: FakeChild[] = []
+    let kills = 0
+    const controller = new CloudflaredController({
+      store: new MemoryControlStore(),
+      executable,
+      createGateway: startLoopbackGateway,
+      tunnel: { settings: () => ({ version: 1, mode: 'quick' } as const) },
+      spawnProcess: () => {
+        const child = new FakeChild()
+        children.push(child)
+        if (children.length === 1) {
+          const originalKill = child.kill.bind(child)
+          child.kill = (): boolean => {
+            kills += 1
+            return kills <= 2 ? true : originalKill()
+          }
+        }
+        return child as unknown as ChildProcessWithoutNullStreams
+      },
+    })
+    controllers.push(controller)
+    await controller.initialize()
+    const first = children[0]!
+    await expect(controller.setEnabled(false)).rejects.toThrow('remote_process_stop_timeout')
+    expect(first.exitCode).toBeNull()
+
+    // A repeated Disable retries the retained child instead of short-circuiting.
+    await expect(controller.setEnabled(false)).resolves.toEqual({ enabled: false, state: 'off' })
+    expect(kills).toBe(3)
+    expect(first.exitCode).toBe(0)
+    expect(children).toHaveLength(1)
+
+    // Enabling again spawns a fresh process only after the old handle is gone.
+    await expect(controller.setEnabled(true)).resolves.toBeDefined()
+    expect(children).toHaveLength(2)
+    expect(children[1]).not.toBe(first)
+  })
+
+  it('keeps a failed re-enable retryable while the retained child still refuses to stop', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-mobile-cloudflared-reenable-'))
+    temporaryDirectories.push(directory)
+    const executable = join(directory, 'component', 'cloudflared.exe')
+    await mkdir(dirname(executable), { recursive: true })
+    await writeFile(executable, 'fake-cloudflared')
+    const children: FakeChild[] = []
+    let kills = 0
+    const controller = new CloudflaredController({
+      store: new MemoryControlStore(),
+      executable,
+      createGateway: startLoopbackGateway,
+      tunnel: { settings: () => ({ version: 1, mode: 'quick' } as const) },
+      spawnProcess: () => {
+        const child = new FakeChild()
+        children.push(child)
+        if (children.length === 1) {
+          const originalKill = child.kill.bind(child)
+          child.kill = (): boolean => {
+            kills += 1
+            return kills <= 4 ? true : originalKill()
+          }
+        }
+        return child as unknown as ChildProcessWithoutNullStreams
+      },
+    })
+    controllers.push(controller)
+    await controller.initialize()
+    const first = children[0]!
+    await expect(controller.setEnabled(false)).rejects.toThrow('remote_process_stop_timeout')
+    expect(first.exitCode).toBeNull()
+
+    // Re-enabling has to stop the retained child; if that stop also fails, the
+    // switch must not be remembered as enabled, so the next Enable retries.
+    await expect(controller.setEnabled(true)).rejects.toThrow('remote_process_stop_timeout')
+    expect(kills).toBe(4)
+    expect(first.exitCode).toBeNull()
+    expect(children).toHaveLength(1)
+    await expect(controller.setEnabled(true)).resolves.toBeDefined()
+    expect(kills).toBe(5)
+    expect(first.exitCode).toBe(0)
+    expect(children).toHaveLength(2)
+    expect(children[1]).not.toBe(first)
+  })
+
   it('rotates different origins in order on the same loopback port', async () => {
     const firstClose = deferred()
     const gateways: FakeGateway[] = []
@@ -726,5 +833,90 @@ describe('cloudflared named tunnel', () => {
         else process.env[key] = value
       }
     }
+  })
+
+  it('keeps enabled false on failed reconnect, retries close, and preserves the original failGeneration errorCode', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-mobile-cloudflared-retry-'))
+    temporaryDirectories.push(directory)
+    const executable = join(directory, 'component', 'cloudflared.exe')
+    await mkdir(dirname(executable), { recursive: true })
+    await writeFile(executable, 'fake-cloudflared')
+    const store = new MemoryControlStore()
+    let kills = 0
+    let child!: FakeChild
+    let releaseClose!: () => void
+    const closeGate = new Promise<void>(resolve => { releaseClose = resolve })
+    const statuses: CloudflaredStatus[] = []
+    const controller = new CloudflaredController({
+      store,
+      executable,
+      tunnel: { settings: () => ({ version: 1, mode: 'quick' }) },
+      createGateway: async (origin, port) => gateway(origin, port, () => closeGate),
+      onStatus: status => { statuses.push(status) },
+      spawnProcess: () => {
+        child = new FakeChild()
+        const originalKill = child.kill.bind(child)
+        child.kill = (): boolean => {
+          kills += 1
+          return kills <= 4 ? true : originalKill()
+        }
+        return child as unknown as ChildProcessWithoutNullStreams
+      },
+    })
+    await controller.initialize()
+    try {
+      await controller.setEnabled(true)
+      await expect(controller.setEnabled(false)).rejects.toThrow('remote_process_stop_timeout')
+      expect((await store.load()).enabled).toBe(false)
+
+      // Failed reconnect must not persist enabled = true before stop() succeeds.
+      await expect(controller.reconnect()).rejects.toThrow('remote_process_stop_timeout')
+      expect((await store.load()).enabled).toBe(false)
+      expect(child.exitCode).toBeNull()
+
+      // First close() rejects while kill is still refused; retrying finishes cleanup.
+      kills = 0
+      releaseClose()
+      await expect(controller.close()).rejects.toThrow('remote_process_stop_timeout')
+      expect(child.exitCode).toBeNull()
+      kills = Number.POSITIVE_INFINITY
+      await expect(controller.close()).resolves.toBeUndefined()
+      expect(child.exitCode).toBe(0)
+    } finally {
+      releaseClose()
+      kills = Number.POSITIVE_INFINITY
+      await controller.close()
+    }
+
+    // failGeneration must bump generation immediately so a second call cannot overwrite errorCode.
+    const secondDirectory = await mkdtemp(join(tmpdir(), 'dsh-mobile-cloudflared-fail-'))
+    temporaryDirectories.push(secondDirectory)
+    const secondExecutable = join(secondDirectory, 'component', 'cloudflared.exe')
+    await mkdir(dirname(secondExecutable), { recursive: true })
+    await writeFile(secondExecutable, 'fake-cloudflared')
+    const secondStatuses: CloudflaredStatus[] = []
+    let releaseSecondClose!: () => void
+    const secondCloseGate = new Promise<void>(resolve => { releaseSecondClose = resolve })
+    const secondController = new CloudflaredController({
+      store: new MemoryControlStore(),
+      executable: secondExecutable,
+      tunnel: { settings: () => ({ version: 1, mode: 'named', token: NAMED_TOKEN, hostname: 'tunnel.example.test', port: 0 }) },
+      createGateway: async (origin, port) => gateway(origin, port, () => secondCloseGate),
+      onStatus: status => { secondStatuses.push(status) },
+      spawnProcess: () => new FakeChild() as unknown as ChildProcessWithoutNullStreams,
+    })
+    controllers.push(secondController)
+    await secondController.initialize()
+    await vi.waitFor(() => { expect(secondController.gateway()).toBeDefined() })
+    const internals = secondController as unknown as {
+      readonly generation: number
+      failGeneration(generation: number, code: string): Promise<void>
+    }
+    const generation = internals.generation
+    const firstFail = internals.failGeneration(generation, 'cloudflared_invalid_origin')
+    await internals.failGeneration(generation, 'cloudflared_start_timeout')
+    releaseSecondClose()
+    await firstFail
+    expect(secondStatuses.at(-1)).toEqual({ enabled: true, state: 'error', errorCode: 'cloudflared_invalid_origin' })
   })
 })

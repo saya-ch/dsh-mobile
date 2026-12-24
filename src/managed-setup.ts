@@ -8,7 +8,7 @@ import {
 import { execFileText as execFile } from './exec-file.js'
 import { lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { networkInterfaces, type NetworkInterfaceInfo } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { generate } from 'selfsigned'
 import { restrictPrivateFile } from './private-file.js'
 import { formatHostname, parseCidr } from './network.js'
@@ -236,6 +236,8 @@ export async function saveManagedLoopbackTunnel(
   return next
 }
 
+const staleSetupWarnings = new Set<string>()
+
 /**
  * Read the durable setup for a runtime start, treating the file as authoritative.
  *
@@ -251,15 +253,22 @@ export async function readManagedSetupForStart(
   setupFile: string,
   fallback: ManagedSetup,
 ): Promise<{ readonly setup: ManagedSetup; readonly fresh: boolean }> {
+  const key = resolve(setupFile)
   try {
-    return { setup: parseManagedSetup(parseJsonText(await readFile(setupFile, 'utf8'))), fresh: true }
+    const setup = parseManagedSetup(parseJsonText(await readFile(setupFile, 'utf8')))
+    staleSetupWarnings.delete(key)
+    return { setup, fresh: true }
   } catch (error) {
     // A transient read/parse failure must not take the gateway down, but it must be visible:
     // running on a stale snapshot is exactly the state that is hard to diagnose later.
-    process.emitWarning(
-      `Mobile access could not re-read its saved setup and is using the last known one: ${error instanceof Error ? error.message : String(error)}`,
-      { code: 'DSH_MOBILE_SETUP_STALE' },
-    )
+    // Warn once per continuous stale period instead of repeating on every LAN poll.
+    if (!staleSetupWarnings.has(key)) {
+      staleSetupWarnings.add(key)
+      process.emitWarning(
+        `Mobile access could not re-read its saved setup and is using the last known one: ${error instanceof Error ? error.message : String(error)}`,
+        { code: 'DSH_MOBILE_SETUP_STALE' },
+      )
+    }
     return { setup: fallback, fresh: false }
   }
 }

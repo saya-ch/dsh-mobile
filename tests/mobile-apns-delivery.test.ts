@@ -2764,4 +2764,43 @@ describe('ApnsDelivery', () => {
     expect(Object.keys(fixtureTestBody).sort()).toEqual(['aps', 'navigate'])
     expect('recipient' in fixtureTestBody).toBe(false)
   }, WIN_TEST_TIMEOUT_MS)
+
+  it('releases detached origins across rotation and still delivers to a freshly attached origin', async () => {
+    const config = makeConfig()
+    const { registry } = await makeTempRegistry()
+    const { key } = await enrollDevice(registry, config)
+    const send = vi.fn(async () => ({ kind: 'accepted' as const }))
+    const delivery = new ApnsDelivery({
+      host: hostDouble(),
+      registry,
+      sender: senderDouble(send),
+      config: () => ({ value: config, epoch: 1 }),
+    })
+    cleanups.push(() => delivery.close())
+    const staleReaders = Array.from({ length: 32 }, (_, index) => {
+      const authorizedDevices = vi.fn(async () => [])
+      const detach = delivery.attachOrigin({
+        scopeId: key.scopeId,
+        origin: `https://rotated-${index}.example.test`,
+        authorizedDevices,
+      })
+      detach()
+      return authorizedDevices
+    })
+    await delivery.start()
+    // If detached entries stay in the origin map, startup reconciliation selects the oldest
+    // inactive entry as the scope fallback, reads empty authorization and purges the device.
+    for (const reader of staleReaders) expect(reader).not.toHaveBeenCalled()
+    expect(registry.snapshot().registrations).toHaveLength(1)
+    delivery.attachOrigin({
+      scopeId: key.scopeId,
+      origin: key.origin,
+      authorizedDevices: async () => [{ id: key.deviceId, expiresAt: Date.now() + 120_000 }],
+    })
+    delivery.observe(makeSource('after-rotation'))
+    await waitForCondition(() => {
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(registry.snapshot().receipts.map(row => row.sourceId)).toEqual(['after-rotation'])
+    }, WAIT_TIMEOUT_MS)
+  })
 })

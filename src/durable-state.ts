@@ -83,6 +83,12 @@ async function syncDirectory(directory: string): Promise<boolean> {
   }
 }
 
+/** Optional cache/protection hooks supplied by stores that write private state files. */
+export interface PrivateStateWriteOptions {
+  /** Runs after the temporary file is renamed into place, e.g. to carry over a verified-path cache entry. */
+  readonly promoteTemporary?: (temporary: string, file: string) => Promise<void>
+}
+
 /**
  * Write `contents` to `file` durably: temporary file, restrict, flush, rename, flush the directory.
  *
@@ -98,6 +104,7 @@ export async function writePrivateStateDurably(
   file: string,
   contents: string | Uint8Array,
   restrict: (temporary: string) => Promise<void>,
+  options: PrivateStateWriteOptions = {},
 ): Promise<{ readonly directorySynced: boolean }> {
   const directory = dirname(file)
   const temporary = join(directory, `.${basename(file)}.${randomBytes(12).toString('hex')}.tmp`)
@@ -113,6 +120,10 @@ export async function writePrivateStateDurably(
       await handle.close()
     }
     await renamePrivateFileWithRetry(temporary, file)
+    if (options.promoteTemporary !== undefined) {
+      // The rename already succeeded; a cache bookkeeping failure must not turn the save into an error.
+      try { await options.promoteTemporary(temporary, file) } catch { /* cache only */ }
+    }
     return { directorySynced: await syncDirectory(directory) }
   } catch (error) {
     try {

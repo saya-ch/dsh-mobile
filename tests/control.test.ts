@@ -318,7 +318,8 @@ describe('mobile-access control state', () => {
     if (process.platform === 'win32') {
       const systemRoot = process.env.SystemRoot ?? process.env.WINDIR
       if (systemRoot === undefined || !win32.isAbsolute(systemRoot)) throw new Error('Windows fixture system directory is unavailable')
-      const { stdout } = await execFileText(win32.join(systemRoot, 'System32', 'icacls.exe'), [file], { timeout: 10_000 })
+      const icacls = win32.join(systemRoot, 'System32', 'icacls.exe')
+      const { stdout } = await execFileText(icacls, [file], { timeout: 10_000 })
       expect(/\(I\)|Everyone|Authenticated Users|BUILTIN\\Users|CodexSandboxUsers/iu.test(stdout)).toBe(false)
     } else expect((await stat(file)).mode & 0o777).toBe(0o600)
   })
@@ -509,5 +510,79 @@ describe('FollowingMobileAccessRuntime', () => {
     expect(events).toEqual(['start:up'])
     await following.close()
     expect(events).toEqual(['start:up', 'stop:up'])
+  })
+
+  it('polls on the configured interval without overlapping and stops after close', async () => {
+    vi.useFakeTimers()
+    try {
+      let selections = 0
+      let inFlight = 0
+      let maxInFlight = 0
+      let release: (() => void) | undefined
+      const following = new FollowingMobileAccessRuntime(async () => {
+        selections++
+        inFlight++
+        maxInFlight = Math.max(maxInFlight, inFlight)
+        if (selections === 2) await new Promise<void>(resolve => { release = resolve })
+        inFlight--
+        return { key: 'same', start: async () => runtime() }
+      }, error => { throw error })
+
+      await following.initialize(1_000)
+      expect(selections).toBe(1)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(selections).toBe(2)
+      // The slow poll is still running; advancing time must not start another probe.
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(selections).toBe(2)
+      if (release === undefined) throw new Error('slow poll not started')
+      release()
+      await vi.advanceTimersByTimeAsync(0)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(selections).toBe(3)
+      expect(maxInFlight).toBe(1)
+      await following.close()
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(selections).toBe(3)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('backs off repeated refresh failures and returns to the base interval after recovery', async () => {
+    vi.useFakeTimers()
+    try {
+      let probes = 0
+      let fail = true
+      const errors: unknown[] = []
+      const successes: number[] = []
+      const following = new FollowingMobileAccessRuntime(async () => {
+        probes++
+        if (fail) throw new Error('network down')
+        return { key: 'up', start: async () => runtime() }
+      }, error => { errors.push(error) }, () => { successes.push(probes) })
+
+      following.beginPolling(100)
+      await vi.advanceTimersByTimeAsync(99)
+      expect(probes).toBe(0)
+      await vi.advanceTimersByTimeAsync(1) // t=100 first failure; next delay doubles to 200
+      expect(probes).toBe(1)
+      expect(errors).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(199)
+      expect(probes).toBe(1)
+      await vi.advanceTimersByTimeAsync(1) // t=300 second failure; delay doubles to 400
+      expect(probes).toBe(2)
+      await vi.advanceTimersByTimeAsync(399)
+      expect(probes).toBe(2)
+      await vi.advanceTimersByTimeAsync(1) // t=700 third failure; delay stays capped at 400
+      expect(probes).toBe(3)
+      fail = false
+      await vi.advanceTimersByTimeAsync(399)
+      expect(probes).toBe(3)
+      await vi.advanceTimersByTimeAsync(1) // t=1100 success resets to the base interval
+      expect(probes).toBe(4)
+      expect(successes).toEqual([4])
+      await vi.advanceTimersByTimeAsync(100)
+      expect(probes).toBe(5)
+      await following.close()
+    } finally { vi.useRealTimers() }
   })
 })
