@@ -6,6 +6,7 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
+- Resolve the Windows PowerShell path when the environment exposes only uppercase `SYSTEMROOT`/`WINDIR` keys, such as in a worker thread.
 - Keep the iroh sidecar's stderr drained to prevent pipe stalls (with defensive stdout draining) for the child's lifetime, and report stream failures as an unexpected sidecar exit even while startup or pairing waits are pending ([#568](https://github.com/saya-ch/dsh-mobile/issues/568)).
 - Record refused iroh cleanup failures as `iroh_cleanup_failed` in channel status when a startup or pairing wait ends the sidecar instead of leaving status at a plain exit, and reject a pairing wait ending on sidecar exit or stream error immediately without holding the provider coordinator queue during teardown ([#569](https://github.com/saya-ch/dsh-mobile/pull/569)).
 
