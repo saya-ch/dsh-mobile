@@ -7,7 +7,7 @@ import {
   type TaskProgressSession,
   type TaskProgressSnapshot,
 } from '../src/task-progress.js'
-import { TaskEventHub } from '../src/task-events.js'
+import { TaskEventHub, watchTaskCompletions, type TaskEventContext } from '../src/task-events.js'
 
 const root: TaskProgressSession = { id: 'session-1', header: {} }
 const child: TaskProgressSession = { id: 'session-2', header: { parentSession: 'session-1' } }
@@ -167,6 +167,93 @@ describe('task progress tracker', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('Android team completion and progress', () => {
+  function team() {
+    const { instance } = make()
+    const wait = Promise.withResolvers<boolean>()
+    const live = { id: root.id }
+    let send!: (session: TaskProgressSession, event: TaskProgressEvent) => void
+    const ctx: TaskEventContext = {
+      on: (_, handler) => { send = handler; return () => undefined },
+      get: name => name === 'agents' ? { get: () => live } : { waitForTreeWork: () => wait.promise },
+    }
+    const announced: number[] = []
+    const dispose = watchTaskCompletions(ctx, { progress: instance, onTaskCompleted: e => announced.push(e.turn) })
+    const state = (id = root.id) => instance.snapshot().tasks.find(task => task.sessionId === id)?.state
+    return { send, wait, state, announced, dispose: () => { dispose(); instance.dispose() } }
+  }
+
+  it('does not let the Android progress snapshot announce an intermediate lead success', async () => {
+    vi.useFakeTimers()
+    const { send, wait, state, announced, dispose } = team()
+    try {
+      send(root, event('turn/start', { turn: 1 }))
+      send(child, event('turn/start', { turn: 1 }))
+      send(root, event('turn/end', { turn: 1, reason: 'completed' }))
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(state()).toBe('running')
+      send(child, event('turn/end', { turn: 1, reason: 'completed' }))
+      expect(state(child.id)).toBe('completed')
+      send(root, event('turn/start', { turn: 2 }))
+      wait.resolve(true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(state()).toBe('running')
+      expect(announced).toEqual([])
+      send(root, event('turn/end', { turn: 2, reason: 'completed' }))
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(state()).toBe('completed')
+      expect(announced).toEqual([2])
+    } finally { dispose(); vi.useRealTimers() }
+  })
+
+  it('keeps a same-number retry running when the preceding attempt was held', async () => {
+    vi.useFakeTimers()
+    const { send, wait, state, announced, dispose } = team()
+    try {
+      send(root, event('turn/start', { turn: 1 }))
+      send(root, event('turn/end', { turn: 1, reason: 'completed' }))
+      send(root, event('turn/start', { turn: 1 }))
+      wait.resolve(true)
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(state()).toBe('running')
+      expect(announced).toEqual([])
+    } finally { dispose(); vi.useRealTimers() }
+  })
+
+  it('retires an expired success without leaving a running task or a completed snapshot', async () => {
+    vi.useFakeTimers()
+    const { send, wait, state, announced, dispose } = team()
+    try {
+      send(root, event('turn/start', { turn: 1 }))
+      send(root, event('turn/end', { turn: 1, reason: 'completed' }))
+      await vi.advanceTimersByTimeAsync(30 * 60_000)
+      expect(state()).toBe('idle')
+      wait.resolve(true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(state()).toBe('idle')
+      expect(announced).toEqual([])
+    } finally { dispose(); vi.useRealTimers() }
+  })
+
+  it('keeps requests and failures visible and ignores late team success', async () => {
+    vi.useFakeTimers()
+    const { send, wait, state, announced, dispose } = team()
+    try {
+      send(root, event('turn/start', { turn: 1 }))
+      send(root, event('turn/end', { turn: 1, reason: 'completed' }))
+      send(root, event('turn/start', { turn: 2 }))
+      send(root, event('tool/call', { turn: 2, name: 'ask_user_question' }))
+      expect(state()).toBe('waiting')
+      send(root, event('turn/end', { turn: 2, reason: 'error' }))
+      expect(state()).toBe('failed')
+      wait.resolve(true)
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(state()).toBe('failed')
+      expect(announced).toEqual([])
+    } finally { dispose(); vi.useRealTimers() }
   })
 })
 

@@ -1,10 +1,9 @@
 /**
  * Host-side task-completion fan-out for phone notifications.
  *
- * The exact moment a run ends is known only on the Host (the phone page can
- * merely infer it from UI state), so this module watches the public
- * `session/event` bus for completed root turns and hands them to a hub that
- * fans out to every live mobile gateway.
+ * A completed root turn can be an intermediate team handoff. Consult the
+ * optional subagent runtime before publishing success to either Android path:
+ * both the task event and the progress snapshot can trigger a notification.
  *
  * Phones still render the final notification locally, but the event carries an
  * optional, already-bounded title/body derived from the Session title and the
@@ -13,7 +12,9 @@
  * fields are absent, so older Apps that ignore the new fields keep working.
  */
 
-import type { TaskProgressSnapshot } from './task-progress.js'
+import type { TaskProgressSnapshot, TaskProgressTracker } from './task-progress.js'
+import { OUTCOME_TTL_MS } from './mobile-push/contracts.js'
+import { createTeamWaiter } from './team-work.js'
 import { boundedSensitiveText } from './sensitive-text.js'
 
 /** A completed root turn worth announcing on paired phones. */
@@ -44,10 +45,13 @@ export interface TaskTurnEvent {
 
 /** Structural slice of the Host context this module needs (keeps tests cordis-free). */
 export interface TaskEventContext {
+  get?: (name: string) => unknown
   on(event: 'session/event', handler: (session: TaskEventSession, event: TaskTurnEvent) => void): () => void
 }
 
 export interface TaskEventWatcherOptions {
+  /** Feed the same completion decision to Android's independent progress renderer. */
+  readonly progress?: Pick<TaskProgressTracker, 'observe' | 'settleTeamTurn'>
   /** Trailing debounce per session that merges turn-boundary bursts. */
   readonly debounceMs?: number
   readonly onTaskCompleted: (event: TaskCompletionEvent) => void
@@ -157,12 +161,36 @@ function sessionTitle(
  */
 export function watchTaskCompletions(ctx: TaskEventContext, options: TaskEventWatcherOptions): () => void {
   const debounceMs = options.debounceMs ?? TASK_EVENT_DEBOUNCE_MS
-  const pending = new Map<string, ReturnType<typeof setTimeout>>()
-  const cancelPending = (sessionId: string): void => {
-    const timer = pending.get(sessionId)
-    if (timer !== undefined) clearTimeout(timer)
-    pending.delete(sessionId)
+  type Pending = {
+    event: TaskCompletionEvent
+    expiresAt: number
+    timer: ReturnType<typeof setTimeout>
+    awaiting: Promise<void> | undefined
+    debounced: boolean
   }
+  const pending = new Map<string, Pending>()
+  const cancelPending = (sessionId: string): void => {
+    const item = pending.get(sessionId)
+    if (!item) return
+    clearTimeout(item.timer)
+    pending.delete(sessionId)
+    if (item.awaiting) options.progress?.settleTeamTurn(sessionId, item.event.turn, 'idle')
+  }
+  const announce = (item: Pending): void => {
+    const { sessionId, turn } = item.event
+    clearTimeout(item.timer)
+    pending.delete(sessionId)
+    options.log?.('task-completed-announced', { sessionId, turn })
+    options.onTaskCompleted(item.event)
+  }
+  const waitForTeam = createTeamWaiter(ctx, (id, token) => {
+    const item = pending.get(id)
+    if (item?.awaiting !== token) return
+    if (Date.now() >= item.expiresAt) return cancelPending(id)
+    item.awaiting = undefined
+    options.progress?.settleTeamTurn(id, item.event.turn, 'completed')
+    if (item.debounced) announce(item)
+  })
   /** First non-empty assistant line of the latest turn per root Session. */
   const assistantLines = new Map<string, { turn: number; line: string }>()
   const rememberLine = (sessionId: string, turn: number, line: string): void => {
@@ -174,13 +202,17 @@ export function watchTaskCompletions(ctx: TaskEventContext, options: TaskEventWa
     if (existing === undefined || existing.turn !== turn) assistantLines.set(sessionId, { turn, line })
   }
   const disposeListener = ctx.on('session/event', (session, event) => {
-    if (session.header?.parentSession !== undefined && session.header?.parentSession !== null) return
-    const sessionId = String(session.id)
-    if (event.type === 'turn/start') {
-      cancelPending(sessionId)
-      assistantLines.delete(sessionId)
+    if (session.header?.parentSession != null) {
+      options.progress?.observe(session, event)
       return
     }
+    const sessionId = String(session.id)
+    if (event.type === 'turn/start' || event.type === 'agent/inbox/inserted' || event.type === 'agent/inbox/spliced') {
+      // Retire the old attempt before observing a retry with the same turn number.
+      cancelPending(sessionId)
+      if (event.type === 'turn/start') assistantLines.delete(sessionId)
+    }
+    if (event.type !== 'turn/end') options.progress?.observe(session, event)
     if (event.type === 'assistant/message') {
       const turn = turnNumber(record(event.data)?.turn)
       const line = firstNonEmptyLine(assistantMessageText(event))
@@ -189,8 +221,10 @@ export function watchTaskCompletions(ctx: TaskEventContext, options: TaskEventWa
     }
     if (event.type !== 'turn/end') return
     const { turn, completed } = turnData(event.data)
+    cancelPending(sessionId)
+    const awaiting = completed ? waitForTeam(sessionId) : undefined
+    options.progress?.observe(session, event, awaiting !== undefined)
     if (!completed) {
-      cancelPending(sessionId)
       assistantLines.delete(sessionId)
       return
     }
@@ -200,20 +234,24 @@ export function watchTaskCompletions(ctx: TaskEventContext, options: TaskEventWa
       pendingLine?.turn === turn ? pendingLine.line : undefined,
     )
     assistantLines.delete(sessionId)
-    cancelPending(sessionId)
-    pending.set(sessionId, setTimeout(() => {
-      pending.delete(sessionId)
-      options.log?.('task-completed-announced', { sessionId, turn })
-      options.onTaskCompleted(Object.freeze({
-        sessionId,
-        turn,
-        ...(announcement === undefined ? {} : announcement),
-      }))
-    }, debounceMs))
+    const item: Pending = {
+      event: Object.freeze({ sessionId, turn, ...announcement }),
+      expiresAt: Date.now() + OUTCOME_TTL_MS,
+      awaiting,
+      debounced: false,
+      timer: setTimeout(() => {
+        item.debounced = true
+        if (!item.awaiting) return announce(item)
+        // Do not retain bounded lock-screen text indefinitely if the team never settles.
+        item.timer = setTimeout(() => cancelPending(sessionId), Math.max(0, item.expiresAt - Date.now()))
+        item.timer.unref?.()
+      }, debounceMs),
+    }
+    pending.set(sessionId, item)
   })
   return () => {
     disposeListener()
-    for (const timer of pending.values()) clearTimeout(timer)
+    for (const item of pending.values()) clearTimeout(item.timer)
     pending.clear()
     assistantLines.clear()
   }

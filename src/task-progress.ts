@@ -199,7 +199,7 @@ export class TaskProgressTracker {
   }
 
   /** Record one Session event. Never throws for a malformed payload. */
-  observe(session: TaskProgressSession, event: TaskProgressEvent): void {
+  observe(session: TaskProgressSession, event: TaskProgressEvent, deferSuccess = false): void {
     if (this.disposed) return
     const sessionId = stringId(session?.id)
     if (sessionId === undefined || typeof event?.type !== 'string') return
@@ -256,6 +256,8 @@ export class TaskProgressTracker {
         break
       case 'turn/end':
         state = stateForTurnEnd(data?.reason)
+        // Android can post a completion from the first terminal snapshot alone.
+        if (deferSuccess && state === 'completed') state = 'running'
         activity = undefined
         tool = undefined
         break
@@ -294,6 +296,14 @@ export class TaskProgressTracker {
     }
     this.tasks.set(sessionId, next)
     this.prune(now)
+    this.schedule()
+  }
+
+  /** Finish only the held lead turn. Superseded or expired successes must not alert. */
+  settleTeamTurn(sessionId: string, turn: number, state: 'completed' | 'idle'): void {
+    const task = this.tasks.get(sessionId)
+    if (!task || task.turn !== turn || task.state !== 'running') return
+    this.tasks.set(sessionId, { ...task, state })
     this.schedule()
   }
 

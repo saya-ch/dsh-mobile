@@ -1,5 +1,6 @@
 import { OUTCOME_COALESCE_MS, OUTCOME_TTL_MS } from './contracts.js'
-import type { ContextLike, PublicAgentLike, PublicSubagentsLike, PushReconcileResult, PushSource } from './contracts.js'
+import type { ContextLike, PublicAgentLike, PushReconcileResult, PushSource } from './contracts.js'
+import { createTeamWaiter } from '../team-work.js'
 import { isPushRuntimeChild, isRuntimeTreeChild, pushRootAgent } from './ownership.js'
 
 type Candidate = {
@@ -19,15 +20,14 @@ export class OutcomeLifetimes {
   readonly #goals = new Map<string, { id: string; revision: number; phase: string }>()
   readonly #blockedTurns = new Map<string, { id: string; revision: number; turn: number }>()
   readonly #sent = new Map<string, number>()
-  /**
-   * One in-flight tree wait per exact live root object. The same Session id can be re-registered
-   * as a different live root, so a replacement never joins the replaced root's wait. Each entry
-   * removes itself on settlement and a late result only ever reaches `#pending`.
-   */
-  readonly #treeWaits = new WeakMap<PublicAgentLike, Promise<void>>()
+  readonly #waitForTeam: ReturnType<typeof createTeamWaiter>
   #closed = false
 
-  constructor(ctx: ContextLike, emit: Emit) { this.#ctx = ctx; this.#emit = emit }
+  constructor(ctx: ContextLike, emit: Emit) {
+    this.#ctx = ctx
+    this.#emit = emit
+    this.#waitForTeam = createTeamWaiter(ctx, (_, token) => this.#treeSettled(token), ctx.agents)
+  }
 
   onGoal(payload: any): void {
     const agent: PublicAgentLike | undefined = payload?.agent
@@ -147,7 +147,7 @@ export class OutcomeLifetimes {
       candidate.timer = undefined
       if (this.#closed || !candidate.active) return
       // Only an ordinary response waits for the live tree to settle; a request or failure never does.
-      const held = category === 'response' ? this.#holdForTreeWork(agent) : undefined
+      const held = category === 'response' ? this.#waitForTeam(source.sessionId) : undefined
       if (held === undefined) this.#commit(candidate)
       else candidate.awaiting = held
     }, OUTCOME_COALESCE_MS)
@@ -160,35 +160,8 @@ export class OutcomeLifetimes {
     this.#emit(candidate.source)
   }
 
-  /**
-   * Join the optional tree wait for an ordinary response's live root and return the exact wait it
-   * joined, or undefined to keep the legacy coalesce: the service may be absent, the Agent may not
-   * be live, or the call may throw. One wait and one callback per live root object, so a stuck
-   * wait never collects a callback per candidate.
-   */
-  #holdForTreeWork(agent: PublicAgentLike): Promise<void> | undefined {
-    try {
-      const service = this.#ctx.get?.('subagents') as PublicSubagentsLike | undefined
-      if (typeof service?.waitForTreeWork !== 'function') return undefined
-      // The runtime demands the exact live Agent; a `session/event` subject is Session-shaped.
-      const live = this.#ctx.agents?.get?.(agent.id)
-      if (live === undefined) return undefined
-      let wait = this.#treeWaits.get(live)
-      if (wait === undefined) {
-        // Keep the receiver: the runtime reads its manager through `this`. A rejection releases
-        // the held responses along the legacy path instead of propagating.
-        wait = Promise.resolve(service.waitForTreeWork(live)).then(() => undefined, () => undefined)
-        this.#treeWaits.set(live, wait)
-        const settled = wait
-        void wait.then(() => this.#treeSettled(live, settled))
-      }
-      return wait
-    } catch { return undefined }
-  }
-
   /** Release only the responses that joined this exact wait once it settles, each rechecked first. */
-  #treeSettled(live: PublicAgentLike, settled: Promise<void>): void {
-    if (this.#treeWaits.get(live) === settled) this.#treeWaits.delete(live)
+  #treeSettled(settled: Promise<void>): void {
     if (this.#closed) return
     // Only a candidate still pending that joined this exact wait is released: a superseded one was
     // cancelled, a swept one is gone, and a replacement root's candidate waits on its own token.

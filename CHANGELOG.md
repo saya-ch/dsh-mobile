@@ -5,8 +5,8 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 ## Unreleased
 
 ### Plugin
+- Avoid premature Agent Team completion alerts on Android, iOS (APNs) and Web Push. When DSH can report team activity, Mobile waits for teammates to finish and only announces the latest lead response. Android live progress also waits before marking the task complete.
 
-- Send fewer Agent Team response alerts on Web Push, including iPhone and iPad: while the lead's subagent tree is still working, its response waits for the tree to settle and notifies once instead of for every intermediate team turn. A newer lead turn supersedes the held alert, and the wait never extends the existing 30-minute outcome expiry.
 - Retry a component download once when the response body ends before the pinned length, and name the received and expected sizes in the failure detail so an interrupted transfer is distinguishable from a wrong-length response.
 - Add an optional iroh relay selector under **Mobile access → iroh → Relay**: Default (n0), Official relay (Hong Kong, `https://relay.saya.work/`), or a validated custom https relay list (up to 8, deduplicated, domain names only, and small enough to fit the pairing descriptor). Default remains n0 and off unless chosen. The selected relays join the candidate pool and compete with the n0 relays by latency. The panel reports direct vs relay path and relay hostname, and relay failures use distinguishable error codes. Pairing descriptors carry an optional `relay` field; legacy descriptors and clients remain compatible. The relay options need sidecar 0.1.0-alpha.3 or newer: while the pinned component is older the panel disables them and the API answers `iroh_relay_sidecar_required`; Default (n0) is unaffected.
 - Remove the experimental label and badge from the iroh channel across the panel, documentation and tests.
@@ -59,7 +59,6 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 ### Documentation
 
 - Align iroh platform/client support matrices (explicitly listing unsupported clients and Android features excluded on iroh), note the optional HK relay's best-effort/no-SLA terms, update Clash/fake-ip examples from iroh 0.x `relay.iroh.network` to iroh 1.0 `*.relay.n0.iroh.link`, standardize binary size figures across ZH/EN docs, fix a garbled sentence in `apps/windows/README.md`, and document `%LOCALAPPDATA%\DshMobile\data` fallback in `apps/windows/README.en.md`.
-- Send fewer Agent Team response alerts on Web Push, including iPhone and iPad: while the lead's subagent tree is still working, its response waits for the tree to settle and notifies once instead of for every intermediate team turn. A newer lead turn supersedes the held alert, and the wait never extends the existing 30-minute outcome expiry.
 
 ## 0.9.19 - 2026-12-22
 
