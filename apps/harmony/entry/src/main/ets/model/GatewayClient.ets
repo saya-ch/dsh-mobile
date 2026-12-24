@@ -148,7 +148,9 @@ export class GatewayClient {
         if (response.body.byteLength > maxBytes) throw new GatewayError('INVALID_RESPONSE')
         bytes = new Uint8Array(response.body)
       } else {
-        throw new GatewayError('INVALID_RESPONSE')
+        // When onDataReceive is registered, RCP leaves response.body undefined for
+        // empty responses (such as 404 on /mobile-access/ca.cer or empty 4xx/5xx).
+        bytes = new Uint8Array(0)
       }
       const contentType: Object = response.headers['content-type'] as Object
       return {
@@ -194,7 +196,7 @@ export class GatewayClient {
   private async fetchCa(origin: GatewayOrigin, generation: number): Promise<Uint8Array | null> {
     const response: NativeResponse = await this.request(origin, '/mobile-access/ca.cer', null, null, true, generation)
     if (response.statusCode === 404) return null
-    if (response.statusCode !== 200 || response.bytes.length > 16384) throw new GatewayError('INVALID_RESPONSE')
+    if (response.statusCode !== 200 || response.bytes.length === 0 || response.bytes.length > 16384) throw new GatewayError('INVALID_RESPONSE')
     return response.bytes
   }
 

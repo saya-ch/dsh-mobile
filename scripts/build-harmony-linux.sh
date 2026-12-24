@@ -109,7 +109,7 @@ if ! tools_verified; then
   command -v unzip >/dev/null
   command -v sha256sum >/dev/null
   tmp_work="$(mktemp -d "${CLI_PARENT}/.stage.XXXXXX")"
-  trap 'rm -rf "${tmp_work:-}"' EXIT
+  trap '[[ -n "${tmp_work:-}" ]] && rm -rf "${tmp_work}"' EXIT
   tmp_archive="${tmp_work}/cli.zip"
   curl --proto '=https' --tlsv1.2 --fail --location --retry 3 --output "${tmp_archive}" "${HARMONY_CLI_URL}"
   echo "${CLI_SHA256}  ${tmp_archive}" | sha256sum -c -
@@ -136,6 +136,7 @@ if ! tools_verified; then
   mv "${tmp_work}/.verified-sha256" "${STAMP}"
   rm -rf "${tmp_work}"
   tmp_work=""
+  trap - EXIT
 fi
 
 check_private_dir "${TOOLS}"

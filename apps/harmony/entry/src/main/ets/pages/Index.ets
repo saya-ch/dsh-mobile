@@ -213,6 +213,7 @@ struct Index {
   }
 
   private webError(kind: string): void {
+    if (kind === 'AUTH' && this.currentView !== 'WEB') return
     const expiringDevice: PairedDevice | null = this.activeDevice
     this.cancelWork()
     this.currentView = 'HOME'
