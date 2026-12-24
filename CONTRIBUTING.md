@@ -48,6 +48,8 @@ Count each run ID once per workflow, not once per matrix job or commit. Report f
 
 Keep **Current DSH frontend contract** required on `main`. This check also validates package versions and the embedded companion before the dependent [CI jobs](.github/workflows/ci.yml) start. Fix a failed prerequisite first: GitHub can accept skipped checks for merging even though their tests never ran.
 
+The optional heavy lanes of [CI](.github/workflows/ci.yml) and of the [Windows client CI](.github/workflows/windows-client.yml) decide for themselves whether the changed paths reach them: a `select` job classifies the change with `scripts/ci-path-classifier.mjs`, and every optional lane reads its flag. The six required checks stay unconditional, so a documentation only pull request still reports all of them. A path the classifier does not know selects every lane, and so does a change set it cannot establish — an uncertain selection never skips a lane. The full DSH version matrix runs on a schedule in [ci-matrix-schedule.yml](.github/workflows/ci-matrix-schedule.yml), so the versions a pull request does not need are still covered over time.
+
 To reproduce the Ubuntu Node 24 Gateway coverage run, use `DSH_CI_COVERAGE=true npm run verify` in Bash. This runs the suite once. Check that `coverage/lcov.info` contains `SF:` source records even if the optional Codecov upload is unavailable. For local coverage alone use `npm run test:coverage`.
 
 ## Select behavior checks
