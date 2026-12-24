@@ -231,7 +231,7 @@ Browser pairing and reauthentication pages support Simplified Chinese, English, 
 
 For manual browser pairing, choose **Copy Mobile pairing code** in the current LAN or HTTPS remote pairing window if available. Paste just the 43-character code, not a DSH Web sign-in code or an Android `dsh1.` / `dsh2.` key. The browser pairing link fills in the code automatically. Generate a new one if it expires or has already been used.
 
-**HarmonyOS phones and tablets:** If you cannot install the Android APK, try opening the browser pairing link copied from the computer, preferably through a trusted HTTPS entry. There is no native HarmonyOS package, and browser use on physical HarmonyOS devices has not been verified. Check pairing, opening a conversation, and reconnecting. If one of these fails, report the device model, system and browser versions, and the failing step without sharing the original pairing link.
+**HarmonyOS phones and tablets:** If you cannot install the Android APK, try opening the browser pairing link copied from the computer, preferably through a trusted HTTPS entry. There is no published native HarmonyOS package, and browser use on physical HarmonyOS devices has not been verified. An [experimental API 20+ HTTPS shell](apps/harmony/README.md) is under community development; it is not a released app or an accepted feature. Check pairing, opening a conversation, and reconnecting. If one of these fails, report the device model, system and browser versions, and the failing step without sharing the original pairing link.
 
 ### Remote access
 
