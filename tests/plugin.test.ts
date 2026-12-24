@@ -1097,6 +1097,50 @@ describe('stock DSH lifecycle', () => {
     expect(read.status).toBe(503)
   })
 
+  it('saves private routed access addresses through the managed-only admin route', async () => {
+    const fixed = await mount()
+    const route = '/api/mobile-access/lan/access-addresses'
+    expect(JSON.parse((await invoke(fixed.route, 'GET', route)).body).supported).toBe(false)
+    expect((await invoke(fixed.route, 'POST', route, JSON.stringify({ extraAccessAddresses: ['10.233.233.33'] }))).status).toBe(409)
+
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-mobile-routed-route-'))
+    temporaryDirectories.push(directory)
+    const setupFile = join(directory, 'setup.json')
+    const tls = {
+      mode: 'managed' as const, caCertFile: join(directory, 'ca.pem'), caKeyFile: join(directory, 'ca-key.pem'),
+      certFile: join(directory, 'cert.pem'), keyFile: join(directory, 'key.pem'),
+    }
+    await writeFile(setupFile, JSON.stringify({
+      version: 2, networkInterface: 'en0', listenPort: 3443, upstreamOrigin: 'http://127.0.0.1:3080', tls,
+    }))
+    await managedSetup.ensureManagedCa(tls)
+    const managed = await mount(false, 3080, { setupFile })
+    expect(JSON.parse((await invoke(managed.route, 'GET', route)).body)).toMatchObject({
+      supported: true, extraAccessAddresses: [], restartRequired: false,
+    })
+    const persistedBefore = await readFile(setupFile, 'utf8')
+    for (const bad of [['8.8.8.8'], ['127.0.0.1'], ['10.233.233.33:3443'], ['10.233.233.33/32'], '10.233.233.33']) {
+      expect((await invoke(managed.route, 'POST', route, JSON.stringify({ extraAccessAddresses: bad }))).status).toBe(400)
+    }
+    expect(await readFile(setupFile, 'utf8')).toBe(persistedBefore)
+
+    const saved = await invoke(managed.route, 'POST', route, JSON.stringify({ extraAccessAddresses: ['10.233.233.33', 'fd00::1'] }))
+    expect(saved.status).toBe(200)
+    expect(JSON.parse(saved.body)).toMatchObject({
+      supported: true, extraAccessAddresses: ['10.233.233.33', 'fd00::1'], restartRequired: true,
+    })
+    expect(JSON.parse(await readFile(setupFile, 'utf8'))).toMatchObject({
+      extraAccessAddresses: ['10.233.233.33', 'fd00::1'],
+    })
+
+    // A fresh activation rebuilt the leaf and allowlist from the saved setup.
+    const restarted = await mount(false, 3080, { setupFile })
+    const repeated = await invoke(restarted.route, 'POST', route, JSON.stringify({ extraAccessAddresses: ['10.233.233.33', 'FD00::1'] }))
+    expect(JSON.parse(repeated.body)).toMatchObject({ extraAccessAddresses: ['10.233.233.33', 'fd00::1'], restartRequired: false })
+    const cleared = await invoke(restarted.route, 'POST', route, JSON.stringify({ extraAccessAddresses: [] }))
+    expect(JSON.parse(cleared.body)).toMatchObject({ extraAccessAddresses: [], restartRequired: true })
+  })
+
   it('continues ordered teardown after failures and aggregates them', async () => {
     const completed: string[] = []
     let failure: unknown

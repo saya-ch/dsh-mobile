@@ -101,13 +101,14 @@ Empty `secretId` and `secretKey` together keep the stored credentials. Note that
 | `POST /lan/rebind` | `{"networkInterface":"<name>"}` — reissues the certificate and restarts the listener |
 | `POST /lan/trusted-networks` | `{"extraAllowedCidrs":[…]}` |
 | `POST /lan/loopback-tunnel` | `{"enabled":true\|false,"port"?:…}` |
+| `POST /lan/access-addresses` | `{"extraAccessAddresses":[…]}` — explicit private routed literals; GET reports `supported`, the saved list and `restartRequired` |
 | `POST /lan/pairing/open` | `{ttlMs?}` — opens a pairing window and returns the code, URL and QR. `ttlMs` may only shorten it (10 s up to the configured `pairingTtlMs`) |
 | `POST /lan/devices/revoke` | `{"deviceId":"<32 hex>"}` — 404 when the id is unknown |
 | `POST /lan/devices/reset` | `{"confirm":true}` — LAN devices only |
 | `POST /remote/devices/revoke` | `{"deviceId":"<32 hex>"}` — the remote store |
 | `POST /remote/devices/reset` | `{"confirm":true}` — remote devices only; the LAN store is untouched |
 
-`lan/loopback-tunnel` answers with a boolean `restartRequired` that is true only when the saved value actually changed — re-saving the same value answers `false`. `lan/trusted-networks` sets the flag after every successful write, so re-saving an identical list still answers `true`; do not read that as a failed write. In both cases the change applies after a DSH restart, a LAN rebind, or an off/on cycle.
+`lan/access-addresses` compares the saved list against the snapshot applied when the listener started, so `restartRequired` stays `true` while they differ (including re-saving an unapplied value) and returns to `false` once the saved list matches the applied snapshot again or the listener is rebuilt. `lan/loopback-tunnel` sets `restartRequired` to `true` only when the saved value actually changes — re-saving the same value answers `false`. `lan/trusted-networks` sets the flag after every successful write, so re-saving an identical list still answers `true`; do not read that as a failed write. In all cases the change applies after a DSH restart; a LAN rebind or an off/on cycle also rebuilds the managed listener when supported. Routed addresses are certificate SANs and exact Host authorities, never bind addresses or source CIDRs.
 
 ## Pairing
 
@@ -119,7 +120,7 @@ Pairing is the step that actually lets a phone in, so when the user asks to pair
 | `POST /remote/pairing/open` | `{ttlMs?}` | The selected remote channel |
 | `POST /remote/iroh/pairing/begin` | `{}` | iroh — a descriptor instead of a URL; requires `state === 'ready'` |
 
-The first two answer `201` with `{token, expiresAt, appKey, pairUrl, appPairUrl, qrSvg}`. iroh answers with the ten descriptor fields plus `qrSvg`.
+The first two answer `201` with `{token, expiresAt, appKey, pairUrl, appPairUrl, qrSvg}`. A LAN gateway that has routed or loopback-tunnel entries may additionally return `routedPairUrls` or `loopbackPairUrl`: each uses the same one-time fragment with that accepted HTTPS origin. iroh answers with the ten descriptor fields plus `qrSvg`.
 
 **The window is short.** 2 minutes by default (`pairingTtlMs`), 5 minutes on iroh. Ask whether the phone is ready *before* opening it; a code generated while the user is still looking for their phone has usually expired by the time they scan it. Say when it expires.
 

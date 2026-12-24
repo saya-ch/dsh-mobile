@@ -2196,6 +2196,15 @@ export class MobileAccessGateway {
     })
   }
 
+  private declaredAdditionalOrigins(): ReadonlySet<string> {
+    const port = this.listenerPort
+    if (port === undefined) return new Set()
+    const extras = this.config.additionalAuthorities
+    if (extras.length === 0) return new Set()
+    const scheme = this.tlsEnabled ? 'https' : 'http'
+    return new Set(extras.map(spec => new URL(`${scheme}://${resolveAuthority(spec, port)}`).origin.toLowerCase()))
+  }
+
   /**
    * The loopback origin this gateway additionally accepts, when the administrator enabled
    * a local tunnel. It must be one of the declared extra authorities, not merely a loopback
@@ -2203,18 +2212,35 @@ export class MobileAccessGateway {
    * loopback origin without any tunnel, and advertising it as one would be misleading.
    */
   loopbackOrigin(): string | undefined {
-    const port = this.listenerPort
-    if (this.policy === undefined || port === undefined) return undefined
-    const extras = this.config.additionalAuthorities
-    if (extras.length === 0) return undefined
-    const declared = new Set(extras.map(spec => resolveAuthority(spec, port).toLowerCase()))
+    if (this.policy === undefined) return undefined
+    const declared = this.declaredAdditionalOrigins()
+    if (declared.size === 0) return undefined
     for (const origin of this.policy.origins) {
+      if (!declared.has(origin.toLowerCase())) continue
       const url = new URL(origin)
-      if (!declared.has(url.host.toLowerCase())) continue
       if (!isLoopbackAddress(url.hostname.replace(/^\[|\]$/gu, ''))) continue
       return origin
     }
     return undefined
+  }
+
+  /**
+   * Private routed aliases explicitly declared for this listener (for example an
+   * EasyTier subnet-proxy address). These are accepted HTTPS origins in the trust
+   * policy, but are not loopback tunnel origins and never advertise discovery.
+   */
+  routedOrigins(): string[] {
+    if (this.policy === undefined) return []
+    const declared = this.declaredAdditionalOrigins()
+    if (declared.size === 0) return []
+    const origins: string[] = []
+    for (const origin of this.policy.origins) {
+      if (!declared.has(origin.toLowerCase())) continue
+      const url = new URL(origin)
+      if (isLoopbackAddress(url.hostname.replace(/^\[|\]$/gu, ''))) continue
+      origins.push(origin)
+    }
+    return origins
   }
 
   /** Actual bound address, available after start and safe for loopback status output. */
@@ -5459,6 +5485,10 @@ export class MobileAccessGateway {
             // one-time pairing fragment is valid there too; without the opt-in this is
             // undefined and no loopback address is ever advertised.
             const loopbackOrigin = this.loopbackOrigin()
+            // The same one-time pairing fragment is valid on administrator-declared
+            // private routed addresses. Only exact configured origins are emitted;
+            // the primary LAN origin remains first and still powers discovery.
+            const routedPairUrls = this.routedOrigins().map(origin => `${origin}/mobile-access/pair#${fragment}`)
             // The QR code is an enhancement; a failed render must not waste an opened window.
             // The reason is logged, though: an empty string here reaches the panel as
             // "no QR code", which looks like a rendering defect with no cause.
@@ -5478,6 +5508,7 @@ export class MobileAccessGateway {
               ...(loopbackOrigin === undefined
                 ? {}
                 : { loopbackPairUrl: `${loopbackOrigin}/mobile-access/pair#${fragment}` }),
+              ...(routedPairUrls.length === 0 ? {} : { routedPairUrls }),
               qrSvg,
             }, false)
             return

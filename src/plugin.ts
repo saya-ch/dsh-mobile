@@ -143,10 +143,12 @@ import {
   materializeManagedSetup,
   refreshManagedUpstreamOrigin,
   parseAdditionalTrustedNetworks,
+  parseExtraAccessAddresses,
   parseLoopbackTunnel,
   parseLoopbackTunnelPort,
   parseManagedSetup,
   readManagedSetupForStart,
+  saveManagedAccessAddresses,
   saveManagedLoopbackTunnel,
   saveManagedTrustedNetworks,
   preferredLanInterfaceNames,
@@ -1876,6 +1878,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
   let preparedLanSetup: ManagedLanSetupResult | undefined
   let trustedNetworksRestartRequired = false
   let loopbackTunnelRestartRequired = false
+  let appliedExtraAccessAddresses: readonly string[] = loaded.kind === 'managed' ? [...(loaded.setup.extraAccessAddresses ?? [])] : []
   let lanConfigurationWork: Promise<void> = Promise.resolve()
   let adminClosing = false
   const mutateLan = <T>(operation: () => Promise<T>): Promise<T> => {
@@ -1958,10 +1961,14 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       return {
         key: `${network.name}\0${network.address}\0${network.cidr}`,
         start: async () => {
+          const appliedAddresses = [...(setup.extraAccessAddresses ?? [])]
           const runtime = await startGateway({
             ...loaded.config,
             ...await materializeManagedSetup(setup),
           })
+          // Record the exact alias snapshot this listener materialized, even when a
+          // concurrent save landed while startGateway() was in flight or read fell back.
+          appliedExtraAccessAddresses = appliedAddresses
           // This start re-issued the certificate and rebuilt the accepted authorities from
           // the setup it just read, so no saved switch is still waiting to be applied.
           // Only a start that really read the saved file has applied the pending switch.
@@ -2316,6 +2323,22 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       restartRequired: loopbackTunnelRestartRequired,
     }
   }
+  const sameAccessAddresses = (left: readonly string[], right: readonly string[]): boolean =>
+    left.length === right.length && left.every((value, index) => value === right[index])
+  const formatAccessAddressesPayload = (saved: ManagedSetup): Record<string, unknown> => {
+    const extraAccessAddresses = saved.extraAccessAddresses ?? []
+    return {
+      supported: true,
+      extraAccessAddresses,
+      listenPort: saved.listenPort,
+      // The server leaf SAN and exact Host allowlist are fixed at listener start.
+      restartRequired: !sameAccessAddresses(extraAccessAddresses, appliedExtraAccessAddresses),
+    }
+  }
+  const accessAddressesPayload = async (): Promise<Record<string, unknown>> => {
+    if (loaded.kind !== 'managed') return { supported: false }
+    return formatAccessAddressesPayload(parseManagedSetup(parseJsonText(await readFile(loaded.setupFile, 'utf8'))))
+  }
   const diagnosticsPayload = async (request: IncomingMessage, owner?: AdminPeer): Promise<Record<string, unknown>> => {
     // Read through the reflection layer rather than the context proxy. The proxy throws
     // `cannot get property "connection" without inject` when the service is not available — which happens
@@ -2572,6 +2595,21 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
           sendJson(response, 200, await loopbackTunnelPayload(), false)
           return
         }
+        if (target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/lan/access-addresses`) {
+          if (request.method === 'GET') {
+            sendJson(response, 200, await accessAddressesPayload(), false)
+            return
+          }
+          if (request.method !== 'POST') throw new HttpError(405, 'method_not_allowed')
+          if (loaded.kind !== 'managed') throw new HttpError(409, 'lan_access_addresses_unavailable')
+          const body = await readJsonObject(request, 4096)
+          let values: readonly string[]
+          try { values = parseExtraAccessAddresses(body.extraAccessAddresses) }
+          catch { throw new HttpError(400, 'lan_access_addresses_invalid') }
+          const payload = await mutateLan(async () => formatAccessAddressesPayload(await saveManagedAccessAddresses(loaded.setupFile, values)))
+          sendJson(response, 200, payload, false)
+          return
+        }
         if (request.method === 'GET' && target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/diagnostics`) {
           sendJson(response, 200, await diagnosticsPayload(request, legacyAdminAdmission ? undefined : peer), false)
           return
@@ -2687,6 +2725,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
               })
               trustedNetworksRestartRequired = false
               loopbackTunnelRestartRequired = false
+              if (!result.running) appliedExtraAccessAddresses = [...(result.setup.extraAccessAddresses ?? [])]
               lanRebindRecoveryRequired = false
               return { origin: lanGateway?.address().origin ?? `https://${network.address}:${String(result.setup.listenPort)}`,
                 previousOrigin, restartRequired: false, disconnected: result.running, ready: lanGateway !== undefined }
