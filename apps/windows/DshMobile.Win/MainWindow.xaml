@@ -355,8 +355,12 @@
                                 <StackPanel>
 
                             <!-- Connecting state: status, progress and a visible way out. Kept
-                                 above the list so it is seen no matter which card was clicked. -->
-                            <Border x:Name="ProgressPanel" Margin="0,16,0,0" Padding="16,14"
+                                 above the list so it is seen no matter which card was clicked.
+                                 The bottom margin is the same 10 DIP the device cards leave
+                                 between themselves, so the panel does not sit directly against
+                                 the first card (or the empty-state card) while a connection is
+                                 being authorised. -->
+                            <Border x:Name="ProgressPanel" Margin="0,16,0,10" Padding="16,14"
                                     Background="{DynamicResource CardBrush}"
                                     BorderBrush="{DynamicResource OutlineBrush}" BorderThickness="1"
                                     CornerRadius="12" Visibility="Collapsed">
