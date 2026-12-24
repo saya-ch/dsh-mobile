@@ -206,6 +206,11 @@ class IrohPairingDescriptorTest {
             "https://0x1ffffffff/",
             "https://relay.example.0x7f/",
             "https://1.2.3.4.5/",
+            // A truncated hexadecimal address and a port that names no
+            // transport are refused as well.
+            "https://0x/",
+            "https://relay.example.0x/",
+            "https://relay.example.com:0/",
         )) {
             assertNull(relay, IrohDeviceBinding.normalizeRelayUrls(listOf(relay)))
         }

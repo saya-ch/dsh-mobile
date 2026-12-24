@@ -89,6 +89,11 @@ export function normalizeIrohRelayUrl(value: unknown): string {
   if (url.protocol === 'https:' && (bracketed || isIP(host) !== 0)) {
     invalid('iroh_relay_invalid: relay URL must use a domain name, not an IP address')
   }
+  // Port 0 names no transport port at all: it is a configuration mistake,
+  // not a relay the sidecar could dial.
+  if (url.port === '0') {
+    invalid('iroh_relay_invalid: relay URL must not name port 0')
+  }
   if (url.protocol !== 'https:' || host.length === 0 || url.username !== '' || url.password !== ''
     || url.pathname !== '/' || url.search !== '' || url.hash !== '') {
     invalid()

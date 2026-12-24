@@ -26,7 +26,7 @@ internal data class IrohDeviceBinding(
         const val MAX_RELAY_TOTAL_BYTES = 512
         private val HEX = Regex("^[a-f0-9]{64}$")
         /** A host label spelled in hexadecimal, the shorthand for an IPv4 address. */
-        private val HEX_LABEL = Regex("^0[xX][0-9a-fA-F]+$")
+        private val HEX_LABEL = Regex("^0[xX][0-9a-fA-F]*$")
         fun isIrohHost(host: String): Boolean = host == "iroh.localhost" || host.endsWith(".iroh.localhost")
 
         /** Accept only canonical https domain origins, deduplicated in order; null means invalid. */

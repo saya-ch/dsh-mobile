@@ -54,6 +54,9 @@ describe('iroh relay configuration', () => {
       'https://2130706433./', 'https://0177.0.0.1./', 'https://1./', 'https://relay.example.123./',
       'https://0x7f000001/', 'https://0xdeadbeef/', 'https://0x1ffffffff/', 'https://relay.example.0x7f/',
       'https://1.2.3.4.5/',
+      // A truncated hexadecimal address and a port that names no transport
+      // are refused as well.
+      'https://0x/', 'https://relay.example.0x/', 'https://relay.example.com:0/',
     ]) {
       expect(() => normalizeIrohRelayUrl(value)).toThrow('iroh_relay_invalid')
     }

@@ -115,7 +115,7 @@ internal sealed record PairingDescriptor(
 
     /// <summary>Whether the label spells an address in hexadecimal (0x7f000001).</summary>
     private static bool IsHexadecimalLabel(string label) =>
-        label.Length > 2 && label[0] == '0' && (label[1] == 'x' || label[1] == 'X') &&
+        label.Length >= 2 && label[0] == '0' && (label[1] == 'x' || label[1] == 'X') &&
         label[2..].All(c => char.IsDigit(c) || c is >= 'a' and <= 'f' || c is >= 'A' and <= 'F');
 
     /// <summary>Hex digits and the separators an IPv6 literal may use.</summary>

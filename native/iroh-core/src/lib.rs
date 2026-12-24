@@ -130,6 +130,11 @@ where
         {
             bail!("relay URL must be an https origin without credentials, path, query or fragment");
         }
+        // Port 0 names no transport port at all: it is a configuration
+        // mistake, not a relay the host could dial.
+        if parsed.port() == Some(0) {
+            bail!("relay URL must not name port 0");
+        }
         let normalised = parsed.to_string();
         if !out.iter().any(|existing| existing == &normalised) {
             out.push(normalised);
@@ -510,6 +515,11 @@ mod tests {
             "https://0x1ffffffff/",
             "https://relay.example.0x7f/",
             "https://1.2.3.4.5/",
+            // A truncated hexadecimal address and a port that names no
+            // transport are refused as well.
+            "https://0x/",
+            "https://relay.example.0x/",
+            "https://relay.example.com:0/",
         ];
         const ACCEPTED: &[(&str, &str)] = &[
             ("https://0xzz/", "https://0xzz/"),
