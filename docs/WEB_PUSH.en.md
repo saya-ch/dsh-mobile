@@ -56,7 +56,7 @@ All six categories default on **after** master opt-in. They cover authorized use
 | Questions | A public input request remains unresolved/answerable. A timed question that continues after timeout may still qualify; a queued matching answer suppresses the obsolete alert. |
 | Plans | An actual unresolved plan-review request. |
 | Approvals | A permission request actually dispatched through the public request lifetime, not merely an audit entry. |
-| Responses | An ordinary non-goal response has committed and remains current after coalescing. While the lead's subagent tree is still working, its response waits for the tree to settle so a team handoff notifies once; a newer lead turn supersedes the held alert. |
+| Responses | An ordinary non-goal response has committed and remains current after coalescing. While the lead's subagent tree is still working, its response waits for the tree to settle so a team handoff notifies once; a newer lead turn supersedes the held alert. The wait does not extend the 30-minute outcome expiry counted from the source event: a tree still working when it passes produces no response alert. |
 | Goals | A committed goal completion or genuine blocked outcome, not each continuation round. |
 | Failures | A confirmed unrecovered terminal failure requiring attention, not every error or retry. |
 
@@ -103,7 +103,7 @@ Titles are limited to 80 characters and bodies to 200; control characters become
 ## Limits and delivery failures
 
 - At most **4 registrations per paired device**, **256 registrations and 256 pending deliveries per authorization scope**, and **4 concurrent sends**. Overflow rejects new work rather than deleting another installation or blocking DSH.
-- Attention expires **5 minutes** after the original request; outcomes expire **30 minutes** after their source event. Retries do not renew freshness.
+- Attention expires **5 minutes** after the original request; outcomes expire **30 minutes** after their source event, including a lead response still held for its subagent tree. Retries do not renew freshness.
 - At most **3 attempts**, each with an absolute **10-second** budget; retry delays start at **1 second**, then **5 seconds**, with bounded Retry-After only inside the original lifetime.
 - An eligible send that meets HTTP 404/410 retires a dead registration, which the Host then deletes once that save succeeds. For a Chrome (FCM) subscription the Host first records that subscription's fingerprint, not its endpoint or keys, with its owner, installation and retirement time in a sidecar file, then offers **Repair** instead of a plain Enable, and while the Host retains the matching record it refuses the old subscription. A record file that is missing when the Host starts simply means no records, with no warning; an unreadable one is ignored with a warning and the Host continues with no retired subscriptions. A failed save leaves the record in memory while the file on disk may lag, and the oldest records are evicted past 4 per device or 256 per scope, so that refusal is not permanent: once the record is gone the old subscription may be enrolled again if it passes the other enrollment checks, and if it is, a later 404/410 from an eligible send can retire it again. HTTP 401/403 suspends delivery for configuration/key repair without clearing pairings. Other permanent errors drop the job; network/429/5xx retries remain bounded.
 - Receipts and tap references are bounded. A crash after provider acceptance but before saving the receipt can cause a duplicate; delivery is not exactly once.

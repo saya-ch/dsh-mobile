@@ -185,8 +185,9 @@ export interface PublicEventContext {
 }
 /**
  * The optional public subagent runtime (`ctx.get('subagents')`). Both methods accept only the
- * exact live Agent from the registry and throw when the caller has no active runtime owner.
- * `waitForTreeWork` resolves once every progressing descendant has settled; its boolean reports
+ * exact live Agent from the registry. `rootOf` is synchronous and throws when the caller has no
+ * active runtime owner; `waitForTreeWork` is async, so the same fault rejects its Promise instead
+ * of throwing. It resolves once every progressing descendant has settled; its boolean reports
  * whether work was joined, never whether the root may notify.
  */
 export interface PublicSubagentsLike {
