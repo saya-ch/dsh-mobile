@@ -25,8 +25,6 @@ use crate::{emit, PluginOut};
 
 /// The deadline for one reachability probe.
 pub const PROBE_DEADLINE: Duration = Duration::from_secs(3);
-/// How often the configured relays are observed.
-pub const PROBE_INTERVAL: Duration = Duration::from_secs(5);
 /// The port a relay serves its transport on, unless its URL names another.
 const DEFAULT_RELAY_PORT: u16 = 443;
 
@@ -36,6 +34,41 @@ pub type ProbeOutcome = Pin<Box<dyn Future<Output = RelayObservation> + Send>>;
 /// Probes one relay host. Injectable so the tests never touch the network.
 pub type RelayProbe = Arc<dyn Fn(String, u16) -> ProbeOutcome + Send + Sync>;
 
+/// Reject addresses that cannot identify an external relay server.
+/// Loopback, unspecified, and the IPv4 Fake-IP benchmark range (198.18.0.0/15)
+/// never prove a real relay is reachable.
+fn is_unusable_relay_ip(ip: std::net::IpAddr) -> bool {
+    let ip = ip.to_canonical();
+    ip.is_loopback()
+        || ip.is_unspecified()
+        || matches!(ip, std::net::IpAddr::V4(v4) if v4.octets()[0] == 198 && matches!(v4.octets()[1], 18 | 19))
+}
+
+/// Connect sequentially to candidate addresses within one shared deadline.
+/// Returns on the first success, `Timeout` if the shared deadline expires, or
+/// the classified error from the last failed attempt.
+async fn connect_first_reachable(
+    addrs: &[std::net::SocketAddr],
+    deadline: tokio::time::Instant,
+) -> RelayObservation {
+    let mut last_error = None;
+    for &addr in addrs {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return RelayObservation::ProbeFailed(RelayFailure::Timeout);
+        }
+        match tokio::time::timeout(remaining, tokio::net::TcpStream::connect(addr)).await {
+            Err(_) => return RelayObservation::ProbeFailed(RelayFailure::Timeout),
+            Ok(Ok(_stream)) => return RelayObservation::ProbeReachable,
+            Ok(Err(error)) => last_error = Some(error),
+        }
+    }
+    match last_error {
+        Some(error) => RelayObservation::ProbeFailed(classify_probe_error(&error)),
+        None => RelayObservation::ProbeFailed(RelayFailure::Dns),
+    }
+}
+
 /// The default probe: one TCP connection to the relay's transport port.
 ///
 /// The relay transport runs over QUIC on TCP/TLS, so a reachable port means
@@ -44,18 +77,40 @@ pub type RelayProbe = Arc<dyn Fn(String, u16) -> ProbeOutcome + Send + Sync>;
 pub fn tcp_probe() -> RelayProbe {
     Arc::new(|host: String, port: u16| {
         Box::pin(async move {
-            match tokio::time::timeout(
-                PROBE_DEADLINE,
-                tokio::net::TcpStream::connect((host.as_str(), port)),
+            let deadline = tokio::time::Instant::now() + PROBE_DEADLINE;
+            let lookup_host = host.trim_start_matches('[').trim_end_matches(']');
+            let resolved = match tokio::time::timeout_at(
+                deadline,
+                tokio::net::lookup_host((lookup_host, port)),
             )
             .await
             {
-                Err(_) => RelayObservation::ProbeFailed(RelayFailure::Timeout),
-                Ok(Ok(_stream)) => RelayObservation::ProbeReachable,
-                Ok(Err(error)) => RelayObservation::ProbeFailed(classify_probe_error(&error)),
+                Err(_) => return RelayObservation::ProbeFailed(RelayFailure::Timeout),
+                Ok(Ok(addrs)) => addrs,
+                Ok(Err(error)) => {
+                    return RelayObservation::ProbeFailed(classify_lookup_error(&error))
+                }
+            };
+            let usable: Vec<std::net::SocketAddr> = resolved
+                .into_iter()
+                .filter(|addr| !is_unusable_relay_ip(addr.ip()))
+                .collect();
+            if usable.is_empty() {
+                return RelayObservation::ProbeFailed(RelayFailure::Dns);
             }
+            connect_first_reachable(&usable, deadline).await
         })
     })
+}
+
+/// Map a failed DNS lookup onto a probe failure reason.
+///
+/// Timeouts remain `Timeout`; other resolver errors default to `Dns`.
+fn classify_lookup_error(error: &std::io::Error) -> RelayFailure {
+    match classify_probe_error(error) {
+        RelayFailure::Timeout => RelayFailure::Timeout,
+        _ => RelayFailure::Dns,
+    }
 }
 
 /// Map a failed connection onto the reason the operator can act on.
@@ -64,6 +119,9 @@ fn classify_probe_error(error: &std::io::Error) -> RelayFailure {
         std::io::ErrorKind::TimedOut => RelayFailure::Timeout,
         std::io::ErrorKind::ConnectionRefused => RelayFailure::Refused,
         _ => {
+            if matches!(error.raw_os_error(), Some(11001 | 11002 | 11004)) {
+                return RelayFailure::Dns;
+            }
             // A name that does not resolve is a configuration problem, not a
             // relay that is merely busy.
             let message = error.to_string().to_lowercase();
@@ -205,7 +263,7 @@ pub async fn watch_relays(
         }
         tokio::select! {
             _ = endpoint.closed() => return,
-            _ = tokio::time::sleep(PROBE_INTERVAL) => {}
+            _ = tokio::time::sleep(health.next_probe_interval()) => {}
         }
     }
 }
@@ -416,5 +474,73 @@ mod tests {
         );
         assert!(relay_transition_event(RelayTransition::Quiet, false).is_none());
         assert!(relay_transition_event(RelayTransition::Quiet, true).is_none());
+    }
+
+    #[test]
+    fn unusable_relay_ips_reject_fake_ip_loopback_and_unspecified() {
+        for unusable in [
+            "198.18.0.1",
+            "198.19.255.254",
+            "127.0.0.1",
+            "::1",
+            "0.0.0.0",
+            "::",
+            "::ffff:198.18.0.1",
+            "::ffff:198.19.255.254",
+            "::ffff:127.0.0.1",
+            "::ffff:0.0.0.0",
+        ] {
+            let ip: std::net::IpAddr = unusable.parse().unwrap();
+            assert!(is_unusable_relay_ip(ip), "expected {unusable} to be unusable");
+        }
+        for usable in [
+            "1.1.1.1",
+            "198.17.255.254",
+            "198.20.0.1",
+            "2001:4860:4860::8888",
+            "::ffff:1.1.1.1",
+        ] {
+            let ip: std::net::IpAddr = usable.parse().unwrap();
+            assert!(!is_unusable_relay_ip(ip), "expected {usable} to be usable");
+        }
+    }
+
+    #[test]
+    fn lookup_errors_preserve_timeout_and_default_to_dns() {
+        let timeout = std::io::Error::new(std::io::ErrorKind::TimedOut, "timed out");
+        assert_eq!(classify_lookup_error(&timeout), RelayFailure::Timeout);
+        let refused = std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "refused");
+        assert_eq!(classify_lookup_error(&refused), RelayFailure::Dns);
+        let other = std::io::Error::other("resolver failure");
+        assert_eq!(classify_lookup_error(&other), RelayFailure::Dns);
+    }
+
+    #[tokio::test]
+    async fn connect_first_reachable_falls_back_across_addresses() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let open_addr = listener.local_addr().unwrap();
+        let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = closed_listener.local_addr().unwrap();
+        drop(closed_listener);
+
+        let deadline = tokio::time::Instant::now() + PROBE_DEADLINE;
+        assert_eq!(
+            connect_first_reachable(&[closed_addr, open_addr], deadline).await,
+            RelayObservation::ProbeReachable
+        );
+
+        let expired = tokio::time::Instant::now();
+        assert_eq!(
+            connect_first_reachable(&[open_addr], expired).await,
+            RelayObservation::ProbeFailed(RelayFailure::Timeout)
+        );
+    }
+
+    #[test]
+    fn windows_dns_error_codes_classify_as_dns_failure() {
+        for code in [11001, 11002, 11004] {
+            let error = std::io::Error::from_raw_os_error(code);
+            assert_eq!(classify_probe_error(&error), RelayFailure::Dns, "code {code}");
+        }
     }
 }

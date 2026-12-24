@@ -14,6 +14,10 @@ use std::time::Duration;
 /// reports it. Mobile networks hand over often, so the signal waits for a
 /// sustained failure instead of flapping on the first lost packet.
 pub const RELAY_UNREACHABLE_DWELL: Duration = Duration::from_secs(10);
+/// How often the configured relays are observed while an outage is forming or reported.
+pub const RELAY_ACTIVE_PROBE_INTERVAL: Duration = Duration::from_secs(5);
+/// How often the configured relays are observed while healthy.
+pub const RELAY_STEADY_PROBE_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Why a relay could not be reached.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,6 +230,20 @@ impl RelayHealth {
     /// A health tracker without an open outage.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Whether an outage is currently forming or has already been reported.
+    pub fn is_outage_active(&self) -> bool {
+        self.since.is_some() || self.reported
+    }
+
+    /// How long to wait before the next relay observation round.
+    pub fn next_probe_interval(&self) -> Duration {
+        if self.is_outage_active() {
+            RELAY_ACTIVE_PROBE_INTERVAL
+        } else {
+            RELAY_STEADY_PROBE_INTERVAL
+        }
     }
 
     /// Feed the latest observations and return the report to emit, if any.
@@ -601,5 +619,36 @@ mod tests {
             ),
             RelayTransition::Recovered
         );
+    }
+
+    #[test]
+    fn next_probe_interval_switches_between_steady_and_active() {
+        let relays = configured(&["relay.one.example"]);
+        let failed = [RelayObservation::ProbeFailed(RelayFailure::Timeout)];
+        let reachable = [RelayObservation::ProbeReachable];
+        let mut health = RelayHealth::new();
+        assert!(!health.is_outage_active());
+        assert_eq!(health.next_probe_interval(), RELAY_STEADY_PROBE_INTERVAL);
+
+        // Outage forming: probe more frequently until dwell is reached.
+        health.observe_transition(Duration::from_secs(0), &relays, &failed);
+        assert!(health.is_outage_active());
+        assert_eq!(health.next_probe_interval(), RELAY_ACTIVE_PROBE_INTERVAL);
+
+        // Outage reported: stay on the active interval to notice recovery quickly.
+        assert!(matches!(
+            health.observe_transition(Duration::from_secs(10), &relays, &failed),
+            RelayTransition::Unreachable(_)
+        ));
+        assert!(health.is_outage_active());
+        assert_eq!(health.next_probe_interval(), RELAY_ACTIVE_PROBE_INTERVAL);
+
+        // Recovery returns to the steady interval.
+        assert_eq!(
+            health.observe_transition(Duration::from_secs(15), &relays, &reachable),
+            RelayTransition::Recovered
+        );
+        assert!(!health.is_outage_active());
+        assert_eq!(health.next_probe_interval(), RELAY_STEADY_PROBE_INTERVAL);
     }
 }

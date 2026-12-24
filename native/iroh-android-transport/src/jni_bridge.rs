@@ -264,14 +264,29 @@ fn classify_connect_failure(error: &anyhow::Error, relay_configured: bool) -> &'
     if text.contains("loopback proxy port is unavailable") {
         return "port_unavailable";
     }
-    if text.contains("Android iroh connection timed out") || text.contains("timed out") {
-        return "timeout";
-    }
     if text.contains("No addressing information available") {
         return if relay_configured { "relay_unreachable" } else { "no_address" };
     }
-    if text.contains("Unable to connect to remote") || text.contains("failed to connect to the paired host") {
+    if text.contains("Unable to connect to remote") {
         return if relay_configured { "relay_unreachable" } else { "connection_failed" };
+    }
+    if text.contains("Android iroh connection timed out") || text.contains("timed out") {
+        // Keep generic timeouts as "timeout"; only the explicit iroh messages
+        // above map timeouts to "relay_unreachable".
+        return "timeout";
+    }
+    // `lib.rs` wraps every `endpoint.connect(...)` failure with
+    // "failed to connect to the paired host", so never match that wrapper
+    // alone; require an inner relay or name-resolution cause.
+    if relay_configured
+        && (text.contains("relay")
+            || text.contains("DNS")
+            || text.contains("dns")
+            || text.contains("lookup")
+            || text.contains("No such host")
+            || text.contains("failed to resolve"))
+    {
+        return "relay_unreachable";
     }
     "connection_failed"
 }
@@ -411,6 +426,44 @@ pub extern "system" fn Java_io_github_sayach_dshmobile_IrohNative_nativeClose(
     }
 }
 
+/// Notify the active endpoint of an OS network change so sockets and relay paths rebind.
+#[no_mangle]
+pub extern "system" fn Java_io_github_sayach_dshmobile_IrohNative_nativeNetworkChange(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    request_id: jlong,
+) {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let id = u64::try_from(request_id)
+            .ok()
+            .filter(|id| *id > 0)
+            .ok_or("invalid_argument")?;
+        let state = state()?;
+        let endpoint = {
+            let owner = state.owner.lock().map_err(|_| "state_unavailable")?;
+            match owner.get(id) {
+                Some(Resource::Connected(session, _)) => Some(session.endpoint()),
+                _ => None,
+            }
+        };
+        if let Some(endpoint) = endpoint {
+            state.runtime.spawn(async move {
+                endpoint.network_change().await;
+            });
+        }
+        Ok::<_, &'static str>(())
+    }));
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(code)) => {
+            throw(&mut env, code);
+        }
+        Err(_) => {
+            throw(&mut env, "internal_failure");
+        }
+    }
+}
+
 /// Read one exact owner's local state; only authenticated QUIC revocation returns revoked.
 #[no_mangle]
 pub extern "system" fn Java_io_github_sayach_dshmobile_IrohNative_nativeStatus(
@@ -522,9 +575,50 @@ mod tests {
         let relay_failure = anyhow::anyhow!("Unable to connect to remote");
         assert_eq!(classify_connect_failure(&relay_failure, true), "relay_unreachable");
         assert_eq!(classify_connect_failure(&relay_failure, false), "connection_failed");
+        let relay_timeout = anyhow::anyhow!("Unable to connect to remote: timed out");
+        assert_eq!(classify_connect_failure(&relay_timeout, true), "relay_unreachable");
+        assert_eq!(classify_connect_failure(&relay_timeout, false), "connection_failed");
         let no_address = anyhow::anyhow!("No addressing information available");
         assert_eq!(classify_connect_failure(&no_address, true), "relay_unreachable");
         assert_eq!(classify_connect_failure(&no_address, false), "no_address");
+        let no_address_timeout = anyhow::anyhow!("No addressing information available: timed out");
+        assert_eq!(classify_connect_failure(&no_address_timeout, true), "relay_unreachable");
+        assert_eq!(classify_connect_failure(&no_address_timeout, false), "no_address");
+        let generic_connect = anyhow::anyhow!("failed to connect to the paired host");
+        assert_eq!(classify_connect_failure(&generic_connect, true), "connection_failed");
+        assert_eq!(classify_connect_failure(&generic_connect, false), "connection_failed");
+        let wrapped_generic = anyhow::anyhow!("connection refused")
+            .context("failed to connect to the paired host");
+        assert_eq!(classify_connect_failure(&wrapped_generic, true), "connection_failed");
+        assert_eq!(classify_connect_failure(&wrapped_generic, false), "connection_failed");
+        for inner in [
+            "relay handshake failed",
+            "DNS error while connecting",
+            "dns resolution error",
+            "failed to lookup address information",
+            "No such host is known",
+            "failed to resolve host",
+        ] {
+            let wrapped =
+                anyhow::anyhow!(inner).context("failed to connect to the paired host");
+            assert_eq!(
+                classify_connect_failure(&wrapped, true),
+                "relay_unreachable",
+                "inner: {inner}"
+            );
+            assert_eq!(
+                classify_connect_failure(&wrapped, false),
+                "connection_failed",
+                "inner: {inner}"
+            );
+        }
+        let wrapped_timeout =
+            anyhow::anyhow!("timed out").context("failed to connect to the paired host");
+        assert_eq!(classify_connect_failure(&wrapped_timeout, true), "timeout");
+        assert_eq!(classify_connect_failure(&wrapped_timeout, false), "timeout");
+        let wrapped_relay_timeout = anyhow::anyhow!("relay connection timed out")
+            .context("failed to connect to the paired host");
+        assert_eq!(classify_connect_failure(&wrapped_relay_timeout, true), "timeout");
         assert_eq!(
             classify_connect_failure(&anyhow::anyhow!("pairing failed: expired"), true),
             "pairing_failed"

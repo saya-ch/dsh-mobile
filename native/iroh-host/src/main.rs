@@ -18,7 +18,8 @@ use clap::{Parser, Subcommand};
 use dsh_mobile_iroh_core::{
     create_private_directory, decode_wire, encode_wire, open_private_lock_file, pair_fail_text,
     read_line_bounded, read_private_file, validate_device_name, write_line, write_private, Wire,
-    ALPN, MAX_UNPAIRED_LINE, PAIR_BAD_CODE, PAIR_EXPIRED, PAIR_NO_WINDOW, PAIR_TOO_MANY_ATTEMPTS,
+    ALPN, MAX_UNPAIRED_LINE, PAIR_BAD_CODE, PAIR_DEVICE_LIMIT, PAIR_EXPIRED, PAIR_NO_WINDOW,
+    PAIR_TOO_MANY_ATTEMPTS,
 };
 use iroh::endpoint::{presets, Connection};
 use iroh::{Endpoint, EndpointAddr, EndpointId, TransportAddr};
@@ -872,6 +873,29 @@ async fn authorize(
                 bail!("pairing rejected");
             }
             if !paired && state.store.devices.len() >= MAX_DEVICES {
+                if state
+                    .pairing
+                    .as_ref()
+                    .is_some_and(|w| w.attempts >= PAIRING_MAX_ATTEMPTS)
+                {
+                    state.pairing = None;
+                    emit(&PluginOut::PairingClosed {
+                        reason: PAIR_TOO_MANY_ATTEMPTS.into(),
+                    });
+                }
+                drop(state);
+                timeout(
+                    PROXY_OPEN_BUDGET,
+                    write_line(
+                        &mut send,
+                        &encode_wire(&Wire::PairFail {
+                            reason: PAIR_DEVICE_LIMIT.into(),
+                        })?,
+                    ),
+                )
+                .await??;
+                send.finish()?;
+                let _ = timeout(Duration::from_secs(1), send.stopped()).await;
                 bail!("paired-device limit reached");
             }
             let mut next = state.store.clone();
@@ -1556,6 +1580,83 @@ mod tests {
         }
         assert!(host.state.lock().await.pairing.is_none());
         assert!(host.state.lock().await.store.devices.is_empty());
+        host.close().await;
+    }
+
+    #[tokio::test]
+    async fn real_quic_rejects_peer_beyond_device_limit_with_pair_fail() {
+        let host = TestHost::start(None).await;
+        {
+            let mut state = host.state.lock().await;
+            for i in 0..MAX_DEVICES {
+                state.store.devices.push(PairedDevice {
+                    id: iroh::SecretKey::generate().public().to_string(),
+                    name: format!("device-{i}"),
+                    paired_at: chrono_now(),
+                });
+            }
+        }
+        let message = encode_wire(&Wire::Pair {
+            code: "123456".into(),
+            name: "phone-33".into(),
+        })
+        .unwrap();
+        let (ep, conn, _send, mut recv) = host.client(iroh::SecretKey::generate(), &message).await;
+        let response = timeout(Duration::from_secs(5), read_line_bounded(&mut recv, 512))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            decode_wire(&response).unwrap(),
+            Wire::PairFail {
+                reason: PAIR_DEVICE_LIMIT.into()
+            }
+        );
+        let state = host.state.lock().await;
+        assert_eq!(state.store.devices.len(), MAX_DEVICES);
+        assert!(state.pairing.is_some());
+        drop(state);
+        conn.close(0u8.into(), b"test completed");
+        ep.close().await;
+        host.close().await;
+    }
+
+    #[tokio::test]
+    async fn real_quic_closes_exhausted_pairing_window_on_device_limit() {
+        let host = TestHost::start(None).await;
+        {
+            let mut state = host.state.lock().await;
+            for i in 0..MAX_DEVICES {
+                state.store.devices.push(PairedDevice {
+                    id: iroh::SecretKey::generate().public().to_string(),
+                    name: format!("device-{i}"),
+                    paired_at: chrono_now(),
+                });
+            }
+            state.pairing.as_mut().unwrap().attempts = PAIRING_MAX_ATTEMPTS - 1;
+        }
+        let message = encode_wire(&Wire::Pair {
+            code: "123456".into(),
+            name: "phone-33".into(),
+        })
+        .unwrap();
+        let (ep, conn, _send, mut recv) = host.client(iroh::SecretKey::generate(), &message).await;
+        let response = timeout(Duration::from_secs(5), read_line_bounded(&mut recv, 512))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            decode_wire(&response).unwrap(),
+            Wire::PairFail {
+                reason: PAIR_DEVICE_LIMIT.into()
+            }
+        );
+        let state = host.state.lock().await;
+        assert_eq!(state.store.devices.len(), MAX_DEVICES);
+        assert!(state.pairing.is_none());
+        drop(state);
+        conn.close(0u8.into(), b"test completed");
+        ep.close().await;
         host.close().await;
     }
 

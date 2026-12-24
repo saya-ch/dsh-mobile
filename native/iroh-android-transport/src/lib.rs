@@ -138,6 +138,16 @@ impl AndroidTransportSession {
         )
     }
 
+    /// Clone the underlying endpoint handle (e.g. to notify it of a network change).
+    pub fn endpoint(&self) -> Endpoint {
+        self.endpoint.clone()
+    }
+
+    /// Notify iroh of an OS network change so sockets and relay paths rebind.
+    pub async fn network_change(&self) {
+        self.endpoint.network_change().await;
+    }
+
     /// Stop accepting, close QUIC, join every proxy child and close the endpoint.
     pub async fn close(mut self) {
         if let Some(stop) = self.stop.take() {
@@ -502,7 +512,8 @@ fn accepts_connect_head(head: &str, authority: &str) -> bool {
         }
         match name.as_str() {
             "host" if !host && value == authority => host = true,
-            "user-agent" | "accept" => {}
+            "user-agent" | "accept" | "accept-encoding" | "accept-language" | "cache-control"
+            | "pragma" => {}
             "proxy-connection" | "connection"
                 if value.eq_ignore_ascii_case("keep-alive")
                     || value.eq_ignore_ascii_case("close") => {}
@@ -785,6 +796,21 @@ mod tests {
         ));
         assert!(!accepts_connect_head(
             &head.replace("User-Agent: Java/17", "Transfer-Encoding: chunked"),
+            &authority
+        ));
+        for header in [
+            "Accept-Encoding: gzip, deflate",
+            "Accept-Language: en-US,en;q=0.9",
+            "Cache-Control: no-cache",
+            "Pragma: no-cache",
+        ] {
+            assert!(
+                accepts_connect_head(&head.replace("User-Agent: Java/17", header), &authority),
+                "expected {header} to be accepted"
+            );
+        }
+        assert!(!accepts_connect_head(
+            &head.replace("User-Agent: Java/17", "User-Agent: bad\x07value"),
             &authority
         ));
     }

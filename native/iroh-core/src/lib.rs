@@ -26,6 +26,7 @@ pub const PAIR_NO_WINDOW: &str = "no-window";
 pub const PAIR_EXPIRED: &str = "expired";
 pub const PAIR_TOO_MANY_ATTEMPTS: &str = "too-many-attempts";
 pub const PAIR_BAD_CODE: &str = "bad-code";
+pub const PAIR_DEVICE_LIMIT: &str = "device-limit";
 
 /// QUIC authenticates peers and prevents network replay; this protocol only
 /// establishes authorization and discriminates raw proxy streams.
@@ -232,6 +233,7 @@ pub fn decode_wire(line: &str) -> Result<Wire> {
                 PAIR_EXPIRED,
                 PAIR_TOO_MANY_ATTEMPTS,
                 PAIR_BAD_CODE,
+                PAIR_DEVICE_LIMIT,
             ]
             .contains(&reason.as_str()) =>
         {
@@ -248,6 +250,7 @@ pub fn pair_fail_text(code: &str) -> String {
         PAIR_EXPIRED => i18n::t("配对窗口已过期", "the pairing window has expired"),
         PAIR_TOO_MANY_ATTEMPTS => i18n::t("配对尝试次数超限", "too many pairing attempts"),
         PAIR_BAD_CODE => i18n::t("配对码不正确", "the pairing code is incorrect"),
+        PAIR_DEVICE_LIMIT => i18n::t("已达配对设备数量上限", "paired-device limit reached"),
         _ => i18n::t("配对失败", "pairing failed"),
     }
     .to_string()
@@ -556,6 +559,9 @@ mod tests {
             Wire::HelloOk,
             Wire::PairFail {
                 reason: PAIR_BAD_CODE.into(),
+            },
+            Wire::PairFail {
+                reason: PAIR_DEVICE_LIMIT.into(),
             },
         ] {
             assert_eq!(decode_wire(&encode_wire(&m).unwrap()).unwrap(), m);
