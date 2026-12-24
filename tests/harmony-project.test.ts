@@ -48,6 +48,8 @@ describe('Harmony project invariants', () => {
     expect(store).toContain('HUKS_ALG_AES')
     expect(store).toContain('HUKS_MODE_GCM')
     expect(store).toContain('HUKS_TAG_AE_TAG')
+    expect(store).toContain('encodeDevices(devices)')
+    expect(store).toContain('decodeDevice(row)')
     expect(store).toContain('await this.encrypt(serialized)')
     expect(store).not.toContain('this.store.put(STORE_KEY, serialized)')
     expect(store).toContain('DeviceStorageUnavailable')

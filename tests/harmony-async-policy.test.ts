@@ -6,6 +6,19 @@ interface Queue { run<T>(operation: () => Promise<T>): Promise<T> }
 interface Owner { begin(generation: number): void; cancel(): void; admit<T>(generation: number, factory: () => T): T }
 const pause = () => new Promise<void>(resolve => setTimeout(resolve, 3))
 
+interface DeviceModel { instanceId: string; status: string; deviceToken: string; origin: { host: string; port: number; serialized: string } }
+interface PairingModels {
+  PairedDevice: new (...args: Array<Object | null>) => DeviceModel
+  copyDevice(device: DeviceModel): DeviceModel
+  encodeDevices(devices: DeviceModel[]): string
+  decodeDevice(value: unknown): DeviceModel | null
+  safeDocumentPath(path: string): string
+}
+
+async function pairingModels(): Promise<PairingModels> {
+  return await importArkts('../apps/harmony/entry/src/main/ets/model/PairingModels.ets') as PairingModels
+}
+
 describe('Harmony async ownership', () => {
   it('serialises an entire storage read-modify-write transaction', async () => {
     const { SerialQueue } = await importArkts('../apps/harmony/entry/src/main/ets/security/SerialQueue.ets') as { SerialQueue: new () => Queue }
@@ -58,19 +71,26 @@ describe('Harmony async ownership', () => {
   })
 
   it('preserves device fields through the native class copy and rejects encoded auth paths', async () => {
-    const models = await importArkts('../apps/harmony/entry/src/main/ets/model/PairingModels.ets') as {
-      PairedDevice: new (...args: Array<Object | null>) => { instanceId: string; status: string; deviceToken: string }
-      copyDevice(device: { instanceId: string; status: string; deviceToken: string }): { instanceId: string; status: string; deviceToken: string }
-      safeDocumentPath(path: string): string
-    }
+    const models = await pairingModels()
     const origin = { host: 'localhost', port: 3443, serialized: 'https://localhost:3443' }
     const device = new models.PairedDevice('a'.repeat(64), null, 'b'.repeat(32), 'Workstation', origin, 'c'.repeat(43), 10_000, '', '/', 'REACHABLE')
     const copy = models.copyDevice(device)
     expect(copy).not.toBe(device)
     expect(copy).toEqual(device)
-    expect(JSON.stringify(copy)).toContain('deviceToken')
     expect(models.safeDocumentPath('/%6dobile-access/login')).toBe('/')
     expect(models.safeDocumentPath('/safe/%2e%2e/mobile-access/login')).toBe('/')
     expect(models.safeDocumentPath('/dsh/file?name=a%20b')).toBe('/dsh/file?name=a%20b')
+  })
+
+  it('round trips a saved device with a canonical Origin and no installation ID', async () => {
+    const models = await pairingModels()
+    const origin = { host: '2001:db8::1', port: 3443, serialized: 'https://[2001:db8::1]:3443' }
+    const device = new models.PairedDevice('a'.repeat(64), null, 'b'.repeat(32), 'Workstation', origin, 'c'.repeat(43), 10_000, '', '/', 'REACHABLE')
+    const [stored] = JSON.parse(models.encodeDevices([device]))
+    expect(stored.origin).toBe(origin.serialized)
+    expect(models.decodeDevice(stored)).toEqual(device)
+    expect(models.decodeDevice({ ...stored, origin })).toBeNull()
+    expect(models.decodeDevice({ ...stored, origin: `${origin.serialized}/other` })).toBeNull()
+    expect(models.decodeDevice({ ...stored, installationId: 12 })).toBeNull()
   })
 })

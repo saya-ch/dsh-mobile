@@ -82,7 +82,7 @@ export class CertificateTrust {
     originHost: string, caPem: string): Promise<boolean> {
     if (pemCerts !== undefined && pemCerts.length > 6 || x509Certs !== undefined && x509Certs.length > 6) return false
     const chain: Uint8Array[] = []
-    if (pemCerts !== undefined) {
+    if (pemCerts !== undefined && pemCerts.length > 0) {
       for (const pem of pemCerts) {
         const der: Uint8Array | null = CertificateTrust.derFromPem(pem)
         if (der === null) return false
@@ -114,8 +114,7 @@ export class CertificateTrust {
       }
       const anchor: cert.X509Cert = await cert.createX509Cert({ data: der, encodingFormat: cert.EncodingFormat.FORMAT_DER })
       if (certificates[0].getBasicConstraints() >= 0) return false
-      // The callback may omit the root or an intermediate. Building the chain
-      // with only this explicit trust anchor validates either representation.
+      // The callback need not carry the root; the saved CA is the only trust anchor.
       const chain: cert.X509CertChain = cert.createX509CertChain(certificates)
       await chain.validate({
         date: asn1Date(new Date()),

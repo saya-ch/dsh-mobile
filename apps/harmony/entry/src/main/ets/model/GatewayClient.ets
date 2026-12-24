@@ -180,7 +180,7 @@ export class GatewayClient {
     this.requireJson(response)
     const session: NativeSession = this.parseSession(response, target.instanceId, true)
     if (session.deviceToken === null || session.deviceExpiresAt === null) throw new GatewayError('INVALID_RESPONSE')
-    const displayName: string = normalizedDisplayName(requestedName) ?? target.origin.host
+    const displayName: string = normalizedDisplayName(requestedName) ?? target.origin.host.substring(0, 32)
     return {
       device: new PairedDevice(target.instanceId, session.installationId, session.deviceId, displayName,
         target.origin, session.deviceToken, session.deviceExpiresAt, caPem, '/', 'REACHABLE'),

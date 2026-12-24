@@ -3,10 +3,9 @@ import { huks } from '@kit.UniversalKeystoreKit'
 import { cryptoFramework } from '@kit.CryptoArchitectureKit'
 import { util } from '@kit.ArkTS'
 import { common } from '@kit.AbilityKit'
-import { normalizedDisplayName, normalizeOrigin } from '../security/GatewayPolicy'
 import { CertificateTrust } from '../security/CertificateTrust'
 import { SerialQueue } from '../security/SerialQueue'
-import { DeviceStatus, PairedDevice, safeDocumentPath } from './PairingModels'
+import { decodeDevice, encodeDevices, PairedDevice } from './PairingModels'
 
 const KEY_ALIAS: string = 'dsh_mobile_harmony_devices_v1'
 const STORE_KEY: string = 'encrypted_devices_v1'
@@ -83,33 +82,6 @@ export class DeviceStore {
     return util.TextDecoder.create('utf-8').decodeToString(plain.outData)
   }
 
-  private async parseDevice(value: Object): Promise<PairedDevice> {
-    if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new DeviceStorageUnavailable()
-    const row: Record<string, Object> = value as Record<string, Object>
-    const required: string[] = ['instanceId', 'deviceId', 'displayName', 'origin', 'deviceToken', 'expiresAt', 'caPem', 'lastDocumentPath', 'status']
-    for (const key of required) if (row[key] === undefined) throw new DeviceStorageUnavailable()
-    if (typeof row.instanceId !== 'string' || !/^[a-f0-9]{64}$/.test(row.instanceId) ||
-      typeof row.deviceId !== 'string' || !/^[a-f0-9]{32}$/.test(row.deviceId) ||
-      typeof row.deviceToken !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(row.deviceToken) ||
-      typeof row.displayName !== 'string' || normalizedDisplayName(row.displayName) !== row.displayName ||
-      typeof row.origin !== 'string' || normalizeOrigin(row.origin)?.serialized !== row.origin ||
-      typeof row.expiresAt !== 'number' || !Number.isSafeInteger(row.expiresAt) || row.expiresAt <= 0 ||
-      typeof row.caPem !== 'string' || typeof row.lastDocumentPath !== 'string' ||
-      typeof row.status !== 'string' || ['UNKNOWN', 'REACHABLE', 'UNREACHABLE', 'REVOKED', 'EXPIRED'].indexOf(row.status) < 0) {
-      throw new DeviceStorageUnavailable()
-    }
-    const installationId: string | null = row.installationId === undefined ? null : row.installationId as string
-    if (installationId !== null && !/^[a-f0-9]{64}$/.test(installationId)) throw new DeviceStorageUnavailable()
-    if (row.caPem.length > 0 && await CertificateTrust.validatePairingCa(CertificateTrust.derFromPem(row.caPem) ?? new Uint8Array(), row.instanceId) === null) {
-      // A malformed or expired CA never becomes a fresh credential. Retain the
-      // record for explicit repair/removal, rather than overwriting the store.
-      if (CertificateTrust.derFromPem(row.caPem) === null) throw new DeviceStorageUnavailable()
-    }
-    return new PairedDevice(row.instanceId, installationId, row.deviceId, row.displayName,
-      normalizeOrigin(row.origin)!, row.deviceToken, row.expiresAt, row.caPem,
-      safeDocumentPath(row.lastDocumentPath), row.status as DeviceStatus)
-  }
-
   async load(): Promise<PairedDevice[]> {
     return this.queue.run(() => this.loadUnlocked())
   }
@@ -123,7 +95,12 @@ export class DeviceStore {
       if (!Array.isArray(payload) || payload.length > MAX_DEVICES) throw new DeviceStorageUnavailable()
       const devices: PairedDevice[] = []
       for (const row of payload) {
-        const device: PairedDevice = await this.parseDevice(row as Object)
+        const device: PairedDevice | null = decodeDevice(row)
+        // Expired pins stay readable for removal. Renewal checks validity and fingerprint
+        // before using one; loading the list only checks the persisted encoding.
+        if (device === null || (device.caPem.length > 0 && CertificateTrust.derFromPem(device.caPem) === null)) {
+          throw new DeviceStorageUnavailable()
+        }
         if (devices.some((existing) => existing.instanceId === device.instanceId)) throw new DeviceStorageUnavailable()
         devices.push(device)
       }
@@ -136,7 +113,7 @@ export class DeviceStore {
 
   private async saveAllUnlocked(devices: PairedDevice[]): Promise<void> {
     if (devices.length > MAX_DEVICES) throw new DeviceStorageUnavailable()
-    const serialized: string = JSON.stringify(devices)
+    const serialized: string = encodeDevices(devices)
     const encrypted: string = await this.encrypt(serialized)
     await this.store.put(STORE_KEY, encrypted)
     await this.store.flush()

@@ -92,6 +92,7 @@ struct Index {
       await SessionCookies.install(result.device.origin, result.session)
       if (!this.gate.current(generation)) return
       await this.loadDevices()
+      if (!this.gate.current(generation)) return
       this.openWeb(result.device)
       this.pairUrl = ''
       this.pairingName = ''
@@ -139,6 +140,7 @@ struct Index {
       await SessionCookies.install(device.origin, session)
       if (!this.gate.current(generation)) return
       await this.loadDevices()
+      if (!this.gate.current(generation)) return
       this.openWeb(connected)
     } catch (error) {
       await this.showConnectionFailure(device, error, generation)
