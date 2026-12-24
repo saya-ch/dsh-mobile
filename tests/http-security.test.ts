@@ -35,11 +35,13 @@ describe('setSecurityHeaders', () => {
     expect(strict.has('media-src')).toBe(false)
     expect(strict.get('default-src')).toBe("'self'")
     expect(gui.get('default-src')).toBe(strict.get('default-src'))
-    for (const name of ['script-src', 'connect-src', 'worker-src', 'img-src', 'font-src', 'object-src', 'base-uri', 'form-action']) {
+    for (const name of ['script-src', 'worker-src', 'img-src', 'font-src', 'object-src', 'base-uri', 'form-action']) {
       expect(gui.get(name), name).toBe(strict.get(name))
     }
     expect(gui.get('script-src')).toBe("'self' 'unsafe-inline' 'unsafe-eval'")
-    expect(gui.get('connect-src')).toBe("'self'")
+    expect(strict.get('connect-src')).toBe("'self'")
+    expect(gui.get('connect-src')).toBe("'self' blob:")
+    expect(gui.get('connect-src')).not.toMatch(/https?:|wss?:|data:|\*/u)
     expect(gui.get('media-src')).not.toMatch(/https?:|\*/u)
   })
 

@@ -36,6 +36,11 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
   alive.
 - Keep the iroh sidecar's stderr drained to prevent pipe stalls (with defensive stdout draining) for the child's lifetime, and report stream failures as an unexpected sidecar exit even while startup or pairing waits are pending ([#568](https://github.com/saya-ch/dsh-mobile/issues/568)).
 - Record refused iroh cleanup failures as `iroh_cleanup_failed` in channel status when a startup or pairing wait ends the sidecar instead of leaving status at a plain exit, and reject a pairing wait ending on sidecar exit or stream error immediately without holding the provider coordinator queue during teardown ([#569](https://github.com/saya-ch/dsh-mobile/pull/569)).
+- Allow proxied GUI documents to read same-origin `blob:` URLs (`connect-src 'self' blob:`) while keeping gateway-owned documents strictly `'self'`, and capture same-origin `blob:` `<a download>` links in the Android App WebView through the existing `files.save` bridge. Reported by [@leonchang35](https://github.com/leonchang35) in [#571](https://github.com/saya-ch/dsh-mobile/issues/571).
+
+### Windows
+
+- Allow same-origin `blob:https://` downloads and preserve the suggested filename from WebView2 instead of falling back to the raw object URL identifier. Reported by [@leonchang35](https://github.com/leonchang35) in [#571](https://github.com/saya-ch/dsh-mobile/issues/571).
 
 ## 0.9.19 - 2026-12-22
 

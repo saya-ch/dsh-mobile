@@ -145,6 +145,18 @@ describe('createViewerNativeSave sender', () => {
     expect(state.staged.size).toBe(0)
   })
 
+  it('reports a native busy error code as busy', async () => {
+    const bridge = {
+      capabilities: async () => [VIEWER_NATIVE_SAVE_CAPABILITY],
+      invoke: async (action: string) => {
+        if (action === 'files.save.begin') throw Object.assign(Error('another save is active'), { code: 'busy' })
+        return { ok: true }
+      },
+    }
+    const sender = createViewerNativeSave(bridge)
+    expect(await sender.save(fileOf(12), () => true, new AbortController().signal)).toBe('busy')
+  })
+
   it('reports a refused destination write as failed', async () => {
     const { state, bridge } = fakeNative(); state.finishFails = true
     const sender = createViewerNativeSave(bridge)

@@ -109,7 +109,8 @@ export function setSecurityHeaders(response: ServerResponse, tls: boolean, frami
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
     "font-src 'self' data:",
-    "connect-src 'self'",
+    // Proxied GUI reads same-origin blob: object URLs (e.g. downloads); gateway-owned docs stay strictly 'self'.
+    proxied ? "connect-src 'self' blob:" : "connect-src 'self'",
     "worker-src 'self' blob:",
     // GUI plugins may fetch same-origin media into object URLs before playback.
     ...(proxied ? ["media-src 'self' blob:"] : []),

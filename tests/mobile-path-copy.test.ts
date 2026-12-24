@@ -408,6 +408,30 @@ describe('installMobilePathCopy', () => {
     expect(node.textContent).toBe('Copied: q.md')
     dispose()
   })
+  it('reuses a supplied shared toast without creating or disposing it', async () => {
+    const harness = listenerDocument()
+    const shown: string[] = []
+    const sharedDispose = vi.fn()
+    const sharedToast = {
+      node: fakeNode().node,
+      show: (message: string) => { shown.push(message) },
+      dispose: sharedDispose,
+    }
+    const dispose = installMobilePathCopy({
+      document: harness.document,
+      isTouchPrimary: () => true,
+      labels,
+      toast: sharedToast,
+      io: { writeText: () => Promise.resolve(), execCopy: () => false },
+    })
+    expect(harness.body.appended).toHaveLength(0)
+    harness.handler({ target: tapTarget(ownerStub('shared.md')) })
+    await flush()
+    expect(shown).toEqual(['Copied: shared.md'])
+    dispose()
+    expect(sharedDispose).not.toHaveBeenCalled()
+    expect(harness.body.removed).toHaveLength(0)
+  })
 })
 
 describe('touch-query drift guard', () => {
