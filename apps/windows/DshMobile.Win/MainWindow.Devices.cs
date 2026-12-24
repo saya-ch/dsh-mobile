@@ -68,7 +68,18 @@ public partial class MainWindow
         SyncRelativeTimeTimer();
     }
 
-    private Border BuildDeviceCard(
+    /// <summary>
+    /// Build one device card and return the element that owns it.
+    /// </summary>
+    /// <remarks>
+    /// The card is a Grid with two layers rather than a single Border: a text-free
+    /// background Border carrying the shadow, and the content Border on top of it without
+    /// an Effect. WPF rasterizes a subtree that has an Effect applied before compositing,
+    /// which switches that subtree off ClearType, so a shadow on the content Border made
+    /// every label inside the card render grayscale-soft while headings outside stayed
+    /// crisp (issue #575: 0% colored edge pixels inside the card).
+    /// </remarks>
+    private Grid BuildDeviceCard(
         SavedDevice device, IReadOnlyList<SavedDevice> ordered, DateTimeOffset now)
     {
         var status = DeviceStatus.Resolve(device, _current?.EndpointId, ObservedFor(device));
@@ -214,19 +225,38 @@ public partial class MainWindow
         // the same secondary actions (the phone's long press).
         grid.ContextMenu = menu;
 
-        var card = new Border
+        // Content layer: no Effect, so the text inside keeps ClearType. Same geometry as
+        // before - CornerRadius 16, 1 DIP border, 18/14/18/14 padding.
+        var content = new Border
         {
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(16),
             Padding = new Thickness(18, 14, 18, 14),
-            Margin = new Thickness(0, 0, 0, 10),
             Child = grid,
         };
-        card.SetResourceReference(Border.BackgroundProperty, "CardBrush");
+        content.SetResourceReference(Border.BackgroundProperty, "CardBrush");
         // The same material edge as GroupCard: this card is built in code, so it has to ask
         // for the gradient explicitly or it keeps the flat outline every other card dropped.
-        card.SetResourceReference(Border.BorderBrushProperty, "CardBorderGradientBrush");
-        card.SetResourceReference(Border.EffectProperty, "CardShadow");
+        content.SetResourceReference(Border.BorderBrushProperty, "CardBorderGradientBrush");
+
+        // Shadow layer: the same surface with the CardShadow on it and nothing else inside,
+        // so the rasterized subtree contains no glyphs. IsHitTestVisible=False keeps the
+        // pointer events, tooltip and context menu owned by the content layer above it.
+        var shadow = new Border
+        {
+            CornerRadius = new CornerRadius(16),
+            IsHitTestVisible = false,
+        };
+        shadow.SetResourceReference(Border.BackgroundProperty, "CardBrush");
+        shadow.SetResourceReference(Border.EffectProperty, "CardShadow");
+
+        // The card itself is the Grid that stacks the two layers; the 10 DIP bottom gap
+        // between cards lives on it, so the spacing is unchanged.
+        var card = new Grid
+        {
+            Margin = new Thickness(0, 0, 0, 10),
+            Children = { shadow, content },
+        };
         // Double-clicking anywhere on the card opens it, the way a row on the phone
         // does; the buttons stay the discoverable path.
         card.MouseLeftButtonDown += (_, e) =>
