@@ -634,6 +634,7 @@ public partial class MainWindow : Window
             // formats; try the JSON contract first, then the pairing URL.
             var descriptor = PairingDescriptor.Parse(input);
             device = SavedDevice.FromDescriptor(descriptor);
+            _pendingAdopt = null;
             irohCode = descriptor.IrohCode;
             gatewayToken = descriptor.GatewayToken;
         }
@@ -644,6 +645,15 @@ public partial class MainWindow : Window
                 var link = UrlPairing.Parse(input);
                 if (_pendingAdopt is not null)
                 {
+                    if (_pendingAdopt.Channel == "iroh")
+                    {
+                        // An iroh row keeps its own endpoint identity; never silently
+                        // convert it into a LAN/remote record via a pasted URL link.
+                        MessageBox.Show(this,
+                            Strings.Get("Pairing_ReneedIrohBody"),
+                            Strings.Pairing_ReneedTitle, MessageBoxButton.OK, MessageBoxImage.Information);
+                        return;
+                    }
                     // Address follow: the new link must come from the same
                     // computer; the name is kept, the token is re-paired.
                     if (link.InstanceId != _pendingAdopt.InstanceId)
@@ -874,7 +884,10 @@ public partial class MainWindow : Window
             ShowAddPanel(true);
             DescriptorBox.Focus();
             _pendingAdopt = device;
-            MessageBox.Show(this, Strings.Pairing_ReneedBody,
+            var body = _pendingAdopt.Channel == "iroh"
+                ? Strings.Get("Pairing_ReneedIrohBody")
+                : Strings.Pairing_ReneedBody;
+            MessageBox.Show(this, body,
                 Strings.Pairing_ReneedTitle, MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
@@ -927,7 +940,6 @@ public partial class MainWindow : Window
         _busy = true;
         _userCancelled = false;
         _connectCts = new CancellationTokenSource();
-        _connectCts.CancelAfter(TimeSpan.FromSeconds(120));
         _irohDiagnostics = string.Empty;
         Log($"connect target: {device.InstanceId[..12]}… channel={device.Channel} " +
             $"mode={(pairingCode is not null ? "iroh-pair" : gatewayToken is not null ? "url-pair" : "renew")}");
@@ -936,8 +948,18 @@ public partial class MainWindow : Window
             NativeSession session;
             if (isIroh)
             {
+                // Sidecar provisioning can download 14.8 MB over a slow link; keep it
+                // outside the 120s connect budget so only user cancel or window close
+                // aborts the download (HttpClient enforces its own transfer timeout).
+                SetProgress(Strings.Connect_PreparingIroh);
+                var cts = _connectCts;
+                var ct = cts.Token;
+                var sidecarPath = await SidecarProvisioner.EnsureAsync(DataRoot, Log, ct);
+                if (!ReferenceEquals(_connectCts, cts)) return;
+                ct.ThrowIfCancellationRequested();
+                cts.CancelAfter(TimeSpan.FromSeconds(120));
                 SetProgress(Strings.Connect_ConnectingIroh);
-                var carrier = await StartCarrierWithRetryAsync(device, pairingCode, _connectCts.Token);
+                var carrier = await StartCarrierWithRetryAsync(sidecarPath, device, pairingCode, ct);
                 _carrier = carrier;
                 carrier.Failed += reason =>
                 {
@@ -946,13 +968,28 @@ public partial class MainWindow : Window
                     {
                         Dispatcher.BeginInvoke(new Action(() =>
                         {
-                            if (_carrier is null) return;
-                            SetProgress(Strings.Connect_Interrupted);
+                            if (!ReferenceEquals(_carrier, carrier)) return;
+                            var notify = _settings.BackgroundNotifications;
+                            // Keep the tray icon visible until the balloon has been raised.
+                            StopTaskWatcher(keepTrayIcon: notify);
+                            _carrier = null;
+                            _current = null;
+                            carrier.Dispose();
                             // The progress line lives on the connect page, which is
                             // hidden while the user is reading the page. The bar stays
                             // visible, so the disconnect has to show up there too.
                             BrowserTitle.Text = string.Format(Strings.Connect_InterruptedTitle, device.Name);
-                            if (_settings.BackgroundNotifications)
+                            SetProgress(Strings.Connect_Interrupted);
+                            if (!_busy) SetBusyButtons(false);
+                            else if (_connectCts is not null)
+                            {
+                                // Abort any in-flight connect step immediately instead of
+                                // waiting out the remaining timeout after the sidecar died.
+                                try { _connectCts.Cancel(); }
+                                catch (ObjectDisposedException) { }
+                            }
+                            if (ConnectPage.Visibility == Visibility.Visible) RefreshDeviceList();
+                            if (notify)
                                 ShowTrayBalloon(Strings.Connect_Interrupted, reason, System.Windows.Forms.ToolTipIcon.Warning);
                         }));
                     }
@@ -963,6 +1000,7 @@ public partial class MainWindow : Window
             }
             else
             {
+                _connectCts.CancelAfter(TimeSpan.FromSeconds(120));
                 SetProgress(Strings.Connect_VerifyingComputer);
                 if (gatewayToken is not null && !device.HasPinnedCa)
                 {
@@ -1131,12 +1169,8 @@ public partial class MainWindow : Window
     }
 
     private async Task<IrohCarrier> StartCarrierWithRetryAsync(
-        SavedDevice device, string? pairingCode, CancellationToken ct)
+        string sidecarPath, SavedDevice device, string? pairingCode, CancellationToken ct)
     {
-        // The sidecar is not bundled: acquire the pinned official artifact (verified
-        // by byte count + SHA-256) once before the retry loop starts.
-        SetProgress(Strings.Connect_PreparingIroh);
-        var sidecarPath = await SidecarProvisioner.EnsureAsync(DataRoot, Log, ct);
         for (var attempt = 1; ; attempt++)
         {
             var carrier = new IrohCarrier(sidecarPath);

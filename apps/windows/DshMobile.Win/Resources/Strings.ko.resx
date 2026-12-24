@@ -319,6 +319,10 @@ iroh 설명자 오류: {0}
     <value>이 컴퓨터의 기기 자격 증명이 만료되었거나 읽을 수 없습니다. 이 컴퓨터의 현재 페어링 링크를 붙여 넣으면 주소와 이름이 자동으로 업데이트됩니다.</value>
     <comment>Message box body when the stored credential is unusable</comment>
   </data>
+  <data name="Pairing_ReneedIrohBody" xml:space="preserve">
+    <value>이 컴퓨터의 기기 자격 증명이 만료되었거나 읽을 수 없습니다. 새 QR 코드를 생성하고 이 컴퓨터의 현재 iroh 페어링 설명자(JSON)를 붙여 넣으십시오.</value>
+    <comment>Message box body when a stored iroh credential is unusable</comment>
+  </data>
   <data name="Pairing_NotSameComputer" xml:space="preserve">
     <value>새 링크가 같은 컴퓨터가 아닙니다(instanceId 불일치)</value>
     <comment>Exception message surfaced as "配对链接错误：" in the invalid-content dialog</comment>
@@ -586,11 +590,27 @@ Windows 클라이언트를 최신 버전으로 업데이트하십시오(설정 �
     <value>연결 시간이 초과되었습니다. 컴퓨터 측 iroh 채널이 준비 상태이고 양쪽 네트워크에 접근할 수 있는지 확인한 후 다시 시도하십시오.</value>
     <comment>Hint for a timeout/cancellation</comment>
   </data>
+  <data name="Diagnosis_TimeoutDirect" xml:space="preserve">
+    <value>연결 시간이 초과되었습니다. 컴퓨터 측 게이트웨이가 실행 중이고 접근 가능한지 확인한 후 다시 시도하십시오.</value>
+    <comment>Hint for a LAN/remote timeout/cancellation</comment>
+  </data>
+  <data name="Diagnosis_IrohRelayUnsupported" xml:space="preserve">
+    <value>현재 iroh 구성 요소 버전은 사용자 지정 릴레이(--relay-url)를 지원하지 않습니다.
+
+사용자 지정 릴레이를 사용하기 전에 클라이언트와 iroh 구성 요소를 업데이트하거나 릴레이 설정을 제거한 후 다시 시도하십시오.</value>
+    <comment>Hint when the pinned sidecar predates --relay-url</comment>
+  </data>
+  <data name="Diagnosis_SidecarDownloadFailed" xml:space="preserve">
+    <value>iroh 구성 요소를 다운로드하거나 무결성을 확인하지 못했습니다.
+
+네트워크/프록시 연결을 확인한 후 다시 시도하십시오. 계속 실패하면 먼저 컴퓨터 측 DSH Mobile 플러그인에서 iroh 구성 요소를 설치하십시오.</value>
+    <comment>Hint when the iroh sidecar download or SHA-256/size verification fails</comment>
+  </data>
   <data name="Diagnosis_IrohNoAddress" xml:space="preserve">
     <value>iroh가 해당 컴퓨터 측 주소를 찾지 못했습니다(자동 재시도 2회 완료).
 
 EndpointId: {0}
-프록시/VPN에서 dns.iroh.link, iroh.link, relay.iroh.network의 DNS와 UDP를 허용하십시오.</value>
+프록시/VPN에서 dns.iroh.link, iroh.link, *.relay.n0.iroh.link 및 사용자 지정 릴레이 도메인(예: relay.saya.work)의 DNS와 UDP를 허용하십시오.</value>
     <comment>iroh discovery found no addressing information</comment>
   </data>
   <data name="Diagnosis_IrohConnectTimeout" xml:space="preserve">

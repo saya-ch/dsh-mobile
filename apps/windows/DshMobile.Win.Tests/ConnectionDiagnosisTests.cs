@@ -143,6 +143,79 @@ public class ConnectionDiagnosisTests
         Assert.DoesNotContain("TLS", failure.Hint);
     }
 
+    [Theory]
+    [InlineData("CA fingerprint mismatch against QR code")]
+    [InlineData("The pinned CA does not match the presented certificate")]
+    [InlineData("The pairing CA does not match the QR code fingerprint; the computer connected to may not be the one the QR code points to")]
+    public void EnglishCaMismatchIsClassifiedAsCaMismatchNotTls(string message)
+    {
+        var previous = System.Globalization.CultureInfo.CurrentUICulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentUICulture = System.Globalization.CultureInfo.GetCultureInfo("en");
+            var failure = ConnectionDiagnosis.Diagnose(
+                new InvalidOperationException(message), null, Direct());
+            Assert.Equal(ConnectionFailureKind.CaMismatch, failure.Kind);
+            Assert.False(failure.Repair);
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentUICulture = previous;
+        }
+    }
+
+    [Fact]
+    public void RelayUnsupportedSidecarGetsDedicatedDiagnosis()
+    {
+        var failure = ConnectionDiagnosis.Diagnose(
+            new InvalidOperationException(
+                "iroh relay selection needs a newer sidecar than 0.1.0-alpha.2; update the iroh component before using a relay"),
+            null, Iroh());
+        Assert.Equal(ConnectionFailureKind.IrohRelayUnsupported, failure.Kind);
+        Assert.False(failure.Repair);
+        Assert.Contains("--relay-url", failure.Hint);
+    }
+
+    [Theory]
+    [InlineData("iroh sidecar download failed SHA-256/size verification")]
+    [InlineData("iroh sidecar failed SHA-256 pin verification; refusing to launch")]
+    [InlineData("iroh sidecar download failed size verification (expected 100 bytes, got 50)")]
+    [InlineData("iroh sidecar download failed size verification (got 1401000, expected 14861312)")]
+    [InlineData("iroh sidecar is not the pinned artifact")]
+    public void SidecarDownloadErrorsGetDedicatedDiagnosis(string message)
+    {
+        var failure = ConnectionDiagnosis.Diagnose(
+            new InvalidOperationException(message), null, Iroh());
+        Assert.Equal(ConnectionFailureKind.SidecarDownloadFailed, failure.Kind);
+        Assert.False(failure.Repair);
+        Assert.NotEqual(message, failure.Hint);
+    }
+
+    [Fact]
+    public void ByteCountContaining401IsNotCredentialExpired()
+    {
+        const string message = "iroh sidecar download failed size verification (got 1401000, expected 14861312)";
+        Assert.False(ConnectionDiagnosis.IsCredentialFailure(message, null));
+        var failure = ConnectionDiagnosis.Diagnose(new InvalidOperationException(message), null, Iroh());
+        Assert.Equal(ConnectionFailureKind.SidecarDownloadFailed, failure.Kind);
+        Assert.NotEqual(ConnectionFailureKind.CredentialExpired, failure.Kind);
+    }
+
+    [Fact]
+    public void TimeoutMentionsIrohOnlyForIrohChannel()
+    {
+        var irohTimeout = ConnectionDiagnosis.Diagnose(new TimeoutException("timed out"), null, Iroh());
+        Assert.Equal(ConnectionFailureKind.Timeout, irohTimeout.Kind);
+        Assert.Contains("iroh", irohTimeout.Hint, StringComparison.OrdinalIgnoreCase);
+
+        foreach (var target in new[] { Direct("lan", "192.168.1.18"), Direct("remote", "example.com") })
+        {
+            var directTimeout = ConnectionDiagnosis.Diagnose(new TimeoutException("timed out"), null, target);
+            Assert.Equal(ConnectionFailureKind.Timeout, directTimeout.Kind);
+            Assert.DoesNotContain("iroh", directTimeout.Hint, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
     [Fact]
     public void TlsFailureIsItsOwnCategory()
     {
@@ -267,6 +340,9 @@ public class ConnectionDiagnosisTests
             "No addressing information available for the endpoint", Iroh());
         Assert.Equal(ConnectionFailureKind.IrohDiscovery, failure.Kind);
         Assert.Contains("UDP", failure.Hint);
+        Assert.Contains("*.relay.n0.iroh.link", failure.Hint);
+        Assert.Contains("relay.saya.work", failure.Hint);
+        Assert.DoesNotContain("relay.iroh.network", failure.Hint);
     }
 
     [Fact]

@@ -71,4 +71,39 @@ public class LocalizationTests
         Assert.Contains("{1}", template);
         Assert.Contains("{2}", template);
     }
+
+    [Theory]
+    [InlineData("zh-CN")]
+    [InlineData("en")]
+    [InlineData("ja")]
+    [InlineData("ko")]
+    [InlineData("es")]
+    [InlineData("fr")]
+    [InlineData("de")]
+    [InlineData("it")]
+    public void NewDiagnosisAndRelayStringsExistInAllCultures(string culture)
+    {
+        var noAddress = Read("Diagnosis_IrohNoAddress", culture);
+        Assert.NotNull(noAddress);
+        Assert.Contains("*.relay.n0.iroh.link", noAddress);
+        Assert.Contains("relay.saya.work", noAddress);
+        Assert.DoesNotContain("relay.iroh.network", noAddress);
+
+        foreach (var key in new[]
+        {
+            "Pairing_ReneedIrohBody",
+            "Diagnosis_TimeoutDirect",
+            "Diagnosis_IrohRelayUnsupported",
+            "Diagnosis_SidecarDownloadFailed",
+        })
+        {
+            var value = Read(key, culture);
+            Assert.False(string.IsNullOrWhiteSpace(value), $"Missing {key} for {culture}");
+            if (culture != "zh-CN")
+            {
+                // Ensure each satellite actually carries a translation rather than falling back.
+                Assert.NotEqual(Read(key, "zh-CN"), value);
+            }
+        }
+    }
 }

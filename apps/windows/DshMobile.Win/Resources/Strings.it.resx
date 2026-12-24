@@ -319,6 +319,10 @@ Potrebbe essere il link di un altro computer. Continuare l’abbinamento?</value
     <value>Le credenziali del dispositivo per questo computer sono scadute o illeggibili. Incolla il link di abbinamento attuale di questo computer: indirizzo e nome verranno aggiornati automaticamente.</value>
     <comment>Message box body when the stored credential is unusable</comment>
   </data>
+  <data name="Pairing_ReneedIrohBody" xml:space="preserve">
+    <value>Le credenziali del dispositivo per questo computer sono scadute o illeggibili. Genera un nuovo codice QR e incolla il descrittore di abbinamento iroh attuale (JSON) di questo computer.</value>
+    <comment>Message box body when a stored iroh credential is unusable</comment>
+  </data>
   <data name="Pairing_NotSameComputer" xml:space="preserve">
     <value>Il nuovo link non appartiene allo stesso computer (instanceId diverso)</value>
     <comment>Exception message surfaced as "配对链接错误：" in the invalid-content dialog</comment>
@@ -586,11 +590,27 @@ Verifica che il gateway sul computer sia in esecuzione e incolla di nuovo il lin
     <value>Timeout della connessione. Verifica che il canale iroh sul computer sia pronto e che le reti delle due parti siano raggiungibili, poi riprova.</value>
     <comment>Hint for a timeout/cancellation</comment>
   </data>
+  <data name="Diagnosis_TimeoutDirect" xml:space="preserve">
+    <value>Timeout della connessione. Verifica che il gateway sul computer sia in esecuzione e raggiungibile, poi riprova.</value>
+    <comment>Hint for a LAN/remote timeout/cancellation</comment>
+  </data>
+  <data name="Diagnosis_IrohRelayUnsupported" xml:space="preserve">
+    <value>La versione attuale del componente iroh non supporta i relay personalizzati (--relay-url).
+
+Aggiorna il client e il componente iroh prima di usare un relay personalizzato, oppure rimuovi l’impostazione del relay e riprova.</value>
+    <comment>Hint when the pinned sidecar predates --relay-url</comment>
+  </data>
+  <data name="Diagnosis_SidecarDownloadFailed" xml:space="preserve">
+    <value>Download o verifica del componente iroh non riuscita.
+
+Controlla la connessione di rete/proxy e riprova; se il problema persiste, installa prima il componente iroh tramite il plugin DSH Mobile sul computer.</value>
+    <comment>Hint when the iroh sidecar download or SHA-256/size verification fails</comment>
+  </data>
   <data name="Diagnosis_IrohNoAddress" xml:space="preserve">
     <value>iroh non trova l’indirizzo di quel computer (2 tentativi automatici già eseguiti).
 
 EndpointId: {0}
-Consenti DNS e UDP per dns.iroh.link, iroh.link e relay.iroh.network nel proxy o nella VPN.</value>
+Consenti DNS e UDP per dns.iroh.link, iroh.link, *.relay.n0.iroh.link e qualsiasi dominio relay personalizzato (come relay.saya.work) nel proxy o nella VPN.</value>
     <comment>iroh discovery found no addressing information</comment>
   </data>
   <data name="Diagnosis_IrohConnectTimeout" xml:space="preserve">

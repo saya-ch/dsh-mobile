@@ -5,7 +5,7 @@ using System.Security.Cryptography;
 namespace DshMobile.Win;
 
 /// <summary>
-/// Acquires and verifies the official iroh sidecar. The 14.8 MB executable is NOT
+/// Acquires and verifies the official iroh sidecar. The 14.2 MiB / 14.9 MB executable is NOT
 /// stored in this repository: it is obtained from the pinned upstream release (the
 /// exact URL, byte count and SHA-256 live in <c>src/iroh-component.ts</c>, mirrored
 /// in <c>sidecar/manifest.json</c>) and re-verified before every launch. A verified
@@ -26,23 +26,40 @@ internal static class SidecarProvisioner
         Path.Combine(dataRoot, "components", "iroh", Version, FileName);
 
     /// <summary>Byte count AND SHA-256 must both match the upstream pin.</summary>
-    internal static bool Verify(string path)
+    internal static bool Verify(string path) => Verify(path, ExpectedBytes, ExpectedSha256);
+
+    internal static bool Verify(string path, long expectedBytes, string expectedSha256)
     {
         try
         {
             var info = new FileInfo(path);
-            if (!info.Exists || info.Length != ExpectedBytes) return false;
+            if (!info.Exists || info.Length != expectedBytes) return false;
             using var stream = File.OpenRead(path);
-            return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant() == ExpectedSha256;
+            return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant() == expectedSha256;
         }
         catch (IOException) { return false; }
         catch (UnauthorizedAccessException) { return false; }
     }
 
     /// <summary>Read-only reuse of the copy installed by the DSH Mobile plugin.</summary>
-    private static string InstalledCopy() => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-        ".dsh", "mobile-access", "components", "iroh", Version, FileName);
+    private static string InstalledCopy() => InstalledCopy(
+        Environment.GetEnvironmentVariable("DSH_HOME"),
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+
+    /// <summary>
+    /// Honor a rooted <c>DSH_HOME</c> override when present; otherwise fall back to
+    /// <c>UserProfile\.dsh</c>. Matches the plugin's own component directory layout.
+    /// </summary>
+    internal static string InstalledCopy(string? dshHome, string userProfile)
+    {
+        var trimmed = dshHome?.Trim();
+        var home = !string.IsNullOrEmpty(trimmed) && Path.IsPathRooted(trimmed)
+            ? trimmed
+            : Path.Combine(userProfile, ".dsh");
+        return Path.Combine(home, "mobile-access", "components", "iroh", Version, FileName);
+    }
+
+    private sealed class TruncatedDownloadException(string message) : IOException(message);
 
     /// <summary>
     /// Returns a path that has just passed verification. A corrupt cache is deleted,
@@ -78,27 +95,88 @@ internal static class SidecarProvisioner
         }
 
         log($"downloading pinned iroh sidecar {Version} ({ExpectedBytes} bytes)");
-        var staged = target + ".download";
-        try
-        {
-            using var client = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
-            using var response = await client.GetAsync(
-                DownloadUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-            response.EnsureSuccessStatusCode();
-            await using (var source = await response.Content.ReadAsStreamAsync(cancellationToken))
-            await using (var file = new FileStream(staged, FileMode.Create, FileAccess.Write, FileShare.None))
-                await source.CopyToAsync(file, cancellationToken);
-            if (!Verify(staged))
-                throw new InvalidOperationException("iroh sidecar download failed SHA-256/size verification");
-            File.Move(staged, target, overwrite: true);
-        }
-        finally
-        {
-            try { if (File.Exists(staged)) File.Delete(staged); }
-            catch { /* best-effort cleanup */ }
-        }
+        await DownloadAndVerifyAsync(target, log, cancellationToken);
         if (!Verify(target)) throw new InvalidOperationException("iroh sidecar is not the pinned artifact");
         log("iroh sidecar downloaded and verified");
         return target;
+    }
+
+    /// <summary>
+    /// Download into a staging file and verify size and SHA-256 before moving into place.
+    /// Retries once on mid-stream truncation or transient I/O / HTTP failures; oversized
+    /// bodies and SHA-256 mismatches fail closed immediately without retrying.
+    /// </summary>
+    internal static async Task DownloadAndVerifyAsync(
+        string target,
+        Action<string> log,
+        CancellationToken cancellationToken,
+        HttpMessageHandler? handler = null,
+        string downloadUrl = DownloadUrl,
+        long expectedBytes = ExpectedBytes,
+        string expectedSha256 = ExpectedSha256)
+    {
+        const int maxAttempts = 2;
+        var staged = target + ".download";
+        using var client = handler is null
+            ? new HttpClient { Timeout = TimeSpan.FromMinutes(5) }
+            : new HttpClient(handler, disposeHandler: false) { Timeout = TimeSpan.FromMinutes(5) };
+
+        for (var attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            try
+            {
+                using var response = await client.GetAsync(
+                    downloadUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+                response.EnsureSuccessStatusCode();
+                if (response.Content.Headers.ContentLength is long contentLength && contentLength > expectedBytes)
+                    throw new InvalidOperationException(
+                        $"iroh sidecar download failed size verification (expected {expectedBytes} bytes, server reported {contentLength})");
+
+                long totalBytes = 0;
+                await using (var source = await response.Content.ReadAsStreamAsync(cancellationToken))
+                await using (var file = new FileStream(staged, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    var buffer = new byte[81920];
+                    int read;
+                    while ((read = await source.ReadAsync(buffer, cancellationToken)) > 0)
+                    {
+                        totalBytes += read;
+                        if (totalBytes > expectedBytes)
+                            throw new InvalidOperationException(
+                                $"iroh sidecar download failed size verification (exceeded {expectedBytes} bytes)");
+                        await file.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+                    }
+                }
+
+                if (totalBytes < expectedBytes)
+                    throw new TruncatedDownloadException(
+                        $"iroh sidecar download failed size verification (expected {expectedBytes} bytes, got {totalBytes})");
+
+                if (!Verify(staged, expectedBytes, expectedSha256))
+                    throw new InvalidOperationException("iroh sidecar download failed SHA-256/size verification");
+
+                File.Move(staged, target, overwrite: true);
+                return;
+            }
+            catch (Exception error) when (
+                attempt < maxAttempts &&
+                !cancellationToken.IsCancellationRequested &&
+                error is TruncatedDownloadException or IOException or HttpRequestException)
+            {
+                log($"iroh sidecar download attempt {attempt}/{maxAttempts} failed ({error.Message}); retrying");
+                DeleteStaged(staged);
+            }
+            catch
+            {
+                DeleteStaged(staged);
+                throw;
+            }
+        }
+    }
+
+    private static void DeleteStaged(string staged)
+    {
+        try { if (File.Exists(staged)) File.Delete(staged); }
+        catch { /* best-effort cleanup */ }
     }
 }
