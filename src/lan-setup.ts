@@ -2,8 +2,10 @@ import { execFileText as execFile } from './exec-file.js'
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
+import { parseJsonText } from './json-file.js'
 import {
   ensureManagedCa,
+  parseManagedSetup,
   refreshManagedServerCertificate,
   type LanNetwork,
   type ManagedSetup,
@@ -180,8 +182,12 @@ export async function discardFirewallScratch(
  * stays as the fallback for a host that does not set it.
  */
 export async function windowsPowerShell(): Promise<string> {
-  const root = process.env.SystemRoot ?? process.env.windir
-  if (root !== undefined && root !== '') {
+  // A worker thread's `process.env` is a case-sensitive snapshot on Windows
+  // preserving whatever key casing the parent process passed (not always
+  // uppercase), rather than the main thread's case-insensitive proxy.
+  const root = [process.env.SystemRoot, process.env.SYSTEMROOT, process.env.windir, process.env.WINDIR]
+    .find(value => typeof value === 'string' && value.length > 0)
+  if (root !== undefined) {
     const absolute = join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
     try {
       await access(absolute)
@@ -311,6 +317,23 @@ export async function removeWindowsFirewall(): Promise<void> {
   ].join('; '))
 }
 
+async function readPreservedManagedSetup(
+  setupFile: string,
+): Promise<Partial<Pick<ManagedSetup, 'extraAllowedCidrs' | 'extraAccessAddresses' | 'loopbackTunnel' | 'loopbackTunnelPort'>> | undefined> {
+  try {
+    const parsed = parseManagedSetup(parseJsonText(await readFile(setupFile, 'utf8')))
+    return {
+      ...(parsed.extraAllowedCidrs === undefined ? {} : { extraAllowedCidrs: parsed.extraAllowedCidrs }),
+      ...(parsed.extraAccessAddresses === undefined ? {} : { extraAccessAddresses: parsed.extraAccessAddresses }),
+      ...(parsed.loopbackTunnel === undefined ? {} : { loopbackTunnel: parsed.loopbackTunnel }),
+      ...(parsed.loopbackTunnelPort === undefined ? {} : { loopbackTunnelPort: parsed.loopbackTunnelPort }),
+    }
+  } catch {
+    // Missing, legacy v1, or corrupt setup files must not block explicit setup recovery.
+    return undefined
+  }
+}
+
 /** Generate private TLS material and persist a managed setup selected by the user. */
 export async function prepareManagedLanSetup(options: ManagedLanSetupOptions): Promise<ManagedLanSetupResult> {
   if (!isAbsolute(options.setupFile) || !isAbsolute(options.controlFile)) {
@@ -318,6 +341,7 @@ export async function prepareManagedLanSetup(options: ManagedLanSetupOptions): P
   }
   assertManagedPort(options.listenPort, 'managed LAN listenPort')
   assertManagedPort(options.dshPort, 'managed LAN dshPort')
+  const preserved = await readPreservedManagedSetup(options.setupFile)
   const directory = dirname(options.setupFile)
   const tlsDirectory = join(directory, 'tls')
   await mkdir(tlsDirectory, { recursive: true, mode: 0o700 })
@@ -337,6 +361,7 @@ export async function prepareManagedLanSetup(options: ManagedLanSetupOptions): P
     networkInterface: options.network.name,
     listenPort: options.listenPort,
     upstreamOrigin: `http://127.0.0.1:${String(options.dshPort)}`,
+    ...preserved,
     tls: managedTls,
   }
   await refreshManagedServerCertificate(setup, options.network.address)

@@ -1359,18 +1359,6 @@ public partial class MainWindow : Window
     private static bool IsExternalHttps(string raw) =>
         Uri.TryCreate(raw, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps;
 
-    private static string SuggestedDownloadName(string raw)
-    {
-        try
-        {
-            var name = Path.GetFileName(new Uri(raw, UriKind.Absolute).LocalPath.TrimEnd('/'));
-            if (!string.IsNullOrWhiteSpace(name) && name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0)
-                return name;
-        }
-        catch { /* fall through to the default */ }
-        return "download";
-    }
-
     private void OpenInSystemBrowser(string url)
     {
         try
@@ -1402,9 +1390,9 @@ public partial class MainWindow : Window
     {
         // Android allows foreground downloads from the exact paired origin;
         // anything else stays cancelled.
-        if (_current is not null && WebViewPolicy.IsSameGatewayOrigin(e.DownloadOperation.Uri, _current.Origin))
+        if (_current is not null && WebViewPolicy.IsAllowedDownload(e.DownloadOperation.Uri, _current.Origin))
         {
-            var suggested = SuggestedDownloadName(e.DownloadOperation.Uri);
+            var suggested = WebViewPolicy.SuggestedDownloadFileName(e.ResultFilePath, e.DownloadOperation.Uri);
             var dialog = new Microsoft.Win32.SaveFileDialog { FileName = suggested };
             if (dialog.ShowDialog(this) == true)
             {

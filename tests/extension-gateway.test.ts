@@ -5,7 +5,8 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
-import { afterEach, describe, expect, it } from 'vitest'
+import { EventEmitter } from 'node:events'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parseGatewayConfig } from '../src/config.js'
 import { MobileAccessService, type MobileRouteResponse } from '../src/extensions.js'
 import { MobileAccessGateway } from '../src/gateway.js'
@@ -39,7 +40,7 @@ function cookie(headers: Record<string, string | string[] | undefined>, name: st
   return list.find(value => value.startsWith(`${name}=`))?.split(';', 1)[0] ?? ''
 }
 
-async function pairedExtensionGateway(service: MobileAccessService): Promise<{ port: number; headers: Record<string, string> }> {
+async function pairedExtensionGateway(service: MobileAccessService): Promise<{ port: number; headers: Record<string, string>; gateway: MobileAccessGateway; sessionToken: string }> {
   const upstream = createServer((_, response) => { response.end('ok') })
   const upstreamPort = await listen(upstream)
   cleanups.push(async () => { upstream.closeAllConnections(); await new Promise<void>(resolve => upstream.close(() => resolve())) })
@@ -61,7 +62,13 @@ async function pairedExtensionGateway(service: MobileAccessService): Promise<{ p
     body: JSON.stringify({ token: opened.token }),
   })
   expect(paired.status).toBe(201)
-  return { port: gateway.address().port, headers: { ...baseHeaders, cookie: cookie(paired.headers, SESSION_COOKIE) } }
+  const sessionCookie = cookie(paired.headers, SESSION_COOKIE)
+  return {
+    port: gateway.address().port,
+    headers: { ...baseHeaders, cookie: sessionCookie },
+    gateway,
+    sessionToken: sessionCookie.slice(sessionCookie.indexOf('=') + 1),
+  }
 }
 
 function pendingRequest(port: number, path: string, method: string, headers: Record<string, string>): {
@@ -681,5 +688,122 @@ describe('gateway extension namespace', () => {
       headers: { host: new URL(origin).host, origin, 'sec-fetch-site': 'same-origin', accept: 'text/event-stream' },
     })
     expect(unauthenticated.status).toBe(401)
+  })
+
+  class FakeEventResponse extends EventEmitter {
+    destroyed = false
+    writableEnded = false
+    writableLength = 0
+    writeBehavior: (response: FakeEventResponse, chunk: string) => boolean = () => true
+    readonly headers: Record<string, unknown> = {}
+    setHeader(name: string, value: unknown): void { this.headers[name] = value }
+    writeHead(): this { return this }
+    write(chunk: string): boolean { return this.writeBehavior(this, chunk) }
+    destroy(): this { this.destroyed = true; return this }
+  }
+
+  it.each([
+    ['extension', 'openExtensionEventStream'],
+    ['background', 'openBackgroundEventStream'],
+  ] as const)('destroys a slow %s event stream once queued bytes exceed the buffer cap', async (_name, method) => {
+    const context = new Context(); cleanups.push(() => context.fiber.dispose())
+    const { gateway, sessionToken } = await pairedExtensionGateway(new MobileAccessService(context))
+    const authorization = gateway.access.authorizeSession(sessionToken)
+    const response = new FakeEventResponse()
+    let writes = 0
+    response.writeBehavior = (self) => {
+      writes++
+      if (writes === 1) return true
+      self.writableLength = 1024 * 1024 + 1
+      return false
+    }
+    const request = Object.assign(new EventEmitter(), { method: 'GET', headers: {} })
+    const internals = gateway as unknown as {
+      extensionEventListeners: Set<(payload: string) => void>
+      taskEventListeners: Set<(payload: string) => void>
+      taskProgressListeners: Set<(payload: string) => void>
+      deviceEventListeners: Map<string, Set<unknown>>
+      activeRequests: Map<number, unknown>
+    }
+    ;(gateway as unknown as Record<string, (...args: unknown[]) => void>)[method]!(request, response, authorization)
+    expect(response.destroyed).toBe(false)
+    for (const listener of [...internals.taskEventListeners]) listener('x'.repeat(2048))
+    expect(response.destroyed).toBe(true)
+    expect(internals.extensionEventListeners.size).toBe(0)
+    expect(internals.taskEventListeners.size).toBe(0)
+    expect(internals.taskProgressListeners.size).toBe(0)
+    expect(internals.deviceEventListeners.size).toBe(0)
+    expect(internals.activeRequests.size).toBe(0)
+  })
+
+  it.each([
+    ['extension', 'openExtensionEventStream'],
+    ['background', 'openBackgroundEventStream'],
+  ] as const)('destroys a %s event stream that does not drain in time and clears its timer on drain', async (_name, method) => {
+    const context = new Context(); cleanups.push(() => context.fiber.dispose())
+    const { gateway, sessionToken } = await pairedExtensionGateway(new MobileAccessService(context))
+    const authorization = gateway.access.authorizeSession(sessionToken)
+    const response = new FakeEventResponse()
+    response.writeBehavior = (self) => {
+      self.writableLength = 1
+      return false
+    }
+    const request = Object.assign(new EventEmitter(), { method: 'GET', headers: {} })
+    const internals = gateway as unknown as {
+      taskEventListeners: Set<(payload: string) => void>
+      deviceEventListeners: Map<string, Set<unknown>>
+      activeRequests: Map<number, unknown>
+    }
+    vi.useFakeTimers()
+    try {
+      ;(gateway as unknown as Record<string, (...args: unknown[]) => void>)[method]!(request, response, authorization)
+      // A drain before the deadline cancels the pending abandonment.
+      response.emit('drain')
+      vi.advanceTimersByTime(30_000)
+      expect(response.destroyed).toBe(false)
+      for (const listener of [...internals.taskEventListeners]) listener('payload')
+      vi.advanceTimersByTime(30_000)
+      expect(response.destroyed).toBe(true)
+      expect(internals.taskEventListeners.size).toBe(0)
+      expect(internals.deviceEventListeners.size).toBe(0)
+      expect(internals.activeRequests.size).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
+    ['extension', 'openExtensionEventStream'],
+    ['background', 'openBackgroundEventStream'],
+  ] as const)('keeps the drain deadline for a %s event stream after a later write reports flushed', async (_name, method) => {
+    const context = new Context(); cleanups.push(() => context.fiber.dispose())
+    const { gateway, sessionToken } = await pairedExtensionGateway(new MobileAccessService(context))
+    const authorization = gateway.access.authorizeSession(sessionToken)
+    const response = new FakeEventResponse()
+    response.writeBehavior = (self) => {
+      self.writableLength = 1
+      return false
+    }
+    const request = Object.assign(new EventEmitter(), { method: 'GET', headers: {} })
+    const internals = gateway as unknown as {
+      taskEventListeners: Set<(payload: string) => void>
+      activeRequests: Map<number, unknown>
+    }
+    vi.useFakeTimers()
+    try {
+      ;(gateway as unknown as Record<string, (...args: unknown[]) => void>)[method]!(request, response, authorization)
+      // A later write returning true does not mean the earlier buffered bytes drained.
+      response.writeBehavior = (self) => {
+        self.writableLength = 1
+        return true
+      }
+      for (const listener of [...internals.taskEventListeners]) listener('payload')
+      vi.advanceTimersByTime(30_000)
+      expect(response.destroyed).toBe(true)
+      expect(internals.taskEventListeners.size).toBe(0)
+      expect(internals.activeRequests.size).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

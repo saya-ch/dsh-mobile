@@ -377,6 +377,13 @@ export class IrohController implements RemoteProviderController {
         throw new Error('iroh_not_ready')
       }
       const pairing = await this.waitForPairingCode(child, this.options.pairingTimeoutMs ?? PAIRING_TIMEOUT_MS)
+      if (pairing === 'exited') {
+        // Every exit and stream listener attached by waitForPairingCode is
+        // already wired to onFailure in start(), so leaving this.generation
+        // unchanged lets the queued lifetime handler clean up asynchronously
+        // without holding the shared provider coordinator queue during teardown.
+        throw new Error('iroh_not_ready')
+      }
       if (generation !== this.generation || !this.enabled || this.child !== child || this.gatewayValue !== gateway) {
         throw new Error('iroh_not_ready')
       }
@@ -456,6 +463,20 @@ export class IrohController implements RemoteProviderController {
     let latest: IrohPathStatus | undefined
     for (const path of this.pathByPeer.values()) latest = path
     return latest
+  }
+
+  /**
+   * Report a cleanup failure that the failure path already handled.
+   *
+   * The failure path advances the generation before it cleans up, so a
+   * queued lifetime handler sees a stale generation and skips its own
+   * report. A caller that owns the cleanup must surface the cleanup
+   * failure itself, or the state keeps claiming a plain exit while the
+   * child and gateway stay alive.
+   */
+  private reportCleanupFailure(generation: number, origin?: string): void {
+    if (this.disposed || this.generation !== generation + 1) return
+    this.publish({ enabled: this.enabled, state: 'error', ...(origin === undefined ? {} : { origin }), errorCode: 'iroh_cleanup_failed' })
   }
 
   private async failGeneration(generation: number, errorCode: string, origin?: string, diagnostic?: string): Promise<void> {
@@ -613,16 +634,33 @@ export class IrohController implements RemoteProviderController {
     const onFailure = (): void => {
       if (this.disposed || generation !== this.generation) return
       void this.enqueue(() => this.failGeneration(generation, 'iroh_exited', origin)).catch(() => {
-        if (!this.disposed && this.generation === generation + 1) this.publish({ enabled: this.enabled, state: 'error', origin, errorCode: 'iroh_cleanup_failed' })
+        this.reportCleanupFailure(generation, origin)
       })
     }
     child.once('error', onFailure)
     child.once('close', onFailure)
     child.stdin.on('error', onFailure)
+    // The sidecar keeps writing protocol events and diagnostics for hours after
+    // the startup and pairing waits detach their parsers. Keep both pipes
+    // drained for the child's lifetime so a full pipe cannot stall it, and
+    // route stream failures through the same lifetime failure path.
+    child.stdout.resume()
+    child.stderr.resume()
+    child.stdout.on('error', onFailure)
+    child.stderr.on('error', onFailure)
     this.publish({ enabled: true, state: 'connecting', origin })
     try {
       const ready = await this.waitForReady(child, endpointId, this.options.readyTimeoutMs ?? READY_TIMEOUT_MS)
       if (generation !== this.generation || !this.enabled) return
+      if (ready === 'exited') {
+        // The failure path advances the generation before it cleans up, so the
+        // queued lifetime handler skips this cleanup failure. The caller that
+        // owns the cleanup reports it instead of losing the state.
+        await this.failGeneration(generation, 'iroh_exited', origin).catch(() => {
+          this.reportCleanupFailure(generation, origin)
+        })
+        return
+      }
       if (ready !== 'ready') {
         await this.failGeneration(
           generation,
@@ -703,21 +741,23 @@ export class IrohController implements RemoteProviderController {
     child: ChildProcessWithoutNullStreams,
     endpointId: string,
     timeoutMs: number,
-  ): Promise<'ready' | 'relay_unreachable' | 'relay_invalid' | 'timeout'> {
-    return new Promise<'ready' | 'relay_unreachable' | 'relay_invalid' | 'timeout'>(resolve => {
+  ): Promise<'ready' | 'relay_unreachable' | 'relay_invalid' | 'timeout' | 'exited'> {
+    return new Promise<'ready' | 'relay_unreachable' | 'relay_invalid' | 'timeout' | 'exited'>(resolve => {
       let pending = Buffer.alloc(0)
       let settled = false
-      const finish = (outcome: 'ready' | 'relay_unreachable' | 'relay_invalid' | 'timeout'): void => {
+      const finish = (outcome: 'ready' | 'relay_unreachable' | 'relay_invalid' | 'timeout' | 'exited'): void => {
         if (settled) return
         settled = true
         clearTimeout(deadline)
         child.stdout.off('data', onData)
+        child.stdout.off('error', onChildFailure)
+        child.stderr.off('error', onChildFailure)
         child.off('error', onChildFailure)
         child.off('close', onChildFailure)
         resolve(outcome)
       }
-      const onChildFailure = (): void => finish('timeout')
-      const deadline = setTimeout(onChildFailure, timeoutMs)
+      const onChildFailure = (): void => finish('exited')
+      const deadline = setTimeout(() => finish('timeout'), timeoutMs)
       deadline.unref?.()
       const onData = (chunk: Buffer | string): void => {
         const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
@@ -746,6 +786,8 @@ export class IrohController implements RemoteProviderController {
         }
       }
       child.stdout.on('data', onData)
+      child.stdout.on('error', onChildFailure)
+      child.stderr.on('error', onChildFailure)
       child.once('error', onChildFailure)
       child.once('close', onChildFailure)
     })
@@ -754,21 +796,23 @@ export class IrohController implements RemoteProviderController {
   private waitForPairingCode(
     child: ChildProcessWithoutNullStreams,
     timeoutMs: number,
-  ): Promise<{ code: string; expiresInSec: number } | undefined> {
-    return new Promise(resolve => {
+  ): Promise<{ code: string; expiresInSec: number } | 'exited' | undefined> {
+    return new Promise<{ code: string; expiresInSec: number } | 'exited' | undefined>(resolve => {
       let pending = Buffer.alloc(0)
       let settled = false
-      const finish = (pairing: { code: string; expiresInSec: number } | undefined): void => {
+      const finish = (pairing: { code: string; expiresInSec: number } | 'exited' | undefined): void => {
         if (settled) return
         settled = true
         clearTimeout(deadline)
         child.stdout.off('data', onData)
+        child.stdout.off('error', onChildFailure)
+        child.stderr.off('error', onChildFailure)
         child.off('error', onChildFailure)
         child.off('close', onChildFailure)
         resolve(pairing)
       }
-      const onChildFailure = (): void => finish(undefined)
-      const deadline = setTimeout(onChildFailure, timeoutMs)
+      const onChildFailure = (): void => finish('exited')
+      const deadline = setTimeout(() => finish(undefined), timeoutMs)
       deadline.unref?.()
       const onData = (chunk: Buffer | string): void => {
         const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
@@ -802,6 +846,8 @@ export class IrohController implements RemoteProviderController {
         }
       }
       child.stdout.on('data', onData)
+      child.stdout.on('error', onChildFailure)
+      child.stderr.on('error', onChildFailure)
       child.once('error', onChildFailure)
       child.once('close', onChildFailure)
     })

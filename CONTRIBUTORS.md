@@ -4,6 +4,12 @@ GitHub 的 [Contributors 图表](https://github.com/saya-ch/dsh-mobile/graphs/co
 
 GitHub's Contributors graph counts commits on the default branch; issue reports and PR proposals cannot be manually added to it. This page credits community members by how they contributed. The repository maintainer and automated dependency updates remain visible in GitHub's history.
 
+## 未发布 / Unreleased
+
+感谢 [@leonchang35](https://github.com/leonchang35) 在 [#571](https://github.com/saya-ch/dsh-mobile/issues/571) 报告聊天文件 `blob:` 下载在 Android App 中无响应、在 Windows 客户端中丢失文件名的问题。
+
+Thanks [@leonchang35](https://github.com/leonchang35) for reporting in [#571](https://github.com/saya-ch/dsh-mobile/issues/571) that chat `blob:` downloads did not respond in the Android App and lost their filenames in the Windows client.
+
 ## 0.9.19 贡献 / Contributions in 0.9.19
 
 感谢 [@chintoleung](https://github.com/chintoleung) 在 [#551](https://github.com/saya-ch/dsh-mobile/pull/551)–[#557](https://github.com/saya-ch/dsh-mobile/pull/557)、[#563](https://github.com/saya-ch/dsh-mobile/pull/563)、[#566](https://github.com/saya-ch/dsh-mobile/pull/566) 修复诊断、远程提供方切换、推送停用、iroh 子进程监听、组件下载取消、阅读模式滚动、预取冷却与移动端历史消息加载，并降低 CI 重复与抖动。

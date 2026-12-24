@@ -76,6 +76,7 @@ See [the notification router](../../../../apps/ios/DSHMobilePreview/GatewayNotif
 - Separate profile paths do not necessarily isolate installed files. The shared fixture's copied package files and the [file-metadata guidance](runtime-and-connectivity.md#connectivity-and-remote-performance) address pnpm hardlinks; do not change a user's package-manager settings as a fixture repair.
 - Directly constructed `MobileAccessService` fixtures own `startLocal()` themselves: disposing the Cordis context unregisters the service but does not call `stopLocal()`. Stop and drain the local watcher before disposing its context or deleting its files, as the [production plugin](../../../../src/plugin.ts) does; do not add a competing production lifecycle hook solely to repair a test fixture.
 - Restore process environment, global Fetch interception, clocks and other shared mutations to their exact previous state. Limit interception to the owned operation and await its completion before restoring hooks. A serial test runner does not isolate other test processes or host resources.
+- On Windows, a worker thread's `process.env` is a case-sensitive snapshot preserving the parent process's exact key casing (which may be uppercase, such as `SYSTEMROOT` or `WINDIR`, rather than always mixed case), while the main thread's environment proxy is case-insensitive. Code that a Vitest worker can call must accept both spellings; a main-thread test that sets only `SystemRoot` cannot reproduce the worker failure, and stubbing `process` with an uppercase-only environment is what catches it. See [lan-setup.ts](../../../../src/lan-setup.ts) and the [uppercase-key test](../../../../tests/lan-setup-elevated.test.ts).
 
 ## Control asynchronous timing
 
@@ -120,3 +121,25 @@ Do not make a deterministic regression pass by adding blind retries, sleeps, bro
 Diagnose each new failure independently instead of attributing it to the last repaired case. A synchronous test can exceed the runner's deadline too; the timeout alone does not establish hidden asynchronous work, a product race or host contention. Compare the exact test, implementation, runner configuration and runtime with earlier evidence. Without a stack, timing breakdown or controlled reproduction, keep a suspected native initialization or scheduling delay unclassified. Preserve the failed run and leave an unresolved integration gate visible rather than rerunning until green.
 
 Record redacted evidence and the commands actually run, including skips, pending CI and physical-device limits. Keep candidate versions, hashes, timings and one-off results in local evidence or release records, not this skill. After a relevant change, earlier passing evidence applies only to the unchanged surface.
+
+## Count the work a fix removes
+
+A performance change is only observable as a count of the work it stopped doing: the spawned processes, the
+subprocesses per minute, the bytes held, the reads per poll. A test that asserts the result is still correct
+passes both before and after the fix, so it cannot distinguish them.
+
+Count the actual operation rather than a proxy for it — the number of `execFile` calls that reach the system tool,
+not the number of times the wrapper was entered — and assert the count for a workload that would have produced many
+of them before the change. Then assert the boundary that makes the count legitimate: the entry is reused while the
+identity it describes still holds, and a changed identity, a replaced file or a refused operation produces another
+call instead of a stale reuse. A count of zero proves nothing; a count that never grows proves the cache, and the
+count that grows again after an identity change proves the cache is not the trust.
+
+Use the same technique for a bounded resource: assert the queue's ceiling is enforced and that the slow consumer is
+dropped, rather than asserting that the slow consumer eventually received everything.
+
+A mock that replaces a system tool must reproduce the tool's observable side effects. A fake `icacls` that returns
+success without moving the target's change time makes a cache keyed on the pre-spawn identity look correct, while the
+real tool moves that time on every run and the cache misses every time; simulate the metadata side effect (for example
+with `utimes`) so the spawn count is real, and add a platform-gated real-tool check for the repair path when the host
+supports it. A test that only counts calls against a side-effect-free fake proves the wrapper, not the behavior.

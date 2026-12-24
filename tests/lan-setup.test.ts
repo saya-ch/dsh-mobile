@@ -1,5 +1,5 @@
 import { X509Certificate } from 'node:crypto'
-import { access, mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { access, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -155,6 +155,83 @@ describe('managed LAN setup', () => {
         expect((await stat(file)).mode & 0o777).toBe(0o600)
       }
     }
+  })
+
+  it('preserves validated optional v2 fields and SANs when re-running setup, and recovers from corrupt or v1 files', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-mobile-lan-setup-preserve-'))
+    directories.push(directory)
+    const setupFile = join(directory, 'setup.json')
+    const controlFile = join(directory, 'control.json')
+    await prepareManagedLanSetup({
+      setupFile,
+      controlFile,
+      network: { name: 'Wi-Fi', address: '192.168.50.8', cidr: '192.168.50.0/24' },
+      listenPort: 3443,
+      dshPort: 43120,
+      configureFirewall: false,
+    })
+    const existing = JSON.parse(await readFile(setupFile, 'utf8')) as Record<string, unknown>
+    await writeFile(setupFile, `${JSON.stringify({
+      ...existing,
+      extraAllowedCidrs: ['192.168.3.0/24'],
+      extraAccessAddresses: ['10.233.233.33', 'fd00::1'],
+      loopbackTunnel: true,
+      loopbackTunnelPort: 14443,
+    }, null, 2)}\n`)
+
+    const rerun = await prepareManagedLanSetup({
+      setupFile,
+      controlFile,
+      network: { name: 'Ethernet', address: '192.168.50.9', cidr: '192.168.50.0/24' },
+      listenPort: 3443,
+      dshPort: 43121,
+      configureFirewall: false,
+    })
+    expect(parseManagedSetup(JSON.parse(await readFile(setupFile, 'utf8')))).toMatchObject({
+      version: 2,
+      networkInterface: 'Ethernet',
+      listenPort: 3443,
+      upstreamOrigin: 'http://127.0.0.1:43121',
+      extraAllowedCidrs: ['192.168.3.0/24'],
+      extraAccessAddresses: ['10.233.233.33', 'fd00::1'],
+      loopbackTunnel: true,
+      loopbackTunnelPort: 14443,
+    })
+    const preservedLeaf = new X509Certificate(await readFile(rerun.setup.tls.certFile, 'utf8'))
+    expect(preservedLeaf.checkIP('192.168.50.9')).toBe('192.168.50.9')
+    expect(preservedLeaf.checkIP('10.233.233.33')).toBe('10.233.233.33')
+    expect(preservedLeaf.checkIP('fd00::1')).toBe('fd00::1')
+    expect(preservedLeaf.checkIP('127.0.0.1')).toBe('127.0.0.1')
+    expect(preservedLeaf.checkIP('::1')).toBe('::1')
+
+    await writeFile(setupFile, '{not valid json')
+    const recoveredCorrupt = await prepareManagedLanSetup({
+      setupFile,
+      controlFile,
+      network: { name: 'Wi-Fi', address: '192.168.50.10', cidr: '192.168.50.0/24' },
+      listenPort: 3443,
+      dshPort: 43122,
+      configureFirewall: false,
+    })
+    const afterCorrupt = parseManagedSetup(JSON.parse(await readFile(setupFile, 'utf8')))
+    expect(afterCorrupt.extraAllowedCidrs).toBeUndefined()
+    expect(afterCorrupt.extraAccessAddresses).toBeUndefined()
+    expect(afterCorrupt.loopbackTunnel).toBeUndefined()
+    expect(afterCorrupt.loopbackTunnelPort).toBeUndefined()
+    expect(new X509Certificate(await readFile(recoveredCorrupt.setup.tls.certFile, 'utf8')).checkIP('10.233.233.33')).toBeUndefined()
+
+    await writeFile(setupFile, JSON.stringify({ version: 1, listenPort: 3443, extraAccessAddresses: ['10.233.233.33'] }))
+    await prepareManagedLanSetup({
+      setupFile,
+      controlFile,
+      network: { name: 'Wi-Fi', address: '192.168.50.11', cidr: '192.168.50.0/24' },
+      listenPort: 3443,
+      dshPort: 43123,
+      configureFirewall: false,
+    })
+    const afterV1 = parseManagedSetup(JSON.parse(await readFile(setupFile, 'utf8')))
+    expect(afterV1.version).toBe(2)
+    expect(afterV1.extraAccessAddresses).toBeUndefined()
   })
 
   it('rejects relative state paths and invalid listener ports before writing setup', async () => {

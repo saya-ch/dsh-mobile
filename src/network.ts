@@ -121,6 +121,37 @@ export function isLoopbackAddress(address: string): boolean {
 }
 
 /**
+ * Whether an explicit, bare IP literal belongs to a private or overlay range:
+ * RFC 1918, CGNAT/shared address space, or an IPv6 unique-local address.
+ *
+ * EasyTier and similar VPN subnet proxies may expose a computer on a different
+ * private range than the address assigned to its LAN interface. That remote
+ * address is a destination name for this listener, not a new bind address.
+ * Loopback, link-local, multicast, public and IPv4-mapped IPv6 literals are
+ * deliberately outside this predicate.
+ */
+export function isPrivateNetworkAddress(address: string): boolean {
+  const version = isIP(address)
+  if (version === 0 || address.includes('%')) return false
+  let parsed: ReturnType<typeof parseIp>
+  try {
+    parsed = parseIp(address)
+  } catch {
+    return false
+  }
+  if (version === 4) {
+    if (parsed.bits !== 32) return false
+    const value = Number(parsed.value)
+    return (value >>> 24) === 10
+      || (value >>> 20) === ((172 << 4) | 1)
+      || (value >>> 16) === ((192 << 8) | 168)
+      || (value >>> 22) === ((100 << 2) | 1)
+  }
+  // fc00::/7 is the IPv6 unique-local range.
+  return parsed.bits === 128 && (parsed.value >> 121n) === 126n
+}
+
+/**
  * IPv4 ranges that are never a public VPS endpoint (IANA special-purpose,
  * private, shared, loopback, link-local, documentation, benchmark, multicast,
  * and reserved space). Kept in sync with Android `RemoteHostPolicy`.

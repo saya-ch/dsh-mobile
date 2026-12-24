@@ -10,6 +10,7 @@ import {
   materializeManagedSetup,
   parseManagedSetup,
   parseAdditionalTrustedNetworks,
+  readManagedSetupForStart,
   refreshManagedUpstreamOrigin,
   saveManagedTrustedNetworks,
   preferredLanInterfaceNames,
@@ -280,6 +281,28 @@ describe('managed DHCP setup', () => {
       },
       unexpected: true,
     })).toThrow('unsupported format')
+  })
+})
+
+describe('managed setup stale warning', () => {
+  it('warns once while the setup file stays broken and again after recovery', async () => {
+    const setup = await fixture()
+    const setupFile = join(dirname(setup.tls.caCertFile), 'setup.json')
+    const warning = vi.spyOn(process, 'emitWarning').mockImplementation(() => {})
+    const staleWarnings = () => warning.mock.calls.filter(call => String(call[0]).includes('could not re-read its saved setup'))
+
+    await expect(readManagedSetupForStart(setupFile, setup)).resolves.toMatchObject({ fresh: false, setup })
+    await expect(readManagedSetupForStart(setupFile, setup)).resolves.toMatchObject({ fresh: false, setup })
+    expect(staleWarnings()).toHaveLength(1)
+    expect(staleWarnings()[0]?.[1]).toMatchObject({ code: 'DSH_MOBILE_SETUP_STALE' })
+
+    // A successful read clears the stale state so a later failure is reported again.
+    await writeFile(setupFile, JSON.stringify(setup))
+    await expect(readManagedSetupForStart(setupFile, setup)).resolves.toMatchObject({ fresh: true })
+    await writeFile(setupFile, '{ broken')
+    await expect(readManagedSetupForStart(setupFile, setup)).resolves.toMatchObject({ fresh: false, setup })
+    await readManagedSetupForStart(setupFile, setup)
+    expect(staleWarnings()).toHaveLength(2)
   })
 })
 

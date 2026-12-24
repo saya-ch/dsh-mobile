@@ -686,6 +686,93 @@ describe('persistent device authorization metadata', () => {
     expect(calls).toEqual([])
     await access.close()
   })
+
+  it('shares authorization metadata reads for a short TTL and still filters expiry on every call', async () => {
+    let current = 20_000
+    const backing = new MemoryDeviceStore()
+    let loads = 0
+    const store: DeviceStore = {
+      async load() { loads++; return backing.load() },
+      async save(snapshot) { await backing.save(snapshot) },
+    }
+    const access = controller(store, () => current, { deviceTtlMs: 500 })
+    await access.initialize()
+    expect(loads).toBe(1)
+    const opened = await access.openPairing()
+    const paired = await access.pair('peer', opened.token)
+    const afterPairLoads = loads
+    const first = await access.authorizedDevices()
+    expect(first).toEqual([{ id: paired.deviceId, expiresAt: paired.deviceExpiresAt }])
+    expect(loads).toBe(afterPairLoads + 1)
+    expect(await access.authorizedDevices()).toEqual(first)
+    expect(loads).toBe(afterPairLoads + 1)
+
+    // Expiry is evaluated against the current clock even while cached metadata is still fresh.
+    current = paired.deviceExpiresAt
+    expect(await access.authorizedDevices()).toEqual([])
+    expect(loads).toBe(afterPairLoads + 1)
+
+    // Once the short TTL passes, the authoritative store is read again.
+    current = paired.deviceExpiresAt + 1_000
+    expect(await access.authorizedDevices()).toEqual([])
+    expect(loads).toBe(afterPairLoads + 2)
+    await access.close()
+  })
+
+  it('invalidates the shared authorization metadata cache on pair, revoke and reset across controllers', async () => {
+    let current = 100_000
+    const backing = new MemoryDeviceStore()
+    let loads = 0
+    const store: DeviceStore = {
+      async load() { loads++; return backing.load() },
+      async save(snapshot) { await backing.save(snapshot) },
+    }
+    const writer = controller(store, () => current)
+    const reader = controller(store, () => current)
+    await writer.initialize()
+    await reader.initialize()
+    const initialLoads = loads
+    expect(await reader.authorizedDevices()).toEqual([])
+    expect(loads).toBe(initialLoads + 1)
+    expect(await reader.authorizedDevices()).toEqual([])
+    expect(loads).toBe(initialLoads + 1)
+
+    const firstWindow = await writer.openPairing()
+    const first = await writer.pair('first', firstWindow.token)
+    expect(await reader.authorizedDevices()).toEqual([{ id: first.deviceId, expiresAt: first.deviceExpiresAt }])
+    expect(loads).toBe(initialLoads + 2)
+
+    const secondWindow = await writer.openPairing()
+    const second = await writer.pair('second', secondWindow.token)
+    expect(await reader.authorizedDevices()).toEqual([
+      { id: first.deviceId, expiresAt: first.deviceExpiresAt },
+      { id: second.deviceId, expiresAt: second.deviceExpiresAt },
+    ])
+    expect(loads).toBe(initialLoads + 3)
+
+    expect(await writer.revokeDevice(first.deviceId)).toBe(true)
+    expect(await reader.authorizedDevices()).toEqual([{ id: second.deviceId, expiresAt: second.deviceExpiresAt }])
+    expect(loads).toBe(initialLoads + 4)
+
+    await writer.resetDevices()
+    expect(await reader.authorizedDevices()).toEqual([])
+    expect(loads).toBe(initialLoads + 5)
+    await writer.close()
+    await reader.close()
+  })
+
+  it('invalidates cached authorization when a built-in store is saved directly', async () => {
+    const current = 100_000
+    const store = new MemoryDeviceStore()
+    const access = controller(store, () => current)
+    await access.initialize()
+    const opened = await access.openPairing()
+    const paired = await access.pair('peer', opened.token)
+    expect(await access.authorizedDevices()).toEqual([{ id: paired.deviceId, expiresAt: paired.deviceExpiresAt }])
+    await store.save({ version: 2, devices: [] })
+    expect(await access.authorizedDevices()).toEqual([])
+    await access.close()
+  })
 })
 
 describe('native credential identity', () => {
@@ -839,5 +926,86 @@ describe('native credential identity', () => {
     expect(access.authorizeSession(paired.sessionToken).deviceId).toBe(paired.deviceId)
     expect(access.authorizeDevice(paired.deviceToken).nativeInstanceId).toBe('b'.repeat(64))
     await access.close()
+  })
+
+  it('coalesces concurrent authorizedDevices loads, evaluates expiry per caller, fences invalidation, and retries failures', async () => {
+    let clockA = 1_000
+    let clockB = 50_000
+    const pendingLoads: Array<{
+      resolve(snapshot: DeviceSnapshot): void
+      reject(error: unknown): void
+    }> = []
+    const makeSnapshot = (idChar: string, expiresAt: number): DeviceSnapshot => ({
+      version: 2,
+      devices: [{
+        id: idChar.repeat(32),
+        label: 'Phone',
+        tokenDigest: '2'.repeat(64),
+        createdAt: 100,
+        expiresAt,
+        lastSeenAt: 100,
+      }],
+    })
+    const backing = new MemoryDeviceStore(makeSnapshot('1', 100_000))
+    const wrappedStore: DeviceStore = {
+      load() {
+        return new Promise<DeviceSnapshot>((resolve, reject) => {
+          pendingLoads.push({ resolve, reject })
+        })
+      },
+      save(snapshot) {
+        return backing.save(snapshot)
+      },
+    }
+    const accessA = controller(wrappedStore, () => clockA)
+    const accessB = controller(wrappedStore, () => clockB)
+    const initA = accessA.initialize()
+    const initB = accessB.initialize()
+    expect(pendingLoads).toHaveLength(2)
+    pendingLoads.shift()!.resolve(makeSnapshot('1', 100_000))
+    pendingLoads.shift()!.resolve(makeSnapshot('1', 100_000))
+    await Promise.all([initA, initB])
+
+    // Concurrent authorizedDevices() calls share one store load; each caller evaluates expiry with its own clock.
+    const callA = accessA.authorizedDevices()
+    const callB = accessB.authorizedDevices()
+    expect(pendingLoads).toHaveLength(1)
+    pendingLoads.shift()!.resolve(makeSnapshot('1', 20_000))
+    const [resultA, resultB] = await Promise.all([callA, callB])
+    expect(resultA).toEqual([{ id: '1'.repeat(32), expiresAt: 20_000 }])
+    expect(resultB).toEqual([])
+
+    // Error does not poison the cache; the next call retries.
+    clockA = 5_000
+    const failing = accessA.authorizedDevices()
+    expect(pendingLoads).toHaveLength(1)
+    pendingLoads.shift()!.reject(new Error('transient read failure'))
+    await expect(failing).rejects.toThrow('transient read failure')
+
+    // Invalidation (revokeDevice) during an in-flight load fences the stale result and starts a fresh load.
+    const staleCall = accessA.authorizedDevices()
+    expect(pendingLoads).toHaveLength(1)
+    const staleLoad = pendingLoads.shift()!
+    await accessA.revokeDevice('1'.repeat(32))
+    const freshCall = accessA.authorizedDevices()
+    expect(pendingLoads).toHaveLength(1)
+    staleLoad.resolve(makeSnapshot('1', 100_000))
+    pendingLoads.shift()!.resolve(makeSnapshot('3', 100_000))
+    await staleCall
+    expect(await freshCall).toEqual([{ id: '3'.repeat(32), expiresAt: 100_000 }])
+    // Cached entry must reflect the fresh load, never the stale one.
+    expect(await accessA.authorizedDevices()).toEqual([{ id: '3'.repeat(32), expiresAt: 100_000 }])
+
+    // Closing controller A while shared load is in flight fails only A; controller B still succeeds.
+    clockA = 10_000
+    const retryA = accessA.authorizedDevices()
+    const waiterB = accessB.authorizedDevices()
+    expect(pendingLoads).toHaveLength(1)
+    const closingA = accessA.close()
+    pendingLoads.shift()!.resolve(makeSnapshot('4', 100_000))
+    await closingA
+    await expect(retryA).rejects.toThrow('access controller is not available')
+    expect(await waiterB).toEqual([{ id: '4'.repeat(32), expiresAt: 100_000 }])
+    await accessB.close()
   })
 })

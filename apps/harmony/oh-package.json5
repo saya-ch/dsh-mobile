@@ -1,0 +1,9 @@
+{
+  modelVersion: '6.0.0',
+  name: 'dsh_mobile_harmony',
+  version: '0.1.0-alpha.1',
+  description: 'Community HarmonyOS HTTPS shell for DSH Mobile',
+  license: 'Apache-2.0',
+  dependencies: {},
+  devDependencies: {},
+}

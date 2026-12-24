@@ -31,9 +31,14 @@ function base64(bytes: Uint8Array): string {
   return btoa(binary)
 }
 
+/** Extract the native bridge error code when the rejection carries one. */
+function bridgeErrorCode(error: unknown): unknown {
+  return typeof error === 'object' && error !== null ? (error as BridgeError).code : undefined
+}
+
 /** A dismissed destination picker arrives as a rejection carrying the bridge's `cancelled` code. */
 function dismissedByUser(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && (error as BridgeError).code === 'cancelled'
+  return bridgeErrorCode(error) === 'cancelled'
 }
 
 /** Bind saving to late native-bridge injection (`dsh-mobile-native-ready`). */
@@ -104,7 +109,7 @@ export function createViewerNativeSave(bridge: ViewerNativeSaveBridge) {
           const begin = await invoke('files.save.begin', { name: file.name, mime: file.type || 'application/octet-stream', bytes: file.size }, signal)
           if (begin?.ok === false || typeof begin?.id !== 'string' || begin.id === '') return 'failed'
           id = begin.id
-        } catch { return 'failed' }
+        } catch (error) { return bridgeErrorCode(error) === 'busy' ? 'busy' : 'failed' }
         const withdraw = async (): Promise<void> => { if (id !== undefined) await cancel(id) }
         try {
           const bytes = new Uint8Array(await file.arrayBuffer())
@@ -125,6 +130,7 @@ export function createViewerNativeSave(bridge: ViewerNativeSaveBridge) {
           // A dismissed picker is a user decision, and the App already released its staging.
           if (dismissedByUser(error)) return 'cancelled'
           await withdraw()
+          if (bridgeErrorCode(error) === 'busy') return 'busy'
           return signal.aborted ? 'cancelled' : 'failed'
         }
       } finally { pending = false }

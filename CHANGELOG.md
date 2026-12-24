@@ -8,6 +8,37 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 - Add an optional iroh relay selector under **Mobile access → iroh → Relay**: Default (n0), Official relay (Hong Kong, `https://relay.saya.work/`), or a validated custom https relay list (up to 8, deduplicated, domain names only, and small enough to fit the pairing descriptor). Default remains n0 and off unless chosen. The selected relays join the candidate pool and compete with the n0 relays by latency. The panel reports direct vs relay path and relay hostname, and relay failures use distinguishable error codes. Pairing descriptors carry an optional `relay` field; legacy descriptors and clients remain compatible. The relay options need sidecar 0.1.0-alpha.3 or newer: while the pinned component is older the panel disables them and the API answers `iroh_relay_sidecar_required`; Default (n0) is unaffected.
 - Remove the experimental label and badge from the iroh channel across the panel, documentation and tests.
+- Resolve the Windows PowerShell path when the environment exposes only uppercase `SYSTEMROOT`/`WINDIR` keys, such as in a worker thread.
+- **Windows private state no longer spawns `icacls` for every read.** Each state write applies an explicit ACL
+  to its temporary file before renaming (without modifying parent-directory inheritance) and promotes the verified
+  cache entry onto the final path when the target's stable identity (`dev`/`ino`/`birthtimeMs`) matches. A private
+  file's post-`icacls` identity is remembered only if it was not replaced or symlinked during the call, so unchanged
+  reads skip `icacls`, while `restrictPrivateDirectory` keeps a change-time-checked cache for plugin-owned
+  directories and still walks children on recursive passes. A refused or failed restriction is never cached and is
+  retried.
+- Share the durable device-authorization metadata read by controllers using the same store for up to one second.
+  Pairing, revocation and reset invalidate the shared entry immediately, and expiry is always judged against the
+  current clock.
+- Local extension polling now compares a cheap metadata signature first, so an unchanged extension is not reread
+  and rehashed on every poll. The poll slows down while no local extension is installed, and speeds up again once one
+  is present.
+- Bound the gateway's boot batch and measured-entry-size caches: an idle batch expires, the assembled bodies obey a
+  total byte budget, and a changed upstream boot revision discards both caches. Only one representation is kept
+  resident, so a gzip copy is no longer held for every batch.
+- Bound the gateway's event streams for slow clients. A client whose queued bytes exceed the limit, or whose write
+  does not drain in time, is dropped instead of growing an unbounded buffer.
+- Skip re-reading and re-hashing unchanged custom assets during the gateway's legacy asset poll.
+- Rotate the runtime log file at 5 MB while it is being written, and queue the lines written during a rotation.
+- Poll the managed LAN address less often, back off further after consecutive failures and return to the base rate on
+  success. The stale-setup and LAN-address warnings are emitted when the state changes, not on every poll.
+- Keep a remote provider's child process handle until its termination has actually succeeded, so a failed stop is
+  retried against the same process instead of losing it. A repeated Disable retries that retained child, and
+  re-enabling stops it before persisting the switch so a failed stop remains retryable.
+- Release the push delivery entry when its origin is unbound, so an inactive origin does not keep its registrations
+  alive.
+- Keep the iroh sidecar's stderr drained to prevent pipe stalls (with defensive stdout draining) for the child's lifetime, and report stream failures as an unexpected sidecar exit even while startup or pairing waits are pending ([#568](https://github.com/saya-ch/dsh-mobile/issues/568)).
+- Record refused iroh cleanup failures as `iroh_cleanup_failed` in channel status when a startup or pairing wait ends the sidecar instead of leaving status at a plain exit, and reject a pairing wait ending on sidecar exit or stream error immediately without holding the provider coordinator queue during teardown ([#569](https://github.com/saya-ch/dsh-mobile/pull/569)).
+- Allow proxied GUI documents to read same-origin `blob:` URLs (`connect-src 'self' blob:`) while keeping gateway-owned documents strictly `'self'`, and capture same-origin `blob:` `<a download>` links in the Android App WebView through the existing `files.save` bridge. Reported by [@leonchang35](https://github.com/leonchang35) in [#571](https://github.com/saya-ch/dsh-mobile/issues/571).
 
 ### Android
 
@@ -17,6 +48,7 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 ### Windows
 
 - Carry optional iroh relay URLs from pairing descriptors into saved devices and the `phone-sim` sidecar arguments; a saved relay against a sidecar that predates `--relay-url` fails with a clear "update the iroh component" error instead of an unknown-argument failure. A saved relay list is bounded like the other ends, and an inherited `DSH_IROH_RELAY_URL` no longer chooses a relay behind the user's back.
+- Allow same-origin `blob:https://` downloads and preserve the suggested filename from WebView2 instead of falling back to the raw object URL identifier. Reported by [@leonchang35](https://github.com/leonchang35) in [#571](https://github.com/saya-ch/dsh-mobile/issues/571).
 
 ## 0.9.19 - 2026-12-22
 

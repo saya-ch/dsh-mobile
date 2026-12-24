@@ -180,6 +180,8 @@ export interface MobilePathCopyDeps {
   /** Clipboard adapter override for tests; defaults to the document's own. */
   readonly io?: CopyIo
   readonly openMenu?: (owner: Element, copy: () => void) => boolean
+  /** Optional shared toast handle; when provided, the caller owns its disposal. */
+  readonly toast?: PathCopyToast
 }
 
 /** Install the delegated tap-to-copy listener and its toast.
@@ -192,7 +194,8 @@ export interface MobilePathCopyDeps {
  * @returns the disposer. */
 export function installMobilePathCopy(deps: MobilePathCopyDeps): () => void {
   const source = deps.io ?? domCopyIo(deps.document)
-  const toast = createPathCopyToast(deps.document)
+  const ownedToast = deps.toast === undefined
+  const toast = deps.toast ?? createPathCopyToast(deps.document)
   let disposed = false
   const io: CopyIo = {
     writeText: (text: string) => source.writeText(text),
@@ -228,6 +231,6 @@ export function installMobilePathCopy(deps: MobilePathCopyDeps): () => void {
     disposed = true
     deps.document.removeEventListener('click', onClick)
     if (deps.openMenu) deps.document.removeEventListener('keydown', key)
-    toast.dispose()
+    if (ownedToast) toast.dispose()
   }
 }
