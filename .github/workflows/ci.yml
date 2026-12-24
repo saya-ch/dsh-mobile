@@ -85,7 +85,7 @@ jobs:
     # The matrix covers the packed plugin, so it runs when the change touches
     # it. A selection that could not be established runs it anyway: an unknown
     # change set is never a skip.
-    if: always() && needs.dsh-compatibility.result == 'success' && (needs.select.result != 'success' || needs.select.outputs['needs-client-matrix'] == 'true')
+    if: always() && needs.dsh-compatibility.result == 'success' && (needs.select.result != 'success' || needs.select.outputs['needs-client-matrix'] != 'false')
     timeout-minutes: 45
     runs-on: ubuntu-latest
     strategy:
@@ -365,7 +365,7 @@ jobs:
     name: Packed push lanes (DSH 0.2.1-rc.3)
     needs: [dsh-compatibility, select]
     # The packed push lanes cover the Web Push contract of the plugin.
-    if: always() && needs.dsh-compatibility.result == 'success' && (needs.select.result != 'success' || needs.select.outputs['needs-push'] == 'true')
+    if: always() && needs.dsh-compatibility.result == 'success' && (needs.select.result != 'success' || needs.select.outputs['needs-push'] != 'false')
     timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
@@ -403,7 +403,7 @@ jobs:
     name: Push contract (${{ matrix.os }})
     needs: [dsh-compatibility, select]
     # The cross-platform push contract covers the Web Push transport.
-    if: always() && needs.dsh-compatibility.result == 'success' && (needs.select.result != 'success' || needs.select.outputs['needs-push'] == 'true')
+    if: always() && needs.dsh-compatibility.result == 'success' && (needs.select.result != 'success' || needs.select.outputs['needs-push'] != 'false')
     timeout-minutes: 15
     runs-on: ${{ matrix.os }}
     strategy:
@@ -536,7 +536,7 @@ jobs:
     needs: select
     # The Go host is rebuilt from its own source tree. A selection that could
     # not be established rebuilds it anyway.
-    if: always() && (needs.select.result != 'success' || needs.select.outputs['needs-funnel-host'] == 'true')
+    if: always() && (needs.select.result != 'success' || needs.select.outputs['needs-funnel-host'] != 'false')
     timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
@@ -548,7 +548,6 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24.x
-          cache: npm
       - run: go test ./...
         working-directory: native/funnel-host
       - run: go vet ./...
@@ -588,7 +587,7 @@ jobs:
     needs: select
     # The Rust host is rebuilt from its own source tree. A selection that could
     # not be established rebuilds it anyway.
-    if: always() && (needs.select.result != 'success' || needs.select.outputs['needs-iroh'] == 'true')
+    if: always() && (needs.select.result != 'success' || needs.select.outputs['needs-iroh'] != 'false')
     timeout-minutes: 20
     runs-on: ${{ matrix.os }}
     strategy:
@@ -609,7 +608,6 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24.x
-          cache: npm
       - name: Install first-use test dependencies on Windows
         if: runner.os == 'Windows'
         run: npm ci
@@ -651,7 +649,7 @@ jobs:
     name: macOS cloudflared component
     needs: [dsh-compatibility, select]
     # The macOS component lane covers the packed component of the plugin.
-    if: always() && needs.dsh-compatibility.result == 'success' && (needs.select.result != 'success' || needs.select.outputs['needs-client-matrix'] == 'true')
+    if: always() && needs.dsh-compatibility.result == 'success' && (needs.select.result != 'success' || needs.select.outputs['needs-client-matrix'] != 'false')
     timeout-minutes: 15
     runs-on: macos-latest
     steps:
@@ -698,7 +696,7 @@ jobs:
     needs: select
     # The native transport lane builds the vendored Rust transport for the App.
     # A selection that could not be established builds it anyway.
-    if: always() && (needs.select.result != 'success' || needs.select.outputs['needs-android-iroh-native'] == 'true')
+    if: always() && (needs.select.result != 'success' || needs.select.outputs['needs-android-iroh-native'] != 'false')
     timeout-minutes: 30
     runs-on: ubuntu-latest
     steps:

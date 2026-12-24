@@ -49,6 +49,23 @@ describe('the path selection in CI', () => {
     }
   })
 
+
+  it('fails open when the selection output is missing', async () => {
+    // A lane is skipped only when the selection says so. A missing output must
+    // run the lane: the change would otherwise turn every optional check off.
+    for (const name of ['ci', 'windows-client']) {
+      const { jobs } = await workflow(name)
+      for (const [id, job] of Object.entries(jobs)) {
+        const flag = /needs\.select\.outputs\['([^']+)'\]/u.exec(job.if ?? '')?.[1]
+        if (flag === undefined) continue
+        expect(job.if, id).toContain(`needs.select.outputs['${flag}'] != 'false'`)
+        expect(job.if, id).not.toContain(`needs.select.outputs['${flag}'] == 'true'`)
+        // The selection itself never decides: a failed selection runs the lane.
+        expect(job.if, id).toContain("needs.select.result != 'success'")
+      }
+    }
+  })
+
   it('keeps every DSH version of the browser boot matrix', async () => {
     const { jobs } = await workflow('ci')
     expect(jobs['mobile-client-boot']!.strategy!.matrix.dsh).toEqual([

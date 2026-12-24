@@ -43,7 +43,7 @@ jobs:
   windows-client:
     name: Windows client build and unit tests
     needs: select
-    if: always() && (needs.select.result != 'success' || needs.select.outputs['needs-windows-client'] == 'true')
+    if: always() && (needs.select.result != 'success' || needs.select.outputs['needs-windows-client'] != 'false')
     timeout-minutes: 15
     runs-on: windows-latest
     steps:
