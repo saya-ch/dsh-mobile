@@ -361,13 +361,10 @@ export class IrohController implements RemoteProviderController {
       }
       const pairing = await this.waitForPairingCode(child, this.options.pairingTimeoutMs ?? PAIRING_TIMEOUT_MS)
       if (pairing === 'exited') {
-        const origin = irohOrigin(endpointId)
-        // The failure path advances the generation before it cleans up, so the
-        // queued lifetime handler skips this cleanup failure. The caller that
-        // owns the cleanup reports it instead of losing the state.
-        await this.failGeneration(generation, 'iroh_exited', origin).catch(() => {
-          this.reportCleanupFailure(generation, origin)
-        })
+        // Every exit and stream listener attached by waitForPairingCode is
+        // already wired to onFailure in start(), so leaving this.generation
+        // unchanged lets the queued lifetime handler clean up asynchronously
+        // without holding the shared provider coordinator queue during teardown.
         throw new Error('iroh_not_ready')
       }
       if (generation !== this.generation || !this.enabled || this.child !== child || this.gatewayValue !== gateway) {

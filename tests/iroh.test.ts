@@ -606,8 +606,8 @@ describe('iroh controller', () => {
       await expect.poll(() => child.stdin.written.join('')).toContain('pairing-begin')
       child.stderr.emit('error', new Error('controlled sidecar stream failure'))
       await rejected
-      // The cleanup failure belongs to the caller that owns the cleanup: the
-      // queued lifetime handler already sees a stale generation and skips it.
+      // The queued lifetime handler owns teardown after beginPairing() releases
+      // the queue, so its cleanup failure surfaces on channel status.
       await expect.poll(() => controller.status().errorCode).toBe('iroh_cleanup_failed')
       expect(gateway.close).toHaveBeenCalled()
       expect(gateway.access.openPairing).not.toHaveBeenCalled()
@@ -715,7 +715,7 @@ describe('iroh controller', () => {
       await expect.poll(() => child?.stdin.written.join('')).toContain('pairing-begin')
       child![stream].emit('error', new Error('controlled sidecar stream failure'))
       await rejected
-      expect(controller.status()).toMatchObject({ enabled: true, state: 'error', errorCode: 'iroh_exited' })
+      await expect.poll(() => controller.status()).toMatchObject({ enabled: true, state: 'error', errorCode: 'iroh_exited' })
       expect(failures).toEqual(['iroh_exited'])
       expect(gateway.close).toHaveBeenCalled()
       expect(openPairing).not.toHaveBeenCalled()
@@ -724,6 +724,59 @@ describe('iroh controller', () => {
       expect(child?.stdout.listenerCount('error')).toBe(1)
       expect(child?.stderr.listenerCount('error')).toBe(1)
     } finally {
+      await controller.close()
+    }
+  })
+
+  it('releases a pairing wait without waiting for teardown and still reports cleanup failure', async () => {
+    let resolveClose!: () => void
+    let rejectClose!: (reason?: unknown) => void
+    let closeSettled = false
+    const closeGate = new Promise<void>((resolve, reject) => {
+      resolveClose = () => { closeSettled = true; resolve() }
+      rejectClose = reason => { closeSettled = true; reject(reason) }
+    })
+    let closePending = true
+    const gateway = {
+      ...fakeGateway(),
+      close: vi.fn(async () => {
+        if (closePending) {
+          closePending = false
+          await closeGate
+        }
+      }),
+      access: { openPairing: vi.fn() },
+    }
+    const child = new FakeChild()
+    const controller = new IrohController({
+      store: fakeStore(false), component: fakeComponent('/sidecar/host'), dataDirectory: await fixtureDir(),
+      createGateway: async () => gateway as never,
+      launchSidecar: (() => {
+        queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ version: 1, type: 'ready', endpoint_id: ENDPOINT, direct_addresses: [], local_only: false })}\n`))
+        return child as never
+      }) as never,
+      resolveIdentity: async () => ENDPOINT,
+      readyTimeoutMs: 5_000,
+      pairingTimeoutMs: 2_000,
+    })
+    try {
+      await controller.initialize()
+      expect((await controller.setEnabled(true)).state).toBe('ready')
+      const pairing = controller.beginPairing()
+      const rejected = expect(pairing).rejects.toThrow('iroh_not_ready')
+      await expect.poll(() => child.stdin.written.join('')).toContain('pairing-begin')
+      child.stderr.emit('error', new Error('controlled sidecar stream failure'))
+      // beginPairing() must reject promptly while teardown is still blocked on gateway.close().
+      await rejected
+      expect(closeSettled).toBe(false)
+      await expect.poll(() => gateway.close.mock.calls.length).toBe(1)
+      expect(closeSettled).toBe(false)
+      rejectClose(new Error('controlled gateway close failure'))
+      await expect.poll(() => controller.status().errorCode).toBe('iroh_cleanup_failed')
+      expect(gateway.access.openPairing).not.toHaveBeenCalled()
+    } finally {
+      closePending = false
+      resolveClose()
       await controller.close()
     }
   })
