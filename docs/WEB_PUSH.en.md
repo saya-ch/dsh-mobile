@@ -56,11 +56,11 @@ All six categories default on **after** master opt-in. They cover authorized use
 | Questions | A public input request remains unresolved/answerable. A timed question that continues after timeout may still qualify; a queued matching answer suppresses the obsolete alert. |
 | Plans | An actual unresolved plan-review request. |
 | Approvals | A permission request actually dispatched through the public request lifetime, not merely an audit entry. |
-| Responses | An ordinary non-goal response has committed and remains current after coalescing. |
+| Responses | An ordinary non-goal response has committed and remains current after coalescing. While the lead's subagent tree is still working, its response waits for the tree to settle so a team handoff notifies once; a newer lead turn supersedes the held alert. |
 | Goals | A committed goal completion or genuine blocked outcome, not each continuation round. |
 | Failures | A confirmed unrecovered terminal failure requiring attention, not every error or retry. |
 
-Routine streaming/progress, runtime-child completion chatter and user-requested Stop do not notify. A child blocker is observed only when DSH exposes an actual human-directed request through the owning workflow; the plugin never fabricates parent questions or inspects private child state. Quick auto-decisions can settle before the attention delay and produce no alert. A notification says an event occurred, not that someone currently owns a wait.
+Routine streaming/progress, runtime-child completion chatter and user-requested Stop do not notify. A child blocker is observed only when DSH exposes an actual human-directed request through the owning workflow; the plugin never fabricates parent questions or inspects private child state. Quick auto-decisions can settle before the attention delay and produce no alert. A notification says an event occurred, not that someone currently owns a wait. The lead's tree wait relies on the optional public subagent runtime: when DSH does not provide it, a response keeps the ordinary coalescing delay, and questions, plans, approvals, goals and failures never wait behind it.
 
 Lock-screen text is generic and localized in English, Simplified Chinese, Italian, Japanese, Korean, Spanish, French or German. It contains no question body, tool arguments, goal objective, conversation excerpt or raw error. Notification tags do not guarantee replacement or withdrawal.
 

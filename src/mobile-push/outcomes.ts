@@ -1,8 +1,14 @@
 import { OUTCOME_COALESCE_MS, OUTCOME_TTL_MS } from './contracts.js'
-import type { ContextLike, PublicAgentLike, PushReconcileResult, PushSource } from './contracts.js'
+import type { ContextLike, PublicAgentLike, PublicSubagentsLike, PushReconcileResult, PushSource } from './contracts.js'
 import { isPushRuntimeChild, isRuntimeTreeChild, pushRootAgent } from './ownership.js'
 
-type Candidate = { source: PushSource; timer?: ReturnType<typeof setTimeout> | undefined; active: boolean }
+type Candidate = {
+  source: PushSource
+  timer?: ReturnType<typeof setTimeout> | undefined
+  active: boolean
+  /** Live root whose tree work holds this response; cleared once that wait settles. */
+  awaiting?: string | undefined
+}
 type Emit = (source: PushSource) => void
 const isCompletedGoalPhase = (phase: string | undefined): boolean => phase === 'complete'
 
@@ -13,6 +19,8 @@ export class OutcomeLifetimes {
   readonly #goals = new Map<string, { id: string; revision: number; phase: string }>()
   readonly #blockedTurns = new Map<string, { id: string; revision: number; turn: number }>()
   readonly #sent = new Map<string, number>()
+  /** One in-flight tree wait per live root; a late result only ever reaches `#pending`. */
+  readonly #treeWaits = new Map<string, Promise<void>>()
   #closed = false
 
   constructor(ctx: ContextLike, emit: Emit) { this.#ctx = ctx; this.#emit = emit }
@@ -113,6 +121,7 @@ export class OutcomeLifetimes {
     this.#closed = true
     for (const item of this.#pending.values()) if (item.timer) clearTimeout(item.timer)
     this.#pending.clear()
+    this.#treeWaits.clear()
     this.#blockedTurns.clear()
     this.#goals.clear()
     this.#sent.clear()
@@ -133,11 +142,56 @@ export class OutcomeLifetimes {
     candidate.timer = setTimeout(() => {
       candidate.timer = undefined
       if (this.#closed || !candidate.active) return
-      // Sent records keep their original expiry; the maintenance sweep reclaims them, not a per-record timer.
-      this.#sent.set(sourceId, source.expiresAt)
-      this.#emit(source)
+      // Only an ordinary response waits for the live tree to settle; a request or failure never does.
+      const held = category === 'response' ? this.#holdForTreeWork(agent) : undefined
+      if (held === undefined) this.#commit(candidate)
+      else candidate.awaiting = held
     }, OUTCOME_COALESCE_MS)
     this.#pending.set(sourceId, candidate)
+  }
+
+  #commit(candidate: Candidate): void {
+    // Sent records keep their original expiry; the maintenance sweep reclaims them, not a per-record timer.
+    this.#sent.set(candidate.source.sourceId, candidate.source.expiresAt)
+    this.#emit(candidate.source)
+  }
+
+  /**
+   * Join the optional tree wait for an ordinary response's live root and return that root id,
+   * or undefined to keep the legacy coalesce: the service may be absent, the Agent may not be
+   * live, or the call may throw. One wait and one callback per live root, so a stuck wait never
+   * collects a callback per candidate.
+   */
+  #holdForTreeWork(agent: PublicAgentLike): string | undefined {
+    try {
+      const service = this.#ctx.get?.('subagents') as PublicSubagentsLike | undefined
+      if (typeof service?.waitForTreeWork !== 'function') return undefined
+      // The runtime demands the exact live Agent; a `session/event` subject is Session-shaped.
+      const live = this.#ctx.agents?.get?.(agent.id)
+      if (live === undefined) return undefined
+      if (!this.#treeWaits.has(live.id)) {
+        // Keep the receiver: the runtime reads its manager through `this`. A rejection releases
+        // the held responses along the legacy path instead of propagating.
+        const wait: Promise<void> = Promise.resolve(service.waitForTreeWork(live)).then(() => undefined, () => undefined)
+        this.#treeWaits.set(live.id, wait)
+        void wait.then(() => this.#treeSettled(live.id, wait))
+      }
+      return live.id
+    } catch { return undefined }
+  }
+
+  /** Release the responses held behind one root once its wait settles, each rechecked first. */
+  #treeSettled(rootId: string, settled: Promise<void>): void {
+    if (this.#treeWaits.get(rootId) === settled) this.#treeWaits.delete(rootId)
+    if (this.#closed) return
+    // Only a candidate still pending under its own identity is released: a superseded one was
+    // cancelled and a swept one is gone. One that outlived its TTL must not notify late.
+    for (const [id, candidate] of this.#pending) {
+      if (candidate.awaiting !== rootId) continue
+      candidate.awaiting = undefined
+      if (candidate.source.expiresAt <= Date.now()) { this.#pending.delete(id); continue }
+      this.#commit(candidate)
+    }
   }
 
   #cancel(sessionId: string): void {

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createPushHost } from '../src/mobile-push/host.js'
-import { OUTCOME_COALESCE_MS, REQUEST_SETTLE_MS } from '../src/mobile-push/contracts.js'
-import type { ContextLike, PublicAgentLike, PushHost, PushSource } from '../src/mobile-push/contracts.js'
+import { OUTCOME_COALESCE_MS, OUTCOME_TTL_MS, REQUEST_SETTLE_MS } from '../src/mobile-push/contracts.js'
+import type { ContextLike, PublicAgentLike, PublicSubagentsLike, PushHost, PushSource } from '../src/mobile-push/contracts.js'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => { await Promise.all(cleanups.splice(0).map(close => close())) })
@@ -587,6 +587,152 @@ describe('optional subagent runtime root', () => {
     const h = await settleWithoutRuntimeAnswer(name => name === 'subagents' ? { rootOf } : undefined)
     expect(rootOf).toHaveBeenCalled()
     expect(h.emitted.map(s => s.sessionId)).toEqual(['fork', 'orphan'])
+  })
+})
+
+describe('optional subagent tree wait', () => {
+  afterEach(() => { vi.useRealTimers() })
+
+  const unauthorized = () => Object.assign(new Error('agent has no active runtime owner'), { code: 'UNAUTHORIZED' })
+  /** `session/event` delivers the Session; its header is only reachable through the live registry. */
+  const turnEnd = (h: ReturnType<typeof context>, id: string, turn: number) =>
+    h.emit('session/event', { id }, { type: 'turn/end', data: { turn, reason: { kind: 'completed' } } })
+  const leadResponses = (h: ReturnType<typeof context>) =>
+    h.emitted.filter(s => s.category === 'response' && s.sessionId === 'lead').map(s => s.turn)
+  /** The lead's tree work stays held until the test releases it; every other root settles at once. */
+  const heldTree = () => {
+    const wait = Promise.withResolvers<boolean>()
+    const waitForTreeWork = vi.fn((root: PublicAgentLike) => root.id === 'lead' ? wait.promise : Promise.resolve(false))
+    return { wait, waitForTreeWork }
+  }
+  const start = (service: PublicSubagentsLike | undefined, live: PublicAgentLike[] = [agent('lead'), agent('fork', 'lead')]) => {
+    const h = context({ get: (name: string) => name === 'subagents' ? service : undefined, agents: { get: id => live.find(candidate => candidate.id === id), list: () => live } })
+    h.start()
+    return h
+  }
+  const withWait = (waitForTreeWork: NonNullable<PublicSubagentsLike['waitForTreeWork']>): PublicSubagentsLike => ({ rootOf: caller => caller, waitForTreeWork })
+
+  it('holds a lead response behind progressing tree work and emits only the turn that settles the tree', async () => {
+    vi.useFakeTimers()
+    const lead = agent('lead')
+    const { wait, waitForTreeWork } = heldTree()
+    const h = start(withWait(waitForTreeWork), [lead])
+    turnEnd(h, lead.id, 1)
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    expect(waitForTreeWork).toHaveBeenCalledTimes(1)
+    expect(waitForTreeWork.mock.calls[0]?.[0]).toBe(lead) // the exact live root from the registry
+    expect(leadResponses(h)).toEqual([]) // held past the one-second coalesce
+    // DSH delivers the child's settlement to the parent inbox before the tree wait resolves.
+    h.emit('session/event', { id: lead.id }, { type: 'agent/inbox/inserted', data: { id: 'settlement' } })
+    turnEnd(h, lead.id, 2)
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    expect(leadResponses(h)).toEqual([])
+    wait.resolve(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.emitted.filter(s => s.category === 'response' && s.sessionId === 'lead').map(s => s.turn)).toEqual([2])
+    expect(await h.start().eligible(h.emitted[0]!)).toBe(true)
+  })
+
+  it('shares one wait per live root across successive lead turns', async () => {
+    vi.useFakeTimers()
+    const { wait, waitForTreeWork } = heldTree()
+    const h = start(withWait(waitForTreeWork), [agent('lead')])
+    turnEnd(h, 'lead', 1)
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    for (const turn of [2, 3]) {
+      h.emit('session/event', { id: 'lead' }, { type: 'turn/start', data: { turn } })
+      turnEnd(h, 'lead', turn)
+      await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    }
+    expect(waitForTreeWork).toHaveBeenCalledTimes(1)
+    expect(leadResponses(h)).toEqual([])
+    wait.resolve(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(leadResponses(h)).toEqual([3])
+  })
+
+  it('lets an independent fork response and an attention request through while the lead is held', async () => {
+    vi.useFakeTimers()
+    const { wait, waitForTreeWork } = heldTree()
+    const h = start(withWait(waitForTreeWork))
+    turnEnd(h, 'lead', 1)
+    turnEnd(h, 'fork', 1)
+    h.emit('user-questions/request', questionRequest('lead'), () => new Promise(() => undefined))
+    await vi.advanceTimersByTimeAsync(REQUEST_SETTLE_MS)
+    expect(h.emitted.map(s => [s.category, s.sessionId])).toEqual([['question', 'lead']])
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS - REQUEST_SETTLE_MS)
+    expect(h.emitted.map(s => [s.category, s.sessionId])).toEqual([['question', 'lead'], ['response', 'fork']])
+    expect(waitForTreeWork).toHaveBeenCalledTimes(2)
+    wait.resolve(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.emitted.map(s => [s.category, s.sessionId])).toEqual([['question', 'lead'], ['response', 'fork'], ['response', 'lead']])
+  })
+
+  it('emits an unsuperseded lead response once the tree settles', async () => {
+    vi.useFakeTimers()
+    const { wait, waitForTreeWork } = heldTree()
+    const h = start(withWait(waitForTreeWork), [agent('lead')])
+    turnEnd(h, 'lead', 1)
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    expect(leadResponses(h)).toEqual([])
+    wait.resolve(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(leadResponses(h)).toEqual([1])
+  })
+
+  it('drops a held response that expired before the tree settled', async () => {
+    vi.useFakeTimers()
+    const { wait, waitForTreeWork } = heldTree()
+    const h = start(withWait(waitForTreeWork), [agent('lead')])
+    turnEnd(h, 'lead', 1)
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    vi.setSystemTime(Date.now() + OUTCOME_TTL_MS + 1) // the clock moves without running the maintenance sweep
+    wait.resolve(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(leadResponses(h)).toEqual([])
+  })
+
+  it('lets the maintenance sweep retire a held response at its original TTL', async () => {
+    vi.useFakeTimers()
+    const { wait, waitForTreeWork } = heldTree()
+    const h = start(withWait(waitForTreeWork), [agent('lead')])
+    turnEnd(h, 'lead', 1)
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS + OUTCOME_TTL_MS)
+    wait.resolve(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(leadResponses(h)).toEqual([])
+  })
+
+  it.each([
+    ['rejects', async (): Promise<boolean> => { throw unauthorized() }],
+    ['throws synchronously', (): Promise<boolean> => { throw unauthorized() }],
+  ])('keeps the legacy coalesce when the optional wait %s', async (_label, waitForTreeWork) => {
+    vi.useFakeTimers()
+    const h = start(withWait(waitForTreeWork), [agent('lead')])
+    turnEnd(h, 'lead', 1)
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    expect(leadResponses(h)).toEqual([1])
+  })
+
+  it('keeps the legacy coalesce when the runtime has no waitForTreeWork', async () => {
+    vi.useFakeTimers()
+    const h = start({ rootOf: caller => caller }, [agent('lead')])
+    turnEnd(h, 'lead', 1)
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    expect(leadResponses(h)).toEqual([1])
+  })
+
+  it('ignores a late tree settlement after close', async () => {
+    vi.useFakeTimers()
+    const { wait, waitForTreeWork } = heldTree()
+    const h = start(withWait(waitForTreeWork), [agent('lead')])
+    turnEnd(h, 'lead', 1)
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    await h.start().close()
+    wait.resolve(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(leadResponses(h)).toEqual([])
+    expect(vi.getTimerCount()).toBe(0)
   })
 })
 
