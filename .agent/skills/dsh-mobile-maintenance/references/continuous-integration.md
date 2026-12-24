@@ -140,6 +140,23 @@ check keeps not depending on it and waits for the selection only. `ios-preview.y
 (`apps/ios/scripts/select-preview-ci.mjs`) and its own `full` fallback: do not fold it into the general
 classifier.
 
+A lane condition reads `!= 'false'`, not `== 'true'`. A lane is skipped only when the selection says so: a
+missing output has to run the lane, because the opposite would turn every optional check off at once.
+
+The table has to know where the checks really run. The `scripts/check-*.mjs` scripts run inside the required
+Gateway check through `npm run verify` — except `scripts/check-packed-profile.mjs`, which `verify` does not
+contain: the browser boot matrix and the push lanes run it, and the Gateway only imports the module that calls
+it. `tests/ci-path-lane-scripts.test.ts` derives the lanes from the workflow files and asserts that every file
+a lane executes or reads selects that lane, unless a required lane runs the very same script. A file that a
+required lane merely reads is not covered by it: reading a file is not the contract of the lane that validates
+it.
+
+The DSH runtime cache of the browser boot matrix restores the installed `@deepseek-ai/dsh` tree of one
+version. The install step always runs; a cache hit saves the downloads of that runtime, not the step itself.
+The packed Mobile bundle comes from this repository alone, so a hit cannot change the artifact. What a hit
+saves is not measured: compare the job durations with `gh api .../jobs` after the first real run before any
+number is claimed.
+
 The version matrix stays whole on a pull request and runs in full on a schedule.
 [ci-matrix-schedule.yml](../../../../.github/workflows/ci-matrix-schedule.yml) sweeps the same twelve versions
 on `main`, and `tests/ci-path-classifier.test.ts` asserts that the sweep and the pull request lane cover the
