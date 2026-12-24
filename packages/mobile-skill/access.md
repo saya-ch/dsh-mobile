@@ -97,7 +97,7 @@ curl -s -X POST "$DSH_WEB_URL/api/mobile-access/remote/iroh/relay" \
   -d '{"mode":"official"}'
 ```
 
-A rejected body answers `400 iroh_relay_invalid`. A relay that cannot be reached leaves the channel in `error` with `iroh_relay_unreachable`. Official and custom relays need a sidecar that understands `--relay-url`, which is `0.1.0-alpha.3` or newer; the pinned sidecar does not, so the write is refused up front with `409 iroh_relay_sidecar_required` and the channel refuses to start with the same code instead of using the relay. `default` keeps working with the pinned sidecar.
+A rejected body answers `400 iroh_relay_invalid`. A relay that cannot be reached reports `iroh_relay_unreachable`, and that is a **degradation hint, not a channel failure**: the configured relays share the candidate pool with the n0 relays, so the channel usually keeps working and the sidecar keeps running, and the panel names the unreachable relay instead of reporting a broken transport. Only a sidecar that reports the relay failure as fatal ends the channel, with the same code. Official and custom relays need a sidecar that understands `--relay-url`, which is `0.1.0-alpha.3` or newer; the pinned sidecar does not, so the write is refused up front with `409 iroh_relay_sidecar_required` and the channel refuses to start with the same code instead of using the relay. `default` keeps working with the pinned sidecar.
 
 The modes, the accepted URL shape and what a relay changes for pairing: [channels.md](references/channels.md#iroh).
 
