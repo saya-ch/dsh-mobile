@@ -1,6 +1,7 @@
 <Application x:Class="DshMobile.Win.App"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:DshMobile.Win"
              StartupUri="MainWindow.xaml">
     <Application.Resources>
         <!-- =====================================================================
@@ -99,9 +100,18 @@
         <!-- FocusVisualStyle used where the template cannot draw the ring itself:
              the system TextBox template and the pairing-panel styles local to
              MainWindow.xaml. Controls whose template this file owns draw the ring
-             in-template on IsKeyboardFocused instead (see the Button style), which
-             is the sibling path that keeps the ring independent of the adorner
-             layer. -->
+             in-template on IsKeyboardFocused plus the shared InputModality state
+             (see the Button style), which is the sibling path that keeps the ring
+             independent of the adorner layer. The modality binding makes the ring
+             keyboard-only: a mouse press also sets IsKeyboardFocused in WPF, so
+             without it pointer clicks leave a ring behind. -->
+        <!-- Every styled control mirrors the shared modality state into this
+             attached property; ControlTemplate triggers cannot read the shared
+             state directly (see FocusCues in InputModality.cs). -->
+        <Style x:Key="KeyboardCueMirror" TargetType="Control">
+            <Setter Property="local:FocusCues.KeyboardCues"
+                    Value="{Binding Source={x:Static local:InputModality.Instance}, Path=ShowKeyboardCues}" />
+        </Style>
         <Style x:Key="FocusRing" TargetType="Control">
             <Setter Property="Template">
                 <Setter.Value>
@@ -205,12 +215,13 @@
         <!-- Secondary action: 12dp radius, >=40px hit area, calm hover/press colors.
              Only the brush changes - layout never shifts (MASTER.md shape/motion).
 
-             Focus is drawn inside the template by an overlay ring on
-             IsKeyboardFocused, not through FocusVisualStyle: the adorner ring was
-             invisible in practice (WCAG 2.4.7 failure), and an in-template trigger
-             is the same signal every other state uses. The overlay sits in a Grid
-             cell of the same size, so showing it never reflows the button. -->
-        <Style TargetType="Button">
+              Focus is drawn inside the template by an overlay ring on
+              IsKeyboardFocused and the shared input modality, not through
+              FocusVisualStyle: the adorner ring was invisible in practice
+              (WCAG 2.4.7 failure), and an in-template trigger is the same signal
+              every other state uses. The overlay sits in a Grid cell of the same
+              size, so showing it never reflows the button. -->
+        <Style TargetType="Button" BasedOn="{StaticResource KeyboardCueMirror}">
             <Setter Property="FontFamily" Value="{StaticResource UiFont}" />
             <Setter Property="FontSize" Value="13" />
             <Setter Property="MinHeight" Value="40" />
@@ -247,9 +258,13 @@
                             <Trigger Property="IsPressed" Value="True">
                                 <Setter TargetName="Root" Property="Background" Value="{DynamicResource PressedBrush}" />
                             </Trigger>
-                            <Trigger Property="IsKeyboardFocused" Value="True">
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsKeyboardFocused" Value="True" />
+                                    <Condition Property="local:FocusCues.KeyboardCues" Value="True" />
+                                </MultiTrigger.Conditions>
                                 <Setter TargetName="FocusOutline" Property="Visibility" Value="Visible" />
-                            </Trigger>
+                            </MultiTrigger>
                             <!-- Disabled reads as a disabled control with legible text
                                  (3.8:1) instead of a 45% opacity fade. -->
                             <Trigger Property="IsEnabled" Value="False">
@@ -301,9 +316,13 @@
                                 <Setter TargetName="Root" Property="Background" Value="{DynamicResource AccentPressedBrush}" />
                                 <Setter TargetName="Root" Property="BorderBrush" Value="{DynamicResource AccentPressedBrush}" />
                             </Trigger>
-                            <Trigger Property="IsKeyboardFocused" Value="True">
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsKeyboardFocused" Value="True" />
+                                    <Condition Property="local:FocusCues.KeyboardCues" Value="True" />
+                                </MultiTrigger.Conditions>
                                 <Setter TargetName="FocusOutline" Property="Visibility" Value="Visible" />
-                            </Trigger>
+                            </MultiTrigger>
                             <!-- Disabled (the "连接中" cards): the old 0.45 opacity
                                  left white text on pale blue at ~1.8:1. A muted fill,
                                  a visible border and 3.8:1 text replace it. -->
@@ -320,7 +339,7 @@
         </Style>
 
         <!-- Borderless page-level action ("return to devices"). -->
-        <Style x:Key="GhostButton" TargetType="Button">
+        <Style x:Key="GhostButton" TargetType="Button" BasedOn="{StaticResource KeyboardCueMirror}">
             <Setter Property="FontFamily" Value="{StaticResource UiFont}" />
             <Setter Property="FontSize" Value="12.5" />
             <Setter Property="MinHeight" Value="32" />
@@ -349,9 +368,13 @@
                             <Trigger Property="IsPressed" Value="True">
                                 <Setter TargetName="Root" Property="Background" Value="{DynamicResource PressedBrush}" />
                             </Trigger>
-                            <Trigger Property="IsKeyboardFocused" Value="True">
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsKeyboardFocused" Value="True" />
+                                    <Condition Property="local:FocusCues.KeyboardCues" Value="True" />
+                                </MultiTrigger.Conditions>
                                 <Setter TargetName="FocusOutline" Property="Visibility" Value="Visible" />
-                            </Trigger>
+                            </MultiTrigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
@@ -360,7 +383,7 @@
 
         <!-- Navigation rail destination: glyph over a short label. The 60x54 hit
              area keeps the desktop rail comfortable without widening the column. -->
-        <Style x:Key="RailItem" TargetType="RadioButton">
+        <Style x:Key="RailItem" TargetType="RadioButton" BasedOn="{StaticResource KeyboardCueMirror}">
             <Setter Property="Width" Value="60" />
             <Setter Property="Height" Value="54" />
             <Setter Property="Margin" Value="0,0,0,6" />
@@ -402,9 +425,13 @@
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Root" Property="Background" Value="{DynamicResource HoverBrush}" />
                             </Trigger>
-                            <Trigger Property="IsKeyboardFocused" Value="True">
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsKeyboardFocused" Value="True" />
+                                    <Condition Property="local:FocusCues.KeyboardCues" Value="True" />
+                                </MultiTrigger.Conditions>
                                 <Setter TargetName="FocusOutline" Property="Visibility" Value="Visible" />
-                            </Trigger>
+                            </MultiTrigger>
                             <Trigger Property="IsChecked" Value="True">
                                 <Setter TargetName="Root" Property="Background" Value="{DynamicResource AccentSoftBrush}" />
                                 <Setter TargetName="Marker" Property="Visibility" Value="Visible" />
@@ -433,7 +460,7 @@
              The ToggleButton is what opens the list — a ComboBox template without one cannot
              be opened at all. Focus is drawn in-template for the same reason as every other
              control here. -->
-        <Style x:Key="LangPicker" TargetType="ComboBox">
+        <Style x:Key="LangPicker" TargetType="ComboBox" BasedOn="{StaticResource KeyboardCueMirror}">
             <Setter Property="FontFamily" Value="{StaticResource UiFont}" />
             <Setter Property="FontSize" Value="12.5" />
             <Setter Property="MinWidth" Value="150" />
@@ -506,12 +533,23 @@
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Root" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
                             </Trigger>
-                            <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                            <!-- The popup rows live in a separate visual tree, so
+                                 IsKeyboardFocusWithin is false while the dropdown is
+                                 open; gate both keyboard cues. -->
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsKeyboardFocusWithin" Value="True" />
+                                    <Condition Property="local:FocusCues.KeyboardCues" Value="True" />
+                                </MultiTrigger.Conditions>
                                 <Setter TargetName="FocusOutline" Property="Visibility" Value="Visible" />
-                            </Trigger>
-                            <Trigger Property="IsDropDownOpen" Value="True">
+                            </MultiTrigger>
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsDropDownOpen" Value="True" />
+                                    <Condition Property="local:FocusCues.KeyboardCues" Value="True" />
+                                </MultiTrigger.Conditions>
                                 <Setter TargetName="FocusOutline" Property="Visibility" Value="Visible" />
-                            </Trigger>
+                            </MultiTrigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter Property="Opacity" Value="0.5" />
                             </Trigger>
@@ -545,7 +583,7 @@
                 </Setter.Value>
             </Setter>
         </Style>
-        <Style x:Key="SegChoice" TargetType="RadioButton">
+        <Style x:Key="SegChoice" TargetType="RadioButton" BasedOn="{StaticResource KeyboardCueMirror}">
             <Setter Property="MinHeight" Value="28" />
             <Setter Property="Padding" Value="13,0" />
             <Setter Property="FontFamily" Value="{StaticResource UiFont}" />
@@ -574,9 +612,13 @@
                                 <Setter TargetName="Root" Property="Background" Value="{DynamicResource AccentBrush}" />
                                 <Setter Property="Foreground" Value="{DynamicResource OnAccentBrush}" />
                             </Trigger>
-                            <Trigger Property="IsKeyboardFocused" Value="True">
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsKeyboardFocused" Value="True" />
+                                    <Condition Property="local:FocusCues.KeyboardCues" Value="True" />
+                                </MultiTrigger.Conditions>
                                 <Setter TargetName="FocusOutline" Property="Visibility" Value="Visible" />
-                            </Trigger>
+                            </MultiTrigger>
                             <!-- A selected segment is accent-filled: draw the ring in
                                  the on-accent colour so it is not blue on blue. -->
                             <MultiTrigger>
@@ -597,7 +639,7 @@
 
         <!-- Boolean row switch. 44x24 track, 16px knob; the knob travels inside a
              fixed-size track, so toggling never reflows the row. -->
-        <Style x:Key="SwitchToggle" TargetType="CheckBox">
+        <Style x:Key="SwitchToggle" TargetType="CheckBox" BasedOn="{StaticResource KeyboardCueMirror}">
             <Setter Property="FocusVisualStyle" Value="{x:Null}" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Template">
@@ -630,9 +672,13 @@
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource SecondaryTextBrush}" />
                             </Trigger>
-                            <Trigger Property="IsKeyboardFocused" Value="True">
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsKeyboardFocused" Value="True" />
+                                    <Condition Property="local:FocusCues.KeyboardCues" Value="True" />
+                                </MultiTrigger.Conditions>
                                 <Setter TargetName="FocusOutline" Property="Visibility" Value="Visible" />
-                            </Trigger>
+                            </MultiTrigger>
                             <MultiTrigger>
                                 <MultiTrigger.Conditions>
                                     <Condition Property="IsKeyboardFocused" Value="True" />

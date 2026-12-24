@@ -1,7 +1,8 @@
-using System;
+﻿using System;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using Xunit;
 
@@ -11,8 +12,8 @@ namespace DshMobile.Win.Tests;
 /// Reads what a PrimaryButton's Foreground actually resolves to.
 /// </summary>
 /// <remarks>
-/// The rendered connect button showed a #1D1D1F label on a blue fill — the body text colour,
-/// roughly 3.2:1 — while the style declares Foreground = OnAccentBrush (#FFFFFF). Guessing at
+/// The rendered connect button showed a #1D1D1F label on a blue fill 鈥?the body text colour,
+/// roughly 3.2:1 鈥?while the style declares Foreground = OnAccentBrush (#FFFFFF). Guessing at
 /// the cause was unproductive, so this asserts the resolved value directly: a style that
 /// stops resolving, or an OnAccentBrush that turns dark, fails here.
 /// </remarks>
@@ -87,5 +88,48 @@ public class ButtonContrastTests
             return brush.Color;
         });
         Assert.Equal(Color.FromRgb(0xFF, 0xFF, 0xFF), colour);
+    }
+
+    [Fact]
+    public void PrimaryButtonRingFollowsKeyboardModalityNotPointerFocus()
+    {
+        OnStaThread(() =>
+        {
+            lock (Gate)
+            {
+                EnsureApplication();
+                var style = (Style)Application.Current!.Resources["PrimaryButton"];
+                var button = new System.Windows.Controls.Button { Style = style, Content = "Connect", Width = 120 };
+                var window = new Window { Content = button, Width = 300, Height = 200 };
+                try
+                {
+                    window.Show();
+                    button.UpdateLayout();
+                    var outline = (System.Windows.Controls.Border)button.Template.FindName("FocusOutline", button);
+
+                    InputModality.OnPointerPress();
+                    button.Focus();
+                    System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.DataBind);
+                    Assert.True(button.IsKeyboardFocused);
+                    Assert.False((bool)button.GetValue(FocusCues.KeyboardCuesProperty));
+                    Assert.Equal(Visibility.Collapsed, outline.Visibility);
+
+                    InputModality.OnKeyDown(Key.Tab);
+                    System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.DataBind);
+                    Assert.True((bool)button.GetValue(FocusCues.KeyboardCuesProperty));
+                    Assert.Equal(Visibility.Visible, outline.Visibility);
+
+                    InputModality.OnPointerPress();
+                    System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.DataBind);
+                    Assert.Equal(Visibility.Collapsed, outline.Visibility);
+                    return 0;
+                }
+                finally
+                {
+                    InputModality.OnKeyDown(Key.Tab);
+                    window.Close();
+                }
+            }
+        });
     }
 }

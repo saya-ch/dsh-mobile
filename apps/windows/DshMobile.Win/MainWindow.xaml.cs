@@ -79,6 +79,9 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        // In-template focus rings are gated on input modality so pointer clicks
+        // never leave a ring while Tab/arrow navigation still shows one.
+        InputModality.Attach(this);
         FitToScreen();
         // A portable folder under Program Files is readable but refuses new files, and
         // Directory.CreateDirectory throws for it. The client still works for this run,

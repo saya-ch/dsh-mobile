@@ -2,6 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:res="clr-namespace:DshMobile.Win.Resources"
+        xmlns:local="clr-namespace:DshMobile.Win"
         xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
         Title="DeepSeek Harness" Height="760" Width="1280"
         MinHeight="520" MinWidth="520"
@@ -220,7 +221,7 @@
 
                         <!-- One selectable pairing method in the empty state. Only the
                              background changes on hover: the row never reflows. -->
-                        <Style x:Key="MethodChoice" TargetType="Button">
+                        <Style x:Key="MethodChoice" TargetType="Button" BasedOn="{StaticResource KeyboardCueMirror}">
                             <Setter Property="MinHeight" Value="34" />
                             <Setter Property="MinWidth" Value="0" />
                             <Setter Property="Padding" Value="12,7" />
@@ -259,9 +260,13 @@
                                             <Trigger Property="IsPressed" Value="True">
                                                 <Setter TargetName="Root" Property="Background" Value="{DynamicResource PressedBrush}" />
                                             </Trigger>
-                                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                            <MultiTrigger>
+                                                <MultiTrigger.Conditions>
+                                                    <Condition Property="IsKeyboardFocused" Value="True" />
+                                                    <Condition Property="local:FocusCues.KeyboardCues" Value="True" />
+                                                </MultiTrigger.Conditions>
                                                 <Setter TargetName="FocusOutline" Property="Visibility" Value="Visible" />
-                                            </Trigger>
+                                            </MultiTrigger>
                                         </ControlTemplate.Triggers>
                                     </ControlTemplate>
                                 </Setter.Value>
@@ -270,7 +275,7 @@
 
                         <!-- Pairing-method segmented control inside the add panel: an inset
                              track, one raised segment for the current choice. -->
-                        <Style x:Key="MethodTab" TargetType="RadioButton">
+                        <Style x:Key="MethodTab" TargetType="RadioButton" BasedOn="{StaticResource KeyboardCueMirror}">
                             <Setter Property="MinHeight" Value="30" />
                             <Setter Property="Padding" Value="14,0" />
                             <Setter Property="FontSize" Value="12.5" />
@@ -306,9 +311,13 @@
                                                 <Setter TargetName="Root" Property="BorderBrush" Value="{DynamicResource OutlineBrush}" />
                                                 <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}" />
                                             </Trigger>
-                                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                            <MultiTrigger>
+                                                <MultiTrigger.Conditions>
+                                                    <Condition Property="IsKeyboardFocused" Value="True" />
+                                                    <Condition Property="local:FocusCues.KeyboardCues" Value="True" />
+                                                </MultiTrigger.Conditions>
                                                 <Setter TargetName="FocusOutline" Property="Visibility" Value="Visible" />
-                                            </Trigger>
+                                            </MultiTrigger>
                                         </ControlTemplate.Triggers>
                                     </ControlTemplate>
                                 </Setter.Value>
@@ -317,7 +326,7 @@
 
                         <!-- Text-weight action (reveal the discovery tools, show a hint):
                              no fill and no border, so it never competes with 配对并连接. -->
-                        <Style x:Key="QuietAction" TargetType="Button">
+                        <Style x:Key="QuietAction" TargetType="Button" BasedOn="{StaticResource KeyboardCueMirror}">
                             <Setter Property="MinHeight" Value="32" />
                             <Setter Property="MinWidth" Value="0" />
                             <Setter Property="Padding" Value="10,0" />
@@ -349,9 +358,13 @@
                                             <Trigger Property="IsPressed" Value="True">
                                                 <Setter TargetName="Root" Property="Background" Value="{DynamicResource PressedBrush}" />
                                             </Trigger>
-                                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                            <MultiTrigger>
+                                                <MultiTrigger.Conditions>
+                                                    <Condition Property="IsKeyboardFocused" Value="True" />
+                                                    <Condition Property="local:FocusCues.KeyboardCues" Value="True" />
+                                                </MultiTrigger.Conditions>
                                                 <Setter TargetName="FocusOutline" Property="Visibility" Value="Visible" />
-                                            </Trigger>
+                                            </MultiTrigger>
                                         </ControlTemplate.Triggers>
                                     </ControlTemplate>
                                 </Setter.Value>
