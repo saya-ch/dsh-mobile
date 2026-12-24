@@ -2,21 +2,79 @@ import { readFile } from 'node:fs/promises'
 import { load } from 'js-yaml'
 import { describe, expect, it } from 'vitest'
 
+interface Step {
+  readonly name?: string
+  readonly run?: string
+  readonly if?: string
+  readonly uses?: string
+  readonly with?: Readonly<Record<string, unknown>>
+  readonly env?: Readonly<Record<string, unknown>>
+}
+interface Job {
+  readonly name?: string
+  readonly if?: string
+  readonly needs?: string | readonly string[]
+  readonly outputs?: Readonly<Record<string, string>>
+  readonly 'timeout-minutes'?: number
+  readonly strategy?: { readonly matrix?: Readonly<Record<string, unknown>> }
+  readonly steps: readonly Step[]
+}
 interface Workflow {
   readonly on: Readonly<Record<string, unknown>>
-  readonly jobs: Readonly<Record<string, {
-    readonly name?: string
-    readonly if?: string
-    readonly needs?: string | readonly string[]
-    readonly outputs?: Readonly<Record<string, string>>
-    readonly 'timeout-minutes'?: number
-    readonly strategy?: { readonly matrix: Readonly<Record<string, unknown>> }
-    readonly steps: readonly { readonly name?: string; readonly run?: string; readonly if?: string }[]
-  }>>
+  readonly jobs: Readonly<Record<string, Job>>
 }
+
+const REQUIRED_CONTEXTS = [
+  'Android',
+  'Current DSH frontend contract',
+  'Gateway (ubuntu-latest, Node 22.19.0)',
+  'Gateway (ubuntu-latest, Node 24.x)',
+  'Gateway (windows-latest, Node 22.19.0)',
+  'Gateway (windows-latest, Node 24.x)',
+]
 
 async function workflow(name: string): Promise<Workflow> {
   return load(await readFile(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8')) as Workflow
+}
+
+/** Replace the matrix expressions of a job name with the values of one matrix entry. */
+function substitute(name: string, entry: Readonly<Record<string, unknown>>): string {
+  return Object.entries(entry).reduce((text, [key, value]) => text.replaceAll(`\${{ matrix.${key} }}`, String(value)), name)
+}
+
+/** The values of a matrix entry: a list, a JSON list in an expression, or a single value. */
+function matrixValues(value: unknown): unknown[] {
+  if (Array.isArray(value)) return value
+  if (typeof value === 'string') {
+    const match = /(\[[^\]]+\])/u.exec(value)
+    if (match !== null) return JSON.parse(match[1]!) as unknown[]
+  }
+  return [value]
+}
+
+/** The check context names a job reports, with its matrix expanded. */
+function contextNames(job: Job): string[] {
+  const name = job.name ?? ''
+  const matrix = job.strategy?.matrix
+  if (matrix === undefined) return [name]
+  const include = matrix.include
+  if (Array.isArray(include)) return include.map(entry => substitute(name, entry as Readonly<Record<string, unknown>>))
+  const keys = Object.keys(matrix).filter(key => key !== 'include')
+  const combinations = keys.reduce<Record<string, unknown>[]>((all, key) => {
+    const values = matrixValues(matrix[key])
+    return all.flatMap(entry => values.map(value => ({ ...entry, [key]: value })))
+  }, [{}])
+  return combinations.map(entry => substitute(name, entry))
+}
+
+/** The lanes of every workflow that reads a path selection. */
+function selectionLanes(document: Workflow): { id: string; flag: string; condition: string }[] {
+  const lanes: { id: string; flag: string; condition: string }[] = []
+  for (const [id, job] of Object.entries(document.jobs)) {
+    const flag = /needs\.select\.outputs\['([^']+)'\]/u.exec(job.if ?? '')?.[1]
+    if (flag !== undefined) lanes.push({ id, flag, condition: job.if ?? '' })
+  }
+  return lanes
 }
 
 describe('the path selection in CI', () => {
@@ -26,11 +84,10 @@ describe('the path selection in CI', () => {
     expect(select.if).toBeUndefined()
     expect(select.needs).toBeUndefined()
     expect(select.name).toBe('CI path selection')
-    const names = Object.values(jobs).map(job => job.name).filter((name): name is string => name !== undefined)
+    const names = Object.values(jobs).flatMap(job => contextNames(job))
     // The selection reports under a name that is not a required check name.
-    const required = ['Current DSH frontend contract', 'Android', 'Gateway (${{ matrix.os }}, Node ${{ matrix.node }})']
-    for (const name of required) expect(names).toContain(name)
-    expect(required).not.toContain(select.name!)
+    for (const name of REQUIRED_CONTEXTS) expect(names).toContain(name)
+    expect(REQUIRED_CONTEXTS).not.toContain(select.name!)
     // The selection reaches the jobs through job outputs, not through a path filter.
     for (const job of ['needs-client-matrix', 'needs-push', 'needs-funnel-host', 'needs-iroh', 'needs-android-iroh-native']) {
       expect(Object.keys(select.outputs ?? {}), job).toContain(job)
@@ -49,26 +106,23 @@ describe('the path selection in CI', () => {
     }
   })
 
-
   it('fails open when the selection output is missing', async () => {
     // A lane is skipped only when the selection says so. A missing output must
     // run the lane: the change would otherwise turn every optional check off.
     for (const name of ['ci', 'windows-client']) {
       const { jobs } = await workflow(name)
-      for (const [id, job] of Object.entries(jobs)) {
-        const flag = /needs\.select\.outputs\['([^']+)'\]/u.exec(job.if ?? '')?.[1]
-        if (flag === undefined) continue
-        expect(job.if, id).toContain(`needs.select.outputs['${flag}'] != 'false'`)
-        expect(job.if, id).not.toContain(`needs.select.outputs['${flag}'] == 'true'`)
+      for (const lane of selectionLanes({ jobs } as Workflow)) {
+        expect(lane.condition, lane.id).toContain(`needs.select.outputs['${lane.flag}'] != 'false'`)
+        expect(lane.condition, lane.id).not.toContain(`needs.select.outputs['${lane.flag}'] == 'true'`)
         // The selection itself never decides: a failed selection runs the lane.
-        expect(job.if, id).toContain("needs.select.result != 'success'")
+        expect(lane.condition, lane.id).toContain("needs.select.result != 'success'")
       }
     }
   })
 
   it('keeps every DSH version of the browser boot matrix', async () => {
     const { jobs } = await workflow('ci')
-    expect(jobs['mobile-client-boot']!.strategy!.matrix.dsh).toEqual([
+    expect(jobs['mobile-client-boot']!.strategy!.matrix!.dsh).toEqual([
       '0.1.7-rc.2', '0.2.0-rc.2', '0.2.1-rc.3', '0.2.1-rc.5', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3',
       '0.2.3-alpha.2', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4',
     ])
@@ -83,6 +137,34 @@ describe('the path selection in CI', () => {
     expect(select.name).toBe('Windows client path selection')
     expect(jobs['windows-client']!.needs).toBe('select')
     expect(jobs['windows-client']!.if).toContain("needs.select.outputs['needs-windows-client']")
+  })
+})
+
+describe('the check context names', () => {
+  it('reports every job of every workflow under a name of its own', async () => {
+    const seen = new Map<string, string>()
+    for (const name of ['ci', 'windows-client', 'ci-matrix-schedule']) {
+      const { jobs } = await workflow(name)
+      for (const [id, job] of Object.entries(jobs)) {
+        for (const context of contextNames(job)) {
+          // A check context is the job name. Two jobs with the same name would
+          // report the same check, and a required check would stop being
+          // unambiguous.
+          expect(seen.get(context), `${name}/${id} reports ${context} twice`).toBeUndefined()
+          seen.set(context, `${name}/${id}`)
+        }
+      }
+    }
+    expect(seen.size).toBeGreaterThan(20)
+  })
+
+  it('keeps the six required names and lets no other job use them', async () => {
+    const { jobs } = await workflow('ci')
+    const reported = Object.values(jobs).flatMap(job => contextNames(job))
+    for (const required of REQUIRED_CONTEXTS) expect(reported).toContain(required)
+    const selections = Object.values(jobs).filter(job => job.name?.endsWith('path selection'))
+    expect(selections).toHaveLength(1)
+    for (const selection of selections) expect(REQUIRED_CONTEXTS).not.toContain(selection.name!)
   })
 })
 
@@ -113,8 +195,17 @@ describe('the scheduled sweep', () => {
     const scheduled = await workflow('ci-matrix-schedule')
     const pullRequest = jobs['mobile-client-boot']!
     const sweep = scheduled.jobs['scheduled-matrix']!
-    expect(versions(sweep.strategy!.matrix.dsh)).toEqual(versions(pullRequest.strategy!.matrix.dsh))
-    const describe_ = (job: typeof sweep) => job.steps.map(step => ({ name: step.name ?? '', run: step.run ?? '', if: step.if ?? '' }))
+    expect(versions(sweep.strategy!.matrix!.dsh)).toEqual(versions(pullRequest.strategy!.matrix!.dsh))
+    // Every field of a step is compared: a copy that uses another action pin,
+    // another input or another condition is a drift the lane would not catch.
+    const describe_ = (job: typeof sweep) => job.steps.map(step => ({
+      name: step.name ?? '',
+      run: step.run ?? '',
+      if: step.if ?? '',
+      uses: step.uses ?? '',
+      with: JSON.stringify(step.with ?? {}),
+      env: JSON.stringify(step.env ?? {}),
+    }))
     // The sweep checks out the candidate commit itself; every other step is the
     // step of the pull request lane, in the same order and with the same
     // conditions.
