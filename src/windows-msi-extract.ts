@@ -366,7 +366,8 @@ public static class DshReadOnlyCabinet {
 
 /** Resolve Windows built-in tools without inheriting a PATH-selected replacement. */
 export function cpolarWindowsSystemTool(name: 'powershell.exe' | 'tar.exe'): string {
-  const root = process.env.SystemRoot ?? process.env.WINDIR
+  const root = [process.env.SystemRoot, process.env.SYSTEMROOT, process.env.WINDIR, process.env.windir]
+    .find(value => typeof value === 'string' && value.length > 0)
   if (root === undefined || !win32.isAbsolute(root) || root.startsWith('\\\\')) {
     throw new WindowsMsiExtractionError('tools', 0, 'SYSTEM_ROOT_UNAVAILABLE')
   }

@@ -6,6 +6,7 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
+- Resolve the Windows PowerShell path when the environment exposes only uppercase `SYSTEMROOT`/`WINDIR` keys, such as in a worker thread.
 - **Windows private state no longer spawns `icacls` for every read.** Each state write applies an explicit ACL
   to its temporary file before renaming (without modifying parent-directory inheritance) and promotes the verified
   cache entry onto the final path when the target's stable identity (`dev`/`ino`/`birthtimeMs`) matches. A private
