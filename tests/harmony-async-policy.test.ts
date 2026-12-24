@@ -4,6 +4,19 @@ import { importArkts } from './harmony-arkts-loader.js'
 interface Gate { next(): number; current(candidate: number): boolean }
 interface Queue { run<T>(operation: () => Promise<T>): Promise<T> }
 interface Owner { begin(generation: number): void; cancel(): void; admit<T>(generation: number, factory: () => T): T }
+interface SslTracker {
+  admit(generation: number, cancel: () => void): number | null
+  take(requestId: number): boolean
+  cancelAll(): void
+  size(): number
+}
+interface BodyCollector {
+  checkContentLength(raw: string | string[] | undefined): boolean
+  append(chunk: ArrayBuffer): boolean
+  isOverflowed(): boolean
+  byteLength(): number
+  toUint8Array(): Uint8Array
+}
 const pause = () => new Promise<void>(resolve => setTimeout(resolve, 3))
 
 interface DeviceModel { instanceId: string; status: string; deviceToken: string; origin: { host: string; port: number; serialized: string } }
@@ -92,5 +105,68 @@ describe('Harmony async ownership', () => {
     expect(models.decodeDevice({ ...stored, origin })).toBeNull()
     expect(models.decodeDevice({ ...stored, origin: `${origin.serialized}/other` })).toBeNull()
     expect(models.decodeDevice({ ...stored, installationId: 12 })).toBeNull()
+  })
+
+  it('tracks concurrent SSL callbacks and cancels each pending request at most once', async () => {
+    const { SslRequestTracker } = await importArkts('../apps/harmony/entry/src/main/ets/security/SslRequestTracker.ets') as {
+      SslRequestTracker: new (maxPending?: number) => SslTracker
+    }
+    const tracker = new SslRequestTracker(32)
+    const cancelled: string[] = []
+    const ids: number[] = []
+    for (let i = 0; i < 32; i++) {
+      const id = tracker.admit(1, () => {
+        if (i === 0) throw new Error('already settled')
+        cancelled.push(`req-${i}`)
+      })
+      expect(id).not.toBeNull()
+      ids.push(id!)
+    }
+    expect(tracker.size()).toBe(32)
+    expect(tracker.admit(1, () => cancelled.push('overflow'))).toBeNull()
+
+    expect(tracker.take(ids[1]!)).toBe(true)
+    expect(tracker.take(ids[1]!)).toBe(false)
+    expect(tracker.size()).toBe(31)
+
+    tracker.cancelAll()
+    expect(tracker.size()).toBe(0)
+    expect(cancelled).not.toContain('req-1')
+    expect(cancelled).toHaveLength(30)
+    expect(tracker.take(ids[2]!)).toBe(false)
+    tracker.cancelAll()
+    expect(cancelled).toHaveLength(30)
+  })
+
+  it('bounds streaming response bodies and defensively copies chunks', async () => {
+    const { BoundedBodyCollector } = await importArkts('../apps/harmony/entry/src/main/ets/security/BoundedBodyCollector.ets') as {
+      BoundedBodyCollector: new (maxBytes: number) => BodyCollector
+    }
+    const collector = new BoundedBodyCollector(8)
+    expect(collector.checkContentLength(undefined)).toBe(true)
+    expect(collector.checkContentLength('8')).toBe(true)
+    expect(collector.checkContentLength(['4', '8'])).toBe(true)
+
+    const source = new Uint8Array([1, 2, 3, 4])
+    expect(collector.append(source.buffer)).toBe(true)
+    source.fill(9)
+    expect(collector.byteLength()).toBe(4)
+
+    const tail = new Uint8Array([5, 6, 7, 8])
+    expect(collector.append(tail.buffer)).toBe(true)
+    expect(collector.toUint8Array()).toEqual(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]))
+    expect(collector.isOverflowed()).toBe(false)
+
+    const overflow = new BoundedBodyCollector(8)
+    expect(overflow.append(new Uint8Array([1, 2, 3, 4, 5]).buffer)).toBe(true)
+    expect(overflow.append(new Uint8Array([6, 7, 8, 9]).buffer)).toBe(false)
+    expect(overflow.isOverflowed()).toBe(true)
+    expect(overflow.byteLength()).toBe(0)
+    expect(overflow.toUint8Array()).toEqual(new Uint8Array(0))
+
+    const headerOverflow = new BoundedBodyCollector(8)
+    expect(headerOverflow.checkContentLength(['4', '9'])).toBe(false)
+    expect(headerOverflow.isOverflowed()).toBe(true)
+    expect(headerOverflow.append(new Uint8Array([1]).buffer)).toBe(false)
   })
 })

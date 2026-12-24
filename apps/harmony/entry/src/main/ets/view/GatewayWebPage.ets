@@ -4,12 +4,14 @@ import {
   GatewayOrigin,
   NavigationAction,
   isExternalHttps,
+  isGatewayLoginPath,
   isPinnedAuthority,
   isSameOrigin,
   navigationDecision,
   normalizeOrigin,
-} from '../security/GatewayPolicy.ets'
-import { CertificateTrust } from '../security/CertificateTrust.ets'
+} from '../security/GatewayPolicy'
+import { CertificateTrust } from '../security/CertificateTrust'
+import { SslRequestTracker } from '../security/SslRequestTracker'
 
 const USER_AGENT: string = 'DSHMobileHarmonyOS/0.1.0'
 
@@ -26,8 +28,10 @@ export struct GatewayWebPage {
   private gatewayOrigin: GatewayOrigin | null = null
   private generation: number = 0
   private active: boolean = false
+  private controllerAttached: boolean = false
+  private authExpiredNotified: boolean = false
   private currentPageUrl: string = ''
-  private sslGeneration: number = -1
+  private readonly sslTracker: SslRequestTracker = new SslRequestTracker(32)
   private downloadDelegate: webview.WebDownloadDelegate = new webview.WebDownloadDelegate()
   @State progress: number = 0
   @State failed: boolean = false
@@ -40,14 +44,17 @@ export struct GatewayWebPage {
     this.downloadDelegate.onBeforeDownload((download: webview.WebDownloadItem) => {
       try {
         download.cancel()
-        this.showMessage($r('app.string.web_download_unsupported'))
+        if (this.active) this.showMessage($r('app.string.web_download_unsupported'))
       } catch (_) {
-        this.failed = true
-        this.progress = 100
-        this.onError('NETWORK')
+        if (this.active) {
+          this.failed = true
+          this.progress = 100
+          this.onError('NETWORK')
+        }
       }
     })
     if (this.gatewayOrigin === null || !isSameOrigin(this.gatewayOrigin, this.initialUrl)) {
+      this.active = false
       this.failed = true
       this.progress = 100
       this.onError('NETWORK')
@@ -55,25 +62,50 @@ export struct GatewayWebPage {
   }
 
   aboutToDisappear(): void {
+    const wasActive: boolean = this.active
     this.active = false
     this.generation += 1
-    this.clearSslDecisions()
+    this.sslTracker.cancelAll()
+    if (this.controllerAttached) {
+      try {
+        this.controller.clearSslCache()
+      } catch (_) {
+        this.failed = true
+        this.progress = 100
+        if (wasActive) this.onError('TLS')
+      }
+    }
   }
 
   private clearSslDecisions(): boolean {
+    if (!this.controllerAttached) return true
     try {
       this.controller.clearSslCache()
       return true
     } catch (error) {
       // A failed clear is not proof that an older allow decision disappeared.
+      const wasActive: boolean = this.active
       this.active = false
       this.generation += 1
-      this.sslGeneration = -1
+      this.sslTracker.cancelAll()
       this.failed = true
       this.progress = 100
-      this.onError('TLS')
+      if (wasActive) this.onError('TLS')
       return false
     }
+  }
+
+  private notifyAuthExpired(): void {
+    if (this.authExpiredNotified || !this.active) return
+    this.authExpiredNotified = true
+    this.active = false
+    this.generation += 1
+    this.sslTracker.cancelAll()
+    this.failed = true
+    this.progress = 100
+    Promise.resolve().then(() => {
+      this.onError('AUTH')
+    })
   }
 
   private showMessage(message: ResourceStr): void {
@@ -109,7 +141,10 @@ export struct GatewayWebPage {
       }
     }
     if (!wentBack) {
-      this.clearSslDecisions()
+      if (!this.clearSslDecisions()) return
+      this.active = false
+      this.generation += 1
+      this.sslTracker.cancelAll()
       this.onClose()
     }
   }
@@ -127,10 +162,20 @@ export struct GatewayWebPage {
 
   /** Return true to cancel the navigation. Subframes never open external links. */
   private shouldBlockNavigation(request: WebResourceRequest): boolean {
+    if (!this.active) return true
     const origin: GatewayOrigin | null = this.gatewayOrigin
     if (origin === null) return true
     const candidate: string = request.getRequestUrl()
     if (candidate === 'about:blank') return false
+    if (request.isMainFrame() && isGatewayLoginPath(origin, candidate)) {
+      try {
+        this.controller.stop()
+      } catch (_) {
+        // Returning true also cancels the navigation.
+      }
+      this.notifyAuthExpired()
+      return true
+    }
     if (!request.isMainFrame()) return !isSameOrigin(origin, candidate)
 
     const decision: NavigationAction = navigationDecision(
@@ -153,24 +198,36 @@ export struct GatewayWebPage {
     const requestUrl: string = event.url
     if (!this.active || origin === null || event.error !== SslError.Untrusted ||
       this.caPem.length === 0 || chain === undefined || chain.length === 0 ||
-      this.sslGeneration === this.generation || !isPinnedAuthority(origin, requestUrl) ||
-      !isPinnedAuthority(origin, pageUrl)) {
+      !isPinnedAuthority(origin, requestUrl) || !isPinnedAuthority(origin, pageUrl)) {
       event.handler.handleCancel()
       return
     }
 
     const generation: number = this.generation
-    this.sslGeneration = generation
+    const requestId: number | null = this.sslTracker.admit(generation, () => {
+      try {
+        event.handler.handleCancel()
+      } catch (_) {
+        // The callback may already have been settled by ArkWeb.
+      }
+    })
+    if (requestId === null) {
+      event.handler.handleCancel()
+      return
+    }
+
     let verification: Promise<boolean>
     try {
       verification = CertificateTrust.verifyWebChain(chain, origin.host, this.caPem)
     } catch (error) {
-      event.handler.handleCancel()
-      this.sslGeneration = -1
+      if (this.sslTracker.take(requestId)) {
+        event.handler.handleCancel()
+      }
       return
     }
 
     verification.then((verified: boolean) => {
+      if (!this.sslTracker.take(requestId)) return
       const currentOrigin: GatewayOrigin | null = this.gatewayOrigin
       const stillValid: boolean = verified && this.active && generation === this.generation &&
         currentOrigin !== null && isPinnedAuthority(currentOrigin, requestUrl) &&
@@ -181,10 +238,10 @@ export struct GatewayWebPage {
       } else {
         event.handler.handleCancel()
       }
-      if (this.sslGeneration === generation) this.sslGeneration = -1
     }).catch((error: Object) => {
-      event.handler.handleCancel()
-      if (this.sslGeneration === generation) this.sslGeneration = -1
+      if (this.sslTracker.take(requestId)) {
+        event.handler.handleCancel()
+      }
     })
   }
 
@@ -214,6 +271,8 @@ export struct GatewayWebPage {
           .mixedMode(MixedMode.None)
           .multiWindowAccess(false)
           .onControllerAttached(() => {
+            if (!this.active) return
+            this.controllerAttached = true
             // The controller must be attached before clearing SSL decisions.
             // This happens before any authenticated navigation, not at mount time.
             if (!this.clearSslDecisions()) return
@@ -221,8 +280,19 @@ export struct GatewayWebPage {
             this.loadInitialPage()
           })
           .onPageBegin((event: OnPageBeginEvent) => {
+            if (!this.active) return
+            const origin: GatewayOrigin | null = this.gatewayOrigin
+            if (origin !== null && isGatewayLoginPath(origin, event.url)) {
+              try {
+                this.controller.stop()
+              } catch (_) {
+                // Active flag and deferred AUTH notification still exit the shell.
+              }
+              this.notifyAuthExpired()
+              return
+            }
             this.generation += 1
-            this.sslGeneration = -1
+            this.sslTracker.cancelAll()
             if (!this.clearSslDecisions()) return
             this.currentPageUrl = event.url
             this.progress = 0
@@ -231,10 +301,12 @@ export struct GatewayWebPage {
             this.showNotice = false
           })
           .onPageEnd((event: OnPageEndEvent) => {
+            if (!this.active) return
             this.currentPageUrl = event.url
             this.progress = 100
           })
           .onProgressChange((event: OnProgressChangeEvent) => {
+            if (!this.active) return
             this.progress = event.newProgress
           })
           .onLoadIntercept((event: OnLoadInterceptEvent) => {
@@ -247,6 +319,7 @@ export struct GatewayWebPage {
             this.handleSslError(event)
           })
           .onErrorReceive((event: OnErrorReceiveEvent) => {
+            if (!this.active) return
             if (event.request.isMainFrame()) {
               this.failed = true
               this.progress = 100
@@ -254,14 +327,14 @@ export struct GatewayWebPage {
             }
           })
           .onHttpErrorReceive((event: OnHttpErrorReceiveEvent) => {
+            if (!this.active) return
             const status: number = event.response.getResponseCode()
             if (event.request.isMainFrame() && (status === 401 || status === 403)) {
-              this.failed = true
-              this.progress = 100
-              this.onError('AUTH')
+              this.notifyAuthExpired()
             }
           })
           .onDownloadStart((event: OnDownloadStartEvent) => {
+            if (!this.active) return
             // WebDownloadDelegate.cancel() removes the temporary payload. This
             // first version intentionally has no native download/save surface.
             this.showMessage($r('app.string.web_download_unsupported'))

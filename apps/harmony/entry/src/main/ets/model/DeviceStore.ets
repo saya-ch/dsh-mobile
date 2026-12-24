@@ -4,12 +4,21 @@ import { cryptoFramework } from '@kit.CryptoArchitectureKit'
 import { util } from '@kit.ArkTS'
 import { common } from '@kit.AbilityKit'
 import { CertificateTrust } from '../security/CertificateTrust'
+import {
+  addPendingCookieOriginList,
+  clearPendingCookieHostList,
+  normalizePendingCookieOrigins,
+  removePendingCookieOriginList,
+} from '../security/GatewayPolicy'
 import { SerialQueue } from '../security/SerialQueue'
 import { decodeDevice, encodeDevices, PairedDevice } from './PairingModels'
 
 const KEY_ALIAS: string = 'dsh_mobile_harmony_devices_v1'
 const STORE_KEY: string = 'encrypted_devices_v1'
+const PENDING_COOKIE_ORIGINS_KEY: string = 'pending_cookie_origins_v1'
 const MAX_DEVICES: number = 64
+const MAX_PENDING_COOKIE_ORIGINS: number = 64
+const MAX_ENVELOPE_LENGTH: number = 512 * 1024
 const BASE64: util.Base64Helper = new util.Base64Helper()
 
 export class DeviceStorageUnavailable extends Error {}
@@ -52,21 +61,44 @@ export class DeviceStore {
     return result
   }
 
+  private async runSession(options: huks.HuksOptions): Promise<Uint8Array> {
+    const initOptions: huks.HuksOptions = { properties: options.properties }
+    const session: huks.HuksSessionHandle = await huks.initSession(KEY_ALIAS, initOptions)
+    let finished: boolean = false
+    try {
+      const result: huks.HuksReturnResult = await huks.finishSession(session.handle, options)
+      finished = true
+      if (result.outData === undefined) throw new DeviceStorageUnavailable()
+      return result.outData
+    } finally {
+      if (!finished) {
+        try {
+          await huks.abortSession(session.handle, initOptions)
+        } catch (_) {
+          // Preserve the primary crypto/storage error if session abort also fails.
+        }
+      }
+    }
+  }
+
   private async encrypt(plainText: string): Promise<string> {
+    if (plainText.length > MAX_ENVELOPE_LENGTH) throw new DeviceStorageUnavailable()
     await this.ensureKey()
     const nonce: Uint8Array = cryptoFramework.createRandom().generateRandomSync(12).data
+    const plainBytes: Uint8Array = new util.TextEncoder().encodeInto(plainText)
+    if (plainBytes.byteLength > MAX_ENVELOPE_LENGTH) throw new DeviceStorageUnavailable()
     const options: huks.HuksOptions = {
       properties: this.parameters(huks.HuksKeyPurpose.HUKS_KEY_PURPOSE_ENCRYPT, nonce),
-      inData: new util.TextEncoder().encodeInto(plainText),
+      inData: plainBytes,
     }
-    const handle: huks.HuksSessionHandle = await huks.initSession(KEY_ALIAS, options)
-    const encrypted: huks.HuksReturnResult = await huks.finishSession(handle.handle, options)
-    if (encrypted.outData === undefined) throw new DeviceStorageUnavailable()
-    return 'v1.' + BASE64.encodeToStringSync(nonce) + '.' + BASE64.encodeToStringSync(encrypted.outData)
+    const encrypted: Uint8Array = await this.runSession(options)
+    const envelope: string = 'v1.' + BASE64.encodeToStringSync(nonce) + '.' + BASE64.encodeToStringSync(encrypted)
+    if (envelope.length > MAX_ENVELOPE_LENGTH) throw new DeviceStorageUnavailable()
+    return envelope
   }
 
   private async decrypt(envelope: string): Promise<string> {
-    if (envelope.length > 512 * 1024) throw new DeviceStorageUnavailable()
+    if (envelope.length > MAX_ENVELOPE_LENGTH) throw new DeviceStorageUnavailable()
     const parts: string[] = envelope.split('.')
     if (parts.length !== 3 || parts[0] !== 'v1') throw new DeviceStorageUnavailable()
     const nonce: Uint8Array = BASE64.decodeSync(parts[1])
@@ -76,10 +108,8 @@ export class DeviceStore {
       properties: this.parameters(huks.HuksKeyPurpose.HUKS_KEY_PURPOSE_DECRYPT, nonce, encrypted.slice(encrypted.length - 16)),
       inData: encrypted.slice(0, encrypted.length - 16),
     }
-    const handle: huks.HuksSessionHandle = await huks.initSession(KEY_ALIAS, options)
-    const plain: huks.HuksReturnResult = await huks.finishSession(handle.handle, options)
-    if (plain.outData === undefined) throw new DeviceStorageUnavailable()
-    return util.TextDecoder.create('utf-8').decodeToString(plain.outData)
+    const plain: Uint8Array = await this.runSession(options)
+    return util.TextDecoder.create('utf-8').decodeToString(plain)
   }
 
   async load(): Promise<PairedDevice[]> {
@@ -115,8 +145,73 @@ export class DeviceStore {
     if (devices.length > MAX_DEVICES) throw new DeviceStorageUnavailable()
     const serialized: string = encodeDevices(devices)
     const encrypted: string = await this.encrypt(serialized)
+    if (encrypted.length > MAX_ENVELOPE_LENGTH) throw new DeviceStorageUnavailable()
     await this.store.put(STORE_KEY, encrypted)
     await this.store.flush()
+  }
+
+  private async loadPendingCookieOriginsUnlocked(): Promise<string[]> {
+    try {
+      const encrypted: preferences.ValueType = await this.store.get(PENDING_COOKIE_ORIGINS_KEY, '')
+      if (typeof encrypted !== 'string') throw new DeviceStorageUnavailable()
+      if (encrypted.length === 0) return []
+      const payload: Object = JSON.parse(await this.decrypt(encrypted)) as Object
+      return normalizePendingCookieOrigins(payload, MAX_PENDING_COOKIE_ORIGINS)
+    } catch (error) {
+      if (error instanceof DeviceStorageUnavailable) throw error
+      throw new DeviceStorageUnavailable()
+    }
+  }
+
+  private async savePendingCookieOriginsUnlocked(origins: string[]): Promise<void> {
+    const normalized: string[] = normalizePendingCookieOrigins(origins as Object, MAX_PENDING_COOKIE_ORIGINS)
+    if (normalized.length === 0) {
+      await this.store.put(PENDING_COOKIE_ORIGINS_KEY, '')
+      await this.store.flush()
+      return
+    }
+    const serialized: string = JSON.stringify(normalized)
+    const encrypted: string = await this.encrypt(serialized)
+    if (encrypted.length > MAX_ENVELOPE_LENGTH) throw new DeviceStorageUnavailable()
+    await this.store.put(PENDING_COOKIE_ORIGINS_KEY, encrypted)
+    await this.store.flush()
+  }
+
+  async loadPendingCookieOrigins(): Promise<string[]> {
+    return this.queue.run(() => this.loadPendingCookieOriginsUnlocked())
+  }
+
+  async addPendingCookieOrigin(originSerialized: string): Promise<string[]> {
+    return this.queue.run(async () => {
+      const current: string[] = await this.loadPendingCookieOriginsUnlocked()
+      const next: string[] = addPendingCookieOriginList(current, originSerialized, MAX_PENDING_COOKIE_ORIGINS)
+      if (next.length !== current.length || next.some((item: string, index: number) => item !== current[index])) {
+        await this.savePendingCookieOriginsUnlocked(next)
+      }
+      return next
+    })
+  }
+
+  async removePendingCookieOrigins(origins: string[]): Promise<string[]> {
+    return this.queue.run(async () => {
+      const current: string[] = await this.loadPendingCookieOriginsUnlocked()
+      const next: string[] = removePendingCookieOriginList(current, origins)
+      if (next.length !== current.length) {
+        await this.savePendingCookieOriginsUnlocked(next)
+      }
+      return next
+    })
+  }
+
+  async clearPendingCookieOriginsForHost(host: string): Promise<string[]> {
+    return this.queue.run(async () => {
+      const current: string[] = await this.loadPendingCookieOriginsUnlocked()
+      const next: string[] = clearPendingCookieHostList(current, host)
+      if (next.length !== current.length) {
+        await this.savePendingCookieOriginsUnlocked(next)
+      }
+      return next
+    })
   }
 
   async upsert(device: PairedDevice): Promise<void> {

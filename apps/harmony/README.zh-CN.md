@@ -28,7 +28,7 @@
 - Cookie 不提供端口隔离：连接同一主机的另一个网关会替换该主机的会话别名。若需要同时保留两个独立网页会话，请使用不同主机名；重新连接时会安装所选网关的新别名。
 - 清理旧 SSL 决策失败会关闭页面，不能将缓存视为已经清理。RCP 回调的证书链形式和私有 CA 的 WSS 行为仍需原生／真机验证。
 - 删除本机记录只会删除本地加密凭据。如需撤销访问，请在电脑端 Mobile Access 页面撤销设备。
-- Cookie 过期失败与记录删除分开报告。清理失败时列表仍会刷新，并保留精确 Origin 的重试入口，不会声称旧网页 Session 已经失效。
+- Cookie 过期失败与记录删除分开报告。失败的 Origin 会写入加密待清理列表（`pending_cookie_origins_v1`），在同主机重新安装新别名时清理，并在重试时保留并发新增项。
 - 工程不得包含签名私钥、真实 CA、真实设备令牌或私人对话。默认关闭 Web 调试。
 
 ## 构建
@@ -51,7 +51,7 @@ hvigorw clean --no-daemon
 hvigorw assembleHap --mode module -p product=default -p buildMode=debug --no-daemon
 ```
 
-Linux 下可用 `scripts/build-harmony-linux.sh` 完成带校验的下载和上述构建。将 `HARMONY_CLI_URL` 设为官方 Linux 工具地址；`HARMONY_CLI_DIR` 可指定本地工具缓存目录。脚本固定工具包 SHA-256。生成的 `oh_modules`、依赖解析锁文件和 HAP 产物不是签名材料。
+Linux 下可用 `scripts/build-harmony-linux.sh` 完成带校验的下载和上述构建。将 `HARMONY_CLI_URL` 设为官方 Linux 工具地址；`HARMONY_CLI_DIR` 可指定私有本地工具缓存目录（默认为 `${XDG_CACHE_HOME:-$HOME/.cache}/dsh-mobile-harmony-cli`，模式 `0700`，执行符号链接／属主／可写权限检查，写入 `.verified-sha256` 标记，并提供 `--prepare-only` 供缓存预热使用）。脚本固定工具包 SHA-256。生成的 `oh_modules`、依赖解析锁文件和 HAP 产物不是签名材料。
 
 未签名开发 HAP 只是构建产物，真机安装需要开发者自己的鸿蒙签名配置。未签名 HAP、浏览器测试或 Node 测试都不能称为真机验收。
 
@@ -63,9 +63,16 @@ Linux 下可用 `scripts/build-harmony-linux.sh` 完成带校验的下载和上�
 npx vitest run tests/harmony-gateway-policy.test.ts tests/harmony-project.test.ts tests/harmony-async-policy.test.ts
 ```
 
-这些测试通过仓库的 TypeScript 工具链运行实际的可移植 ArkTS 策略，覆盖 URL／会话拒绝路径、资源一致性、权限限制和安全接线，**不执行鸿蒙上的 ArkUI、HUKS、X.509、ArkWeb Cookie 或 TLS**。仍需官方原生编译器和真机检查：配对 → 网页 → 续期 → 撤销、私有 CA 的 WSS、换证书、取消、键盘与草稿保持、选择器取消等。
+这些测试通过仓库的 TypeScript 工具链运行实际的可移植 ArkTS 策略，覆盖 URL／会话拒绝路径、资源一致性、权限限制和安全接线，**不执行鸿蒙上的 ArkUI、HUKS、X.509、ArkWeb Cookie 或 TLS**。以下 API 20 运行时行为仍需官方原生编译器和真机验证：
 
-独立的 `HarmonyOS / verify` 任务还会在 Ubuntu 上执行完整 `npm run verify`；本机 Windows 的文件权限或组播服务冲突不会被当成通过。
+- 配对 → 网页 → 续期 → 撤销、私有 CA 的 WSS、换证书、取消、键盘与草稿保持、选择器取消；
+- 302 跳转到 `/mobile-access/login` 在 `onLoadIntercept`、`onOverrideUrlLoading` 和 `onPageBegin` 下的拦截表现；
+- RCP `httpEventsHandler`（`onHeaderReceive` / `onDataReceive`）对超限响应的取消与响应体收集行为；
+- 并发 `onSslErrorEvent` 回调与单次结算取消语义；
+- HUKS `abortSession` 在失败或中断会话上的清理行为；
+- `setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE)` 在 `loadContent` 回调内设置后的实际表现。
+
+`.github/workflows/harmony.yml` 仅负责鸿蒙构建与可移植测试，不再重复执行 `ci.yml` 中已有的完整 `npm run verify` 任务。
 
 ## 贡献边界
 

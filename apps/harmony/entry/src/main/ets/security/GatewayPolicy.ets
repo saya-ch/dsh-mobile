@@ -46,6 +46,8 @@ const INVALID_URL: RegExp = /[\u0000-\u0020\u007f\\]/
 const ASCII_HOST: RegExp = /^[a-z0-9.-]+$/
 const DNS_LABEL: RegExp = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 const IPV4: RegExp = /^(?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3}$/
+const PEM_CERTIFICATE_FRAME: RegExp = /^\s*-----BEGIN CERTIFICATE-----([A-Za-z0-9+/=\s]+)-----END CERTIFICATE-----\s*$/
+export const AUTO_RENEW_COOLDOWN_MS: number = 15000
 
 function authority(raw: string, schemes: string[]): string | null {
   if (raw.length === 0 || raw.length > 4096 || INVALID_URL.test(raw)) return null
@@ -71,14 +73,16 @@ function ipv4(host: string): string | null {
 /** Canonicalise IPv6 without relying on a platform URL implementation. */
 function ipv6(rawHost: string): string | null {
   const host: string = rawHost.toLowerCase()
-  if (!/^[0-9a-f:.]+$/.test(host) || host.indexOf(':::') >= 0 || host.split('::').length > 2) return null
+  if (!/^[0-9a-f:]+$/.test(host) || host.indexOf(':::') >= 0 || host.split('::').length > 2) return null
   const halves: string[] = host.split('::')
   const left: string[] = halves[0].length > 0 ? halves[0].split(':') : []
   const right: string[] = halves.length === 2 && halves[1].length > 0 ? halves[1].split(':') : []
-  if (left.some((part) => !/^[0-9a-f]{1,4}$/.test(part)) || right.some((part) => !/^[0-9a-f]{1,4}$/.test(part))) return null
+  if (left.some((part: string) => !/^[0-9a-f]{1,4}$/.test(part)) || right.some((part: string) => !/^[0-9a-f]{1,4}$/.test(part))) return null
   const missing: number = 8 - left.length - right.length
   if (missing < 0 || (halves.length === 1 && missing !== 0) || (halves.length === 2 && missing < 1)) return null
-  const words: string[] = left.concat(new Array<string>(missing).fill('0'), right)
+  const normalizedLeft: string[] = left.map((part: string) => part.replace(/^0+(?=[0-9a-f])/, ''))
+  const normalizedRight: string[] = right.map((part: string) => part.replace(/^0+(?=[0-9a-f])/, ''))
+  const words: string[] = normalizedLeft.concat(new Array<string>(missing).fill('0'), normalizedRight)
   let bestStart: number = -1
   let bestLength: number = 0
   let start: number = -1
@@ -203,6 +207,88 @@ export function isPublicDocumentPath(rawPath: string): boolean {
   if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\') || /[\u0000-\u001f\u007f]/.test(path)) return false
   if (path.split('/').some((part) => part === '.' || part === '..')) return false
   return path !== '/mobile-access' && !path.startsWith('/mobile-access/')
+}
+
+export function urlPathname(candidate: string): string {
+  const schemeEnd: number = candidate.toLowerCase().indexOf('://')
+  if (schemeEnd < 0) return ''
+  const pathStart: number = schemeEnd + 3
+  const pathAt: number = candidate.indexOf('/', pathStart)
+  const queryAt: number = candidate.indexOf('?', pathStart)
+  const hashAt: number = candidate.indexOf('#', pathStart)
+  if (pathAt < 0) return '/'
+  let end: number = candidate.length
+  if (queryAt >= 0 && queryAt < end) end = queryAt
+  if (hashAt >= 0 && hashAt < end) end = hashAt
+  if (end < pathAt) return '/'
+  return candidate.substring(pathAt, end)
+}
+
+export function isGatewayLoginPath(origin: GatewayOrigin, candidate: string): boolean {
+  if (!isSameOrigin(origin, candidate)) return false
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(urlPathname(candidate))
+  } catch (_) {
+    return false
+  }
+  return decoded === '/mobile-access/login' || decoded === '/mobile-access/login/'
+}
+
+export function extractPemCertificateBase64(pem: string): string | null {
+  if (pem.length === 0 || pem.length > 32768) return null
+  const match: RegExpMatchArray | null = pem.match(PEM_CERTIFICATE_FRAME)
+  if (match === null) return null
+  const body: string = match[1].replace(/\s/g, '')
+  if (body.length === 0 || body.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(body)) return null
+  return body
+}
+
+export function canAutoRenewSession(lastAttemptAt: number, now: number): boolean {
+  return lastAttemptAt <= 0 || now - lastAttemptAt >= AUTO_RENEW_COOLDOWN_MS
+}
+
+export function normalizePendingCookieOrigins(raw: Object, maxEntries: number = 64): string[] {
+  if (!Array.isArray(raw)) return []
+  const result: string[] = []
+  const seen: Set<string> = new Set<string>()
+  for (const entry of raw as Object[]) {
+    if (result.length >= maxEntries) break
+    if (typeof entry !== 'string') continue
+    const origin: GatewayOrigin | null = normalizeOrigin(entry)
+    if (origin === null || seen.has(origin.serialized)) continue
+    seen.add(origin.serialized)
+    result.push(origin.serialized)
+  }
+  return result
+}
+
+export function addPendingCookieOriginList(current: string[], originSerialized: string, maxEntries: number = 64): string[] {
+  const normalized: GatewayOrigin | null = normalizeOrigin(originSerialized)
+  const result: string[] = normalizePendingCookieOrigins(current as Object, maxEntries)
+  if (normalized === null || result.indexOf(normalized.serialized) >= 0 || result.length >= maxEntries) return result
+  result.push(normalized.serialized)
+  return result
+}
+
+export function removePendingCookieOriginList(current: string[], removed: string[]): string[] {
+  const removedSet: Set<string> = new Set<string>()
+  for (const entry of removed) {
+    const normalized: GatewayOrigin | null = normalizeOrigin(entry)
+    if (normalized !== null) removedSet.add(normalized.serialized)
+    removedSet.add(entry)
+  }
+  return current.filter((entry: string) => !removedSet.has(entry))
+}
+
+export function clearPendingCookieHostList(current: string[], host: string): string[] {
+  const probe: string = host.includes(':') && !host.startsWith('[') ? 'https://[' + host + ']' : 'https://' + host
+  const targetOrigin: GatewayOrigin | null = normalizeOrigin(probe)
+  const targetHost: string = targetOrigin !== null ? targetOrigin.host : host.toLowerCase()
+  return current.filter((entry: string) => {
+    const normalized: GatewayOrigin | null = normalizeOrigin(entry)
+    return normalized === null || normalized.host !== targetHost
+  })
 }
 
 export function parsePairingTarget(raw: string): PairingTarget | null {

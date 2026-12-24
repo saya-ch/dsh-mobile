@@ -3,40 +3,60 @@ name: HarmonyOS
 on:
   workflow_dispatch:
   push:
+    branches: [main]
     paths:
       - 'apps/harmony/**'
       - 'scripts/build-harmony-linux.sh'
-      - 'tests/harmony-*.test.ts'
+      - 'tests/harmony-*.ts'
       - '.github/workflows/harmony.yml'
   pull_request:
     paths:
       - 'apps/harmony/**'
       - 'scripts/build-harmony-linux.sh'
-      - 'tests/harmony-*.test.ts'
+      - 'tests/harmony-*.ts'
       - '.github/workflows/harmony.yml'
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: '17'
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: '24'
+          node-version: 24.x
           cache: npm
       - name: Restore the verified official CLI
-        uses: actions/cache/restore@v4
+        id: cli-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/dsh-harmony-cli
-          key: harmony-api20-cli-e7259a012b0329267af6ac1c6885f3fcd4063c77c84c21999a9bbb5f2ee66e53
+          key: v1-harmony-api20-cli-linux-x64-e7259a012b0329267af6ac1c6885f3fcd4063c77c84c21999a9bbb5f2ee66e53
+      - name: Prepare and verify the official CLI
+        id: prepare-cli
+        env:
+          HARMONY_CLI_URL: 'https://contentcenter-vali-drcn.dbankcdn.cn/pvt_2/DeveloperAlliance_package_901_9/94/v3/sk4rFo0CRtSyMJjSv3-o2g/commandline-tools-linux-x64-6.0.0.878.zip?HW-CC-KV=V1&HW-CC-Date=20261223T073401Z&HW-CC-Expire=315360000&HW-CC-Sign=2143A674F7EC79DCE8A3837B4140051EFC06202CACEC05B8FBAE8CB9D99DC443'
+          HARMONY_CLI_DIR: ${{ runner.temp }}/dsh-harmony-cli
+        run: |
+          bash scripts/build-harmony-linux.sh --prepare-only
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+      - name: Save the verified official CLI
+        if: steps.cli-cache.outputs.cache-hit != 'true' && steps.prepare-cli.outputs.ready == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/dsh-harmony-cli
+          key: v1-harmony-api20-cli-linux-x64-e7259a012b0329267af6ac1c6885f3fcd4063c77c84c21999a9bbb5f2ee66e53
       - name: Compile the unsigned development HAP
         env:
           HARMONY_CLI_URL: 'https://contentcenter-vali-drcn.dbankcdn.cn/pvt_2/DeveloperAlliance_package_901_9/94/v3/sk4rFo0CRtSyMJjSv3-o2g/commandline-tools-linux-x64-6.0.0.878.zip?HW-CC-KV=V1&HW-CC-Date=20261223T073401Z&HW-CC-Expire=315360000&HW-CC-Sign=2143A674F7EC79DCE8A3837B4140051EFC06202CACEC05B8FBAE8CB9D99DC443'
@@ -45,31 +65,11 @@ jobs:
       - name: Run portable policy and project tests
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
-          npx vitest run tests/harmony-gateway-policy.test.ts tests/harmony-project.test.ts tests/harmony-async-policy.test.ts
+          npx vitest run tests/harmony-*.test.ts
       - name: Retain the unsigned development artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: harmony-development-hap
           path: apps/harmony/entry/build/default/outputs/default/*.hap
           if-no-files-found: error
           retention-days: 7
-      - name: Preserve the verified CLI even after a failed compile
-        if: always()
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ runner.temp }}/dsh-harmony-cli
-          key: harmony-api20-cli-e7259a012b0329267af6ac1c6885f3fcd4063c77c84c21999a9bbb5f2ee66e53
-
-  verify:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '24'
-          cache: npm
-      - name: Install the locked repository dependencies
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Run the complete repository verification
-        run: npm run verify

@@ -15,6 +15,15 @@ interface PolicyModule {
   navigationDecision(origin: TestOrigin, value: string, mainFrame: boolean, userGesture: boolean): string
   isAllowedDownload(origin: TestOrigin, value: string): boolean
   isPublicDocumentPath(value: string): boolean
+  urlPathname(value: string): string
+  isGatewayLoginPath(origin: TestOrigin, value: string): boolean
+  extractPemCertificateBase64(pem: string): string | null
+  AUTO_RENEW_COOLDOWN_MS: number
+  canAutoRenewSession(lastAttemptAt: number, now: number): boolean
+  normalizePendingCookieOrigins(raw: unknown, maxEntries?: number): string[]
+  addPendingCookieOriginList(current: string[], originSerialized: string, maxEntries?: number): string[]
+  removePendingCookieOriginList(current: string[], removed: string[]): string[]
+  clearPendingCookieHostList(current: string[], host: string): string[]
   parsePairingTarget(value: string): TestPair | null
   requiresPrivateCa(target: TestPair): boolean
   parseNativeSession(value: string, instanceId: string, requireCredential: boolean, now: number): TestSession
@@ -66,7 +75,65 @@ describe('Harmony gateway origin policy', () => {
 
   it('canonicalises IPv6 instead of treating equivalent spellings as another authority', () => {
     expect(policy.normalizeOrigin('https://[2001:db8:0:0:0:0:0:1]:3443')?.host).toBe('2001:db8::1')
+    expect(policy.normalizeOrigin('https://[2001:0db8:0000:0000::0001]:3443')?.host).toBe('2001:db8::1')
+    expect(policy.normalizeOrigin('https://[0000:0000:0000:0000:0000:0000:0000:0001]:3443')?.host).toBe('::1')
+    expect(policy.normalizeOrigin('https://[0000:0000:0000:0000:0000:0000:0000:0000]:3443')?.host).toBe('::')
     expect(policy.normalizeOrigin('https://[::1]:3443')?.host).toBe('::1')
+    expect(policy.normalizeOrigin('https://[::ffff:192.0.2.1]:3443')).toBeNull()
+  })
+
+  it('recognises same-origin gateway login paths including percent-encoded spellings', () => {
+    expect(policy.urlPathname('https://192.168.1.8:3443')).toBe('/')
+    expect(policy.urlPathname('https://192.168.1.8:3443/mobile-access/login?next=%2F#top')).toBe('/mobile-access/login')
+    expect(policy.urlPathname('https://192.168.1.8:3443?x=/mobile-access/login')).toBe('/')
+    expect(policy.isGatewayLoginPath(origin, 'https://192.168.1.8:3443/mobile-access/login')).toBe(true)
+    expect(policy.isGatewayLoginPath(origin, 'https://192.168.1.8:3443/mobile-access/login/?from=session')).toBe(true)
+    expect(policy.isGatewayLoginPath(origin, 'https://192.168.1.8:3443/%6dobile-access/login')).toBe(true)
+    expect(policy.isGatewayLoginPath(origin, 'https://192.168.1.8:3443/mobile-access%2flogin')).toBe(true)
+    expect(policy.isGatewayLoginPath(origin, 'https://192.168.1.8:3443/mobile-access/login-other')).toBe(false)
+    expect(policy.isGatewayLoginPath(origin, 'https://192.168.1.8:3443/mobile-access/%ZZ/login')).toBe(false)
+    expect(policy.isGatewayLoginPath(origin, 'https://other.example:3443/mobile-access/login')).toBe(false)
+  })
+
+  it('strictly validates single-certificate PEM framing and base64 length', () => {
+    const validBody = 'AQIDBA=='
+    const validPem = `-----BEGIN CERTIFICATE-----\r\n${validBody}\r\n-----END CERTIFICATE-----\n`
+    expect(policy.extractPemCertificateBase64(validPem)).toBe(validBody)
+    expect(policy.extractPemCertificateBase64(`prefix ${validPem}`)).toBeNull()
+    expect(policy.extractPemCertificateBase64(`${validPem} suffix`)).toBeNull()
+    expect(policy.extractPemCertificateBase64(`${validPem}${validPem}`)).toBeNull()
+    expect(policy.extractPemCertificateBase64('-----BEGIN CERTIFICATE-----\nAQID\n')).toBeNull()
+    expect(policy.extractPemCertificateBase64('-----BEGIN CERTIFICATE-----\nAQI\n-----END CERTIFICATE-----')).toBeNull()
+    expect(policy.extractPemCertificateBase64('-----BEGIN CERTIFICATE-----\n   \n-----END CERTIFICATE-----')).toBeNull()
+    expect(policy.extractPemCertificateBase64(`-----BEGIN CERTIFICATE-----\n${'A'.repeat(32768)}\n-----END CERTIFICATE-----`)).toBeNull()
+  })
+
+  it('enforces the auto-renewal cooldown and pending cookie origin list helpers', () => {
+    expect(policy.AUTO_RENEW_COOLDOWN_MS).toBe(15000)
+    expect(policy.canAutoRenewSession(0, 1000)).toBe(true)
+    expect(policy.canAutoRenewSession(1000, 15999)).toBe(false)
+    expect(policy.canAutoRenewSession(1000, 16000)).toBe(true)
+    expect(policy.canAutoRenewSession(1000, 999)).toBe(false)
+
+    expect(policy.normalizePendingCookieOrigins('not-an-array')).toEqual([])
+    const normalized = policy.normalizePendingCookieOrigins([
+      'https://192.168.1.8:3443/',
+      'HTTPS://192.168.1.8:3443',
+      'http://insecure.example',
+      'https://[2001:0db8::0001]:3443',
+      42,
+    ])
+    expect(normalized).toEqual(['https://192.168.1.8:3443', 'https://[2001:db8::1]:3443'])
+    const added = policy.addPendingCookieOriginList(normalized, 'https://192.168.1.8:8443')
+    expect(added).toEqual(['https://192.168.1.8:3443', 'https://[2001:db8::1]:3443', 'https://192.168.1.8:8443'])
+    expect(policy.addPendingCookieOriginList(['https://a.example', 'https://b.example'], 'https://c.example', 2))
+      .toEqual(['https://a.example', 'https://b.example'])
+    expect(policy.removePendingCookieOriginList(added, ['https://192.168.1.8:3443/']))
+      .toEqual(['https://[2001:db8::1]:3443', 'https://192.168.1.8:8443'])
+    expect(policy.clearPendingCookieHostList(added, '192.168.1.8'))
+      .toEqual(['https://[2001:db8::1]:3443'])
+    expect(policy.clearPendingCookieHostList(added, '2001:0db8::0001'))
+      .toEqual(['https://192.168.1.8:3443', 'https://192.168.1.8:8443'])
   })
 
   it('keeps normal URL encoding and query text outside the authority intact', () => {

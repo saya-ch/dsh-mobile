@@ -11,6 +11,7 @@ import {
   requiresPrivateCa,
 } from '../security/GatewayPolicy'
 import { CertificateTrust } from '../security/CertificateTrust'
+import { BoundedBodyCollector } from '../security/BoundedBodyCollector'
 import { PairedDevice } from './PairingModels'
 import { RequestOwner } from '../security/RequestOwner'
 
@@ -78,6 +79,9 @@ export class GatewayClient {
       throw new GatewayError('INVALID_RESPONSE')
     }
     if (bootstrap && path !== '/mobile-access/ca.cer') throw new GatewayError('INVALID_RESPONSE')
+    const maxBytes: number = bootstrap ? 16384 : 40960
+    const collector: BoundedBodyCollector = new BoundedBodyCollector(maxBytes)
+    let activeSession: rcp.Session | null = null
     const configuration: rcp.Configuration = {
       transfer: {
         autoRedirect: false,
@@ -87,31 +91,65 @@ export class GatewayClient {
         remoteValidation: (context: rcp.ValidationContext): Promise<boolean> =>
           CertificateTrust.verifyRcpChain(context.pemCerts, context.x509Certs, origin.host, trust.pem),
       },
+      tracing: {
+        httpEventsHandler: {
+          onHeaderReceive: (receivedHeaders: rcp.ResponseHeaders): void => {
+            const rawLength: string | string[] | undefined = receivedHeaders['content-length']
+            if (!collector.checkContentLength(rawLength)) {
+              try {
+                activeSession?.cancel(request)
+              } catch (_) {
+                // Overflow is checked again after session.fetch settles.
+              }
+            }
+          },
+          onDataReceive: (incomingData: ArrayBuffer): number => {
+            if (!collector.append(incomingData)) {
+              try {
+                activeSession?.cancel(request)
+              } catch (_) {
+                // Overflow is checked again after session.fetch settles.
+              }
+            }
+            return incomingData.byteLength
+          },
+        },
+      },
     }
     const headers: rcp.RequestHeaders = {
       'accept': path === '/mobile-access/ca.cer' ? 'application/pkix-cert, application/octet-stream' : 'application/json',
-      'content-type': 'application/json',
       'Origin': origin.serialized,
       'Sec-Fetch-Site': 'same-origin',
       'X-DSH-Mobile-Capabilities': 'installation-id',
       'user-agent': 'DSHMobileHarmonyOS/0.1.0',
     }
+    if (body !== null) {
+      headers['content-type'] = 'application/json'
+    }
     const request: rcp.Request = new rcp.Request(origin.serialized + path, body === null ? 'GET' : 'POST', headers, body ?? undefined)
     request.configuration = configuration
     this.requireOwner(generation)
     const session: rcp.Session = this.owner.admit(generation, () => rcp.createSession())
+    activeSession = session
     this.sessions.add(session)
     try {
       // Bootstrap is limited to this fixed, credential-free CA GET. Authenticated
-      // requests use a CA plus its SPKI pin, never the bootstrap skip decision.
+      // requests validate the server chain, hostname and validity period against
+      // the saved CA anchor, never the bootstrap skip decision.
       this.requireOwner(generation)
       const response: rcp.Response = await session.fetch(request)
       this.requireOwner(generation)
+      if (collector.isOverflowed()) throw new GatewayError('INVALID_RESPONSE')
       if (response.statusCode >= 300 && response.statusCode < 400) throw new GatewayError('INVALID_RESPONSE')
-      if (response.body === undefined || response.body.byteLength > (bootstrap ? 16385 : 40960)) {
+      let bytes: Uint8Array
+      if (collector.byteLength() > 0) {
+        bytes = collector.toUint8Array()
+      } else if (response.body !== undefined) {
+        if (response.body.byteLength > maxBytes) throw new GatewayError('INVALID_RESPONSE')
+        bytes = new Uint8Array(response.body)
+      } else {
         throw new GatewayError('INVALID_RESPONSE')
       }
-      const bytes: Uint8Array = new Uint8Array(response.body)
       const contentType: Object = response.headers['content-type'] as Object
       return {
         statusCode: response.statusCode,
@@ -120,10 +158,12 @@ export class GatewayClient {
         bytes,
       }
     } catch (error) {
+      if (collector.isOverflowed()) throw new GatewayError('INVALID_RESPONSE')
       if (error instanceof GatewayError) throw error
       // RCP errors are never guessed to be revocation or device expiry.
       throw new GatewayError('NETWORK')
     } finally {
+      activeSession = null
       this.sessions.delete(session)
       try {
         session.close()

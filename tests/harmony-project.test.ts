@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 
 const read = (path: string) => readFileSync(new URL(`../apps/harmony/${path}`, import.meta.url), 'utf8')
+const readRepo = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
 const resources = (locale: string) => JSON.parse(read(`entry/src/main/resources/${locale}/element/string.json`)) as { string: { name: string; value: string }[] }
 
 describe('Harmony project invariants', () => {
@@ -65,5 +66,84 @@ describe('Harmony project invariants', () => {
     expect(expire).toBeLessThan(conditional)
     expect(page).toContain("errorKind = 'COOKIE_CLEANUP'")
     expect(page).toContain('retryCookieCleanup')
+  })
+
+  it('hardens lifecycle, storage, streaming bounds, and login interception invariants', () => {
+    const ability = read('entry/src/main/ets/entryability/EntryAbility.ets')
+    const loadAt = ability.indexOf("windowStage.loadContent('pages/Index'")
+    const errGuardAt = ability.indexOf('if (error && error.code)', loadAt)
+    const avoidModeAt = ability.indexOf('setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE)', errGuardAt)
+    expect(loadAt).toBeGreaterThanOrEqual(0)
+    expect(errGuardAt).toBeGreaterThan(loadAt)
+    expect(avoidModeAt).toBeGreaterThan(errGuardAt)
+    expect(ability.slice(errGuardAt, avoidModeAt)).toContain('return')
+    expect(ability).toContain('try {')
+
+    const store = read('entry/src/main/ets/model/DeviceStore.ets')
+    expect(store).toContain('const MAX_ENVELOPE_LENGTH: number = 512 * 1024')
+    expect(store).toContain('private async runSession(')
+    expect(store).toContain('await huks.abortSession(session.handle, initOptions)')
+    expect(store).toContain("const PENDING_COOKIE_ORIGINS_KEY: string = 'pending_cookie_origins_v1'")
+    for (const method of ['loadPendingCookieOrigins()', 'addPendingCookieOrigin(', 'removePendingCookieOrigins(', 'clearPendingCookieOriginsForHost(']) {
+      expect(store).toContain(method)
+    }
+
+    const trust = read('entry/src/main/ets/security/CertificateTrust.ets')
+    expect(trust).toContain('extractPemCertificateBase64(pem)')
+
+    const web = read('entry/src/main/ets/view/GatewayWebPage.ets')
+    expect(web).not.toMatch(/from\s+'\.\.\/[^']+\.ets'/)
+    expect(web).toContain('new SslRequestTracker(32)')
+    expect(web).toContain('private controllerAttached: boolean = false')
+    expect(web).toContain('private notifyAuthExpired(): void')
+    expect(web).toContain('isGatewayLoginPath(origin, candidate)')
+    expect(web).toContain('isGatewayLoginPath(origin, event.url)')
+    expect(web).toContain('if (this.controllerAttached)')
+    expect(web).toContain("if (wasActive) this.onError('TLS')")
+
+    const client = read('entry/src/main/ets/model/GatewayClient.ets')
+    expect(client).toContain('new BoundedBodyCollector(maxBytes)')
+    expect(client).toContain('httpEventsHandler:')
+    expect(client).not.toContain('verbose: true')
+    expect(client).not.toContain('SPKI pin')
+    expect(client).toContain('if (body !== null)')
+
+    const index = read('entry/src/main/ets/pages/Index.ets')
+    expect(index).toContain('DeviceStorageUnavailable')
+    expect(index).toContain('canAutoRenewSession(this.lastAutoRenewAt, now)')
+    expect(index).toContain('this.lastAutoRenewAt = 0')
+    expect(index).toContain('clearPendingCookieOriginsForHost(')
+    expect(index).toContain('addPendingCookieOrigin(')
+    expect(index).toContain('removePendingCookieOrigins(')
+    expect(index).toContain('this.devices.slice()')
+    expect(index).toContain('const succeeded: Set<string> = new Set<string>()')
+    expect(index).toContain('if (!this.gate.current(generation)) break')
+    expect(index).toContain('const remainingDevices: PairedDevice[] = await this.store.load()')
+  })
+
+  it('keeps the Harmony workflow SHA-pinned and the CLI bootstrap script private and verified', () => {
+    const workflow = readRepo('.github/workflows/harmony.yml')
+    expect(workflow).toContain('branches: [main]')
+    expect(workflow).toContain("'tests/harmony-*.ts'")
+    expect(workflow).not.toContain("'tests/harmony-*.test.ts'")
+    expect(workflow).toContain('concurrency:')
+    expect(workflow).toContain('cancel-in-progress: true')
+    expect(workflow).toContain('bash scripts/build-harmony-linux.sh --prepare-only')
+    expect(workflow).toContain("steps.cli-cache.outputs.cache-hit != 'true' && steps.prepare-cli.outputs.ready == 'true'")
+    expect(workflow).not.toContain('if: always()')
+    expect(workflow).not.toContain('\n  verify:')
+    expect(workflow).not.toMatch(/uses:\s+[^@\s]+@v\d+/)
+    expect(workflow).toContain('v1-harmony-api20-cli-linux-x64-')
+
+    const script = readRepo('scripts/build-harmony-linux.sh')
+    expect(script).toContain('--prepare-only')
+    expect(script).toContain('XDG_CACHE_HOME')
+    expect(script).not.toContain('${TMPDIR:-/tmp}')
+    expect(script).toContain('.verified-sha256')
+    expect(script).toContain('mktemp -d "${CLI_PARENT}/.stage.XXXXXX"')
+    expect(script).toContain("--proto '=https' --tlsv1.2")
+    expect(script).toContain('sha256sum -c -')
+    expect(script).toContain('chmod 0700')
+    expect(script).toContain('pwd -P')
   })
 })

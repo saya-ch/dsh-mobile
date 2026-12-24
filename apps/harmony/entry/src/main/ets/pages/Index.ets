@@ -1,11 +1,11 @@
 import { common } from '@kit.AbilityKit'
 import { scanBarcode, scanCore } from '@kit.ScanKit'
 import { GatewayClient, GatewayError } from '../model/GatewayClient'
-import { DeviceStore } from '../model/DeviceStore'
+import { DeviceStorageUnavailable, DeviceStore } from '../model/DeviceStore'
 import { DeviceStatus, PairedDevice, copyDevice, deviceUsable, sameCredential } from '../model/PairingModels'
 import { SessionCookies } from '../model/SessionCookies'
 import { GatewayWebPage } from '../view/GatewayWebPage'
-import { parsePairingTarget, PairingTarget, normalizeOrigin } from '../security/GatewayPolicy'
+import { canAutoRenewSession, parsePairingTarget, PairingTarget, normalizeOrigin } from '../security/GatewayPolicy'
 import { OperationGate } from '../security/OperationGate'
 
 @Entry
@@ -26,6 +26,7 @@ struct Index {
   private readonly client: GatewayClient = new GatewayClient()
   private readonly gate: OperationGate = new OperationGate()
   private deviceListVersion: number = 0
+  private lastAutoRenewAt: number = 0
 
   private context(): common.UIAbilityContext {
     return this.getUIContext().getHostContext() as common.UIAbilityContext
@@ -51,7 +52,11 @@ struct Index {
     const version: number = ++this.deviceListVersion
     try {
       const devices: PairedDevice[] = await this.store.load()
-      if (version === this.deviceListVersion) this.devices = devices
+      const pendingOrigins: string[] = await this.store.loadPendingCookieOrigins()
+      if (version === this.deviceListVersion) {
+        this.devices = devices
+        this.pendingCookieOrigins = pendingOrigins
+      }
     } catch (_) {
       if (version === this.deviceListVersion) this.errorKind = 'STORAGE'
     }
@@ -91,6 +96,11 @@ struct Index {
       if (!this.gate.current(generation)) return
       await SessionCookies.install(result.device.origin, result.session)
       if (!this.gate.current(generation)) return
+      try {
+        this.pendingCookieOrigins = await this.store.clearPendingCookieOriginsForHost(result.device.origin.host)
+      } catch (_) {
+        // Fresh aliases for this host are already installed; loadDevices reports storage faults.
+      }
       await this.loadDevices()
       if (!this.gate.current(generation)) return
       this.openWeb(result.device)
@@ -139,6 +149,11 @@ struct Index {
       if (!this.gate.current(generation)) return
       await SessionCookies.install(device.origin, session)
       if (!this.gate.current(generation)) return
+      try {
+        this.pendingCookieOrigins = await this.store.clearPendingCookieOriginsForHost(device.origin.host)
+      } catch (_) {
+        // Fresh aliases for this host are already installed; loadDevices reports storage faults.
+      }
       await this.loadDevices()
       if (!this.gate.current(generation)) return
       this.openWeb(connected)
@@ -151,7 +166,11 @@ struct Index {
 
   private async showConnectionFailure(device: PairedDevice, error: Object, generation: number): Promise<void> {
     if (!this.gate.current(generation)) return
-    const kind: string = error instanceof GatewayError ? error.kind : 'NETWORK'
+    const kind: string = error instanceof GatewayError
+      ? error.kind
+      : error instanceof DeviceStorageUnavailable
+        ? 'STORAGE'
+        : 'NETWORK'
     this.errorKind = kind
     let status: DeviceStatus | null = null
     if (kind === 'NETWORK' || kind === 'TIMEOUT' || kind === 'SERVER_UNAVAILABLE') status = 'UNREACHABLE'
@@ -185,8 +204,8 @@ struct Index {
   }
 
   private showDevices(): void {
-    this.gate.next()
-    this.client.cancelAll()
+    this.cancelWork()
+    this.lastAutoRenewAt = 0
     this.currentView = 'HOME'
     this.activeDevice = null
     this.activeCaPem = ''
@@ -194,17 +213,27 @@ struct Index {
   }
 
   private webError(kind: string): void {
+    const expiringDevice: PairedDevice | null = this.activeDevice
+    this.cancelWork()
     this.currentView = 'HOME'
     this.activeDevice = null
     this.activeCaPem = ''
+    const now: number = Date.now()
+    if (kind === 'AUTH' && expiringDevice !== null && deviceUsable(expiringDevice, now) &&
+      canAutoRenewSession(this.lastAutoRenewAt, now)) {
+      this.lastAutoRenewAt = now
+      this.connect(expiringDevice)
+      return
+    }
     this.errorKind = kind
     this.loadDevices()
   }
 
   private async refresh(): Promise<void> {
     const generation: number = this.startWork()
+    const snapshot: PairedDevice[] = this.devices.slice()
     try {
-      for (const device of this.devices) {
+      for (const device of snapshot) {
         if (!this.gate.current(generation) || this.store === null) return
         if (!deviceUsable(device, Date.now())) continue
         try {
@@ -245,11 +274,21 @@ struct Index {
   private async remove(device: PairedDevice): Promise<void> {
     this.cancelWork()
     if (this.store === null) return
+    let storageError: boolean = false
     try {
       await this.store.remove(device.instanceId)
     } catch (_) {
-      this.errorKind = 'STORAGE'
-      return
+      storageError = true
+      try {
+        const remainingDevices: PairedDevice[] = await this.store.load()
+        if (remainingDevices.some((row) => row.instanceId === device.instanceId)) {
+          this.errorKind = 'STORAGE'
+          return
+        }
+      } catch (_) {
+        this.errorKind = 'STORAGE'
+        return
+      }
     }
     let cookieFailed: boolean = false
     try {
@@ -259,8 +298,14 @@ struct Index {
     } catch (_) {
       cookieFailed = true
     }
-    if (cookieFailed && this.pendingCookieOrigins.indexOf(device.origin.serialized) < 0) {
-      this.pendingCookieOrigins = this.pendingCookieOrigins.concat([device.origin.serialized])
+    if (cookieFailed) {
+      try {
+        this.pendingCookieOrigins = await this.store.addPendingCookieOrigin(device.origin.serialized)
+      } catch (_) {
+        if (this.pendingCookieOrigins.indexOf(device.origin.serialized) < 0) {
+          this.pendingCookieOrigins = this.pendingCookieOrigins.concat([device.origin.serialized])
+        }
+      }
     }
     if (this.activeDevice?.instanceId === device.instanceId) {
       this.activeDevice = null
@@ -268,28 +313,52 @@ struct Index {
       this.currentView = 'HOME'
     }
     await this.loadDevices()
+    if (cookieFailed && this.pendingCookieOrigins.indexOf(device.origin.serialized) < 0) {
+      this.pendingCookieOrigins = this.pendingCookieOrigins.concat([device.origin.serialized])
+    }
     if (cookieFailed) this.errorKind = 'COOKIE_CLEANUP'
+    else if (storageError) this.errorKind = 'STORAGE'
   }
 
   private async retryCookieCleanup(): Promise<void> {
     const generation: number = this.startWork()
-    const remaining: string[] = []
+    const snapshot: string[] = this.pendingCookieOrigins.slice()
+    const succeeded: Set<string> = new Set<string>()
     try {
-      for (const originString of this.pendingCookieOrigins) {
-        if (!this.gate.current(generation)) return
+      for (const originString of snapshot) {
+        if (!this.gate.current(generation)) break
         const origin = normalizeOrigin(originString)
         if (origin === null) {
-          remaining.push(originString)
+          succeeded.add(originString)
           continue
         }
         try {
           await SessionCookies.expire(origin)
+          succeeded.add(originString)
         } catch (_) {
-          remaining.push(originString)
+          // Keep failed entries queued for the next retry.
         }
       }
-      this.pendingCookieOrigins = remaining
-      this.errorKind = remaining.length > 0 ? 'COOKIE_CLEANUP' : ''
+      if (succeeded.size > 0) {
+        const removed: string[] = []
+        succeeded.forEach((entry: string) => {
+          removed.push(entry)
+        })
+        if (this.store !== null) {
+          try {
+            this.pendingCookieOrigins = await this.store.removePendingCookieOrigins(removed)
+          } catch (_) {
+            this.pendingCookieOrigins = this.pendingCookieOrigins.filter((entry: string) => !succeeded.has(entry))
+            if (this.gate.current(generation)) this.errorKind = 'STORAGE'
+            return
+          }
+        } else {
+          this.pendingCookieOrigins = this.pendingCookieOrigins.filter((entry: string) => !succeeded.has(entry))
+        }
+      }
+      if (this.gate.current(generation)) {
+        this.errorKind = this.pendingCookieOrigins.length > 0 ? 'COOKIE_CLEANUP' : ''
+      }
     } finally {
       if (this.gate.current(generation)) this.busy = false
     }

@@ -1,6 +1,7 @@
 import { cert } from '@kit.DeviceCertificateKit'
 import { cryptoFramework } from '@kit.CryptoArchitectureKit'
 import { util } from '@kit.ArkTS'
+import { extractPemCertificateBase64 } from './GatewayPolicy'
 
 const BASE64: util.Base64Helper = new util.Base64Helper()
 
@@ -19,9 +20,8 @@ function asn1Date(now: Date): string {
 
 export class CertificateTrust {
   static derFromPem(pem: string): Uint8Array | null {
-    if (pem.length > 32768) return null
-    const body: string = pem.replace('-----BEGIN CERTIFICATE-----', '').replace('-----END CERTIFICATE-----', '').replace(/\s/g, '')
-    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(body)) return null
+    const body: string | null = extractPemCertificateBase64(pem)
+    if (body === null) return null
     try {
       const der: Uint8Array = BASE64.decodeSync(body)
       return der.length > 0 && der.length <= 16384 ? der : null

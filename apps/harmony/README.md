@@ -28,7 +28,7 @@ The minimum is **HarmonyOS 6.0.0 (API 20)**. Older ArkWeb callbacks do not expos
 - Cookies do not provide port isolation: connecting to a different gateway on the same host replaces that host's aliases. Use distinct hostnames if two independent web sessions must remain alive at once; reconnecting installs the selected gateway's fresh aliases.
 - Failure to clear an old SSL decision closes the page rather than treating the cache as cleared. RCP callback chain shapes and private-CA WSS behaviour still require native/device verification.
 - Removing a record only deletes the local encrypted credential. Revoke the device on the computer's Mobile Access page to revoke access.
-- Cookie expiry is reported separately from record deletion. If it fails, the list still refreshes and a retry action keeps the exact Origin pending instead of claiming that the old web Session is gone.
+- Cookie expiry is reported separately from record deletion. Failed origins are persisted in an encrypted retry list (`pending_cookie_origins_v1`), cleared for the host once fresh aliases are installed, and retried without dropping concurrent additions.
 - No signing private key, real CA, real device token or personal conversation belongs in this project. Debug web inspection is disabled by default.
 
 ## Build
@@ -51,7 +51,7 @@ hvigorw clean --no-daemon
 hvigorw assembleHap --mode module -p product=default -p buildMode=debug --no-daemon
 ```
 
-On Linux, `scripts/build-harmony-linux.sh` wraps the verified download and the same commands. Set `HARMONY_CLI_URL` to the official Linux CLI URL; `HARMONY_CLI_DIR` optionally selects the local tool cache. The archive's SHA-256 is fixed in the script. Generated `oh_modules`, locks from dependency resolution and HAP outputs are not source signing material.
+On Linux, `scripts/build-harmony-linux.sh` wraps the verified download and the same commands. Set `HARMONY_CLI_URL` to the official Linux CLI URL; `HARMONY_CLI_DIR` optionally selects a private local tool cache (defaulting to `${XDG_CACHE_HOME:-$HOME/.cache}/dsh-mobile-harmony-cli` with mode `0700`, symlink/owner/writability checks, a `.verified-sha256` stamp, and `--prepare-only` for cache-priming). The archive's SHA-256 is fixed in the script. Generated `oh_modules`, locks from dependency resolution and HAP outputs are not source signing material.
 
 The unsigned development HAP is only a build artifact. Physical-device installation requires the developer's own HarmonyOS signing setup. An unsigned HAP, a browser test or a Node test is not a physical-device acceptance result.
 
@@ -63,9 +63,16 @@ From the repository root:
 npx vitest run tests/harmony-gateway-policy.test.ts tests/harmony-project.test.ts tests/harmony-async-policy.test.ts
 ```
 
-These tests execute the actual portable ArkTS policy through the repository's TypeScript toolchain, check URL/session rejection paths, resource parity, manifest restrictions and security wiring. They do **not** execute ArkUI, HUKS, X.509, ArkWeb cookies or TLS on HarmonyOS. Those still need the official native compiler and device tests, including pair → web → renew → revoke, private-CA WSS, certificate replacement, cancellation, keyboard/draft retention, and picker cancellation.
+These tests execute the actual portable ArkTS policy through the repository's TypeScript toolchain, check URL/session rejection paths, resource parity, manifest restrictions and security wiring. They do **not** execute ArkUI, HUKS, X.509, ArkWeb cookies or TLS on HarmonyOS. Those still need the official native compiler and API 20 device tests, including:
 
-The separate `HarmonyOS / verify` job runs the complete `npm run verify` on Ubuntu; a local Windows failure caused by filesystem permissions or a multicast service conflict is not treated as a green run.
+- pair → web → renew → revoke, private-CA WSS, certificate replacement, cancellation, keyboard/draft retention, and picker cancellation;
+- 302 redirect interception into `/mobile-access/login` across `onLoadIntercept`, `onOverrideUrlLoading` and `onPageBegin`;
+- RCP `httpEventsHandler` (`onHeaderReceive` / `onDataReceive`) cancellation and body buffering behaviour for oversized responses;
+- concurrent `onSslErrorEvent` callbacks and single-settlement cancellation;
+- HUKS `abortSession` cleanup after a failed or interrupted crypto session;
+- `setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE)` applied inside the `loadContent` callback.
+
+The workflow `.github/workflows/harmony.yml` builds and runs the HarmonyOS portable test suite; it does not duplicate the full repository `verify` job already run by `ci.yml`.
 
 ## Repository tests and contribution
 
