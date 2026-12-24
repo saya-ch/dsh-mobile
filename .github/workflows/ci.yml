@@ -63,6 +63,16 @@ jobs:
         run: npm install --global pnpm@10.10.0
       - run: npm ci
       - run: npm run build
+      # The DSH runtime is the host under test, not a build input: the packed
+      # Mobile bundle is built from this repository alone, so a cache hit
+      # cannot change the artifact. The key carries the DSH version, so one
+      # version never restores another version's tree.
+      - name: Restore the DSH runtime of this version
+        id: dsh-runtime-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/dsh-runtime
+          key: dsh-runtime-${{ matrix.dsh }}-${{ hashFiles('package-lock.json') }}
       - name: Install DSH and pack the Mobile bundle
         run: |
           mkdir -p "$RUNNER_TEMP/plugin-package"
@@ -71,6 +81,12 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/dsh-runtime" --no-save --package-lock=false "@deepseek-ai/dsh@${{ matrix.dsh }}"
           echo "DSH_BOOT_SMOKE_BIN=$RUNNER_TEMP/dsh-runtime/node_modules/@deepseek-ai/dsh/lib/bin.js" >> "$GITHUB_ENV"
           echo "DSH_BOOT_SMOKE_MOBILE_TARBALL=$RUNNER_TEMP/plugin-package/dsh-mobile-$mobile_version.tgz" >> "$GITHUB_ENV"
+      - name: Save the DSH runtime of this version
+        if: steps.dsh-runtime-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/dsh-runtime
+          key: dsh-runtime-${{ matrix.dsh }}-${{ hashFiles('package-lock.json') }}
       - run: npx playwright install --with-deps chromium --only-shell
       - name: Verify passive public Web Push lifecycle contracts
         if: matrix.dsh == '0.2.1-rc.5' || matrix.dsh == '0.2.2-rc.1' || matrix.dsh == '0.2.2-rc.2'
@@ -485,6 +501,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24.x
+          cache: npm
       - run: go test ./...
         working-directory: native/funnel-host
       - run: go vet ./...
@@ -541,6 +558,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24.x
+          cache: npm
       - name: Install first-use test dependencies on Windows
         if: runner.os == 'Windows'
         run: npm ci
