@@ -44,6 +44,24 @@ describe('elevated firewall PowerShell', () => {
     expect(mocks.exec.mock.calls[0]?.[0]).toBe(resolved)
   })
 
+  it('resolves PowerShell from WINDIR when SystemRoot is unset', async () => {
+    vi.stubGlobal('process', { ...process, platform: 'win32', env: { WINDIR: 'C:\\Windows' } })
+    const { windowsPowerShell } = await import('../src/lan-setup.js')
+
+    const resolved = join('C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    await expect(windowsPowerShell()).resolves.toBe(resolved)
+    expect(mocks.access).toHaveBeenCalledWith(resolved)
+  })
+
+  it('skips an empty SystemRoot and falls through to SYSTEMROOT', async () => {
+    vi.stubGlobal('process', { ...process, platform: 'win32', env: { SystemRoot: '', SYSTEMROOT: 'C:\\Windows' } })
+    const { windowsPowerShell } = await import('../src/lan-setup.js')
+
+    const resolved = join('C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    await expect(windowsPowerShell()).resolves.toBe(resolved)
+    expect(mocks.access).toHaveBeenCalledWith(resolved)
+  })
+
   it('resolves PowerShell once and uses the absolute path for both the launcher and the elevated child', async () => {
     const { configureWindowsFirewall } = await import('../src/lan-setup.js')
     await configureWindowsFirewall(3443)

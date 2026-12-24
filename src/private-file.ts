@@ -141,7 +141,8 @@ async function applyPrivateMode(target: string, mode: number): Promise<void> {
 }
 
 function windowsSystemTool(name: 'whoami.exe' | 'icacls.exe'): string {
-  const systemRoot = process.env.SystemRoot ?? process.env.WINDIR
+  const systemRoot = [process.env.SystemRoot, process.env.SYSTEMROOT, process.env.WINDIR, process.env.windir]
+    .find(value => typeof value === 'string' && value.length > 0)
   if (systemRoot === undefined || !win32.isAbsolute(systemRoot)) {
     throw Object.assign(new Error('Windows system root is unavailable'), { code: 'WINDOWS_SYSTEM_ROOT_UNAVAILABLE' })
   }
