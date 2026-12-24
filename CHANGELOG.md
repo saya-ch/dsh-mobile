@@ -2,6 +2,16 @@
 
 Notable changes are recorded here. GitHub Releases provide the downloadable packages and generated commit notes.
 
+## Unreleased
+
+### Plugin
+
+- Allow proxied GUI documents to read same-origin `blob:` URLs (`connect-src 'self' blob:`) while keeping gateway-owned documents strictly `'self'`, and capture same-origin `blob:` `<a download>` links in the Android App WebView through the existing `files.save` bridge. Reported by [@leonchang35](https://github.com/leonchang35) in [#571](https://github.com/saya-ch/dsh-mobile/issues/571).
+
+### Windows
+
+- Allow same-origin `blob:https://` downloads and preserve the suggested filename from WebView2 instead of falling back to the raw object URL identifier. Reported by [@leonchang35](https://github.com/leonchang35) in [#571](https://github.com/saya-ch/dsh-mobile/issues/571).
+
 ## 0.9.19 - 2026-12-22
 
 ### Plugin

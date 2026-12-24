@@ -75,6 +75,7 @@ function pageHtml(kind, mediaUrl, connectUrl) {
     video.addEventListener('error',()=>{state.error=video.error?.code??null;state.done=true});
     (async()=>{try{
       if(${JSON.stringify(kind)}==='connect'){try{await fetch(${JSON.stringify(connectUrl)});state.connect='unexpected-success'}catch{state.connect='blocked'}state.done=true;return}
+      if(${JSON.stringify(kind)}==='blob-connect'){const url=URL.createObjectURL(new Blob(['owned-blob'],{type:'text/plain'}));try{const result=await fetch(url);state.blobConnect=result.ok?await result.text():'http-error'}catch{state.blobConnect='blocked'}finally{URL.revokeObjectURL(url)}state.done=true;return}
       if(${JSON.stringify(kind)}==='blob'){const result=await fetch('/clip.webm');if(!result.ok)throw Error('Owned clip unavailable');video.src=URL.createObjectURL(await result.blob())}
       else video.src=${JSON.stringify(mediaUrl)};
       video.load();try{await video.play();state.play={ok:true}}catch(error){state.play={ok:false,name:error.name};state.done=true}
@@ -136,6 +137,8 @@ try {
     { policy: 'proxied', kind: 'external-http', plays: false, blocked: `http://127.0.0.1:${otherPort}` },
     { policy: 'proxied', kind: 'external-https', plays: false, blocked: 'https://media.example.invalid' },
     { policy: 'proxied', kind: 'connect', plays: false },
+    { policy: 'proxied', kind: 'blob-connect', plays: false, blobConnectAllowed: true },
+    { policy: 'gateway', kind: 'blob-connect', plays: false, blobConnectAllowed: false },
   ]) {
     const page = await context.newPage()
     const cdp = await context.newCDPSession(page)
@@ -145,7 +148,9 @@ try {
     // No response interception or CSP replacement occurs: this is the source function's actual header.
     const state = await until(cdp, test.plays
       ? `window.mediaState?.play?.ok&&mediaState.loaded&&mediaState.maxTime>0.1?({...mediaState,time:video.currentTime,paused:video.paused,width:video.videoWidth,height:video.videoHeight,activationAfter:navigator.userActivation.hasBeenActive}):false`
-      : `window.mediaState?.done&&mediaState.violations.length?({...mediaState,time:video.currentTime,paused:video.paused,activationAfter:navigator.userActivation.hasBeenActive}):false`)
+      : test.blobConnectAllowed
+        ? `window.mediaState?.done?({...mediaState,time:video.currentTime,paused:video.paused,activationAfter:navigator.userActivation.hasBeenActive}):false`
+        : `window.mediaState?.done&&mediaState.violations.length?({...mediaState,time:video.currentTime,paused:video.paused,activationAfter:navigator.userActivation.hasBeenActive}):false`)
     assert.equal(state.activationBefore, false)
     assert.equal(state.activationAfter, false)
     assert.equal(state.setupError, undefined)
@@ -156,6 +161,14 @@ try {
       assert.equal(state.width, 160); assert.equal(state.height, 90)
       assert(state.maxTime > 0.1)
       assert.deepEqual(state.violations, [])
+    } else if (test.kind === 'blob-connect') {
+      if (test.blobConnectAllowed) {
+        assert.equal(state.blobConnect, 'owned-blob')
+        assert.deepEqual(state.violations, [])
+      } else {
+        assert.equal(state.blobConnect, 'blocked')
+        assert(state.violations.some(item => item.directive === 'connect-src' && item.blocked === 'blob'))
+      }
     } else if (test.kind === 'connect') {
       assert.equal(state.connect, 'blocked')
       assert(state.violations.some(item => item.directive === 'connect-src'))

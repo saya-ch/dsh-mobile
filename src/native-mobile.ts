@@ -2,6 +2,7 @@ import { bindMomentum } from './history-momentum.js'
 import { viewerMenu, type ViewerServices } from './mobile-viewer-file-menu.js'
 import { bindViewerNativeHandoff, type ViewerNativeBridge } from './mobile-viewer-native-share.js'
 import { bindViewerNativeSave, type ViewerNativeSaveBridge } from './mobile-viewer-native-save.js'
+import { installNativeBlobDownload } from './mobile-native-blob-download.js'
 /**
  * Viewport below which the injected chrome becomes an overlay drawer: the
  * sidebar slides in as a sheet, the right panel as a drawer, and the scrim dims
@@ -15,7 +16,7 @@ import { MOBILE_STATS_DISCLOSURE_STYLES } from './mobile-stats-disclosure.js'
 import { pickBrowserFiles } from './browser-file-picker.js'
 import { installMobileSidebarScrollMemory } from './mobile-sidebar-scroll.js'
 import { WIDE_LAYOUT_ATTRIBUTE } from './mobile-layout-attributes.js'
-import { installMobilePathCopy, PATH_COPY_TOUCH_QUERY } from './mobile-path-copy.js'
+import { createPathCopyToast, installMobilePathCopy, PATH_COPY_TOUCH_QUERY } from './mobile-path-copy.js'
 
 export const NATIVE_MOBILE_OVERLAY_QUERY = '(max-width:768px)'
 const DEDICATED_SIDEBAR_SCOPE = `:where(.dshm-shell[${WIDE_LAYOUT_ATTRIBUTE}=\"0\"])`
@@ -1819,6 +1820,19 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
     () => window.__DSH_MOBILE_NATIVE__ as ViewerNativeSaveBridge | undefined,
     window,
   )
+  const blobDownloadToast = createPathCopyToast(document)
+  const disposeNativeBlobDownload = installNativeBlobDownload({
+    document,
+    window,
+    nativeSave,
+    showToast: blobDownloadToast.show,
+    labels: {
+      saved: label('File salvato.', 'File saved.', '文件已保存。', 'ファイルを保存しました。', '파일이 저장되었습니다.', 'Archivo guardado.', 'Fichier enregistré.', 'Datei gespeichert.'),
+      tooLarge: label('Dimensione sconosciuta o superiore a 8 MiB.', 'Size unknown or larger than 8 MiB.', '文件大小未知或超过 8 MiB。', 'サイズが不明か、8 MiB を超えています。', '크기를 알 수 없거나 8 MiB를 초과합니다.', 'Tamaño desconocido o superior a 8 MiB.', 'Taille inconnue ou supérieure à 8 MiB.', 'Größe unbekannt oder größer als 8 MiB.'),
+      busy: label('Salvataggio già in corso.', 'A save is already in progress.', '正在保存另一个文件，请稍候。', '別のファイルを保存中です。', '다른 파일을 저장하는 중입니다.', 'Ya hay una descarga en curso.', 'Un enregistrement est déjà en cours.', 'Ein Speichervorgang läuft bereits.'),
+      failed: label('Impossibile salvare il file.', 'Could not save this file.', '无法保存此文件。', 'このファイルを保存できませんでした。', '이 파일을 저장할 수 없습니다.', 'No se pudo guardar este archivo.', 'Impossible d’enregistrer ce fichier.', 'Diese Datei konnte nicht gespeichert werden.'),
+    },
+  })
   const menu = viewerMenu(() => backServices.getViewerServices?.(), {
     copy: label('Copia percorso', 'Copy Path', '复制路径', 'パスをコピー', '경로 복사', 'Copiar ruta', 'Copier le chemin', 'Pfad kopieren'), share: label('Condividi file…', 'Share File…', '分享文件…', 'ファイルを共有…', '파일 공유…', 'Compartir archivo…', 'Partager le fichier…', 'Datei teilen…'),
     save: label('Salva in…', 'Save to…', '保存到…', '保存先を選択…', '저장 위치 선택…', 'Guardar en…', 'Enregistrer dans…', 'Speichern unter…'),
@@ -2470,7 +2484,7 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
     disposed = true
     stopStockBack()
     sidebarScrollMemory.dispose()
-    menu.dispose(); nativeHandoff.dispose(); nativeSave.dispose(); disposePathCopy()
+    menu.dispose(); nativeHandoff.dispose(); disposeNativeBlobDownload(); blobDownloadToast.dispose(); nativeSave.dispose(); disposePathCopy()
     disposeTaskWatcher()
     mediaRequestGeneration += 1
     mediaPickerAbortController.abort()
