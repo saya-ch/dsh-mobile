@@ -151,6 +151,14 @@ a lane executes or reads selects that lane, unless a required lane runs the very
 required lane merely reads is not covered by it: reading a file is not the contract of the lane that validates
 it.
 
+That assertion is the discipline, not a convenience. A classification table is a claim about where the checks
+live, and the claim rots as soon as a script moves, a lane is added, or a check is read by a job that never
+runs it. Three real checks were dropped by a table that looked right: the Windows sidecar pin was only compared
+in the client lane, so changing the pin source skipped the one gate that compared all three pins; the packed
+profile contract was not in `npm run verify` at all, so nothing required ran it; and two Android sources the
+plugin's own smoke tests read were not selected by the Android rule. Keep the invariant test: a new script that
+a lane runs has to select that lane, and a new lane has to say which paths it owns.
+
 The DSH runtime cache of the browser boot matrix restores the installed `@deepseek-ai/dsh` tree of one
 version. The install step always runs; a cache hit saves the downloads of that runtime, not the step itself.
 The packed Mobile bundle comes from this repository alone, so a hit cannot change the artifact. What a hit
