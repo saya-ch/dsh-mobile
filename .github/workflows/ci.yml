@@ -15,6 +15,41 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  select:
+    # Classify the changed paths so the optional heavy lanes do not queue for a
+    # runner on a change that cannot affect them. The required checks below
+    # never read this job: they stay unconditional, so a documentation change
+    # still reports every required status check and branch protection never
+    # waits for a check that was never created.
+    name: CI path selection
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      needs-client-matrix: ${{ steps.route.outputs['needs-client-matrix'] }}
+      needs-push: ${{ steps.route.outputs['needs-push'] }}
+      needs-windows-client: ${{ steps.route.outputs['needs-windows-client'] }}
+      needs-funnel-host: ${{ steps.route.outputs['needs-funnel-host'] }}
+      needs-iroh: ${{ steps.route.outputs['needs-iroh'] }}
+      needs-android-iroh-native: ${{ steps.route.outputs['needs-android-iroh-native'] }}
+      needs-ios-preview: ${{ steps.route.outputs['needs-ios-preview'] }}
+      needs-gateway: ${{ steps.route.outputs['needs-gateway'] }}
+      needs-android: ${{ steps.route.outputs['needs-android'] }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The selection reads the merge base of a pull request, so it needs
+          # the full history. A shallow checkout cannot establish it and the
+          # classifier would fall back to running every optional job.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24.x
+          package-manager-cache: false
+      - name: Classify the event and the changed paths
+        id: route
+        run: node scripts/ci-path-classifier.mjs
+
   dsh-compatibility:
     name: Current DSH frontend contract
     timeout-minutes: 10
@@ -46,7 +81,11 @@ jobs:
 
   mobile-client-boot:
     name: DSH Mobile browser boot (${{ matrix.dsh }})
-    needs: dsh-compatibility
+    needs: [dsh-compatibility, select]
+    # The matrix covers the packed plugin, so it runs when the change touches
+    # it. A selection that could not be established runs it anyway: an unknown
+    # change set is never a skip.
+    if: always() && needs.dsh-compatibility.result == 'success' && (needs.select.result != 'success' || needs.select.outputs['needs-client-matrix'] == 'true')
     timeout-minutes: 45
     runs-on: ubuntu-latest
     strategy:
@@ -324,7 +363,9 @@ jobs:
 
   push-packed-rc3:
     name: Packed push lanes (DSH 0.2.1-rc.3)
-    needs: dsh-compatibility
+    needs: [dsh-compatibility, select]
+    # The packed push lanes cover the Web Push contract of the plugin.
+    if: always() && needs.dsh-compatibility.result == 'success' && (needs.select.result != 'success' || needs.select.outputs['needs-push'] == 'true')
     timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
@@ -360,7 +401,9 @@ jobs:
 
   push-contract-platforms:
     name: Push contract (${{ matrix.os }})
-    needs: dsh-compatibility
+    needs: [dsh-compatibility, select]
+    # The cross-platform push contract covers the Web Push transport.
+    if: always() && needs.dsh-compatibility.result == 'success' && (needs.select.result != 'success' || needs.select.outputs['needs-push'] == 'true')
     timeout-minutes: 15
     runs-on: ${{ matrix.os }}
     strategy:
@@ -490,6 +533,10 @@ jobs:
 
   funnel-host:
     name: Funnel host
+    needs: select
+    # The Go host is rebuilt from its own source tree. A selection that could
+    # not be established rebuilds it anyway.
+    if: always() && (needs.select.result != 'success' || needs.select.outputs['needs-funnel-host'] == 'true')
     timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
@@ -538,6 +585,10 @@ jobs:
 
   iroh-host:
     name: iroh host (${{ matrix.target }})
+    needs: select
+    # The Rust host is rebuilt from its own source tree. A selection that could
+    # not be established rebuilds it anyway.
+    if: always() && (needs.select.result != 'success' || needs.select.outputs['needs-iroh'] == 'true')
     timeout-minutes: 20
     runs-on: ${{ matrix.os }}
     strategy:
@@ -598,7 +649,9 @@ jobs:
 
   cloudflared-macos:
     name: macOS cloudflared component
-    needs: dsh-compatibility
+    needs: [dsh-compatibility, select]
+    # The macOS component lane covers the packed component of the plugin.
+    if: always() && needs.dsh-compatibility.result == 'success' && (needs.select.result != 'success' || needs.select.outputs['needs-client-matrix'] == 'true')
     timeout-minutes: 15
     runs-on: macos-latest
     steps:
@@ -642,6 +695,10 @@ jobs:
 
   android-iroh-native:
     name: Android iroh native lane
+    needs: select
+    # The native transport lane builds the vendored Rust transport for the App.
+    # A selection that could not be established builds it anyway.
+    if: always() && (needs.select.result != 'success' || needs.select.outputs['needs-android-iroh-native'] == 'true')
     timeout-minutes: 30
     runs-on: ubuntu-latest
     steps:
