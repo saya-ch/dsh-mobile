@@ -251,6 +251,12 @@
     <string name="iroh_pairing_retry_new">La connexion ou l\'appairage ne s\'est pas terminé. Générer de nouvelles informations d\'appairage sur l\'ordinateur et réessayer.</string>
     <string name="iroh_relay_invalid">L\'adresse du relais iroh n\'est pas valide : seuls les noms de domaine de relais https sont acceptés. Demandez de nouvelles informations d\'appairage à l\'ordinateur.</string>
     <string name="iroh_relay_unreachable">Impossible de joindre le relais iroh configuré. Vérifiez l\'adresse du relais sur l\'ordinateur ou revenez au relais par défaut (n0) et appariez à nouveau.</string>
+    <string name="iroh_pairing_failed">L\'ordinateur a refusé le code d\'appairage. Générez de nouvelles informations d\'appairage sur l\'ordinateur et réessayez.</string>
+    <string name="iroh_timeout">La connexion via iroh a expiré. Vérifiez que les deux appareils sont en ligne et réessayez.</string>
+    <string name="iroh_port_unavailable">Le port local du proxy iroh est déjà utilisé sur cet appareil. Fermez les autres instances et réessayez.</string>
+    <string name="iroh_no_address">Aucune adresse iroh joignable n\'a été trouvée pour cet ordinateur. Vérifiez le réseau ou le relais de l\'ordinateur.</string>
+    <string name="iroh_unavailable">Le transport iroh n\'est pas disponible dans cette version. Installez la version complète (-iroh.apk) pour utiliser les connexions iroh.</string>
+    <string name="iroh_full_build_required">Cet APK de compatibilité n\'inclut pas le transport natif iroh. Installez la version complète (-iroh.apk) pour ajouter ou ouvrir des ordinateurs iroh.</string>
     <string name="connection_mode_iroh">iroh</string>
     <string name="iroh_status_connect_to_check">Se connecter pour vérifier</string>
     <string name="session_storage_failed">Impossible de mettre à jour la session web de cet ordinateur sur l\'appareil. Rouvrir cet ordinateur depuis la liste des appareils ; ne pas supprimer l\'appairage.</string>

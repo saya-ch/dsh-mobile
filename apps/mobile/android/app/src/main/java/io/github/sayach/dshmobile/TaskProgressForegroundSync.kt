@@ -34,6 +34,11 @@ internal object TaskProgressForegroundSync {
         override fun run() {
             val app = application ?: return
             if (!sessionRunning) return
+            if (BackgroundNotificationService.activeDevice(app)?.iroh != null) {
+                lifecycleChanged(app)
+                if (sessionRunning) main.postDelayed(this, FOREGROUND_REFRESH_MS)
+                return
+            }
             render()
             if (!pollInFlight) {
                 val generation = pollGeneration
@@ -169,9 +174,10 @@ internal object TaskProgressForegroundSync {
         // worker cannot start a new session and create an island on its own.
         // A revoked or expired record must not restart the session on Home.
         val selected = BackgroundNotificationService.activeDevice(app)
+        val irohSelected = selected?.iroh != null
         val unusable = selected != null && (selected.status == PairedDeviceStatus.REVOKED ||
             selected.status == PairedDeviceStatus.EXPIRED || selected.expiresAt <= System.currentTimeMillis())
-        val running = (activities.isNotEmpty() || (keepSession && sessionRunning)) && !unusable
+        val running = (activities.isNotEmpty() || (keepSession && sessionRunning)) && !unusable && !irohSelected
         if (sessionRunning != running) {
             sessionRunning = running
             manualRefreshPending = false
@@ -179,6 +185,8 @@ internal object TaskProgressForegroundSync {
             main.removeCallbacks(pollTick)
             TaskProgressLiveUpdate.setAppRunning(app, running)
             if (running) main.post(pollTick) else refreshWidgetOnce(app)
+        } else if (irohSelected) {
+            TaskProgressLiveUpdate.cancelIsland(app)
         }
         refresh(app)
     }

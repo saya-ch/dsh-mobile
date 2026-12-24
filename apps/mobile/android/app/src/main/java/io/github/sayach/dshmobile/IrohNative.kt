@@ -42,8 +42,14 @@ internal object IrohNative : IrohTransportNative {
     override fun status(requestId: Long): IrohTransportStatus =
         if (!loaded) IrohTransportStatus.INACTIVE else IrohTransportStatus.parse(nativeStatus(requestId))
 
+    /** Hint the active native transport that device network interfaces changed. */
+    override fun networkChange(requestId: Long) {
+        if (loaded) runCatching { nativeNetworkChange(requestId) }
+    }
+
     private external fun nativeConnect(requestId: Long, peer: String, code: String, deviceName: String, dataDirectory: String, localPort: Int, relayUrls: String): String
     private external fun nativeClose(requestId: Long)
     private external fun nativeInitialize(context: Context)
     private external fun nativeStatus(requestId: Long): String
+    private external fun nativeNetworkChange(requestId: Long)
 }

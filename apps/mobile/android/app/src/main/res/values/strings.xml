@@ -251,6 +251,12 @@
     <string name="iroh_pairing_retry_new">Connection or pairing did not finish. Generate fresh pairing information on the computer and try again.</string>
     <string name="iroh_relay_invalid">The iroh relay address is invalid. Only https relay domain names are accepted, so ask the computer for new pairing information.</string>
     <string name="iroh_relay_unreachable">The configured iroh relay could not be reached. Check the relay address on the computer, or switch the relay back to Default (n0) and pair again.</string>
+    <string name="iroh_pairing_failed">The computer rejected the pairing code. Generate fresh pairing information on the computer and try again.</string>
+    <string name="iroh_timeout">Connecting over iroh timed out. Check that both devices are online and try again.</string>
+    <string name="iroh_port_unavailable">The local iroh proxy port is already in use on this device. Close other instances and try again.</string>
+    <string name="iroh_no_address">No reachable iroh address was found for this computer. Check the computer\'s network or relay settings.</string>
+    <string name="iroh_unavailable">The iroh transport is unavailable in this build. Install the full -iroh.apk build to use iroh connections.</string>
+    <string name="iroh_full_build_required">This compatibility APK does not include the native iroh transport. Install the full -iroh.apk build to add or open iroh computers.</string>
     <string name="connection_mode_iroh">iroh</string>
     <string name="iroh_status_connect_to_check">Connect to check</string>
     <string name="session_storage_failed">Could not update this computer\'s web session on the device. Reopen the computer from the device list; do not delete the pairing.</string>

@@ -46,8 +46,8 @@ class IrohActivityWiringTest {
     }
 
     @Test
-    fun irohCopyExistsInAllThreeLocales() {
-        for (locale in listOf("values", "values-zh-rCN", "values-it")) {
+    fun irohCopyExistsInAllEightLocales() {
+        for (locale in listOf("values", "values-de", "values-es", "values-fr", "values-it", "values-ja", "values-ko", "values-zh-rCN")) {
             val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder()
                 .parse(resFile("res/$locale/strings.xml"))
             val strings = doc.getElementsByTagName("string")
@@ -55,6 +55,8 @@ class IrohActivityWiringTest {
             for (key in listOf(
                 "iroh_access_title", "iroh_pairing_help", "iroh_pairing_label",
                 "iroh_pairing_hint", "iroh_pairing_private", "iroh_pairing_invalid", "iroh_pairing_retry_new",
+                "iroh_relay_invalid", "iroh_relay_unreachable", "iroh_pairing_failed", "iroh_timeout",
+                "iroh_port_unavailable", "iroh_no_address", "iroh_unavailable", "iroh_full_build_required",
                 "connection_mode_iroh", "pair_and_connect", "iroh_status_connect_to_check",
                 "session_storage_failed",
             )) {

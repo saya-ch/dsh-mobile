@@ -250,6 +250,12 @@
     <string name="iroh_pairing_retry_new">接続またはペアリングが完了しませんでした。コンピューターで新しいペアリング情報を生成してから再試行してください。</string>
     <string name="iroh_relay_invalid">iroh リレーアドレスが無効です。https のリレー ドメイン名のみ使用できます。コンピューターに新しいペアリング情報を依頼してください。</string>
     <string name="iroh_relay_unreachable">設定された iroh リレーに接続できませんでした。コンピューター側のリレーアドレスを確認するか、リレーをデフォルト (n0) に戻して再度ペアリングしてください。</string>
+    <string name="iroh_pairing_failed">コンピューターがペアリングコードを拒否しました。コンピューターで新しいペアリング情報を生成して再試行してください。</string>
+    <string name="iroh_timeout">iroh 接続がタイムアウトしました。両方のデバイスがオンラインであることを確認して再試行してください。</string>
+    <string name="iroh_port_unavailable">このデバイスのローカル iroh プロキシポートは既に使用されています。他のインスタンスを閉じてから再試行してください。</string>
+    <string name="iroh_no_address">このコンピューターの到達可能な iroh アドレスが見つかりませんでした。コンピューターのネットワークまたはリレー設定を確認してください。</string>
+    <string name="iroh_unavailable">このビルドでは iroh トランスポートを利用できません。iroh 接続を使うにはフル版 (-iroh.apk) をインストールしてください。</string>
+    <string name="iroh_full_build_required">この互換 APK にはネイティブ iroh トランスポートが含まれていません。iroh コンピューターを追加または開くにはフル版 (-iroh.apk) をインストールしてください。</string>
     <string name="connection_mode_iroh">iroh</string>
     <string name="iroh_status_connect_to_check">接続して確認</string>
     <string name="session_storage_failed">このコンピューターの Web セッションをデバイス上で更新できませんでした。デバイス一覧からこのコンピューターを開き直してください。ペアリングは削除しないでください。</string>

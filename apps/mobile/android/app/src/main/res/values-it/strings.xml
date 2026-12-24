@@ -252,6 +252,12 @@
     <string name="iroh_pairing_retry_new">Connessione o abbinamento non completato. Genera nuove informazioni sul computer e riprova.</string>
     <string name="iroh_relay_invalid">L\'indirizzo del relay iroh non è valido: sono accettati solo nomi di dominio di relay https. Richiedi nuove informazioni di abbinamento al computer.</string>
     <string name="iroh_relay_unreachable">Impossibile raggiungere il relay iroh configurato. Controlla l\'indirizzo del relay sul computer oppure torna al relay predefinito (n0) e riprova.</string>
+    <string name="iroh_pairing_failed">Il computer ha rifiutato il codice di abbinamento. Genera nuove informazioni di abbinamento sul computer e riprova.</string>
+    <string name="iroh_timeout">Connessione tramite iroh scaduta. Verifica che entrambi i dispositivi siano online e riprova.</string>
+    <string name="iroh_port_unavailable">La porta locale del proxy iroh è già in uso su questo dispositivo. Chiudi le altre istanze e riprova.</string>
+    <string name="iroh_no_address">Nessun indirizzo iroh raggiungibile trovato per questo computer. Controlla la rete o le impostazioni del relay sul computer.</string>
+    <string name="iroh_unavailable">Il trasporto iroh non è disponibile in questa build. Installa la build completa (-iroh.apk) per usare le connessioni iroh.</string>
+    <string name="iroh_full_build_required">Questo APK di compatibilità non include il trasporto nativo iroh. Installa la build completa (-iroh.apk) per aggiungere o aprire computer iroh.</string>
     <string name="connection_mode_iroh">iroh</string>
     <string name="iroh_status_connect_to_check">Connetti per verificare</string>
     <string name="session_storage_failed">Impossibile aggiornare la sessione web sul dispositivo. Riapri il computer dall\'elenco dei dispositivi senza eliminare l\'associazione.</string>

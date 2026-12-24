@@ -18,6 +18,7 @@ internal interface IrohTransportNative {
     fun connect(requestId: Long, request: IrohConnectionRequest): String
     fun close(requestId: Long)
     fun status(requestId: Long): IrohTransportStatus = IrohTransportStatus.READY
+    fun networkChange(requestId: Long) {}
 }
 
 /** Network failures never imply that the computer revoked a device. */
@@ -112,6 +113,16 @@ internal class IrohConnectionController(
     fun status(requestId: Long): IrohTransportStatus =
         if (!owns(requestId)) IrohTransportStatus.INACTIVE
         else try { native.status(requestId) } catch (_: Exception) { IrohTransportStatus.DISCONNECTED }
+
+    /** Notify the active native transport that device network interfaces changed. */
+    fun notifyNetworkChange() {
+        val id = synchronized(this) { if (disposed) null else current } ?: return
+        runCatching {
+            worker.execute {
+                if (owns(id)) runCatching { native.networkChange(id) }
+            }
+        }
+    }
 
     /** Activity teardown must call this even when a worker is still inside native connect. */
     override fun close() {

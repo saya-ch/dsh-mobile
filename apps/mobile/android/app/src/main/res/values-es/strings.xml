@@ -251,6 +251,12 @@
     <string name="iroh_pairing_retry_new">La conexión o el emparejamiento no finalizó. Genera nueva información de emparejamiento en la computadora y vuelve a intentarlo.</string>
     <string name="iroh_relay_invalid">La dirección del relay iroh no es válida: solo se aceptan nombres de dominio de relay https. Pide información de emparejamiento nueva a la computadora.</string>
     <string name="iroh_relay_unreachable">No se pudo alcanzar el relay iroh configurado. Comprueba la dirección del relay en la computadora o vuelve al relay predeterminado (n0) y vuelve a emparejar.</string>
+    <string name="iroh_pairing_failed">La computadora rechazó el código de emparejamiento. Genera nueva información de emparejamiento en la computadora y vuelve a intentarlo.</string>
+    <string name="iroh_timeout">Se agotó el tiempo de espera al conectar por iroh. Comprueba que ambos dispositivos estén en línea y vuelve a intentarlo.</string>
+    <string name="iroh_port_unavailable">El puerto local del proxy iroh ya está en uso en este dispositivo. Cierra otras instancias y vuelve a intentarlo.</string>
+    <string name="iroh_no_address">No se encontró ninguna dirección iroh accesible para esta computadora. Comprueba la red o la configuración del relay en la computadora.</string>
+    <string name="iroh_unavailable">El transporte iroh no está disponible en esta compilación. Instala la compilación completa (-iroh.apk) para usar conexiones iroh.</string>
+    <string name="iroh_full_build_required">Este APK de compatibilidad no incluye el transporte nativo iroh. Instala la compilación completa (-iroh.apk) para añadir o abrir computadoras con iroh.</string>
     <string name="connection_mode_iroh">iroh</string>
     <string name="iroh_status_connect_to_check">Conéctate para comprobar</string>
     <string name="session_storage_failed">No se pudo actualizar la sesión web de esta computadora en el dispositivo. Vuelve a abrir la computadora desde la lista de dispositivos; no elimines el emparejamiento.</string>

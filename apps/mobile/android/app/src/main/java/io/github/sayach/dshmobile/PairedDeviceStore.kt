@@ -2,6 +2,8 @@ package io.github.sayach.dshmobile
 
 import android.content.Context
 import java.util.Base64
+import java.util.Collections
+import java.util.WeakHashMap
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -52,34 +54,54 @@ internal data class PairedDeviceRecord(
 }
 
 /** Serializes encrypted row mutations and one-time migration from the two legacy slots. */
-internal class PairedDeviceStore(
+internal class PairedDeviceStore private constructor(
     private val preferences: CredentialPreferences,
     private val encryption: CredentialEncryption,
+    private val cacheScope: Any,
 ) {
-    constructor(context: Context) : this(AndroidCredentialPreferences(context, PREFERENCES_NAME), AndroidCredentialEncryption)
+    constructor(
+        preferences: CredentialPreferences,
+        encryption: CredentialEncryption,
+    ) : this(preferences, encryption, preferences)
+
+    constructor(context: Context) : this(
+        AndroidCredentialPreferences(context, PREFERENCES_NAME),
+        AndroidCredentialEncryption,
+        context.applicationContext ?: context,
+    )
 
     var storageUnavailable = false
         private set
 
+    private data class ReadResult(
+        val read: CredentialRead<List<PairedDeviceRecord>>,
+        val payload: String? = null,
+        val iv: String? = null,
+    )
+
     /** Read encrypted rows without converting a failed decryption into absent data. */
-    @Synchronized
-    fun read(): CredentialRead<List<PairedDeviceRecord>> {
+    private fun readInternal(): ReadResult {
         val (payload, iv) = try {
             preferences.boolean(MIGRATION_KEY)
             preferences.boolean(DISPLAY_ORDER_MIGRATION_KEY)
             preferences.string(PAYLOAD_KEY) to preferences.string(IV_KEY)
         } catch (_: Exception) {
             storageUnavailable = true
-            return CredentialRead.Unreadable
+            return ReadResult(CredentialRead.Unreadable)
         }
         val rows = if (payload == null && iv == null) null else decode(payload, iv)
         storageUnavailable = (payload != null || iv != null) && rows == null
-        return when {
+        val result = when {
             storageUnavailable -> CredentialRead.Unreadable
             rows == null -> CredentialRead.Absent
             else -> CredentialRead.Loaded(rows)
         }
+        return ReadResult(result, payload, iv)
     }
+
+    /** Read encrypted rows without converting a failed decryption into absent data. */
+    @Synchronized
+    fun read(): CredentialRead<List<PairedDeviceRecord>> = readInternal().read
 
     private fun rowsForMutation(): List<PairedDeviceRecord> = when (val current = read()) {
         CredentialRead.Absent -> emptyList()
@@ -103,11 +125,41 @@ internal class PairedDeviceStore(
      */
     @Synchronized
     fun load(): List<PairedDeviceRecord> {
-        val current = read()
-        if (current == CredentialRead.Unreadable) return emptyList()
+        val (payload, iv, displayOrderMigrated) = try {
+            preferences.boolean(MIGRATION_KEY)
+            Triple(
+                preferences.string(PAYLOAD_KEY),
+                preferences.string(IV_KEY),
+                preferences.boolean(DISPLAY_ORDER_MIGRATION_KEY),
+            )
+        } catch (_: Exception) {
+            cacheInvalidate()
+            storageUnavailable = true
+            return emptyList()
+        }
+        val cached = if (storageUnavailable) null else cacheLookup(payload, iv)
+        val currentRows = if (cached != null) {
+            cached
+        } else {
+            val result = readInternal()
+            when (val current = result.read) {
+                CredentialRead.Unreadable -> {
+                    cacheInvalidate()
+                    return emptyList()
+                }
+                CredentialRead.Absent -> {
+                    cacheInvalidate()
+                    emptyList()
+                }
+                is CredentialRead.Loaded -> {
+                    cacheStore(result.payload, result.iv, current.value)
+                    current.value
+                }
+            }
+        }
         val initial = try { PairedDeviceOrderPolicy.initialOrder(
-            when (current) { CredentialRead.Absent -> emptyList(); CredentialRead.Unreadable -> null; is CredentialRead.Loaded -> current.value },
-            preferences.boolean(DISPLAY_ORDER_MIGRATION_KEY),
+            currentRows,
+            displayOrderMigrated,
         ) } catch (_: Exception) {
             storageUnavailable = true
             return emptyList()
@@ -123,7 +175,7 @@ internal class PairedDeviceStore(
             // Readable rows remain available; migration retries after storage accepts writes.
             storageUnavailable = true
         }
-        return initial.rows
+        return Collections.unmodifiableList(initial.rows.toList())
     }
 
     /** Whether the store has completed the legacy-slot migration marker. */
@@ -206,6 +258,7 @@ internal class PairedDeviceStore(
     @Synchronized
     fun clear() {
         try { preferences.clear() } catch (error: Exception) { throw CredentialStorageUnavailable(error) }
+        cacheInvalidate()
         runCatching { encryption.deleteKey(KEY_ALIAS) }
     }
 
@@ -223,7 +276,33 @@ internal class PairedDeviceStore(
             val encrypted = encryption.encrypt(json.toString(), KEY_ALIAS, allowNewKey = preferences.string(PAYLOAD_KEY) == null && preferences.string(IV_KEY) == null)
             preferences.write(strings = mapOf(PAYLOAD_KEY to encrypted.payload, IV_KEY to encrypted.iv),
                 booleans = mapOf(DISPLAY_ORDER_MIGRATION_KEY to true) + if (completeLegacyMigration) mapOf(MIGRATION_KEY to true) else emptyMap())
+            cacheInvalidate()
         } catch (error: Exception) { throw CredentialStorageUnavailable(error) }
+    }
+
+    private fun cacheLookup(payload: String?, iv: String?): List<PairedDeviceRecord>? {
+        if (payload.isNullOrBlank() || iv.isNullOrBlank()) return null
+        return synchronized(cacheLock) {
+            rowCache[cacheScope]?.get(encryption)
+                ?.takeIf { it.payload == payload && it.iv == iv }
+                ?.rows
+                ?.let { Collections.unmodifiableList(it.toList()) }
+        }
+    }
+
+    private fun cacheStore(payload: String?, iv: String?, rows: List<PairedDeviceRecord>) {
+        if (payload.isNullOrBlank() || iv.isNullOrBlank()) return
+        val immutable = Collections.unmodifiableList(rows.toList())
+        synchronized(cacheLock) {
+            val inner = rowCache.getOrPut(cacheScope) { WeakHashMap() }
+            inner[encryption] = CachedRows(payload, iv, immutable)
+        }
+    }
+
+    private fun cacheInvalidate() {
+        synchronized(cacheLock) {
+            rowCache[cacheScope]?.remove(encryption)
+        }
     }
 
     private fun decode(payload: String?, iv: String?): List<PairedDeviceRecord>? {
@@ -327,7 +406,19 @@ internal class PairedDeviceStore(
     private fun optionalLong(value: JSONObject, key: String): Long? =
         if (!value.has(key) || value.isNull(key)) null else value.optLong(key, Long.MIN_VALUE).takeIf { it > 0L }
 
+    private data class CachedRows(
+        val payload: String,
+        val iv: String,
+        val rows: List<PairedDeviceRecord>,
+    )
+
     private companion object {
+        val cacheLock = Any()
+        // Keyed weakly by cacheScope (Application context in production, preferences otherwise)
+        // and encryption; both rely on default reference equality (do not pass value types with
+        // overridden equals/hashCode). Cached PairedDeviceRecord.caCertificate arrays are shared
+        // without copying, so callers must treat them as immutable.
+        val rowCache = WeakHashMap<Any, WeakHashMap<Any, CachedRows>>()
         const val PREFERENCES_NAME = "dsh_mobile_devices_v1"
         const val PAYLOAD_KEY = "payload"
         const val IV_KEY = "iv"

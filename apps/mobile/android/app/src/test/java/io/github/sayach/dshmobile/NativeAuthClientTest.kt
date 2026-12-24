@@ -171,6 +171,7 @@ class NativeAuthClientTest {
     fun allowsRemoteRelaysMoreTimeWithoutSlowingLanFailures() {
         val lan = nativeAuthTimeouts("192.168.1.20")
         val remote = nativeAuthTimeouts("example.r8.cpolar.cn")
+        val iroh = nativeAuthTimeouts("${"a".repeat(32)}.${"b".repeat(32)}.iroh.localhost")
 
         assertEquals(500, lan.bootstrapConnectMs)
         assertEquals(800, lan.bootstrapReadMs)
@@ -180,6 +181,7 @@ class NativeAuthClientTest {
         assertEquals(5_000, remote.bootstrapReadMs)
         assertEquals(10_000, remote.authConnectMs)
         assertEquals(30_000, remote.authReadMs)
+        assertEquals(remote, iroh)
     }
 
     private fun parseSession(response: JSONObject, requireDeviceCredential: Boolean): NativeSession =
