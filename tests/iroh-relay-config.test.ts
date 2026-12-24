@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { parseGatewayConfig } from '../src/config.js'
 import {
   irohRelayConfiguration,
+  irohSidecarReportsRelayRecovery,
   irohSidecarSupportsRelay,
   JsonIrohRelayStore,
   normalizeIrohRelayUrl,
@@ -93,6 +94,15 @@ describe('iroh relay configuration', () => {
     expect(irohSidecarSupportsRelay('')).toBe(false)
     expect(irohRelayConfiguration({ mode: 'default', urls: [] }, '0.1.0-alpha.2').relaySupported).toBe(false)
     expect(irohRelayConfiguration({ mode: 'default', urls: [] }, '').relaySupported).toBe(false)
+  })
+
+  it('enables the recovery event only on a sidecar that carries the relay release', () => {
+    expect(irohSidecarReportsRelayRecovery('0.1.0-alpha.3')).toBe(true)
+    expect(irohSidecarReportsRelayRecovery('0.1.0-alpha.4')).toBe(true)
+    expect(irohSidecarReportsRelayRecovery('0.2.0')).toBe(true)
+    expect(irohSidecarReportsRelayRecovery('0.1.0-alpha.2')).toBe(false)
+    expect(irohSidecarReportsRelayRecovery('0.0.9')).toBe(false)
+    expect(irohSidecarReportsRelayRecovery('')).toBe(false)
   })
 
   it('rejects non-https, paths, credentials, queries, fragments and empty or oversized lists', () => {

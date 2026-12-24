@@ -123,6 +123,64 @@ describe('iroh relay reachability', () => {
     await controller.close()
   })
 
+  it('clears the relay hint when the sidecar reports the relay recovered', async () => {
+    const { controller, child, gateway } = await readyController()
+    child.stdout.emit('data', Buffer.from(`${JSON.stringify({
+      version: 1,
+      type: 'error',
+      code: 'relay_unreachable',
+      message: 'relay.one.example: timed out',
+      fatal: false,
+    })}\n`))
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(controller.status().errorCode).toBe('iroh_relay_unreachable')
+    expect(controller.status().relayDiagnostic).toBe('relay.one.example: timed out')
+
+    child.stdout.emit('data', Buffer.from(`${JSON.stringify({ version: 1, type: 'relay-recovered' })}\n`))
+    await new Promise(resolve => setTimeout(resolve, 50))
+    const status = controller.status()
+    // The channel stayed ready and the degradation hint is gone.
+    expect(status.state).toBe('ready')
+    expect(status.errorCode).toBeUndefined()
+    expect(status.relayDiagnostic).toBeUndefined()
+    expect('errorCode' in status).toBe(false)
+    expect('relayDiagnostic' in status).toBe(false)
+    // The sidecar keeps running and the gateway stays open.
+    expect(child.exitCode).toBeNull()
+    expect(gateway.close).not.toHaveBeenCalled()
+    await controller.close()
+  })
+
+  it('leaves a real channel failure alone when a recovery event arrives', async () => {
+    const { controller, child } = await readyController()
+    child.stdout.emit('data', Buffer.from(`${JSON.stringify({
+      version: 1,
+      type: 'error',
+      code: 'relay_unreachable',
+      message: 'relay.one.example: timed out',
+    })}\n`))
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(controller.status().state).toBe('error')
+    expect(controller.status().errorCode).toBe('iroh_relay_unreachable')
+    child.stdout.emit('data', Buffer.from(`${JSON.stringify({ version: 1, type: 'relay-recovered' })}\n`))
+    await new Promise(resolve => setTimeout(resolve, 50))
+    // A fatal relay failure is a channel failure, not a degradation hint.
+    expect(controller.status().state).toBe('error')
+    expect(controller.status().errorCode).toBe('iroh_relay_unreachable')
+    await controller.close()
+  })
+
+  it('accepts the recovery event and refuses any payload on it', () => {
+    expect(decodeIrohEvent(JSON.stringify({ version: 1, type: 'relay-recovered' }))).toEqual({
+      version: 1,
+      type: 'relay-recovered',
+    })
+    // The event carries no payload: an extra field is refused like any other.
+    expect(() => decodeIrohEvent(JSON.stringify({ version: 1, type: 'relay-recovered', message: 'relay recovered' }))).toThrow()
+    expect(() => decodeIrohEvent(JSON.stringify({ version: 1, type: 'relay-recovered', code: 'relay_unreachable' }))).toThrow()
+    expect(() => decodeIrohEvent(JSON.stringify({ version: 2, type: 'relay-recovered' }))).toThrow()
+  })
+
   it('still fails the channel when the sidecar reports the relay as fatal', async () => {
     const { controller, child } = await readyController()
     child.stdout.emit('data', Buffer.from(`${JSON.stringify({

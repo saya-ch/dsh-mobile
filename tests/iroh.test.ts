@@ -7,6 +7,7 @@ import { X509Certificate } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { IrohController, IrohIdentityProbeError } from '../src/iroh.js'
 import type { IrohComponentManager } from '../src/iroh-component.js'
+import type { IrohRelaySettings } from '../src/iroh-relay-config.js'
 import { irohOrigin } from '../src/iroh-origin.js'
 import { ensureIrohTls } from '../src/iroh-tls.js'
 import { decodePairingDescriptor } from '../src/iroh-pairing.js'
@@ -385,6 +386,39 @@ describe('iroh controller', () => {
     }
   })
 
+  it('skips a relay recovery event while it waits for the pairing code', async () => {
+    const root = await fixtureDir()
+    const tls = await ensureIrohTls(ENDPOINT, join(root, 'remote', 'devices.json'), root)
+    const der = new X509Certificate(await readFile(tls.paths.caCertFile)).raw
+    const gateway = {
+      ...fakeGateway(),
+      access: { openPairing: async (ttlMs: number) => ({ token: randomBytes(32).toString('base64url'), expiresAt: Date.now() + ttlMs }) },
+    }
+    const child = new FakeChild()
+    const controller = new IrohController({
+      store: fakeStore(true), component: fakeComponent(), dataDirectory: await fixtureDir(),
+      createGateway: async () => gateway as never,
+      resolveIdentity: async () => ENDPOINT,
+      resolvePairingCa: async () => ({ der, fingerprint: tls.caFingerprint }),
+      launchSidecar: () => {
+        queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ version: 1, type: 'ready', endpoint_id: ENDPOINT, direct_addresses: [], local_only: false })}\n`))
+        return child as never
+      },
+    })
+    try {
+      await controller.initialize()
+      expect(controller.status().state).toBe('ready')
+      const pairing = controller.beginPairing()
+      // The relay probe reports the configured relays recovered while the
+      // pairing wait is open: it is not a pairing failure.
+      queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ version: 1, type: 'relay-recovered' })}\n`))
+      queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ version: 1, type: 'pairing', code: '482916', expires_in_sec: 300 })}\n`))
+      await expect(pairing).resolves.toMatchObject({ code: '482916' })
+    } finally {
+      await controller.close()
+    }
+  })
+
   it('mints a bounded descriptor binding the sidecar code and gateway token', async () => {
     const tlsRoot = await fixtureDir()
     const tlsStateFile = join(tlsRoot, 'remote', 'devices.json')
@@ -596,6 +630,47 @@ describe('iroh controller', () => {
     child?.stdout.emit('data', Buffer.from(`${JSON.stringify({ version: 1, type: 'peer-disconnected', peer: ENDPOINT })}\n`))
     expect(controller.status().path).toBeUndefined()
     await controller.close()
+  })
+
+  it('asks for the recovery event only when a relay-capable sidecar is given a relay', async () => {
+    const launch = async (version: string, relaySettings: IrohRelaySettings) => {
+      let launchedArgs: readonly string[] = []
+      const controller = new IrohController({
+        store: fakeStore(false), component: fakeComponent('/sidecar/host', version), dataDirectory: await fixtureDir(),
+        createGateway: async () => fakeGateway() as never,
+        relaySettings: () => relaySettings,
+        launchSidecar: ((_file: string, args: readonly string[]) => {
+          launchedArgs = args
+          const child = new FakeChild()
+          queueMicrotask(() => child.stdout.emit('data', Buffer.from(`${JSON.stringify({ version: 1, type: 'ready', endpoint_id: ENDPOINT, direct_addresses: [], local_only: false })}\n`)))
+          return child
+        }) as never,
+        resolveIdentity: async () => ENDPOINT,
+        readyTimeoutMs: 5_000,
+      })
+      await controller.initialize()
+      const status = await controller.setEnabled(true)
+      await controller.close()
+      return { status, args: launchedArgs }
+    }
+    // A relay list on a sidecar that carries the relay release opts in.
+    const supported = await launch('0.1.0-alpha.3', { mode: 'official', urls: ['https://relay.saya.work/'] })
+    expect(supported.status.state).toBe('ready')
+    expect(supported.args).toContain('--relay-url')
+    expect(supported.args).toContain('--relay-recovery')
+    // The default n0 path configures no relay: no relay arguments at all.
+    const defaultMode = await launch('0.1.0-alpha.3', { mode: 'default', urls: [] })
+    expect(defaultMode.args).not.toContain('--relay-url')
+    expect(defaultMode.args).not.toContain('--relay-recovery')
+    // The pinned 0.1.0-alpha.2 sidecar never sees the new flag: a relay
+    // selection is refused before launch, and the default path keeps working.
+    const pinned = await launch('0.1.0-alpha.2', { mode: 'official', urls: ['https://relay.saya.work/'] })
+    expect(pinned.status.state).toBe('error')
+    expect(pinned.status.errorCode).toBe('iroh_relay_sidecar_required')
+    expect(pinned.args).toEqual([])
+    const pinnedDefault = await launch('0.1.0-alpha.2', { mode: 'default', urls: [] })
+    expect(pinnedDefault.status.state).toBe('ready')
+    expect(pinnedDefault.args).not.toContain('--relay-recovery')
   })
 
   it('refuses a relay selection when the pinned sidecar cannot carry it', async () => {

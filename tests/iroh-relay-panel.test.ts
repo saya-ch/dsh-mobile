@@ -348,6 +348,35 @@ describe('iroh relay controls of the control panel', () => {
     expect(status.textContent).not.toContain('Remote access is ready')
   })
 
+  it('returns to the ordinary ready status after the relay recovers', async () => {
+    let recovered = false
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const path = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url
+      if (path.endsWith('/api/mobile-access/remote/control')) {
+        return Response.json(recovered
+          ? readyRemoteState()
+          : readyRemoteState('iroh_relay_unreachable', 'relay.one.example: timed out'))
+      }
+      return Response.json({})
+    })
+
+    const { doc } = mountClientSurface(fetchMock as unknown as typeof fetch)
+    remoteViewTab(doc).click()
+    const status = remoteStatusLine(doc)
+    await vi.waitFor(() => expect(status.textContent).toContain('The configured relay could not be reached'))
+    expect(status.textContent).toContain('relay.one.example: timed out')
+
+    // The sidecar reported the relay recovered: the next control read no
+    // longer carries the hint, and the panel shows the ordinary ready text.
+    await Promise.resolve()
+    recovered = true
+    // Selecting the remote view asks the control route for a fresh read.
+    doc.querySelector('.dsh-mobile-control__provider-choices')!.click()
+    await vi.waitFor(() => expect(status.textContent).toContain('Remote access is ready'))
+    expect(status.textContent).not.toContain('The configured relay could not be reached')
+    expect(status.textContent).not.toContain('relay.one.example: timed out')
+  })
+
   it('keeps the ordinary ready status when no relay was reported unreachable', async () => {
     const fetchMock = vi.fn(async (input: string | URL | Request) => {
       const path = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url

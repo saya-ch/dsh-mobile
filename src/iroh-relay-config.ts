@@ -11,6 +11,12 @@ export const MAX_IROH_RELAY_URLS = 8
 export const MAX_IROH_RELAY_TOTAL_BYTES = 512
 /** First sidecar release that understands --relay-url. */
 export const IROH_RELAY_MIN_SIDECAR_VERSION = '0.1.0-alpha.3'
+/**
+ * First sidecar release that reports a recovery event after a reported
+ * unreachable relay set recovers (`--relay-recovery`). The relay release
+ * carries both the relay list and the recovery event.
+ */
+export const IROH_RELAY_RECOVERY_MIN_SIDECAR_VERSION = '0.1.0-alpha.3'
 export type IrohRelayMode = 'default' | 'official' | 'custom'
 
 export interface IrohRelayConfig {
@@ -73,6 +79,17 @@ function compareVersions(left: string, right: string): number {
 export function irohSidecarSupportsRelay(version: string): boolean {
   if (typeof version !== 'string' || version.trim() === '') return false
   return compareVersions(version, IROH_RELAY_MIN_SIDECAR_VERSION) >= 0
+}
+
+/**
+ * Whether the installed sidecar can report a relay recovery event.
+ *
+ * The event is opt-in (`--relay-recovery`) because a plugin that predates it
+ * rejects an unknown event type while it waits for the pairing code.
+ */
+export function irohSidecarReportsRelayRecovery(version: string): boolean {
+  if (typeof version !== 'string' || version.trim() === '') return false
+  return compareVersions(version, IROH_RELAY_RECOVERY_MIN_SIDECAR_VERSION) >= 0
 }
 
 /** Validate one https relay origin; query, fragment, credentials, paths and IP literals are refused. */

@@ -19,7 +19,7 @@ import type { IrohComponentManager } from './iroh-component.js'
 import { decodeIrohEvent, encodeIrohCommand, validateIrohProxyTarget, type IrohSidecarEvent } from './iroh-sidecar.js'
 import { DEFAULT_IROH_LOCAL_PORT, irohOrigin } from './iroh-origin.js'
 import { encodePairingDescriptor, MAX_PAIRING_LIFETIME_MS, type IrohPairingDescriptor } from './iroh-pairing.js'
-import { irohSidecarSupportsRelay, parseIrohRelaySettings, type IrohRelayMode, type IrohRelaySettings } from './iroh-relay-config.js'
+import { irohSidecarReportsRelayRecovery, irohSidecarSupportsRelay, parseIrohRelaySettings, type IrohRelayMode, type IrohRelaySettings } from './iroh-relay-config.js'
 import { settleRemoteResources, terminateRemoteProcess, type RemoteProviderController, type RemoteProviderStatus } from './remote.js'
 
 const READY_TIMEOUT_MS = 45_000
@@ -558,6 +558,11 @@ export class IrohController implements RemoteProviderController {
       await this.failGeneration(generation, 'iroh_relay_sidecar_required')
       return
     }
+    // The recovery event is opt-in: a plugin that predates it rejects an
+    // unknown event type while it waits for the pairing code, so only a
+    // sidecar that can report it is asked for it.
+    const relayRecovery = relaySettings.urls.length > 0
+      && irohSidecarReportsRelayRecovery(this.sidecarVersion())
     const origin = irohOrigin(endpointId)
     this.publish({ enabled: true, state: 'starting', origin })
     let gateway: MobileAccessGateway
@@ -594,6 +599,7 @@ export class IrohController implements RemoteProviderController {
         '--lang', 'en', 'host', '--data-dir', this.options.dataDirectory,
         '--proxy-target', `127.0.0.1:${gateway.address().port}`,
         ...relaySettings.urls.flatMap(url => ['--relay-url', url]),
+        ...(relayRecovery ? ['--relay-recovery'] : []),
       ])
     } catch {
       await this.failGeneration(generation, 'iroh_launch_failed', origin)
@@ -657,6 +663,16 @@ export class IrohController implements RemoteProviderController {
         } else if (event.type === 'peer-disconnected') {
           this.pathByPeer.delete(event.peer)
           if (this.latest.state === 'ready') this.publish({ ...this.latest })
+        } else if (event.type === 'relay-recovered') {
+          // The configured relays answer again: the degradation hint no longer
+          // describes the channel, so clear it. A real channel failure and
+          // every other error code stay untouched.
+          if (this.latest.state === 'ready' && this.latest.errorCode === 'iroh_relay_unreachable') {
+            const cleared = { ...this.latest } as Record<string, unknown>
+            delete cleared.errorCode
+            delete cleared.relayDiagnostic
+            this.publish(cleared as unknown as IrohStatus)
+          }
         } else if (event.type === 'error') {
           // A relay-specific failure after startup is a channel failure, not a
           // timeout: report it with its own code so the panel can explain it.

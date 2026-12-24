@@ -80,6 +80,7 @@ export type IrohSidecarEvent =
   | { readonly version: 1; readonly type: 'proxy-opened'; readonly peer: string }
   | { readonly version: 1; readonly type: 'devices'; readonly devices: readonly IrohSidecarDevice[] }
   | { readonly version: 1; readonly type: 'error'; readonly code: string; readonly message: string; readonly fatal?: boolean }
+  | { readonly version: 1; readonly type: 'relay-recovered' }
   | { readonly version: 1; readonly type: 'stopped' }
 
 function isDirectAddress(value: unknown): boolean {
@@ -109,6 +110,7 @@ export function decodeIrohEvent(line: string): IrohSidecarEvent {
     'proxy-opened': ['peer'],
     devices: ['devices'],
     error: ['code', 'message'],
+    'relay-recovered': [],
     stopped: [],
   }[(event.type as string)] as readonly string[] | undefined
   if (fields === undefined) throw new Error('invalid sidecar event fields')
