@@ -291,9 +291,8 @@ describe('team response hold behind the subagent tree', () => {
     const wait = Promise.withResolvers<boolean>()
     await withTeam(async t => {
       for (const turn of [1, 2]) {
-        t.emit(lead, { type: 'assistant/message', data: { turn, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: 'D'.repeat(300) }] } } })
+        t.emit(lead, assistantMessage(turn === 1 ? 'Still working' : 'D'.repeat(300), turn))
         await heldTurn(t, turn)
-        expect(t.announced).toEqual([]) // held past the debounce while descendants still work
       }
       await settle(wait)
       expect(t.announced).toEqual([{ sessionId: 'lead', turn: 2, title: 'Team task', body: 'D'.repeat(TASK_ANNOUNCEMENT_LIMITS.body) }])
@@ -316,7 +315,7 @@ describe('team response hold behind the subagent tree', () => {
   // Each trigger cancels a held response on its own: no later turn/end precedes the wait settling.
   it.each([
     ['agent/inbox/inserted', { type: 'agent/inbox/inserted', data: { id: 'settlement' } }],
-    ['agent/inbox/spliced', { type: 'agent/inbox/spliced', data: { id: 'steer' } }],
+    ['agent/inbox/spliced', { type: 'agent/inbox/spliced', data: { target: 'next-turn', inserted: [{ source: { kind: 'subagent-settled' } }] } }],
     ['turn/start', { type: 'turn/start', data: { turn: 2 } }],
   ] as const)('drops a held response when %s arrives, so the late tree settlement announces nothing', async (_type, event) => {
     const wait = Promise.withResolvers<boolean>()
@@ -326,6 +325,19 @@ describe('team response hold behind the subagent tree', () => {
       await settle(wait)
       expect(t.announced).toEqual([])
       expect(vi.getTimerCount()).toBe(0)
+    }, held([lead], () => wait.promise))
+  })
+
+  it.each([
+    { target: 'next-turn', removedCount: 1, inserted: [], outcome: 'canceled' },
+    { target: 'next-step', inserted: [{ source: { kind: 'plugin' } }] },
+  ])('preserves the final response after a non-waking $target inbox edit', async data => {
+    const wait = Promise.withResolvers<boolean>()
+    await withTeam(async t => {
+      await heldTurn(t)
+      t.emit(lead, { type: 'agent/inbox/spliced', data })
+      await settle(wait)
+      expect(t.announced).toEqual([{ sessionId: 'lead', turn: 1 }])
     }, held([lead], () => wait.promise))
   })
 

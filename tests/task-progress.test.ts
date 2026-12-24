@@ -209,6 +209,21 @@ describe('Android team completion and progress', () => {
     } finally { dispose(); vi.useRealTimers() }
   })
 
+  it('does not reopen a held turn on a late tool event', async () => {
+    vi.useFakeTimers()
+    const { send, wait, state, announced, dispose } = team()
+    try {
+      send(root, event('turn/start', { turn: 1 }))
+      send(root, event('turn/end', { turn: 1, reason: 'completed' }))
+      send(root, event('tool/call', { turn: 1, name: 'ask_user_question' }))
+      expect(state()).toBe('running')
+      wait.resolve(true)
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(state()).toBe('completed')
+      expect(announced).toEqual([1])
+    } finally { dispose(); vi.useRealTimers() }
+  })
+
   it('keeps a same-number retry running when the preceding attempt was held', async () => {
     vi.useFakeTimers()
     const { send, wait, state, announced, dispose } = team()

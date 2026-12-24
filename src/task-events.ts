@@ -96,6 +96,15 @@ function turnData(value: unknown): { turn: number; completed: boolean } {
   return { turn: turnNumber(data.turn), completed }
 }
 
+function queuesNewTurn(event: TaskTurnEvent): boolean {
+  if (event.type !== 'agent/inbox/inserted' && event.type !== 'agent/inbox/spliced') return false
+  // Empty removals and context injected for a future step need not wake the lead.
+  // A waking steer still cancels the pending announcement through turn/start.
+  const data = record(event.data)
+  if (data?.target === 'next-step') return false
+  return event.type === 'agent/inbox/inserted' || (Array.isArray(data?.inserted) && data.inserted.length > 0)
+}
+
 /**
  * The completion text and the live progress title share one rule set, because
  * both reach a lock screen: see {@link boundedSensitiveText}.
@@ -207,10 +216,17 @@ export function watchTaskCompletions(ctx: TaskEventContext, options: TaskEventWa
       return
     }
     const sessionId = String(session.id)
-    if (event.type === 'turn/start' || event.type === 'agent/inbox/inserted' || event.type === 'agent/inbox/spliced') {
+    if (event.type === 'turn/start' || queuesNewTurn(event)) {
       // Retire the old attempt before observing a retry with the same turn number.
       cancelPending(sessionId)
       if (event.type === 'turn/start') assistantLines.delete(sessionId)
+    }
+    // This turn is already closed even though Android still shows its team as
+    // running. Late tool or text events cannot reopen it or supply a new preview.
+    const held = pending.get(sessionId)
+    if (held?.awaiting && event.type !== 'turn/end') {
+      if (turnNumber(record(event.data)?.turn) <= held.event.turn) return
+      cancelPending(sessionId) // A later turn is already visible even if its start was missed.
     }
     if (event.type !== 'turn/end') options.progress?.observe(session, event)
     if (event.type === 'assistant/message') {
