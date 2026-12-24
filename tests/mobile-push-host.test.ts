@@ -651,6 +651,34 @@ describe('optional subagent tree wait', () => {
     expect(leadResponses(h)).toEqual([3])
   })
 
+  it('keeps a replacement live root behind its own wait, never the replaced root\'s late wait', async () => {
+    vi.useFakeTimers()
+    const replaced = agent('lead')
+    const replacement = agent('lead')
+    const live = [replaced]
+    const replacedWait = Promise.withResolvers<boolean>()
+    const replacementWait = Promise.withResolvers<boolean>()
+    const waitForTreeWork = vi.fn((root: PublicAgentLike) =>
+      root === replaced ? replacedWait.promise : root === replacement ? replacementWait.promise : Promise.resolve(false))
+    const h = start(withWait(waitForTreeWork), live)
+    turnEnd(h, 'lead', 1)
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    expect(waitForTreeWork).toHaveBeenCalledWith(replaced)
+    // The same Session id is re-registered as a different live root; the new turn supersedes the held one.
+    live.splice(0, live.length, replacement)
+    h.emit('session/event', { id: 'lead' }, { type: 'turn/start', data: { turn: 2 } })
+    turnEnd(h, 'lead', 2)
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    replacedWait.resolve(true) // the replaced root's wait settles late
+    await vi.advanceTimersByTimeAsync(0)
+    expect(leadResponses(h)).toEqual([])
+    expect(waitForTreeWork).toHaveBeenCalledTimes(2)
+    expect(waitForTreeWork).toHaveBeenLastCalledWith(replacement)
+    replacementWait.resolve(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(leadResponses(h)).toEqual([2])
+  })
+
   it('lets an independent fork response and an attention request through while the lead is held', async () => {
     vi.useFakeTimers()
     const { wait, waitForTreeWork } = heldTree()

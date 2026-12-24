@@ -6,8 +6,8 @@ type Candidate = {
   source: PushSource
   timer?: ReturnType<typeof setTimeout> | undefined
   active: boolean
-  /** Live root whose tree work holds this response; cleared once that wait settles. */
-  awaiting?: string | undefined
+  /** The exact wait this response joined; cleared once that wait settles. */
+  awaiting?: Promise<void> | undefined
 }
 type Emit = (source: PushSource) => void
 const isCompletedGoalPhase = (phase: string | undefined): boolean => phase === 'complete'
@@ -19,8 +19,12 @@ export class OutcomeLifetimes {
   readonly #goals = new Map<string, { id: string; revision: number; phase: string }>()
   readonly #blockedTurns = new Map<string, { id: string; revision: number; turn: number }>()
   readonly #sent = new Map<string, number>()
-  /** One in-flight tree wait per live root; a late result only ever reaches `#pending`. */
-  readonly #treeWaits = new Map<string, Promise<void>>()
+  /**
+   * One in-flight tree wait per exact live root object. The same Session id can be re-registered
+   * as a different live root, so a replacement never joins the replaced root's wait. Each entry
+   * removes itself on settlement and a late result only ever reaches `#pending`.
+   */
+  readonly #treeWaits = new WeakMap<PublicAgentLike, Promise<void>>()
   #closed = false
 
   constructor(ctx: ContextLike, emit: Emit) { this.#ctx = ctx; this.#emit = emit }
@@ -121,7 +125,7 @@ export class OutcomeLifetimes {
     this.#closed = true
     for (const item of this.#pending.values()) if (item.timer) clearTimeout(item.timer)
     this.#pending.clear()
-    this.#treeWaits.clear()
+    // Tree waits are keyed weakly and remove themselves on settlement; `#closed` voids their callback.
     this.#blockedTurns.clear()
     this.#goals.clear()
     this.#sent.clear()
@@ -157,37 +161,40 @@ export class OutcomeLifetimes {
   }
 
   /**
-   * Join the optional tree wait for an ordinary response's live root and return that root id,
-   * or undefined to keep the legacy coalesce: the service may be absent, the Agent may not be
-   * live, or the call may throw. One wait and one callback per live root, so a stuck wait never
-   * collects a callback per candidate.
+   * Join the optional tree wait for an ordinary response's live root and return the exact wait it
+   * joined, or undefined to keep the legacy coalesce: the service may be absent, the Agent may not
+   * be live, or the call may throw. One wait and one callback per live root object, so a stuck
+   * wait never collects a callback per candidate.
    */
-  #holdForTreeWork(agent: PublicAgentLike): string | undefined {
+  #holdForTreeWork(agent: PublicAgentLike): Promise<void> | undefined {
     try {
       const service = this.#ctx.get?.('subagents') as PublicSubagentsLike | undefined
       if (typeof service?.waitForTreeWork !== 'function') return undefined
       // The runtime demands the exact live Agent; a `session/event` subject is Session-shaped.
       const live = this.#ctx.agents?.get?.(agent.id)
       if (live === undefined) return undefined
-      if (!this.#treeWaits.has(live.id)) {
+      let wait = this.#treeWaits.get(live)
+      if (wait === undefined) {
         // Keep the receiver: the runtime reads its manager through `this`. A rejection releases
         // the held responses along the legacy path instead of propagating.
-        const wait: Promise<void> = Promise.resolve(service.waitForTreeWork(live)).then(() => undefined, () => undefined)
-        this.#treeWaits.set(live.id, wait)
-        void wait.then(() => this.#treeSettled(live.id, wait))
+        wait = Promise.resolve(service.waitForTreeWork(live)).then(() => undefined, () => undefined)
+        this.#treeWaits.set(live, wait)
+        const settled = wait
+        void wait.then(() => this.#treeSettled(live, settled))
       }
-      return live.id
+      return wait
     } catch { return undefined }
   }
 
-  /** Release the responses held behind one root once its wait settles, each rechecked first. */
-  #treeSettled(rootId: string, settled: Promise<void>): void {
-    if (this.#treeWaits.get(rootId) === settled) this.#treeWaits.delete(rootId)
+  /** Release only the responses that joined this exact wait once it settles, each rechecked first. */
+  #treeSettled(live: PublicAgentLike, settled: Promise<void>): void {
+    if (this.#treeWaits.get(live) === settled) this.#treeWaits.delete(live)
     if (this.#closed) return
-    // Only a candidate still pending under its own identity is released: a superseded one was
-    // cancelled and a swept one is gone. One that outlived its TTL must not notify late.
+    // Only a candidate still pending that joined this exact wait is released: a superseded one was
+    // cancelled, a swept one is gone, and a replacement root's candidate waits on its own token.
+    // One that outlived its TTL must not notify late.
     for (const [id, candidate] of this.#pending) {
-      if (candidate.awaiting !== rootId) continue
+      if (candidate.awaiting !== settled) continue
       candidate.awaiting = undefined
       if (candidate.source.expiresAt <= Date.now()) { this.#pending.delete(id); continue }
       this.#commit(candidate)
