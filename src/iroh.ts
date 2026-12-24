@@ -772,6 +772,13 @@ export class IrohController implements RemoteProviderController {
             return
           }
           if (event.type === 'error') {
+            // A non-fatal error is a degradation hint (an unreachable relay),
+            // not a pairing failure: the sidecar keeps running and the pairing
+            // window is still coming, so the wait must survive the event.
+            if (event.fatal === false) {
+              index = pending.indexOf(0x0a)
+              continue
+            }
             finish(undefined)
             return
           }

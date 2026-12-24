@@ -352,6 +352,39 @@ describe('iroh controller', () => {
     }
   })
 
+  it('survives a non-fatal sidecar event while it waits for the pairing code', async () => {
+    const root = await fixtureDir()
+    const tls = await ensureIrohTls(ENDPOINT, join(root, 'remote', 'devices.json'), root)
+    const der = new X509Certificate(await readFile(tls.paths.caCertFile)).raw
+    const gateway = {
+      ...fakeGateway(),
+      access: { openPairing: async (ttlMs: number) => ({ token: randomBytes(32).toString('base64url'), expiresAt: Date.now() + ttlMs }) },
+    }
+    const child = new FakeChild()
+    const controller = new IrohController({
+      store: fakeStore(true), component: fakeComponent(), dataDirectory: await fixtureDir(),
+      createGateway: async () => gateway as never,
+      resolveIdentity: async () => ENDPOINT,
+      resolvePairingCa: async () => ({ der, fingerprint: tls.caFingerprint }),
+      launchSidecar: () => {
+        queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ version: 1, type: 'ready', endpoint_id: ENDPOINT, direct_addresses: [], local_only: false })}\n`))
+        return child as never
+      },
+    })
+    try {
+      await controller.initialize()
+      expect(controller.status().state).toBe('ready')
+      const pairing = controller.beginPairing()
+      // The background relay probe reports a degradation before the pairing
+      // window arrives. It is not fatal, so the pairing wait survives it.
+      queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ version: 1, type: 'error', code: 'relay_unreachable', message: 'relay.example.com: timed out', fatal: false })}\n`))
+      queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ version: 1, type: 'pairing', code: '482916', expires_in_sec: 300 })}\n`))
+      await expect(pairing).resolves.toMatchObject({ code: '482916' })
+    } finally {
+      await controller.close()
+    }
+  })
+
   it('mints a bounded descriptor binding the sidecar code and gateway token', async () => {
     const tlsRoot = await fixtureDir()
     const tlsStateFile = join(tlsRoot, 'remote', 'devices.json')
