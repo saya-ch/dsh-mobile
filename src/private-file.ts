@@ -1,5 +1,5 @@
 import { chmod, lstat, readdir } from 'node:fs/promises'
-import { dirname, join, resolve, win32 } from 'node:path'
+import { join, resolve, win32 } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { execFileText as execFile } from './exec-file.js'
 
@@ -19,26 +19,20 @@ interface ProtectedDirectory {
   readonly stable: string
   /** Identity including the directory change time, which also changes on ACL edits. */
   readonly identity: string
-  /**
-   * One-shot marker issued immediately before this process creates or renames a
-   * child in the directory. Only a mutation carrying this marker may refresh the
-   * cached change time afterwards, so an unexplained concurrent ACL edit is not
-   * silently absorbed into the cache.
-   */
-  readonly permit?: boolean
 }
 interface VerifiedFile {
+  /** Fields that change only when the file itself is replaced. */
+  readonly stable: string
+  /** Identity including metadata that moves on writes, re-permissions or ACL edits. */
   readonly identity: string
   readonly mode: number
 }
 const verifiedFiles = new Map<string, VerifiedFile>()
 const protectedDirectories = new Map<string, ProtectedDirectory>()
-const inheritedFiles = new Map<string, string>()
+const FILE_REPLACEMENT_FIELDS = ['dev', 'ino', 'birthtimeMs'] as const
 const FILE_IDENTITY_FIELDS = ['dev', 'ino', 'size', 'mtimeMs', 'ctimeMs', 'birthtimeMs'] as const
 // A directory's change time moves when a child is created or renamed and when its
-// ACL is edited. The write hooks refresh the cached entry after their own child
-// creation/rename, so an unexplained change is treated as a possible ACL edit and
-// the directory is restricted again. Replacement is still detected by stable fields.
+// ACL is edited. Replacement is still detected by stable fields.
 const DIRECTORY_REPLACEMENT_FIELDS = ['dev', 'ino', 'birthtimeMs'] as const
 const DIRECTORY_IDENTITY_FIELDS = ['dev', 'ino', 'ctimeMs', 'birthtimeMs'] as const
 
@@ -59,13 +53,22 @@ function statIdentity(stat: unknown, fields: readonly string[]): string | undefi
   return values.join(':')
 }
 
-async function identityOf(path: string, fields: readonly string[]): Promise<string | undefined> {
-  try { return statIdentity(await lstat(path), fields) } catch { return undefined }
+async function fileIdentityOf(path: string): Promise<{ readonly stable: string; readonly identity: string } | undefined> {
+  try {
+    const entry = await lstat(path)
+    if (!entry.isFile() || entry.isSymbolicLink()) return undefined
+    const stable = statIdentity(entry, FILE_REPLACEMENT_FIELDS)
+    const identity = statIdentity(entry, FILE_IDENTITY_FIELDS)
+    return stable === undefined || identity === undefined ? undefined : { stable, identity }
+  } catch {
+    return undefined
+  }
 }
 
 async function directoryIdentityOf(path: string): Promise<ProtectedDirectory | undefined> {
   try {
     const entry = await lstat(path)
+    if (!entry.isDirectory() || entry.isSymbolicLink()) return undefined
     const stable = statIdentity(entry, DIRECTORY_REPLACEMENT_FIELDS)
     const identity = statIdentity(entry, DIRECTORY_IDENTITY_FIELDS)
     return stable === undefined || identity === undefined ? undefined : { stable, identity }
@@ -74,9 +77,9 @@ async function directoryIdentityOf(path: string): Promise<ProtectedDirectory | u
   }
 }
 
-function rememberVerifiedFile(key: string, identity: string, mode: number): void {
+function rememberVerifiedFile(key: string, value: VerifiedFile): void {
   verifiedFiles.delete(key)
-  verifiedFiles.set(key, { identity, mode })
+  verifiedFiles.set(key, value)
   while (verifiedFiles.size > MAX_VERIFIED_FILES) {
     const oldest = verifiedFiles.keys().next().value
     if (oldest === undefined) break
@@ -230,7 +233,8 @@ async function applyPrivateMode(target: string, mode: number): Promise<void> {
 }
 
 function windowsSystemTool(name: 'whoami.exe' | 'icacls.exe'): string {
-  const systemRoot = process.env.SystemRoot ?? process.env.WINDIR
+  const systemRoot = [process.env.SystemRoot, process.env.SYSTEMROOT, process.env.WINDIR, process.env.windir]
+    .find(value => typeof value === 'string' && value.length > 0)
   if (systemRoot === undefined || !win32.isAbsolute(systemRoot)) {
     throw Object.assign(new Error('Windows system root is unavailable'), { code: 'WINDOWS_SYSTEM_ROOT_UNAVAILABLE' })
   }
@@ -279,23 +283,19 @@ export async function restrictPrivateFile(file: string, mode = 0o600): Promise<v
     return
   }
   const key = normalizedPath(file)
-  const identity = await identityOf(file, FILE_IDENTITY_FIELDS)
-  const cached = identity === undefined ? undefined : verifiedFiles.get(key)
-  if (identity !== undefined && cached !== undefined && cached.identity === identity) {
+  const before = await fileIdentityOf(file)
+  const cached = before === undefined ? undefined : verifiedFiles.get(key)
+  if (before !== undefined && cached !== undefined && cached.stable === before.stable && cached.identity === before.identity) {
     if (cached.mode === mode) return
     // The ACL is still verified; only the portable mode changed. chmod can move
-    // the change time, so record the identity observed after it.
+    // the change time, so record the identity observed after it if the file was not replaced.
     await applyPrivateMode(file, mode)
-    const updated = await identityOf(file, FILE_IDENTITY_FIELDS)
-    if (updated !== undefined) rememberVerifiedFile(key, updated, mode)
-    return
-  }
-  if (inheritedFiles.has(key)) {
-    // The file was just created in a directory whose inheritable ACL was applied
-    // and verified; it already carries exactly those entries.
-    await applyPrivateMode(file, mode)
-    const inherited = await identityOf(file, FILE_IDENTITY_FIELDS)
-    if (inherited !== undefined) rememberVerifiedFile(key, inherited, mode)
+    const updated = await fileIdentityOf(file)
+    if (updated !== undefined && updated.stable === before.stable) {
+      rememberVerifiedFile(key, { ...updated, mode })
+    } else {
+      verifiedFiles.delete(key)
+    }
     return
   }
   verifiedFiles.delete(key)
@@ -316,9 +316,12 @@ export async function restrictPrivateFile(file: string, mode = 0o600): Promise<v
       '*S-1-5-32-545',
     ], { encoding: 'utf8', windowsHide: true, timeout: 10_000 }))
     // icacls updates the file's change time, so the pre-spawn identity can never
-    // match the next lookup. Record the post-icacls identity instead.
-    const verified = await identityOf(file, FILE_IDENTITY_FIELDS)
-    if (verified !== undefined) rememberVerifiedFile(key, verified, mode)
+    // match the next lookup. Record the post-icacls identity only when the file
+    // identity still matches the entry verified before the spawn.
+    const after = await fileIdentityOf(file)
+    if (before !== undefined && after !== undefined && after.stable === before.stable) {
+      rememberVerifiedFile(key, { ...after, mode })
+    }
   } catch (error) {
     if (!isRefusedPermission(error)) throw error
     degradeProtection(error)
@@ -382,9 +385,11 @@ export async function restrictPrivateDirectory(
           '*S-1-5-32-545',
         ], { encoding: 'utf8', windowsHide: true, timeout: 10_000 }))
         protectedDirectory = true
-        // Record the directory's own post-icacls identity; the tool changed its ctime.
+        // Record the directory's own post-icacls identity only if it was not replaced.
         const verified = await directoryIdentityOf(directory)
-        if (verified !== undefined) rememberProtectedDirectory(key, verified)
+        if (stable !== undefined && verified !== undefined && verified.stable === stable) {
+          rememberProtectedDirectory(key, verified)
+        }
       } catch (error) {
         if (!isRefusedPermission(error)) throw error
         // The directory keeps its inherited access; its children are still visited,
@@ -407,107 +412,22 @@ export async function restrictPrivateDirectory(
 }
 
 /**
- * Verify that a private directory still carries the protection recorded by its
- * last restriction, immediately before this process creates or renames a child
- * in it, and issue a one-shot permit for the write hooks to refresh the cached
- * change time after that mutation. A change time that moved before the permit
- * was issued is treated as a possible external ACL edit: the directory is
- * restricted again, and the cache is dropped if verification still fails.
- */
-export async function preparePrivateDirectoryMutation(directory: string): Promise<boolean> {
-  if (process.platform !== 'win32') return true
-  const key = normalizedPath(directory)
-  const cached = protectedDirectories.get(key)
-  if (cached === undefined) return false
-  const current = await directoryIdentityOf(directory)
-  if (current !== undefined && current.stable === cached.stable && current.identity === cached.identity) {
-    rememberProtectedDirectory(key, { ...current, permit: true })
-    return true
-  }
-  protectedDirectories.delete(key)
-  await restrictPrivateDirectory(directory, { recursive: false })
-  const repaired = protectedDirectories.get(key)
-  if (repaired === undefined) return false
-  const verified = await directoryIdentityOf(directory)
-  if (verified === undefined || verified.stable !== repaired.stable || verified.identity !== repaired.identity) {
-    protectedDirectories.delete(key)
-    return false
-  }
-  rememberProtectedDirectory(key, { ...verified, permit: true })
-  return true
-}
-
-/**
- * Register a freshly created temporary file as protected by its already
- * restricted parent directory. The returned disposer clears the registration
- * when the write ends, so an unrelated later file at the same path is not
- * trusted merely because it shares the name.
- */
-export async function inheritPrivateFileProtection(file: string): Promise<() => void> {
-  if (process.platform !== 'win32') return () => {}
-  const key = normalizedPath(file)
-  const parent = dirname(file)
-  const parentKey = normalizedPath(parent)
-  const cached = protectedDirectories.get(parentKey)
-  if (cached === undefined) return () => {}
-  const current = await directoryIdentityOf(parent)
-  if (current === undefined || current.stable !== cached.stable) {
-    protectedDirectories.delete(parentKey)
-    return () => {}
-  }
-  if (current.identity !== cached.identity) {
-    // Creating this temporary file changed the parent directory's ctime. Refresh
-    // the cached identity only when the directory was verified immediately before
-    // this mutation; otherwise an external ACL edit could have been the cause.
-    if (cached.permit !== true) {
-      protectedDirectories.delete(parentKey)
-      return () => {}
-    }
-    rememberProtectedDirectory(parentKey, { stable: current.stable, identity: current.identity })
-  } else if (cached.permit === true) {
-    rememberProtectedDirectory(parentKey, { stable: cached.stable, identity: cached.identity })
-  }
-  inheritedFiles.set(key, parentKey)
-  let active = true
-  return () => {
-    if (!active) return
-    active = false
-    if (inheritedFiles.get(key) === parentKey) inheritedFiles.delete(key)
-  }
-}
-
-/**
  * Carry a verified temporary file's cache entry to the path it was renamed to,
  * so the next read of the promoted file does not spawn icacls again. A refused
- * or failed restriction never enters the cache and is therefore retried.
+ * or failed restriction never enters the cache and is therefore retried. Only
+ * promotes when the destination's stable identity still matches the temporary
+ * file that was actually restricted.
  */
 export async function promotePrivateFileProtection(temporary: string, file: string): Promise<void> {
   if (process.platform !== 'win32') return
   const temporaryKey = normalizedPath(temporary)
+  const fileKey = normalizedPath(file)
   const verified = verifiedFiles.get(temporaryKey)
   verifiedFiles.delete(temporaryKey)
-  inheritedFiles.delete(temporaryKey)
-  // The rename changed the parent directory's ctime; refresh its cached identity
-  // only when the directory was verified immediately before the rename, so an
-  // external ACL edit between the earlier write hook and this rename is noticed.
-  const parent = dirname(file)
-  const parentKey = normalizedPath(parent)
-  const cached = protectedDirectories.get(parentKey)
-  if (cached !== undefined) {
-    const current = await directoryIdentityOf(parent)
-    if (current === undefined || current.stable !== cached.stable) {
-      protectedDirectories.delete(parentKey)
-    } else if (current.identity !== cached.identity) {
-      if (cached.permit === true) {
-        rememberProtectedDirectory(parentKey, { stable: current.stable, identity: current.identity })
-      } else {
-        protectedDirectories.delete(parentKey)
-      }
-    } else if (cached.permit === true) {
-      rememberProtectedDirectory(parentKey, { stable: cached.stable, identity: cached.identity })
-    }
-  }
+  verifiedFiles.delete(fileKey)
   if (verified === undefined) return
-  const identity = await identityOf(file, FILE_IDENTITY_FIELDS)
-  if (identity !== undefined) rememberVerifiedFile(normalizedPath(file), identity, verified.mode)
+  const target = await fileIdentityOf(file)
+  if (target !== undefined && target.stable === verified.stable) {
+    rememberVerifiedFile(fileKey, { ...target, mode: verified.mode })
+  }
 }

@@ -59,8 +59,10 @@ export async function installMobileFileLogger(ctx: Context, stateDirectory: stri
   let stream = initial.stream
   let bytesWritten = initial.size
   let stopped = false
+  let disposing = false
   let removeExporter: (() => Promise<void>) | undefined
-  let rotating: Promise<void> | undefined
+  let rotating = false
+  let rotationTask: Promise<void> | undefined
   let pending: string[] = []
   let pendingBytes = 0
   const stopLogging = (error: unknown): void => {
@@ -101,8 +103,9 @@ export async function installMobileFileLogger(ctx: Context, stateDirectory: stri
     }
   }
   const startRotation = (): void => {
-    if (stopped || rotating !== undefined) return
-    rotating = (async () => {
+    if (stopped || rotating) return
+    rotating = true
+    rotationTask = (async () => {
       const old = stream
       old.end()
       await closed
@@ -110,24 +113,33 @@ export async function installMobileFileLogger(ctx: Context, stateDirectory: stri
       await rotateLogFile(stateDirectory, file, previous)
       if (stopped) return
       const next = await openLogStream()
+      if (stopped) {
+        const drained = finished(next.stream, { cleanup: true }).catch(() => undefined)
+        next.stream.destroy()
+        await drained
+        return
+      }
       stream = next.stream
       bytesWritten = next.size
       attach(stream)
-      if (stopped) { stream.destroy(); return }
-      flushPending()
-    })().catch(error => { stopLogging(error) }).finally(() => { rotating = undefined })
+      while (!stopped && pending.length > 0) flushPending()
+      rotating = false
+    })().catch(error => { stopLogging(error) }).finally(() => {
+      rotating = false
+      rotationTask = undefined
+    })
   }
   const exporter: Exporter = {
     colors: false,
     maxLength: 16 * 1024,
     levels: { default: -1, 'dsh-mobile': 3 },
     export(message: Message): void {
-      if (stopped || message.name !== 'dsh-mobile') return
+      if (stopped || disposing || message.name !== 'dsh-mobile') return
       try {
         const record = { timestamp: new Date(message.ts).toISOString(), level: message.type, logger: message.name, message: Logger.format(exporter, message) }
         const line = `${JSON.stringify(record)}\n`
         const lineBytes = Buffer.byteLength(line)
-        if (rotating !== undefined) {
+        if (rotating) {
           if (pendingBytes + lineBytes > MAX_QUEUED_BYTES) { stopLogging(Object.assign(new Error('file log queue exhausted'), { code: 'backpressure' })); return }
           pending.push(line); pendingBytes += lineBytes; return
         }
@@ -146,12 +158,14 @@ export async function installMobileFileLogger(ctx: Context, stateDirectory: stri
   try {
     removeExporter = ctx.logger.exporter(exporter)
     ctx.effect(() => async () => {
+      disposing = true
+      await removeExporter?.()
+      const inFlight = rotationTask
+      if (inFlight !== undefined) await inFlight
+      while (!stopped && pending.length > 0) flushPending()
       stopped = true
       pending = []
       pendingBytes = 0
-      await removeExporter?.()
-      const inFlight = rotating
-      if (inFlight !== undefined) await inFlight
       stream.end()
       await closed
     }, 'dsh-mobile file logger')

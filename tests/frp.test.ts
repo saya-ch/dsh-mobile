@@ -7,7 +7,7 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MobileAccessControlState, MobileAccessControlStore } from '../src/control.js'
 import { FrpConfigStore } from '../src/frp-config.js'
-import { FrpController, frpcDiagnosisCode } from '../src/frp.js'
+import { FrpController, frpcDiagnosisCode, type FrpStatus } from '../src/frp.js'
 import type { MobileAccessGateway } from '../src/gateway.js'
 
 const temporaryDirectories: string[] = []
@@ -439,21 +439,26 @@ describe('FRP provider lifecycle', () => {
       retryIntervalMs: 1,
     })
     await controller.initialize()
-    await controller.setEnabled(true)
-    const first = children[0]!
-    await expect(controller.setEnabled(false)).rejects.toThrow('remote_process_stop_timeout')
-    expect(first.exitCode).toBeNull()
+    try {
+      await controller.setEnabled(true)
+      const first = children[0]!
+      await expect(controller.setEnabled(false)).rejects.toThrow('remote_process_stop_timeout')
+      expect(first.exitCode).toBeNull()
 
-    // A repeated Disable retries the retained child instead of short-circuiting.
-    await expect(controller.setEnabled(false)).resolves.toEqual({ enabled: false, state: 'off' })
-    expect(kills).toBe(3)
-    expect(first.exitCode).toBe(0)
-    expect(children).toHaveLength(1)
+      // A repeated Disable retries the retained child instead of short-circuiting.
+      await expect(controller.setEnabled(false)).resolves.toEqual({ enabled: false, state: 'off' })
+      expect(kills).toBe(3)
+      expect(first.exitCode).toBe(0)
+      expect(children).toHaveLength(1)
 
-    // Enabling again spawns a fresh process only after the old handle is gone.
-    await expect(controller.setEnabled(true)).resolves.toBeDefined()
-    expect(children).toHaveLength(2)
-    expect(children[1]).not.toBe(first)
+      // Enabling again spawns a fresh process only after the old handle is gone.
+      await expect(controller.setEnabled(true)).resolves.toBeDefined()
+      expect(children).toHaveLength(2)
+      expect(children[1]).not.toBe(first)
+    } finally {
+      kills = Number.POSITIVE_INFINITY
+      await controller.close()
+    }
   })
 
   it('keeps a failed re-enable retryable while the retained child still refuses to stop', async () => {
@@ -485,22 +490,27 @@ describe('FRP provider lifecycle', () => {
       retryIntervalMs: 1,
     })
     await controller.initialize()
-    await controller.setEnabled(true)
-    const first = children[0]!
-    await expect(controller.setEnabled(false)).rejects.toThrow('remote_process_stop_timeout')
-    expect(first.exitCode).toBeNull()
+    try {
+      await controller.setEnabled(true)
+      const first = children[0]!
+      await expect(controller.setEnabled(false)).rejects.toThrow('remote_process_stop_timeout')
+      expect(first.exitCode).toBeNull()
 
-    // Re-enabling has to stop the retained child; if that stop also fails, the
-    // switch must not be remembered as enabled, so the next Enable retries.
-    await expect(controller.setEnabled(true)).rejects.toThrow('remote_process_stop_timeout')
-    expect(kills).toBe(4)
-    expect(first.exitCode).toBeNull()
-    expect(children).toHaveLength(1)
-    await expect(controller.setEnabled(true)).resolves.toBeDefined()
-    expect(kills).toBe(5)
-    expect(first.exitCode).toBe(0)
-    expect(children).toHaveLength(2)
-    expect(children[1]).not.toBe(first)
+      // Re-enabling has to stop the retained child; if that stop also fails, the
+      // switch must not be remembered as enabled, so the next Enable retries.
+      await expect(controller.setEnabled(true)).rejects.toThrow('remote_process_stop_timeout')
+      expect(kills).toBe(4)
+      expect(first.exitCode).toBeNull()
+      expect(children).toHaveLength(1)
+      await expect(controller.setEnabled(true)).resolves.toBeDefined()
+      expect(kills).toBe(5)
+      expect(first.exitCode).toBe(0)
+      expect(children).toHaveLength(2)
+      expect(children[1]).not.toBe(first)
+    } finally {
+      kills = Number.POSITIVE_INFINITY
+      await controller.close()
+    }
   })
 
   it('keeps a ready tunnel when frpc retries a login after a network blip', async () => {
@@ -529,5 +539,117 @@ describe('FRP provider lifecycle', () => {
     await new Promise(resolveWait => { setTimeout(resolveWait, 25) })
     expect(controller.status()).toEqual({ enabled: true, state: 'ready', origin: 'https://dsh.example.com' })
     await controller.close()
+  })
+
+  it('retries close after a stop timeout and keeps enabled false when reconnect fails to stop', async () => {
+    const { executable, config } = await fixture()
+    const store = new MemoryControlStore()
+    let kills = 0
+    const children: FakeChild[] = []
+    const controller = new FrpController({
+      store,
+      executable,
+      config,
+      instanceId: 'a'.repeat(64),
+      createGateway: async () => gateway(),
+      probeVhostExposure: async () => false,
+      verifyConfig: async () => undefined,
+      launchClient: () => {
+        const child = new FakeChild()
+        children.push(child)
+        const originalKill = child.kill.bind(child)
+        child.kill = (): boolean => {
+          kills += 1
+          return kills <= 4 ? true : originalKill()
+        }
+        return child as unknown as ChildProcessWithoutNullStreams
+      },
+      probeDiscovery: vi.fn(async () => false),
+      startTimeoutMs: 60_000,
+      retryIntervalMs: 1,
+    })
+    await controller.initialize()
+    try {
+      await controller.setEnabled(true)
+      const first = children[0]!
+      await expect(controller.setEnabled(false)).rejects.toThrow('remote_process_stop_timeout')
+      expect((await store.load()).enabled).toBe(false)
+
+      // reconnect() must stop the retained child before persisting enabled = true.
+      await expect(controller.reconnect()).rejects.toThrow('remote_process_stop_timeout')
+      expect((await store.load()).enabled).toBe(false)
+      expect(first.exitCode).toBeNull()
+
+      // First close() fails while kill is still refused; retrying close() terminates it.
+      kills = 0
+      await expect(controller.close()).rejects.toThrow('remote_process_stop_timeout')
+      expect(first.exitCode).toBeNull()
+      kills = Number.POSITIVE_INFINITY
+      await expect(controller.close()).resolves.toBeUndefined()
+      expect(first.exitCode).toBe(0)
+    } finally {
+      kills = Number.POSITIVE_INFINITY
+      await controller.close()
+    }
+  })
+
+  it('retries close when the first close fails to stop the child and preserves the first failGeneration errorCode', async () => {
+    const { executable, config } = await fixture()
+    let releaseClose!: () => void
+    const closeGate = new Promise<void>(resolve => { releaseClose = resolve })
+    const statuses: FrpStatus[] = []
+    let kills = 0
+    let child!: FakeChild
+    const controller = new FrpController({
+      store: new MemoryControlStore(),
+      executable,
+      config,
+      instanceId: 'a'.repeat(64),
+      createGateway: async () => ({
+        ...gateway(),
+        close: vi.fn(async () => { await closeGate }),
+      }) as unknown as MobileAccessGateway,
+      probeVhostExposure: async () => false,
+      verifyConfig: async () => undefined,
+      launchClient: () => {
+        child = new FakeChild()
+        const originalKill = child.kill.bind(child)
+        child.kill = (): boolean => {
+          kills += 1
+          return kills <= 2 ? true : originalKill()
+        }
+        return child as unknown as ChildProcessWithoutNullStreams
+      },
+      probeDiscovery: vi.fn(async () => false),
+      onStatus: status => { statuses.push(status) },
+      startTimeoutMs: 60_000,
+      retryIntervalMs: 1,
+    })
+    await controller.initialize()
+    try {
+      await controller.setEnabled(true)
+      const internals = controller as unknown as {
+        readonly generation: number
+        failGeneration(generation: number, code: string): Promise<void>
+      }
+      const generation = internals.generation
+      const firstFail = internals.failGeneration(generation, 'frp_proxy_name_in_use')
+      const secondFail = internals.failGeneration(generation, 'frp_start_timeout')
+      await secondFail
+      releaseClose()
+      await expect(firstFail).rejects.toThrow('remote_process_stop_timeout')
+      expect(statuses.at(-1)).toEqual({ enabled: true, state: 'error', errorCode: 'frp_proxy_name_in_use' })
+
+      // close() failed earlier when the child refused to stop; retrying must succeed.
+      kills = 0
+      await expect(controller.close()).rejects.toThrow('remote_process_stop_timeout')
+      expect(child.exitCode).toBeNull()
+      await expect(controller.close()).resolves.toBeUndefined()
+      expect(child.exitCode).toBe(0)
+    } finally {
+      releaseClose()
+      kills = Number.POSITIVE_INFINITY
+      await controller.close()
+    }
   })
 })

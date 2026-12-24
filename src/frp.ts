@@ -363,6 +363,7 @@ export class FrpController implements RemoteProviderController {
   private generation = 0
   private latest: FrpStatus = publicStatus({ enabled: false, state: 'off' })
   private queue: Promise<void> = Promise.resolve()
+  private closeTask: Promise<void> | undefined
   private startupAbort: AbortController | undefined
   private ingressCertificateTimer: NodeJS.Timeout | undefined
 
@@ -426,11 +427,11 @@ export class FrpController implements RemoteProviderController {
   async reconnect(): Promise<FrpStatus> {
     if (!this.initialized || this.disposed) throw new Error('FRP controller is unavailable')
     await this.enqueue(async () => {
+      await this.stop()
       if (!this.enabled) {
         await this.options.store.save({ version: 1, enabled: true })
         this.enabled = true
       }
-      await this.stop()
       await this.start()
     })
     return this.status()
@@ -450,9 +451,15 @@ export class FrpController implements RemoteProviderController {
 
   /** Stop all FRP resources without changing the remembered switch. */
   async close(): Promise<void> {
-    if (this.disposed) return
+    if (this.closeTask !== undefined) return this.closeTask
     this.disposed = true
-    await this.enqueue(() => this.stop())
+    this.generation += 1
+    const close = this.queue.then(() => this.stop(), () => this.stop())
+    this.closeTask = close
+    try { await close } catch (error) {
+      this.closeTask = undefined
+      throw error
+    }
   }
 
   private enqueue(operation: () => Promise<void>): Promise<void> {
@@ -720,8 +727,12 @@ export class FrpController implements RemoteProviderController {
 
   private async failGeneration(generation: number, code: string): Promise<void> {
     if (generation !== this.generation) return
-    await this.stopProcessAndGateway()
-    if (this.enabled) this.publish({ enabled: true, state: 'error', errorCode: code })
+    this.generation += 1
+    try {
+      await this.stopProcessAndGateway()
+    } finally {
+      if (this.enabled && !this.disposed) this.publish({ enabled: true, state: 'error', errorCode: code })
+    }
   }
 
   private async stop(): Promise<void> {

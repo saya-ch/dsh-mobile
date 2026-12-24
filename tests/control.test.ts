@@ -320,11 +320,7 @@ describe('mobile-access control state', () => {
       if (systemRoot === undefined || !win32.isAbsolute(systemRoot)) throw new Error('Windows fixture system directory is unavailable')
       const icacls = win32.join(systemRoot, 'System32', 'icacls.exe')
       const { stdout } = await execFileText(icacls, [file], { timeout: 10_000 })
-      // The state file inherits the exact user/SYSTEM/Administrators entries from its hardened parent
-      // directory, so inherited flags are expected while untrusted principals must never appear.
-      expect(/Everyone|Authenticated Users|BUILTIN\\Users|CodexSandboxUsers/iu.test(stdout)).toBe(false)
-      const { stdout: parentAcl } = await execFileText(icacls, [dirname(file)], { timeout: 10_000 })
-      expect(/\(I\)|Everyone|Authenticated Users|BUILTIN\\Users|CodexSandboxUsers/iu.test(parentAcl)).toBe(false)
+      expect(/\(I\)|Everyone|Authenticated Users|BUILTIN\\Users|CodexSandboxUsers/iu.test(stdout)).toBe(false)
     } else expect((await stat(file)).mode & 0o777).toBe(0o600)
   })
 })

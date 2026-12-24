@@ -156,4 +156,52 @@ describe('private mobile file logger',()=>{
     expect(observed.some(message=>message.args[0]==='after failed rotation')).toBe(true)
     expect(await readFile(file,'utf8')).toBe(seed)
   })
+  it('preserves triggering and queued lines when disposed during rotation',async()=>{
+    const {root,context}=await fixture();const logs=join(root,'logs');await mkdir(logs)
+    const file=join(logs,'dsh-mobile.log')
+    const seed='x'.repeat(5*1024*1024-80)
+    await writeFile(file,seed)
+    const streams:WriteStream[]=[]
+    await installMobileFileLogger(context,root,{createStream(handle){const stream=handle.createWriteStream({autoClose:true});streams.push(stream);return stream}})
+    context.logger('dsh-mobile').info('trigger %s','before-dispose')
+    context.logger('dsh-mobile').info('queued %s','before-dispose')
+    await context.fiber.dispose()
+    expect(streams).toHaveLength(2)
+    expect(streams.every(item=>item.closed)).toBe(true)
+    expect((await lstat(file+'.1')).size).toBe(seed.length)
+    const current=await readFile(file,'utf8')
+    expect(current).toContain('trigger before-dispose')
+    expect(current).toContain('queued before-dispose')
+  })
+  it('writes immediately after rotation completes without queuing on the stale rotating flag',async()=>{
+    const {root,context}=await fixture();const logs=join(root,'logs');await mkdir(logs)
+    const file=join(logs,'dsh-mobile.log')
+    const seed='x'.repeat(5*1024*1024-80)
+    await writeFile(file,seed)
+    const streams:WriteStream[]=[]
+    const written:string[]=[]
+    await installMobileFileLogger(context,root,{
+      createStream(handle){
+        const stream=handle.createWriteStream({autoClose:true})
+        const originalWrite=stream.write.bind(stream) as typeof stream.write
+        stream.write=((chunk:string|Uint8Array,...rest:unknown[])=>{
+          if(streams.length===2)written.push(String(chunk))
+          return (originalWrite as (...args:unknown[])=>boolean)(chunk,...rest)
+        }) as typeof stream.write
+        streams.push(stream)
+        return stream
+      },
+    })
+    context.logger('dsh-mobile').info('first %s','trigger')
+    context.logger('dsh-mobile').info('second %s','queued')
+    await vi.waitFor(()=>{expect(written.length).toBeGreaterThanOrEqual(2)})
+    // Once flushPending has drained onto the new stream, rotating is already cleared synchronously.
+    context.logger('dsh-mobile').info('third %s','post-rotation')
+    expect(written.some(line=>line.includes('third post-rotation'))).toBe(true)
+    await context.fiber.dispose()
+    const current=await readFile(file,'utf8')
+    expect(current).toContain('first trigger')
+    expect(current).toContain('second queued')
+    expect(current).toContain('third post-rotation')
+  })
 })

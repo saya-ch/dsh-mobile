@@ -301,6 +301,8 @@ async function realExtensionRoot(directory: string): Promise<string> {
   return realpath(root)
 }
 
+const MAX_ASSET_TREE_ENTRIES = EXTENSION_LIMITS.assetFiles * (EXTENSION_LIMITS.assetDepth + 1)
+
 async function assetSnapshot(extensionRootReal: string): Promise<ReadonlyMap<string, LocalAssetSnapshot>> {
   const assetsPath = join(extensionRootReal, 'assets')
   let assetsInfo
@@ -315,6 +317,7 @@ async function assetSnapshot(extensionRootReal: string): Promise<ReadonlyMap<str
   assertRealPathWithin(extensionRootReal, assetsReal, 'assets')
   const snapshots = new Map<string, LocalAssetSnapshot>()
   let totalBytes = 0
+  let visitedEntries = 0
   const visit = async (directoryReal: string, prefix: string, depth: number): Promise<void> => {
     if (depth > EXTENSION_LIMITS.assetDepth) {
       throw new MobileExtensionError('invalid_extension', 'asset tree exceeds its depth limit')
@@ -322,8 +325,15 @@ async function assetSnapshot(extensionRootReal: string): Promise<ReadonlyMap<str
     assertRealPathWithin(extensionRootReal, directoryReal, 'asset directory')
     const handle = await opendir(directoryReal)
     const entries: Dirent[] = []
-    try { for await (const entry of handle) entries.push(entry) }
-    finally { await handle.close().catch(() => undefined) }
+    try {
+      for await (const entry of handle) {
+        visitedEntries += 1
+        if (visitedEntries > MAX_ASSET_TREE_ENTRIES) {
+          throw new MobileExtensionError('invalid_extension', 'asset tree exceeds its entry limit')
+        }
+        entries.push(entry)
+      }
+    } finally { await handle.close().catch(() => undefined) }
     entries.sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0)
     for (const entry of entries) {
       const path = join(directoryReal, entry.name)
@@ -393,28 +403,52 @@ async function assetTreeSignature(root: string): Promise<string> {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'assets:missing'
     throw error
   }
-  if (!info.isDirectory() || info.isSymbolicLink()) return `assets:invalid:${statToken(info)}`
+  if (!info.isDirectory() || info.isSymbolicLink()) {
+    throw new MobileExtensionError('invalid_extension', 'assets must be a real directory')
+  }
   const parts = [`assets:${statToken(info)}`]
+  let visitedEntries = 0
+  let fileCount = 0
+  let totalBytes = 0n
+  const maxAssetBytes = BigInt(EXTENSION_LIMITS.asset)
+  const maxTotalBytes = BigInt(EXTENSION_LIMITS.assetBytes)
   const visit = async (directory: string, prefix: string, depth: number): Promise<void> => {
     if (depth > EXTENSION_LIMITS.assetDepth) {
-      parts.push(`depth-exceeded:${prefix}`)
-      return
+      throw new MobileExtensionError('invalid_extension', 'asset tree exceeds its depth limit')
     }
     const handle = await opendir(directory)
     const entries: Dirent[] = []
-    try { for await (const entry of handle) entries.push(entry) }
-    finally { await handle.close().catch(() => undefined) }
+    try {
+      for await (const entry of handle) {
+        visitedEntries += 1
+        if (visitedEntries > MAX_ASSET_TREE_ENTRIES) {
+          throw new MobileExtensionError('invalid_extension', 'asset tree exceeds its entry limit')
+        }
+        entries.push(entry)
+      }
+    } finally { await handle.close().catch(() => undefined) }
     entries.sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0)
     for (const entry of entries) {
       const path = join(directory, entry.name)
       const stat = await lstat(path, { bigint: true })
+      if (stat.isSymbolicLink()) {
+        throw new MobileExtensionError('invalid_extension_path', 'asset escapes extension directory')
+      }
       const key = prefix === '' ? entry.name : `${prefix}/${entry.name}`
-      if (stat.isDirectory() && !stat.isSymbolicLink()) {
+      if (stat.isDirectory()) {
         parts.push(`d:${key}:${statToken(stat)}`)
         await visit(path, key, depth + 1)
-      } else {
-        parts.push(`${stat.isSymbolicLink() ? 'l' : stat.isFile() ? 'f' : 'o'}:${key}:${statToken(stat)}`)
+        continue
       }
+      if (!stat.isFile() || stat.size > maxAssetBytes) {
+        throw new MobileExtensionError('invalid_extension', 'asset must be a regular file within its size limit')
+      }
+      fileCount += 1
+      totalBytes += stat.size
+      if (fileCount > EXTENSION_LIMITS.assetFiles || totalBytes > maxTotalBytes) {
+        throw new MobileExtensionError('invalid_extension', 'asset tree exceeds its aggregate limit')
+      }
+      parts.push(`f:${key}:${statToken(stat)}`)
     }
   }
   await visit(assetsPath, '', 0)

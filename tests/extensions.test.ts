@@ -979,4 +979,21 @@ describe('mobile extension registry', () => {
     expect(combined.aborted).toBe(true)
     expect(combined.reason).toBe('request stopped')
   })
+
+  it('rejects oversized asset trees during signature scan without reading any files', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-mobile-extension-oversized-')); directories.push(root)
+    const directory = join(root, 'demo')
+    const assets = join(directory, 'assets')
+    await mkdir(assets, { recursive: true })
+    await writeFile(join(directory, 'extension.json'), JSON.stringify({ schemaVersion: 1, id: 'demo', name: 'Demo', version: '1.0.0' }))
+    for (let index = 0; index < EXTENSION_LIMITS.assetFiles + 1; index += 1) {
+      await writeFile(join(assets, `a-${String(index)}.txt`), 'x')
+    }
+    const context = new Context(); contexts.push(context)
+    const service = createService(context)
+    ioActivity.reads = 0
+    await service.startLocal(root, context)
+    expect(ioActivity.reads).toBe(0)
+    expect(service.status()).toEqual({ loaded: 0, failed: 1 })
+  })
 })

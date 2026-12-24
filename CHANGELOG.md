@@ -6,14 +6,13 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
-- **Windows private state no longer spawns `icacls` for every read and write.** Device, push, control and
-  remote-provider state stores harden their directory once, and a temporary file created in it inherits that access
-  list. A private file is verified once and its post-`icacls` identity is remembered, so an unchanged file is not
-  rechecked on every read. An external ACL edit changes the directory's change time and is repaired on the next
-  restriction pass, a recursive pass still visits children so a newly added or moved-in file is restricted, and a
-  renamed state file keeps its verified entry. Write hooks verify the cached change time immediately before creating
-  or renaming a child and refresh it only after that verification, so a concurrent ACL edit is not absorbed into the
-  cache. A refused or failed restriction is never cached and is retried.
+- **Windows private state no longer spawns `icacls` for every read.** Each state write applies an explicit ACL
+  to its temporary file before renaming (without modifying parent-directory inheritance) and promotes the verified
+  cache entry onto the final path when the target's stable identity (`dev`/`ino`/`birthtimeMs`) matches. A private
+  file's post-`icacls` identity is remembered only if it was not replaced or symlinked during the call, so unchanged
+  reads skip `icacls`, while `restrictPrivateDirectory` keeps a change-time-checked cache for plugin-owned
+  directories and still walks children on recursive passes. A refused or failed restriction is never cached and is
+  retried.
 - Share the durable device-authorization metadata read by controllers using the same store for up to one second.
   Pairing, revocation and reset invalidate the shared entry immediately, and expiry is always judged against the
   current clock.

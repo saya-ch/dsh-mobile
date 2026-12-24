@@ -660,9 +660,9 @@ function activeRequestCount(instance: MobileAccessGateway): number {
   return (instance as unknown as { readonly activeRequests: ReadonlyMap<number, unknown> }).activeRequests.size
 }
 
-function activeMobileBatchTask(instance: MobileAccessGateway): Promise<Buffer> | undefined {
+function activeMobileBatchTask(instance: MobileAccessGateway): Promise<{ readonly body: Buffer; readonly etag: string }> | undefined {
   const batches = (instance as unknown as {
-    readonly mobileBootBatches: ReadonlyMap<string, { readonly assembly?: { readonly task: Promise<Buffer> } }>
+    readonly mobileBootBatches: ReadonlyMap<string, { readonly assembly?: { readonly task: Promise<{ readonly body: Buffer; readonly etag: string }> } }>
   }).mobileBootBatches
   return [...batches.values()].find(batch => batch.assembly !== undefined)?.assembly?.task
 }
@@ -5180,5 +5180,98 @@ describe('gateway performance caches and streams', () => {
     }
     expect(sizeCache.size).toBe(256)
     expect([...sizeCache.keys()][0]).not.toContain('extra-0.js')
+  })
+
+  it('refreshes MRU on assembly completion and still serves a batch whose body was trimmed under budget', async () => {
+    let releaseBundles!: () => void
+    const bundlesReleased = new Promise<void>(resolve => { releaseBundles = resolve })
+    const fixture = await mobileBatchFixture(async (incoming) => {
+      if (incoming.headers['x-dsh-mobile-size-probe'] !== undefined || incoming.method !== 'GET') return false
+      await bundlesReleased
+      return false
+    })
+    const internals = fixture.instance as unknown as {
+      readonly mobileBootBatches: Map<string, {
+        body?: Buffer
+        etag?: string
+        layoutMtimeMs?: number
+        lastAccessAt: number
+      }>
+      rememberMobileBootBatch(plan: { key: string; path: string; entries: [] }): void
+      trimMobileBootBatchCache(): void
+    }
+    const batches = internals.mobileBootBatches
+    const targetKey = [...batches.keys()][0]!
+    const targetStored = batches.get(targetKey)!
+    const pending = beginRequest(fixture.instance.address().port, fixture.path, { headers: fixture.headers })
+    await vi.waitFor(() => {
+      expect(fixture.inner.observations.filter(
+        entry => entry.method === 'GET' && entry.headers['x-dsh-mobile-size-probe'] === undefined && entry.url.startsWith('/plugins/'),
+      )).toHaveLength(2)
+    })
+
+    // Fill the cache above 32 MiB after the target started assembling so target is older
+    // in Map order, and age target's lastAccessAt past the TTL while assembly is in flight.
+    targetStored.lastAccessAt = Date.now() - 10 * 60_000
+    const twelveMegabytes = 12 * 1024 * 1024
+    for (const filler of ['fill-1', 'fill-2', 'fill-3']) {
+      internals.rememberMobileBootBatch({ key: filler, path: `/mobile-access/mobile-boot/${filler}.js`, entries: [] })
+      const stored = batches.get(filler)!
+      stored.body = Buffer.alloc(twelveMegabytes, 1)
+      stored.etag = filler
+      stored.layoutMtimeMs = 1
+      stored.lastAccessAt = Date.now()
+    }
+    internals.trimMobileBootBatchCache()
+    // An in-flight assembly must not be TTL-evicted.
+    expect(batches.get(targetKey)).toBe(targetStored)
+
+    releaseBundles()
+    const result = await pending.result
+    expect(result.status).toBe(200)
+    expect(result.headers.etag).toMatch(/^"[0-9a-f]{64}"$/u)
+    expect(result.body.length).toBeGreaterThan(0)
+    // Assembly completion moved the target to MRU before trimming, so it stayed resident.
+    expect([...batches.keys()].at(-1)).toBe(targetKey)
+    expect(batches.get(targetKey)?.body).toBeInstanceOf(Buffer)
+    expect(batches.get('fill-1')?.body).toBeUndefined()
+  })
+
+  it('delivers 200 with ETag when a live entry body is trimmed right before the waiter resumes', async () => {
+    let releaseBundles!: () => void
+    const bundlesReleased = new Promise<void>(resolve => { releaseBundles = resolve })
+    const fixture = await mobileBatchFixture(async (incoming) => {
+      if (incoming.headers['x-dsh-mobile-size-probe'] !== undefined || incoming.method !== 'GET') return false
+      await bundlesReleased
+      return false
+    })
+    const batches = (fixture.instance as unknown as {
+      readonly mobileBootBatches: Map<string, {
+        body?: Buffer
+        etag?: string
+        layoutMtimeMs?: number
+        assembly?: { readonly task: Promise<{ readonly body: Buffer; readonly etag: string }> }
+      }>
+    }).mobileBootBatches
+    const targetKey = [...batches.keys()][0]!
+    const targetStored = batches.get(targetKey)!
+    const pending = beginRequest(fixture.instance.address().port, fixture.path, { headers: fixture.headers })
+    await vi.waitFor(() => {
+      expect(targetStored.assembly).toBeDefined()
+    })
+    // Simulate another entry trimming this live entry's resident body/etag after
+    // assembly resolves but before serveMobileBootBatch continues its microtask.
+    targetStored.assembly!.task.then(() => {
+      delete targetStored.body
+      delete targetStored.etag
+      delete targetStored.layoutMtimeMs
+    })
+    releaseBundles()
+    const result = await pending.result
+    expect(result.status).toBe(200)
+    expect(result.headers.etag).toMatch(/^"[0-9a-f]{64}"$/u)
+    expect(result.body.length).toBeGreaterThan(0)
+    expect(batches.get(targetKey)).toBe(targetStored)
+    expect(targetStored.body).toBeUndefined()
   })
 })

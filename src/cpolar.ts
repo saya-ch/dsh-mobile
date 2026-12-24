@@ -146,6 +146,7 @@ export class CpolarController implements RemoteProviderController {
   private buffer = ''
   private latest: CpolarStatus = publicStatus({ enabled: false, state: 'off' })
   private queue: Promise<void> = Promise.resolve()
+  private closeTask: Promise<void> | undefined
   private startupTimer: NodeJS.Timeout | undefined
 
   constructor(private readonly options: CpolarControllerOptions) {
@@ -218,11 +219,11 @@ export class CpolarController implements RemoteProviderController {
   async reconnect(): Promise<CpolarStatus> {
     if (!this.initialized || this.disposed) throw new Error('cpolar controller is unavailable')
     await this.enqueue(async () => {
+      await this.stop()
       if (!this.enabled) {
         await this.options.store.save({ version: 1, enabled: true })
         this.enabled = true
       }
-      await this.stop()
       await this.start()
     })
     return this.status()
@@ -242,9 +243,15 @@ export class CpolarController implements RemoteProviderController {
 
   /** Stop owned resources without changing the remembered switch. */
   async close(): Promise<void> {
-    if (this.disposed) return
+    if (this.closeTask !== undefined) return this.closeTask
     this.disposed = true
-    await this.enqueue(() => this.stop())
+    this.generation += 1
+    const close = this.queue.then(() => this.stop(), () => this.stop())
+    this.closeTask = close
+    try { await close } catch (error) {
+      this.closeTask = undefined
+      throw error
+    }
   }
 
   private enqueue(operation: () => Promise<void>): Promise<void> {
@@ -445,12 +452,16 @@ export class CpolarController implements RemoteProviderController {
     listenPort?: number,
   ): Promise<void> {
     if (generation !== this.generation) return
+    this.generation += 1
     // Report before cleanup: the cause is already known, and cleanup can reject — a
     // provider that ignores SIGTERM, a gateway that will not close — which would take
     // the diagnostic down with the state, exactly when the log matters most.
     if (cause !== undefined) this.reportStartFailure(cause, listenPort)
-    await this.stopProcessAndGateway()
-    if (this.enabled) this.publish({ enabled: true, state: 'error', errorCode: code })
+    try {
+      await this.stopProcessAndGateway()
+    } finally {
+      if (this.enabled && !this.disposed) this.publish({ enabled: true, state: 'error', errorCode: code })
+    }
   }
 
   /**

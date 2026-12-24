@@ -1,15 +1,37 @@
-import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const commands = vi.hoisted(() => ({ exec: vi.fn() }))
+const fsState = vi.hoisted(() => ({
+  chmod: vi.fn().mockResolvedValue(undefined),
+  ctimeOffsets: new Map<string, number>(),
+}))
 const nativeWhoami = 'C:\\Windows\\System32\\whoami.exe'
 const nativeIcacls = 'C:\\Windows\\System32\\icacls.exe'
 vi.mock('node:child_process', () => ({ execFile: commands.exec }))
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...actual,
+    chmod: fsState.chmod,
+    lstat: async (...args: Parameters<typeof actual.lstat>) => {
+      const entry = await actual.lstat(...args)
+      const offset = fsState.ctimeOffsets.get(resolve(String(args[0]))) ?? 0
+      if (offset === 0) return entry
+      return new Proxy(entry, {
+        get(target, property, receiver) {
+          if (property === 'ctimeMs') return (target as { ctimeMs: number }).ctimeMs + offset
+          const value = Reflect.get(target, property, receiver)
+          return typeof value === 'function' ? value.bind(target) : value
+        },
+      })
+    },
+  }
+})
 
 const roots: string[] = []
-let icaclsTouches = 0
 beforeEach(() => {
   vi.resetModules()
   vi.stubGlobal('process', {
@@ -17,7 +39,8 @@ beforeEach(() => {
     platform: 'win32',
     env: { ...process.env, SystemRoot: 'C:\\Windows' },
   })
-  icaclsTouches = 0
+  fsState.ctimeOffsets.clear()
+  fsState.chmod.mockReset().mockResolvedValue(undefined)
   commands.exec.mockReset()
   commands.exec.mockImplementation((file, args, _options, callback) => {
     if (file === nativeWhoami) {
@@ -25,14 +48,10 @@ beforeEach(() => {
       return
     }
     // Real icacls updates the target's metadata (its ctime changes on every run).
-    // Simulate that side effect so an identity computed before the spawn cannot
-    // masquerade as the post-ACL identity and make the cache appear to hit.
-    const target = String(args[0])
-    const stamp = new Date(Date.now() + (++icaclsTouches) * 1000)
-    utimes(target, stamp, stamp).then(
-      () => callback(null, '', ''),
-      (error: unknown) => callback(error, '', ''),
-    )
+    // Simulate that side effect deterministically without touching filesystem clocks.
+    const key = resolve(String(args[0]))
+    fsState.ctimeOffsets.set(key, (fsState.ctimeOffsets.get(key) ?? 0) + 1000)
+    callback(null, '', '')
   })
 })
 afterEach(async () => {
@@ -51,7 +70,7 @@ const icaclsCalls = () => commands.exec.mock.calls.filter(call => call[0] === na
 const whoamiCalls = () => commands.exec.mock.calls.filter(call => call[0] === nativeWhoami)
 
 describe('Windows icacls spawn reduction', () => {
-  it('protects a device state directory once and serves renew, probe and repeated loads without more spawns', async () => {
+  it('restricts each written device state file once and serves repeated reads without more spawns', async () => {
     const file = join(await root(), 'state', 'devices.json')
     const { AccessController } = await import('../src/access.js')
     const { JsonDeviceStore } = await import('../src/storage.js')
@@ -72,21 +91,22 @@ describe('Windows icacls spawn reduction', () => {
     expect(icaclsCalls()).toHaveLength(0)
     const opened = await access.openPairing()
     const paired = await access.pair('peer', opened.token)
-    // One directory ACL covers the temporary file, the promoted state file and all later rewrites.
     expect(icaclsCalls()).toHaveLength(1)
     expect(whoamiCalls()).toHaveLength(1)
 
     current += 10
     await access.renew(paired.deviceToken)
+    expect(icaclsCalls()).toHaveLength(2)
     current += 10
     await access.probe(paired.deviceToken)
+    expect(icaclsCalls()).toHaveLength(3)
     expect(await access.authorizedDevices()).toEqual([{ id: paired.deviceId, expiresAt: paired.deviceExpiresAt }])
     for (let index = 0; index < 5; index++) await store.load()
-    expect(icaclsCalls()).toHaveLength(1)
+    expect(icaclsCalls()).toHaveLength(3)
     await access.close()
   })
 
-  it('protects push state once across repeated saves and reads', async () => {
+  it('restricts each written push state file once and serves repeated reads without more spawns', async () => {
     const file = join(await root(), 'notifications', 'state-v1.json')
     const { JsonPushStore } = await import('../src/mobile-push/store.js')
     const store = new JsonPushStore(file)
@@ -95,8 +115,11 @@ describe('Windows icacls spawn reduction', () => {
     expect(icaclsCalls()).toHaveLength(1)
     expect(whoamiCalls()).toHaveLength(1)
     for (let index = 0; index < 5; index++) expect(await store.load()).toEqual(empty)
-    for (let index = 0; index < 5; index++) await store.save(empty)
     expect(icaclsCalls()).toHaveLength(1)
+    await store.save(empty)
+    expect(icaclsCalls()).toHaveLength(2)
+    for (let index = 0; index < 5; index++) expect(await store.load()).toEqual(empty)
+    expect(icaclsCalls()).toHaveLength(2)
   })
 
   it('verifies an existing private file once and re-verifies after its identity changes', async () => {
@@ -123,8 +146,8 @@ describe('Windows icacls spawn reduction', () => {
     await restrictPrivateDirectory(directory, { recursive: false })
     expect(icaclsCalls()).toHaveLength(1)
     // An external ACL edit moves the directory ctime without replacing dev/ino/birthtime.
-    const later = new Date(Date.now() + 120_000)
-    await utimes(directory, later, later)
+    const key = resolve(directory)
+    fsState.ctimeOffsets.set(key, (fsState.ctimeOffsets.get(key) ?? 0) + 120_000)
     await restrictPrivateDirectory(directory, { recursive: false })
     expect(icaclsCalls()).toHaveLength(2)
   })

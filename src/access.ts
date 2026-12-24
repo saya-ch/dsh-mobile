@@ -82,6 +82,11 @@ interface AuthorizedDevicesCache {
     readonly storeGeneration: number
     readonly devices: readonly PersistentDeviceAuthorization[]
   } | undefined
+  inFlight: {
+    readonly generation: number
+    readonly storeGeneration: number
+    readonly task: Promise<readonly PersistentDeviceAuthorization[]>
+  } | undefined
 }
 
 /**
@@ -94,7 +99,7 @@ const authorizedDevicesCaches = new WeakMap<DeviceStore, AuthorizedDevicesCache>
 function authorizedDevicesCache(store: DeviceStore): AuthorizedDevicesCache {
   let cache = authorizedDevicesCaches.get(store)
   if (cache === undefined) {
-    cache = { generation: 0, entry: undefined }
+    cache = { generation: 0, entry: undefined, inFlight: undefined }
     authorizedDevicesCaches.set(store, cache)
   }
   return cache
@@ -105,6 +110,7 @@ function invalidateAuthorizedDevices(store: DeviceStore): void {
   if (cache === undefined) return
   cache.generation += 1
   cache.entry = undefined
+  cache.inFlight = undefined
 }
 
 /** Why a persistent-device removal is durably committed. */
@@ -600,16 +606,32 @@ export class AccessController {
       return this.authorizedDevicesAt(cached.devices, now)
     }
     const generation = cache.generation
-    const snapshot = await this.store.load()
-    this.requireInitialized()
-    const devices = Object.freeze(snapshot.devices
-      .filter(device => device.revokedAt === undefined)
-      .map(device => Object.freeze({ id: device.id, expiresAt: device.expiresAt })))
-    const loadedAt = this.now()
-    if (cache.generation === generation && deviceStoreGeneration(this.store) === storeGeneration) {
-      cache.entry = { loadedAt, storeGeneration, devices }
+    let inFlight = cache.inFlight
+    if (inFlight === undefined || inFlight.generation !== generation || inFlight.storeGeneration !== storeGeneration) {
+      let settled = false
+      let current: NonNullable<AuthorizedDevicesCache['inFlight']> | undefined
+      const task = (async (): Promise<readonly PersistentDeviceAuthorization[]> => {
+        try {
+          const snapshot = await this.store.load()
+          const devices = Object.freeze(snapshot.devices
+            .filter(device => device.revokedAt === undefined)
+            .map(device => Object.freeze({ id: device.id, expiresAt: device.expiresAt })))
+          if (cache.generation === generation && deviceStoreGeneration(this.store) === storeGeneration) {
+            cache.entry = { loadedAt: this.now(), storeGeneration, devices }
+          }
+          return devices
+        } finally {
+          settled = true
+          if (current !== undefined && cache.inFlight === current) cache.inFlight = undefined
+        }
+      })()
+      current = { generation, storeGeneration, task }
+      inFlight = current
+      if (!settled) cache.inFlight = current
     }
-    return this.authorizedDevicesAt(devices, loadedAt)
+    const devices = await inFlight.task
+    this.requireInitialized()
+    return this.authorizedDevicesAt(devices, this.now())
   }
 
   private authorizedDevicesAt(

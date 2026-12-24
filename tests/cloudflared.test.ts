@@ -834,4 +834,89 @@ describe('cloudflared named tunnel', () => {
       }
     }
   })
+
+  it('keeps enabled false on failed reconnect, retries close, and preserves the original failGeneration errorCode', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-mobile-cloudflared-retry-'))
+    temporaryDirectories.push(directory)
+    const executable = join(directory, 'component', 'cloudflared.exe')
+    await mkdir(dirname(executable), { recursive: true })
+    await writeFile(executable, 'fake-cloudflared')
+    const store = new MemoryControlStore()
+    let kills = 0
+    let child!: FakeChild
+    let releaseClose!: () => void
+    const closeGate = new Promise<void>(resolve => { releaseClose = resolve })
+    const statuses: CloudflaredStatus[] = []
+    const controller = new CloudflaredController({
+      store,
+      executable,
+      tunnel: { settings: () => ({ version: 1, mode: 'quick' }) },
+      createGateway: async (origin, port) => gateway(origin, port, () => closeGate),
+      onStatus: status => { statuses.push(status) },
+      spawnProcess: () => {
+        child = new FakeChild()
+        const originalKill = child.kill.bind(child)
+        child.kill = (): boolean => {
+          kills += 1
+          return kills <= 4 ? true : originalKill()
+        }
+        return child as unknown as ChildProcessWithoutNullStreams
+      },
+    })
+    await controller.initialize()
+    try {
+      await controller.setEnabled(true)
+      await expect(controller.setEnabled(false)).rejects.toThrow('remote_process_stop_timeout')
+      expect((await store.load()).enabled).toBe(false)
+
+      // Failed reconnect must not persist enabled = true before stop() succeeds.
+      await expect(controller.reconnect()).rejects.toThrow('remote_process_stop_timeout')
+      expect((await store.load()).enabled).toBe(false)
+      expect(child.exitCode).toBeNull()
+
+      // First close() rejects while kill is still refused; retrying finishes cleanup.
+      kills = 0
+      releaseClose()
+      await expect(controller.close()).rejects.toThrow('remote_process_stop_timeout')
+      expect(child.exitCode).toBeNull()
+      kills = Number.POSITIVE_INFINITY
+      await expect(controller.close()).resolves.toBeUndefined()
+      expect(child.exitCode).toBe(0)
+    } finally {
+      releaseClose()
+      kills = Number.POSITIVE_INFINITY
+      await controller.close()
+    }
+
+    // failGeneration must bump generation immediately so a second call cannot overwrite errorCode.
+    const secondDirectory = await mkdtemp(join(tmpdir(), 'dsh-mobile-cloudflared-fail-'))
+    temporaryDirectories.push(secondDirectory)
+    const secondExecutable = join(secondDirectory, 'component', 'cloudflared.exe')
+    await mkdir(dirname(secondExecutable), { recursive: true })
+    await writeFile(secondExecutable, 'fake-cloudflared')
+    const secondStatuses: CloudflaredStatus[] = []
+    let releaseSecondClose!: () => void
+    const secondCloseGate = new Promise<void>(resolve => { releaseSecondClose = resolve })
+    const secondController = new CloudflaredController({
+      store: new MemoryControlStore(),
+      executable: secondExecutable,
+      tunnel: { settings: () => ({ version: 1, mode: 'named', token: NAMED_TOKEN, hostname: 'tunnel.example.test', port: 0 }) },
+      createGateway: async (origin, port) => gateway(origin, port, () => secondCloseGate),
+      onStatus: status => { secondStatuses.push(status) },
+      spawnProcess: () => new FakeChild() as unknown as ChildProcessWithoutNullStreams,
+    })
+    controllers.push(secondController)
+    await secondController.initialize()
+    await vi.waitFor(() => { expect(secondController.gateway()).toBeDefined() })
+    const internals = secondController as unknown as {
+      readonly generation: number
+      failGeneration(generation: number, code: string): Promise<void>
+    }
+    const generation = internals.generation
+    const firstFail = internals.failGeneration(generation, 'cloudflared_invalid_origin')
+    await internals.failGeneration(generation, 'cloudflared_start_timeout')
+    releaseSecondClose()
+    await firstFail
+    expect(secondStatuses.at(-1)).toEqual({ enabled: true, state: 'error', errorCode: 'cloudflared_invalid_origin' })
+  })
 })

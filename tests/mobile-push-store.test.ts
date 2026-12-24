@@ -103,11 +103,7 @@ describe('private push snapshot stores', () => {
       const systemRoot = process.env.SystemRoot ?? process.env.WINDIR
       if (systemRoot === undefined || !win32.isAbsolute(systemRoot)) throw new Error('Windows fixture system directory is unavailable')
       const { stdout } = await execFileText(win32.join(systemRoot, 'System32', 'icacls.exe'), [file], { timeout: 10_000 })
-      // The state file inherits the exact user/SYSTEM/Administrators entries from its hardened parent
-      // directory, so inherited flags are expected while untrusted principals must never appear.
-      expect(/Everyone|Authenticated Users|BUILTIN\\Users|CodexSandboxUsers/iu.test(stdout)).toBe(false)
-      const { stdout: parentAcl } = await execFileText(win32.join(systemRoot, 'System32', 'icacls.exe'), [dirname(file)], { timeout: 10_000 })
-      expect(/\(I\)|Everyone|Authenticated Users|BUILTIN\\Users|CodexSandboxUsers/iu.test(parentAcl)).toBe(false)
+      expect(/\(I\)|Everyone|Authenticated Users|BUILTIN\\Users|CodexSandboxUsers/iu.test(stdout)).toBe(false)
     } else expect((await stat(file)).mode & 0o777).toBe(0o600)
     const raw = await readFile(file, 'utf8')
     expect(JSON.parse(raw)).toEqual(withKeys)
@@ -253,10 +249,7 @@ describe('retired subscription sidecar', () => {
       const systemRoot = process.env.SystemRoot ?? process.env.WINDIR
       if (systemRoot === undefined || !win32.isAbsolute(systemRoot)) throw new Error('Windows fixture system directory is unavailable')
       const { stdout } = await execFileText(win32.join(systemRoot, 'System32', 'icacls.exe'), [retired], { timeout: 10_000 })
-      // The sidecar inherits from the same hardened parent directory; only the allowed principals may remain.
-      expect(/Everyone|Authenticated Users|BUILTIN\\Users|CodexSandboxUsers/iu.test(stdout)).toBe(false)
-      const { stdout: parentAcl } = await execFileText(win32.join(systemRoot, 'System32', 'icacls.exe'), [directory], { timeout: 10_000 })
-      expect(/\(I\)|Everyone|Authenticated Users|BUILTIN\\Users|CodexSandboxUsers/iu.test(parentAcl)).toBe(false)
+      expect(/\(I\)|Everyone|Authenticated Users|BUILTIN\\Users|CodexSandboxUsers/iu.test(stdout)).toBe(false)
     } else expect((await stat(retired)).mode & 0o777).toBe(0o600)
     expect(JSON.parse(await readFile(retired, 'utf8'))).toEqual([retiredRow()])
     expect(await store.loadRetired()).toEqual([retiredRow()])

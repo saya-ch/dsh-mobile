@@ -696,9 +696,14 @@ interface BootEntrySizeCacheEntry {
   readonly rev?: string
 }
 
+interface AssembledMobileBootBatch {
+  readonly body: Buffer
+  readonly etag: string
+}
+
 interface MobileBootBatchAssembly {
   readonly controller: AbortController
-  readonly task: Promise<Buffer>
+  readonly task: Promise<AssembledMobileBootBatch>
 }
 
 const gzipBuffer = promisify(gzip)
@@ -4040,7 +4045,7 @@ export class MobileAccessGateway {
     const now = Date.now()
     let bytes = 0
     for (const [key, stored] of this.mobileBootBatches) {
-      if (now - stored.lastAccessAt > MOBILE_BOOT_BATCH_TTL_MS) {
+      if (stored.assembly === undefined && now - stored.lastAccessAt > MOBILE_BOOT_BATCH_TTL_MS) {
         this.removeMobileBootBatch(key)
         continue
       }
@@ -4253,8 +4258,11 @@ export class MobileAccessGateway {
     response.once('close', operation.abort)
     try {
       const layoutStat = await stat(this.config.mobileLayoutFile)
-      let assembled = stored.body
-      if (assembled === undefined || stored.etag === undefined || stored.layoutMtimeMs !== layoutStat.mtimeMs) {
+      if (this.mobileBootBatches.get(key) !== stored) throw new HttpError(404, 'not_found')
+      let assembled: AssembledMobileBootBatch
+      if (stored.body !== undefined && stored.etag !== undefined && stored.layoutMtimeMs === layoutStat.mtimeMs) {
+        assembled = { body: stored.body, etag: stored.etag }
+      } else {
         operation.signal.throwIfAborted()
         const assembly = stored.assembly ?? this.startMobileBootBatchAssembly(stored, layoutStat.mtimeMs)
         try {
@@ -4266,14 +4274,13 @@ export class MobileAccessGateway {
           throw error
         }
       }
-      // The stored entry must still be the live one and carry the assembled body and
-      // its etag before any header is built; never emit an "undefined" ETag or stale body.
-      if (this.mobileBootBatches.get(key) !== stored || stored.body === undefined || stored.etag === undefined) {
+      // The stored entry must still be the live one; a body/etag trimmed under
+      // the byte budget does not invalidate the result this request just obtained.
+      if (this.mobileBootBatches.get(key) !== stored) {
         throw new HttpError(404, 'not_found')
       }
-      assembled = stored.body
       const compressed = acceptsGzip(request.headers['accept-encoding'])
-      const etag = `"${compressed ? `${stored.etag}-gzip` : stored.etag}"`
+      const etag = `"${compressed ? `${assembled.etag}-gzip` : assembled.etag}"`
       if (matchesIfNoneMatch(headerValue(request.headers, 'if-none-match'), etag)) {
         setSecurityHeaders(response, this.tlsEnabled)
         response.writeHead(304, { ETag: etag, 'Cache-Control': 'private, max-age=30, must-revalidate', Vary: 'Accept-Encoding' })
@@ -4281,7 +4288,7 @@ export class MobileAccessGateway {
         return
       }
       // Only one representation is resident: gzip on demand for callers that accept it.
-      const body = compressed ? await gzipBuffer(assembled) : assembled
+      const body = compressed ? await gzipBuffer(assembled.body) : assembled.body
       const headers: OutgoingHttpHeaders = {
         'Content-Type': 'text/javascript; charset=utf-8',
         'Content-Length': body.byteLength,
@@ -4305,17 +4312,22 @@ export class MobileAccessGateway {
 
   private startMobileBootBatchAssembly(stored: StoredMobileBootBatch, layoutMtimeMs: number): MobileBootBatchAssembly {
     const controller = new AbortController()
-    const task = (async (): Promise<Buffer> => {
+    const task = (async (): Promise<AssembledMobileBootBatch> => {
       const body = await this.assembleMobileBootBatch(stored.plan, controller.signal)
       // A revision change, clear or eviction removed this entry while assembling;
       // fail explicitly instead of returning a body whose etag would never be stored.
       if (this.mobileBootBatches.get(stored.plan.key) !== stored) throw new HttpError(404, 'not_found')
+      const etag = createHash('sha256').update(body).digest('hex')
       stored.body = body
-      stored.etag = createHash('sha256').update(body).digest('hex')
+      stored.etag = etag
       stored.layoutMtimeMs = layoutMtimeMs
       stored.lastAccessAt = Date.now()
+      // Move to the MRU position before trimming so this freshly assembled batch is
+      // not evicted ahead of older entries when the cache is over its byte budget.
+      this.mobileBootBatches.delete(stored.plan.key)
+      this.mobileBootBatches.set(stored.plan.key, stored)
       this.trimMobileBootBatchCache()
-      return body
+      return { body, etag }
     })()
     const assembly = Object.freeze({ controller, task })
     stored.assembly = assembly
@@ -4955,15 +4967,15 @@ export class MobileAccessGateway {
     if (this.extensionChangeTask !== undefined) return this.extensionChangeTask
     const digestFile = async (path: string, fallback: string): Promise<string> => {
       try {
-        const info = await stat(path)
-        if (!info.isFile() || info.size > LEGACY_CUSTOM_ASSET_LIMIT) {
+        const info = await stat(path, { bigint: true })
+        if (!info.isFile() || info.size > BigInt(LEGACY_CUSTOM_ASSET_LIMIT)) {
           this.legacyCustomFileDigests.delete(path)
           return `invalid:${String(info.size)}:${String(info.mtimeMs)}`
         }
         // Reading and hashing an unchanged file every two seconds is needless
         // filesystem work; the stat signature covers content edits, replacements
         // and truncation.
-        const signature = `${String(info.size)}:${String(info.mtimeMs)}:${String(info.ctimeMs)}`
+        const signature = `${String(info.dev)}:${String(info.ino)}:${String(info.size)}:${String(info.mtimeNs)}:${String(info.ctimeNs)}`
         const cached = this.legacyCustomFileDigests.get(path)
         if (cached?.signature === signature) return cached.digest
         const digest = createHash('sha256').update(await readFile(path)).digest('hex')

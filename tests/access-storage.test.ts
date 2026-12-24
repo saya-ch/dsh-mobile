@@ -927,4 +927,85 @@ describe('native credential identity', () => {
     expect(access.authorizeDevice(paired.deviceToken).nativeInstanceId).toBe('b'.repeat(64))
     await access.close()
   })
+
+  it('coalesces concurrent authorizedDevices loads, evaluates expiry per caller, fences invalidation, and retries failures', async () => {
+    let clockA = 1_000
+    let clockB = 50_000
+    const pendingLoads: Array<{
+      resolve(snapshot: DeviceSnapshot): void
+      reject(error: unknown): void
+    }> = []
+    const makeSnapshot = (idChar: string, expiresAt: number): DeviceSnapshot => ({
+      version: 2,
+      devices: [{
+        id: idChar.repeat(32),
+        label: 'Phone',
+        tokenDigest: '2'.repeat(64),
+        createdAt: 100,
+        expiresAt,
+        lastSeenAt: 100,
+      }],
+    })
+    const backing = new MemoryDeviceStore(makeSnapshot('1', 100_000))
+    const wrappedStore: DeviceStore = {
+      load() {
+        return new Promise<DeviceSnapshot>((resolve, reject) => {
+          pendingLoads.push({ resolve, reject })
+        })
+      },
+      save(snapshot) {
+        return backing.save(snapshot)
+      },
+    }
+    const accessA = controller(wrappedStore, () => clockA)
+    const accessB = controller(wrappedStore, () => clockB)
+    const initA = accessA.initialize()
+    const initB = accessB.initialize()
+    expect(pendingLoads).toHaveLength(2)
+    pendingLoads.shift()!.resolve(makeSnapshot('1', 100_000))
+    pendingLoads.shift()!.resolve(makeSnapshot('1', 100_000))
+    await Promise.all([initA, initB])
+
+    // Concurrent authorizedDevices() calls share one store load; each caller evaluates expiry with its own clock.
+    const callA = accessA.authorizedDevices()
+    const callB = accessB.authorizedDevices()
+    expect(pendingLoads).toHaveLength(1)
+    pendingLoads.shift()!.resolve(makeSnapshot('1', 20_000))
+    const [resultA, resultB] = await Promise.all([callA, callB])
+    expect(resultA).toEqual([{ id: '1'.repeat(32), expiresAt: 20_000 }])
+    expect(resultB).toEqual([])
+
+    // Error does not poison the cache; the next call retries.
+    clockA = 5_000
+    const failing = accessA.authorizedDevices()
+    expect(pendingLoads).toHaveLength(1)
+    pendingLoads.shift()!.reject(new Error('transient read failure'))
+    await expect(failing).rejects.toThrow('transient read failure')
+
+    // Invalidation (revokeDevice) during an in-flight load fences the stale result and starts a fresh load.
+    const staleCall = accessA.authorizedDevices()
+    expect(pendingLoads).toHaveLength(1)
+    const staleLoad = pendingLoads.shift()!
+    await accessA.revokeDevice('1'.repeat(32))
+    const freshCall = accessA.authorizedDevices()
+    expect(pendingLoads).toHaveLength(1)
+    staleLoad.resolve(makeSnapshot('1', 100_000))
+    pendingLoads.shift()!.resolve(makeSnapshot('3', 100_000))
+    await staleCall
+    expect(await freshCall).toEqual([{ id: '3'.repeat(32), expiresAt: 100_000 }])
+    // Cached entry must reflect the fresh load, never the stale one.
+    expect(await accessA.authorizedDevices()).toEqual([{ id: '3'.repeat(32), expiresAt: 100_000 }])
+
+    // Closing controller A while shared load is in flight fails only A; controller B still succeeds.
+    clockA = 10_000
+    const retryA = accessA.authorizedDevices()
+    const waiterB = accessB.authorizedDevices()
+    expect(pendingLoads).toHaveLength(1)
+    const closingA = accessA.close()
+    pendingLoads.shift()!.resolve(makeSnapshot('4', 100_000))
+    await closingA
+    await expect(retryA).rejects.toThrow('access controller is not available')
+    expect(await waiterB).toEqual([{ id: '4'.repeat(32), expiresAt: 100_000 }])
+    await accessB.close()
+  })
 })
