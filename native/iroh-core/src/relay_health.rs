@@ -147,6 +147,12 @@ pub fn relay_host(url: &str) -> String {
         .split(['/', '?', '#'])
         .next()
         .unwrap_or(without_scheme);
+    // Credentials are not part of the host name: the message shows the host
+    // alone, never the secret the operator typed before the `@`.
+    let authority = match authority.rsplit_once('@') {
+        Some((_, host)) => host,
+        None => authority,
+    };
     match authority.rsplit_once(':') {
         Some((host, port)) if port.bytes().all(|byte| byte.is_ascii_digit()) => host.to_string(),
         _ => authority.to_string(),
@@ -433,6 +439,45 @@ mod tests {
         assert_eq!(
             relay_host("https://relay.one.example/path"),
             "relay.one.example"
+        );
+        // Credentials are never part of the host name, not even in the
+        // fallback that runs for a URL the parser rejects.
+        assert_eq!(
+            relay_host("https://user:pass@relay.one.example:99999/"),
+            "relay.one.example"
+        );
+        assert_eq!(
+            relay_host("https://user:pass@relay one.example/"),
+            "relay one.example"
+        );
+    }
+
+    #[test]
+    fn an_incomplete_observation_set_never_re_arms_the_signal() {
+        let relays = configured(&["relay.one.example"]);
+        let failed = [RelayObservation::ProbeFailed(RelayFailure::Timeout)];
+        let mut health = RelayHealth::new();
+        // The outage starts and is reported once the dwell has passed.
+        assert_eq!(
+            health.observe(Duration::from_secs(0), &relays, &failed),
+            None
+        );
+        assert!(
+            health
+                .observe(Duration::from_secs(10), &relays, &failed)
+                .is_some(),
+            "the dwell passed"
+        );
+        // An incomplete observation set decides nothing, and it keeps the
+        // outage in place: the signal stays reported and is not armed again.
+        assert_eq!(health.observe(Duration::from_secs(11), &relays, &[]), None);
+        assert_eq!(
+            health.observe(Duration::from_secs(20), &relays, &failed),
+            None
+        );
+        assert_eq!(
+            health.observe(Duration::from_secs(40), &relays, &failed),
+            None
         );
     }
 }

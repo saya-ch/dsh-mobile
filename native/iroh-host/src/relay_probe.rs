@@ -98,32 +98,44 @@ fn home_relay_states(statuses: &[RelayStatus]) -> Vec<(RelayUrl, HomeRelayState)
 ///
 /// The relays are compared as parsed URLs: the same relay can be written with
 /// or without its default port, and only the parsed form tells them apart.
+/// The probes run concurrently, so one round waits for the slowest relay
+/// instead of for the sum of their deadlines.
 pub async fn observe_relays(
     configured: &[String],
     home: &[(RelayUrl, HomeRelayState)],
     probe: &RelayProbe,
 ) -> Vec<RelayObservation> {
-    let mut observations = Vec::with_capacity(configured.len());
-    for url in configured {
+    let mut observations: Vec<Option<RelayObservation>> = vec![None; configured.len()];
+    let mut probes = tokio::task::JoinSet::new();
+    for (index, url) in configured.iter().enumerate() {
         let parsed = url.parse::<RelayUrl>().ok();
         let state = parsed.as_ref().and_then(|parsed| {
             home.iter()
                 .find(|(candidate, _)| candidate == parsed)
                 .map(|(_, state)| *state)
         });
-        let observation = match state {
-            Some(state) => state.observation(),
+        match state {
+            Some(state) => observations[index] = Some(state.observation()),
             None => {
                 let port = parsed
                     .as_ref()
                     .and_then(|parsed| parsed.port_or_known_default())
                     .unwrap_or(DEFAULT_RELAY_PORT);
-                probe(relay_host(url), port).await
+                // The probe starts here and runs in its own task, so a round
+                // takes the slowest deadline rather than the sum of them.
+                let outcome = probe(relay_host(url), port);
+                probes.spawn(async move { (index, outcome.await) });
             }
-        };
-        observations.push(observation);
+        }
+    }
+    while let Some(joined) = probes.join_next().await {
+        let (index, observation) = joined.expect("a relay probe does not panic");
+        observations[index] = Some(observation);
     }
     observations
+        .into_iter()
+        .map(|observation| observation.expect("every configured relay is observed"))
+        .collect()
 }
 
 /// The event the host emits for an unreachable relay set.
@@ -149,7 +161,12 @@ pub async fn watch_relays(endpoint: Endpoint, configured: Vec<String>, probe: Re
     let started = tokio::time::Instant::now();
     loop {
         let home = home_relay_states(&status.get());
-        let observations = observe_relays(&configured, &home, &probe).await;
+        // A closed endpoint cancels the probe that is still in flight: a
+        // channel that is gone must not report one more relay outage.
+        let observations = tokio::select! {
+            _ = endpoint.closed() => return,
+            observations = observe_relays(&configured, &home, &probe) => observations,
+        };
         if let Some(report) = health.observe(started.elapsed(), &configured, &observations) {
             emit(&relay_unreachable_event(&report));
         }
@@ -256,6 +273,50 @@ mod tests {
         assert_eq!(
             observations,
             vec![RelayObservation::ProbeFailed(RelayFailure::Refused)]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_probes_of_one_round_run_concurrently() {
+        // The probe only completes once every relay of the round is being
+        // probed: a round that awaited its probes one after another would
+        // never get past the first one.
+        let barrier = Arc::new(tokio::sync::Barrier::new(3));
+        let probe: RelayProbe = {
+            let barrier = barrier.clone();
+            Arc::new(move |host: String, _port: u16| {
+                let barrier = barrier.clone();
+                Box::pin(async move {
+                    barrier.wait().await;
+                    match host.as_str() {
+                        "relay.two.example" => RelayObservation::ProbeFailed(RelayFailure::Timeout),
+                        _ => RelayObservation::ProbeReachable,
+                    }
+                })
+            })
+        };
+        let observations = tokio::time::timeout(
+            Duration::from_secs(10),
+            observe_relays(
+                &[
+                    url("relay.one.example"),
+                    url("relay.two.example"),
+                    url("relay.three.example"),
+                ],
+                &[],
+                &probe,
+            ),
+        )
+        .await
+        .expect("the probes of one round run concurrently");
+        // The observations keep the order of the configured relays.
+        assert_eq!(
+            observations,
+            vec![
+                RelayObservation::ProbeReachable,
+                RelayObservation::ProbeFailed(RelayFailure::Timeout),
+                RelayObservation::ProbeReachable,
+            ]
         );
     }
 
