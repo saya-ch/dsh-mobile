@@ -242,7 +242,7 @@
     <string name="same_host_detect">Erkennen und fragen</string>
     <string name="same_host_switched">Verbindung wird automatisch gewechselt…</string>
     <string name="same_host_migration_retained">Die Migration wurde nicht abgeschlossen. Die ursprüngliche Seite wurde beibehalten.</string>
-    <string name="iroh_access_title">iroh-Zugriff (experimentell)</string>
+    <string name="iroh_access_title">iroh-Zugriff</string>
     <string name="iroh_pairing_help">Erzeugen Sie die Kopplungsinformation auf Ihrem vertrauenswürdigen Computer und scannen oder fügen Sie sie hier ein. Host-Zertifikat und Computeridentität werden vor der Kopplung geprüft.</string>
     <string name="iroh_pairing_label">Kopplungsinformation</string>
     <string name="iroh_pairing_hint">Die vom Computer erzeugte Information einfügen</string>

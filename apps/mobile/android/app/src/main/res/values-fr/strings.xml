@@ -242,7 +242,7 @@
     <string name="same_host_detect">Détecter et demander</string>
     <string name="same_host_switched">Bascule automatique de la connexion…</string>
     <string name="same_host_migration_retained">La migration ne s\'est pas terminée. La page d\'origine a été conservée.</string>
-    <string name="iroh_access_title">Accès iroh (expérimental)</string>
+    <string name="iroh_access_title">Accès iroh</string>
     <string name="iroh_pairing_help">Générer les informations d\'appairage sur votre ordinateur de confiance, puis les scanner ou les coller ici. Le certificat de l\'hôte et l\'identité de l\'ordinateur sont vérifiés avant l\'appairage.</string>
     <string name="iroh_pairing_label">Informations d\'appairage</string>
     <string name="iroh_pairing_hint">Coller les informations générées par l\'ordinateur</string>

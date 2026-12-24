@@ -375,7 +375,7 @@ jobs:
             --verify-tag \
             --latest=false \
             --title "Android ${GITHUB_REF_NAME#android-v}" \
-            --notes "Android ${GITHUB_REF_NAME#android-v}. Choose the full -iroh.apk for experimental iroh transport on arm64-v8a / x86_64, or the compatibility .apk for existing HTTPS channels (including 32-bit devices). The legacy update link serves the compatibility APK. Both use the same package and established signer; existing pairing data is retained. Install only one variant. Plugin and App versions are independent."
+            --notes "Android ${GITHUB_REF_NAME#android-v}. Choose the full -iroh.apk for iroh transport on arm64-v8a / x86_64, or the compatibility .apk for existing HTTPS channels (including 32-bit devices). The legacy update link serves the compatibility APK. Both use the same package and established signer; existing pairing data is retained. Install only one variant. Plugin and App versions are independent."
       - name: Record descriptor promotion step
         run: |
           echo 'After downloading and verifying the published APK, copy dsh-mobile-android-release.json to apps/mobile/release.json in a separate reviewed commit. This workflow does not change the public App pointer.' >> "$GITHUB_STEP_SUMMARY"
@@ -411,7 +411,7 @@ jobs:
         run: |
           set -euo pipefail
           api="https://api.atomgit.com/api/v5/repos/saya-ch/dsh-mobile"
-          notes="Android ${TAG#android-v}. Choose the full -iroh.apk for experimental iroh transport on arm64-v8a / x86_64, or the compatibility .apk for existing HTTPS channels (including 32-bit devices). Both use the same package and established signer; existing pairing data is retained. Install only one variant. Plugin and App versions are independent."
+          notes="Android ${TAG#android-v}. Choose the full -iroh.apk for iroh transport on arm64-v8a / x86_64, or the compatibility .apk for existing HTTPS channels (including 32-bit devices). Both use the same package and established signer; existing pairing data is retained. Install only one variant. Plugin and App versions are independent."
 
           exists=$(curl -sS -o /dev/null -w '%{http_code}' -H "PRIVATE-TOKEN: ${ATOMGIT_TOKEN}" "${api}/releases/${TAG}")
           if [ "${exists}" = "200" ]; then

@@ -21,7 +21,7 @@ apps/mobile/android/.kotlin/
 apps/mobile/android/local.properties
 apps/mobile/android/**/build/
 .tmp-signature-check/
-# The iOS experiment is intentionally outside the Android-only alpha.
+# The iOS shell is intentionally outside the Android-only alpha.
 apps/mobile/ios/
 apps/mobile/store/ios/
 
