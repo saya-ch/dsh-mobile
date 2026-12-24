@@ -61,6 +61,23 @@
             <Setter Property="TextWrapping" Value="Wrap" />
             <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}" />
         </Style>
+        <!-- Read-only status messages that users need to select and copy (e.g. the
+             GitHub Releases URL in a rate-limit error). Inherits the system TextBox
+             template so mouse drag, Ctrl+C and the right-click Copy menu all work;
+             only the border, background and padding are removed to match a TextBlock. -->
+        <Style x:Key="SelectableMessage" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+            <Setter Property="IsReadOnly" Value="True" />
+            <Setter Property="IsReadOnlyCaretVisible" Value="True" />
+            <Setter Property="IsTabStop" Value="False" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+            <Setter Property="VerticalContentAlignment" Value="Top" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}" />
+        </Style>
     </Window.Resources>
 
     <Grid>
@@ -934,10 +951,11 @@
                                 </StackPanel>
                             </Grid>
                         </Border>
-                        <TextBlock x:Name="UpdateResultText" Margin="18,8,18,0" FontSize="12"
-                                   TextWrapping="Wrap" Visibility="Collapsed"
-                                   AutomationProperties.LiveSetting="Polite"
-                                   Foreground="{DynamicResource SecondaryTextBrush}" />
+                        <!-- Read-only TextBox instead of TextBlock so the failure URL
+                             can be selected and copied directly. -->
+                        <TextBox x:Name="UpdateResultText" Style="{StaticResource SelectableMessage}"
+                                 Margin="18,8,18,0" Visibility="Collapsed"
+                                 AutomationProperties.LiveSetting="Polite" />
                         <!-- Update transfer row: only visible while a download, checksum or
                              installer launch is running, so the footer stays quiet at rest.
                              The bar takes the accent fill and the page's 3 DIP radius
