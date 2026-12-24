@@ -48,10 +48,16 @@ const RULES = [
   // The Windows client is a separate product with its own project file.
   [/(?:^|\/)apps\/windows(?:\/|$)/u, [WINDOWS_CLIENT]],
   [/(?:^|\/)scripts\/check-windows-[^/]+\.mjs$/u, [WINDOWS_CLIENT]],
+  // Two sources of the Android App are read by the plugin's own smoke tests,
+  // so a change to them has to run the browser boot matrix as well.
+  [/(?:^|\/)apps\/mobile\/android\/app\/src\/main\/java\/io\/github\/sayach\/dshmobile\/WebView(?:DocumentState|CompatibilityShim)\.kt$/u, [CLIENT_MATRIX, ANDROID_IROH_NATIVE]],
   // The Android App is a separate product; the native transport lane owns Rust.
   [/(?:^|\/)apps\/mobile\/android(?:\/|$)/u, [ANDROID_IROH_NATIVE]],
-  [/(?:^|\/)apps\/mobile(?:\/|$)/u, [CLIENT_MATRIX]],
   [/(?:^|\/)scripts\/build-android-transport\.mjs$/u, [ANDROID_IROH_NATIVE]],
+  // The packed tarball carries the release descriptor, so the lanes that
+  // install the tarball have to run when it changes.
+  [/^apps\/mobile\/release\.json$/u, [CLIENT_MATRIX, PUSH]],
+  [/(?:^|\/)apps\/mobile(?:\/|$)/u, [CLIENT_MATRIX]],
   // The HarmonyOS shell has its own workflow and its own path filter.
   [/(?:^|\/)apps\/harmony(?:\/|$)/u, []],
   [/(?:^|\/)scripts\/build-harmony-linux\.sh$/u, []],
@@ -68,18 +74,39 @@ const RULES = [
   // funnel host lane.
   [/(?:^|\/)packages\/funnel-[^/]+(?:\/|$)/u, [FUNNEL_HOST]],
   [/^FUNNEL_THIRD_PARTY_LICENSES\.txt$/u, [FUNNEL_HOST]],
-  [/(?:^|\/)bin\//u, [IROH_HOST]],
-  // Companion packages are packed into the plugin tarball.
+  // The tracked binaries in bin/ are the funnel products. The iroh host writes
+  // its own build output there, and that output is not tracked.
+  [/(?:^|\/)bin\/dsh-mobile-funnel-[^/]+$/u, [FUNNEL_HOST]],
+  [/(?:^|\/)bin\/dsh-mobile-iroh-host-[^/]+$/u, [IROH_HOST]],
+  // The packed tarball carries the companion packages, so the lanes that
+  // install the tarball have to run when they change.
+  [/(?:^|\/)packages\/question-fixes(?:\/|$)/u, [CLIENT_MATRIX, PUSH]],
+  [/(?:^|\/)packages\/mobile-skill(?:\/|$)/u, [CLIENT_MATRIX, PUSH]],
+  // The other companion packages are compiled into the plugin bundle.
   [/(?:^|\/)packages(?:\/|$)/u, [CLIENT_MATRIX]],
+  // The Windows sidecar pin has three sources: the plugin, the Windows client
+  // and the manifest. Only the client lane compares the three, and only the
+  // iroh host lane reads the pinned version, so a change to the pin source
+  // has to select both of them.
+  [/(?:^|\/)src\/iroh-component\.ts$/u, [CLIENT_MATRIX, PUSH, WINDOWS_CLIENT, IROH_HOST]],
   // Plugin runtime and gateway sources reach the packed Mobile bundle and the
   // Web Push contract lanes.
   [/(?:^|\/)src(?:\/|$)/u, [CLIENT_MATRIX, PUSH]],
   [/(?:^|\/)scripts\/smoke-[^/]+\.mjs$/u, [CLIENT_MATRIX, PUSH]],
+  // The packed-profile contract runs inside the browser boot matrix and the
+  // push lanes; it is not part of `npm run verify`, so no required check
+  // covers it.
+  [/(?:^|\/)scripts\/check-packed-profile\.mjs$/u, [CLIENT_MATRIX, PUSH]],
+  // The remaining check scripts run inside the required Gateway check, through
+  // `npm run verify`. The packed profile contract above is the exception.
   [/(?:^|\/)scripts\/check-[^/]+\.mjs$/u, []],
   [/(?:^|\/)scripts\/build-caddy-component\.mjs$/u, []],
   [/(?:^|\/)scripts(?:\/|$)/u, [CLIENT_MATRIX, PUSH]],
-  // Client assets and design tokens are compiled into the Mobile bundle.
-  [/(?:^|\/)assets(?:\/|$)/u, [CLIENT_MATRIX]],
+  // The client assets are compiled into the Mobile bundle and packed with it.
+  [/(?:^|\/)assets(?:\/|$)/u, [CLIENT_MATRIX, PUSH]],
+  // No consumer reads the design tokens today. The rule keeps a change to
+  // them on the browser boot matrix, so a future consumer is never skipped
+  // silently; it costs one lane while nothing reads the tree.
   [/(?:^|\/)design-system(?:\/|$)/u, [CLIENT_MATRIX]],
   [/^screenshots\.json$/u, [CLIENT_MATRIX]],
   // The build inputs of the packed plugin.

@@ -58,6 +58,30 @@ describe('path classification', () => {
     expect(selected(['scripts/check-windows-sidecar-pin.mjs'])).toEqual([WINDOWS_CLIENT])
   })
 
+  it('keeps every lane that reads the sidecar pin source', () => {
+    // The pin has three sources and only the client lane compares the three,
+    // while only the iroh host lane reads the pinned version.
+    expect(selected(['src/iroh-component.ts'])).toEqual([CLIENT_MATRIX, PUSH_LANES, WINDOWS_CLIENT, IROH_HOST])
+  })
+
+  it('keeps the lanes that run the packed profile contract', () => {
+    // The packed profile contract runs inside the browser boot matrix and the
+    // push lanes only: `npm run verify` does not contain it.
+    expect(selected(['scripts/check-packed-profile.mjs'])).toEqual([CLIENT_MATRIX, PUSH_LANES])
+  })
+
+  it('keeps the browser boot matrix for the Android sources the plugin smokes read', () => {
+    expect(selected(['apps/mobile/android/app/src/main/java/io/github/sayach/dshmobile/WebViewCompatibilityShim.kt']))
+      .toEqual([CLIENT_MATRIX, ANDROID_IROH_NATIVE])
+    expect(selected(['apps/mobile/android/app/src/main/java/io/github/sayach/dshmobile/WebViewDocumentState.kt']))
+      .toEqual([CLIENT_MATRIX, ANDROID_IROH_NATIVE])
+  })
+
+  it('tells the shipped funnel binaries from the iroh host output', () => {
+    expect(selected(['bin/dsh-mobile-funnel-linux-x64'])).toEqual([FUNNEL_HOST])
+    expect(selected(['bin/dsh-mobile-iroh-host-linux-x64'])).toEqual([IROH_HOST])
+  })
+
   it('keeps the Android native lane for the App only', () => {
     expect(selected(['apps/mobile/android/app/build.gradle.kts'])).toEqual([ANDROID_IROH_NATIVE])
     expect(selected(['scripts/build-android-transport.mjs'])).toEqual([ANDROID_IROH_NATIVE])
@@ -71,9 +95,11 @@ describe('path classification', () => {
     expect(selected(['bin/dsh-mobile-iroh-host-linux-x64'])).toEqual([IROH_HOST])
   })
 
-  it('keeps the browser boot matrix for a companion package', () => {
-    expect(selected(['packages/question-fixes/package.json'])).toEqual([CLIENT_MATRIX])
-    expect(selected(['packages/mobile-skill/SKILL.md'])).toEqual([CLIENT_MATRIX])
+  it('keeps the browser boot matrix and the push lanes for a companion package', () => {
+    // The companion packages travel in the packed tarball, and the push lanes
+    // install that tarball.
+    expect(selected(['packages/question-fixes/package.json'])).toEqual([CLIENT_MATRIX, PUSH_LANES])
+    expect(selected(['packages/mobile-skill/SKILL.md'])).toEqual([CLIENT_MATRIX, PUSH_LANES])
   })
 
   it('records the iOS preview relation without touching the plugin lanes', () => {
