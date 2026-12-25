@@ -69,6 +69,8 @@ export const NATIVE_MOBILE_STYLES = `
     focusing the checkbox scrolls that panel to its maximum. Nothing can scroll it back, so
     the settings page goes blank while its DOM stays intact. */
  .dsh-mobile-settings_row { position:relative; display:flex; align-items:center; gap:8px; padding:16px 0; border-bottom:0.5px solid var(--dsw-alias-border-l2); }
+ [data-slot="dsh-mobile.settings.general.item"] > [data-slot-item] > :is(.dsh-mobile-settings_row,.dsh-module-row),
+ [data-slot="dsh-mobile.settings.general.item"] > :is(.dsh-mobile-settings_row,.dsh-module-row) { border-bottom:0; }
  .dsh-mobile-settings_rowText { flex:1; min-width:0; display:flex; flex-direction:column; gap:4px; padding-right:48px; }
  .dsh-mobile-settings_title { color:var(--dsw-alias-label-primary); font-size:14px; font-weight:400; line-height:22px; }
  .dsh-mobile-settings_desc { color:var(--dsw-alias-label-tertiary); font-size:12px; font-weight:400; line-height:18px; }
@@ -146,7 +148,7 @@ ${sidebarFlowStyles('html.dsh-native-mobile-active')}
   html.dsh-native-mobile-active :is(a,button,[role="button"],[role="tab"],[tabindex]) { -webkit-tap-highlight-color:transparent; }
   html.dsh-native-mobile-active [data-dsh-mobile-sidebar] [role="treeitem"] { -webkit-tap-highlight-color:transparent; touch-action:manipulation; }
   html.dsh-native-mobile-active[data-dsh-mobile-input="touch"] :is(a,button,[role="button"],[role="tab"],[tabindex]):focus { outline:none !important; }
-  html.dsh-native-mobile-active [role="tooltip"] { display:none !important; }
+  html.dsh-native-mobile-active [role="tooltip"]:not([data-pinned="true"]) { display:none !important; }
   /* Touch has no persistent hover affordance: keep workspace rows neutral after a tap. */
   html.dsh-native-mobile-active [data-dsh-mobile-sidebar] { --dsw-alias-interactive-bg-hover:transparent !important; }
   html.dsh-native-mobile-active [data-dsh-mobile-sidebar] [role="treeitem"]:is(:hover,:active,:focus,[aria-selected="true"]),
@@ -331,6 +333,7 @@ ${sidebarFlowStyles('html.dsh-native-mobile-active')}
      these rules matched nothing; re-pointing them at the track would fight
      upstream's own presentation. Only the drag handle stays plugin-owned. */
   [data-dsh-mobile-handle] { display:none !important; }
+  [data-dsh-mobile-center] [class*="_widthHandle"] { display:none !important; }
   /* Legacy two-column SettingsRoot (through DSH 0.2.1-rc.5): the four-seat grid
      receives only the shared header marker, never these nav/content markers. */
   [data-dsh-mobile-settings="true"] { flex-direction:column !important; width:100vw !important; height:100dvh !important; max-width:none !important; border-radius:0 !important; animation:dsh-mobile-panel-in var(--dsh-mobile-motion-duration) var(--dsh-mobile-motion-ease); }
@@ -343,15 +346,15 @@ ${sidebarFlowStyles('html.dsh-native-mobile-active')}
   [data-dsh-mobile-settings-content] { flex:1 1 auto !important; width:100% !important; min-height:0 !important; }
    [data-dsh-mobile-settings-options] { box-sizing:border-box !important; width:100% !important; padding:4px 16px max(24px,env(safe-area-inset-bottom)) !important; overflow-x:hidden !important; }
    [data-dsh-mobile-settings-options] > * { width:100% !important; min-width:0 !important; }
-   [data-dsh-mobile-settings-options] [data-slot="settings.general.item"] > [data-slot-item][data-plugin] > [class*="_row"],
-   [data-dsh-mobile-settings-options] [data-slot="settings.general.item"] > [class*="_row"] { flex-direction:column !important; align-items:stretch !important; gap:12px !important; }
-  [data-dsh-mobile-settings-options] [data-slot="settings.general.item"] [class*="_rowText"] { width:100% !important; padding-right:0 !important; }
-  [data-dsh-mobile-settings-options] [data-slot="settings.general.item"] [class*="_selector"] { box-sizing:border-box !important; align-self:flex-start !important; justify-content:space-between !important; min-width:0 !important; min-height:48px !important; max-width:100% !important; }
+   [data-dsh-mobile-settings-options] :is([data-slot="settings.general.item"],[data-slot="dsh-mobile.settings.general.item"]) > [data-slot-item][data-plugin] > [class*="_row"],
+   [data-dsh-mobile-settings-options] :is([data-slot="settings.general.item"],[data-slot="dsh-mobile.settings.general.item"]) > [class*="_row"] { flex-direction:column !important; align-items:stretch !important; gap:12px !important; }
+  [data-dsh-mobile-settings-options] :is([data-slot="settings.general.item"],[data-slot="dsh-mobile.settings.general.item"]) [class*="_rowText"] { width:100% !important; padding-right:0 !important; }
+  [data-dsh-mobile-settings-options] :is([data-slot="settings.general.item"],[data-slot="dsh-mobile.settings.general.item"]) [class*="_selector"] { box-sizing:border-box !important; align-self:flex-start !important; justify-content:space-between !important; min-width:0 !important; min-height:48px !important; max-width:100% !important; }
   [data-dsh-mobile-settings-options] :is(input,select,textarea,button) { max-width:100%; }
   [data-dsh-mobile-settings-options] :is(input,select,textarea) { box-sizing:border-box; width:100%; min-width:0; }
   /* Local steppers and native page-scale controls keep their own touch targets. */
-  [data-dsh-mobile-settings-options] [data-slot="settings.general.item"] .dsh-mobile-settings_fontControls button { flex:0 0 auto !important; width:auto !important; min-width:48px !important; align-self:center !important; justify-content:center !important; }
-  [data-dsh-mobile-settings-options] [data-slot="settings.general.item"] .dsh-mobile-settings_fontControls select { flex:0 0 auto !important; width:auto !important; min-width:76px !important; align-self:center !important; }
+  [data-dsh-mobile-settings-options] :is([data-slot="settings.general.item"],[data-slot="dsh-mobile.settings.general.item"]) .dsh-mobile-settings_fontControls button { flex:0 0 auto !important; width:auto !important; min-width:48px !important; align-self:center !important; justify-content:center !important; }
+  [data-dsh-mobile-settings-options] :is([data-slot="settings.general.item"],[data-slot="dsh-mobile.settings.general.item"]) .dsh-mobile-settings_fontControls select { flex:0 0 auto !important; width:auto !important; min-width:76px !important; align-self:center !important; }
   [data-dsh-mobile-settings-options] [data-mobile-font-setting] .dsh-mobile-settings_row { flex-wrap:wrap !important; }
   [data-dsh-mobile-settings-options] [data-mobile-font-setting] .dsh-mobile-settings_rowText { flex:1 1 140px !important; width:auto !important; padding-right:8px !important; }
   [data-dsh-mobile-settings-options] [class*="_head"] { min-width:0; flex-wrap:wrap; }
@@ -477,7 +480,7 @@ The pill anchor carries data-composer-stat (singular) from 0.2.1-alpha.2 on; ear
 @keyframes dsh-mobile-panel-in { from { opacity:.72; transform:translateY(6px); } }
 @keyframes dsh-mobile-view-in { from { opacity:.58; transform:translateY(5px); } }
 @media (max-width:420px) {
-  [data-dsh-mobile-settings-options] [data-slot="settings.general.item"] [class*="_selector"] { align-self:stretch !important; width:100% !important; }
+  [data-dsh-mobile-settings-options] :is([data-slot="settings.general.item"],[data-slot="dsh-mobile.settings.general.item"]) [class*="_selector"] { align-self:stretch !important; width:100% !important; }
   [data-dsh-mobile-message-column] [data-context-fields] > * { grid-template-columns:1fr !important; }
 }
 @media (prefers-reduced-motion:reduce) {

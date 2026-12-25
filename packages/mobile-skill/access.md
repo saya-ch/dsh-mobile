@@ -34,7 +34,7 @@ mobile-access/
 ├── staging/                   install scratch space
 ├── caddy/                     managed Caddy config, credentials and data
 ├── iroh-tls/                  CA the phone pins for iroh (ca.pem)
-├── mobile-push/               web-push state
+├── mobile-push/               web-push state and APNs config/registration sidecars
 ├── installation-id            per-installation id, also the FRP proxy suffix
 ├── websocket-paths.json       third-party WebSocket paths the user allowed
 ├── client-modules.json        client modules excluded from the mobile page
@@ -65,7 +65,7 @@ Every file here is owned by the plugin. Do not hand-edit, move or delete one to 
 | `cloudflared` | Nothing for a quick tunnel; for a named tunnel: Cloudflare account, connector token, a hostname in that account, and the route pointing at `http://127.0.0.1:<port>` | `<state>/remote/cloudflared/tunnel.json` | cloudflared 2026.10.7 |
 | `frp` | A public VPS running frps (or an existing frps to attach to), plus a domain or public IPv4 | `<state>/remote/frp/config/settings.json` | frpc 0.70.1 |
 | `origin` | Their own reverse proxy terminating public HTTPS, plus reachable public ingress | `<state>/remote/origin/config/settings.json` | nothing (or Caddy, if managed mode) |
-| `iroh` | The full Android app; the component download | `<state>/remote/iroh/control.json`, plus `relay.json` for the relay choice | iroh host 0.1.0-alpha.2 |
+| `iroh` | The full Android app or Windows client (Alpha preview); the component download | `<state>/remote/iroh/control.json`, plus `relay.json` for the relay choice | iroh host 0.1.0-alpha.3 |
 
 **Never perform an account step for the user.** Signing in to Tailscale, pasting a cpolar Authtoken, creating a Cloudflare tunnel and confirming an SSH host key all authorize access to their machine. Explain the step and let them do it.
 
@@ -79,7 +79,7 @@ Every file here is owned by the plugin. Do not hand-edit, move or delete one to 
 - Cloudflare already in use → **cloudflared**; quick tunnel for a one-off address, named tunnel for a stable hostname.
 - Already running frps → **frp** (attach mode touches nothing on their server).
 - Own reverse proxy with public HTTPS → **origin**.
-- No account anywhere and both ends can reach a relay → **iroh** (needs the full App, not a browser).
+- No account anywhere and both ends can reach a relay → **iroh** (needs the full Android app or Windows client, not a browser).
 
 State the trade-off instead of choosing silently: a remote channel puts the desktop behind a public URL, and pairing is what keeps it private.
 
@@ -97,7 +97,7 @@ curl -s -X POST "$DSH_WEB_URL/api/mobile-access/remote/iroh/relay" \
   -d '{"mode":"official"}'
 ```
 
-A rejected body answers `400 iroh_relay_invalid`. A relay that cannot be reached reports `iroh_relay_unreachable`, and that is a **degradation hint, not a channel failure**: the configured relays share the candidate pool with the n0 relays, so the channel usually keeps working and the sidecar keeps running, and the panel names the unreachable relay instead of reporting a broken transport. Only a sidecar that reports the relay failure as fatal ends the channel, with the same code. When a relay answers again the sidecar sends one `relay-recovered` event and the panel clears the hint; reconnecting or restarting the channel clears it as well, and a later outage can be reported again. The recovery event is opt-in with `--relay-recovery`, which the plugin passes only when a relay is configured and the sidecar is `0.1.0-alpha.3` or newer, so an older plugin never receives an event type it does not know and keeps the hint until it reconnects. Official and custom relays need a sidecar that understands `--relay-url`, which is `0.1.0-alpha.3` or newer; the pinned sidecar does not, so the write is refused up front with `409 iroh_relay_sidecar_required` and the channel refuses to start with the same code instead of using the relay. `default` keeps working with the pinned sidecar.
+A rejected body answers `400 iroh_relay_invalid`. A relay that cannot be reached reports `iroh_relay_unreachable`, and that is a **degradation hint, not a channel failure**: the configured relays share the candidate pool with the n0 relays, so the channel usually keeps working and the sidecar keeps running, and the panel names the unreachable relay instead of reporting a broken transport. Only a sidecar that reports the relay failure as fatal ends the channel, with the same code. When a relay answers again the sidecar sends one `relay-recovered` event and the panel clears the hint; reconnecting or restarting the channel clears it as well, and a later outage can be reported again. The recovery event is opt-in with `--relay-recovery`, which the plugin passes only when a relay is configured and the sidecar is `0.1.0-alpha.3` or newer, so an older plugin never receives an event type it does not know and keeps the hint until it reconnects. Official and custom relays need a sidecar that understands `--relay-url`, which is `0.1.0-alpha.3` or newer. The plugin now pins `0.1.0-alpha.3`; if an older sidecar is still installed, the write is refused up front with `409 iroh_relay_sidecar_required` and the channel refuses to start with the same code instead of using the relay. `default` keeps working with older sidecars. When `providers.iroh.component.updateAvailable` is `true`, the panel displays an explicit **Update official component** button (both in the iroh component section and inline under the Relay note), and updating an already-enabled channel reconnects automatically; never install or update components without the user's explicit request.
 
 The modes, the accepted URL shape and what a relay changes for pairing: [channels.md](references/channels.md#iroh).
 
@@ -184,6 +184,10 @@ The phone can receive notifications for questions, plans, approvals, responses, 
 
 Routes under `/mobile-access/push/`: `config`, `subscription`, `preferences`, `disable`, `test`, `resolve`. Permission and enrollment follow the user's explicit gesture in DSH General settings, not page load. A test accepted by the provider is not a physical delivery receipt.
 
+- **iOS App push (APNs):** configured under **Remote Access → Settings** (beside Diagnostics and Devices) through the strictly loopback-only `/api/mobile-access/push/apns` route; the `.p8` key is write-only and never echoed back.
+- **Agent Team response deferral:** when DSH exposes the optional `subagents` runtime, ordinary lead responses on Web Push, iOS APNs and Android task notifications/progress wait for teammates to settle within the 30-minute outcome expiry so only the latest lead turn notifies.
+- **General settings grouping:** plugin-added rows live in their own **Mobile access** block under **Settings → General** on DSH hosts that support `settings.general.group` (falling back to flat rows on older hosts).
+
 ## Other clients and version floors
 
 The phone is not the only front end, and their versions are independent of the plugin's.
@@ -191,8 +195,8 @@ The phone is not the only front end, and their versions are independent of the p
 | Client | Version | Notes |
 |---|---|---|
 | Android app | minimum **0.2.2** | The gateway publishes it through `GET /mobile-access/metadata` and the diagnostic `versions` check only prints it — the computer cannot observe the installed App version, so the user has to report that |
-| Android app, iroh | **0.7.0+**, full app | The compatibility APK and mobile browsers cannot use iroh at all |
-| Windows desktop client | own `windows-v*` track, currently 0.1.5-alpha | A WebView2 shell that opens the same authenticated page and the same pairing link; Windows 10 1809+/11 x64, needs Evergreen WebView2 |
+| Android app, iroh | **0.7.0+**, full app (**0.8.15+** for `relay` descriptors) | The compatibility APK and mobile browsers cannot use iroh at all; `default` (n0) keeps working on 0.7.0+ |
+| Windows desktop client | own `windows-v*` track, currently 0.1.5-alpha | A WebView2 shell opening the same authenticated page and pairing link; Windows 10 1809+/11 x64 (Evergreen WebView2). Also supports iroh via `phone-sim` (including `--relay-url` with sidecar `0.1.0-alpha.3`, without `PeerPath` reporting or relay outage probing) |
 | iOS / iPadOS | Safari, PWA | Add to Home Screen is required for Web Push |
 | Any browser | current | Works for LAN, Funnel, cpolar, cloudflared, frp and origin; **not** iroh |
 
@@ -211,6 +215,7 @@ Users describe symptoms and wishes, not channels. Match the request, then read o
 | "Which channel should I use?" | [Choosing a channel](#choosing-a-channel) | State the trade-off instead of picking silently |
 | "Turn remote access on/off" | `POST /remote/control` | The switch is persisted; readiness is a separate question |
 | "Use a different relay for iroh" | `POST /remote/iroh/relay` | The relay is a channel setting, not a pairing one; the accepted URL shape is in [channels.md](references/channels.md#iroh) |
+| "Update the iroh sidecar / official relay is disabled" | `GET /remote/control` (`providers.iroh.component`) | Check `updateAvailable`, `version`, `targetVersion` and `previousVersion`; let the user click **Update official component** or explicitly confirm `POST /remote/iroh/component/install` (`{confirm:true}`) |
 | "I lost my phone, cut it off" | `GET /remote/devices` to find it, then `POST /remote/devices/revoke` | Revoking deletes the record and drops its live connections immediately |
 | "My phone gets no notifications" | [Web Push](#web-push-notifications) | Stable HTTPS, Apple Home Screen vs. Android Chrome candidate vs. independent App task reminders |
 | "Some third-party plugin doesn't work on the phone" | `GET /remote/websocket-paths` and `GET /remote/websocket-paths/blocked` | Allow the exact path with `POST /remote/websocket-paths` |

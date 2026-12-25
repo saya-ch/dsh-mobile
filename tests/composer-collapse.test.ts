@@ -5,6 +5,7 @@ import {
   COMPOSER_COLLAPSE_STORAGE_KEY,
   ComposerCollapseTracker,
   composerCollapseConfigFrom,
+  installComposerReadingMode,
   readComposerCollapseEnabled,
   selectActiveSessionRunning,
   subscribeComposerCollapseEnabled,
@@ -59,43 +60,39 @@ function installBrowserGlobals(storage: ReturnType<typeof memStorage>) {
 }
 
 describe('ComposerCollapseTracker', () => {
-  it('tracks reading progress and collapses at the threshold', () => {
-    const t = new ComposerCollapseTracker(enabledConfig({ collapseThresholdPx: 480 }))
-    expect(t.sample(100)).toBe('expanded')
-    expect(t.sample(200)).toBe('expanded')
-    expect(t.sample(200)).toBe('collapsed') // 500 >= 480
+  it('tracks upward reading progress and collapses once away from bottom', () => {
+    const t = new ComposerCollapseTracker(enabledConfig({ collapseThresholdPx: 160, awayFromBottomPx: 240, nearBottomPx: 80 }))
+    expect(t.sample(-100, 300)).toBe('expanded')
+    expect(t.sample(-50, 350)).toBe('expanded')
+    expect(t.sample(-20, 370)).toBe('collapsed') // 170 >= 160 and 370 >= 240
   })
 
-  it('reduces reading progress when scrolling back up', () => {
-    const t = new ComposerCollapseTracker(enabledConfig({ collapseThresholdPx: 480 }))
-    t.sample(100)
-    t.sample(200)
-    expect(t.sample(-150)).toBe('expanded')
-    expect(t.progress()).toBe(150)
+  it('does not collapse near the bottom or before awayFromBottomPx', () => {
+    const t = new ComposerCollapseTracker(enabledConfig({ collapseThresholdPx: 100, awayFromBottomPx: 240, nearBottomPx: 80 }))
+    expect(t.sample(-200, 60)).toBe('expanded')
+    expect(t.progress()).toBe(0)
+    expect(t.sample(-150, 200)).toBe('expanded') // 150 >= 100 but 200 < 240
+    expect(t.sample(-10, 250)).toBe('collapsed')
   })
 
-  it('stays collapsed until the upward run reaches reverseResetPx', () => {
-    const t = new ComposerCollapseTracker(enabledConfig({ collapseThresholdPx: 100, reverseResetPx: 80 }))
-    t.sample(120)
-    expect(t.stateValue).toBe('collapsed')
-    // The reset distance is a dead zone, so a few pixels are not enough.
-    expect(t.sample(-10)).toBe('collapsed')
-    expect(t.sample(-70)).toBe('expanded')
+  it('spends reading progress when scrolling back down', () => {
+    const t = new ComposerCollapseTracker(enabledConfig({ collapseThresholdPx: 160, awayFromBottomPx: 240, nearBottomPx: 80 }))
+    t.sample(-120, 300)
+    expect(t.sample(50, 250)).toBe('expanded')
+    expect(t.progress()).toBe(70)
+  })
+
+  it('stays collapsed during minor downward scrolls until returning nearBottomPx', () => {
+    const t = new ComposerCollapseTracker(enabledConfig({ collapseThresholdPx: 100, awayFromBottomPx: 240, nearBottomPx: 80 }))
+    expect(t.sample(-120, 400)).toBe('collapsed')
+    expect(t.sample(150, 250)).toBe('collapsed')
+    expect(t.sample(180, 70)).toBe('expanded')
     expect(t.progress()).toBe(0)
   })
 
-  it('restarts the upward run when scrolling down again', () => {
-    const t = new ComposerCollapseTracker(enabledConfig({ collapseThresholdPx: 100, reverseResetPx: 80 }))
-    t.sample(120)
-    t.sample(-70)
-    t.sample(30)
-    expect(t.sample(-70)).toBe('collapsed')
-    expect(t.sample(-15)).toBe('expanded')
-  })
-
   it('expand() restores the composer and clears progress', () => {
-    const t = new ComposerCollapseTracker(enabledConfig({ collapseThresholdPx: 100 }))
-    t.sample(120)
+    const t = new ComposerCollapseTracker(enabledConfig({ collapseThresholdPx: 100, awayFromBottomPx: 240, nearBottomPx: 80 }))
+    t.sample(-120, 400)
     t.expand()
     expect(t.stateValue).toBe('expanded')
     expect(t.progress()).toBe(0)
@@ -104,11 +101,11 @@ describe('ComposerCollapseTracker', () => {
   it('ignores everything when disabled and reports the switch', () => {
     const t = new ComposerCollapseTracker(COMPOSER_COLLAPSE_DEFAULTS)
     expect(t.enabled).toBe(false)
-    expect(t.sample(200)).toBe('expanded')
-    expect(t.sample(500)).toBe('expanded')
+    expect(t.sample(-200, 400)).toBe('expanded')
+    expect(t.sample(-500, 900)).toBe('expanded')
     t.setEnabled(true)
     expect(t.enabled).toBe(true)
-    expect(t.sample(600)).toBe('collapsed')
+    expect(t.sample(-200, 400)).toBe('collapsed')
     t.setEnabled(false)
     expect(t.stateValue).toBe('expanded')
   })
@@ -224,7 +221,7 @@ describe('ComposerCollapseSettings row', () => {
   })
 
   it('keeps every locale populated', () => {
-    for (const locale of ['en', 'zh', 'it'] as const) {
+    for (const locale of ['it', 'en', 'zh', 'ja', 'ko', 'es', 'fr', 'de'] as const) {
       expect(COMPOSER_COLLAPSE_COPY[locale].title.length).toBeGreaterThan(0)
       expect(COMPOSER_COLLAPSE_COPY[locale].desc.length).toBeGreaterThan(0)
       expect(COMPOSER_COLLAPSE_COPY[locale].on).not.toBe(COMPOSER_COLLAPSE_COPY[locale].off)
@@ -285,7 +282,147 @@ describe('layout integration contract', () => {
     // upstream SessionSummary field.
     expect(layout).toContain('props.useSessions(selectActiveSessionRunning)')
     expect(wiring).toContain('state.byId[id]?.running === true')
+    expect(wiring).toContain('[data-slot="conversation.input.attachments"] [role="group"] > *')
     expect(layout).not.toMatch(/\[data-composer-card\]\{display:none/)
+  })
+
+  it('expands only when focus enters the composer card, not a dock pill outside it', () => {
+    const storage = memStorage({ [COMPOSER_COLLAPSE_STORAGE_KEY]: 'true' })
+    installBrowserGlobals(storage)
+    const docBus = new EventTarget()
+    const attrs = new Map<string, string>()
+    const styles = new Map<string, string>()
+    class FakeEl {
+      constructor(readonly inCard: boolean) {}
+      closest(selector: string) { return selector === '[data-composer-card]' && this.inCard ? this : null }
+    }
+    const scroller = {
+      scrollTop: 800,
+      scrollHeight: 1600,
+      clientHeight: 600,
+      hasAttribute: (name: string) => name === 'data-conversation-scroll',
+    }
+    const card = {
+      querySelector: () => null,
+      contains: () => false,
+    }
+    const doc = {
+      documentElement: {
+        setAttribute: (k: string, v: string) => { attrs.set(k, v) },
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        style: {
+          setProperty: (k: string, v: string) => { styles.set(k, v) },
+          removeProperty: (k: string) => { styles.delete(k) },
+        },
+      },
+      activeElement: null,
+      defaultView: {
+        HTMLElement: Object,
+        Element: FakeEl,
+        MutationObserver: class { observe() {} disconnect() {} },
+        requestAnimationFrame: (cb: () => void) => { cb(); return 1 },
+        cancelAnimationFrame: () => {},
+      },
+      querySelector: (sel: string) => sel === '[data-conversation-scroll]' ? scroller : sel === '[data-composer-card]' ? card : null,
+      querySelectorAll: () => [],
+      addEventListener: docBus.addEventListener.bind(docBus),
+      removeEventListener: docBus.removeEventListener.bind(docBus),
+    } as unknown as Document
+    const handle = installComposerReadingMode({ restoreLabel: 'Show composer', isRunning: () => false, doc })
+    scroller.scrollTop = 500
+    const scrollEvent = new Event('scroll')
+    Object.defineProperty(scrollEvent, 'target', { value: scroller })
+    docBus.dispatchEvent(scrollEvent)
+    expect(attrs.get('data-dsh-mobile-composer-collapsed')).toBe('true')
+
+    const dockFocus = new Event('focusin')
+    Object.defineProperty(dockFocus, 'target', { value: new FakeEl(false) })
+    docBus.dispatchEvent(dockFocus)
+    expect(attrs.get('data-dsh-mobile-composer-collapsed')).toBe('true')
+
+    const cardFocus = new Event('focusin')
+    Object.defineProperty(cardFocus, 'target', { value: new FakeEl(true) })
+    docBus.dispatchEvent(cardFocus)
+    expect(attrs.get('data-dsh-mobile-composer-collapsed')).toBe('false')
+    handle.dispose()
+  })
+
+  it('resets lastTop when the scroll container element is replaced', () => {
+    const storage = memStorage({ [COMPOSER_COLLAPSE_STORAGE_KEY]: 'true' })
+    installBrowserGlobals(storage)
+    const docBus = new EventTarget()
+    const attrs = new Map<string, string>()
+    const styles = new Map<string, string>()
+    class FakeEl { closest() { return null } }
+    const portA = { scrollTop: 3000, scrollHeight: 4000, clientHeight: 600, hasAttribute: (n: string) => n === 'data-conversation-scroll' }
+    const portB = { scrollTop: 200, scrollHeight: 1600, clientHeight: 600, hasAttribute: (n: string) => n === 'data-conversation-scroll' }
+    let activePort = portA
+    const doc = {
+      documentElement: {
+        setAttribute: (k: string, v: string) => { attrs.set(k, v) },
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        style: { setProperty: (k: string, v: string) => { styles.set(k, v) }, removeProperty: (k: string) => { styles.delete(k) } },
+      },
+      activeElement: null,
+      defaultView: {
+        HTMLElement: Object,
+        Element: FakeEl,
+        MutationObserver: class { observe() {} disconnect() {} },
+        requestAnimationFrame: (cb: () => void) => { cb(); return 1 },
+        cancelAnimationFrame: () => {},
+      },
+      querySelector: (sel: string) => sel === '[data-conversation-scroll]' ? activePort : null,
+      querySelectorAll: () => [],
+      addEventListener: docBus.addEventListener.bind(docBus),
+      removeEventListener: docBus.removeEventListener.bind(docBus),
+    } as unknown as Document
+    const handle = installComposerReadingMode({ restoreLabel: 'Show composer', isRunning: () => false, doc })
+    activePort = portB
+    const swapEvent = new Event('scroll')
+    Object.defineProperty(swapEvent, 'target', { value: portB })
+    docBus.dispatchEvent(swapEvent)
+    expect(attrs.get('data-dsh-mobile-composer-collapsed')).toBeUndefined()
+    handle.dispose()
+  })
+
+  it('guards attachment and card focus even if the editor selector does not match', () => {
+    const storage = memStorage({ [COMPOSER_COLLAPSE_STORAGE_KEY]: 'true' })
+    installBrowserGlobals(storage)
+    const docBus = new EventTarget()
+    const attrs = new Map<string, string>()
+    const styles = new Map<string, string>()
+    class FakeEl { closest() { return null } }
+    const scroller = { scrollTop: 800, scrollHeight: 1600, clientHeight: 600, hasAttribute: (n: string) => n === 'data-conversation-scroll' }
+    const card = {
+      querySelector: (sel: string) => sel.includes('attachments') ? {} : null,
+      contains: () => false,
+    }
+    const doc = {
+      documentElement: {
+        setAttribute: (k: string, v: string) => { attrs.set(k, v) },
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        style: { setProperty: (k: string, v: string) => { styles.set(k, v) }, removeProperty: (k: string) => { styles.delete(k) } },
+      },
+      activeElement: null,
+      defaultView: {
+        HTMLElement: Object,
+        Element: FakeEl,
+        MutationObserver: class { observe() {} disconnect() {} },
+        requestAnimationFrame: (cb: () => void) => { cb(); return 1 },
+        cancelAnimationFrame: () => {},
+      },
+      querySelector: (sel: string) => sel === '[data-conversation-scroll]' ? scroller : sel === '[data-composer-card]' ? card : null,
+      querySelectorAll: () => [],
+      addEventListener: docBus.addEventListener.bind(docBus),
+      removeEventListener: docBus.removeEventListener.bind(docBus),
+    } as unknown as Document
+    const handle = installComposerReadingMode({ restoreLabel: 'Show composer', isRunning: () => false, doc })
+    scroller.scrollTop = 500
+    const scrollEvent = new Event('scroll')
+    Object.defineProperty(scrollEvent, 'target', { value: scroller })
+    docBus.dispatchEvent(scrollEvent)
+    expect(attrs.get('data-dsh-mobile-composer-collapsed')).toBeUndefined()
+    handle.dispose()
   })
 
   it('keeps the visualViewport guard on the layout source', () => {

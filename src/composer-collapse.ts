@@ -1,18 +1,17 @@
 /**
  * Reading-mode composer collapse for the dedicated Mobile layout (issue #194).
  *
- * While the user scrolls down through a long conversation, the composer keeps
- * its full multi-row height and crowds the reading area. This module tracks the
- * conversation scroller and collapses the composer once the user has scrolled
- * down past roughly one viewport while reading, then expands it again when the
- * user scrolls back up toward the top (reading is done, input is likely).
+ * A conversation opens at its bottom, where the composer is needed. Reading means
+ * scrolling UP into history, so the composer collapses once the user has scrolled up
+ * a clear distance and is well away from the bottom, and it expands again when the
+ * user comes back near the bottom (reading is done, replying is likely).
  *
  * The feature is opt-in and disabled by default, so existing layouts are never
  * silently changed. Collapse is a CSS-only presentation toggle driven by a
  * data- attribute on the document element; the composer and its draft stay owned
  * by DSH. A collapse is always recoverable: tapping the collapsed card, focusing
  * the composer, opening the keyboard, having a draft, a running reply, or
- * scrolling toward the top expands it again.
+ * returning near the bottom expands it again.
  */
 
 export type ComposerCollapseState = 'expanded' | 'collapsed'
@@ -20,16 +19,19 @@ export type ComposerCollapseState = 'expanded' | 'collapsed'
 export interface ComposerCollapseConfig {
   /** Master switch; disabled by default so the behavior is opt-in. */
   readonly enabled: boolean
-  /** Scroll distance (px) that counts as "reading down" past one viewport. */
+  /** Upward scroll travel (px) that counts as reading history. */
   readonly collapseThresholdPx: number
-  /** A downward run resets when the user scrolls up at least this far (px). */
-  readonly reverseResetPx: number
+  /** The reader must also be at least this far (px) from the bottom to collapse. */
+  readonly awayFromBottomPx: number
+  /** Within this distance (px) of the bottom the composer is always expanded. */
+  readonly nearBottomPx: number
 }
 
 export const COMPOSER_COLLAPSE_DEFAULTS: Readonly<ComposerCollapseConfig> = {
   enabled: false,
-  collapseThresholdPx: 480,
-  reverseResetPx: 80,
+  collapseThresholdPx: 160,
+  awayFromBottomPx: 240,
+  nearBottomPx: 80,
 }
 
 /**
@@ -39,7 +41,6 @@ export const COMPOSER_COLLAPSE_DEFAULTS: Readonly<ComposerCollapseConfig> = {
  */
 export class ComposerCollapseTracker {
   private readingProgress = 0
-  private reverseProgress = 0
   private state: ComposerCollapseState = 'expanded'
   private config: Readonly<ComposerCollapseConfig>
 
@@ -61,34 +62,24 @@ export class ComposerCollapseTracker {
   /**
    * Feed one scroll sample; returns the resulting presentation state.
    *
-   * reverseResetPx is a deliberate dead zone: a collapsed composer stays
-   * collapsed until the user scrolls back up at least that far, so a 1px jitter
-   * does not flip the layout on every frame.
+   * @param deltaY - scrollTop change since the previous sample (negative = up, into history).
+   * @param distanceFromBottom - px between the viewport's bottom edge and the end of the conversation.
+   *
+   * Near the bottom the composer is always open. Collapsing needs both a deliberate
+   * upward run and real distance from the bottom, and a collapsed composer stays
+   * collapsed while the reader moves through history, so scrolling back down a
+   * little to re-read does not pop it open.
    */
-  sample(deltaY: number): ComposerCollapseState {
-    if (!this.config.enabled) {
+  sample(deltaY: number, distanceFromBottom: number): ComposerCollapseState {
+    if (!this.config.enabled || distanceFromBottom <= this.config.nearBottomPx) {
       this.reset()
       return this.state
     }
-    if (this.state === 'collapsed') {
-      if (deltaY > 0) {
-        // Still reading down; restart any pending reverse run.
-        this.reverseProgress = 0
-        return this.state
-      }
-      this.reverseProgress += -deltaY
-      if (this.reverseProgress >= Math.max(this.config.reverseResetPx, 1)) this.reset()
-      return this.state
-    }
-    if (deltaY < 0) {
-      // Scrolling up reduces reading intent.
-      this.readingProgress = Math.max(0, this.readingProgress + deltaY)
-      this.reverseProgress = 0
-      return this.state
-    }
-    this.readingProgress += deltaY
-    this.reverseProgress = 0
-    if (this.readingProgress >= this.config.collapseThresholdPx) this.state = 'collapsed'
+    // Upward travel builds reading intent; downward travel spends it.
+    this.readingProgress = Math.max(0, this.readingProgress - deltaY)
+    if (this.state === 'expanded'
+      && this.readingProgress >= this.config.collapseThresholdPx
+      && distanceFromBottom >= this.config.awayFromBottomPx) this.state = 'collapsed'
     return this.state
   }
 
@@ -109,7 +100,6 @@ export class ComposerCollapseTracker {
   private reset(): void {
     this.state = 'expanded'
     this.readingProgress = 0
-    this.reverseProgress = 0
   }
 }
 
@@ -267,17 +257,24 @@ export function installComposerReadingMode(options: ComposerReadingModeOptions):
   // The document itself never scrolls (html/body/#root are height:100% with
   // overflow:hidden); the conversation scrolls inside the container above, so its
   // scrollTop is the only truthful reading progress.
-  let lastTop = scroller()?.scrollTop ?? 0
+  let lastScroller: HTMLElement | undefined = scroller()
+  let lastTop = lastScroller?.scrollTop ?? 0
   let frame: number | undefined
   let disposed = false
   const sample = (): void => {
     if (disposed) return
     frame = undefined
     const port = scroller()
-    if (port === undefined) return
+    if (port === undefined) { lastScroller = undefined; return }
+    if (port !== lastScroller) {
+      lastScroller = port
+      lastTop = port.scrollTop
+      return
+    }
     const top = port.scrollTop
     const delta = top - lastTop
     lastTop = top
+    const distanceFromBottom = Math.max(0, port.scrollHeight - top - port.clientHeight)
     // A streaming reply returns the composer phase to plain, so Stop has to stay
     // reachable: never collapse away an active generation. A draft is the same
     // promise from the other side: the composer is the only place it is visible,
@@ -286,7 +283,7 @@ export function installComposerReadingMode(options: ComposerReadingModeOptions):
       expand()
       return
     }
-    apply(tracker.sample(delta) === 'collapsed')
+    apply(tracker.sample(delta, distanceFromBottom) === 'collapsed')
   };
   const onScroll = (event: Event): void => {
     const target = event.target
@@ -300,7 +297,14 @@ export function installComposerReadingMode(options: ComposerReadingModeOptions):
   const busy = (): boolean => {
     if (options.isRunning()) return true
     const card = doc.querySelector(COMPOSER_CARD_SELECTOR)
-    const editor = card?.querySelector<HTMLElement>(COMPOSER_EDITOR_SELECTOR) ?? null
+    if (card === null) return false
+    // Attachments are part of the draft, and only the composer shows them.
+    if (card.querySelector('[data-slot="conversation.input.attachments"] [role="group"] > *') != null) return true
+    // Focus is the keyboard window: the user opened the composer and the soft
+    // keyboard is up, so collapsing would take the editor out from under it.
+    const focused = (doc as Document).activeElement
+    if (focused !== null && card.contains(focused)) return true
+    const editor = card.querySelector<HTMLElement>(COMPOSER_EDITOR_SELECTOR)
     if (editor === null) return false
     // Any phase other than plain means the composer is mid-submit. Deny-listing
     // the non-plain phases instead of allow-listing the in-flight ones keeps this
@@ -309,22 +313,27 @@ export function installComposerReadingMode(options: ComposerReadingModeOptions):
     // (e.g. sending) that must block too, not fall through to 'not busy'.
     const phase = editor.dataset.phase ?? ''
     if (phase !== '' && phase !== 'plain') return true
-    // Focus is the keyboard window: the user opened the composer and the soft
-    // keyboard is up, so collapsing would take the editor out from under it.
-    const focused = (doc as Document).activeElement
-    if (focused !== null && card !== null && card.contains(focused)) return true
     const text = (editor as HTMLTextAreaElement).value ?? editor.textContent ?? ''
     return text.trim() !== ''
   };
   const guard = (): void => { if (busy()) expand() }
-  const onPointerDown = (event: Event): void => {
+  const onExpandClick = (event: Event): void => {
     if (!collapsed) return
     const target = event.target
     if (target === null || !(target instanceof (view?.Element ?? Object))) return
     if ((target as Element).closest(COMPOSER_CARD_SELECTOR) === null) return
+    // Expand on click (not pointerdown) and swallow the expanding tap so the
+    // newly revealed toolbar buttons cannot fire from the same gesture.
+    event.preventDefault()
+    event.stopPropagation()
     expand()
   };
-  const onFocusIn = (): void => { expand() }
+  const onFocusIn = (event: Event): void => {
+    const target = event.target
+    if (target === null || !(target instanceof (view?.Element ?? Object))) return
+    if ((target as Element).closest(COMPOSER_CARD_SELECTOR) === null) return
+    expand()
+  }
   // The composer card is DSH's React output: it is replaced when a conversation
   // goes from empty to active, so the observed set is refreshed, not captured once.
   let observed: HTMLElement[] = []
@@ -340,13 +349,21 @@ export function installComposerReadingMode(options: ComposerReadingModeOptions):
   const observer = new (view?.MutationObserver ?? MutationObserver)(() => { observeCards(); guard() })
   observeCards()
   doc.addEventListener('scroll', onScroll, { passive: true, capture: true })
-  doc.addEventListener('pointerdown', onPointerDown, true)
+  doc.addEventListener('click', onExpandClick, true)
   doc.addEventListener('focusin', onFocusIn, true)
   const stopPreference = subscribeComposerCollapseEnabled(enabled => {
     tracker.setEnabled(enabled)
     if (!enabled) expand()
   })
-  const stopViewport = onViewportResize(onFocusIn)
+  let lastViewportHeight = globalThis.visualViewport?.height ?? 0
+  const stopViewport = onViewportResize(() => {
+    const nextHeight = globalThis.visualViewport?.height ?? lastViewportHeight
+    const shrankForKeyboard = lastViewportHeight > 0 && lastViewportHeight - nextHeight >= 100
+    lastViewportHeight = nextHeight
+    const card = doc.querySelector(COMPOSER_CARD_SELECTOR)
+    const focused = doc.activeElement
+    if (shrankForKeyboard || (focused !== null && card !== null && card.contains(focused))) expand()
+  })
   return {
     expand,
     dispose(): void {
@@ -354,7 +371,7 @@ export function installComposerReadingMode(options: ComposerReadingModeOptions):
       disposed = true
       if (frame !== undefined) view?.cancelAnimationFrame(frame)
       doc.removeEventListener('scroll', onScroll, { capture: true })
-      doc.removeEventListener('pointerdown', onPointerDown, true)
+      doc.removeEventListener('click', onExpandClick, true)
       doc.removeEventListener('focusin', onFocusIn, true)
       stopViewport()
       stopPreference()

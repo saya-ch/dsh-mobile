@@ -84,15 +84,19 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function installFooter(locale = 'en-US', hostname = 'localhost') {
+function installFooter(locale = 'en-US', hostname = 'localhost', { grouped = true }: { grouped?: boolean } = {}) {
   vi.useFakeTimers()
   const document = new FakeDocument()
   document.documentElement.lang = locale
   const window = Object.assign(new EventTarget(), { setTimeout, clearTimeout, setInterval, clearInterval })
   const disconnect = vi.fn()
   const disposeSlot = vi.fn()
+  const disposeGroup = vi.fn()
   const disposeSettings = vi.fn()
-  const injectSlot = vi.fn((_name: string, install: () => () => void) => install())
+  const injectSlot = vi.fn((name: string, install: () => () => void) => {
+    if (name === 'settings.general.group' && !grouped) return () => {}
+    return install()
+  })
   let renderer: ((wide: boolean) => ReactElement<TriggerProps>) | undefined
 
   vi.stubGlobal('document', document)
@@ -116,8 +120,13 @@ function installFooter(locale = 'en-US', hostname = 'localhost') {
     slots: {
       inject: injectSlot,
       register(options, component) {
-        if (options.name === 'settings.general.item') {
-          expect(options).toMatchObject({ id: 'dsh-mobile-client-modules', order: 120 })
+        if (options.name === 'settings.general.group') {
+          expect(options).toMatchObject({ id: 'dsh-mobile', order: 65 })
+          return disposeGroup
+        }
+        if (options.name === 'dsh-mobile.settings.general.item' || options.name === 'settings.general.item') {
+          expect(options.name).toBe(grouped ? 'dsh-mobile.settings.general.item' : 'settings.general.item')
+          expect(options).toMatchObject({ id: 'dsh-mobile-client-modules', order: 125 })
           const row = component({} as never) as ReactElement<{ scope: string; locale: string }>
           expect(row.props.scope).toBe('computer')
           expect(row.props.locale).toBe(locale.split('-')[0] === 'zh' ? 'zh' : locale.split('-')[0] === 'it' ? 'it' : 'en')
@@ -134,6 +143,7 @@ function installFooter(locale = 'en-US', hostname = 'localhost') {
     document,
     disconnect,
     disposeSlot,
+    disposeGroup,
     disposeSettings,
     injectSlot,
     render(wide: boolean): ReactElement<TriggerProps> {
@@ -226,8 +236,8 @@ describe('desktop Mobile Access footer', () => {
     ['it-IT', 'Accesso mobile'],
   ])('keeps a localized accessible name and the same vector icon in both widths for %s', (locale, label) => {
     const footer = installFooter(locale)
-    expect(footer.injectSlot.mock.calls.map(([name]) => name)).toEqual(['settings.general.item', 'sidebar.footer.action'])
-    expect(footer.injectSlot).toHaveBeenNthCalledWith(2, 'sidebar.footer.action', expect.any(Function))
+    expect(footer.injectSlot.mock.calls.map(([name]) => name)).toEqual(['settings.general.group', 'dsh-mobile.settings.general.item', 'sidebar.footer.action'])
+    expect(footer.injectSlot).toHaveBeenNthCalledWith(3, 'sidebar.footer.action', expect.any(Function))
     for (const wide of [true, false]) {
       const tree = footer.render(wide)
       const children = Children.toArray(tree.props.children) as ReactElement<{ children?: ReactNode }>[]
@@ -282,8 +292,8 @@ describe('desktop Mobile Access footer', () => {
 
   it('registers the desktop footer on a private LAN address', () => {
     const footer = installFooter('zh-CN', '192.168.50.23')
-    expect(footer.injectSlot.mock.calls.map(([name]) => name)).toEqual(['settings.general.item', 'sidebar.footer.action'])
-    expect(footer.injectSlot).toHaveBeenNthCalledWith(2, 'sidebar.footer.action', expect.any(Function))
+    expect(footer.injectSlot.mock.calls.map(([name]) => name)).toEqual(['settings.general.group', 'dsh-mobile.settings.general.item', 'sidebar.footer.action'])
+    expect(footer.injectSlot).toHaveBeenNthCalledWith(3, 'sidebar.footer.action', expect.any(Function))
     expect(footer.render(true).props).toMatchObject({ 'aria-label': '移动访问', title: '移动访问' })
   })
 

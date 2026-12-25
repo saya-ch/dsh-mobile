@@ -3012,17 +3012,34 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
           if (body.confirm !== true) throw new HttpError(400, 'bad_request')
           logger.info('iroh component install started')
           const tracker = installTracker('iroh')
+          let shouldReconnect = false
           try {
-            await remoteProviders.mutate(async () => irohComponent.install({
-              signal: tracker.begin(),
-              onProgress: (received, total, attempt) => { tracker.reportProgress(received, total, attempt) },
-            }))
+            await remoteProviders.mutate(async () => {
+              const previousExecutable = irohComponent.executable
+              const previousVersion = irohComponent.status().version
+              await irohComponent.install({
+                signal: tracker.begin(),
+                onProgress: (received, total, attempt) => { tracker.reportProgress(received, total, attempt) },
+              })
+              shouldReconnect = remoteControllers.iroh.status().enabled
+                && (irohComponent.executable !== previousExecutable || irohComponent.status().version !== previousVersion)
+            })
             logger.info('iroh component install completed')
           } catch (error) {
             logger.error('iroh component install failed: %s', failureText(error))
             throw error
           } finally {
             tracker.finish()
+          }
+          if (shouldReconnect) {
+            try {
+              await remoteProviders.mutate(async () => {
+                if (remoteControllers.iroh.status().enabled) await remoteControllers.iroh.reconnect()
+              })
+            } catch (error) {
+              // The new sidecar is already verified and promoted; do not report a failed install.
+              logger.warn('iroh reconnect after component update failed: %s', failureText(error))
+            }
           }
           sendJson(response, 200, remotePayload(), false)
           return

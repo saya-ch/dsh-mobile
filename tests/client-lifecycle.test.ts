@@ -2171,14 +2171,15 @@ describe('mobile-control localization', () => {
         'irohLaunchFailed', 'irohTimeout', 'irohInstallConfirm', 'installingIroh', 'switchingIroh',
         'reconnectingIroh', 'resetIrohConfirm', 'irohNotReady', 'irohPairingFailed', 'irohExited',
         'irohPairingTitle', 'generateIrohQr', 'enlargeQr', 'closeEnlargedQr', 'irohPairingReady',
-        'copyIrohPairingInfo', 'irohAdvancedTitle', 'irohPeersHelp', 'remoteDevicesIrohNote']) {
+        'copyIrohPairingInfo', 'irohAdvancedTitle', 'irohPeersHelp', 'remoteDevicesIrohNote',
+        'updateOfficial', 'updateWithSize', 'updatingIroh', 'irohUpdateConfirm', 'irohUpdateAvailableStatus', 'irohUpgradeRequiredStatus']) {
         expect(copy[key]?.length, `${locale}.${key}`).toBeGreaterThan(0)
       }
       for (const phrase of staleResetPhrases) {
         expect(copy.resetIrohConfirm, `${locale}.resetIrohConfirm`).not.toContain(phrase)
       }
       expect(copy.irohInstallConfirm, `${locale}.irohInstallConfirm`).toMatch(/macOS/u)
-      expect(copy.irohInstallConfirm, `${locale}.irohInstallConfirm`).toMatch(/17 M[Bo]/u)
+      expect(copy.irohInstallConfirm, `${locale}.irohInstallConfirm`).toMatch(/18 M[Bo]/u)
       for (const stale of ['pairing link', '配对链接', 'link di abbinamento', 'ペアリングリンク', '페어링 링크', 'enlace de emparejamiento', 'lien d\'appairage', 'Kopplungslink']) {
         expect((copy.irohLinkCopied ?? '').toLowerCase(), `${locale}.irohLinkCopied`).not.toContain(stale.toLowerCase())
         expect((copy.irohPairingCopyOnly ?? '').toLowerCase(), `${locale}.irohPairingCopyOnly`).not.toContain(stale.toLowerCase())

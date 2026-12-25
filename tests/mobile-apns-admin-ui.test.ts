@@ -1346,4 +1346,44 @@ describe('APNs admin 8-locale dictionary coverage and styles', () => {
     expect(APNS_ADMIN_STYLES).toContain('.dsh-mobile-control__apns')
     expect(CONTROL_STYLES).toContain(APNS_ADMIN_STYLES)
   })
+
+  it('supports defaultExpanded while keeping default collapsed, and mounts inside the Settings subpage', () => {
+    const doc = new FakeDocument()
+    const collapsed = installApnsAdminControl({
+      document: doc as unknown as Document,
+      signal: new AbortController().signal,
+      location: { protocol: 'http:', hostname: '127.0.0.1' },
+      request: async () => UNCONFIGURED_STATUS,
+      translate: translator('en'),
+    })
+    const collapsedToggle = (collapsed.section as unknown as FakeElement).querySelector('.dsh-mobile-control__apns-toggle')!
+    const collapsedBody = (collapsed.section as unknown as FakeElement).querySelector('.dsh-mobile-control__apns-body')!
+    expect(collapsedToggle.getAttribute('aria-expanded')).toBe('false')
+    expect(collapsedBody.hidden).toBe(true)
+    collapsed.dispose()
+
+    const expanded = installApnsAdminControl({
+      document: doc as unknown as Document,
+      signal: new AbortController().signal,
+      location: { protocol: 'http:', hostname: '127.0.0.1' },
+      request: async () => UNCONFIGURED_STATUS,
+      translate: translator('en'),
+      defaultExpanded: true,
+    })
+    const expandedToggle = (expanded.section as unknown as FakeElement).querySelector('.dsh-mobile-control__apns-toggle')!
+    const expandedBody = (expanded.section as unknown as FakeElement).querySelector('.dsh-mobile-control__apns-body')!
+    expect(expandedToggle.getAttribute('aria-expanded')).toBe('true')
+    expect(expandedBody.hidden).toBe(false)
+    expanded.dispose()
+
+    const { doc: mountedDoc, openPanel } = mountClientSurface('http://127.0.0.1:3080/', async () => Response.json({}))
+    openPanel()
+    const settingsView = mountedDoc.querySelector('.is-settings')!
+    expect(settingsView.hidden).toBe(true)
+    expect(settingsView.querySelector('.dsh-mobile-control__apns')).not.toBeNull()
+    const settingsBtn = mountedDoc.querySelectorAll('button').find(b => b.getAttribute('aria-label') === MOBILE_CONTROL_MESSAGES.en.openSettings)!
+    settingsBtn.click()
+    expect(settingsView.hidden).toBe(false)
+    expect(settingsView.querySelector('.dsh-mobile-control__apns-toggle')?.getAttribute('aria-expanded')).toBe('true')
+  })
 })

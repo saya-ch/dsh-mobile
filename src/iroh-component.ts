@@ -11,10 +11,12 @@ import { basename, isAbsolute, join, resolve } from 'node:path'
 import { downloadPinnedArtifact, COMPONENT_TOTAL_BUDGET_MS } from './component-download.js'
 import { assertIrohParents, ensureIrohDirectory, removeIrohTree, renameIrohPath } from './iroh-files.js'
 import { resolveIrohSidecarAt } from './iroh-manifest.js'
+import { compareIrohVersions } from './iroh-relay-config.js'
 
 /** How long the stream may deliver nothing before the attempt is abandoned. */
 const IDLE_TIMEOUT_MS = 120_000
-export const IROH_VERSION = '0.1.0-alpha.2'
+const STRICT_IROH_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u
+export const IROH_VERSION = '0.1.0-alpha.3'
 export const IROH_DOWNLOAD_PAGE = 'https://www.npmjs.com/package/dsh-mobile-iroh'
 export const IROH_RELEASE_PAGE = 'https://github.com/saya-ch/dsh-mobile-iroh/releases'
 
@@ -32,36 +34,36 @@ export interface IrohArtifact {
 }
 
 // Only independently verified official assets enter this source-owned catalog.
-// The bytes are the companion 0.1.0-alpha.2 release payloads, served verbatim
+// The bytes are the companion 0.1.0-alpha.3 release payloads, served verbatim
 // by the npm CDN; the SHA-256 pins make the mirror irrelevant to trust.
 export const IROH_COMPONENT_RELEASES: Readonly<Record<string, IrohArtifact>> = Object.freeze({
   'linux-x64': Object.freeze({
     version: IROH_VERSION, platform: 'linux', arch: 'x64', executableName: 'dsh-mobile-iroh-host-linux-x64',
-    downloadUrl: 'https://unpkg.com/dsh-mobile-iroh@0.1.0-alpha.2/native/dsh-mobile-iroh-host-linux-x64',
-    downloadBytes: 24451352, executableBytes: 24451352,
-    downloadSha256: 'be391dfba3f0f1323d4fe9989e56a0554ceaf74e00a44acdf4a3bfd163bdcab5',
-    executableSha256: 'be391dfba3f0f1323d4fe9989e56a0554ceaf74e00a44acdf4a3bfd163bdcab5',
+    downloadUrl: 'https://unpkg.com/dsh-mobile-iroh@0.1.0-alpha.3/native/dsh-mobile-iroh-host-linux-x64',
+    downloadBytes: 24775016, executableBytes: 24775016,
+    downloadSha256: '6eb8e39620d0186022477a41035d43593cb66620563357c3eaf4abd5e2c459a2',
+    executableSha256: '6eb8e39620d0186022477a41035d43593cb66620563357c3eaf4abd5e2c459a2',
   }),
   'win32-x64': Object.freeze({
     version: IROH_VERSION, platform: 'win32', arch: 'x64', executableName: 'dsh-mobile-iroh-host-win32-x64.exe',
-    downloadUrl: 'https://unpkg.com/dsh-mobile-iroh@0.1.0-alpha.2/native/dsh-mobile-iroh-host-win32-x64.exe',
-    downloadBytes: 14861312, executableBytes: 14861312,
-    downloadSha256: '38d32e37e535ae5c7174008057326fe1afdb1859650871043f02622099fc6cfa',
-    executableSha256: '38d32e37e535ae5c7174008057326fe1afdb1859650871043f02622099fc6cfa',
+    downloadUrl: 'https://unpkg.com/dsh-mobile-iroh@0.1.0-alpha.3/native/dsh-mobile-iroh-host-win32-x64.exe',
+    downloadBytes: 15151616, executableBytes: 15151616,
+    downloadSha256: '86ce7750b8f7b952f2b2b7eecb7c613e9377a0e334da2df545ce9e0191df4a8b',
+    executableSha256: '86ce7750b8f7b952f2b2b7eecb7c613e9377a0e334da2df545ce9e0191df4a8b',
   }),
   'darwin-x64': Object.freeze({
     version: IROH_VERSION, platform: 'darwin', arch: 'x64', executableName: 'dsh-mobile-iroh-host-darwin-x64',
-    downloadUrl: 'https://unpkg.com/dsh-mobile-iroh@0.1.0-alpha.2/native/dsh-mobile-iroh-host-darwin-x64',
-    downloadBytes: 18084584, executableBytes: 18084584,
-    downloadSha256: '2420851d31239e8a4f875370debc774ac82a89567445d96a64e6725ee15bd596',
-    executableSha256: '2420851d31239e8a4f875370debc774ac82a89567445d96a64e6725ee15bd596',
+    downloadUrl: 'https://unpkg.com/dsh-mobile-iroh@0.1.0-alpha.3/native/dsh-mobile-iroh-host-darwin-x64',
+    downloadBytes: 18409320, executableBytes: 18409320,
+    downloadSha256: 'f9b452f7a0e9d032ed7c8c847644a440428bc65bfa8c12aacb984eb333a84b58',
+    executableSha256: 'f9b452f7a0e9d032ed7c8c847644a440428bc65bfa8c12aacb984eb333a84b58',
   }),
   'darwin-arm64': Object.freeze({
     version: IROH_VERSION, platform: 'darwin', arch: 'arm64', executableName: 'dsh-mobile-iroh-host-darwin-arm64',
-    downloadUrl: 'https://unpkg.com/dsh-mobile-iroh@0.1.0-alpha.2/native/dsh-mobile-iroh-host-darwin-arm64',
-    downloadBytes: 17632400, executableBytes: 17632400,
-    downloadSha256: 'e6106f481f8a1c1e2cb9d83e6e0bc91aaca1ce6d468556d387fcdc394f36ad29',
-    executableSha256: 'e6106f481f8a1c1e2cb9d83e6e0bc91aaca1ce6d468556d387fcdc394f36ad29',
+    downloadUrl: 'https://unpkg.com/dsh-mobile-iroh@0.1.0-alpha.3/native/dsh-mobile-iroh-host-darwin-arm64',
+    downloadBytes: 17959312, executableBytes: 17959312,
+    downloadSha256: 'c6a27e55a82069917593b29c86518383e4dfd1a2dc8d3631c6b45af187d403a2',
+    executableSha256: 'c6a27e55a82069917593b29c86518383e4dfd1a2dc8d3631c6b45af187d403a2',
   }),
 })
 
@@ -70,6 +72,9 @@ export interface IrohComponentStatus {
   readonly supported: boolean
   readonly installed: boolean
   readonly version: string
+  readonly targetVersion?: string
+  readonly updateAvailable?: boolean
+  readonly previousVersion?: string
   readonly downloadBytes: number
   readonly installedBytes: number
   readonly sourceUrl: string
@@ -251,12 +256,16 @@ export class IrohComponentManager {
     return task
   }
 
-  private baseStatus(): IrohComponentStatus {
+  private baseStatus(previousVersion?: string): IrohComponentStatus {
     const supported = this.artifact !== undefined
+    const targetVersion = this.artifact?.version ?? IROH_VERSION
     return Object.freeze({
       supported,
       installed: false,
       version: '',
+      targetVersion,
+      updateAvailable: supported && previousVersion !== undefined,
+      ...(previousVersion === undefined ? {} : { previousVersion }),
       downloadBytes: this.artifact?.downloadBytes ?? 0,
       installedBytes: 0,
       sourceUrl: this.artifact?.downloadUrl ?? IROH_DOWNLOAD_PAGE,
@@ -267,18 +276,56 @@ export class IrohComponentManager {
   }
 
   private publishInstalled(artifact: IrohArtifact, executable: string, version: string, origin: IrohInstallOrigin): void {
+    const updateAvailable = STRICT_IROH_VERSION.test(version) && compareIrohVersions(version, artifact.version) < 0
     this.origin = origin
     this.cachedExecutable = executable
     this.cached = Object.freeze({
       supported: true,
       installed: true,
       version,
+      targetVersion: artifact.version,
+      updateAvailable,
       downloadBytes: artifact.downloadBytes,
       installedBytes: artifact.executableBytes,
       sourceUrl: artifact.downloadUrl,
       releasePage: IROH_RELEASE_PAGE,
       storagePath: executable,
     })
+  }
+
+  /** Detect the newest older sidecar directory kept in state storage without executing it. */
+  private async findPreviousStateVersion(artifact: IrohArtifact): Promise<string | undefined> {
+    try {
+      await assertIrohParents(this.stateDirectory, this.componentRoot)
+      const rootInfo = await lstat(this.componentRoot)
+      if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink()) return undefined
+    } catch {
+      return undefined
+    }
+    let entries: string[]
+    try {
+      entries = await readdir(this.componentRoot)
+    } catch {
+      return undefined
+    }
+    let newest: string | undefined
+    for (const entry of entries) {
+      if (entry === artifact.version || !STRICT_IROH_VERSION.test(entry)) continue
+      if (compareIrohVersions(entry, artifact.version) >= 0) continue
+      const versionDir = join(this.componentRoot, entry)
+      const dirOk = await lstat(versionDir)
+        .then(info => info.isDirectory() && !info.isSymbolicLink())
+        .catch(() => false)
+      if (!dirOk) continue
+      const candidate = join(versionDir, artifact.executableName)
+      const valid = await lstat(candidate)
+        .then(info => info.isFile() && !info.isSymbolicLink() && info.size > 0
+          && (this.platform === 'win32' || (info.mode & 0o111) !== 0))
+        .catch(() => false)
+      if (!valid) continue
+      if (newest === undefined || compareIrohVersions(entry, newest) > 0) newest = entry
+    }
+    return newest
   }
 
   private async checkStateExecutable(artifact: IrohArtifact): Promise<string> {
@@ -384,7 +431,7 @@ export class IrohComponentManager {
       this.publishInstalled(artifact, this.executablePath, artifact.version, 'state')
       // Best-effort removal of superseded sibling version directories and
       // orphaned `.previous-*` backups from prior interrupted installs so
-      // upgrades do not keep 15–24 MB per old release on disk. The current
+      // upgrades do not keep 15–25 MB per old release on disk. The current
       // attempt's `backup` is handled in `finally` below.
       try {
         const currentBackup = basename(backup)
@@ -468,10 +515,11 @@ export class IrohComponentManager {
     const stateExists = await lstat(this.executablePath)
       .then(entry => entry.isFile() && !entry.isSymbolicLink())
       .catch(() => false)
+    const previousVersion = await this.findPreviousStateVersion(this.artifact)
     this.origin = undefined
     this.cachedExecutable = undefined
     this.cached = Object.freeze({
-      ...this.baseStatus(),
+      ...this.baseStatus(previousVersion),
       installed: false,
       ...(stateExists || (companion !== undefined && !companion.valid) ? { errorCode: 'irohSidecarInvalid' } : {}),
     })

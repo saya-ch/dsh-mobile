@@ -43,7 +43,7 @@ To verify a download, compare `Get-FileHash <file> -Algorithm SHA256` with the c
 | Architecture | **x64** only (no ARM64; cannot run or be built on Linux/macOS) |
 | Runtime | No .NET install needed (self-contained publish) |
 | WebView2 | Evergreen Runtime. Included in Windows 11; install it once on Windows 10 — see https://developer.microsoft.com/microsoft-edge/webview2 |
-| First iroh connection | Downloads and verifies the official component (about 14.2 MiB / 14.9 MB; reuses the plugin's installed copy when available) |
+| First iroh connection | Downloads and verifies the official component (about 14.4 MiB / 15.2 MB; reuses the plugin's installed copy when available) |
 
 ## Features
 

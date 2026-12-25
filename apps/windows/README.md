@@ -43,7 +43,7 @@
 | 架构 | **x64**（不支持 ARM64；也不能在 Linux/macOS 上运行或编译） |
 | 运行时 | 不需要安装 .NET（自包含发布） |
 | WebView2 | Evergreen Runtime。Windows 11 自带；Windows 10 需装一次，见 https://developer.microsoft.com/microsoft-edge/webview2 |
-| 首次 iroh 连接 | 需联网下载并校验官方组件（约 14.2 MiB / 14.9 MB；若本地插件已安装同版本组件则优先复用） |
+| 首次 iroh 连接 | 需联网下载并校验官方组件（约 14.4 MiB / 15.2 MB；若本地插件已安装同版本组件则优先复用） |
 
 ## 功能
 

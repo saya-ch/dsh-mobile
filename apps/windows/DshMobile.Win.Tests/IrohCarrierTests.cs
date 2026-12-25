@@ -44,12 +44,11 @@ public class IrohCarrierTests
     }
 
     [Fact]
-    public void SidecarSupportsRelay_PinnedBuildCannotTakeARelay()
+    public void SidecarSupportsRelay_PinnedBuildCanTakeARelay()
     {
-        // The pinned sidecar predates --relay-url, so a saved relay list must
-        // be refused instead of failing later with an unknown-argument error.
-        Assert.Equal("0.1.0-alpha.2", SidecarProvisioner.Version);
-        Assert.False(IrohCarrier.SidecarSupportsRelay);
+        // The pinned 0.1.0-alpha.3 sidecar accepts --relay-url.
+        Assert.Equal("0.1.0-alpha.3", SidecarProvisioner.Version);
+        Assert.True(IrohCarrier.SidecarSupportsRelay);
     }
 
     [Fact]

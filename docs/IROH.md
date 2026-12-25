@@ -2,7 +2,7 @@
 
 iroh 用加密直连（打不通时走中继）代替公网域名和隧道账号：手机先找到电脑的加密身份，再把流量送回本机网关。你不需要准备域名、端口映射或另一套 HTTPS 隧道。
 
-> 插件 0.7.0 和 App 0.7.0 完整版整合电脑端通道、固定 TLS、配对界面和 Android 原生传输；功能默认关闭。iroh 自 0.7.0 起可用；插件固定 sidecar 0.1.0-alpha.2（插件 0.9.0 起支持 macOS，从更早版本升级后需重新安装组件）；能否直连、是否经过中继及连接速度取决于两端网络，不保证在所有校园网、企业网或运营商环境下可用。
+> 插件 0.7.0 和 App 0.7.0 完整版整合电脑端通道、固定 TLS、配对界面和 Android 原生传输；功能默认关闭。iroh 自 0.7.0 起可用；插件固定 sidecar 0.1.0-alpha.3（插件 0.9.0 起支持 macOS，从更早版本升级后需重新安装组件）；能否直连、是否经过中继及连接速度取决于两端网络，不保证在所有校园网、企业网或运营商环境下可用。
 > 相关设计见独立仓的[集成接缝](https://github.com/saya-ch/dsh-mobile-iroh/blob/main/docs/INTEGRATION_SEAM.md)。
 
 ## 前提
@@ -12,7 +12,7 @@ iroh 用加密直连（打不通时走中继）代替公网域名和隧道账号
   - Android 10+，安装含 iroh 的完整版 `-iroh.apk`（仅支持 `arm64-v8a` 与 `x86_64`）。两个 APK 使用相同包名和正式签名，只需安装一个。
   - Windows 便携版/安装版客户端（Alpha 预览，`win-x64`）：详见 [Windows 客户端说明](../apps/windows/README.md)。当前 Windows 端通过 `phone-sim` 运行 sidecar，尚不支持 `PeerPath` 路径显示与中继故障探测。
 - **客户端（不支持）**：iOS / iPadOS（含 Safari PWA 与 [iPhone 源码预览](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md)）、HarmonyOS（含 `apps/harmony`）、全部手机与桌面浏览器、32 位 Android 以及普通兼容版 `.apk`（无原生库，仅保留原有 HTTPS 连接并供旧版自动更新使用）。
-- 点 **安装官方组件** 一次下好 sidecar：插件从固定的 `dsh-mobile-iroh 0.1.0-alpha.2` 发行版按平台下载（按 MiB 计：Windows x64 约 14.2 MiB、Linux x64 约 23.3 MiB、macOS x64 约 17.2 MiB、macOS arm64 约 16.8 MiB；面板提示文案取整为约 15 / 24 / 17 MB），校验 SHA-256 后放进插件私有目录；已装配套插件且副本校验通过时会直接复用，不再下载。Rust 源码随主仓在 `native/iroh-host`（公共 core 在 `native/iroh-core`）维护，`iroh-host` CI 目前覆盖 `win32-x64`、`linux-x64` 与 `darwin-arm64`。
+- 点 **安装官方组件** 一次下好 sidecar：插件从固定的 `dsh-mobile-iroh 0.1.0-alpha.3` 发行版按平台下载（按 MiB 计：Windows x64 约 14.4 MiB、Linux x64 约 23.6 MiB、macOS x64 约 17.6 MiB、macOS arm64 约 17.1 MiB；面板提示文案取整为约 15 / 25 / 18 MB），校验 SHA-256 后放进插件私有目录；已装配套插件且副本校验通过时会直接复用，不再下载。Rust 源码随主仓在 `native/iroh-host`（公共 core 在 `native/iroh-core`）维护，`iroh-host` CI 目前覆盖 `win32-x64`、`linux-x64` 与 `darwin-arm64`。
 - DSH Mobile 保持启用；iroh 默认关闭。局域网独立运行，远程通道为单选，切换到 iroh 会停止之前的远程通道。
 
 Android App 上 **iroh 暂不包含以下特性**：后台任务提醒、任务岛实时进度、桌面任务小组件、同电脑局域网↔远程自动切换，以及设备列表后台可达性检测（未连接时没有隧道可探测）。
@@ -37,7 +37,7 @@ Android App 上 **iroh 暂不包含以下特性**：后台任务提醒、任务�
 - **官方中继（香港）**：固定为 `https://relay.saya.work/`（可选开关，默认不启用）。该节点为维护者自建的单区域公益服务，**尽力而为、无可用性 SLA**，不替代直连，默认仍为 n0；对稳定性或地域有要求时请使用默认（n0）或自建自定义中继。
 - **自定义 URL**：只接受一个或多个 `https://` 域名地址（只允许域名，不接受 IP 字面量；不含路径、凭据、查询或片段，最多 8 个，自动去重；去重后总字节不超过 512 个 UTF-8 字节）。
 
-**该功能需要更新后的 sidecar。** 自定义/官方中继通过 `--relay-url` 传给 sidecar，而当前固定的 `dsh-mobile-iroh 0.1.0-alpha.2` 不认识这个参数：面板在组件版本低于 0.1.0-alpha.3 时会禁用「官方中继」与「自定义 URL」并提示需要更新组件，管理 API 也会以 `iroh_relay_sidecar_required` 拒绝该选择。配置了中继时，插件还会向 0.1.0-alpha.3 及以上的 sidecar 传 `--relay-recovery` 以开启中继恢复事件；旧插件不传这个参数，所以旧插件配新 sidecar 不会收到新事件。默认（n0）路径完全不受影响。
+**该功能需要 0.1.0-alpha.3 及以上的 sidecar。** 自定义/官方中继通过 `--relay-url` 传给 sidecar；插件现已固定 `dsh-mobile-iroh 0.1.0-alpha.3`。若本机仍装着低于 0.1.0-alpha.3 的旧组件（例如未升级的伴随包），面板会禁用「官方中继」与「自定义 URL」并提示需要更新组件，管理 API 也会以 `iroh_relay_sidecar_required` 拒绝该选择。配置了中继时，插件还会向 0.1.0-alpha.3 及以上的 sidecar 传 `--relay-recovery` 以开启中继恢复事件；旧插件不传这个参数，所以旧插件配新 sidecar 不会收到新事件。默认（n0）路径完全不受影响。
 
 配置了非空中继列表时，所选中继会**加入候选池**，与 n0 中继一起按延迟（RTT）择优，没有「优先」「回退」之分：iroh 仍以 `presets::N0` 启动（保留 `dns.iroh.link` / pkarr 发现，以便按节点 ID 找到对端），再把合并后的候选中继池（所选中继与 n0 中继）作为候选集合。官方中继需要开放 **UDP 7842（QAD）**；如果只提供 443 HTTPS，n0 中继的 QAD 探测会更早成功，所选中继在竞速中几乎不会被选中。Android 与 Windows 客户端还会把描述符里的中继地址直接加入拨号地址，因此即使发现受阻也能拨到已知中继。
 
@@ -70,7 +70,7 @@ iroh 身份和证书必须存放在仅当前用户或受信系统账户可写的
 | `iroh_start_timeout` | 查看 DSH 日志中的 iroh 错误及网络连接，确认固定组件可运行；不要反复重新配对来替代进程排查 |
 | `iroh_relay_invalid` | 中继地址格式不合法（仅允许 https 域名，不接受 IP 字面量、最多 8 个）。这是**启动期**的配置错误：sidecar 不会用这份列表启动，检查 URL 后重连 |
 | `iroh_relay_unreachable` | 运行期的**降级提示，不是通道失败**：主机侧探测到**全部**已配置中继持续不可达（约 10 秒的持续窗口；同一次故障只提示一次）。中继恢复后 sidecar 会发一次 `relay-recovered` 恢复事件，面板上的提示随之消失；通道重连或重启同样会清除它，之后再故障还能再提示。已配置中继与 n0 中继同池竞速，所以通道通常仍然可用，sidecar 也不会因此停止。提示里只有中继域名与失败原因（DNS 失败 / 连接被拒 / 超时 / 认证被拒），没有凭据或完整 URL；按提示修复中继或改回「默认（n0）」后重连 |
-| `iroh_relay_sidecar_required` | 选择了官方或自定义中继，但当前固定的 sidecar 版本还不支持 `--relay-url`；先更新 iroh 组件（需 0.1.0-alpha.3 及以上），或改回「默认（n0）」 |
+| `iroh_relay_sidecar_required` | 选择了官方或自定义中继，但当前已安装的 sidecar 版本不支持 `--relay-url`；先更新 iroh 组件（需 0.1.0-alpha.3 及以上），或改回「默认（n0）」 |
 | 通道 `ready` 但手机连不上 | 检查 App 是否为完整版、设备是否支持打包的 ABI，以及描述符是否有效；电脑就绪不等于手机已连通，连接中继服务也不等于数据一定经过中继 |
 
 ## 通道就绪但移动定制加载失败

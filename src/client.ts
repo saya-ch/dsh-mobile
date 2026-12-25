@@ -22,6 +22,7 @@ import { installMobileStatsDisclosure, MobileStatsToggle, MOBILE_STATS_COLLAPSED
 import { STATS_TOGGLE_SETTINGS_ORDER, StatsToggleSettings } from './stats-toggle-settings.js'
 import { readStatsToggleEnabled, statsToggleAvailable, subscribeStatsToggleEnabled, syncStatsFeature } from './stats-toggle.js'
 import { MobileDisplayScaleRow } from './mobile-display-scale.js'
+import { installMobileGeneralSettingsGroup, registerMobileGeneralSetting } from './mobile-general-settings.js'
 import { MobileNativeSettingsActionController, type MobileNativeSettingsAction } from './mobile-native-settings-action.js'
 import { CLIENT_MODULE_STYLES, ClientModuleSettingsRow, closeClientModuleDialog, disposeClientModuleDialogs } from './client-module-ui.js'
 import { isDesktopAdminSurface, localAdminRequestHeaders } from './local-admin-host.js'
@@ -91,7 +92,14 @@ interface ClientContext {
   inject?(services: readonly ['sidebarRight', 'remote', 'remote.workspaceFiles', 'connection'], callback: (context: ViewerServices) => (() => void)): { dispose(): unknown }
   slots: {
     inject(key: string, callback: () => (() => void)): () => void
-    register<Props>(options: { name: string; id: string; order?: number; priority?: number; label?: string }, component: (props: Props) => unknown): () => void
+    register<Props>(options: {
+      name: string
+      id: string
+      order?: number
+      priority?: number
+      label?: string | (() => string)
+      children?: Readonly<Record<string, { readonly kind: 'list'; readonly scope: 'root' }>>
+    }, component: (props: Props) => unknown): () => void
   }
 }
 
@@ -1501,6 +1509,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     location,
     request: createApnsAdminRequest({ requestJson: controlRequestJson, location, signal: lifecycle.signal }),
     translate: t,
+    defaultExpanded: true,
   })
   const root = element('div', 'dsh-mobile-control'); root.lang = locale
   const mask = element('div', 'dsh-mobile-control__mask'); mask.hidden = true
@@ -1524,7 +1533,8 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const diagnosticsEntry = element('button', 'dsh-mobile-control__diagnostic-entry'); diagnosticsEntry.type = 'button'; diagnosticsEntry.textContent = t('diagnostics'); diagnosticsEntry.setAttribute('aria-label', t('openDiagnostics')); diagnosticsEntry.setAttribute('aria-pressed', 'false')
   const close = element('button', 'dsh-mobile-control__close'); close.type = 'button'; close.textContent = '×'; close.setAttribute('aria-label', t('collapseMobileAccess'))
   const devicesEntry = element('button', 'dsh-mobile-control__diagnostic-entry'); devicesEntry.type = 'button'; devicesEntry.textContent = t('device'); devicesEntry.setAttribute('aria-label', t('managePairedDevices')); devicesEntry.setAttribute('aria-pressed', 'false')
-  headerActions.append(updatePlugin, diagnosticsEntry, devicesEntry, close)
+  const settingsEntry = element('button', 'dsh-mobile-control__diagnostic-entry'); settingsEntry.type = 'button'; settingsEntry.textContent = t('settings'); settingsEntry.setAttribute('aria-label', t('openSettings')); settingsEntry.setAttribute('aria-pressed', 'false')
+  headerActions.append(updatePlugin, diagnosticsEntry, devicesEntry, settingsEntry, close)
   const releaseNotice = element('p', 'dsh-mobile-control__release-notice'); releaseNotice.hidden = true; releaseNotice.setAttribute('role', 'status'); releaseNotice.setAttribute('aria-live', 'polite')
   // Two App builds exist: the compatibility APK (32-bit friendly, no iroh) and the
   // full 64-bit APK that adds the optional iroh transport.
@@ -2004,7 +2014,8 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const irohChoiceTop = element('span', 'dsh-mobile-control__provider-top')
   const irohChoiceName = element('strong'); irohChoiceName.textContent = t('irohName')
   const irohChoiceDescription = element('span', 'dsh-mobile-control__provider-description'); irohChoiceDescription.textContent = t('irohDescription')
-  irohChoiceTop.append(irohChoiceName); irohChoice.append(irohChoiceTop, irohChoiceDescription)
+  const irohChoiceBadge = element('span', 'dsh-mobile-control__provider-badge is-iroh'); irohChoiceBadge.textContent = t('irohBadge')
+  irohChoiceTop.append(irohChoiceName, irohChoiceBadge); irohChoice.append(irohChoiceTop, irohChoiceDescription)
   // iroh is a peer-to-peer transport with relay fallback, not a self-hosted inbound
   // endpoint: keep it beside the other managed channels instead of filing it under
   // "self-hosted" (own VPS / reverse proxy).
@@ -2261,9 +2272,10 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const irohRelaySave = element('button', 'dsh-mobile-control__secondary'); irohRelaySave.type = 'button'; irohRelaySave.textContent = t('irohRelaySave')
   const irohRelayStatus = element('p', 'dsh-mobile-control__component-status'); irohRelayStatus.setAttribute('role', 'status'); irohRelayStatus.setAttribute('aria-live', 'polite')
   const irohRelayNote = element('p', 'dsh-mobile-control__component-note'); irohRelayNote.textContent = t('irohRelaySidecarRequired'); irohRelayNote.hidden = true
+  const irohRelayUpdate = element('button', 'dsh-mobile-control__secondary'); irohRelayUpdate.type = 'button'; irohRelayUpdate.textContent = t('updateOfficial'); irohRelayUpdate.hidden = true
   const irohPathStatus = element('p', 'dsh-mobile-control__component-status'); irohPathStatus.textContent = t('irohPathIdle'); irohPathStatus.hidden = true
   const irohRelayPrivacy = element('p', 'dsh-mobile-control__component-note'); irohRelayPrivacy.textContent = t('irohRelayPrivacy')
-  irohRelay.append(irohRelayTitle, irohRelayMode, irohRelayCustom, irohRelaySave, irohRelayStatus, irohRelayNote, irohRelayPrivacy)
+  irohRelay.append(irohRelayTitle, irohRelayMode, irohRelayCustom, irohRelaySave, irohRelayStatus, irohRelayNote, irohRelayUpdate, irohRelayPrivacy)
   let irohRelayDirty = false
   let irohRelayBusy = false
   irohRelayMode.addEventListener('change', () => { irohRelayDirty = true; irohRelayCustom.hidden = irohRelayMode.value !== 'custom' })
@@ -2277,6 +2289,8 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       : { mode }
     irohRelayBusy = true
     irohRelaySave.disabled = true
+    irohRelayUpdate.disabled = true
+    irohInstall.disabled = true
     irohRelayStatus.textContent = t('saving')
     void controlRequestJson('/api/mobile-access/remote/iroh/relay', { method: 'POST', body: JSON.stringify(body) })
       .then(payload => {
@@ -2294,6 +2308,8 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
         irohRelayMode.disabled = remoteProviderBusy
         irohRelayCustom.disabled = remoteProviderBusy
         irohRelaySave.disabled = !irohInstalled || remoteProviderBusy
+        irohRelayUpdate.disabled = remoteProviderBusy
+        irohInstall.disabled = remoteProviderBusy
       })
   })
   const irohPairing = element('div', 'dsh-mobile-control__iroh-pairing')
@@ -2748,8 +2764,10 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const remoteColumns = element('div', 'dsh-mobile-control__remote-columns')
   remoteColumns.append(providerSection, channelPane)
   remoteView.append(remoteIntro, httpFrameWarning, remoteColumns)
+  const settingsView = element('div', 'dsh-mobile-control__view is-settings'); settingsView.hidden = true
+  settingsView.append(apnsAdmin.section)
   diagnosticsView.append(diagnosticsIntro, diagnosticsSummary, diagnosticsToolbar, diagnosticsFeedback, diagnosticsChecks, wsPathsSection, diagnosticsDetails)
-  panel.append(header, releaseNotice, updateCard, appDownloads, extensionRecovery.section, remoteView, diagnosticsView, devicesView, apnsAdmin.section); root.append(mask, panel); document.body.append(root)
+  panel.append(header, releaseNotice, updateCard, appDownloads, extensionRecovery.section, remoteView, diagnosticsView, devicesView, settingsView); root.append(mask, panel); document.body.append(root)
   let running = false
   let origin = ''
   let lanConfigured = true
@@ -2811,6 +2829,9 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   let frpInstalled = false
   let frpConfigured = false
   let irohInstalled = false
+  let irohUpdateAvailable = false
+  let irohTargetVersion = ''
+  let irohActionKind: 'install' | 'update' = 'install'
   /** True while a companion checksum verification is in flight; polls must not wipe its progress. */
   let irohVerifying = false
   let frpLayoutInitialized = false
@@ -2845,7 +2866,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     pluginUpdateAvailable = release.updateAvailable
     pluginLatestVersion = release.latestVersion ?? ''
     pluginReleaseNotes = release.releaseNotes ?? ''
-    updatePlugin.hidden = !pluginUpdateAvailable || !diagnosticsView.hidden || !updateCard.hidden
+    updatePlugin.hidden = !pluginUpdateAvailable || currentAccessView === 'diagnostics' || currentAccessView === 'devices' || currentAccessView === 'settings' || !updateCard.hidden
     updatePlugin.textContent = t('updatePlugin')
     if (pluginLatestVersion !== '') updatePlugin.setAttribute('aria-label', t('updatePluginAria', { version: pluginLatestVersion }))
     if (release.androidVersion !== undefined) {
@@ -2866,7 +2887,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       appDownloadIroh.hidden = false
     }
   }
-  let currentAccessView: 'lan' | 'remote' | 'diagnostics' | 'devices' = 'lan'
+  let currentAccessView: 'lan' | 'remote' | 'diagnostics' | 'devices' | 'settings' = 'lan'
   // Single source of truth for the left-column selection. Exactly one channel
   // is highlighted: LAN view -> the LAN row; remote view -> the active remote
   // provider. Previously the LAN row and the active remote provider could both
@@ -2882,11 +2903,11 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     originChoice.classList.toggle('is-selected', inRemote && remoteProvider === 'origin')
     irohChoice.classList.toggle('is-selected', inRemote && remoteProvider === 'iroh')
   }
-  const selectView = (view: 'lan' | 'remote' | 'diagnostics' | 'devices'): void => {
+  const selectView = (view: 'lan' | 'remote' | 'diagnostics' | 'devices' | 'settings'): void => {
     if (!panel.hidden) void extensionRecovery.refresh()
     currentAccessView = view
     if (view === 'lan' || view === 'remote') previousAccessView = view
-    const subpage = view === 'diagnostics' || view === 'devices'
+    const subpage = view === 'diagnostics' || view === 'devices' || view === 'settings'
     remoteView.hidden = subpage
     lanView.hidden = view !== 'lan'
     remoteWorkspace.hidden = view !== 'remote'
@@ -2894,6 +2915,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     remotePairCode.refresh()
     diagnosticsView.hidden = view !== 'diagnostics'
     devicesView.hidden = view !== 'devices'
+    settingsView.hidden = view !== 'settings'
     lanTab.classList.toggle('is-active', view === 'lan')
     remoteTab.classList.toggle('is-active', view === 'remote')
     applyChoiceSelection()
@@ -2905,6 +2927,9 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     devicesEntry.setAttribute('aria-pressed', String(view === 'devices'))
     devicesEntry.textContent = view === 'devices' ? t('back') : t('device')
     devicesEntry.setAttribute('aria-label', view === 'devices' ? t('backToMobile') : t('managePairedDevices'))
+    settingsEntry.setAttribute('aria-pressed', String(view === 'settings'))
+    settingsEntry.textContent = view === 'settings' ? t('back') : t('settings')
+    settingsEntry.setAttribute('aria-label', view === 'settings' ? t('backToMobile') : t('openSettings'))
     if (view === 'diagnostics') {
       wsPathsSeenAttempts = wsBlockedTotal(wsPathsBlocked)
       renderWsDot()
@@ -2913,7 +2938,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     updatePlugin.hidden = subpage || !pluginUpdateAvailable
     appDownloads.hidden = subpage
     switcher.hidden = subpage
-    title.textContent = view === 'lan' ? t('lanAccess') : view === 'remote' ? t('remoteAccess') : view === 'devices' ? t('managePairedDevices') : t('connectionDiagnostics')
+    title.textContent = view === 'lan' ? t('lanAccess') : view === 'remote' ? t('remoteAccess') : view === 'devices' ? t('managePairedDevices') : view === 'settings' ? t('settings') : t('connectionDiagnostics')
   }
   lanTab.addEventListener('click', () => { selectView('lan') })
   lanChoice.addEventListener('click', () => { selectView('lan') })
@@ -3645,34 +3670,48 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     const irohSupported = irohComponent.supported !== false
     const irohComponentError = typeof irohComponent.errorCode === 'string' ? irohComponent.errorCode : ''
     const irohVersion = typeof irohComponent.version === 'string' ? irohComponent.version : ''
+    irohTargetVersion = typeof irohComponent.targetVersion === 'string' ? irohComponent.targetVersion : ''
+    const irohPreviousVersion = typeof irohComponent.previousVersion === 'string' ? irohComponent.previousVersion : ''
+    irohUpdateAvailable = irohComponent.updateAvailable === true
     const irohDownloadBytes = typeof irohComponent.downloadBytes === 'number' ? irohComponent.downloadBytes : 0
     const irohStoragePath = typeof irohComponent.storagePath === 'string' ? irohComponent.storagePath : `DSH Mobile ${t('pluginPrivateDirectory')}`
-    irohInstall.hidden = irohInstalled || !irohSupported
+    const irohActionLabel = irohUpdateAvailable
+      ? (irohDownloadBytes > 0 ? t('updateWithSize', { size: formatMegabytes(irohDownloadBytes) }) : t('updateOfficial'))
+      : (irohDownloadBytes > 0 ? t('installWithSize', { size: formatMegabytes(irohDownloadBytes) }) : t('installOfficial'))
+    irohInstall.hidden = !irohSupported || (irohInstalled && !irohUpdateAvailable)
     irohPurge.hidden = !irohInstalled
     irohPurge.disabled = iroh && remoteRunning
     if (irohVerifying) {
       // A poll that lands mid-verification must not wipe the in-flight
       // progress: the checksum check is one quick round trip, so the bar
       // stays indeterminate until this flag clears.
+      const busyLabel = irohActionKind === 'update' ? t('updatingIroh') : t('installingIroh')
       irohInstallProgress.hidden = false
       irohInstall.disabled = true
-      irohInstall.textContent = t('installingIroh')
+      irohRelayUpdate.disabled = true
+      irohInstall.textContent = busyLabel
+      irohRelayUpdate.textContent = busyLabel
       irohInstall.setAttribute('aria-busy', 'true')
-      irohComponentStatus.textContent = t('installingIroh')
+      irohRelayUpdate.setAttribute('aria-busy', 'true')
+      irohComponentStatus.textContent = busyLabel
     } else {
       irohInstallProgress.hidden = true
       irohInstall.setAttribute('aria-busy', 'false')
-      irohInstall.disabled = remoteProviderBusy
-      irohInstall.textContent = irohDownloadBytes > 0
-        ? t('installWithSize', { size: formatMegabytes(irohDownloadBytes) })
-        : t('installOfficial')
+      irohRelayUpdate.setAttribute('aria-busy', 'false')
+      irohInstall.disabled = remoteProviderBusy || irohRelayBusy
+      irohInstall.textContent = irohActionLabel
+      irohRelayUpdate.textContent = irohActionLabel
       irohComponentStatus.textContent = !irohSupported
         ? t('irohPlatformUnsupported')
+          : irohInstalled && irohUpdateAvailable && irohVersion !== '' && irohTargetVersion !== ''
+            ? t('irohUpdateAvailableStatus', { version: irohVersion, target: irohTargetVersion })
           : irohInstalled ? t('installed') + (irohVersion === '' ? '' : ` · ${irohVersion}`)
           // A sidecar that exists but failed verification must not be
           // reported as merely absent: that sends the user to install over
           // something broken without naming it.
           : irohComponentError === 'irohSidecarInvalid' ? t('irohSidecarInvalid')
+            : irohPreviousVersion !== '' && irohTargetVersion !== ''
+              ? t('irohUpgradeRequiredStatus', { version: irohPreviousVersion, target: irohTargetVersion })
             : t('irohUnavailable')
     }
     irohStorage.textContent = irohStoragePath
@@ -3680,13 +3719,14 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     const irohRelayConfig = irohProvider.configuration !== null && typeof irohProvider.configuration === 'object'
       ? irohProvider.configuration as Record<string, unknown> : {}
     // The official and custom relays need a sidecar that understands
-    // --relay-url; the pinned release cannot be asked for a relay it does not
+    // --relay-url; the installed release cannot be asked for a relay it does not
     // know, so those choices stay unavailable until the component is updated.
     const irohRelaySupported = irohRelayConfig.relaySupported !== false
     for (const option of irohRelayModeOptions) {
       option.disabled = !irohRelaySupported && option.value !== 'default'
     }
     irohRelayNote.hidden = !irohInstalled || irohRelaySupported
+    irohRelayUpdate.hidden = !irohInstalled || irohRelaySupported || !irohSupported || !irohUpdateAvailable
     if (!irohRelayDirty && !irohRelayBusy) {
       const mode = irohRelayConfig.mode === 'official' || irohRelayConfig.mode === 'custom' ? irohRelayConfig.mode : 'default'
       irohRelayMode.value = mode
@@ -3698,6 +3738,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     irohRelayMode.disabled = remoteProviderBusy || irohRelayBusy
     irohRelayCustom.disabled = remoteProviderBusy || irohRelayBusy
     irohRelaySave.disabled = !irohInstalled || remoteProviderBusy || irohRelayBusy
+    if (!irohVerifying) irohRelayUpdate.disabled = remoteProviderBusy || irohRelayBusy
     const irohPath = irohProvider.path !== null && typeof irohProvider.path === 'object'
       ? irohProvider.path as Record<string, unknown> : {}
     if (irohProvider.running === true && irohProvider.state === 'ready' && irohPath.kind === 'direct') {
@@ -3793,6 +3834,9 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     // Absent on every other platform, so Windows and Linux never see this block.
     const macFileAccess = data.macFileAccess === 'missing' ? 'missing' : data.macFileAccess === 'ok' ? 'ok' : undefined
     remotePermission.hidden = macFileAccess !== 'missing' || remotePermissionDismissed || !remoteReady
+    const irohReadyNow = iroh && remoteReady
+    irohChoiceBadge.textContent = irohReadyNow ? t('ready') : irohInstalled ? t('installed') : t('irohBadge')
+    irohChoiceBadge.classList.toggle('is-ready', irohReadyNow)
     frpChoiceBadge.textContent = frpConfigured && frpInstalled ? t('ready') : t('advanced')
     frpChoiceBadge.classList.toggle('is-ready', frpConfigured && frpInstalled)
     originChoiceBadge.textContent = managedOrigin ? t(remoteReady ? 'ready' : 'advanced') : originListening ? t('originBackendReady') : t('advanced')
@@ -4016,23 +4060,36 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   frpChoice.addEventListener('click', () => { chooseRemoteProvider('frp') })
   originChoice.addEventListener('click', () => { chooseRemoteProvider('origin') })
   irohChoice.addEventListener('click', () => { chooseRemoteProvider('iroh') })
-  irohInstall.addEventListener('click', () => {
-    if (remoteProviderBusy) return
-    const accepted = window.confirm(t('irohInstallConfirm'))
-    if (!accepted) return
+  const triggerIrohInstallOrUpdate = (): void => {
+    if (remoteProviderBusy || irohRelayBusy) return
+    const updating = irohUpdateAvailable
+    const confirmText = updating
+      ? t('irohUpdateConfirm', { target: irohTargetVersion || t('irohName') })
+      : t('irohInstallConfirm')
+    if (!window.confirm(confirmText)) return
+    const busyText = updating ? t('updatingIroh') : t('installingIroh')
+    irohActionKind = updating ? 'update' : 'install'
     remoteProviderBusy = true
     irohVerifying = true
     irohInstall.disabled = true
-    irohInstall.textContent = t('installingIroh')
+    irohRelayUpdate.disabled = true
+    irohInstall.textContent = busyText
+    irohRelayUpdate.textContent = busyText
     irohInstall.setAttribute('aria-busy', 'true')
-    irohComponentStatus.textContent = t('installingIroh')
-    remoteStatus.textContent = t('installingIroh')
+    irohRelayUpdate.setAttribute('aria-busy', 'true')
+    irohComponentStatus.textContent = busyText
+    remoteStatus.textContent = busyText
     // The longest component budget; an indeterminate bar was the only feedback
     // before. The page's own request deadline is LONG_CONTROL_REQUEST_TIMEOUT_MS
     // (3.5 minutes), so a browser that gives up first is a separate failure.
     const stopFollowing = followComponentInstall('iroh', irohInstallProgress)
     void controlRequestJson('/api/mobile-access/remote/iroh/component/install', { method: 'POST', body: JSON.stringify({ confirm: true }) }, LONG_CONTROL_REQUEST_TIMEOUT_MS)
-      .then(renderRemote, error => {
+      .then(payload => {
+        stopFollowing()
+        remoteProviderBusy = false
+        irohVerifying = false
+        renderRemote(payload)
+      }, error => {
         remoteFailureText = remoteFailureTextFor(error, 'installFailed')
         remoteStatus.textContent = remoteFailureText
         // Keep the failure next to the button too: the shared status line
@@ -4040,7 +4097,9 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
         irohComponentStatus.textContent = remoteFailureText
       })
       .finally(() => { stopFollowing(); remoteProviderBusy = false; irohVerifying = false; loadRemote() })
-  })
+  }
+  irohInstall.addEventListener('click', triggerIrohInstallOrUpdate)
+  irohRelayUpdate.addEventListener('click', triggerIrohInstallOrUpdate)
   irohPurge.addEventListener('click', () => {
     if (remoteProviderBusy) return
     if (!window.confirm(t('irohPurgeConfirm'))) return
@@ -5344,6 +5403,10 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     if (!devicesView.hidden) { selectView(previousAccessView); return }
     selectView('devices'); showDevicesGroup('lan')
   })
+  settingsEntry.addEventListener('click', () => {
+    if (!settingsView.hidden) { selectView(previousAccessView); return }
+    selectView('settings')
+  })
   diagnosticsRun.addEventListener('click', () => {
     loadDiagnostics()
     if (!wsPathsLoaded) loadWsPaths()
@@ -5351,7 +5414,9 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   })
   const closeUpdateCard = (): void => {
     updateCard.hidden = true
-    if (pluginUpdateAvailable && pluginLatestVersion !== '') updatePlugin.hidden = !diagnosticsView.hidden
+    if (pluginUpdateAvailable && pluginLatestVersion !== '') {
+      updatePlugin.hidden = currentAccessView === 'diagnostics' || currentAccessView === 'devices' || currentAccessView === 'settings'
+    }
   }
   const runPluginUpdate = (): void => {
     if (!pluginUpdateAvailable || pluginLatestVersion === '' || updateInFlight) return
@@ -6705,7 +6770,7 @@ html[data-platform='darwin'] body > .dsh-mobile-control:not(#root){-webkit-app-r
 .dsh-mobile-control__self-hosted-body{padding:0}
 @media (max-width:860px){.dsh-mobile-control__remote-columns{grid-template-columns:1fr}.dsh-mobile-control__remote-columns>.dsh-mobile-control__provider-section{border-right:0;border-bottom:1px solid var(--dsw-alias-border-l2,#e1e5eb);max-height:40vh}}
 .dsh-mobile-control__channel-pane{min-width:0;overflow-y:auto;padding-right:4px;max-height:100%}.dsh-mobile-control__channel-pane>.dsh-mobile-control__view{display:block}.dsh-mobile-control__provider.is-lan{border-color:var(--dsw-alias-label-primary-bluish,#2563eb);background:var(--dsw-alias-interactive-bg-active,var(--dsw-alias-bg-layer-1,#f5f8ff))}.dsh-mobile-control__remote-columns>.dsh-mobile-control__provider-section{overflow-y:auto;padding-right:4px}.dsh-mobile-control__remote-columns>.dsh-mobile-control__remote-workspace{overflow-y:auto;padding-right:4px}.dsh-mobile-control__remote-columns>.dsh-mobile-control__provider-section{margin:0}@media (max-width:760px){.dsh-mobile-control__remote-columns{grid-template-columns:1fr}}
-.dsh-mobile-control__header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:0}.dsh-mobile-control__panel h2{margin:0;font-size:16px;line-height:24px;font-weight:500}.dsh-mobile-control__header-actions{display:flex;align-items:center;gap:2px}.dsh-mobile-control__update-plugin,.dsh-mobile-control__diagnostic-entry,.dsh-mobile-control__close{display:inline-flex;align-items:center;justify-content:center;min-width:44px;height:44px;padding:0;border:0;border-radius:10px;background:transparent;color:inherit;cursor:pointer}.dsh-mobile-control__update-plugin,.dsh-mobile-control__diagnostic-entry{padding:0 8px;color:var(--dsw-alias-label-primary-bluish,#2563eb);font:650 12px/1 system-ui;white-space:nowrap}.dsh-mobile-control__update-plugin[hidden]{display:none}.dsh-mobile-control__update-plugin:disabled{cursor:wait;opacity:.55}.dsh-mobile-control__close{font-size:24px;line-height:1}.dsh-mobile-control__update-plugin:hover:not(:disabled),.dsh-mobile-control__diagnostic-entry:hover,.dsh-mobile-control__close:hover{background:var(--dsw-alias-interactive-bg-hover,#f1f3f6)}
+.dsh-mobile-control__header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:0}.dsh-mobile-control__panel h2{margin:0;font-size:16px;line-height:24px;font-weight:500}.dsh-mobile-control__header-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:2px}.dsh-mobile-control__update-plugin,.dsh-mobile-control__diagnostic-entry,.dsh-mobile-control__close{display:inline-flex;align-items:center;justify-content:center;min-width:44px;height:44px;padding:0;border:0;border-radius:10px;background:transparent;color:inherit;cursor:pointer}.dsh-mobile-control__update-plugin,.dsh-mobile-control__diagnostic-entry{padding:0 8px;color:var(--dsw-alias-label-primary-bluish,#2563eb);font:650 12px/1 system-ui;white-space:nowrap}.dsh-mobile-control__update-plugin[hidden]{display:none}.dsh-mobile-control__update-plugin:disabled{cursor:wait;opacity:.55}.dsh-mobile-control__close{font-size:24px;line-height:1}.dsh-mobile-control__update-plugin:hover:not(:disabled),.dsh-mobile-control__diagnostic-entry:hover,.dsh-mobile-control__close:hover{background:var(--dsw-alias-interactive-bg-hover,#f1f3f6)}
 .dsh-mobile-control__release-notice{margin:-2px 0 10px;padding:8px 10px;border-radius:9px;background:var(--dsw-alias-bg-layer-1,#eff6ff);color:var(--dsw-alias-label-primary,#1d4ed8);font-size:11px;line-height:1.45}.dsh-mobile-control__release-notice.is-error{color:var(--dsw-alias-label-primary,#dc2626);border-left:3px solid var(--dsw-alias-state-error-primary,#dc2626)}.dsh-mobile-control__release-notice[hidden]{display:none}.dsh-mobile-control__update-card{margin:0 0 10px;padding:11px;border:1px solid var(--dsw-alias-border-l2,#dbe1e8);border-radius:12px;background:var(--dsw-alias-bg-layer-1,#f8fafc)}.dsh-mobile-control__update-card[hidden]{display:none}.dsh-mobile-control__update-card-title{margin:0 0 7px;color:var(--dsw-alias-label-primary,#16181d);font:650 13px/1.4 system-ui}.dsh-mobile-control__update-notes{display:block;box-sizing:border-box;max-height:150px;overflow-y:auto;margin:0 0 8px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l2,#e1e5eb);border-radius:9px;background:var(--dsw-alias-bg-layer-2,#fff);color:var(--dsw-alias-label-secondary,#475569);white-space:pre-wrap;word-break:break-word;font:11px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}.dsh-mobile-control__update-notes[hidden]{display:none}.dsh-mobile-control__update-notice{margin:0 0 9px;padding:7px 9px;border-radius:8px;background:var(--dsw-alias-state-warn-tertiary,#fff4d6);color:var(--dsw-alias-state-warn-label,#92400e);font-size:11px;line-height:1.5}.dsh-mobile-control__update-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px}.dsh-mobile-control__primary{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-height:40px;padding:9px 14px;border:1px solid var(--dsw-alias-label-primary-bluish,#2563eb);border-radius:10px;background:var(--dsw-alias-label-primary-bluish,#2563eb);color:#fff;font:600 12px/1.3 system-ui;cursor:pointer;touch-action:manipulation}.dsh-mobile-control__primary:hover:not(:disabled){border-color:#1d4ed8;background:#1d4ed8}.dsh-mobile-control__primary:active:not(:disabled){border-color:#1e40af;background:#1e40af}.dsh-mobile-control__primary:disabled{cursor:wait;opacity:.55}.dsh-mobile-control__primary[hidden]{display:none}.dsh-mobile-control__update-actions .dsh-mobile-control__primary,.dsh-mobile-control__update-actions .dsh-mobile-control__secondary{min-height:36px;padding:0 12px}.dsh-mobile-control__app-download{display:flex;align-items:center;justify-content:space-between;box-sizing:border-box;min-height:44px;margin:0 0 10px;padding:8px 11px;border:1px solid var(--dsw-alias-border-l2,#dbe1e8);border-radius:11px;background:var(--dsw-alias-bg-layer-1,#f7f8fa);color:var(--dsw-alias-label-primary,#16181d);font:600 12px/1.3 system-ui;text-decoration:none}.dsh-mobile-control__app-downloads{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 10px}.dsh-mobile-control__app-downloads .dsh-mobile-control__app-download{flex:1 1 240px;margin:0}.dsh-mobile-control__app-download.is-iroh{border-color:var(--dsw-alias-label-primary-bluish,#2563eb);color:var(--dsw-alias-label-primary-bluish,#2563eb)}.dsh-mobile-control__app-download.is-iroh[hidden]{display:none}.dsh-mobile-control__app-download[hidden]{display:none}.dsh-mobile-control__app-download::after{color:var(--dsw-alias-label-primary-bluish,#2563eb);font-size:14px;content:"↗"}.dsh-mobile-control__app-download:hover{border-color:#9fb9e8;background:var(--dsw-alias-interactive-bg-hover-solid,var(--dsw-alias-bg-layer-2,#f5f8ff));color:var(--dsw-alias-label-primary,#1d4ed8)}
 .dsh-mobile-control__switcher{display:grid;grid-template-columns:repeat(2,1fr);gap:4px;margin:0 0 14px;padding:4px;border-radius:12px;background:var(--dsw-alias-bg-layer-1,#f3f5f8)}.dsh-mobile-control__switcher[hidden]{display:none}.dsh-mobile-control__tab{min-height:36px;border:0;border-radius:9px;background:transparent;color:var(--dsw-alias-label-secondary,#606873);font:600 13px/1 system-ui;cursor:pointer}.dsh-mobile-control__tab.is-active{background:var(--dsw-alias-bg-layer-2,#fff);color:var(--dsw-alias-label-primary,#16181d);box-shadow:0 1px 3px rgb(15 23 42 / 10%)}.dsh-mobile-control__view[hidden]{display:none}.dsh-mobile-control__intro{margin:0 0 12px;color:var(--dsw-alias-label-secondary,#606873);font-size:12px;line-height:1.55}.dsh-mobile-control__http-frame-warning{box-sizing:border-box;margin:-4px 0 12px;padding:8px 10px;border:1px solid #d6a83f;border-radius:9px;background:var(--dsw-alias-bg-layer-1,#fff7df);color:var(--dsw-alias-label-primary,#694b00);font-size:11px;line-height:1.5;overflow-wrap:anywhere}.dsh-mobile-control__http-frame-warning[hidden]{display:none}.dsh-mobile-control__view.is-remote .dsh-mobile-control__actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}.dsh-mobile-control__view.is-remote .dsh-mobile-control__actions button[hidden]{display:none}
 .dsh-mobile-control__provider-section{position:relative;margin:0 0 14px}.dsh-mobile-control__section-title{margin:0 0 8px;color:var(--dsw-alias-label-primary,#16181d);font:650 13px/1.4 system-ui}.dsh-mobile-control__provider-section>.dsh-mobile-control__section-title{padding-right:42px}.dsh-mobile-control__provider-choices{display:grid;grid-template-columns:1fr;gap:8px}.dsh-mobile-control__provider{display:flex;min-width:0;flex-direction:column;gap:6px;min-height:94px;padding:10px 11px;border:1px solid var(--dsw-alias-border-l2,#dbe1e8);border-radius:13px;background:var(--dsw-alias-bg-layer-2,#fff);color:var(--dsw-alias-label-primary,#16181d);text-align:left;cursor:pointer;touch-action:manipulation;transition:border-color 160ms ease,background-color 160ms ease,box-shadow 160ms ease}.dsh-mobile-control__provider.is-selected{border-color:var(--dsw-alias-label-primary-bluish,#2563eb);background:var(--dsw-alias-interactive-bg-active,var(--dsw-alias-bg-layer-1,#f5f8ff));box-shadow:0 0 0 1px var(--dsw-alias-label-primary-bluish,#2563eb) inset}.dsh-mobile-control__provider:disabled{cursor:wait;opacity:.62}.dsh-mobile-control__provider-top{display:flex;min-width:0;align-items:flex-start;justify-content:space-between;gap:5px}.dsh-mobile-control__provider-top strong{min-width:0;font-size:12px;line-height:1.3}.dsh-mobile-control__provider-badge{flex:none;padding:2px 5px;border-radius:999px;background:var(--dsw-alias-state-business-tertiary,#e8f0ff);color:var(--dsw-alias-label-primary,#1d4ed8);font:650 11px/1.25 system-ui}.dsh-mobile-control__provider-badge.is-cpolar{background:var(--dsw-alias-state-success-tertiary,#eaf8f2);color:var(--dsw-alias-label-primary,#087454)}.dsh-mobile-control__provider-description{color:var(--dsw-alias-label-secondary,#606873);font-size:12px;line-height:1.45}.dsh-mobile-control__provider-info{position:absolute;z-index:5;top:-13px;right:-8px}.dsh-mobile-control__provider-info-button{display:flex;align-items:center;justify-content:center;width:44px;height:44px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--dsw-alias-label-secondary,#475569);cursor:pointer;touch-action:manipulation}.dsh-mobile-control__provider-info-button:hover{background:var(--dsw-alias-interactive-bg-hover,#f1f5f9);color:var(--dsw-alias-label-primary-bluish,#2563eb)}.dsh-mobile-control__provider-info-glyph{display:flex;align-items:center;justify-content:center;box-sizing:border-box;width:18px;height:18px;border:1.5px solid currentColor;border-radius:50%;font:700 12px/1 system-ui}.dsh-mobile-control__provider-info-popover{position:absolute;z-index:6;top:38px;right:4px;box-sizing:border-box;width:min(292px,calc(100vw - 72px));padding:10px 12px;border:1px solid var(--dsw-alias-border-l2,#dbe1e8);border-radius:12px;background:var(--dsw-alias-bg-layer-2,#fff);box-shadow:0 10px 28px rgb(15 23 42 / 16%)}.dsh-mobile-control__provider-info-popover[hidden]{display:none}.dsh-mobile-control__provider-info-popover strong,.dsh-mobile-control__provider-info-popover span{display:block}.dsh-mobile-control__provider-info-popover strong{margin-bottom:3px;font-size:12px}.dsh-mobile-control__provider-info-popover span{color:var(--dsw-alias-label-secondary,#606873);font-size:11px;line-height:1.55}
@@ -6754,7 +6819,7 @@ html[data-platform='darwin'] body > .dsh-mobile-control:not(#root){-webkit-app-r
 .dsh-mobile-control__provider.is-selected{border-color:transparent;background:var(--dsw-alias-interactive-bg-active,#f5f8ff);box-shadow:none}
 .dsh-mobile-control__provider.is-lan:not(.is-selected):not(:hover){border-color:transparent;background:transparent}
 .dsh-mobile-control__view:not(.is-remote)>.dsh-mobile-control__actions{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.dsh-mobile-control__view:not(.is-remote)>.dsh-mobile-control__actions>.dsh-mobile-control__loopback-pair,.dsh-mobile-control__view:not(.is-remote)>.dsh-mobile-control__actions>.dsh-mobile-control__routed-pair{grid-column:1/-1}
-.dsh-mobile-control__view.is-diagnostics,.dsh-mobile-control__view.is-devices{flex:1;min-height:0;overflow-y:auto;padding:14px 20px}
+.dsh-mobile-control__view.is-diagnostics,.dsh-mobile-control__view.is-devices,.dsh-mobile-control__view.is-settings{flex:1;min-height:0;overflow-y:auto;padding:14px 20px}
 .dsh-mobile-control__view.is-devices .dsh-mobile-control__devices{max-height:none;margin-top:0}
 .dsh-mobile-control__actions button{white-space:normal;overflow:visible;text-overflow:clip;line-height:1.25;height:auto;padding-top:8px;padding-bottom:8px;word-break:break-word}
 .dsh-mobile-control__qr-placeholder{display:flex;align-items:center;justify-content:center;box-sizing:border-box;width:192px;height:192px;padding:12px;border:1px dashed var(--dsw-alias-border-l2,#dbe1e8);border-radius:12px;color:var(--dsw-alias-label-secondary,#606873);font-size:12px;line-height:1.5;text-align:center}
@@ -6790,6 +6855,7 @@ html[data-platform='darwin'] body > .dsh-mobile-control:not(#root){-webkit-app-r
 .dsh-mobile-control__remote-workspace{border:0;border-radius:0;background:transparent;box-shadow:none}
 .dsh-mobile-control__stage-header{border:0;border-radius:0;background:transparent;box-shadow:none}
 .dsh-mobile-control__app-downloads{display:flex;gap:8px;padding:6px 16px;border-bottom:1px solid var(--dsw-alias-border-l2,#e1e5eb)}
+.dsh-mobile-control__app-downloads[hidden]{display:none}
 .dsh-mobile-control__app-download{flex:1 1 0;display:flex;align-items:center;justify-content:space-between;gap:6px;box-sizing:border-box;min-height:34px;padding:6px 10px;border:1px solid var(--dsw-alias-border-l3,#cfd5dd);border-radius:8px;background:var(--dsw-alias-bg-layer-2,#fff);color:var(--dsw-alias-label-primary,#16181d);font-size:12px;text-decoration:none;white-space:normal}
 .dsh-mobile-control__app-download.is-iroh{border-color:var(--dsw-alias-label-primary-bluish,#2563eb)}
 .dsh-mobile-control__setup-details{margin-top:12px;padding-top:8px;border-top:1px solid var(--dsw-alias-border-l2,#e1e5eb)}
@@ -6822,10 +6888,9 @@ html[data-platform='darwin'] body > .dsh-mobile-control:not(#root){-webkit-app-r
 .dsh-mobile-control__remote-workspace section:first-child{border-top:0}
 .dsh-mobile-control__remote-workspace .dsh-mobile-control__details{border:0;border-radius:0;background:transparent;box-shadow:none}
 .dsh-mobile-control__self-hosted{border:0;border-radius:0;background:transparent;box-shadow:none}
-/* The expanded APNs footer may extend below the panel when vertical space is tight.
-   On short windows scroll the whole panel rather than a form whose bottom is clipped. */
-.dsh-mobile-control__panel:has(>.dsh-mobile-control__apns>.dsh-mobile-control__apns-toggle[aria-expanded="true"]){overflow-y:auto}
-@media(max-height:540px){.dsh-mobile-control__panel:has(>.dsh-mobile-control__apns>.dsh-mobile-control__apns-toggle[aria-expanded="true"])>.dsh-mobile-control__apns>.dsh-mobile-control__apns-body{max-height:none;overflow:visible}}
+/* APNs administration lives inside the Settings subpage beside Diagnostics and Devices. */
+.dsh-mobile-control__view.is-settings .dsh-mobile-control__apns{border:1px solid var(--dsw-alias-border-l2,#dbe1e8);border-radius:13px;overflow:hidden}
+.dsh-mobile-control__view.is-settings .dsh-mobile-control__apns-body{max-height:none;overflow:visible}
 ` + EXTENSION_RECOVERY_STYLES + APNS_ADMIN_STYLES
 
 interface MobilePushEntryRuntime {
@@ -6967,9 +7032,9 @@ export function installMobilePushBrowserClient(ctx: ClientContext, runtime: Mobi
       },
     })
   controller.start()
-  const removeSettings = ctx.slots.inject('settings.general.item', () => ctx.slots.register({
-    name: 'settings.general.item', id: 'dsh-mobile-push-browser', order: MOBILE_PUSH_SETTINGS_ORDER,
-  }, () => createElement(MobilePushSettings, { controller, locale: selectedMobileControlLocale() })))
+  const removeSettings = registerMobileGeneralSetting(ctx.slots, {
+    id: 'dsh-mobile-push-browser', order: MOBILE_PUSH_SETTINGS_ORDER,
+  }, () => createElement(MobilePushSettings, { controller, locale: selectedMobileControlLocale() }), ctx)
 
   const refresh = (): void => { controller.refresh() }
   const onVisible = (): void => { if (bridge !== undefined || page.visibilityState === 'visible') refresh() }
@@ -7160,9 +7225,9 @@ export function installMobilePushBrowserClient(ctx: ClientContext, runtime: Mobi
  */
 export function installSessionPrefetchSettings(ctx: ClientContext, view: Window): () => void {
   if (view.__DSH_MOBILE_FRONTEND__ !== 'dedicated') return () => undefined
-  return ctx.slots.inject('settings.general.item', () => ctx.slots.register({
-    name: 'settings.general.item', id: 'dsh-mobile-session-prefetch', order: SESSION_PREFETCH_SETTINGS_ORDER,
-  }, () => createElement(SessionPrefetchSettings, { locale: selectedMobileControlLocale() })))
+  return registerMobileGeneralSetting(ctx.slots, {
+    id: 'dsh-mobile-session-prefetch', order: SESSION_PREFETCH_SETTINGS_ORDER,
+  }, () => createElement(SessionPrefetchSettings, { locale: selectedMobileControlLocale() }), ctx)
 }
 
 /** Mount the desktop control or mobile feature enhancements. */
@@ -7170,6 +7235,7 @@ export function apply(ctx: ClientContext): void {
   let gatewayRejectionSink: MobileRejectionHandler | undefined
   let retryRecovery: (() => boolean) | undefined
   let refreshCustomization: (() => void) | undefined
+  ctx.effect(() => installMobileGeneralSettingsGroup(ctx.slots, () => MOBILE_CONTROL_MESSAGES[selectedMobileControlLocale()].mobileAccess, ctx), 'dsh-mobile: general settings group')
   ctx.effect(() => installMobileUiLocalePersistence(document, window), 'dsh-mobile: browser UI locale persistence')
 
   ctx.effect(() => {
@@ -7220,9 +7286,9 @@ export function apply(ctx: ClientContext): void {
     const removeVoiceSession = installVoiceSession(!desktopAdmin)
     const removeDraftTransfer = !desktopAdmin && document.querySelector('meta[name="dsh-mobile-gateway"][content="authenticated"]') !== null
       ? installDraftTransfer(ctx, window, document) : () => undefined
-    const removeModuleSettings = ctx.slots.inject('settings.general.item', () => ctx.slots.register({
-      name: 'settings.general.item', id: 'dsh-mobile-client-modules', order: 120,
-    }, () => createElement(ClientModuleSettingsRow, { scope: desktopAdmin ? 'computer' : 'device', locale: selectedMobileControlLocale() })))
+    const removeModuleSettings = registerMobileGeneralSetting(ctx.slots, {
+      id: 'dsh-mobile-client-modules', order: 125,
+    }, () => createElement(ClientModuleSettingsRow, { scope: desktopAdmin ? 'computer' : 'device', locale: selectedMobileControlLocale() }), ctx)
     if (!desktopAdmin) {
       const localFont = installMobileFontPreference()
       const dedicatedStats = window.__DSH_MOBILE_FRONTEND__ === 'dedicated'
@@ -7232,77 +7298,60 @@ export function apply(ctx: ClientContext): void {
       // off would hide the dock while the only control that restores it is gone.
       const removeStatsToggle = ((): (() => void) => {
         if (!dedicatedStats) return () => undefined
-        let removeButton = (): void => undefined
-        let removePreference = (): void => undefined
         let removeInstalled = (): void => undefined
         const sync = (enabled: boolean): void => {
-          removeButton()
-          removePreference()
           removeInstalled()
-          removeButton = () => undefined
-          removePreference = () => undefined
           removeInstalled = syncStatsFeature(
             { dedicatedPage: dedicatedStats, enabled },
             {
-              disclosure: () => {
-                removePreference = installMobileStatsDisclosure(document)
-                return () => { removePreference() }
-              },
-              button: () => {
-                removeButton = ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
-                  name: 'conversation.input.right', id: 'dsh-mobile-stats-toggle', order: 90,
-                }, () => createElement(MobileStatsToggle, { locale: selectedMobileControlLocale() })))
-                return () => { removeButton() }
-              },
+              disclosure: () => installMobileStatsDisclosure(document),
+              button: () => ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
+                name: 'conversation.input.right', id: 'dsh-mobile-stats-toggle', order: 90,
+              }, () => createElement(MobileStatsToggle, { locale: selectedMobileControlLocale() }))),
             },
             () => { document.documentElement.removeAttribute(MOBILE_STATS_COLLAPSED_ATTRIBUTE) },
           )
         }
         sync(readStatsToggleEnabled())
         const unsubscribe = subscribeStatsToggleEnabled(sync)
-        return () => { unsubscribe(); removeButton(); removePreference(); removeInstalled() }
+        return () => { unsubscribe(); removeInstalled() }
       })()
-      const removeSettingsAction = ctx.slots.inject('settings.general.item', () => {
-        const removeFontSize = ctx.slots.register({
-          name: 'settings.general.item', id: 'font-size', order: 11, priority: -1,
-        }, () => createElement(MobileFontSizeRow, { preference: localFont.preference, locale: selectedMobileControlLocale() }))
-        const removeComposerCollapse = ctx.slots.register({
-          name: 'settings.general.item', id: 'dsh-mobile-composer-collapse', order: COMPOSER_COLLAPSE_SETTINGS_ORDER,
-        }, () => createElement(ComposerCollapseSettings, { locale: selectedMobileControlLocale() }))
-        // Only a dedicated page has the toolbar this setting controls.
-        const removeStatsToggleRow = dedicatedStats
-          ? ctx.slots.register({
-            name: 'settings.general.item', id: 'dsh-mobile-stats-toggle', order: STATS_TOGGLE_SETTINGS_ORDER,
-          }, () => createElement(StatsToggleSettings, { locale: selectedMobileControlLocale() }))
-          : () => undefined
-        const removeDisplayScale = ctx.slots.register({
-          name: 'settings.general.item', id: 'dsh-mobile-display-scale', order: 12,
-        }, () => createElement(MobileDisplayScaleRow, { locale: selectedMobileControlLocale() }))
-        const removeSwitchComputer = ctx.slots.register({
-          name: 'settings.general.item',
-          id: 'dsh-mobile-switch-computer',
-          order: 100,
-        }, MobileSwitchComputerRow)
-        const removeTaskNotifications = ctx.slots.register({
-          name: 'settings.general.item',
-          id: 'dsh-mobile-task-notifications',
-          order: 110,
-        }, MobileTaskNotificationRow)
-        const removeBackgroundNotifications = ctx.slots.register({
-          name: 'settings.general.item',
-          id: 'dsh-mobile-background-notifications',
-          order: 111,
-        }, MobileBackgroundNotificationRow)
-        return () => {
-          removeBackgroundNotifications()
-          removeTaskNotifications()
-          removeSwitchComputer()
-          removeDisplayScale()
-          removeComposerCollapse()
-          removeStatsToggleRow()
-          removeFontSize()
-        }
-      })
+      const removeFontSetting = ctx.slots.inject('settings.general.item', () => ctx.slots.register({
+        name: 'settings.general.item', id: 'font-size', order: 11, priority: -1,
+      }, () => createElement(MobileFontSizeRow, { preference: localFont.preference, locale: selectedMobileControlLocale() })))
+      const removeComposerCollapse = registerMobileGeneralSetting(ctx.slots, {
+        id: 'dsh-mobile-composer-collapse', order: COMPOSER_COLLAPSE_SETTINGS_ORDER,
+      }, () => createElement(ComposerCollapseSettings, { locale: selectedMobileControlLocale() }), ctx)
+      // Only a dedicated page has the toolbar this setting controls.
+      const removeStatsToggleRow = dedicatedStats
+        ? registerMobileGeneralSetting(ctx.slots, {
+          id: 'dsh-mobile-stats-toggle', order: STATS_TOGGLE_SETTINGS_ORDER,
+        }, () => createElement(StatsToggleSettings, { locale: selectedMobileControlLocale() }), ctx)
+        : () => undefined
+      const removeDisplayScale = registerMobileGeneralSetting(ctx.slots, {
+        id: 'dsh-mobile-display-scale', order: 12,
+      }, () => createElement(MobileDisplayScaleRow, { locale: selectedMobileControlLocale() }), ctx)
+      const removeSwitchComputer = registerMobileGeneralSetting(ctx.slots, {
+        id: 'dsh-mobile-switch-computer',
+        order: 100,
+      }, MobileSwitchComputerRow, ctx)
+      const removeTaskNotifications = registerMobileGeneralSetting(ctx.slots, {
+        id: 'dsh-mobile-task-notifications',
+        order: 110,
+      }, MobileTaskNotificationRow, ctx)
+      const removeBackgroundNotifications = registerMobileGeneralSetting(ctx.slots, {
+        id: 'dsh-mobile-background-notifications',
+        order: 111,
+      }, MobileBackgroundNotificationRow, ctx)
+      const removeSettingsAction = (): void => {
+        removeBackgroundNotifications()
+        removeTaskNotifications()
+        removeSwitchComputer()
+        removeDisplayScale()
+        removeComposerCollapse()
+        removeStatsToggleRow()
+        removeFontSetting()
+      }
       let viewerServices: ViewerServices | undefined
       const viewerFiber = window.__DSH_MOBILE_FRONTEND__ === 'dedicated' && gatewayCustomization
         ? ctx.inject?.(['sidebarRight', 'remote', 'remote.workspaceFiles', 'connection'] as const, services => {
