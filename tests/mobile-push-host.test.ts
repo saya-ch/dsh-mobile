@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createPushHost } from '../src/mobile-push/host.js'
-import { REQUEST_SETTLE_MS } from '../src/mobile-push/contracts.js'
-import type { ContextLike, PublicAgentLike, PushHost, PushSource } from '../src/mobile-push/contracts.js'
+import { OUTCOME_COALESCE_MS, OUTCOME_TTL_MS, REQUEST_SETTLE_MS } from '../src/mobile-push/contracts.js'
+import type { ContextLike, PublicAgentLike, PublicSubagentsLike, PushHost, PushSource } from '../src/mobile-push/contracts.js'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => { await Promise.all(cleanups.splice(0).map(close => close())) })
@@ -518,6 +518,351 @@ describe('public ownership on hosts without roots/isOwnedBy (DSH 0.2.2-rc.2)', (
     expect(missingGet.start().available).toBe(false)
     const missingList = context({ agents: { get: () => undefined } as any })
     expect(missingList.start().available).toBe(false)
+  })
+})
+
+describe('optional subagent runtime root', () => {
+  afterEach(() => { vi.useRealTimers() })
+
+  const subagent = (id: string, parentSession: string): PublicAgentLike => ({ id, session: { id, header: { parentSession, origin: 'subagent' } } })
+  const fork = (id: string, parentSession: string): PublicAgentLike => ({ id, session: { id, header: { parentSession } } })
+  const unauthorized = () => Object.assign(new Error('agent has no active runtime owner'), { code: 'UNAUTHORIZED' })
+  /** `session/event` delivers the Session, which carries its own header; the runtime demands the exact live Agent from the registry. */
+  const complete = (h: ReturnType<typeof context>, id: string) =>
+    h.emit('session/event', { id }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+
+  it('suppresses a session-shaped nested completion whose intermediate parent is absent and keeps an independent fork', async () => {
+    vi.useFakeTimers()
+    const root = agent('root')
+    const nested = subagent('nested', 'child') // `child` is offline, so no header walk reaches `root`.
+    const independent = fork('fork', 'root')
+    const live = [root, nested, independent]
+    const rootOf = vi.fn((caller: PublicAgentLike) => caller.id === nested.id ? root : caller)
+    const get = vi.fn((name: string) => name === 'subagents' ? { rootOf } : undefined)
+    const h = context({ get, agents: { get: id => live.find(candidate => candidate.id === id), list: () => live } })
+    h.start()
+    complete(h, nested.id)
+    complete(h, independent.id)
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    expect(h.emitted.map(s => s.sessionId)).toEqual(['fork'])
+    expect(h.emitted[0]?.targetSessionId).toBe('fork')
+    expect(rootOf).toHaveBeenCalledTimes(2)
+    expect(rootOf.mock.calls[0]?.[0]).toBe(nested) // the exact live Agent, not the Session-shaped event subject
+  })
+
+  it('consults the runtime root for an ordinary response only', async () => {
+    vi.useFakeTimers()
+    const live = [agent('root'), subagent('nested', 'child')]
+    const rootOf = vi.fn((): PublicAgentLike => live[0]!)
+    const h = context({ get: (name: string) => name === 'subagents' ? { rootOf } : undefined, agents: { get: id => live.find(candidate => candidate.id === id), list: () => live } })
+    h.start()
+    complete(h, 'nested')
+    h.emit('session/event', { id: 'nested' }, { type: 'turn/end', data: { turn: 2, reason: { kind: 'error', error: { code: 'X', message: 'hidden' } } } })
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    expect(h.emitted.map(s => s.category)).toEqual(['failure'])
+    expect(rootOf).toHaveBeenCalledTimes(1)
+  })
+
+  /** A fork, a direct child and an orphan complete; legacy ownership admits the fork and the orphan only. */
+  const settleWithoutRuntimeAnswer = async (get: NonNullable<ContextLike['get']>) => {
+    vi.useFakeTimers()
+    const live = [agent('root'), subagent('child', 'root'), subagent('orphan', 'gone'), fork('fork', 'root')]
+    const h = context({ get, agents: { get: id => live.find(candidate => candidate.id === id), list: () => live } })
+    h.start()
+    for (const id of ['fork', 'child', 'orphan']) complete(h, id)
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    return h
+  }
+
+  const missingServices: Array<[string, (name: string) => unknown]> = [['absent', () => undefined], ['present without rootOf', () => ({})]]
+  it.each(missingServices)('keeps legacy ownership when the optional service is %s', async (_label, get) => {
+    const h = await settleWithoutRuntimeAnswer(get)
+    // Without a runtime answer the legacy rules stand: a live parent suppresses, an orphan is its own root.
+    expect(h.emitted.map(s => s.sessionId)).toEqual(['fork', 'orphan'])
+    expect(h.emitted[1]?.targetSessionId).toBe('orphan')
+  })
+
+  it('keeps legacy ownership when the optional service throws', async () => {
+    const rootOf = vi.fn((): PublicAgentLike => { throw unauthorized() })
+    const h = await settleWithoutRuntimeAnswer(name => name === 'subagents' ? { rootOf } : undefined)
+    expect(rootOf).toHaveBeenCalled()
+    expect(h.emitted.map(s => s.sessionId)).toEqual(['fork', 'orphan'])
+  })
+})
+
+describe('optional subagent tree wait', () => {
+  afterEach(() => { vi.useRealTimers() })
+
+  const unauthorized = () => Object.assign(new Error('agent has no active runtime owner'), { code: 'UNAUTHORIZED' })
+  /** `session/event` delivers the Session, which carries its own header; the runtime demands the exact live Agent from the registry. */
+  const turnEnd = (h: ReturnType<typeof context>, id: string, turn: number) =>
+    h.emit('session/event', { id }, { type: 'turn/end', data: { turn, reason: { kind: 'completed' } } })
+  const leadResponses = (h: ReturnType<typeof context>) =>
+    h.emitted.filter(s => s.category === 'response' && s.sessionId === 'lead').map(s => s.turn)
+  /** The lead's tree work stays held until the test releases it; every other root settles at once. */
+  const heldTree = () => {
+    const wait = Promise.withResolvers<boolean>()
+    const waitForTreeWork = vi.fn((root: PublicAgentLike) => root.id === 'lead' ? wait.promise : Promise.resolve(false))
+    return { wait, waitForTreeWork }
+  }
+  const start = (service: PublicSubagentsLike | undefined, live: PublicAgentLike[] = [agent('lead'), agent('fork', 'lead')]) => {
+    const h = context({ get: (name: string) => name === 'subagents' ? service : undefined, agents: { get: id => live.find(candidate => candidate.id === id), list: () => live } })
+    h.start()
+    return h
+  }
+  const withWait = (waitForTreeWork: NonNullable<PublicSubagentsLike['waitForTreeWork']>): PublicSubagentsLike => ({ rootOf: caller => caller, waitForTreeWork })
+
+  it('holds a lead response behind progressing tree work and emits only the turn that settles the tree', async () => {
+    vi.useFakeTimers()
+    const lead = agent('lead')
+    const { wait, waitForTreeWork } = heldTree()
+    const h = start(withWait(waitForTreeWork), [lead])
+    turnEnd(h, lead.id, 1)
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    expect(waitForTreeWork).toHaveBeenCalledTimes(1)
+    expect(waitForTreeWork.mock.calls[0]?.[0]).toBe(lead) // the exact live root from the registry
+    expect(leadResponses(h)).toEqual([]) // held past the one-second coalesce
+    // DSH delivers the child's settlement to the parent inbox before the tree wait resolves.
+    h.emit('session/event', { id: lead.id }, { type: 'agent/inbox/inserted', data: { id: 'settlement' } })
+    turnEnd(h, lead.id, 2)
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    expect(leadResponses(h)).toEqual([])
+    wait.resolve(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.emitted.filter(s => s.category === 'response' && s.sessionId === 'lead').map(s => s.turn)).toEqual([2])
+    expect(await h.start().eligible(h.emitted[0]!)).toBe(true)
+  })
+
+  /** One public inbox edit reaches `session/event` as a durable splice, then the live bus with a snapshot copy of
+   * each inserted message; the live queue changes before either event. Only a waking delivery opens a later turn. */
+  const leadWithInbox = () => ({ ...agent('lead'), inbox: { nextTurn: [] as unknown[], nextStep: [] as unknown[] } })
+  const inboxEdit = (h: ReturnType<typeof context>, lead: ReturnType<typeof leadWithInbox>, data: { target: 'next-turn' | 'next-step'; start: number; removedCount?: number; inserted?: readonly unknown[]; outcome?: 'canceled' }) => {
+    const inserted = [...(data.inserted ?? [])]
+    const queue = data.target === 'next-turn' ? lead.inbox.nextTurn : lead.inbox.nextStep
+    queue.splice(data.start, data.removedCount ?? 0, ...inserted)
+    h.emit('session/event', { id: lead.id }, { type: 'agent/inbox/spliced', data })
+    for (const message of inserted) h.emit('agent/inbox/inserted', { agent: lead, message: structuredClone(message) })
+  }
+  const settleTree = async (wait: PromiseWithResolvers<boolean>) => { wait.resolve(true); await vi.advanceTimersByTimeAsync(0) }
+
+  it.each([
+    ['context injected for the next step', { target: 'next-step', start: 0, inserted: [{ id: 'notice', source: { kind: 'plugin' } }] }],
+    ['next-step removal', { target: 'next-step', start: 0, removedCount: 1, outcome: 'canceled' }],
+    ['next-turn removal', { target: 'next-turn', start: 0, removedCount: 1, outcome: 'canceled' }],
+  ] as const)('keeps a held lead response across a non-waking $label', async (_label, data) => {
+    vi.useFakeTimers()
+    const lead = leadWithInbox()
+    lead.inbox.nextTurn.push({ id: 'prompt' })
+    lead.inbox.nextStep.push({ id: 'older' })
+    const { wait, waitForTreeWork } = heldTree()
+    const h = start(withWait(waitForTreeWork), [lead])
+    turnEnd(h, lead.id, 1)
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    expect(waitForTreeWork).toHaveBeenCalledTimes(1)
+    inboxEdit(h, lead, data)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(leadResponses(h)).toEqual([])
+    await settleTree(wait)
+    expect(leadResponses(h)).toEqual([1])
+    expect(await h.start().eligible(h.emitted[0]!)).toBe(true)
+  })
+
+  it('preserves existing invalidation for failures and responses already handed to delivery', async () => {
+    vi.useFakeTimers()
+    const lead = leadWithInbox()
+    const h = start(withWait(async () => false), [lead])
+    turnEnd(h, lead.id, 1)
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    const sent = h.emitted[0]!
+    expect(await h.start().eligible(sent)).toBe(true)
+    inboxEdit(h, lead, { target: 'next-step', start: 0, inserted: [{ id: 'notice' }] })
+    expect(await h.start().eligible(sent)).toBe(false)
+    h.emit('session/event', lead.session, { type: 'turn/end', data: { turn: 2, reason: { kind: 'error' } } })
+    inboxEdit(h, lead, { target: 'next-step', start: 0, removedCount: 1, inserted: [] })
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    expect(h.emitted).toEqual([sent])
+  })
+
+  it('keeps a lead response when a non-waking edit lands inside the coalesce window', async () => {
+    vi.useFakeTimers()
+    const lead = leadWithInbox()
+    const { wait, waitForTreeWork } = heldTree()
+    const h = start(withWait(waitForTreeWork), [lead])
+    turnEnd(h, lead.id, 1)
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS / 2)
+    inboxEdit(h, lead, { target: 'next-step', start: 0, inserted: [{ id: 'notice', source: { kind: 'plugin' } }] })
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS / 2)
+    expect(waitForTreeWork).toHaveBeenCalledTimes(1)
+    await settleTree(wait)
+    expect(leadResponses(h)).toEqual([1])
+  })
+
+  it('still lets a waking next-turn delivery supersede the held response through turn/start', async () => {
+    vi.useFakeTimers()
+    const lead = leadWithInbox()
+    const { wait, waitForTreeWork } = heldTree()
+    const h = start(withWait(waitForTreeWork), [lead])
+    turnEnd(h, lead.id, 1)
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    inboxEdit(h, lead, { target: 'next-turn', start: 0, inserted: [{ id: 'settlement', source: { kind: 'subagent-settled' } }] })
+    h.emit('session/event', { id: lead.id }, { type: 'turn/start', data: { turn: 2 } })
+    turnEnd(h, lead.id, 2)
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    expect(leadResponses(h)).toEqual([])
+    await settleTree(wait)
+    expect(leadResponses(h)).toEqual([2])
+  })
+
+  it.each([
+    ['a legacy agent/inbox/inserted session event without splice detail', (h: ReturnType<typeof context>) =>
+      h.emit('session/event', { id: 'lead' }, { type: 'agent/inbox/inserted', data: { id: 'legacy' } })],
+    ['a live insert whose Agent exposes no public next-step queue', (h: ReturnType<typeof context>) =>
+      h.emit('agent/inbox/inserted', { agent: agent('lead'), message: { id: 'opaque', source: { kind: 'plugin' } } })],
+    ['a live insert parked in the public next-turn queue', (h: ReturnType<typeof context>) => {
+      const lead = leadWithInbox()
+      const message = { id: 'followup', source: { kind: 'user' } }
+      lead.inbox.nextTurn.push(message)
+      h.emit('agent/inbox/inserted', { agent: lead, message: structuredClone(message) })
+    }],
+  ])('still drops a held response on %s', async (_label, deliver) => {
+    vi.useFakeTimers()
+    const { wait, waitForTreeWork } = heldTree()
+    const h = start(withWait(waitForTreeWork))
+    turnEnd(h, 'lead', 1)
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    deliver(h)
+    await settleTree(wait)
+    expect(leadResponses(h)).toEqual([])
+  })
+
+  it('shares one wait per live root across successive lead turns', async () => {
+    vi.useFakeTimers()
+    const { wait, waitForTreeWork } = heldTree()
+    const h = start(withWait(waitForTreeWork), [agent('lead')])
+    turnEnd(h, 'lead', 1)
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    for (const turn of [2, 3]) {
+      h.emit('session/event', { id: 'lead' }, { type: 'turn/start', data: { turn } })
+      turnEnd(h, 'lead', turn)
+      await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    }
+    expect(waitForTreeWork).toHaveBeenCalledTimes(1)
+    expect(leadResponses(h)).toEqual([])
+    wait.resolve(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(leadResponses(h)).toEqual([3])
+  })
+
+  it('keeps a replacement live root behind its own wait, never the replaced root\'s late wait', async () => {
+    vi.useFakeTimers()
+    const replaced = agent('lead')
+    const replacement = agent('lead')
+    const live = [replaced]
+    const replacedWait = Promise.withResolvers<boolean>()
+    const replacementWait = Promise.withResolvers<boolean>()
+    const waitForTreeWork = vi.fn((root: PublicAgentLike) =>
+      root === replaced ? replacedWait.promise : root === replacement ? replacementWait.promise : Promise.resolve(false))
+    const h = start(withWait(waitForTreeWork), live)
+    turnEnd(h, 'lead', 1)
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    expect(waitForTreeWork).toHaveBeenCalledWith(replaced)
+    // The same Session id is re-registered as a different live root; the new turn supersedes the held one.
+    live.splice(0, live.length, replacement)
+    h.emit('session/event', { id: 'lead' }, { type: 'turn/start', data: { turn: 2 } })
+    turnEnd(h, 'lead', 2)
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    replacedWait.resolve(true) // the replaced root's wait settles late
+    await vi.advanceTimersByTimeAsync(0)
+    expect(leadResponses(h)).toEqual([])
+    expect(waitForTreeWork).toHaveBeenCalledTimes(2)
+    expect(waitForTreeWork).toHaveBeenLastCalledWith(replacement)
+    replacementWait.resolve(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(leadResponses(h)).toEqual([2])
+  })
+
+  it('lets an independent fork response and an attention request through while the lead is held', async () => {
+    vi.useFakeTimers()
+    const { wait, waitForTreeWork } = heldTree()
+    const h = start(withWait(waitForTreeWork))
+    turnEnd(h, 'lead', 1)
+    turnEnd(h, 'fork', 1)
+    h.emit('user-questions/request', questionRequest('lead'), () => new Promise(() => undefined))
+    await vi.advanceTimersByTimeAsync(REQUEST_SETTLE_MS)
+    expect(h.emitted.map(s => [s.category, s.sessionId])).toEqual([['question', 'lead']])
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS - REQUEST_SETTLE_MS)
+    expect(h.emitted.map(s => [s.category, s.sessionId])).toEqual([['question', 'lead'], ['response', 'fork']])
+    expect(waitForTreeWork).toHaveBeenCalledTimes(2)
+    wait.resolve(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.emitted.map(s => [s.category, s.sessionId])).toEqual([['question', 'lead'], ['response', 'fork'], ['response', 'lead']])
+  })
+
+  it('emits an unsuperseded lead response once the tree settles', async () => {
+    vi.useFakeTimers()
+    const { wait, waitForTreeWork } = heldTree()
+    const h = start(withWait(waitForTreeWork), [agent('lead')])
+    turnEnd(h, 'lead', 1)
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    expect(leadResponses(h)).toEqual([])
+    wait.resolve(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(leadResponses(h)).toEqual([1])
+  })
+
+  it('drops a held response that expired before the tree settled', async () => {
+    vi.useFakeTimers()
+    const { wait, waitForTreeWork } = heldTree()
+    const h = start(withWait(waitForTreeWork), [agent('lead')])
+    turnEnd(h, 'lead', 1)
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    vi.setSystemTime(Date.now() + OUTCOME_TTL_MS + 1) // the clock moves without running the maintenance sweep
+    wait.resolve(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(leadResponses(h)).toEqual([])
+  })
+
+  it('lets the maintenance sweep retire a held response at its original TTL', async () => {
+    vi.useFakeTimers()
+    const { wait, waitForTreeWork } = heldTree()
+    const h = start(withWait(waitForTreeWork), [agent('lead')])
+    turnEnd(h, 'lead', 1)
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS + OUTCOME_TTL_MS)
+    wait.resolve(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(leadResponses(h)).toEqual([])
+  })
+
+  it.each([
+    ['rejects', async (): Promise<boolean> => { throw unauthorized() }],
+    ['throws synchronously', (): Promise<boolean> => { throw unauthorized() }],
+  ])('keeps the legacy coalesce when the optional wait %s', async (_label, waitForTreeWork) => {
+    vi.useFakeTimers()
+    const h = start(withWait(waitForTreeWork), [agent('lead')])
+    turnEnd(h, 'lead', 1)
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    expect(leadResponses(h)).toEqual([1])
+  })
+
+  it('keeps the legacy coalesce when the runtime has no waitForTreeWork', async () => {
+    vi.useFakeTimers()
+    const h = start({ rootOf: caller => caller }, [agent('lead')])
+    turnEnd(h, 'lead', 1)
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    expect(leadResponses(h)).toEqual([1])
+  })
+
+  it('ignores a late tree settlement after close', async () => {
+    vi.useFakeTimers()
+    const { wait, waitForTreeWork } = heldTree()
+    const h = start(withWait(waitForTreeWork), [agent('lead')])
+    turnEnd(h, 'lead', 1)
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    await h.start().close()
+    wait.resolve(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(leadResponses(h)).toEqual([])
+    expect(vi.getTimerCount()).toBe(0)
   })
 })
 

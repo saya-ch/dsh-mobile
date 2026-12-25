@@ -1292,11 +1292,6 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     }).get?.('sessionProjections')
     return projections?.stateOf?.(session, 'title')
   }
-  const disposeTaskEvents = watchTaskCompletions(ctx, {
-    onTaskCompleted: event => taskEventHub.broadcast(event),
-    readSessionTitle,
-    log(event, fields) { logger.info('task event=%s fields=%o', event, fields) },
-  })
   // Live progress rides the same hub: the phone and its widget read one bounded
   // snapshot instead of inferring state from the rendered page. Only structural
   // metadata and the bounded title leave the Host (see task-progress.ts).
@@ -1304,14 +1299,18 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     readSessionTitle,
     log(event, fields) { logger.info('task progress event=%s fields=%o', event, fields) },
   })
+  const disposeTaskEvents = watchTaskCompletions(ctx, {
+    progress: taskProgress,
+    onTaskCompleted: event => taskEventHub.broadcast(event),
+    readSessionTitle,
+    log(event, fields) { logger.info('task event=%s fields=%o', event, fields) },
+  })
   const disposeTaskProgress = (() => {
     const unsubscribe = taskProgress.subscribe(snapshot => taskEventHub.broadcastProgress(snapshot))
-    const disposeListener = ctx.on('session/event', (session, event) => taskProgress.observe(session, event))
     // Publish the initial (possibly empty) view so a gateway started later can
     // replay it instead of waiting for the first change.
     taskEventHub.broadcastProgress(taskProgress.snapshot())
     return () => {
-      disposeListener()
       unsubscribe()
       taskProgress.dispose()
     }

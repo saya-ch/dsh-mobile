@@ -7,7 +7,12 @@ import {
   type TaskProgressSession,
   type TaskProgressSnapshot,
 } from '../src/task-progress.js'
-import { TaskEventHub } from '../src/task-events.js'
+import {
+  TaskEventHub,
+  watchTaskCompletions,
+  type TaskCompletionEvent,
+  type TaskEventContext,
+} from '../src/task-events.js'
 
 const root: TaskProgressSession = { id: 'session-1', header: {} }
 const child: TaskProgressSession = { id: 'session-2', header: { parentSession: 'session-1' } }
@@ -167,6 +172,206 @@ describe('task progress tracker', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('Android team completion and progress', () => {
+  function team(options: { readSessionTitle?: (session: TaskProgressSession) => unknown } = {}) {
+    const { instance } = make()
+    const wait = Promise.withResolvers<boolean>()
+    const live = { id: root.id }
+    let send!: (session: TaskProgressSession, event: TaskProgressEvent) => void
+    const ctx: TaskEventContext = {
+      on: (_, handler) => { send = handler; return () => undefined },
+      get: name => name === 'agents' ? { get: () => live } : { waitForTreeWork: () => wait.promise },
+    }
+    const announced: number[] = []
+    const events: TaskCompletionEvent[] = []
+    const dispose = watchTaskCompletions(ctx, {
+      progress: instance,
+      readSessionTitle: options.readSessionTitle,
+      onTaskCompleted: e => { announced.push(e.turn); events.push(e) },
+    })
+    const state = (id = root.id) => instance.snapshot().tasks.find(task => task.sessionId === id)?.state
+    const states: Array<string | undefined> = []
+    const stop = instance.subscribe(snapshot => { states.push(state()) })
+    return { send, wait, state, states, announced, events, dispose: () => { stop(); dispose(); instance.dispose() } }
+  }
+
+  it('does not let the Android progress snapshot announce an intermediate lead success', async () => {
+    vi.useFakeTimers()
+    const { send, wait, state, announced, dispose } = team()
+    try {
+      send(root, event('turn/start', { turn: 1 }))
+      send(child, event('turn/start', { turn: 1 }))
+      send(root, event('turn/end', { turn: 1, reason: 'completed' }))
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(state()).toBe('running')
+      send(child, event('turn/end', { turn: 1, reason: 'completed' }))
+      expect(state(child.id)).toBe('completed')
+      send(root, event('turn/start', { turn: 2 }))
+      wait.resolve(true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(state()).toBe('running')
+      expect(announced).toEqual([])
+      send(root, event('turn/end', { turn: 2, reason: 'completed' }))
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(state()).toBe('completed')
+      expect(announced).toEqual([2])
+    } finally { dispose(); vi.useRealTimers() }
+  })
+
+  it('does not reopen a held turn on a late tool event', async () => {
+    vi.useFakeTimers()
+    const { send, wait, state, announced, dispose } = team()
+    try {
+      send(root, event('turn/start', { turn: 1 }))
+      send(root, event('turn/end', { turn: 1, reason: 'completed' }))
+      send(root, event('tool/call', { turn: 1, name: 'ask_user_question' }))
+      expect(state()).toBe('running')
+      wait.resolve(true)
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(state()).toBe('completed')
+      expect(announced).toEqual([1])
+    } finally { dispose(); vi.useRealTimers() }
+  })
+
+  it('keeps a same-number retry running when the preceding attempt was held', async () => {
+    vi.useFakeTimers()
+    const { send, wait, state, states, announced, dispose } = team()
+    try {
+      send(root, event('turn/start', { turn: 1 }))
+      send(root, event('turn/end', { turn: 1, reason: 'completed' }))
+      send(root, event('turn/start', { turn: 1 }))
+      // A real turn/start reopens the task at once; the phone never sees it idle in between.
+      expect(states).not.toContain('idle')
+      wait.resolve(true)
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(state()).toBe('running')
+      expect(announced).toEqual([])
+    } finally { dispose(); vi.useRealTimers() }
+  })
+
+  it('ignores a delayed older turn end while a newer lead turn is held', async () => {
+    vi.useFakeTimers()
+    const { send, wait, state, announced, dispose } = team()
+    try {
+      send(root, event('turn/start', { turn: 1 }))
+      send(root, event('turn/end', { turn: 1, reason: 'completed' }))
+      send(root, event('turn/start', { turn: 2 }))
+      send(root, event('turn/end', { turn: 2, reason: 'completed' }))
+      send(root, event('turn/end', { turn: 1, reason: 'completed' }))
+      expect(state()).toBe('running')
+      wait.resolve(true)
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(state()).toBe('completed')
+      expect(announced).toEqual([2])
+    } finally { dispose(); vi.useRealTimers() }
+  })
+
+  it('does not re-announce an older turn after a newer one was announced', async () => {
+    vi.useFakeTimers()
+    const { send, wait, state, announced, dispose } = team()
+    try {
+      send(root, event('turn/start', { turn: 1 }))
+      send(root, event('turn/end', { turn: 1, reason: 'completed' }))
+      wait.resolve(true)
+      await vi.advanceTimersByTimeAsync(1500)
+      send(root, event('turn/start', { turn: 2 }))
+      send(root, event('turn/end', { turn: 2, reason: 'completed' }))
+      await vi.advanceTimersByTimeAsync(1500)
+      send(root, event('turn/end', { turn: 1, reason: 'completed' }))
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(announced).toEqual([1, 2])
+      expect(state()).toBe('completed')
+    } finally { dispose(); vi.useRealTimers() }
+  })
+
+  it('keeps the held announcement text and debounce across a repeated turn end', async () => {
+    vi.useFakeTimers()
+    const { send, wait, state, events, dispose } = team({ readSessionTitle: () => 'Fix login' })
+    try {
+      send(root, event('turn/start', { turn: 1 }))
+      send(root, event('assistant/message', { turn: 1, message: { content: [{ type: 'text', text: '  \nLogin fixed.' }] } }))
+      send(root, event('turn/end', { turn: 1, reason: 'completed' }))
+      wait.resolve(true)
+      await vi.advanceTimersByTimeAsync(600)
+      send(root, event('turn/end', { turn: 1, reason: 'completed' }))
+      await vi.advanceTimersByTimeAsync(400)
+      expect(events).toEqual([{ sessionId: 'session-1', turn: 1, title: 'Fix login', body: 'Login fixed.' }])
+      expect(state()).toBe('completed')
+    } finally { dispose(); vi.useRealTimers() }
+  })
+
+  it('lets a same-turn failure supersede a held success', async () => {
+    vi.useFakeTimers()
+    const { send, wait, state, announced, dispose } = team()
+    try {
+      send(root, event('turn/start', { turn: 1 }))
+      send(root, event('turn/end', { turn: 1, reason: 'completed' }))
+      send(root, event('turn/end', { turn: 1, reason: 'error' }))
+      expect(state()).toBe('failed')
+      wait.resolve(true)
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(state()).toBe('failed')
+      expect(announced).toEqual([])
+    } finally { dispose(); vi.useRealTimers() }
+  })
+
+  it('holds a legacy turn end without a number on the turn the tracker shows', async () => {
+    vi.useFakeTimers()
+    const held = team()
+    try {
+      held.send(root, event('turn/start', { turn: 3 }))
+      held.send(root, event('turn/end', { reason: 'completed' }))
+      expect(held.state()).toBe('running')
+      held.wait.resolve(true)
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(held.state()).toBe('completed')
+      expect(held.announced).toEqual([3])
+    } finally { held.dispose() }
+    // Without any known turn there is nothing to hold; the legacy completion still announces.
+    const bare = team()
+    try {
+      bare.send(root, event('turn/end', { reason: 'completed' }))
+      bare.wait.resolve(true)
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(bare.state()).toBe('completed')
+      expect(bare.announced).toEqual([0])
+    } finally { bare.dispose(); vi.useRealTimers() }
+  })
+
+  it('retires an expired success without leaving a running task or a completed snapshot', async () => {
+    vi.useFakeTimers()
+    const { send, wait, state, announced, dispose } = team()
+    try {
+      send(root, event('turn/start', { turn: 1 }))
+      send(root, event('turn/end', { turn: 1, reason: 'completed' }))
+      await vi.advanceTimersByTimeAsync(30 * 60_000)
+      expect(state()).toBe('idle')
+      wait.resolve(true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(state()).toBe('idle')
+      expect(announced).toEqual([])
+    } finally { dispose(); vi.useRealTimers() }
+  })
+
+  it('keeps requests and failures visible and ignores late team success', async () => {
+    vi.useFakeTimers()
+    const { send, wait, state, announced, dispose } = team()
+    try {
+      send(root, event('turn/start', { turn: 1 }))
+      send(root, event('turn/end', { turn: 1, reason: 'completed' }))
+      send(root, event('turn/start', { turn: 2 }))
+      send(root, event('tool/call', { turn: 2, name: 'ask_user_question' }))
+      expect(state()).toBe('waiting')
+      send(root, event('turn/end', { turn: 2, reason: 'error' }))
+      expect(state()).toBe('failed')
+      wait.resolve(true)
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(state()).toBe('failed')
+      expect(announced).toEqual([])
+    } finally { dispose(); vi.useRealTimers() }
   })
 })
 
