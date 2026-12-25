@@ -125,16 +125,6 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/dsh-runtime" --no-save --package-lock=false "@deepseek-ai/dsh@$DSH_VERSION"
           echo "DSH_BOOT_SMOKE_BIN=$RUNNER_TEMP/dsh-runtime/node_modules/@deepseek-ai/dsh/lib/bin.js" >> "$GITHUB_ENV"
           echo "DSH_BOOT_SMOKE_MOBILE_TARBALL=$RUNNER_TEMP/plugin-package/dsh-mobile-$mobile_version.tgz" >> "$GITHUB_ENV"
-      # Only a scheduled run writes the DSH runtime cache. A dispatched run may
-      # check out a candidate commit that never reached main, and the pull
-      # request lane restores this same key; a dispatched run still restores
-      # the cache, it just never writes it.
-      - name: Save the DSH runtime of this version
-        if: steps.dsh-runtime-cache.outputs.cache-hit != 'true' && github.event_name == 'schedule'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/dsh-runtime
-          key: dsh-runtime-${{ matrix.dsh }}-${{ hashFiles('package-lock.json') }}
       - run: npx playwright install --with-deps chromium --only-shell
       - name: Verify passive public Web Push lifecycle contracts
         if: matrix.dsh == '0.2.1-rc.5' || matrix.dsh == '0.2.2-rc.1' || matrix.dsh == '0.2.2-rc.2'
@@ -362,6 +352,23 @@ jobs:
             exit 1
           fi
           node scripts/negative-control.mjs "$RUNNER_TEMP/companion-negative.log" "Packed bundle is missing embedded component dsh-mobile-question-fixes"
+      # Only a scheduled run writes the DSH runtime cache. A dispatched run may
+      # check out a candidate commit that never reached main, and the pull
+      # request lane restores this same key; a dispatched run still restores
+      # the cache, it just never writes it.
+      #
+      # The write comes after the smokes, and only for a run that passed them:
+      # a runtime that failed a smoke proves nothing about the version, and a
+      # later pull request would restore it as if it did. The `success()` is
+      # written out although a step carries it by default, so that the
+      # condition of this step says where it stands: this step runs when
+      # everything before it passed.
+      - name: Save the DSH runtime of this version
+        if: success() && steps.dsh-runtime-cache.outputs.cache-hit != 'true' && github.event_name == 'schedule'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/dsh-runtime
+          key: dsh-runtime-${{ matrix.dsh }}-${{ hashFiles('package-lock.json') }}
       - name: Preserve module settings failure evidence
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

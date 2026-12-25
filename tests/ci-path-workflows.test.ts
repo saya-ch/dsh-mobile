@@ -67,8 +67,18 @@ function contextNames(job: Job): string[] {
   return combinations.map(entry => substitute(name, entry))
 }
 
-/** The lanes of every workflow that reads a path selection. */
-function selectionLanes(document: Workflow): { id: string; flag: string; condition: string }[] {
+/**
+ * Whether a step runs a smoke test of the plugin: a smoke script, a smoke
+ * command of package.json or the capture of the Mobile surfaces.
+ * @param {Step} step The step to read.
+ * @returns {boolean} Whether the step runs a smoke test.
+ */
+function isSmoke(step: Step): boolean {
+  const run = step.run ?? ''
+  return /\bnpm run smoke:/u.test(run) || /\bnode (?:\.\/)?scripts\/smoke-[^ ]+/u.test(run) || /\bnpm run capture:screenshots\b/u.test(run)
+}
+
+/** The lanes of every workflow that reads a path selection. */function selectionLanes(document: Workflow): { id: string; flag: string; condition: string }[] {
   const lanes: { id: string; flag: string; condition: string }[] = []
   for (const [id, job] of Object.entries(document.jobs)) {
     const flag = /needs\.select\.outputs\['([^']+)'\]/u.exec(job.if ?? '')?.[1]
@@ -228,24 +238,44 @@ describe('the scheduled sweep', () => {
     expect(versions(sweep.strategy!.matrix!.dsh)).toEqual(versions(pullRequest.strategy!.matrix!.dsh))
     // Every field of a step is compared: a copy that uses another action pin,
     // another input or another condition is a drift the lane would not catch.
-    const describe_ = (job: typeof sweep, scheduled: boolean) => job.steps.map(step => ({
-      name: step.name ?? '',
+    // The steps are paired by their name, because the sweep writes the DSH
+    // runtime cache after the smokes while the pull request lane writes it
+    // before them. That difference is asserted on its own below.
+    // The steps that are not shared. The sweep checks out the candidate commit
+    // and verifies it, and it writes the DSH runtime cache at the end. Each of
+    // them is asserted on its own.
+    const ownStep = (step: Step): boolean => step.uses?.startsWith('actions/checkout@') === true
+      || step.name === 'Verify the candidate commit'
+      || step.name === 'Save the DSH runtime of this version'
+    const describe_ = (job: typeof sweep) => job.steps.map(step => ({
+      // A step without a name is named by the action or the command it runs.
+      key: step.name ?? step.uses ?? step.run ?? '',
+      own: ownStep(step),
       run: step.run ?? '',
-      // The sweep writes the DSH runtime cache from a scheduled run only, so
-      // its save step carries one extra guard the pull request lane has no use
-      // for. The guard is asserted in its own test below.
-      if: scheduled && step.name === 'Save the DSH runtime of this version'
-        ? (step.if ?? '').replace(" && github.event_name == 'schedule'", '')
-        : (step.if ?? ''),
+      if: step.if ?? '',
       uses: step.uses ?? '',
       with: JSON.stringify(step.with ?? {}),
       env: JSON.stringify(step.env ?? {}),
     }))
-    // The sweep checks out the candidate commit itself; every other step is the
-    // step of the pull request lane, in the same order and with the same
-    // conditions.
-    const sweepSteps = describe_(sweep, true).filter(step => step.name !== 'Verify the candidate commit')
-    expect(sweepSteps.slice(1)).toEqual(describe_(pullRequest, false).slice(1))
+    const sweepSteps = describe_(sweep).filter(step => !step.own)
+    const pullSteps = describe_(pullRequest).filter(step => !step.own)
+    // The comparison has to see the steps of the lane, or it proves nothing.
+    expect(sweepSteps.length).toBeGreaterThan(20)
+    // Every shared step of the sweep is the step of the pull request lane with
+    // the same name, field for field.
+    const pullByKey = new Map(pullSteps.map(step => [step.key, step]))
+    // Every step of the lane has a name of its own: two steps that share one
+    // would compare the wrong pair.
+    expect(pullByKey.size).toBe(pullSteps.length)
+    for (const step of sweepSteps) {
+      const other = pullByKey.get(step.key)
+      expect(other, step.key).toBeDefined()
+      expect({ run: step.run, if: step.if, uses: step.uses, with: step.with, env: step.env }, step.key).toEqual({
+        run: other!.run, if: other!.if, uses: other!.uses, with: other!.with, env: other!.env,
+      })
+    }
+    // The order of the shared steps is the same in both lanes.
+    expect(sweepSteps.map(step => step.key)).toEqual(pullSteps.map(step => step.key))
   })
 
   it('writes the DSH runtime cache from a scheduled run only', async () => {
@@ -256,7 +286,13 @@ describe('the scheduled sweep', () => {
     // A dispatched run may check out a candidate commit that never reached
     // main, and the pull request lane restores this same key: a write from a
     // dispatched run would hand that candidate's runtime to later pull requests.
-    expect(save?.if).toBe("steps.dsh-runtime-cache.outputs.cache-hit != 'true' && github.event_name == 'schedule'")
+    expect(save?.if).toContain("github.event_name == 'schedule'")
+    // A cache that was restored is not written again.
+    expect(save?.if).toContain("steps.dsh-runtime-cache.outputs.cache-hit != 'true'")
+    // The write happens after the smokes, so it needs the steps before it to
+    // have passed. The condition says so where a reader of the file looks for
+    // it.
+    expect(save?.if).toContain('success()')
     // A dispatched run still restores the cache: reading it is safe.
     const restore = sweep.steps.find(step => step.name === 'Restore the DSH runtime of this version')
     expect(restore?.uses).toContain('actions/cache/restore@')
@@ -266,5 +302,20 @@ describe('the scheduled sweep', () => {
     const { jobs } = await workflow('ci')
     const pullSave = jobs['mobile-client-boot']!.steps.find(step => step.name === 'Save the DSH runtime of this version')
     expect(pullSave?.if).toBe("steps.dsh-runtime-cache.outputs.cache-hit != 'true'")
+  })
+
+  it('writes the DSH runtime cache after every smoke test', async () => {
+    const scheduled = await workflow('ci-matrix-schedule')
+    const sweep = scheduled.jobs['scheduled-matrix']!
+    const save = sweep.steps.findIndex(step => step.name === 'Save the DSH runtime of this version')
+    expect(save).toBeGreaterThan(-1)
+    // The smokes are the steps that run one. The write has to come after every
+    // one of them: a runtime that failed a smoke says nothing about the
+    // version it was built for.
+    const smokes = sweep.steps.map((step, index) => ({ step, index })).filter(({ step }) => isSmoke(step))
+    expect(smokes.length).toBeGreaterThan(0)
+    // The last smoke of the sweep is the one the write has to come after.
+    expect(smokes.at(-1)!.step.name).toBe('Reject a packed bundle missing its companion')
+    for (const { step, index } of smokes) expect(save, step.name ?? step.run).toBeGreaterThan(index)
   })
 })
