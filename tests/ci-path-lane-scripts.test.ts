@@ -3,6 +3,7 @@ import { dirname, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { load } from 'js-yaml'
 import { describe, expect, it } from 'vitest'
+import { valueSpecifiers } from './helpers/import-graph.js'
 
 // The invariant of this file: every file a lane really executes or reads has to
 // select that lane, unless a required lane runs the very same script. A file
@@ -42,29 +43,15 @@ function scriptFiles(name: string, seen = new Set<string>()): string[] {
  * The relative specifiers a file imports as values. A type-only import is
  * erased at runtime: `import type ... from`, `export type ... from` and an
  * import whose named bindings are all `type` do not load the module.
+ *
+ * The extraction reads the tokens of the file, so an import that a comment, a
+ * string or a template only mentions is not an import of the file.
  */
 function valueSpecifiersOf(file: string): string[] {
+  // A document or a data file loads no module: only a script has imports.
+  if (!/\.(?:[cm]?[jt]sx?)$/u.test(file)) return []
   const source = readFileSync(resolve(root, file), 'utf8')
-  const found: string[] = []
-  for (const pattern of [/^\s*(?:import|export)\s+([^;'"]*?)\s+from\s+'(\.[^']+)'/gmu, /^\s*(?:import|export)\s+([^;'"]*?)\s+from\s+"(\.[^"]+)"/gmu]) {
-    for (const match of source.matchAll(pattern)) {
-      const clause = match[1] ?? ''
-      if (/^type\s/u.test(clause)) continue
-      const named = /^\{\s*([\s\S]*?)\s*\}$/u.exec(clause)
-      if (named !== null && (named[1] ?? '').split(',').map(part => part.trim()).filter(Boolean).every(part => /^type\s/u.test(part))) continue
-      found.push(match[2]!)
-    }
-  }
-  for (const pattern of [/\b(?:import|require)\('(\.[^']+)'\)/gu, /\bimport\(`(\.[^`]+)`\)/gu]) {
-    for (const match of source.matchAll(pattern)) found.push(match[1]!)
-  }
-  for (const match of source.matchAll(/new URL\('(\.[^']+)',\s*import\.meta\.url\)/gu)) {
-    const specifier = match[1]!
-    // `new URL('..', import.meta.url)` and `new URL('../', import.meta.url)` name
-    // the repository root directory, not a file the script loads.
-    if (!/(?:^|\/)\.{1,2}\/?$/u.test(specifier)) found.push(specifier)
-  }
-  return [...new Set(found)]
+  return valueSpecifiers(source).filter(specifier => specifier.startsWith('.'))
 }
 
 /**
@@ -240,6 +227,14 @@ const analysed = new Set<string>([
 ])
 
 describe('every file a lane runs selects that lane', () => {
+  it('does not follow an import that a comment only mentions', () => {
+    // The gateway carries the shape of a CommonJS module in a comment. A scan
+    // of the raw text reads it as an import of a module this repository does
+    // not have, and the analysis then chases a file that is not there.
+    expect(valueSpecifiersOf('src/gateway.ts')).not.toContain('./server')
+    expect(valueSpecifiersOf('tests/qrcode-import-contract.test.ts')).not.toContain('./server')
+  })
+
   it('resolves every relative import of the files it analyses', () => {
     // The resolver has to see every dependency it exists to follow. One
     // unresolved specifier among several resolved ones would drop that edge
