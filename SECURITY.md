@@ -4,7 +4,7 @@
 
 ## Supported versions
 
-Security fixes target the newest stable release. Prereleases receive fixes only when the corresponding GitHub Release says they are supported. The README compatibility table identifies the exact DSH release tested with each plugin version.
+Security fixes target the newest stable release. Prereleases receive fixes only when the corresponding GitHub Release says they are supported. The README lists verified DSH compatibility milestones; recent versions are covered by the CI matrix.
 
 ## Reporting a vulnerability
 
@@ -81,7 +81,7 @@ The maintainer will acknowledge a complete report within seven days. Publication
 ### Framed content and browser policy
 
 - Proxied GUI responses allow HTTP iframe sources for compatibility with community surfaces. HTTP content is unauthenticated and unencrypted; Android still blocks mixed HTTP content inside HTTPS pages, and browsers may block it too. Prefer HTTPS and do not treat a gateway framing allowance as a transport-security guarantee.
-- Proxied GUI responses allow same-origin and Blob audio/video through `media-src 'self' blob:`; Gateway-owned login and pairing pages do not gain Blob media permission. External media and connections remain restricted. This permits a trusted page plugin to play a same-origin file fetched into an object URL; it does not bypass browser codec support or autoplay rules. Android retains its media user-gesture requirement. Media plugins should provide a visible poster and a user-initiated playback fallback rather than assume autoplay always succeeds.
+- Proxied GUI responses allow same-origin and Blob audio/video through `media-src 'self' blob:`, and additionally allow same-origin `blob:` connections (`connect-src 'self' blob:`) for same-origin downloads; Gateway-owned login and pairing pages stay strictly `'self'` and do not gain Blob media or connect permission. External media and cross-origin connections remain restricted. This permits a trusted page plugin to play a same-origin file fetched into an object URL; it does not bypass browser codec support or autoplay rules. Android retains its media user-gesture requirement. Media plugins should provide a visible poster and a user-initiated playback fallback rather than assume autoplay always succeeds.
 
 ## Mobile browser Web Push
 

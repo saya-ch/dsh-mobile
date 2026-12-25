@@ -2,7 +2,7 @@
 
 [中文指南](CPOLAR_SUBDOMAIN.md)
 
-> Requires plugin **0.6.7 or later**; versions through 0.6.6 do not read these two settings. No Android App update is required.
+> Requires plugin **0.6.7 or later**; versions through 0.6.6 do not read these two settings. These fields themselves need no new App, but this guide targets the cpolar channel — **use App 0.3.15 or later**, as older builds may time out during a slow initial load on the free tier (see the [README compatibility notes](https://github.com/saya-ch/dsh-mobile/blob/main/README.en.md)).
 
 cpolar assigns a temporary public address by default. Reserving a subdomain lets an account request a fixed address, reducing bookmark updates and re-pairing after tunnel restarts. A fixed address does not keep the tunnel permanently online or remove re-pairing requirements after credentials expire or a device is revoked.
 
@@ -43,7 +43,7 @@ The DSH loader replaces an entry's entire `config`, rather than merging individu
     cpolarRegion: cn_vip
 ```
 
-If you already customize paths, listeners, TLS or other settings, **keep your current complete `config` and add only these two fields inside it**. Replacing it with the example can change data locations or access settings. The loader still requires `stateFile` and `controlFile`. If `initiallyEnabled` is omitted, a new installation starts with LAN access off; an existing control file still supplies the saved choice. Do not add the Authtoken here; save it through the panel as before.
+If you already customize paths, listeners, TLS or other settings, **keep your current complete `config` and add only these two fields inside it**. Replacing it with the example can change data locations or access settings. The loader still requires `stateFile` and `controlFile`; omitting either rejects the entry (`invalid config` / `missing required value`) and prevents **all of DSH Mobile** from loading (the panel disappears, and both LAN and remote access stop until restored and DSH is restarted). If `initiallyEnabled` is omitted, a new installation starts with LAN access off; an existing control file still supplies the saved choice. Do not add the Authtoken here; save it through the panel as before.
 
 | Field | Value |
 | --- | --- |
@@ -68,8 +68,8 @@ Existing pairings are bound to an exact HTTPS Origin. Switching from a temporary
 | Symptom | Checks and action |
 | --- | --- |
 | A temporary address is still displayed | Confirm that plugin 0.6.7 or later is running, the fields are inside the existing `mobile-access` entry's complete `config`, and DSH has fully restarted. Then check the account reservation and region; local configuration alone is not success. |
-| The plugin reports `cpolar subdomain is invalid` | Check the request syntax and 63-character limit above, using only the reserved name. Passing local syntax checks still does not ensure cpolar accepts it. |
-| The plugin reports `cpolar region is invalid` | The format starts with a lowercase letter, followed only by lowercase letters, digits or underscores, up to 32 characters. Also confirm the identifier is valid for the account reservation. |
+| The plugin reports `cpolar subdomain is invalid` | A bad value fails **during startup loading** (not when connecting), so the panel will not open — fix it in `cordis.patch.yml` and fully restart DSH. Check the request syntax and 63-character limit above, using only the reserved name. Passing local syntax checks still does not ensure cpolar accepts it. |
+| The plugin reports `cpolar region is invalid` | Same startup loading failure (panel will not open until fixed and DSH is restarted). The format starts with a lowercase letter, followed only by lowercase letters, digits or underscores, up to 32 characters. Also confirm the identifier is valid for the account reservation. |
 | cpolar rejects the name or fails to start | Check the current plan, account, reserved name and region; inspect the error and follow cpolar's current instructions. The plugin does not treat the requested value as a successfully returned public address. |
 | Health responds but workspaces do not load | Check pairing authorization and the actual WebSocket connection using connection diagnostics; a successful health request does not establish a working session. |
 | Data or listeners changed after editing | Check for omitted fields from the original complete `config`; restore the original paths and access settings from your backup. Do not delete pairing files. |

@@ -237,4 +237,4 @@ Debug 构建中的 `TaskProgressLiveUpdate.probe()` 会打印框架对每种通�
 - 小米焦点通知接入指南：<https://dev.mi.com/xiaomihyperos/documentation/detail?pId=2132>
 - 小米常见问题：<https://dev.mi.com/xiaomihyperos/documentation/detail?pId=2146>
 - 社区整理的模板库（非官方）：<https://github.com/1812z/HyperIsland>
-- 仓库内相关文档：`docs/XIAOMI_SUBMISSION.md`、`docs/demos/task-island-verification.md`
+- 仓库内相关文档：`docs/XIAOMI_SUBMISSION.md`

@@ -56,7 +56,7 @@ The computer-side gateway terminates TLS with a five-year CA and 397-day public-
    ```
 
    The control port should already be listening. A proxy entry such as 33080 usually appears only after frpc registers successfully, so check its actual address once the connection is up.
-4. Install official frpc and select **Save and verify connection**. The plugin now writes the config in private `remote/frp/config/` (Unix `0600`, restricted Windows ACL), then runs `frpc verify` before startup. Clear the clipboard if you explicitly copied a token-bearing config. A public TCP proxy port normally appears only after frpc registers; check its actual listener then.
+4. Install official frpc and select **Save and verify connection**. The plugin now writes the config in private `remote/frp/config/frpc.toml` (Unix `0600`, restricted Windows ACL), then runs `frpc verify` before startup. Clear the clipboard if you explicitly copied a token-bearing config. A public TCP proxy port normally appears only after frpc registers; check its actual listener then.
 5. From another network, check the public entry end to end, replacing the host and port with your own:
 
    ```sh
@@ -67,6 +67,8 @@ The computer-side gateway terminates TLS with a five-year CA and 397-day public-
 
    HTTP 200 proves reachability only: `-k` does not verify identity. Pair through **Remote access** in app 0.4.6 or later; it fetches the CA from `GET /mobile-access/ca.cer` without device credentials, checks the `dsh2` fingerprint and pins the exact Origin. CA HTTP 404 cannot fall back to platform trust. An Origin or CA change requires new pairing.
 
+   **Step 2 → Run self-check** in the panel also shows the remaining validity of the ingress certificate and CA, frps control-port reachability, and public entry TCP port reachability (self-signed mode). The CA fingerprint is not shown here; it appears only in the pairing QR code or link.
+
 ## Troubleshooting and cleanup
 
 | Symptom | Check |
@@ -76,6 +78,7 @@ The computer-side gateway terminates TLS with a five-year CA and 397-day public-
 | `frp_attach_cert_unknown` | The self-signed certificate is absent or unreadable. Inspect the panel's certificate status and the private `remote/ingress/` files; do not bypass fingerprint validation. |
 | `frp_ingress_ca_expired` | The pinned CA expired. Reconfigure the self-signed entry and pair the phone again after checking the new fingerprint. Android App 0.6.3 and later keep the device record readable and removable, while TLS still rejects the expired certificate. If App 0.6.2 or earlier cannot read its device list, preserve App data and use the [App guide](../apps/mobile/README.md) to install a same-signer release of 0.6.3 or later rather than clearing all pairings for one computer. |
 | Browser reports an untrusted certificate | Expected for self-signed ingress. Use app 0.4.6 or later and explicit pairing, or public-CA mode for a browser. |
+| Self-check reports "public entry TCP port unreachable" | The port is blocked, `frpc` is not running, or `frps` is not forwarding that `remotePort`. |
 | `frp_proxy_name_in_use` | frps keeps proxy names unique across **all** its clients, and this installation's own name (`dsh-mobile-<first 12 characters of the installation identity>`) is already registered — usually another DSH computer, or this computer's previous session before the frps heartbeat expires it. Disable self-hosted FRP there, or remove that proxy on the frps. frpc keeps running without publishing the entry port, so check proxy registration rather than relying on process liveness. |
 | `frp_remote_port_in_use` | Another proxy on the same frps already owns the chosen entry port. Ports are first-come, first-served per server, so give this computer a different `publicPort` and allow it in the firewall. |
 | Public entry unreachable | Check the chosen port, cloud and host firewalls, frps listener address, running `frpc`, and the external-network probe. A computer-side probe is not proof that a phone can connect. |

@@ -37,7 +37,7 @@ Run through the profile: `dsh plugin --profile <profile> exec dsh-mobile setup`.
 - The CLI does **not** reject the reserved ports 3080/3443/3444.
 - Firewall runs before `setup.json` is written: on failure the certificates remain on disk and the setup is not recorded.
 - **The first setup requires one DSH restart.** Until then the panel answers `lan_setup_restart_required`.
-- Address changes are followed automatically (2 s polling, re-signed leaf, gateway rebind), but the phone's saved origin becomes stale, so it must rediscover or re-pair.
+- Address changes are followed automatically (10 s baseline polling, backing off up to 4× on consecutive failures, re-signed leaf, gateway rebind), but the phone's saved origin becomes stale, so it must rediscover or re-pair.
 
 ### Device store
 

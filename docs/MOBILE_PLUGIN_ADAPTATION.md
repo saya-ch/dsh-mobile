@@ -226,4 +226,4 @@ DSH Mobile 不按第三方私有类名维护通用覆盖表，也不保证依赖
 
 `sidebar.footer.action` 是宿主与多个插件共用的同一行，本插件的入口几何（42px 文字态 / 36×36 图标态 / 12px 圆角 / 容量公式）遵循 [DSH 插件 UI 约定 §20](https://github.com/abworks-dev/dsh-plugin-ui-conventions/blob/main/conventions/20-sidebar-footer.md)（社区约定，非官方）。
 
-其它也在这一行放按钮或卡片的插件，可以装同仓库的迁移 skill（`skills/dsh-ui-conventions/`）先用 `audit.mjs` 体检，再按 §20 / §25 改；改完两侧的 footer 才不会互相挤。
+其它也在这一行放按钮或卡片的插件，可以安装外部仓库的迁移 skill（[`abworks-dev/dsh-plugin-ui-conventions` 中的 `skills/dsh-ui-conventions/`](https://github.com/abworks-dev/dsh-plugin-ui-conventions/blob/main/skills/dsh-ui-conventions/)）先用 `audit.mjs` 体检，再按 §20 / §25 改；改完两侧的 footer 才不会互相挤。

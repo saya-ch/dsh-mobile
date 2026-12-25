@@ -32,7 +32,7 @@
   <a href="README.en.md">English</a>
 </p>
 
-> DSH Mobile 是 DeepSeek Harness 社区插件，原生 App 目前正式支持 Android；另有 **Windows 客户端（alpha 预览）**，支持 Windows 10 / 11 x64：[下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.6-alpha/dsh-mobile-windows-v0.1.6-alpha-win-x64-setup.exe) · [使用说明](apps/windows/README.md)。**使用 iPhone 或 iPad？** 可以用 Safari 访问，或[添加到主屏幕作为 Web App（PWA）使用](<#iphone-与-ipad主屏幕-web-apppwa>)，无需下载原生 iOS App。另有可选的 [iPhone 外壳](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md)，仅提供源码预览，不提供安装包。
+> DSH Mobile 是 DeepSeek Harness 社区插件，原生 App 目前正式支持 Android；另有 **Windows 客户端（alpha 预览）**，支持 Windows 10 1809+ / 11 x64：[下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.6-alpha/dsh-mobile-windows-v0.1.6-alpha-win-x64-setup.exe) · [使用说明](apps/windows/README.md)。**使用 iPhone 或 iPad？** 可以用 Safari 访问，或[添加到主屏幕作为 Web App（PWA）使用](<#iphone-与-ipad主屏幕-web-apppwa>)，无需下载原生 iOS App。另有可选的 [iPhone 外壳](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md)，仅提供源码预览，不提供安装包。
 >
 > **当前正式版本：0.9.19**。改进移动端历史消息滚动与兼容加载，修复连接诊断、远程提供方切换、推送停用、组件下载和 Windows 证书安装问题；任务进度会话更省，后台认证恢复更安静。
 >
@@ -175,19 +175,19 @@ dsh plugin --profile web add dshmarket
 
 Android 用户可参考 [Android Chrome 网页推送候选功能设置](docs/WEB_PUSH.md#明确启用)，在已配对的 Chrome 普通标签页使用，无需安装主屏幕 App。Android 真机送达和点击仍待验证。
 
-**可选：[自行构建的 iPhone 外壳](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md)（iOS 18.4+）。** 源码预览通过原生网页视图打开一个受信任的 HTTPS 网关，不绕过证书校验。不提供签名安装包、TestFlight 版本、App Store 下载或托管推送中继。TestFlight 版本计划在后续发布中提供，而非本次发布。模拟器无需付费团队或 `.p8` 密钥。由于项目已声明推送通知权限，即使不开启通知，真机签名也需要**付费 Apple 开发者计划团队**。
+**可选：[自行构建的 iPhone 外壳](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md)（iOS 18.4+）。** 源码预览通过原生网页视图打开一个受信任的 HTTPS 网关，不绕过证书校验。不提供签名安装包、TestFlight 版本、App Store 下载或托管推送中继；要在自己的 iPhone 上使用，请在 Xcode 中自行构建并签名。模拟器无需付费团队或 `.p8` 密钥。由于项目已声明推送通知权限，即使不开启通知，真机签名也需要**付费 Apple 开发者计划团队**。
 
-**原生推送与网页推送相互独立。** 请使用支持 APNs 的网关版本，在电脑本机的**移动访问 → iOS App 推送（APNs）**中配置匹配的 `.p8` 密钥，再在已配对 App 的 **DSH 设置 → 通用设置**中启用 **iPhone 推送通知**。电脑直接向 Apple 发送通知。已在开发签名构建上验证 Sandbox 投递以及热点击和冷点击；Production、TestFlight 与 App Store 构建仍未验证。如不想支付 Apple 开发者费用，请使用上方的主屏幕 Web App 与网页推送。
+**原生推送与网页推送相互独立。** 请使用支持 APNs 的网关版本，在电脑本机的**移动访问 → 顶部「设置」子页 → iOS App 推送（APNs）**中配置匹配的 `.p8` 密钥，再在已配对 App 的 **DSH 设置 → 通用设置**中启用 **iPhone 推送通知**。电脑直接向 Apple 发送通知。已在开发签名构建上验证 Sandbox 投递以及热点击和冷点击；Production、TestFlight 与 App Store 构建仍未验证。如不想支付 Apple 开发者费用，请使用上方的主屏幕 Web App 与网页推送。
 
 ### 其他平台：Windows 客户端（alpha 预览）
 
 Windows 上也可以用 DSH Mobile：[Windows 客户端](apps/windows/README.md)是一个 WebView2 外壳，通过与 Android 相同的插件认证 HTTPS 页面连接电脑。
 
-**[下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.6-alpha/dsh-mobile-windows-v0.1.6-alpha-win-x64-setup.exe)**（49.0 MB）· [SHA-256 校验文件](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.6-alpha/dsh-mobile-windows-v0.1.6-alpha-win-x64-setup.exe.sha256) · [所有版本](https://github.com/saya-ch/dsh-mobile/releases)
+**[下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.6-alpha/dsh-mobile-windows-v0.1.6-alpha-win-x64-setup.exe)**（49.6 MiB / 52.0 MB）· [SHA-256 校验文件](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.6-alpha/dsh-mobile-windows-v0.1.6-alpha-win-x64-setup.exe.sha256) · [所有版本](https://github.com/saya-ch/dsh-mobile/releases)
 
 双击运行，按向导选择安装位置（默认 `%LocalAppData%\Programs\DshMobile`，**不需要管理员权限**），完成后从开始菜单启动。卸载时默认保留 `data\`，已配对电脑和设置不会丢。不需要另外安装 .NET。仅支持 Windows 10 1809+ / Windows 11 的 x64 电脑。
 
-<sub>需要不写注册表、整个文件夹能拷走的场景，可以改用[便携 zip](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.6-alpha/dsh-mobile-windows-v0.1.6-alpha-win-x64.zip)（65.6 MB，[校验文件](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.6-alpha/dsh-mobile-windows-v0.1.6-alpha-win-x64.zip.sha256)）：解压到任意可写目录后运行 `DshMobile.Win.exe`。</sub>
+<sub>需要不写注册表、整个文件夹能拷走的场景，可以改用[便携 zip](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.6-alpha/dsh-mobile-windows-v0.1.6-alpha-win-x64.zip)（66.3 MiB / 69.5 MB，[校验文件](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.6-alpha/dsh-mobile-windows-v0.1.6-alpha-win-x64.zip.sha256)）：解压到任意可写目录后运行 `DshMobile.Win.exe`。</sub>
 
 > 该客户端仍是 **alpha 预览**（当前 `0.1.6-alpha`），以预发布形式单独发布，不随插件发布，也不在 npm 包里；插件与 Android App 才是稳定面。它尚未在真实 Windows 机器上完成验收，遇到问题属预期内，反馈时请附 `data\client.log`。
 
@@ -487,7 +487,7 @@ flowchart LR
   DSH -->|"同一工作区、会话和事件流"| Phone
 ```
 
-插件包含三层：Host face 负责发现、配对、HTTPS、回环代理和扩展注册表；Client face 提供独立的移动布局与扩展 SDK；Android App 提供受限的原生 Bridge。Bridge 使用 `androidx.webkit` WebMessage，每条消息都校验精确顶层 Origin 和主 Frame，并限制消息大小；不使用 `addJavascriptInterface`。插件不改写 DeepSeek Harness 安装目录中的源码或网页文件；移动网关按请求提供启动兼容层与专用布局，安装和卸载通过插件机制完成。DSH Web 上游端口默认为 3080，可通过 `dsh web --port` 修改。阅读模式（可选，默认关闭）：向下滚动阅读长会话时收起输入栏的编辑区，输入框卡片与发送/停止按钮保留；点按卡片、聚焦输入框、打开软键盘或向上回滚约 80px 即恢复。有草稿、提交中或回复生成中时不会收起。可在「设置 → 通用」中开启。
+插件包含三层：Host face 负责发现、配对、HTTPS、回环代理和扩展注册表；Client face 提供独立的移动布局与扩展 SDK；Android App 提供受限的原生 Bridge。Bridge 使用 `androidx.webkit` WebMessage，每条消息都校验精确顶层 Origin 和主 Frame，并限制消息大小；不使用 `addJavascriptInterface`。插件不改写 DeepSeek Harness 安装目录中的源码或网页文件；移动网关按请求提供启动兼容层与专用布局，安装和卸载通过插件机制完成。DSH Web 上游端口默认为 3080，可通过 `dsh web --port` 修改。阅读模式（可选，默认关闭）：向上翻看历史消息并离开底部（约 240px）时收起输入栏为 40px 细条；滚回底部附近（80px 以内）或点按细条、聚焦输入框、打开软键盘即恢复。有草稿（含附件）、提交中或回复生成中时不会收起。可在「设置 → 通用」中开启。
 
 会话切换后会重建客户端 Session 与实时流。插件提供默认关闭的会话预取（对应 [#291](https://github.com/saya-ch/dsh-mobile/issues/291)）：切换稳定后，仅对刚离开的会话发起一次有界、只读的 `session/projections` 预热，让切回命中 DSH session-query 的已准备缓存，避免重新解析整个会话日志。该行为受每会话冷却与超时约束，失败静默，且绝不打扰正常请求或实时流；在「设置 → 通用」中的「预取刚离开的会话」开关显式开启后才生效（默认关闭，选择会持久化）。
 
@@ -551,7 +551,7 @@ macOS 上局域网、Tailscale Funnel、cpolar、cloudflared、自建 FRP、自�
 
 | DSH Mobile 插件 | 已验证的 DeepSeek Harness 版本与范围 |
 | --- | --- |
-| `0.9.3` | 插件界面与诊断文案扩展到八种语言（在原有中、英、意之外新增日、韩、西、法、德），Web Push 通知与诊断面板的数字和日期格式跟随所选语言；发布门禁补齐占位符与复数校验，并按目录枚举全部 Android 语言。Android App 为 0.8.6 |
+| `0.9.3` | 插件界面与诊断文案扩展到八种语言（在原有中、英、意之外新增日、韩、西、法、德），Web Push 通知与诊断面板的数字和日期格式跟随所选语言；发布门禁补齐占位符与复数校验，并按目录枚举全部 Android 语言。Android App 为 0.8.4 |
 | `0.9.2` | 侧边栏「移动访问」图标墨迹与同排入口等宽；窄屏阈值对齐 DSH 的 768px 抽屉断点；随包 skill 与各篇文档按源码逐条核对并修正；国内 AtomGit 镜像同步发布页与安装包。Android App 为 0.8.5 |
 | `0.9.1` | 侧边栏跟随移动端字号设置（此前只影响输入框）；新增可选组件「移动访问 skill」，向 agent 提供各通道的配置接口与排障知识；随插件提供的组件在插件列表显示可读名称。 |
 | `0.9.0` | macOS 补齐 cpolar、iroh 与 Tailscale Funnel（均为双架构）；Funnel 组件改为按平台安装，插件解包体积 74.6 MB → 9.2 MB；iroh 组件升级到 0.1.0-alpha.2。Android App 为 0.8.3 |

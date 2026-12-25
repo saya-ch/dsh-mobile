@@ -65,7 +65,7 @@ Every file here is owned by the plugin. Do not hand-edit, move or delete one to 
 | `cloudflared` | Nothing for a quick tunnel; for a named tunnel: Cloudflare account, connector token, a hostname in that account, and the route pointing at `http://127.0.0.1:<port>` | `<state>/remote/cloudflared/tunnel.json` | cloudflared 2026.10.7 |
 | `frp` | A public VPS running frps (or an existing frps to attach to), plus a domain or public IPv4 | `<state>/remote/frp/config/settings.json` | frpc 0.70.1 |
 | `origin` | Their own reverse proxy terminating public HTTPS, plus reachable public ingress | `<state>/remote/origin/config/settings.json` | nothing (or Caddy, if managed mode) |
-| `iroh` | The full Android app or Windows client (Alpha preview); the component download | `<state>/remote/iroh/control.json`, plus `relay.json` for the relay choice | iroh host 0.1.0-alpha.3 |
+| `iroh` | The full Android app or Windows client (Alpha preview); clicking **Install / Update official component** in the panel | `<state>/remote/iroh/control.json`, plus `relay.json` for the relay choice | iroh host 0.1.0-alpha.3 |
 
 **Never perform an account step for the user.** Signing in to Tailscale, pasting a cpolar Authtoken, creating a Cloudflare tunnel and confirming an SSH host key all authorize access to their machine. Explain the step and let them do it.
 
@@ -184,7 +184,7 @@ The phone can receive notifications for questions, plans, approvals, responses, 
 
 Routes under `/mobile-access/push/`: `config`, `subscription`, `preferences`, `disable`, `test`, `resolve`. Permission and enrollment follow the user's explicit gesture in DSH General settings, not page load. A test accepted by the provider is not a physical delivery receipt.
 
-- **iOS App push (APNs):** configured under **Remote Access → Settings** (beside Diagnostics and Devices) through the strictly loopback-only `/api/mobile-access/push/apns` route; the `.p8` key is write-only and never echoed back.
+- **iOS App push (APNs):** configured under **Mobile access → Settings** (alongside Diagnostics and Device) through the strictly loopback-only `/api/mobile-access/push/apns` route; the `.p8` key is write-only and never echoed back.
 - **Agent Team response deferral:** when DSH exposes the optional `subagents` runtime, ordinary lead responses on Web Push, iOS APNs and Android task notifications/progress wait for teammates to settle within the 30-minute outcome expiry so only the latest lead turn notifies.
 - **General settings grouping:** plugin-added rows live in their own **Mobile access** block under **Settings → General** on DSH hosts that support `settings.general.group` (falling back to flat rows on older hosts).
 

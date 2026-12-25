@@ -43,7 +43,7 @@ xcodebuild -project apps/ios/DSHMobilePreview.xcodeproj -scheme DSHMobilePreview
 
 早期未含 APNs 的版本（无 `aps-environment`、默认应用图案图标和网关设置改动）曾在一部 iPhone 17 Pro Max 上完成开发签名、安装和启动。复制路径与分享面板后来已在已安装的开发构建上检查过，如[验证状态](<#验证状态>)表所记录。替换后的图标与更新后的设置界面尚未在真机上验证；经 Apple 的 Sandbox APNs 进行的通知投递，以及一次热点击与一次冷点击，已于 2026-12-14 使用开发签名构建验证，如验证状态表所记录。即便对不含受限能力的 App，据 Apple 说明个人团队的描述文件也会在签发 7 天后过期；不同账户类型的能力与限制请参阅 Apple 的[开发者账户概览](https://developer.apple.com/help/account/basics/about-your-developer-account/)。
 
-**自行构建与 TestFlight 的区别：** TestFlight 测试者本人不需要付费账号，但本预览未通过 TestFlight 分发。TestFlight 版本计划在后续发布中提供，而非本次发布；在此之前，外壳需自行构建。切勿与测试者共享 APNs 私钥。
+**自行构建与 TestFlight 的区别：** TestFlight 测试者本人不需要付费账号，但本预览不通过 TestFlight 分发；要在自己的 iPhone 上使用，请按上文在 Xcode 中自行构建并签名。切勿与测试者共享 APNs 私钥。
 
 ### 让签名改动只留在本地
 
@@ -85,7 +85,7 @@ xcodebuild -project apps/ios/DSHMobilePreview.xcodeproj -scheme DSHMobilePreview
 ### 电脑端配置（仅限本机）
 
 1. 在 Apple Developer 中，使用**签名你 iPhone App 的同一个付费 Apple 开发者计划团队**创建 **APNs Auth Key（`.p8`）**，记下 10 位 **Key ID** 与 10 位 **Team ID**。
-2. 在运行 DSH 的**同一台电脑**本机打开 DSH（本机 DSH Desktop，或本机回环地址 `localhost`、`127.0.0.1`、`[::1]` 上的 DSH Web），进入 **移动访问 → iOS App 推送（APNs）**。
+2. 在运行 DSH 的**同一台电脑**本机打开 DSH（本机 DSH Desktop，或本机回环地址 `localhost`、`127.0.0.1`、`[::1]` 上的 DSH Web），进入 **移动访问 → 顶部「设置」子页 → iOS App 推送（APNs）**。
 3. 填入匹配的 **Team ID**、**Key ID**、**Bundle ID**（须与签名后的 iPhone App Bundle ID／APNs topic 一致）、**APNs 环境**（**自动（按 App 环境匹配）**、**Sandbox（开发）** 或 **Production（正式）**）以及由管理员本机持有的 **APNs 认证密钥（.p8）**，然后选择**保存 APNs 设置**。若本地 APNs 存储不可用，请修正路径或权限，再选择**刷新 APNs 状态**，重新验证配置和已保存的注册。**移除 APNs 设置**可清除配置。
 
 **严格的仅限本机密钥约束：**
@@ -108,7 +108,7 @@ Apple 在[建立基于令牌的 APNs 连接 — 团队作用域密钥](https://d
 ### 在 iPhone 上启用、测试、修复与停用
 
 1. 在已配对的 **DSH Mobile** iPhone 应用内，打开 **设置 → 通用设置 → iPhone 推送通知**（在 DSH 页面内，而不是 iOS 系统“设置”）。
-2. 如果电脑端尚未配置 APNs，该设置行会提示让电脑管理员在「移动访问」中配置 APNs。
+2. 如果电脑端尚未配置 APNs，该设置行会提示让电脑管理员在「移动访问 → 设置」中配置 APNs。
 3. 点按**启用**。如果当前网关注册项还没有推送授权，请在原生对话框中核对网关 Origin，再点按**继续**。如果尚未决定是否允许通知，iOS 会请求权限。外壳保存的随机授权 ID 仅适用于本次注册。如果系统已禁止通知，请先在 iOS 设置中允许。
 4. 开启后可按需调整与网页推送相同的**六类提醒**（**问题**、**计划**、**审批**、**回复**、**目标**、**失败**，启用后默认全开）。默认锁屏文案通用且支持八种语言，不含会话正文；受信电脑端 Host 插件通过 `mobilePush.notify` 提交的自定义文案也会同时分发至网页推送与 APNs（参见 [Host 插件自定义文案](<WEB_PUSH.md#host-插件自定义文案>)）。
 5. 点按**发送测试**验证链路（每个安装每分钟限一次，TTL 60 秒）。提示成功只代表 **Apple APNs 端点已接受请求**，不代表手机锁屏一定已送达或显示。
@@ -230,7 +230,7 @@ App 至少启动过一次后，长按 iPhone 主屏幕上的 App 本身图标，
 | 通知点击路由 | 模拟冷启动、热启动和非活跃状态点击；通过注入回环夹具页面的替身页面调用实现的原位打开（该夹具页面并非真实网关页面）；调用缺失、页面拒绝或忙碌、App 进入后台时的重新加载回退；严格回复：只有页面返回布尔值 `true` 才原位打开，非布尔的真值回复或抛出错误都会回退；在外壳未询问页面就直接回退加载之前，会先请求已注册 Origin 上已提交且空闲的页面丢弃其仍持有的点击，该请求为尽力而为，不等待回复，也不会拖延加载；文档提交前不执行任何脚本；被取代的回复，或在遮罩下到达且同一授权有更新点击在等待的旧回复，都不会加载，而另一授权的待处理点击不会阻止回退；不再观察路由器的所有者绝不会从过期回复加载；在已确认的“忘记网关”清理被挂起期间到达的拒绝回复，或在被询问的视图仍存活时持久化注册项已被替换后的拒绝回复，都不会加载；冷点击经场景与委托两条入口以任意顺序送达时只产生一次导航；重复、缺失和已过期的接收方情形 | 自动化检查：模拟器通道与 Vitest。真实页面的调用在运行时由 Vitest 套件（`tests/client-lifecycle.test.ts`、`tests/mobile-push-navigation.test.ts`）覆盖，而非模拟器通道。真实系统通知点击已于 2026-12-14 在物理 iPhone 17 Pro Max（iOS 27.2.1）上经 Apple 的 Sandbox APNs 验证，开发签名外壳与网关页面来自同一提交：热点击原位打开了目标会话，冷点击启动 App 并进入了该会话；两者均未崩溃（此前的异步通知委托在改为同步前每次点击都会崩溃）。 |
 | 网关 APNs 配置／存储、ES256 HTTP/2 发送器、投递分发与已配对手机路由 | macOS 上的 Node／Vitest 套件使用进程内合成 EC 密钥、合成设备令牌与本地回环 HTTP/2 模拟服务端（`0600` 私有配置读写、严格仅限回环的 `/api/mobile-access/push/apns`、保留 `push-state.json` v1 的 `apns-registrations.json` 旁路存储、JWT 与连接失效、HTTP/2 状态处理、`notifyCustom` 分发、点击 `resolve`、退出／撤销清理、带短会话排序的 `/mobile-access/push/apns/*`），另在隔离的真实 DSH 公共 Host 契约夹具（`0.2.2-rc.2`）上通过 **39/39**（非打包产物或完整运行时声明） | 自动化套件仅通过 Node／网关与隔离公共 Host 契约夹具验证；经 Apple Sandbox APNs 服务器的真实投递已在开发签名构建上单独验证（见下方真机行）。Apple Production APNs 服务器与 Windows 私有文件 ACL 检查仍未验证 |
 | 手机端**设置 → 通用设置 → iPhone 推送通知**界面与静默刷新 | Vitest 套件（八种语言、控制器状态、修复／停用／测试／刷新守卫）与无服务商 Chromium 挂载设置冒烟（`smoke:push-settings`，320px 与 900px，使用模拟桥接与替身 Switch） | 仅通过 Vitest 与无服务商 Chromium 夹具验证；真实网关与物理 iPhone WebView 未验证 |
-| 桌面端 **移动访问 → iOS App 推送（APNs）** 管理界面 | 构建后本地 Web 的 Chromium 控制面板冒烟（`smoke:control-state`）通过 **58/58**（含 **6** 项 APNs 用例与 52 项既有检查，`en` 1100 浅色与 `zh` 360 深色，使用合成夹具）；Desktop 的 `dsh-app://app` 传输仅通过模拟覆盖（Vitest） | 仅通过构建后本地 Web Chromium 夹具与模拟 Desktop 传输验证；真实 Electron DSH Desktop、真实 profile 与真实 `.p8` 密钥未验证 |
+| 桌面端 **移动访问 → 设置 → iOS App 推送（APNs）** 管理界面 | 构建后本地 Web 的 Chromium 控制面板冒烟（`smoke:control-state`）当前共 **39** 项用例（含 **7** 项 APNs 用例与 32 项既有检查，参数化覆盖 `en` 1100 浅色与 `zh` 360 深色，使用合成夹具）；Desktop 的 `dsh-app://app` 传输仅通过模拟覆盖（Vitest） | 仅通过构建后本地 Web Chromium 夹具与模拟 Desktop 传输验证；真实 Electron DSH Desktop、真实 profile 与真实 `.p8` 密钥未验证 |
 | 物理签名真机 APNs（付费 Apple 开发者团队、`.p8`、Apple 实发与点击） | 2026-12-14 在 iPhone 17 Pro Max（iOS 27.2.1）上使用开发签名构建、管理员提供的 `.p8` 密钥与 Apple 的 Sandbox 投递，包含一次热点击与一次冷点击 | 已在开发签名构建上验证 Sandbox 投递与点击；Production 环境、TestFlight 或 App Store 构建、锁屏文案与各分类选项未验证 |
 | 只有已注册的 Origin 能替换顶层页面 | 回环测试覆盖 Origin、端口、协议和新窗口限制 | 已在模拟器中验证；真机未验证 |
 | 外部链接确认与拒绝后的恢复 | 策略测试与注入打开回调的 WebKit 回环测试，覆盖拒绝含凭据的网址、重定向与首个页面加载前的拒绝 | 仅模拟器；真实浏览器和通用链接跳转未验证 |

@@ -226,4 +226,4 @@ DSH Mobile does not maintain a universal override table keyed by third-party pri
 
 `sidebar.footer.action` is a single row shared by the host and several plugins. This plugin's entry geometry (42px labelled / 36×36 icon / 12px radius / capacity formula) follows [DSH plugin UI conventions §20](https://github.com/abworks-dev/dsh-plugin-ui-conventions/blob/main/conventions/20-sidebar-footer.md) (community conventions, unofficial).
 
-Plugins that also put a button or a card in that row can install the migration skill from the same repository (`skills/dsh-ui-conventions/`) and run `audit.mjs` first, then apply §20 / §25 — that keeps both sides of the footer from squeezing each other.
+Plugins that also put a button or a card in that row can install the migration skill from the external repository ([`skills/dsh-ui-conventions/` in `abworks-dev/dsh-plugin-ui-conventions`](https://github.com/abworks-dev/dsh-plugin-ui-conventions/blob/main/skills/dsh-ui-conventions/)) and run `audit.mjs` first, then apply §20 / §25 — that keeps both sides of the footer from squeezing each other.

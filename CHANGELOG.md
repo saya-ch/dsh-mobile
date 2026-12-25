@@ -6,9 +6,9 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
-- Move **iOS App push (APNs)** into a new **Settings** subpage beside **Diagnostics** and **Devices** in the Remote Access dialog, and add a status pill badge to the `iroh` channel card (`P2P` → `Installed` → `Ready`).
+- Move **iOS App push (APNs)** into a new **Settings** subpage beside **Diagnostics** and **Device** in the Mobile access dialog, and add a status pill badge to the `iroh` channel card (`P2P` → `Installed` → `Ready`).
 - Group plugin-added rows under **Settings → General** into a dedicated **Mobile access** section on DSH hosts that support `settings.general.group` (falling back to flat rows on older hosts), removing duplicate row dividers.
-- Fix **Reading mode** so the collapsed composer is slimmer (`40px` vs `112px` uncollapsed), collapses only on upward scrolling away from the bottom (not downward), tracks scroller identity across DOM swaps, and expands cleanly on tap without activating newly revealed buttons.
+- Fix **Reading mode** so the collapsed composer is a slim `40px` bar instead of the full multi-row composer, collapses only on upward scrolling away from the bottom (not downward), tracks scroller identity across DOM swaps, and expands cleanly on tap without activating newly revealed buttons.
 - Fix the **Statistics bar** on mobile by preserving pinned `compact`-mode tooltips when tapped and hiding desktop width handles below `768px` so they cannot push activity pills off-screen.
 - Pin the published `dsh-mobile-iroh@0.1.0-alpha.3` sidecar across all four targets (`win32-x64`, `linux-x64`, `darwin-x64`, `darwin-arm64`), enabling `--relay-url` and `--relay-recovery` support on the default component.
 - Surface an explicit **Update official component** button (both in the iroh component section and inline under the Relay requirement note) whenever an older sidecar is detected—including previously downloaded version directories or older verified companion copies—and reconnect an already-enabled iroh channel automatically after an update succeeds.

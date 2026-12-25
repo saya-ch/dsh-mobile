@@ -106,7 +106,7 @@ Empty `secretId` and `secretKey` together keep the stored credentials. Note that
 | Route | Body | Notes |
 |---|---|---|
 | `GET /push/apns` | — | **Strictly loopback-only**; returns APNs configuration status (digest/metadata only, never the `.p8` key) |
-| `POST /push/apns` | APNs config update + optional `editRevision` | **Strictly loopback-only**, requires `Origin` header; write-only `.p8` key is never echoed back; configured in the panel under **Remote Access → Settings** |
+| `POST /push/apns` | APNs config update + optional `editRevision` | **Strictly loopback-only**, requires `Origin` header; write-only `.p8` key is never echoed back; configured in the panel under **Mobile access → Settings** (alongside Diagnostics and Device) |
 | `DELETE /push/apns` | — (optional `editRevision` header) | **Strictly loopback-only**, requires `Origin` header; removes saved APNs configuration |
 | `POST /push/reset` | `{"confirm":"reset-web-push"}` | Destructive **loopback-only** Web Push key reset; never call unless explicitly requested by the user |
 
