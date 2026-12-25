@@ -38,22 +38,6 @@ function scriptFiles(name: string, seen = new Set<string>()): string[] {
   return files
 }
 
-/** The relative import specifiers a file names, before resolution. */
-function relativeSpecifiersOf(file: string): string[] {
-  const source = readFileSync(resolve(root, file), 'utf8')
-  const patterns = [
-    /^\s*(?:import|export)\s+[^;'"]*?\s+from\s+'(\.[^']+)'/gmu,
-    /^\s*(?:import|export)\s+[^;'"]*?\s+from\s+"(\.[^"]+)"/gmu,
-    /\b(?:import|require)\('(\.[^']+)'\)/gu,
-    /\bimport\(`(\.[^`]+)`\)/gu,
-  ]
-  const found: string[] = []
-  for (const pattern of patterns) {
-    for (const match of source.matchAll(pattern)) found.push(match[1]!)
-  }
-  return [...new Set(found)]
-}
-
 /**
  * The relative specifiers a file imports as values. A type-only import is
  * erased at runtime: `import type ... from`, `export type ... from` and an
@@ -71,11 +55,34 @@ function valueSpecifiersOf(file: string): string[] {
       found.push(match[2]!)
     }
   }
-  for (const pattern of [/\b(?:import|require)\('(\.[^']+)'\)/gu, /\bimport\(`(\.[^`]+)`\)/gu, /new URL\('(\.[^']+)',\s*import\.meta\.url\)/gu]) {
+  for (const pattern of [/\b(?:import|require)\('(\.[^']+)'\)/gu, /\bimport\(`(\.[^`]+)`\)/gu]) {
     for (const match of source.matchAll(pattern)) found.push(match[1]!)
+  }
+  for (const match of source.matchAll(/new URL\('(\.[^']+)',\s*import\.meta\.url\)/gu)) {
+    const specifier = match[1]!
+    // `new URL('..', import.meta.url)` and `new URL('../', import.meta.url)` name
+    // the repository root directory, not a file the script loads.
+    if (!/(?:^|\/)\.{1,2}\/?$/u.test(specifier)) found.push(specifier)
   }
   return [...new Set(found)]
 }
+
+/**
+ * Value specifiers that name something other than repository source, with the
+ * reason. They are listed one by one so a new unresolvable dependency has to be
+ * added deliberately instead of hiding behind a rule that skips failures.
+ */
+const nonSourceSpecifiers: ReadonlyMap<string, string> = new Map([
+  // `npm run build` generates the client bundle into the gitignored `lib/` and
+  // the scripts that check or smoke the build read it afterwards; a clean
+  // checkout does not have it, and its sources are `src/**`.
+  ['../lib/client.js', 'generated build output'],
+  ['../lib/mobile-compat.js', 'generated build output'],
+  // The smoke scripts default to the DSH runtime the lane installs beside the
+  // checkout; it is a dependency the lane installs, not a file this repository
+  // ships.
+  ['../node_modules/@deepseek-ai/dsh/lib/bin.js', 'installed dependency'],
+])
 
 /**
  * The repository file a relative specifier names. TypeScript sources import
@@ -108,6 +115,7 @@ function resolveImport(from: string, specifier: string): string | undefined {
 function importsOf(file: string): string[] {
   const found: string[] = []
   for (const specifier of valueSpecifiersOf(file)) {
+    if (nonSourceSpecifiers.has(specifier)) continue
     const target = resolveImport(file, specifier)
     if (target !== undefined) found.push(target)
   }
@@ -233,13 +241,16 @@ const analysed = new Set<string>([
 
 describe('every file a lane runs selects that lane', () => {
   it('resolves every relative import of the files it analyses', () => {
-    // The resolver has to see the dependencies it exists to follow. A file
-    // that names a relative import and resolves none of them is a resolver
-    // that dropped its input silently, not a file without dependencies.
+    // The resolver has to see every dependency it exists to follow. One
+    // unresolved specifier among several resolved ones would drop that edge
+    // from the closure without a word, so every value specifier is resolved on
+    // its own. A type-only import is erased at runtime and is not followed.
     const unresolved: string[] = []
     for (const file of analysed) {
-      const specifiers = relativeSpecifiersOf(file)
-      if (specifiers.length > 0 && importsOf(file).length === 0) unresolved.push(`${file}: ${specifiers.join(', ')}`)
+      for (const specifier of valueSpecifiersOf(file)) {
+        if (nonSourceSpecifiers.has(specifier)) continue
+        if (resolveImport(file, specifier) === undefined) unresolved.push(`${file} -> ${specifier}`)
+      }
     }
     expect(unresolved).toEqual([])
   })
