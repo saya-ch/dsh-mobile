@@ -48,6 +48,24 @@ public class InputModalityTests
     }
 
     [Fact]
+    public void SystemKeyPressesAreClassifiedByTheirPhysicalKey()
+    {
+        // WPF reports Alt as Key.System; resolving SystemKey keeps plain Alt from
+        // turning focus rings back on while Alt+navigation still counts as keyboard use.
+        Assert.False(InputModality.IsNavigationKey(InputModality.EffectiveKey(Key.System, Key.LeftAlt)));
+        Assert.False(InputModality.IsNavigationKey(InputModality.EffectiveKey(Key.System, Key.RightAlt)));
+        Assert.True(InputModality.IsNavigationKey(InputModality.EffectiveKey(Key.System, Key.Down)));
+        Assert.True(InputModality.IsNavigationKey(InputModality.EffectiveKey(Key.Tab, Key.None)));
+
+        // Same calls through the OnKeyDown overload the window handler invokes.
+        InputModality.OnPointerPress();
+        InputModality.OnKeyDown(Key.System, Key.LeftAlt);
+        Assert.False(InputModality.Instance.ShowKeyboardCues);
+        InputModality.OnKeyDown(Key.System, Key.Down);
+        Assert.True(InputModality.Instance.ShowKeyboardCues);
+    }
+
+    [Fact]
     public void PointerPressAndThenKeyDownToggleTheSharedState()
     {
         var thread = new Thread(() =>

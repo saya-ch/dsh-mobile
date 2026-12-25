@@ -56,6 +56,17 @@ public sealed class InputModality : INotifyPropertyChanged
         if (IsNavigationKey(key)) Instance.ShowKeyboardCues = true;
     }
 
+    /// <summary>Record a key press with WPF's system-key value (e.SystemKey).</summary>
+    internal static void OnKeyDown(Key key, Key systemKey) =>
+        OnKeyDown(EffectiveKey(key, systemKey));
+
+    /// <summary>
+    /// The physical key behind a KeyEventArgs: WPF reports Alt presses as
+    /// Key.System, with the real modifier in SystemKey.
+    /// </summary>
+    internal static Key EffectiveKey(Key key, Key systemKey) =>
+        key == Key.System ? systemKey : key;
+
     /// <summary>Record a pointer press as pointer input, suppressing the ring.</summary>
     internal static void OnPointerPress() => Instance.ShowKeyboardCues = false;
 
@@ -76,7 +87,7 @@ public sealed class InputModality : INotifyPropertyChanged
     /// </remarks>
     internal static void Attach(Window window)
     {
-        window.PreviewKeyDown += (_, e) => OnKeyDown(e.Key);
+        window.PreviewKeyDown += (_, e) => OnKeyDown(e.Key, e.SystemKey);
         window.PreviewMouseDown += (_, _) => OnPointerPress();
     }
 }

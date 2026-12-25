@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
@@ -21,33 +22,93 @@ namespace DshMobile.Win.Tests;
 public class ButtonContrastTests
 {
     private static readonly object Gate = new();
-    private static bool _applicationReady;
+    private static System.Windows.Threading.Dispatcher? _uiDispatcher;
 
+    /// <summary>
+    /// Run on one persistent STA UI thread that owns the test Application, styles and windows.
+    /// </summary>
+    /// <remarks>
+    /// WPF allows a single Application per AppDomain, and Styles/Brushes have thread
+    /// affinity. Spinning up a fresh thread per test either creates a second
+    /// Application (throws) or touches styles owned by an exited thread. One
+    /// dedicated thread with its own Dispatcher loop keeps both invariants.
+    /// </remarks>
     private static T OnStaThread<T>(Func<T> work)
     {
-        T result = default!;
-        Exception? failure = null;
-        var thread = new Thread(() =>
-        {
-            try { result = work(); }
-            catch (Exception error) { failure = error; }
-        });
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        thread.Join();
-        if (failure is not null) throw failure;
-        return result;
+        EnsureApplication();
+        return _uiDispatcher!.Invoke(work);
     }
 
     private static void EnsureApplication()
     {
         lock (Gate)
         {
-            if (_applicationReady) return;
-            var app = new DshMobile.Win.App();
-            app.InitializeComponent();
-            _applicationReady = true;
+            if (_uiDispatcher is not null) return;
+            using var ready = new ManualResetEventSlim(false);
+            var thread = new Thread(() =>
+            {
+                var app = new System.Windows.Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                app.Resources.MergedDictionaries.Add(LoadAppResourceDictionary());
+                _uiDispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+                ready.Set();
+                System.Windows.Threading.Dispatcher.Run();
+            });
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.IsBackground = true;
+            thread.Start();
+            ready.Wait();
         }
+    }
+
+    /// <summary>
+    /// Load App.xaml's resource dictionary without the product Application or its startup.
+    /// </summary>
+    /// <remarks>
+    /// Instantiating DshMobile.Win.App posts a startup callback that runs product
+    /// App.OnStartup (crash reporting, settings file, language/theme, StartupUri
+    /// MainWindow reading the device store and writing client.log) as soon as a
+    /// later test pumps the dispatcher after opening a window. Load only the
+    /// &lt;Application.Resources&gt; subtree into a plain Application instead. A
+    /// subclass of App cannot reuse InitializeComponent: the resource URI then
+    /// names the test assembly while x:Class names DshMobile.Win.
+    /// </remarks>
+    private static ResourceDictionary LoadAppResourceDictionary()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        string? appXaml = null;
+        for (int depth = 0; depth < 8 && dir is not null; depth++, dir = dir.Parent)
+        {
+            foreach (var candidate in new[]
+            {
+                Path.Combine(dir.FullName, "DshMobile.Win", "App.xaml"),
+                Path.Combine(dir.FullName, "apps", "windows", "DshMobile.Win", "App.xaml"),
+            })
+            {
+                if (File.Exists(candidate)) { appXaml = candidate; break; }
+            }
+            if (appXaml is not null) break;
+        }
+        if (appXaml is null)
+            throw new FileNotFoundException($"App.xaml not found above {AppContext.BaseDirectory}");
+
+        var doc = System.Xml.Linq.XDocument.Load(appXaml);
+        var pres = System.Xml.Linq.XNamespace.Get("http://schemas.microsoft.com/winfx/2006/xaml/presentation");
+        var resources = doc.Root!.Elements().FirstOrDefault(e => e.Name.LocalName == "Application.Resources")
+            ?? throw new InvalidOperationException("App.xaml has no Application.Resources");
+
+        var dictionary = new System.Xml.Linq.XElement(
+            pres + "ResourceDictionary",
+            new System.Xml.Linq.XAttribute("xmlns", pres.NamespaceName),
+            new System.Xml.Linq.XAttribute(System.Xml.Linq.XNamespace.Xmlns + "x", "http://schemas.microsoft.com/winfx/2006/xaml"),
+            new System.Xml.Linq.XAttribute(System.Xml.Linq.XNamespace.Xmlns + "local", "clr-namespace:DshMobile.Win;assembly=DshMobile.Win"),
+            new System.Xml.Linq.XAttribute(System.Xml.Linq.XNamespace.Xmlns + "controls", "clr-namespace:DshMobile.Win;assembly=DshMobile.Win"));
+        foreach (var node in resources.Nodes())
+        {
+            if (node is System.Xml.Linq.XElement element)
+                dictionary.Add(new System.Xml.Linq.XElement(element));
+        }
+        using var reader = dictionary.CreateReader();
+        return (ResourceDictionary)System.Windows.Markup.XamlReader.Load(reader);
     }
 
     private static Color ResolveLabelColour()
@@ -106,6 +167,12 @@ public class ButtonContrastTests
                 {
                     window.Show();
                     button.UpdateLayout();
+                    System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.DataBind);
+                    // Pumping the dispatcher must not have started the product main window.
+                    foreach (Window openWindow in Application.Current!.Windows)
+                    {
+                        Assert.False(openWindow is MainWindow, "Test application must not open the product MainWindow");
+                    }
                     var outline = (System.Windows.Controls.Border)button.Template.FindName("FocusOutline", button);
 
                     InputModality.OnPointerPress();
