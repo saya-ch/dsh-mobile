@@ -89,6 +89,11 @@ const RULES = [
   // iroh host lane reads the pinned version, so a change to the pin source
   // has to select both of them.
   [/(?:^|\/)src\/iroh-component\.ts$/u, [CLIENT_MATRIX, PUSH, WINDOWS_CLIENT, IROH_HOST]],
+  // The pinned first-use test imports the iroh sources and the modules they
+  // load; only the iroh host lane sets the variable that makes it run, and
+  // the Gateway skips it. The list is the value import graph of that test,
+  // which tests/ci-path-lane-scripts.test.ts keeps complete.
+  [/(?:^|\/)src\/(?:iroh|iroh-files|private-file|iroh-manifest|iroh-origin|iroh-pairing|iroh-relay-config|iroh-sidecar|json-file|durable-state|remote|storage|component-download|exec-file|managed-files)\.ts$/u, [CLIENT_MATRIX, PUSH, IROH_HOST]],
   // Plugin runtime and gateway sources reach the packed Mobile bundle and the
   // Web Push contract lanes.
   [/(?:^|\/)src(?:\/|$)/u, [CLIENT_MATRIX, PUSH]],
@@ -110,7 +115,10 @@ const RULES = [
   [/(?:^|\/)design-system(?:\/|$)/u, [CLIENT_MATRIX]],
   [/^screenshots\.json$/u, [CLIENT_MATRIX]],
   // The build inputs of the packed plugin.
-  [/^(?:package\.json|package-lock\.json|tsdown\.config\.ts|vitest\.config\.ts|index\.mjs|cordis\.patch\.yml)$/u, [CLIENT_MATRIX, PUSH]],
+  // The native host lanes build through the scripts of package.json, and
+  // `npm run verify` does not run those native builds.
+  [/^package\.json$/u, [CLIENT_MATRIX, PUSH, FUNNEL_HOST, IROH_HOST]],
+  [/^(?:package-lock\.json|tsdown\.config\.ts|vitest\.config\.ts|index\.mjs|cordis\.patch\.yml)$/u, [CLIENT_MATRIX, PUSH]],
   [/^\.gitattributes$/u, [CLIENT_MATRIX]],
   // The test suite and the documentation run in the required Gateway check.
   // Two of them are owned by an optional lane, so they keep that lane.

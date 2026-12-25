@@ -49,7 +49,6 @@ describe('path classification', () => {
   it('keeps the browser boot matrix and the push lanes for plugin sources', () => {
     expect(selected(['src/client.ts'])).toEqual([CLIENT_MATRIX, PUSH_LANES])
     expect(selected(['src/mobile-push/apns-delivery.ts'])).toEqual([CLIENT_MATRIX, PUSH_LANES])
-    expect(selected(['package.json'])).toEqual([CLIENT_MATRIX, PUSH_LANES])
     expect(selected(['scripts/smoke-mobile-push.mjs'])).toEqual([CLIENT_MATRIX, PUSH_LANES])
   })
 
@@ -62,6 +61,30 @@ describe('path classification', () => {
     // The pin has three sources and only the client lane compares the three,
     // while only the iroh host lane reads the pinned version.
     expect(selected(['src/iroh-component.ts'])).toEqual([CLIENT_MATRIX, PUSH_LANES, WINDOWS_CLIENT, IROH_HOST])
+  })
+
+  it('keeps the iroh host lane for the sources the pinned first-use test loads', () => {
+    // Only the iroh host lane sets the variable that makes the pinned
+    // first-use test run; the Gateway skips it. The three direct imports and
+    // the modules they load keep the lanes of the plugin sources as well.
+    for (const path of ['src/iroh.ts', 'src/iroh-files.ts', 'src/private-file.ts', 'src/iroh-sidecar.ts', 'src/iroh-manifest.ts', 'src/remote.ts', 'src/storage.ts']) {
+      expect(selected([path]), path).toEqual([CLIENT_MATRIX, PUSH_LANES, IROH_HOST])
+    }
+    // The rule names the graph exactly: the pin source keeps its own rule and
+    // the other iroh sources keep the plugin lanes only.
+    expect(selected(['src/iroh-component.ts'])).toContain(WINDOWS_CLIENT)
+    expect(selected(['src/iroh-tls.ts'])).toEqual([CLIENT_MATRIX, PUSH_LANES])
+    expect(selected(['src/iroh-tls.ts'])).not.toContain(IROH_HOST)
+  })
+
+  it('keeps the native host lanes for the scripts of package.json', () => {
+    // The funnel and iroh host lanes build through the scripts of package.json,
+    // and `npm run verify` does not run those native builds.
+    expect(selected(['package.json'])).toEqual([CLIENT_MATRIX, PUSH_LANES, FUNNEL_HOST, IROH_HOST])
+    // The lock file and the other build inputs stay on the plugin lanes.
+    for (const path of ['package-lock.json', 'tsdown.config.ts', 'vitest.config.ts', 'index.mjs', 'cordis.patch.yml']) {
+      expect(selected([path]), path).toEqual([CLIENT_MATRIX, PUSH_LANES])
+    }
   })
 
   it('keeps the lanes that run the packed profile contract', () => {
