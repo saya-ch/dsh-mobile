@@ -17,13 +17,14 @@ Common state values: `off`, `unavailable` (switch on, prerequisites missing), `s
 | `listenPort` | integer 1024–65535 | Default 3443 |
 | `upstreamOrigin` | string | Compatibility snapshot only; the runtime follows the live DSH WebServer port |
 | `extraAllowedCidrs` | string[] | Additional trusted networks |
+| `extraAccessAddresses` | optional string[] | Up to 16 private IPv4, CGNAT or IPv6 ULA literals. These routed aliases add HTTPS authorities without changing the listening address or trusted networks. |
 | `loopbackTunnel` | boolean | Adds `127.0.0.1`/`::1` to the certificate SAN and accepted authorities |
 | `loopbackTunnelPort` | integer 1–65535 | Defaults to `listenPort` |
 | `tls` | object | Paths to the managed CA and leaf under `<state>/tls/` |
 
 ### What setup produces
 
-A private EC P-256 CA (5 years) and a leaf (397 days) whose SANs are the LAN address plus loopback when enabled. Two Windows firewall rules named exactly `DSH Mobile HTTPS` (TCP) and `DSH Mobile Discovery` (UDP), scoped to `LocalSubnet`. Non-Windows adds no rules at all.
+A private EC P-256 CA (5 years) and a leaf (397 days) whose SANs include the LAN address, configured routed aliases and loopback when enabled. Two Windows firewall rules named exactly `DSH Mobile HTTPS` (TCP) and `DSH Mobile Discovery` (UDP), scoped to `LocalSubnet`. Non-Windows adds no rules at all.
 
 ### Setup facts
 
