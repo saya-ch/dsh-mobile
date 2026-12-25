@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
@@ -12,8 +12,8 @@ namespace DshMobile.Win.Tests;
 /// Reads what a PrimaryButton's Foreground actually resolves to.
 /// </summary>
 /// <remarks>
-/// The rendered connect button showed a #1D1D1F label on a blue fill 鈥?the body text colour,
-/// roughly 3.2:1 鈥?while the style declares Foreground = OnAccentBrush (#FFFFFF). Guessing at
+/// The rendered connect button showed a #1D1D1F label on a blue fill — the body text colour,
+/// roughly 3.2:1 — while the style declares Foreground = OnAccentBrush (#FFFFFF). Guessing at
 /// the cause was unproductive, so this asserts the resolved value directly: a style that
 /// stops resolving, or an OnAccentBrush that turns dark, fails here.
 /// </remarks>
