@@ -366,7 +366,7 @@ ${sidebarFlowStyles('html.dsh-native-mobile-active')}
   [data-dsh-mobile-view][data-dsh-mobile-view-transition="true"] { animation:dsh-mobile-view-in var(--dsh-mobile-motion-duration) var(--dsh-mobile-motion-ease); }
   /* Markdown tables use content-sized columns. Small tables fill the phone;
      wider tables keep readable cells and scroll inside their own region. */
-  [data-dsh-mobile-table-scroll] { box-sizing:border-box; width:100%; max-width:100%; overflow-x:auto; overscroll-behavior-x:contain; -webkit-overflow-scrolling:touch; }
+  [data-dsh-mobile-table-scroll] { box-sizing:border-box; width:100%; max-width:100%; overflow-x:auto !important; padding-bottom:0 !important; overscroll-behavior-x:contain; -webkit-overflow-scrolling:touch; }
   [data-dsh-mobile-table-scroll] table { display:table !important; width:max-content !important; min-width:100% !important; max-width:none !important; table-layout:auto !important; }
   [data-dsh-mobile-table-scroll] :is(th,td) { box-sizing:border-box; min-width:8ch; max-width:32ch; overflow-wrap:anywhere; word-break:break-word; vertical-align:top; }
   [data-dsh-mobile-center] pre { max-width:100%; overflow-x:auto; }
@@ -490,6 +490,53 @@ The pill anchor carries data-composer-stat (singular) from 0.2.1-alpha.2 on; ear
 
 function classToken(element: Element, suffix: string): boolean {
   return Array.from(element.classList).some(value => value.endsWith(suffix))
+}
+
+function isHostTableScrollClass(element: Element): boolean {
+  if (element.classList.contains('md-table-wide')) return true
+  return Array.from(element.classList).some(token => /(?:^|[_-])tableScroll(?:[_-]|$)/u.test(token))
+}
+
+/**
+ * Identify a dedicated host scroll container around a Markdown table so the
+ * mobile layer can reuse it instead of nesting a second horizontal scroller.
+ */
+export function isReusableHostTableScroller(parent: Element | null, center: Element): parent is HTMLElement {
+  if (!(parent instanceof HTMLElement)) return false
+  if (parent === center || parent.tagName === 'BODY' || parent.tagName === 'TD' || parent.tagName === 'TH') return false
+  if (parent.dataset.dshMobileMessageColumn === 'true'
+    || parent.dataset.dshMobileMessageScroll === 'true'
+    || parent.dataset.dshMobileView === 'true'
+    || parent.dataset.conversationScroll !== undefined) return false
+  const role = parent.getAttribute?.('role')
+  if (role === 'dialog' || role === 'tabpanel') return false
+  if (parent.children.length !== 1) return false
+  if (isHostTableScrollClass(parent)) return true
+  const inlineOverflow = parent.style.overflowX
+  if (inlineOverflow === 'auto' || inlineOverflow === 'scroll') return true
+  if (typeof getComputedStyle === 'function') {
+    const computedOverflow = getComputedStyle(parent).overflowX
+    if (computedOverflow === 'auto' || computedOverflow === 'scroll') return true
+  }
+  return false
+}
+
+/**
+ * Reuse an existing single-child host table scroller when present; otherwise
+ * wrap the table in a dedicated `data-dsh-mobile-table-scroll` container.
+ */
+export function ensureMobileTableScrollContainer(table: HTMLTableElement, center: HTMLElement): HTMLElement {
+  const parent = table.parentElement
+  if (parent instanceof HTMLElement && parent.dataset.dshMobileTableScroll === 'true') return parent
+  if (isReusableHostTableScroller(parent, center)) {
+    parent.dataset.dshMobileTableScroll = 'true'
+    return parent
+  }
+  const wrapper = document.createElement('div')
+  wrapper.dataset.dshMobileTableScroll = 'true'
+  table.before(wrapper)
+  wrapper.append(table)
+  return wrapper
 }
 
 function firstByClassSuffix(root: ParentNode, suffix: string): HTMLElement | undefined {
@@ -2354,12 +2401,7 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
         messageScroll.dataset.dshMobileMessageScroll = 'true'
       }
       for (const table of center.querySelectorAll<HTMLTableElement>('table')) {
-        const parent = table.parentElement
-        if (parent?.dataset.dshMobileTableScroll === 'true') continue
-        const wrapper = document.createElement('div')
-        wrapper.dataset.dshMobileTableScroll = 'true'
-        table.before(wrapper)
-        wrapper.append(table)
+        ensureMobileTableScrollContainer(table, center)
       }
       const composerRow = composerCard?.querySelector<HTMLElement>(':scope > [data-input-scroll]')?.nextElementSibling
       if (!(composerRow instanceof HTMLElement)) {
