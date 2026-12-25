@@ -16,7 +16,7 @@ afterEach(async () => {
   }
 })
 
-async function fixtureCompanion(version = '0.1.0-alpha.2', tamper = false, manifestVersion = version): Promise<{ root: string; binary: Buffer }> {
+async function fixtureCompanion(version = '0.1.0-alpha.3', tamper = false, manifestVersion = version): Promise<{ root: string; binary: Buffer }> {
   const root = await mkdtemp(join(tmpdir(), prefix))
   roots.push(root)
   const binary = Buffer.alloc(128, 7)
@@ -55,14 +55,14 @@ describe('iroh native manifest', () => {
     const { root } = await fixtureCompanion()
     // darwin is published now; linux-arm64 is the remaining gap.
     await expect(resolveIrohSidecarAt(root, 'linux', 'arm64')).rejects.toThrow('iroh_native_platform_unsupported')
-    const tampered = await fixtureCompanion('0.1.0-alpha.2', true)
+    const tampered = await fixtureCompanion('0.1.0-alpha.3', true)
     await expect(resolveIrohSidecarAt(tampered.root, 'win32', 'x64')).rejects.toThrow('iroh_native_hash_mismatch')
   })
 
   it('rejects manifests bound to another package version', async () => {
-    const { root } = await fixtureCompanion('9.9.9', false, '0.1.0-alpha.2')
+    const { root } = await fixtureCompanion('9.9.9', false, '0.1.0-alpha.3')
     await expect(resolveIrohSidecarAt(root, 'win32', 'x64')).rejects.toThrow('iroh_native_manifest_invalid')
-    expect(() => validateIrohNativeManifest({ schemaVersion: 1 }, '0.1.0-alpha.2')).toThrow('iroh_native_manifest_invalid')
+    expect(() => validateIrohNativeManifest({ schemaVersion: 1 }, '0.1.0-alpha.3')).toThrow('iroh_native_manifest_invalid')
   })
 
   it('rejects a missing companion directory', async () => {

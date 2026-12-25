@@ -240,14 +240,14 @@ The phone must run the full Android app; browsers cannot use it.
 
 ### Component
 
-`IROH_VERSION = 0.1.0-alpha.2`, four targets:
+`IROH_VERSION = 0.1.0-alpha.3`, four targets:
 
 | Target | Bytes | SHA-256 |
 |---|---|---|
-| `win32-x64` | 14,861,312 | `38d32e37e535ae5c7174008057326fe1afdb1859650871043f02622099fc6cfa` |
-| `linux-x64` | 24,451,352 | `be391dfba3f0f1323d4fe9989e56a0554ceaf74e00a44acdf4a3bfd163bdcab5` |
-| `darwin-x64` | 18,084,584 | `2420851d31239e8a4f875370debc774ac82a89567445d96a64e6725ee15bd596` |
-| `darwin-arm64` | 17,632,400 | `e6106f481f8a1c1e2cb9d83e6e0bc91aaca1ce6d468556d387fcdc394f36ad29` |
+| `win32-x64` | 15,151,616 | `86ce7750b8f7b952f2b2b7eecb7c613e9377a0e334da2df545ce9e0191df4a8b` |
+| `linux-x64` | 24,775,016 | `6eb8e39620d0186022477a41035d43593cb66620563357c3eaf4abd5e2c459a2` |
+| `darwin-x64` | 18,409,320 | `f9b452f7a0e9d032ed7c8c847644a440428bc65bfa8c12aacb984eb333a84b58` |
+| `darwin-arm64` | 17,959,312 | `c6a27e55a82069917593b29c86518383e4dfd1a2dc8d3631c6b45af187d403a2` |
 
 Downloaded from `https://unpkg.com/dsh-mobile-iroh@<version>/native/<file>`. Any other platform reports `irohPlatformUnsupported` (component state) / `iroh_platform_unsupported` (thrown code).
 
@@ -274,7 +274,7 @@ The relay choice is optional and `default` is preselected. Three modes, stored i
 - Every URL is an `https://` origin with a domain name and no path, credentials, query or fragment. A host that is an IP literal (`192.0.2.7`, `[2001:db8::1]`), an address shorthand (`2130706433`, `0177.0.0.1`) or a numeric last label (`relay.example.123`) is refused.
 - At most 8 URLs may be submitted. Duplicates are removed, and the remaining origins must total at most 512 UTF-8 bytes. The sidecar, the Android App and the Windows client apply the same limits.
 - The chosen relays join the n0 pool and race it by measured latency, so a configured relay is a candidate rather than a guarantee. n0 discovery stays enabled, so peers are still found by node ID.
-- Official and custom relays need a sidecar that understands `--relay-url` — `0.1.0-alpha.3` or newer. The pinned `0.1.0-alpha.2` sidecar does not, so with it the choice is refused with `iroh_relay_sidecar_required` instead of taking effect. `default` is unaffected.
+- Official and custom relays need a sidecar that understands `--relay-url` — `0.1.0-alpha.3` or newer. The plugin now pins `0.1.0-alpha.3`; if an older installed sidecar is still present, the choice is refused with `iroh_relay_sidecar_required` instead of taking effect. `default` is unaffected.
 - When every configured relay stayed unreachable and a relay answers again, the sidecar sends one `relay-recovered` event and the panel clears the `iroh_relay_unreachable` hint; reconnecting or restarting the channel clears it as well, and a later outage can be reported again. The event is opt-in with `--relay-recovery`, which the plugin passes only when a relay is configured and the sidecar is `0.1.0-alpha.3` or newer, so an older plugin never receives an event type it does not know.
 - A relay forwards only end-to-end encrypted traffic. It can see IP addresses, node IDs and traffic volume, never content.
 

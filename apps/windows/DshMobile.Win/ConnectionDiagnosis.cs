@@ -51,7 +51,7 @@ internal enum ConnectionFailureKind
     Timeout,
     /// <summary>iroh discovery could not find or reach the computer.</summary>
     IrohDiscovery,
-    /// <summary>The pinned iroh sidecar predates custom relay selection (--relay-url).</summary>
+    /// <summary>An installed iroh sidecar predates custom relay selection (--relay-url).</summary>
     IrohRelayUnsupported,
     /// <summary>The iroh sidecar download or integrity verification failed.</summary>
     SidecarDownloadFailed,

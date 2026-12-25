@@ -163,7 +163,7 @@ internal sealed class IrohCarrier : IDisposable
         if (!SidecarProvisioner.Verify(_exePath))
             throw new InvalidOperationException("iroh sidecar failed SHA-256 pin verification; refusing to launch");
         var psi = BuildStartInfo(_exePath);
-        // The pinned sidecar predates --relay-url: passing the flag to it would
+        // A sidecar older than 0.1.0-alpha.3 predates --relay-url: passing the flag to it would
         // fail with an unknown-argument error instead of a usable diagnosis.
         if ((device.RelayUrls ?? []).Length > 0 && !SidecarSupportsRelay)
         {
