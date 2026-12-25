@@ -1,5 +1,14 @@
 import type { PublicAgentLike, PublicEventContext, PublicSubagentsLike } from './mobile-push/contracts.js'
 
+/** A removal or context injected for the next step need not wake an idle lead.
+ * A waking steer still supersedes pending success through turn/start. */
+export function queuesNewTurn(event: { readonly type: string; readonly data?: unknown }): boolean {
+  if (event.type !== 'agent/inbox/inserted' && event.type !== 'agent/inbox/spliced') return false
+  const data = event.data as { target?: unknown; inserted?: unknown } | null | undefined
+  if (data?.target === 'next-step') return false
+  return event.type === 'agent/inbox/inserted' || (Array.isArray(data?.inserted) && data.inserted.length > 0)
+}
+
 /** One callback per live root, not one per turn. A reopened Session has a new root
  * object and must not be released by the old instance's late settlement. */
 export function createTeamWaiter(

@@ -1,6 +1,6 @@
 import { OUTCOME_COALESCE_MS, OUTCOME_TTL_MS } from './contracts.js'
 import type { ContextLike, PublicAgentLike, PushReconcileResult, PushSource } from './contracts.js'
-import { createTeamWaiter } from '../team-work.js'
+import { createTeamWaiter, queuesNewTurn } from '../team-work.js'
 import { isPushRuntimeChild, isRuntimeTreeChild, pushRootAgent } from './ownership.js'
 
 type Candidate = {
@@ -12,6 +12,8 @@ type Candidate = {
 }
 type Emit = (source: PushSource) => void
 const isCompletedGoalPhase = (phase: string | undefined): boolean => phase === 'complete'
+/** A durable splice snapshots its inserted messages, so only the public id matches the live queue. */
+const messageId = (value: unknown): unknown => value !== null && typeof value === 'object' ? (value as { id?: unknown }).id : undefined
 
 export class OutcomeLifetimes {
   readonly #ctx: ContextLike
@@ -60,8 +62,8 @@ export class OutcomeLifetimes {
     const data = event?.data ?? event
     if (!session?.id || !data) return
     const id = session.id
-    if (type === 'agent/inbox/inserted' || type === 'agent/inbox/spliced' || type === 'turn/start') {
-      this.#cancel(id)
+    if (type === 'turn/start' || type === 'agent/inbox/inserted' || type === 'agent/inbox/spliced') {
+      this.#cancel(id, type !== 'turn/start' && !queuesNewTurn(event))
       return
     }
     if (type !== 'turn/end') return
@@ -81,6 +83,17 @@ export class OutcomeLifetimes {
       this.#schedule(session, 'failure', data.turn)
     }
     // aborted/user, max-tokens, interrupted, forked are intentionally silent.
+  }
+
+  /** The live echo of a public inbox splice. A message parked in the public next-step queue need not wake
+   * an idle Agent (a waking steer still supersedes through turn/start), so it leaves a held response alone;
+   * any other insert keeps the invalidation. */
+  onInboxInserted(agent: PublicAgentLike, message: unknown): void {
+    if (!agent?.id) return
+    const nextStep = agent.inbox?.nextStep
+    const id = messageId(message)
+    const parked = typeof id === 'string' && Array.isArray(nextStep) && nextStep.some(item => messageId(item) === id)
+    this.#cancel(agent.id, parked)
   }
 
   #projectedActiveGoal(session: PublicAgentLike): { id: string; revision: number; phase: 'active' } | undefined {
@@ -174,10 +187,13 @@ export class OutcomeLifetimes {
     }
   }
 
-  #cancel(sessionId: string): void {
+  #cancel(sessionId: string, preserveUnsentResponse = false): void {
     this.#blockedTurns.delete(sessionId)
     for (const [id, candidate] of this.#pending) {
       if (candidate.source.sessionId !== sessionId) continue
+      // A non-waking edit may arrive during the debounce or a long team wait.
+      // Keep just that response; never relax the existing delivery retry rules.
+      if (preserveUnsentResponse && candidate.source.category === 'response' && !this.#sent.has(id)) continue
       clearTimeout(candidate.timer)
       candidate.active = false
       this.#pending.delete(id)

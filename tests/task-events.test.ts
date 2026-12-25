@@ -122,6 +122,19 @@ describe('task completion watcher', () => {
     expect(announced).toHaveLength(1)
   })
 
+  it('still announces consecutive legacy turns without turn numbers', async () => {
+    vi.useFakeTimers()
+    const t = context()
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        t.emit(root, { type: 'turn/start' })
+        t.emit(root, { type: 'turn/end', data: { reason: 'completed' } })
+        await vi.advanceTimersByTimeAsync(10)
+      }
+      expect(t.announced.map(event => event.turn)).toEqual([0, 0])
+    } finally { t.dispose(); vi.useRealTimers() }
+  })
+
   it('drops pending debounces on dispose', async () => {
     const { handlers, announced, dispose } = context()
     handlers.forEach(handler => { handler(root, turnEnd({ kind: 'completed' })) })
@@ -375,6 +388,45 @@ describe('team response hold behind the subagent tree', () => {
       await settle(wait)
       expect(t.announced).toEqual([])
     }, held([lead], () => wait.promise))
+  })
+
+  it('does not post a stale alert when the host sleeps between settlement and debounce', async () => {
+    const wait = Promise.withResolvers<boolean>()
+    await withTeam(async t => {
+      t.emit(lead, completed(1))
+      await settle(wait)
+      vi.setSystemTime(Date.now() + OUTCOME_TTL_MS)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(t.announced).toEqual([])
+    }, held([lead], () => wait.promise))
+  })
+
+  it.each(['starts the next turn', 'throws'] as const)('rechecks the pending alert after a progress callback %s', async action => {
+    vi.useFakeTimers()
+    const wait = Promise.withResolvers<boolean>()
+    const announced: number[] = []
+    let send!: Handler
+    const dispose = watchTaskCompletions({
+      ...held([lead], () => wait.promise),
+      on: (_, handler) => { send = handler; return () => undefined },
+    }, {
+      progress: {
+        observe() {},
+        settleTeamTurn(_, turn) {
+          if (action === 'throws') throw new Error('Progress observer offline')
+          if (turn === 1) send(lead, { type: 'turn/start', data: { turn: 2 } })
+        },
+      },
+      onTaskCompleted: event => announced.push(event.turn),
+    })
+    try {
+      send(lead, completed(1))
+      await vi.advanceTimersByTimeAsync(1_000)
+      await settle(wait)
+      send(lead, completed(2))
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(announced).toEqual(action === 'throws' ? [1, 2] : [2])
+    } finally { dispose() }
   })
 
   // Truly absent: no `get` at all, so the lookup itself is impossible.
