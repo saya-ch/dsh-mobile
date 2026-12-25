@@ -53,17 +53,17 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 - Add private routed access address support (RFC1918/CGNAT/ULA non-loopback aliases with exact-Origin protection). Thanks [@cui-2017](https://github.com/cui-2017) for [#573](https://github.com/saya-ch/dsh-mobile/pull/573).
 - Add an experimental, source-only HarmonyOS API 20 HTTPS shell preview under `apps/harmony/` (no published package). Thanks [@RuyNol](https://github.com/RuyNol) for [#574](https://github.com/saya-ch/dsh-mobile/pull/574).
 
-### Windows
+### Documentation
+
+- Align iroh platform/client support matrices (explicitly listing unsupported clients and Android features excluded on iroh), note the optional HK relay's best-effort/no-SLA terms, update Clash/fake-ip examples from iroh 0.x `relay.iroh.network` to iroh 1.0 `*.relay.n0.iroh.link`, standardize binary size figures across ZH/EN docs, fix a garbled sentence in `apps/windows/README.md`, and document `%LOCALAPPDATA%\DshMobile\data` fallback in `apps/windows/README.en.md`.
+
+## Windows 0.1.6-alpha - 2026-12-25
 
 - Carry optional iroh relay URLs from pairing descriptors into saved devices and the `phone-sim` sidecar arguments; a saved relay against a sidecar that predates `--relay-url` fails with a clear "update the iroh component" error instead of an unknown-argument failure. A saved relay list is bounded like the other ends, and an inherited `DSH_IROH_RELAY_URL` no longer chooses a relay behind the user's back. (`phone-sim` does not expose `PeerPath` reporting or relay outage probing; sidecar `0.1.0-alpha.3` is now pinned in `SidecarProvisioner.cs` and `sidecar/manifest.json`.)
 - Respect `DSH_HOME` when reusing the DSH Mobile plugin's installed iroh sidecar copy (falling back to `%USERPROFILE%\.dsh`).
 - Allow same-origin `blob:https://` downloads and preserve the suggested filename from WebView2 instead of falling back to the raw object URL identifier. Reported by [@leonchang35](https://github.com/leonchang35) in [#571](https://github.com/saya-ch/dsh-mobile/issues/571).
 - Show iroh sidecar download progress and add in-place reconnect; clear dead iroh sessions, retry interrupted downloads, and tighten diagnosis.
 - Remove experimental iroh wording.
-
-### Documentation
-
-- Align iroh platform/client support matrices (explicitly listing unsupported clients and Android features excluded on iroh), note the optional HK relay's best-effort/no-SLA terms, update Clash/fake-ip examples from iroh 0.x `relay.iroh.network` to iroh 1.0 `*.relay.n0.iroh.link`, standardize binary size figures across ZH/EN docs, fix a garbled sentence in `apps/windows/README.md`, and document `%LOCALAPPDATA%\DshMobile\data` fallback in `apps/windows/README.en.md`.
 
 ## Android 0.8.15 - 2026-12-25
 
