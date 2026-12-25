@@ -32,7 +32,7 @@
   <a href="README.en.md">English</a>
 </p>
 
-> DSH Mobile 是 DeepSeek Harness 社区插件，原生 App 目前正式支持 Android；另有 **Windows 客户端（alpha 预览）**，支持 Windows 10 1809+ / 11 x64：[下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.6-alpha/dsh-mobile-windows-v0.1.6-alpha-win-x64-setup.exe) · [使用说明](apps/windows/README.md)。**使用 iPhone 或 iPad？** 可以用 Safari 访问，或[添加到主屏幕作为 Web App（PWA）使用](<#iphone-与-ipad主屏幕-web-apppwa>)，无需下载原生 iOS App。另有可选的 [iPhone 外壳](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md)，仅提供源码预览，不提供安装包。
+> DSH Mobile 是 DeepSeek Harness 社区插件，原生 App 目前正式支持 Android；另有 **Windows 客户端（alpha 预览）**，支持 Windows 10 1809+ / 11 x64：[下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.6-alpha/dsh-mobile-windows-v0.1.6-alpha-win-x64-setup.exe) · [使用说明](https://github.com/saya-ch/dsh-mobile/blob/main/apps/windows/README.md)。**使用 iPhone 或 iPad？** 可以用 Safari 访问，或[添加到主屏幕作为 Web App（PWA）使用](<#iphone-与-ipad主屏幕-web-apppwa>)，无需下载原生 iOS App。另有可选的 [iPhone 外壳](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md)，仅提供源码预览，不提供安装包。
 >
 > **当前正式版本：0.9.19**。改进移动端历史消息滚动与兼容加载，修复连接诊断、远程提供方切换、推送停用、组件下载和 Windows 证书安装问题；任务进度会话更省，后台认证恢复更安静。
 >
@@ -50,7 +50,7 @@
   <br>
   <b>Windows 客户端 0.1.6-alpha</b>
   &nbsp;<a href="https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.6-alpha/dsh-mobile-windows-v0.1.6-alpha-win-x64-setup.exe">下载安装包</a>
-  · <a href="apps/windows/README.md">使用说明</a>
+  · <a href="https://github.com/saya-ch/dsh-mobile/blob/main/apps/windows/README.md">使用说明</a>
   · <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/windows-v0.1.6-alpha">版本说明</a>
 </p>
 
@@ -181,7 +181,7 @@ Android 用户可参考 [Android Chrome 网页推送候选功能设置](docs/WEB
 
 ### 其他平台：Windows 客户端（alpha 预览）
 
-Windows 上也可以用 DSH Mobile：[Windows 客户端](apps/windows/README.md)是一个 WebView2 外壳，通过与 Android 相同的插件认证 HTTPS 页面连接电脑。
+Windows 上也可以用 DSH Mobile：[Windows 客户端](https://github.com/saya-ch/dsh-mobile/blob/main/apps/windows/README.md)是一个 WebView2 外壳，通过与 Android 相同的插件认证 HTTPS 页面连接电脑。
 
 **[下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.6-alpha/dsh-mobile-windows-v0.1.6-alpha-win-x64-setup.exe)**（49.6 MiB / 52.0 MB）· [SHA-256 校验文件](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.6-alpha/dsh-mobile-windows-v0.1.6-alpha-win-x64-setup.exe.sha256) · [所有版本](https://github.com/saya-ch/dsh-mobile/releases)
 
@@ -231,7 +231,7 @@ Windows 上也可以用 DSH Mobile：[Windows 客户端](apps/windows/README.md)
 
 浏览器手动配对时，可在当前局域网或 HTTPS 远程配对窗口中选择**复制移动配对码**（如有此按钮）。只粘贴 43 位配对码，不要填入 DSH Web 登录码或 Android 的 `dsh1.`／`dsh2.` 密钥。打开浏览器配对链接可自动填入配对码；过期或已用过时请重新生成。
 
-**鸿蒙手机／平板**：如果无法安装 Android APK，可先用浏览器打开电脑端复制的网页配对链接，优先使用受信任的 HTTPS 入口。目前没有已发布的原生鸿蒙安装包，也未完成鸿蒙浏览器真机验收。社区正在开发 [API 20+ 的实验性 HTTPS 外壳](apps/harmony/README.zh-CN.md)，尚不能代替正式 App 或作为已验收功能使用。浏览器若失败，反馈时附机型、系统和浏览器版本，以及失败发生在哪一步，不要附原始配对链接。
+**鸿蒙手机／平板**：如果无法安装 Android APK，可先用浏览器打开电脑端复制的网页配对链接，优先使用受信任的 HTTPS 入口。目前没有已发布的原生鸿蒙安装包，也未完成鸿蒙浏览器真机验收。社区正在开发 [API 20+ 的实验性 HTTPS 外壳](https://github.com/saya-ch/dsh-mobile/blob/main/apps/harmony/README.zh-CN.md)，尚不能代替正式 App 或作为已验收功能使用。浏览器若失败，反馈时附机型、系统和浏览器版本，以及失败发生在哪一步，不要附原始配对链接。
 
 ### 远程访问
 
@@ -450,7 +450,7 @@ excludedClientModules:
 | iPhone/iPad Safari 或主屏幕 Web App（PWA） | iOS 日常访问与可选推送 | [用 Safari 配对并添加主屏幕图标](<#iphone-与-ipad主屏幕-web-apppwa>)，无需下载或安装原生 iOS App；具备能力的主屏幕 App 可开启[网页推送](docs/WEB_PUSH.md) |
 | [iPhone 外壳（源码预览）](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md) | 在 Xcode 中构建 **DSH Mobile**（`apps/ios`，scheme 为 `DSHMobilePreview`） | 不提供安装包，真机签名需付费 Apple 开发者计划团队。原生 APNs 可选：已在开发签名构建上验证 Sandbox 投递与点击；Production、TestFlight 与 App Store 构建未验证。项目与指南不随 npm 包发布 |
 | 手机浏览器 | 日常或跨平台访问 | 打开“移动访问”卡片显示的 HTTPS 地址；局域网私有证书可能需要手动确认，公开远程证书不应出现警告。绕过证书警告不等于满足网页推送条件 |
-| [Windows 客户端（alpha 预览）](apps/windows/README.md) | 在 Windows 电脑上访问 | [下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.6-alpha/dsh-mobile-windows-v0.1.6-alpha-win-x64-setup.exe)；WebView2 外壳，配对时固定电脑证书。支持局域网、远程与 iroh 三种入口，与手机使用同一套配对链接。仍是预览版 |
+| [Windows 客户端（alpha 预览）](https://github.com/saya-ch/dsh-mobile/blob/main/apps/windows/README.md) | 在 Windows 电脑上访问 | [下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.6-alpha/dsh-mobile-windows-v0.1.6-alpha-win-x64-setup.exe)；WebView2 外壳，配对时固定电脑证书。支持局域网、远程与 iroh 三种入口，与手机使用同一套配对链接。仍是预览版 |
 
 Android App 只是 Kotlin WebView 薄壳，不内置另一份网页；手机浏览器访问的是同一页面。开发者可在已认证移动地址后追加 `?frontend=stock` 诊断启动与布局行为；该入口跳过专用移动启动改写和模块选择，但仍可能加载客户端移动适配及已认证定制，并非不含插件的对照页。部分 API 操作可能被拒绝，不能代替正常移动入口。详见[皮肤与移动布局](docs/SKIN_COMPATIBILITY.md)。
 
@@ -487,7 +487,7 @@ flowchart LR
   DSH -->|"同一工作区、会话和事件流"| Phone
 ```
 
-插件包含三层：Host face 负责发现、配对、HTTPS、回环代理和扩展注册表；Client face 提供独立的移动布局与扩展 SDK；Android App 提供受限的原生 Bridge。Bridge 使用 `androidx.webkit` WebMessage，每条消息都校验精确顶层 Origin 和主 Frame，并限制消息大小；不使用 `addJavascriptInterface`。插件不改写 DeepSeek Harness 安装目录中的源码或网页文件；移动网关按请求提供启动兼容层与专用布局，安装和卸载通过插件机制完成。DSH Web 上游端口默认为 3080，可通过 `dsh web --port` 修改。阅读模式（可选，默认关闭）：向上翻看历史消息并离开底部（约 240px）时收起输入栏为 40px 细条；滚回底部附近（80px 以内）或点按细条、聚焦输入框、打开软键盘即恢复。有草稿（含附件）、提交中或回复生成中时不会收起。可在「设置 → 通用」中开启。
+插件包含三层：Host face 负责发现、配对、HTTPS、回环代理和扩展注册表；Client face 提供独立的移动布局与扩展 SDK；Android App 提供受限的原生 Bridge。Bridge 使用 `androidx.webkit` WebMessage，每条消息都校验精确顶层 Origin 和主 Frame，并限制消息大小；不使用 `addJavascriptInterface`。插件不改写 DeepSeek Harness 安装目录中的源码或网页文件；移动网关按请求提供启动兼容层与专用布局，安装和卸载通过插件机制完成。DSH Web 上游端口默认为 3080，可通过 `dsh web --port` 修改。阅读模式（可选，默认关闭）：向上翻看历史消息，净上滑距离达到 160px 且距底部至少 240px 时，输入栏收起为 40px 细条；滚回底部附近（80px 以内）或点按细条、聚焦输入框、打开软键盘即恢复。有草稿（含附件）、提交中或回复生成中时不会收起。可在「设置 → 通用」中开启。
 
 会话切换后会重建客户端 Session 与实时流。插件提供默认关闭的会话预取（对应 [#291](https://github.com/saya-ch/dsh-mobile/issues/291)）：切换稳定后，仅对刚离开的会话发起一次有界、只读的 `session/projections` 预热，让切回命中 DSH session-query 的已准备缓存，避免重新解析整个会话日志。该行为受每会话冷却与超时约束，失败静默，且绝不打扰正常请求或实时流；在「设置 → 通用」中的「预取刚离开的会话」开关显式开启后才生效（默认关闭，选择会持久化）。
 
@@ -547,7 +547,9 @@ flowchart LR
 
 macOS 上局域网、Tailscale Funnel、cpolar、cloudflared、自建 FRP、自有反向代理与 iroh 都可用。诊断页的防火墙检查目前仅覆盖 Windows，其他系统显示“不适用”。
 
-这张表说的是**电脑端**。手机/平板用 Android App 或手机浏览器访问；Windows 电脑本身也可以用[便携客户端](apps/windows/README.md)，它连接的是同一套网关与配对链接，不改变上表的通道支持。
+这张表说的是**电脑端**。手机/平板用 Android App 或手机浏览器访问；Windows 电脑本身也可以用[便携客户端](https://github.com/saya-ch/dsh-mobile/blob/main/apps/windows/README.md)，它连接的是同一套网关与配对链接，不改变上表的通道支持。
+
+下表列出部分历史验证记录。近期版本的检查结果见 [CI](https://github.com/saya-ch/dsh-mobile/actions/workflows/ci.yml)。
 
 | DSH Mobile 插件 | 已验证的 DeepSeek Harness 版本与范围 |
 | --- | --- |

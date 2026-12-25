@@ -133,7 +133,7 @@ Two token-reuse rules differ and are easy to get wrong:
 - **cloudflared** keeps the stored token whenever the field is empty.
 - **frp** reuses the stored token only when the address and port are unchanged; changing either while leaving the token empty fails with `frp_token_invalid`.
 
-Full route list: [management-api.md](references/management-api.md)
+See the [management API reference](references/management-api.md) for channel configuration, device management and pairing routes.
 
 When the write is what completes a channel, the user's next step is pairing the phone. Open a window and put the QR **in the reply body** as a PNG, rendered from `pairUrl` with the plugin's own `qrcode` — the recipe is in the API reference — together with the **complete** `pairUrl`. The window lasts two minutes, so confirm the phone is at hand first.
 

@@ -132,6 +132,7 @@ apps/windows/
 ├── DshMobile.Win/             # Client source (WPF + WebView2)
 │   ├── *.cs / *.xaml
 │   ├── icons/                 # 10 selectable icons (multi-size ICO + brand art)
+│   ├── Resources/             # UI strings in eight languages and their C# accessor
 │   ├── sidecar/               # Pinned version / URL / SHA-256 + licence texts
 │   └── DshMobile.Win.csproj
 └── DshMobile.Win.Tests/       # Pure-logic unit tests (xunit)

@@ -10,9 +10,9 @@ iroh 用加密直连（打不通时走中继）代替公网域名和隧道账号
 - **电脑端（Host）**：支持 Windows x64（`win32-x64`）、Linux x64（`linux-x64`）、macOS x64（`darwin-x64`）与 macOS arm64（`darwin-arm64`）。**不支持** `linux-arm64` 与 `win32-arm64`。（注：目前本仓库 `iroh-host` CI 矩阵构建 `linux-x64`、`win32-x64` 与 `darwin-arm64`；`darwin-x64` 仍不在 CI 矩阵中。）
 - **客户端（支持）**：
   - Android 10+，安装含 iroh 的完整版 `-iroh.apk`（仅支持 `arm64-v8a` 与 `x86_64`）。两个 APK 使用相同包名和正式签名，只需安装一个。
-  - Windows 便携版/安装版客户端（Alpha 预览，`win-x64`）：详见 [Windows 客户端说明](../apps/windows/README.md)。当前 Windows 端通过 `phone-sim` 运行 sidecar，尚不支持 `PeerPath` 路径显示与中继故障探测。
+  - Windows 便携版/安装版客户端（Alpha 预览，`win-x64`）：详见 [Windows 客户端说明](https://github.com/saya-ch/dsh-mobile/blob/main/apps/windows/README.md)。当前 Windows 端通过 `phone-sim` 运行 sidecar，尚不支持 `PeerPath` 路径显示与中继故障探测。
 - **客户端（不支持）**：iOS / iPadOS（含 Safari PWA 与 [iPhone 源码预览](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md)）、HarmonyOS（含 `apps/harmony`）、全部手机与桌面浏览器、32 位 Android 以及普通兼容版 `.apk`（无原生库，仅保留原有 HTTPS 连接并供旧版自动更新使用）。
-- 点 **安装官方组件** 一次下好 sidecar：插件从固定的 `dsh-mobile-iroh 0.1.0-alpha.3` 发行版按平台下载（按 MiB 计：Windows x64 约 14.5 MiB、Linux x64 约 23.6 MiB、macOS x64 约 17.6 MiB、macOS arm64 约 17.1 MiB；面板提示文案以一位小数显示约 14.5 / 23.6 / 17.6 / 17.1 MB，数值按 MiB 换算），校验 SHA-256 后放进插件私有目录；已装配套插件且副本校验通过时会直接复用，不再下载。Rust 源码随主仓在 `native/iroh-host`（公共 core 在 `native/iroh-core`）维护，`iroh-host` CI 目前覆盖 `win32-x64`、`linux-x64` 与 `darwin-arm64`。
+- 点 **安装官方组件** 一次下好 sidecar：插件从固定的 `dsh-mobile-iroh 0.1.0-alpha.3` 发行版按平台下载（按 MiB 计：Windows x64 约 14.4 MiB、Linux x64 约 23.6 MiB、macOS x64 约 17.6 MiB、macOS arm64 约 17.1 MiB；安装或更新按钮按当前平台以一位小数显示约 14.4 / 23.6 / 17.6 / 17.1 MB，数值按 MiB 换算），校验 SHA-256 后放进插件私有目录；已装配套插件且副本校验通过时会直接复用，不再下载。Rust 源码随主仓在 `native/iroh-host`（公共 core 在 `native/iroh-core`）维护，`iroh-host` CI 目前覆盖 `win32-x64`、`linux-x64` 与 `darwin-arm64`。
 - DSH Mobile 保持启用；iroh 默认关闭。局域网独立运行，远程通道为单选，切换到 iroh 会停止之前的远程通道。
 
 Android App 上 **iroh 暂不包含以下特性**：后台任务提醒、任务岛实时进度、桌面任务小组件、同电脑局域网↔远程自动切换，以及设备列表后台可达性检测（未连接时没有隧道可探测）。

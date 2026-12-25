@@ -294,6 +294,8 @@ Component: `iroh_platform_unsupported`, `iroh_companion_missing`, `iroh_sidecar_
 
 Runtime: `iroh_not_ready`, `iroh_pairing_failed`, `iroh_identity_timeout`, `iroh_identity_output_too_large`, `iroh_identity_failed`, `iroh_identity_invalid`, `iroh_data_directory_insecure`, `iroh_data_directory_invalid`, `iroh_launch_failed`, `iroh_start_timeout` (45 s), `iroh_start_failed`, `iroh_exited`, `iroh_cleanup_failed`, `iroh_tls_renewal_failed` (automatic renewal of the 90-day leaf TLS certificate within 30 days of expiry without rotating the CA), `gateway_start_failed` (hides the specific `iroh_tls_*` cause), `iroh_component_running` (HTTP 409), `iroh_relay_invalid` (a rejected relay configuration), `iroh_relay_unreachable` (the configured relay could not be reached; a degradation hint that leaves the channel usable unless the sidecar reports it as fatal, cleared when the sidecar reports `relay-recovered` or the channel reconnects), `iroh_relay_sidecar_required` (the chosen relay needs a newer sidecar than the installed one).
 
+For transport peers, `iroh_device_id_invalid` means the controller received an ID other than 64 lowercase hex digits. The HTTP forget route rejects such IDs earlier with `400 bad_request`. `iroh_devices_failed` means the controller received no device list when listing or forgetting peers, for example after a sidecar error or a timeout.
+
 After reaching `ready`, an unexpected sidecar crash triggers bounded automatic restarts. The sidecar stores at most 32 transport-layer authorized peers and returns `device-limit` once full.
 
 `ready` means the sidecar connected and the loopback gateway is listening. It does **not** mean the phone can reach it.

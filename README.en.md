@@ -32,7 +32,7 @@
   <a href="README.md">简体中文</a>
 </p>
 
-> DSH Mobile is a DeepSeek Harness community plugin. The native app currently ships for Android; there is also a **Windows client (alpha preview)** for Windows 10 1809+ / 11 x64: [download the installer](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.6-alpha/dsh-mobile-windows-v0.1.6-alpha-win-x64-setup.exe) · [guide](apps/windows/README.en.md). **Using an iPhone or iPad?** Use Safari or [add DSH Mobile to your Home Screen as a web app (PWA)](<#iphone-and-ipad-home-screen-web-app-pwa>)—no native iOS download is needed. The optional [iPhone shell](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.en.md) is a source preview, not a download.
+> DSH Mobile is a DeepSeek Harness community plugin. The native app currently ships for Android; there is also a **Windows client (alpha preview)** for Windows 10 1809+ / 11 x64: [download the installer](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.6-alpha/dsh-mobile-windows-v0.1.6-alpha-win-x64-setup.exe) · [guide](https://github.com/saya-ch/dsh-mobile/blob/main/apps/windows/README.en.md). **Using an iPhone or iPad?** Use Safari or [add DSH Mobile to your Home Screen as a web app (PWA)](<#iphone-and-ipad-home-screen-web-app-pwa>)—no native iOS download is needed. The optional [iPhone shell](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.en.md) is a source preview, not a download.
 >
 > **Current stable release: 0.9.19**. Improve mobile history scrolling and compatibility loading; fix connection diagnostics, remote-provider switching, push opt-out, component downloads and Windows certificate setup. Task-progress Sessions are reused and background auth recovery is quieter.
 >
@@ -50,7 +50,7 @@
   <br>
   <b>Windows client 0.1.6-alpha</b>
   &nbsp;<a href="https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.6-alpha/dsh-mobile-windows-v0.1.6-alpha-win-x64-setup.exe">installer</a>
-  · <a href="apps/windows/README.en.md">guide</a>
+  · <a href="https://github.com/saya-ch/dsh-mobile/blob/main/apps/windows/README.en.md">guide</a>
   · <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/windows-v0.1.6-alpha">release notes</a>
 </p>
 
@@ -181,7 +181,7 @@ On Android, see the [Android Chrome Web Push candidate setup](docs/WEB_PUSH.en.m
 
 ### Other platforms: Windows client (alpha preview)
 
-DSH Mobile also runs on Windows: the [Windows client](apps/windows/README.en.md) is a WebView2 shell that connects through the same plugin-authenticated HTTPS page as the Android app.
+DSH Mobile also runs on Windows: the [Windows client](https://github.com/saya-ch/dsh-mobile/blob/main/apps/windows/README.en.md) is a WebView2 shell that connects through the same plugin-authenticated HTTPS page as the Android app.
 
 **[Download the installer](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.6-alpha/dsh-mobile-windows-v0.1.6-alpha-win-x64-setup.exe)** (49.6 MiB / 52.0 MB) · [SHA-256 checksum](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.6-alpha/dsh-mobile-windows-v0.1.6-alpha-win-x64-setup.exe.sha256) · [all releases](https://github.com/saya-ch/dsh-mobile/releases)
 
@@ -189,7 +189,7 @@ Run it, pick the install location in the wizard (the default is `%LocalAppData%\
 
 <sub>If you need no registry writes and a folder you can carry on a stick, use the [portable zip](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.6-alpha/dsh-mobile-windows-v0.1.6-alpha-win-x64.zip) instead (66.3 MiB / 69.5 MB, [checksum](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.6-alpha/dsh-mobile-windows-v0.1.6-alpha-win-x64.zip.sha256)): unzip into any writable folder and run `DshMobile.Win.exe`.</sub>
 
-> This client is still an **alpha preview** (currently `0.1.6-alpha`), published separately as a prerelease. It does not ship with the plugin and is not part of the npm package; the plugin and the Android app remain the stable surfaces. It has not been accepted on real Windows hardware, so failures are expected at this stage; attach `data\client.log` when reporting one. See the [Windows client guide](apps/windows/README.en.md).
+> This client is still an **alpha preview** (currently `0.1.6-alpha`), published separately as a prerelease. It does not ship with the plugin and is not part of the npm package; the plugin and the Android app remain the stable surfaces. It has not been accepted on real Windows hardware, so failures are expected at this stage; attach `data\client.log` when reporting one. See the [Windows client guide](https://github.com/saya-ch/dsh-mobile/blob/main/apps/windows/README.en.md).
 
 ## Connection guide
 
@@ -231,7 +231,7 @@ Browser pairing and reauthentication pages support Simplified Chinese, English, 
 
 For manual browser pairing, choose **Copy Mobile pairing code** in the current LAN or HTTPS remote pairing window if available. Paste just the 43-character code, not a DSH Web sign-in code or an Android `dsh1.` / `dsh2.` key. The browser pairing link fills in the code automatically. Generate a new one if it expires or has already been used.
 
-**HarmonyOS phones and tablets:** If you cannot install the Android APK, try opening the browser pairing link copied from the computer, preferably through a trusted HTTPS entry. There is no published native HarmonyOS package, and browser use on physical HarmonyOS devices has not been verified. An [experimental API 20+ HTTPS shell](apps/harmony/README.md) is under community development; it is not a released app or an accepted feature. Check pairing, opening a conversation, and reconnecting. If one of these fails, report the device model, system and browser versions, and the failing step without sharing the original pairing link.
+**HarmonyOS phones and tablets:** If you cannot install the Android APK, try opening the browser pairing link copied from the computer, preferably through a trusted HTTPS entry. There is no published native HarmonyOS package, and browser use on physical HarmonyOS devices has not been verified. An [experimental API 20+ HTTPS shell](https://github.com/saya-ch/dsh-mobile/blob/main/apps/harmony/README.md) is under community development; it is not a released app or an accepted feature. Check pairing, opening a conversation, and reconnecting. If one of these fails, report the device model, system and browser versions, and the failing step without sharing the original pairing link.
 
 ### Remote access
 
@@ -450,7 +450,7 @@ Selection priority is device choice → computer defaults → plugin configurati
 | iPhone/iPad Safari or Home Screen web app (PWA) | Everyday iOS access and optional push | [Pair in Safari and add a Home Screen icon](<#iphone-and-ipad-home-screen-web-app-pwa>); no native iOS app to download or install. Capable Home Screen apps can enable [Web Push](docs/WEB_PUSH.en.md) |
 | [iPhone shell (source preview)](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.en.md) | Build **DSH Mobile** in Xcode (`apps/ios`, scheme `DSHMobilePreview`) | No binary distribution. A paid Apple Developer team is required for device signing. Native APNs is optional: sandbox delivery and taps verified on a development-signed build; production, TestFlight and App Store builds unverified. The project and guide are not in the npm package |
 | Mobile browser | Everyday or cross-platform access | Open the HTTPS origin shown by Mobile Access; a private LAN certificate may need confirmation, while a public remote certificate should not warn. Continuing through a certificate warning does not make the page eligible for Web Push |
-| [Windows client (alpha preview)](apps/windows/README.en.md) | Access from a Windows PC | [Download the installer](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.6-alpha/dsh-mobile-windows-v0.1.6-alpha-win-x64-setup.exe); a WebView2 shell that pins the computer's certificate at pairing. Supports the LAN, remote and iroh entry points with the same pairing links the phone uses. Still a preview |
+| [Windows client (alpha preview)](https://github.com/saya-ch/dsh-mobile/blob/main/apps/windows/README.en.md) | Access from a Windows PC | [Download the installer](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.6-alpha/dsh-mobile-windows-v0.1.6-alpha-win-x64-setup.exe); a WebView2 shell that pins the computer's certificate at pairing. Supports the LAN, remote and iroh entry points with the same pairing links the phone uses. Still a preview |
 
 The Android app is a thin Kotlin WebView shell and contains no frontend copy; mobile browsers load the same page. Developers can append `?frontend=stock` to an authenticated mobile URL to diagnose boot and layout behavior. This entry skips dedicated mobile boot rewriting and module selection, but installed client adaptation and authenticated customizations may still apply. It is not a plugin-free control; some API operations may be rejected, so it does not replace normal mobile access. See [skins and mobile layout](docs/SKIN_COMPATIBILITY.en.md).
 
@@ -487,7 +487,7 @@ flowchart LR
   DSH -->|"same workspace, sessions and event stream"| Phone
 ```
 
-Three layers: the Host face for discovery, pairing, HTTPS, loopback proxying, and extension registration; the Client face for the dedicated mobile layout and extension SDK; and the Android app for a narrow native bridge. The bridge uses `androidx.webkit` WebMessage, which verifies the exact top-level origin and main frame on every bounded message, and never uses `addJavascriptInterface`. The plugin does not rewrite source or webpage files in the DeepSeek Harness installation. Its mobile gateway serves the startup compatibility layer and dedicated layout per request; installation and removal use the plugin mechanism. The upstream DSH Web port defaults to 3080 and is configurable through `dsh web --port`. Reading mode (opt-in, off by default) collapses the composer into a slim 40px bar while scrolling up through conversation history away from the bottom (about 240px); scrolling back near the bottom (within 80px), tapping the bar, focusing the composer, or opening the software keyboard restores it. It never collapses while a draft (including attachments) exists, a submission is in flight, or a reply is streaming. Enable it from Settings → General.
+Three layers: the Host face for discovery, pairing, HTTPS, loopback proxying, and extension registration; the Client face for the dedicated mobile layout and extension SDK; and the Android app for a narrow native bridge. The bridge uses `androidx.webkit` WebMessage, which verifies the exact top-level origin and main frame on every bounded message, and never uses `addJavascriptInterface`. The plugin does not rewrite source or webpage files in the DeepSeek Harness installation. Its mobile gateway serves the startup compatibility layer and dedicated layout per request; installation and removal use the plugin mechanism. The upstream DSH Web port defaults to 3080 and is configurable through `dsh web --port`. Reading mode (opt-in, off by default) collapses the composer into a slim 40px bar once net upward scrolling reaches 160px and the viewport is at least 240px from the bottom; scrolling back near the bottom (within 80px), tapping the bar, focusing the composer, or opening the software keyboard restores it. It never collapses while a draft (including attachments) exists, a submission is in flight, or a reply is streaming. Enable it from Settings → General.
 
 Switching sessions tears down the client Session instance and its live stream. The dedicated layout ships an opt-in, off-by-default session prefetch ([#291](https://github.com/saya-ch/dsh-mobile/issues/291)): after a switch settles, it issues one bounded, read-only `session/projections` request for the session the user just left, so a follow-back hits DSH session-query's prepared cache instead of re-parsing the whole log. Guarded by a per-session cooldown and a bounded timeout, failures are silent and never disturb normal requests or live streams; the behavior stays disabled until the "Prefetch the session you just left" switch in Settings → General is turned on (off by default; the choice is persisted).
 
@@ -547,7 +547,9 @@ This table describes the **computer running the plugin**, not the phone's OS; iP
 
 On macOS, local network, Tailscale Funnel, cpolar, cloudflared, self-hosted FRP, the own reverse proxy and iroh all work. The diagnostics firewall check currently covers Windows only and reports “not applicable” elsewhere.
 
-This table describes the **computer**. Phones and tablets use the Android app or a mobile browser; a Windows computer can also use the [portable client](apps/windows/README.en.md), which connects through the same gateway and pairing links and does not change the channel support above.
+This table describes the **computer**. Phones and tablets use the Android app or a mobile browser; a Windows computer can also use the [portable client](https://github.com/saya-ch/dsh-mobile/blob/main/apps/windows/README.en.md), which connects through the same gateway and pairing links and does not change the channel support above.
+
+The table highlights selected historical checks. See [CI](https://github.com/saya-ch/dsh-mobile/actions/workflows/ci.yml) for recent results.
 
 | DSH Mobile plugin | Verified DeepSeek Harness version |
 | --- | --- |
