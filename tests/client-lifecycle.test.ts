@@ -2171,7 +2171,8 @@ describe('mobile-control localization', () => {
         'irohLaunchFailed', 'irohTimeout', 'irohInstallConfirm', 'installingIroh', 'switchingIroh',
         'reconnectingIroh', 'resetIrohConfirm', 'irohNotReady', 'irohPairingFailed', 'irohExited',
         'irohPairingTitle', 'generateIrohQr', 'enlargeQr', 'closeEnlargedQr', 'irohPairingReady',
-        'copyIrohPairingInfo', 'irohAdvancedTitle', 'irohPeersHelp', 'remoteDevicesIrohNote']) {
+        'copyIrohPairingInfo', 'irohAdvancedTitle', 'irohPeersHelp', 'remoteDevicesIrohNote',
+        'updateOfficial', 'updateWithSize', 'updatingIroh', 'irohUpdateConfirm', 'irohUpdateAvailableStatus', 'irohUpgradeRequiredStatus']) {
         expect(copy[key]?.length, `${locale}.${key}`).toBeGreaterThan(0)
       }
       for (const phrase of staleResetPhrases) {

@@ -11,9 +11,11 @@ import { basename, isAbsolute, join, resolve } from 'node:path'
 import { downloadPinnedArtifact, COMPONENT_TOTAL_BUDGET_MS } from './component-download.js'
 import { assertIrohParents, ensureIrohDirectory, removeIrohTree, renameIrohPath } from './iroh-files.js'
 import { resolveIrohSidecarAt } from './iroh-manifest.js'
+import { compareIrohVersions } from './iroh-relay-config.js'
 
 /** How long the stream may deliver nothing before the attempt is abandoned. */
 const IDLE_TIMEOUT_MS = 120_000
+const STRICT_IROH_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u
 export const IROH_VERSION = '0.1.0-alpha.3'
 export const IROH_DOWNLOAD_PAGE = 'https://www.npmjs.com/package/dsh-mobile-iroh'
 export const IROH_RELEASE_PAGE = 'https://github.com/saya-ch/dsh-mobile-iroh/releases'
@@ -70,6 +72,9 @@ export interface IrohComponentStatus {
   readonly supported: boolean
   readonly installed: boolean
   readonly version: string
+  readonly targetVersion?: string
+  readonly updateAvailable?: boolean
+  readonly previousVersion?: string
   readonly downloadBytes: number
   readonly installedBytes: number
   readonly sourceUrl: string
@@ -251,12 +256,16 @@ export class IrohComponentManager {
     return task
   }
 
-  private baseStatus(): IrohComponentStatus {
+  private baseStatus(previousVersion?: string): IrohComponentStatus {
     const supported = this.artifact !== undefined
+    const targetVersion = this.artifact?.version ?? IROH_VERSION
     return Object.freeze({
       supported,
       installed: false,
       version: '',
+      targetVersion,
+      updateAvailable: supported && previousVersion !== undefined,
+      ...(previousVersion === undefined ? {} : { previousVersion }),
       downloadBytes: this.artifact?.downloadBytes ?? 0,
       installedBytes: 0,
       sourceUrl: this.artifact?.downloadUrl ?? IROH_DOWNLOAD_PAGE,
@@ -267,18 +276,56 @@ export class IrohComponentManager {
   }
 
   private publishInstalled(artifact: IrohArtifact, executable: string, version: string, origin: IrohInstallOrigin): void {
+    const updateAvailable = STRICT_IROH_VERSION.test(version) && compareIrohVersions(version, artifact.version) < 0
     this.origin = origin
     this.cachedExecutable = executable
     this.cached = Object.freeze({
       supported: true,
       installed: true,
       version,
+      targetVersion: artifact.version,
+      updateAvailable,
       downloadBytes: artifact.downloadBytes,
       installedBytes: artifact.executableBytes,
       sourceUrl: artifact.downloadUrl,
       releasePage: IROH_RELEASE_PAGE,
       storagePath: executable,
     })
+  }
+
+  /** Detect the newest older sidecar directory kept in state storage without executing it. */
+  private async findPreviousStateVersion(artifact: IrohArtifact): Promise<string | undefined> {
+    try {
+      await assertIrohParents(this.stateDirectory, this.componentRoot)
+      const rootInfo = await lstat(this.componentRoot)
+      if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink()) return undefined
+    } catch {
+      return undefined
+    }
+    let entries: string[]
+    try {
+      entries = await readdir(this.componentRoot)
+    } catch {
+      return undefined
+    }
+    let newest: string | undefined
+    for (const entry of entries) {
+      if (entry === artifact.version || !STRICT_IROH_VERSION.test(entry)) continue
+      if (compareIrohVersions(entry, artifact.version) >= 0) continue
+      const versionDir = join(this.componentRoot, entry)
+      const dirOk = await lstat(versionDir)
+        .then(info => info.isDirectory() && !info.isSymbolicLink())
+        .catch(() => false)
+      if (!dirOk) continue
+      const candidate = join(versionDir, artifact.executableName)
+      const valid = await lstat(candidate)
+        .then(info => info.isFile() && !info.isSymbolicLink() && info.size > 0
+          && (this.platform === 'win32' || (info.mode & 0o111) !== 0))
+        .catch(() => false)
+      if (!valid) continue
+      if (newest === undefined || compareIrohVersions(entry, newest) > 0) newest = entry
+    }
+    return newest
   }
 
   private async checkStateExecutable(artifact: IrohArtifact): Promise<string> {
@@ -468,10 +515,11 @@ export class IrohComponentManager {
     const stateExists = await lstat(this.executablePath)
       .then(entry => entry.isFile() && !entry.isSymbolicLink())
       .catch(() => false)
+    const previousVersion = await this.findPreviousStateVersion(this.artifact)
     this.origin = undefined
     this.cachedExecutable = undefined
     this.cached = Object.freeze({
-      ...this.baseStatus(),
+      ...this.baseStatus(previousVersion),
       installed: false,
       ...(stateExists || (companion !== undefined && !companion.valid) ? { errorCode: 'irohSidecarInvalid' } : {}),
     })

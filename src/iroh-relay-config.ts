@@ -43,11 +43,12 @@ function invalid(message = 'iroh_relay_invalid'): never {
   throw new Error(message)
 }
 
-/** SemVer comparison sufficient for the pinned sidecar versions. */
-function compareVersions(left: string, right: string): number {
+/** SemVer comparison sufficient for the pinned sidecar versions (strips build metadata). */
+export function compareIrohVersions(left: string, right: string): number {
   const parse = (value: string): { core: number[]; pre: string[] } => {
-    const [main = '', ...preParts] = value.trim().replace(/^v/u, '').split('-')
-    return { core: main.split('.').map(part => Number.parseInt(part, 10) || 0), pre: preParts.join('-').split('.').filter(part => part.length > 0) }
+    const withoutBuild = value.trim().replace(/^v/u, '').split('+')[0] ?? ''
+    const [main = '', ...preParts] = withoutBuild.split('-')
+    return { core: main.split('.').map(part => /^\d+$/u.test(part) ? Number.parseInt(part, 10) : 0), pre: preParts.join('-').split('.').filter(part => part.length > 0) }
   }
   const a = parse(left)
   const b = parse(right)
@@ -78,7 +79,7 @@ function compareVersions(left: string, right: string): number {
 /** Whether the installed sidecar understands --relay-url. */
 export function irohSidecarSupportsRelay(version: string): boolean {
   if (typeof version !== 'string' || version.trim() === '') return false
-  return compareVersions(version, IROH_RELAY_MIN_SIDECAR_VERSION) >= 0
+  return compareIrohVersions(version, IROH_RELAY_MIN_SIDECAR_VERSION) >= 0
 }
 
 /**
@@ -89,7 +90,7 @@ export function irohSidecarSupportsRelay(version: string): boolean {
  */
 export function irohSidecarReportsRelayRecovery(version: string): boolean {
   if (typeof version !== 'string' || version.trim() === '') return false
-  return compareVersions(version, IROH_RELAY_RECOVERY_MIN_SIDECAR_VERSION) >= 0
+  return compareIrohVersions(version, IROH_RELAY_RECOVERY_MIN_SIDECAR_VERSION) >= 0
 }
 
 /** Validate one https relay origin; query, fragment, credentials, paths and IP literals are refused. */

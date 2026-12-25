@@ -2272,9 +2272,10 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const irohRelaySave = element('button', 'dsh-mobile-control__secondary'); irohRelaySave.type = 'button'; irohRelaySave.textContent = t('irohRelaySave')
   const irohRelayStatus = element('p', 'dsh-mobile-control__component-status'); irohRelayStatus.setAttribute('role', 'status'); irohRelayStatus.setAttribute('aria-live', 'polite')
   const irohRelayNote = element('p', 'dsh-mobile-control__component-note'); irohRelayNote.textContent = t('irohRelaySidecarRequired'); irohRelayNote.hidden = true
+  const irohRelayUpdate = element('button', 'dsh-mobile-control__secondary'); irohRelayUpdate.type = 'button'; irohRelayUpdate.textContent = t('updateOfficial'); irohRelayUpdate.hidden = true
   const irohPathStatus = element('p', 'dsh-mobile-control__component-status'); irohPathStatus.textContent = t('irohPathIdle'); irohPathStatus.hidden = true
   const irohRelayPrivacy = element('p', 'dsh-mobile-control__component-note'); irohRelayPrivacy.textContent = t('irohRelayPrivacy')
-  irohRelay.append(irohRelayTitle, irohRelayMode, irohRelayCustom, irohRelaySave, irohRelayStatus, irohRelayNote, irohRelayPrivacy)
+  irohRelay.append(irohRelayTitle, irohRelayMode, irohRelayCustom, irohRelaySave, irohRelayStatus, irohRelayNote, irohRelayUpdate, irohRelayPrivacy)
   let irohRelayDirty = false
   let irohRelayBusy = false
   irohRelayMode.addEventListener('change', () => { irohRelayDirty = true; irohRelayCustom.hidden = irohRelayMode.value !== 'custom' })
@@ -2288,6 +2289,8 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       : { mode }
     irohRelayBusy = true
     irohRelaySave.disabled = true
+    irohRelayUpdate.disabled = true
+    irohInstall.disabled = true
     irohRelayStatus.textContent = t('saving')
     void controlRequestJson('/api/mobile-access/remote/iroh/relay', { method: 'POST', body: JSON.stringify(body) })
       .then(payload => {
@@ -2305,6 +2308,8 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
         irohRelayMode.disabled = remoteProviderBusy
         irohRelayCustom.disabled = remoteProviderBusy
         irohRelaySave.disabled = !irohInstalled || remoteProviderBusy
+        irohRelayUpdate.disabled = remoteProviderBusy
+        irohInstall.disabled = remoteProviderBusy
       })
   })
   const irohPairing = element('div', 'dsh-mobile-control__iroh-pairing')
@@ -2824,6 +2829,9 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   let frpInstalled = false
   let frpConfigured = false
   let irohInstalled = false
+  let irohUpdateAvailable = false
+  let irohTargetVersion = ''
+  let irohActionKind: 'install' | 'update' = 'install'
   /** True while a companion checksum verification is in flight; polls must not wipe its progress. */
   let irohVerifying = false
   let frpLayoutInitialized = false
@@ -3662,34 +3670,48 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     const irohSupported = irohComponent.supported !== false
     const irohComponentError = typeof irohComponent.errorCode === 'string' ? irohComponent.errorCode : ''
     const irohVersion = typeof irohComponent.version === 'string' ? irohComponent.version : ''
+    irohTargetVersion = typeof irohComponent.targetVersion === 'string' ? irohComponent.targetVersion : ''
+    const irohPreviousVersion = typeof irohComponent.previousVersion === 'string' ? irohComponent.previousVersion : ''
+    irohUpdateAvailable = irohComponent.updateAvailable === true
     const irohDownloadBytes = typeof irohComponent.downloadBytes === 'number' ? irohComponent.downloadBytes : 0
     const irohStoragePath = typeof irohComponent.storagePath === 'string' ? irohComponent.storagePath : `DSH Mobile ${t('pluginPrivateDirectory')}`
-    irohInstall.hidden = irohInstalled || !irohSupported
+    const irohActionLabel = irohUpdateAvailable
+      ? (irohDownloadBytes > 0 ? t('updateWithSize', { size: formatMegabytes(irohDownloadBytes) }) : t('updateOfficial'))
+      : (irohDownloadBytes > 0 ? t('installWithSize', { size: formatMegabytes(irohDownloadBytes) }) : t('installOfficial'))
+    irohInstall.hidden = !irohSupported || (irohInstalled && !irohUpdateAvailable)
     irohPurge.hidden = !irohInstalled
     irohPurge.disabled = iroh && remoteRunning
     if (irohVerifying) {
       // A poll that lands mid-verification must not wipe the in-flight
       // progress: the checksum check is one quick round trip, so the bar
       // stays indeterminate until this flag clears.
+      const busyLabel = irohActionKind === 'update' ? t('updatingIroh') : t('installingIroh')
       irohInstallProgress.hidden = false
       irohInstall.disabled = true
-      irohInstall.textContent = t('installingIroh')
+      irohRelayUpdate.disabled = true
+      irohInstall.textContent = busyLabel
+      irohRelayUpdate.textContent = busyLabel
       irohInstall.setAttribute('aria-busy', 'true')
-      irohComponentStatus.textContent = t('installingIroh')
+      irohRelayUpdate.setAttribute('aria-busy', 'true')
+      irohComponentStatus.textContent = busyLabel
     } else {
       irohInstallProgress.hidden = true
       irohInstall.setAttribute('aria-busy', 'false')
-      irohInstall.disabled = remoteProviderBusy
-      irohInstall.textContent = irohDownloadBytes > 0
-        ? t('installWithSize', { size: formatMegabytes(irohDownloadBytes) })
-        : t('installOfficial')
+      irohRelayUpdate.setAttribute('aria-busy', 'false')
+      irohInstall.disabled = remoteProviderBusy || irohRelayBusy
+      irohInstall.textContent = irohActionLabel
+      irohRelayUpdate.textContent = irohActionLabel
       irohComponentStatus.textContent = !irohSupported
         ? t('irohPlatformUnsupported')
+          : irohInstalled && irohUpdateAvailable && irohVersion !== '' && irohTargetVersion !== ''
+            ? t('irohUpdateAvailableStatus', { version: irohVersion, target: irohTargetVersion })
           : irohInstalled ? t('installed') + (irohVersion === '' ? '' : ` · ${irohVersion}`)
           // A sidecar that exists but failed verification must not be
           // reported as merely absent: that sends the user to install over
           // something broken without naming it.
           : irohComponentError === 'irohSidecarInvalid' ? t('irohSidecarInvalid')
+            : irohPreviousVersion !== '' && irohTargetVersion !== ''
+              ? t('irohUpgradeRequiredStatus', { version: irohPreviousVersion, target: irohTargetVersion })
             : t('irohUnavailable')
     }
     irohStorage.textContent = irohStoragePath
@@ -3697,13 +3719,14 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     const irohRelayConfig = irohProvider.configuration !== null && typeof irohProvider.configuration === 'object'
       ? irohProvider.configuration as Record<string, unknown> : {}
     // The official and custom relays need a sidecar that understands
-    // --relay-url; the pinned release cannot be asked for a relay it does not
+    // --relay-url; the installed release cannot be asked for a relay it does not
     // know, so those choices stay unavailable until the component is updated.
     const irohRelaySupported = irohRelayConfig.relaySupported !== false
     for (const option of irohRelayModeOptions) {
       option.disabled = !irohRelaySupported && option.value !== 'default'
     }
     irohRelayNote.hidden = !irohInstalled || irohRelaySupported
+    irohRelayUpdate.hidden = !irohInstalled || irohRelaySupported || !irohSupported || !irohUpdateAvailable
     if (!irohRelayDirty && !irohRelayBusy) {
       const mode = irohRelayConfig.mode === 'official' || irohRelayConfig.mode === 'custom' ? irohRelayConfig.mode : 'default'
       irohRelayMode.value = mode
@@ -3715,6 +3738,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     irohRelayMode.disabled = remoteProviderBusy || irohRelayBusy
     irohRelayCustom.disabled = remoteProviderBusy || irohRelayBusy
     irohRelaySave.disabled = !irohInstalled || remoteProviderBusy || irohRelayBusy
+    if (!irohVerifying) irohRelayUpdate.disabled = remoteProviderBusy || irohRelayBusy
     const irohPath = irohProvider.path !== null && typeof irohProvider.path === 'object'
       ? irohProvider.path as Record<string, unknown> : {}
     if (irohProvider.running === true && irohProvider.state === 'ready' && irohPath.kind === 'direct') {
@@ -4036,23 +4060,36 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   frpChoice.addEventListener('click', () => { chooseRemoteProvider('frp') })
   originChoice.addEventListener('click', () => { chooseRemoteProvider('origin') })
   irohChoice.addEventListener('click', () => { chooseRemoteProvider('iroh') })
-  irohInstall.addEventListener('click', () => {
-    if (remoteProviderBusy) return
-    const accepted = window.confirm(t('irohInstallConfirm'))
-    if (!accepted) return
+  const triggerIrohInstallOrUpdate = (): void => {
+    if (remoteProviderBusy || irohRelayBusy) return
+    const updating = irohUpdateAvailable
+    const confirmText = updating
+      ? t('irohUpdateConfirm', { target: irohTargetVersion || t('irohName') })
+      : t('irohInstallConfirm')
+    if (!window.confirm(confirmText)) return
+    const busyText = updating ? t('updatingIroh') : t('installingIroh')
+    irohActionKind = updating ? 'update' : 'install'
     remoteProviderBusy = true
     irohVerifying = true
     irohInstall.disabled = true
-    irohInstall.textContent = t('installingIroh')
+    irohRelayUpdate.disabled = true
+    irohInstall.textContent = busyText
+    irohRelayUpdate.textContent = busyText
     irohInstall.setAttribute('aria-busy', 'true')
-    irohComponentStatus.textContent = t('installingIroh')
-    remoteStatus.textContent = t('installingIroh')
+    irohRelayUpdate.setAttribute('aria-busy', 'true')
+    irohComponentStatus.textContent = busyText
+    remoteStatus.textContent = busyText
     // The longest component budget; an indeterminate bar was the only feedback
     // before. The page's own request deadline is LONG_CONTROL_REQUEST_TIMEOUT_MS
     // (3.5 minutes), so a browser that gives up first is a separate failure.
     const stopFollowing = followComponentInstall('iroh', irohInstallProgress)
     void controlRequestJson('/api/mobile-access/remote/iroh/component/install', { method: 'POST', body: JSON.stringify({ confirm: true }) }, LONG_CONTROL_REQUEST_TIMEOUT_MS)
-      .then(renderRemote, error => {
+      .then(payload => {
+        stopFollowing()
+        remoteProviderBusy = false
+        irohVerifying = false
+        renderRemote(payload)
+      }, error => {
         remoteFailureText = remoteFailureTextFor(error, 'installFailed')
         remoteStatus.textContent = remoteFailureText
         // Keep the failure next to the button too: the shared status line
@@ -4060,7 +4097,9 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
         irohComponentStatus.textContent = remoteFailureText
       })
       .finally(() => { stopFollowing(); remoteProviderBusy = false; irohVerifying = false; loadRemote() })
-  })
+  }
+  irohInstall.addEventListener('click', triggerIrohInstallOrUpdate)
+  irohRelayUpdate.addEventListener('click', triggerIrohInstallOrUpdate)
   irohPurge.addEventListener('click', () => {
     if (remoteProviderBusy) return
     if (!window.confirm(t('irohPurgeConfirm'))) return
