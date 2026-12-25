@@ -234,6 +234,7 @@ export interface ApnsAdminControlOptions {
   readonly location: Pick<Location, 'hostname' | 'protocol'>
   readonly request: (path: string, init?: RequestInit) => Promise<ApnsAdminEditStatus>
   readonly translate: (key: MessageKey) => string
+  readonly defaultExpanded?: boolean
 }
 
 let apnsControlInstanceCounter = 0
@@ -248,7 +249,7 @@ export function installApnsAdminControl(options: ApnsAdminControlOptions): {
   readonly refresh: () => Promise<void>
   readonly dispose: () => void
 } {
-  const { document, signal, location, request, translate: t } = options
+  const { document, signal, location, request, translate: t, defaultExpanded = false } = options
   const eligible = isApnsLocalAdminLocation(location)
   const instanceId = ++apnsControlInstanceCounter
   const idPrefix = instanceId === 1 ? 'dsh-mobile-apns' : `dsh-mobile-apns-${String(instanceId)}`
@@ -262,7 +263,7 @@ export function installApnsAdminControl(options: ApnsAdminControlOptions): {
   const toggle = document.createElement('button')
   toggle.type = 'button'
   toggle.className = 'dsh-mobile-control__apns-toggle'
-  toggle.setAttribute('aria-expanded', 'false')
+  toggle.setAttribute('aria-expanded', String(defaultExpanded))
   toggle.setAttribute('aria-controls', bodyId)
 
   const titleSpan = document.createElement('span')
@@ -275,7 +276,7 @@ export function installApnsAdminControl(options: ApnsAdminControlOptions): {
   const chevron = document.createElement('span')
   chevron.className = 'dsh-mobile-control__apns-chevron'
   chevron.setAttribute('aria-hidden', 'true')
-  chevron.textContent = '▾'
+  chevron.textContent = defaultExpanded ? '▴' : '▾'
 
   toggle.append(titleSpan, badge, chevron)
 
@@ -283,11 +284,11 @@ export function installApnsAdminControl(options: ApnsAdminControlOptions): {
   body.id = bodyId
   body.setAttribute('id', bodyId)
   body.className = 'dsh-mobile-control__apns-body'
-  body.hidden = true
+  body.hidden = !defaultExpanded
 
   section.append(toggle, body)
 
-  let expanded = false
+  let expanded = defaultExpanded
   let disposed = false
   const live = (): boolean => !disposed && !signal.aborted
 

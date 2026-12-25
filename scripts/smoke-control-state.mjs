@@ -392,7 +392,15 @@ async function withControl(browser, name, options, run) {
           inject: (_name, install) => install(),
           register: (metadata, render) => {
             let node
-            if (metadata.name === 'settings.general.item' && metadata.id === 'dsh-mobile-client-modules') {
+            if (metadata.name === 'settings.general.group' && metadata.id === 'dsh-mobile') {
+              const group = document.createElement('section')
+              group.dataset.settingsGroup = metadata.id
+              const child = render({ renderSlot: () => document.createElement('div') })
+              group.append(child)
+              document.querySelector('#fixture-settings').append(group)
+              return () => { group.remove() }
+            }
+            if ((metadata.name === 'dsh-mobile.settings.general.item' || metadata.name === 'settings.general.item') && metadata.id === 'dsh-mobile-client-modules') {
               node = render({}); document.querySelector('#fixture-settings').append(node)
             } else if (metadata.name === 'sidebar.footer.action' && metadata.id === 'dsh-mobile') {
               node = render({ wide: true }); document.querySelector('#fixture-sidebar').append(node)
@@ -571,6 +579,9 @@ try {
       assert.equal(await copy.isDisabled(), true, 'An empty descriptor was copyable')
       Object.assign(state.remote, { running: true, state: 'ready', origin: 'https://owned.iroh.localhost:3444' })
       await pollRemote()
+      const irohBadge = page.locator('.dsh-mobile-control__provider.is-iroh .dsh-mobile-control__provider-badge.is-iroh')
+      assert.equal(await irohBadge.textContent(), 'Ready')
+      assert.equal(await irohBadge.evaluate(el => el.classList.contains('is-ready')), true)
       assert.equal(await copy.isDisabled(), true)
       await page.evaluate(() => { Object.defineProperty(navigator, 'clipboard', { configurable: true,
         value: { writeText: async text => { window.fixtureCopiedIroh = text } } }) })
@@ -950,6 +961,7 @@ try {
     assert.equal(saved.body.connect, true)
     assert.equal(await host.isDisabled(), true)
     assert.equal(await page.locator('.dsh-mobile-control__provider.is-iroh').isDisabled(), true)
+    assert.equal(await page.locator('.dsh-mobile-control__provider.is-iroh .dsh-mobile-control__provider-badge.is-iroh').textContent(), 'P2P')
     await pollRemote()
     assert.equal(await host.isDisabled(), true, 'Poll unlocked an in-flight save')
     Object.assign(state.remote, { running: true, state: 'connecting' })
@@ -1985,27 +1997,27 @@ try {
     apns: { configured: true, teamId: 'TEAM000001', keyId: 'KEY0000001', bundleId: 'io.example.dshmobile', environment: 'sandbox', hasPrivateKey: true },
   }, async ({ page, count, waitRequest, consumed, settle }) => {
     const panel = page.locator('.dsh-mobile-control__panel')
+    const copy = await page.evaluate(() => window.mobileClient.MOBILE_CONTROL_MESSAGES.en)
+    await page.getByRole('button', { name: copy.openSettings, exact: true }).click()
     const section = panel.locator('.dsh-mobile-control__apns')
-    const toggle = section.locator('.dsh-mobile-control__apns-toggle')
     const form = section.locator('.dsh-mobile-control__apns-body')
     const save = section.locator('[data-apns-action="save"]')
     const remove = section.locator('[data-apns-action="delete"]')
-    await toggle.click()
     await waitUntil(() => save.isEnabled(), Boolean, 'short APNs form idle after initial GET')
 
     // Start from the top and use real wheel input; scrolling an individual
     // locator into view would also move an overflow:hidden ancestor.
     const wheel = await form.evaluate(node => {
       const { left, top, bottom } = node.getBoundingClientRect()
-      const panelBottom = node.closest('.dsh-mobile-control__panel').getBoundingClientRect().bottom
+      const viewBottom = node.closest('.dsh-mobile-control__view.is-settings').getBoundingClientRect().bottom
       const x = left + 30
-      const y = Math.min(bottom, panelBottom, innerHeight) - 12
+      const y = Math.min(bottom, viewBottom, innerHeight) - 12
       return { x, y, hitsForm: y > top && node.contains(document.elementFromPoint(x, y)) }
     })
     assert(wheel.hitsForm, 'Short fixture must start with a visible form scroll target')
     await page.mouse.move(wheel.x, wheel.y)
     await page.mouse.wheel(0, 1200)
-    await page.waitForFunction(() => ['.dsh-mobile-control__panel', '.dsh-mobile-control__apns-body'].some(selector => {
+    await page.waitForFunction(() => ['.dsh-mobile-control__view.is-settings', '.dsh-mobile-control__panel', '.dsh-mobile-control__apns-body'].some(selector => {
       const node = document.querySelector(selector)
       return node.scrollTop > 0 && node.scrollTop >= node.scrollHeight - node.clientHeight - 1
     }), null, { polling: 25, timeout: 5_000 })
@@ -2046,14 +2058,17 @@ try {
         })) document.documentElement.style.setProperty(`--dsw-alias-${key}`, value)
       })
       const copy = await page.evaluate(locale => window.mobileClient.MOBILE_CONTROL_MESSAGES[locale], language)
+      await page.getByRole('button', { name: copy.openSettings, exact: true }).click()
       const section = page.locator('.dsh-mobile-control__apns')
       await section.waitFor({ state: 'visible' })
       await waitUntil(() => count('GET', apnsPath), value => value >= 1, 'initial APNs GET')
       const toggle = section.locator('.dsh-mobile-control__apns-toggle')
-      assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
       const toggleBox = await toggle.boundingBox()
       assert(toggleBox !== null && toggleBox.height >= 44, 'APNs toggle lost its 44px touch target')
       await toggle.focus()
+      await page.keyboard.press('Enter')
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
       await page.keyboard.press('Enter')
       assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
 
@@ -2145,9 +2160,8 @@ try {
     holdApnsGet: true,
   }, async ({ page, state, count, waitRequest, consumed, settle }) => {
     const copy = await page.evaluate(() => window.mobileClient.MOBILE_CONTROL_MESSAGES.en)
+    await page.getByRole('button', { name: copy.openSettings, exact: true }).click()
     const section = page.locator('.dsh-mobile-control__apns')
-    const toggle = section.locator('.dsh-mobile-control__apns-toggle')
-    await toggle.click()
     const initialGet = await waitRequest('GET', apnsPath)
     const save = section.locator('[data-apns-action="save"]')
     const remove = section.locator('[data-apns-action="delete"]')
@@ -2247,22 +2261,25 @@ try {
   })
   cases++
 
-  await withControl(browser, 'APNs section stays mounted across channel/panel switching without losing edits', {}, async ({ page, count, openRemote }) => {
+  await withControl(browser, 'APNs section stays mounted inside Settings across channel/panel switching without losing edits', {}, async ({ page, count, openRemote }) => {
     const copy = await page.evaluate(() => window.mobileClient.MOBILE_CONTROL_MESSAGES.en)
     const section = page.locator('.dsh-mobile-control__apns')
-    await section.locator('.dsh-mobile-control__apns-toggle').click()
+    assert.equal(await section.isVisible(), false, 'LAN view should keep APNs inside Settings')
+    await page.getByRole('button', { name: copy.openSettings, exact: true }).click()
+    assert.equal(await section.isVisible(), true, 'Settings view did not show APNs section')
     const teamId = section.getByLabel(copy.apnsTeamIdLabel, { exact: true })
     await waitUntil(() => teamId.isEnabled(), Boolean, 'APNs idle before switching')
     await teamId.fill('TEAM999999')
+    await page.getByRole('button', { name: copy.backToMobile, exact: true }).click()
     await openRemote()
-    assert.equal(await section.isVisible(), true, 'Remote view hid APNs section')
-    assert.equal(await teamId.inputValue(), 'TEAM999999', 'Switching to Remote wiped dirty APNs draft')
+    assert.equal(await section.isVisible(), false, 'Remote view should hide Settings/APNs section')
     await page.getByRole('button', { name: copy.openDiagnostics, exact: true }).click()
-    assert.equal(await section.isVisible(), true, 'Diagnostics hid APNs section')
-    assert.equal(await teamId.inputValue(), 'TEAM999999', 'Switching to Diagnostics wiped dirty APNs draft')
+    assert.equal(await section.isVisible(), false, 'Diagnostics should hide Settings/APNs section')
     await page.getByRole('button', { name: copy.managePairedDevices, exact: true }).click()
-    assert.equal(await section.isVisible(), true, 'Devices view hid APNs section')
-    assert.equal(await teamId.inputValue(), 'TEAM999999', 'Switching to Devices wiped dirty APNs draft')
+    assert.equal(await section.isVisible(), false, 'Devices view should hide Settings/APNs section')
+    await page.getByRole('button', { name: copy.openSettings, exact: true }).click()
+    assert.equal(await section.isVisible(), true, 'Returning to Settings did not show APNs section')
+    assert.equal(await teamId.inputValue(), 'TEAM999999', 'Switching across views wiped dirty APNs draft')
     assert.equal(count('POST', apnsPath), 0, 'Panel switching sent an unintended APNs write')
   })
   cases++
@@ -2272,8 +2289,9 @@ try {
   }, async ({ page, count }) => {
     const copy = await page.evaluate(() => window.mobileClient.MOBILE_CONTROL_MESSAGES.en)
     const section = page.locator('.dsh-mobile-control__apns')
+    assert.equal(await section.isVisible(), false, 'Private-LAN LAN view should keep APNs inside Settings')
+    await page.getByRole('button', { name: copy.openSettings, exact: true }).click()
     await section.waitFor({ state: 'visible' })
-    await section.locator('.dsh-mobile-control__apns-toggle').click()
     assert.equal(count('GET', apnsPath), 0, 'Private-LAN Mobile Access fetched APNs status')
     assert.equal(count('POST', apnsPath), 0)
     assert.equal(count('DELETE', apnsPath), 0)
@@ -2285,8 +2303,8 @@ try {
 
   await withControl(browser, 'APNs post-write read failure, external change, out-of-band key-required, and contradictory write DTOs', {}, async ({ page, state, count, consumed, settle }) => {
     const copy = await page.evaluate(() => window.mobileClient.MOBILE_CONTROL_MESSAGES.en)
+    await page.getByRole('button', { name: copy.openSettings, exact: true }).click()
     const section = page.locator('.dsh-mobile-control__apns')
-    await section.locator('.dsh-mobile-control__apns-toggle').click()
     const badge = section.locator('.dsh-mobile-control__apns-badge')
     const feedback = section.locator('.dsh-mobile-control__apns-feedback')
     const teamId = section.getByLabel(copy.apnsTeamIdLabel, { exact: true })

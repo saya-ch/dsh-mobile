@@ -1,0 +1,170 @@
+export const MOBILE_SETTINGS_GROUP_SLOT = 'settings.general.group'
+export const MOBILE_SETTINGS_GROUP_ID = 'dsh-mobile'
+export const MOBILE_SETTINGS_GROUP_ORDER = 65
+export const MOBILE_SETTINGS_ITEM_SLOT = 'dsh-mobile.settings.general.item'
+export const LEGACY_GENERAL_SETTINGS_ITEM_SLOT = 'settings.general.item'
+
+export interface MobileSettingsSlotChildSpec {
+  readonly kind: 'list'
+  readonly scope: 'root'
+}
+
+export interface MobileSettingsSlotRegisterOptions {
+  readonly name: string
+  readonly id: string
+  readonly order?: number
+  readonly priority?: number
+  readonly label?: string | (() => string)
+  readonly children?: Readonly<Record<string, MobileSettingsSlotChildSpec>>
+}
+
+export interface MobileSettingsSlots {
+  inject(key: string, callback: () => (() => void)): () => void
+  register<Props>(options: MobileSettingsSlotRegisterOptions, component: (props: Props) => unknown): () => void
+}
+
+export interface MobileGeneralSettingMetadata {
+  readonly id: string
+  readonly order: number
+}
+
+interface MobileGeneralSettingEntry {
+  readonly id: string
+  readonly order: number
+  readonly component: () => unknown
+  disposeActive: (() => void) | undefined
+}
+
+interface MobileGeneralSettingsRegistry {
+  grouped: boolean
+  readonly entries: Set<MobileGeneralSettingEntry>
+}
+
+// Keyed on a stable owner object (never on `ctx.slots`, which Cordis wraps in a fresh Proxy per read).
+const registries = new WeakMap<object, MobileGeneralSettingsRegistry>()
+
+function registryFor(owner: object): MobileGeneralSettingsRegistry {
+  let registry = registries.get(owner)
+  if (registry === undefined) {
+    registry = { grouped: false, entries: new Set() }
+    registries.set(owner, registry)
+  }
+  return registry
+}
+
+function mountEntry(
+  slots: MobileSettingsSlots,
+  entry: MobileGeneralSettingEntry,
+  targetSlot: string,
+): void {
+  entry.disposeActive?.()
+  entry.disposeActive = undefined
+  try {
+    const dispose = slots.inject(targetSlot, () => slots.register({
+      name: targetSlot,
+      id: entry.id,
+      order: entry.order,
+    }, entry.component))
+    entry.disposeActive = dispose
+  } catch (error) {
+    // Cordis raises INACTIVE_EFFECT if a fallback remount runs during plugin unload.
+    if ((error as { code?: unknown } | null)?.code !== 'INACTIVE_EFFECT') throw error
+  }
+}
+
+interface GroupRenderProps {
+  readonly renderSlot: (slot: string, props: Readonly<Record<string, never>>) => unknown
+}
+
+function MobileGeneralSettingsGroup({ renderSlot }: GroupRenderProps): unknown {
+  return renderSlot(MOBILE_SETTINGS_ITEM_SLOT, {})
+}
+
+/**
+ * Claim a dedicated General Settings group when the host declares `settings.general.group`
+ * (DSH >= 0.3.0). While active, plugin-added settings mount inside that group's child slot;
+ * on older hosts without the group slot, they stay on `settings.general.item` with no duplicates.
+ */
+export function installMobileGeneralSettingsGroup(
+  slots: MobileSettingsSlots,
+  getLabel: () => string,
+  owner: object,
+): () => void {
+  const registry = registryFor(owner)
+  let disposed = false
+  let disposeGroupBody: (() => void) | undefined
+  const remountFallback = (): void => {
+    for (const entry of registry.entries) {
+      mountEntry(slots, entry, LEGACY_GENERAL_SETTINGS_ITEM_SLOT)
+    }
+  }
+  const disposeInject = slots.inject(MOBILE_SETTINGS_GROUP_SLOT, () => {
+    const removeGroup = slots.register<GroupRenderProps>({
+      name: MOBILE_SETTINGS_GROUP_SLOT,
+      id: MOBILE_SETTINGS_GROUP_ID,
+      order: MOBILE_SETTINGS_GROUP_ORDER,
+      label: getLabel,
+      children: {
+        [MOBILE_SETTINGS_ITEM_SLOT]: { kind: 'list', scope: 'root' },
+      },
+    }, MobileGeneralSettingsGroup)
+    registry.grouped = true
+    for (const entry of registry.entries) {
+      mountEntry(slots, entry, MOBILE_SETTINGS_ITEM_SLOT)
+    }
+    const teardown = (): void => {
+      if (registry.grouped) {
+        registry.grouped = false
+        for (const entry of registry.entries) {
+          entry.disposeActive?.()
+          entry.disposeActive = undefined
+        }
+        removeGroup()
+        remountFallback()
+      } else {
+        removeGroup()
+      }
+    }
+    disposeGroupBody = teardown
+    return teardown
+  })
+  return () => {
+    if (disposed) return
+    disposed = true
+    const hadGrouped = registry.grouped
+    disposeInject()
+    if (hadGrouped && registry.grouped) {
+      disposeGroupBody?.()
+    }
+  }
+}
+
+/**
+ * Register a plugin-owned General Settings row in the dedicated `dsh-mobile` group when active,
+ * falling back to `settings.general.item` on hosts that do not declare `settings.general.group`.
+ */
+export function registerMobileGeneralSetting(
+  slots: MobileSettingsSlots,
+  metadata: MobileGeneralSettingMetadata,
+  component: () => unknown,
+  owner: object,
+): () => void {
+  const registry = registryFor(owner)
+  const entry: MobileGeneralSettingEntry = {
+    id: metadata.id,
+    order: metadata.order,
+    component,
+    disposeActive: undefined,
+  }
+  registry.entries.add(entry)
+  const targetSlot = registry.grouped ? MOBILE_SETTINGS_ITEM_SLOT : LEGACY_GENERAL_SETTINGS_ITEM_SLOT
+  mountEntry(slots, entry, targetSlot)
+  let disposed = false
+  return () => {
+    if (disposed) return
+    disposed = true
+    registry.entries.delete(entry)
+    entry.disposeActive?.()
+    entry.disposeActive = undefined
+  }
+}

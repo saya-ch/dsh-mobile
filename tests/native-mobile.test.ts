@@ -135,7 +135,7 @@ describe('native mobile presentation', () => {
     expect(NATIVE_MOBILE_STYLES).toContain('-webkit-tap-highlight-color:transparent')
     expect(NATIVE_MOBILE_STYLES).toContain('data-dsh-mobile-input="touch"')
     expect(NATIVE_MOBILE_STYLES).toContain('[data-dsh-mobile-sidebar] [role="treeitem"] { -webkit-tap-highlight-color:transparent; touch-action:manipulation; }')
-    expect(NATIVE_MOBILE_STYLES).toContain('[role="tooltip"] { display:none !important; }')
+    expect(NATIVE_MOBILE_STYLES).toContain('[role="tooltip"]:not([data-pinned="true"]) { display:none !important; }')
     expect(NATIVE_MOBILE_STYLES).toContain('[data-dsh-mobile-sidebar] { --dsw-alias-interactive-bg-hover:transparent !important; }')
     expect(NATIVE_MOBILE_STYLES).toContain('[data-dsh-mobile-sidebar] [role="treeitem"]:is(:hover,:active,:focus,[aria-selected="true"])')
     expect(NATIVE_MOBILE_STYLES).toContain('[class*="_sessionRow"][class*="_selected"],')
@@ -292,6 +292,10 @@ describe('native mobile presentation', () => {
 
   it('stacks narrow settings and conversation metadata instead of squeezing text', () => {
     expect(NATIVE_MOBILE_STYLES).toContain('data-slot="settings.general.item"')
+    expect(NATIVE_MOBILE_STYLES).toContain('data-slot="dsh-mobile.settings.general.item"')
+    expect(NATIVE_MOBILE_STYLES).toContain('[role="tooltip"]:not([data-pinned="true"]) { display:none !important; }')
+    expect(NATIVE_MOBILE_STYLES).not.toContain('html.dsh-native-mobile-active [role="tooltip"] { display:none !important; }')
+    expect(NATIVE_MOBILE_STYLES).toContain('[data-dsh-mobile-center] [class*="_widthHandle"] { display:none !important; }')
     expect(NATIVE_MOBILE_STYLES).toContain('flex-direction:column !important')
     expect(NATIVE_MOBILE_STYLES).toContain('[data-disclosure-row]')
     expect(NATIVE_MOBILE_STYLES).toContain('gap:0 !important; --dsh-chat-flow-gap:10px;')

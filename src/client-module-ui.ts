@@ -236,6 +236,7 @@ export async function requestClientModuleView(scope: 'computer' | 'device', sign
 
 export const CLIENT_MODULE_STYLES = `
 .dsh-module-row{display:flex;align-items:center;gap:8px;padding:16px 0;border-bottom:.5px solid var(--dsw-alias-border-l2)}
+[data-slot="dsh-mobile.settings.general.item"]>[data-slot-item]>.dsh-module-row,[data-slot="dsh-mobile.settings.general.item"]>.dsh-module-row{border-bottom:0}
 .dsh-module-rowText{flex:1;min-width:0}.dsh-module-title{font-size:14px;line-height:22px;color:var(--dsw-alias-label-primary)}
 .dsh-module-description{margin-top:4px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
 .dsh-module-button{min-height:48px;padding:0 14px;border:0;border-radius:24px;background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-primary);font:inherit;font-size:14px;cursor:pointer}
