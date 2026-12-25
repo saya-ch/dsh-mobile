@@ -246,6 +246,8 @@
     <string name="iroh_pairing_label">페어링 정보</string>
     <string name="iroh_pairing_hint">컴퓨터에서 생성한 정보를 붙여넣으십시오</string>
     <string name="iroh_pairing_private">일회용 비밀 정보가 포함되어 있습니다. 기기 목록에 저장되지 않습니다.</string>
+    <string name="iroh_pairing_recognized">유효한 페어링 정보를 인식했습니다(피어 %1$s…, 기본 릴레이). 연결할 준비가 되었습니다.</string>
+    <string name="iroh_pairing_recognized_relay">유효한 페어링 정보를 인식했습니다(피어 %1$s…, 릴레이 %2$s). 연결할 준비가 되었습니다.</string>
     <string name="iroh_pairing_invalid">페어링 정보가 유효하지 않거나 만료되었습니다. 컴퓨터에서 다시 생성하십시오.</string>
     <string name="iroh_pairing_retry_new">연결 또는 페어링이 완료되지 않았습니다. 컴퓨터에서 새 페어링 정보를 생성한 후 다시 시도하십시오.</string>
     <string name="iroh_relay_invalid">iroh 릴레이 주소가 올바르지 않습니다. https 릴레이 도메인 이름만 사용할 수 있습니다. 컴퓨터에서 새 페어링 정보를 받으십시오.</string>

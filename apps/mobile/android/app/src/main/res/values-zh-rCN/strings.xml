@@ -246,6 +246,8 @@
     <string name="iroh_pairing_label">配对信息</string>
     <string name="iroh_pairing_hint">粘贴电脑端生成的配对信息</string>
     <string name="iroh_pairing_private">配对信息包含一次性凭据，不会保存到设备列表。</string>
+    <string name="iroh_pairing_recognized">已识别有效配对信息（节点 %1$s…，默认中继），可直接连接。</string>
+    <string name="iroh_pairing_recognized_relay">已识别有效配对信息（节点 %1$s…，中继 %2$s），可直接连接。</string>
     <string name="iroh_pairing_invalid">配对信息无效或已过期，请在电脑端重新生成。</string>
     <string name="iroh_pairing_retry_new">连接或配对未完成。请在电脑端生成新的配对信息后重试。</string>
     <string name="iroh_relay_invalid">iroh 中继地址无效：只接受 https 中继域名。请向电脑端索取新的配对信息。</string>

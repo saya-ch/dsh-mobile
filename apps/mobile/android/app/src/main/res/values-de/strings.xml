@@ -247,6 +247,8 @@
     <string name="iroh_pairing_label">Kopplungsinformation</string>
     <string name="iroh_pairing_hint">Die vom Computer erzeugte Information einfügen</string>
     <string name="iroh_pairing_private">Dies enthält einmalige Geheimnisse. Es wird nicht in der Geräteliste gespeichert.</string>
+    <string name="iroh_pairing_recognized">Gültige Kopplungsinformation erkannt (Gegenstelle %1$s…, Standard-Relay). Bereit zum Verbinden.</string>
+    <string name="iroh_pairing_recognized_relay">Gültige Kopplungsinformation erkannt (Gegenstelle %1$s…, Relay %2$s). Bereit zum Verbinden.</string>
     <string name="iroh_pairing_invalid">Die Kopplungsinformation ist ungültig oder abgelaufen. Erzeugen Sie sie auf Ihrem Computer erneut.</string>
     <string name="iroh_pairing_retry_new">Verbindung oder Kopplung wurde nicht abgeschlossen. Erzeugen Sie auf dem Computer neue Kopplungsinformationen und versuchen Sie es erneut.</string>
     <string name="iroh_relay_invalid">Die iroh-Relay-Adresse ist ungültig: Es werden nur https-Relay-Domainnamen akzeptiert. Fordern Sie neue Kopplungsinformationen vom Computer an.</string>

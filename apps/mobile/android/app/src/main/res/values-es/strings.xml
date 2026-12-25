@@ -247,6 +247,8 @@
     <string name="iroh_pairing_label">Información de emparejamiento</string>
     <string name="iroh_pairing_hint">Pega la información generada por la computadora</string>
     <string name="iroh_pairing_private">Contiene secretos de un solo uso. No se guarda en la lista de dispositivos.</string>
+    <string name="iroh_pairing_recognized">Información de emparejamiento válida reconocida (par %1$s…, relay predeterminado). Lista para conectar.</string>
+    <string name="iroh_pairing_recognized_relay">Información de emparejamiento válida reconocida (par %1$s…, relay %2$s). Lista para conectar.</string>
     <string name="iroh_pairing_invalid">La información de emparejamiento no es válida o caducó. Genérala de nuevo en la computadora.</string>
     <string name="iroh_pairing_retry_new">La conexión o el emparejamiento no finalizó. Genera nueva información de emparejamiento en la computadora y vuelve a intentarlo.</string>
     <string name="iroh_relay_invalid">La dirección del relay iroh no es válida: solo se aceptan nombres de dominio de relay https. Pide información de emparejamiento nueva a la computadora.</string>

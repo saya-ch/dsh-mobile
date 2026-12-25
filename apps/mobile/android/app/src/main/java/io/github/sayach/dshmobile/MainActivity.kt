@@ -39,7 +39,6 @@ import android.provider.Settings
 import android.text.TextUtils
 import android.text.InputType
 import android.text.InputFilter
-import android.text.method.PasswordTransformationMethod
 import android.util.Rational
 import android.util.TypedValue
 import android.view.Gravity
@@ -503,7 +502,7 @@ class MainActivity : Activity() {
         webView?.onResume()
         window.decorView.requestApplyInsets()
         if (deviceListVisible && showingSetup) refreshDeviceStatuses(pairedDeviceStore.load())
-        startIrohStatusMonitor()
+        startIrohStatusMonitor(immediate = true)
         // Back from the unknown-sources Settings screen: resume the pending in-app download once
         // the grant is actually in place. The pending update is only dropped when it is consumed
         // or the user cancels — checking first and clearing afterwards is what made ColorOS lose
@@ -2874,20 +2873,23 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
         )
         card.addView(sectionLabel(R.string.or_paste_code))
-        val input = field(R.string.iroh_pairing_hint, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
-            EditorInfo.IME_ACTION_DONE, 96, R.string.iroh_pairing_label).apply {
+        val input = field(
+            R.string.iroh_pairing_hint,
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,
+            EditorInfo.IME_ACTION_DONE,
+            96,
+            R.string.iroh_pairing_label,
+        ).apply {
             isSingleLine = false
             minLines = 3
             maxLines = 4
             isSaveEnabled = false
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
             imeOptions = imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-            transformationMethod = PasswordTransformationMethod.getInstance()
             filters = arrayOf(InputFilter.LengthFilter(IrohPairingDescriptor.MAX_BYTES))
             setText(prefilled)
         }
         val inputError = inlineError()
-        onFieldEdited(input) { clearInlineError(input, inputError) }
         card.addView(input, fullWidth())
         card.addView(inputError, fullWidth())
         card.addView(spacer(12))
@@ -2895,7 +2897,40 @@ class MainActivity : Activity() {
             setText(R.string.iroh_pairing_private)
             visibility = View.VISIBLE
         }
+        var lastParsedTrimmed: String? = null
+        var lastParsedSummary: String? = null
+        fun updatePasteSummary(text: String) {
+            val trimmed = text.trim()
+            if (trimmed.isEmpty() || !trimmed.startsWith('{') || !trimmed.endsWith('}')) {
+                lastParsedTrimmed = null
+                lastParsedSummary = null
+                showStatus(status, getString(R.string.iroh_pairing_private))
+                return
+            }
+            if (trimmed == lastParsedTrimmed) {
+                showStatus(status, lastParsedSummary ?: getString(R.string.iroh_pairing_private))
+                return
+            }
+            val descriptor = runCatching { IrohPairingDescriptor.parse(trimmed) }.getOrNull()
+            val summary = descriptor?.let {
+                val peerPrefix = it.binding.endpointId.take(12)
+                if (it.binding.relayUrls.isEmpty()) {
+                    getString(R.string.iroh_pairing_recognized, peerPrefix)
+                } else {
+                    getString(R.string.iroh_pairing_recognized_relay, peerPrefix, it.binding.relayUrls.first())
+                }
+            }
+            lastParsedTrimmed = trimmed
+            lastParsedSummary = summary
+            showStatus(status, summary ?: getString(R.string.iroh_pairing_private))
+        }
+        val hadPendingFailure = pendingPairingFailure != null
         applyPendingPairingFailure(status)
+        if (!hadPendingFailure && prefilled.isNotBlank()) updatePasteSummary(prefilled)
+        onFieldEdited(input) {
+            clearInlineError(input, inputError)
+            updatePasteSummary(input.text.toString())
+        }
         val connect = primaryButton(R.string.pair_and_connect, 52) { }
         fun submit() {
             val descriptor = try { IrohPairingDescriptor.parse(input.text.toString().trim()) } catch (_: Exception) {
@@ -3176,7 +3211,7 @@ class MainActivity : Activity() {
 
     private fun stopIrohStatusMonitor() = irohStatusMonitor.stop()
 
-    private fun startIrohStatusMonitor() = irohStatusMonitor.start()
+    private fun startIrohStatusMonitor(immediate: Boolean = false) = irohStatusMonitor.start(immediate)
 
     private fun startIrohCarrier(
         binding: IrohDeviceBinding,

@@ -248,6 +248,8 @@
     <string name="iroh_pairing_label">Informazioni di abbinamento</string>
     <string name="iroh_pairing_hint">Incolla le informazioni generate dal computer</string>
     <string name="iroh_pairing_private">Queste informazioni contengono credenziali monouso e non vengono salvate nell’elenco dei dispositivi.</string>
+    <string name="iroh_pairing_recognized">Informazioni di abbinamento valide riconosciute (peer %1$s…, relay predefinito). Pronte per la connessione.</string>
+    <string name="iroh_pairing_recognized_relay">Informazioni di abbinamento valide riconosciute (peer %1$s…, relay %2$s). Pronte per la connessione.</string>
     <string name="iroh_pairing_invalid">Informazioni di abbinamento non valide o scadute. Generale di nuovo sul computer.</string>
     <string name="iroh_pairing_retry_new">Connessione o abbinamento non completato. Genera nuove informazioni sul computer e riprova.</string>
     <string name="iroh_relay_invalid">L\'indirizzo del relay iroh non è valido: sono accettati solo nomi di dominio di relay https. Richiedi nuove informazioni di abbinamento al computer.</string>
