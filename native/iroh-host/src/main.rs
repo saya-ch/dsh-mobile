@@ -988,7 +988,7 @@ async fn serve_peer(
             result = &mut control => break result.and_then(|line| { decode_wire(&line)?; bail!("unexpected post-handshake control message") }),
             _ = conn.closed() => break Ok(()),
             _ = path_tick.tick() => {
-                let selected = conn.paths().iter().find(|p| p.is_selected()).map(|p| describe_transport_addr(&p.remote_addr()));
+                let selected = conn.paths().iter().find(|p| p.is_selected()).map(|p| describe_transport_addr(p.remote_addr()));
                 if selected != reported_path {
                     if let Some((kind, address)) = &selected { emit(&PluginOut::PeerPath { peer: remote.into(), kind: kind.clone(), remote: address.clone() }); }
                     reported_path = selected;
@@ -1056,6 +1056,7 @@ async fn describe_remote_route(endpoint: &Endpoint, peer: EndpointId) -> String 
     format!("discovery knew {relays} relay, {direct} direct, {other} other address(es)")
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn phone_sim_main(
     data_dir: PathBuf,
     peer: EndpointId,
