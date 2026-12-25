@@ -33,6 +33,7 @@ import {
   installSessionPrefetchSettings,
   MOBILE_CONTROL_MESSAGES,
   mobileBackBlockedMessage,
+  mobileBackgroundNotificationRowState,
   normalizeDiagnosticOverall,
   normalizeDiagnosticStatus,
   parseMobileExtensionManifest,
@@ -2152,16 +2153,86 @@ describe('mobile-control localization', () => {
   })
 
   it('keeps every iroh setup and runtime message translated in all locales', () => {
-    for (const messages of Object.values(MOBILE_CONTROL_MESSAGES)) {
+    const staleResetPhrases = [
+      'pairings stay installed',
+      'abbinamenti restano installati',
+      '配对不受影响',
+      'ペアリングはインストールされたまま',
+      '페어링은 설치된 상태로',
+      'emparejamientos permanecen instalados',
+      'appairages restent installés',
+      'Kopplungen bleiben installiert',
+    ]
+    for (const [locale, messages] of Object.entries(MOBILE_CONTROL_MESSAGES)) {
       const copy = messages as Record<string, string>
       for (const key of ['irohName', 'irohDescription', 'prepareIroh', 'irohInstallNote',
         'irohComponentNote', 'irohPhaseNote', 'irohUnavailable', 'irohStarting', 'irohConnecting',
         'irohCompanionMissing', 'irohDataDirectoryInvalid', 'irohDataDirectoryInsecure', 'irohSidecarInvalid', 'irohDownloadFailed', 'irohPlatformUnsupported', 'irohIdentityFailed',
         'irohLaunchFailed', 'irohTimeout', 'irohInstallConfirm', 'installingIroh', 'switchingIroh',
         'reconnectingIroh', 'resetIrohConfirm', 'irohNotReady', 'irohPairingFailed', 'irohExited',
-        'irohPairingTitle', 'generateIrohQr', 'enlargeQr', 'closeEnlargedQr', 'irohPairingReady']) {
-        expect(copy[key]?.length).toBeGreaterThan(0)
+        'irohPairingTitle', 'generateIrohQr', 'enlargeQr', 'closeEnlargedQr', 'irohPairingReady',
+        'copyIrohPairingInfo', 'irohAdvancedTitle', 'irohPeersHelp', 'remoteDevicesIrohNote']) {
+        expect(copy[key]?.length, `${locale}.${key}`).toBeGreaterThan(0)
       }
+      for (const phrase of staleResetPhrases) {
+        expect(copy.resetIrohConfirm, `${locale}.resetIrohConfirm`).not.toContain(phrase)
+      }
+      expect(copy.irohInstallConfirm, `${locale}.irohInstallConfirm`).toMatch(/macOS/u)
+      expect(copy.irohInstallConfirm, `${locale}.irohInstallConfirm`).toMatch(/17 M[Bo]/u)
+      for (const stale of ['pairing link', '配对链接', 'link di abbinamento', 'ペアリングリンク', '페어링 링크', 'enlace de emparejamiento', 'lien d\'appairage', 'Kopplungslink']) {
+        expect((copy.irohLinkCopied ?? '').toLowerCase(), `${locale}.irohLinkCopied`).not.toContain(stale.toLowerCase())
+        expect((copy.irohPairingCopyOnly ?? '').toLowerCase(), `${locale}.irohPairingCopyOnly`).not.toContain(stale.toLowerCase())
+      }
+    }
+  })
+
+  it('hides background notification toggling with localized iroh copy when unsupported', () => {
+    const expected: Record<string, string> = {
+      zh: 'iroh 通道暂不支持后台任务提醒。',
+      en: 'Background task reminders are not available on iroh connections.',
+      it: 'I promemoria in background non sono disponibili sulle connessioni iroh.',
+      ja: 'iroh 接続ではバックグラウンドタスクの通知は利用できません。',
+      ko: 'iroh 연결에서는 백그라운드 작업 알림을 사용할 수 없습니다.',
+      es: 'Los recordatorios en segundo plano no están disponibles en conexiones iroh.',
+      fr: 'Les rappels en arrière-plan ne sont pas disponibles sur les connexions iroh.',
+      de: 'Aufgabenbenachrichtigungen im Hintergrund sind über iroh-Verbindungen nicht verfügbar.',
+    }
+    const expectedGeneric: Record<string, string> = {
+      zh: '当前连接暂不支持后台任务提醒。',
+      en: 'Background task reminders are not available on this connection.',
+      it: 'I promemoria in background non sono disponibili su questa connessione.',
+      ja: 'この接続ではバックグラウンドタスクの通知は利用できません。',
+      ko: '이 연결에서는 백그라운드 작업 알림을 사용할 수 없습니다.',
+      es: 'Los recordatorios en segundo plano no están disponibles en esta conexión.',
+      fr: 'Les rappels en arrière-plan ne sont pas disponibles sur cette connexion.',
+      de: 'Aufgabenbenachrichtigungen im Hintergrund sind über diese Verbindung nicht verfügbar.',
+    }
+    for (const locale of Object.keys(MOBILE_CONTROL_MESSAGES) as Array<keyof typeof MOBILE_CONTROL_MESSAGES>) {
+      const unsupported = mobileBackgroundNotificationRowState(locale, {
+        enabled: false,
+        supported: false,
+        reason: 'iroh_unsupported',
+      })
+      expect(unsupported.description, locale).toBe(expected[locale])
+      expect(unsupported.canToggle, locale).toBe(false)
+      expect(unsupported.pressed, locale).toBe(false)
+
+      const unsupportedOther = mobileBackgroundNotificationRowState(locale, {
+        enabled: false,
+        supported: false,
+        reason: 'other_reason',
+      })
+      expect(unsupportedOther.description, locale).toBe(expectedGeneric[locale])
+      expect(unsupportedOther.canToggle, locale).toBe(false)
+
+      const supportedWithStrayReason = mobileBackgroundNotificationRowState(locale, {
+        enabled: true,
+        supported: true,
+        reason: 'iroh_unsupported',
+        connected: true,
+      })
+      expect(supportedWithStrayReason.canToggle, locale).toBe(true)
+      expect(supportedWithStrayReason.pressed, locale).toBe(true)
     }
   })
 

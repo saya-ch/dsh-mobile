@@ -676,6 +676,8 @@ function MobileTaskNotificationRow(): unknown {
 interface MobileBackgroundNotificationCopy {
   readonly title: string
   readonly description: string
+  readonly unsupported: string
+  readonly unsupportedIroh: string
   readonly enabled: string
   readonly disabled: string
   readonly busy: string
@@ -688,6 +690,8 @@ function mobileBackgroundNotificationCopy(locale: MobileControlLocale): MobileBa
   if (locale === 'zh') return {
     title: '后台任务提醒',
     description: 'App 页面被系统挂起后，通过可关闭的常驻连接继续接收任务完成提醒。',
+    unsupported: '当前连接暂不支持后台任务提醒。',
+    unsupportedIroh: 'iroh 通道暂不支持后台任务提醒。',
     enabled: '关闭后台提醒',
     disabled: '开启后台提醒',
     busy: '正在处理…',
@@ -698,6 +702,8 @@ function mobileBackgroundNotificationCopy(locale: MobileControlLocale): MobileBa
   if (locale === 'it') return {
     title: 'Promemoria in background',
     description: 'Continua a ricevere gli avvisi quando Android sospende la pagina, tramite una connessione persistente disattivabile.',
+    unsupported: 'I promemoria in background non sono disponibili su questa connessione.',
+    unsupportedIroh: 'I promemoria in background non sono disponibili sulle connessioni iroh.',
     enabled: 'Disattiva promemoria',
     disabled: 'Attiva promemoria',
     busy: 'Operazione…',
@@ -708,6 +714,8 @@ function mobileBackgroundNotificationCopy(locale: MobileControlLocale): MobileBa
   if (locale === 'ja') return {
     title: 'バックグラウンドタスクの通知',
     description: 'Android がページを一時停止しても、閉じられる常時接続を通じてタスク完了の通知を受け続けます。',
+    unsupported: 'この接続ではバックグラウンドタスクの通知は利用できません。',
+    unsupportedIroh: 'iroh 接続ではバックグラウンドタスクの通知は利用できません。',
     enabled: 'バックグラウンド通知を無効にする',
     disabled: 'バックグラウンド通知を有効にする',
     busy: '処理中…',
@@ -718,6 +726,8 @@ function mobileBackgroundNotificationCopy(locale: MobileControlLocale): MobileBa
   if (locale === 'ko') return {
     title: '백그라운드 작업 알림',
     description: 'Android가 페이지를 일시정지한 후에도 해제 가능한 영구 연결을 통해 작업 완료 알림을 계속 받습니다.',
+    unsupported: '이 연결에서는 백그라운드 작업 알림을 사용할 수 없습니다.',
+    unsupportedIroh: 'iroh 연결에서는 백그라운드 작업 알림을 사용할 수 없습니다.',
     enabled: '백그라운드 알림 끄기',
     disabled: '백그라운드 알림 켜기',
     busy: '처리 중…',
@@ -728,6 +738,8 @@ function mobileBackgroundNotificationCopy(locale: MobileControlLocale): MobileBa
   if (locale === 'es') return {
     title: 'Recordatorios de tareas en segundo plano',
     description: 'Sigue recibiendo avisos de tareas completadas después de que Android suspenda la página, mediante una conexión persistente que puedes cerrar.',
+    unsupported: 'Los recordatorios en segundo plano no están disponibles en esta conexión.',
+    unsupportedIroh: 'Los recordatorios en segundo plano no están disponibles en conexiones iroh.',
     enabled: 'Desactivar recordatorios en segundo plano',
     disabled: 'Activar recordatorios en segundo plano',
     busy: 'Procesando…',
@@ -738,6 +750,8 @@ function mobileBackgroundNotificationCopy(locale: MobileControlLocale): MobileBa
   if (locale === 'fr') return {
     title: 'Rappels des tâches en arrière-plan',
     description: 'Continuer à recevoir des alertes de fin de tâche après la mise en veille de la page par Android, via une connexion persistante que l\'on peut fermer.',
+    unsupported: 'Les rappels en arrière-plan ne sont pas disponibles sur cette connexion.',
+    unsupportedIroh: 'Les rappels en arrière-plan ne sont pas disponibles sur les connexions iroh.',
     enabled: 'Désactiver les rappels en arrière-plan',
     disabled: 'Activer les rappels en arrière-plan',
     busy: 'Traitement…',
@@ -748,6 +762,8 @@ function mobileBackgroundNotificationCopy(locale: MobileControlLocale): MobileBa
   if (locale === 'de') return {
     title: 'Aufgabenbenachrichtigungen im Hintergrund',
     description: 'Erhalten Sie weiterhin Benachrichtigungen über abgeschlossene Aufgaben, nachdem Android die Seite angehalten hat – über eine dauerhafte Verbindung, die Sie schließen können.',
+    unsupported: 'Aufgabenbenachrichtigungen im Hintergrund sind über diese Verbindung nicht verfügbar.',
+    unsupportedIroh: 'Aufgabenbenachrichtigungen im Hintergrund sind über iroh-Verbindungen nicht verfügbar.',
     enabled: 'Hintergrundbenachrichtigungen deaktivieren',
     disabled: 'Hintergrundbenachrichtigungen aktivieren',
     busy: 'Wird verarbeitet…',
@@ -758,12 +774,54 @@ function mobileBackgroundNotificationCopy(locale: MobileControlLocale): MobileBa
   return {
     title: 'Background task reminders',
     description: 'Keep receiving completion alerts after Android suspends the page, through a dismissible persistent connection.',
+    unsupported: 'Background task reminders are not available on this connection.',
+    unsupportedIroh: 'Background task reminders are not available on iroh connections.',
     enabled: 'Disable background reminders',
     disabled: 'Enable background reminders',
     busy: 'Working…',
     error: 'Could not update background reminders. Check notification permission and the active connection.',
     connected: 'Connected',
     disconnected: 'Not connected',
+  }
+}
+
+export interface MobileBackgroundNotificationState {
+  readonly enabled: boolean
+  readonly supported?: boolean | undefined
+  readonly reason?: string | undefined
+  readonly connected?: boolean | undefined
+  readonly lastError?: string | undefined
+  readonly busy?: boolean | undefined
+  readonly error?: boolean | undefined
+}
+
+export interface MobileBackgroundNotificationRowView {
+  readonly description: string
+  readonly canToggle: boolean
+  readonly buttonLabel: string
+  readonly pressed: boolean
+}
+
+/** Map the App's background-notification status into row description and toggle visibility. */
+export function mobileBackgroundNotificationRowState(
+  locale: MobileControlLocale,
+  state: MobileBackgroundNotificationState,
+): MobileBackgroundNotificationRowView {
+  const copy = mobileBackgroundNotificationCopy(locale)
+  if (state.supported === false) {
+    return {
+      description: state.reason === 'iroh_unsupported' ? copy.unsupportedIroh : copy.unsupported,
+      canToggle: false,
+      buttonLabel: copy.disabled,
+      pressed: false,
+    }
+  }
+  const statusText = state.enabled ? mobileBackgroundStatusText(locale, state.connected, state.lastError) : undefined
+  return {
+    description: state.error ? copy.error : statusText ?? copy.description,
+    canToggle: true,
+    buttonLabel: state.busy ? copy.busy : state.enabled ? copy.enabled : copy.disabled,
+    pressed: state.enabled,
   }
 }
 
@@ -782,6 +840,7 @@ export function mobileBackgroundStatusText(
 /** Android-only opt-in for the foreground SSE fallback when the WebView is suspended. */
 function MobileBackgroundNotificationRow(): unknown {
   const [supported, setSupported] = useState(false)
+  const [unsupportedReason, setUnsupportedReason] = useState<string | undefined>(undefined)
   const [enabled, setEnabled] = useState(false)
   const [connected, setConnected] = useState<boolean | undefined>(undefined)
   const [lastError, setLastError] = useState<string | undefined>(undefined)
@@ -794,27 +853,38 @@ function MobileBackgroundNotificationRow(): unknown {
       const attempt = ++generation.current
       const bridge = window.__DSH_MOBILE_NATIVE__
       if (bridge === undefined) {
-        if (active) { setSupported(false); setError(false) }
+        if (active) { setSupported(false); setUnsupportedReason(undefined); setError(false) }
         return
       }
       void Promise.resolve(bridge.capabilities()).then(async capabilities => {
         const available = capabilities.includes('notification.background.get') && capabilities.includes('notification.background.set')
         if (!active || attempt !== generation.current) return
         setSupported(available)
-        if (!available) return
+        if (!available) { setUnsupportedReason(undefined); return }
         const result = await bridge.invoke('notification.background.get', {}) as {
           readonly enabled?: unknown
+          readonly supported?: unknown
+          readonly reason?: unknown
           readonly connected?: unknown
           readonly lastError?: unknown
         }
         if (!active || attempt !== generation.current) return
+        if (result?.supported === false) {
+          setEnabled(false)
+          setConnected(undefined)
+          setLastError(undefined)
+          setUnsupportedReason(typeof result.reason === 'string' && result.reason !== '' ? result.reason : 'unsupported')
+          setError(false)
+          return
+        }
+        setUnsupportedReason(undefined)
         if (typeof result?.enabled !== 'boolean') throw new Error('invalid background notification status')
         setEnabled(result.enabled)
         setConnected(typeof result.connected === 'boolean' ? result.connected : undefined)
         setLastError(typeof result.lastError === 'string' ? result.lastError : undefined)
         setError(false)
       }).catch(() => {
-        if (active && attempt === generation.current) { setSupported(true); setError(true) }
+        if (active && attempt === generation.current) { setSupported(true); setUnsupportedReason(undefined); setError(true) }
       })
     }
     refresh()
@@ -828,10 +898,18 @@ function MobileBackgroundNotificationRow(): unknown {
   if (!supported) return null
   const locale = selectedMobileControlLocale()
   const copy = mobileBackgroundNotificationCopy(locale)
-  const statusText = enabled ? mobileBackgroundStatusText(locale, connected, lastError) : undefined
+  const rowView = mobileBackgroundNotificationRowState(locale, {
+    enabled,
+    supported: unsupportedReason === undefined,
+    reason: unsupportedReason,
+    connected,
+    lastError,
+    busy,
+    error,
+  })
   const toggle = (): void => {
     const bridge = window.__DSH_MOBILE_NATIVE__
-    if (bridge === undefined || busy) return
+    if (bridge === undefined || busy || unsupportedReason !== undefined) return
     const attempt = ++generation.current
     setBusy(true); setError(false)
     void bridge.invoke('notification.background.set', { enabled: !enabled }).then(result => {
@@ -845,9 +923,19 @@ function MobileBackgroundNotificationRow(): unknown {
         if (attempt !== generation.current) return
         const status = statusResult as {
           readonly enabled?: unknown
+          readonly supported?: unknown
+          readonly reason?: unknown
           readonly connected?: unknown
           readonly lastError?: unknown
         } | undefined
+        if (status?.supported === false) {
+          setEnabled(false)
+          setConnected(undefined)
+          setLastError(undefined)
+          setUnsupportedReason(typeof status.reason === 'string' && status.reason !== '' ? status.reason : 'unsupported')
+          return
+        }
+        setUnsupportedReason(undefined)
         if (typeof status?.enabled === 'boolean') setEnabled(status.enabled)
         setConnected(typeof status?.connected === 'boolean' ? status.connected : undefined)
         setLastError(typeof status?.lastError === 'string' ? status.lastError : undefined)
@@ -861,16 +949,16 @@ function MobileBackgroundNotificationRow(): unknown {
   return createElement('div', { className: 'dsh-mobile-settings_row', lang: locale },
     createElement('div', { className: 'dsh-mobile-settings_rowText' },
       createElement('div', { className: 'dsh-mobile-settings_title' }, copy.title),
-      createElement('div', { className: 'dsh-mobile-settings_desc', 'aria-live': 'polite' }, error ? copy.error : statusText ?? copy.description),
+      createElement('div', { className: 'dsh-mobile-settings_desc', 'aria-live': 'polite' }, rowView.description),
     ),
-    createElement('button', {
+    rowView.canToggle ? createElement('button', {
       type: 'button',
       className: 'dsh-mobile-settings_selector',
       disabled: busy,
       'aria-busy': busy ? 'true' : undefined,
-      'aria-pressed': enabled ? 'true' : 'false',
+      'aria-pressed': rowView.pressed ? 'true' : 'false',
       onClick: toggle,
-    }, busy ? copy.busy : enabled ? copy.enabled : copy.disabled),
+    }, rowView.buttonLabel) : null,
   )
 }
 
@@ -2173,9 +2261,9 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const irohRelaySave = element('button', 'dsh-mobile-control__secondary'); irohRelaySave.type = 'button'; irohRelaySave.textContent = t('irohRelaySave')
   const irohRelayStatus = element('p', 'dsh-mobile-control__component-status'); irohRelayStatus.setAttribute('role', 'status'); irohRelayStatus.setAttribute('aria-live', 'polite')
   const irohRelayNote = element('p', 'dsh-mobile-control__component-note'); irohRelayNote.textContent = t('irohRelaySidecarRequired'); irohRelayNote.hidden = true
-  const irohPathStatus = element('p', 'dsh-mobile-control__component-status'); irohPathStatus.textContent = t('irohPathIdle')
+  const irohPathStatus = element('p', 'dsh-mobile-control__component-status'); irohPathStatus.textContent = t('irohPathIdle'); irohPathStatus.hidden = true
   const irohRelayPrivacy = element('p', 'dsh-mobile-control__component-note'); irohRelayPrivacy.textContent = t('irohRelayPrivacy')
-  irohRelay.append(irohRelayTitle, irohRelayMode, irohRelayCustom, irohRelaySave, irohRelayStatus, irohRelayNote, irohPathStatus, irohRelayPrivacy)
+  irohRelay.append(irohRelayTitle, irohRelayMode, irohRelayCustom, irohRelaySave, irohRelayStatus, irohRelayNote, irohRelayPrivacy)
   let irohRelayDirty = false
   let irohRelayBusy = false
   irohRelayMode.addEventListener('change', () => { irohRelayDirty = true; irohRelayCustom.hidden = irohRelayMode.value !== 'custom' })
@@ -2213,7 +2301,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const irohPair = element('button', 'dsh-mobile-control__primary'); irohPair.type = 'button'; irohPair.textContent = t('generateIrohQr')
   const irohQr = element('div', 'dsh-mobile-control__qr is-expandable'); irohQr.hidden = true
   const irohPairStatus = element('p', 'dsh-mobile-control__component-status'); irohPairStatus.setAttribute('aria-live', 'polite')
-  const irohCopyDescriptor = element('button', 'dsh-mobile-control__secondary'); irohCopyDescriptor.type = 'button'; irohCopyDescriptor.textContent = t('copyPairLink'); irohCopyDescriptor.hidden = true; irohCopyDescriptor.disabled = true
+  const irohCopyDescriptor = element('button', 'dsh-mobile-control__secondary'); irohCopyDescriptor.type = 'button'; irohCopyDescriptor.textContent = t('copyIrohPairingInfo'); irohCopyDescriptor.hidden = true; irohCopyDescriptor.disabled = true
   // The pairing trigger sits beside enable/disable remote access; the QR code and
   // its status stay in the card below as the result area.
   irohPairing.append(irohPairingTitle, irohQr, irohPairStatus)
@@ -2222,13 +2310,16 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const irohPeersTitle = element('p', 'dsh-mobile-control__component-status'); irohPeersTitle.textContent = t('irohPeersTitle')
   const irohPeersRefresh = element('button', 'dsh-mobile-control__secondary'); irohPeersRefresh.type = 'button'; irohPeersRefresh.textContent = t('irohPeersRefresh')
   irohPeersHeader.append(irohPeersTitle, irohPeersRefresh)
+  const irohPeersHelp = element('p', 'dsh-mobile-control__component-note'); irohPeersHelp.textContent = t('irohPeersHelp')
   const irohPeersStatus = element('p', 'dsh-mobile-control__component-note'); irohPeersStatus.setAttribute('role', 'status'); irohPeersStatus.setAttribute('aria-live', 'polite')
   const irohPeersList = element('ul', 'dsh-mobile-control__iroh-peers-list')
-  irohPeers.append(irohPeersHeader, irohPeersStatus, irohPeersList)
+  irohPeers.append(irohPeersHeader, irohPeersHelp, irohPeersStatus, irohPeersList)
   let irohPeerRows: HTMLElement[] = []
   let irohPeerForgetButtons: HTMLButtonElement[] = []
   let irohPeersBusy = false
   let irohPeersGeneration = 0
+  let irohPeersLoadedForSession = false
+  let irohPeersLoadFailed = false
   const syncIrohPeersControls = (): void => {
     irohPeersRefresh.disabled = remoteProvider !== 'iroh' || !irohInstalled || !remoteReady || remoteProviderBusy || irohPeersBusy
     for (const button of irohPeerForgetButtons) button.disabled = remoteProviderBusy || irohPeersBusy
@@ -2266,6 +2357,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
           .then(
             payload => {
               if (generation !== irohPeersGeneration || remoteProvider !== 'iroh') return
+              irohPeersLoadFailed = false
               renderIrohPeers(Array.isArray(payload.devices) ? payload.devices : [])
             },
             error => {
@@ -2289,6 +2381,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     if (irohPeersBusy || remoteProvider !== 'iroh' || !remoteReady || !irohInstalled) return
     const generation = ++irohPeersGeneration
     irohPeersBusy = true
+    irohPeersLoadFailed = false
     syncIrohPeersControls()
     void controlRequestJson('/api/mobile-access/remote/iroh/devices')
       .then(
@@ -2298,6 +2391,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
         },
         error => {
           if (generation !== irohPeersGeneration || remoteProvider !== 'iroh') return
+          irohPeersLoadFailed = true
           irohPeersStatus.textContent = remoteFailureTextFor(error, 'requestFailed')
         },
       )
@@ -2317,7 +2411,18 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const irohOfficial = element('a', 'dsh-mobile-control__text-link'); irohOfficial.href = 'https://www.npmjs.com/package/dsh-mobile-iroh'; irohOfficial.target = '_blank'; irohOfficial.rel = 'noopener noreferrer'; irohOfficial.textContent = t('officialDownload')
   const irohPurge = element('button', 'dsh-mobile-control__danger'); irohPurge.type = 'button'; irohPurge.textContent = t('purgeIroh')
   irohDetailsBody.append(irohDetailsText, irohInstallNote, irohStorage, irohOfficial, irohPurge); irohDetails.append(irohDetailsSummary, irohDetailsBody)
-  irohSetup.append(irohSetupTitle, irohPhaseNote, irohComponentStatus, irohInstall, irohInstallProgress, irohRelay, irohPairing, irohPeers)
+  const irohAdvanced = element('details', 'dsh-mobile-control__details dsh-mobile-control__iroh-advanced'); irohAdvanced.hidden = true
+  const irohAdvancedSummary = element('summary'); irohAdvancedSummary.textContent = t('irohAdvancedTitle')
+  const irohAdvancedBody = element('div', 'dsh-mobile-control__details-body')
+  irohAdvancedBody.append(irohRelay, irohPeers)
+  irohAdvanced.append(irohAdvancedSummary, irohAdvancedBody)
+  irohAdvanced.addEventListener('toggle', () => {
+    if (irohAdvanced.open && remoteProvider === 'iroh' && irohInstalled && remoteReady && !irohPeersBusy && (!irohPeersLoadedForSession || irohPeersLoadFailed)) {
+      irohPeersLoadedForSession = true
+      loadIrohPeers()
+    }
+  })
+  irohSetup.append(irohSetupTitle, irohPhaseNote, irohComponentStatus, irohInstall, irohInstallProgress, irohPathStatus, irohPairing, irohAdvanced)
   providerSetupBody.append(cpolarSetup, cloudflaredSetup, frpSetup, originSetup, irohSetup, tailscaleInfo)
   // Fullscreen viewer for the dense iroh pairing QR: the encoded descriptor
   // is far too small to scan reliably at inline size.
@@ -2598,13 +2703,15 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const devicesLanRow = element('div', 'dsh-mobile-control__manage-row'); devicesLanRow.append(resetAll)
   devicesLanGroup.append(devicePanel, devicesLanRow)
   const devicesRemoteGroup = element('div'); devicesRemoteGroup.hidden = true
+  const remoteDevicesIrohNote = element('p', 'dsh-mobile-control__component-note'); remoteDevicesIrohNote.textContent = t('remoteDevicesIrohNote'); remoteDevicesIrohNote.hidden = true
   const devicesRemoteRow = element('div', 'dsh-mobile-control__manage-row'); devicesRemoteRow.append(remoteReset)
-  devicesRemoteGroup.append(remoteDevicePanel, devicesRemoteRow)
+  devicesRemoteGroup.append(remoteDevicePanel, remoteDevicesIrohNote, devicesRemoteRow)
   devicesView.append(devicesSwitcher, devicesLanGroup, devicesRemoteGroup)
   const showDevicesGroup = (which: 'lan' | 'remote'): void => {
     const lan = which === 'lan'
     devicesLanGroup.hidden = !lan
     devicesRemoteGroup.hidden = lan
+    remoteDevicesIrohNote.hidden = remoteProvider !== 'iroh'
     devicesLanTab.classList.toggle('is-active', lan)
     devicesRemoteTab.classList.toggle('is-active', !lan)
     if (lan) loadDevices(); else loadRemoteDevices()
@@ -3784,16 +3891,24 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       else irohQr.hidden = true
     }
     irohCopyDescriptor.disabled = !iroh || !remoteReady || remoteProviderBusy || activeIrohDescriptor === '' || activeIrohPairExpiresAt <= Date.now()
+    irohPathStatus.hidden = !iroh || !irohInstalled
+    irohAdvanced.hidden = !iroh || !irohInstalled
     irohPeers.hidden = !iroh || !irohInstalled
     if (!iroh || !irohInstalled || !remoteReady) {
+      irohPeersLoadedForSession = false
+      irohPeersLoadFailed = false
       irohPeersGeneration += 1
       irohPeersBusy = false
       for (const row of irohPeerRows) row.remove()
       irohPeerRows = []
       irohPeerForgetButtons = []
       irohPeersStatus.textContent = iroh && irohInstalled ? t('irohPeersNotReady') : ''
+    } else if (!irohPeersLoadedForSession && !irohPeersBusy) {
+      irohPeersLoadedForSession = true
+      loadIrohPeers()
     }
     syncIrohPeersControls()
+    remoteDevicesIrohNote.hidden = remoteProvider !== 'iroh'
     if (origin) { remoteReconnect.disabled = remoteProviderBusy || remoteReconnectBusy; remoteReset.disabled = remoteProviderBusy }
     else remoteReset.disabled = false
     if (!remoteReady) {
@@ -3876,6 +3991,8 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     if (remoteProviderBusy || provider === remoteProvider) return
     if (remoteRunning && !window.confirm(t('switchProviderConfirm'))) return
     remoteProviderBusy = true
+    irohPeersLoadedForSession = false
+    irohPeersLoadFailed = false
     irohPeersGeneration += 1
     irohPeersBusy = false
     syncIrohPeersControls()
@@ -6645,7 +6762,10 @@ html[data-platform='darwin'] body > .dsh-mobile-control:not(#root){-webkit-app-r
 .dsh-mobile-control__origin-setup .dsh-mobile-control__actions.dsh-mobile-control__caddy-actions{margin-top:12px}
 .dsh-mobile-control__qr-zoom{pointer-events:auto}
 .dsh-mobile-control__iroh-pairing{border:0;border-radius:0;background:transparent;padding:0;margin:12px 0 0}
+.dsh-mobile-control__iroh-advanced{margin:12px 0 0}
+.dsh-mobile-control__iroh-advanced .dsh-mobile-control__iroh-relay,.dsh-mobile-control__iroh-advanced .dsh-mobile-control__iroh-peers{flex:1 0 100%;min-width:0}
 .dsh-mobile-control__iroh-relay{display:flex;flex-direction:column;gap:6px;margin:12px 0 0;padding:0}
+.dsh-mobile-control__iroh-advanced .dsh-mobile-control__iroh-relay{margin-top:0}
 .dsh-mobile-control__iroh-relay .dsh-mobile-control__component-status,.dsh-mobile-control__iroh-relay .dsh-mobile-control__component-note{margin:0}
 .dsh-mobile-control__iroh-relay select,.dsh-mobile-control__iroh-relay input{width:100%;box-sizing:border-box;min-height:36px;padding:7px 9px;border:1px solid var(--dsw-alias-border-l3,#cfd5dd);border-radius:9px;background:var(--dsw-alias-bg-layer-3,var(--dsw-alias-bg-layer-2,#fff));color:var(--dsw-alias-label-primary,#16181d);font:13px/1.4 system-ui}
 .dsh-mobile-control__iroh-relay input[hidden]{display:none}

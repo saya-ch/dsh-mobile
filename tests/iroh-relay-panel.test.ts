@@ -12,6 +12,7 @@ class FakeElement extends EventTarget {
   parent: FakeElement | undefined
   className = ''
   hidden = false
+  open = false
   id = ''
   lang = ''
   textContent = ''
@@ -390,5 +391,164 @@ describe('iroh relay controls of the control panel', () => {
     const status = remoteStatusLine(doc)
     await vi.waitFor(() => expect(status.textContent).toContain('Remote access is ready'))
     expect(status.textContent).not.toContain('The configured relay could not be reached')
+  })
+
+  it('nests relay and peers inside irohAdvanced while keeping path status visible outside', async () => {
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const path = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url
+      if (path.endsWith('/api/mobile-access/remote/control')) return Response.json(readyRemoteState())
+      return Response.json({})
+    })
+
+    const { doc } = mountClientSurface(fetchMock as unknown as typeof fetch)
+    remoteViewTab(doc).click()
+
+    const advanced = doc.querySelector('.dsh-mobile-control__iroh-advanced')!
+    const relay = doc.querySelector('.dsh-mobile-control__iroh-relay')!
+    const peers = doc.querySelector('.dsh-mobile-control__iroh-peers')!
+    const irohSetup = advanced.parent!
+    await vi.waitFor(() => expect(advanced.hidden).toBe(false))
+    expect(advanced.contains(relay)).toBe(true)
+    expect(advanced.contains(peers)).toBe(true)
+    expect(advanced.querySelector('summary')?.textContent).toBe('Advanced (relay & transport peers)')
+
+    const pathStatus = irohSetup.children.find(child => child.textContent.startsWith('Current path:'))
+    expect(pathStatus).toBeDefined()
+    expect(pathStatus!.hidden).toBe(false)
+    expect(advanced.contains(pathStatus)).toBe(false)
+  })
+
+  it('auto-loads irohPeers once per ready session and reloads on manual Refresh', async () => {
+    const peerId = 'a'.repeat(64)
+    let controlCalls = 0
+    let devicesCalls = 0
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const path = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url
+      if (path.endsWith('/api/mobile-access/remote/control')) {
+        controlCalls += 1
+        return Response.json(readyRemoteState())
+      }
+      if (path.endsWith('/api/mobile-access/remote/iroh/devices')) {
+        devicesCalls += 1
+        return Response.json({
+          devices: [{ id: peerId, name: 'Pixel 9', online: true }],
+        })
+      }
+      return Response.json({})
+    })
+
+    const { doc } = mountClientSurface(fetchMock as unknown as typeof fetch)
+    remoteViewTab(doc).click()
+
+    const peerList = doc.querySelector('.dsh-mobile-control__iroh-peers-list')!
+    await vi.waitFor(() => expect(controlCalls).toBe(1))
+    await vi.waitFor(() => expect(devicesCalls).toBe(1))
+    await vi.waitFor(() => expect(peerList.allText()).toContain('Pixel 9'))
+
+    // Subsequent control repaints while still ready must not re-fetch peers.
+    doc.querySelector('.dsh-mobile-control__provider-choices')!.click()
+    await vi.waitFor(() => expect(controlCalls).toBe(2))
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(devicesCalls).toBe(1)
+
+    // Manual Refresh always reloads.
+    const refresh = doc.querySelector('.dsh-mobile-control__iroh-peers-header')!.querySelector('button')!
+    refresh.click()
+    await vi.waitFor(() => expect(devicesCalls).toBe(2))
+  })
+
+  it('does not spam-retry failed irohPeers auto-loads on repaint, but retries once when opening irohAdvanced', async () => {
+    const peerId = 'b'.repeat(64)
+    let controlCalls = 0
+    let devicesCalls = 0
+    let shouldFail = true
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const path = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url
+      if (path.endsWith('/api/mobile-access/remote/control')) {
+        controlCalls += 1
+        return Response.json(readyRemoteState())
+      }
+      if (path.endsWith('/api/mobile-access/remote/iroh/devices')) {
+        devicesCalls += 1
+        if (shouldFail) return Response.json({ error: 'iroh_devices_failed' }, { status: 500 })
+        return Response.json({
+          devices: [{ id: peerId, name: 'ThinkPad', online: false }],
+        })
+      }
+      return Response.json({})
+    })
+
+    const { doc } = mountClientSurface(fetchMock as unknown as typeof fetch)
+    remoteViewTab(doc).click()
+    await vi.waitFor(() => expect(devicesCalls).toBe(1))
+
+    // Wait for the failure state to settle, then trigger another control repaint.
+    const peersStatus = doc.querySelector('.dsh-mobile-control__iroh-peers')!.querySelectorAll('.dsh-mobile-control__component-note')[1]!
+    await vi.waitFor(() => expect(peersStatus.textContent).not.toBe(''))
+    doc.querySelector('.dsh-mobile-control__provider-choices')!.click()
+    await vi.waitFor(() => expect(controlCalls).toBe(2))
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(devicesCalls).toBe(1)
+
+    // Opening irohAdvanced retries once cleanly after a failed auto-load.
+    shouldFail = false
+    const advanced = doc.querySelector('.dsh-mobile-control__iroh-advanced')!
+    advanced.open = true
+    advanced.dispatchEvent(new Event('toggle'))
+    await vi.waitFor(() => expect(devicesCalls).toBe(2))
+    const peerList = doc.querySelector('.dsh-mobile-control__iroh-peers-list')!
+    await vi.waitFor(() => expect(peerList.allText()).toContain('ThinkPad'))
+  })
+
+  it('labels the iroh copy button as pairing info and toggles its visibility with the active provider', async () => {
+    let provider: 'iroh' | 'tailscale' = 'iroh'
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const path = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url
+      if (path.endsWith('/api/mobile-access/remote/control')) {
+        return Response.json({ ...readyRemoteState(), provider })
+      }
+      return Response.json({})
+    })
+    const { doc } = mountClientSurface(fetchMock as unknown as typeof fetch)
+    const buttons = doc.querySelector('.dsh-mobile-control__remote-workspace')!.querySelectorAll('button')
+    const labels = buttons.map(button => button.textContent)
+    expect(labels).toContain('Copy pairing info')
+    expect(labels).not.toContain('Copy pairing link')
+
+    const copyButton = buttons.find(button => button.textContent === 'Copy pairing info')!
+    remoteViewTab(doc).click()
+    await vi.waitFor(() => expect(copyButton.hidden).toBe(false))
+
+    provider = 'tailscale'
+    doc.querySelector('.dsh-mobile-control__provider-choices')!.click()
+    await vi.waitFor(() => expect(copyButton.hidden).toBe(true))
+  })
+
+  it('shows the remote devices iroh linkage note only when iroh is the active provider', async () => {
+    let provider: 'iroh' | 'tailscale' = 'iroh'
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const path = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url
+      if (path.endsWith('/api/mobile-access/remote/control')) {
+        const base = readyRemoteState()
+        return Response.json({ ...base, provider })
+      }
+      return Response.json({})
+    })
+
+    const { doc } = mountClientSurface(fetchMock as unknown as typeof fetch)
+    const devicesView = doc.querySelector('.is-devices')!
+    const note = devicesView.querySelectorAll('.dsh-mobile-control__component-note')
+      .find(node => node.textContent.includes('iroh transport peer'))!
+    expect(note).toBeDefined()
+    expect(note.hidden).toBe(true)
+
+    remoteViewTab(doc).click()
+    await vi.waitFor(() => expect(note.hidden).toBe(false))
+
+    provider = 'tailscale'
+    doc.querySelector('.dsh-mobile-control__provider-choices')!.click()
+    await vi.waitFor(() => expect(note.hidden).toBe(true))
   })
 })
