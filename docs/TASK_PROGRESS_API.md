@@ -94,7 +94,10 @@ unknown event names, so the stream stays backward compatible.
 | anything else | only `updatedAt` advances |
 
 A closed turn stays closed: late events of the same turn cannot revive activity
-or rewrite an accepted outcome. A stale turn never regresses a newer one.
+or rewrite an accepted outcome. A stale turn never regresses a newer one. When
+DSH provides the optional subagent runtime, a root `turn/end` with `completed`
+stays `running` until teammates finish (and falls back to `idle` if the
+30-minute outcome window expires before settlement).
 
 ## Limits
 

@@ -588,6 +588,17 @@ describe('optional subagent runtime root', () => {
     expect(rootOf).toHaveBeenCalled()
     expect(h.emitted.map(s => s.sessionId)).toEqual(['fork', 'orphan'])
   })
+
+  it('does not treat an empty-string root id from rootOf as a foreign root', async () => {
+    vi.useFakeTimers()
+    const root = agent('root')
+    const rootOf = vi.fn(() => ({ id: '' } as PublicAgentLike))
+    const h = context({ get: (name: string) => name === 'subagents' ? { rootOf } : undefined, agents: { get: id => id === 'root' ? root : undefined, list: () => [root] } })
+    h.start()
+    complete(h, 'root')
+    await vi.advanceTimersByTimeAsync(OUTCOME_COALESCE_MS)
+    expect(h.emitted.map(s => s.sessionId)).toEqual(['root'])
+  })
 })
 
 describe('optional subagent tree wait', () => {

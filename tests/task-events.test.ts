@@ -464,4 +464,25 @@ describe('team response hold behind the subagent tree', () => {
       expect(t.announced).toEqual([{ sessionId: 'lead', turn: 2 }])
     }, held(live, waitForTreeWork))
   })
+
+  it('still announces completion when progress.observe throws on turn/end', async () => {
+    vi.useFakeTimers()
+    const announced: number[] = []
+    let send!: Handler
+    const dispose = watchTaskCompletions({
+      on: (_, handler) => { send = handler; return () => undefined },
+    }, {
+      debounceMs: 5,
+      progress: {
+        observe() { throw new Error('Progress observer offline') },
+        settleTeamTurn() {},
+      },
+      onTaskCompleted: event => announced.push(event.turn),
+    })
+    try {
+      expect(() => send(lead, completed(1))).not.toThrow()
+      await vi.advanceTimersByTimeAsync(10)
+      expect(announced).toEqual([1])
+    } finally { dispose() }
+  })
 })

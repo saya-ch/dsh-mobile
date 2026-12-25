@@ -172,6 +172,10 @@ export function watchTaskCompletions(ctx: TaskEventContext, options: TaskEventWa
     // A failed widget update must not drop the independent completion stream.
     try { options.progress?.settleTeamTurn(sessionId, turn, state) } catch { /* best effort */ }
   }
+  const observeProgress = (session: TaskEventSession, event: TaskTurnEvent, deferSuccess?: boolean): void => {
+    // A failed widget update must not drop the independent completion stream or escape onto the Host bus.
+    try { options.progress?.observe(session, event, deferSuccess) } catch { /* best effort */ }
+  }
   const cancelPending = (sessionId: string, settle = true): void => {
     const item = pending.get(sessionId)
     if (!item) return
@@ -204,7 +208,7 @@ export function watchTaskCompletions(ctx: TaskEventContext, options: TaskEventWa
   const turnMarks = new Map<string, TurnMark>()
   const disposeListener = ctx.on('session/event', (session, event) => {
     if (session.header?.parentSession != null) {
-      options.progress?.observe(session, event)
+      observeProgress(session, event)
       return
     }
     const sessionId = String(session.id)
@@ -225,7 +229,7 @@ export function watchTaskCompletions(ctx: TaskEventContext, options: TaskEventWa
     const held = pending.get(sessionId)
     if (held && event.type !== 'turn/end') {
       if (turn <= held.event.turn) return
-      cancelPending(sessionId) // A later turn is already visible even if its start was missed.
+      cancelPending(sessionId, false) // A later turn is already visible even if its start was missed.
     }
     if (event.type !== 'turn/end') {
       const mark = event.type === 'turn/start' || !seen || seen.turn !== known ? { turn: known, ended: false } : seen
@@ -234,17 +238,17 @@ export function watchTaskCompletions(ctx: TaskEventContext, options: TaskEventWa
         if (line !== undefined) mark.line = line
       }
       if (mark !== seen) remember(turnMarks, sessionId, mark)
-      options.progress?.observe(session, event)
+      observeProgress(session, event)
       return
     }
     const completed = data?.reason === 'completed' || record(data?.reason)?.kind === 'completed'
     // Don't deduplicate two unknown legacy turns as if they were both turn zero.
     if (completed && (held?.event.turn === turn || (seen?.ended && seen.turn === turn))) return
     remember(turnMarks, sessionId, { turn: known, ended: true })
-    cancelPending(sessionId)
+    cancelPending(sessionId, false)
     // Without any known turn there is nothing to hold: announce like an ordinary completion.
     const awaiting = completed && known !== undefined ? waitForTeam(sessionId) : undefined
-    options.progress?.observe(session, event, awaiting !== undefined)
+    observeProgress(session, event, awaiting !== undefined)
     if (!completed) return
     const announcement = taskAnnouncementText(
       sessionTitle(options.readSessionTitle, session),

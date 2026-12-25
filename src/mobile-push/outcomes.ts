@@ -180,8 +180,10 @@ export class OutcomeLifetimes {
     // cancelled, a swept one is gone, and a replacement root's candidate waits on its own token.
     // One that outlived its TTL must not notify late.
     for (const [id, candidate] of this.#pending) {
+      if (this.#closed) return
       if (candidate.awaiting !== settled) continue
       candidate.awaiting = undefined
+      if (!candidate.active) continue
       if (candidate.source.expiresAt <= Date.now()) { this.#pending.delete(id); continue }
       this.#commit(candidate)
     }

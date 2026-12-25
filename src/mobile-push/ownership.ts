@@ -95,6 +95,6 @@ export function isRuntimeTreeChild(ctx: PublicEventContext, agent: PublicAgentLi
     if (live === undefined) return false
     // Keep the receiver: the runtime reads its manager through `this`.
     const root = service.rootOf(live)
-    return typeof root?.id === 'string' && root.id !== agent.id
+    return typeof root?.id === 'string' && root.id.length > 0 && root.id !== agent.id
   } catch { return false }
 }

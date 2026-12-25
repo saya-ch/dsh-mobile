@@ -33,7 +33,7 @@ export function createTeamWaiter(
       waits.set(live, token)
       void token.then(() => {
         waits.delete(live)
-        onSettled(sessionId, token)
+        try { onSettled(sessionId, token) } catch { /* A failing observer must not produce an unhandled rejection. */ }
       })
       return token
     } catch { return undefined }

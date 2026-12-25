@@ -305,17 +305,50 @@ describe('Android team completion and progress', () => {
 
   it('lets a same-turn failure supersede a held success', async () => {
     vi.useFakeTimers()
-    const { send, wait, state, announced, dispose } = team()
+    const { send, wait, state, states, announced, dispose } = team()
     try {
       send(root, event('turn/start', { turn: 1 }))
       send(root, event('turn/end', { turn: 1, reason: 'completed' }))
       send(root, event('turn/end', { turn: 1, reason: 'error' }))
       expect(state()).toBe('failed')
+      expect(states).not.toContain('idle')
       wait.resolve(true)
       await vi.advanceTimersByTimeAsync(1500)
       expect(state()).toBe('failed')
       expect(announced).toEqual([])
     } finally { dispose(); vi.useRealTimers() }
+  })
+
+  it('refreshes updatedAt when settling so a completion near 30 minutes is not pruned before coalescing emits', async () => {
+    vi.useFakeTimers()
+    const startMs = Date.now()
+    const tracker = new TaskProgressTracker({ coalesceMs: 500, now: Date.now })
+    const wait = Promise.withResolvers<boolean>()
+    const live = { id: root.id }
+    let send!: (session: TaskProgressSession, event: TaskProgressEvent) => void
+    const ctx: TaskEventContext = {
+      on: (_, handler) => { send = handler; return () => undefined },
+      get: name => name === 'agents' ? { get: () => live } : { waitForTreeWork: () => wait.promise },
+    }
+    const snapshots: TaskProgressSnapshot[] = []
+    const announced: number[] = []
+    const stop = tracker.subscribe(snapshot => { snapshots.push(snapshot) })
+    const dispose = watchTaskCompletions(ctx, {
+      progress: tracker,
+      onTaskCompleted: e => { announced.push(e.turn) },
+    })
+    try {
+      send(root, event('turn/start', { turn: 1 }))
+      send(root, event('turn/end', { turn: 1, reason: 'completed' }))
+      await vi.advanceTimersByTimeAsync(30 * 60_000 - 100)
+      wait.resolve(true)
+      await vi.advanceTimersByTimeAsync(0)
+      await vi.advanceTimersByTimeAsync(500)
+      const latest = snapshots.at(-1)?.tasks.find(task => task.sessionId === root.id)
+      expect(latest?.state).toBe('completed')
+      expect(latest?.updatedAt).toBeGreaterThanOrEqual(startMs + 30 * 60_000 - 100)
+      expect(announced).toEqual([1])
+    } finally { stop(); dispose(); tracker.dispose(); vi.useRealTimers() }
   })
 
   it('holds a legacy turn end without a number on the turn the tracker shows', async () => {

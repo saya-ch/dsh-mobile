@@ -301,9 +301,12 @@ export class TaskProgressTracker {
 
   /** Finish only the held lead turn. Superseded or expired successes must not alert. */
   settleTeamTurn(sessionId: string, turn: number, state: 'completed' | 'idle'): void {
+    if (this.disposed) return
     const task = this.tasks.get(sessionId)
     if (!task || task.turn !== turn || task.state !== 'running') return
-    this.tasks.set(sessionId, { ...task, state })
+    const now = this.now()
+    this.tasks.set(sessionId, { ...task, state, updatedAt: now })
+    this.prune(now)
     this.schedule()
   }
 
