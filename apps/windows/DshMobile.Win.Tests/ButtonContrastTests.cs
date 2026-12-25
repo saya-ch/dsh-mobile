@@ -222,4 +222,60 @@ public class ButtonContrastTests
             }
         });
     }
+
+    [Fact]
+    public void WindowWiringDrivesModalityThroughPreviewEvents()
+    {
+        OnStaThread(() =>
+        {
+            EnsureApplication();
+            var window = new Window { Width = 200, Height = 100 };
+            try
+            {
+                InputModality.Attach(window);
+                window.Show();
+
+                // A tunneled pointer press on the window must switch to pointer modality.
+                InputModality.OnKeyDown(Key.Tab);
+                Assert.True(InputModality.Instance.ShowKeyboardCues);
+                window.RaiseEvent(new MouseButtonEventArgs(
+                    System.Windows.Input.Mouse.PrimaryDevice, 0, MouseButton.Left)
+                {
+                    RoutedEvent = UIElement.PreviewMouseDownEvent,
+                });
+                Assert.False(InputModality.Instance.ShowKeyboardCues);
+
+                // A plain Alt modifier routed through PreviewKeyDown must not turn rings back on.
+                RaiseKey(window, Key.LeftAlt);
+                Assert.False(InputModality.Instance.ShowKeyboardCues);
+
+                // Navigation keys routed through PreviewKeyDown must turn them back on.
+                RaiseKey(window, Key.Down);
+                Assert.True(InputModality.Instance.ShowKeyboardCues);
+
+                // Subsequent pointer press through the wiring turns them off again.
+                window.RaiseEvent(new MouseButtonEventArgs(
+                    System.Windows.Input.Mouse.PrimaryDevice, 0, MouseButton.Left)
+                {
+                    RoutedEvent = UIElement.PreviewMouseDownEvent,
+                });
+                Assert.False(InputModality.Instance.ShowKeyboardCues);
+                return 0;
+            }
+            finally
+            {
+                InputModality.OnKeyDown(Key.Tab);
+                window.Close();
+            }
+        });
+    }
+
+    private static void RaiseKey(Window window, Key key)
+    {
+        window.RaiseEvent(new KeyEventArgs(
+            System.Windows.Input.Keyboard.PrimaryDevice, PresentationSource.FromVisual(window), 0, key)
+        {
+            RoutedEvent = UIElement.PreviewKeyDownEvent,
+        });
+    }
 }
