@@ -6,8 +6,24 @@ using Xunit;
 namespace DshMobile.Win.Tests;
 
 /// <summary>
+/// Shared <see cref="InputModality.Instance"/> tests must not run in parallel.
+/// </summary>
+/// <remarks>
+/// xUnit runs test classes concurrently by default. InputModalityTests' Tab press can
+/// flip ShowKeyboardCues back to true while ButtonContrastTests is asserting the
+/// pointer-pressed (ring hidden) state; both classes belong to this collection so
+/// they run sequentially.
+/// </remarks>
+[CollectionDefinition(Name)]
+public sealed class InputModalityCollection
+{
+    public const string Name = "InputModality";
+}
+
+/// <summary>
 /// Pure rule and state tests for the input-modality gate behind focus rings.
 /// </summary>
+[Collection(InputModalityCollection.Name)]
 public class InputModalityTests
 {
     [Theory]

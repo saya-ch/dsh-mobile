@@ -17,6 +17,7 @@ namespace DshMobile.Win.Tests;
 /// the cause was unproductive, so this asserts the resolved value directly: a style that
 /// stops resolving, or an OnAccentBrush that turns dark, fails here.
 /// </remarks>
+[Collection(InputModalityCollection.Name)]
 public class ButtonContrastTests
 {
     private static readonly object Gate = new();
