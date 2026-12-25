@@ -81,8 +81,17 @@ describe('path classification', () => {
     // The funnel and iroh host lanes build through the scripts of package.json,
     // and `npm run verify` does not run those native builds.
     expect(selected(['package.json'])).toEqual([CLIENT_MATRIX, PUSH_LANES, FUNNEL_HOST, IROH_HOST])
-    // The lock file and the other build inputs stay on the plugin lanes.
-    for (const path of ['package-lock.json', 'tsdown.config.ts', 'vitest.config.ts', 'index.mjs', 'cordis.patch.yml']) {
+  })
+
+  it('keeps the iroh host lane for the lock file and the vitest config', () => {
+    // The iroh host lane installs the lock file on Windows and runs vitest on
+    // the pinned first-use test, which `npm run verify` skips. The funnel host
+    // lane runs neither, so neither file selects it.
+    for (const path of ['package-lock.json', 'vitest.config.ts']) {
+      expect(selected([path]), path).toEqual([CLIENT_MATRIX, PUSH_LANES, IROH_HOST])
+    }
+    // The other build inputs stay on the plugin lanes.
+    for (const path of ['tsdown.config.ts', 'index.mjs', 'cordis.patch.yml']) {
       expect(selected([path]), path).toEqual([CLIENT_MATRIX, PUSH_LANES])
     }
   })

@@ -118,7 +118,16 @@ const RULES = [
   // The native host lanes build through the scripts of package.json, and
   // `npm run verify` does not run those native builds.
   [/^package\.json$/u, [CLIENT_MATRIX, PUSH, FUNNEL_HOST, IROH_HOST]],
-  [/^(?:package-lock\.json|tsdown\.config\.ts|vitest\.config\.ts|index\.mjs|cordis\.patch\.yml)$/u, [CLIENT_MATRIX, PUSH]],
+  // The iroh host lane installs the lock file on Windows before it runs the
+  // pinned first-use test, which `npm run verify` skips without the variable
+  // the lane sets. The funnel host lane runs no install, so the lock file does
+  // not select it.
+  [/^package-lock\.json$/u, [CLIENT_MATRIX, PUSH, IROH_HOST]],
+  // The iroh host lane runs vitest on the pinned first-use test without a
+  // command line that overrides the config: its include, environment, pool and
+  // timeouts decide whether and how that test runs.
+  [/^vitest\.config\.ts$/u, [CLIENT_MATRIX, PUSH, IROH_HOST]],
+  [/^(?:tsdown\.config\.ts|index\.mjs|cordis\.patch\.yml)$/u, [CLIENT_MATRIX, PUSH]],
   [/^\.gitattributes$/u, [CLIENT_MATRIX]],
   // The test suite and the documentation run in the required Gateway check.
   // Two of them are owned by an optional lane, so they keep that lane.
