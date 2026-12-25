@@ -423,6 +423,14 @@ iroh 설명자 오류: {0}
     <value>업데이트 진행률</value>
     <comment>Accessible name for the update download progress bar</comment>
   </data>
+  <data name="Connect_Reconnect" xml:space="preserve">
+    <value>다시 연결</value>
+    <comment>Browser bar reconnect button label</comment>
+  </data>
+  <data name="Connect_ReconnectTooltip" xml:space="preserve">
+    <value>이 컴퓨터에 다시 연결</value>
+    <comment>Browser bar reconnect button tooltip</comment>
+  </data>
   <data name="Connect_Disconnect" xml:space="preserve">
     <value>연결 끊기</value>
     <comment>Browser bar disconnect button label</comment>
@@ -470,6 +478,14 @@ iroh 설명자 오류: {0}
   <data name="Connect_PreparingIroh" xml:space="preserve">
     <value>iroh 구성 요소를 준비하는 중</value>
     <comment>Progress status while acquiring the sidecar artifact</comment>
+  </data>
+  <data name="Connect_DownloadingIroh" xml:space="preserve">
+    <value>iroh 구성 요소를 다운로드하는 중 ({0:0.0} / {1:0.0} MB)</value>
+    <comment>Progress status while downloading the iroh sidecar</comment>
+  </data>
+  <data name="Connect_VerifyingIroh" xml:space="preserve">
+    <value>iroh 구성 요소를 확인하는 중</value>
+    <comment>Progress status while verifying the iroh sidecar</comment>
   </data>
   <data name="Connect_Retrying" xml:space="preserve">
     <value>연결을 다시 시도하는 중 ({0}/{1})</value>

@@ -12,6 +12,13 @@ namespace DshMobile.Win;
 /// copy in the DSH plugin's private component directory is reused when available,
 /// matching the plugin's own installer behavior.
 /// </summary>
+internal readonly record struct SidecarDownloadProgress(long ReceivedBytes, long TotalBytes, bool Verifying = false)
+{
+    internal double? Percent => TotalBytes > 0
+        ? Math.Clamp(ReceivedBytes * 100.0 / TotalBytes, 0.0, 100.0)
+        : null;
+}
+
 internal static class SidecarProvisioner
 {
     internal const string FileName = "dsh-mobile-iroh-host-win32-x64.exe";
@@ -67,7 +74,10 @@ internal static class SidecarProvisioner
     /// promoted after verification, so a partial write cannot become the executable.
     /// </summary>
     internal static async Task<string> EnsureAsync(
-        string dataRoot, Action<string> log, CancellationToken cancellationToken)
+        string dataRoot,
+        Action<string> log,
+        CancellationToken cancellationToken,
+        IProgress<SidecarDownloadProgress>? progress = null)
     {
         var target = CachePath(dataRoot);
         if (Verify(target))
@@ -95,7 +105,7 @@ internal static class SidecarProvisioner
         }
 
         log($"downloading pinned iroh sidecar {Version} ({ExpectedBytes} bytes)");
-        await DownloadAndVerifyAsync(target, log, cancellationToken);
+        await DownloadAndVerifyAsync(target, log, cancellationToken, progress: progress);
         if (!Verify(target)) throw new InvalidOperationException("iroh sidecar is not the pinned artifact");
         log("iroh sidecar downloaded and verified");
         return target;
@@ -113,7 +123,8 @@ internal static class SidecarProvisioner
         HttpMessageHandler? handler = null,
         string downloadUrl = DownloadUrl,
         long expectedBytes = ExpectedBytes,
-        string expectedSha256 = ExpectedSha256)
+        string expectedSha256 = ExpectedSha256,
+        IProgress<SidecarDownloadProgress>? progress = null)
     {
         const int maxAttempts = 2;
         var staged = target + ".download";
@@ -132,7 +143,10 @@ internal static class SidecarProvisioner
                     throw new InvalidOperationException(
                         $"iroh sidecar download failed size verification (expected {expectedBytes} bytes, server reported {contentLength})");
 
+                progress?.Report(new SidecarDownloadProgress(0, expectedBytes, false));
+
                 long totalBytes = 0;
+                long lastReported = 0;
                 await using (var source = await response.Content.ReadAsStreamAsync(cancellationToken))
                 await using (var file = new FileStream(staged, FileMode.Create, FileAccess.Write, FileShare.None))
                 {
@@ -145,12 +159,19 @@ internal static class SidecarProvisioner
                             throw new InvalidOperationException(
                                 $"iroh sidecar download failed size verification (exceeded {expectedBytes} bytes)");
                         await file.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+                        if (totalBytes - lastReported >= 65536 || totalBytes >= expectedBytes)
+                        {
+                            lastReported = totalBytes;
+                            progress?.Report(new SidecarDownloadProgress(totalBytes, expectedBytes, false));
+                        }
                     }
                 }
 
                 if (totalBytes < expectedBytes)
                     throw new TruncatedDownloadException(
                         $"iroh sidecar download failed size verification (expected {expectedBytes} bytes, got {totalBytes})");
+
+                progress?.Report(new SidecarDownloadProgress(totalBytes, expectedBytes, Verifying: true));
 
                 if (!Verify(staged, expectedBytes, expectedSha256))
                     throw new InvalidOperationException("iroh sidecar download failed SHA-256/size verification");

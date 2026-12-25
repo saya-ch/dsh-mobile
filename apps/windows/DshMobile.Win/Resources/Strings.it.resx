@@ -423,6 +423,14 @@ Potrebbe essere il link di un altro computer. Continuare l’abbinamento?</value
     <value>Avanzamento dell’aggiornamento</value>
     <comment>Accessible name for the update download progress bar</comment>
   </data>
+  <data name="Connect_Reconnect" xml:space="preserve">
+    <value>Riconnetti</value>
+    <comment>Browser bar reconnect button label</comment>
+  </data>
+  <data name="Connect_ReconnectTooltip" xml:space="preserve">
+    <value>Riconnetti a questo computer</value>
+    <comment>Browser bar reconnect button tooltip</comment>
+  </data>
   <data name="Connect_Disconnect" xml:space="preserve">
     <value>Disconnetti</value>
     <comment>Browser bar disconnect button label</comment>
@@ -470,6 +478,14 @@ Potrebbe essere il link di un altro computer. Continuare l’abbinamento?</value
   <data name="Connect_PreparingIroh" xml:space="preserve">
     <value>Preparazione del componente iroh in corso</value>
     <comment>Progress status while acquiring the sidecar artifact</comment>
+  </data>
+  <data name="Connect_DownloadingIroh" xml:space="preserve">
+    <value>Download del componente iroh in corso ({0:0.0} / {1:0.0} MB)</value>
+    <comment>Progress status while downloading the iroh sidecar</comment>
+  </data>
+  <data name="Connect_VerifyingIroh" xml:space="preserve">
+    <value>Verifica del componente iroh in corso</value>
+    <comment>Progress status while verifying the iroh sidecar</comment>
   </data>
   <data name="Connect_Retrying" xml:space="preserve">
     <value>Nuovo tentativo di connessione ({0}/{1})</value>

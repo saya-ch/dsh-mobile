@@ -449,6 +449,14 @@ iroh 描述符错误：{0}
     <value>更新进度</value>
     <comment>Accessible name for the update download progress bar</comment>
   </data>
+  <data name="Connect_Reconnect" xml:space="preserve">
+    <value>重连</value>
+    <comment>Browser bar reconnect button label</comment>
+  </data>
+  <data name="Connect_ReconnectTooltip" xml:space="preserve">
+    <value>重新连接当前电脑</value>
+    <comment>Browser bar reconnect button tooltip</comment>
+  </data>
   <data name="Connect_Disconnect" xml:space="preserve">
     <value>断开</value>
     <comment>Browser bar disconnect button label</comment>
@@ -496,6 +504,14 @@ iroh 描述符错误：{0}
   <data name="Connect_PreparingIroh" xml:space="preserve">
     <value>正在准备 iroh 组件</value>
     <comment>Progress status while acquiring the sidecar artifact</comment>
+  </data>
+  <data name="Connect_DownloadingIroh" xml:space="preserve">
+    <value>正在下载 iroh 组件（{0:0.0} / {1:0.0} MB）</value>
+    <comment>Progress status while downloading the iroh sidecar</comment>
+  </data>
+  <data name="Connect_VerifyingIroh" xml:space="preserve">
+    <value>正在校验 iroh 组件</value>
+    <comment>Progress status while verifying the iroh sidecar</comment>
   </data>
   <data name="Connect_Retrying" xml:space="preserve">
     <value>正在重试连接 ({0}/{1})</value>

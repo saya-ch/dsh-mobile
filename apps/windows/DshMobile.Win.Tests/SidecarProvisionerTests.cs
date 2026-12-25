@@ -259,4 +259,82 @@ public class SidecarProvisionerTests
         }
         finally { Directory.Delete(dir, recursive: true); }
     }
+
+    private sealed class RecordingProgress : IProgress<SidecarDownloadProgress>
+    {
+        public List<SidecarDownloadProgress> Reports { get; } = [];
+        public void Report(SidecarDownloadProgress value) => Reports.Add(value);
+    }
+
+    [Fact]
+    public async Task DownloadAndVerify_ReportsMonotonicProgressAndVerifying()
+    {
+        var (dir, target) = NewTempTarget();
+        try
+        {
+            var payload = new byte[200_000];
+            Random.Shared.NextBytes(payload);
+            var hash = Sha256Hex(payload);
+            var handler = new StubHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(payload),
+            }));
+            var progress = new RecordingProgress();
+
+            await SidecarProvisioner.DownloadAndVerifyAsync(
+                target, _ => { }, CancellationToken.None, handler,
+                "https://example.invalid/sidecar", payload.Length, hash, progress);
+
+            Assert.True(progress.Reports.Count >= 3);
+            Assert.Equal(0, progress.Reports[0].ReceivedBytes);
+            Assert.Equal(payload.Length, progress.Reports[0].TotalBytes);
+            Assert.False(progress.Reports[0].Verifying);
+
+            var downloadReports = progress.Reports.Where(r => !r.Verifying).ToList();
+            for (var i = 1; i < downloadReports.Count; i++)
+                Assert.True(downloadReports[i].ReceivedBytes >= downloadReports[i - 1].ReceivedBytes);
+            Assert.Equal(payload.Length, downloadReports[^1].ReceivedBytes);
+
+            Assert.True(progress.Reports[^1].Verifying);
+            Assert.Equal(payload.Length, progress.Reports[^1].ReceivedBytes);
+            Assert.Equal(payload.Length, progress.Reports[^1].TotalBytes);
+            Assert.Equal(100.0, progress.Reports[^1].Percent);
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    [Fact]
+    public async Task DownloadAndVerify_ResetsProgressToZeroOnTruncationRetry()
+    {
+        var (dir, target) = NewTempTarget();
+        try
+        {
+            var payload = new byte[150_000];
+            Random.Shared.NextBytes(payload);
+            var hash = Sha256Hex(payload);
+            var handler = new StubHandler((attempt, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(attempt == 1 ? payload[..80_000] : payload),
+            }));
+            var progress = new RecordingProgress();
+
+            await SidecarProvisioner.DownloadAndVerifyAsync(
+                target, _ => { }, CancellationToken.None, handler,
+                "https://example.invalid/sidecar", payload.Length, hash, progress);
+
+            Assert.Equal(2, handler.Attempts);
+            var zeroIndices = progress.Reports
+                .Select((r, i) => (r, i))
+                .Where(x => x.r.ReceivedBytes == 0 && !x.r.Verifying)
+                .Select(x => x.i)
+                .ToList();
+            Assert.Equal(2, zeroIndices.Count);
+            Assert.True(zeroIndices[1] > zeroIndices[0]);
+            Assert.Contains(progress.Reports[..zeroIndices[1]], r => r.ReceivedBytes > 0);
+            Assert.DoesNotContain(progress.Reports[..zeroIndices[1]], r => r.Verifying);
+            Assert.True(progress.Reports[^1].Verifying);
+            Assert.Equal(payload.Length, progress.Reports[^1].ReceivedBytes);
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
 }
