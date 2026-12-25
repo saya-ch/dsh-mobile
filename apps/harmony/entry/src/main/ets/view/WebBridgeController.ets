@@ -5,6 +5,12 @@ import { cryptoFramework } from '@kit.CryptoArchitectureKit'
 import { fileIo } from '@kit.CoreFileKit'
 import { util } from '@kit.ArkTS'
 import {
+  BridgeDisplayScalePayload,
+  BridgeOkPayload,
+  BridgeRenewPayload,
+  BridgeSaveAppendPayload,
+  BridgeSaveBeginPayload,
+  BridgeSaveCancelPayload,
   buildPageAdapterScript,
   formatBridgeError,
   formatBridgeSuccess,
@@ -283,13 +289,13 @@ export class WebBridgeController {
       return
     }
     if (action === 'mobile.switch-computer') {
-      const okValue: Record<string, Object> = { ok: true }
+      const okValue: BridgeOkPayload = { ok: true }
       this.finishRequest(generation, formatBridgeSuccess(requestId, okValue))
       this.callbacks.onSwitchComputer()
       return
     }
     if (action === 'mobile.display-scale.get') {
-      const reply: Record<string, Object> = {
+      const reply: BridgeDisplayScalePayload = {
         percent: this.callbacks.getDisplayScale(),
         minPercent: MIN_DISPLAY_SCALE,
         maxPercent: MAX_DISPLAY_SCALE,
@@ -304,7 +310,7 @@ export class WebBridgeController {
         return
       }
       this.callbacks.onSetDisplayScale(requested)
-      const reply: Record<string, Object> = {
+      const reply: BridgeDisplayScalePayload = {
         percent: this.callbacks.getDisplayScale(),
         minPercent: MIN_DISPLAY_SCALE,
         maxPercent: MAX_DISPLAY_SCALE,
@@ -329,7 +335,7 @@ export class WebBridgeController {
       return
     }
     if (action === 'device.revoked') {
-      const okValue: Record<string, Object> = { ok: true }
+      const okValue: BridgeOkPayload = { ok: true }
       this.finishRequest(generation, formatBridgeSuccess(requestId, okValue))
       this.callbacks.onDeviceRevoked()
       return
@@ -350,7 +356,7 @@ export class WebBridgeController {
           if (generation === this.portGeneration && !this.disposed) {
             this.callbacks.onClipboardFeedback(true)
           }
-          const okValue: Record<string, Object> = { ok: true }
+          const okValue: BridgeOkPayload = { ok: true }
           this.finishRequest(generation, formatBridgeSuccess(requestId, okValue))
         })
         .catch(() => {
@@ -383,8 +389,8 @@ export class WebBridgeController {
         return
       }
       if (ok) {
-        const okValue: Record<string, Object> = { ok: true }
-        this.finishRequest(generation, formatBridgeSuccess(requestId, okValue))
+        const renewValue: BridgeRenewPayload = { renewed: true }
+        this.finishRequest(generation, formatBridgeSuccess(requestId, renewValue))
       } else {
         this.finishRequest(generation, formatBridgeError(requestId, errorCode, errorMessage))
       }
@@ -433,7 +439,7 @@ export class WebBridgeController {
       stagedPath,
     }
     this.stagedSaves.set(id, record)
-    const reply: Record<string, Object> = { ok: true, id }
+    const reply: BridgeSaveBeginPayload = { ok: true, id }
     this.finishRequest(generation, formatBridgeSuccess(requestId, reply))
   }
 
@@ -473,7 +479,7 @@ export class WebBridgeController {
       const sliceBuffer: ArrayBuffer = chunk.slice().buffer as ArrayBuffer
       fileIo.writeSync(file.fd, sliceBuffer)
       record.receivedBytes += chunk.byteLength
-      const reply: Record<string, Object> = { ok: true, nextOffset: record.receivedBytes }
+      const reply: BridgeSaveAppendPayload = { ok: true, nextOffset: record.receivedBytes }
       this.finishRequest(generation, formatBridgeSuccess(requestId, reply))
     } catch (_) {
       this.dropStagedSave(id)
@@ -522,7 +528,7 @@ export class WebBridgeController {
         MAX_SAVE_BYTES,
       )
       if (outcome === 'SAVED') {
-        const reply: Record<string, Object> = { ok: true }
+        const reply: BridgeOkPayload = { ok: true }
         this.finishRequest(generation, formatBridgeSuccess(requestId, reply))
       } else if (outcome === 'CANCELLED') {
         this.finishRequest(generation, formatBridgeError(requestId, 'cancelled', 'save cancelled by user'))
@@ -541,18 +547,17 @@ export class WebBridgeController {
 
   private handleSaveCancel(requestId: string, input: Record<string, Object>, generation: number): void {
     const idVal: Object | undefined = input.id
-    if (isValidHexOrId(idVal)) {
-      this.dropStagedSave(idVal as string)
-    }
-    const reply: Record<string, Object> = { ok: true }
+    const withdrawn: boolean = isValidHexOrId(idVal) ? this.dropStagedSave(idVal as string) : false
+    const reply: BridgeSaveCancelPayload = { ok: true, withdrawn }
     this.finishRequest(generation, formatBridgeSuccess(requestId, reply))
   }
 
-  private dropStagedSave(id: string): void {
+  private dropStagedSave(id: string): boolean {
     const record: StagedSave | undefined = this.stagedSaves.get(id)
-    if (record === undefined) return
+    if (record === undefined) return false
     this.stagedSaves.delete(id)
     DownloadManager.unlinkQuietly(record.stagedPath)
+    return true
   }
 
   private clearStagedSaves(): void {

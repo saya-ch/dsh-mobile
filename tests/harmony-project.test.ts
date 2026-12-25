@@ -228,6 +228,11 @@ describe('Harmony project invariants', () => {
 
     const noticesPath = fileURLToPath(new URL('../apps/harmony/entry/src/main/resources/rawfile/THIRD_PARTY_NOTICES.txt', import.meta.url))
     expect(existsSync(noticesPath)).toBe(true)
+
+    const bridgeController = read('entry/src/main/ets/view/WebBridgeController.ets')
+    expect(bridgeController).toContain('const renewValue: BridgeRenewPayload = { renewed: true }')
+    expect(bridgeController).toContain('const reply: BridgeSaveCancelPayload = { ok: true, withdrawn }')
+    expect(bridgeController).not.toMatch(/:\s*Record<string,\s*Object>\s*=\s*\{\s*[^}]+\}/)
     expect(readFileSync(noticesPath, 'utf8').trim().length).toBeGreaterThan(0)
 
     const script = readRepo('scripts/build-harmony-linux.sh')

@@ -209,8 +209,57 @@ export function parseBridgeMessage(raw: string): ParsedBridgeMessage {
   }
 }
 
-export function formatBridgeSuccess(requestId: string, value: Record<string, Object>): string {
-  const response: Record<string, Object> = {
+export interface BridgeSuccessEnvelope {
+  requestId: string
+  ok: boolean
+  value: Object
+}
+
+export interface BridgeErrorEnvelope {
+  requestId: string
+  ok: boolean
+  code: string
+  message: string
+}
+
+export interface KeyboardStateEnvelope {
+  version: number
+  event: string
+  imeVisible: boolean
+  noHardwareKeyboard: boolean
+}
+
+export interface BridgeOkPayload {
+  ok: boolean
+}
+
+export interface BridgeRenewPayload {
+  renewed: boolean
+}
+
+export interface BridgeDisplayScalePayload {
+  percent: number
+  minPercent: number
+  maxPercent: number
+}
+
+export interface BridgeSaveBeginPayload {
+  ok: boolean
+  id: string
+}
+
+export interface BridgeSaveAppendPayload {
+  ok: boolean
+  nextOffset: number
+}
+
+export interface BridgeSaveCancelPayload {
+  ok: boolean
+  withdrawn: boolean
+}
+
+export function formatBridgeSuccess(requestId: string, value: Object): string {
+  const response: BridgeSuccessEnvelope = {
     requestId,
     ok: true,
     value,
@@ -219,7 +268,7 @@ export function formatBridgeSuccess(requestId: string, value: Record<string, Obj
 }
 
 export function formatBridgeError(requestId: string, code: string, message: string): string {
-  const response: Record<string, Object> = {
+  const response: BridgeErrorEnvelope = {
     requestId,
     ok: false,
     code,
@@ -229,7 +278,7 @@ export function formatBridgeError(requestId: string, code: string, message: stri
 }
 
 export function formatKeyboardStateEvent(imeVisible: boolean, noHardwareKeyboard: boolean): string {
-  const event: Record<string, Object> = {
+  const event: KeyboardStateEnvelope = {
     version: 1,
     event: 'keyboard.state',
     imeVisible,
