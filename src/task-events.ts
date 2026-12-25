@@ -229,7 +229,9 @@ export function watchTaskCompletions(ctx: TaskEventContext, options: TaskEventWa
     const held = pending.get(sessionId)
     if (held && event.type !== 'turn/end') {
       if (turn <= held.event.turn) return
-      cancelPending(sessionId, false) // A later turn is already visible even if its start was missed.
+      const activatesWork = event.type === 'step/start' || event.type === 'assistant/message'
+        || event.type === 'tool/call' || event.type === 'tool/result'
+      cancelPending(sessionId, !activatesWork) // A later turn is already visible even if its start was missed.
     }
     if (event.type !== 'turn/end') {
       const mark = event.type === 'turn/start' || !seen || seen.turn !== known ? { turn: known, ended: false } : seen
