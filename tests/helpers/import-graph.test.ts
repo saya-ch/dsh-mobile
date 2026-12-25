@@ -40,8 +40,18 @@ describe('the value imports of a source file', () => {
   it('ignores a type-only import, which is erased at runtime', () => {
     expect(valueSpecifiers("import type { Helper } from './helper.js'")).toEqual([])
     expect(valueSpecifiers("export type { Helper } from './helper.js'")).toEqual([])
-    expect(valueSpecifiers("import { type Helper } from './helper.js'")).toEqual([])
     expect(valueSpecifiers("const module = await import type('./helper.js')")).toEqual([])
+  })
+
+  it('counts the module of a named group of type modifiers, which the compiler keeps', () => {
+    // The compiler emits `import {} from './helper.js'` for
+    // `import { type Helper } from './helper.js'`, and that still loads the
+    // module. The whole-clause form is erased instead. The two forms sit next
+    // to each other, so a change of the criterion shows on one of them.
+    expect(valueSpecifiers("import { type Helper } from './helper.js'")).toEqual(['./helper.js'])
+    expect(valueSpecifiers("import type { Helper } from './helper.js'")).toEqual([])
+    expect(valueSpecifiers("export { type Helper } from './helper.js'")).toEqual(['./helper.js'])
+    expect(valueSpecifiers("export type { Helper } from './helper.js'")).toEqual([])
   })
 
   it('counts an import that binds a value next to a type', () => {
@@ -65,11 +75,30 @@ describe('the value imports of a source file', () => {
     expect(valueSpecifiers("export * as get from './get.js'")).toEqual(['./get.js'])
   })
 
-  it('keeps a clause that only names types out of the value imports', () => {
-    expect(valueSpecifiers("import type { T } from './t.js'")).toEqual([])
-    expect(valueSpecifiers("import { type T } from './t.js'")).toEqual([])
-    expect(valueSpecifiers("export type { T } from './t.js'")).toEqual([])
-    expect(valueSpecifiers("export { type T } from './t.js'")).toEqual([])
+  it('reads the name of a namespace export, which may be a reserved word', () => {
+    // The name of an export is a `ModuleExportName`: an `IdentifierName` or a
+    // string literal. The reserved words belong to the `IdentifierName`.
+    expect(valueSpecifiers("export * as default from './m.js'")).toEqual(['./m.js'])
+    expect(valueSpecifiers("export * as if from './m.js'")).toEqual(['./m.js'])
+    expect(valueSpecifiers("export * as 'x-y' from './m.js'")).toEqual(['./m.js'])
+    expect(valueSpecifiers("export * as ns from './m.js'")).toEqual(['./m.js'])
+  })
+
+  it('keeps the reserved words reserved in the name of an import', () => {
+    // The name of an import is a binding name, and `import default from
+    // './m.js'` is a syntax error that the compiler refuses. The context
+    // keyword of the import beside it is a binding name all the same.
+    expect(valueSpecifiers("import default from './m.js'")).toEqual([])
+    expect(valueSpecifiers("import get from './get.js'")).toEqual(['./get.js'])
+  })
+
+  it('counts the value that a rename binds', () => {
+    // The `as` of a rename separates the name that is imported from the name
+    // that is bound, so the `type` of `import { type as value }` is the name
+    // of an imported value and not the marker of a type.
+    expect(valueSpecifiers("import { type as value } from './m.js'")).toEqual(['./m.js'])
+    expect(valueSpecifiers("export { type as value } from './m.js'")).toEqual(['./m.js'])
+    expect(valueSpecifiers("import { type as value, other } from './m.js'")).toEqual(['./m.js'])
   })
 
   it('counts a value binding that a type-only one follows', () => {

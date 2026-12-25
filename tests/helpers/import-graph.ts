@@ -97,26 +97,6 @@ function closingBrace(tokens: readonly Token[], open: number): number | undefine
   return undefined
 }
 
-/** The named bindings of an import clause, one entry per binding. */
-function namedBindings(tokens: readonly Token[], from: number, to: number): Token[][] {
-  const entries: Token[][] = []
-  let entry: Token[] = []
-  let depth = 0
-  for (let index = from; index < to; index++) {
-    const token = tokens[index]!
-    if (token.kind === SyntaxKind.OpenBraceToken) depth++
-    if (token.kind === SyntaxKind.CloseBraceToken) depth--
-    if (token.kind === SyntaxKind.CommaToken && depth === 0) {
-      entries.push(entry)
-      entry = []
-      continue
-    }
-    entry.push(token)
-  }
-  entries.push(entry)
-  return entries.filter(binding => binding.length > 0)
-}
-
 /**
  * Whether a token can name a binding.
  *
@@ -127,7 +107,9 @@ function namedBindings(tokens: readonly Token[], from: number, to: number): Toke
  * `FirstContextualKeyword` and `LastContextualKeyword`, and they are the words
  * the grammar of a module lets a binding use. The reserved words and the
  * future reserved words stay reserved, and the relaxation applies to the
- * binding positions alone.
+ * binding positions alone. The name of an import stays a binding name for
+ * that reason: `import default from './m.js'` is a syntax error, and the
+ * compiler refuses it before any module is named.
  */
 function isBindingName(token: Token | undefined): boolean {
   if (token === undefined) return false
@@ -136,48 +118,62 @@ function isBindingName(token: Token | undefined): boolean {
 }
 
 /**
+ * Whether a token can name a module export.
+ *
+ * The name of an export is a `ModuleExportName`, and the grammar of a module
+ * defines it as an `IdentifierName` or a string literal. An `IdentifierName`
+ * covers the reserved words, so `export * as default from './m.js'` names the
+ * export `default` and `export * as 'x-y' from './m.js'` names the export
+ * `x-y`. The scanner reads every word as the keyword it is, so the reserved
+ * words arrive as their own `SyntaxKind` instead of as an identifier.
+ */
+function isModuleExportName(token: Token | undefined): boolean {
+  if (token === undefined) return false
+  if (token.kind === SyntaxKind.Identifier) return true
+  if (token.kind === SyntaxKind.StringLiteral) return true
+  // The reserved words, the future reserved words and the contextual keywords
+  // are the words that an export may name.
+  if (token.kind >= SyntaxKind.FirstKeyword && token.kind <= SyntaxKind.LastKeyword) return true
+  if (token.kind >= SyntaxKind.FirstFutureReservedWord && token.kind <= SyntaxKind.LastFutureReservedWord) return true
+  return token.kind >= SyntaxKind.FirstContextualKeyword && token.kind <= SyntaxKind.LastContextualKeyword
+}
+
+/**
  * The namespace binding of a clause, from its `*` token.
  *
  * The name follows the `as` keyword. Without that keyword the clause is
  * `export * from './m.js'`, whose next token is the `from` keyword and not a
- * name.
+ * name. The name of an export is a `ModuleExportName` and may be a reserved
+ * word or a string literal; the name of an import is a binding name, and the
+ * reserved words stay reserved there.
  */
-function readNamespaceBinding(tokens: readonly Token[], open: number): number {
+function readNamespaceBinding(tokens: readonly Token[], open: number, isExportName: boolean): number {
   let cursor = open + 1
   if (tokens[cursor]?.kind !== SyntaxKind.AsKeyword) return cursor
   cursor++
-  if (isBindingName(tokens[cursor])) cursor++
+  if (isExportName ? isModuleExportName(tokens[cursor]) : isBindingName(tokens[cursor])) cursor++
   return cursor
 }
 
-/** The named bindings of a clause, from its `{` token. */
-interface NamedBindingGroup {
-  /** The index of the token after the closing brace. */
-  readonly next: number
-  /** Whether the group names a binding. */
-  readonly sawBinding: boolean
-  /** Whether every binding of the group is erased at runtime. */
-  readonly typeOnly: boolean
-}
-
 /**
- * The named bindings of a clause, from its `{` token.
+ * The index of the token after the named bindings of a clause, from its `{`
+ * token.
  *
- * A binding is erased at runtime when a `type` marks it. The group is
- * type-only when every one of its bindings is erased. A group without a
- * closing brace names nothing and has no end.
+ * A named group loads the module of its clause, even when every binding of it
+ * is erased at runtime: with the `verbatimModuleSyntax` of this repository
+ * the compiler emits `import {} from './t.js'` for `import { type T } from
+ * './t.js'`, and that still loads the module. The `type` modifier marks a
+ * binding as a type, and the `as` of a rename is not a modifier: it separates
+ * the name that is imported from the name that is bound, so the `type` of
+ * `import { type as value } from './t.js'` is the name of an imported value.
+ * Both forms load the module, so the helper does not tell them apart.
+ *
+ * A group without a closing brace names nothing and has no end.
  */
-function readNamedBindingGroup(tokens: readonly Token[], open: number): NamedBindingGroup | undefined {
+function readNamedBindingGroup(tokens: readonly Token[], open: number): number | undefined {
   const end = closingBrace(tokens, open)
   if (end === undefined) return undefined
-  let sawBinding = false
-  let typeOnly = true
-  for (const binding of namedBindings(tokens, open + 1, end)) {
-    sawBinding = true
-    const isTypeOnly = binding[0]!.kind === SyntaxKind.TypeKeyword && binding.length > 1
-    if (!isTypeOnly) typeOnly = false
-  }
-  return { next: end + 1, sawBinding, typeOnly }
+  return end + 1
 }
 
 /** The clause of an import or an export, with the kind of import it declares. */
@@ -192,43 +188,34 @@ interface Clause {
  * The clause of an import or an export.
  *
  * An import clause may name a default binding; an export clause has no
- * default binding, so `allowDefaultBinding` is false for an export. That
- * keeps the `type` of `export type { T } from './t.js'` a marker of a
- * type-only export instead of the name of a binding.
+ * default binding, and the name of its namespace is an export name.
  */
-function parseClause(tokens: readonly Token[], index: number, allowDefaultBinding: boolean): Clause {
+function parseClause(tokens: readonly Token[], index: number, kind: 'import' | 'export'): Clause {
   let cursor = index
-  let hasValueBinding = false
-  let sawNamedBinding = false
-  let namedBindingsAreTypeOnly = true
-
-  // The default binding: `import value from './m.js'`.
-  if (allowDefaultBinding && isBindingName(tokens[cursor])) {
-    cursor++
-    hasValueBinding = true
+  // The `type` marker erases the clause as a whole: `import type { T } from
+  // './t.js'` and `export type { T } from './t.js'` load nothing. The marker is
+  // the name of a binding when the `from` keyword or a comma follows it:
+  // `import type from './m.js'` imports the value `type`.
+  if (tokens[cursor]?.kind === SyntaxKind.TypeKeyword) {
+    const after = tokens[cursor + 1]
+    if (after?.kind !== SyntaxKind.FromKeyword && after?.kind !== SyntaxKind.CommaToken) {
+      return { next: cursor, typeOnly: true }
+    }
   }
+  // The default binding: `import value from './m.js'`.
+  if (kind === 'import' && isBindingName(tokens[cursor])) cursor++
   // The comma of a default binding that another binding follows:
   // `import value, * as ns from './m.js'` and `import value, { a } from './m.js'`.
-  if (tokens[cursor]?.kind === SyntaxKind.CommaToken) {
-    cursor++
-    hasValueBinding = true
-  }
+  if (tokens[cursor]?.kind === SyntaxKind.CommaToken) cursor++
   // The namespace binding: `import * as ns from './m.js'`.
   if (tokens[cursor]?.kind === SyntaxKind.AsteriskToken) {
-    cursor = readNamespaceBinding(tokens, cursor)
-    hasValueBinding = true
+    cursor = readNamespaceBinding(tokens, cursor, kind === 'export')
   } else if (tokens[cursor]?.kind === SyntaxKind.OpenBraceToken) {
     // The named bindings: `import { a } from './m.js'`.
     const group = readNamedBindingGroup(tokens, cursor)
-    if (group !== undefined) {
-      cursor = group.next
-      sawNamedBinding = group.sawBinding
-      namedBindingsAreTypeOnly = group.typeOnly
-      // An empty group still loads the module: `import {} from './m.js'`.
-      if (!group.sawBinding) hasValueBinding = true
-    }
+    if (group !== undefined) cursor = group
   }
-  return { next: cursor, typeOnly: !hasValueBinding && sawNamedBinding && namedBindingsAreTypeOnly }
+  return { next: cursor, typeOnly: false }
 }
 
 /** Whether a token names a module without a substitution in it. */
@@ -247,9 +234,10 @@ function specifierOf(token: Token): string {
 /**
  * The specifiers a file loads as values.
  *
- * A type-only import is erased at runtime: `import type ... from`,
- * `export type ... from` and an import whose named bindings are all `type` do
- * not load the module.
+ * A clause that names only types is erased at runtime: `import type ... from`
+ * and `export type ... from` load no module. A named group of type modifiers
+ * loads its module all the same, because the compiler emits `import {} from
+ * './t.js'` for `import { type T } from './t.js'`.
  */
 export function valueSpecifiers(source: string): string[] {
   const tokens = tokenize(source)
@@ -266,9 +254,10 @@ export function valueSpecifiers(source: string): string[] {
         continue
       }
       if (next.kind === SyntaxKind.TypeKeyword) {
-        const after = tokens[index + 2]
-        if (after?.kind === SyntaxKind.OpenParenToken) continue
-        if (after?.kind !== SyntaxKind.FromKeyword && after?.kind !== SyntaxKind.CommaToken) continue
+        // `import type('./m.js')` is a type expression and not the import of a
+        // module. A clause that names only types is erased at runtime, and
+        // `parseClause` reads that.
+        if (tokens[index + 2]?.kind === SyntaxKind.OpenParenToken) continue
       }
       if (next.kind === SyntaxKind.StringLiteral) {
         // `import './side-effect.js'` loads the module without naming a binding.
@@ -276,7 +265,7 @@ export function valueSpecifiers(source: string): string[] {
         continue
       }
       // An import clause may name a default binding.
-      const clause = parseClause(tokens, index + 1, true)
+      const clause = parseClause(tokens, index + 1, 'import')
       if (clause.typeOnly) continue
       if (tokens[clause.next]?.kind !== SyntaxKind.FromKeyword) continue
       const specifier = tokens[clause.next + 1]
@@ -285,7 +274,7 @@ export function valueSpecifiers(source: string): string[] {
     }
     if (token.kind === SyntaxKind.ExportKeyword) {
       // An export clause has no default binding.
-      const clause = parseClause(tokens, index + 1, false)
+      const clause = parseClause(tokens, index + 1, 'export')
       if (clause.typeOnly) continue
       if (tokens[clause.next]?.kind !== SyntaxKind.FromKeyword) continue
       const specifier = tokens[clause.next + 1]
