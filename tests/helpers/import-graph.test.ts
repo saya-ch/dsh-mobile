@@ -50,6 +50,35 @@ describe('the value imports of a source file', () => {
     expect(valueSpecifiers("import './side-effect.js'")).toEqual(['./side-effect.js'])
   })
 
+  it('reads a binding of every shape', () => {
+    expect(valueSpecifiers("import value from './m.js'")).toEqual(['./m.js'])
+    expect(valueSpecifiers("import * as ns from './m.js'")).toEqual(['./m.js'])
+    expect(valueSpecifiers("import { a } from './m.js'")).toEqual(['./m.js'])
+    expect(valueSpecifiers("import value, * as ns from './m.js'")).toEqual(['./m.js'])
+    expect(valueSpecifiers("import value, { a } from './m.js'")).toEqual(['./m.js'])
+    expect(valueSpecifiers("export { a } from './m.js'")).toEqual(['./m.js'])
+    expect(valueSpecifiers("export * from './m.js'")).toEqual(['./m.js'])
+  })
+
+  it('reads a context keyword as the name of a binding', () => {
+    expect(valueSpecifiers("import get from './get.js'")).toEqual(['./get.js'])
+    expect(valueSpecifiers("export * as get from './get.js'")).toEqual(['./get.js'])
+  })
+
+  it('keeps a clause that only names types out of the value imports', () => {
+    expect(valueSpecifiers("import type { T } from './t.js'")).toEqual([])
+    expect(valueSpecifiers("import { type T } from './t.js'")).toEqual([])
+    expect(valueSpecifiers("export type { T } from './t.js'")).toEqual([])
+    expect(valueSpecifiers("export { type T } from './t.js'")).toEqual([])
+  })
+
+  it('counts a value binding that a type-only one follows', () => {
+    expect(valueSpecifiers("import { type T, a } from './m.js'")).toEqual(['./m.js'])
+    expect(valueSpecifiers("export { type T, a } from './m.js'")).toEqual(['./m.js'])
+    expect(valueSpecifiers("import value, { type T } from './m.js'")).toEqual(['./m.js'])
+    expect(valueSpecifiers("import value, { type T, a } from './m.js'")).toEqual(['./m.js'])
+  })
+
   it('counts the asset a URL of the module itself names', () => {
     expect(valueSpecifiers("const asset = new URL('./asset.js', import.meta.url)")).toEqual(['./asset.js'])
     expect(valueSpecifiers("const root = new URL('..', import.meta.url)")).toEqual([])

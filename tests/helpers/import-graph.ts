@@ -117,6 +117,69 @@ function namedBindings(tokens: readonly Token[], from: number, to: number): Toke
   return entries.filter(binding => binding.length > 0)
 }
 
+/**
+ * Whether a token can name a binding.
+ *
+ * The scanner reads every word as the keyword it is, so the default binding of
+ * `import get from './get.js'` arrives as `SyntaxKind.GetKeyword` instead of
+ * as an identifier. A binding name accepts every word that TypeScript reads
+ * as a contextual keyword: `SyntaxKind` groups exactly those words between
+ * `FirstContextualKeyword` and `LastContextualKeyword`, and they are the words
+ * the grammar of a module lets a binding use. The reserved words and the
+ * future reserved words stay reserved, and the relaxation applies to the
+ * binding positions alone.
+ */
+function isBindingName(token: Token | undefined): boolean {
+  if (token === undefined) return false
+  if (token.kind === SyntaxKind.Identifier) return true
+  return token.kind >= SyntaxKind.FirstContextualKeyword && token.kind <= SyntaxKind.LastContextualKeyword
+}
+
+/**
+ * The namespace binding of a clause, from its `*` token.
+ *
+ * The name follows the `as` keyword. Without that keyword the clause is
+ * `export * from './m.js'`, whose next token is the `from` keyword and not a
+ * name.
+ */
+function readNamespaceBinding(tokens: readonly Token[], open: number): number {
+  let cursor = open + 1
+  if (tokens[cursor]?.kind !== SyntaxKind.AsKeyword) return cursor
+  cursor++
+  if (isBindingName(tokens[cursor])) cursor++
+  return cursor
+}
+
+/** The named bindings of a clause, from its `{` token. */
+interface NamedBindingGroup {
+  /** The index of the token after the closing brace. */
+  readonly next: number
+  /** Whether the group names a binding. */
+  readonly sawBinding: boolean
+  /** Whether every binding of the group is erased at runtime. */
+  readonly typeOnly: boolean
+}
+
+/**
+ * The named bindings of a clause, from its `{` token.
+ *
+ * A binding is erased at runtime when a `type` marks it. The group is
+ * type-only when every one of its bindings is erased. A group without a
+ * closing brace names nothing and has no end.
+ */
+function readNamedBindingGroup(tokens: readonly Token[], open: number): NamedBindingGroup | undefined {
+  const end = closingBrace(tokens, open)
+  if (end === undefined) return undefined
+  let sawBinding = false
+  let typeOnly = true
+  for (const binding of namedBindings(tokens, open + 1, end)) {
+    sawBinding = true
+    const isTypeOnly = binding[0]!.kind === SyntaxKind.TypeKeyword && binding.length > 1
+    if (!isTypeOnly) typeOnly = false
+  }
+  return { next: end + 1, sawBinding, typeOnly }
+}
+
 /** The clause of an import or an export, with the kind of import it declares. */
 interface Clause {
   /** The index of the token after the clause, the `from` keyword. */
@@ -125,35 +188,44 @@ interface Clause {
   readonly typeOnly: boolean
 }
 
-function parseClause(tokens: readonly Token[], index: number): Clause {
+/**
+ * The clause of an import or an export.
+ *
+ * An import clause may name a default binding; an export clause has no
+ * default binding, so `allowDefaultBinding` is false for an export. That
+ * keeps the `type` of `export type { T } from './t.js'` a marker of a
+ * type-only export instead of the name of a binding.
+ */
+function parseClause(tokens: readonly Token[], index: number, allowDefaultBinding: boolean): Clause {
   let cursor = index
   let hasValueBinding = false
   let sawNamedBinding = false
   let namedBindingsAreTypeOnly = true
 
-  if (tokens[cursor]?.kind === SyntaxKind.Identifier) {
+  // The default binding: `import value from './m.js'`.
+  if (allowDefaultBinding && isBindingName(tokens[cursor])) {
     cursor++
-    hasValueBinding = true
-  } else if (tokens[cursor]?.kind === SyntaxKind.AsteriskToken) {
-    cursor++
-    if (tokens[cursor]?.kind === SyntaxKind.AsKeyword) cursor++
-    if (tokens[cursor]?.kind === SyntaxKind.Identifier) cursor++
     hasValueBinding = true
   }
+  // The comma of a default binding that another binding follows:
+  // `import value, * as ns from './m.js'` and `import value, { a } from './m.js'`.
   if (tokens[cursor]?.kind === SyntaxKind.CommaToken) {
     cursor++
     hasValueBinding = true
   }
-  if (tokens[cursor]?.kind === SyntaxKind.OpenBraceToken) {
-    const end = closingBrace(tokens, cursor)
-    if (end !== undefined) {
-      for (const binding of namedBindings(tokens, cursor + 1, end)) {
-        sawNamedBinding = true
-        const isTypeOnly = binding[0]!.kind === SyntaxKind.TypeKeyword && binding.length > 1
-        if (!isTypeOnly) namedBindingsAreTypeOnly = false
-      }
-      if (!sawNamedBinding) hasValueBinding = true
-      cursor = end + 1
+  // The namespace binding: `import * as ns from './m.js'`.
+  if (tokens[cursor]?.kind === SyntaxKind.AsteriskToken) {
+    cursor = readNamespaceBinding(tokens, cursor)
+    hasValueBinding = true
+  } else if (tokens[cursor]?.kind === SyntaxKind.OpenBraceToken) {
+    // The named bindings: `import { a } from './m.js'`.
+    const group = readNamedBindingGroup(tokens, cursor)
+    if (group !== undefined) {
+      cursor = group.next
+      sawNamedBinding = group.sawBinding
+      namedBindingsAreTypeOnly = group.typeOnly
+      // An empty group still loads the module: `import {} from './m.js'`.
+      if (!group.sawBinding) hasValueBinding = true
     }
   }
   return { next: cursor, typeOnly: !hasValueBinding && sawNamedBinding && namedBindingsAreTypeOnly }
@@ -203,7 +275,8 @@ export function valueSpecifiers(source: string): string[] {
         found.push(specifierOf(next))
         continue
       }
-      const clause = parseClause(tokens, index + 1)
+      // An import clause may name a default binding.
+      const clause = parseClause(tokens, index + 1, true)
       if (clause.typeOnly) continue
       if (tokens[clause.next]?.kind !== SyntaxKind.FromKeyword) continue
       const specifier = tokens[clause.next + 1]
@@ -211,7 +284,8 @@ export function valueSpecifiers(source: string): string[] {
       continue
     }
     if (token.kind === SyntaxKind.ExportKeyword) {
-      const clause = parseClause(tokens, index + 1)
+      // An export clause has no default binding.
+      const clause = parseClause(tokens, index + 1, false)
       if (clause.typeOnly) continue
       if (tokens[clause.next]?.kind !== SyntaxKind.FromKeyword) continue
       const specifier = tokens[clause.next + 1]
