@@ -134,6 +134,13 @@ const RULES = [
   [/(?:^|\/)tests\/cloudflared-component\.test\.ts$/u, [CLIENT_MATRIX]],
   [/(?:^|\/)tests\/iroh-pinned-first-use\.test\.ts$/u, [IROH_HOST]],
   [/(?:^|\/)tests(?:\/|$)/u, []],
+  // The cpolar configuration smoke reads the shipped guide out of the packed
+  // plugin and executes its YAML in a real DSH profile. A change to the guide
+  // changes what that smoke checks, so it has to select the lane that runs it.
+  [/(?:^|\/)docs\/CPOLAR_SUBDOMAIN(?:\.en)?\.md$/u, [CLIENT_MATRIX]],
+  // The layout ownership smoke reads the shipped baseline guide and applies
+  // its CSS example to the layout of the plugin.
+  [/(?:^|\/)docs\/MOBILE_PLUGIN_BASELINE\.en\.md$/u, [CLIENT_MATRIX]],
   [/(?:^|\/)docs(?:\/|$)/u, []],
   [/(?:^|\/)\.agent(?:\/|$)/u, []],
   [/\.md$/u, []],

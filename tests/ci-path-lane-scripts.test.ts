@@ -257,6 +257,10 @@ describe('every file a lane runs selects that lane', () => {
     // The scripts the two gaps of this change are about have to be in the
     // analysis, otherwise the invariants below cannot see them.
     expect(laneExecuted.get('needs-client-matrix')).toContain('scripts/check-packed-profile.mjs')
+    // The two smokes that read a shipped guide run in this lane: the guides
+    // they read select it.
+    expect(laneExecuted.get('needs-client-matrix')).toContain('scripts/smoke-cpolar-config.mjs')
+    expect(laneExecuted.get('needs-client-matrix')).toContain('scripts/smoke-mobile-layout-ownership.mjs')
     expect(laneSources.get('needs-windows-client')).toContain('src/iroh-component.ts')
     expect(laneSources.get('needs-iroh')).toContain('src/iroh-component.ts')
     // The pinned first-use test names its sources with the emitted `.js`

@@ -46,6 +46,20 @@ describe('path classification', () => {
     expect(selectedOnMain(['docs/README.md'])).toEqual([])
   })
 
+  it('keeps the browser boot matrix for the guides a lane smoke executes', () => {
+    // The cpolar configuration smoke reads the shipped guide out of the packed
+    // plugin and executes its YAML, and the layout ownership smoke applies the
+    // CSS example of the shipped baseline guide. A change to either guide
+    // changes what that smoke checks, so the lane that runs it has to run.
+    expect(selected(['docs/CPOLAR_SUBDOMAIN.md'])).toEqual([CLIENT_MATRIX])
+    expect(selected(['docs/CPOLAR_SUBDOMAIN.en.md'])).toEqual([CLIENT_MATRIX])
+    expect(selected(['docs/MOBILE_PLUGIN_BASELINE.en.md'])).toEqual([CLIENT_MATRIX])
+    // The rule names the guides, not the directory: the other documents are
+    // documentation and no lane reads them.
+    expect(selected(['docs/MOBILE_PLUGIN_BASELINE.md'])).toEqual([])
+    expect(selected(['docs/README.md'])).toEqual([])
+  })
+
   it('keeps the browser boot matrix and the push lanes for plugin sources', () => {
     expect(selected(['src/client.ts'])).toEqual([CLIENT_MATRIX, PUSH_LANES])
     expect(selected(['src/mobile-push/apns-delivery.ts'])).toEqual([CLIENT_MATRIX, PUSH_LANES])
