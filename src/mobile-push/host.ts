@@ -126,7 +126,7 @@ export function createPushHost(ctx: ContextLike): PushHost {
       }
       if (agent?.id) {
         requests.invalidateSession(agent.id, { preserveTimed: true })
-        outcomes.onSessionEvent(agent, { type: 'agent/inbox/inserted' })
+        outcomes.onInboxInserted(agent, message)
       }
     })
     listen('agent/error', payload => outcomes.onAgentError(payload))

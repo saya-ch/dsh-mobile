@@ -1,10 +1,19 @@
 import { OUTCOME_COALESCE_MS, OUTCOME_TTL_MS } from './contracts.js'
 import type { ContextLike, PublicAgentLike, PushReconcileResult, PushSource } from './contracts.js'
-import { isPushRuntimeChild, pushRootAgent } from './ownership.js'
+import { createTeamWaiter, queuesNewTurn } from '../team-work.js'
+import { isPushRuntimeChild, isRuntimeTreeChild, pushRootAgent } from './ownership.js'
 
-type Candidate = { source: PushSource; timer?: ReturnType<typeof setTimeout> | undefined; active: boolean }
+type Candidate = {
+  source: PushSource
+  timer?: ReturnType<typeof setTimeout> | undefined
+  active: boolean
+  /** The exact wait this response joined; cleared once that wait settles. */
+  awaiting?: Promise<void> | undefined
+}
 type Emit = (source: PushSource) => void
 const isCompletedGoalPhase = (phase: string | undefined): boolean => phase === 'complete'
+/** A durable splice snapshots its inserted messages, so only the public id matches the live queue. */
+const messageId = (value: unknown): unknown => value !== null && typeof value === 'object' ? (value as { id?: unknown }).id : undefined
 
 export class OutcomeLifetimes {
   readonly #ctx: ContextLike
@@ -13,9 +22,14 @@ export class OutcomeLifetimes {
   readonly #goals = new Map<string, { id: string; revision: number; phase: string }>()
   readonly #blockedTurns = new Map<string, { id: string; revision: number; turn: number }>()
   readonly #sent = new Map<string, number>()
+  readonly #waitForTeam: ReturnType<typeof createTeamWaiter>
   #closed = false
 
-  constructor(ctx: ContextLike, emit: Emit) { this.#ctx = ctx; this.#emit = emit }
+  constructor(ctx: ContextLike, emit: Emit) {
+    this.#ctx = ctx
+    this.#emit = emit
+    this.#waitForTeam = createTeamWaiter(ctx, (_, token) => this.#treeSettled(token), ctx.agents)
+  }
 
   onGoal(payload: any): void {
     const agent: PublicAgentLike | undefined = payload?.agent
@@ -48,8 +62,8 @@ export class OutcomeLifetimes {
     const data = event?.data ?? event
     if (!session?.id || !data) return
     const id = session.id
-    if (type === 'agent/inbox/inserted' || type === 'agent/inbox/spliced' || type === 'turn/start') {
-      this.#cancel(id)
+    if (type === 'turn/start' || type === 'agent/inbox/inserted' || type === 'agent/inbox/spliced') {
+      this.#cancel(id, type !== 'turn/start' && !queuesNewTurn(event))
       return
     }
     if (type !== 'turn/end') return
@@ -69,6 +83,17 @@ export class OutcomeLifetimes {
       this.#schedule(session, 'failure', data.turn)
     }
     // aborted/user, max-tokens, interrupted, forked are intentionally silent.
+  }
+
+  /** The live echo of a public inbox splice. A message parked in the public next-step queue need not wake
+   * an idle Agent (a waking steer still supersedes through turn/start), so it leaves a held response alone;
+   * any other insert keeps the invalidation. */
+  onInboxInserted(agent: PublicAgentLike, message: unknown): void {
+    if (!agent?.id) return
+    const nextStep = agent.inbox?.nextStep
+    const id = messageId(message)
+    const parked = typeof id === 'string' && Array.isArray(nextStep) && nextStep.some(item => messageId(item) === id)
+    this.#cancel(agent.id, parked)
   }
 
   #projectedActiveGoal(session: PublicAgentLike): { id: string; revision: number; phase: 'active' } | undefined {
@@ -113,13 +138,14 @@ export class OutcomeLifetimes {
     this.#closed = true
     for (const item of this.#pending.values()) if (item.timer) clearTimeout(item.timer)
     this.#pending.clear()
+    // Tree waits are keyed weakly and remove themselves on settlement; `#closed` voids their callback.
     this.#blockedTurns.clear()
     this.#goals.clear()
     this.#sent.clear()
   }
 
   #schedule(agent: PublicAgentLike, category: PushSource['category'], turn?: number, goal?: { id: string; revision: number }): void {
-    if (this.#closed || this.#isRuntimeChild(agent)) return
+    if (this.#closed || this.#isRuntimeChild(agent, category)) return
     const createdAt = Date.now()
     const goalKey = goal ? `${goal.id}:${goal.revision}` : ''
     const sourceId = `${category}:${agent.id}:${turn ?? 'goal'}:${goalKey}`
@@ -133,24 +159,53 @@ export class OutcomeLifetimes {
     candidate.timer = setTimeout(() => {
       candidate.timer = undefined
       if (this.#closed || !candidate.active) return
-      // Sent records keep their original expiry; the maintenance sweep reclaims them, not a per-record timer.
-      this.#sent.set(sourceId, source.expiresAt)
-      this.#emit(source)
+      // Only an ordinary response waits for the live tree to settle; a request or failure never does.
+      const held = category === 'response' ? this.#waitForTeam(source.sessionId) : undefined
+      if (held === undefined) this.#commit(candidate)
+      else candidate.awaiting = held
     }, OUTCOME_COALESCE_MS)
     this.#pending.set(sourceId, candidate)
   }
 
-  #cancel(sessionId: string): void {
+  #commit(candidate: Candidate): void {
+    // Sent records keep their original expiry; the maintenance sweep reclaims them, not a per-record timer.
+    this.#sent.set(candidate.source.sourceId, candidate.source.expiresAt)
+    this.#emit(candidate.source)
+  }
+
+  /** Release only the responses that joined this exact wait once it settles, each rechecked first. */
+  #treeSettled(settled: Promise<void>): void {
+    if (this.#closed) return
+    // Only a candidate still pending that joined this exact wait is released: a superseded one was
+    // cancelled, a swept one is gone, and a replacement root's candidate waits on its own token.
+    // One that outlived its TTL must not notify late.
+    for (const [id, candidate] of this.#pending) {
+      if (this.#closed) return
+      if (candidate.awaiting !== settled) continue
+      candidate.awaiting = undefined
+      if (!candidate.active) continue
+      if (candidate.source.expiresAt <= Date.now()) { this.#pending.delete(id); continue }
+      this.#commit(candidate)
+    }
+  }
+
+  #cancel(sessionId: string, preserveUnsentResponse = false): void {
     this.#blockedTurns.delete(sessionId)
     for (const [id, candidate] of this.#pending) {
       if (candidate.source.sessionId !== sessionId) continue
+      // A non-waking edit may arrive during the debounce or a long team wait.
+      // Keep just that response; never relax the existing delivery retry rules.
+      if (preserveUnsentResponse && candidate.source.category === 'response' && !this.#sent.has(id)) continue
       clearTimeout(candidate.timer)
       candidate.active = false
       this.#pending.delete(id)
     }
   }
-  #isRuntimeChild(agent: PublicAgentLike): boolean {
-    return isPushRuntimeChild(this.#ctx.agents, agent)
+  #isRuntimeChild(agent: PublicAgentLike, category: PushSource['category']): boolean {
+    if (isPushRuntimeChild(this.#ctx.agents, agent)) return true
+    // Only an ordinary response consults the runtime tree root: an intermediate team turn is
+    // not a lead answer even when its creator is offline. Other categories keep their rules.
+    return category === 'response' && isRuntimeTreeChild(this.#ctx, agent)
   }
   #root(agent: PublicAgentLike): PublicAgentLike {
     return pushRootAgent(this.#ctx.agents, agent)

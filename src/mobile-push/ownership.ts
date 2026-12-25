@@ -1,4 +1,4 @@
-import type { PublicAgentLike, PublicEventContext } from './contracts.js'
+import type { PublicAgentLike, PublicEventContext, PublicSubagentsLike } from './contracts.js'
 
 type AgentRegistry = NonNullable<PublicEventContext['agents']>
 type DurableHeader = NonNullable<NonNullable<PublicAgentLike['session']>['header']>
@@ -77,4 +77,24 @@ export function pushRootAgent(registry: AgentRegistry | undefined, agent: Public
     current = parent
   }
   return current
+}
+
+/**
+ * Whether the optional runtime subagent tree places this Agent under another root.
+ *
+ * `subagents.rootOf` resolves ownership from runtime state, so a nested child stays a
+ * child after its intermediate parent Agent is gone. The service is optional: a missing,
+ * throwing or unanswered lookup leaves the decision to the legacy checks above.
+ */
+export function isRuntimeTreeChild(ctx: PublicEventContext, agent: PublicAgentLike): boolean {
+  try {
+    const service = ctx.get?.('subagents') as PublicSubagentsLike | undefined
+    if (typeof service?.rootOf !== 'function') return false
+    // The runtime demands the exact live Agent; a `session/event` subject is Session-shaped.
+    const live = ctx.agents?.get?.(agent.id)
+    if (live === undefined) return false
+    // Keep the receiver: the runtime reads its manager through `this`.
+    const root = service.rootOf(live)
+    return typeof root?.id === 'string' && root.id.length > 0 && root.id !== agent.id
+  } catch { return false }
 }
