@@ -140,8 +140,10 @@ check keeps not depending on it and waits for the selection only. `ios-preview.y
 (`apps/ios/scripts/select-preview-ci.mjs`) and its own `full` fallback: do not fold it into the general
 classifier.
 
-A lane condition reads `!= 'false'`, not `== 'true'`. A lane is skipped only when the selection says so: a
-missing output has to run the lane, because the opposite would turn every optional check off at once.
+A lane condition reads `!= 'false'`, not `== 'true'`. The path selection skips a lane only when it says so: a
+missing output has to run the lane, because the opposite would turn every optional check off at once. A lane
+can still be skipped by a failed prerequisite check: `dsh-compatibility` gates the browser boot, push and
+cloudflared lanes, so a skipped lane does not always mean that the changed paths did not reach it.
 
 The table has to know where the checks really run. The `scripts/check-*.mjs` scripts run inside the required
 Gateway check through `npm run verify` — except `scripts/check-packed-profile.mjs`, which `verify` does not
