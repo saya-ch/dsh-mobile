@@ -38,23 +38,78 @@ function scriptFiles(name: string, seen = new Set<string>()): string[] {
   return files
 }
 
-/** The local modules a file imports. */
-function importsOf(file: string): string[] {
+/** The relative import specifiers a file names, before resolution. */
+function relativeSpecifiersOf(file: string): string[] {
+  const source = readFileSync(resolve(root, file), 'utf8')
+  const patterns = [
+    /^\s*(?:import|export)\s+[^;'"]*?\s+from\s+'(\.[^']+)'/gmu,
+    /^\s*(?:import|export)\s+[^;'"]*?\s+from\s+"(\.[^"]+)"/gmu,
+    /\b(?:import|require)\('(\.[^']+)'\)/gu,
+    /\bimport\(`(\.[^`]+)`\)/gu,
+  ]
+  const found: string[] = []
+  for (const pattern of patterns) {
+    for (const match of source.matchAll(pattern)) found.push(match[1]!)
+  }
+  return [...new Set(found)]
+}
+
+/**
+ * The relative specifiers a file imports as values. A type-only import is
+ * erased at runtime: `import type ... from`, `export type ... from` and an
+ * import whose named bindings are all `type` do not load the module.
+ */
+function valueSpecifiersOf(file: string): string[] {
   const source = readFileSync(resolve(root, file), 'utf8')
   const found: string[] = []
-  const patterns = [
-    /\bfrom\s+'(\.[^']+)'/gu,
-    /\bfrom\s+"(\.[^"]+)"/gu,
-    /\bimport\('(\.[^']+)'\)/gu,
-    /\bimport\(`(\.[^`]+)`\)/gu,
-    /\brequire\('(\.[^']+)'\)/gu,
-    /new URL\('(\.[^']+)',\s*import\.meta\.url\)/gu,
-  ]
-  for (const pattern of patterns) {
+  for (const pattern of [/^\s*(?:import|export)\s+([^;'"]*?)\s+from\s+'(\.[^']+)'/gmu, /^\s*(?:import|export)\s+([^;'"]*?)\s+from\s+"(\.[^"]+)"/gmu]) {
     for (const match of source.matchAll(pattern)) {
-      const target = inRepository(resolve(dirname(resolve(root, file)), match[1]!))
-      if (target !== undefined && existsSync(resolve(root, target))) found.push(target)
+      const clause = match[1] ?? ''
+      if (/^type\s/u.test(clause)) continue
+      const named = /^\{\s*([\s\S]*?)\s*\}$/u.exec(clause)
+      if (named !== null && (named[1] ?? '').split(',').map(part => part.trim()).filter(Boolean).every(part => /^type\s/u.test(part))) continue
+      found.push(match[2]!)
     }
+  }
+  for (const pattern of [/\b(?:import|require)\('(\.[^']+)'\)/gu, /\bimport\(`(\.[^`]+)`\)/gu, /new URL\('(\.[^']+)',\s*import\.meta\.url\)/gu]) {
+    for (const match of source.matchAll(pattern)) found.push(match[1]!)
+  }
+  return [...new Set(found)]
+}
+
+/**
+ * The repository file a relative specifier names. TypeScript sources import
+ * each other with the emitted extension (`../src/iroh.js`), while the file on
+ * disk is `src/iroh.ts`; a resolver that only checks the specifier as written
+ * drops every such dependency silently.
+ */
+function resolveImport(from: string, specifier: string): string | undefined {
+  const base = inRepository(resolve(dirname(resolve(root, from)), specifier))
+  if (base === undefined) return undefined
+  const candidates = [base]
+  if (base.endsWith('.js')) {
+    const stem = base.slice(0, -3)
+    candidates.push(`${stem}.ts`, `${stem}.tsx`, `${stem}/index.ts`)
+  } else if (base.endsWith('.mjs')) {
+    candidates.push(`${base.slice(0, -4)}.mts`)
+  } else if (base.endsWith('.jsx')) {
+    candidates.push(`${base.slice(0, -4)}.tsx`)
+  } else if (!/\.[^/]+$/u.test(base)) {
+    candidates.push(`${base}.ts`, `${base}.mjs`, `${base}.js`, `${base}/index.ts`)
+  }
+  for (const candidate of candidates) {
+    const absolute = resolve(root, candidate)
+    if (existsSync(absolute) && statSync(absolute).isFile()) return candidate
+  }
+  return undefined
+}
+
+/** The local modules a file imports at runtime. */
+function importsOf(file: string): string[] {
+  const found: string[] = []
+  for (const specifier of valueSpecifiersOf(file)) {
+    const target = resolveImport(file, specifier)
+    if (target !== undefined) found.push(target)
   }
   return found
 }
@@ -94,20 +149,19 @@ function importClosure(files: Iterable<string>): Set<string> {
   return all
 }
 
-/** The transitive closure of the imports and the reads of a set of files. */
+/**
+ * The transitive closure of the value imports of a set of files, plus the
+ * files the scripts in it read. A file that a script reads as text is not
+ * loaded: its own imports are not followed.
+ */
 function dependencyClosure(files: Iterable<string>): Set<string> {
-  const all = new Set<string>()
-  const queue = [...files]
-  while (queue.length > 0) {
-    const file = queue.pop()!
-    if (all.has(file)) continue
-    const absolute = resolve(root, file)
-    if (!existsSync(absolute) || !statSync(absolute).isFile()) continue
-    all.add(file)
-    queue.push(...importsOf(file))
+  const executed = importClosure(files)
+  const all = new Set(executed)
+  for (const file of executed) {
     // Only the repository's own scripts name the files they read. A data file
     // such as package.json names the paths of the package, not files it reads.
-    if (file.startsWith('scripts/')) queue.push(...readsOf(file))
+    if (!file.startsWith('scripts/')) continue
+    for (const read of readsOf(file)) all.add(read)
   }
   return all
 }
@@ -170,7 +224,26 @@ function isSource(file: string): boolean {
   return !/(?:^|\/)(?:LICENSE|NOTICE|COPYING)[^/]*$/u.test(file) && !file.endsWith('.md')
 }
 
+/** Every file the analysis visited: the required scripts, the lanes' scripts and their sources. */
+const analysed = new Set<string>([
+  ...requiredExecuted,
+  ...[...laneExecuted.values()].flatMap(files => [...files]),
+  ...[...laneSources.values()].flatMap(files => [...files]),
+])
+
 describe('every file a lane runs selects that lane', () => {
+  it('resolves every relative import of the files it analyses', () => {
+    // The resolver has to see the dependencies it exists to follow. A file
+    // that names a relative import and resolves none of them is a resolver
+    // that dropped its input silently, not a file without dependencies.
+    const unresolved: string[] = []
+    for (const file of analysed) {
+      const specifiers = relativeSpecifiersOf(file)
+      if (specifiers.length > 0 && importsOf(file).length === 0) unresolved.push(`${file}: ${specifiers.join(', ')}`)
+    }
+    expect(unresolved).toEqual([])
+  })
+
   it('knows the lanes, their files and the required ones', () => {
     // The analysis has to see something, or it proves nothing.
     expect(laneExecuted.size).toBeGreaterThanOrEqual(6)
@@ -180,6 +253,16 @@ describe('every file a lane runs selects that lane', () => {
     expect(laneExecuted.get('needs-client-matrix')).toContain('scripts/check-packed-profile.mjs')
     expect(laneSources.get('needs-windows-client')).toContain('src/iroh-component.ts')
     expect(laneSources.get('needs-iroh')).toContain('src/iroh-component.ts')
+    // The pinned first-use test names its sources with the emitted `.js`
+    // extension; the resolver has to find the `.ts` file behind it.
+    expect(importsOf('tests/iroh-pinned-first-use.test.ts')).toEqual(expect.arrayContaining([
+      'src/iroh.ts', 'src/iroh-component.ts', 'src/iroh-files.ts', 'src/private-file.ts',
+    ]))
+    for (const file of ['src/iroh.ts', 'src/iroh-files.ts', 'src/private-file.ts']) {
+      expect(laneSources.get('needs-iroh'), file).toContain(file)
+    }
+    // A file a script reads as text is not loaded: its own imports stay out.
+    expect(laneSources.get('needs-windows-client')).not.toContain('src/iroh-manifest.ts')
   })
 
   it('selects the lane of every script it runs, unless a required lane runs the same script', () => {
