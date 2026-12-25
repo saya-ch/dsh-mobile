@@ -113,11 +113,16 @@ jobs:
           path: ${{ runner.temp }}/dsh-runtime
           key: dsh-runtime-${{ matrix.dsh }}-${{ hashFiles('package-lock.json') }}
       - name: Install DSH and pack the Mobile bundle
+        env:
+          # The version reaches the command as data. The matrix holds version
+          # numbers, and a version number carries no character a shell would
+          # read as anything but itself.
+          DSH_VERSION: ${{ matrix.dsh }}
         run: |
           mkdir -p "$RUNNER_TEMP/plugin-package"
           npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/plugin-package"
           mobile_version=$(node -p "require('./package.json').version")
-          npm install --prefix "$RUNNER_TEMP/dsh-runtime" --no-save --package-lock=false "@deepseek-ai/dsh@${{ matrix.dsh }}"
+          npm install --prefix "$RUNNER_TEMP/dsh-runtime" --no-save --package-lock=false "@deepseek-ai/dsh@$DSH_VERSION"
           echo "DSH_BOOT_SMOKE_BIN=$RUNNER_TEMP/dsh-runtime/node_modules/@deepseek-ai/dsh/lib/bin.js" >> "$GITHUB_ENV"
           echo "DSH_BOOT_SMOKE_MOBILE_TARBALL=$RUNNER_TEMP/plugin-package/dsh-mobile-$mobile_version.tgz" >> "$GITHUB_ENV"
       - name: Save the DSH runtime of this version

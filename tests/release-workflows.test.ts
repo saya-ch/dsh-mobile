@@ -10,7 +10,7 @@ interface Workflow {
   readonly jobs: Readonly<Record<string, {
     readonly needs?: string | readonly string[]
     readonly strategy?: { readonly matrix: { readonly dsh: readonly string[] } }
-    readonly steps: readonly { readonly name?: string; readonly run?: string; readonly if?: string }[]
+    readonly steps: readonly { readonly name?: string; readonly run?: string; readonly if?: string; readonly env?: Readonly<Record<string, unknown>> }[]
   }>>
 }
 
@@ -123,10 +123,13 @@ describe('independent plugin and Android release workflows', () => {
     expect(boot.strategy!.matrix.dsh).toContain('0.3.0-rc.4')
     expect(boot.strategy!.matrix.dsh).toContain('0.2.2-rc.1')
     expect(boot.strategy!.matrix.dsh).not.toContain('0.2.2-alpha.2')
-    const installation = boot.steps.find(step => step.name === 'Install DSH and pack the Mobile bundle')!.run!
-    expect(installation).toContain('"@deepseek-ai/dsh@${{ matrix.dsh }}"')
-    expect(installation).not.toContain('@deepseek-ai/cordis@')
-    expect(installation).not.toContain('overrides')
+    const installation = boot.steps.find(step => step.name === 'Install DSH and pack the Mobile bundle')!
+    // The version reaches the command as data, not as text of the script.
+    expect(installation!.env?.DSH_VERSION).toBe('${{ matrix.dsh }}')
+    expect(installation!.run).toContain('"@deepseek-ai/dsh@$DSH_VERSION"')
+    expect(installation!.run).not.toContain('${{ matrix.dsh }}')
+    expect(installation!.run).not.toContain('@deepseek-ai/cordis@')
+    expect(installation!.run).not.toContain('overrides')
     const current = boot.steps.find(step => step.name === 'Verify current upstream settings, module recovery, picker, attachments and compressed mux')!
     expect(current.if).toContain("matrix.dsh == '0.2.2-rc.1'")
     for (const check of ['smoke:mobile-settings', 'smoke:module-settings', 'smoke:directory-picker', 'smoke:attachments', 'smoke:mobile-sidebar', '--compressed-websocket --diagnostics']) {

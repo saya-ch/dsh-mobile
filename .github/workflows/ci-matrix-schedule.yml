@@ -27,7 +27,41 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The dispatched version list becomes the matrix of the sweep below. It is
+  # validated here, before that matrix is built: a request that is not a list
+  # of version numbers is refused instead of becoming a matrix, and it never
+  # falls back to the default list. A sweep without a request covers every
+  # version, and the validation has nothing to refuse.
+  validate-versions:
+    # The sweep belongs to the upstream main branch. A pull request, a fork or
+    # any other branch has no business spending the full matrix.
+    if: github.repository == 'saya-ch/dsh-mobile' && github.ref == 'refs/heads/main'
+    # A check name of its own: this run never reports a required status check.
+    name: Validate the dispatched DSH version list
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    outputs:
+      versions: ${{ steps.validate.outputs.versions }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The validator is the tool of the sweep itself and not of the commit
+          # under test: it checks the request of the dispatch, and the sweep
+          # tests the candidate.
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24.x
+      - name: Validate the requested DSH versions
+        id: validate
+        env:
+          DSH_VERSION_LIST: ${{ inputs.dsh_versions }}
+        run: node scripts/validate-dsh-version-list.mjs
   scheduled-matrix:
+    # The matrix is built from the versions the validation accepted. A refused
+    # request stops the sweep instead of running the default list.
+    needs: validate-versions
     # The sweep belongs to the upstream main branch. A pull request, a fork or
     # any other branch has no business spending the full matrix.
     if: github.repository == 'saya-ch/dsh-mobile' && github.ref == 'refs/heads/main'
@@ -39,8 +73,9 @@ jobs:
       fail-fast: false
       matrix:
         # A scheduled run covers every version. A dispatched run may narrow the
-        # set to the versions a reviewer asks for.
-        dsh: ${{ fromJSON(inputs.dsh_versions != '' && inputs.dsh_versions || '["0.1.7-rc.2", "0.2.0-rc.2", "0.2.1-rc.3", "0.2.1-rc.5", "0.2.2-rc.1", "0.2.2-rc.2", "0.2.2-rc.3", "0.2.3-alpha.2", "0.3.0-rc.1", "0.3.0-rc.2", "0.3.0-rc.3", "0.3.0-rc.4"]') }}
+        # set to the versions a reviewer asks for, and only the versions the
+        # validation accepted become a matrix.
+        dsh: ${{ fromJSON(inputs.dsh_versions != '' && needs.validate-versions.outputs.versions || '["0.1.7-rc.2", "0.2.0-rc.2", "0.2.1-rc.3", "0.2.1-rc.5", "0.2.2-rc.1", "0.2.2-rc.2", "0.2.2-rc.3", "0.2.3-alpha.2", "0.3.0-rc.1", "0.3.0-rc.2", "0.3.0-rc.3", "0.3.0-rc.4"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -78,11 +113,16 @@ jobs:
           path: ${{ runner.temp }}/dsh-runtime
           key: dsh-runtime-${{ matrix.dsh }}-${{ hashFiles('package-lock.json') }}
       - name: Install DSH and pack the Mobile bundle
+        env:
+          # The version reaches the command as data. The validation accepted it
+          # before it became a matrix, and a version number carries no
+          # character a shell would read as anything but itself.
+          DSH_VERSION: ${{ matrix.dsh }}
         run: |
           mkdir -p "$RUNNER_TEMP/plugin-package"
           npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/plugin-package"
           mobile_version=$(node -p "require('./package.json').version")
-          npm install --prefix "$RUNNER_TEMP/dsh-runtime" --no-save --package-lock=false "@deepseek-ai/dsh@${{ matrix.dsh }}"
+          npm install --prefix "$RUNNER_TEMP/dsh-runtime" --no-save --package-lock=false "@deepseek-ai/dsh@$DSH_VERSION"
           echo "DSH_BOOT_SMOKE_BIN=$RUNNER_TEMP/dsh-runtime/node_modules/@deepseek-ai/dsh/lib/bin.js" >> "$GITHUB_ENV"
           echo "DSH_BOOT_SMOKE_MOBILE_TARBALL=$RUNNER_TEMP/plugin-package/dsh-mobile-$mobile_version.tgz" >> "$GITHUB_ENV"
       # Only a scheduled run writes the DSH runtime cache. A dispatched run may

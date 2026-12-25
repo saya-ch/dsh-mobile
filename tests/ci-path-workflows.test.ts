@@ -177,6 +177,36 @@ function versions(matrix: unknown): string[] {
 }
 
 describe('the scheduled sweep', () => {
+  it('validates the requested DSH versions before the matrix is built', async () => {
+    const scheduled = await workflow('ci-matrix-schedule')
+    const validate = scheduled.jobs['validate-versions']!
+    const sweep = scheduled.jobs['scheduled-matrix']!
+    // The matrix is built from the versions the validation accepted, so the
+    // sweep waits for that validation and reads its output.
+    expect(sweep.needs).toContain('validate-versions')
+    expect(String(sweep.strategy!.matrix!.dsh)).toContain('needs.validate-versions.outputs.versions')
+    // The validation refuses a request that is not a list of version numbers.
+    // The sweep never sees such a request: the validation fails first, and
+    // the sweep is skipped with it.
+    expect(validate.steps.some(step => (step.run ?? '').includes('scripts/validate-dsh-version-list.mjs'))).toBe(true)
+    expect(validate.outputs?.versions).toContain('steps.validate.outputs.versions')
+    // A sweep without a request still covers every version.
+    expect(versions(sweep.strategy!.matrix!.dsh)).toHaveLength(12)
+  })
+
+  it('installs the DSH version as data and not as the text of the script', async () => {
+    for (const name of ['ci', 'ci-matrix-schedule']) {
+      const { jobs } = await workflow(name)
+      const job = name === 'ci' ? jobs['mobile-client-boot']! : jobs['scheduled-matrix']!
+      const install = job.steps.find(step => step.name === 'Install DSH and pack the Mobile bundle')!
+      // The version is a value the environment carries, so the script reads it
+      // as a value instead of carrying it as text.
+      expect(install?.env?.DSH_VERSION, name).toBe('${{ matrix.dsh }}')
+      expect(install?.run, name).toContain('"@deepseek-ai/dsh@$DSH_VERSION"')
+      expect(install?.run, name).not.toContain('${{ matrix.dsh }}')
+    }
+  })
+
   it('runs on the upstream main branch only and never on a pull request', async () => {
     const scheduled = await workflow('ci-matrix-schedule')
     expect(scheduled.on.pull_request).toBeUndefined()

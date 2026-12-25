@@ -106,6 +106,11 @@ const RULES = [
   // `npm run verify`. The packed profile contract above is the exception.
   [/(?:^|\/)scripts\/check-[^/]+\.mjs$/u, []],
   [/(?:^|\/)scripts\/build-caddy-component\.mjs$/u, []],
+  // The dispatched DSH version list is validated by the scheduled sweep before
+  // it becomes a matrix. No pull request lane runs the validator: the sweep
+  // covers every version, and the validator has its own test in the required
+  // Gateway check.
+  [/(?:^|\/)scripts\/validate-dsh-version-list\.mjs$/u, []],
   [/(?:^|\/)scripts(?:\/|$)/u, [CLIENT_MATRIX, PUSH]],
   // The client assets are compiled into the Mobile bundle and packed with it.
   [/(?:^|\/)assets(?:\/|$)/u, [CLIENT_MATRIX, PUSH]],
