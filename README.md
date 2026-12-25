@@ -28,13 +28,13 @@
   <a href="#兼容性">兼容性</a> ·
   <a href="docs/README.md">文档</a> ·
   <a href="#贡献者">贡献者</a> ·
-  <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.19">更新记录</a> ·
+  <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.20">更新记录</a> ·
   <a href="README.en.md">English</a>
 </p>
 
 > DSH Mobile 是 DeepSeek Harness 社区插件，原生 App 目前正式支持 Android；另有 **Windows 客户端（alpha 预览）**，支持 Windows 10 1809+ / 11 x64：[下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.6-alpha/dsh-mobile-windows-v0.1.6-alpha-win-x64-setup.exe) · [使用说明](https://github.com/saya-ch/dsh-mobile/blob/main/apps/windows/README.md)。**使用 iPhone 或 iPad？** 可以用 Safari 访问，或[添加到主屏幕作为 Web App（PWA）使用](<#iphone-与-ipad主屏幕-web-apppwa>)，无需下载原生 iOS App。另有可选的 [iPhone 外壳](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md)，仅提供源码预览，不提供安装包。
 >
-> **当前正式版本：0.9.19**。改进移动端历史消息滚动与兼容加载，修复连接诊断、远程提供方切换、推送停用、组件下载和 Windows 证书安装问题；任务进度会话更省，后台认证恢复更安静。
+> **当前正式版本：0.9.20**。iroh 正式支持官方和自定义中继，新增通道状态角标和组件 0.1.0-alpha.3 一键更新。APNs 推送移至设置子页，通用设置新增「移动访问」分组。改进阅读模式、统计栏和宽表横滑，支持同源 `blob:` 下载及私有路由地址。Agent Team 完工提醒会等待队友结束，主机减少重复读取和 Windows ACL 检查。完整更新记录见 [CHANGELOG.md](CHANGELOG.md)。
 >
 > **不知道选哪个远程通道？** 看[按场景的通道选择指南](https://github.com/saya-ch/dsh-mobile/discussions/479)——从「什么都不想配」到「有域名和反向代理」，各档的推荐、代价和平台限制都在里面。
 >
