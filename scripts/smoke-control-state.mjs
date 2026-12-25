@@ -566,7 +566,7 @@ try {
       }))
       assert(boxes.every(box => Math.abs(box.y - boxes[0].y) < 1 && Math.abs(box.width - boxes[0].width) < 1), 'Three actions no longer share one row')
       if (provider !== 'iroh') return
-      const copy = row.getByRole('button', { name: 'Copy pairing link', exact: true })
+      const copy = row.getByRole('button', { name: 'Copy pairing info', exact: true })
       assert.equal(await copy.isVisible(), true)
       assert.equal(await copy.isDisabled(), true, 'An empty descriptor was copyable')
       Object.assign(state.remote, { running: true, state: 'ready', origin: 'https://owned.iroh.localhost:3444' })

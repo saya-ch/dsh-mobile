@@ -313,17 +313,53 @@ pub(super) fn replace_with_name(path: &Path, bytes: &[u8], temporary: &OsStr) ->
     replace_at(&parent, &target, bytes, &temporary)
 }
 
+fn check_existing_target(parent: &File, target: &CString) -> io::Result<()> {
+    for _ in 0..4 {
+        let file = match checked_fd(unsafe {
+            libc::openat(
+                parent.as_raw_fd(),
+                target.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+                0o600,
+            )
+        }) {
+            Ok(value) => value,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let metadata = file.metadata()?;
+        let mode = metadata.mode();
+        if !metadata.is_file()
+            || metadata.uid() != unsafe { libc::geteuid() }
+            || mode & 0o077 != 0
+            || mode & 0o400 == 0
+            || mode & 0o7100 != 0
+        {
+            return Err(denied(
+                "existing private file owner/mode or hard-link count is unsafe",
+            ));
+        }
+        if metadata.nlink() == 1 {
+            return Ok(());
+        }
+        // Concurrent atomic renameat can unlink a safe private inode between openat and fstat.
+        if metadata.nlink() == 0 {
+            continue;
+        }
+        return Err(denied(
+            "existing private file owner/mode or hard-link count is unsafe",
+        ));
+    }
+    Ok(())
+}
+
 fn replace_at(
     parent: &File,
     target: &CString,
     bytes: &[u8],
     temporary: &CString,
 ) -> io::Result<()> {
-    match open_file(parent, target, libc::O_RDONLY) {
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
+    check_existing_target(parent, target)?;
     // Do not remove a pre-existing temporary file, even when creation collides.
     let mut file = open_file(
         parent,
