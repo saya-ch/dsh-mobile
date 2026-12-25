@@ -14,12 +14,12 @@ use jni::JNIEnv;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{oneshot, Mutex as AsyncMutex, OwnedMutexGuard};
 
-use dsh_mobile_iroh_core::parse_relay_urls;
 use super::session_owner::SessionOwner;
 use super::{
     connect_with_options_tracked, AndroidTransportSession, EndpointCleanup, TransportOptions,
     TransportStatus,
 };
+use dsh_mobile_iroh_core::parse_relay_urls;
 
 enum Resource {
     Pending(oneshot::Sender<()>),
@@ -168,19 +168,19 @@ fn connect_request(
         move |connect_cleanup| {
             let relay_urls = relay_urls.clone();
             async move {
-            connect_with_options_tracked(
-                &data_dir,
-                peer,
-                code.as_deref(),
-                &device_name,
-                TransportOptions {
-                    local_port,
-                    relay_urls,
-                    ..TransportOptions::default()
-                },
-                Some(connect_cleanup),
-            )
-            .await
+                connect_with_options_tracked(
+                    &data_dir,
+                    peer,
+                    code.as_deref(),
+                    &device_name,
+                    TransportOptions {
+                        local_port,
+                        relay_urls,
+                        ..TransportOptions::default()
+                    },
+                    Some(connect_cleanup),
+                )
+                .await
             }
         },
     ));
@@ -216,7 +216,9 @@ fn connect_request(
             }
             return Err(match failure {
                 Ok(NativeResult::Cancelled) => "cancelled",
-                Ok(NativeResult::Failed(error)) => classify_connect_failure(&error, relay_configured),
+                Ok(NativeResult::Failed(error)) => {
+                    classify_connect_failure(&error, relay_configured)
+                }
                 Ok(NativeResult::Connected(_, _)) => "connection_failed",
                 Err(_) => "connection_failed",
             });
@@ -265,10 +267,18 @@ fn classify_connect_failure(error: &anyhow::Error, relay_configured: bool) -> &'
         return "port_unavailable";
     }
     if text.contains("No addressing information available") {
-        return if relay_configured { "relay_unreachable" } else { "no_address" };
+        return if relay_configured {
+            "relay_unreachable"
+        } else {
+            "no_address"
+        };
     }
     if text.contains("Unable to connect to remote") {
-        return if relay_configured { "relay_unreachable" } else { "connection_failed" };
+        return if relay_configured {
+            "relay_unreachable"
+        } else {
+            "connection_failed"
+        };
     }
     if text.contains("Android iroh connection timed out") || text.contains("timed out") {
         // Keep generic timeouts as "timeout"; only the explicit iroh messages
@@ -329,7 +339,9 @@ where
     match result {
         Ok(Ok(session)) => NativeResult::Connected(session, lifetime),
         Ok(Err(error)) => NativeResult::Failed(error),
-        Err(_) => NativeResult::Failed(anyhow::anyhow!("the iroh connection task ended unexpectedly")),
+        Err(_) => NativeResult::Failed(anyhow::anyhow!(
+            "the iroh connection task ended unexpectedly"
+        )),
     }
 }
 
@@ -369,9 +381,17 @@ pub extern "system" fn Java_io_github_sayach_dshmobile_IrohNative_nativeConnect(
             .filter(|line| !line.is_empty())
             .map(str::to_owned)
             .collect();
-        let relay_urls = parse_relay_urls(relay_urls.iter().map(String::as_str))
-            .map_err(|_| "invalid_relay")?;
-        connect_request(id, peer, code, device_name, data_dir, local_port, relay_urls)
+        let relay_urls =
+            parse_relay_urls(relay_urls.iter().map(String::as_str)).map_err(|_| "invalid_relay")?;
+        connect_request(
+            id,
+            peer,
+            code,
+            device_name,
+            data_dir,
+            local_port,
+            relay_urls,
+        )
     }));
     match result {
         Ok(Ok(url)) => match env.new_string(url) {
@@ -573,24 +593,57 @@ mod tests {
     #[test]
     fn connect_failures_are_classified_by_their_actual_cause() {
         let relay_failure = anyhow::anyhow!("Unable to connect to remote");
-        assert_eq!(classify_connect_failure(&relay_failure, true), "relay_unreachable");
-        assert_eq!(classify_connect_failure(&relay_failure, false), "connection_failed");
+        assert_eq!(
+            classify_connect_failure(&relay_failure, true),
+            "relay_unreachable"
+        );
+        assert_eq!(
+            classify_connect_failure(&relay_failure, false),
+            "connection_failed"
+        );
         let relay_timeout = anyhow::anyhow!("Unable to connect to remote: timed out");
-        assert_eq!(classify_connect_failure(&relay_timeout, true), "relay_unreachable");
-        assert_eq!(classify_connect_failure(&relay_timeout, false), "connection_failed");
+        assert_eq!(
+            classify_connect_failure(&relay_timeout, true),
+            "relay_unreachable"
+        );
+        assert_eq!(
+            classify_connect_failure(&relay_timeout, false),
+            "connection_failed"
+        );
         let no_address = anyhow::anyhow!("No addressing information available");
-        assert_eq!(classify_connect_failure(&no_address, true), "relay_unreachable");
+        assert_eq!(
+            classify_connect_failure(&no_address, true),
+            "relay_unreachable"
+        );
         assert_eq!(classify_connect_failure(&no_address, false), "no_address");
         let no_address_timeout = anyhow::anyhow!("No addressing information available: timed out");
-        assert_eq!(classify_connect_failure(&no_address_timeout, true), "relay_unreachable");
-        assert_eq!(classify_connect_failure(&no_address_timeout, false), "no_address");
+        assert_eq!(
+            classify_connect_failure(&no_address_timeout, true),
+            "relay_unreachable"
+        );
+        assert_eq!(
+            classify_connect_failure(&no_address_timeout, false),
+            "no_address"
+        );
         let generic_connect = anyhow::anyhow!("failed to connect to the paired host");
-        assert_eq!(classify_connect_failure(&generic_connect, true), "connection_failed");
-        assert_eq!(classify_connect_failure(&generic_connect, false), "connection_failed");
-        let wrapped_generic = anyhow::anyhow!("connection refused")
-            .context("failed to connect to the paired host");
-        assert_eq!(classify_connect_failure(&wrapped_generic, true), "connection_failed");
-        assert_eq!(classify_connect_failure(&wrapped_generic, false), "connection_failed");
+        assert_eq!(
+            classify_connect_failure(&generic_connect, true),
+            "connection_failed"
+        );
+        assert_eq!(
+            classify_connect_failure(&generic_connect, false),
+            "connection_failed"
+        );
+        let wrapped_generic =
+            anyhow::anyhow!("connection refused").context("failed to connect to the paired host");
+        assert_eq!(
+            classify_connect_failure(&wrapped_generic, true),
+            "connection_failed"
+        );
+        assert_eq!(
+            classify_connect_failure(&wrapped_generic, false),
+            "connection_failed"
+        );
         for inner in [
             "relay handshake failed",
             "DNS error while connecting",
@@ -599,8 +652,7 @@ mod tests {
             "No such host is known",
             "failed to resolve host",
         ] {
-            let wrapped =
-                anyhow::anyhow!(inner).context("failed to connect to the paired host");
+            let wrapped = anyhow::anyhow!(inner).context("failed to connect to the paired host");
             assert_eq!(
                 classify_connect_failure(&wrapped, true),
                 "relay_unreachable",
@@ -618,7 +670,10 @@ mod tests {
         assert_eq!(classify_connect_failure(&wrapped_timeout, false), "timeout");
         let wrapped_relay_timeout = anyhow::anyhow!("relay connection timed out")
             .context("failed to connect to the paired host");
-        assert_eq!(classify_connect_failure(&wrapped_relay_timeout, true), "timeout");
+        assert_eq!(
+            classify_connect_failure(&wrapped_relay_timeout, true),
+            "timeout"
+        );
         assert_eq!(
             classify_connect_failure(&anyhow::anyhow!("pairing failed: expired"), true),
             "pairing_failed"
@@ -631,10 +686,7 @@ mod tests {
             "port_unavailable"
         );
         assert_eq!(
-            classify_connect_failure(
-                &anyhow::anyhow!("Android iroh connection timed out"),
-                true
-            ),
+            classify_connect_failure(&anyhow::anyhow!("Android iroh connection timed out"), true),
             "timeout"
         );
         assert_eq!(

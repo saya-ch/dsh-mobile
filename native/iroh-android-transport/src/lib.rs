@@ -272,13 +272,16 @@ pub(crate) async fn connect_with_options_tracked(
             .context("failed to start the Android iroh endpoint")?;
         // Known relay origins are dialled directly as well, so a peer stays
         // reachable when address discovery cannot resolve it.
-        let address = options.relay_urls.iter().fold(
-            EndpointAddr::from(peer),
-            |addr, url| match url.parse::<iroh::RelayUrl>() {
-                Ok(url) => addr.with_relay_url(url),
-                Err(_) => addr,
-            },
-        );
+        let address =
+            options
+                .relay_urls
+                .iter()
+                .fold(EndpointAddr::from(peer), |addr, url| {
+                    match url.parse::<iroh::RelayUrl>() {
+                        Ok(url) => addr.with_relay_url(url),
+                        Err(_) => addr,
+                    }
+                });
         connect_endpoint_tracked(
             endpoint,
             address,

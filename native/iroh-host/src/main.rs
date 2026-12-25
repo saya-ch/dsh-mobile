@@ -1857,7 +1857,9 @@ mod tests {
     #[test]
     fn peer_path_reports_a_clean_relay_host_or_socket_address() {
         let relay: TransportAddr = TransportAddr::Relay(
-            "https://relay.saya.work/".parse::<iroh::RelayUrl>().unwrap(),
+            "https://relay.saya.work/"
+                .parse::<iroh::RelayUrl>()
+                .unwrap(),
         );
         assert_eq!(
             describe_transport_addr(&relay),
@@ -1880,9 +1882,7 @@ mod tests {
             value.get("remote").and_then(|v| v.as_str()),
             Some("relay.saya.work")
         );
-        assert!(!serde_json::to_string(&event)
-            .unwrap()
-            .contains("Relay("));
+        assert!(!serde_json::to_string(&event).unwrap().contains("Relay("));
     }
 
     #[test]

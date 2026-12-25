@@ -491,7 +491,10 @@ mod tests {
             "::ffff:0.0.0.0",
         ] {
             let ip: std::net::IpAddr = unusable.parse().unwrap();
-            assert!(is_unusable_relay_ip(ip), "expected {unusable} to be unusable");
+            assert!(
+                is_unusable_relay_ip(ip),
+                "expected {unusable} to be unusable"
+            );
         }
         for usable in [
             "1.1.1.1",
@@ -540,7 +543,11 @@ mod tests {
     fn windows_dns_error_codes_classify_as_dns_failure() {
         for code in [11001, 11002, 11004] {
             let error = std::io::Error::from_raw_os_error(code);
-            assert_eq!(classify_probe_error(&error), RelayFailure::Dns, "code {code}");
+            assert_eq!(
+                classify_probe_error(&error),
+                RelayFailure::Dns,
+                "code {code}"
+            );
         }
     }
 }

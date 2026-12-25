@@ -115,11 +115,9 @@ where
         }
         // A host whose last label is only digits is an address shorthand
         // (2130706433, 0177.0.0.1), never a relay domain name.
-        if host
-            .rsplit('.')
-            .next()
-            .is_some_and(|label| !label.is_empty() && label.bytes().all(|byte| byte.is_ascii_digit()))
-        {
+        if host.rsplit('.').next().is_some_and(|label| {
+            !label.is_empty() && label.bytes().all(|byte| byte.is_ascii_digit())
+        }) {
             bail!("relay URL must use a domain name, not an IP address");
         }
         if parsed.host_str().is_none()
@@ -164,7 +162,10 @@ pub fn relay_mode_from_urls(urls: &[String]) -> Result<Option<iroh::RelayMode>> 
         let relay: iroh::RelayUrl = url
             .parse()
             .map_err(|_| anyhow::anyhow!("relay URL is not a valid URL"))?;
-        map.insert(relay.clone(), std::sync::Arc::new(iroh::RelayConfig::from(relay)));
+        map.insert(
+            relay.clone(),
+            std::sync::Arc::new(iroh::RelayConfig::from(relay)),
+        );
     }
     map.extend(&iroh::RelayMode::Default.relay_map());
     Ok(Some(iroh::RelayMode::Custom(map)))
@@ -661,7 +662,10 @@ mod tests {
 
     #[test]
     fn relay_urls_are_validated_deduplicated_and_join_the_n0_candidate_pool() {
-        assert_eq!(parse_relay_urls(Vec::<String>::new()).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            parse_relay_urls(Vec::<String>::new()).unwrap(),
+            Vec::<String>::new()
+        );
         assert!(relay_mode_from_urls(&[]).unwrap().is_none());
         let urls = vec![
             "https://Relay.Example.com:443".to_string(),
@@ -713,9 +717,15 @@ mod tests {
             .collect();
         assert!(parse_relay_urls(repeated.iter().map(String::as_str)).is_err());
         // The encoded list is bounded so it still fits the pairing descriptor.
-        let long_name = |index: usize| format!("https://relay-{index}-{}.example.com/", "n".repeat(60));
+        let long_name =
+            |index: usize| format!("https://relay-{index}-{}.example.com/", "n".repeat(60));
         let within: Vec<String> = (0..5).map(long_name).collect();
-        assert_eq!(parse_relay_urls(within.iter().map(String::as_str)).unwrap().len(), 5);
+        assert_eq!(
+            parse_relay_urls(within.iter().map(String::as_str))
+                .unwrap()
+                .len(),
+            5
+        );
         let oversized: Vec<String> = (0..6).map(long_name).collect();
         assert!(parse_relay_urls(oversized.iter().map(String::as_str)).is_err());
     }
