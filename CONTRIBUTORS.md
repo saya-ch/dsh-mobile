@@ -4,7 +4,7 @@ GitHub 的 [Contributors 图表](https://github.com/saya-ch/dsh-mobile/graphs/co
 
 GitHub's Contributors graph counts commits on the default branch; issue reports and PR proposals cannot be manually added to it. This page credits community members by how they contributed. The repository maintainer and automated dependency updates remain visible in GitHub's history.
 
-## 未发布 / Unreleased
+## 0.9.20 贡献 / Contributions in 0.9.20
 
 感谢 [@chintoleung](https://github.com/chintoleung) 在 [#581](https://github.com/saya-ch/dsh-mobile/pull/581) 抑制 Agent Team 中间回复造成的提前完工通知，并让 Android 实时任务进度等待子代理完成。
 
