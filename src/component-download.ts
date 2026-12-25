@@ -95,11 +95,23 @@ export const COMPONENT_TOTAL_BUDGET_MS = 4 * 60 * 60 * 1000
 const DOWNLOAD_ATTEMPTS = 2
 const RETRY_DELAY_MS = 750
 
+/**
+ * A response body that ended before the pinned length.
+ *
+ * The peer closed early or a proxy cut the stream: a transport interruption,
+ * not a verdict about the artifact, so the downloader retries it once like any
+ * other interrupted transfer. The message stays the component's stable
+ * `*_download_size_mismatch` code and the cause carries the received count.
+ */
+class TruncatedDownloadError extends Error {}
+
 /** Whether a failure is a transport problem worth a second attempt rather than a verdict. */
 function isRetryable(error: unknown): boolean {
   // undici reports network faults as TypeError('fetch failed'), and a 5xx is worth one more try.
   if (error instanceof TypeError) return true
   if (error instanceof Error && /_download_http_5\d\d$/u.test(error.message)) return true
+  // A body cut short of the pinned length is an interrupted transfer, not a verdict.
+  if (error instanceof TruncatedDownloadError) return true
   return false
 }
 
@@ -189,9 +201,13 @@ async function transferWithIdleDeadline(
     if (!response.ok) throw new Error(`${request.errorPrefix}_download_http_${String(response.status)}`)
     const contentLength = response.headers.get('content-length')
     if (contentLength !== null && (!/^\d+$/u.test(contentLength) || Number(contentLength) !== request.expectedBytes)) {
-      throw new Error(`${request.errorPrefix}_download_size_mismatch`)
+      throw new Error(`${request.errorPrefix}_download_size_mismatch`, {
+        cause: new Error(`content-length ${contentLength} does not match pinned ${String(request.expectedBytes)}`),
+      })
     }
-    if (response.body === null) throw new Error(`${request.errorPrefix}_download_size_mismatch`)
+    if (response.body === null) {
+      throw new Error(`${request.errorPrefix}_download_size_mismatch`, { cause: new Error('response has no body') })
+    }
     const bytes = new Uint8Array(request.expectedBytes)
     reader = response.body.getReader()
     let received = 0
@@ -220,13 +236,19 @@ async function transferWithIdleDeadline(
         : await Promise.race([reader.read(), idle])
       if (chunk.done) { ended = true; break }
       if (chunk.value.byteLength > bytes.byteLength - received) {
-        throw new Error(`${request.errorPrefix}_download_size_mismatch`)
+        throw new Error(`${request.errorPrefix}_download_size_mismatch`, {
+          cause: new Error(`response exceeds pinned ${String(request.expectedBytes)} bytes`),
+        })
       }
       bytes.set(chunk.value, received)
       received += chunk.value.byteLength
       request.onProgress?.(received, request.expectedBytes, attempt)
     }
-    if (received !== request.expectedBytes) throw new Error(`${request.errorPrefix}_download_size_mismatch`)
+    if (received !== request.expectedBytes) {
+      throw new TruncatedDownloadError(`${request.errorPrefix}_download_size_mismatch`, {
+        cause: new Error(`received ${String(received)} of ${String(request.expectedBytes)} bytes`),
+      })
+    }
     return bytes
   } finally {
     if (idleTimer !== undefined) clearTimeout(idleTimer)
@@ -239,8 +261,9 @@ async function transferWithIdleDeadline(
 
 /**
  * Download a pinned artifact, following at most one validated redirect, and check its exact length.
- * A transport failure is retried once; a length or redirect verdict is not. The caller still
- * verifies the SHA-256 before publishing anything.
+ * A transport failure is retried once, including a body cut short of the pinned length; a length
+ * verdict from the response metadata or a redirect decision is not. The caller still verifies the
+ * SHA-256 before publishing anything.
  * @param request - the pinned URL, its exact byte length and the caller's error prefix.
  * @returns the artifact bytes.
  */

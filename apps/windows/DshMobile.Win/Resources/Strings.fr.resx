@@ -319,6 +319,10 @@ Il s’agit peut-être du lien d’un autre ordinateur. Poursuivre l’appairage
     <value>Les identifiants d’appareil de cet ordinateur ont expiré ou sont illisibles. Coller le lien d’appairage actuel de cet ordinateur ; l’adresse et le nom seront mis à jour automatiquement.</value>
     <comment>Message box body when the stored credential is unusable</comment>
   </data>
+  <data name="Pairing_ReneedIrohBody" xml:space="preserve">
+    <value>Les identifiants d’appareil de cet ordinateur ont expiré ou sont illisibles. Générer un nouveau QR code et coller le descripteur d’appairage iroh actuel (JSON) de cet ordinateur.</value>
+    <comment>Message box body when a stored iroh credential is unusable</comment>
+  </data>
   <data name="Pairing_NotSameComputer" xml:space="preserve">
     <value>Le nouveau lien ne correspond pas au même ordinateur (instanceId différent)</value>
     <comment>Exception message surfaced as "配对链接错误：" in the invalid-content dialog</comment>
@@ -419,6 +423,14 @@ Il s’agit peut-être du lien d’un autre ordinateur. Poursuivre l’appairage
     <value>Progression de la mise à jour</value>
     <comment>Accessible name for the update download progress bar</comment>
   </data>
+  <data name="Connect_Reconnect" xml:space="preserve">
+    <value>Reconnecter</value>
+    <comment>Browser bar reconnect button label</comment>
+  </data>
+  <data name="Connect_ReconnectTooltip" xml:space="preserve">
+    <value>Reconnecter à cet ordinateur</value>
+    <comment>Browser bar reconnect button tooltip</comment>
+  </data>
   <data name="Connect_Disconnect" xml:space="preserve">
     <value>Déconnecter</value>
     <comment>Browser bar disconnect button label</comment>
@@ -466,6 +478,14 @@ Il s’agit peut-être du lien d’un autre ordinateur. Poursuivre l’appairage
   <data name="Connect_PreparingIroh" xml:space="preserve">
     <value>Préparation du composant iroh</value>
     <comment>Progress status while acquiring the sidecar artifact</comment>
+  </data>
+  <data name="Connect_DownloadingIroh" xml:space="preserve">
+    <value>Téléchargement du composant iroh ({0:0.0} / {1:0.0} Mo)</value>
+    <comment>Progress status while downloading the iroh sidecar</comment>
+  </data>
+  <data name="Connect_VerifyingIroh" xml:space="preserve">
+    <value>Vérification du composant iroh</value>
+    <comment>Progress status while verifying the iroh sidecar</comment>
   </data>
   <data name="Connect_Retrying" xml:space="preserve">
     <value>Nouvelle tentative de connexion ({0}/{1})</value>
@@ -586,11 +606,27 @@ Vérifier que la passerelle de l’ordinateur est en cours d’exécution, puis 
     <value>Délai de connexion dépassé. Vérifier que le canal iroh de l’ordinateur est prêt et que les réseaux des deux côtés sont joignables, puis réessayer.</value>
     <comment>Hint for a timeout/cancellation</comment>
   </data>
+  <data name="Diagnosis_TimeoutDirect" xml:space="preserve">
+    <value>Délai de connexion dépassé. Vérifier que la passerelle de l’ordinateur est en cours d’exécution et joignable, puis réessayer.</value>
+    <comment>Hint for a LAN/remote timeout/cancellation</comment>
+  </data>
+  <data name="Diagnosis_IrohRelayUnsupported" xml:space="preserve">
+    <value>La version actuelle du composant iroh ne prend pas en charge les relais personnalisés (--relay-url).
+
+Mettre à jour le client et le composant iroh avant d’utiliser un relais personnalisé, ou supprimer ce relais et réessayer.</value>
+    <comment>Hint when the pinned sidecar predates --relay-url</comment>
+  </data>
+  <data name="Diagnosis_SidecarDownloadFailed" xml:space="preserve">
+    <value>Échec du téléchargement ou de la vérification du composant iroh.
+
+Vérifier la connexion réseau ou le proxy puis réessayer ; en cas d’échec répété, installer d’abord le composant iroh via le plugin DSH Mobile sur l’ordinateur.</value>
+    <comment>Hint when the iroh sidecar download or SHA-256/size verification fails</comment>
+  </data>
   <data name="Diagnosis_IrohNoAddress" xml:space="preserve">
     <value>iroh ne trouve pas l’adresse de cet ordinateur (2 nouvelles tentatives automatiques effectuées).
 
 EndpointId : {0}
-Autoriser le DNS et l’UDP vers dns.iroh.link, iroh.link et relay.iroh.network dans le proxy ou le VPN.</value>
+Autoriser le DNS et l’UDP vers dns.iroh.link, iroh.link, *.relay.n0.iroh.link et tout domaine de relais personnalisé (tel que relay.saya.work) dans le proxy ou le VPN.</value>
     <comment>iroh discovery found no addressing information</comment>
   </data>
   <data name="Diagnosis_IrohConnectTimeout" xml:space="preserve">

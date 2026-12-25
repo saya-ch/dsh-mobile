@@ -57,6 +57,7 @@ import { BlockedUpgradePathLog, WebSocketPathStore } from './websocket-paths.js'
 import { FunnelController, funnelExecutable } from './funnel.js'
 import { IrohComponentManager, type IrohComponentStatus } from './iroh-component.js'
 import { IrohController } from './iroh.js'
+import { irohRelayConfiguration, irohSidecarSupportsRelay, JsonIrohRelayStore, parseIrohRelaySettings, type IrohRelayConfiguration } from './iroh-relay-config.js'
 import { ensureIrohTls, irohGatewayConfig, irohTlsPaths } from './iroh-tls.js'
 import { CpolarController } from './cpolar.js'
 import { CpolarComponentManager, type CpolarComponentStatus } from './cpolar-component.js'
@@ -636,6 +637,7 @@ function remoteControlPayload(
   originConfiguration: OriginConfigurationStatus,
   caddyComponentStatus: CaddyComponentStatus,
   irohComponent: IrohComponentStatus,
+  irohRelayConfiguration: IrohRelayConfiguration,
 ): Record<string, unknown> {
   return {
     provider,
@@ -646,6 +648,9 @@ function remoteControlPayload(
     ...(status.loginUrl === undefined ? {} : { loginUrl: status.loginUrl }),
     ...(status.setupUrl === undefined ? {} : { setupUrl: status.setupUrl }),
     ...(status.errorCode === undefined ? {} : { errorCode: status.errorCode }),
+    // A relay that stayed unreachable is a degradation, not a failure: the
+    // channel keeps working, so the panel needs the reason next to the hint.
+    ...(('relayDiagnostic' in status) ? { relayDiagnostic: (status as { relayDiagnostic?: unknown }).relayDiagnostic } : {}),
     ...(gateway === undefined ? {} : { extensions: gateway.extensionStatus() }),
     providers: {
       tailscale: { bundled: true, running: providerStatuses.tailscale.enabled, state: providerStatuses.tailscale.state },
@@ -681,6 +686,9 @@ function remoteControlPayload(
         running: providerStatuses.iroh.enabled,
         state: providerStatuses.iroh.state,
         component: irohComponent,
+        configuration: irohRelayConfiguration,
+        ...(('relay' in providerStatuses.iroh) ? { relay: (providerStatuses.iroh as { relay?: unknown }).relay } : {}),
+        ...(('path' in providerStatuses.iroh) ? { path: (providerStatuses.iroh as { path?: unknown }).path } : {}),
       },
     },
   }
@@ -690,7 +698,7 @@ function remoteControlPayload(
  * Candidate directories for an installed `dsh-mobile-iroh` companion package.
  *
  * A verified companion copy is reused without downloading during the
- * transition away from the experimental companion repository. An explicit
+ * transition away from the companion repository. An explicit
  * absolute override wins for tests and unusual layouts, otherwise the
  * sibling of this package covers the hoisted npm layout while realpath
  * (applied at verification) follows pnpm links.
@@ -1819,8 +1827,8 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
   const macFileAccess = new MacFileAccessProbe()
   await frpComponent.initialize()
   // The iroh sidecar is distributed by this plugin from a pinned release; a
-  // verified companion copy is still reused without downloading while the
-  // experimental companion repository exists.
+  // verified companion copy is still reused without downloading while a
+  // companion repository exists.
   const irohComponent = new IrohComponentManager({
     stateDirectory,
     locateCompanionRoots: () => locateIrohCompanionRoots(import.meta.url),
@@ -2055,7 +2063,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       return candidate
   }
   /**
-   * Gateway factory for the experimental iroh provider.
+   * Gateway factory for the iroh provider.
    *
    * The endpoint identity resolves inside the controller start, so TLS is
    * ensured here per endpoint: a stable CA with a leaf for the exact
@@ -2079,6 +2087,8 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       entry => { logger.warn('auth failure %s', JSON.stringify(entry)) },
       entry => { logger.warn('http failure %s', JSON.stringify(entry)) },
       entry => { logger.info('upstream auth %s', JSON.stringify(entry)) },
+      entry => { logger.warn('slow api %s', JSON.stringify(entry)) },
+      pushGatewayFacade,
     )
     registerRemoteTaskProgress(candidate)
     try { await candidate.start() } catch (error) {
@@ -2145,6 +2155,8 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
   const frpStore = new JsonMobileAccessControlStore(join(remoteDirectory, 'frp', 'control.json'), false, logger)
   const originStore = new JsonMobileAccessControlStore(join(remoteDirectory, 'origin', 'control.json'), false, logger)
   const irohStore = new JsonMobileAccessControlStore(join(remoteDirectory, 'iroh', 'control.json'), false, logger)
+  const irohRelayStore = new JsonIrohRelayStore(join(remoteDirectory, 'iroh', 'relay.json'), template.irohRelay, (message, ...args) => { logger.warn(message, ...args) })
+  await irohRelayStore.load()
   const caddyController = new CaddyController({
     store: createVolatileRemoteControlStore(),
     component: caddyComponent,
@@ -2163,6 +2175,11 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     component: irohComponent,
     dataDirectory: join(remoteDirectory, 'iroh', 'sidecar'),
     createGateway: endpointId => createIrohGateway(endpointId),
+    maintainTls: async (endpointId, gateway) => {
+      await ensureIrohTls(endpointId, remoteDeviceFile, stateDirectory)
+      await gateway.refreshProvidedTls()
+    },
+    relaySettings: () => irohRelayStore.get(),
     onFailure: ({ errorCode, diagnostic }) => {
       logger.warn('iroh startup failed: %s%s', errorCode, diagnostic === undefined ? '' : `; ${diagnostic}`)
     },
@@ -2265,6 +2282,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     originConfig.status(),
     caddyComponent.status(),
     irohComponent.status(),
+    irohRelayConfiguration(irohRelayStore.get(), irohComponent.status().version),
   ), originMode: originController.mode(), caddyConfiguration: caddyConfig.status(), caddyState: caddyController.status(),
   ...(macFileAccess.applicable ? { macosHost: true, macFileAccess: macFileAccess.status() } : {}) })
   const lanPayload = (): Record<string, unknown> => ({
@@ -2415,6 +2433,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
         state: remote.state,
         ...(remote.origin === undefined ? {} : { origin: remote.origin }),
         ...(remote.errorCode === undefined ? {} : { errorCode: remote.errorCode }),
+        ...(('relayDiagnostic' in remote && typeof remote.relayDiagnostic === 'string') ? { relayDiagnostic: remote.relayDiagnostic } : {}),
       },
     }, pinnedFrpProbe === undefined ? {} : { remote: pinnedFrpProbe }) as unknown as Record<string, unknown>
   }
@@ -3027,6 +3046,43 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
           sendJson(response, 200, remotePayload(), false)
           return
         }
+        if (request.method === 'POST' && target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/remote/iroh/relay`) {
+          const body = await readJsonObject(request, 4096)
+          let settings
+          try {
+            settings = parseIrohRelaySettings(body)
+          } catch {
+            throw new HttpError(400, 'iroh_relay_invalid')
+          }
+          // A sidecar older than the first --relay-url release would ignore the
+          // argument and silently keep using n0, so the choice is refused with a
+          // clear reason instead of pretending the relay is in effect.
+          if (settings.urls.length > 0 && !irohSidecarSupportsRelay(irohComponent.status().version)) {
+            throw new HttpError(409, 'iroh_relay_sidecar_required')
+          }
+          await remoteProviders.mutate(async () => {
+            await irohRelayStore.save(settings)
+            if (remoteControllers.iroh.status().enabled) await remoteControllers.iroh.reconnect()
+          })
+          sendJson(response, 200, remotePayload(), false)
+          return
+        }
+        if (request.method === 'GET' && target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/remote/iroh/devices`) {
+          if (remoteProviders.selected !== 'iroh') throw new HttpError(409, 'iroh_not_ready')
+          const devices = await irohController.listDevices()
+          sendJson(response, 200, { devices }, false)
+          return
+        }
+        if (request.method === 'POST' && target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/remote/iroh/devices/forget`) {
+          const body = await readJsonObject(request, 4096)
+          if (typeof body.id !== 'string' || !/^[0-9a-f]{64}$/u.test(body.id)) {
+            throw new HttpError(400, 'bad_request')
+          }
+          const id = body.id
+          const devices = await remoteProviders.mutateSelected('iroh', async () => irohController.forgetDevice(id))
+          sendJson(response, 200, { devices }, false)
+          return
+        }
         if (request.method === 'POST' && target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/remote/iroh/pairing/begin`) {
           await readJsonObject(request, 4096)
           logger.info('iroh pairing window requested')
@@ -3222,6 +3278,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
           if (body.confirm !== true) throw new HttpError(400, 'bad_request')
           await remoteProviders.mutate(async controller => {
             await controller.reset()
+            await irohController.clearTransportDevices()
             await rm(remoteDeviceFile, { force: true })
           })
           sendJson(response, 200, remotePayload(), false)

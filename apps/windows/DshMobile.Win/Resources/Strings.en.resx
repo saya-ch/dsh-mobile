@@ -319,6 +319,10 @@ You may have pasted another computer's link. Continue pairing?</value>
     <value>This computer's device credentials have expired or cannot be read. Paste the computer's current pairing link; the address and name update automatically.</value>
     <comment>Message box body when the stored credential is unusable</comment>
   </data>
+  <data name="Pairing_ReneedIrohBody" xml:space="preserve">
+    <value>This computer's device credentials have expired or cannot be read. Generate a new QR code and paste this computer's current iroh pairing descriptor (JSON).</value>
+    <comment>Message box body when a stored iroh credential is unusable</comment>
+  </data>
   <data name="Pairing_NotSameComputer" xml:space="preserve">
     <value>The new link is not for the same computer (instanceId differs)</value>
     <comment>Exception message surfaced as "配对链接错误：" in the invalid-content dialog</comment>
@@ -419,6 +423,14 @@ You may have pasted another computer's link. Continue pairing?</value>
     <value>Update progress</value>
     <comment>Accessible name for the update download progress bar</comment>
   </data>
+  <data name="Connect_Reconnect" xml:space="preserve">
+    <value>Reconnect</value>
+    <comment>Browser bar reconnect button label</comment>
+  </data>
+  <data name="Connect_ReconnectTooltip" xml:space="preserve">
+    <value>Reconnect to this computer</value>
+    <comment>Browser bar reconnect button tooltip</comment>
+  </data>
   <data name="Connect_Disconnect" xml:space="preserve">
     <value>Disconnect</value>
     <comment>Browser bar disconnect button label</comment>
@@ -466,6 +478,14 @@ You may have pasted another computer's link. Continue pairing?</value>
   <data name="Connect_PreparingIroh" xml:space="preserve">
     <value>Preparing the iroh component</value>
     <comment>Progress status while acquiring the sidecar artifact</comment>
+  </data>
+  <data name="Connect_DownloadingIroh" xml:space="preserve">
+    <value>Downloading iroh component ({0:0.0} / {1:0.0} MB)</value>
+    <comment>Progress status while downloading the iroh sidecar</comment>
+  </data>
+  <data name="Connect_VerifyingIroh" xml:space="preserve">
+    <value>Verifying iroh component</value>
+    <comment>Progress status while verifying the iroh sidecar</comment>
   </data>
   <data name="Connect_Retrying" xml:space="preserve">
     <value>Retrying connection ({0}/{1})</value>
@@ -586,11 +606,27 @@ Make sure the gateway is running on the computer and paste that computer's curre
     <value>Connection timed out. Make sure the iroh channel on the computer is ready and that both sides are reachable, then retry.</value>
     <comment>Hint for a timeout/cancellation</comment>
   </data>
+  <data name="Diagnosis_TimeoutDirect" xml:space="preserve">
+    <value>Connection timed out. Make sure the gateway on the computer is running and reachable, then retry.</value>
+    <comment>Hint for a LAN/remote timeout/cancellation</comment>
+  </data>
+  <data name="Diagnosis_IrohRelayUnsupported" xml:space="preserve">
+    <value>The current iroh component version does not support custom relays (--relay-url).
+
+Update the client and iroh component before using a custom relay, or remove the relay setting and retry.</value>
+    <comment>Hint when the pinned sidecar predates --relay-url</comment>
+  </data>
+  <data name="Diagnosis_SidecarDownloadFailed" xml:space="preserve">
+    <value>Downloading or verifying the iroh component failed.
+
+Check your network/proxy connection and retry; if it keeps failing, install the iroh component via the DSH Mobile plugin on the computer first.</value>
+    <comment>Hint when the iroh sidecar download or SHA-256/size verification fails</comment>
+  </data>
   <data name="Diagnosis_IrohNoAddress" xml:space="preserve">
     <value>iroh cannot find an address for that computer (retried automatically twice).
 
 EndpointId: {0}
-Allow DNS and UDP for dns.iroh.link, iroh.link and relay.iroh.network in your proxy/VPN.</value>
+Allow DNS and UDP for dns.iroh.link, iroh.link, *.relay.n0.iroh.link, and any custom relay domain (such as relay.saya.work) in your proxy/VPN.</value>
     <comment>iroh discovery found no addressing information</comment>
   </data>
   <data name="Diagnosis_IrohConnectTimeout" xml:space="preserve">

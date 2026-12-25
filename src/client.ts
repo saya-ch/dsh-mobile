@@ -676,6 +676,8 @@ function MobileTaskNotificationRow(): unknown {
 interface MobileBackgroundNotificationCopy {
   readonly title: string
   readonly description: string
+  readonly unsupported: string
+  readonly unsupportedIroh: string
   readonly enabled: string
   readonly disabled: string
   readonly busy: string
@@ -688,6 +690,8 @@ function mobileBackgroundNotificationCopy(locale: MobileControlLocale): MobileBa
   if (locale === 'zh') return {
     title: '后台任务提醒',
     description: 'App 页面被系统挂起后，通过可关闭的常驻连接继续接收任务完成提醒。',
+    unsupported: '当前连接暂不支持后台任务提醒。',
+    unsupportedIroh: 'iroh 通道暂不支持后台任务提醒。',
     enabled: '关闭后台提醒',
     disabled: '开启后台提醒',
     busy: '正在处理…',
@@ -698,6 +702,8 @@ function mobileBackgroundNotificationCopy(locale: MobileControlLocale): MobileBa
   if (locale === 'it') return {
     title: 'Promemoria in background',
     description: 'Continua a ricevere gli avvisi quando Android sospende la pagina, tramite una connessione persistente disattivabile.',
+    unsupported: 'I promemoria in background non sono disponibili su questa connessione.',
+    unsupportedIroh: 'I promemoria in background non sono disponibili sulle connessioni iroh.',
     enabled: 'Disattiva promemoria',
     disabled: 'Attiva promemoria',
     busy: 'Operazione…',
@@ -708,6 +714,8 @@ function mobileBackgroundNotificationCopy(locale: MobileControlLocale): MobileBa
   if (locale === 'ja') return {
     title: 'バックグラウンドタスクの通知',
     description: 'Android がページを一時停止しても、閉じられる常時接続を通じてタスク完了の通知を受け続けます。',
+    unsupported: 'この接続ではバックグラウンドタスクの通知は利用できません。',
+    unsupportedIroh: 'iroh 接続ではバックグラウンドタスクの通知は利用できません。',
     enabled: 'バックグラウンド通知を無効にする',
     disabled: 'バックグラウンド通知を有効にする',
     busy: '処理中…',
@@ -718,6 +726,8 @@ function mobileBackgroundNotificationCopy(locale: MobileControlLocale): MobileBa
   if (locale === 'ko') return {
     title: '백그라운드 작업 알림',
     description: 'Android가 페이지를 일시정지한 후에도 해제 가능한 영구 연결을 통해 작업 완료 알림을 계속 받습니다.',
+    unsupported: '이 연결에서는 백그라운드 작업 알림을 사용할 수 없습니다.',
+    unsupportedIroh: 'iroh 연결에서는 백그라운드 작업 알림을 사용할 수 없습니다.',
     enabled: '백그라운드 알림 끄기',
     disabled: '백그라운드 알림 켜기',
     busy: '처리 중…',
@@ -728,6 +738,8 @@ function mobileBackgroundNotificationCopy(locale: MobileControlLocale): MobileBa
   if (locale === 'es') return {
     title: 'Recordatorios de tareas en segundo plano',
     description: 'Sigue recibiendo avisos de tareas completadas después de que Android suspenda la página, mediante una conexión persistente que puedes cerrar.',
+    unsupported: 'Los recordatorios en segundo plano no están disponibles en esta conexión.',
+    unsupportedIroh: 'Los recordatorios en segundo plano no están disponibles en conexiones iroh.',
     enabled: 'Desactivar recordatorios en segundo plano',
     disabled: 'Activar recordatorios en segundo plano',
     busy: 'Procesando…',
@@ -738,6 +750,8 @@ function mobileBackgroundNotificationCopy(locale: MobileControlLocale): MobileBa
   if (locale === 'fr') return {
     title: 'Rappels des tâches en arrière-plan',
     description: 'Continuer à recevoir des alertes de fin de tâche après la mise en veille de la page par Android, via une connexion persistante que l\'on peut fermer.',
+    unsupported: 'Les rappels en arrière-plan ne sont pas disponibles sur cette connexion.',
+    unsupportedIroh: 'Les rappels en arrière-plan ne sont pas disponibles sur les connexions iroh.',
     enabled: 'Désactiver les rappels en arrière-plan',
     disabled: 'Activer les rappels en arrière-plan',
     busy: 'Traitement…',
@@ -748,6 +762,8 @@ function mobileBackgroundNotificationCopy(locale: MobileControlLocale): MobileBa
   if (locale === 'de') return {
     title: 'Aufgabenbenachrichtigungen im Hintergrund',
     description: 'Erhalten Sie weiterhin Benachrichtigungen über abgeschlossene Aufgaben, nachdem Android die Seite angehalten hat – über eine dauerhafte Verbindung, die Sie schließen können.',
+    unsupported: 'Aufgabenbenachrichtigungen im Hintergrund sind über diese Verbindung nicht verfügbar.',
+    unsupportedIroh: 'Aufgabenbenachrichtigungen im Hintergrund sind über iroh-Verbindungen nicht verfügbar.',
     enabled: 'Hintergrundbenachrichtigungen deaktivieren',
     disabled: 'Hintergrundbenachrichtigungen aktivieren',
     busy: 'Wird verarbeitet…',
@@ -758,12 +774,54 @@ function mobileBackgroundNotificationCopy(locale: MobileControlLocale): MobileBa
   return {
     title: 'Background task reminders',
     description: 'Keep receiving completion alerts after Android suspends the page, through a dismissible persistent connection.',
+    unsupported: 'Background task reminders are not available on this connection.',
+    unsupportedIroh: 'Background task reminders are not available on iroh connections.',
     enabled: 'Disable background reminders',
     disabled: 'Enable background reminders',
     busy: 'Working…',
     error: 'Could not update background reminders. Check notification permission and the active connection.',
     connected: 'Connected',
     disconnected: 'Not connected',
+  }
+}
+
+export interface MobileBackgroundNotificationState {
+  readonly enabled: boolean
+  readonly supported?: boolean | undefined
+  readonly reason?: string | undefined
+  readonly connected?: boolean | undefined
+  readonly lastError?: string | undefined
+  readonly busy?: boolean | undefined
+  readonly error?: boolean | undefined
+}
+
+export interface MobileBackgroundNotificationRowView {
+  readonly description: string
+  readonly canToggle: boolean
+  readonly buttonLabel: string
+  readonly pressed: boolean
+}
+
+/** Map the App's background-notification status into row description and toggle visibility. */
+export function mobileBackgroundNotificationRowState(
+  locale: MobileControlLocale,
+  state: MobileBackgroundNotificationState,
+): MobileBackgroundNotificationRowView {
+  const copy = mobileBackgroundNotificationCopy(locale)
+  if (state.supported === false) {
+    return {
+      description: state.reason === 'iroh_unsupported' ? copy.unsupportedIroh : copy.unsupported,
+      canToggle: false,
+      buttonLabel: copy.disabled,
+      pressed: false,
+    }
+  }
+  const statusText = state.enabled ? mobileBackgroundStatusText(locale, state.connected, state.lastError) : undefined
+  return {
+    description: state.error ? copy.error : statusText ?? copy.description,
+    canToggle: true,
+    buttonLabel: state.busy ? copy.busy : state.enabled ? copy.enabled : copy.disabled,
+    pressed: state.enabled,
   }
 }
 
@@ -782,6 +840,7 @@ export function mobileBackgroundStatusText(
 /** Android-only opt-in for the foreground SSE fallback when the WebView is suspended. */
 function MobileBackgroundNotificationRow(): unknown {
   const [supported, setSupported] = useState(false)
+  const [unsupportedReason, setUnsupportedReason] = useState<string | undefined>(undefined)
   const [enabled, setEnabled] = useState(false)
   const [connected, setConnected] = useState<boolean | undefined>(undefined)
   const [lastError, setLastError] = useState<string | undefined>(undefined)
@@ -794,27 +853,38 @@ function MobileBackgroundNotificationRow(): unknown {
       const attempt = ++generation.current
       const bridge = window.__DSH_MOBILE_NATIVE__
       if (bridge === undefined) {
-        if (active) { setSupported(false); setError(false) }
+        if (active) { setSupported(false); setUnsupportedReason(undefined); setError(false) }
         return
       }
       void Promise.resolve(bridge.capabilities()).then(async capabilities => {
         const available = capabilities.includes('notification.background.get') && capabilities.includes('notification.background.set')
         if (!active || attempt !== generation.current) return
         setSupported(available)
-        if (!available) return
+        if (!available) { setUnsupportedReason(undefined); return }
         const result = await bridge.invoke('notification.background.get', {}) as {
           readonly enabled?: unknown
+          readonly supported?: unknown
+          readonly reason?: unknown
           readonly connected?: unknown
           readonly lastError?: unknown
         }
         if (!active || attempt !== generation.current) return
+        if (result?.supported === false) {
+          setEnabled(false)
+          setConnected(undefined)
+          setLastError(undefined)
+          setUnsupportedReason(typeof result.reason === 'string' && result.reason !== '' ? result.reason : 'unsupported')
+          setError(false)
+          return
+        }
+        setUnsupportedReason(undefined)
         if (typeof result?.enabled !== 'boolean') throw new Error('invalid background notification status')
         setEnabled(result.enabled)
         setConnected(typeof result.connected === 'boolean' ? result.connected : undefined)
         setLastError(typeof result.lastError === 'string' ? result.lastError : undefined)
         setError(false)
       }).catch(() => {
-        if (active && attempt === generation.current) { setSupported(true); setError(true) }
+        if (active && attempt === generation.current) { setSupported(true); setUnsupportedReason(undefined); setError(true) }
       })
     }
     refresh()
@@ -828,10 +898,18 @@ function MobileBackgroundNotificationRow(): unknown {
   if (!supported) return null
   const locale = selectedMobileControlLocale()
   const copy = mobileBackgroundNotificationCopy(locale)
-  const statusText = enabled ? mobileBackgroundStatusText(locale, connected, lastError) : undefined
+  const rowView = mobileBackgroundNotificationRowState(locale, {
+    enabled,
+    supported: unsupportedReason === undefined,
+    reason: unsupportedReason,
+    connected,
+    lastError,
+    busy,
+    error,
+  })
   const toggle = (): void => {
     const bridge = window.__DSH_MOBILE_NATIVE__
-    if (bridge === undefined || busy) return
+    if (bridge === undefined || busy || unsupportedReason !== undefined) return
     const attempt = ++generation.current
     setBusy(true); setError(false)
     void bridge.invoke('notification.background.set', { enabled: !enabled }).then(result => {
@@ -845,9 +923,19 @@ function MobileBackgroundNotificationRow(): unknown {
         if (attempt !== generation.current) return
         const status = statusResult as {
           readonly enabled?: unknown
+          readonly supported?: unknown
+          readonly reason?: unknown
           readonly connected?: unknown
           readonly lastError?: unknown
         } | undefined
+        if (status?.supported === false) {
+          setEnabled(false)
+          setConnected(undefined)
+          setLastError(undefined)
+          setUnsupportedReason(typeof status.reason === 'string' && status.reason !== '' ? status.reason : 'unsupported')
+          return
+        }
+        setUnsupportedReason(undefined)
         if (typeof status?.enabled === 'boolean') setEnabled(status.enabled)
         setConnected(typeof status?.connected === 'boolean' ? status.connected : undefined)
         setLastError(typeof status?.lastError === 'string' ? status.lastError : undefined)
@@ -861,16 +949,16 @@ function MobileBackgroundNotificationRow(): unknown {
   return createElement('div', { className: 'dsh-mobile-settings_row', lang: locale },
     createElement('div', { className: 'dsh-mobile-settings_rowText' },
       createElement('div', { className: 'dsh-mobile-settings_title' }, copy.title),
-      createElement('div', { className: 'dsh-mobile-settings_desc', 'aria-live': 'polite' }, error ? copy.error : statusText ?? copy.description),
+      createElement('div', { className: 'dsh-mobile-settings_desc', 'aria-live': 'polite' }, rowView.description),
     ),
-    createElement('button', {
+    rowView.canToggle ? createElement('button', {
       type: 'button',
       className: 'dsh-mobile-settings_selector',
       disabled: busy,
       'aria-busy': busy ? 'true' : undefined,
-      'aria-pressed': enabled ? 'true' : 'false',
+      'aria-pressed': rowView.pressed ? 'true' : 'false',
       onClick: toggle,
-    }, busy ? copy.busy : enabled ? copy.enabled : copy.disabled),
+    }, rowView.buttonLabel) : null,
   )
 }
 
@@ -1234,7 +1322,22 @@ const REMOTE_ERROR_MESSAGE_KEYS: Readonly<Record<string, MessageKey>> = {
   iroh_exited: 'irohExited',
   iroh_not_ready: 'irohNotReady',
   iroh_pairing_failed: 'irohPairingFailed',
+  iroh_devices_failed: 'irohDevicesFailed',
+  iroh_device_id_invalid: 'irohDeviceIdInvalid',
   iroh_component_running: 'irohComponentRunning',
+  iroh_relay_invalid: 'irohRelayInvalid',
+  iroh_relay_unreachable: 'irohRelayUnreachable',
+  iroh_relay_sidecar_required: 'irohRelaySidecarRequired',
+  iroh_cleanup_failed: 'irohCleanupFailed',
+  iroh_identity_cleanup_failed: 'irohIdentityCleanupFailed',
+  iroh_identity_output_too_large: 'irohIdentityOutputTooLarge',
+  iroh_component_cleanup_failed: 'irohComponentCleanupFailed',
+  iroh_download_cancelled: 'irohDownloadCancelled',
+  iroh_download_redirect_missing: 'irohDownloadRedirectMissing',
+  iroh_download_redirect_invalid: 'irohDownloadRedirectInvalid',
+  iroh_download_redirect_rejected: 'irohDownloadRedirectRejected',
+  iroh_path_invalid: 'irohPathInvalid',
+  iroh_tls_renewal_failed: 'irohTlsRenewalFailed',
   frp_server_address_invalid: 'frpServerAddressInvalid',
   frp_server_port_invalid: 'frpServerPortInvalid',
   frp_token_invalid: 'frpTokenInvalid',
@@ -1281,6 +1384,17 @@ const DIAGNOSTIC_CONTROLLER_ACTION_CODES: ReadonlySet<string> = new Set([
   'frp_attach_mode_requires_vhost_port', 'frp_attach_cert_unknown', 'frp_entry_tls_invalid',
   'frp_self_signed_requires_public_ipv4', 'frp_ingress_ca_expired', 'frp_ingress_ca_invalid',
   'frp_ingress_ca_changed', 'frp_ingress_renewal_failed',
+  'iroh_companion_missing', 'iroh_data_directory_invalid', 'iroh_data_directory_insecure',
+  'iroh_sidecar_invalid', 'iroh_download_failed', 'iroh_download_size_mismatch',
+  'iroh_download_hash_mismatch', 'iroh_download_timeout', 'iroh_download_cancelled',
+  'iroh_download_redirect_missing', 'iroh_download_redirect_invalid', 'iroh_download_redirect_rejected',
+  'iroh_platform_unsupported', 'iroh_identity_failed', 'iroh_identity_timeout', 'iroh_identity_invalid',
+  'iroh_identity_cleanup_failed', 'iroh_identity_output_too_large', 'iroh_launch_failed',
+  'iroh_start_timeout', 'iroh_start_failed', 'iroh_exited', 'iroh_cleanup_failed',
+  'iroh_component_cleanup_failed', 'iroh_path_invalid', 'iroh_not_ready', 'iroh_pairing_failed',
+  'iroh_devices_failed', 'iroh_device_id_invalid',
+  'iroh_component_running', 'iroh_relay_invalid', 'iroh_relay_unreachable',
+  'iroh_relay_sidecar_required', 'iroh_tls_renewal_failed',
 ])
 
 /** Resolve the next-step text for a remote-controller diagnostic. */
@@ -1361,6 +1475,8 @@ export function localizedRemoteFailure(error: unknown, fallbackKey: MessageKey, 
   if (download?.[2] !== undefined) {
     return t('githubComponentDownloadHttp', { component: download[1] === 'frp' ? 'FRP' : 'cloudflared', status: download[2] })
   }
+  const irohHttpStatus = /^iroh_download_http_(\d{3})$/u.exec(message)?.[1]
+  if (irohHttpStatus !== undefined) return t('irohDownloadHttp', { status: irohHttpStatus })
   const key = REMOTE_ERROR_MESSAGE_KEYS[message]
   return key === undefined ? t(fallbackKey, { error: message }) : t(key)
 }
@@ -1427,6 +1543,9 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const lanSetupForm = element('div', 'dsh-mobile-control__lan-setup-form')
   const lanSetupLabel = element('label', 'dsh-mobile-control__field'); lanSetupLabel.textContent = t('lanSetupNetwork')
   const lanSetupSelect = element('select'); lanSetupSelect.setAttribute('aria-label', t('lanSetupNetwork'))
+  // The options are kept by reference: whether a choice exists must not depend
+  // on the select's option collection being available.
+  const lanSetupOptions: HTMLOptionElement[] = []
   const lanSetupNote = element('p', 'dsh-mobile-control__component-note'); lanSetupNote.textContent = t('lanSetupFirewallNote')
   const lanSetupActions = element('div', 'dsh-mobile-control__lan-setup-actions')
   const lanSetupRefresh = element('button', 'dsh-mobile-control__secondary'); lanSetupRefresh.type = 'button'; lanSetupRefresh.textContent = t('lanSetupRefresh')
@@ -1439,6 +1558,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const lanChangeForm = element('div', 'dsh-mobile-control__lan-setup-form')
   const lanChangeLabel = element('label', 'dsh-mobile-control__field'); lanChangeLabel.textContent = t('lanChangeSelect')
   const lanChangeSelect = element('select'); lanChangeSelect.setAttribute('aria-label', t('lanChangeSelect'))
+  const lanChangeOptions: HTMLOptionElement[] = []
   lanChangeLabel.append(lanChangeSelect)
   const lanChangeActions = element('div', 'dsh-mobile-control__lan-setup-actions')
   const lanChangeRefresh = element('button', 'dsh-mobile-control__secondary'); lanChangeRefresh.type = 'button'; lanChangeRefresh.textContent = t('lanChangeRefresh')
@@ -1883,9 +2003,8 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const irohChoice = element('button', 'dsh-mobile-control__provider is-iroh'); irohChoice.type = 'button'; irohChoice.setAttribute('aria-pressed', 'false')
   const irohChoiceTop = element('span', 'dsh-mobile-control__provider-top')
   const irohChoiceName = element('strong'); irohChoiceName.textContent = t('irohName')
-  const irohChoiceBadge = element('span', 'dsh-mobile-control__provider-badge is-iroh'); irohChoiceBadge.textContent = t('irohExperimental')
   const irohChoiceDescription = element('span', 'dsh-mobile-control__provider-description'); irohChoiceDescription.textContent = t('irohDescription')
-  irohChoiceTop.append(irohChoiceName, irohChoiceBadge); irohChoice.append(irohChoiceTop, irohChoiceDescription)
+  irohChoiceTop.append(irohChoiceName); irohChoice.append(irohChoiceTop, irohChoiceDescription)
   // iroh is a peer-to-peer transport with relay fallback, not a self-hosted inbound
   // endpoint: keep it beside the other managed channels instead of filing it under
   // "self-hosted" (own VPS / reverse proxy).
@@ -2129,15 +2248,160 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const irohComponentStatus = element('p', 'dsh-mobile-control__component-status'); irohComponentStatus.textContent = t('checkingComponent'); irohComponentStatus.setAttribute('role', 'status'); irohComponentStatus.setAttribute('aria-live', 'polite')
   const irohInstall = element('button', 'dsh-mobile-control__primary'); irohInstall.type = 'button'; irohInstall.textContent = t('installOfficial')
   const irohInstallProgress = element('progress', 'dsh-mobile-control__progress'); irohInstallProgress.hidden = true; irohInstallProgress.setAttribute('aria-hidden', 'true')
+  const irohRelay = element('div', 'dsh-mobile-control__iroh-relay')
+  const irohRelayTitle = element('p', 'dsh-mobile-control__component-status'); irohRelayTitle.textContent = t('irohRelayTitle')
+  const irohRelayMode = element('select', 'dsh-mobile-control__input'); irohRelayMode.setAttribute('aria-label', t('irohRelayTitle'))
+  // The options are kept by reference: disabling a choice must not depend on
+  // the select's option collection being available.
+  const irohRelayModeOptions: HTMLOptionElement[] = []
+  for (const [value, label] of [['default', t('irohRelayDefault')], ['official', t('irohRelayOfficial')], ['custom', t('irohRelayCustom')]] as const) {
+    const option = element('option'); option.value = value; option.textContent = label; option.selected = value === 'default'; irohRelayModeOptions.push(option); irohRelayMode.append(option)
+  }
+  const irohRelayCustom = element('input', 'dsh-mobile-control__input'); irohRelayCustom.type = 'text'; irohRelayCustom.placeholder = t('irohRelayCustomPlaceholder'); irohRelayCustom.hidden = true; irohRelayCustom.setAttribute('aria-label', t('irohRelayCustom'))
+  const irohRelaySave = element('button', 'dsh-mobile-control__secondary'); irohRelaySave.type = 'button'; irohRelaySave.textContent = t('irohRelaySave')
+  const irohRelayStatus = element('p', 'dsh-mobile-control__component-status'); irohRelayStatus.setAttribute('role', 'status'); irohRelayStatus.setAttribute('aria-live', 'polite')
+  const irohRelayNote = element('p', 'dsh-mobile-control__component-note'); irohRelayNote.textContent = t('irohRelaySidecarRequired'); irohRelayNote.hidden = true
+  const irohPathStatus = element('p', 'dsh-mobile-control__component-status'); irohPathStatus.textContent = t('irohPathIdle'); irohPathStatus.hidden = true
+  const irohRelayPrivacy = element('p', 'dsh-mobile-control__component-note'); irohRelayPrivacy.textContent = t('irohRelayPrivacy')
+  irohRelay.append(irohRelayTitle, irohRelayMode, irohRelayCustom, irohRelaySave, irohRelayStatus, irohRelayNote, irohRelayPrivacy)
+  let irohRelayDirty = false
+  let irohRelayBusy = false
+  irohRelayMode.addEventListener('change', () => { irohRelayDirty = true; irohRelayCustom.hidden = irohRelayMode.value !== 'custom' })
+  irohRelayCustom.addEventListener('input', () => { irohRelayDirty = true })
+  irohRelaySave.addEventListener('click', () => {
+    if (irohRelayBusy || remoteProviderBusy) return
+    const mode = irohRelayMode.value === 'official' ? 'official' : irohRelayMode.value === 'custom' ? 'custom' : 'default'
+    // Only the custom list carries URLs; the other modes are chosen by name.
+    const body = mode === 'custom'
+      ? { mode, urls: irohRelayCustom.value.split(/[\s,]+/u).map(value => value.trim()).filter(value => value !== '') }
+      : { mode }
+    irohRelayBusy = true
+    irohRelaySave.disabled = true
+    irohRelayStatus.textContent = t('saving')
+    void controlRequestJson('/api/mobile-access/remote/iroh/relay', { method: 'POST', body: JSON.stringify(body) })
+      .then(payload => {
+        // The busy flag is cleared before the panel is repainted: a repaint
+        // while the request is still busy skips the saved values and leaves
+        // the controls disabled for good.
+        irohRelayDirty = false
+        irohRelayBusy = false
+        irohRelayStatus.textContent = t('irohRelaySaved')
+        renderRemote(payload as Record<string, unknown>)
+      },
+        error => { irohRelayStatus.textContent = remoteFailureTextFor(error, 'requestFailed') })
+      .finally(() => {
+        irohRelayBusy = false
+        irohRelayMode.disabled = remoteProviderBusy
+        irohRelayCustom.disabled = remoteProviderBusy
+        irohRelaySave.disabled = !irohInstalled || remoteProviderBusy
+      })
+  })
   const irohPairing = element('div', 'dsh-mobile-control__iroh-pairing')
   const irohPairingTitle = element('p', 'dsh-mobile-control__component-status'); irohPairingTitle.textContent = t('irohPairingTitle')
   const irohPair = element('button', 'dsh-mobile-control__primary'); irohPair.type = 'button'; irohPair.textContent = t('generateIrohQr')
   const irohQr = element('div', 'dsh-mobile-control__qr is-expandable'); irohQr.hidden = true
   const irohPairStatus = element('p', 'dsh-mobile-control__component-status'); irohPairStatus.setAttribute('aria-live', 'polite')
-  const irohCopyDescriptor = element('button', 'dsh-mobile-control__secondary'); irohCopyDescriptor.type = 'button'; irohCopyDescriptor.textContent = t('copyPairLink'); irohCopyDescriptor.hidden = true; irohCopyDescriptor.disabled = true
+  const irohCopyDescriptor = element('button', 'dsh-mobile-control__secondary'); irohCopyDescriptor.type = 'button'; irohCopyDescriptor.textContent = t('copyIrohPairingInfo'); irohCopyDescriptor.hidden = true; irohCopyDescriptor.disabled = true
   // The pairing trigger sits beside enable/disable remote access; the QR code and
   // its status stay in the card below as the result area.
   irohPairing.append(irohPairingTitle, irohQr, irohPairStatus)
+  const irohPeers = element('div', 'dsh-mobile-control__iroh-peers')
+  const irohPeersHeader = element('div', 'dsh-mobile-control__iroh-peers-header')
+  const irohPeersTitle = element('p', 'dsh-mobile-control__component-status'); irohPeersTitle.textContent = t('irohPeersTitle')
+  const irohPeersRefresh = element('button', 'dsh-mobile-control__secondary'); irohPeersRefresh.type = 'button'; irohPeersRefresh.textContent = t('irohPeersRefresh')
+  irohPeersHeader.append(irohPeersTitle, irohPeersRefresh)
+  const irohPeersHelp = element('p', 'dsh-mobile-control__component-note'); irohPeersHelp.textContent = t('irohPeersHelp')
+  const irohPeersStatus = element('p', 'dsh-mobile-control__component-note'); irohPeersStatus.setAttribute('role', 'status'); irohPeersStatus.setAttribute('aria-live', 'polite')
+  const irohPeersList = element('ul', 'dsh-mobile-control__iroh-peers-list')
+  irohPeers.append(irohPeersHeader, irohPeersHelp, irohPeersStatus, irohPeersList)
+  let irohPeerRows: HTMLElement[] = []
+  let irohPeerForgetButtons: HTMLButtonElement[] = []
+  let irohPeersBusy = false
+  let irohPeersGeneration = 0
+  let irohPeersLoadedForSession = false
+  let irohPeersLoadFailed = false
+  const syncIrohPeersControls = (): void => {
+    irohPeersRefresh.disabled = remoteProvider !== 'iroh' || !irohInstalled || !remoteReady || remoteProviderBusy || irohPeersBusy
+    for (const button of irohPeerForgetButtons) button.disabled = remoteProviderBusy || irohPeersBusy
+  }
+  const renderIrohPeers = (devices: readonly unknown[]): void => {
+    for (const row of irohPeerRows) row.remove()
+    irohPeerRows = []
+    irohPeerForgetButtons = []
+    if (devices.length === 0) {
+      irohPeersStatus.textContent = t('irohPeersEmpty')
+      return
+    }
+    irohPeersStatus.textContent = ''
+    for (const entry of devices) {
+      if (entry === null || typeof entry !== 'object') continue
+      const record = entry as Record<string, unknown>
+      const id = typeof record.id === 'string' ? record.id : ''
+      if (!/^[0-9a-f]{64}$/u.test(id)) continue
+      const name = typeof record.name === 'string' && record.name !== '' ? record.name : id.slice(0, 12)
+      const online = record.online === true
+      const item = element('li', 'dsh-mobile-control__iroh-peer')
+      const meta = element('span', 'dsh-mobile-control__iroh-peer-meta')
+      const nameEl = element('strong'); nameEl.textContent = name
+      const stateEl = element('span', 'dsh-mobile-control__component-note'); stateEl.textContent = `${id.slice(0, 12)} · ${online ? t('irohPeersOnline') : t('irohPeersOffline')}`
+      meta.append(nameEl, stateEl)
+      const forget = element('button', 'dsh-mobile-control__secondary'); forget.type = 'button'; forget.textContent = t('irohPeersForget')
+      forget.disabled = irohPeersBusy || remoteProviderBusy
+      forget.addEventListener('click', () => {
+        if (irohPeersBusy || remoteProviderBusy) return
+        if (!window.confirm(t('irohPeersForgetConfirm', { name }))) return
+        const generation = ++irohPeersGeneration
+        irohPeersBusy = true
+        syncIrohPeersControls()
+        void controlRequestJson('/api/mobile-access/remote/iroh/devices/forget', { method: 'POST', body: JSON.stringify({ id }) })
+          .then(
+            payload => {
+              if (generation !== irohPeersGeneration || remoteProvider !== 'iroh') return
+              irohPeersLoadFailed = false
+              renderIrohPeers(Array.isArray(payload.devices) ? payload.devices : [])
+            },
+            error => {
+              if (generation !== irohPeersGeneration || remoteProvider !== 'iroh') return
+              irohPeersStatus.textContent = remoteFailureTextFor(error, 'requestFailed')
+            },
+          )
+          .finally(() => {
+            if (generation !== irohPeersGeneration) return
+            irohPeersBusy = false
+            syncIrohPeersControls()
+          })
+      })
+      irohPeerForgetButtons.push(forget)
+      item.append(meta, forget)
+      irohPeerRows.push(item)
+      irohPeersList.append(item)
+    }
+  }
+  const loadIrohPeers = (): void => {
+    if (irohPeersBusy || remoteProvider !== 'iroh' || !remoteReady || !irohInstalled) return
+    const generation = ++irohPeersGeneration
+    irohPeersBusy = true
+    irohPeersLoadFailed = false
+    syncIrohPeersControls()
+    void controlRequestJson('/api/mobile-access/remote/iroh/devices')
+      .then(
+        payload => {
+          if (generation !== irohPeersGeneration || remoteProvider !== 'iroh') return
+          renderIrohPeers(Array.isArray(payload.devices) ? payload.devices : [])
+        },
+        error => {
+          if (generation !== irohPeersGeneration || remoteProvider !== 'iroh') return
+          irohPeersLoadFailed = true
+          irohPeersStatus.textContent = remoteFailureTextFor(error, 'requestFailed')
+        },
+      )
+      .finally(() => {
+        if (generation !== irohPeersGeneration) return
+        irohPeersBusy = false
+        syncIrohPeersControls()
+      })
+  }
+  irohPeersRefresh.addEventListener('click', () => { loadIrohPeers() })
   const irohDetails = element('details', 'dsh-mobile-control__details')
   const irohDetailsSummary = element('summary'); irohDetailsSummary.textContent = t('componentDetails')
   const irohDetailsBody = element('div', 'dsh-mobile-control__details-body')
@@ -2147,7 +2411,18 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const irohOfficial = element('a', 'dsh-mobile-control__text-link'); irohOfficial.href = 'https://www.npmjs.com/package/dsh-mobile-iroh'; irohOfficial.target = '_blank'; irohOfficial.rel = 'noopener noreferrer'; irohOfficial.textContent = t('officialDownload')
   const irohPurge = element('button', 'dsh-mobile-control__danger'); irohPurge.type = 'button'; irohPurge.textContent = t('purgeIroh')
   irohDetailsBody.append(irohDetailsText, irohInstallNote, irohStorage, irohOfficial, irohPurge); irohDetails.append(irohDetailsSummary, irohDetailsBody)
-  irohSetup.append(irohSetupTitle, irohPhaseNote, irohComponentStatus, irohInstall, irohInstallProgress, irohPairing)
+  const irohAdvanced = element('details', 'dsh-mobile-control__details dsh-mobile-control__iroh-advanced'); irohAdvanced.hidden = true
+  const irohAdvancedSummary = element('summary'); irohAdvancedSummary.textContent = t('irohAdvancedTitle')
+  const irohAdvancedBody = element('div', 'dsh-mobile-control__details-body')
+  irohAdvancedBody.append(irohRelay, irohPeers)
+  irohAdvanced.append(irohAdvancedSummary, irohAdvancedBody)
+  irohAdvanced.addEventListener('toggle', () => {
+    if (irohAdvanced.open && remoteProvider === 'iroh' && irohInstalled && remoteReady && !irohPeersBusy && (!irohPeersLoadedForSession || irohPeersLoadFailed)) {
+      irohPeersLoadedForSession = true
+      loadIrohPeers()
+    }
+  })
+  irohSetup.append(irohSetupTitle, irohPhaseNote, irohComponentStatus, irohInstall, irohInstallProgress, irohPathStatus, irohPairing, irohAdvanced)
   providerSetupBody.append(cpolarSetup, cloudflaredSetup, frpSetup, originSetup, irohSetup, tailscaleInfo)
   // Fullscreen viewer for the dense iroh pairing QR: the encoded descriptor
   // is far too small to scan reliably at inline size.
@@ -2428,13 +2703,15 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const devicesLanRow = element('div', 'dsh-mobile-control__manage-row'); devicesLanRow.append(resetAll)
   devicesLanGroup.append(devicePanel, devicesLanRow)
   const devicesRemoteGroup = element('div'); devicesRemoteGroup.hidden = true
+  const remoteDevicesIrohNote = element('p', 'dsh-mobile-control__component-note'); remoteDevicesIrohNote.textContent = t('remoteDevicesIrohNote'); remoteDevicesIrohNote.hidden = true
   const devicesRemoteRow = element('div', 'dsh-mobile-control__manage-row'); devicesRemoteRow.append(remoteReset)
-  devicesRemoteGroup.append(remoteDevicePanel, devicesRemoteRow)
+  devicesRemoteGroup.append(remoteDevicePanel, remoteDevicesIrohNote, devicesRemoteRow)
   devicesView.append(devicesSwitcher, devicesLanGroup, devicesRemoteGroup)
   const showDevicesGroup = (which: 'lan' | 'remote'): void => {
     const lan = which === 'lan'
     devicesLanGroup.hidden = !lan
     devicesRemoteGroup.hidden = lan
+    remoteDevicesIrohNote.hidden = remoteProvider !== 'iroh'
     devicesLanTab.classList.toggle('is-active', lan)
     devicesRemoteTab.classList.toggle('is-active', !lan)
     if (lan) loadDevices(); else loadRemoteDevices()
@@ -2786,9 +3063,11 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     }
     const networks = Array.isArray(data.networks) ? data.networks.filter((entry): entry is Record<string, unknown> => typeof entry === 'object' && entry !== null) : []
     lanSetupSelect.replaceChildren()
+    lanSetupOptions.length = 0
     const hasRecommended = networks.some(network => network.recommended === true)
     if (!hasRecommended && networks.length > 1) {
       const placeholder = element('option'); placeholder.value = ''; placeholder.textContent = t('lanSetupChooseNetwork'); placeholder.disabled = true; placeholder.selected = true
+      lanSetupOptions.push(placeholder)
       lanSetupSelect.append(placeholder)
     }
     for (const network of networks) {
@@ -2796,6 +3075,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       const option = element('option'); option.value = network.address
       option.textContent = `${network.name} · ${network.address}${network.recommended === true ? ` · ${t('lanSetupRecommended')}` : ''}`
       option.selected = network.recommended === true || (!hasRecommended && networks.length === 1)
+      lanSetupOptions.push(option)
       lanSetupSelect.append(option)
     }
     const available = networks.some(network => typeof network.address === 'string' && typeof network.name === 'string')
@@ -2826,20 +3106,21 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     }).finally(() => {
       lanSetupConfigure.textContent = t('lanSetupConfigure')
       lanSetupRefresh.disabled = false
-      lanSetupConfigure.disabled = lanRestartRequired || lanSetupSelect.options.length === 0
+      lanSetupConfigure.disabled = lanRestartRequired || lanSetupOptions.length === 0
     })
   })
   const syncLanChange = (): void => {
     const waiting = lanChangeBusy || lanChangeRequest !== undefined
     lanChangeSelect.disabled = waiting
     lanChangeRefresh.disabled = waiting
-    lanChangeConfirm.disabled = waiting || lanChangeSelect.options.length === 0
+    lanChangeConfirm.disabled = waiting || lanChangeOptions.length === 0
   }
   const renderLanChange = (data: Record<string, unknown>): void => {
     const networks = Array.isArray(data.networks)
       ? data.networks.filter((entry): entry is Record<string, unknown> => typeof entry === 'object' && entry !== null)
       : []
     lanChangeSelect.replaceChildren()
+    lanChangeOptions.length = 0
     for (const network of networks) {
       const name = typeof network.name === 'string' ? network.name : ''
       const address = typeof network.address === 'string' ? network.address : ''
@@ -2848,6 +3129,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       option.value = name
       option.textContent = `${name} · ${address}${network.current === true ? ` · ${t('lanChangeCurrent')}` : ''}`
       if (network.current === true) option.selected = true
+      lanChangeOptions.push(option)
       lanChangeSelect.append(option)
     }
     syncLanChange()
@@ -3395,6 +3677,36 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     }
     irohStorage.textContent = irohStoragePath
     irohStorage.title = irohStoragePath
+    const irohRelayConfig = irohProvider.configuration !== null && typeof irohProvider.configuration === 'object'
+      ? irohProvider.configuration as Record<string, unknown> : {}
+    // The official and custom relays need a sidecar that understands
+    // --relay-url; the pinned release cannot be asked for a relay it does not
+    // know, so those choices stay unavailable until the component is updated.
+    const irohRelaySupported = irohRelayConfig.relaySupported !== false
+    for (const option of irohRelayModeOptions) {
+      option.disabled = !irohRelaySupported && option.value !== 'default'
+    }
+    irohRelayNote.hidden = !irohInstalled || irohRelaySupported
+    if (!irohRelayDirty && !irohRelayBusy) {
+      const mode = irohRelayConfig.mode === 'official' || irohRelayConfig.mode === 'custom' ? irohRelayConfig.mode : 'default'
+      irohRelayMode.value = mode
+      irohRelayCustom.hidden = mode !== 'custom'
+      irohRelayCustom.value = mode === 'custom' && Array.isArray(irohRelayConfig.urls)
+        ? irohRelayConfig.urls.filter((value): value is string => typeof value === 'string').join(', ')
+        : ''
+    }
+    irohRelayMode.disabled = remoteProviderBusy || irohRelayBusy
+    irohRelayCustom.disabled = remoteProviderBusy || irohRelayBusy
+    irohRelaySave.disabled = !irohInstalled || remoteProviderBusy || irohRelayBusy
+    const irohPath = irohProvider.path !== null && typeof irohProvider.path === 'object'
+      ? irohProvider.path as Record<string, unknown> : {}
+    if (irohProvider.running === true && irohProvider.state === 'ready' && irohPath.kind === 'direct') {
+      irohPathStatus.textContent = t('irohPathDirect')
+    } else if (irohProvider.running === true && irohProvider.state === 'ready' && irohPath.kind === 'relay') {
+      irohPathStatus.textContent = t('irohPathRelay', { remote: typeof irohPath.remote === 'string' ? irohPath.remote : '' })
+    } else {
+      irohPathStatus.textContent = t('irohPathIdle')
+    }
     const originProvider = providers.origin !== null && typeof providers.origin === 'object' ? providers.origin as Record<string, unknown> : {}
     const originConfiguration = originProvider.configuration !== null && typeof originProvider.configuration === 'object'
       ? originProvider.configuration as Record<string, unknown> : {}
@@ -3457,6 +3769,15 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     for (const input of [caddyDomain, caddyProvider, caddySecretId, caddySecretKey, caddyPort]) input.disabled = remoteProviderBusy || !caddySupported
     const state = typeof data.state === 'string' ? data.state : 'error'
     const errorCode = typeof data.errorCode === 'string' ? data.errorCode : ''
+    // The reason a relay was reported unreachable. It names the relay and the
+    // cause, never a credential, and it is plain text.
+    const rawRelayDiagnostic = typeof data.relayDiagnostic === 'string' ? data.relayDiagnostic : ''
+    const relayDiagnostic = rawRelayDiagnostic === '' ? '' : rawRelayDiagnostic
+      .replaceAll('DNS lookup failed', t('irohRelayReasonDns'))
+      .replaceAll('connection refused', t('irohRelayReasonRefused'))
+      .replaceAll('timed out', t('irohRelayReasonTimeout'))
+      .replaceAll('authentication denied', t('irohRelayReasonAuth'))
+      .replaceAll('transport error', t('irohRelayReasonTransport'))
     const remoteOrigin = typeof data.origin === 'string' ? data.origin : ''
     remoteLoginUrl = typeof data.loginUrl === 'string' ? data.loginUrl : ''
     const candidateSetupUrl = tailscale ? officialFunnelSetupUrl(data.setupUrl) : ''
@@ -3504,9 +3825,18 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       error: t('remoteError'),
     }
     const errorLabels: Record<string, string> = translatedRemoteErrors()
+    // A relay that stayed unreachable is a degradation of the path, not a
+    // failure of the channel: the channel is still ready, so the status line
+    // names the unreachable relay instead of reporting a broken transport.
+    const relayUnreachableLabel = errorCode === 'iroh_relay_unreachable' && state !== 'error'
+      ? (errorLabels.iroh_relay_unreachable ?? t('irohRelayUnreachable'))
+      : undefined
     remoteStatus.textContent = remoteSetupPending && needsFunnelSetup
       ? t('setupOpened')
-      : (state === 'error' ? (errorLabels[errorCode] ?? labels.error!) : (labels[state] ?? labels.error!))
+      : (state === 'error' ? (errorLabels[errorCode] ?? labels.error!)
+        : relayUnreachableLabel !== undefined
+          ? (relayDiagnostic === '' ? relayUnreachableLabel : `${relayUnreachableLabel} · ${relayDiagnostic}`)
+          : (labels[state] ?? labels.error!))
     remoteGuide.hidden = !needsFunnelSetup
     remoteSetup.disabled = remoteSetupUrl === '' || remoteReconnectBusy
     remoteSetupRetry.disabled = remoteReconnectBusy
@@ -3561,6 +3891,24 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       else irohQr.hidden = true
     }
     irohCopyDescriptor.disabled = !iroh || !remoteReady || remoteProviderBusy || activeIrohDescriptor === '' || activeIrohPairExpiresAt <= Date.now()
+    irohPathStatus.hidden = !iroh || !irohInstalled
+    irohAdvanced.hidden = !iroh || !irohInstalled
+    irohPeers.hidden = !iroh || !irohInstalled
+    if (!iroh || !irohInstalled || !remoteReady) {
+      irohPeersLoadedForSession = false
+      irohPeersLoadFailed = false
+      irohPeersGeneration += 1
+      irohPeersBusy = false
+      for (const row of irohPeerRows) row.remove()
+      irohPeerRows = []
+      irohPeerForgetButtons = []
+      irohPeersStatus.textContent = iroh && irohInstalled ? t('irohPeersNotReady') : ''
+    } else if (!irohPeersLoadedForSession && !irohPeersBusy) {
+      irohPeersLoadedForSession = true
+      loadIrohPeers()
+    }
+    syncIrohPeersControls()
+    remoteDevicesIrohNote.hidden = remoteProvider !== 'iroh'
     if (origin) { remoteReconnect.disabled = remoteProviderBusy || remoteReconnectBusy; remoteReset.disabled = remoteProviderBusy }
     else remoteReset.disabled = false
     if (!remoteReady) {
@@ -3643,6 +3991,11 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     if (remoteProviderBusy || provider === remoteProvider) return
     if (remoteRunning && !window.confirm(t('switchProviderConfirm'))) return
     remoteProviderBusy = true
+    irohPeersLoadedForSession = false
+    irohPeersLoadFailed = false
+    irohPeersGeneration += 1
+    irohPeersBusy = false
+    syncIrohPeersControls()
     remotePairCode.refresh()
     tailscaleChoice.disabled = true
     cpolarChoice.disabled = true
@@ -3747,6 +4100,9 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     const fields = ['version', 'type', 'endpointId', 'origin', 'localPort', 'irohCode', 'gatewayToken', 'caCertificate', 'instanceId', 'expiresAt']
     const descriptor: Record<string, unknown> = {}
     for (const field of fields) descriptor[field] = record[field]
+    if (Array.isArray(record.relay) && record.relay.length > 0 && record.relay.every(item => typeof item === 'string')) {
+      descriptor.relay = record.relay
+    }
     activeIrohDescriptor = JSON.stringify(descriptor)
     activeIrohPairExpiresAt = expiresAt
     irohPairStatus.textContent = qrSvg === '' ? t('irohPairingCopyOnly') : t('irohPairingReady', { code })
@@ -6353,7 +6709,7 @@ html[data-platform='darwin'] body > .dsh-mobile-control:not(#root){-webkit-app-r
 .dsh-mobile-control__release-notice{margin:-2px 0 10px;padding:8px 10px;border-radius:9px;background:var(--dsw-alias-bg-layer-1,#eff6ff);color:var(--dsw-alias-label-primary,#1d4ed8);font-size:11px;line-height:1.45}.dsh-mobile-control__release-notice.is-error{color:var(--dsw-alias-label-primary,#dc2626);border-left:3px solid var(--dsw-alias-state-error-primary,#dc2626)}.dsh-mobile-control__release-notice[hidden]{display:none}.dsh-mobile-control__update-card{margin:0 0 10px;padding:11px;border:1px solid var(--dsw-alias-border-l2,#dbe1e8);border-radius:12px;background:var(--dsw-alias-bg-layer-1,#f8fafc)}.dsh-mobile-control__update-card[hidden]{display:none}.dsh-mobile-control__update-card-title{margin:0 0 7px;color:var(--dsw-alias-label-primary,#16181d);font:650 13px/1.4 system-ui}.dsh-mobile-control__update-notes{display:block;box-sizing:border-box;max-height:150px;overflow-y:auto;margin:0 0 8px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l2,#e1e5eb);border-radius:9px;background:var(--dsw-alias-bg-layer-2,#fff);color:var(--dsw-alias-label-secondary,#475569);white-space:pre-wrap;word-break:break-word;font:11px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}.dsh-mobile-control__update-notes[hidden]{display:none}.dsh-mobile-control__update-notice{margin:0 0 9px;padding:7px 9px;border-radius:8px;background:var(--dsw-alias-state-warn-tertiary,#fff4d6);color:var(--dsw-alias-state-warn-label,#92400e);font-size:11px;line-height:1.5}.dsh-mobile-control__update-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px}.dsh-mobile-control__primary{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-height:40px;padding:9px 14px;border:1px solid var(--dsw-alias-label-primary-bluish,#2563eb);border-radius:10px;background:var(--dsw-alias-label-primary-bluish,#2563eb);color:#fff;font:600 12px/1.3 system-ui;cursor:pointer;touch-action:manipulation}.dsh-mobile-control__primary:hover:not(:disabled){border-color:#1d4ed8;background:#1d4ed8}.dsh-mobile-control__primary:active:not(:disabled){border-color:#1e40af;background:#1e40af}.dsh-mobile-control__primary:disabled{cursor:wait;opacity:.55}.dsh-mobile-control__primary[hidden]{display:none}.dsh-mobile-control__update-actions .dsh-mobile-control__primary,.dsh-mobile-control__update-actions .dsh-mobile-control__secondary{min-height:36px;padding:0 12px}.dsh-mobile-control__app-download{display:flex;align-items:center;justify-content:space-between;box-sizing:border-box;min-height:44px;margin:0 0 10px;padding:8px 11px;border:1px solid var(--dsw-alias-border-l2,#dbe1e8);border-radius:11px;background:var(--dsw-alias-bg-layer-1,#f7f8fa);color:var(--dsw-alias-label-primary,#16181d);font:600 12px/1.3 system-ui;text-decoration:none}.dsh-mobile-control__app-downloads{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 10px}.dsh-mobile-control__app-downloads .dsh-mobile-control__app-download{flex:1 1 240px;margin:0}.dsh-mobile-control__app-download.is-iroh{border-color:var(--dsw-alias-label-primary-bluish,#2563eb);color:var(--dsw-alias-label-primary-bluish,#2563eb)}.dsh-mobile-control__app-download.is-iroh[hidden]{display:none}.dsh-mobile-control__app-download[hidden]{display:none}.dsh-mobile-control__app-download::after{color:var(--dsw-alias-label-primary-bluish,#2563eb);font-size:14px;content:"↗"}.dsh-mobile-control__app-download:hover{border-color:#9fb9e8;background:var(--dsw-alias-interactive-bg-hover-solid,var(--dsw-alias-bg-layer-2,#f5f8ff));color:var(--dsw-alias-label-primary,#1d4ed8)}
 .dsh-mobile-control__switcher{display:grid;grid-template-columns:repeat(2,1fr);gap:4px;margin:0 0 14px;padding:4px;border-radius:12px;background:var(--dsw-alias-bg-layer-1,#f3f5f8)}.dsh-mobile-control__switcher[hidden]{display:none}.dsh-mobile-control__tab{min-height:36px;border:0;border-radius:9px;background:transparent;color:var(--dsw-alias-label-secondary,#606873);font:600 13px/1 system-ui;cursor:pointer}.dsh-mobile-control__tab.is-active{background:var(--dsw-alias-bg-layer-2,#fff);color:var(--dsw-alias-label-primary,#16181d);box-shadow:0 1px 3px rgb(15 23 42 / 10%)}.dsh-mobile-control__view[hidden]{display:none}.dsh-mobile-control__intro{margin:0 0 12px;color:var(--dsw-alias-label-secondary,#606873);font-size:12px;line-height:1.55}.dsh-mobile-control__http-frame-warning{box-sizing:border-box;margin:-4px 0 12px;padding:8px 10px;border:1px solid #d6a83f;border-radius:9px;background:var(--dsw-alias-bg-layer-1,#fff7df);color:var(--dsw-alias-label-primary,#694b00);font-size:11px;line-height:1.5;overflow-wrap:anywhere}.dsh-mobile-control__http-frame-warning[hidden]{display:none}.dsh-mobile-control__view.is-remote .dsh-mobile-control__actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}.dsh-mobile-control__view.is-remote .dsh-mobile-control__actions button[hidden]{display:none}
 .dsh-mobile-control__provider-section{position:relative;margin:0 0 14px}.dsh-mobile-control__section-title{margin:0 0 8px;color:var(--dsw-alias-label-primary,#16181d);font:650 13px/1.4 system-ui}.dsh-mobile-control__provider-section>.dsh-mobile-control__section-title{padding-right:42px}.dsh-mobile-control__provider-choices{display:grid;grid-template-columns:1fr;gap:8px}.dsh-mobile-control__provider{display:flex;min-width:0;flex-direction:column;gap:6px;min-height:94px;padding:10px 11px;border:1px solid var(--dsw-alias-border-l2,#dbe1e8);border-radius:13px;background:var(--dsw-alias-bg-layer-2,#fff);color:var(--dsw-alias-label-primary,#16181d);text-align:left;cursor:pointer;touch-action:manipulation;transition:border-color 160ms ease,background-color 160ms ease,box-shadow 160ms ease}.dsh-mobile-control__provider.is-selected{border-color:var(--dsw-alias-label-primary-bluish,#2563eb);background:var(--dsw-alias-interactive-bg-active,var(--dsw-alias-bg-layer-1,#f5f8ff));box-shadow:0 0 0 1px var(--dsw-alias-label-primary-bluish,#2563eb) inset}.dsh-mobile-control__provider:disabled{cursor:wait;opacity:.62}.dsh-mobile-control__provider-top{display:flex;min-width:0;align-items:flex-start;justify-content:space-between;gap:5px}.dsh-mobile-control__provider-top strong{min-width:0;font-size:12px;line-height:1.3}.dsh-mobile-control__provider-badge{flex:none;padding:2px 5px;border-radius:999px;background:var(--dsw-alias-state-business-tertiary,#e8f0ff);color:var(--dsw-alias-label-primary,#1d4ed8);font:650 11px/1.25 system-ui}.dsh-mobile-control__provider-badge.is-cpolar{background:var(--dsw-alias-state-success-tertiary,#eaf8f2);color:var(--dsw-alias-label-primary,#087454)}.dsh-mobile-control__provider-description{color:var(--dsw-alias-label-secondary,#606873);font-size:12px;line-height:1.45}.dsh-mobile-control__provider-info{position:absolute;z-index:5;top:-13px;right:-8px}.dsh-mobile-control__provider-info-button{display:flex;align-items:center;justify-content:center;width:44px;height:44px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--dsw-alias-label-secondary,#475569);cursor:pointer;touch-action:manipulation}.dsh-mobile-control__provider-info-button:hover{background:var(--dsw-alias-interactive-bg-hover,#f1f5f9);color:var(--dsw-alias-label-primary-bluish,#2563eb)}.dsh-mobile-control__provider-info-glyph{display:flex;align-items:center;justify-content:center;box-sizing:border-box;width:18px;height:18px;border:1.5px solid currentColor;border-radius:50%;font:700 12px/1 system-ui}.dsh-mobile-control__provider-info-popover{position:absolute;z-index:6;top:38px;right:4px;box-sizing:border-box;width:min(292px,calc(100vw - 72px));padding:10px 12px;border:1px solid var(--dsw-alias-border-l2,#dbe1e8);border-radius:12px;background:var(--dsw-alias-bg-layer-2,#fff);box-shadow:0 10px 28px rgb(15 23 42 / 16%)}.dsh-mobile-control__provider-info-popover[hidden]{display:none}.dsh-mobile-control__provider-info-popover strong,.dsh-mobile-control__provider-info-popover span{display:block}.dsh-mobile-control__provider-info-popover strong{margin-bottom:3px;font-size:12px}.dsh-mobile-control__provider-info-popover span{color:var(--dsw-alias-label-secondary,#606873);font-size:11px;line-height:1.55}
-.dsh-mobile-control__self-hosted{margin:8px 0 0;border:1px solid var(--dsw-alias-border-l2,#dbe1e8);border-radius:12px;background:var(--dsw-alias-bg-layer-1,#f8fafc)}.dsh-mobile-control__self-hosted-summary{display:flex;box-sizing:border-box;min-height:48px;align-items:center;justify-content:space-between;gap:10px;padding:8px 11px;cursor:pointer;list-style-position:inside}.dsh-mobile-control__self-hosted-summary>span:first-child{display:flex;min-width:0;flex-direction:column;gap:1px}.dsh-mobile-control__self-hosted-summary strong{font-size:11px}.dsh-mobile-control__self-hosted-summary span span{color:var(--dsw-alias-label-secondary,#606873);font-size:11px;line-height:1.35}.dsh-mobile-control__provider-badge.is-frp,.dsh-mobile-control__provider-badge.is-origin{background:rgba(71,85,105,.12);background:color-mix(in srgb,var(--dsw-alias-label-secondary,#475569) 12%,transparent);color:var(--dsw-alias-label-secondary,#475569)}.dsh-mobile-control__provider-badge.is-ready{background:var(--dsw-alias-state-success-tertiary,#eaf8f2);color:var(--dsw-alias-label-primary,#087454)}.dsh-mobile-control__provider-badge.is-iroh{background:var(--dsw-alias-state-warn-tertiary,#fff4dc);color:var(--dsw-alias-state-warn-label,#92400e)}.dsh-mobile-control__self-hosted-body{padding:0 8px 8px}
+.dsh-mobile-control__self-hosted{margin:8px 0 0;border:1px solid var(--dsw-alias-border-l2,#dbe1e8);border-radius:12px;background:var(--dsw-alias-bg-layer-1,#f8fafc)}.dsh-mobile-control__self-hosted-summary{display:flex;box-sizing:border-box;min-height:48px;align-items:center;justify-content:space-between;gap:10px;padding:8px 11px;cursor:pointer;list-style-position:inside}.dsh-mobile-control__self-hosted-summary>span:first-child{display:flex;min-width:0;flex-direction:column;gap:1px}.dsh-mobile-control__self-hosted-summary strong{font-size:11px}.dsh-mobile-control__self-hosted-summary span span{color:var(--dsw-alias-label-secondary,#606873);font-size:11px;line-height:1.35}.dsh-mobile-control__provider-badge.is-frp,.dsh-mobile-control__provider-badge.is-origin{background:rgba(71,85,105,.12);background:color-mix(in srgb,var(--dsw-alias-label-secondary,#475569) 12%,transparent);color:var(--dsw-alias-label-secondary,#475569)}.dsh-mobile-control__provider-badge.is-ready{background:var(--dsw-alias-state-success-tertiary,#eaf8f2);color:var(--dsw-alias-label-primary,#087454)}.dsh-mobile-control__self-hosted-body{padding:0 8px 8px}
 .dsh-mobile-control__frp-setup input[aria-invalid=true],.dsh-mobile-control__frp-setup select[aria-invalid=true]{border-color:var(--dsw-alias-state-error-primary,#bc3030)}
 .dsh-mobile-control__frp-setup .dsh-mobile-control__field>.dsh-mobile-control__origin-feedback{margin:0}
 /* The cloudflared setup section deliberately reuses this card, so
@@ -6406,6 +6762,22 @@ html[data-platform='darwin'] body > .dsh-mobile-control:not(#root){-webkit-app-r
 .dsh-mobile-control__origin-setup .dsh-mobile-control__actions.dsh-mobile-control__caddy-actions{margin-top:12px}
 .dsh-mobile-control__qr-zoom{pointer-events:auto}
 .dsh-mobile-control__iroh-pairing{border:0;border-radius:0;background:transparent;padding:0;margin:12px 0 0}
+.dsh-mobile-control__iroh-advanced{margin:12px 0 0}
+.dsh-mobile-control__iroh-advanced .dsh-mobile-control__iroh-relay,.dsh-mobile-control__iroh-advanced .dsh-mobile-control__iroh-peers{flex:1 0 100%;min-width:0}
+.dsh-mobile-control__iroh-relay{display:flex;flex-direction:column;gap:6px;margin:12px 0 0;padding:0}
+.dsh-mobile-control__iroh-advanced .dsh-mobile-control__iroh-relay{margin-top:0}
+.dsh-mobile-control__iroh-relay .dsh-mobile-control__component-status,.dsh-mobile-control__iroh-relay .dsh-mobile-control__component-note{margin:0}
+.dsh-mobile-control__iroh-relay select,.dsh-mobile-control__iroh-relay input{width:100%;box-sizing:border-box;min-height:36px;padding:7px 9px;border:1px solid var(--dsw-alias-border-l3,#cfd5dd);border-radius:9px;background:var(--dsw-alias-bg-layer-3,var(--dsw-alias-bg-layer-2,#fff));color:var(--dsw-alias-label-primary,#16181d);font:13px/1.4 system-ui}
+.dsh-mobile-control__iroh-relay input[hidden]{display:none}
+.dsh-mobile-control__iroh-relay .dsh-mobile-control__secondary{align-self:flex-start;min-height:32px}
+.dsh-mobile-control__iroh-peers{display:flex;flex-direction:column;gap:6px;margin:12px 0 0;padding:0}
+.dsh-mobile-control__iroh-peers[hidden]{display:none}
+.dsh-mobile-control__iroh-peers-header{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.dsh-mobile-control__iroh-peers-header .dsh-mobile-control__component-status,.dsh-mobile-control__iroh-peers .dsh-mobile-control__component-note{margin:0}
+.dsh-mobile-control__iroh-peers-list{display:flex;flex-direction:column;gap:6px;margin:0;padding:0;list-style:none}
+.dsh-mobile-control__iroh-peer{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid var(--dsw-alias-border-l2,#e5e7eb)}
+.dsh-mobile-control__iroh-peer-meta{display:flex;flex-direction:column;min-width:0;gap:2px}
+.dsh-mobile-control__iroh-peer-meta strong{font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dsh-mobile-control__pair-code-copy{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:0 0 10px}.dsh-mobile-control__pair-code-copy[hidden]{display:none}.dsh-mobile-control__pair-code-copy button{min-height:44px}.dsh-mobile-control__pair-code-copy .dsh-mobile-control__component-status{margin:0}
 /* Config setup panels: drop the rounded card frame so provider configuration
    reads as one flat page with hairline dividers instead of nested boxes. */

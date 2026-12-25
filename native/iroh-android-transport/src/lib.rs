@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use anyhow::{bail, Context as _, Result};
 use dsh_mobile_iroh_core::{
-    decode_wire, encode_wire, load_or_create_secret, pair_fail_text, read_line_bounded, write_line,
-    Wire, ALPN, MAX_LINE,
+    decode_wire, encode_wire, load_or_create_secret, pair_fail_text, parse_relay_urls,
+    read_line_bounded, relay_mode_from_urls, write_line, Wire, ALPN, MAX_LINE,
 };
 use iroh::endpoint::{presets, Connection, ConnectionError, SendStream};
 use iroh::{Endpoint, EndpointAddr, EndpointId};
@@ -41,6 +41,8 @@ pub struct TransportOptions {
     pub max_proxy_streams: usize,
     /// Shutdown grace after proxy children have stopped.
     pub shutdown_timeout: Duration,
+    /// Optional relay URLs; empty keeps the stock n0 relay map.
+    pub relay_urls: Vec<String>,
 }
 
 impl Default for TransportOptions {
@@ -51,6 +53,7 @@ impl Default for TransportOptions {
             stream_open_timeout: Duration::from_secs(10),
             max_proxy_streams: 32,
             shutdown_timeout: Duration::from_secs(3),
+            relay_urls: Vec::new(),
         }
     }
 }
@@ -65,6 +68,7 @@ impl TransportOptions {
         {
             bail!("invalid Android transport budgets")
         }
+        parse_relay_urls(self.relay_urls.iter().map(String::as_str))?;
         Ok(())
     }
 }
@@ -132,6 +136,16 @@ impl AndroidTransportSession {
             self.connection.close_reason(),
             self.proxy_task.as_ref().is_none_or(JoinHandle::is_finished),
         )
+    }
+
+    /// Clone the underlying endpoint handle (e.g. to notify it of a network change).
+    pub fn endpoint(&self) -> Endpoint {
+        self.endpoint.clone()
+    }
+
+    /// Notify iroh of an OS network change so sockets and relay paths rebind.
+    pub async fn network_change(&self) {
+        self.endpoint.network_change().await;
     }
 
     /// Stop accepting, close QUIC, join every proxy child and close the endpoint.
@@ -245,15 +259,32 @@ pub(crate) async fn connect_with_options_tracked(
     validate_pairing(code, device_name)?;
     let secret = load_or_create_secret(&data_dir.join("identity.key"))?;
     timeout(options.connect_timeout, async {
-        let endpoint = Endpoint::builder(presets::N0)
+        let builder = Endpoint::builder(presets::N0);
+        let builder = match relay_mode_from_urls(&options.relay_urls)? {
+            Some(mode) => builder.relay_mode(mode),
+            None => builder,
+        };
+        let endpoint = builder
             .secret_key(secret)
             .alpns(vec![ALPN.to_vec()])
             .bind()
             .await
             .context("failed to start the Android iroh endpoint")?;
+        // Known relay origins are dialled directly as well, so a peer stays
+        // reachable when address discovery cannot resolve it.
+        let address =
+            options
+                .relay_urls
+                .iter()
+                .fold(EndpointAddr::from(peer), |addr, url| {
+                    match url.parse::<iroh::RelayUrl>() {
+                        Ok(url) => addr.with_relay_url(url),
+                        Err(_) => addr,
+                    }
+                });
         connect_endpoint_tracked(
             endpoint,
-            peer.into(),
+            address,
             code,
             device_name,
             options.clone(),
@@ -484,7 +515,8 @@ fn accepts_connect_head(head: &str, authority: &str) -> bool {
         }
         match name.as_str() {
             "host" if !host && value == authority => host = true,
-            "user-agent" | "accept" => {}
+            "user-agent" | "accept" | "accept-encoding" | "accept-language" | "cache-control"
+            | "pragma" => {}
             "proxy-connection" | "connection"
                 if value.eq_ignore_ascii_case("keep-alive")
                     || value.eq_ignore_ascii_case("close") => {}
@@ -555,6 +587,41 @@ mod tests {
         assert_eq!(TransportOptions::default().local_port, 25_443);
         assert!(TransportOptions {
             local_port: 0,
+            ..TransportOptions::default()
+        }
+        .validate()
+        .is_err());
+    }
+
+    #[test]
+    fn relay_urls_are_validated_before_networking() {
+        assert!(TransportOptions {
+            relay_urls: vec!["https://relay.saya.work/".into()],
+            ..TransportOptions::default()
+        }
+        .validate()
+        .is_ok());
+        for invalid in [
+            "http://relay.saya.work/",
+            "https://user@relay.saya.work/",
+            "https://relay.saya.work/path",
+            "https://relay.saya.work/?query=1",
+            "not-a-url",
+        ] {
+            assert!(
+                TransportOptions {
+                    relay_urls: vec![invalid.into()],
+                    ..TransportOptions::default()
+                }
+                .validate()
+                .is_err(),
+                "{invalid} should be rejected"
+            );
+        }
+        assert!(TransportOptions {
+            relay_urls: (0..9)
+                .map(|index| format!("https://relay{index}.example.com/"))
+                .collect(),
             ..TransportOptions::default()
         }
         .validate()
@@ -732,6 +799,21 @@ mod tests {
         ));
         assert!(!accepts_connect_head(
             &head.replace("User-Agent: Java/17", "Transfer-Encoding: chunked"),
+            &authority
+        ));
+        for header in [
+            "Accept-Encoding: gzip, deflate",
+            "Accept-Language: en-US,en;q=0.9",
+            "Cache-Control: no-cache",
+            "Pragma: no-cache",
+        ] {
+            assert!(
+                accepts_connect_head(&head.replace("User-Agent: Java/17", header), &authority),
+                "expected {header} to be accepted"
+            );
+        }
+        assert!(!accepts_connect_head(
+            &head.replace("User-Agent: Java/17", "User-Agent: bad\x07value"),
             &authority
         ));
     }

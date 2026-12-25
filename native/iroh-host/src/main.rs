@@ -3,6 +3,7 @@
 
 mod operator_config;
 mod preferences;
+mod relay_probe;
 mod tls;
 
 use std::collections::{HashMap, HashSet};
@@ -17,7 +18,8 @@ use clap::{Parser, Subcommand};
 use dsh_mobile_iroh_core::{
     create_private_directory, decode_wire, encode_wire, open_private_lock_file, pair_fail_text,
     read_line_bounded, read_private_file, validate_device_name, write_line, write_private, Wire,
-    ALPN, MAX_UNPAIRED_LINE, PAIR_BAD_CODE, PAIR_EXPIRED, PAIR_NO_WINDOW, PAIR_TOO_MANY_ATTEMPTS,
+    ALPN, MAX_UNPAIRED_LINE, PAIR_BAD_CODE, PAIR_DEVICE_LIMIT, PAIR_EXPIRED, PAIR_NO_WINDOW,
+    PAIR_TOO_MANY_ATTEMPTS,
 };
 use iroh::endpoint::{presets, Connection};
 use iroh::{Endpoint, EndpointAddr, EndpointId, TransportAddr};
@@ -66,6 +68,13 @@ enum Command {
         /// Disable relay and discovery, and bind iroh to loopback only.
         #[arg(long)]
         local_only: bool,
+        /// Optional relay URL; repeat for several. Defaults to n0 relays.
+        #[arg(long = "relay-url", action = clap::ArgAction::Append)]
+        relay_url: Vec<String>,
+        /// Report a recovery event after a reported unreachable relay set
+        /// recovers. The plugin opts in only when it can handle the event.
+        #[arg(long)]
+        relay_recovery: bool,
     },
     PhoneSim {
         #[arg(long)]
@@ -83,6 +92,9 @@ enum Command {
         proxy_listen: Option<SocketAddr>,
         #[arg(long)]
         local_only: bool,
+        /// Optional relay URL; repeat for several. Defaults to n0 relays.
+        #[arg(long = "relay-url", action = clap::ArgAction::Append)]
+        relay_url: Vec<String>,
     },
     Id {
         #[arg(long)]
@@ -275,7 +287,12 @@ enum PluginOut {
     Error {
         code: String,
         message: String,
+        /// Whether the failure ends the channel. An absent flag means fatal.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        fatal: Option<bool>,
     },
+    /// The reported unreachable relay set recovered; carries no payload.
+    RelayRecovered,
     Stopped,
     ProxyReady {
         origin: String,
@@ -444,13 +461,38 @@ fn device_views(state: &HostState) -> Vec<DeviceView> {
         .collect()
 }
 
-async fn make_endpoint(secret: iroh::SecretKey, local_only: bool) -> Result<Endpoint> {
+fn effective_relay_urls(cli_urls: Vec<String>) -> Vec<String> {
+    if !cli_urls.is_empty() {
+        return cli_urls;
+    }
+    std::env::var("DSH_IROH_RELAY_URL")
+        .ok()
+        .map(|value| {
+            value
+                .split(',')
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+async fn make_endpoint(
+    secret: iroh::SecretKey,
+    local_only: bool,
+    relay_urls: &[String],
+) -> Result<Endpoint> {
     let builder = if local_only {
         Endpoint::builder(presets::Minimal)
             .clear_ip_transports()
             .bind_addr(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))?
     } else {
-        Endpoint::builder(presets::N0)
+        let builder = Endpoint::builder(presets::N0);
+        match dsh_mobile_iroh_core::relay_mode_from_urls(relay_urls)? {
+            Some(mode) => builder.relay_mode(mode),
+            None => builder,
+        }
     };
     Ok(builder
         .secret_key(secret)
@@ -543,12 +585,16 @@ async fn main() -> Result<()> {
             pair,
             proxy_target,
             local_only,
+            relay_url,
+            relay_recovery,
         } => {
             host_main(
                 data_dir.unwrap_or_else(|| default_data_dir("dsh-mobile-iroh")),
                 pair,
                 proxy_target,
                 local_only,
+                effective_relay_urls(relay_url),
+                relay_recovery,
             )
             .await?
         }
@@ -560,6 +606,7 @@ async fn main() -> Result<()> {
             name,
             proxy_listen,
             local_only,
+            relay_url,
         } => {
             phone_sim_main(
                 data_dir.unwrap_or_else(|| default_data_dir("dsh-mobile-iroh-phone-sim")),
@@ -569,6 +616,7 @@ async fn main() -> Result<()> {
                 name,
                 proxy_listen,
                 local_only,
+                effective_relay_urls(relay_url),
             )
             .await?
         }
@@ -581,6 +629,8 @@ async fn host_main(
     pair: bool,
     proxy_target: Option<SocketAddr>,
     local_only: bool,
+    relay_urls: Vec<String>,
+    relay_recovery: bool,
 ) -> Result<()> {
     let proxy_target = proxy_target
         .map(|target| check_loopback(target, false))
@@ -590,7 +640,21 @@ async fn host_main(
     let store = load_store(&store_path)?;
     let secret =
         tls::load_identity(&data_dir).map_err(|_| anyhow::anyhow!("host identity unavailable"))?;
-    let endpoint = make_endpoint(secret, local_only).await?;
+    // An unusable relay list is a configuration error the panel must see, not a
+    // silent fallback: report it as a structured event before the endpoint starts.
+    let configured =
+        match dsh_mobile_iroh_core::parse_relay_urls(relay_urls.iter().map(String::as_str)) {
+            Ok(urls) => urls,
+            Err(error) => {
+                emit(&PluginOut::Error {
+                    code: "relay_invalid".to_string(),
+                    message: format!("{error:#}"),
+                    fatal: None,
+                });
+                return Err(error);
+            }
+        };
+    let endpoint = make_endpoint(secret, local_only, &configured).await?;
     let (shutdown, mut shutdown_rx) = watch::channel(false);
     let mut state = HostState {
         store_path,
@@ -612,6 +676,19 @@ async fn host_main(
     if pair || state.store.devices.is_empty() {
         begin_pairing(&mut state);
     }
+    // The configured relays are watched in the background: a relay that stops
+    // answering is a degradation hint, not a reason to end the channel. The
+    // default n0 path configures no relay and therefore reports nothing.
+    let relay_watch = if local_only || configured.is_empty() {
+        None
+    } else {
+        Some(tokio::spawn(relay_probe::watch_relays(
+            endpoint.clone(),
+            configured.clone(),
+            relay_probe::tcp_probe(),
+            relay_recovery,
+        )))
+    };
     let state = Arc::new(Mutex::new(state));
     let mut stdin = Box::pin(stdin_loop(tokio::io::stdin(), state.clone()));
     let mut handlers = JoinSet::new();
@@ -645,6 +722,9 @@ async fn host_main(
         }
     }
     endpoint.close().await;
+    if let Some(watch) = relay_watch {
+        watch.abort();
+    }
     handlers.abort_all();
     while handlers.join_next().await.is_some() {}
     emit(&PluginOut::Stopped);
@@ -672,6 +752,7 @@ async fn stdin_loop<R: AsyncRead + Unpin>(
                 emit(&PluginOut::Error {
                     code: "invalid-command".into(),
                     message: "Invalid or unsupported sidecar command".into(),
+                    fatal: None,
                 });
                 return Err(anyhow::anyhow!("invalid sidecar command"));
             }
@@ -792,6 +873,29 @@ async fn authorize(
                 bail!("pairing rejected");
             }
             if !paired && state.store.devices.len() >= MAX_DEVICES {
+                if state
+                    .pairing
+                    .as_ref()
+                    .is_some_and(|w| w.attempts >= PAIRING_MAX_ATTEMPTS)
+                {
+                    state.pairing = None;
+                    emit(&PluginOut::PairingClosed {
+                        reason: PAIR_TOO_MANY_ATTEMPTS.into(),
+                    });
+                }
+                drop(state);
+                timeout(
+                    PROXY_OPEN_BUDGET,
+                    write_line(
+                        &mut send,
+                        &encode_wire(&Wire::PairFail {
+                            reason: PAIR_DEVICE_LIMIT.into(),
+                        })?,
+                    ),
+                )
+                .await??;
+                send.finish()?;
+                let _ = timeout(Duration::from_secs(1), send.stopped()).await;
                 bail!("paired-device limit reached");
             }
             let mut next = state.store.clone();
@@ -850,6 +954,20 @@ async fn authorize(
     })
 }
 
+/// Report a peer path without Rust debug formatting: a relay shows its host
+/// name, a direct path its socket address.
+fn describe_transport_addr(address: &TransportAddr) -> (String, String) {
+    match address {
+        TransportAddr::Relay(url) => (
+            "relay".to_string(),
+            url.host_str().unwrap_or_default().to_string(),
+        ),
+        TransportAddr::Ip(socket) => ("direct".to_string(), socket.to_string()),
+        TransportAddr::Custom(_) => ("direct".to_string(), address.to_string()),
+        _ => ("direct".to_string(), address.to_string()),
+    }
+}
+
 async fn serve_peer(
     conn: &Connection,
     remote: &str,
@@ -870,10 +988,7 @@ async fn serve_peer(
             result = &mut control => break result.and_then(|line| { decode_wire(&line)?; bail!("unexpected post-handshake control message") }),
             _ = conn.closed() => break Ok(()),
             _ = path_tick.tick() => {
-                let selected = conn.paths().iter().find(|p| p.is_selected()).map(|p| {
-                    let address = p.remote_addr();
-                    (if address.is_ip() { "direct" } else { "relay" }.to_string(), format!("{address:?}"))
-                });
+                let selected = conn.paths().iter().find(|p| p.is_selected()).map(|p| describe_transport_addr(p.remote_addr()));
                 if selected != reported_path {
                     if let Some((kind, address)) = &selected { emit(&PluginOut::PeerPath { peer: remote.into(), kind: kind.clone(), remote: address.clone() }); }
                     reported_path = selected;
@@ -941,6 +1056,7 @@ async fn describe_remote_route(endpoint: &Endpoint, peer: EndpointId) -> String 
     format!("discovery knew {relays} relay, {direct} direct, {other} other address(es)")
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn phone_sim_main(
     data_dir: PathBuf,
     peer: EndpointId,
@@ -949,6 +1065,7 @@ async fn phone_sim_main(
     name: String,
     listen: Option<SocketAddr>,
     local_only: bool,
+    relay_urls: Vec<String>,
 ) -> Result<()> {
     validate_device_name(&name)?;
     let listen = listen
@@ -965,11 +1082,18 @@ async fn phone_sim_main(
     let endpoint = make_endpoint(
         tls::load_identity(&data_dir).map_err(|_| anyhow::anyhow!("host identity unavailable"))?,
         local_only,
+        &relay_urls,
     )
     .await?;
+    // Known relay origins are dialled directly as well, so a peer stays
+    // reachable when address discovery cannot resolve it.
     let address = addresses
         .into_iter()
         .fold(EndpointAddr::new(peer), |addr, ip| addr.with_ip_addr(ip));
+    let address = relay_urls
+        .iter()
+        .filter_map(|url| url.parse::<iroh::RelayUrl>().ok())
+        .fold(address, |addr, url| addr.with_relay_url(url));
     let result = async {
         let conn = match timeout(CONNECT_BUDGET, endpoint.connect(address, ALPN)).await {
             Ok(Ok(conn)) => conn,
@@ -1061,7 +1185,7 @@ mod tests {
         async fn start(target: Option<SocketAddr>) -> Self {
             let key = iroh::SecretKey::generate();
             let root = test_root(&key.public().to_string());
-            let endpoint = make_endpoint(key, true).await.unwrap();
+            let endpoint = make_endpoint(key, true, &[]).await.unwrap();
             let (shutdown, _) = watch::channel(false);
             let state = Arc::new(Mutex::new(HostState {
                 store_path: root.join("paired.json"),
@@ -1111,7 +1235,7 @@ mod tests {
             iroh::endpoint::SendStream,
             iroh::endpoint::RecvStream,
         ) {
-            let endpoint = make_endpoint(key, true).await.unwrap();
+            let endpoint = make_endpoint(key, true, &[]).await.unwrap();
             let conn = timeout(
                 Duration::from_secs(5),
                 endpoint.connect(self.endpoint.addr(), ALPN),
@@ -1210,7 +1334,7 @@ mod tests {
     async fn dial_failure_reports_discovered_route() {
         let host = TestHost::start(None).await;
         // Unknown peer: nothing dialed yet, so the lookup found nothing.
-        let dialer = make_endpoint(iroh::SecretKey::generate(), true)
+        let dialer = make_endpoint(iroh::SecretKey::generate(), true, &[])
             .await
             .unwrap();
         assert_eq!(
@@ -1461,6 +1585,83 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn real_quic_rejects_peer_beyond_device_limit_with_pair_fail() {
+        let host = TestHost::start(None).await;
+        {
+            let mut state = host.state.lock().await;
+            for i in 0..MAX_DEVICES {
+                state.store.devices.push(PairedDevice {
+                    id: iroh::SecretKey::generate().public().to_string(),
+                    name: format!("device-{i}"),
+                    paired_at: chrono_now(),
+                });
+            }
+        }
+        let message = encode_wire(&Wire::Pair {
+            code: "123456".into(),
+            name: "phone-33".into(),
+        })
+        .unwrap();
+        let (ep, conn, _send, mut recv) = host.client(iroh::SecretKey::generate(), &message).await;
+        let response = timeout(Duration::from_secs(5), read_line_bounded(&mut recv, 512))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            decode_wire(&response).unwrap(),
+            Wire::PairFail {
+                reason: PAIR_DEVICE_LIMIT.into()
+            }
+        );
+        let state = host.state.lock().await;
+        assert_eq!(state.store.devices.len(), MAX_DEVICES);
+        assert!(state.pairing.is_some());
+        drop(state);
+        conn.close(0u8.into(), b"test completed");
+        ep.close().await;
+        host.close().await;
+    }
+
+    #[tokio::test]
+    async fn real_quic_closes_exhausted_pairing_window_on_device_limit() {
+        let host = TestHost::start(None).await;
+        {
+            let mut state = host.state.lock().await;
+            for i in 0..MAX_DEVICES {
+                state.store.devices.push(PairedDevice {
+                    id: iroh::SecretKey::generate().public().to_string(),
+                    name: format!("device-{i}"),
+                    paired_at: chrono_now(),
+                });
+            }
+            state.pairing.as_mut().unwrap().attempts = PAIRING_MAX_ATTEMPTS - 1;
+        }
+        let message = encode_wire(&Wire::Pair {
+            code: "123456".into(),
+            name: "phone-33".into(),
+        })
+        .unwrap();
+        let (ep, conn, _send, mut recv) = host.client(iroh::SecretKey::generate(), &message).await;
+        let response = timeout(Duration::from_secs(5), read_line_bounded(&mut recv, 512))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            decode_wire(&response).unwrap(),
+            Wire::PairFail {
+                reason: PAIR_DEVICE_LIMIT.into()
+            }
+        );
+        let state = host.state.lock().await;
+        assert_eq!(state.store.devices.len(), MAX_DEVICES);
+        assert!(state.pairing.is_none());
+        drop(state);
+        conn.close(0u8.into(), b"test completed");
+        ep.close().await;
+        host.close().await;
+    }
+
+    #[tokio::test]
     async fn already_paired_peer_can_explicitly_repair_only_with_a_fresh_valid_window() {
         let host = TestHost::start(None).await;
         let key = iroh::SecretKey::generate();
@@ -1581,6 +1782,107 @@ mod tests {
         wait_until_empty(&host.state).await;
         ep.close().await;
         host.close().await;
+    }
+
+    #[test]
+    fn cli_accepts_repeatable_relay_urls_for_host_and_phone_sim() {
+        let host = Cli::try_parse_from([
+            "dsh-mobile-iroh-host",
+            "host",
+            "--relay-url",
+            "https://relay.saya.work/",
+            "--relay-url",
+            "https://relay.example.com/",
+        ])
+        .unwrap();
+        match host.command {
+            Command::Host { relay_url, .. } => assert_eq!(
+                relay_url,
+                vec![
+                    "https://relay.saya.work/".to_string(),
+                    "https://relay.example.com/".to_string()
+                ]
+            ),
+            _ => panic!("expected host command"),
+        }
+        let peer = iroh::SecretKey::generate().public().to_string();
+        let sim = Cli::try_parse_from([
+            "dsh-mobile-iroh-host",
+            "phone-sim",
+            "--peer",
+            &peer,
+            "--relay-url",
+            "https://relay.saya.work/",
+        ])
+        .unwrap();
+        match sim.command {
+            Command::PhoneSim { relay_url, .. } => {
+                assert_eq!(relay_url, vec!["https://relay.saya.work/".to_string()])
+            }
+            _ => panic!("expected phone-sim command"),
+        }
+        let default = Cli::try_parse_from(["dsh-mobile-iroh-host", "host"]).unwrap();
+        match default.command {
+            Command::Host {
+                relay_url,
+                relay_recovery,
+                ..
+            } => {
+                assert!(relay_url.is_empty());
+                assert!(!relay_recovery);
+            }
+            _ => panic!("expected host command"),
+        }
+        let recovery = Cli::try_parse_from([
+            "dsh-mobile-iroh-host",
+            "host",
+            "--relay-url",
+            "https://relay.saya.work/",
+            "--relay-recovery",
+        ])
+        .unwrap();
+        match recovery.command {
+            Command::Host {
+                relay_url,
+                relay_recovery,
+                ..
+            } => {
+                assert_eq!(relay_url, vec!["https://relay.saya.work/".to_string()]);
+                assert!(relay_recovery);
+            }
+            _ => panic!("expected host command"),
+        }
+    }
+
+    #[test]
+    fn peer_path_reports_a_clean_relay_host_or_socket_address() {
+        let relay: TransportAddr = TransportAddr::Relay(
+            "https://relay.saya.work/"
+                .parse::<iroh::RelayUrl>()
+                .unwrap(),
+        );
+        assert_eq!(
+            describe_transport_addr(&relay),
+            ("relay".to_string(), "relay.saya.work".to_string())
+        );
+        let direct: TransportAddr =
+            TransportAddr::Ip("192.0.2.7:4433".parse::<SocketAddr>().unwrap());
+        assert_eq!(
+            describe_transport_addr(&direct),
+            ("direct".to_string(), "192.0.2.7:4433".to_string())
+        );
+        let event = PluginOut::PeerPath {
+            peer: "peer".to_string(),
+            kind: "relay".to_string(),
+            remote: "relay.saya.work".to_string(),
+        };
+        let value = serde_json::to_value(&event).unwrap();
+        assert_eq!(value.get("kind").and_then(|v| v.as_str()), Some("relay"));
+        assert_eq!(
+            value.get("remote").and_then(|v| v.as_str()),
+            Some("relay.saya.work")
+        );
+        assert!(!serde_json::to_string(&event).unwrap().contains("Relay("));
     }
 
     #[test]

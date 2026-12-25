@@ -1,6 +1,7 @@
 //! Bounded transport messages and private endpoint identity persistence.
 
 pub mod i18n;
+pub mod relay_health;
 
 #[cfg(unix)]
 mod unix_private;
@@ -25,6 +26,7 @@ pub const PAIR_NO_WINDOW: &str = "no-window";
 pub const PAIR_EXPIRED: &str = "expired";
 pub const PAIR_TOO_MANY_ATTEMPTS: &str = "too-many-attempts";
 pub const PAIR_BAD_CODE: &str = "bad-code";
+pub const PAIR_DEVICE_LIMIT: &str = "device-limit";
 
 /// QUIC authenticates peers and prevents network replay; this protocol only
 /// establishes authorization and discriminates raw proxy streams.
@@ -68,6 +70,105 @@ fn present_text<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<Option<String>, D::Error> {
     String::deserialize(deserializer).map(Some)
+}
+
+pub const MAX_RELAY_URLS: usize = 8;
+
+/// The encoded relay list has to fit the pairing descriptor.
+pub const MAX_RELAY_TOTAL_BYTES: usize = 512;
+
+/// Validate, normalise and deduplicate relay URLs. The result preserves caller
+/// order and is bounded so a descriptor or CLI cannot grow the relay map forever.
+///
+/// Only domain names are accepted: an IP literal (v4 or v6) is refused because a
+/// relay URL travels in pairing descriptors and would pin an address that the
+/// operator cannot rename.
+pub fn parse_relay_urls<I, S>(urls: I) -> Result<Vec<String>>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let raw: Vec<String> = urls
+        .into_iter()
+        .map(|value| value.as_ref().trim().to_string())
+        .collect();
+    if raw.len() > MAX_RELAY_URLS {
+        bail!("too many relay URLs (maximum {MAX_RELAY_URLS})");
+    }
+    let mut out: Vec<String> = Vec::new();
+    for text in raw {
+        let text = text.as_str();
+        if text.is_empty() {
+            bail!("relay URL must not be empty");
+        }
+        let parsed = text
+            .parse::<iroh::RelayUrl>()
+            .map_err(|_| anyhow::anyhow!("relay URL is not a valid URL"))?;
+        if parsed.scheme() != "https" {
+            bail!("relay URL must use https");
+        }
+        let host = parsed.host_str().unwrap_or_default();
+        // A bracketed IPv6 literal keeps its brackets in the URL host part.
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        if host.parse::<std::net::IpAddr>().is_ok() {
+            bail!("relay URL must use a domain name, not an IP address");
+        }
+        // A host whose last label is only digits is an address shorthand
+        // (2130706433, 0177.0.0.1), never a relay domain name.
+        if host.rsplit('.').next().is_some_and(|label| {
+            !label.is_empty() && label.bytes().all(|byte| byte.is_ascii_digit())
+        }) {
+            bail!("relay URL must use a domain name, not an IP address");
+        }
+        if parsed.host_str().is_none()
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+            || parsed.path() != "/"
+        {
+            bail!("relay URL must be an https origin without credentials, path, query or fragment");
+        }
+        // Port 0 names no transport port at all: it is a configuration
+        // mistake, not a relay the host could dial.
+        if parsed.port() == Some(0) {
+            bail!("relay URL must not name port 0");
+        }
+        let normalised = parsed.to_string();
+        if !out.iter().any(|existing| existing == &normalised) {
+            out.push(normalised);
+        }
+    }
+    // The encoded relay list has to fit the pairing descriptor, so its total
+    // size is bounded as well as its length.
+    let total_bytes: usize = out.iter().map(|url| url.len()).sum();
+    if total_bytes > MAX_RELAY_TOTAL_BYTES {
+        bail!("relay URLs exceed the {MAX_RELAY_TOTAL_BYTES} byte budget");
+    }
+    Ok(out)
+}
+
+/// Build the relay mode for a non-empty list: the chosen relays join the stock
+/// n0 relay map in one candidate pool, and iroh picks a path by latency. There
+/// is no "preferred first" ordering. Discovery (n0 DNS/pkarr) remains enabled
+/// because the sidecar is still bootstrapped from presets::N0.
+pub fn relay_mode_from_urls(urls: &[String]) -> Result<Option<iroh::RelayMode>> {
+    let urls = parse_relay_urls(urls.iter().map(String::as_str))?;
+    if urls.is_empty() {
+        return Ok(None);
+    }
+    let map = iroh::RelayMap::empty();
+    for url in urls {
+        let relay: iroh::RelayUrl = url
+            .parse()
+            .map_err(|_| anyhow::anyhow!("relay URL is not a valid URL"))?;
+        map.insert(
+            relay.clone(),
+            std::sync::Arc::new(iroh::RelayConfig::from(relay)),
+        );
+    }
+    map.extend(&iroh::RelayMode::Default.relay_map());
+    Ok(Some(iroh::RelayMode::Custom(map)))
 }
 
 /// Validate names before storing or displaying them.
@@ -133,6 +234,7 @@ pub fn decode_wire(line: &str) -> Result<Wire> {
                 PAIR_EXPIRED,
                 PAIR_TOO_MANY_ATTEMPTS,
                 PAIR_BAD_CODE,
+                PAIR_DEVICE_LIMIT,
             ]
             .contains(&reason.as_str()) =>
         {
@@ -149,6 +251,7 @@ pub fn pair_fail_text(code: &str) -> String {
         PAIR_EXPIRED => i18n::t("配对窗口已过期", "the pairing window has expired"),
         PAIR_TOO_MANY_ATTEMPTS => i18n::t("配对尝试次数超限", "too many pairing attempts"),
         PAIR_BAD_CODE => i18n::t("配对码不正确", "the pairing code is incorrect"),
+        PAIR_DEVICE_LIMIT => i18n::t("已达配对设备数量上限", "paired-device limit reached"),
         _ => i18n::t("配对失败", "pairing failed"),
     }
     .to_string()
@@ -399,6 +502,49 @@ mod tests {
         create_private_directory(&dir).unwrap();
         dir
     }
+    /// The relay host policy the plugin, the Android app, the Windows client
+    /// and this crate share: an address is never a relay host name, in any
+    /// spelling.
+    #[test]
+    fn relay_hosts_follow_the_shared_address_policy() {
+        // The same table the plugin, the Android app and the Windows client
+        // assert. A relay origin never names an address, however it is spelled.
+        const REJECTED: &[&str] = &[
+            "https://2130706433./",
+            "https://0177.0.0.1./",
+            "https://1./",
+            "https://relay.example.123./",
+            "https://0x7f000001/",
+            "https://0xdeadbeef/",
+            "https://0x1ffffffff/",
+            "https://relay.example.0x7f/",
+            "https://1.2.3.4.5/",
+            // A truncated hexadecimal address and a port that names no
+            // transport are refused as well.
+            "https://0x/",
+            "https://relay.example.0x/",
+            "https://relay.example.com:0/",
+        ];
+        const ACCEPTED: &[(&str, &str)] = &[
+            ("https://0xzz/", "https://0xzz/"),
+            ("https://0xzz.example.com/", "https://0xzz.example.com/"),
+            ("https://relay.example.com./", "https://relay.example.com./"),
+        ];
+        for value in REJECTED {
+            assert!(
+                parse_relay_urls([*value]).is_err(),
+                "accepted the address {value}"
+            );
+        }
+        for (value, expected) in ACCEPTED {
+            // A name that only looks like an address stays a name.
+            assert_eq!(
+                parse_relay_urls([*value]).unwrap(),
+                vec![expected.to_string()],
+                "refused the name {value}"
+            );
+        }
+    }
     #[test]
     fn all_messages_round_trip() {
         for m in [
@@ -414,6 +560,9 @@ mod tests {
             Wire::HelloOk,
             Wire::PairFail {
                 reason: PAIR_BAD_CODE.into(),
+            },
+            Wire::PairFail {
+                reason: PAIR_DEVICE_LIMIT.into(),
             },
         ] {
             assert_eq!(decode_wire(&encode_wire(&m).unwrap()).unwrap(), m);
@@ -509,5 +658,75 @@ mod tests {
             .file_type()
             .is_symlink());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn relay_urls_are_validated_deduplicated_and_join_the_n0_candidate_pool() {
+        assert_eq!(
+            parse_relay_urls(Vec::<String>::new()).unwrap(),
+            Vec::<String>::new()
+        );
+        assert!(relay_mode_from_urls(&[]).unwrap().is_none());
+        let urls = vec![
+            "https://Relay.Example.com:443".to_string(),
+            "https://relay.example.com/".to_string(),
+            "https://relay.saya.work/".to_string(),
+        ];
+        assert_eq!(
+            parse_relay_urls(urls.iter().map(String::as_str)).unwrap(),
+            vec!["https://relay.example.com/", "https://relay.saya.work/"]
+        );
+        let mode = relay_mode_from_urls(&urls).unwrap().unwrap();
+        let map = mode.relay_map();
+        let custom: iroh::RelayUrl = "https://relay.saya.work/".parse().unwrap();
+        assert!(map.contains(&custom));
+        let n0: iroh::RelayUrl = "https://use1-1.relay.n0.iroh.link./".parse().unwrap();
+        assert!(map.contains(&n0));
+        for bad in [
+            "http://relay.example.com/",
+            "https://relay.example.com/path",
+            "https://user@relay.example.com/",
+            "https://relay.example.com/?q=1",
+            "https://relay.example.com/#x",
+            // IP literals are refused: only relay domain names are accepted.
+            "https://127.0.0.1/",
+            "https://203.0.113.9:7842/",
+            "https://[2001:db8::1]/",
+            "https://[::1]:7842/",
+            // Address shorthands are addresses too, not domain names.
+            "https://2130706433/",
+            "https://0177.0.0.1/",
+            "https://1/",
+            // A numeric last label is never a domain name either.
+            "https://relay.example.123/",
+        ] {
+            assert!(parse_relay_urls([bad]).is_err(), "{bad}");
+        }
+        // A domain with a port stays allowed.
+        assert_eq!(
+            parse_relay_urls(["https://relay.example.com:8443/"]).unwrap(),
+            vec!["https://relay.example.com:8443/"]
+        );
+        // The bound is the raw list length, before deduplication.
+        let too_many: Vec<String> = (0..=MAX_RELAY_URLS)
+            .map(|i| format!("https://r{i}.example.com/"))
+            .collect();
+        assert!(parse_relay_urls(too_many.iter().map(String::as_str)).is_err());
+        let repeated: Vec<String> = (0..=MAX_RELAY_URLS)
+            .map(|_| "https://relay.example.com/".to_string())
+            .collect();
+        assert!(parse_relay_urls(repeated.iter().map(String::as_str)).is_err());
+        // The encoded list is bounded so it still fits the pairing descriptor.
+        let long_name =
+            |index: usize| format!("https://relay-{index}-{}.example.com/", "n".repeat(60));
+        let within: Vec<String> = (0..5).map(long_name).collect();
+        assert_eq!(
+            parse_relay_urls(within.iter().map(String::as_str))
+                .unwrap()
+                .len(),
+            5
+        );
+        let oversized: Vec<String> = (0..6).map(long_name).collect();
+        assert!(parse_relay_urls(oversized.iter().map(String::as_str)).is_err());
     }
 }

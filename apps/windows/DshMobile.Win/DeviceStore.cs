@@ -45,6 +45,9 @@ internal sealed class SavedDevice
     public long DeviceExpiresAt { get; set; }
     public long PairedAt { get; set; }
 
+    /// <summary>Optional relay origins from the pairing descriptor; empty keeps n0 relays.</summary>
+    public string[] RelayUrls { get; set; } = [];
+
     /// <summary>
     /// Manual position in the device list; lower comes first. Zero means "not arranged
     /// yet" - every record written before this field existed - so those rows keep the
@@ -81,6 +84,7 @@ internal sealed class SavedDevice
         InstanceId = descriptor.InstanceId,
         CaDerBase64 = Convert.ToBase64String(descriptor.CaDer),
         RequiresCa = true, // the descriptor's CA is mandatory, never downgradeable
+        RelayUrls = descriptor.RelayUrls ?? [],
         PairedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
     };
 
@@ -175,6 +179,9 @@ internal sealed class SavedDevice
             if (Hostname != PairingDescriptor.DeriveHostname(EndpointId) ||
                 Origin != $"https://{Hostname}:{LocalPort}")
                 throw new FormatException("origin does not match the endpoint identity");
+            if (RelayUrls is null || RelayUrls.Length > PairingDescriptor.MaxRelayUrls ||
+                !RelayUrls.SequenceEqual(PairingDescriptor.NormalizeRelayUrls(RelayUrls)))
+                throw new FormatException("bad relay URLs");
         }
         else
         {

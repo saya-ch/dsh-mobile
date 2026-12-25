@@ -8,9 +8,10 @@ namespace DshMobile.Win;
 /// <summary>
 /// Runs the pinned dsh-mobile-iroh-host-win32-x64.exe "phone-sim" subcommand as the
 /// Windows client transport. It is already an authenticated iroh Endpoint + Pair/Hello
-/// handshake + loopback byte proxy (presets::N0, ALPN dsh-mobile-iroh/0), so no Rust
-/// build is needed. The local listener carries raw TLS bytes; TLS still ends at the
-/// remote Gateway. All state lives in an explicitly supplied data directory.
+/// handshake + loopback byte proxy (ALPN dsh-mobile-iroh/0), so no Rust build is needed.
+/// Saved relay URLs are passed as --relay-url; with none the sidecar keeps the stock n0
+/// discovery and relay defaults. The local listener carries raw TLS bytes; TLS still
+/// ends at the remote Gateway. All state lives in an explicitly supplied data directory.
 /// </summary>
 internal sealed class IrohCarrier : IDisposable
 {
@@ -36,9 +37,124 @@ internal sealed class IrohCarrier : IDisposable
     }
 
     /// <summary>
+    /// The first sidecar release that understands --relay-url. Older pinned
+    /// builds reject the flag, so a relay selection waits for a newer component.
+    /// </summary>
+    internal const string RelayCapableVersion = "0.1.0-alpha.3";
+
+    /// <summary>True when the pinned sidecar can be told about a relay origin.</summary>
+    internal static bool SidecarSupportsRelay =>
+        SidecarSupportsRelayVersion(SidecarProvisioner.Version);
+
+    /// <summary>Whether the given sidecar build understands --relay-url.</summary>
+    internal static bool SidecarSupportsRelayVersion(string version) =>
+        VersionAtLeast(version, RelayCapableVersion);
+
+    /// <summary>
+    /// Compare two dotted versions the way the plugin does, pre-release suffix
+    /// included: a release outranks its pre-releases, so 0.1.0 is newer than
+    /// 0.1.0-alpha.4, and pre-release parts are compared in order with numeric
+    /// parts compared numerically.
+    /// </summary>
+    internal static bool VersionAtLeast(string version, string minimum) =>
+        CompareVersions(version, minimum) >= 0;
+
+    /// <summary>Compare two versions; negative, zero or positive like a comparer.</summary>
+    internal static int CompareVersions(string left, string right)
+    {
+        var a = ParseVersion(left);
+        var b = ParseVersion(right);
+        for (var index = 0; index < 3; index++)
+        {
+            var difference = CorePart(a.Core, index) - CorePart(b.Core, index);
+            if (difference != 0) return difference;
+        }
+        // A version without a pre-release suffix is the newer one.
+        if (a.Pre.Length == 0 || b.Pre.Length == 0)
+        {
+            if (a.Pre.Length == b.Pre.Length) return 0;
+            return a.Pre.Length == 0 ? 1 : -1;
+        }
+        for (var index = 0; index < Math.Max(a.Pre.Length, b.Pre.Length); index++)
+        {
+            if (index >= a.Pre.Length) return -1;
+            if (index >= b.Pre.Length) return 1;
+            var leftPart = a.Pre[index];
+            var rightPart = b.Pre[index];
+            if (leftPart == rightPart) continue;
+            var leftNumeric = IsNumeric(leftPart);
+            var rightNumeric = IsNumeric(rightPart);
+            if (leftNumeric && rightNumeric) return CompareNumeric(leftPart, rightPart);
+            // A numeric part has a lower precedence than an alphanumeric one.
+            if (leftNumeric) return -1;
+            if (rightNumeric) return 1;
+            return string.CompareOrdinal(leftPart, rightPart) < 0 ? -1 : 1;
+        }
+        return 0;
+    }
+
+    private readonly record struct VersionParts(int[] Core, string[] Pre);
+
+    private static VersionParts ParseVersion(string value)
+    {
+        var text = value.Trim();
+        if (text.StartsWith("v", StringComparison.Ordinal)) text = text[1..];
+        var parts = text.Split('-');
+        var core = parts[0].Split('.').Select(CoreNumber).ToArray();
+        var pre = string.Join("-", parts.Skip(1)).Split('.').Where(part => part.Length > 0).ToArray();
+        return new VersionParts(core, pre);
+    }
+
+    private static int CorePart(int[] core, int index) => index < core.Length ? core[index] : 0;
+
+    private static int CoreNumber(string part)
+    {
+        var digits = 0;
+        while (digits < part.Length && char.IsDigit(part[digits])) digits++;
+        if (digits == 0) return 0;
+        return int.TryParse(part[..digits], out var number) ? number : 0;
+    }
+
+    private static bool IsNumeric(string part) =>
+        part.Length > 0 && part.All(char.IsDigit);
+
+    /// <summary>Compare two digit strings numerically, without an integer overflow.</summary>
+    private static int CompareNumeric(string left, string right)
+    {
+        var a = left.TrimStart('0');
+        var b = right.TrimStart('0');
+        if (a.Length != b.Length) return a.Length > b.Length ? 1 : -1;
+        return string.CompareOrdinal(a, b);
+    }
+
+    /// <summary>
+    /// Build the sidecar start info.
+    ///
+    /// The ambient DSH_IROH_RELAY_URL is dropped: the relay list is saved
+    /// configuration, and an inherited environment variable must not silently
+    /// choose a relay for the user.
+    /// </summary>
+    internal static ProcessStartInfo BuildStartInfo(string exePath)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = exePath,
+            WorkingDirectory = Path.GetDirectoryName(exePath)!,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        psi.Environment.Remove("DSH_IROH_RELAY_URL");
+        return psi;
+    }
+
+    /// <summary>
     /// With a pairingCode the sidecar sends Wire::Pair (first-time pairing). Without it
     /// the sidecar sends Wire::Hello, which the Host accepts for an already-paired
-    /// device without any pairing window. Both paths use presets::N0 discovery + relay.
+    /// device without any pairing window. Both paths use n0 discovery and either the
+    /// saved relay URLs or the stock n0 relay map.
     /// </summary>
     internal async Task StartAsync(SavedDevice device, string? pairingCode, string dataDir, CancellationToken ct)
     {
@@ -46,16 +162,15 @@ internal sealed class IrohCarrier : IDisposable
         // pinned upstream artifact, even if a caller bypassed SidecarProvisioner.
         if (!SidecarProvisioner.Verify(_exePath))
             throw new InvalidOperationException("iroh sidecar failed SHA-256 pin verification; refusing to launch");
-        var psi = new ProcessStartInfo
+        var psi = BuildStartInfo(_exePath);
+        // The pinned sidecar predates --relay-url: passing the flag to it would
+        // fail with an unknown-argument error instead of a usable diagnosis.
+        if ((device.RelayUrls ?? []).Length > 0 && !SidecarSupportsRelay)
         {
-            FileName = _exePath,
-            WorkingDirectory = Path.GetDirectoryName(_exePath)!,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-        };
+            throw new InvalidOperationException(
+                "iroh relay selection needs a newer sidecar than " + SidecarProvisioner.Version +
+                "; update the iroh component before using a relay");
+        }
         var args = new List<string>
         {
             "phone-sim",
@@ -68,6 +183,11 @@ internal sealed class IrohCarrier : IDisposable
         {
             args.Add("--code");
             args.Add(pairingCode);
+        }
+        foreach (var relay in device.RelayUrls ?? [])
+        {
+            args.Add("--relay-url");
+            args.Add(relay);
         }
         foreach (var arg in args) psi.ArgumentList.Add(arg);
 

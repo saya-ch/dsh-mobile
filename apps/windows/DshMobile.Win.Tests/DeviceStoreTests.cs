@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Xunit;
 
 namespace DshMobile.Win.Tests;
@@ -166,6 +167,48 @@ public class DeviceStoreTests
         var adopted = unpinned.AdoptNewOrigin(dsh2);
         Assert.True(adopted.RequiresCa);
         Assert.False(adopted.PlatformTrust);
+    }
+
+    [Fact]
+    public void IrohRelayUrlsPersistAndLegacyRecordsDefaultToEmpty()
+    {
+        var (_, der, id) = TestCertificates.CreateCa();
+        var endpoint = new string('a', 32) + new string('b', 32);
+        var hostname = PairingDescriptor.DeriveHostname(endpoint);
+        var device = new SavedDevice
+        {
+            Channel = "iroh",
+            EndpointId = endpoint,
+            Name = "iroh test",
+            Hostname = hostname,
+            Origin = $"https://{hostname}:25443",
+            LocalPort = 25443,
+            InstanceId = id,
+            CaDerBase64 = Convert.ToBase64String(der),
+            RequiresCa = true,
+            RelayUrls = ["https://relay.saya.work/"],
+        };
+        var path = Path.Combine(Path.GetTempPath(), $"dsh-iroh-relay-{Guid.NewGuid():N}.json");
+        try
+        {
+            File.WriteAllText(path, JsonSerializer.Serialize(new[] { device }));
+            var loaded = new DeviceStore(path, _ => { });
+            Assert.Equal(new[] { "https://relay.saya.work/" }, loaded.All.Single().RelayUrls);
+
+            var legacy = JsonSerializer.Serialize(new[] { device }).Replace(",\"RelayUrls\":[\"https://relay.saya.work/\"]", "");
+            Assert.DoesNotContain("RelayUrls", legacy);
+            File.WriteAllText(path, legacy);
+            Assert.Empty(new DeviceStore(path, _ => { }).All.Single().RelayUrls);
+
+            device.RelayUrls = ["http://relay.saya.work/"];
+            Assert.Throws<FormatException>(() => device.Validate());
+            device.RelayUrls = Enumerable.Range(0, 9).Select(i => $"https://relay{i}.example.com/").ToArray();
+            Assert.Throws<FormatException>(() => device.Validate());
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     [Fact]

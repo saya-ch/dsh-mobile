@@ -198,6 +198,116 @@ class IrohStatusMonitorTest {
     }
 
     @Test
+    fun immediateStartSchedulesZeroDelayFirstThenConfiguredIntervalOnReady() {
+        val fixture = Fixture()
+        fixture.monitor.start(immediate = true)
+        assertEquals(listOf(0L), fixture.scheduler.entries.map { it.delayMs })
+
+        fixture.scheduler.deliverNext()
+        assertEquals(listOf(1L), fixture.queries)
+        assertEquals(listOf(0L, 2_000L), fixture.scheduler.entries.map { it.delayMs })
+        assertEquals(1, fixture.scheduler.pendingCount())
+        assertTrue(fixture.terminals.isEmpty())
+
+        fixture.scheduler.deliverNext()
+        assertEquals(listOf(1L, 1L), fixture.queries)
+        assertEquals(listOf(0L, 2_000L, 2_000L), fixture.scheduler.entries.map { it.delayMs })
+        assertEquals(1, fixture.scheduler.pendingCount())
+        assertTrue(fixture.terminals.isEmpty())
+    }
+
+    @Test
+    fun immediateStartRespectsStopForegroundLossAndTerminalStates() {
+        val stopped = Fixture()
+        stopped.monitor.start(immediate = true)
+        val queued = stopped.scheduler.entries.single()
+        stopped.monitor.stop()
+        queued.task.run()
+        assertTrue(queued.disposed)
+        assertTrue(stopped.queries.isEmpty())
+        assertTrue(stopped.terminals.isEmpty())
+        assertEquals(0, stopped.scheduler.pendingCount())
+
+        val backgroundedBeforeStart = Fixture()
+        backgroundedBeforeStart.foreground = false
+        backgroundedBeforeStart.monitor.start(immediate = true)
+        assertTrue(backgroundedBeforeStart.scheduler.entries.isEmpty())
+
+        val backgroundedBeforeTick = Fixture()
+        backgroundedBeforeTick.monitor.start(immediate = true)
+        backgroundedBeforeTick.foreground = false
+        backgroundedBeforeTick.scheduler.deliverNext()
+        assertTrue(backgroundedBeforeTick.queries.isEmpty())
+        assertTrue(backgroundedBeforeTick.terminals.isEmpty())
+        assertEquals(0, backgroundedBeforeTick.scheduler.pendingCount())
+
+        for (terminal in listOf(IrohTransportStatus.REVOKED, IrohTransportStatus.DISCONNECTED, IrohTransportStatus.INACTIVE)) {
+            val fixture = Fixture()
+            fixture.states[1] = terminal
+            fixture.monitor.start(immediate = true)
+            assertEquals(listOf(0L), fixture.scheduler.entries.map { it.delayMs })
+
+            fixture.scheduler.deliverNext()
+            assertEquals(listOf(1L), fixture.queries)
+            assertEquals(listOf(1L to terminal), fixture.terminals)
+            assertEquals(1, fixture.scheduler.entries.size)
+            assertEquals(0, fixture.scheduler.pendingCount())
+        }
+    }
+
+    @Test
+    fun synchronousImmediateScheduleStillEnqueuesNextTickAtIntervalAndStopsOnTerminal() {
+        val readyEntries = mutableListOf<Triple<Long, Runnable, BooleanArray>>()
+        var readyQueries = 0
+        val readyMonitor = IrohStatusMonitor(
+            intervalMs = 2_000,
+            schedule = { delayMs, task ->
+                val disposed = booleanArrayOf(false)
+                readyEntries += Triple(delayMs, task, disposed)
+                if (delayMs == 0L) task.run()
+                val dispose: () -> Unit = { disposed[0] = true }
+                dispose
+            },
+            captureOwner = { Owner(1) },
+            isCurrent = { true },
+            status = {
+                readyQueries += 1
+                IrohTransportStatus.READY
+            },
+            onTerminal = { _, _ -> fail("READY monitor delivered terminal state") },
+        )
+        readyMonitor.start(immediate = true)
+        assertEquals(1, readyQueries)
+        assertEquals(listOf(0L, 2_000L), readyEntries.map { it.first })
+        assertTrue(readyEntries[0].third[0])
+        assertFalse(readyEntries[1].third[0])
+
+        readyMonitor.stop()
+        assertTrue(readyEntries[1].third[0])
+
+        val terminalEntries = mutableListOf<Triple<Long, Runnable, BooleanArray>>()
+        val terminals = mutableListOf<Pair<Long, IrohTransportStatus>>()
+        val terminalMonitor = IrohStatusMonitor(
+            intervalMs = 2_000,
+            schedule = { delayMs, task ->
+                val disposed = booleanArrayOf(false)
+                terminalEntries += Triple(delayMs, task, disposed)
+                if (delayMs == 0L) task.run()
+                val dispose: () -> Unit = { disposed[0] = true }
+                dispose
+            },
+            captureOwner = { Owner(1) },
+            isCurrent = { true },
+            status = { IrohTransportStatus.REVOKED },
+            onTerminal = { observed, status -> terminals += observed.carrier to status },
+        )
+        terminalMonitor.start(immediate = true)
+        assertEquals(listOf(1L to IrohTransportStatus.REVOKED), terminals)
+        assertEquals(listOf(0L), terminalEntries.map { it.first })
+        assertTrue(terminalEntries[0].third[0])
+    }
+
+    @Test
     fun nonPositiveIntervalsAreRejectedBeforeScheduling() {
         val scheduler = Scheduler()
         for (interval in listOf(0L, -1L)) {

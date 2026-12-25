@@ -172,6 +172,39 @@ class IrohConnectionControllerTest {
         assertEquals(IrohTransportStatus.DISCONNECTED, IrohTransportStatus.parse("Revoked"))
     }
 
+    @Test
+    fun notifyNetworkChangeRunsOnWorkerOnlyForTheCurrentOwner() {
+        val worker = Queue()
+        val notified = mutableListOf<Long>()
+        val native = object : IrohTransportNative {
+            override fun connect(requestId: Long, request: IrohConnectionRequest) = metadata
+            override fun close(requestId: Long) = Unit
+            override fun networkChange(requestId: Long) { notified += requestId }
+        }
+        val controller = IrohConnectionController(native, worker, { it() })
+        controller.notifyNetworkChange()
+        worker.drain()
+        assertTrue(notified.isEmpty())
+
+        val first = controller.connect(request, {}, { fail() })
+        worker.drain()
+        controller.notifyNetworkChange()
+        assertTrue(notified.isEmpty())
+        worker.drain()
+        assertEquals(listOf(first), notified)
+
+        // Replacing or cancelling before the worker runs suppresses the stale notification.
+        controller.notifyNetworkChange()
+        controller.cancel(first)
+        worker.drain()
+        assertEquals(listOf(first), notified)
+
+        controller.close()
+        controller.notifyNetworkChange()
+        worker.drain()
+        assertEquals(listOf(first), notified)
+    }
+
     companion object {
         private val metadata = "{\"version\":1,\"peerId\":\"${"a".repeat(64)}\",\"localPort\":25443,\"connectProxyPort\":25444}"
     }

@@ -1,4 +1,5 @@
 using System.Net.Sockets;
+using System.Text.RegularExpressions;
 using DshMobile.Win.Resources;
 
 namespace DshMobile.Win;
@@ -50,6 +51,10 @@ internal enum ConnectionFailureKind
     Timeout,
     /// <summary>iroh discovery could not find or reach the computer.</summary>
     IrohDiscovery,
+    /// <summary>The pinned iroh sidecar predates custom relay selection (--relay-url).</summary>
+    IrohRelayUnsupported,
+    /// <summary>The iroh sidecar download or integrity verification failed.</summary>
+    SidecarDownloadFailed,
     /// <summary>The WebView2 runtime is missing, so no page can be shown.</summary>
     WebView2Unavailable,
 }
@@ -147,6 +152,10 @@ internal static class ConnectionDiagnosis
         return tokens.Any(token => message.Contains(token, StringComparison.OrdinalIgnoreCase));
     }
 
+    private static readonly Regex Http401Pattern = new(
+        @"(?:HTTP(?:/\d(?:\.\d)?)?\s+|\bstatus[:\s]+|\bcode[:\s]+)401\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
     /// <summary>Credential expiry/revocation, as reported by the gateway or the sidecar.</summary>
     internal static bool IsCredentialFailure(string? message, string? diagnostics)
     {
@@ -155,18 +164,37 @@ internal static class ConnectionDiagnosis
              message.Contains("device_expired", StringComparison.Ordinal) ||
              message.Contains("device_revoked", StringComparison.Ordinal) ||
              message.Contains("device credential", StringComparison.OrdinalIgnoreCase) ||
-             message.Contains("401", StringComparison.Ordinal)))
+             Http401Pattern.IsMatch(message)))
             return true;
         return !string.IsNullOrEmpty(diagnostics) &&
                (diagnostics.Contains("did not acknowledge", StringComparison.OrdinalIgnoreCase) ||
                 diagnostics.Contains("pairing rejected", StringComparison.OrdinalIgnoreCase));
     }
 
-    internal static bool IsCaMismatch(string? message) =>
+    internal static bool IsCaMismatch(string? message)
+    {
+        if (string.IsNullOrEmpty(message)) return false;
+        var localized = Strings.Diagnosis_CaFingerprintMismatch;
+        return message.Contains("配对 CA 校验失败", StringComparison.Ordinal) ||
+               message.Contains("配对 CA 与二维码指纹不匹配", StringComparison.Ordinal) ||
+               message.Contains("CA 指纹不匹配", StringComparison.Ordinal) ||
+               message.Contains("CA fingerprint", StringComparison.OrdinalIgnoreCase) ||
+               message.Contains("pinned CA", StringComparison.OrdinalIgnoreCase) ||
+               (!string.IsNullOrEmpty(localized) &&
+                message.Contains(localized, StringComparison.OrdinalIgnoreCase));
+    }
+
+    internal static bool IsIrohRelayUnsupported(string? message) =>
         !string.IsNullOrEmpty(message) &&
-        (message.Contains("配对 CA 校验失败", StringComparison.Ordinal) ||
-         message.Contains("配对 CA 与二维码指纹不匹配", StringComparison.Ordinal) ||
-         message.Contains("CA 指纹不匹配", StringComparison.Ordinal));
+        (message.Contains("iroh relay selection needs a newer sidecar", StringComparison.OrdinalIgnoreCase) ||
+         message.Contains("update the iroh component", StringComparison.OrdinalIgnoreCase));
+
+    internal static bool IsSidecarDownloadFailure(string? message) =>
+        !string.IsNullOrEmpty(message) &&
+        (message.Contains("SHA-256", StringComparison.OrdinalIgnoreCase) ||
+         message.Contains("size verification", StringComparison.OrdinalIgnoreCase) ||
+         message.Contains("sidecar download", StringComparison.OrdinalIgnoreCase) ||
+         message.Contains("not the pinned artifact", StringComparison.OrdinalIgnoreCase));
 
     internal static bool IsTlsFailure(Exception error, string? message) =>
         error is System.Security.Authentication.AuthenticationException ||
@@ -207,6 +235,14 @@ internal static class ConnectionDiagnosis
     {
         var message = error.Message;
         var id = target.Hostname;
+
+        if (IsIrohRelayUnsupported(message))
+            return new ConnectionFailure(ConnectionFailureKind.IrohRelayUnsupported,
+                Strings.Get("Diagnosis_IrohRelayUnsupported"), false);
+
+        if (IsSidecarDownloadFailure(message))
+            return new ConnectionFailure(ConnectionFailureKind.SidecarDownloadFailed,
+                Strings.Get("Diagnosis_SidecarDownloadFailed"), false);
 
         if (IsCredentialFailure(message, diagnostics))
             return new ConnectionFailure(ConnectionFailureKind.CredentialExpired,
@@ -259,6 +295,13 @@ internal static class ConnectionDiagnosis
             return new ConnectionFailure(ConnectionFailureKind.Tls,
                 Strings.Diagnosis_TlsFailure, false);
 
+        if (error is OperationCanceledException || error is TimeoutException)
+            return new ConnectionFailure(ConnectionFailureKind.Timeout,
+                target.Channel == "iroh"
+                    ? Strings.Diagnosis_Timeout
+                    : Strings.Get("Diagnosis_TimeoutDirect"),
+                false);
+
         if (target.IsDirect && IsNetworkFailure(error, message))
         {
             if (target.IsRemote && IsCpolarHost(id))
@@ -270,10 +313,6 @@ internal static class ConnectionDiagnosis
                         ? Strings.Diagnosis_NetworkLan
                         : Strings.Diagnosis_NetworkRemote), true);
         }
-
-        if (error is OperationCanceledException || error is TimeoutException)
-            return new ConnectionFailure(ConnectionFailureKind.Timeout,
-                Strings.Diagnosis_Timeout, false);
 
         if (diagnostics?.Contains("No addressing information", StringComparison.OrdinalIgnoreCase) == true)
             return new ConnectionFailure(ConnectionFailureKind.IrohDiscovery,

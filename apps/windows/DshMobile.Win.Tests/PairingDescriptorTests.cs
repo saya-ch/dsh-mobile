@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text.Json;
 using Xunit;
 
 namespace DshMobile.Win.Tests;
@@ -34,5 +35,139 @@ public class PairingDescriptorTests
     public void Parse_RejectsOversizedPayload()
     {
         Assert.Throws<FormatException>(() => PairingDescriptor.Parse(new string('x', 3000)));
+    }
+
+    private static string DescriptorJson(object? relay = null, string? extraKey = null)
+    {
+        var (_, der, instanceId) = TestCertificates.CreateCa();
+        var endpoint = new string('a', 32) + new string('b', 32);
+        var port = 25443;
+        var fields = new Dictionary<string, object?>
+        {
+            ["version"] = 1,
+            ["type"] = "dsh-mobile-iroh-pairing",
+            ["endpointId"] = endpoint,
+            ["origin"] = $"https://{endpoint[..32]}.{endpoint[32..]}.iroh.localhost:{port}",
+            ["localPort"] = port,
+            ["irohCode"] = "123456",
+            ["gatewayToken"] = new string('A', 43),
+            ["caCertificate"] = Convert.ToBase64String(der),
+            ["instanceId"] = instanceId,
+            ["expiresAt"] = DateTimeOffset.UtcNow.AddSeconds(60).ToUnixTimeMilliseconds(),
+        };
+        if (relay is not null) fields["relay"] = relay;
+        if (extraKey is not null) fields[extraKey] = 1;
+        return JsonSerializer.Serialize(fields);
+    }
+
+    [Fact]
+    public void Parse_AcceptsOptionalRelayNormalizesAndDeduplicates()
+    {
+        var parsed = PairingDescriptor.Parse(DescriptorJson(
+            new[] { "https://Relay.Saya.Work:443/", "https://relay.saya.work/", "https://relay.example.com:8443/" }));
+        Assert.Equal(new[] { "https://relay.saya.work/", "https://relay.example.com:8443/" }, parsed.RelayUrls);
+        var device = SavedDevice.FromDescriptor(parsed);
+        Assert.Equal(parsed.RelayUrls, device.RelayUrls);
+        device.Validate();
+    }
+
+    [Fact]
+    public void Parse_KeepsOldTenFieldDescriptorValid()
+    {
+        var parsed = PairingDescriptor.Parse(DescriptorJson());
+        Assert.Null(parsed.RelayUrls);
+        var device = SavedDevice.FromDescriptor(parsed);
+        Assert.Empty(device.RelayUrls);
+        device.Validate();
+    }
+
+    [Fact]
+    public void Parse_RejectsInvalidRelayValuesAndUnknownFields()
+    {
+        foreach (var relay in new object[]
+        {
+            Array.Empty<string>(),
+            new[] { "http://relay.saya.work/" },
+            new[] { "https://user@relay.saya.work/" },
+            new[] { "https://relay.saya.work/path" },
+            new[] { "https://relay.saya.work/?q=1" },
+            new[] { "not-a-url" },
+            Enumerable.Range(0, 9).Select(i => $"https://relay{i}.example.com/").ToArray(),
+            new object[] { "https://relay.saya.work/", 1 },
+            "https://relay.saya.work/",
+        })
+        {
+            Assert.Throws<FormatException>(() => PairingDescriptor.Parse(DescriptorJson(relay)));
+        }
+        Assert.Throws<FormatException>(() => PairingDescriptor.Parse(DescriptorJson(null, "unknown")));
+    }
+
+    [Fact]
+    public void NormalizeRelayUrls_RejectsTooManyAndNonHttps()
+    {
+        Assert.Equal(new[] { "https://relay.saya.work/" }, PairingDescriptor.NormalizeRelayUrls(new[] { "https://relay.saya.work/" }));
+        Assert.Throws<FormatException>(() => PairingDescriptor.NormalizeRelayUrls(["http://relay.saya.work/"]));
+        Assert.Throws<FormatException>(() => PairingDescriptor.NormalizeRelayUrls(
+            Enumerable.Range(0, 9).Select(i => $"https://relay{i}.example.com/")));
+    }
+
+    [Fact]
+    public void NormalizeRelayUrls_RejectsAddressSpellingsAndBoundsTheList()
+    {
+        // An address is not a relay host name, in any of its spellings.
+        foreach (var relay in new[]
+        {
+            "https://192.0.2.7/",
+            "https://203.0.113.9:7842/",
+            "https://[2001:db8::1]/",
+            "https://[::1]:7842/",
+            "https://2130706433/",
+            "https://0177.0.0.1/",
+            "https://relay.example.123/",
+        })
+        {
+            Assert.Throws<FormatException>(() => PairingDescriptor.NormalizeRelayUrls(new[] { relay }));
+        }
+        // A relay with a port is still a domain name.
+        Assert.Equal(new[] { "https://relay.example.com:8443/" },
+            PairingDescriptor.NormalizeRelayUrls(new[] { "https://relay.example.com:8443/" }));
+        // The encoded list has to fit the pairing descriptor.
+        var longName = (int index) => $"https://relay-{index}-{new string('n', 60)}.example.com/";
+        Assert.Equal(5, PairingDescriptor.NormalizeRelayUrls(Enumerable.Range(0, 5).Select(longName)).Length);
+        Assert.Throws<FormatException>(() => PairingDescriptor.NormalizeRelayUrls(Enumerable.Range(0, 6).Select(longName)));
+    }
+
+    [Fact]
+    public void NormalizeRelayUrls_FollowsTheSharedRelayHostPolicy()
+    {
+        // The plugin, the sidecar, the Android app and the Windows client share
+        // one policy: an address is never a relay host name, in any spelling.
+        foreach (var relay in new[]
+        {
+            "https://2130706433./",
+            "https://0177.0.0.1./",
+            "https://1./",
+            "https://relay.example.123./",
+            "https://0x7f000001/",
+            "https://0xdeadbeef/",
+            "https://0x1ffffffff/",
+            "https://relay.example.0x7f/",
+            "https://1.2.3.4.5/",
+            // A truncated hexadecimal address and a port that names no
+            // transport are refused as well.
+            "https://0x/",
+            "https://relay.example.0x/",
+            "https://relay.example.com:0/",
+        })
+        {
+            Assert.Throws<FormatException>(() => PairingDescriptor.NormalizeRelayUrls(new[] { relay }));
+        }
+        // A name that only looks like an address stays a name.
+        Assert.Equal(
+            new[] { "https://0xzz/", "https://0xzz.example.com/", "https://relay.example.com./" },
+            PairingDescriptor.NormalizeRelayUrls(new[]
+            {
+                "https://0xzz/", "https://0xzz.example.com/", "https://relay.example.com./",
+            }));
     }
 }

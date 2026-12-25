@@ -48,6 +48,7 @@ public partial class MainWindow : Window
 
     private IrohCarrier? _carrier;
     private SavedDevice? _current;
+    private SavedDevice? _interruptedDevice;
     private BackgroundEventWatcher? _watcher;
     private System.Windows.Forms.NotifyIcon? _trayIcon;
     private System.Drawing.Icon? _trayIconHandle;
@@ -634,6 +635,7 @@ public partial class MainWindow : Window
             // formats; try the JSON contract first, then the pairing URL.
             var descriptor = PairingDescriptor.Parse(input);
             device = SavedDevice.FromDescriptor(descriptor);
+            _pendingAdopt = null;
             irohCode = descriptor.IrohCode;
             gatewayToken = descriptor.GatewayToken;
         }
@@ -644,6 +646,15 @@ public partial class MainWindow : Window
                 var link = UrlPairing.Parse(input);
                 if (_pendingAdopt is not null)
                 {
+                    if (_pendingAdopt.Channel == "iroh")
+                    {
+                        // An iroh row keeps its own endpoint identity; never silently
+                        // convert it into a LAN/remote record via a pasted URL link.
+                        MessageBox.Show(this,
+                            Strings.Get("Pairing_ReneedIrohBody"),
+                            Strings.Pairing_ReneedTitle, MessageBoxButton.OK, MessageBoxImage.Information);
+                        return;
+                    }
                     // Address follow: the new link must come from the same
                     // computer; the name is kept, the token is re-paired.
                     if (link.InstanceId != _pendingAdopt.InstanceId)
@@ -874,7 +885,10 @@ public partial class MainWindow : Window
             ShowAddPanel(true);
             DescriptorBox.Focus();
             _pendingAdopt = device;
-            MessageBox.Show(this, Strings.Pairing_ReneedBody,
+            var body = _pendingAdopt.Channel == "iroh"
+                ? Strings.Get("Pairing_ReneedIrohBody")
+                : Strings.Pairing_ReneedBody;
+            MessageBox.Show(this, body,
                 Strings.Pairing_ReneedTitle, MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
@@ -927,7 +941,6 @@ public partial class MainWindow : Window
         _busy = true;
         _userCancelled = false;
         _connectCts = new CancellationTokenSource();
-        _connectCts.CancelAfter(TimeSpan.FromSeconds(120));
         _irohDiagnostics = string.Empty;
         Log($"connect target: {device.InstanceId[..12]}… channel={device.Channel} " +
             $"mode={(pairingCode is not null ? "iroh-pair" : gatewayToken is not null ? "url-pair" : "renew")}");
@@ -936,8 +949,45 @@ public partial class MainWindow : Window
             NativeSession session;
             if (isIroh)
             {
+                // Sidecar provisioning can download 14.8 MB over a slow link; keep it
+                // outside the 120s connect budget so only user cancel or window close
+                // aborts the download (HttpClient enforces its own transfer timeout).
+                SetProgress(Strings.Connect_PreparingIroh);
+                var cts = _connectCts;
+                var ct = cts.Token;
+                var provisioningSidecar = true;
+                var sidecarProgress = new Progress<SidecarDownloadProgress>(report =>
+                {
+                    if (!provisioningSidecar || !ReferenceEquals(_connectCts, cts) || ct.IsCancellationRequested)
+                        return;
+                    if (report.Verifying)
+                    {
+                        SetProgress(Strings.Connect_VerifyingIroh, 100);
+                    }
+                    else
+                    {
+                        SetProgress(
+                            string.Format(
+                                Strings.Connect_DownloadingIroh,
+                                report.ReceivedBytes / 1048576.0,
+                                report.TotalBytes / 1048576.0),
+                            report.Percent);
+                    }
+                });
+                string sidecarPath;
+                try
+                {
+                    sidecarPath = await SidecarProvisioner.EnsureAsync(DataRoot, Log, ct, sidecarProgress);
+                }
+                finally
+                {
+                    provisioningSidecar = false;
+                }
+                if (!ReferenceEquals(_connectCts, cts)) return;
+                ct.ThrowIfCancellationRequested();
+                cts.CancelAfter(TimeSpan.FromSeconds(120));
                 SetProgress(Strings.Connect_ConnectingIroh);
-                var carrier = await StartCarrierWithRetryAsync(device, pairingCode, _connectCts.Token);
+                var carrier = await StartCarrierWithRetryAsync(sidecarPath, device, pairingCode, ct);
                 _carrier = carrier;
                 carrier.Failed += reason =>
                 {
@@ -946,13 +996,44 @@ public partial class MainWindow : Window
                     {
                         Dispatcher.BeginInvoke(new Action(() =>
                         {
-                            if (_carrier is null) return;
-                            SetProgress(Strings.Connect_Interrupted);
+                            if (!ReferenceEquals(_carrier, carrier)) return;
+                            var notify = _settings.BackgroundNotifications;
+                            // Keep the tray icon visible until the balloon has been raised.
+                            StopTaskWatcher(keepTrayIcon: notify);
+                            _carrier = null;
+                            _current = null;
+                            _interruptedDevice = device;
+                            carrier.Dispose();
                             // The progress line lives on the connect page, which is
                             // hidden while the user is reading the page. The bar stays
                             // visible, so the disconnect has to show up there too.
                             BrowserTitle.Text = string.Format(Strings.Connect_InterruptedTitle, device.Name);
-                            if (_settings.BackgroundNotifications)
+                            Title = "DeepSeek Harness — " + Strings.Connect_Interrupted;
+                            if (!_busy)
+                            {
+                                if (WebView.Visibility == Visibility.Visible)
+                                    ReconnectButton.Visibility = Visibility.Visible;
+                                SetBusyButtons(false);
+                            }
+                            else
+                            {
+                                if (ConnectPage.Visibility == Visibility.Visible)
+                                    SetProgress(Strings.Connect_Interrupted);
+                                if (WebView.Visibility == Visibility.Visible)
+                                {
+                                    ReconnectButton.Visibility = Visibility.Visible;
+                                    ReconnectButton.IsEnabled = false;
+                                }
+                                if (_connectCts is not null)
+                                {
+                                    // Abort any in-flight connect step immediately instead of
+                                    // waiting out the remaining timeout after the sidecar died.
+                                    try { _connectCts.Cancel(); }
+                                    catch (ObjectDisposedException) { }
+                                }
+                            }
+                            if (ConnectPage.Visibility == Visibility.Visible) RefreshDeviceList();
+                            if (notify)
                                 ShowTrayBalloon(Strings.Connect_Interrupted, reason, System.Windows.Forms.ToolTipIcon.Warning);
                         }));
                     }
@@ -963,6 +1044,7 @@ public partial class MainWindow : Window
             }
             else
             {
+                _connectCts.CancelAfter(TimeSpan.FromSeconds(120));
                 SetProgress(Strings.Connect_VerifyingComputer);
                 if (gatewayToken is not null && !device.HasPinnedCa)
                 {
@@ -1091,18 +1173,33 @@ public partial class MainWindow : Window
     private static bool IsAdoptableFailure(Exception error, SavedDevice device) =>
         ConnectionDiagnosis.IsAdoptable(error, new ConnectionTarget(device.Channel, device.Hostname));
 
-    private void SetProgress(string status)
+    private void SetProgress(string status, double? determinatePercent = null)
     {
+        var wasVisible = ProgressPanel.Visibility == Visibility.Visible;
+        var textChanged = StatusText.Text != status;
         StatusText.Text = status;
         Title = string.IsNullOrEmpty(status) ? "DeepSeek Harness" : "DeepSeek Harness — " + status;
         var busy = !string.IsNullOrEmpty(status);
         ProgressPanel.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
-        // Reduced motion: keep the text status, drop the indeterminate animation.
-        Progress.Visibility = App.MotionEnabled ? Visibility.Visible : Visibility.Collapsed;
+        if (determinatePercent is double pct)
+        {
+            Progress.IsIndeterminate = false;
+            Progress.Minimum = 0;
+            Progress.Maximum = 100;
+            Progress.Value = Math.Clamp(pct, 0, 100);
+            // Determinate progress is informative even with reduced motion.
+            Progress.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            Progress.IsIndeterminate = true;
+            // Reduced motion: keep the text status, drop the indeterminate animation.
+            Progress.Visibility = App.MotionEnabled ? Visibility.Visible : Visibility.Collapsed;
+        }
         if (busy)
         {
             CancelButton.IsEnabled = true;
-            if (App.MotionEnabled)
+            if (App.MotionEnabled && (!wasVisible || (determinatePercent is null && textChanged)))
                 StatusText.BeginAnimation(OpacityProperty,
                     new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)));
         }
@@ -1128,15 +1225,12 @@ public partial class MainWindow : Window
         foreach (var button in _connectButtons) button.IsEnabled = !busy;
         AddToggleButton.IsEnabled = !busy;
         PairButton.IsEnabled = !busy;
+        ReconnectButton.IsEnabled = !busy && _interruptedDevice is not null;
     }
 
     private async Task<IrohCarrier> StartCarrierWithRetryAsync(
-        SavedDevice device, string? pairingCode, CancellationToken ct)
+        string sidecarPath, SavedDevice device, string? pairingCode, CancellationToken ct)
     {
-        // The sidecar is not bundled: acquire the pinned official artifact (verified
-        // by byte count + SHA-256) once before the retry loop starts.
-        SetProgress(Strings.Connect_PreparingIroh);
-        var sidecarPath = await SidecarProvisioner.EnsureAsync(DataRoot, Log, ct);
         for (var attempt = 1; ; attempt++)
         {
             var carrier = new IrohCarrier(sidecarPath);
@@ -1237,6 +1331,8 @@ public partial class MainWindow : Window
 
     private void ShowBrowserPage(SavedDevice device)
     {
+        _interruptedDevice = null;
+        ReconnectButton.Visibility = Visibility.Collapsed;
         WebView.Visibility = Visibility.Visible;
         ConnectPage.Visibility = Visibility.Collapsed;
         SyncRail(false);
@@ -1251,6 +1347,8 @@ public partial class MainWindow : Window
 
     private void ShowConnectPage()
     {
+        _interruptedDevice = null;
+        ReconnectButton.Visibility = Visibility.Collapsed;
         ConnectPage.Visibility = Visibility.Visible;
         WebView.Visibility = Visibility.Collapsed;
         SyncRail(false);
@@ -1264,6 +1362,15 @@ public partial class MainWindow : Window
 
 
     private void Back_Click(object sender, RoutedEventArgs e) => ShowConnectPage();
+
+    private async void Reconnect_Click(object sender, RoutedEventArgs e)
+    {
+        if (_busy || _interruptedDevice is null) return;
+        var target = _interruptedDevice;
+        var resolved = _store.All.FirstOrDefault(d => d.EndpointId == target.EndpointId) ?? target;
+        ShowConnectPage();
+        await ConnectToAsync(resolved, pairingCode: null, gatewayToken: null);
+    }
 
     private async void Disconnect_Click(object sender, RoutedEventArgs e)
     {
@@ -1524,6 +1631,8 @@ public partial class MainWindow : Window
         _carrier?.Dispose();
         _carrier = null;
         _current = null;
+        _interruptedDevice = null;
+        ReconnectButton.Visibility = Visibility.Collapsed;
     }
 
     /// <summary>

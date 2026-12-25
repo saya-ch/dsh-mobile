@@ -108,6 +108,36 @@ describe('iroh pairing descriptor', () => {
     expect(await codeOf(() => decodePairingDescriptor('not json', { now }))).toBe('invalid_pairing_json')
   })
 
+  it('accepts an optional relay list, deduplicates and keeps legacy descriptors valid', async () => {
+    const now = Date.now()
+    const legacy = await fixtureDescriptor(now)
+    const legacyEncoded = encodePairingDescriptor(legacy, { now })
+    expect(decodePairingDescriptor(legacyEncoded, { now }).relay).toBeUndefined()
+    const withRelay = { ...legacy, relay: ['https://relay.saya.work/', 'https://relay.saya.work', 'https://backup.example.com/'] }
+    const encoded = encodePairingDescriptor(withRelay, { now })
+    const decoded = decodePairingDescriptor(encoded, { now })
+    expect(decoded.relay).toEqual(['https://relay.saya.work/', 'https://backup.example.com/'])
+    expect(JSON.parse(encoded).relay).toEqual(decoded.relay)
+    expect(await codeOf(() => validatePairingDescriptor({ ...legacy, relay: ['http://relay.example.com/'] }, { now })))
+      .toBe('invalid_pairing_relay')
+    expect(await codeOf(() => validatePairingDescriptor({ ...legacy, relay: [] }, { now })))
+      .toBe('invalid_pairing_relay')
+    // An address is not a relay host name, in any of its spellings.
+    for (const value of ['https://192.0.2.7/', 'https://[2001:db8::1]/', 'https://2130706433/']) {
+      expect(await codeOf(() => validatePairingDescriptor({ ...legacy, relay: [value] }, { now })))
+        .toBe('invalid_pairing_relay')
+    }
+    // The encoded relay list has to fit the pairing descriptor.
+    const longName = (index: number) => `https://relay-${index}-${'n'.repeat(60)}.example.com/`
+    expect(await codeOf(() => validatePairingDescriptor({
+      ...legacy, relay: Array.from({ length: 6 }, (_, index) => longName(index)),
+    }, { now }))).toBe('invalid_pairing_relay')
+    expect(await codeOf(() => validatePairingDescriptor({ ...legacy, unknown: true }, { now })))
+      .toBe('invalid_pairing_fields')
+    const duplicated = JSON.stringify(withRelay).replace('"version":1', '"version":1,"version":1')
+    expect(await codeOf(() => decodePairingDescriptor(duplicated, { now }))).toBe('duplicate_pairing_fields')
+  })
+
   it('advertises the documented phone-side listener port', () => {
     expect(irohHostname(ENDPOINT)).toContain('.iroh.localhost')
     expect(irohOrigin(ENDPOINT, PAIRING_DESCRIPTOR_LOCAL_PORT)).toBe(`https://${irohHostname(ENDPOINT)}:${String(PAIRING_DESCRIPTOR_LOCAL_PORT)}`)

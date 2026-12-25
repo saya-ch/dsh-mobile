@@ -21,16 +21,16 @@
 
 **Android Chrome 候选功能 / Android Chrome candidate:** [普通标签页网页推送设置](WEB_PUSH.md#明确启用) · [Web Push setup in an ordinary Chrome tab](WEB_PUSH.en.md#enable-explicitly)。真机送达与点击仍待验证 / Physical Android Chrome delivery and taps are still unverified.
 
-## 实验通道 / Experimental channel
+## 其他通道 / Additional channels
 
-以下通道为实验性，不默认启用，验收证据有限：
+以下条目不默认启用，各有明确的前置条件与支持范围：
 
 | 你想做什么 | 中文 | English |
 | --- | --- | --- |
-| iroh 加密直连实验通道 | [iroh 实验通道](IROH.md) | [iroh experimental channel](IROH.en.md) |
-| 自行构建 iPhone 原生外壳与配置可选 APNs（真机签名需付费开发者团队；项目和指南不随 npm 包发布） | [iPhone 源码预览](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md) | [iPhone source preview](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.en.md) |
+| iroh 加密直连通道（需 `-iroh.apk` 或 Windows 客户端 Alpha；不支持浏览器、iOS、HarmonyOS、兼容版 APK） | [iroh 通道](IROH.md) | [iroh channel](IROH.en.md) |
+| 自行构建 iPhone 原生外壳与配置可选 APNs（源码预览，验收证据有限；真机签名需付费开发者团队；项目和指南不随 npm 包发布） | [iPhone 源码预览](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md) | [iPhone source preview](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.en.md) |
 
-在 Android App 中连接公开隧道或自建入口时请选择 **远程访问**。公开受信任证书也可用手机浏览器配对；既有 frps 的自签入口需要 **0.4.6 或更高版本 App** 固定远程 CA。**iroh 则使用完整版 App 0.7.0 的独立配对流程**，不支持兼容版 APK 或手机浏览器。各通道仍要求 DSH Mobile 配对，不能直接暴露普通 DSH 或私有 HTTP 后端。
+在 Android App 中连接公开隧道或自建入口时请选择 **远程访问**。公开受信任证书也可用手机浏览器配对；既有 frps 的自签入口需要 **0.4.6 或更高版本 App** 固定远程 CA。**iroh 使用完整版 Android App 0.7.0+（`-iroh.apk`）或 Windows 客户端（Alpha 预览）的独立配对流程**，不支持兼容版 APK、32 位 Android、手机/桌面浏览器、iOS/iPadOS 或 HarmonyOS。各通道仍要求 DSH Mobile 配对，不能直接暴露普通 DSH 或私有 HTTP 后端。
 
 ## 页面与网络设置 / Page and network settings
 

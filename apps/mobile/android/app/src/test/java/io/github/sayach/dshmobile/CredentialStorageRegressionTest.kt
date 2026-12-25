@@ -24,12 +24,14 @@ private class JvmCredentialEncryption : CredentialEncryption {
     var failDecrypt = false
     var failNextDecrypt = false
     var failEncrypt = false
+    var decrypts = 0
     var writes = 0
     override fun decrypt(payload: String, iv: String, alias: String): String {
         if (failDecrypt || failNextDecrypt) { failNextDecrypt = false; throw CredentialStorageUnavailable() }
         val key = keys[alias] ?: throw CredentialStorageUnavailable()
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, Base64.getDecoder().decode(iv)))
+        decrypts++
         return String(cipher.doFinal(Base64.getDecoder().decode(payload)), Charsets.UTF_8)
     }
     override fun encrypt(plaintext: String, alias: String, allowNewKey: Boolean): EncryptedCredential {
@@ -372,5 +374,57 @@ class CredentialStorageRegressionTest {
         assertThrows(CredentialStorageUnavailable::class.java) { store.upsert(record().copy(instanceId = "f".repeat(64))) }
         assertEquals(before, preferences.strings); assertEquals(flags, preferences.flags); assertEquals(writes, crypto.writes)
         assertEquals(records, store.load())
+    }
+
+    @Test fun repeatedLoadsReuseDecryptedRowsUntilSaveOrClearAndReadStaysAuthoritative() {
+        val preferences = MemoryCredentialPreferences()
+        val crypto = JvmCredentialEncryption()
+        val store = PairedDeviceStore(preferences, crypto)
+        val first = record('a')
+        val second = record('b', "Other computer")
+        store.upsert(first)
+        assertEquals(0, crypto.decrypts)
+
+        val loaded = store.load()
+        assertEquals(listOf(first), loaded)
+        assertEquals(1, crypto.decrypts)
+        assertThrows(UnsupportedOperationException::class.java) {
+            @Suppress("UNCHECKED_CAST")
+            (loaded as MutableList<PairedDeviceRecord>).add(second)
+        }
+
+        // Same backing store and payload/iv hits the process-scoped cache across instances.
+        val reopened = PairedDeviceStore(preferences, crypto)
+        assertEquals(listOf(first), reopened.load())
+        assertEquals(listOf(first), store.load())
+        assertEquals(1, crypto.decrypts)
+
+        // Authoritative read() still hits encryption and fails closed when Keystore is unavailable.
+        crypto.failDecrypt = true
+        assertEquals(CredentialRead.Unreadable, store.read())
+        assertTrue(store.storageUnavailable)
+        crypto.failDecrypt = false
+
+        // Separate backing preferences never share cached rows.
+        val otherPrefs = MemoryCredentialPreferences()
+        val otherStore = PairedDeviceStore(otherPrefs, crypto)
+        assertTrue(otherStore.load().isEmpty())
+
+        // save() invalidates the cache immediately so the next load() decrypts the updated ciphertext.
+        store.upsert(second)
+        val decryptsAfterUpsert = crypto.decrypts
+        assertEquals(listOf(first, second), store.load())
+        assertEquals(decryptsAfterUpsert + 1, crypto.decrypts)
+        assertEquals(listOf(first, second), reopened.load())
+        assertEquals(decryptsAfterUpsert + 1, crypto.decrypts)
+
+        // clear() invalidates the cache immediately.
+        store.clear()
+        val decryptsAfterClear = crypto.decrypts
+        assertTrue(store.load().isEmpty())
+        assertEquals(decryptsAfterClear, crypto.decrypts)
+        store.upsert(first)
+        assertEquals(listOf(first), store.load())
+        assertEquals(decryptsAfterClear + 1, crypto.decrypts)
     }
 }

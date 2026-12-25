@@ -19,6 +19,7 @@ use super::{
     connect_with_options_tracked, AndroidTransportSession, EndpointCleanup, TransportOptions,
     TransportStatus,
 };
+use dsh_mobile_iroh_core::parse_relay_urls;
 
 enum Resource {
     Pending(oneshot::Sender<()>),
@@ -149,12 +150,14 @@ fn connect_request(
     device_name: String,
     data_dir: PathBuf,
     local_port: u16,
+    relay_urls: Vec<String>,
 ) -> Result<String, &'static str> {
     #[cfg(target_os = "android")]
     if ANDROID_CONTEXT.get().is_none() {
         return Err("not_initialized");
     }
     let state = state()?;
+    let relay_configured = !relay_urls.is_empty();
     let (start, started) = oneshot::channel();
     let (cancel, cancelled) = oneshot::channel();
     let lifetime = state.lifetime.clone();
@@ -162,19 +165,23 @@ fn connect_request(
         lifetime,
         started,
         cancelled,
-        move |connect_cleanup| async move {
-            connect_with_options_tracked(
-                &data_dir,
-                peer,
-                code.as_deref(),
-                &device_name,
-                TransportOptions {
-                    local_port,
-                    ..TransportOptions::default()
-                },
-                Some(connect_cleanup),
-            )
-            .await
+        move |connect_cleanup| {
+            let relay_urls = relay_urls.clone();
+            async move {
+                connect_with_options_tracked(
+                    &data_dir,
+                    peer,
+                    code.as_deref(),
+                    &device_name,
+                    TransportOptions {
+                        local_port,
+                        relay_urls,
+                        ..TransportOptions::default()
+                    },
+                    Some(connect_cleanup),
+                )
+                .await
+            }
         },
     ));
     let pending = Resource::Pending(cancel);
@@ -207,10 +214,13 @@ fn connect_request(
             {
                 dispose(state, resource);
             }
-            return Err(if matches!(failure, Ok(NativeResult::Cancelled)) {
-                "cancelled"
-            } else {
-                "connection_failed"
+            return Err(match failure {
+                Ok(NativeResult::Cancelled) => "cancelled",
+                Ok(NativeResult::Failed(error)) => {
+                    classify_connect_failure(&error, relay_configured)
+                }
+                Ok(NativeResult::Connected(_, _)) => "connection_failed",
+                Err(_) => "connection_failed",
             });
         }
     };
@@ -241,10 +251,60 @@ fn connect_request(
     }
 }
 
+/// Map a failed connection onto one stable error code. The cause decides the
+/// code: a relay that cannot be reached is only reported as such when a relay
+/// was actually configured, and a wrong pairing code never looks like a relay
+/// problem.
+fn classify_connect_failure(error: &anyhow::Error, relay_configured: bool) -> &'static str {
+    let text = format!("{error:#}");
+    if text.contains("relay URL") {
+        return "invalid_relay";
+    }
+    if text.contains("pairing failed") {
+        return "pairing_failed";
+    }
+    if text.contains("loopback proxy port is unavailable") {
+        return "port_unavailable";
+    }
+    if text.contains("No addressing information available") {
+        return if relay_configured {
+            "relay_unreachable"
+        } else {
+            "no_address"
+        };
+    }
+    if text.contains("Unable to connect to remote") {
+        return if relay_configured {
+            "relay_unreachable"
+        } else {
+            "connection_failed"
+        };
+    }
+    if text.contains("Android iroh connection timed out") || text.contains("timed out") {
+        // Keep generic timeouts as "timeout"; only the explicit iroh messages
+        // above map timeouts to "relay_unreachable".
+        return "timeout";
+    }
+    // `lib.rs` wraps every `endpoint.connect(...)` failure with
+    // "failed to connect to the paired host", so never match that wrapper
+    // alone; require an inner relay or name-resolution cause.
+    if relay_configured
+        && (text.contains("relay")
+            || text.contains("DNS")
+            || text.contains("dns")
+            || text.contains("lookup")
+            || text.contains("No such host")
+            || text.contains("failed to resolve"))
+    {
+        return "relay_unreachable";
+    }
+    "connection_failed"
+}
+
 enum NativeResult {
     Connected(AndroidTransportSession, OwnedMutexGuard<()>),
     Cancelled,
-    Failed,
+    Failed(anyhow::Error),
 }
 
 async fn supervise_connection<F, Start>(
@@ -278,7 +338,10 @@ where
     cleanup.finish().await;
     match result {
         Ok(Ok(session)) => NativeResult::Connected(session, lifetime),
-        _ => NativeResult::Failed,
+        Ok(Err(error)) => NativeResult::Failed(error),
+        Err(_) => NativeResult::Failed(anyhow::anyhow!(
+            "the iroh connection task ended unexpectedly"
+        )),
     }
 }
 
@@ -293,6 +356,7 @@ pub extern "system" fn Java_io_github_sayach_dshmobile_IrohNative_nativeConnect(
     device_name: JString<'_>,
     data_dir: JString<'_>,
     local_port: jint,
+    relay_urls: JString<'_>,
 ) -> jstring {
     let result = catch_unwind(AssertUnwindSafe(|| {
         let id = u64::try_from(request_id)
@@ -310,7 +374,24 @@ pub extern "system" fn Java_io_github_sayach_dshmobile_IrohNative_nativeConnect(
             .ok()
             .filter(|port| *port >= 1024)
             .ok_or("invalid_argument")?;
-        connect_request(id, peer, code, device_name, data_dir, local_port)
+        let relay_text = text(&mut env, relay_urls)?;
+        let relay_urls: Vec<String> = relay_text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let relay_urls =
+            parse_relay_urls(relay_urls.iter().map(String::as_str)).map_err(|_| "invalid_relay")?;
+        connect_request(
+            id,
+            peer,
+            code,
+            device_name,
+            data_dir,
+            local_port,
+            relay_urls,
+        )
     }));
     match result {
         Ok(Ok(url)) => match env.new_string(url) {
@@ -351,6 +432,44 @@ pub extern "system" fn Java_io_github_sayach_dshmobile_IrohNative_nativeClose(
             .cancel(id);
         if let Some(resource) = resource {
             dispose(state, resource);
+        }
+        Ok::<_, &'static str>(())
+    }));
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(code)) => {
+            throw(&mut env, code);
+        }
+        Err(_) => {
+            throw(&mut env, "internal_failure");
+        }
+    }
+}
+
+/// Notify the active endpoint of an OS network change so sockets and relay paths rebind.
+#[no_mangle]
+pub extern "system" fn Java_io_github_sayach_dshmobile_IrohNative_nativeNetworkChange(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    request_id: jlong,
+) {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let id = u64::try_from(request_id)
+            .ok()
+            .filter(|id| *id > 0)
+            .ok_or("invalid_argument")?;
+        let state = state()?;
+        let endpoint = {
+            let owner = state.owner.lock().map_err(|_| "state_unavailable")?;
+            match owner.get(id) {
+                Some(Resource::Connected(session, _)) => Some(session.endpoint()),
+                _ => None,
+            }
+        };
+        if let Some(endpoint) = endpoint {
+            state.runtime.spawn(async move {
+                endpoint.network_change().await;
+            });
         }
         Ok::<_, &'static str>(())
     }));
@@ -469,5 +588,114 @@ mod tests {
                 ));
                 assert!(lifetime.try_lock().is_ok());
             });
+    }
+
+    #[test]
+    fn connect_failures_are_classified_by_their_actual_cause() {
+        let relay_failure = anyhow::anyhow!("Unable to connect to remote");
+        assert_eq!(
+            classify_connect_failure(&relay_failure, true),
+            "relay_unreachable"
+        );
+        assert_eq!(
+            classify_connect_failure(&relay_failure, false),
+            "connection_failed"
+        );
+        let relay_timeout = anyhow::anyhow!("Unable to connect to remote: timed out");
+        assert_eq!(
+            classify_connect_failure(&relay_timeout, true),
+            "relay_unreachable"
+        );
+        assert_eq!(
+            classify_connect_failure(&relay_timeout, false),
+            "connection_failed"
+        );
+        let no_address = anyhow::anyhow!("No addressing information available");
+        assert_eq!(
+            classify_connect_failure(&no_address, true),
+            "relay_unreachable"
+        );
+        assert_eq!(classify_connect_failure(&no_address, false), "no_address");
+        let no_address_timeout = anyhow::anyhow!("No addressing information available: timed out");
+        assert_eq!(
+            classify_connect_failure(&no_address_timeout, true),
+            "relay_unreachable"
+        );
+        assert_eq!(
+            classify_connect_failure(&no_address_timeout, false),
+            "no_address"
+        );
+        let generic_connect = anyhow::anyhow!("failed to connect to the paired host");
+        assert_eq!(
+            classify_connect_failure(&generic_connect, true),
+            "connection_failed"
+        );
+        assert_eq!(
+            classify_connect_failure(&generic_connect, false),
+            "connection_failed"
+        );
+        let wrapped_generic =
+            anyhow::anyhow!("connection refused").context("failed to connect to the paired host");
+        assert_eq!(
+            classify_connect_failure(&wrapped_generic, true),
+            "connection_failed"
+        );
+        assert_eq!(
+            classify_connect_failure(&wrapped_generic, false),
+            "connection_failed"
+        );
+        for inner in [
+            "relay handshake failed",
+            "DNS error while connecting",
+            "dns resolution error",
+            "failed to lookup address information",
+            "No such host is known",
+            "failed to resolve host",
+        ] {
+            let wrapped = anyhow::anyhow!(inner).context("failed to connect to the paired host");
+            assert_eq!(
+                classify_connect_failure(&wrapped, true),
+                "relay_unreachable",
+                "inner: {inner}"
+            );
+            assert_eq!(
+                classify_connect_failure(&wrapped, false),
+                "connection_failed",
+                "inner: {inner}"
+            );
+        }
+        let wrapped_timeout =
+            anyhow::anyhow!("timed out").context("failed to connect to the paired host");
+        assert_eq!(classify_connect_failure(&wrapped_timeout, true), "timeout");
+        assert_eq!(classify_connect_failure(&wrapped_timeout, false), "timeout");
+        let wrapped_relay_timeout = anyhow::anyhow!("relay connection timed out")
+            .context("failed to connect to the paired host");
+        assert_eq!(
+            classify_connect_failure(&wrapped_relay_timeout, true),
+            "timeout"
+        );
+        assert_eq!(
+            classify_connect_failure(&anyhow::anyhow!("pairing failed: expired"), true),
+            "pairing_failed"
+        );
+        assert_eq!(
+            classify_connect_failure(
+                &anyhow::anyhow!("the fixed Android loopback proxy port is unavailable"),
+                true
+            ),
+            "port_unavailable"
+        );
+        assert_eq!(
+            classify_connect_failure(&anyhow::anyhow!("Android iroh connection timed out"), true),
+            "timeout"
+        );
+        assert_eq!(
+            classify_connect_failure(&anyhow::anyhow!("relay URL must use https"), true),
+            "invalid_relay"
+        );
+        assert_eq!(
+            classify_connect_failure(&anyhow::anyhow!("something else happened"), true),
+            "connection_failed"
+        );
     }
 }

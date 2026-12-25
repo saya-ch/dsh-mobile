@@ -7,8 +7,9 @@ namespace DshMobile.Win;
 
 /// <summary>
 /// Strict parser for the dsh-mobile-iroh pairing QR payload.
-/// Mirrors src/iroh-pairing.ts and IrohPairingDescriptor.kt: exact flat field set,
-/// identity-derived origin, self-signed CA whose SHA-256 DER fingerprint is instanceId.
+/// Mirrors src/iroh-pairing.ts and IrohPairingDescriptor.kt: exact flat field set with
+/// optional relay array, identity-derived origin, self-signed CA whose SHA-256 DER
+/// fingerprint is instanceId.
 /// </summary>
 internal sealed record PairingDescriptor(
     string EndpointId,
@@ -20,10 +21,14 @@ internal sealed record PairingDescriptor(
     X509Certificate2 Ca,
     byte[] CaDer,
     string InstanceId,
-    long ExpiresAt)
+    long ExpiresAt,
+    string[]? RelayUrls = null)
 {
     internal const int MaxBytes = 2200;
     internal const int MaxCaBytes = 1536;
+    internal const int MaxRelayUrls = 8;
+    /// <summary>The encoded relay list has to fit the pairing descriptor.</summary>
+    internal const int MaxRelayTotalBytes = 512;
     internal const long MaxLifetimeMs = 600_000L;
 
     private static readonly string[] Fields =
@@ -31,6 +36,92 @@ internal sealed record PairingDescriptor(
         "version", "type", "endpointId", "origin", "localPort", "irohCode",
         "gatewayToken", "caCertificate", "instanceId", "expiresAt"
     ];
+
+    /// <summary>Canonical https origins only; preserves order, deduplicates, bounded.</summary>
+    internal static string[] NormalizeRelayUrls(IEnumerable<string> values)
+    {
+        var list = values.ToList();
+        if (list.Count > MaxRelayUrls) throw new FormatException("too many relay URLs");
+        var output = new List<string>();
+        foreach (var raw in list)
+        {
+            var text = raw.Trim();
+            if (text.Length == 0) throw new FormatException("relay URL is empty");
+            if (!Uri.TryCreate(text, UriKind.Absolute, out var uri) ||
+                !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+                string.IsNullOrEmpty(uri.Host) || uri.UserInfo.Length > 0 || uri.Query.Length > 0 ||
+                uri.Fragment.Length > 0 || (uri.AbsolutePath.Length > 0 && uri.AbsolutePath != "/") ||
+                uri.Port is < 1 or > 65535)
+                throw new FormatException("relay URL must be an https origin without credentials, path, query or fragment");
+            // Only relay domain names are accepted: an IP literal pins an address
+            // the operator cannot rename.
+            var host = RelayHost(text);
+            if (IsIpLiteral(host))
+                throw new FormatException("relay URL must use a domain name, not an IP address");
+            var port = uri.IsDefaultPort || uri.Port == 443 ? "" : $":{uri.Port}";
+            var normalized = $"https://{host.ToLowerInvariant()}{port}/";
+            if (!output.Contains(normalized)) output.Add(normalized);
+        }
+        // The encoded relay list has to fit the pairing descriptor, so its total
+        // size is bounded as well as its length.
+        var totalBytes = output.Sum(url => Encoding.UTF8.GetByteCount(url));
+        if (totalBytes > MaxRelayTotalBytes)
+            throw new FormatException("relay URLs exceed the pairing descriptor budget");
+        return output.ToArray();
+    }
+
+    /// <summary>
+    /// The host as the URL spells it. The parser canonicalizes a fully qualified
+    /// name by dropping its root label, and the relay list of a device has to
+    /// stay byte for byte the list the plugin sent.
+    /// </summary>
+    private static string RelayHost(string text)
+    {
+        var authority = text;
+        var scheme = authority.IndexOf("://", StringComparison.Ordinal);
+        if (scheme >= 0) authority = authority[(scheme + 3)..];
+        var end = authority.IndexOfAny(['/', '?', '#']);
+        if (end >= 0) authority = authority[..end];
+        var userInfo = authority.LastIndexOf('@');
+        if (userInfo >= 0) authority = authority[(userInfo + 1)..];
+        if (authority.StartsWith('['))
+        {
+            var close = authority.IndexOf(']');
+            return close >= 0 ? authority[..(close + 1)] : authority;
+        }
+        var colon = authority.LastIndexOf(':');
+        return colon >= 0 ? authority[..colon] : authority;
+    }
+
+    /// <summary>IPv4 and IPv6 literals, with or without brackets, are not relay host names.</summary>
+    private static bool IsIpLiteral(string host)
+    {
+        var bare = host.StartsWith('[') && host.EndsWith(']') ? host[1..^1] : host;
+        // A trailing dot is the root label of a fully qualified name; it must
+        // not hide the address the name points at.
+        bare = bare.TrimEnd('.');
+        if (bare.Length == 0) return false;
+        if (bare.Contains(':')) return bare.All(IsHexOrSeparator);
+        // A host whose last label is only digits is an address shorthand
+        // (2130706433, 0177.0.0.1), never a relay domain name.
+        var lastLabel = bare[(bare.LastIndexOf('.') + 1)..];
+        if (lastLabel.Length > 0 && lastLabel.All(char.IsDigit)) return true;
+        // A hexadecimal last label is an address shorthand too
+        // (0x7f000001, relay.example.0x7f), never a relay domain name.
+        if (IsHexadecimalLabel(lastLabel)) return true;
+        var parts = bare.Split('.');
+        return parts.Length == 4 && parts.All(part => part.Length is > 0 and <= 3 && part.All(char.IsDigit));
+    }
+
+    /// <summary>Whether the label spells an address in hexadecimal (0x7f000001).</summary>
+    private static bool IsHexadecimalLabel(string label) =>
+        label.Length >= 2 && label[0] == '0' && (label[1] == 'x' || label[1] == 'X') &&
+        label[2..].All(c => char.IsDigit(c) || c is >= 'a' and <= 'f' || c is >= 'A' and <= 'F');
+
+    /// <summary>Hex digits and the separators an IPv6 literal may use.</summary>
+    private static bool IsHexOrSeparator(char c) =>
+        char.IsDigit(c) || c is ':' or '.' or '%' ||
+        (c is >= 'a' and <= 'f') || (c is >= 'A' and <= 'F');
 
     private static string Hex64(string value) =>
         value.Length == 64 && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f')
@@ -69,9 +160,12 @@ internal sealed record PairingDescriptor(
             throw new FormatException("pairing descriptor must be a flat object");
 
         var props = doc.RootElement.EnumerateObject().ToList();
-        if (props.Count != Fields.Length ||
-            !props.Select(p => p.Name).OrderBy(n => n).SequenceEqual(Fields.OrderBy(n => n)) ||
-            props.Any(p => p.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array))
+        var hasRelay = props.Any(p => p.Name == "relay");
+        var expectedFields = hasRelay ? Fields.Append("relay").ToArray() : Fields;
+        if (props.Count != expectedFields.Length ||
+            !props.Select(p => p.Name).OrderBy(n => n).SequenceEqual(expectedFields.OrderBy(n => n)) ||
+            props.Any(p => p.Value.ValueKind == JsonValueKind.Object ||
+                (p.Value.ValueKind == JsonValueKind.Array && p.Name != "relay")))
             throw new FormatException("pairing descriptor fields do not match the contract");
 
         string Str(string name) => props.Single(p => p.Name == name).Value.ValueKind == JsonValueKind.String
@@ -130,6 +224,17 @@ internal sealed record PairingDescriptor(
             DateTimeOffset.FromUnixTimeMilliseconds(expiresAt).UtcDateTime > ca.NotAfter.ToUniversalTime())
             throw new FormatException("CA validity does not cover the pairing window");
 
-        return new PairingDescriptor(endpointId, port, hostname, origin, code, token, ca, der, instanceId, expiresAt);
+        string[]? relayUrls = null;
+        if (hasRelay)
+        {
+            var relayElement = props.Single(p => p.Name == "relay").Value;
+            if (relayElement.ValueKind != JsonValueKind.Array || relayElement.GetArrayLength() == 0 ||
+                relayElement.GetArrayLength() > MaxRelayUrls ||
+                relayElement.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.String))
+                throw new FormatException("relay must be a non-empty array of https URLs");
+            relayUrls = NormalizeRelayUrls(relayElement.EnumerateArray().Select(item => item.GetString()!));
+        }
+
+        return new PairingDescriptor(endpointId, port, hostname, origin, code, token, ca, der, instanceId, expiresAt, relayUrls);
     }
 }

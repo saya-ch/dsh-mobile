@@ -39,7 +39,6 @@ import android.provider.Settings
 import android.text.TextUtils
 import android.text.InputType
 import android.text.InputFilter
-import android.text.method.PasswordTransformationMethod
 import android.util.Rational
 import android.util.TypedValue
 import android.view.Gravity
@@ -164,6 +163,7 @@ class MainActivity : Activity() {
                 }
                 override fun close(requestId: Long) = IrohNative.close(requestId)
                 override fun status(requestId: Long) = IrohNative.status(requestId)
+                override fun networkChange(requestId: Long) = IrohNative.networkChange(requestId)
             },
             worker = restoreExecutor,
             dispatch = { callback -> runOnUiThread(callback) },
@@ -502,7 +502,7 @@ class MainActivity : Activity() {
         webView?.onResume()
         window.decorView.requestApplyInsets()
         if (deviceListVisible && showingSetup) refreshDeviceStatuses(pairedDeviceStore.load())
-        startIrohStatusMonitor()
+        startIrohStatusMonitor(immediate = true)
         // Back from the unknown-sources Settings screen: resume the pending in-app download once
         // the grant is actually in place. The pending update is only dropped when it is consumed
         // or the user cancels — checking first and clearing afterwards is what made ColorOS lose
@@ -2038,7 +2038,21 @@ class MainActivity : Activity() {
             val entries: List<Triple<Int, Int, () -> Unit>> = listOf(
                 Triple(R.drawable.ic_lan, R.string.lan_access_title, { showSetup() }),
                 Triple(R.drawable.ic_cloud, R.string.remote_access_title, { showRemoteSetup() }),
-                Triple(R.drawable.ic_bolt, R.string.iroh_access_title, { showIrohSetup() }),
+                Triple(
+                    R.drawable.ic_bolt,
+                    R.string.iroh_access_title,
+                    {
+                        if (BuildConfig.IROH_NATIVE_ENABLED) {
+                            showIrohSetup()
+                        } else {
+                            AlertDialog.Builder(this)
+                                .setTitle(R.string.iroh_access_title)
+                                .setMessage(R.string.iroh_full_build_required)
+                                .setPositiveButton(android.R.string.ok, null)
+                                .show()
+                        }
+                    },
+                ),
             )
             entries.forEach { entry ->
                 val row = LinearLayout(this).apply {
@@ -2521,7 +2535,7 @@ class MainActivity : Activity() {
         pendingUpdateAfterSettings = null
         // Stay on the same build lane: a full (iroh) install must not update into the
         // compatibility APK and vice versa, or an ABI the device needs could disappear.
-        val irohFull = runCatching { IrohNative.loadIfAvailable() }.getOrDefault(false)
+        val irohFull = BuildConfig.IROH_NATIVE_ENABLED
         val asset = AppUpdateInstaller.apkAssetName(published.version, irohFull)
         val apkUrl = AppUpdateInstaller.apkUrl(published.releaseTag, asset)
         updateDownloadInFlight = true
@@ -2859,20 +2873,23 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
         )
         card.addView(sectionLabel(R.string.or_paste_code))
-        val input = field(R.string.iroh_pairing_hint, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
-            EditorInfo.IME_ACTION_DONE, 96, R.string.iroh_pairing_label).apply {
+        val input = field(
+            R.string.iroh_pairing_hint,
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,
+            EditorInfo.IME_ACTION_DONE,
+            96,
+            R.string.iroh_pairing_label,
+        ).apply {
             isSingleLine = false
             minLines = 3
             maxLines = 4
             isSaveEnabled = false
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
             imeOptions = imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-            transformationMethod = PasswordTransformationMethod.getInstance()
             filters = arrayOf(InputFilter.LengthFilter(IrohPairingDescriptor.MAX_BYTES))
             setText(prefilled)
         }
         val inputError = inlineError()
-        onFieldEdited(input) { clearInlineError(input, inputError) }
         card.addView(input, fullWidth())
         card.addView(inputError, fullWidth())
         card.addView(spacer(12))
@@ -2880,7 +2897,40 @@ class MainActivity : Activity() {
             setText(R.string.iroh_pairing_private)
             visibility = View.VISIBLE
         }
+        var lastParsedTrimmed: String? = null
+        var lastParsedSummary: String? = null
+        fun updatePasteSummary(text: String) {
+            val trimmed = text.trim()
+            if (trimmed.isEmpty() || !trimmed.startsWith('{') || !trimmed.endsWith('}')) {
+                lastParsedTrimmed = null
+                lastParsedSummary = null
+                showStatus(status, getString(R.string.iroh_pairing_private))
+                return
+            }
+            if (trimmed == lastParsedTrimmed) {
+                showStatus(status, lastParsedSummary ?: getString(R.string.iroh_pairing_private))
+                return
+            }
+            val descriptor = runCatching { IrohPairingDescriptor.parse(trimmed) }.getOrNull()
+            val summary = descriptor?.let {
+                val peerPrefix = it.binding.endpointId.take(12)
+                if (it.binding.relayUrls.isEmpty()) {
+                    getString(R.string.iroh_pairing_recognized, peerPrefix)
+                } else {
+                    getString(R.string.iroh_pairing_recognized_relay, peerPrefix, it.binding.relayUrls.first())
+                }
+            }
+            lastParsedTrimmed = trimmed
+            lastParsedSummary = summary
+            showStatus(status, summary ?: getString(R.string.iroh_pairing_private))
+        }
+        val hadPendingFailure = pendingPairingFailure != null
         applyPendingPairingFailure(status)
+        if (!hadPendingFailure && prefilled.isNotBlank()) updatePasteSummary(prefilled)
+        onFieldEdited(input) {
+            clearInlineError(input, inputError)
+            updatePasteSummary(input.text.toString())
+        }
         val connect = primaryButton(R.string.pair_and_connect, 52) { }
         fun submit() {
             val descriptor = try { IrohPairingDescriptor.parse(input.text.toString().trim()) } catch (_: Exception) {
@@ -2897,14 +2947,15 @@ class MainActivity : Activity() {
                 connect.isEnabled = true
                 return
             }
-            fun failed() {
+            fun failed(reason: Throwable? = null) {
                 if (!connectionAttempts.isCurrent(attempt) || generation != pairingGeneration || isFinishing || isDestroyed) return
                 stopIrohTransport()
                 finishConnectionAttempt(attempt)
                 pairingAttemptGate.complete(generation)
                 // Pairing may have committed remotely; do not replay either one-time secret.
                 input.text.clear()
-                showInlineError(input, inputError, getString(R.string.iroh_pairing_retry_new))
+                val relayText = reason?.let { irohFailureMessage(it) }
+                showInlineError(input, inputError, getString(relayText ?: R.string.iroh_pairing_retry_new))
                 connect.isEnabled = true
             }
             startIrohCarrier(descriptor.binding, descriptor.irohCode, attempt, onReady = { carrier ->
@@ -2958,7 +3009,7 @@ class MainActivity : Activity() {
                         }
                     }
                 }
-            }, onFailure = { failed() })
+            }, onFailure = { error -> failed(error) })
         }
         connect.setOnClickListener { submit() }
         card.addView(connect, fullWidth())
@@ -3047,7 +3098,10 @@ class MainActivity : Activity() {
         } else RemoteHostPolicy.isAllowed(mode, origin.host)
 
     private fun hasIrohTransport(binding: IrohDeviceBinding): Boolean =
-        BuildConfig.IROH_NATIVE_ENABLED && activeIroh?.let { it.endpoint.origin == binding.origin && it.endpoint.peerId == binding.endpointId && irohController.owns(it.requestId) } == true
+        BuildConfig.IROH_NATIVE_ENABLED && activeIroh?.let {
+            it.endpoint.origin == binding.origin && it.endpoint.peerId == binding.endpointId &&
+                it.relayUrls == binding.relayUrls && irohController.owns(it.requestId)
+        } == true
 
     private fun transportFor(origin: GatewayOrigin): TransportEndpoint {
         if (!IrohDeviceBinding.isIrohHost(origin.host)) return LocalTransport
@@ -3066,8 +3120,13 @@ class MainActivity : Activity() {
         userAgent: String?,
     ): BootAssetCache? {
         if (!BOOT_ASSET_CACHE_ENABLED) return null
-        // An iroh page must fetch through its CONNECT proxy, not the platform resolver.
-        val transport = runCatching { transportFor(origin) }.getOrDefault(LocalTransport)
+        // An iroh page must fetch through its current CONNECT proxy, not a stale ephemeral port
+        // or the platform resolver.
+        val transport = object : TransportEndpoint {
+            override fun open(origin: GatewayOrigin, path: String) =
+                if (IrohDeviceBinding.isIrohHost(origin.host)) transportFor(origin).open(origin, path)
+                else runCatching { transportFor(origin) }.getOrDefault(LocalTransport).open(origin, path)
+        }
         return BootAssetCache(
             origin = origin,
             store = bootAssetStore,
@@ -3152,19 +3211,19 @@ class MainActivity : Activity() {
 
     private fun stopIrohStatusMonitor() = irohStatusMonitor.stop()
 
-    private fun startIrohStatusMonitor() = irohStatusMonitor.start()
+    private fun startIrohStatusMonitor(immediate: Boolean = false) = irohStatusMonitor.start(immediate)
 
     private fun startIrohCarrier(
         binding: IrohDeviceBinding,
         code: String?,
         attempt: ConnectionAttemptController.Attempt,
         onReady: (IrohCarrierSession) -> Unit,
-        onFailure: () -> Unit,
+        onFailure: (Throwable) -> Unit,
     ) {
-        if (!BuildConfig.IROH_NATIVE_ENABLED || !binding.isValid()) { onFailure(); return }
+        if (!BuildConfig.IROH_NATIVE_ENABLED || !binding.isValid()) { onFailure(IllegalStateException("iroh:unavailable")); return }
         activeIroh = null
         val request = IrohConnectionRequest(binding.endpointId, code,
-            Build.MODEL.filterNot(Char::isISOControl).take(64).ifBlank { "Android" }, File(filesDir, "iroh").absolutePath, binding.localPort)
+            Build.MODEL.filterNot(Char::isISOControl).take(64).ifBlank { "Android" }, File(filesDir, "iroh").absolutePath, binding.localPort, binding.relayUrls)
         val id = irohController.connect(request, { session ->
             if (!connectionAttempts.isCurrent(attempt) || isFinishing || isDestroyed || session.endpoint.origin != binding.origin) {
                 irohController.cancel(session.requestId)
@@ -3172,11 +3231,29 @@ class MainActivity : Activity() {
             }
             activeIroh = session
             onReady(session)
-        }, { if (connectionAttempts.isCurrent(attempt) && !isFinishing && !isDestroyed) onFailure() })
+        }, { error ->
+            if (connectionAttempts.isCurrent(attempt) && !isFinishing && !isDestroyed) onFailure(error)
+        })
         irohRequestId = id
         irohCancellationRegistration?.invoke()
         irohCancellationRegistration = attempt.cancellation.onCancel { irohController.cancel(id) }
     }
+
+    /**
+     * The native transport reports a reason per failure. A relay problem gets its
+     * own text; every other cause keeps the generic pairing advice.
+     */
+    private fun irohFailureMessage(error: Throwable): Int? =
+        when (irohFailureReason(error)) {
+            IrohFailureReason.RELAY_UNREACHABLE -> R.string.iroh_relay_unreachable
+            IrohFailureReason.INVALID_RELAY -> R.string.iroh_relay_invalid
+            IrohFailureReason.PAIRING_FAILED -> R.string.iroh_pairing_failed
+            IrohFailureReason.TIMEOUT -> R.string.iroh_timeout
+            IrohFailureReason.PORT_UNAVAILABLE -> R.string.iroh_port_unavailable
+            IrohFailureReason.NO_ADDRESS -> R.string.iroh_no_address
+            IrohFailureReason.UNAVAILABLE -> R.string.iroh_unavailable
+            null -> null
+        }
 
     private fun warnIfTailscale(origin: GatewayOrigin) {
         if (!RemoteHostPolicy.needsTailscaleVpnNotice(origin.host)) return
@@ -4148,7 +4225,7 @@ class MainActivity : Activity() {
     ): PairedDeviceRecord? {
         dismissDeviceUndo()
         val binding = activeIroh?.takeIf { it.endpoint.origin == origin && irohController.owns(it.requestId) }
-            ?.endpoint?.let { IrohDeviceBinding(it.peerId, it.localPort) }
+            ?.let { session -> IrohDeviceBinding(session.endpoint.peerId, session.endpoint.localPort, session.relayUrls) }
         if (IrohDeviceBinding.isIrohHost(origin.host) && binding == null) return null
         val key = binding?.let { "iroh:${it.endpointId}:${session.instanceId}" } ?: "${mode.name.lowercase()}:${session.instanceId}"
         val existing = pairedDeviceStore.load().firstOrNull { it.key == key }
@@ -4248,6 +4325,7 @@ class MainActivity : Activity() {
         taskProgressSessionReuse.clearForDeviceKey(key)
         runOnUiThread {
             if (activeDeviceKey != key || isFinishing || isDestroyed) return@runOnUiThread
+            stopIrohTransport()
             BackgroundNotificationService.disable(this)
             activeDeviceKey = null
             destroyWebView()
@@ -4257,7 +4335,13 @@ class MainActivity : Activity() {
     }
 
     private val sameHostGate = SameHostSwitchGate()
-    private val sameHostMonitor by lazy { SameHostNetworkMonitor(this, ::checkSameHostConnection) }
+    private val sameHostMonitor by lazy {
+        SameHostNetworkMonitor(
+            this,
+            check = ::checkSameHostConnection,
+            onNetworkChanged = { if (activeIroh != null) irohController.notifyNetworkChange() },
+        )
+    }
     private var capturedDraft: Pair<WebView, org.json.JSONObject>? = null
     private fun releaseCapturedDraft() {
         capturedDraft?.let { (browser, snapshot) -> PlainTextDraftTransfer(restoreUiHandler).release(browser, snapshot) }
@@ -4794,6 +4878,7 @@ class MainActivity : Activity() {
                 allowOriginRediscovery = false,
                 onSessionInstalled = {
                     finishConnectionAttempt(attempt)
+                    if (activeIroh != null) startIrohStatusMonitor()
                     bridgeSessionRenewal.finish(request)
                 },
                 onUnavailable = {
@@ -4854,12 +4939,20 @@ class MainActivity : Activity() {
             val carrierReady = restoreAttemptGate.connectionCallback(generation, connectionAttempts, transportAttempt) {
                 restoreTrustedDevice(preferredOrigin, credential, mode, generation, deviceKey, preserveWebView, deferActivation, claimSuccess, onActivated, onAuthenticated, requestIsCurrent, allowOriginRediscovery, onSessionInstalled, onUnavailable, onFailure)
             }
-            val carrierFailed = restoreAttemptGate.connectionCallback(generation, connectionAttempts, transportAttempt) {
-                // The caller owns retry or terminal UI; a carrier failure does not reset its deadline.
-                onFailure(RestoreFailureDisposition.RETRY_TRANSIENT)
-            }
             startIrohCarrier(requestedDevice.iroh, null, transportAttempt,
-                onReady = { carrierReady.run() }, onFailure = carrierFailed::run)
+                onReady = { carrierReady.run() }, onFailure = { error ->
+                    val reason = irohFailureReason(error)
+                    val disposition = if (reason == IrohFailureReason.UNAVAILABLE || reason == IrohFailureReason.INVALID_RELAY) {
+                        RestoreFailureDisposition.REQUIRE_USER_ACTION
+                    } else {
+                        RestoreFailureDisposition.RETRY_TRANSIENT
+                    }
+                    restoreAttemptGate.connectionCallback(generation, connectionAttempts, transportAttempt) {
+                        irohFailureMessage(error)?.let { toastError(it) }
+                        // The caller owns retry or terminal UI; a carrier failure does not reset its deadline.
+                        onFailure(disposition)
+                    }.run()
+                })
             return
         }
         if (!isOriginAllowed(preferredOrigin, mode)) {
@@ -5099,6 +5192,7 @@ class MainActivity : Activity() {
                 RenewedDocumentAction.KEEP -> {
                     failureDialog?.dismiss()
                     finishConnectionAttempt()
+                    if (activeIroh != null) startIrohStatusMonitor()
                 }
                 RenewedDocumentAction.RELOAD -> reload()
             }
@@ -5423,7 +5517,12 @@ class MainActivity : Activity() {
                 BackgroundNotificationService.isEnabled(this) && activeDeviceKey != null
             }
             bridge.onGetBackgroundNotificationStatus = {
-                BackgroundNotificationService.status(this, browserDeviceKey.orEmpty())
+                val status = BackgroundNotificationService.status(this, browserDeviceKey.orEmpty())
+                if (IrohDeviceBinding.isIrohHost(origin.host)) {
+                    status.put("supported", false).put("reason", "iroh_unsupported")
+                } else {
+                    status
+                }
             }
             bridge.onSetBackgroundNotifications = ::setBackgroundNotifications
             bridge.onGetDisplayScale = { displayScale.percent }
@@ -5723,6 +5822,11 @@ class MainActivity : Activity() {
                             cookieHeader,
                             request.caCertificate,
                             output,
+                            transport = if (IrohDeviceBinding.isIrohHost(origin.host)) {
+                                transportFor(origin)
+                            } else {
+                                runCatching { transportFor(origin) }.getOrDefault(LocalTransport)
+                            },
                         )
                     }
                     contentResolver.openOutputStream(destination, "w")?.use { output ->

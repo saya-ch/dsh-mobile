@@ -319,6 +319,10 @@ Möglicherweise wurde der Link eines anderen Computers eingefügt. Kopplung fort
     <value>Die Geräte-Anmeldedaten dieses Computers sind abgelaufen oder nicht lesbar. Fügen Sie den aktuellen Kopplungslink dieses Computers ein; Adresse und Name werden automatisch aktualisiert.</value>
     <comment>Message box body when the stored credential is unusable</comment>
   </data>
+  <data name="Pairing_ReneedIrohBody" xml:space="preserve">
+    <value>Die Geräte-Anmeldedaten dieses Computers sind abgelaufen oder nicht lesbar. Erstellen Sie einen neuen QR-Code und fügen Sie den aktuellen iroh-Kopplungsdeskriptor (JSON) dieses Computers ein.</value>
+    <comment>Message box body when a stored iroh credential is unusable</comment>
+  </data>
   <data name="Pairing_NotSameComputer" xml:space="preserve">
     <value>Der neue Link gehört nicht zum selben Computer (instanceId stimmt nicht überein)</value>
     <comment>Exception message surfaced as "配对链接错误：" in the invalid-content dialog</comment>
@@ -419,6 +423,14 @@ Möglicherweise wurde der Link eines anderen Computers eingefügt. Kopplung fort
     <value>Update-Fortschritt</value>
     <comment>Accessible name for the update download progress bar</comment>
   </data>
+  <data name="Connect_Reconnect" xml:space="preserve">
+    <value>Neu verbinden</value>
+    <comment>Browser bar reconnect button label</comment>
+  </data>
+  <data name="Connect_ReconnectTooltip" xml:space="preserve">
+    <value>Verbindung zu diesem Computer wiederherstellen</value>
+    <comment>Browser bar reconnect button tooltip</comment>
+  </data>
   <data name="Connect_Disconnect" xml:space="preserve">
     <value>Trennen</value>
     <comment>Browser bar disconnect button label</comment>
@@ -466,6 +478,14 @@ Möglicherweise wurde der Link eines anderen Computers eingefügt. Kopplung fort
   <data name="Connect_PreparingIroh" xml:space="preserve">
     <value>iroh-Komponenten werden vorbereitet</value>
     <comment>Progress status while acquiring the sidecar artifact</comment>
+  </data>
+  <data name="Connect_DownloadingIroh" xml:space="preserve">
+    <value>iroh-Komponente wird heruntergeladen ({0:0.0} / {1:0.0} MB)</value>
+    <comment>Progress status while downloading the iroh sidecar</comment>
+  </data>
+  <data name="Connect_VerifyingIroh" xml:space="preserve">
+    <value>iroh-Komponente wird überprüft</value>
+    <comment>Progress status while verifying the iroh sidecar</comment>
   </data>
   <data name="Connect_Retrying" xml:space="preserve">
     <value>Verbindung wird erneut versucht ({0}/{1})</value>
@@ -586,11 +606,27 @@ Bitte prüfen Sie, ob das Gateway auf dem Computer läuft, und fügen Sie den ak
     <value>Zeitüberschreitung bei der Verbindung. Bitte prüfen Sie, ob der iroh-Kanal auf dem Computer bereit ist und beide Seiten im Netzwerk erreichbar sind, und versuchen Sie es erneut.</value>
     <comment>Hint for a timeout/cancellation</comment>
   </data>
+  <data name="Diagnosis_TimeoutDirect" xml:space="preserve">
+    <value>Zeitüberschreitung bei der Verbindung. Bitte prüfen Sie, ob das Gateway auf dem Computer läuft und erreichbar ist, und versuchen Sie es erneut.</value>
+    <comment>Hint for a LAN/remote timeout/cancellation</comment>
+  </data>
+  <data name="Diagnosis_IrohRelayUnsupported" xml:space="preserve">
+    <value>Die aktuelle Version der iroh-Komponente unterstützt keine benutzerdefinierten Relays (--relay-url).
+
+Aktualisieren Sie den Client und die iroh-Komponente, bevor Sie ein Relay verwenden, oder entfernen Sie die Relay-Einstellung und versuchen Sie es erneut.</value>
+    <comment>Hint when the pinned sidecar predates --relay-url</comment>
+  </data>
+  <data name="Diagnosis_SidecarDownloadFailed" xml:space="preserve">
+    <value>Herunterladen oder Überprüfen der iroh-Komponente ist fehlgeschlagen.
+
+Prüfen Sie Ihre Netzwerk-/Proxy-Verbindung und versuchen Sie es erneut; installieren Sie die iroh-Komponente andernfalls zuerst über das DSH Mobile-Plugin auf dem Computer.</value>
+    <comment>Hint when the iroh sidecar download or SHA-256/size verification fails</comment>
+  </data>
   <data name="Diagnosis_IrohNoAddress" xml:space="preserve">
     <value>iroh findet die Adresse dieses Computers nicht (automatisch 2-mal wiederholt).
 
 EndpointId: {0}
-Bitte lassen Sie DNS und UDP für dns.iroh.link, iroh.link und relay.iroh.network im Proxy/VPN zu.</value>
+Bitte lassen Sie DNS und UDP für dns.iroh.link, iroh.link, *.relay.n0.iroh.link sowie eigene Relay-Domains (z. B. relay.saya.work) im Proxy/VPN zu.</value>
     <comment>iroh discovery found no addressing information</comment>
   </data>
   <data name="Diagnosis_IrohConnectTimeout" xml:space="preserve">

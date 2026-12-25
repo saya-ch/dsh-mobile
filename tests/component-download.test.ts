@@ -455,4 +455,46 @@ describe('pinned component download', () => {
     })).rejects.toThrow('tool_download_size_mismatch')
     expect(call).toBe(1)
   })
+
+  it('retries a body cut short of the pinned length once, because the transfer was interrupted', async () => {
+    let call = 0
+    vi.stubGlobal('fetch', () => {
+      call += 1
+      return Promise.resolve(response(200, {}, call === 1 ? BODY.slice(0, 2) : BODY))
+    })
+    const bytes = await downloadPinnedArtifact({
+      url: URL_PINNED, expectedBytes: BYTES.byteLength, errorPrefix: 'tool', signal: new AbortController().signal,
+    })
+    expect([...bytes]).toEqual([...BYTES])
+    expect(call).toBe(2)
+  })
+
+  it('names the received and pinned lengths when the body stays short', async () => {
+    let call = 0
+    vi.stubGlobal('fetch', () => {
+      call += 1
+      return Promise.resolve(response(200, {}, BODY.slice(0, 2)))
+    })
+    const error = await downloadPinnedArtifact({
+      url: URL_PINNED, expectedBytes: BYTES.byteLength, errorPrefix: 'tool', signal: new AbortController().signal,
+    }).catch((failure: unknown) => failure)
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).message).toBe('tool_download_size_mismatch')
+    expect(((error as Error).cause as Error).message).toBe('received 2 of 4 bytes')
+    expect(call).toBe(2)
+  })
+
+  it('names the response length in a metadata verdict without retrying it', async () => {
+    let call = 0
+    vi.stubGlobal('fetch', () => {
+      call += 1
+      return Promise.resolve(response(200, { 'content-length': '99' }))
+    })
+    const error = await downloadPinnedArtifact({
+      url: URL_PINNED, expectedBytes: BYTES.byteLength, errorPrefix: 'tool', signal: new AbortController().signal,
+    }).catch((failure: unknown) => failure)
+    expect((error as Error).message).toBe('tool_download_size_mismatch')
+    expect(((error as Error).cause as Error).message).toBe('content-length 99 does not match pinned 4')
+    expect(call).toBe(1)
+  })
 })

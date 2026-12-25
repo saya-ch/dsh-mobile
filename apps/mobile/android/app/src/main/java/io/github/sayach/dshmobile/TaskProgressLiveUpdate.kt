@@ -103,9 +103,9 @@ internal object TaskProgressLiveUpdate {
 
     /** Persist user-established residency, never infer a session from a widget alone. */
     fun rememberAppSession(context: Context) {
-        // A revoked or expired record is not a resident owner, even if it is still selected.
+        // A revoked, expired, or iroh record is not a resident owner, even if it is still selected.
         val device = if (appRunning) BackgroundNotificationService.activeDevice(context)?.takeIf {
-            it.status != PairedDeviceStatus.REVOKED && it.status != PairedDeviceStatus.EXPIRED &&
+            it.iroh == null && it.status != PairedDeviceStatus.REVOKED && it.status != PairedDeviceStatus.EXPIRED &&
                 it.expiresAt > System.currentTimeMillis()
         }?.key else null
         preferences(context).edit().apply {
@@ -406,6 +406,11 @@ internal object TaskProgressLiveUpdate {
             return
         }
         val manager = app.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        // Task Island relies on the HTTPS background-events stream, which iroh does not support.
+        if (BackgroundNotificationService.activeDevice(app)?.iroh != null) {
+            manager.cancel(ISLAND_ID)
+            return
+        }
         val snapshot = TaskProgressWidgetStore(app).loadSnapshot()
         val progress = snapshot?.progress
         val summary = TaskProgressWidgetModel.summary(progress)

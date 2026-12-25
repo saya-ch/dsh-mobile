@@ -10,7 +10,7 @@
 
 ## 下载
 
-**[下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.5-alpha/dsh-mobile-windows-v0.1.5-alpha-win-x64-setup.exe)**（49.2 MB）· [SHA-256 校验文件](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.5-alpha/dsh-mobile-windows-v0.1.5-alpha-win-x64-setup.exe.sha256) · [所有版本](https://github.com/saya-ch/dsh-mobile/releases)
+**[下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.5-alpha/dsh-mobile-windows-v0.1.5-alpha-win-x64-setup.exe)**（49.0 MB）· [SHA-256 校验文件](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.5-alpha/dsh-mobile-windows-v0.1.5-alpha-win-x64-setup.exe.sha256) · [所有版本](https://github.com/saya-ch/dsh-mobile/releases)
 
 双击运行，按向导**选择安装位置**（默认 `%LocalAppData%\Programs\DshMobile`，不需要管理员权限），完成后从开始菜单启动，也可以勾选创建桌面快捷方式。
 
@@ -23,7 +23,7 @@
 <details>
 <summary>需要便携版（不写注册表、整个文件夹可拷走）</summary>
 
-[下载便携 zip](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.5-alpha/dsh-mobile-windows-v0.1.5-alpha-win-x64.zip)（65.8 MB，解压后约 149 MB）· [校验文件](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.5-alpha/dsh-mobile-windows-v0.1.5-alpha-win-x64.zip.sha256)
+[下载便携 zip](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.5-alpha/dsh-mobile-windows-v0.1.5-alpha-win-x64.zip)（65.6 MB，解压后约 149 MB）· [校验文件](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.5-alpha/dsh-mobile-windows-v0.1.5-alpha-win-x64.zip.sha256)
 
 解压到任意可写目录，运行 `DshMobile.Win.exe`。不安装任何东西，也不写注册表；整个文件夹可以拷走，`data\` 就在程序旁边。
 
@@ -43,13 +43,13 @@
 | 架构 | **x64**（不支持 ARM64；也不能在 Linux/macOS 上运行或编译） |
 | 运行时 | 不需要安装 .NET（自包含发布） |
 | WebView2 | Evergreen Runtime。Windows 11 自带；Windows 10 需装一次，见 https://developer.microsoft.com/microsoft-edge/webview2 |
-| 首次 iroh 连接 | 需联网下载并校验官方组件（约 14.8 MB） |
+| 首次 iroh 连接 | 需联网下载并校验官方组件（约 14.2 MiB / 14.9 MB；若本地插件已安装同版本组件则优先复用） |
 
 ## 功能
 
 ### 连接
 
-- **三种通道**：`局域网`、`远程`（都粘贴 `https://…/mobile-access/pair#…` 配对链接）、`iroh`（粘贴 iroh 配对内容，由官方组件建立加密隧道）。
+- **三种通道**：`局域网`、`远程`（都粘贴 `https://…/mobile-access/pair#…` 配对链接）、`iroh`（粘贴 iroh 配对内容，由官方组件建立加密隧道）。配对描述符里的可选 `relay` 列表会存入设备记录的 `RelayUrls` 并经 `--relay-url` 传给 `phone-sim` sidecar；由于自定义/官方中继参数需要 sidecar **0.1.0-alpha.3 及以上**，若当前固定组件版本低于 `0.1.0-alpha.3`，携带 `RelayUrls` 的连接会明确提示需要更新组件（默认 n0 不受影响）。此外，当前 Windows 端通过 `phone-sim` 运行 sidecar，尚不支持 `PeerPath` 路径显示与中继故障探测。
 - **局域网发现**：扫描局域网或手动输入地址查找电脑，找到后再粘贴该电脑的配对链接；链接地址与发现结果不一致会提醒确认。
 - **免扫码重连**：配对一次后，以后直接点「连接」即可。
 - **地址跟随**：远程地址变化或凭据过期时，可粘贴同一台电脑的当前链接更新地址并保留名称。已固定证书的电脑只接受同样要求固定证书的链接，不会被降级。
@@ -57,7 +57,7 @@
 
 ### 设备列表
 
-- **状态可见**：每台电脑显示可达状态（可达 / 检测中 / 暂不可达 / 当前连接 / 配对已过期 / 电脑端已移除 / 地址可能已变化 / 连接后可检测），后台定期检测，连接期间暂停；「连接后可检测」指 iroh。检测用设备凭据直接询问电脑，所以经 cpolar、cloudflared、FRP 等隧道连接的电脑也能正确显示为可达；电脑端拒绝了本机凭据时显示为「电脑端已移除」而不是「暂不可达」 电脑要连上后才有隧道可探测。
+- **状态可见**：每台电脑显示可达状态（可达 / 检测中 / 暂不可达 / 当前连接 / 配对已过期 / 电脑端已移除 / 地址可能已变化 / 连接后可检测），后台定期检测，连接期间暂停；「连接后可检测」指 iroh——iroh 电脑要连上后才有隧道可探测。检测用设备凭据直接询问电脑，所以经 cpolar、cloudflared、FRP 等隧道连接的电脑也能正确显示为可达；电脑端拒绝了本机凭据时显示为「电脑端已移除」而不是「暂不可达」。
 - **最近连接**：显示上次使用时间（「19 分钟前」「2 天前」）。
 - **重命名与排序**：可重命名、上移、移到最前，顺序重启后保持。
 - **删除可撤销**：删除后 5 秒内可撤销（只删本机记录，不影响电脑端授权）。
@@ -98,7 +98,7 @@
 | `data\components\iroh\` | 已校验的 iroh 组件缓存 |
 | `data\webview2\` | WebView2 用户目录（缓存、Cookie） |
 
-iroh 客户端身份由组件强制存放于 `%USERPROFILE%\.dsh-mobile-win\iroh`，换机需重新配对。
+iroh 客户端身份由组件强制存放于 `%USERPROFILE%\.dsh-mobile-win\iroh`，换机需重新配对。复用本机插件已安装的 iroh 组件副本时，会按 `DSH_HOME`（未设置时回退到 `%USERPROFILE%\.dsh`）下的 `mobile-access\components\iroh\` 路径查找。
 
 ## 从源码构建
 

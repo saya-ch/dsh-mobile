@@ -76,7 +76,7 @@ internal data class NativeAuthTimeouts(
 
 /** Keeps LAN failures fast while allowing mobile networks and remote relays enough time to respond. */
 internal fun nativeAuthTimeouts(host: String): NativeAuthTimeouts =
-    if (RemoteHostPolicy.isRemoteCandidate(host)) {
+    if (RemoteHostPolicy.isRemoteCandidate(host) || IrohDeviceBinding.isIrohHost(host)) {
         NativeAuthTimeouts(
             bootstrapConnectMs = 3_000,
             bootstrapReadMs = 5_000,

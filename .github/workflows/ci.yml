@@ -531,6 +531,8 @@ jobs:
             target: linux-x64
           - os: windows-latest
             target: win32-x64
+          - os: macos-latest
+            target: darwin-arm64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@d124f86f28ff42855784ff3319f48ac182c248f8 # 1.99.1
@@ -567,7 +569,7 @@ jobs:
           set -euo pipefail
           staged="bin/dsh-mobile-iroh-host-${{ matrix.target }}${{ matrix.target == 'win32-x64' && '.exe' || '' }}"
           test -f "$staged"
-          sha256sum "$staged" | tee dsh-mobile-iroh-host-build-metadata.txt
+          if command -v sha256sum >/dev/null 2>&1; then sha256sum "$staged"; else shasum -a 256 "$staged"; fi | tee dsh-mobile-iroh-host-build-metadata.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: iroh-host-${{ matrix.target }}

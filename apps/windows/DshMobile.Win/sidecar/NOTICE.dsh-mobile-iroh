@@ -9,5 +9,5 @@ LICENSE.dsh-tether. See https://github.com/zexadev/dsh-tether.
 
 The surrounding DSH Mobile plugin, Android shell and development fixtures
 remain under this repository's Apache License, Version 2.0. Importing the
-Rust transport does not relicense those portions. This experimental
-integration does not imply upstream endorsement or completed device acceptance.
+Rust transport does not relicense those portions. This integration does not
+imply upstream endorsement or completed device acceptance.

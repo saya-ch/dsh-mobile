@@ -26,12 +26,12 @@ internal class IrohStatusMonitor<Owner>(
     init { require(intervalMs > 0) { "A transport monitor requires a positive interval" } }
 
     /** Replace any previous poll chain; an absent foreground page leaves monitoring stopped. */
-    fun start() {
+    fun start(immediate: Boolean = false) {
         stop()
         if (captureOwner() == null) return
         val polling = Polling()
         current = polling
-        enqueue(polling)
+        enqueue(polling, delayMs = if (immediate) 0L else intervalMs)
     }
 
     /** Withdraw ownership before removing the callback from its scheduler. */
@@ -43,10 +43,10 @@ internal class IrohStatusMonitor<Owner>(
         tick?.dispose?.invoke()
     }
 
-    private fun enqueue(polling: Polling) {
+    private fun enqueue(polling: Polling, delayMs: Long = intervalMs) {
         val tick = Tick()
         polling.next = tick
-        val dispose = schedule(intervalMs, Runnable { poll(polling, tick) })
+        val dispose = schedule(delayMs, Runnable { poll(polling, tick) })
         if (current === polling && polling.next === tick) tick.dispose = dispose else dispose()
     }
 

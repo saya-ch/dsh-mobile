@@ -48,7 +48,7 @@ mobile-access/
     ├── cloudflared/           control.json + tunnel.json (quick/named config)
     ├── frp/                   control.json + config/settings.json + config/frpc.toml
     ├── origin/                control.json + config/settings.json + upstream.json
-    ├── iroh/                  control.json + sidecar/ (identity, peers, TLS)
+    ├── iroh/                  control.json + relay.json + sidecar/ (identity, peers, TLS)
     ├── iroh-identity.json     {"version":1,"endpointId","caFingerprint"}
     └── ingress/               self-signed FRP entry CA and leaf
 ```
@@ -65,7 +65,7 @@ Every file here is owned by the plugin. Do not hand-edit, move or delete one to 
 | `cloudflared` | Nothing for a quick tunnel; for a named tunnel: Cloudflare account, connector token, a hostname in that account, and the route pointing at `http://127.0.0.1:<port>` | `<state>/remote/cloudflared/tunnel.json` | cloudflared 2026.10.7 |
 | `frp` | A public VPS running frps (or an existing frps to attach to), plus a domain or public IPv4 | `<state>/remote/frp/config/settings.json` | frpc 0.70.1 |
 | `origin` | Their own reverse proxy terminating public HTTPS, plus reachable public ingress | `<state>/remote/origin/config/settings.json` | nothing (or Caddy, if managed mode) |
-| `iroh` | The full Android app; the component download | `<state>/remote/iroh/control.json` | iroh host 0.1.0-alpha.2 |
+| `iroh` | The full Android app; the component download | `<state>/remote/iroh/control.json`, plus `relay.json` for the relay choice | iroh host 0.1.0-alpha.2 |
 
 **Never perform an account step for the user.** Signing in to Tailscale, pasting a cpolar Authtoken, creating a Cloudflare tunnel and confirming an SSH host key all authorize access to their machine. Explain the step and let them do it.
 
@@ -79,9 +79,27 @@ Every file here is owned by the plugin. Do not hand-edit, move or delete one to 
 - Cloudflare already in use → **cloudflared**; quick tunnel for a one-off address, named tunnel for a stable hostname.
 - Already running frps → **frp** (attach mode touches nothing on their server).
 - Own reverse proxy with public HTTPS → **origin**.
-- No account anywhere and both ends can reach a relay → **iroh** (experimental; needs the full App, not a browser).
+- No account anywhere and both ends can reach a relay → **iroh** (needs the full App, not a browser).
 
 State the trade-off instead of choosing silently: a remote channel puts the desktop behind a public URL, and pairing is what keeps it private.
+
+## The iroh relay choice
+
+The iroh channel can use relays other than the stock n0 ones. The choice is optional: `default` keeps the n0 relays, `official` is the operator-run relay at `https://relay.saya.work/`, and `custom` takes your own `https://` origins. A chosen relay joins the n0 pool and races it by measured latency — it is a candidate, not a guarantee — and node discovery still runs through the n0 discovery services.
+
+The choice lives in `<state>/remote/iroh/relay.json` (`{"version":1,"mode":"<default|official|custom>","urls":[...]}`). The plugin owns that file: **read it, change it through the management API.** Hand-editing it changes nothing, because the plugin holds the value in memory.
+
+```bash
+# switch the iroh channel to the official relay
+curl -s -X POST "$DSH_WEB_URL/api/mobile-access/remote/iroh/relay" \
+  -H "Content-Type: application/json" \
+  -H "Origin: $DSH_WEB_URL" \
+  -d '{"mode":"official"}'
+```
+
+A rejected body answers `400 iroh_relay_invalid`. A relay that cannot be reached reports `iroh_relay_unreachable`, and that is a **degradation hint, not a channel failure**: the configured relays share the candidate pool with the n0 relays, so the channel usually keeps working and the sidecar keeps running, and the panel names the unreachable relay instead of reporting a broken transport. Only a sidecar that reports the relay failure as fatal ends the channel, with the same code. When a relay answers again the sidecar sends one `relay-recovered` event and the panel clears the hint; reconnecting or restarting the channel clears it as well, and a later outage can be reported again. The recovery event is opt-in with `--relay-recovery`, which the plugin passes only when a relay is configured and the sidecar is `0.1.0-alpha.3` or newer, so an older plugin never receives an event type it does not know and keeps the hint until it reconnects. Official and custom relays need a sidecar that understands `--relay-url`, which is `0.1.0-alpha.3` or newer; the pinned sidecar does not, so the write is refused up front with `409 iroh_relay_sidecar_required` and the channel refuses to start with the same code instead of using the relay. `default` keeps working with the pinned sidecar.
+
+The modes, the accepted URL shape and what a relay changes for pairing: [channels.md](references/channels.md#iroh).
 
 ## Writing configuration
 
@@ -126,6 +144,7 @@ Read files under `<state>` (all are JSON unless noted):
 - Current channel: `remote/provider.json` → `provider`.
 - Per-channel switch: `remote/<channel>/control.json` → `enabled` (Tailscale uses `remote/control.json`).
 - LAN: `setup.json` (interface name, port, TLS paths) and `control.json`.
+- iroh relay: `remote/iroh/relay.json` → `mode` (`default`, `official`, `custom`) and `urls`. The file exists only after a relay write; while it is absent the plugin's configured default applies.
 - Devices: `devices.json` (LAN) and `remote/devices.json` (remote). Both are `{"version":2,"devices":[...]}` with `id`, `label`, `tokenDigest`, `createdAt`, `expiresAt`, `lastSeenAt`, `nativeInstanceId?`. **No device token, origin, endpoint id or certificate is stored there.**
 - Components: `components/<name>/<version>/`.
 - Log: `logs/dsh-mobile.log`, one JSON object per line: `{"timestamp","level","logger":"dsh-mobile","message"}`.
@@ -149,7 +168,7 @@ Every class is **sampled with a 30-second window** and carries `suppressed` for 
 
 - Do not disable authentication, CSRF, certificate validation, ACL checks or CIDR restrictions to make something connect.
 - Do not revoke devices, reset device stores, switch channels, purge components or run `dsh-mobile purge --yes` unless the user asked for it in that turn. Each disconnects phones immediately.
-- Do not hand-edit or delete `devices.json`, `paired.json`, `identity.key`, `tls-state.json`, `iroh-identity.json`, `control.json` or `provider.json`. Replacing a CA or identity invalidates pairings.
+- Do not hand-edit or delete `devices.json`, `paired.json`, `identity.key`, `tls-state.json`, `iroh-identity.json`, `control.json`, `relay.json` or `provider.json`. Replacing a CA or identity invalidates pairings.
 - Do not call `POST /api/mobile-access/release/update`. It runs a package-manager update inside the user's profile — upgrading their installation is a separate operation, not part of configuring access.
 - Do not call `POST /api/mobile-access/push/reset` (body must be exactly `{"confirm":"reset-web-push"}`). It discards the push key state that every subscribed device depends on.
 - Do not claim a channel is verified from its own status. Diagnostics measure the computer only; the phone, the authenticated page, resources and WebSockets are explicitly unverified.
@@ -191,6 +210,7 @@ Users describe symptoms and wishes, not channels. Match the request, then read o
 | "Pair my new phone" | Ask whether the phone is at hand **first** | Open a window, put the QR in the reply, give the complete `pairUrl` |
 | "Which channel should I use?" | [Choosing a channel](#choosing-a-channel) | State the trade-off instead of picking silently |
 | "Turn remote access on/off" | `POST /remote/control` | The switch is persisted; readiness is a separate question |
+| "Use a different relay for iroh" | `POST /remote/iroh/relay` | The relay is a channel setting, not a pairing one; the accepted URL shape is in [channels.md](references/channels.md#iroh) |
 | "I lost my phone, cut it off" | `GET /remote/devices` to find it, then `POST /remote/devices/revoke` | Revoking deletes the record and drops its live connections immediately |
 | "My phone gets no notifications" | [Web Push](#web-push-notifications) | Stable HTTPS, Apple Home Screen vs. Android Chrome candidate vs. independent App task reminders |
 | "Some third-party plugin doesn't work on the phone" | `GET /remote/websocket-paths` and `GET /remote/websocket-paths/blocked` | Allow the exact path with `POST /remote/websocket-paths` |

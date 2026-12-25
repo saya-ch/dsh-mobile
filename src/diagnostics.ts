@@ -15,7 +15,7 @@ export type DiagnosticReason =
   | 'lan-setup-required' | 'network-unavailable' | 'network-interface' | 'network-fixed'
   | 'lan-ready' | 'lan-off'
   | 'firewall-ready' | 'firewall-missing' | 'firewall-unknown' | 'firewall-inactive'
-  | 'remote-off' | 'remote-ready' | 'remote-origin-ready' | 'remote-iroh-ready' | 'remote-rate-limited' | 'remote-fake-ip' | 'remote-unreachable'
+  | 'remote-off' | 'remote-ready' | 'remote-origin-ready' | 'remote-iroh-ready' | 'remote-iroh-relay-unreachable' | 'remote-rate-limited' | 'remote-fake-ip' | 'remote-unreachable'
   | 'remote-needs-login' | 'remote-connecting' | 'remote-controller-error'
   | 'remote-service-ready' | 'remote-tailnet-shadowed'
   | 'dns-public' | 'dns-tailnet' | 'dns-fake-ip' | 'dns-private' | 'dns-mixed' | 'dns-unknown'
@@ -71,6 +71,7 @@ export interface DiagnosticSnapshot {
     readonly state: string
     readonly origin?: string
     readonly errorCode?: string
+    readonly relayDiagnostic?: string
   }
 }
 
@@ -162,6 +163,40 @@ const REMOTE_ERROR_GUIDANCE: Readonly<Record<string, string>> = Object.freeze({
   frp_discovery_invalid: '公开域名返回了非 DSH Mobile 响应。',
   frp_stopped: '点击“重新连接”。',
   frp_exited: '检查 VPS 配置后重新连接；仍失败时复制诊断报告。',
+  iroh_companion_missing: '先安装 iroh 官方组件；独立 companion 插件可选。',
+  iroh_data_directory_invalid: '检查 DSH 是否有权管理其私有配置目录后重试。',
+  iroh_data_directory_insecure: '收紧 iroh 数据目录及父目录的 Windows ACL，避免其他用户拥有写入或替换权限后重试。',
+  iroh_sidecar_invalid: '已安装的 iroh 组件校验失败，请重新安装官方组件。',
+  iroh_download_failed: 'iroh 组件下载失败，检查网络后重试。',
+  iroh_download_size_mismatch: 'iroh 组件下载大小不匹配，检查网络或代理后重试。',
+  iroh_download_hash_mismatch: 'iroh 组件下载校验不匹配，检查网络或代理后重试。',
+  iroh_download_timeout: 'iroh 组件下载超时，检查网络后重试。',
+  iroh_download_cancelled: 'iroh 组件下载已取消；需要时重新点击安装。',
+  iroh_download_redirect_missing: 'iroh 组件下载重定向缺少目标地址，检查网络或代理后重试。',
+  iroh_download_redirect_invalid: 'iroh 组件下载重定向地址无效，检查网络或代理后重试。',
+  iroh_download_redirect_rejected: 'iroh 组件下载重定向目标不被信任，检查网络或代理后重试。',
+  iroh_platform_unsupported: '当前平台暂无发布的 iroh 组件。',
+  iroh_identity_failed: '无法读取 iroh 端点身份，请重新连接；仍失败时查看 dsh-mobile.log。',
+  iroh_identity_timeout: '读取 iroh 端点身份超时，请重新连接。',
+  iroh_identity_invalid: 'iroh 端点身份响应无效，请重新连接；仍失败时查看 dsh-mobile.log。',
+  iroh_identity_cleanup_failed: '清理 iroh 身份探测进程失败，请稍后重试或重启 DSH。',
+  iroh_identity_output_too_large: 'iroh 身份探测输出超出上限，请重新安装组件后重试。',
+  iroh_launch_failed: '无法启动 iroh sidecar，请重新安装官方组件后重试。',
+  iroh_start_timeout: 'iroh sidecar 启动超时，检查网络后点击“重新连接”。',
+  iroh_start_failed: 'iroh sidecar 启动失败，请重新连接；仍失败时查看 dsh-mobile.log。',
+  iroh_exited: 'iroh sidecar 意外退出，请重新连接；仍失败时复制诊断报告。',
+  iroh_cleanup_failed: '清理 iroh 进程或网关失败，请稍后重试或重启 DSH。',
+  iroh_component_cleanup_failed: '清理 iroh 组件文件失败，请关闭占用进程后重试。',
+  iroh_path_invalid: 'iroh 组件路径包含不安全的符号链接或联接点，请检查插件状态目录。',
+  iroh_not_ready: 'iroh 通道尚未就绪，请先开启远程访问。',
+  iroh_pairing_failed: '无法开启 iroh 配对窗口，请重新连接后重试。',
+  iroh_devices_failed: '无法读取或更新已配对的 iroh 设备，请重新连接后重试。',
+  iroh_device_id_invalid: 'iroh 设备 ID 格式无效，请刷新已配对设备列表后重试。',
+  iroh_component_running: '移除 iroh 组件前请先关闭 iroh 远程访问。',
+  iroh_relay_invalid: '请输入合法的 https 中继源站地址（无路径、凭据、查询参数或片段）。',
+  iroh_relay_unreachable: '已配置的 iroh 中继不可达，请检查中继地址或改回默认（n0）后重新连接。',
+  iroh_relay_sidecar_required: '官方和自定义中继需要更新的 iroh sidecar（0.1.0-alpha.3 及以上）。',
+  iroh_tls_renewal_failed: 'iroh 回环 TLS 证书续期失败，请重新连接；仍失败时查看 dsh-mobile.log。',
   gateway_start_failed: '确认 DSH 正在运行后重新连接；仍失败时查看 dsh-mobile.log 里的错误码与端口，区分端口被占用与配置被拒绝。',
 })
 
@@ -196,6 +231,7 @@ function remoteSuffix(origin: string | undefined): string {
     const hostname = new URL(origin).hostname
     if (hostname.endsWith('.ts.net')) return '*.ts.net'
     if (hostname.endsWith('.trycloudflare.com')) return '*.trycloudflare.com'
+    if (hostname.endsWith('.iroh.localhost')) return '*.iroh.localhost（回环 TLS）'
     for (const suffix of ['.cpolar.cn', '.cpolar.io', '.cpolar.top', '.cpolar.com']) {
       if (hostname.endsWith(suffix)) return `*${suffix}`
     }
@@ -606,6 +642,14 @@ export async function collectConnectionDiagnostics(
       '私网 HTTP 后端已就绪；未检测公网 HTTPS、证书或 WebSocket 连通性。',
       '在手机上经反向代理验证连接；代理须保留原始 Host（含端口）并支持 WebSocket。',
       { provider: 'origin' }))
+  } else if (snapshot.remote.provider === 'iroh' && snapshot.remote.state === 'ready' && snapshot.remote.errorCode === 'iroh_relay_unreachable') {
+    const relayDetail = snapshot.remote.relayDiagnostic?.trim()
+    checks.push(check('remote', 'warning', 'remote-iroh-relay-unreachable', '远程通道',
+      relayDetail !== undefined && relayDetail !== ''
+        ? `iroh 通道已就绪，但已配置的中继不可达（${relayDetail}）。`
+        : 'iroh 通道已就绪，但已配置的中继不可达。',
+      REMOTE_ERROR_GUIDANCE.iroh_relay_unreachable,
+      { provider: 'iroh', controllerCode: 'iroh_relay_unreachable' }))
   } else if (snapshot.remote.provider === 'iroh' && snapshot.remote.state === 'ready') {
     checks.push(check('remote', 'info', 'remote-iroh-ready', '远程通道',
       'iroh 通道已就绪；端点身份为回环 TLS，不从电脑端探测手机可达性。',

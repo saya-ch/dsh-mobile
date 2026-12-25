@@ -344,6 +344,10 @@ iroh 描述符错误：{0}
     <value>这台电脑的设备凭据已过期或无法读取。请粘贴这台电脑当前的配对链接，地址与名称会自动更新。</value>
     <comment>Message box body when the stored credential is unusable</comment>
   </data>
+  <data name="Pairing_ReneedIrohBody" xml:space="preserve">
+    <value>这台电脑的设备凭据已过期或无法读取。请重新生成二维码并粘贴这台电脑当前的 iroh 配对描述（JSON）。</value>
+    <comment>Message box body when a stored iroh credential is unusable</comment>
+  </data>
   <data name="Pairing_NotSameComputer" xml:space="preserve">
     <value>新链接不是同一台电脑（instanceId 不一致）</value>
     <comment>Exception message surfaced as "配对链接错误：" in the invalid-content dialog</comment>
@@ -445,6 +449,14 @@ iroh 描述符错误：{0}
     <value>更新进度</value>
     <comment>Accessible name for the update download progress bar</comment>
   </data>
+  <data name="Connect_Reconnect" xml:space="preserve">
+    <value>重连</value>
+    <comment>Browser bar reconnect button label</comment>
+  </data>
+  <data name="Connect_ReconnectTooltip" xml:space="preserve">
+    <value>重新连接当前电脑</value>
+    <comment>Browser bar reconnect button tooltip</comment>
+  </data>
   <data name="Connect_Disconnect" xml:space="preserve">
     <value>断开</value>
     <comment>Browser bar disconnect button label</comment>
@@ -492,6 +504,14 @@ iroh 描述符错误：{0}
   <data name="Connect_PreparingIroh" xml:space="preserve">
     <value>正在准备 iroh 组件</value>
     <comment>Progress status while acquiring the sidecar artifact</comment>
+  </data>
+  <data name="Connect_DownloadingIroh" xml:space="preserve">
+    <value>正在下载 iroh 组件（{0:0.0} / {1:0.0} MB）</value>
+    <comment>Progress status while downloading the iroh sidecar</comment>
+  </data>
+  <data name="Connect_VerifyingIroh" xml:space="preserve">
+    <value>正在校验 iroh 组件</value>
+    <comment>Progress status while verifying the iroh sidecar</comment>
   </data>
   <data name="Connect_Retrying" xml:space="preserve">
     <value>正在重试连接 ({0}/{1})</value>
@@ -613,11 +633,27 @@ cpolar 免费隧道每次重启都会换域名，保存的地址已经连不到�
     <value>连接超时。请确认电脑端 iroh 通道处于就绪状态、两端网络可达，然后重试。</value>
     <comment>Hint for a timeout/cancellation</comment>
   </data>
+  <data name="Diagnosis_TimeoutDirect" xml:space="preserve">
+    <value>连接超时。请确认电脑端网关正在运行、网络可达，然后重试。</value>
+    <comment>Hint for a LAN/remote timeout/cancellation</comment>
+  </data>
+  <data name="Diagnosis_IrohRelayUnsupported" xml:space="preserve">
+    <value>当前 iroh 组件版本不支持自定义中继（--relay-url）。
+
+请更新客户端与 iroh 组件后再使用自定义中继，或移除该中继配置后重试。</value>
+    <comment>Hint when the pinned sidecar predates --relay-url</comment>
+  </data>
+  <data name="Diagnosis_SidecarDownloadFailed" xml:space="preserve">
+    <value>iroh 组件下载或完整性校验失败。
+
+请检查网络/代理连接后重试；若反复失败，可在电脑端 DSH Mobile 插件中先安装 iroh 组件。</value>
+    <comment>Hint when the iroh sidecar download or SHA-256/size verification fails</comment>
+  </data>
   <data name="Diagnosis_IrohNoAddress" xml:space="preserve">
     <value>iroh 找不到该电脑端的地址（已自动重试 2 次）。
 
 EndpointId：{0}
-请在代理/VPN 中放行 dns.iroh.link、iroh.link、relay.iroh.network 的 DNS 与 UDP。</value>
+请在代理/VPN 中放行 dns.iroh.link、iroh.link、*.relay.n0.iroh.link 以及自定义中继域名（如 relay.saya.work）的 DNS 与 UDP。</value>
     <comment>iroh discovery found no addressing information</comment>
   </data>
   <data name="Diagnosis_IrohConnectTimeout" xml:space="preserve">

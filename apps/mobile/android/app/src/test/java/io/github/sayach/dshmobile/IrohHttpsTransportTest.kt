@@ -71,4 +71,45 @@ class IrohHttpsTransportTest {
                 TestCertificates.ingressCa, java.io.ByteArrayOutputStream())
         }
     }
+
+    @Test
+    fun sameOriginDownloaderRoutesHopsAndRelativeRedirectsThroughSuppliedTransport() {
+        val origin = IrohEndpointMetadata.parse(metadata, peer).origin
+        val requestedPaths = mutableListOf<String>()
+        val transport = object : TransportEndpoint {
+            override fun open(reqOrigin: GatewayOrigin, path: String): HttpsURLConnection {
+                assertEquals(origin, reqOrigin)
+                requestedPaths += path
+                val url = java.net.URL(reqOrigin.serialized + path)
+                val redirect = requestedPaths.size == 1
+                return object : HttpsURLConnection(url) {
+                    override fun disconnect() = Unit
+                    override fun usingProxy() = true
+                    override fun connect() = Unit
+                    override fun getResponseCode() = if (redirect) 302 else 200
+                    override fun getHeaderField(name: String?) =
+                        if (redirect && name.equals("Location", ignoreCase = true)) "/final?dl=1" else null
+                    override fun getContentLengthLong() = if (redirect) 0L else 5L
+                    override fun getInputStream() = java.io.ByteArrayInputStream("hello".toByteArray(Charsets.UTF_8))
+                    override fun getCipherSuite() = ""
+                    override fun getLocalCertificates() = null
+                    override fun getServerCertificates() = emptyArray<java.security.cert.Certificate>()
+                    override fun getHostnameVerifier() = HttpsURLConnection.getDefaultHostnameVerifier()
+                    override fun getSSLSocketFactory() = HttpsURLConnection.getDefaultSSLSocketFactory()
+                }
+            }
+        }
+        val output = java.io.ByteArrayOutputStream()
+        SameOriginDownloader.download(
+            origin = origin,
+            initialUrl = origin.serialized + "/start?a=1",
+            userAgent = null,
+            cookieHeader = null,
+            caCertificate = null,
+            output = output,
+            transport = transport,
+        )
+        assertEquals(listOf("/start?a=1", "/final?dl=1"), requestedPaths)
+        assertEquals("hello", output.toString(Charsets.UTF_8.name()))
+    }
 }

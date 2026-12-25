@@ -239,6 +239,10 @@ public static class Strings
     public static string Connect_ProgressAccessibility => Manager.GetString("Connect_ProgressAccessibility", CultureInfo.CurrentUICulture) ?? string.Empty;
     /// <summary>Accessible name for the update download progress bar</summary>
     public static string Update_ProgressAccessibility => Manager.GetString("Update_ProgressAccessibility", CultureInfo.CurrentUICulture) ?? string.Empty;
+    /// <summary>Browser bar reconnect button label</summary>
+    public static string Connect_Reconnect => Manager.GetString("Connect_Reconnect", CultureInfo.CurrentUICulture) ?? string.Empty;
+    /// <summary>Browser bar reconnect button tooltip</summary>
+    public static string Connect_ReconnectTooltip => Manager.GetString("Connect_ReconnectTooltip", CultureInfo.CurrentUICulture) ?? string.Empty;
     /// <summary>Browser bar disconnect button label</summary>
     public static string Connect_Disconnect => Manager.GetString("Connect_Disconnect", CultureInfo.CurrentUICulture) ?? string.Empty;
     /// <summary>Browser bar disconnect button tooltip</summary>
@@ -263,6 +267,10 @@ public static class Strings
     public static string Connect_Authorizing => Manager.GetString("Connect_Authorizing", CultureInfo.CurrentUICulture) ?? string.Empty;
     /// <summary>Progress status while acquiring the sidecar artifact</summary>
     public static string Connect_PreparingIroh => Manager.GetString("Connect_PreparingIroh", CultureInfo.CurrentUICulture) ?? string.Empty;
+    /// <summary>Progress status while downloading the iroh sidecar</summary>
+    public static string Connect_DownloadingIroh => Manager.GetString("Connect_DownloadingIroh", CultureInfo.CurrentUICulture) ?? string.Empty;
+    /// <summary>Progress status while verifying the iroh sidecar</summary>
+    public static string Connect_VerifyingIroh => Manager.GetString("Connect_VerifyingIroh", CultureInfo.CurrentUICulture) ?? string.Empty;
     /// <summary>Progress status between iroh connect attempts</summary>
     public static string Connect_Retrying => Manager.GetString("Connect_Retrying", CultureInfo.CurrentUICulture) ?? string.Empty;
     /// <summary>Browser bar title and tray context for a live session</summary>

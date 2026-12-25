@@ -27,7 +27,7 @@ apps/harmony/**/oh_modules/
 apps/harmony/.cxx/
 .harmony-ci/
 .tmp-signature-check/
-# The iOS experiment is intentionally outside the Android-only alpha.
+# The iOS shell is intentionally outside the Android-only alpha.
 apps/mobile/ios/
 apps/mobile/store/ios/
 

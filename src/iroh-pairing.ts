@@ -11,6 +11,7 @@ import { createHash, X509Certificate } from 'node:crypto'
 // where a CommonJS package exposes only its default export.
 import QRCode from 'qrcode'
 import { DEFAULT_IROH_LOCAL_PORT, irohOrigin } from './iroh-origin.js'
+import { MAX_IROH_RELAY_TOTAL_BYTES, MAX_IROH_RELAY_URLS, normalizeIrohRelayUrl } from './iroh-relay-config.js'
 
 export const PAIRING_DESCRIPTOR_VERSION = 1
 export const PAIRING_DESCRIPTOR_TYPE = 'dsh-mobile-iroh-pairing'
@@ -36,6 +37,8 @@ export interface IrohPairingDescriptor {
   readonly caCertificate: string
   readonly instanceId: string
   readonly expiresAt: number
+  /** Optional host relay origins; absent means the client keeps its own/default n0 relays. */
+  readonly relay?: readonly string[]
 }
 
 const HEX_ID = /^[a-f0-9]{64}$/u
@@ -94,9 +97,31 @@ export function validatePairingDescriptor(value: unknown, options: { now?: numbe
   const now = options.now ?? Date.now()
   if (!Number.isSafeInteger(now) || now < 0) reject('invalid_pairing_clock')
   if (value === null || typeof value !== 'object' || Array.isArray(value)
-    || ![Object.prototype, null].includes(Object.getPrototypeOf(value))
-    || Object.keys(value).sort().join(',') !== [...FIELDS].sort().join(',')) reject('invalid_pairing_fields')
+    || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) reject('invalid_pairing_fields')
   const record = value as Record<string, unknown>
+  const keys = Object.keys(value).sort()
+  const hasRelay = keys.includes('relay')
+  const allowed = hasRelay ? [...FIELDS, 'relay'] : [...FIELDS]
+  if (keys.join(',') !== [...allowed].sort().join(',')) reject('invalid_pairing_fields')
+  let relay: readonly string[] | undefined
+  if (hasRelay) {
+    if (!Array.isArray(record.relay) || record.relay.length === 0 || record.relay.length > MAX_IROH_RELAY_URLS) {
+      reject('invalid_pairing_relay')
+    }
+    const normalized: string[] = []
+    try {
+      for (const item of record.relay) {
+        const url = normalizeIrohRelayUrl(item)
+        if (!normalized.includes(url)) normalized.push(url)
+      }
+    } catch { reject('invalid_pairing_relay') }
+    if (normalized.length === 0 || normalized.length > MAX_IROH_RELAY_URLS) reject('invalid_pairing_relay')
+    // The encoded relay list has to fit the pairing descriptor, so its total
+    // size is bounded as well as its length.
+    const totalBytes = normalized.reduce((sum, url) => sum + Buffer.byteLength(url, 'utf8'), 0)
+    if (totalBytes > MAX_IROH_RELAY_TOTAL_BYTES) reject('invalid_pairing_relay')
+    relay = Object.freeze(normalized)
+  }
   if (record.version !== PAIRING_DESCRIPTOR_VERSION || record.type !== PAIRING_DESCRIPTOR_TYPE) reject('unsupported_pairing_descriptor')
   if (typeof record.endpointId !== 'string' || !HEX_ID.test(record.endpointId)) reject('invalid_pairing_endpoint')
   if (!Number.isSafeInteger(record.localPort) || (record.localPort as number) < 1024 || (record.localPort as number) > 65535) {
@@ -113,9 +138,11 @@ export function validatePairingDescriptor(value: unknown, options: { now?: numbe
     reject('invalid_pairing_expiry')
   }
   validateCertificate(record.caCertificate, record.instanceId as string, now, record.expiresAt as number)
-  const descriptor = Object.fromEntries(FIELDS.map(field => [field, record[field]])) as unknown as IrohPairingDescriptor
-  if (Buffer.byteLength(JSON.stringify(descriptor), 'utf8') > MAX_PAIRING_DESCRIPTOR_BYTES) reject('pairing_descriptor_too_large')
-  return Object.freeze(descriptor)
+  const descriptor = Object.fromEntries(FIELDS.map(field => [field, record[field]])) as unknown as Record<string, unknown>
+  if (relay !== undefined) descriptor.relay = relay
+  const frozen = Object.freeze(descriptor) as unknown as IrohPairingDescriptor
+  if (Buffer.byteLength(JSON.stringify(frozen), 'utf8') > MAX_PAIRING_DESCRIPTOR_BYTES) reject('pairing_descriptor_too_large')
+  return frozen
 }
 
 /** Encode a bounded canonical-field-order QR payload without implicit defaults. */
@@ -140,7 +167,7 @@ export function decodePairingDescriptor(encoded: string, options: { now?: number
   // integers. Count key tokens only after that validation: JSON.parse otherwise
   // silently discards a repeated key, creating cross-parser ambiguity.
   const keys = encoded.match(/"(?:[^"\\]|\\[\s\S])*"\s*:/gu) ?? []
-  if (keys.length !== FIELDS.length) reject('duplicate_pairing_fields')
+  if (keys.length !== FIELDS.length + (descriptor.relay === undefined ? 0 : 1)) reject('duplicate_pairing_fields')
   return descriptor
 }
 

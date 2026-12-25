@@ -29,7 +29,7 @@ A successful configuration call answers `200` with the whole remote payload (`pr
 | `POST /remote/provider` | `{"provider":"tailscale"\|"cpolar"\|"cloudflared"\|"frp"\|"origin"\|"iroh"}` | Select the channel; disables the others |
 | `POST /remote/control` | `{"running":true\|false,"provider"?:…}` | Turn the selected (or named) channel on or off |
 | `POST /remote/reconnect` | `{}` | Restart the channel, keeping its identity and pairings |
-| `POST /remote/reset` | `{"confirm":true}` | Turn off and delete `remote/devices.json` — **every remote pairing is lost** |
+| `POST /remote/reset` | `{"confirm":true}` | Turn off and delete `remote/devices.json` plus `remote/iroh/sidecar/paired.json` (preserving `identity.key`) — **every remote pairing is lost** |
 
 ## Per-channel configuration
 
@@ -77,8 +77,13 @@ The correct order is install, then configure, then `POST /remote/control {"runni
 | `POST /remote/iroh/component/install` | `{confirm:true}` — reuses a valid companion copy when one exists |
 | `POST /remote/iroh/component/purge` | `{confirm:true}` — refuses with `409 iroh_component_running` while the channel is on |
 | `POST /remote/iroh/pairing/begin` | `{}` — returns the descriptor and `qrSvg`; requires `state === 'ready'` |
+| `GET /remote/iroh/devices` | — list transport-layer authorized iroh peers (`paired.json`); requires iroh selected and `state === 'ready'` |
+| `POST /remote/iroh/devices/forget` | `{"id":"<64 hex>"}` — remove one peer from `paired.json` and disconnect its live session; requires iroh selected and `state === 'ready'` |
+| `POST /remote/iroh/relay` | `{mode:"default"\|"official"\|"custom", urls?}` — `default` and `official` need no `urls`; `custom` needs one to eight `https://` origins |
 
 The descriptor contains the pairing code and the gateway token. Do not print it.
+
+The relay body replaces the whole choice: `default` sends no relay arguments, `official` resolves to `https://relay.saya.work/` (and accepts only that URL in `urls`), and `custom` takes your own origins — an `https://` origin with a hostname and no path, credentials, query or fragment, no IP literal. At most 8 URLs may be submitted; duplicates are removed and the remaining origins must total at most 512 UTF-8 bytes. A successful write answers `200` with the whole remote payload and reconnects a running iroh channel. A rejected body answers `400 iroh_relay_invalid`. A relay the installed sidecar cannot carry answers `409 iroh_relay_sidecar_required` — the sidecar must be `0.1.0-alpha.3` or newer, which the currently pinned `0.1.0-alpha.2` is not, so `default` is the only mode available until the component is updated. The setting is persisted in `<state>/remote/iroh/relay.json` and read back under `providers.iroh.configuration`: `mode` (`default`, `official` or `custom`), `urls` (the normalized origins in use, empty in `default` mode), `officialUrl` (`https://relay.saya.work/`), `maxUrls` (`8`), `sidecarVersion` (the installed component's version, empty when none is installed), `minSidecarVersion` (`0.1.0-alpha.3`) and `relaySupported` (false while the installed sidecar is older than `minSidecarVersion`). A running channel also reports the relays it was launched with and whether the current path is `direct` or via a `relay`.
 
 ### origin
 
@@ -120,7 +125,7 @@ Pairing is the step that actually lets a phone in, so when the user asks to pair
 | `POST /remote/pairing/open` | `{ttlMs?}` | The selected remote channel |
 | `POST /remote/iroh/pairing/begin` | `{}` | iroh — a descriptor instead of a URL; requires `state === 'ready'` |
 
-The first two answer `201` with `{token, expiresAt, appKey, pairUrl, appPairUrl, qrSvg}`. A LAN gateway that has routed or loopback-tunnel entries may additionally return `routedPairUrls` or `loopbackPairUrl`: each uses the same one-time fragment with that accepted HTTPS origin. iroh answers with the ten descriptor fields plus `qrSvg`.
+The first two answer `201` with `{token, expiresAt, appKey, pairUrl, appPairUrl, qrSvg}`. A LAN gateway that has routed or loopback-tunnel entries may additionally return `routedPairUrls` or `loopbackPairUrl`: each uses the same one-time fragment with that accepted HTTPS origin. iroh answers with the ten base descriptor fields — plus `relay` when a non-default relay is configured — and `qrSvg`.
 
 **The window is short.** 2 minutes by default (`pairingTtlMs`), 5 minutes on iroh. Ask whether the phone is ready *before* opening it; a code generated while the user is still looking for their phone has usually expired by the time they scan it. Say when it expires.
 
@@ -159,6 +164,6 @@ Failures answer `{"error":"<code>"}` with a status that says what went wrong:
 | 400 | The body failed validation; `error` names the field problem |
 | 403 | Missing or wrong `Origin` header — the body was never examined |
 | 404 | Unknown route, or no pairing window is open |
-| 409 | The operation conflicts with current state (channel running, already configured, wrong selection) |
+| 409 | The operation conflicts with current state (channel running, already configured, wrong selection, relay the installed sidecar cannot carry) |
 | 429 | Too many pairing attempts |
 | 500 | `internal_error`; the specific cause is in `<state>/logs/dsh-mobile.log` |
