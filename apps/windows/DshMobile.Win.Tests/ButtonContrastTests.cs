@@ -23,6 +23,7 @@ public class ButtonContrastTests
 {
     private static readonly object Gate = new();
     private static System.Windows.Threading.Dispatcher? _uiDispatcher;
+    private static Exception? _uiInitFailure;
 
     /// <summary>
     /// Run on one persistent STA UI thread that owns the test Application, styles and windows.
@@ -43,20 +44,41 @@ public class ButtonContrastTests
     {
         lock (Gate)
         {
+            // Replay a cached init failure instead of starting a second UI thread (which would
+            // try to create a second Application in this AppDomain).
+            if (_uiInitFailure is not null)
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(_uiInitFailure).Throw();
             if (_uiDispatcher is not null) return;
+
             using var ready = new ManualResetEventSlim(false);
+            Exception? failure = null;
             var thread = new Thread(() =>
             {
-                var app = new System.Windows.Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-                app.Resources.MergedDictionaries.Add(LoadAppResourceDictionary());
-                _uiDispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
-                ready.Set();
-                System.Windows.Threading.Dispatcher.Run();
+                try
+                {
+                    var app = new System.Windows.Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                    app.Resources.MergedDictionaries.Add(LoadAppResourceDictionary());
+                    _uiDispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+                }
+                catch (Exception error)
+                {
+                    failure = error;
+                }
+                finally
+                {
+                    ready.Set();
+                }
+                if (failure is null) System.Windows.Threading.Dispatcher.Run();
             });
             thread.SetApartmentState(ApartmentState.STA);
             thread.IsBackground = true;
             thread.Start();
             ready.Wait();
+            if (failure is not null)
+            {
+                _uiInitFailure = failure;
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+            }
         }
     }
 

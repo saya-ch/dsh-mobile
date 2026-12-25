@@ -68,19 +68,31 @@ public class InputModalityTests
     [Fact]
     public void PointerPressAndThenKeyDownToggleTheSharedState()
     {
+        Exception? failure = null;
         var thread = new Thread(() =>
         {
-            InputModality.OnKeyDown(Key.Tab);
-            Assert.True(InputModality.Instance.ShowKeyboardCues);
-            InputModality.OnPointerPress();
-            Assert.False(InputModality.Instance.ShowKeyboardCues);
-            InputModality.OnKeyDown(Key.Tab);
-            Assert.True(InputModality.Instance.ShowKeyboardCues);
-            InputModality.OnKeyDown(Key.LeftShift);
-            Assert.True(InputModality.Instance.ShowKeyboardCues);
+            try
+            {
+                InputModality.OnKeyDown(Key.Tab);
+                Assert.True(InputModality.Instance.ShowKeyboardCues);
+                InputModality.OnPointerPress();
+                Assert.False(InputModality.Instance.ShowKeyboardCues);
+                InputModality.OnKeyDown(Key.Tab);
+                Assert.True(InputModality.Instance.ShowKeyboardCues);
+                InputModality.OnKeyDown(Key.LeftShift);
+                Assert.True(InputModality.Instance.ShowKeyboardCues);
+            }
+            catch (Exception error)
+            {
+                failure = error;
+            }
         });
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
         thread.Join();
+        // Rethrow on the xUnit thread with the original stack so a failed assertion fails
+        // this test instead of terminating the test host.
+        if (failure is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
     }
 }
