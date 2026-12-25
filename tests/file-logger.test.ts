@@ -180,13 +180,21 @@ describe('private mobile file logger',()=>{
     await writeFile(file,seed)
     const streams:WriteStream[]=[]
     const written:string[]=[]
+    const flushed=Promise.withResolvers<void>()
+    context.logger.exporter({levels:{default:3},export(message){
+      if(String(message.args[0]).startsWith('file logging disabled'))flushed.reject(new Error(String(message.args[0])))
+    }})
     await installMobileFileLogger(context,root,{
       createStream(handle){
         const stream=handle.createWriteStream({autoClose:true})
         const originalWrite=stream.write.bind(stream) as typeof stream.write
         stream.write=((chunk:string|Uint8Array,...rest:unknown[])=>{
-          if(streams.length===2)written.push(String(chunk))
-          return (originalWrite as (...args:unknown[])=>boolean)(chunk,...rest)
+          const result=(originalWrite as (...args:unknown[])=>boolean)(chunk,...rest)
+          if(streams.length===2){
+            written.push(String(chunk))
+            if(written.length===2)flushed.resolve()
+          }
+          return result
         }) as typeof stream.write
         streams.push(stream)
         return stream
@@ -194,8 +202,8 @@ describe('private mobile file logger',()=>{
     })
     context.logger('dsh-mobile').info('first %s','trigger')
     context.logger('dsh-mobile').info('second %s','queued')
-    await vi.waitFor(()=>{expect(written.length).toBeGreaterThanOrEqual(2)})
-    // Once flushPending has drained onto the new stream, rotating is already cleared synchronously.
+    // Resume before the rotation promise's finally handler can clear a stale flag.
+    await flushed.promise
     context.logger('dsh-mobile').info('third %s','post-rotation')
     expect(written.some(line=>line.includes('third post-rotation'))).toBe(true)
     await context.fiber.dispose()

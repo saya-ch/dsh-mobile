@@ -269,7 +269,7 @@ Computer-side `host.mjs` extensions are trusted Node.js code, separate from this
 
 ## Build
 
-Use Android Studio or Android SDK 36 and JDK 17. The repository includes the Gradle 9.9.3 Wrapper.
+Use Android Studio or Android SDK 36 and JDK 17. The current build uses Android Gradle Plugin (AGP) 9.5.3 and the included Gradle 9.9.3 Wrapper.
 
 ```powershell
 Set-Location apps/mobile/android

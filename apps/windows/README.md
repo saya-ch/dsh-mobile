@@ -132,6 +132,7 @@ apps/windows/
 ├── DshMobile.Win/             # 客户端源码（WPF + WebView2）
 │   ├── *.cs / *.xaml
 │   ├── icons/                 # 10 种可选图标（多尺寸 ICO + 品牌图）
+│   ├── Resources/             # 八种语言的界面文本与资源访问代码
 │   ├── sidecar/               # 固定版本 / 下载地址 / SHA-256 pin + 许可文本
 │   └── DshMobile.Win.csproj
 └── DshMobile.Win.Tests/       # 纯逻辑单测（xunit）

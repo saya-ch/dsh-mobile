@@ -35,9 +35,11 @@ Four mutually exclusive shapes, plus an optional `suppressed` count:
 
 `{sequence, outcome, stage, durationMs, status?, suppressed?}`
 
-- `outcome`: `accepted`, `invalid-target`, `unexpected-status`, `invalid-cookie`, `timeout`, `transport-error`.
+- `outcome`: `accepted`, `target-unavailable`, `invalid-target`, `unexpected-status`, `invalid-cookie`, `timeout`, `transport-error`.
 - `stage`: `target` → `request` → `response` → `cookie`.
 - `status` is the **upstream** HTTP status, not what the phone saw.
+
+At the `target` stage, `target-unavailable` means DSH supplied no authenticated URL. `invalid-target` means the URL failed validation.
 
 `accepted` means the gateway successfully authenticated to DSH. A browser still seeing a login page after that points at browser cookies, not at DSH.
 
