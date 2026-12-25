@@ -85,8 +85,12 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/dsh-runtime" --no-save --package-lock=false "@deepseek-ai/dsh@${{ matrix.dsh }}"
           echo "DSH_BOOT_SMOKE_BIN=$RUNNER_TEMP/dsh-runtime/node_modules/@deepseek-ai/dsh/lib/bin.js" >> "$GITHUB_ENV"
           echo "DSH_BOOT_SMOKE_MOBILE_TARBALL=$RUNNER_TEMP/plugin-package/dsh-mobile-$mobile_version.tgz" >> "$GITHUB_ENV"
+      # Only a scheduled run writes the DSH runtime cache. A dispatched run may
+      # check out a candidate commit that never reached main, and the pull
+      # request lane restores this same key; a dispatched run still restores
+      # the cache, it just never writes it.
       - name: Save the DSH runtime of this version
-        if: steps.dsh-runtime-cache.outputs.cache-hit != 'true'
+        if: steps.dsh-runtime-cache.outputs.cache-hit != 'true' && github.event_name == 'schedule'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/dsh-runtime

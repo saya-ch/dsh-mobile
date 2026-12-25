@@ -198,10 +198,15 @@ describe('the scheduled sweep', () => {
     expect(versions(sweep.strategy!.matrix!.dsh)).toEqual(versions(pullRequest.strategy!.matrix!.dsh))
     // Every field of a step is compared: a copy that uses another action pin,
     // another input or another condition is a drift the lane would not catch.
-    const describe_ = (job: typeof sweep) => job.steps.map(step => ({
+    const describe_ = (job: typeof sweep, scheduled: boolean) => job.steps.map(step => ({
       name: step.name ?? '',
       run: step.run ?? '',
-      if: step.if ?? '',
+      // The sweep writes the DSH runtime cache from a scheduled run only, so
+      // its save step carries one extra guard the pull request lane has no use
+      // for. The guard is asserted in its own test below.
+      if: scheduled && step.name === 'Save the DSH runtime of this version'
+        ? (step.if ?? '').replace(" && github.event_name == 'schedule'", '')
+        : (step.if ?? ''),
       uses: step.uses ?? '',
       with: JSON.stringify(step.with ?? {}),
       env: JSON.stringify(step.env ?? {}),
@@ -209,7 +214,27 @@ describe('the scheduled sweep', () => {
     // The sweep checks out the candidate commit itself; every other step is the
     // step of the pull request lane, in the same order and with the same
     // conditions.
-    const sweepSteps = describe_(sweep).filter(step => step.name !== 'Verify the candidate commit')
-    expect(sweepSteps.slice(1)).toEqual(describe_(pullRequest).slice(1))
+    const sweepSteps = describe_(sweep, true).filter(step => step.name !== 'Verify the candidate commit')
+    expect(sweepSteps.slice(1)).toEqual(describe_(pullRequest, false).slice(1))
+  })
+
+  it('writes the DSH runtime cache from a scheduled run only', async () => {
+    const scheduled = await workflow('ci-matrix-schedule')
+    const sweep = scheduled.jobs['scheduled-matrix']!
+    const save = sweep.steps.find(step => step.name === 'Save the DSH runtime of this version')
+    expect(save?.uses).toContain('actions/cache/save@')
+    // A dispatched run may check out a candidate commit that never reached
+    // main, and the pull request lane restores this same key: a write from a
+    // dispatched run would hand that candidate's runtime to later pull requests.
+    expect(save?.if).toBe("steps.dsh-runtime-cache.outputs.cache-hit != 'true' && github.event_name == 'schedule'")
+    // A dispatched run still restores the cache: reading it is safe.
+    const restore = sweep.steps.find(step => step.name === 'Restore the DSH runtime of this version')
+    expect(restore?.uses).toContain('actions/cache/restore@')
+    expect(restore?.if).toBeUndefined()
+    // The pull request lane keeps its own cache write: that cache is scoped to
+    // the pull request ref.
+    const { jobs } = await workflow('ci')
+    const pullSave = jobs['mobile-client-boot']!.steps.find(step => step.name === 'Save the DSH runtime of this version')
+    expect(pullSave?.if).toBe("steps.dsh-runtime-cache.outputs.cache-hit != 'true'")
   })
 })
