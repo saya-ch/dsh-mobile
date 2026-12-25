@@ -351,6 +351,22 @@ describe('Android team completion and progress', () => {
     } finally { stop(); dispose(); tracker.dispose(); vi.useRealTimers() }
   })
 
+  it('settles a held task to idle instead of sticking running when an unknown higher-turn event arrives', async () => {
+    vi.useFakeTimers()
+    const { send, wait, state, announced, dispose } = team()
+    try {
+      send(root, event('turn/start', { turn: 1 }))
+      send(root, event('turn/end', { turn: 1, reason: 'completed' }))
+      expect(state()).toBe('running')
+      send(root, event('session/metadata', { turn: 2 }))
+      expect(state()).toBe('idle')
+      wait.resolve(true)
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(state()).toBe('idle')
+      expect(announced).toEqual([])
+    } finally { dispose(); vi.useRealTimers() }
+  })
+
   it('holds a legacy turn end without a number on the turn the tracker shows', async () => {
     vi.useFakeTimers()
     const held = team()
