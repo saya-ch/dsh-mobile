@@ -236,7 +236,7 @@ Save-time: `origin_settings_invalid`, `origin_public_origin_invalid`, `origin_li
 
 ## iroh
 
-The phone must run the full Android app; browsers cannot use it.
+The client must be the full Android app (`-iroh.apk`, `arm64-v8a` or `x86_64`) or the Windows client (Alpha preview, `win-x64`). Browsers, iOS/iPadOS, HarmonyOS, 32-bit Android and the compatibility APK cannot use iroh.
 
 ### Component
 
@@ -251,9 +251,11 @@ The phone must run the full Android app; browsers cannot use it.
 
 Downloaded from `https://unpkg.com/dsh-mobile-iroh@<version>/native/<file>`. Any other platform reports `irohPlatformUnsupported` (component state) / `iroh_platform_unsupported` (thrown code).
 
-**Installing is the only thing that downloads.** Starting a channel uses `ensureAvailable()` and never downloads; a component can also be reused from the companion `dsh-mobile-iroh` package if its native manifest validates.
+**Installing is the only thing that downloads.** Starting a channel uses `ensureAvailable()` and never downloads; a component can also be reused from the companion `dsh-mobile-iroh` package when its native manifest validates and its bytes match the pinned artifact. Otherwise `install()` downloads and verifies the pinned `0.1.0-alpha.3` binary, promotes it, and removes superseded sibling version directories and `.previous-*` backups on a best-effort basis.
 
-A damaged component reports `irohSidecarInvalid` / `iroh_sidecar_invalid` instead of downloading a replacement. `purge` deletes only the current version directory — it keeps the identity, the pairings, and any older version directory, which is never cleaned up automatically.
+A damaged component reports `irohSidecarInvalid` / `iroh_sidecar_invalid` instead of downloading a replacement. `purge()` deletes `<state>/components/iroh/` and `<state>/staging/iroh/` while keeping the identity, pairings and external companion packages.
+
+Component status reports `targetVersion`, `updateAvailable` and optional `previousVersion`: `updateAvailable` is `true` when an older verified companion copy is active (`installed: true`) or an older state version directory is present (`installed: false`, `previousVersion` set to the newest valid older non-symlink directory). Triggering `POST /remote/iroh/component/install` with `{confirm:true}` updates to the pinned version and automatically reconnects an already-enabled iroh channel; a reconnect error is logged separately so a promoted update is not misreported as an install failure.
 
 ### State
 
@@ -290,6 +292,8 @@ The peer registry (`paired.json`) and the device store are separate authorizatio
 
 Component: `iroh_platform_unsupported`, `iroh_companion_missing`, `iroh_sidecar_invalid`, `iroh_artifact_invalid`, `iroh_download_failed`, `iroh_download_timeout`, `iroh_download_size_mismatch`, `iroh_download_hash_mismatch`, `iroh_download_http_<status>`, `iroh_download_redirect_*`, `iroh_component_cleanup_failed`.
 
-Runtime: `iroh_not_ready`, `iroh_pairing_failed`, `iroh_identity_timeout`, `iroh_identity_output_too_large`, `iroh_identity_failed`, `iroh_identity_invalid`, `iroh_data_directory_insecure`, `iroh_data_directory_invalid`, `iroh_launch_failed`, `iroh_start_timeout` (45 s), `iroh_start_failed`, `iroh_exited`, `iroh_cleanup_failed`, `gateway_start_failed` (hides the specific `iroh_tls_*` cause), `iroh_component_running` (HTTP 409), `iroh_relay_invalid` (a rejected relay configuration), `iroh_relay_unreachable` (the configured relay could not be reached; a degradation hint that leaves the channel usable unless the sidecar reports it as fatal, cleared when the sidecar reports `relay-recovered` or the channel reconnects), `iroh_relay_sidecar_required` (the chosen relay needs a newer sidecar than the installed one).
+Runtime: `iroh_not_ready`, `iroh_pairing_failed`, `iroh_identity_timeout`, `iroh_identity_output_too_large`, `iroh_identity_failed`, `iroh_identity_invalid`, `iroh_data_directory_insecure`, `iroh_data_directory_invalid`, `iroh_launch_failed`, `iroh_start_timeout` (45 s), `iroh_start_failed`, `iroh_exited`, `iroh_cleanup_failed`, `iroh_tls_renewal_failed` (automatic renewal of the 90-day leaf TLS certificate within 30 days of expiry without rotating the CA), `gateway_start_failed` (hides the specific `iroh_tls_*` cause), `iroh_component_running` (HTTP 409), `iroh_relay_invalid` (a rejected relay configuration), `iroh_relay_unreachable` (the configured relay could not be reached; a degradation hint that leaves the channel usable unless the sidecar reports it as fatal, cleared when the sidecar reports `relay-recovered` or the channel reconnects), `iroh_relay_sidecar_required` (the chosen relay needs a newer sidecar than the installed one).
+
+After reaching `ready`, an unexpected sidecar crash triggers bounded automatic restarts. The sidecar stores at most 32 transport-layer authorized peers and returns `device-limit` once full.
 
 `ready` means the sidecar connected and the loopback gateway is listening. It does **not** mean the phone can reach it.

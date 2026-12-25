@@ -74,12 +74,16 @@ The correct order is install, then configure, then `POST /remote/control {"runni
 
 | Route | Body |
 |---|---|
-| `POST /remote/iroh/component/install` | `{confirm:true}` — reuses a valid companion copy when one exists |
+| `POST /remote/iroh/component/install` | `{confirm:true}` — reuses a verified companion copy matching the pinned bytes, otherwise downloads and verifies `0.1.0-alpha.3` (updating older sidecars, cleaning up superseded version directories, and automatically reconnecting an already-enabled iroh channel) |
 | `POST /remote/iroh/component/purge` | `{confirm:true}` — refuses with `409 iroh_component_running` while the channel is on |
 | `POST /remote/iroh/pairing/begin` | `{}` — returns the descriptor and `qrSvg`; requires `state === 'ready'` |
 | `GET /remote/iroh/devices` | — list transport-layer authorized iroh peers (`paired.json`); requires iroh selected and `state === 'ready'` |
 | `POST /remote/iroh/devices/forget` | `{"id":"<64 hex>"}` — remove one peer from `paired.json` and disconnect its live session; requires iroh selected and `state === 'ready'` |
 | `POST /remote/iroh/relay` | `{mode:"default"\|"official"\|"custom", urls?}` — `default` and `official` need no `urls`; `custom` needs one to eight `https://` origins |
+
+Component install progress and cancellation are shared across downloadable providers via `GET /remote/components/progress` and `POST /remote/components/cancel`.
+
+Under `providers.iroh.component`, the status payload reports: `supported`, `installed`, `version`, `targetVersion`, `updateAvailable`, optional `previousVersion` (newest valid older non-symlink directory under `<state>/components/iroh/` when `installed` is `false`), `downloadBytes`, `installedBytes`, `sourceUrl`, `releasePage`, `storagePath`, and optional `errorCode`.
 
 The descriptor contains the pairing code and the gateway token. Do not print it.
 
@@ -96,6 +100,15 @@ The relay body replaces the whole choice: `default` sends no relay arguments, `o
 | `POST /remote/caddy/component/install` / `purge` | `{confirm:true}` |
 
 Empty `secretId` and `secretKey` together keep the stored credentials. Note that Caddy configuration and install errors reach the API as `500 internal_error`; the real `caddy_*` code is only in the log.
+
+## Push administration
+
+| Route | Body | Notes |
+|---|---|---|
+| `GET /push/apns` | — | **Strictly loopback-only**; returns APNs configuration status (digest/metadata only, never the `.p8` key) |
+| `POST /push/apns` | APNs config update + optional `editRevision` | **Strictly loopback-only**, requires `Origin` header; write-only `.p8` key is never echoed back; configured in the panel under **Remote Access → Settings** |
+| `DELETE /push/apns` | — (optional `editRevision` header) | **Strictly loopback-only**, requires `Origin` header; removes saved APNs configuration |
+| `POST /push/reset` | `{"confirm":"reset-web-push"}` | Destructive **loopback-only** Web Push key reset; never call unless explicitly requested by the user |
 
 ## Local network
 
