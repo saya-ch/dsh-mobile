@@ -1,9 +1,25 @@
 import { describe, expect, it } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const read = (path: string) => readFileSync(new URL(`../apps/harmony/${path}`, import.meta.url), 'utf8')
 const readRepo = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
 const resources = (locale: string) => JSON.parse(read(`entry/src/main/resources/${locale}/element/string.json`)) as { string: { name: string; value: string }[] }
+const colorResources = (variant: string) => JSON.parse(read(`entry/src/main/resources/${variant}/element/color.json`)) as { color: { name: string; value: string }[] }
+
+function listEtsFiles(dir: string, found: string[] = []): string[] {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) listEtsFiles(full, found)
+    else if (entry.name.endsWith('.ets')) found.push(full)
+  }
+  return found.sort()
+}
+
+function sortedPlaceholders(value: string): string[] {
+  return [...value.matchAll(/%(?:[1-9]\d*\$)?[sd]/g)].map(match => match[0]).sort()
+}
 
 describe('Harmony project invariants', () => {
   it('keeps the English and Chinese interface dictionaries in sync', () => {
@@ -150,5 +166,74 @@ describe('Harmony project invariants', () => {
     expect(script).toContain('pwd -P')
     expect(script).toContain('trap \'[[ -n "${tmp_work:-}" ]] && rm -rf "${tmp_work}"\' EXIT')
     expect(script).toContain('trap - EXIT')
+  })
+
+  it('keeps all 9 string dictionaries and light/dark color tokens in sync', () => {
+    const locales = ['base', 'en', 'zh_CN', 'ja', 'ko', 'es', 'fr', 'de', 'it']
+    const baseEntries = resources('base').string
+    const baseKeys = baseEntries.map(item => item.name).sort()
+    const baseMap = new Map(baseEntries.map(item => [item.name, item.value]))
+    expect(new Set(baseKeys).size).toBe(baseEntries.length)
+
+    for (const locale of locales) {
+      const entries = resources(locale).string
+      expect(entries.map(item => item.name).sort(), locale).toEqual(baseKeys)
+      expect(new Set(entries.map(item => item.name)).size, `${locale} duplicates`).toBe(entries.length)
+      for (const item of entries) {
+        expect(item.value.trim().length, `${locale}:${item.name}`).toBeGreaterThan(0)
+        expect(
+          sortedPlaceholders(item.value),
+          `${locale}:${item.name} placeholders`,
+        ).toEqual(sortedPlaceholders(baseMap.get(item.name)!))
+      }
+    }
+
+    const baseColors = colorResources('base').color
+    const darkColors = colorResources('dark').color
+    expect(baseColors.map(item => item.name).sort()).toEqual(darkColors.map(item => item.name).sort())
+    expect(new Set(baseColors.map(item => item.name)).size).toBe(baseColors.length)
+    expect(new Set(darkColors.map(item => item.name)).size).toBe(darkColors.length)
+    for (const item of [...baseColors, ...darkColors]) {
+      expect(item.value).toMatch(/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/)
+    }
+  })
+
+  it('aligns AppVersion.ets with manifests, forbids unsafe permissions/bridges, and wires productization CI', () => {
+    const versionSource = read('entry/src/main/ets/security/AppVersion.ets')
+    const appVersion = versionSource.match(/APP_VERSION\s*:\s*string\s*=\s*['"]([^'"]+)['"]/)?.[1]
+    const userAgent = versionSource.match(/USER_AGENT\s*:\s*string\s*=\s*['"]([^'"]+)['"]/)?.[1]
+    expect(appVersion).toBeTruthy()
+    expect(userAgent).toBe(`DSHMobileHarmonyOS/${appVersion}`)
+
+    const appScopeVersion = read('AppScope/app.json5').match(/versionName\s*:\s*['"]([^'"]+)['"]/)?.[1]
+    const rootOhVersion = read('oh-package.json5').match(/version\s*:\s*['"]([^'"]+)['"]/)?.[1]
+    const entryOhVersion = read('entry/oh-package.json5').match(/version\s*:\s*['"]([^'"]+)['"]/)?.[1]
+    expect(appScopeVersion).toBe(appVersion)
+    expect(rootOhVersion).toBe(appVersion)
+    expect(entryOhVersion).toBe(appVersion)
+
+    const manifest = read('entry/src/main/module.json5')
+    expect(manifest).not.toContain('READ_PASTEBOARD')
+    expect(manifest).not.toContain('KEEP_BACKGROUND_RUNNING')
+
+    const etsDir = fileURLToPath(new URL('../apps/harmony/entry/src/main/ets', import.meta.url))
+    const etsFiles = listEtsFiles(etsDir)
+    expect(etsFiles.length).toBeGreaterThan(0)
+    for (const file of etsFiles) {
+      const content = readFileSync(file, 'utf8')
+      expect(content, file).not.toMatch(/\bjavaScriptProxy\s*\(/)
+      expect(content, file).not.toMatch(/\bregisterJavaScriptProxy\s*\(/)
+      expect(content, file).not.toMatch(/postMessage\([^;]*['"]\*['"]/)
+    }
+
+    const noticesPath = fileURLToPath(new URL('../apps/harmony/entry/src/main/resources/rawfile/THIRD_PARTY_NOTICES.txt', import.meta.url))
+    expect(existsSync(noticesPath)).toBe(true)
+    expect(readFileSync(noticesPath, 'utf8').trim().length).toBeGreaterThan(0)
+
+    const script = readRepo('scripts/build-harmony-linux.sh')
+    expect(script).toContain('--build-mode')
+    const workflow = readRepo('.github/workflows/harmony.yml')
+    expect(workflow).toContain('check:harmony-project')
+    expect(workflow).toContain('--build-mode both')
   })
 })

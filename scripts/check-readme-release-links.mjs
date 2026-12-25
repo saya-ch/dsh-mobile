@@ -51,7 +51,7 @@ const OWN_REPO = 'github.com/saya-ch/dsh-mobile/releases'
 const COMPONENT_TAG = /^(?:caddy|funnel|iroh)-/u
 
 const EXCLUDED_DIRECTORIES = new Set([
-  '.git', 'node_modules', 'local', 'build', 'dist', 'bin', 'obj',
+  '.git', 'node_modules', 'oh_modules', 'local', 'build', 'dist', 'bin', 'obj',
 ])
 
 /** Every Markdown document the project maintains, build output and caches excluded. */

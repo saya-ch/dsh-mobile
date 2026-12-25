@@ -7,9 +7,12 @@ const source = fileURLToPath(new URL('../apps/harmony/entry/src/main/ets/securit
 
 interface TestOrigin { host: string; port: number; serialized: string }
 interface TestPair { origin: TestOrigin; instanceId: string; token: string; requiresCa: boolean; mode: string }
+interface TestConnectionInput { origin: TestOrigin; initialUrl: string; pairTarget: TestPair | null }
 interface TestSession { deviceToken: string | null; sessionExpiresAt: number; sessionToken: string; csrfToken: string }
 interface PolicyModule {
   normalizeOrigin(value: string): TestOrigin | null
+  parseConnectionInput(value: string): TestConnectionInput | null
+  isAllowedForMode(mode: 'LAN' | 'REMOTE', host: string): boolean
   isSameOrigin(origin: TestOrigin, value: string): boolean
   isPinnedAuthority(origin: TestOrigin, value: string): boolean
   navigationDecision(origin: TestOrigin, value: string, mainFrame: boolean, userGesture: boolean): string
@@ -214,5 +217,62 @@ describe('Harmony native session validation', () => {
     expect(policy.authFailureKind(403, 'device_revoked')).toBe('DEVICE_REVOKED')
     expect(policy.authFailureKind(403, '')).toBe('PAIRING_EXPIRED')
     expect(policy.authFailureKind(429, '')).toBe('RATE_LIMITED')
+  })
+})
+
+interface UrlPolicyContract {
+  normalization: Array<{ name: string; input: string; expected: string | null }>
+  connections: Array<{ name: string; input: string; expected: { origin: string; initialURL: string } | null }>
+  sameOrigin: Array<{ name: string; base: string; candidate: string; expected: boolean }>
+  downloads: Array<{ name: string; base: string; candidate: string; expected: boolean }>
+  remoteHost: Array<{ name: string; host: string; allowedRemote: boolean; allowedLan: boolean }>
+}
+
+describe('Harmony shared URL policy contract', () => {
+  it('matches all normalization, connection, same-origin, download, and remoteHost cases', async () => {
+    const contractPath = fileURLToPath(new URL('../apps/mobile/contract/url-policy-cases.json', import.meta.url))
+    const contract = JSON.parse(await readFile(contractPath, 'utf8')) as UrlPolicyContract
+
+    for (const c of contract.normalization) {
+      expect(policy.normalizeOrigin(c.input)?.serialized ?? null, `normalization: ${c.name}`).toBe(c.expected)
+    }
+    for (const c of contract.connections) {
+      const actual = policy.parseConnectionInput(c.input)
+      if (c.expected === null) {
+        expect(actual, `connections: ${c.name}`).toBeNull()
+      } else {
+        expect(actual, `connections: ${c.name}`).not.toBeNull()
+        expect(
+          { origin: actual!.origin.serialized, initialUrl: actual!.initialUrl },
+          `connections: ${c.name}`,
+        ).toEqual({ origin: c.expected.origin, initialUrl: c.expected.initialURL })
+      }
+    }
+    for (const c of contract.sameOrigin) {
+      const base = policy.normalizeOrigin(c.base)
+      expect(base, `sameOrigin base: ${c.name}`).not.toBeNull()
+      expect(policy.isSameOrigin(base!, c.candidate), `sameOrigin: ${c.name}`).toBe(c.expected)
+    }
+    for (const c of contract.downloads) {
+      const base = policy.normalizeOrigin(c.base)
+      expect(base, `downloads base: ${c.name}`).not.toBeNull()
+      expect(policy.isAllowedDownload(base!, c.candidate), `downloads: ${c.name}`).toBe(c.expected)
+    }
+    for (const c of contract.remoteHost) {
+      expect(policy.isAllowedForMode('REMOTE', c.host), `remoteHost REMOTE: ${c.name}`).toBe(c.allowedRemote)
+      expect(policy.isAllowedForMode('LAN', c.host), `remoteHost LAN: ${c.name}`).toBe(c.allowedLan)
+    }
+  })
+
+  it('classifies parsePairingTarget mode as REMOTE for public IPv4 and LAN for mDNS', () => {
+    const remote = policy.parsePairingTarget(`https://8.8.8.8:33080/mobile-access/pair#key=dsh1.${id}.${token}`)
+    expect(remote).not.toBeNull()
+    expect(remote!.mode).toBe('REMOTE')
+    expect(remote!.requiresCa).toBe(false)
+
+    const lan = policy.parsePairingTarget(`https://computer.local:3443/mobile-access/pair#key=dsh2.${id}.${token}`)
+    expect(lan).not.toBeNull()
+    expect(lan!.mode).toBe('LAN')
+    expect(lan!.requiresCa).toBe(true)
   })
 })

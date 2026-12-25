@@ -19,12 +19,28 @@ interface BodyCollector {
 }
 const pause = () => new Promise<void>(resolve => setTimeout(resolve, 3))
 
-interface DeviceModel { instanceId: string; status: string; deviceToken: string; origin: { host: string; port: number; serialized: string } }
+interface DeviceModel {
+  instanceId: string
+  installationId: string | null
+  deviceId: string
+  displayName: string
+  status: string
+  deviceToken: string
+  expiresAt: number
+  caPem: string
+  lastDocumentPath: string
+  origin: { host: string; port: number; serialized: string }
+  mode: 'LAN' | 'REMOTE'
+  requiresCa: boolean
+  lastConnectedAt: number
+}
 interface PairingModels {
   PairedDevice: new (...args: Array<Object | null>) => DeviceModel
   copyDevice(device: DeviceModel): DeviceModel
   encodeDevices(devices: DeviceModel[]): string
   decodeDevice(value: unknown): DeviceModel | null
+  deviceKey(device: DeviceModel): string
+  sameCredential(left: DeviceModel, right: DeviceModel): boolean
   safeDocumentPath(path: string): string
 }
 
@@ -168,5 +184,72 @@ describe('Harmony async ownership', () => {
     expect(headerOverflow.checkContentLength(['4', '9'])).toBe(false)
     expect(headerOverflow.isOverflowed()).toBe(true)
     expect(headerOverflow.append(new Uint8Array([1]).buffer)).toBe(false)
+  })
+
+  it('supports 13-arg PairedDevice, migrates legacy 10-field records, and enforces mode/credential rules', async () => {
+    const models = await pairingModels()
+    const lanOrigin = { host: '192.168.1.50', port: 3443, serialized: 'https://192.168.1.50:3443' }
+    const remoteOrigin = { host: 'dsh.example.com', port: 443, serialized: 'https://dsh.example.com' }
+    const inst = 'a'.repeat(64)
+    const devId = 'b'.repeat(32)
+    const tok = 'c'.repeat(43)
+
+    const full = new models.PairedDevice(
+      inst, null, devId, 'Studio', remoteOrigin, tok, 50_000, '', '/session/1', 'REACHABLE',
+      'REMOTE', false, 12_345,
+    )
+    expect(full.mode).toBe('REMOTE')
+    expect(full.requiresCa).toBe(false)
+    expect(full.lastConnectedAt).toBe(12_345)
+    expect(models.deviceKey(full)).toBe(`REMOTE:${inst}`)
+
+    const [encoded] = JSON.parse(models.encodeDevices([full]))
+    expect(encoded).toMatchObject({ mode: 'REMOTE', requiresCa: false, lastConnectedAt: 12_345 })
+    expect(models.decodeDevice(encoded)).toEqual(full)
+
+    // Legacy 10-field record without mode/requiresCa/lastConnectedAt
+    const legacyLan = {
+      instanceId: inst,
+      installationId: null,
+      deviceId: devId,
+      displayName: 'Home PC',
+      origin: lanOrigin.serialized,
+      deviceToken: tok,
+      expiresAt: 50_000,
+      caPem: '-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----',
+      lastDocumentPath: '/',
+      status: 'REACHABLE',
+    }
+    const migratedLan = models.decodeDevice(legacyLan)
+    expect(migratedLan).not.toBeNull()
+    expect(migratedLan!.mode).toBe('LAN')
+    expect(migratedLan!.requiresCa).toBe(true)
+    expect(migratedLan!.lastConnectedAt).toBe(0)
+    expect(models.deviceKey(migratedLan!)).toBe(`LAN:${inst}`)
+
+    const migratedRemote = models.decodeDevice({ ...legacyLan, origin: remoteOrigin.serialized, caPem: '' })
+    expect(migratedRemote).not.toBeNull()
+    expect(migratedRemote!.mode).toBe('REMOTE')
+    expect(migratedRemote!.requiresCa).toBe(false)
+    expect(migratedRemote!.lastConnectedAt).toBe(0)
+
+    // sameCredential differentiates mode and requiresCa
+    const same = models.copyDevice(full)
+    expect(models.sameCredential(full, same)).toBe(true)
+    const differentMode = models.copyDevice(full)
+    differentMode.mode = 'LAN'
+    expect(models.sameCredential(full, differentMode)).toBe(false)
+    const differentCa = models.copyDevice(full)
+    differentCa.requiresCa = true
+    expect(models.sameCredential(full, differentCa)).toBe(false)
+
+    // Reject invalid mode, requiresCa, and lastConnectedAt
+    expect(models.decodeDevice({ ...encoded, mode: 'VPN' })).toBeNull()
+    expect(models.decodeDevice({ ...encoded, mode: 1 })).toBeNull()
+    expect(models.decodeDevice({ ...encoded, requiresCa: 'yes' })).toBeNull()
+    expect(models.decodeDevice({ ...encoded, requiresCa: true, caPem: '' })).toBeNull()
+    expect(models.decodeDevice({ ...encoded, lastConnectedAt: -1 })).toBeNull()
+    expect(models.decodeDevice({ ...encoded, lastConnectedAt: 1.5 })).toBeNull()
+    expect(models.decodeDevice({ ...encoded, lastConnectedAt: '100' })).toBeNull()
   })
 })

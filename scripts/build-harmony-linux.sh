@@ -3,17 +3,40 @@
 set -euo pipefail
 
 PREPARE_ONLY=0
-for arg in "$@"; do
-  case "${arg}" in
+BUILD_MODE="debug"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
     --prepare-only)
       PREPARE_ONLY=1
+      shift
+      ;;
+    --build-mode)
+      if [[ $# -lt 2 ]]; then
+        echo "Missing value for --build-mode (expected debug, release, or both)" >&2
+        exit 2
+      fi
+      BUILD_MODE="$2"
+      shift 2
+      ;;
+    --build-mode=*)
+      BUILD_MODE="${1#--build-mode=}"
+      shift
       ;;
     *)
-      echo "Unknown argument: ${arg}" >&2
+      echo "Unknown argument: $1" >&2
       exit 2
       ;;
   esac
 done
+
+case "${BUILD_MODE}" in
+  debug|release|both)
+    ;;
+  *)
+    echo "Invalid --build-mode value: ${BUILD_MODE} (expected debug, release, or both)" >&2
+    exit 2
+    ;;
+esac
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CLI_SHA256="${HARMONY_CLI_SHA256:-e7259a012b0329267af6ac1c6885f3fcd4063c77c84c21999a9bbb5f2ee66e53}"
@@ -157,4 +180,15 @@ cd "${ROOT}/apps/harmony"
 ohpm install --all
 (cd entry && ohpm install --all)
 hvigorw clean --no-daemon
-hvigorw assembleHap --mode module -p product=default -p buildMode=debug --no-daemon
+case "${BUILD_MODE}" in
+  debug)
+    hvigorw assembleHap --mode module -p product=default -p buildMode=debug --no-daemon
+    ;;
+  release)
+    hvigorw assembleHap --mode module -p product=default -p buildMode=release --no-daemon
+    ;;
+  both)
+    hvigorw assembleHap --mode module -p product=default -p buildMode=debug --no-daemon
+    hvigorw assembleHap --mode module -p product=default -p buildMode=release --no-daemon
+    ;;
+esac
