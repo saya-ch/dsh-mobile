@@ -30,7 +30,7 @@
 | --- | --- | --- |
 | iroh 加密直连通道（需 `-iroh.apk` 或 Windows 客户端 Alpha；不支持浏览器、iOS、HarmonyOS、兼容版 APK） | [iroh 通道](IROH.md) | [iroh channel](IROH.en.md) |
 | 自行构建 iPhone 原生外壳与配置可选 APNs（源码预览，验收证据有限；真机签名需付费开发者团队；项目和指南不随 npm 包发布） | [iPhone 源码预览](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md) | [iPhone source preview](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.en.md) |
-| 鸿蒙 API 20+ HTTPS 壳（实验性源码预览，无签名安装包/分发流程，未真机验收） | [鸿蒙源码预览](https://github.com/saya-ch/dsh-mobile/blob/main/apps/harmony/README.zh-CN.md) | [HarmonyOS source preview](https://github.com/saya-ch/dsh-mobile/blob/main/apps/harmony/README.md) |
+| 鸿蒙 API 20+ 客户端（未发布源码预览，无签名安装包/分发流程，未真机验收） | [鸿蒙源码预览](https://github.com/saya-ch/dsh-mobile/blob/main/apps/harmony/README.zh-CN.md) | [HarmonyOS source preview](https://github.com/saya-ch/dsh-mobile/blob/main/apps/harmony/README.md) |
 
 在 Android App 中连接公开隧道或自建入口时请选择 **远程访问**。公开受信任证书也可用手机浏览器配对；既有 frps 的自签入口需要 **0.4.6 或更高版本 App** 固定远程 CA。**iroh 使用完整版 Android App 0.7.0+（`-iroh.apk`）或 Windows 客户端（Alpha 预览）的独立配对流程**，不支持兼容版 APK、32 位 Android、手机/桌面浏览器、iOS/iPadOS 或 HarmonyOS。各通道仍要求 DSH Mobile 配对，不能直接暴露普通 DSH 或私有 HTTP 后端。
 
