@@ -419,8 +419,8 @@
       "order": 41
     },
     {
-      "path": "CHANGELOG.md",
-      "en_path": null,
+      "path": "CHANGELOG.zh-CN.md",
+      "en_path": "CHANGELOG.md",
       "url": "/changelog/",
       "zh": "更新记录",
       "en": "Changelog",

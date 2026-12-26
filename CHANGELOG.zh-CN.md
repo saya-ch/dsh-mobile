@@ -1,0 +1,76 @@
+# 更新记录
+
+本页为近期版本的中文要点；完整历史更新记录请查看[英文版](/en/changelog/)或 [GitHub 原文](https://github.com/saya-ch/dsh-mobile/blob/main/CHANGELOG.md)。GitHub Releases 提供可下载安装包与自动生成的提交说明。
+
+## Windows 0.1.7-alpha - 2026-12-26
+
+### Windows 客户端（预发布，`windows-v*` 通道）
+
+- 修复 [#575](https://github.com/saya-ch/dsh-mobile/issues/575) 反馈的四处界面问题（[#582](https://github.com/saya-ch/dsh-mobile/pull/582)，感谢 [@bvbhu](https://github.com/bvbhu)）：
+  - 在授权中的 `ProgressPanel` 与设备卡片之间增加 10 DIP 底部间距（`Margin="0,16,0,10"`）。
+  - 通过 `InputModality` 与 `FocusCues.KeyboardCues`，仅在键盘导航时显示焦点环，覆盖自定义模板（`App.xaml`）、主窗口控件（`MethodChoice`、`MethodTab`、`QuietAction`）与 `RenameDialog`，避免鼠标点击后残留蓝色焦点环。
+  - 将 `UpdateResultText` 改为只读且可选中的 `TextBox`（`SelectableMessage`），含 GitHub Releases 链接的失败信息可以选中复制。
+  - 引入 `CardSurface`，把 `DropShadowEffect` 分离到无文字的背景层，保持设备卡片、设置分组卡片、`LangPicker` 弹窗、`ToolTip` 与 `RenameDialog` 上 ClearType 文字清晰。
+- 后续打磨（[#587](https://github.com/saya-ch/dsh-mobile/pull/587)）：
+  - 将 `SelectableMessage` 的 `CaretBrush` 绑定到 `Foreground`、`SelectionBrush` 设为 `AccentBrush`，保证深浅主题下的可读性。
+  - 把阴影 `Border` 放在不透明内容面之后，并为 `LangPicker` 的 `PART_Popup`、`ToolTip`、`RenameDialog` 设置 `RenderOptions.ClearTypeHint="Enabled"`。
+  - `SetUpdateText` 改用 `SetResourceReference(Control.ForegroundProperty, ...)` 支持实时切换主题；转发 `UpdateResultText` 滚轮事件到父容器；新增绑定 `PlacementTarget` 的主题化 `Copy` 右键菜单。
+  - 将 `_showKeyboardCues` 设为 `volatile`，从 `IsNavigationKey` 中排除非导航按键，并挂载触摸/触控笔预览与一次性 `ContextMenu` 类处理器。
+  - 保持 `ButtonContrastTests` 测试窗口隐藏，并补充 13 个 `IsNavigationKey` 排除用例。
+
+## 0.9.20 - 2026-12-25
+
+### 插件
+
+- 将 **iOS App 推送（APNs）** 移入移动访问对话框的「设置」子页（与「诊断」「设备」并列），并为 `iroh` 通道卡片增加状态徽章（`P2P` → `Installed` → `Ready`）。
+- 在支持 `settings.general.group` 的 DSH 宿主上，将插件新增行归入「设置 → 常规」下独立的「移动访问」分组（旧宿主回退为平铺行），移除重复分隔线。
+- 修复**阅读模式**：折叠后的输入栏为精简的 `40px` 条，而非整块多行输入栏；仅在向上滚动离开底部时折叠（向下不折叠），DOM 替换后仍跟踪滚动容器，点击展开时不会误触新露出的按钮。
+- 修复移动端**统计栏**：点击时保留固定 `compact` 模式提示，且在 `768px` 以下隐藏桌面宽度手柄，避免把活动状态徽章挤出屏幕。
+- 在四个平台目标（`win32-x64`、`linux-x64`、`darwin-x64`、`darwin-arm64`）统一固定 `dsh-mobile-iroh@0.1.0-alpha.3` 伴随组件，默认组件支持 `--relay-url` 与 `--relay-recovery`。
+- 检测到旧版伴随组件（含已下载版本目录或旧版已校验副本）时，在组件区与 Relay 要求说明下显示明确的「更新官方组件」按钮，更新成功后自动重连已启用的 iroh 通道。
+- 避免 Android、iOS（APNs）与 Web Push 上过早发出 Agent Team 完成提醒；等待队友结束后只播报最新主导回复，Android 实时进度也等真实完成后再标记任务结束。感谢 [@chintoleung](https://github.com/chintoleung) 的 [#581](https://github.com/saya-ch/dsh-mobile/pull/581)。
+- 伴随组件下载响应体短于固定长度时自动重试一次，并在错误详情中列出已收与预期大小，以区分传输中断与长度错误。
+- 在「移动访问 → iroh → Relay」下新增可选中继选择器：默认（n0）、官方中继（香港 `https://relay.saya.work/`）或经验证的自定义 https 中继列表（最多 8 个、去重、仅域名、体积适配配对描述符）。默认仍为 n0 且未启用；所选中继加入候选池并按延迟与 n0 中继竞争。面板显示直连/中继路径与中继主机名，中继失败使用可区分的错误码；配对描述符携带可选 `relay` 字段，兼容旧描述符与客户端。中继选项需要伴随组件 `0.1.0-alpha.3` 及以上，旧版本会禁用选项并返回 `iroh_relay_sidecar_required`。
+- 在面板、文档与测试中移除 iroh 通道的实验标签与徽章。
+- 修复环境变量仅暴露大写 `SYSTEMROOT` / `WINDIR`（如工作线程中）时的 Windows PowerShell 路径解析。
+- **Windows 私有状态不再每次读取都启动 `icacls`**：每次写入在重命名前先给临时文件设置显式 ACL（不改父目录继承），目标稳定标识（`dev`/`ino`/`birthtimeMs`）匹配时提升校验过的缓存条目；未被替换或符号链接的 `icacls` 后文件标识会被记住，未变化读取跳过 `icacls`，`restrictPrivateDirectory` 仍保留按变更时间校验的缓存并递归检查子项。被拒绝或失败的权限收紧不会缓存，会重试。
+- 控制器共享读取设备授权元数据（最多 1 秒）；配对、撤销与重置立即失效共享条目，过期始终按当前时钟判断。
+- 本地扩展轮询先比较轻量元数据签名，未变化则不重复读取与哈希；未安装本地扩展时放慢轮询，安装后恢复速度。
+- 为网关启动批处理与测量条目大小缓存设置上限：空闲批处理过期、组装正文遵守总字节预算、上游启动版本变更清空两份缓存，常驻仅保留一种表示（不再为每个批处理保留 gzip 副本）。
+- 为慢客户端限制网关事件流：排队字节超限或写入来不及排空时断开连接，避免无界缓冲增长。
+- 传统资源轮询中跳过未变化自定义资源的重复读取与哈希。
+- 运行时日志写入时按 5 MB 轮转，并缓存轮转期间写入的行。
+- 降低受管局域网地址轮询频率，连续失败后进一步退避，成功恢复基础速率；陈旧配置与局域网地址警告只在状态变化时发出。
+- 保留远程提供方的子进程句柄直到终止真正成功，失败停止会对同一进程重试；重复「禁用」重试保留的子进程，重新启用前先停止它以便失败时可重试。
+- 源被解绑时释放推送投递条目，避免失活源持续保活注册。
+- 持续排空 iroh 伴随组件 stderr（并防御性排空 stdout）防止管道阻塞，流失败即使仍在启动/配对等待中也按伴随组件异常退出上报。由 [@cuteeeeeeeee](https://github.com/cuteeeeeeeee) 在 [#568](https://github.com/saya-ch/dsh-mobile/issues/568) 反馈。
+- 启动或配对等待结束伴随组件时，将拒绝的 iroh 清理失败记为 `iroh_cleanup_failed`；配对等待因伴随组件退出或流错误结束时立即拒绝，不在拆除期间占用提供方协调队列（[#569](https://github.com/saya-ch/dsh-mobile/pull/569)）。
+- 新增传输层已授权 iroh 对等端列表与移除路由（`GET /api/mobile-access/remote/iroh/devices`、`POST /api/mobile-access/remote/iroh/devices/forget`）；`POST /api/mobile-access/remote/reset` 同时清理 `remote/devices.json` 与伴随组件 `paired.json`，保留 `identity.key`；显示 32 对等端上限（`device-limit`）。
+- 加强 iroh 生命周期与中继监控：`ready` 后意外崩溃时有限次自动重启、90 天叶 TLS 证书自动续期（到期前 30 天内，不轮换 CA）、感知 Fake-IP 的自适应中继探测（稳态 60 秒、故障期间 5 秒）。现已发布并固定支持 `--relay-url` / `--relay-recovery` 的伴随组件 `0.1.0-alpha.3`。
+- 允许代理 GUI 文档读取同源 `blob:` URL（`connect-src 'self' blob:`），网关自有文档仍严格 `'self'`；Android App WebView 通过现有 `files.save` 桥接捕获同源 `blob:` `<a download>` 链接。由 [@leonchang35](https://github.com/leonchang35) 在 [#571](https://github.com/saya-ch/dsh-mobile/issues/571) 反馈。
+- 复用已有宿主表格滚动容器（如 DSH 的 `.tableScroll` / `.md-table-wide` 或单子元素横向滚动器），不再嵌套 `data-dsh-mobile-table-scroll` 包裹 Markdown 表格，与 Claude Style 等皮肤共存时单元格触摸滑动仍链式传给真实滚动器。由 [@NekogamiJam](https://github.com/NekogamiJam) 在 [#577](https://github.com/saya-ch/dsh-mobile/issues/577) 反馈。
+- 新增私有路由访问地址支持（RFC1918/CGNAT/ULA 非回环别名，带精确 Origin 保护）。感谢 [@cui-2017](https://github.com/cui-2017) 的 [#573](https://github.com/saya-ch/dsh-mobile/pull/573)。
+- 在 `apps/harmony/` 下新增实验性、仅源码的 HarmonyOS API 20 HTTPS 外壳预览（无发布包）。感谢 [@RuyNol](https://github.com/RuyNol) 的 [#574](https://github.com/saya-ch/dsh-mobile/pull/574)。
+
+### 文档
+
+- 对齐 iroh 平台/客户端支持矩阵（明确列出不支持的客户端与 iroh 排除的 Android 功能），补充香港可选中继的尽力而为/无 SLA 说明，将 Clash/fake-ip 示例从 iroh 0.x 的 `relay.iroh.network` 更新为 iroh 1.0 的 `*.relay.n0.iroh.link`，统一中英文文档中的二进制体积数字，修复 `apps/windows/README.md` 中一处乱码句子，并在 `apps/windows/README.en.md` 中补充 `%LOCALAPPDATA%\DshMobile\data` 回退说明。
+
+## Windows 0.1.6-alpha - 2026-12-25
+
+- 将配对描述符中的可选 iroh 中继 URL 带入已保存设备与 `phone-sim` 伴随组件参数；已保存中继遇到不支持 `--relay-url` 的旧伴随组件时，给出明确的「更新 iroh 组件」错误而非未知参数错误。已保存中继列表与其他端一样设上限；继承的 `DSH_IROH_RELAY_URL` 不再在后台擅自选择中继。（`phone-sim` 不提供 `PeerPath` 上报或中继故障探测；`SidecarProvisioner.cs` 与 `sidecar/manifest.json` 现已固定 `0.1.0-alpha.3`。）
+- 复用已安装的 iroh 伴随组件副本时尊重 `DSH_HOME`（回退 `%USERPROFILE%\.dsh`）。
+- 允许同源 `blob:https://` 下载并保留 WebView2 建议文件名，不再退回到原始对象 URL 标识。由 [@leonchang35](https://github.com/leonchang35) 在 [#571](https://github.com/saya-ch/dsh-mobile/issues/571) 反馈。
+- 显示 iroh 伴随组件下载进度并支持就地重连；清理失效 iroh 会话，重试中断下载，收紧诊断。
+- 移除 iroh 的实验性措辞。
+
+## Android 0.8.15 - 2026-12-25
+
+- 将配对描述符与已保存设备绑定中的可选 iroh 中继 URL 传入原生传输层；描述符中继与 n0 中继一同加入候选池。描述符中继列表与其他端一样设上限：最多 8 个 https 域名，体积适配描述符。
+- iroh 失败按真实原因上报而非统一错误码，区分中继不可达、中继 URL 无效、配对失败、超时、端口不可用、无地址与不可用。
+- 加强 iroh 超时、下载、恢复、错误分类与设备缓存；恢复前台时检查 iroh 状态并汇总粘贴的配对信息；显示 `device-limit`、加固中继探测，并在原生传输层导出 `network_change`。
+- Android WebView 通过现有 `files.save` 桥接捕获同源 `blob:` `<a download>` 链接。由 [@leonchang35](https://github.com/leonchang35) 在 [#571](https://github.com/saya-ch/dsh-mobile/issues/571) 反馈。
+- Android 各语言移除 iroh 实验性措辞。
+- 保持既有 Android 包名、签名者与已保存配对，支持就地升级。
+
+> 更早版本的更新记录请查看[英文完整版](/en/changelog/)或 [GitHub CHANGELOG.md](https://github.com/saya-ch/dsh-mobile/blob/main/CHANGELOG.md)。
