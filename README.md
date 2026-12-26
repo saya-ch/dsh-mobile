@@ -34,11 +34,9 @@
 
 > DSH Mobile 是 DeepSeek Harness 社区插件，原生 App 目前正式支持 Android；另有 **Windows 客户端（alpha 预览）**，支持 Windows 10 1809+ / 11 x64：[下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.7-alpha/dsh-mobile-windows-v0.1.7-alpha-win-x64-setup.exe) · [使用说明](https://github.com/saya-ch/dsh-mobile/blob/main/apps/windows/README.md)。**使用 iPhone 或 iPad？** 可以用 Safari 访问，或[添加到主屏幕作为 Web App（PWA）使用](<#iphone-与-ipad主屏幕-web-apppwa>)，无需下载原生 iOS App。另有可选的 [iPhone 外壳](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md) 与 [HarmonyOS 客户端](https://github.com/saya-ch/dsh-mobile/blob/main/apps/harmony/README.zh-CN.md)（API 20+），仅提供源码预览，不提供安装包。
 >
-> **当前正式版本：0.9.20**。iroh 正式支持官方和自定义中继，新增通道状态角标和组件 0.1.0-alpha.3 一键更新。APNs 推送移至设置子页，通用设置新增「移动访问」分组。改进阅读模式、统计栏和宽表横滑，支持同源 `blob:` 下载及私有路由地址。Agent Team 完工提醒会等待队友结束，主机减少重复读取和 Windows ACL 检查。完整更新记录见 [CHANGELOG.md](CHANGELOG.md)。
+> **当前正式版本：0.9.20**。iroh 正式支持 DSH Mobile 香港中继与自定义中继，新增通道状态角标和组件 0.1.0-alpha.3 一键更新。APNs 推送移至设置子页，通用设置新增「移动访问」分组。改进阅读模式、统计栏和宽表横滑，支持同源 `blob:` 下载及私有路由地址。Agent Team 完工提醒会等待队友结束，主机减少重复读取和 Windows ACL 检查。完整更新记录见 [CHANGELOG.md](CHANGELOG.md)。
 >
 > **不知道选哪个远程通道？** 看[按场景的通道选择指南](https://github.com/saya-ch/dsh-mobile/discussions/479)——从「什么都不想配」到「有域名和反向代理」，各档的推荐、代价和平台限制都在里面。
->
-> **国内 AtomGit 托管**：[saya-ch/dsh-mobile](https://atomgit.com/saya-ch/dsh-mobile)。代码、标签与发布页（含 APK 等安装包）由 GitHub 主仓自动同步，下载入口见其 Releases。
 
 <p align="center">
   <a href="https://github.com/saya-ch/dsh-mobile/releases/download/android-v0.8.15/dsh-mobile-android-v0.8.15.apk"><img src="https://raw.githubusercontent.com/saya-ch/dsh-mobile/main/assets/brand/app-icon-rounded.svg?v=ecdd13c4e227" alt="DSH Mobile 安卓应用图标" width="64" height="64"></a>
@@ -237,7 +235,7 @@ Windows 上也可以用 DSH Mobile：[Windows 客户端](https://github.com/saya
 
 适合手机离开电脑所在网络后使用。远程访问默认关闭，手机不需要另外安装 Tailscale、cpolar、cloudflared 或 FRP。
 
-**没有域名或公网入站，也可以尝试 iroh**：电脑安装固定版本的 iroh 组件，客户端支持 **Android App 0.7.0+ 完整版（`-iroh.apk`，仅 `arm64-v8a` / `x86_64`）** 与 **Windows 客户端（Alpha 预览，`win-x64`）**，即可通过加密直连、必要时中继连接电脑。电脑端支持 Windows x64、Linux x64 与 macOS x64/arm64（不支持 `linux-arm64` / `win32-arm64`）；iPhone/iPad（含 PWA 与 `apps/ios`）、HarmonyOS（含 `apps/harmony`）、所有手机/桌面浏览器、32 位 Android 与兼容版 `.apk` **不支持** iroh。中继默认使用 n0，也支持可选的香港官方中继 `https://relay.saya.work/`（单区域尽力而为、无 SLA）或自定义 `https://` 域名中继（均需 sidecar `0.1.0-alpha.3+`）。它不是保证连通的加速线路，VPN、代理和两端网络仍可能影响连接。详见 [iroh 使用与排障](docs/IROH.md)。
+**没有域名或公网入站，也可以尝试 iroh**：电脑安装固定版本的 iroh 组件，客户端支持 **Android App 0.7.0+ 完整版（`-iroh.apk`，仅 `arm64-v8a` / `x86_64`）** 与 **Windows 客户端（Alpha 预览，`win-x64`）**，即可通过加密直连、必要时中继连接电脑。电脑端支持 Windows x64、Linux x64 与 macOS x64/arm64（不支持 `linux-arm64` / `win32-arm64`）；iPhone/iPad（含 PWA 与 `apps/ios`）、HarmonyOS（含 `apps/harmony`）、所有手机/桌面浏览器、32 位 Android 与兼容版 `.apk` **不支持** iroh。中继默认使用 iroh / n0，也支持可选的 DSH Mobile 中继（香港，`https://relay.saya.work/`，单区域尽力而为、无 SLA）或自定义 `https://` 域名中继（均需 sidecar `0.1.0-alpha.3+`）。它不是保证连通的加速线路，VPN、代理和两端网络仍可能影响连接。详见 [iroh 使用与排障](docs/IROH.md)。
 
 远程服务可能受带宽和连接限额影响：[cpolar 免费方案](https://svip.cpolar.com/pricing) 当前为 1 Mbps，[Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel#requirements-and-limitations) 也存在不可配置的带宽限制，cloudflared 的 quick tunnel 由 Cloudflare 免费提供、地址随机且有限流。DSH Mobile 使用静态资源 gzip、WebSocket 长连接和顶部按需加载改善体验；会话的历史窗口与分页大小由 DSH 决定，插件无法提高服务商限额。
 
@@ -247,7 +245,7 @@ Windows 上也可以用 DSH Mobile：[Windows 客户端](https://github.com/saya
 
 | 连接方式 | 需要准备 | 地址特点与注意事项 | 维护者使用参考 |
 | --- | --- | --- | --- |
-| iroh | Windows/Linux/macOS（x64 / macOS arm64）电脑组件，配合 Android 0.7.0+ 完整版（`-iroh.apk`）或 Windows Alpha 客户端 | 无需域名、端口映射或隧道账号；加密直连、中继兜底（默认 n0，可选 HK 中继或自定义中继，需 sidecar `0.1.0-alpha.3+`）；[使用与 VPN 排障](docs/IROH.md) | 不支持 iPhone/iPad、HarmonyOS、浏览器及兼容版/32 位 Android；需在两端实际网络验证 |
+| iroh | Windows/Linux/macOS（x64 / macOS arm64）电脑组件，配合 Android 0.7.0+ 完整版（`-iroh.apk`）或 Windows Alpha 客户端 | 无需域名、端口映射或隧道账号；加密直连、中继兜底（默认 iroh / n0，可选 DSH Mobile 香港中继或自定义中继，需 sidecar `0.1.0-alpha.3+`）；[使用与 VPN 排障](docs/IROH.md) | 不支持 iPhone/iPad、HarmonyOS、浏览器及兼容版/32 位 Android；需在两端实际网络验证 |
 | cpolar | cpolar 账号与 Authtoken | 免费临时地址可能变化 | 免费方案有带宽与连接数限制，具体以官方套餐为准 |
 | cloudflared 快速隧道 | 无需账号或域名 | 临时随机地址；不支持 SSE，[即时通知存在限制](docs/CLOUDFLARE_TUNNEL.md#快速隧道的功能限制)；[官方仅定位为开发测试用途](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) | 长期使用中经常断连，原因尚未确认；只作临时或测试选择 |
 | cloudflared 命名隧道 | Cloudflare 账号与域名 | 固定域名；[配置指南](docs/CLOUDFLARE_TUNNEL.md) | 已长期使用的通道中最稳定；有账号和域名可优先尝试 |
@@ -681,6 +679,7 @@ npm run verify
 - **商务合作与赞助位**：欢迎云服务、AI API 及开发工具赞助展示，联系邮箱：`2065586050@qq.com`。
 - **定制开发与私有部署**：承接个人/团队私有化部署、AI Agent 工作流及多端集成定制，欢迎来信沟通。
 - **推荐模型 API**：需要稳定调用 DeepSeek 等大模型 API，可以通过 [硅基流动（注册送体验额度）](https://cloud.siliconflow.cn/i/qHBsrZ2i) 开通使用。
+- **国内 AtomGit 镜像托管**：[saya-ch/dsh-mobile](https://atomgit.com/saya-ch/dsh-mobile)。代码、标签与发布页（含 APK 等安装包）由 GitHub 主仓自动同步，下载入口见其 Releases。
 
 [![Tencent EdgeOne](https://img.shields.io/badge/CDN%20%26%20Security-Tencent%20EdgeOne-0052D9?style=flat-square)](https://edgeone.ai/?from=github "Tencent EdgeOne - Free CDN & Security for Open Source") [![Sentry](https://img.shields.io/badge/Error%20Monitoring-Sentry-362D59?style=flat-square&logo=sentry&logoColor=white)](https://sentry.io "Error monitoring sponsored by Sentry") [![CodeRabbit](https://img.shields.io/badge/Code%20Review-CodeRabbit-FF6B35?style=flat-square)](https://coderabbit.ai "Code review provided by CodeRabbit") [![华纳云](https://img.shields.io/badge/Cloud%20Server-HNCloud-1E6FD9?style=flat-square)](https://www.hncloud.com "香港 CN2 服务器由华纳云赞助")
 
