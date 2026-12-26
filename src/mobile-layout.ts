@@ -6,7 +6,7 @@ import { MOBILE_LAYOUT_MESSAGES, type MobileLayoutLanguage } from './mobile-layo
 import {
   installComposerReadingMode,
   readComposerCollapseEnabled,
-  selectActiveSessionRunning,
+  selectMainViewSessionId,
   subscribeComposerCollapseEnabled,
 } from './composer-collapse.js'
 import {
@@ -35,34 +35,26 @@ interface SessionState {
   } | undefined>>
 }
 
-/**
- * The Session that owns the main view, when the catalog says so unambiguously.
- *
- * DSH reports the main view as a per-Session reference count (`retainedBy.mainView`); it
- * dropped the older `current` field in 0.1.6-alpha.2, so a reader that still asks for
- * `current` sees no Session at all on every supported release. A catalog that projects no
- * retention at all is older than that and keeps the legacy field.
- */
-function selectMainViewSessionId(state: SessionState): string | undefined {
-  let projectsRetention = false
-  let mainId: string | undefined
-  for (const [id, row] of Object.entries(state.byId)) {
-    if (row?.retainedBy === undefined) continue
-    projectsRetention = true
-    if ((row.retainedBy.mainView ?? 0) > 0) {
-      // DSH can hold both references during a switch. Its renderer knows the
-      // previous binding; this catalog alone cannot disambiguate the owners.
-      if (mainId !== undefined) return undefined
-      mainId = id
-    }
-  }
-  return projectsRetention ? mainId : state.current
+interface SessionProjection {
+  readonly activeId: string | undefined
+  readonly title: string | undefined
+  readonly running: boolean
 }
 
-/** Publish only a known nonblank main-view identity. */
-function selectSessionMarkerId(state: SessionState): string | undefined {
-  const id = selectMainViewSessionId(state)
-  return id !== undefined && state.byId[id]?.blank === false ? id : undefined
+/** Resolve every snapshot, but keep the store selection stable across unrelated edits. */
+function createSessionSelector(): (state: SessionState) => SessionProjection {
+  let previous: SessionProjection | undefined
+  return state => {
+    const id = selectMainViewSessionId(state)
+    const owner = id === undefined ? undefined : state.byId[id]
+    // A blank owner can still have a title or a running reply, but no active content.
+    const title = owner?.title
+    const running = owner?.running === true
+    const activeId = owner?.blank === false ? id : undefined
+    if (previous && previous.activeId === activeId && previous.title === title && previous.running === running) return previous
+    previous = { activeId, title, running }
+    return previous
+  }
 }
 
 interface MobileRootProps {
@@ -989,15 +981,8 @@ function MobileAppFrame(props: MobileRootProps & {
   const language = resolveMobileLayoutLanguage(documentLanguage, browserLanguages)
   const messages = MOBILE_LAYOUT_MESSAGES[language]
   const scrimOpen = !rightbarFullWidth && isMobileScrimOpen(state.sidebarOpen, state.detailsOpen && !rightbarDocked, wideViewport)
-  // The active Session is the main-view owner that holds real content. DSH dropped the
-  // `current` field this used to read in 0.1.6-alpha.2, so on every supported release the
-  // old selector found no Session and silently disabled details, prefetch and reading mode.
-  const activeSessionId = props.useSessions(session => {
-    const id = selectMainViewSessionId(session)
-    return id !== undefined && session.byId[id]?.blank === false ? id : undefined
-  })
-  // Do not enable legacy details, prefetch or reading mode from the new marker.
-  const sessionMarkerId = props.useSessions(selectSessionMarkerId)
+  const [selectSession] = useState(createSessionSelector)
+  const { activeId: activeSessionId, title: sessionTitle, running: activeRunning } = props.useSessions(selectSession)
   const hasSession = activeSessionId !== undefined
 
   // Warm DSH session-query's prepared-session cache for the session the user just
@@ -1040,7 +1025,6 @@ function MobileAppFrame(props: MobileRootProps & {
   // A running reply is not a composer phase: DSH reports it on the Session summary,
   // and data-phase returns to plain as soon as the submission is accepted, so the
   // phase alone would let the composer vanish mid-stream. Read the real flag.
-  const activeRunning = props.useSessions(selectActiveSessionRunning)
   const runningRef = useRef(activeRunning)
   runningRef.current = activeRunning
   const active = collapseEnabled && hasSession
@@ -1083,12 +1067,6 @@ function MobileAppFrame(props: MobileRootProps & {
 
   // Mirror the stock layout: project the current session title into the
   // browser tab, restoring the product title when no session is selected.
-  // The stock layout reads the main-view owner without excluding a blank Session, so the
-  // title of a freshly created conversation is projected as well.
-  const sessionTitle = props.useSessions(session => {
-    const id = selectMainViewSessionId(session)
-    return id === undefined ? undefined : session.byId[id]?.title
-  })
   useEffect(() => {
     const productTitle = document.title
     if (sessionTitle !== undefined) document.title = `${sessionTitle} — ${productTitle}`
@@ -1215,7 +1193,7 @@ function MobileAppFrame(props: MobileRootProps & {
   },
     createElement('main', {
       className: 'dshm-main',
-      'data-dsh-mobile-session': sessionMarkerId,
+      'data-dsh-mobile-session': activeSessionId,
       ...(rightbarFullWidth ? { inert: 'true', 'aria-hidden': true } : {}),
       // Legacy dsh-web community plugins use semantic pane attributes as their
       // compatibility path when the stock CSS-module column names are absent.

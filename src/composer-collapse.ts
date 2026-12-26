@@ -418,7 +418,7 @@ export function selectActiveSessionRunning(state: ReadingModeSessionState): bool
  * `current` sees no Session at all on every supported release. A catalog that projects no
  * retention at all is older than that and keeps the legacy field.
  */
-function selectMainViewSessionId(state: ReadingModeSessionState): string | undefined {
+export function selectMainViewSessionId(state: ReadingModeSessionState): string | undefined {
   let projectsRetention = false
   let mainId: string | undefined
   for (const [id, row] of Object.entries(state.byId)) {
