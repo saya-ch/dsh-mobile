@@ -2,6 +2,22 @@
 
 Notable changes are recorded here. GitHub Releases provide the downloadable packages and generated commit notes.
 
+## Windows 0.1.7-alpha - 2026-12-26
+
+### Windows client (prerelease, `windows-v*` track)
+
+- Fix four UI issues reported in [#575](https://github.com/saya-ch/dsh-mobile/issues/575) ([#582](https://github.com/saya-ch/dsh-mobile/pull/582), thanks [@bvbhu](https://github.com/bvbhu)):
+  - Add 10 DIP bottom spacing between the authorizing `ProgressPanel` and device cards (`Margin="0,16,0,10"`).
+  - Show focus rings only for keyboard navigation modality via `InputModality` and `FocusCues.KeyboardCues` across custom templates (`App.xaml`), main-window controls (`MethodChoice`, `MethodTab`, `QuietAction`), and `RenameDialog`, avoiding lingering blue focus rings after mouse clicks.
+  - Make `UpdateResultText` a read-only selectable `TextBox` (`SelectableMessage`) so failure messages containing the GitHub releases URL can be selected and copied.
+  - Introduce `CardSurface` to separate `DropShadowEffect` onto a text-free background layer, keeping ClearType text crisp on device cards, Settings group cards, the `LangPicker` popup, `ToolTip`, and `RenameDialog`.
+- Follow-up polish ([#587](https://github.com/saya-ch/dsh-mobile/pull/587)):
+  - Bind `SelectableMessage` `CaretBrush` to `Foreground` and set `SelectionBrush` to `AccentBrush` for Dark/Light theme legibility.
+  - Place sibling shadow `Border` elements behind opaque bordered content surfaces and set `RenderOptions.ClearTypeHint="Enabled"` on `LangPicker`'s `PART_Popup`, `ToolTip`, and `RenameDialog`.
+  - Switch `SetUpdateText` to `SetResourceReference(Control.ForegroundProperty, ...)` for live theme switching, forward `UpdateResultText` mouse-wheel events to the parent container, and add an explicit themed `Copy` `ContextMenu` bound to `PlacementTarget`.
+  - Make `_showKeyboardCues` `volatile`, exclude non-navigation keys (`Key.None`, `Key.Snapshot`, lock keys, volume/media keys, `Key.ImeProcessed`) from `IsNavigationKey`, and hook `PreviewTouchDown`, `PreviewStylusDown`, and one-time `ContextMenu` class handlers.
+  - Keep `ButtonContrastTests` test windows hidden (`AllowsTransparency = true`, `Opacity = 0`, `ShowInTaskbar = false`) and add 13 `IsNavigationKey` exclusion test cases.
+
 ## 0.9.20 - 2026-12-25
 
 ### Plugin

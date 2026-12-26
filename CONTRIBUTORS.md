@@ -4,6 +4,12 @@ GitHub 的 [Contributors 图表](https://github.com/saya-ch/dsh-mobile/graphs/co
 
 GitHub's Contributors graph counts commits on the default branch; issue reports and PR proposals cannot be manually added to it. This page credits community members by how they contributed. The repository maintainer and automated dependency updates remain visible in GitHub's history.
 
+## Windows 0.1.7-alpha 贡献 / Contributions in Windows 0.1.7-alpha
+
+感谢 [@bvbhu](https://github.com/bvbhu) 在 [#582](https://github.com/saya-ch/dsh-mobile/pull/582) 修复 [#575](https://github.com/saya-ch/dsh-mobile/issues/575) 中的 4 项 Windows 客户端界面问题（进度卡片间距、仅键盘模态显示焦点环、可选中复制的更新状态提示，以及分离阴影层以保持 ClearType 文字清晰）。
+
+Thanks [@bvbhu](https://github.com/bvbhu) for fixing the four Windows client UI issues from [#575](https://github.com/saya-ch/dsh-mobile/issues/575) in [#582](https://github.com/saya-ch/dsh-mobile/pull/582) (progress-panel spacing, keyboard-only focus rings, selectable update status text, and separating drop shadows to preserve ClearType text rendering).
+
 ## 0.9.20 贡献 / Contributions in 0.9.20
 
 感谢 [@chintoleung](https://github.com/chintoleung) 在 [#581](https://github.com/saya-ch/dsh-mobile/pull/581) 抑制 Agent Team 中间回复造成的提前完工通知，并让 Android 实时任务进度等待子代理完成。
