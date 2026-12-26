@@ -140,7 +140,8 @@ check keeps not depending on it and waits for the selection only. `ios-preview.y
 (`apps/ios/scripts/select-preview-ci.mjs`) and its own `full` fallback: do not fold it into the general
 classifier.
 
-A lane condition reads `!= 'false'`, not `== 'true'`. The path selection skips a lane only when it says so: a
+Use `!cancelled()` so a superseded run stops even when selection fails. Group pushes by commit so a later
+docs-only push cannot cancel checks for earlier source changes. A lane condition reads `!= 'false'`, not `== 'true'`. The path selection skips a lane only when it says so: a
 missing output has to run the lane, because the opposite would turn every optional check off at once. A lane
 can still be skipped by a failed prerequisite check: `dsh-compatibility` gates the browser boot, push and
 cloudflared lanes, so a skipped lane does not always mean that the changed paths did not reach it.
@@ -155,20 +156,21 @@ it.
 
 That assertion is the discipline, not a convenience. A classification table is a claim about where the checks
 live, and the claim rots as soon as a script moves, a lane is added, or a check is read by a job that never
-runs it. Three real checks were dropped by a table that looked right: the Windows sidecar pin was only compared
-in the client lane, so changing the pin source skipped the one gate that compared all three pins; the packed
+runs it. Three real checks were dropped by a table that looked right: the Windows sidecar pin originally ran only
+in the client lane, so changing the pin source skipped the comparison (now also in `verify`); the packed
 profile contract was not in `npm run verify` at all, so nothing required ran it; and two Android sources the
 plugin's own smoke tests read were not selected by the Android rule. Keep the invariant test: a new script that
 a lane runs has to select that lane, and a new lane has to say which paths it owns.
 
 The DSH runtime cache of the browser boot matrix restores the installed `@deepseek-ai/dsh` tree of one
-version. The install step always runs; a cache hit saves the downloads of that runtime, not the step itself.
+version. CI and the scheduled sweep save it only after all smokes pass. Manual dispatch checks the expected
+commit against the dispatch SHA before expanding the matrix. The install step always runs; a cache hit saves the downloads of that runtime, not the step itself.
 The packed Mobile bundle comes from this repository alone, so a hit cannot change the artifact. What a hit
 saves is not measured: compare the job durations with `gh api .../jobs` after the first real run before any
 number is claimed.
 
 The version matrix stays whole on a pull request and runs in full on a schedule.
 [ci-matrix-schedule.yml](../../../../.github/workflows/ci-matrix-schedule.yml) sweeps the same twelve versions
-on `main`, and `tests/ci-path-classifier.test.ts` asserts that the sweep and the pull request lane cover the
+on `main`, and `tests/ci-path-workflows.test.ts` asserts that the sweep and the pull request lane cover the
 same versions and the same steps. Shortening the matrix itself is a different decision: it belongs to the
 compatibility policy, not to a speed change.

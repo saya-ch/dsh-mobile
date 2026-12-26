@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url'
  * tag. The shape carries no shell metacharacter, so a version that passed
  * this check reaches a shell as nothing but its own characters.
  */
-const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u
+const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u
 
 /**
  * Validate the DSH version list a dispatched sweep asks for.
@@ -29,10 +29,15 @@ export function validateVersionList(input) {
   }
   if (!Array.isArray(requested)) return { ok: false, message: 'The requested DSH version list is not a JSON array.' }
   if (requested.length === 0) return { ok: false, message: 'The requested DSH version list is empty.' }
+  if (requested.length > 256) return { ok: false, message: 'The matrix cannot exceed 256 versions.' }
+  const seen = new Set()
   for (const entry of requested) {
-    if (typeof entry !== 'string' || !VERSION.test(entry)) {
+    if (typeof entry !== 'string' || entry.length > 256 || !VERSION.test(entry)) {
       return { ok: false, message: `The requested DSH version ${JSON.stringify(entry)} is not a version number.` }
     }
+    const key = entry.toLowerCase()
+    if (seen.has(key)) return { ok: false, message: `Duplicate DSH version: ${entry}` }
+    seen.add(key)
   }
   return { ok: true, versions: requested }
 }

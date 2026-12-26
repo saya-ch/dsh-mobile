@@ -10,8 +10,8 @@ permissions:
 
 concurrency:
   # `head_ref` is only a branch name, so two forks' `main` pull requests shared one
-  # group and cancelled each other. A pull request is its number; a push is its full ref.
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  # group and cancelled each other. A pull request is its number; a push is its commit.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:
@@ -85,7 +85,7 @@ jobs:
     # The matrix covers the packed plugin, so it runs when the change touches
     # it. A selection that could not be established runs it anyway: an unknown
     # change set is never a skip.
-    if: always() && needs.dsh-compatibility.result == 'success' && (needs.select.result != 'success' || needs.select.outputs['needs-client-matrix'] != 'false')
+    if: ${{ !cancelled() && needs.dsh-compatibility.result == 'success' && (needs.select.result != 'success' || needs.select.outputs['needs-client-matrix'] != 'false') }}
     timeout-minutes: 45
     runs-on: ubuntu-latest
     strategy:
@@ -111,7 +111,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/dsh-runtime
-          key: dsh-runtime-${{ matrix.dsh }}-${{ hashFiles('package-lock.json') }}
+          key: dsh-runtime-v2-${{ matrix.dsh }}-${{ hashFiles('package-lock.json') }}
       - name: Install DSH and pack the Mobile bundle
         env:
           # The version reaches the command as data. The matrix holds version
@@ -125,12 +125,6 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/dsh-runtime" --no-save --package-lock=false "@deepseek-ai/dsh@$DSH_VERSION"
           echo "DSH_BOOT_SMOKE_BIN=$RUNNER_TEMP/dsh-runtime/node_modules/@deepseek-ai/dsh/lib/bin.js" >> "$GITHUB_ENV"
           echo "DSH_BOOT_SMOKE_MOBILE_TARBALL=$RUNNER_TEMP/plugin-package/dsh-mobile-$mobile_version.tgz" >> "$GITHUB_ENV"
-      - name: Save the DSH runtime of this version
-        if: steps.dsh-runtime-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/dsh-runtime
-          key: dsh-runtime-${{ matrix.dsh }}-${{ hashFiles('package-lock.json') }}
       - run: npx playwright install --with-deps chromium --only-shell
       - name: Verify passive public Web Push lifecycle contracts
         if: matrix.dsh == '0.2.1-rc.5' || matrix.dsh == '0.2.2-rc.1' || matrix.dsh == '0.2.2-rc.2'
@@ -358,6 +352,12 @@ jobs:
             exit 1
           fi
           node scripts/negative-control.mjs "$RUNNER_TEMP/companion-negative.log" "Packed bundle is missing embedded component dsh-mobile-question-fixes"
+      - name: Save the DSH runtime of this version
+        if: success() && steps.dsh-runtime-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/dsh-runtime
+          key: dsh-runtime-v2-${{ matrix.dsh }}-${{ hashFiles('package-lock.json') }}
       - name: Preserve module settings failure evidence
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -370,7 +370,7 @@ jobs:
     name: Packed push lanes (DSH 0.2.1-rc.3)
     needs: [dsh-compatibility, select]
     # The packed push lanes cover the Web Push contract of the plugin.
-    if: always() && needs.dsh-compatibility.result == 'success' && (needs.select.result != 'success' || needs.select.outputs['needs-push'] != 'false')
+    if: ${{ !cancelled() && needs.dsh-compatibility.result == 'success' && (needs.select.result != 'success' || needs.select.outputs['needs-push'] != 'false') }}
     timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
@@ -408,7 +408,7 @@ jobs:
     name: Push contract (${{ matrix.os }})
     needs: [dsh-compatibility, select]
     # The cross-platform push contract covers the Web Push transport.
-    if: always() && needs.dsh-compatibility.result == 'success' && (needs.select.result != 'success' || needs.select.outputs['needs-push'] != 'false')
+    if: ${{ !cancelled() && needs.dsh-compatibility.result == 'success' && (needs.select.result != 'success' || needs.select.outputs['needs-push'] != 'false') }}
     timeout-minutes: 15
     runs-on: ${{ matrix.os }}
     strategy:
@@ -541,7 +541,7 @@ jobs:
     needs: select
     # The Go host is rebuilt from its own source tree. A selection that could
     # not be established rebuilds it anyway.
-    if: always() && (needs.select.result != 'success' || needs.select.outputs['needs-funnel-host'] != 'false')
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs['needs-funnel-host'] != 'false') }}
     timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
@@ -592,7 +592,7 @@ jobs:
     needs: select
     # The Rust host is rebuilt from its own source tree. A selection that could
     # not be established rebuilds it anyway.
-    if: always() && (needs.select.result != 'success' || needs.select.outputs['needs-iroh'] != 'false')
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs['needs-iroh'] != 'false') }}
     timeout-minutes: 20
     runs-on: ${{ matrix.os }}
     strategy:
@@ -654,7 +654,7 @@ jobs:
     name: macOS cloudflared component
     needs: [dsh-compatibility, select]
     # The macOS component lane covers the packed component of the plugin.
-    if: always() && needs.dsh-compatibility.result == 'success' && (needs.select.result != 'success' || needs.select.outputs['needs-client-matrix'] != 'false')
+    if: ${{ !cancelled() && needs.dsh-compatibility.result == 'success' && (needs.select.result != 'success' || needs.select.outputs['needs-client-matrix'] != 'false') }}
     timeout-minutes: 15
     runs-on: macos-latest
     steps:
@@ -701,7 +701,7 @@ jobs:
     needs: select
     # The native transport lane builds the vendored Rust transport for the App.
     # A selection that could not be established builds it anyway.
-    if: always() && (needs.select.result != 'success' || needs.select.outputs['needs-android-iroh-native'] != 'false')
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs['needs-android-iroh-native'] != 'false') }}
     timeout-minutes: 30
     runs-on: ubuntu-latest
     steps:

@@ -72,8 +72,7 @@ describe('path classification', () => {
   })
 
   it('keeps every lane that reads the sidecar pin source', () => {
-    // The pin has three sources and only the client lane compares the three,
-    // while only the iroh host lane reads the pinned version.
+    // The Windows build and Gateway compare the pins. The iroh host also reads the version.
     expect(selected(['src/iroh-component.ts'])).toEqual([CLIENT_MATRIX, PUSH_LANES, WINDOWS_CLIENT, IROH_HOST])
   })
 
@@ -144,6 +143,7 @@ describe('path classification', () => {
   it('keeps the browser boot matrix and the push lanes for a companion package', () => {
     // The companion packages travel in the packed tarball, and the push lanes
     // install that tarball.
+    expect(selected(['packages/mobile-graph-follower/src/client.ts'])).toEqual([CLIENT_MATRIX, PUSH_LANES])
     expect(selected(['packages/question-fixes/package.json'])).toEqual([CLIENT_MATRIX, PUSH_LANES])
     expect(selected(['packages/mobile-skill/SKILL.md'])).toEqual([CLIENT_MATRIX, PUSH_LANES])
   })
@@ -155,6 +155,9 @@ describe('path classification', () => {
 
   it('keeps every optional job for a path outside the table', () => {
     expect(selected(['.coderabbit.yaml'])).toEqual(OPTIONAL)
+    for (const path of ['foo/docs/data.json', 'foo/tests/a.ts', 'foo/scripts/check-x.mjs', 'foo/guide.md', '.gitattributes']) {
+      expect(selected([path]), path).toEqual(OPTIONAL)
+    }
     expect(selected(['unknown/new-thing.txt'])).toEqual(OPTIONAL)
     // One unknown path is enough to make the whole change set uncertain.
     expect(selected(['docs/README.md', '.coderabbit.yaml'])).toEqual(OPTIONAL)

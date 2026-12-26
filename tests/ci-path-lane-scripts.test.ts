@@ -41,8 +41,8 @@ function scriptFiles(name: string, seen = new Set<string>()): string[] {
 
 /**
  * The relative specifiers a file imports as values. A type-only import is
- * erased at runtime: `import type ... from`, `export type ... from` and an
- * import whose named bindings are all `type` do not load the module.
+ * erased at runtime: `import type ... from`, `export type ... from` do not load the module.
+ * Named groups with inline type modifiers still load it under verbatimModuleSyntax.
  *
  * The extraction reads the tokens of the file, so an import that a comment, a
  * string or a template only mentions is not an import of the file.
@@ -312,9 +312,8 @@ describe('every file a lane runs selects that lane', () => {
     // `check-client-bundle.mjs` runs in the Gateway as well, so it needs no
     // lane of its own.
     expect(requiredExecuted.has('scripts/check-client-bundle.mjs')).toBe(true)
-    // The sidecar pin source is read by the required Gateway check, but that
-    // check compares the skill documentation and not the three pins. Only the
-    // client lane compares the three, so the lane still has to select it.
+    // Both Gateway and Windows run the pin check. Reading the pin as text
+    // does not make it an executed module.
     expect(requiredExecuted.has('src/iroh-component.ts')).toBe(false)
     expect(laneSources.get('needs-windows-client')).toContain('src/iroh-component.ts')
   })

@@ -27,17 +27,19 @@ function groupFor(group: string, github: Record<string, unknown>): string {
 }
 
 describe('scheduling', () => {
-  it.each(['ci', 'windows-client'] as const)('%s cancels only the same pull request or push ref, never a same-named fork branch', async name => {
+  it.each(['ci', 'windows-client'] as const)('%s cancels only the same pull request or push commit, never a same-named fork branch', async name => {
     const { name: title, concurrency } = await workflow(name)
     const { group } = concurrency
     expect(concurrency['cancel-in-progress']).toBe(true)
-    for (const part of ['github.event_name', 'github.event.pull_request.number', 'github.ref']) expect(group).toContain(part)
+    for (const part of ['github.event_name', 'github.event.pull_request.number', 'github.sha']) expect(group).toContain(part)
     expect(group).not.toContain('github.head_ref')
     const forkPull = (number: number) =>
       groupFor(group, { workflow: title, event_name: 'pull_request', head_ref: 'main', ref: `refs/pull/${number}/merge`, event: { pull_request: { number } } })
     expect(forkPull(1)).toBe(`${title}-pull_request-1`)
     expect(forkPull(2)).not.toBe(forkPull(1))
-    expect(groupFor(group, { workflow: title, event_name: 'push', event: {}, ref: 'refs/heads/main' })).toBe(`${title}-push-refs/heads/main`)
+    const push = (sha: string) => groupFor(group, { workflow: title, event_name: 'push', event: {}, ref: 'refs/heads/main', sha })
+    expect(push('first')).toBe(`${title}-push-first`)
+    expect(push('second')).not.toBe(push('first'))
   })
   it.each(['ci', 'windows-client', 'ios-preview', 'ci-matrix-schedule'] as const)('%s bounds every job so a hung runner fails', async name => {
     for (const [id, job] of Object.entries((await workflow(name)).jobs)) expect(job['timeout-minutes'], id).toBeGreaterThan(0)

@@ -29,7 +29,7 @@ const ALL_OPTIONAL = [...OPTIONAL]
  *
  * Each entry names the job ids of `.github/workflows/ci.yml` and
  * `.github/workflows/windows-client.yml`:
- * - CLIENT_MATRIX  -> `mobile-client-boot` (the 12 cell DSH version matrix)
+ * - CLIENT_MATRIX  -> `mobile-client-boot` (the 12 cell DSH version matrix), `cloudflared-macos`
  * - PUSH           -> `push-packed-rc3`, `push-contract-platforms`
  * - WINDOWS_CLIENT -> `windows-client` (`.github/workflows/windows-client.yml`)
  * - FUNNEL_HOST    -> `funnel-host`
@@ -40,84 +40,84 @@ const ALL_OPTIONAL = [...OPTIONAL]
  */
 const RULES = [
   // A workflow or CI tool change can change what any job does: run everything.
-  [/(?:^|\/)\.github\//u, ALL_OPTIONAL],
-  [/(?:^|\/)scripts\/ci-path-classifier\.mjs$/u, ALL_OPTIONAL],
-  [/(?:^|\/)tests\/ci-path-classifier\.test\.ts$/u, ALL_OPTIONAL],
+  [/^\.github\//u, ALL_OPTIONAL],
+  [/^scripts\/ci-path-classifier\.mjs$/u, ALL_OPTIONAL],
+  [/^tests\/ci-path-classifier\.test\.ts$/u, ALL_OPTIONAL],
   // The iOS preview owns its own selection and its own fallback.
-  [/(?:^|\/)apps\/ios(?:\/|$)/u, [IOS_PREVIEW]],
+  [/^apps\/ios(?:\/|$)/u, [IOS_PREVIEW]],
   // The Windows client is a separate product with its own project file.
-  [/(?:^|\/)apps\/windows(?:\/|$)/u, [WINDOWS_CLIENT]],
-  [/(?:^|\/)scripts\/check-windows-[^/]+\.mjs$/u, [WINDOWS_CLIENT]],
+  [/^apps\/windows(?:\/|$)/u, [WINDOWS_CLIENT]],
+  [/^scripts\/check-windows-[^/]+\.mjs$/u, [WINDOWS_CLIENT]],
   // Two sources of the Android App are read by the plugin's own smoke tests,
   // so a change to them has to run the browser boot matrix as well.
-  [/(?:^|\/)apps\/mobile\/android\/app\/src\/main\/java\/io\/github\/sayach\/dshmobile\/WebView(?:DocumentState|CompatibilityShim)\.kt$/u, [CLIENT_MATRIX, ANDROID_IROH_NATIVE]],
+  [/^apps\/mobile\/android\/app\/src\/main\/java\/io\/github\/sayach\/dshmobile\/WebView(?:DocumentState|CompatibilityShim)\.kt$/u, [CLIENT_MATRIX, ANDROID_IROH_NATIVE]],
   // The Android App is a separate product; the native transport lane owns Rust.
-  [/(?:^|\/)apps\/mobile\/android(?:\/|$)/u, [ANDROID_IROH_NATIVE]],
-  [/(?:^|\/)scripts\/build-android-transport\.mjs$/u, [ANDROID_IROH_NATIVE]],
+  [/^apps\/mobile\/android(?:\/|$)/u, [ANDROID_IROH_NATIVE]],
+  [/^scripts\/build-android-transport\.mjs$/u, [ANDROID_IROH_NATIVE]],
   // The packed tarball carries the release descriptor, so the lanes that
   // install the tarball have to run when it changes.
   [/^apps\/mobile\/release\.json$/u, [CLIENT_MATRIX, PUSH]],
-  [/(?:^|\/)apps\/mobile(?:\/|$)/u, [CLIENT_MATRIX]],
+  [/^apps\/mobile(?:\/|$)/u, [CLIENT_MATRIX]],
   // The HarmonyOS shell has its own workflow and its own path filter.
-  [/(?:^|\/)apps\/harmony(?:\/|$)/u, []],
-  [/(?:^|\/)scripts\/build-harmony-linux\.sh$/u, []],
+  [/^apps\/harmony(?:\/|$)/u, []],
+  [/^scripts\/build-harmony-linux\.sh$/u, []],
   // Native hosts: Go for the funnel host, Rust for the iroh host and transport.
-  [/(?:^|\/)native\/funnel-host(?:\/|$)/u, [FUNNEL_HOST]],
-  [/(?:^|\/)native\/iroh-(?:host|core|android-transport)(?:\/|$)/u, [IROH_HOST, ANDROID_IROH_NATIVE]],
-  [/(?:^|\/)native\/Cargo\.(?:toml|lock)$/u, [IROH_HOST, ANDROID_IROH_NATIVE]],
-  [/(?:^|\/)native(?:\/|$)/u, [FUNNEL_HOST, IROH_HOST, ANDROID_IROH_NATIVE]],
-  [/(?:^|\/)scripts\/build-funnel-host\.mjs$/u, [FUNNEL_HOST]],
-  [/(?:^|\/)scripts\/funnel-third-party-licenses\.mjs$/u, [FUNNEL_HOST]],
-  [/(?:^|\/)scripts\/build-iroh-host\.mjs$/u, [IROH_HOST, ANDROID_IROH_NATIVE]],
-  [/(?:^|\/)scripts\/(?:iroh-version|check-iroh-[^/]+)\.mjs$/u, [IROH_HOST, ANDROID_IROH_NATIVE]],
+  [/^native\/funnel-host(?:\/|$)/u, [FUNNEL_HOST]],
+  [/^native\/iroh-(?:host|core|android-transport)(?:\/|$)/u, [IROH_HOST, ANDROID_IROH_NATIVE]],
+  [/^native\/Cargo\.(?:toml|lock)$/u, [IROH_HOST, ANDROID_IROH_NATIVE]],
+  [/^native(?:\/|$)/u, [FUNNEL_HOST, IROH_HOST, ANDROID_IROH_NATIVE]],
+  [/^scripts\/build-funnel-host\.mjs$/u, [FUNNEL_HOST]],
+  [/^scripts\/funnel-third-party-licenses\.mjs$/u, [FUNNEL_HOST]],
+  [/^scripts\/build-iroh-host\.mjs$/u, [IROH_HOST, ANDROID_IROH_NATIVE]],
+  [/^scripts\/(?:iroh-version|check-iroh-[^/]+)\.mjs$/u, [IROH_HOST, ANDROID_IROH_NATIVE]],
   // The shipped funnel binaries and their license list are reproduced by the
   // funnel host lane.
-  [/(?:^|\/)packages\/funnel-[^/]+(?:\/|$)/u, [FUNNEL_HOST]],
+  [/^packages\/funnel-[^/]+(?:\/|$)/u, [FUNNEL_HOST]],
   [/^FUNNEL_THIRD_PARTY_LICENSES\.txt$/u, [FUNNEL_HOST]],
   // The tracked binaries in bin/ are the funnel products. The iroh host writes
   // its own build output there, and that output is not tracked.
-  [/(?:^|\/)bin\/dsh-mobile-funnel-[^/]+$/u, [FUNNEL_HOST]],
-  [/(?:^|\/)bin\/dsh-mobile-iroh-host-[^/]+$/u, [IROH_HOST]],
+  [/^bin\/dsh-mobile-funnel-[^/]+$/u, [FUNNEL_HOST]],
+  [/^bin\/dsh-mobile-iroh-host-[^/]+$/u, [IROH_HOST]],
   // The packed tarball carries the companion packages, so the lanes that
   // install the tarball have to run when they change.
-  [/(?:^|\/)packages\/question-fixes(?:\/|$)/u, [CLIENT_MATRIX, PUSH]],
-  [/(?:^|\/)packages\/mobile-skill(?:\/|$)/u, [CLIENT_MATRIX, PUSH]],
+  [/^packages\/(?:question-fixes|mobile-graph-follower)(?:\/|$)/u, [CLIENT_MATRIX, PUSH]],
+  [/^packages\/mobile-skill(?:\/|$)/u, [CLIENT_MATRIX, PUSH]],
   // The other companion packages are compiled into the plugin bundle.
-  [/(?:^|\/)packages(?:\/|$)/u, [CLIENT_MATRIX]],
+  [/^packages(?:\/|$)/u, [CLIENT_MATRIX]],
   // The Windows sidecar pin has three sources: the plugin, the Windows client
-  // and the manifest. Only the client lane compares the three, and only the
-  // iroh host lane reads the pinned version, so a change to the pin source
+  // and the manifest. Gateway and the client lane compare all three. The
+  // iroh host lane also reads the pinned version, so a change to the pin source
   // has to select both of them.
-  [/(?:^|\/)src\/iroh-component\.ts$/u, [CLIENT_MATRIX, PUSH, WINDOWS_CLIENT, IROH_HOST]],
+  [/^src\/iroh-component\.ts$/u, [CLIENT_MATRIX, PUSH, WINDOWS_CLIENT, IROH_HOST]],
   // The pinned first-use test imports the iroh sources and the modules they
   // load; only the iroh host lane sets the variable that makes it run, and
   // the Gateway skips it. The list is the value import graph of that test,
   // which tests/ci-path-lane-scripts.test.ts keeps complete.
-  [/(?:^|\/)src\/(?:iroh|iroh-files|private-file|iroh-manifest|iroh-origin|iroh-pairing|iroh-relay-config|iroh-sidecar|json-file|durable-state|remote|storage|component-download|exec-file|managed-files)\.ts$/u, [CLIENT_MATRIX, PUSH, IROH_HOST]],
+  [/^src\/(?:iroh|iroh-files|private-file|iroh-manifest|iroh-origin|iroh-pairing|iroh-relay-config|iroh-sidecar|json-file|durable-state|remote|storage|component-download|exec-file|managed-files)\.ts$/u, [CLIENT_MATRIX, PUSH, IROH_HOST]],
   // Plugin runtime and gateway sources reach the packed Mobile bundle and the
   // Web Push contract lanes.
-  [/(?:^|\/)src(?:\/|$)/u, [CLIENT_MATRIX, PUSH]],
-  [/(?:^|\/)scripts\/smoke-[^/]+\.mjs$/u, [CLIENT_MATRIX, PUSH]],
+  [/^src(?:\/|$)/u, [CLIENT_MATRIX, PUSH]],
+  [/^scripts\/smoke-[^/]+\.mjs$/u, [CLIENT_MATRIX, PUSH]],
   // The packed-profile contract runs inside the browser boot matrix and the
   // push lanes; it is not part of `npm run verify`, so no required check
   // covers it.
-  [/(?:^|\/)scripts\/check-packed-profile\.mjs$/u, [CLIENT_MATRIX, PUSH]],
+  [/^scripts\/check-packed-profile\.mjs$/u, [CLIENT_MATRIX, PUSH]],
   // The remaining check scripts run inside the required Gateway check, through
   // `npm run verify`. The packed profile contract above is the exception.
-  [/(?:^|\/)scripts\/check-[^/]+\.mjs$/u, []],
-  [/(?:^|\/)scripts\/build-caddy-component\.mjs$/u, []],
+  [/^scripts\/check-[^/]+\.mjs$/u, []],
+  [/^scripts\/build-caddy-component\.mjs$/u, []],
   // The dispatched DSH version list is validated by the scheduled sweep before
   // it becomes a matrix. No pull request lane runs the validator: the sweep
   // covers every version, and the validator has its own test in the required
   // Gateway check.
-  [/(?:^|\/)scripts\/validate-dsh-version-list\.mjs$/u, []],
-  [/(?:^|\/)scripts(?:\/|$)/u, [CLIENT_MATRIX, PUSH]],
+  [/^scripts\/validate-dsh-version-list\.mjs$/u, []],
+  [/^scripts(?:\/|$)/u, [CLIENT_MATRIX, PUSH]],
   // The client assets are compiled into the Mobile bundle and packed with it.
-  [/(?:^|\/)assets(?:\/|$)/u, [CLIENT_MATRIX, PUSH]],
+  [/^assets(?:\/|$)/u, [CLIENT_MATRIX, PUSH]],
   // No consumer reads the design tokens today. The rule keeps a change to
   // them on the browser boot matrix, so a future consumer is never skipped
   // silently; it costs one lane while nothing reads the tree.
-  [/(?:^|\/)design-system(?:\/|$)/u, [CLIENT_MATRIX]],
+  [/^design-system(?:\/|$)/u, [CLIENT_MATRIX]],
   [/^screenshots\.json$/u, [CLIENT_MATRIX]],
   // The build inputs of the packed plugin.
   // The native host lanes build through the scripts of package.json, and
@@ -133,22 +133,22 @@ const RULES = [
   // timeouts decide whether and how that test runs.
   [/^vitest\.config\.ts$/u, [CLIENT_MATRIX, PUSH, IROH_HOST]],
   [/^(?:tsdown\.config\.ts|index\.mjs|cordis\.patch\.yml)$/u, [CLIENT_MATRIX, PUSH]],
-  [/^\.gitattributes$/u, [CLIENT_MATRIX]],
+  [/^\.gitattributes$/u, ALL_OPTIONAL],
   // The test suite and the documentation run in the required Gateway check.
   // Two of them are owned by an optional lane, so they keep that lane.
-  [/(?:^|\/)tests\/cloudflared-component\.test\.ts$/u, [CLIENT_MATRIX]],
-  [/(?:^|\/)tests\/iroh-pinned-first-use\.test\.ts$/u, [IROH_HOST]],
-  [/(?:^|\/)tests(?:\/|$)/u, []],
+  [/^tests\/cloudflared-component\.test\.ts$/u, [CLIENT_MATRIX]],
+  [/^tests\/iroh-pinned-first-use\.test\.ts$/u, [IROH_HOST]],
+  [/^tests(?:\/|$)/u, []],
   // The cpolar configuration smoke reads the shipped guide out of the packed
   // plugin and executes its YAML in a real DSH profile. A change to the guide
   // changes what that smoke checks, so it has to select the lane that runs it.
-  [/(?:^|\/)docs\/CPOLAR_SUBDOMAIN(?:\.en)?\.md$/u, [CLIENT_MATRIX]],
+  [/^docs\/CPOLAR_SUBDOMAIN(?:\.en)?\.md$/u, [CLIENT_MATRIX]],
   // The layout ownership smoke reads the shipped baseline guide and applies
   // its CSS example to the layout of the plugin.
-  [/(?:^|\/)docs\/MOBILE_PLUGIN_BASELINE\.en\.md$/u, [CLIENT_MATRIX]],
-  [/(?:^|\/)docs(?:\/|$)/u, []],
-  [/(?:^|\/)\.agent(?:\/|$)/u, []],
-  [/\.md$/u, []],
+  [/^docs\/MOBILE_PLUGIN_BASELINE\.en\.md$/u, [CLIENT_MATRIX]],
+  [/^docs(?:\/|$)/u, []],
+  [/^\.agent(?:\/|$)/u, []],
+  [/^[^/]+\.md$/u, []],
   [/^\.gitignore$/u, []],
   [/^codecov\.yml$/u, []],
   [/^LICENSE$/u, []],

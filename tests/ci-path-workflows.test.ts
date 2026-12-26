@@ -122,6 +122,7 @@ describe('the path selection in CI', () => {
     for (const name of ['ci', 'windows-client']) {
       const { jobs } = await workflow(name)
       for (const lane of selectionLanes({ jobs } as Workflow)) {
+        expect(lane.condition, lane.id).toContain('!cancelled()')
         expect(lane.condition, lane.id).toContain(`needs.select.outputs['${lane.flag}'] != 'false'`)
         expect(lane.condition, lane.id).not.toContain(`needs.select.outputs['${lane.flag}'] == 'true'`)
         // The selection itself never decides: a failed selection runs the lane.
@@ -193,6 +194,10 @@ describe('the scheduled sweep', () => {
     const sweep = scheduled.jobs['scheduled-matrix']!
     // The matrix is built from the versions the validation accepted, so the
     // sweep waits for that validation and reads its output.
+    const validation = validate.steps.find(step => step.name === 'Validate the requested DSH versions')!
+    expect(validation.env?.EXPECTED_SHA).toBe('${{ inputs.expected_sha }}')
+    expect(validation.run).toContain('"$EXPECTED_SHA" == "$GITHUB_SHA"')
+    expect(sweep.steps[0]?.with?.ref).toBe('${{ github.sha }}')
     expect(sweep.needs).toContain('validate-versions')
     expect(String(sweep.strategy!.matrix!.dsh)).toContain('needs.validate-versions.outputs.versions')
     // The validation refuses a request that is not a list of version numbers.
@@ -238,9 +243,6 @@ describe('the scheduled sweep', () => {
     expect(versions(sweep.strategy!.matrix!.dsh)).toEqual(versions(pullRequest.strategy!.matrix!.dsh))
     // Every field of a step is compared: a copy that uses another action pin,
     // another input or another condition is a drift the lane would not catch.
-    // The steps are paired by their name, because the sweep writes the DSH
-    // runtime cache after the smokes while the pull request lane writes it
-    // before them. That difference is asserted on its own below.
     // The steps that are not shared. The sweep checks out the candidate commit
     // and verifies it, and it writes the DSH runtime cache at the end. Each of
     // them is asserted on its own.
@@ -278,14 +280,11 @@ describe('the scheduled sweep', () => {
     expect(sweepSteps.map(step => step.key)).toEqual(pullSteps.map(step => step.key))
   })
 
-  it('writes the DSH runtime cache from a scheduled run only', async () => {
+  it('limits sweep cache writes to schedules and CI writes to successful jobs', async () => {
     const scheduled = await workflow('ci-matrix-schedule')
     const sweep = scheduled.jobs['scheduled-matrix']!
     const save = sweep.steps.find(step => step.name === 'Save the DSH runtime of this version')
     expect(save?.uses).toContain('actions/cache/save@')
-    // A dispatched run may check out a candidate commit that never reached
-    // main, and the pull request lane restores this same key: a write from a
-    // dispatched run would hand that candidate's runtime to later pull requests.
     expect(save?.if).toContain("github.event_name == 'schedule'")
     // A cache that was restored is not written again.
     expect(save?.if).toContain("steps.dsh-runtime-cache.outputs.cache-hit != 'true'")
@@ -297,16 +296,15 @@ describe('the scheduled sweep', () => {
     const restore = sweep.steps.find(step => step.name === 'Restore the DSH runtime of this version')
     expect(restore?.uses).toContain('actions/cache/restore@')
     expect(restore?.if).toBeUndefined()
-    // The pull request lane keeps its own cache write: that cache is scoped to
-    // the pull request ref.
+    // CI also runs on main pushes, where the cache is shared with future PRs.
     const { jobs } = await workflow('ci')
     const pullSave = jobs['mobile-client-boot']!.steps.find(step => step.name === 'Save the DSH runtime of this version')
-    expect(pullSave?.if).toBe("steps.dsh-runtime-cache.outputs.cache-hit != 'true'")
+    expect(pullSave?.if).toBe("success() && steps.dsh-runtime-cache.outputs.cache-hit != 'true'")
   })
 
-  it('writes the DSH runtime cache after every smoke test', async () => {
-    const scheduled = await workflow('ci-matrix-schedule')
-    const sweep = scheduled.jobs['scheduled-matrix']!
+  it.each(['ci', 'ci-matrix-schedule'])('%s writes the runtime cache after every smoke test', async name => {
+    const { jobs } = await workflow(name)
+    const sweep = jobs[name === 'ci' ? 'mobile-client-boot' : 'scheduled-matrix']!
     const save = sweep.steps.findIndex(step => step.name === 'Save the DSH runtime of this version')
     expect(save).toBeGreaterThan(-1)
     // The smokes are the steps that run one. The write has to come after every

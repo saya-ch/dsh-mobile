@@ -36,6 +36,12 @@ describe('the DSH version list a dispatched sweep asks for', () => {
     }
   })
 
+  it('rejects duplicate jobs, oversized matrices and malformed tags', () => {
+    for (const versions of [['1.0.0', '1.0.0'], ['1.0.0-RC', '1.0.0-rc'], ['1.0.0-...'], ['1.0.0-' + 'a'.repeat(256)], Array.from({ length: 257 }, (_, i) => `1.0.${i}`)]) {
+      expect(validator.validateVersionList(JSON.stringify(versions)).ok).toBe(false)
+    }
+  })
+
   it('names the entry it refuses', () => {
     const result = validator.validateVersionList('["0.3.0-rc.4","0.3.0-rc.5; id"]')
     expect(result.ok).toBe(false)

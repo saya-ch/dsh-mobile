@@ -11,8 +11,8 @@ permissions:
 concurrency:
   # `head_ref` is only a branch name, so two forks' `main` pull requests shared
   # one group and cancelled each other. A pull request is its number; a push is
-  # its full ref.
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  # its commit.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:
@@ -43,7 +43,7 @@ jobs:
   windows-client:
     name: Windows client build and unit tests
     needs: select
-    if: always() && (needs.select.result != 'success' || needs.select.outputs['needs-windows-client'] != 'false')
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs['needs-windows-client'] != 'false') }}
     timeout-minutes: 15
     runs-on: windows-latest
     steps:
