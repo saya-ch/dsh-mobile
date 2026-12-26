@@ -1,6 +1,6 @@
 # 更新记录
 
-本页为近期版本的中文要点；完整历史更新记录请查看[英文版](/en/changelog/)或 [GitHub 原文](https://github.com/saya-ch/dsh-mobile/blob/main/CHANGELOG.md)。GitHub Releases 提供可下载安装包与自动生成的提交说明。
+本页为近期版本的中文要点；完整历史更新记录请查看[英文版](CHANGELOG.md)或 [GitHub 原文](https://github.com/saya-ch/dsh-mobile/blob/main/CHANGELOG.md)。GitHub Releases 提供可下载安装包与自动生成的提交说明。
 
 ## Windows 0.1.7-alpha - 2026-12-26
 
@@ -73,4 +73,4 @@
 - Android 各语言移除 iroh 实验性措辞。
 - 保持既有 Android 包名、签名者与已保存配对，支持就地升级。
 
-> 更早版本的更新记录请查看[英文完整版](/en/changelog/)或 [GitHub CHANGELOG.md](https://github.com/saya-ch/dsh-mobile/blob/main/CHANGELOG.md)。
+> 更早版本的更新记录请查看[英文完整版](CHANGELOG.md)或 [GitHub CHANGELOG.md](https://github.com/saya-ch/dsh-mobile/blob/main/CHANGELOG.md)。
