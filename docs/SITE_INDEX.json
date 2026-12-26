@@ -153,15 +153,6 @@
       "order": 13
     },
     {
-      "path": "apps/harmony/README.md",
-      "en_path": null,
-      "url": "/apps/harmony/",
-      "zh": "鸿蒙 HTTPS 客户端（社区预览）",
-      "en": "HarmonyOS HTTPS client (unreleased community preview)",
-      "cat": "clients",
-      "order": 100
-    },
-    {
       "path": "apps/harmony/ARCHITECTURE.md",
       "en_path": "apps/harmony/ARCHITECTURE.en.md",
       "url": "/apps/harmony/architecture/",
@@ -171,10 +162,10 @@
       "order": 100
     },
     {
-      "path": "apps/mobile/README.md",
-      "en_path": null,
+      "path": "apps/mobile/README.zh-CN.md",
+      "en_path": "apps/mobile/README.md",
       "url": "/apps/mobile/",
-      "zh": "Android App 说明",
+      "zh": "Android App 使用说明",
       "en": "DeepSeek Harness Android App",
       "cat": "clients",
       "order": 100
@@ -185,15 +176,6 @@
       "url": "/apps/mobile/android/boot-cache-patch/",
       "zh": "Android 启动资源缓存补丁",
       "en": "Android boot-asset cache",
-      "cat": "clients",
-      "order": 100
-    },
-    {
-      "path": "apps/windows/README.md",
-      "en_path": "apps/windows/README.en.md",
-      "url": "/apps/windows/",
-      "zh": "DSH Mobile Windows 客户端",
-      "en": "DSH Mobile Windows client",
       "cat": "clients",
       "order": 100
     },
@@ -221,6 +203,24 @@
       "url": "/apps/windows/installer/",
       "zh": "Windows 安装包说明",
       "en": "Windows installer",
+      "cat": "clients",
+      "order": 100
+    },
+    {
+      "path": "apps/harmony/README.zh-CN.md",
+      "en_path": "apps/harmony/README.md",
+      "url": "/docs/harmony/",
+      "zh": "鸿蒙 HTTPS 客户端（未发布社区预览）",
+      "en": "HarmonyOS HTTPS client (unreleased community preview)",
+      "cat": "clients",
+      "order": 100
+    },
+    {
+      "path": "apps/windows/README.md",
+      "en_path": "apps/windows/README.en.md",
+      "url": "/docs/windows/",
+      "zh": "DSH Mobile Windows 客户端",
+      "en": "DSH Mobile Windows client",
       "cat": "clients",
       "order": 100
     },
