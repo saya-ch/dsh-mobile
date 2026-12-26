@@ -170,7 +170,8 @@ saves is not measured: compare the job durations with `gh api .../jobs` after th
 number is claimed.
 
 The version matrix stays whole on a pull request and runs in full on a schedule.
-[ci-matrix-schedule.yml](../../../../.github/workflows/ci-matrix-schedule.yml) sweeps the same twelve versions
+[ci-matrix-schedule.yml](../../../../.github/workflows/ci-matrix-schedule.yml) sweeps the same ten versions
 on `main`, and `tests/ci-path-workflows.test.ts` asserts that the sweep and the pull request lane cover the
 same versions and the same steps. Shortening the matrix itself is a different decision: it belongs to the
-compatibility policy, not to a speed change. See [Rolling upstream version support](compatibility-and-upstream.md#rolling-upstream-version-support).
+compatibility policy — the rolling window and its current size are recorded in
+[Rolling upstream version support](compatibility-and-upstream.md#rolling-upstream-version-support), not to a speed change.
