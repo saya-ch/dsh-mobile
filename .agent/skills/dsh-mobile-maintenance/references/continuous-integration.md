@@ -173,4 +173,4 @@ The version matrix stays whole on a pull request and runs in full on a schedule.
 [ci-matrix-schedule.yml](../../../../.github/workflows/ci-matrix-schedule.yml) sweeps the same twelve versions
 on `main`, and `tests/ci-path-workflows.test.ts` asserts that the sweep and the pull request lane cover the
 same versions and the same steps. Shortening the matrix itself is a different decision: it belongs to the
-compatibility policy, not to a speed change.
+compatibility policy, not to a speed change. See [Rolling upstream version support](compatibility-and-upstream.md#rolling-upstream-version-support).
