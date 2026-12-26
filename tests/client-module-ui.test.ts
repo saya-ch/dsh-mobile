@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { CLIENT_MODULE_COPY, CLIENT_MODULE_REQUEST_TIMEOUT_MS, CLIENT_MODULE_STYLES, ClientModuleRequestTimeout, clientModuleTotalLabel, parseClientModuleView, requestClientModuleView } from '../src/client-module-ui.js'
+import { CLIENT_MODULE_COPY, CLIENT_MODULE_REQUEST_TIMEOUT_MS, CLIENT_MODULE_STYLES, ClientModuleRequestTimeout, clientModuleTotalLabel, closeClientModuleDialog, createClientModuleSettingsCard, disposeClientModuleDialogs, hasOpenClientModuleDialog, openClientModuleSettings, parseClientModuleView, requestClientModuleView } from '../src/client-module-ui.js'
 import { ClientModuleDraft } from '../src/client-module-presentation.js'
 
 describe('client module settings response', () => {
@@ -189,5 +189,90 @@ describe('module settings request lifetime', () => {
     await expect(requestClientModuleView('computer', new AbortController().signal, { reset: true })).rejects.toThrow('invalid location')
     expect(vi.getTimerCount()).toBe(0)
     expect(fetch).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('desktop client module settings card and dialog tracking', () => {
+  afterEach(() => { disposeClientModuleDialogs(); vi.unstubAllGlobals() })
+
+  it('builds a localized card and tracks open dialogs cleanly', () => {
+    const bodyChildren: unknown[] = []
+    const makeEl = (tag: string) => {
+      const listeners = new Map<string, Array<(event?: unknown) => void>>()
+      const node: Record<string, unknown> = {
+        tagName: tag.toUpperCase(),
+        className: '',
+        textContent: '',
+        type: '',
+        lang: '',
+        open: false,
+        disabled: false,
+        checked: false,
+        value: '',
+        placeholder: '',
+        tabIndex: 0,
+        dataset: {},
+        children: [] as unknown[],
+        classList: { add: vi.fn(), remove: vi.fn(), toggle: vi.fn() },
+        setAttribute: vi.fn(),
+        append(...items: unknown[]) { (this.children as unknown[]).push(...items) },
+        replaceChildren(...items: unknown[]) { this.children = [...items] },
+        addEventListener(name: string, fn: (event?: unknown) => void) {
+          const list = listeners.get(name) ?? []; list.push(fn); listeners.set(name, list)
+        },
+        removeEventListener: vi.fn(),
+        click() { for (const fn of listeners.get('click') ?? []) fn({ currentTarget: node }) },
+        focus: vi.fn(),
+        showModal() { this.open = true },
+        close() { this.open = false },
+        remove() { const idx = bodyChildren.indexOf(node); if (idx >= 0) bodyChildren.splice(idx, 1) },
+      }
+      return node
+    }
+    const fakeDoc = {
+      createElement: makeEl,
+      body: { append: (...items: unknown[]) => { bodyChildren.push(...items) } },
+    }
+    vi.stubGlobal('document', fakeDoc)
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { confirm: () => true }))
+    vi.stubGlobal('location', { protocol: 'http:', hostname: '127.0.0.1' })
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<never>(() => {})))
+
+    expect(hasOpenClientModuleDialog()).toBe(false)
+    const card = createClientModuleSettingsCard(fakeDoc as unknown as Document, 'computer', 'zh') as unknown as {
+      className: string
+      lang: string
+      children: Array<{ children: Array<{ textContent: string }>; textContent: string; click: () => void }>
+    }
+    expect(card.className).toBe('dsh-mobile-control__settings-card dsh-module-row')
+    expect(card.lang).toBe('zh')
+    expect(card.children[0]!.children[0]!.textContent).toBe(CLIENT_MODULE_COPY.zh.title)
+    expect(card.children[0]!.children[1]!.textContent).toBe(CLIENT_MODULE_COPY.zh.computer)
+    expect(card.children[1]!.textContent).toBe(CLIENT_MODULE_COPY.zh.open)
+
+    card.children[1]!.click()
+    expect(hasOpenClientModuleDialog()).toBe(true)
+    disposeClientModuleDialogs()
+    expect(hasOpenClientModuleDialog()).toBe(false)
+
+    // Also verify calling openClientModuleSettings directly registers and clears cleanly on normal close.
+    openClientModuleSettings('computer', 'en')
+    expect(hasOpenClientModuleDialog()).toBe(true)
+    expect(closeClientModuleDialog()).toBe(true)
+    expect(hasOpenClientModuleDialog()).toBe(false)
+    expect(closeClientModuleDialog()).toBe(false)
+
+    // Verify a throwing showModal() never leaks an entry in openDialogs.
+    const throwingDoc = {
+      ...fakeDoc,
+      createElement: (tag: string) => {
+        const el = makeEl(tag)
+        if (tag === 'dialog') el.showModal = () => { throw new Error('showModal failed') }
+        return el
+      },
+    }
+    vi.stubGlobal('document', throwingDoc)
+    expect(() => openClientModuleSettings('computer', 'en')).toThrow('showModal failed')
+    expect(hasOpenClientModuleDialog()).toBe(false)
   })
 })

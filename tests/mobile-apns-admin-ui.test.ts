@@ -88,6 +88,16 @@ class FakeElement extends EventTarget {
 
   get classList() {
     return {
+      add: (...items: string[]) => {
+        const names = new Set(this.className.split(' ').filter(Boolean))
+        for (const name of items) names.add(name)
+        this.className = [...names].join(' ')
+      },
+      remove: (...items: string[]) => {
+        const names = new Set(this.className.split(' ').filter(Boolean))
+        for (const name of items) names.delete(name)
+        this.className = [...names].join(' ')
+      },
       toggle: (name: string, enabled?: boolean) => {
         const names = new Set(this.className.split(' ').filter(Boolean))
         const next = enabled === undefined ? !names.has(name) : enabled
@@ -1380,10 +1390,70 @@ describe('APNs admin 8-locale dictionary coverage and styles', () => {
     openPanel()
     const settingsView = mountedDoc.querySelector('.is-settings')!
     expect(settingsView.hidden).toBe(true)
-    expect(settingsView.querySelector('.dsh-mobile-control__apns')).not.toBeNull()
+    const modulesCard = settingsView.querySelector('.dsh-mobile-control__settings-card')
+    const apnsCard = settingsView.querySelector('.dsh-mobile-control__apns')
+    expect(modulesCard).not.toBeNull()
+    expect(apnsCard).not.toBeNull()
+    expect(settingsView.children.indexOf(modulesCard!)).toBeLessThan(settingsView.children.indexOf(apnsCard!))
     const settingsBtn = mountedDoc.querySelectorAll('button').find(b => b.getAttribute('aria-label') === MOBILE_CONTROL_MESSAGES.en.openSettings)!
     settingsBtn.click()
     expect(settingsView.hidden).toBe(false)
     expect(settingsView.querySelector('.dsh-mobile-control__apns-toggle')?.getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('keeps the Mobile Access modal open while a client module dialog is open and routes Escape to the dialog', () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/api/mobile-access/client-modules')) {
+        return Response.json({ source: 'computer', excludedClientModules: [], entries: [{ id: 'core', required: true, dependencies: [] }] })
+      }
+      return Response.json({})
+    })
+    const { doc: mountedDoc, openPanel } = mountClientSurface('http://127.0.0.1:3080/', fetchMock)
+    openPanel()
+    const panel = mountedDoc.querySelector('.dsh-mobile-control__panel')!
+    const settingsBtn = mountedDoc.querySelectorAll('button').find(b => b.getAttribute('aria-label') === MOBILE_CONTROL_MESSAGES.en.openSettings)!
+    settingsBtn.click()
+    const manageBtn = mountedDoc.querySelector('.dsh-mobile-control__settings-card')!.querySelector('.dsh-module-button')!
+    Object.defineProperty(manageBtn, 'isConnected', { value: true, configurable: true })
+    // FakeElement does not implement showModal/close on <dialog>, so stub them in this test.
+    const originalCreate = mountedDoc.createElement.bind(mountedDoc)
+    mountedDoc.createElement = ((tag: string) => {
+      const node = originalCreate(tag)
+      if (tag === 'dialog') {
+        const dialogNode = node as FakeElement & { open: boolean; showModal: () => void; close: () => void }
+        dialogNode.open = false
+        dialogNode.showModal = () => { dialogNode.open = true }
+        dialogNode.close = () => { dialogNode.open = false }
+      }
+      return node
+    }) as typeof mountedDoc.createElement
+    const windowTarget = globalThis.window as unknown as EventTarget
+    manageBtn.click()
+    const dialog = mountedDoc.querySelector('.dsh-module-dialog') as (FakeElement & { open: boolean }) | null
+    expect(dialog?.open).toBe(true)
+
+    const outside = new Event('pointerdown')
+    Object.defineProperty(outside, 'target', { value: dialog })
+    mountedDoc.dispatchEvent(outside)
+    expect(panel.hidden).toBe(false)
+
+    // Verify panel's own keydown guard ignores Escape while the module dialog is open.
+    const panelEscape = new Event('keydown', { cancelable: true }) as KeyboardEvent
+    Object.defineProperty(panelEscape, 'key', { value: 'Escape' })
+    panel.dispatchEvent(panelEscape)
+    expect(panel.hidden).toBe(false)
+
+    const escape = new Event('keydown', { cancelable: true }) as KeyboardEvent
+    Object.defineProperty(escape, 'key', { value: 'Escape' })
+    windowTarget.dispatchEvent(escape)
+    expect(mountedDoc.querySelector('.dsh-module-dialog')).toBeNull()
+    expect(panel.hidden).toBe(false)
+    expect(manageBtn.focused).toBe(true)
+
+    // After closing the module dialog, clicking outside must dismiss the Mobile Access modal again.
+    const outsideAfterClose = new Event('pointerdown')
+    Object.defineProperty(outsideAfterClose, 'target', { value: mountedDoc.body })
+    mountedDoc.dispatchEvent(outsideAfterClose)
+    expect(panel.hidden).toBe(true)
   })
 })

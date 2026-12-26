@@ -186,7 +186,7 @@ Routes under `/mobile-access/push/`: `config`, `subscription`, `preferences`, `d
 
 - **iOS App push (APNs):** configured under **Mobile access → Settings** (alongside Diagnostics and Device) through the strictly loopback-only `/api/mobile-access/push/apns` route; the `.p8` key is write-only and never echoed back.
 - **Agent Team response deferral:** when DSH exposes the optional `subagents` runtime, ordinary lead responses on Web Push, iOS APNs and Android task notifications/progress wait for teammates to settle within the 30-minute outcome expiry so only the latest lead turn notifies.
-- **General settings grouping:** plugin-added rows live in their own **Mobile access** block under **Settings → General** on DSH hosts that support `settings.general.group` (falling back to flat rows on older hosts).
+- **General settings grouping:** on mobile pages, plugin-added rows live in their own **Mobile access** block under **Settings → General** on DSH hosts that support `settings.general.group` (falling back to flat rows on older hosts). Computer-side defaults (mobile page modules) and APNs live under **Mobile Access → Settings**.
 
 ## Other clients and version floors
 

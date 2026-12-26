@@ -84,19 +84,14 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function installFooter(locale = 'en-US', hostname = 'localhost', { grouped = true }: { grouped?: boolean } = {}) {
+function installFooter(locale = 'en-US', hostname = 'localhost') {
   vi.useFakeTimers()
   const document = new FakeDocument()
   document.documentElement.lang = locale
   const window = Object.assign(new EventTarget(), { setTimeout, clearTimeout, setInterval, clearInterval })
   const disconnect = vi.fn()
   const disposeSlot = vi.fn()
-  const disposeGroup = vi.fn()
-  const disposeSettings = vi.fn()
-  const injectSlot = vi.fn((name: string, install: () => () => void) => {
-    if (name === 'settings.general.group' && !grouped) return () => {}
-    return install()
-  })
+  const injectSlot = vi.fn((_name: string, install: () => () => void) => install())
   let renderer: ((wide: boolean) => ReactElement<TriggerProps>) | undefined
 
   vi.stubGlobal('document', document)
@@ -120,18 +115,6 @@ function installFooter(locale = 'en-US', hostname = 'localhost', { grouped = tru
     slots: {
       inject: injectSlot,
       register(options, component) {
-        if (options.name === 'settings.general.group') {
-          expect(options).toMatchObject({ id: 'dsh-mobile', order: 65 })
-          return disposeGroup
-        }
-        if (options.name === 'dsh-mobile.settings.general.item' || options.name === 'settings.general.item') {
-          expect(options.name).toBe(grouped ? 'dsh-mobile.settings.general.item' : 'settings.general.item')
-          expect(options).toMatchObject({ id: 'dsh-mobile-client-modules', order: 125 })
-          const row = component({} as never) as ReactElement<{ scope: string; locale: string }>
-          expect(row.props.scope).toBe('computer')
-          expect(row.props.locale).toBe(locale.split('-')[0] === 'zh' ? 'zh' : locale.split('-')[0] === 'it' ? 'it' : 'en')
-          return disposeSettings
-        }
         expect(options).toMatchObject({ name: 'sidebar.footer.action', id: 'dsh-mobile', order: 40 })
         renderer = wide => component({ wide } as never) as ReactElement<TriggerProps>
         return disposeSlot
@@ -143,8 +126,6 @@ function installFooter(locale = 'en-US', hostname = 'localhost', { grouped = tru
     document,
     disconnect,
     disposeSlot,
-    disposeGroup,
-    disposeSettings,
     injectSlot,
     render(wide: boolean): ReactElement<TriggerProps> {
       if (renderer === undefined) throw new Error('Mobile Access footer was not registered')
@@ -231,13 +212,17 @@ describe('desktop Mobile Access footer', () => {
   })
 
   it.each([
-    ['en-US', 'Mobile access'],
-    ['zh-CN', '移动访问'],
-    ['it-IT', 'Accesso mobile'],
-  ])('keeps a localized accessible name and the same vector icon in both widths for %s', (locale, label) => {
+    ['en-US', 'Mobile access', 'Mobile page modules', 'Mobile defaults for this computer. Desktop plugins are unchanged.', 'Manage'],
+    ['zh-CN', '移动访问', '移动页面模块', '设置此电脑的移动访问默认项；电脑插件不变。', '管理'],
+    ['it-IT', 'Accesso mobile', 'Moduli della pagina mobile', 'Predefiniti mobile del computer; i plugin non cambiano.', 'Gestisci'],
+  ])('keeps a localized accessible name, desktop Settings card, and vector icon in both widths for %s', (locale, label, modulesTitle, modulesDesc, manageLabel) => {
     const footer = installFooter(locale)
-    expect(footer.injectSlot.mock.calls.map(([name]) => name)).toEqual(['settings.general.group', 'dsh-mobile.settings.general.item', 'sidebar.footer.action'])
-    expect(footer.injectSlot).toHaveBeenNthCalledWith(3, 'sidebar.footer.action', expect.any(Function))
+    expect(footer.injectSlot.mock.calls.map(([name]) => name)).toEqual(['sidebar.footer.action'])
+    const settingsCard = footer.document.querySelector('.is-settings')?.querySelectorAll('.dsh-mobile-control__settings-card')[0] ?? null
+    expect(settingsCard).not.toBeNull()
+    expect(settingsCard?.querySelectorAll('.dsh-module-title')[0]?.textContent).toBe(modulesTitle)
+    expect(settingsCard?.querySelectorAll('.dsh-module-description')[0]?.textContent).toBe(modulesDesc)
+    expect(settingsCard?.querySelectorAll('.dsh-module-button')[0]?.textContent).toBe(manageLabel)
     for (const wide of [true, false]) {
       const tree = footer.render(wide)
       const children = Children.toArray(tree.props.children) as ReactElement<{ children?: ReactNode }>[]
@@ -292,8 +277,7 @@ describe('desktop Mobile Access footer', () => {
 
   it('registers the desktop footer on a private LAN address', () => {
     const footer = installFooter('zh-CN', '192.168.50.23')
-    expect(footer.injectSlot.mock.calls.map(([name]) => name)).toEqual(['settings.general.group', 'dsh-mobile.settings.general.item', 'sidebar.footer.action'])
-    expect(footer.injectSlot).toHaveBeenNthCalledWith(3, 'sidebar.footer.action', expect.any(Function))
+    expect(footer.injectSlot.mock.calls.map(([name]) => name)).toEqual(['sidebar.footer.action'])
     expect(footer.render(true).props).toMatchObject({ 'aria-label': '移动访问', title: '移动访问' })
   })
 
@@ -313,7 +297,6 @@ describe('desktop Mobile Access footer', () => {
     expect(footer.document.querySelector('.dsh-mobile-control__panel')).toBeNull()
     expect(footer.document.head.children).toHaveLength(0)
     expect(footer.disposeSlot).toHaveBeenCalledOnce()
-    expect(footer.disposeSettings).toHaveBeenCalledOnce()
     expect(footer.disconnect).toHaveBeenCalledOnce()
   })
 })

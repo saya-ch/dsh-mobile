@@ -24,7 +24,7 @@ import { readStatsToggleEnabled, statsToggleAvailable, subscribeStatsToggleEnabl
 import { MobileDisplayScaleRow } from './mobile-display-scale.js'
 import { installMobileGeneralSettingsGroup, registerMobileGeneralSetting } from './mobile-general-settings.js'
 import { MobileNativeSettingsActionController, type MobileNativeSettingsAction } from './mobile-native-settings-action.js'
-import { CLIENT_MODULE_STYLES, ClientModuleSettingsRow, closeClientModuleDialog, disposeClientModuleDialogs } from './client-module-ui.js'
+import { CLIENT_MODULE_STYLES, ClientModuleSettingsRow, closeClientModuleDialog, createClientModuleSettingsCard, disposeClientModuleDialogs, hasOpenClientModuleDialog } from './client-module-ui.js'
 import { isDesktopAdminSurface, localAdminRequestHeaders } from './local-admin-host.js'
 import {
   decodeTaskNotificationNavigate,
@@ -2765,7 +2765,8 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   remoteColumns.append(providerSection, channelPane)
   remoteView.append(remoteIntro, httpFrameWarning, remoteColumns)
   const settingsView = element('div', 'dsh-mobile-control__view is-settings'); settingsView.hidden = true
-  settingsView.append(apnsAdmin.section)
+  const clientModulesSection = createClientModuleSettingsCard(document, 'computer', locale)
+  settingsView.append(clientModulesSection, apnsAdmin.section)
   diagnosticsView.append(diagnosticsIntro, diagnosticsSummary, diagnosticsToolbar, diagnosticsFeedback, diagnosticsChecks, wsPathsSection, diagnosticsDetails)
   panel.append(header, releaseNotice, updateCard, appDownloads, extensionRecovery.section, remoteView, diagnosticsView, devicesView, settingsView); root.append(mask, panel); document.body.append(root)
   let running = false
@@ -2964,7 +2965,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     for (const trigger of document.querySelectorAll('.dsh-mobile-control__trigger')) trigger.setAttribute('aria-expanded', String(open))
   }
   panel.addEventListener('keydown', event => {
-    if (event.defaultPrevented) return
+    if (event.defaultPrevented || hasOpenClientModuleDialog()) return
     if (event.key === 'Escape') { event.preventDefault(); setOpen(false); return }
     if (event.key !== 'Tab') return
     const controls = [...panel.querySelectorAll<HTMLElement>('button,a[href],input,select,textarea,[tabindex]')]
@@ -5499,7 +5500,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   })
   close.addEventListener('click', () => { setOpen(false) })
   const dismiss = (event: PointerEvent): void => {
-    if (panel.hidden || !(event.target instanceof Node)) return
+    if (panel.hidden || hasOpenClientModuleDialog() || !(event.target instanceof Node)) return
     if (!panel.contains(event.target) && !irohQrZoom.contains(event.target) && !document.querySelector('.dsh-mobile-control__trigger')?.contains(event.target)) setOpen(false)
   }
   document.addEventListener('pointerdown', dismiss)
@@ -5519,7 +5520,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     }, () => { /* gateway unreachable; dot keeps its last state */ })
   }
   const wsBlockedPoll = window.setInterval(() => { pollWsBlocked(); if (!panel.hidden) void extensionRecovery.refresh() }, 20_000)
-  return { remove: () => { lifecycle.abort(); extensionRecovery.dispose(); apnsAdmin.dispose(); window.clearInterval(remotePoll); window.clearInterval(wsBlockedPoll); window.removeEventListener('focus', retryAfterSetup); document.removeEventListener('visibilitychange', retryAfterSetup); document.removeEventListener('pointerdown', dismiss); root.remove() }, toggle: () => { setOpen(panel.hidden !== false) }, isOpen: () => !panel.hidden }
+  return { remove: () => { lifecycle.abort(); disposeClientModuleDialogs(); extensionRecovery.dispose(); apnsAdmin.dispose(); window.clearInterval(remotePoll); window.clearInterval(wsBlockedPoll); window.removeEventListener('focus', retryAfterSetup); document.removeEventListener('visibilitychange', retryAfterSetup); document.removeEventListener('pointerdown', dismiss); root.remove() }, toggle: () => { setOpen(panel.hidden !== false) }, isOpen: () => !panel.hidden }
 }
 
 function mobileRequest(path: string, init: RequestInit = {}): Promise<Response> {
@@ -6888,7 +6889,15 @@ html[data-platform='darwin'] body > .dsh-mobile-control:not(#root){-webkit-app-r
 .dsh-mobile-control__remote-workspace section:first-child{border-top:0}
 .dsh-mobile-control__remote-workspace .dsh-mobile-control__details{border:0;border-radius:0;background:transparent;box-shadow:none}
 .dsh-mobile-control__self-hosted{border:0;border-radius:0;background:transparent;box-shadow:none}
-/* APNs administration lives inside the Settings subpage beside Diagnostics and Devices. */
+/* Computer-side mobile settings (module defaults and APNs) live inside the Settings subpage beside Diagnostics and Devices. */
+.dsh-mobile-control__view.is-settings{display:flex;flex-direction:column;gap:12px}
+.dsh-mobile-control__view.is-settings[hidden]{display:none}
+.dsh-mobile-control__view.is-settings .dsh-mobile-control__settings-card{flex:none;box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border:1px solid var(--dsw-alias-border-l2,#dbe1e8);border-radius:13px;background:var(--dsw-alias-bg-layer-1,#f7f8fa);color:var(--dsw-alias-label-primary,#16181d)}
+.dsh-mobile-control__view.is-settings .dsh-mobile-control__settings-card .dsh-module-title{font:600 13px/1.4 system-ui;color:var(--dsw-alias-label-primary,#16181d)}
+.dsh-mobile-control__view.is-settings .dsh-mobile-control__settings-card .dsh-module-description{margin-top:2px;font-size:12px;line-height:1.45;color:var(--dsw-alias-label-secondary,#606873)}
+.dsh-mobile-control__view.is-settings .dsh-mobile-control__settings-card .dsh-module-button{flex:none;min-height:36px;padding:6px 14px;border:1px solid var(--dsw-alias-border-l3,#cfd5dd);border-radius:10px;background:var(--dsw-alias-bg-layer-2,#fff);color:var(--dsw-alias-label-primary,#16181d);font:600 12px/1.3 system-ui}
+.dsh-mobile-control__view.is-settings .dsh-mobile-control__settings-card .dsh-module-button:hover:not(:disabled){border-color:#6f96db;background:var(--dsw-alias-interactive-bg-hover,#f1f5f9)}
+.dsh-mobile-control__view.is-settings .dsh-mobile-control__settings-card .dsh-module-button:active:not(:disabled){border-color:#6f96db;background:var(--dsw-alias-interactive-bg-active,#e8ebf0)}
 .dsh-mobile-control__view.is-settings .dsh-mobile-control__apns{border:1px solid var(--dsw-alias-border-l2,#dbe1e8);border-radius:13px;overflow:hidden}
 .dsh-mobile-control__view.is-settings .dsh-mobile-control__apns-body{max-height:none;overflow:visible}
 ` + EXTENSION_RECOVERY_STYLES + APNS_ADMIN_STYLES
@@ -7235,7 +7244,10 @@ export function apply(ctx: ClientContext): void {
   let gatewayRejectionSink: MobileRejectionHandler | undefined
   let retryRecovery: (() => boolean) | undefined
   let refreshCustomization: (() => void) | undefined
-  ctx.effect(() => installMobileGeneralSettingsGroup(ctx.slots, () => MOBILE_CONTROL_MESSAGES[selectedMobileControlLocale()].mobileAccess, ctx), 'dsh-mobile: general settings group')
+  ctx.effect(() => {
+    if (isDesktopAdminSurface(location.hostname, location.search, window.__DSH_MOBILE_FRONTEND__, location.protocol)) return
+    return installMobileGeneralSettingsGroup(ctx.slots, () => MOBILE_CONTROL_MESSAGES[selectedMobileControlLocale()].mobileAccess, ctx)
+  }, 'dsh-mobile: general settings group')
   ctx.effect(() => installMobileUiLocalePersistence(document, window), 'dsh-mobile: browser UI locale persistence')
 
   ctx.effect(() => {
@@ -7286,10 +7298,10 @@ export function apply(ctx: ClientContext): void {
     const removeVoiceSession = installVoiceSession(!desktopAdmin)
     const removeDraftTransfer = !desktopAdmin && document.querySelector('meta[name="dsh-mobile-gateway"][content="authenticated"]') !== null
       ? installDraftTransfer(ctx, window, document) : () => undefined
-    const removeModuleSettings = registerMobileGeneralSetting(ctx.slots, {
-      id: 'dsh-mobile-client-modules', order: 125,
-    }, () => createElement(ClientModuleSettingsRow, { scope: desktopAdmin ? 'computer' : 'device', locale: selectedMobileControlLocale() }), ctx)
     if (!desktopAdmin) {
+      const removeModuleSettings = registerMobileGeneralSetting(ctx.slots, {
+        id: 'dsh-mobile-client-modules', order: 125,
+      }, () => createElement(ClientModuleSettingsRow, { scope: 'device', locale: selectedMobileControlLocale() }), ctx)
       const localFont = installMobileFontPreference()
       const dedicatedStats = window.__DSH_MOBILE_FRONTEND__ === 'dedicated'
         && document.querySelector('meta[name="dsh-mobile-gateway"][content="authenticated"]') !== null
@@ -7394,7 +7406,7 @@ export function apply(ctx: ClientContext): void {
       ))
       return () => { disposeSlot(); control.remove() }
     })
-    return () => { disposeClientModuleDialogs(); removeModuleSettings(); removeControl(); removeCustom(); removeVoiceSession(); removeDraftTransfer(); style.remove() }
+    return () => { disposeClientModuleDialogs(); removeControl(); removeCustom(); removeVoiceSession(); removeDraftTransfer(); style.remove() }
   }, 'dsh-mobile: stock mobile adaptation and local control')
 }
 

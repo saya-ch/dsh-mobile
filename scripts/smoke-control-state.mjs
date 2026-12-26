@@ -218,6 +218,17 @@ async function withControl(browser, name, options, run) {
       hold(entry, response)
       return
     }
+    if (pathname === `${prefix}/client-modules` && request.method === 'GET') {
+      json(response, 200, {
+        source: 'computer',
+        excludedClientModules: [],
+        entries: [
+          { id: 'fixture-core', required: true, dependencies: [] },
+          { id: 'fixture-optional', required: false, dependencies: ['fixture-core'] },
+        ],
+      })
+      return
+    }
     if (pathname === `${prefix}/lan/networks`) {
       json(response, 200, {
         supported: true,
@@ -392,17 +403,7 @@ async function withControl(browser, name, options, run) {
           inject: (_name, install) => install(),
           register: (metadata, render) => {
             let node
-            if (metadata.name === 'settings.general.group' && metadata.id === 'dsh-mobile') {
-              const group = document.createElement('section')
-              group.dataset.settingsGroup = metadata.id
-              const child = render({ renderSlot: () => document.createElement('div') })
-              group.append(child)
-              document.querySelector('#fixture-settings').append(group)
-              return () => { group.remove() }
-            }
-            if ((metadata.name === 'dsh-mobile.settings.general.item' || metadata.name === 'settings.general.item') && metadata.id === 'dsh-mobile-client-modules') {
-              node = render({}); document.querySelector('#fixture-settings').append(node)
-            } else if (metadata.name === 'sidebar.footer.action' && metadata.id === 'dsh-mobile') {
+            if (metadata.name === 'sidebar.footer.action' && metadata.id === 'dsh-mobile') {
               node = render({ wide: true }); document.querySelector('#fixture-sidebar').append(node)
             } else throw new Error(`Unexpected control fixture slot: ${metadata.name} ${metadata.id}`)
             return () => { node.remove() }
@@ -429,8 +430,7 @@ async function withControl(browser, name, options, run) {
     ).then(entries => entries[previous])
     await waitUntil(() => page.locator('.dsh-mobile-control__provider.is-origin').getAttribute('aria-pressed'), value => value === 'true', `${name}: initial remote render`)
     if (!options.layoutFixture) {
-      assert.equal(await page.locator('#fixture-settings .dsh-module-title').textContent(), 'Mobile page modules', `${name}: missing General settings registration`)
-      assert.equal(await page.locator('#fixture-settings .dsh-module-description').textContent(), 'Mobile defaults for this computer. Desktop plugins are unchanged.', `${name}: General settings did not use computer scope`)
+      assert.equal(await page.locator('#fixture-settings').evaluate(node => node.children.length), 0, `${name}: desktop registered General settings unexpectedly`)
     }
     await page.locator('.dsh-mobile-control__trigger').click()
     const ui = {
@@ -2428,6 +2428,46 @@ try {
     assert.equal(await remove.isDisabled(), true)
     assert.equal(await refreshBtn.isVisible(), true)
     state.apnsDeleteResponseOverride = undefined
+  })
+  cases++
+
+  await withControl(browser, 'desktop mobile page modules live in Settings subpage without closing panel on dialog click or Escape', {}, async ({ page, waitRequest, consumed, settle }) => {
+    const copy = await page.evaluate(() => window.mobileClient.MOBILE_CONTROL_MESSAGES.en)
+    const modulesPath = `${prefix}/client-modules`
+    assert.equal(await page.locator('#fixture-settings').evaluate(node => node.children.length), 0, 'Desktop General settings must stay empty')
+    const panel = page.locator('.dsh-mobile-control__panel')
+    await page.getByRole('button', { name: copy.openSettings, exact: true }).click()
+    const settingsView = panel.locator('.dsh-mobile-control__view.is-settings')
+    const card = settingsView.locator('.dsh-mobile-control__settings-card')
+    const apns = settingsView.locator('.dsh-mobile-control__apns')
+    assert.equal(await card.isVisible(), true, 'Modules card missing in Settings subpage')
+    assert.equal(await card.locator('.dsh-module-title').textContent(), 'Mobile page modules')
+    assert.equal(await card.locator('.dsh-module-description').textContent(), 'Mobile defaults for this computer. Desktop plugins are unchanged.')
+    const order = await settingsView.evaluate(node => ({
+      card: [...node.children].findIndex(child => child.classList.contains('dsh-mobile-control__settings-card')),
+      apns: [...node.children].findIndex(child => child.classList.contains('dsh-mobile-control__apns')),
+    }))
+    assert(order.card >= 0 && order.apns > order.card, 'Modules card should sit above APNs card')
+
+    const manage = card.locator('.dsh-module-button')
+    const before = await consumed(modulesPath)
+    await manage.click()
+    await waitRequest('GET', modulesPath)
+    await settle(modulesPath, before)
+    const dialog = page.locator('.dsh-module-dialog[open]')
+    assert.equal(await dialog.isVisible(), true, 'Module dialog did not open')
+
+    await dialog.locator('h2').click()
+    assert.equal(await panel.isVisible(), true, 'Clicking inside module dialog closed Mobile Access modal')
+    assert.equal(await dialog.isVisible(), true, 'Clicking inside module dialog closed itself')
+
+    await page.keyboard.press('Escape')
+    assert.equal(await page.locator('.dsh-module-dialog').count(), 0, 'Escape did not close module dialog')
+    assert.equal(await panel.isVisible(), true, 'Escape closed underlying Mobile Access modal')
+    assert.equal(await manage.evaluate(node => node === document.activeElement), true, 'Escape did not restore focus to Manage button')
+
+    await page.mouse.click(4, 4)
+    assert.equal(await panel.isVisible(), false, 'Outside click after closing module dialog did not dismiss Mobile Access modal')
   })
   cases++
   console.log(`Control-state browser smoke passed (${cases} cases; owned HTTP controller fixtures).`)
