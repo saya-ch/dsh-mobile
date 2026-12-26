@@ -42,6 +42,19 @@ public class InputModalityTests
     [InlineData(Key.LeftCtrl)]
     [InlineData(Key.RightAlt)]
     [InlineData(Key.LWin)]
+    [InlineData(Key.None)]
+    [InlineData(Key.Snapshot)]
+    [InlineData(Key.Capital)]
+    [InlineData(Key.NumLock)]
+    [InlineData(Key.Scroll)]
+    [InlineData(Key.VolumeMute)]
+    [InlineData(Key.VolumeDown)]
+    [InlineData(Key.VolumeUp)]
+    [InlineData(Key.MediaNextTrack)]
+    [InlineData(Key.MediaPreviousTrack)]
+    [InlineData(Key.MediaStop)]
+    [InlineData(Key.MediaPlayPause)]
+    [InlineData(Key.ImeProcessed)]
     public void ModifierOnlyPressesDoNotTurnCuesOn(Key key)
     {
         Assert.False(InputModality.IsNavigationKey(key));

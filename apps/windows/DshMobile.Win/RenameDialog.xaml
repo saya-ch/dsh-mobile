@@ -7,19 +7,22 @@
         TextElement.Foreground="{DynamicResource PrimaryTextBrush}"
         ResizeMode="NoResize" ShowInTaskbar="False"
         WindowStartupLocation="CenterOwner">
-    <Border Margin="6" Background="{DynamicResource CardElevatedBrush}"
-            BorderBrush="{DynamicResource CardBorderBrush}"
-            BorderThickness="1" CornerRadius="14">
-        <!-- The shadow sits on its own text-free sibling layer: WPF rasterizes an Effect
-             subtree first, which turns off ClearType for every glyph inside it (issue #575).
-             The content Grid above has no Effect, so dialog text stays crisp. -->
-        <Grid>
-            <Border CornerRadius="14" Background="{DynamicResource CardElevatedBrush}"
-                    BorderThickness="0" IsHitTestVisible="False">
-                <Border.Effect>
-                    <DynamicResource ResourceKey="CardShadow" />
-                </Border.Effect>
-            </Border>
+    <!-- The shadow sits on its own text-free sibling layer behind the bordered content:
+         WPF rasterizes an Effect subtree first, which turns off ClearType for every glyph
+         inside it (issue #575), and placing the shadow inside the outer Border paints over
+         its 1 DIP stroke. ClearTypeHint="Enabled" keeps dialog text crisp inside the
+         layered window. -->
+    <Grid Margin="6">
+        <Border CornerRadius="14" Background="{DynamicResource CardElevatedBrush}"
+                BorderThickness="0" IsHitTestVisible="False">
+            <Border.Effect>
+                <DynamicResource ResourceKey="CardShadow" />
+            </Border.Effect>
+        </Border>
+        <Border Background="{DynamicResource CardElevatedBrush}"
+                BorderBrush="{DynamicResource CardBorderBrush}"
+                BorderThickness="1" CornerRadius="14"
+                RenderOptions.ClearTypeHint="Enabled">
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
@@ -61,6 +64,6 @@
                     </StackPanel>
                 </StackPanel>
             </Grid>
-        </Grid>
-    </Border>
+        </Border>
+    </Grid>
 </Window>

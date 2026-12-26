@@ -540,22 +540,23 @@
                                    IsOpen="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"
                                    PopupAnimation="Fade" Focusable="False">
                                 <!-- Raised-layer shell: the shadow lives on a text-free
-                                     sibling layer, so the combo item labels keep ClearType
-                                     (issue #575); the item text would otherwise be soft. -->
-                                <Border CornerRadius="9" MinWidth="{TemplateBinding ActualWidth}"
-                                        Background="{DynamicResource CardBrush}"
-                                        BorderBrush="{DynamicResource OutlineBrush}" BorderThickness="1"
-                                        Margin="0,0,8,10">
-                                    <Grid>
-                                        <Border CornerRadius="9" Background="{DynamicResource CardBrush}"
-                                                BorderThickness="0" IsHitTestVisible="False"
-                                                Effect="{DynamicResource CardShadow}" />
+                                     sibling layer behind the bordered content, so the
+                                     border stroke is never darkened and the combo item
+                                     labels keep ClearType (issue #575). -->
+                                <Grid MinWidth="{TemplateBinding ActualWidth}" Margin="0,0,8,10">
+                                    <Border CornerRadius="9" Background="{DynamicResource CardBrush}"
+                                            BorderThickness="0" IsHitTestVisible="False"
+                                            Effect="{DynamicResource CardShadow}" />
+                                    <Border CornerRadius="9"
+                                            Background="{DynamicResource CardBrush}"
+                                            BorderBrush="{DynamicResource OutlineBrush}" BorderThickness="1"
+                                            RenderOptions.ClearTypeHint="Enabled">
                                         <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False"
                                                       MaxHeight="300">
                                             <ItemsPresenter />
                                         </ScrollViewer>
-                                    </Grid>
-                                </Border>
+                                    </Border>
+                                </Grid>
                             </Popup>
                         </Grid>
                         <ControlTemplate.Triggers>
@@ -929,6 +930,7 @@
                                     BorderThickness="{TemplateBinding BorderThickness}"
                                     CornerRadius="8"
                                     Padding="{TemplateBinding Padding}"
+                                    RenderOptions.ClearTypeHint="Enabled"
                                     SnapsToDevicePixels="True">
                                 <ContentPresenter />
                             </Border>

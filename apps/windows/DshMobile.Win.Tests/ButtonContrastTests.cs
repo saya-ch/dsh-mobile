@@ -179,46 +179,51 @@ public class ButtonContrastTests
     {
         OnStaThread(() =>
         {
-            lock (Gate)
+            var style = (Style)Application.Current!.Resources["PrimaryButton"];
+            var button = new System.Windows.Controls.Button { Style = style, Content = "Connect", Width = 120 };
+            var window = new Window
             {
-                EnsureApplication();
-                var style = (Style)Application.Current!.Resources["PrimaryButton"];
-                var button = new System.Windows.Controls.Button { Style = style, Content = "Connect", Width = 120 };
-                var window = new Window { Content = button, Width = 300, Height = 200 };
-                try
+                Content = button,
+                Width = 300,
+                Height = 200,
+                ShowInTaskbar = false,
+                WindowStyle = WindowStyle.None,
+                AllowsTransparency = true,
+                Opacity = 0,
+            };
+            try
+            {
+                window.Show();
+                button.UpdateLayout();
+                System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.DataBind);
+                // Pumping the dispatcher must not have started the product main window.
+                foreach (Window openWindow in Application.Current!.Windows)
                 {
-                    window.Show();
-                    button.UpdateLayout();
-                    System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.DataBind);
-                    // Pumping the dispatcher must not have started the product main window.
-                    foreach (Window openWindow in Application.Current!.Windows)
-                    {
-                        Assert.False(openWindow is MainWindow, "Test application must not open the product MainWindow");
-                    }
-                    var outline = (System.Windows.Controls.Border)button.Template.FindName("FocusOutline", button);
-
-                    InputModality.OnPointerPress();
-                    button.Focus();
-                    System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.DataBind);
-                    Assert.True(button.IsKeyboardFocused);
-                    Assert.False((bool)button.GetValue(FocusCues.KeyboardCuesProperty));
-                    Assert.Equal(Visibility.Collapsed, outline.Visibility);
-
-                    InputModality.OnKeyDown(Key.Tab);
-                    System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.DataBind);
-                    Assert.True((bool)button.GetValue(FocusCues.KeyboardCuesProperty));
-                    Assert.Equal(Visibility.Visible, outline.Visibility);
-
-                    InputModality.OnPointerPress();
-                    System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.DataBind);
-                    Assert.Equal(Visibility.Collapsed, outline.Visibility);
-                    return 0;
+                    Assert.False(openWindow is MainWindow, "Test application must not open the product MainWindow");
                 }
-                finally
-                {
-                    InputModality.OnKeyDown(Key.Tab);
-                    window.Close();
-                }
+                var outline = (System.Windows.Controls.Border)button.Template.FindName("FocusOutline", button);
+
+                InputModality.OnPointerPress();
+                button.Focus();
+                System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.DataBind);
+                Assert.True(button.IsKeyboardFocused);
+                Assert.False((bool)button.GetValue(FocusCues.KeyboardCuesProperty));
+                Assert.Equal(Visibility.Collapsed, outline.Visibility);
+
+                InputModality.OnKeyDown(Key.Tab);
+                System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.DataBind);
+                Assert.True((bool)button.GetValue(FocusCues.KeyboardCuesProperty));
+                Assert.Equal(Visibility.Visible, outline.Visibility);
+
+                InputModality.OnPointerPress();
+                System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.DataBind);
+                Assert.Equal(Visibility.Collapsed, outline.Visibility);
+                return 0;
+            }
+            finally
+            {
+                InputModality.OnKeyDown(Key.Tab);
+                window.Close();
             }
         });
     }
@@ -228,8 +233,16 @@ public class ButtonContrastTests
     {
         OnStaThread(() =>
         {
-            EnsureApplication();
-            var window = new Window { Width = 200, Height = 100 };
+            var window = new Window
+            {
+                Width = 200,
+                Height = 100,
+                ShowInTaskbar = false,
+                ShowActivated = false,
+                WindowStyle = WindowStyle.None,
+                AllowsTransparency = true,
+                Opacity = 0,
+            };
             try
             {
                 InputModality.Attach(window);
