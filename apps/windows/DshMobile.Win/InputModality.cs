@@ -1,6 +1,7 @@
 using System;
 using System.ComponentModel;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
 
 namespace DshMobile.Win;
@@ -21,7 +22,9 @@ namespace DshMobile.Win;
 /// </remarks>
 public sealed class InputModality : INotifyPropertyChanged
 {
-    private bool _showKeyboardCues = true;
+    private volatile bool _showKeyboardCues = true;
+    private static readonly object HandlerGate = new();
+    private static bool _contextMenuHandlersRegistered;
 
     /// <summary>Shared state for the whole application.</summary>
     public static InputModality Instance { get; } = new();
@@ -73,22 +76,61 @@ public sealed class InputModality : INotifyPropertyChanged
     /// <summary>Pure rule shared by the input handlers and unit tests.</summary>
     internal static bool IsNavigationKey(Key key) => key is not (
         Key.LeftShift or Key.RightShift or Key.LeftCtrl or Key.RightCtrl
-        or Key.LeftAlt or Key.RightAlt or Key.LWin or Key.RWin);
+        or Key.LeftAlt or Key.RightAlt or Key.LWin or Key.RWin
+        or Key.None or Key.Snapshot or Key.Capital or Key.NumLock or Key.Scroll
+        or Key.VolumeMute or Key.VolumeDown or Key.VolumeUp
+        or Key.MediaNextTrack or Key.MediaPreviousTrack or Key.MediaStop or Key.MediaPlayPause
+        or Key.ImeProcessed);
 
     /// <summary>
-    /// Installs the window-level tunneling handlers that keep
-    /// <see cref="ShowKeyboardCues"/> in sync with the last input modality.
+    /// Installs the window-level tunneling handlers (plus one-time ContextMenu
+    /// class handlers) that keep <see cref="ShowKeyboardCues"/> in sync with the
+    /// last input modality.
     /// </summary>
     /// <remarks>
     /// Preview events tunnel from the window to the target, so they observe the
     /// input before any control handler can change focus programmatically:
-    /// pointer modality is set on PreviewMouseDown, so a Click handler that
-    /// opens the settings page or a panel moves focus without a ring.
+    /// pointer modality is set on PreviewMouseDown/Touch/Stylus, so a Click
+    /// handler that opens the settings page or a panel moves focus without a ring.
+    /// ContextMenu popups use a detached HwndSource outside the owner window's
+    /// route, so class handlers keep them in sync as well.
     /// </remarks>
     internal static void Attach(Window window)
     {
         window.PreviewKeyDown += (_, e) => OnKeyDown(e.Key, e.SystemKey);
         window.PreviewMouseDown += (_, _) => OnPointerPress();
+        window.PreviewTouchDown += (_, _) => OnPointerPress();
+        window.PreviewStylusDown += (_, _) => OnPointerPress();
+        EnsureContextMenuHandlers();
+    }
+
+    private static void EnsureContextMenuHandlers()
+    {
+        lock (HandlerGate)
+        {
+            if (_contextMenuHandlersRegistered) return;
+            EventManager.RegisterClassHandler(
+                typeof(ContextMenu),
+                UIElement.PreviewKeyDownEvent,
+                new KeyEventHandler((_, e) => OnKeyDown(e.Key, e.SystemKey)),
+                handledEventsToo: true);
+            EventManager.RegisterClassHandler(
+                typeof(ContextMenu),
+                UIElement.PreviewMouseDownEvent,
+                new MouseButtonEventHandler((_, _) => OnPointerPress()),
+                handledEventsToo: true);
+            EventManager.RegisterClassHandler(
+                typeof(ContextMenu),
+                UIElement.PreviewTouchDownEvent,
+                new EventHandler<TouchEventArgs>((_, _) => OnPointerPress()),
+                handledEventsToo: true);
+            EventManager.RegisterClassHandler(
+                typeof(ContextMenu),
+                UIElement.PreviewStylusDownEvent,
+                new StylusDownEventHandler((_, _) => OnPointerPress()),
+                handledEventsToo: true);
+            _contextMenuHandlersRegistered = true;
+        }
     }
 }
 

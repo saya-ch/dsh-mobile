@@ -79,6 +79,8 @@
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="Padding" Value="0" />
             <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}" />
+            <Setter Property="CaretBrush" Value="{Binding Foreground, RelativeSource={RelativeSource Self}}" />
+            <Setter Property="SelectionBrush" Value="{DynamicResource AccentBrush}" />
         </Style>
     </Window.Resources>
 
@@ -972,7 +974,18 @@
                              can be selected and copied directly. -->
                         <TextBox x:Name="UpdateResultText" Style="{StaticResource SelectableMessage}"
                                  Margin="18,8,18,0" Visibility="Collapsed"
-                                 AutomationProperties.LiveSetting="Polite" />
+                                 PreviewMouseWheel="UpdateResultText_PreviewMouseWheel"
+                                 AutomationProperties.LiveSetting="Polite">
+                            <TextBox.ContextMenu>
+                                <!-- Explicit menu picks up App.xaml's themed ContextMenu/MenuItem styles
+                                     (the built-in TextBox EditorContextMenu bypasses implicit styles and
+                                     renders unthemed light chrome with disabled Cut/Paste in dark mode). -->
+                                <ContextMenu>
+                                    <MenuItem Command="ApplicationCommands.Copy"
+                                              CommandTarget="{Binding PlacementTarget, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                </ContextMenu>
+                            </TextBox.ContextMenu>
+                        </TextBox>
                         <!-- Update transfer row: only visible while a download, checksum or
                              installer launch is running, so the footer stays quiet at rest.
                              The bar takes the accent fill and the page's 3 DIP radius

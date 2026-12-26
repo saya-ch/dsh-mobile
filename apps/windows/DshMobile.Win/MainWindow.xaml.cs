@@ -377,9 +377,25 @@ public partial class MainWindow : Window
     {
         UpdateResultText.Visibility = Visibility.Visible;
         UpdateResultText.Text = text;
-        UpdateResultText.Foreground = error
-            ? (Brush)FindResource("ErrorBrush")
-            : (Brush)FindResource("SecondaryTextBrush");
+        UpdateResultText.SetResourceReference(
+            System.Windows.Controls.Control.ForegroundProperty,
+            error ? "ErrorBrush" : "SecondaryTextBrush");
+    }
+
+    /// <summary>
+    /// Forward mouse-wheel events from the read-only UpdateResultText TextBox so its
+    /// internal PART_ContentHost ScrollViewer does not swallow scrolling on SettingsScroll.
+    /// </summary>
+    private void UpdateResultText_PreviewMouseWheel(object sender, System.Windows.Input.MouseWheelEventArgs e)
+    {
+        if (e.Handled || sender is not FrameworkElement element || element.Parent is not UIElement parent) return;
+        e.Handled = true;
+        var forwarded = new System.Windows.Input.MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta)
+        {
+            RoutedEvent = UIElement.MouseWheelEvent,
+            Source = sender,
+        };
+        parent.RaiseEvent(forwarded);
     }
 
     /// <summary>Show or hide the progress row (bar, byte counter and 取消).</summary>
