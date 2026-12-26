@@ -94,6 +94,36 @@ describe('documentation checks', () => {
     expect(await readFile(join(root, 'README.md'), 'utf8')).toBe(source)
   })
 
+  it('resolves exact site routes from the static layer and the SITE_INDEX instead of in-repo paths', async () => {
+    // The bilingual site renders docs/SITE_INDEX.json urls under bare and /en-prefixed routes,
+    // so /changelog/ and /en/changelog/ are site pages, not files in the repository. The static
+    // layer covers top-level pages the index does not list. The check must accept both forms.
+    const root = await fixture({
+      'docs/SITE_INDEX.json': JSON.stringify({ docs: [{ url: '/docs/trusted-networks/' }, { url: '/changelog/' }] }),
+      'README.md': '[A](/en/changelog/) [B](/changelog/) [C](/docs/trusted-networks/) [D](/en/docs/trusted-networks/)\n'
+        + '[E](/docs/trusted-networks) [F](/en/docs/trusted-networks) [G](/) [H](/en/) [I](/third-party-notices/)\n',
+    })
+    expect(await checker.validateDocumentation(root, ['README.md'])).toEqual([])
+  })
+
+  it('reports a route close to a whitelisted one as a broken link rather than matching a prefix', async () => {
+    const root = await fixture({ 'README.md': '[A](/en/changeloggs/) [B](/docs/not-a-real-route/)\n' })
+    const findings = await checker.validateDocumentation(root, ['README.md'])
+    expect(findings.map(finding => finding.message))
+      .toEqual(['Missing local target: /en/changeloggs/', 'Missing local target: /docs/not-a-real-route/'])
+  })
+
+  it('still resolves root-relative links into the real docs directory instead of whitelisting /docs/', async () => {
+    // The repository tracks a real docs/ tree, so /docs/ must not be skipped wholesale: a
+    // root-relative link to a file that is not there is still a broken target.
+    const root = await fixture({
+      'docs/SITE_INDEX.json': JSON.stringify({ docs: [{ url: '/docs/trusted-networks/' }] }),
+      'README.md': '[Missing file](/docs/THIS_DOES_NOT_EXIST.md)\n',
+    })
+    expect(await checker.validateDocumentation(root, ['README.md']))
+      .toEqual([{ file: 'README.md', line: 1, message: 'Missing local target: /docs/THIS_DOES_NOT_EXIST.md' }])
+  })
+
   it('checks multiline HTML attributes and explicit SVG anchors without imposing Markdown EOF rules on assets', async () => {
     const root = await fixture({
       'README.md': '<a title="1 > 0"\n href="assets/icon.svg#whale">Icon</a>\n<img\n src="missing.png">\n',

@@ -105,6 +105,62 @@ function inspectMarkdown(source, file, errors) {
   return { anchors, links }
 }
 
+/** Site routes the bilingual documentation server owns. They are pages of the deployed
+ * site, not paths inside the repository, so resolving them against the repository root
+ * would report every link to them as a broken target.
+ *
+ * The set is compared exactly (after trailing-slash normalisation), never as a prefix:
+ * the repository tracks a real `docs/` directory (`git ls-tree origin/main` lists `docs`),
+ * so a prefix rule for `/docs/` would also let `/docs/NOPE.md` through and drop root-relative
+ * link checking altogether. Anything with a file extension keeps resolving in-repo.
+ *
+ * Two layers build it:
+ * 1. `staticSiteRoutes` below — the site's own top-level pages, which the repository's
+ *    `docs/SITE_INDEX.json` does not list.
+ * 2. The `url` of every `docs/SITE_INDEX.json` entry, plus its English form prefixed with
+ *    `/en`, derived in `siteRoutesOf`.
+ */
+const staticSiteRoutes = [
+  // Segments taken from the live site sitemap on 2026-12-27
+  // (https://dsh-mobile.saya.work/sitemap.xml: 81 unique routes across 15 top-level
+  // segments). Add a segment here when the site gains a new top-level page.
+  '/', '/en/', '/agent/', '/agents/', '/apps/', '/changelog/', '/contributing/', '/contributors/',
+  '/docs/', '/governance/', '/guide/', '/license/', '/native/', '/packages/', '/security/', '/third-party-notices/',
+]
+
+/** Canonical form of a route, so `/changelog/` and `/changelog` are one entry.
+ * @param {string} path Root-relative URL path.
+ * @returns {string} The path with its trailing slash removed, except for the site root.
+ */
+function routeKey(path) {
+  return path.length > 1 ? path.replace(/\/+$/u, '') : path
+}
+
+/** Build the accepted site routes for one repository tree.
+ * @param {string} root Repository directory.
+ * @returns {Promise<Set<string>>} Canonical routes; absent or empty index yields the static layer only.
+ */
+async function siteRoutesOf(root) {
+  const routes = new Set(staticSiteRoutes.map(routeKey))
+  let index
+  try {
+    index = JSON.parse(await readFile(resolve(root, 'docs', 'SITE_INDEX.json'), 'utf8'))
+  } catch (error) {
+    // A tree without the generated index (an isolated fixture) keeps the static routes.
+    if (error.code === 'ENOENT') return routes
+    throw new Error(`Cannot read docs/SITE_INDEX.json: ${error.code ?? error.message}`)
+  }
+  // The generator writes bare urls such as `/changelog/`; the `/en/` prefix is added when the
+  // bilingual site renders the English tree, so the English form has to be derived here rather
+  // than expected inside the index.
+  for (const entry of index?.docs ?? []) {
+    if (typeof entry?.url !== 'string' || !entry.url.startsWith('/') || entry.url.startsWith('//')) continue
+    routes.add(routeKey(entry.url))
+    routes.add(routeKey(`/en${entry.url}`))
+  }
+  return routes
+}
+
 function localTarget(target) {
   if (/^[a-z][a-z\d+.-]*:/iu.test(target) || target.startsWith('//')) {
     const ownAsset = /^https:\/\/raw\.githubusercontent\.com\/saya-ch\/dsh-mobile\/[^/]+\/(assets\/[^?#]+)(?:\?[^#]*)?(#.*)?$/iu.exec(target)
@@ -120,6 +176,7 @@ function inside(root, path) {
 
 /** Check local targets, Markdown headings, explicit HTML anchors and basic markup balance.
  * External URLs are not fetched; fenced examples and inline code are ignored.
+ * Root-relative links that name a known site route (see `staticSiteRoutes` and `siteRoutesOf`) are not resolved in-repo.
  * @param {string} root Repository directory.
  * @param {readonly string[]} files Repository-relative Markdown paths.
  * @returns {Promise<Array<{file: string, line: number, message: string}>>} Findings; an empty list passes.
@@ -127,6 +184,7 @@ function inside(root, path) {
 export async function validateDocumentation(root, files) {
   const errors = []
   const documents = new Map()
+  const siteRoutes = await siteRoutesOf(root)
   async function document(file) {
     if (!documents.has(file)) {
       const source = await readFile(resolve(root, file), 'utf8')
@@ -152,6 +210,7 @@ export async function validateDocumentation(root, files) {
         path = decodeURIComponent((separator < 0 ? target : target.slice(0, separator)).split('?')[0])
         fragment = separator < 0 ? '' : decodeURIComponent(target.slice(separator + 1))
       } catch { errors.push({ file, line: link.line, message: `Invalid local URL encoding: ${link.target}` }); continue }
+      if (path.startsWith('/') && !path.startsWith('//') && siteRoutes.has(routeKey(path))) continue
       const absolute = path === '' ? resolve(root, file) : path.startsWith('/') ? resolve(root, `.${path}`) : resolve(root, dirname(file), path)
       if (!inside(root, absolute)) { errors.push({ file, line: link.line, message: `Local target is outside the repository: ${link.target}` }); continue }
       let info
