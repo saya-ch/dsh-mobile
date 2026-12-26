@@ -32,6 +32,25 @@ Release links and version numbers in the documents are literal text, so a versio
 
 Replacing an image at the same URL is not enough to update what readers see. GitHub proxies third-party image hosts through camo, which keys its cache on the exact URL, so a refreshed capture kept the previously cached fetch and the table showed a broken image while the file, host and local bytes were all correct. Add or change a version query when a referenced asset's content changes, as the hero image already does. Keep one host for the same group of images: `raw.githubusercontent.com` is fetched directly by the reader's browser while jsDelivr goes through camo, so mixed hosts fail in different networks. Verify by rendering the markup through GitHub's markdown API and requesting the URL it returns, not by reading the file back from disk.
 
+### Public bilingual site and docs catalog
+
+The public project landing page is bilingual: Chinese at `https://dsh-mobile.saya.work/`, English at `https://dsh-mobile.saya.work/en/`. `https://dsh.saya.work/` is the auth-protected DSH Web console, not a public project link — never write it as an outward link. The main site's existing project page is `https://saya.work/works/dsh-mobile`.
+
+Chinese paths are unprefixed (`/`, `/guide/`, `/docs/`, `/docs/<slug>/`); English paths carry the `/en/` prefix (`/en/`, `/en/guide/`, `/en/docs/`, `/en/docs/<slug>/`). `/guide/` renders `README.md` and `/en/guide/` renders `README.en.md`. Both `/docs/` and `/en/docs/` render the docs library index from [docs/SITE_INDEX.json](../../../../docs/SITE_INDEX.json), the repo-owned directory manifest.
+
+The manifest holds `version`, `updated`, `site`, `repo`, `cdn` (`https://cdn.jsdelivr.net/gh/saya-ch/dsh-mobile@main/`), `categories` (ids `connect`, `tunnel`, `clients`, `project`, each with `zh`, `en`, `zh_desc`, `en_desc`), and `docs` entries with `path`, `en_path` (or `null` when no English page exists), `url`, `zh`, `en`, `cat` and `order`. Titles are bilingual; the library index shows the opposite-language title as `<small>`.
+
+The site runtime determines `isEn = location.pathname.startsWith('/en/')` and `root = isEn ? '/en' : ''`, then fetches `docs/SITE_INDEX.json` through a four-step fallback chain:
+
+1. `https://cdn.jsdelivr.net/gh/saya-ch/dsh-mobile@main/docs/SITE_INDEX.json`
+2. `https://fastly.jsdelivr.net/gh/saya-ch/dsh-mobile@main/docs/SITE_INDEX.json`
+3. `https://raw.githubusercontent.com/saya-ch/dsh-mobile/main/docs/SITE_INDEX.json`
+4. The built-in static `assets/site-index.json` shipped with the site
+
+When `d.updated === cur.updated && d.docs.length === cur.docs.length`, the runtime skips re-rendering; on any fetch or parse failure it silently keeps the static catalog. Because `updated` plus the `docs` entry count gate the refresh, changing a manifest entry without bumping `updated` (or changing the count) leaves an already-loaded catalog unchanged, and CDN propagation can lag a commit on `main`.
+
+When adding, removing or renaming repo docs, keep `docs/SITE_INDEX.json` in sync in the same change: add/remove/rename the entry's `path`, `en_path`, `url`, `zh`, `en`, `cat` (one of the four category ids) and `order`, keep the display order consistent, and advance `updated`. Maintain bilingual versions as needed by the document's purpose — user-facing guides, channel and client instructions keep Chinese/English pairs in sync (for example `docs/X.md` with `docs/X.en.md` and their `path`/`en_path`/`zh`/`en` fields); English-native design drafts, internal maintenance notes, string resources and platform patches can stay single-language. Do not force a translation where it adds no value. The public docs catalog then updates dynamically via CDN with no site redeploy. Keep manifest paths and titles accurate even when the root READMEs are out of scope for an edit; the site's own assets are not the place to repair a stale catalog.
+
 ## Independent versions
 
 Four public tracks ship independently, and each is identified by its own tag:
