@@ -123,6 +123,72 @@ try {
   }
   const native = { native: true, keyboard: { imeVisible: false, noHardwareKeyboard: true } }
 
+  await withClient(native, async ({ page }) => {
+    const counts = await page.evaluate(async () => {
+      const root = document.getElementById('noise')
+      const text = document.createTextNode('stream')
+      root.append(text)
+      await Promise.resolve()
+      const query = document.querySelector.bind(document)
+      let reads = 0
+      document.querySelector = selector => {
+        if (selector.includes('[data-question-key]')) reads++
+        return query(selector)
+      }
+      // Separate observer deliveries without yielding to timers or animation frames.
+      const measure = async (mutate, burst = false) => {
+        reads = 0
+        for (let i = 0; i < 10; i++) {
+          mutate()
+          if (!burst) await Promise.resolve()
+        }
+        await Promise.resolve()
+        return reads
+      }
+      try {
+        const stream = () => text.appendData('x')
+        return {
+          characters: await measure(stream),
+          additions: await measure(() => root.append(document.createElement('span'))),
+          burst: await measure(stream, true),
+        }
+      } finally { delete document.querySelector }
+    })
+    assert.deepEqual(counts, { characters: 10, additions: 10, burst: 1 })
+  })
+
+  await withClient({ native: false }, async ({ page, visibility, flush, dispose }) => {
+    const cards = page.locator('#noise')
+    await cards.evaluate(root => { root.innerHTML = '<div data-question-key="seen"></div>' })
+    await page.evaluate(() => {
+      window.notifications = []
+      window.__DSH_MOBILE_NATIVE__ = {
+        capabilities: async () => ['notification.notify'],
+        invoke: async (action, input) => { if (action === 'notification.notify') window.notifications.push(input.tag) },
+      }
+    })
+    const notifications = () => page.evaluate(() => window.notifications)
+    await visibility(true)
+    assert.deepEqual(await notifications(), [], 'A late bridge announced a question already seen on screen')
+    await cards.evaluate(root => {
+      root.innerHTML = '<div data-question-key="" data-plan-review-key="ignored"></div><div data-plan-review-key="plan"></div>'
+    })
+    await flush()
+    assert.deepEqual(await notifications(), [], 'An empty first question key exposed a plan')
+    await cards.evaluate(root => { root.firstChild.remove() })
+    await flush()
+    const delivered = await notifications()
+    assert.equal(delivered.length, 1)
+    assert.match(delivered[0], /^dsh-task-question-[a-f0-9]{32}$/u)
+    await visibility(false)
+    await visibility(true)
+    assert.deepEqual(await notifications(), delivered, 'Revisiting the same plan posted twice')
+    await dispose()
+    await cards.evaluate(root => { root.innerHTML = '<div data-question-key="new"></div>' })
+    await visibility(true)
+    assert.deepEqual(await notifications(), delivered, 'Disposed watcher posted a new question')
+  })
+
   await withClient(native, async ({ phase, focus, focused, state, noise, resolveRequest }) => {
     await focus('#editor-first')
     await phase('requesting')
