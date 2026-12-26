@@ -1,0 +1,498 @@
+{
+  "version": 1,
+  "updated": "2026-12-26",
+  "site": "https://dsh-mobile.saya.work",
+  "repo": "saya-ch/dsh-mobile",
+  "cdn": "https://cdn.jsdelivr.net/gh/saya-ch/dsh-mobile@main/",
+  "categories": [
+    {
+      "id": "connect",
+      "zh": "入门与连接",
+      "en": "Getting Started & Connections",
+      "zh_desc": "安装、配对、通道选择与日常使用",
+      "en_desc": "Install, pair, pick a channel, and use DSH Mobile"
+    },
+    {
+      "id": "tunnel",
+      "zh": "自托管与隧道",
+      "en": "Self-Hosting & Tunnels",
+      "zh_desc": "自建 FRP、反向代理、Caddy 与云隧道",
+      "en_desc": "Self-hosted FRP, reverse proxies, Caddy, and cloud tunnels"
+    },
+    {
+      "id": "clients",
+      "zh": "平台与客户端",
+      "en": "Platforms & Clients",
+      "zh_desc": "Android、iOS、鸿蒙、Windows 与移动端 Skill",
+      "en_desc": "Android, iOS, HarmonyOS, Windows, and the mobile skill"
+    },
+    {
+      "id": "project",
+      "zh": "项目与社区",
+      "en": "Project & Community",
+      "zh_desc": "贡献、治理、更新记录、安全与许可",
+      "en_desc": "Contributing, governance, changelog, security, and license"
+    }
+  ],
+  "docs": [
+    {
+      "path": "README.md",
+      "en_path": "README.en.md",
+      "url": "/guide/",
+      "zh": "使用指南",
+      "en": "User Guide",
+      "cat": "project",
+      "order": 1
+    },
+    {
+      "path": "docs/README.md",
+      "en_path": null,
+      "url": "/docs/",
+      "zh": "文档库索引",
+      "en": "Documentation Index",
+      "cat": "connect",
+      "order": 2
+    },
+    {
+      "path": "docs/IROH.md",
+      "en_path": "docs/IROH.en.md",
+      "url": "/docs/iroh/",
+      "zh": "iroh 连接",
+      "en": "iroh connection",
+      "cat": "connect",
+      "order": 3
+    },
+    {
+      "path": "docs/CONNECTION_DIAGNOSTICS.md",
+      "en_path": "docs/CONNECTION_DIAGNOSTICS.en.md",
+      "url": "/docs/connection-diagnostics/",
+      "zh": "连接诊断与测量范围",
+      "en": "Connection diagnostics and measurement scope",
+      "cat": "connect",
+      "order": 4
+    },
+    {
+      "path": "docs/WEB_PUSH.md",
+      "en_path": "docs/WEB_PUSH.en.md",
+      "url": "/docs/web-push/",
+      "zh": "手机浏览器网页推送",
+      "en": "Mobile browser Web Push",
+      "cat": "connect",
+      "order": 5
+    },
+    {
+      "path": "docs/IOS_SHELL.md",
+      "en_path": "docs/IOS_SHELL.en.md",
+      "url": "/docs/ios-shell/",
+      "zh": "iPhone 源码预览（iOS 外壳）",
+      "en": "iPhone source preview (iOS shell)",
+      "cat": "connect",
+      "order": 6
+    },
+    {
+      "path": "docs/SELF_HOSTED_FRP.md",
+      "en_path": "docs/SELF_HOSTED_FRP.en.md",
+      "url": "/docs/self-hosted-frp/",
+      "zh": "自建 FRP 使用指南",
+      "en": "Self-hosted FRP guide",
+      "cat": "tunnel",
+      "order": 7
+    },
+    {
+      "path": "docs/CLOUDFLARE_TUNNEL.md",
+      "en_path": "docs/CLOUDFLARE_TUNNEL.en.md",
+      "url": "/docs/cloudflare-tunnel/",
+      "zh": "Cloudflare 命名隧道（固定公网域名）",
+      "en": "Cloudflare named tunnel (a stable public hostname)",
+      "cat": "tunnel",
+      "order": 8
+    },
+    {
+      "path": "docs/SELF_HOSTED_ORIGIN.md",
+      "en_path": "docs/SELF_HOSTED_ORIGIN.en.md",
+      "url": "/docs/self-hosted-origin/",
+      "zh": "自有 HTTPS 反向代理",
+      "en": "Own HTTPS reverse proxy",
+      "cat": "tunnel",
+      "order": 9
+    },
+    {
+      "path": "docs/CADDY_MANAGED.md",
+      "en_path": "docs/CADDY_MANAGED.en.md",
+      "url": "/docs/caddy-managed/",
+      "zh": "托管 Caddy",
+      "en": "Managed Caddy",
+      "cat": "tunnel",
+      "order": 10
+    },
+    {
+      "path": "CHANGELOG.md",
+      "en_path": null,
+      "url": "/changelog/",
+      "zh": "更新记录",
+      "en": "Changelog",
+      "cat": "project",
+      "order": 11
+    },
+    {
+      "path": "SECURITY.md",
+      "en_path": null,
+      "url": "/security/",
+      "zh": "安全政策",
+      "en": "Security policy",
+      "cat": "project",
+      "order": 12
+    },
+    {
+      "path": "LICENSE",
+      "en_path": null,
+      "url": "/license/",
+      "zh": "Apache-2.0 许可证",
+      "en": "license",
+      "cat": "project",
+      "order": 13
+    },
+    {
+      "path": "apps/harmony/README.md",
+      "en_path": null,
+      "url": "/apps/harmony/",
+      "zh": "鸿蒙 HTTPS 客户端（社区预览）",
+      "en": "HarmonyOS HTTPS client (unreleased community preview)",
+      "cat": "clients",
+      "order": 100
+    },
+    {
+      "path": "apps/harmony/ARCHITECTURE.md",
+      "en_path": "apps/harmony/ARCHITECTURE.en.md",
+      "url": "/apps/harmony/architecture/",
+      "zh": "架构与安全模型",
+      "en": "Architecture and security model",
+      "cat": "clients",
+      "order": 100
+    },
+    {
+      "path": "apps/mobile/README.md",
+      "en_path": null,
+      "url": "/apps/mobile/",
+      "zh": "Android App 说明",
+      "en": "DeepSeek Harness Android App",
+      "cat": "clients",
+      "order": 100
+    },
+    {
+      "path": "apps/mobile/android/BOOT_CACHE_PATCH.md",
+      "en_path": null,
+      "url": "/apps/mobile/android/boot-cache-patch/",
+      "zh": "Android 启动资源缓存补丁",
+      "en": "Android boot-asset cache",
+      "cat": "clients",
+      "order": 100
+    },
+    {
+      "path": "apps/windows/README.md",
+      "en_path": "apps/windows/README.en.md",
+      "url": "/apps/windows/",
+      "zh": "DSH Mobile Windows 客户端",
+      "en": "DSH Mobile Windows client",
+      "cat": "clients",
+      "order": 100
+    },
+    {
+      "path": "apps/windows/ARCHITECTURE.md",
+      "en_path": "apps/windows/ARCHITECTURE.en.md",
+      "url": "/apps/windows/architecture/",
+      "zh": "架构与安全模型",
+      "en": "Architecture and security model",
+      "cat": "clients",
+      "order": 100
+    },
+    {
+      "path": "apps/windows/DshMobile.Win/Resources/README.md",
+      "en_path": null,
+      "url": "/apps/windows/dshmobilewin/resources/",
+      "zh": "Windows 客户端字符串资源",
+      "en": "Windows client strings",
+      "cat": "clients",
+      "order": 100
+    },
+    {
+      "path": "apps/windows/installer/README.md",
+      "en_path": null,
+      "url": "/apps/windows/installer/",
+      "zh": "Windows 安装包说明",
+      "en": "Windows installer",
+      "cat": "clients",
+      "order": 100
+    },
+    {
+      "path": "native/iroh-host/README.md",
+      "en_path": null,
+      "url": "/native/iroh-host/",
+      "zh": "iroh 主机字节载体",
+      "en": "iroh Host Byte Carrier",
+      "cat": "clients",
+      "order": 100
+    },
+    {
+      "path": "packages/mobile-skill/access.md",
+      "en_path": null,
+      "url": "/packages/mobile-skill/access/",
+      "zh": "DSH Mobile 访问说明",
+      "en": "DSH Mobile Access",
+      "cat": "clients",
+      "order": 100
+    },
+    {
+      "path": "packages/mobile-skill/references/channels.md",
+      "en_path": null,
+      "url": "/packages/mobile-skill/references/channels/",
+      "zh": "通道参考",
+      "en": "Channels",
+      "cat": "clients",
+      "order": 100
+    },
+    {
+      "path": "packages/mobile-skill/references/diagnostics.md",
+      "en_path": null,
+      "url": "/packages/mobile-skill/references/diagnostics/",
+      "zh": "日志与诊断",
+      "en": "Logs and Diagnostics",
+      "cat": "clients",
+      "order": 100
+    },
+    {
+      "path": "packages/mobile-skill/references/management-api.md",
+      "en_path": null,
+      "url": "/packages/mobile-skill/references/management-api/",
+      "zh": "管理接口",
+      "en": "Management API",
+      "cat": "clients",
+      "order": 100
+    },
+    {
+      "path": "packages/mobile-skill/references/pairing.md",
+      "en_path": null,
+      "url": "/packages/mobile-skill/references/pairing/",
+      "zh": "配对、设备与 Cookie",
+      "en": "Pairing, Devices and Cookies",
+      "cat": "clients",
+      "order": 100
+    },
+    {
+      "path": "docs/ANDROID_CHROME_WEB_PUSH.md",
+      "en_path": null,
+      "url": "/docs/android-chrome-web-push/",
+      "zh": "Android Chrome 网页推送设计（#498）",
+      "en": "Android Chrome Web Push — design for #498",
+      "cat": "connect",
+      "order": 100
+    },
+    {
+      "path": "docs/CLIENT_MODULES.md",
+      "en_path": "docs/CLIENT_MODULES.en.md",
+      "url": "/docs/client-modules/",
+      "zh": "移动页面模块",
+      "en": "Mobile page modules",
+      "cat": "connect",
+      "order": 100
+    },
+    {
+      "path": "docs/DSH_0.1.5_LAN.md",
+      "en_path": null,
+      "url": "/docs/dsh-015-lan/",
+      "zh": "DeepSeek Harness 0.1.5 局域网验证",
+      "en": "DeepSeek Harness 0.1.5 LAN Verification",
+      "cat": "connect",
+      "order": 100
+    },
+    {
+      "path": "docs/EXTENSION_WORKERS.md",
+      "en_path": "docs/EXTENSION_WORKERS.en.md",
+      "url": "/docs/extension-workers/",
+      "zh": "电脑端扩展 Worker 模式",
+      "en": "Computer-side extension Workers",
+      "cat": "connect",
+      "order": 100
+    },
+    {
+      "path": "docs/FOCUS_NOTIFICATION_AND_SUPER_ISLAND.md",
+      "en_path": null,
+      "url": "/docs/focus-notification-and-super-island/",
+      "zh": "焦点通知与小米超级岛开发文档",
+      "en": "Focus Notification & Xiaomi Super Island",
+      "cat": "connect",
+      "order": 100
+    },
+    {
+      "path": "docs/LOOPBACK_TUNNEL.md",
+      "en_path": "docs/LOOPBACK_TUNNEL.en.md",
+      "url": "/docs/loopback-tunnel/",
+      "zh": "回环隧道接入（配合自己的 frp stcp）",
+      "en": "Loopback tunnel access (with your own frp stcp)",
+      "cat": "connect",
+      "order": 100
+    },
+    {
+      "path": "docs/MOBILE_COMPOSER_TOOLBAR.md",
+      "en_path": "docs/MOBILE_COMPOSER_TOOLBAR.en.md",
+      "url": "/docs/mobile-composer-toolbar/",
+      "zh": "移动输入栏布局",
+      "en": "Mobile composer layout",
+      "cat": "connect",
+      "order": 100
+    },
+    {
+      "path": "docs/MOBILE_PLUGIN_ADAPTATION.md",
+      "en_path": "docs/MOBILE_PLUGIN_ADAPTATION.en.md",
+      "url": "/docs/mobile-plugin-adaptation/",
+      "zh": "移动端插件适配指南",
+      "en": "Mobile plugin adaptation guide",
+      "cat": "connect",
+      "order": 100
+    },
+    {
+      "path": "docs/MOBILE_PLUGIN_BASELINE.md",
+      "en_path": "docs/MOBILE_PLUGIN_BASELINE.en.md",
+      "url": "/docs/mobile-plugin-baseline/",
+      "zh": "插件移动端基线",
+      "en": "Plugin mobile baseline",
+      "cat": "connect",
+      "order": 100
+    },
+    {
+      "path": "docs/SKIN_COMPATIBILITY.md",
+      "en_path": "docs/SKIN_COMPATIBILITY.en.md",
+      "url": "/docs/skin-compatibility/",
+      "zh": "皮肤与移动布局",
+      "en": "Skins and mobile layout",
+      "cat": "connect",
+      "order": 100
+    },
+    {
+      "path": "docs/SLOW_CONNECTIONS.md",
+      "en_path": "docs/SLOW_CONNECTIONS.en.md",
+      "url": "/docs/slow-connections/",
+      "zh": "慢速链路与反复重连",
+      "en": "Slow links and repeated reconnection",
+      "cat": "connect",
+      "order": 100
+    },
+    {
+      "path": "docs/TASK_PROGRESS_API.md",
+      "en_path": null,
+      "url": "/docs/task-progress-api/",
+      "zh": "实时任务进度 API",
+      "en": "Live Task Progress API",
+      "cat": "connect",
+      "order": 100
+    },
+    {
+      "path": "docs/TRUSTED_NETWORKS.md",
+      "en_path": "docs/TRUSTED_NETWORKS.en.md",
+      "url": "/docs/trusted-networks/",
+      "zh": "额外可信网段",
+      "en": "Additional trusted networks",
+      "cat": "connect",
+      "order": 100
+    },
+    {
+      "path": "agent.md",
+      "en_path": null,
+      "url": "/agent/",
+      "zh": "智能体维护说明",
+      "en": "Agent instructions",
+      "cat": "project",
+      "order": 100
+    },
+    {
+      "path": "AGENTS.md",
+      "en_path": null,
+      "url": "/agents/",
+      "zh": "维护者协作说明",
+      "en": "Agent maintenance",
+      "cat": "project",
+      "order": 100
+    },
+    {
+      "path": "CONTRIBUTING.md",
+      "en_path": null,
+      "url": "/contributing/",
+      "zh": "贡献指南",
+      "en": "Contributing",
+      "cat": "project",
+      "order": 100
+    },
+    {
+      "path": "CONTRIBUTORS.md",
+      "en_path": null,
+      "url": "/contributors/",
+      "zh": "贡献者",
+      "en": "Contributors",
+      "cat": "project",
+      "order": 100
+    },
+    {
+      "path": "GOVERNANCE.md",
+      "en_path": null,
+      "url": "/governance/",
+      "zh": "项目治理",
+      "en": "Governance",
+      "cat": "project",
+      "order": 100
+    },
+    {
+      "path": "THIRD_PARTY_NOTICES.md",
+      "en_path": null,
+      "url": "/third-party-notices/",
+      "zh": "第三方声明",
+      "en": "Third-party notices",
+      "cat": "project",
+      "order": 100
+    },
+    {
+      "path": "docs/ATTACH_EXISTING_FRPS.md",
+      "en_path": "docs/ATTACH_EXISTING_FRPS.en.md",
+      "url": "/docs/attach-existing-frps/",
+      "zh": "接入你既有的 frps（插件不自动改动服务器）",
+      "en": "Attach to an existing frps",
+      "cat": "tunnel",
+      "order": 100
+    },
+    {
+      "path": "docs/CPOLAR_SUBDOMAIN.md",
+      "en_path": "docs/CPOLAR_SUBDOMAIN.en.md",
+      "url": "/docs/cpolar-subdomain/",
+      "zh": "cpolar 固定子域名",
+      "en": "cpolar reserved subdomain",
+      "cat": "tunnel",
+      "order": 100
+    },
+    {
+      "path": "docs/HANDOFF_SELF_HOSTED_FRP.md",
+      "en_path": null,
+      "url": "/docs/handoff-self-hosted-frp/",
+      "zh": "自建 FRP 历史维护记录",
+      "en": "Self-Hosted FRP Maintenance Handoff",
+      "cat": "tunnel",
+      "order": 100
+    },
+    {
+      "path": "docs/INFISTAR.md",
+      "en_path": "docs/INFISTAR.en.md",
+      "url": "/docs/infistar/",
+      "zh": "接入 Infistar 无限星河AI",
+      "en": "Using Infistar with DeepSeek Harness",
+      "cat": "tunnel",
+      "order": 100
+    },
+    {
+      "path": "docs/XIAOMI_SUBMISSION.md",
+      "en_path": null,
+      "url": "/docs/xiaomi-submission/",
+      "zh": "小米应用商店提交与 MiPush 配置",
+      "en": "Xiaomi Submission & MiPush Setup",
+      "cat": "tunnel",
+      "order": 100
+    }
+  ]
+}
