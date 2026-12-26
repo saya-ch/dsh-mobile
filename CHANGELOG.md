@@ -121,6 +121,12 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 - Fix a launch crash in both Android 0.8.10 APKs. Keep the Room constructor used by WorkManager during startup and check it in both release artifacts. Upgrade in place to retain existing pairings.
 
+## Android 0.8.10 - 2026-12-18
+
+- Follow running tasks in the ongoing notification, or add a task widget from the phone's home screen. Tapping a task opens its conversation on the paired computer.
+- Android and the device manufacturer decide whether the notification also appears as a Live Update.
+- Interactive HTML previews can now open same-origin Blob documents in the embedded frame.
+
 ## 0.9.18 - 2026-12-18
 
 ### Plugin
@@ -1037,6 +1043,8 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 - **Eight locales, from the same dictionary work as the plugin.** Simplified Chinese, Italian, Japanese, Korean, Spanish, French and German each carry every string and plural the English source does, and the launcher-icon label test now covers all eight instead of three.
 
+- A real-device pass found and fixed one display defect: on the Japanese settings page a longer title was clipped at the card edge with no ellipsis while the value column was squeezed to two characters. Titles now wrap to two lines with an ellipsis, which also covers the longer Latin-locale titles.
+
 ## Windows 0.1.3-alpha - 2026-11-28
 
 - **The interface language is a setting here too.** The client had no language choice; it now offers the same eight in Settings, written in each language's own words, and rebuilds the window into the chosen language without losing its position or size.
@@ -1153,7 +1161,7 @@ At the time of this release it had no installer, no single-instance guard, and n
 
 ## Android 0.8.3 - 2026-11-23
 
-- Finish upgrades inside the App: tapping Update downloads the matching build, verifies it, and hands it to the system installer, with a retry or browser-download fallback. Thanks @LUgABeEEE for [#447](https://github.com/saya-ch/dsh-mobile/issues/447).
+- Finish upgrades inside the App: tapping Update downloads the matching build, verifies it, and hands it to the system installer, with a retry or browser-download fallback. Android 8+ asks once for the "install unknown apps" permission; the flow sends you to Settings and resumes the download on return, except on some vendor builds such as ColorOS where it needs another check (made durable in Android 0.8.6). Thanks @LUgABeEEE for [#447](https://github.com/saya-ch/dsh-mobile/issues/447).
 - Share the previewed file from the viewer filename menu via the `files.share` native bridge, with Copy Path kept where sharing is unsupported.
 - Report nothing withdrawn when cancelling an unknown viewer transfer instead of claiming bytes were recalled that the receiver may already hold.
 
