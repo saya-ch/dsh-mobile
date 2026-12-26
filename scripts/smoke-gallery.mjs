@@ -3,6 +3,84 @@ import { readFile } from 'node:fs/promises'
 import { chromium } from 'playwright'
 
 const client = await readFile(new URL('../lib/client.js', import.meta.url), 'utf8')
+
+async function checkShellSync(page) {
+  const { messageCandidates, syncs, markedColumn, expectedColumn, loaders, clicks } = await page.evaluate(async () => {
+    const stock = document.querySelector('#stock-frame')
+    const sibling = (frame, center) => `<div class="wide App_${frame} active"><aside class="App_sidebarCol"></aside><div class="App_${center}"></div></div>`
+    const decoys = document.createElement('div')
+    decoys.innerHTML = sibling('frameExtra', 'centerCol') + sibling('frame', 'centerColExtra')
+    stock.before(decoys)
+    stock.insertAdjacentHTML('afterend', sibling('frame', 'centerCol'))
+    const later = stock.nextElementSibling
+    const scroller = stock.querySelector('[data-conversation-scroll]')
+    scroller.style.cssText = 'height:120px;overflow:auto'
+    scroller.innerHTML = '<div class="Chat_scroll"><div class="Chat_columnExtra"></div><div class="text Chat_column live"></div></div>'
+    const columns = [...scroller.firstElementChild.children]
+    const column = columns[1]
+    const message = '<article class="Turn_row"><div class="Turn_body"><span class="Turn_text">message</span><span class="Turn_time"></span></div></article>'
+    column.innerHTML = message.repeat(100)
+    const loader = document.createElement('div')
+    loader.className = 'Chat_older row'
+    loader.innerHTML = '<button>Earlier</button>'
+    const replacement = loader.cloneNode(true)
+    const clicks = []
+    loader.firstChild.onclick = () => clicks.push('old')
+    replacement.firstChild.onclick = () => clicks.push('new')
+
+    // Count results handed to JS, including candidates beyond an early hit.
+    let messageCandidates = 0
+    let syncs = 0
+    const originals = [Document.prototype, Element.prototype].map(proto => [proto, proto.querySelectorAll])
+    for (const [proto, query] of originals) {
+      proto.querySelectorAll = function (selector) {
+        const nodes = query.call(this, selector)
+        if (!selector.includes('[class')) return nodes
+        for (const node of nodes) {
+          if (node !== column && column.contains(node)) messageCandidates++
+        }
+        return nodes
+      }
+    }
+    try {
+      for (let i = 0; i < 10; i++) {
+        if (i === 5) scroller.prepend(loader)
+        delete column.dataset.dshMobileMessageColumn
+        column.insertAdjacentHTML('beforeend', message)
+        await window.frame()
+        if (column.dataset.dshMobileMessageColumn === 'true' && document.querySelector('[data-dsh-mobile-frame]') === stock) syncs++
+      }
+      // Spend an eligible wheel intent before the next observer pass can refresh any stale binding.
+      const oldMarker = loader.dataset.dshMobileHistoryLoader
+      scroller.scrollTop = 200
+      scroller.dispatchEvent(new Event('scroll'))
+      loader.replaceWith(replacement)
+      scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: -200 }))
+      scroller.scrollTop = 0
+      scroller.dispatchEvent(new Event('scroll'))
+      await window.frame()
+      return {
+        messageCandidates, syncs, clicks,
+        markedColumn: columns.indexOf(document.querySelector('[data-dsh-mobile-message-column]')),
+        expectedColumn: columns.indexOf(column),
+        loaders: [oldMarker, replacement.dataset.dshMobileHistoryLoader],
+      }
+    } finally {
+      for (const [proto, query] of originals) proto.querySelectorAll = query
+      decoys.remove()
+      later.remove()
+      scroller.replaceChildren()
+      scroller.removeAttribute('style')
+    }
+  })
+  assert.equal(syncs, 10)
+  assert.equal(markedColumn, expectedColumn)
+  assert.deepEqual(loaders, ['true', 'true'])
+  assert.deepEqual(clicks, ['new'])
+  assert.equal(messageCandidates, 0)
+  console.log('Passed: ignores unrelated transcript classes on shell sync')
+}
+
 const browser = await chromium.launch({ headless: true })
 let cases = 0
 try {
@@ -52,11 +130,11 @@ try {
         const main = document.querySelector('main')
         const frame = document.createElement('div')
         frame.id = 'stock-frame'
-        frame.className = 'App_fixture_frame'
+        frame.className = 'wide App_fixture_frame active'
         const sidebar = document.createElement('aside')
         sidebar.className = 'App_fixture_sidebarCol'
         main.before(frame)
-        main.className = 'App_fixture_centerCol'
+        main.className = 'panel App_fixture_centerCol active'
         frame.append(sidebar, main)
       })
       await page.waitForFunction(() => document.querySelector('[data-dsh-mobile-frame]') !== null
@@ -65,6 +143,7 @@ try {
       assert.equal(await page.locator('[data-dsh-mobile-media-action="camera"]').count(), 1)
       assert.equal(await page.locator('[data-composer-card] [data-trigger-menu] [role="listbox"]').count(), 1)
       assert.deepEqual(await page.locator('[role="listbox"]').evaluate(list => [...list.children].map(child => child.textContent)), [add, 'FFile', 'Goal', 'Plan', 'Feedback', camera, 'Other', 'Compact', 'Model'])
+      if (lang === 'en') await checkShellSync(page)
       await page.evaluate(() => {
         const frame = document.querySelector('#stock-frame')
         const main = document.querySelector('main')

@@ -543,7 +543,11 @@ export function ensureMobileTableScrollContainer(table: HTMLTableElement, center
 }
 
 function firstByClassSuffix(root: ParentNode, suffix: string): HTMLElement | undefined {
-  return Array.from(root.querySelectorAll<HTMLElement>('[class]')).find(element => classToken(element, suffix))
+  // Callers supply fixed ASCII suffixes. The substring only narrows the candidates;
+  // classToken still checks the end of each token, not the whole attribute.
+  for (const element of root.querySelectorAll<HTMLElement>(`[class*="${suffix}"]`)) {
+    if (classToken(element, suffix)) return element
+  }
 }
 
 /*
@@ -645,11 +649,11 @@ export function activeSessionForSoftEnter(composer: Element | null, sessionId: s
 /** Find the stock DSH application frame without mistaking a feature card for the shell. */
 export function resolveNativeMobileFrame(root: ParentNode, dedicatedCenter: HTMLElement | undefined): HTMLElement | undefined {
   if (dedicatedCenter !== undefined) return undefined
-  return Array.from(root.querySelectorAll<HTMLElement>('[class]')).find(candidate => {
-    return classToken(candidate, '_frame')
+  for (const candidate of root.querySelectorAll<HTMLElement>('[class*="_frame"]')) {
+    if (classToken(candidate, '_frame')
       && firstByClassSuffix(candidate, '_sidebarCol') !== undefined
-      && firstByClassSuffix(candidate, '_centerCol') !== undefined
-  })
+      && firstByClassSuffix(candidate, '_centerCol') !== undefined) return candidate
+  }
 }
 
 /**
