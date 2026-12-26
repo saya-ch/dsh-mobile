@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apply } from '../src/client.js'
+import { MOBILE_CONTROL_MESSAGES } from '../src/client-messages.js'
 
 // The relay controls of the control panel are only reachable through the
 // mounted client, so the panel is driven through a small fake DOM, the same
@@ -634,5 +635,20 @@ describe('iroh relay controls of the control panel', () => {
       expect(relayOptions.find(option => option.value === 'official')!.disabled).toBe(false)
       expect(relayOptions.find(option => option.value === 'custom')!.disabled).toBe(false)
     })
+  })
+
+  it('distinguishes DSH Mobile relay from iroh / n0 default across all eight locales', () => {
+    for (const [locale, messages] of Object.entries(MOBILE_CONTROL_MESSAGES)) {
+      expect(messages.irohRelayOfficial, locale).toContain('DSH Mobile')
+      expect(messages.irohRelayOfficial, locale).not.toMatch(/\bofficial\b|官方|公式|공식|ufficiale|oficial|officiel|offiziell/iu)
+      expect(messages.irohRelayDefault, locale).toMatch(/iroh/i)
+      expect(messages.irohRelayDefault, locale).toMatch(/n0/i)
+      expect(messages.irohRelaySidecarRequired, locale).toContain('DSH Mobile')
+      expect(messages.irohRelaySidecarRequired, locale).not.toMatch(/\bofficial\b|官方|公式|공식|ufficiale|oficial|officiel|offiziell/iu)
+      expect(messages.irohRelayUnreachable, locale).toMatch(/iroh/i)
+      expect(messages.irohRelayUnreachable, locale).toMatch(/n0/i)
+      expect(messages.irohPhaseNote, locale).toMatch(/iroh/i)
+      expect(messages.irohPhaseNote, locale).toMatch(/n0/i)
+    }
   })
 })
