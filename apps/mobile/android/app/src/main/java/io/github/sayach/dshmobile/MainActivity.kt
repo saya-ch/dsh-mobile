@@ -4225,7 +4225,9 @@ class MainActivity : Activity() {
     ): PairedDeviceRecord? {
         dismissDeviceUndo()
         val binding = activeIroh?.takeIf { it.endpoint.origin == origin && irohController.owns(it.requestId) }
-            ?.let { session -> IrohDeviceBinding(session.endpoint.peerId, session.endpoint.localPort, session.relayUrls) }
+            ?.let { carrier ->
+                IrohDeviceBinding(carrier.endpoint.peerId, carrier.endpoint.localPort, session.irohRelayUrls ?: carrier.relayUrls)
+            }
         if (IrohDeviceBinding.isIrohHost(origin.host) && binding == null) return null
         val key = binding?.let { "iroh:${it.endpointId}:${session.instanceId}" } ?: "${mode.name.lowercase()}:${session.instanceId}"
         val existing = pairedDeviceStore.load().firstOrNull { it.key == key }

@@ -17,6 +17,10 @@ export const IROH_RELAY_MIN_SIDECAR_VERSION = '0.1.0-alpha.3'
  * carries both the relay list and the recovery event.
  */
 export const IROH_RELAY_RECOVERY_MIN_SIDECAR_VERSION = '0.1.0-alpha.3'
+/** First sidecar release that accepts the in-place `network-change` command. */
+export const IROH_NETWORK_CHANGE_MIN_SIDECAR_VERSION = '0.1.0-alpha.4'
+/** First sidecar release that accepts `--relay-fallback-n0` for official relay fallback. */
+export const IROH_RELAY_FALLBACK_N0_MIN_SIDECAR_VERSION = '0.1.0-alpha.4'
 export type IrohRelayMode = 'default' | 'official' | 'custom'
 
 export interface IrohRelayConfig {
@@ -91,6 +95,20 @@ export function irohSidecarSupportsRelay(version: string): boolean {
 export function irohSidecarReportsRelayRecovery(version: string): boolean {
   if (typeof version !== 'string' || version.trim() === '') return false
   return compareIrohVersions(version, IROH_RELAY_RECOVERY_MIN_SIDECAR_VERSION) >= 0
+}
+
+/** Whether the installed sidecar supports the in-place `network-change` command. */
+export function irohSidecarSupportsNetworkChange(version: string): boolean {
+  return typeof version === 'string'
+    && version.trim() !== ''
+    && compareIrohVersions(version, IROH_NETWORK_CHANGE_MIN_SIDECAR_VERSION) >= 0
+}
+
+/** Whether the installed sidecar accepts `--relay-fallback-n0`. */
+export function irohSidecarSupportsRelayFallbackN0(version: string): boolean {
+  return typeof version === 'string'
+    && version.trim() !== ''
+    && compareIrohVersions(version, IROH_RELAY_FALLBACK_N0_MIN_SIDECAR_VERSION) >= 0
 }
 
 /** Validate one https relay origin; query, fragment, credentials, paths and IP literals are refused. */

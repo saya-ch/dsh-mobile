@@ -19,6 +19,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
 pub const ALPN: &[u8] = b"dsh-mobile-iroh/0";
+/// Negotiated control protocol supporting seamless relay-to-n0 fallback.
+pub const ALPN_V1: &[u8] = b"dsh-mobile-iroh/1";
 pub const MAX_LINE: usize = 64 * 1024;
 pub const MAX_UNPAIRED_LINE: usize = 512;
 pub const WIRE_VERSION: u8 = 1;
@@ -38,6 +40,7 @@ pub enum Wire {
     PairOk,
     HelloOk,
     PairFail { reason: String },
+    RelayMigrate { relay_url: String },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -64,6 +67,12 @@ struct Message {
         skip_serializing_if = "Option::is_none"
     )]
     reason: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    relay_url: Option<String>,
 }
 
 fn present_text<'de, D: serde::Deserializer<'de>>(
@@ -171,6 +180,41 @@ pub fn relay_mode_from_urls(urls: &[String]) -> Result<Option<iroh::RelayMode>> 
     Ok(Some(iroh::RelayMode::Custom(map)))
 }
 
+/// Whether `addr` carries traffic through one of the configured punch-only relays.
+pub fn is_configured_relay(addr: &iroh::TransportAddr, configured: &[iroh::RelayUrl]) -> bool {
+    match addr {
+        iroh::TransportAddr::Relay(url) => configured.iter().any(|candidate| candidate == url),
+        _ => false,
+    }
+}
+
+/// Whether `url` belongs to iroh's built-in default n0 relay map.
+pub fn is_default_n0_relay(url: &iroh::RelayUrl) -> bool {
+    iroh::RelayMode::Default.relay_map().contains(url)
+}
+
+/// Validate a fallback target advertised in `Wire::RelayMigrate`: canonical
+/// https domain URL, not in `excluded`, and present in iroh's default n0 map.
+pub fn parse_n0_fallback_relay_url(
+    relay_url: &str,
+    excluded: &[iroh::RelayUrl],
+) -> Result<iroh::RelayUrl> {
+    let normalized = parse_relay_urls([relay_url])?;
+    if normalized.len() != 1 || normalized[0] != relay_url {
+        bail!("fallback relay URL is not canonical");
+    }
+    let parsed: iroh::RelayUrl = relay_url
+        .parse()
+        .map_err(|_| anyhow::anyhow!("fallback relay URL is not a valid URL"))?;
+    if excluded.iter().any(|candidate| candidate == &parsed) {
+        bail!("fallback relay URL is excluded");
+    }
+    if !is_default_n0_relay(&parsed) {
+        bail!("fallback relay URL is not a default n0 relay");
+    }
+    Ok(parsed)
+}
+
 /// Validate names before storing or displaying them.
 pub fn validate_device_name(name: &str) -> Result<()> {
     if name.is_empty()
@@ -185,13 +229,16 @@ pub fn validate_device_name(name: &str) -> Result<()> {
 
 /// Encode through the same validation used by the receiver.
 pub fn encode_wire(message: &Wire) -> Result<String> {
-    let (kind, name, code, reason) = match message {
-        Wire::Hello { name } => ("hello", Some(name.clone()), None, None),
-        Wire::Pair { code, name } => ("pair", Some(name.clone()), Some(code.clone()), None),
-        Wire::Proxy => ("proxy", None, None, None),
-        Wire::PairOk => ("pair-ok", None, None, None),
-        Wire::HelloOk => ("hello-ok", None, None, None),
-        Wire::PairFail { reason } => ("pair-fail", None, None, Some(reason.clone())),
+    let (kind, name, code, reason, relay_url) = match message {
+        Wire::Hello { name } => ("hello", Some(name.clone()), None, None, None),
+        Wire::Pair { code, name } => ("pair", Some(name.clone()), Some(code.clone()), None, None),
+        Wire::Proxy => ("proxy", None, None, None, None),
+        Wire::PairOk => ("pair-ok", None, None, None, None),
+        Wire::HelloOk => ("hello-ok", None, None, None, None),
+        Wire::PairFail { reason } => ("pair-fail", None, None, Some(reason.clone()), None),
+        Wire::RelayMigrate { relay_url } => {
+            ("relay-migrate", None, None, None, Some(relay_url.clone()))
+        }
     };
     let line = serde_json::to_string(&Message {
         version: WIRE_VERSION,
@@ -199,6 +246,7 @@ pub fn encode_wire(message: &Wire) -> Result<String> {
         name,
         code,
         reason,
+        relay_url,
     })?;
     decode_wire(&line)?;
     Ok(line)
@@ -213,22 +261,22 @@ pub fn decode_wire(line: &str) -> Result<Wire> {
     if m.version != WIRE_VERSION {
         bail!("unsupported wire version");
     }
-    match (m.kind.as_str(), m.name, m.code, m.reason) {
-        ("hello", Some(name), None, None) => {
+    match (m.kind.as_str(), m.name, m.code, m.reason, m.relay_url) {
+        ("hello", Some(name), None, None, None) => {
             validate_device_name(&name)?;
             Ok(Wire::Hello { name })
         }
-        ("pair", Some(name), Some(code), None) => {
+        ("pair", Some(name), Some(code), None, None) => {
             validate_device_name(&name)?;
             if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
                 bail!("pairing code requires six ASCII digits");
             }
             Ok(Wire::Pair { code, name })
         }
-        ("proxy", None, None, None) => Ok(Wire::Proxy),
-        ("pair-ok", None, None, None) => Ok(Wire::PairOk),
-        ("hello-ok", None, None, None) => Ok(Wire::HelloOk),
-        ("pair-fail", None, None, Some(reason))
+        ("proxy", None, None, None, None) => Ok(Wire::Proxy),
+        ("pair-ok", None, None, None, None) => Ok(Wire::PairOk),
+        ("hello-ok", None, None, None, None) => Ok(Wire::HelloOk),
+        ("pair-fail", None, None, Some(reason), None)
             if [
                 PAIR_NO_WINDOW,
                 PAIR_EXPIRED,
@@ -239,6 +287,13 @@ pub fn decode_wire(line: &str) -> Result<Wire> {
             .contains(&reason.as_str()) =>
         {
             Ok(Wire::PairFail { reason })
+        }
+        ("relay-migrate", None, None, None, Some(relay_url)) => {
+            let normalized = parse_relay_urls([relay_url.as_str()])?;
+            if normalized.len() != 1 || normalized[0] != relay_url {
+                bail!("relay-migrate URL is not canonical");
+            }
+            Ok(Wire::RelayMigrate { relay_url })
         }
         _ => bail!("unsupported wire fields or message kind"),
     }
@@ -564,9 +619,69 @@ mod tests {
             Wire::PairFail {
                 reason: PAIR_DEVICE_LIMIT.into(),
             },
+            Wire::RelayMigrate {
+                relay_url: "https://use1-1.relay.n0.iroh.link./".into(),
+            },
         ] {
             assert_eq!(decode_wire(&encode_wire(&m).unwrap()).unwrap(), m);
         }
+    }
+    #[test]
+    fn relay_migrate_and_fallback_helpers_fail_closed() {
+        let n0_url = "https://use1-1.relay.n0.iroh.link./";
+        let custom_url = "https://relay.saya.work/";
+        let n0_parsed: iroh::RelayUrl = n0_url.parse().unwrap();
+        let custom_parsed: iroh::RelayUrl = custom_url.parse().unwrap();
+
+        assert!(is_default_n0_relay(&n0_parsed));
+        assert!(!is_default_n0_relay(&custom_parsed));
+        assert!(is_configured_relay(
+            &iroh::TransportAddr::Relay(custom_parsed.clone()),
+            std::slice::from_ref(&custom_parsed)
+        ));
+        assert!(!is_configured_relay(
+            &iroh::TransportAddr::Relay(n0_parsed.clone()),
+            std::slice::from_ref(&custom_parsed)
+        ));
+        assert!(!is_configured_relay(
+            &iroh::TransportAddr::Ip("127.0.0.1:4433".parse().unwrap()),
+            std::slice::from_ref(&custom_parsed)
+        ));
+
+        assert_eq!(
+            parse_n0_fallback_relay_url(n0_url, std::slice::from_ref(&custom_parsed)).unwrap(),
+            n0_parsed
+        );
+        assert!(parse_n0_fallback_relay_url(custom_url, &[]).is_err());
+        assert!(parse_n0_fallback_relay_url(n0_url, &[n0_parsed]).is_err());
+        assert!(parse_n0_fallback_relay_url("https://USE1-1.relay.n0.iroh.link./", &[]).is_err());
+        assert!(
+            parse_n0_fallback_relay_url("https://use1-1.relay.n0.iroh.link.:443/", &[]).is_err()
+        );
+        assert!(parse_n0_fallback_relay_url("http://use1-1.relay.n0.iroh.link./", &[]).is_err());
+        assert!(parse_n0_fallback_relay_url("https://127.0.0.1/", &[]).is_err());
+        assert!(
+            parse_n0_fallback_relay_url("https://use1-1.relay.n0.iroh.link./path", &[]).is_err()
+        );
+
+        for line in [
+            r#"{"version":1,"type":"relay-migrate"}"#,
+            r#"{"version":1,"type":"relay-migrate","relay_url":"https://relay.saya.work"}"#,
+            r#"{"version":1,"type":"relay-migrate","relay_url":"https://RELAY.SAYA.WORK/"}"#,
+            r#"{"version":1,"type":"relay-migrate","relay_url":"https://127.0.0.1/"}"#,
+            r#"{"version":1,"type":"relay-migrate","relay_url":"http://relay.saya.work/"}"#,
+            r#"{"version":1,"type":"relay-migrate","relay_url":"https://relay.saya.work/path"}"#,
+            r#"{"version":1,"type":"relay-migrate","relay_url":"https://relay.saya.work/","name":"phone"}"#,
+            r#"{"version":1,"type":"hello","name":"phone","relay_url":"https://use1-1.relay.n0.iroh.link./"}"#,
+            r#"{"version":1,"type":"pair","code":"123456","name":"phone","relay_url":"https://use1-1.relay.n0.iroh.link./"}"#,
+            r#"{"version":1,"type":"proxy","relay_url":"https://use1-1.relay.n0.iroh.link./"}"#,
+        ] {
+            assert!(decode_wire(line).is_err(), "accepted {line}");
+        }
+        assert!(encode_wire(&Wire::RelayMigrate {
+            relay_url: "https://relay.saya.work".into(),
+        })
+        .is_err());
     }
     #[test]
     fn unsafe_messages_fail_closed() {

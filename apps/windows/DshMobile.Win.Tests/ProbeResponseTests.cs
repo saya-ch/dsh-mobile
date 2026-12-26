@@ -70,4 +70,111 @@ public class ProbeResponseTests
         var raw = Response("HTTP/1.1 200 OK", "{\"deviceId\":\"d1\"}");
         Assert.Throws<InvalidOperationException>(() => GatewayAuth.ParseProbeResponse(raw));
     }
+
+    [Fact]
+    public void ProbeDetailsWithoutIrohRelayReturnsNull()
+    {
+        var raw = Response("HTTP/1.1 200 OK",
+            $"{{\"instanceId\":\"{InstanceId}\",\"deviceId\":\"d1\",\"deviceExpiresAt\":99}}");
+        var details = GatewayAuth.ParseProbeResponseDetails(raw);
+        Assert.Equal(InstanceId, details.InstanceId);
+        Assert.Null(details.IrohRelayUrls);
+    }
+
+    [Fact]
+    public void ProbeDetailsAcceptsEmptyIrohRelayArray()
+    {
+        var raw = Response("HTTP/1.1 200 OK",
+            $"{{\"instanceId\":\"{InstanceId}\",\"deviceId\":\"d1\",\"deviceExpiresAt\":99,\"irohRelay\":[]}}");
+        var details = GatewayAuth.ParseProbeResponseDetails(raw);
+        Assert.Equal(InstanceId, details.InstanceId);
+        Assert.NotNull(details.IrohRelayUrls);
+        Assert.Empty(details.IrohRelayUrls);
+    }
+
+    [Fact]
+    public void ProbeDetailsAcceptsCanonicalIrohRelayUrls()
+    {
+        var raw = Response("HTTP/1.1 200 OK",
+            $"{{\"instanceId\":\"{InstanceId}\",\"deviceId\":\"d1\",\"deviceExpiresAt\":99," +
+            "\"irohRelay\":[\"https://relay.example.com/\",\"https://relay2.example.com:8443/\"]}");
+        var details = GatewayAuth.ParseProbeResponseDetails(raw);
+        Assert.Equal(
+            new[] { "https://relay.example.com/", "https://relay2.example.com:8443/" },
+            details.IrohRelayUrls);
+    }
+
+    [Theory]
+    [InlineData("\"not-an-array\"")]
+    [InlineData("[123]")]
+    [InlineData("[null]")]
+    [InlineData("[\"https://relay.example.com\"]")] // missing trailing slash (non-canonical)
+    [InlineData("[\"https://RELAY.example.com/\"]")] // uppercase (non-canonical)
+    [InlineData("[\"https://relay.example.com/\",\"https://relay.example.com/\"]")] // duplicate
+    [InlineData("[\"http://relay.example.com/\"]")] // non-https
+    [InlineData("[\"https://127.0.0.1/\"]")] // IP literal
+    [InlineData("[\"https://relay.example.com/path\"]")] // path
+    [InlineData("[\"https://r1.e/\",\"https://r2.e/\",\"https://r3.e/\",\"https://r4.e/\",\"https://r5.e/\",\"https://r6.e/\",\"https://r7.e/\",\"https://r8.e/\",\"https://r9.e/\"]")] // > 8
+    public void ProbeDetailsRejectsInvalidIrohRelay(string relayJson)
+    {
+        var raw = Response("HTTP/1.1 200 OK",
+            $"{{\"instanceId\":\"{InstanceId}\",\"deviceId\":\"d1\",\"deviceExpiresAt\":99,\"irohRelay\":{relayJson}}}");
+        Assert.Throws<InvalidOperationException>(() => GatewayAuth.ParseProbeResponseDetails(raw));
+    }
+
+    [Fact]
+    public void ParseSessionAcceptsOptionalInstallationIdAndIrohRelay()
+    {
+        var future = DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeMilliseconds();
+        var renewJson =
+            $"{{\"instanceId\":\"{InstanceId}\",\"deviceId\":\"d1\",\"sessionToken\":\"st\"," +
+            $"\"csrfToken\":\"ct\",\"sessionExpiresAt\":{future}," +
+            "\"installationId\":\"inst-1\",\"irohRelay\":[\"https://relay.example.com/\"]}";
+        var session = GatewayAuth.ParseSession(renewJson, InstanceId, requireDeviceCredential: false);
+        Assert.Equal("st", session.SessionToken);
+        Assert.Equal(new[] { "https://relay.example.com/" }, session.IrohRelayUrls);
+
+        var pairJson =
+            $"{{\"instanceId\":\"{InstanceId}\",\"deviceId\":\"d1\",\"sessionToken\":\"st\"," +
+            $"\"csrfToken\":\"ct\",\"sessionExpiresAt\":{future}," +
+            $"\"deviceToken\":\"dt\",\"deviceExpiresAt\":{future},\"irohRelay\":[]}}";
+        var paired = GatewayAuth.ParseSession(pairJson, InstanceId, requireDeviceCredential: true);
+        Assert.Equal("dt", paired.DeviceToken);
+        Assert.NotNull(paired.IrohRelayUrls);
+        Assert.Empty(paired.IrohRelayUrls);
+    }
+
+    [Fact]
+    public void ParseSessionWithoutIrohRelayReturnsNull()
+    {
+        var future = DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeMilliseconds();
+        var renewJson =
+            $"{{\"instanceId\":\"{InstanceId}\",\"deviceId\":\"d1\",\"sessionToken\":\"st\"," +
+            $"\"csrfToken\":\"ct\",\"sessionExpiresAt\":{future}}}";
+        var session = GatewayAuth.ParseSession(renewJson, InstanceId, requireDeviceCredential: false);
+        Assert.Null(session.IrohRelayUrls);
+    }
+
+    [Fact]
+    public void ParseSessionRejectsNonCanonicalIrohRelay()
+    {
+        var future = DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeMilliseconds();
+        var renewJson =
+            $"{{\"instanceId\":\"{InstanceId}\",\"deviceId\":\"d1\",\"sessionToken\":\"st\"," +
+            $"\"csrfToken\":\"ct\",\"sessionExpiresAt\":{future}," +
+            "\"irohRelay\":[\"https://relay.example.com\"]}";
+        Assert.Throws<InvalidOperationException>(() =>
+            GatewayAuth.ParseSession(renewJson, InstanceId, requireDeviceCredential: false));
+    }
+
+    [Fact]
+    public void ParseSessionStillRejectsUnknownExtraField()
+    {
+        var future = DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeMilliseconds();
+        var renewJson =
+            $"{{\"instanceId\":\"{InstanceId}\",\"deviceId\":\"d1\",\"sessionToken\":\"st\"," +
+            $"\"csrfToken\":\"ct\",\"sessionExpiresAt\":{future},\"unexpected\":true}}";
+        Assert.Throws<InvalidOperationException>(() =>
+            GatewayAuth.ParseSession(renewJson, InstanceId, requireDeviceCredential: false));
+    }
 }

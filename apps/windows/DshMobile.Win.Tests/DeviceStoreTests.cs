@@ -221,4 +221,59 @@ public class DeviceStoreTests
             $"https://new.example:8443/mobile-access/pair#instance={new string('b', 64)}&token={new string('B', 43)}");
         Assert.Throws<FormatException>(() => old.AdoptNewOrigin(other));
     }
+
+    [Fact]
+    public void UpdateRelayUrls_UpdatesPersistsClearsAndIgnoresUnchangedOrNonIroh()
+    {
+        var (_, der, id) = TestCertificates.CreateCa();
+        var endpoint = new string('c', 32) + new string('d', 32);
+        var hostname = PairingDescriptor.DeriveHostname(endpoint);
+        var irohDevice = new SavedDevice
+        {
+            Channel = "iroh",
+            EndpointId = endpoint,
+            Name = "iroh update test",
+            Hostname = hostname,
+            Origin = $"https://{hostname}:25443",
+            LocalPort = 25443,
+            InstanceId = id,
+            CaDerBase64 = Convert.ToBase64String(der),
+            RequiresCa = true,
+            RelayUrls = [],
+        };
+        var remoteDevice = Direct(der, id, requiresCa: true);
+        var path = Path.Combine(Path.GetTempPath(), $"dsh-iroh-relay-update-{Guid.NewGuid():N}.json");
+        try
+        {
+            var store = new DeviceStore(path, _ => { });
+            store.Upsert(irohDevice, _ => { });
+            store.Upsert(remoteDevice, _ => { });
+
+            // Updates and normalizes an iroh device, and persists to disk.
+            Assert.True(store.UpdateRelayUrls(endpoint, ["https://RELAY.example.com"], _ => { }));
+            Assert.Equal(
+                new[] { "https://relay.example.com/" },
+                new DeviceStore(path, _ => { }).All.Single(d => d.EndpointId == endpoint).RelayUrls);
+
+            // Returns false when unchanged.
+            Assert.False(store.UpdateRelayUrls(endpoint, ["https://relay.example.com/"], _ => { }));
+
+            // Clears back to empty array and persists.
+            Assert.True(store.UpdateRelayUrls(endpoint, [], _ => { }));
+            Assert.Empty(new DeviceStore(path, _ => { }).All.Single(d => d.EndpointId == endpoint).RelayUrls);
+
+            // Ignores non-iroh records.
+            Assert.False(store.UpdateRelayUrls(id, ["https://relay.example.com/"], _ => { }));
+
+            // Ignores unknown endpoints.
+            Assert.False(store.UpdateRelayUrls(new string('f', 64), ["https://relay.example.com/"], _ => { }));
+
+            // Throws on invalid URLs.
+            Assert.Throws<FormatException>(() => store.UpdateRelayUrls(endpoint, ["http://relay.example.com/"], _ => { }));
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
 }
