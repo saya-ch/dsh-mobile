@@ -7,10 +7,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 type Gate = { if?: string; 'continue-on-error'?: boolean | string }
 type Step = Gate & { name?: string; run?: string; env?: Record<string, string>; 'working-directory'?: string }
-type Job = Gate & { name?: string; needs?: string | readonly string[]; 'timeout-minutes'?: number; steps: readonly Step[] }
+type Job = Gate & { name?: string; needs?: string | readonly string[]; 'timeout-minutes'?: number; strategy?: { matrix: Readonly<Record<string, readonly string[]>> }; steps: readonly Step[] }
 type Workflow = { name: string; concurrency: { group: string; 'cancel-in-progress': boolean }; jobs: Record<string, Job> }
 
-async function workflow(name: 'ci' | 'windows-client' | 'ios-preview'): Promise<Workflow> {
+async function workflow(name: 'ci' | 'windows-client' | 'ios-preview' | 'ci-matrix-schedule'): Promise<Workflow> {
   return load(await readFile(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8')) as Workflow
 }
 const ci = () => workflow('ci')
@@ -27,19 +27,21 @@ function groupFor(group: string, github: Record<string, unknown>): string {
 }
 
 describe('scheduling', () => {
-  it.each(['ci', 'windows-client'] as const)('%s cancels only the same pull request or push ref, never a same-named fork branch', async name => {
+  it.each(['ci', 'windows-client'] as const)('%s cancels only the same pull request or push commit, never a same-named fork branch', async name => {
     const { name: title, concurrency } = await workflow(name)
     const { group } = concurrency
     expect(concurrency['cancel-in-progress']).toBe(true)
-    for (const part of ['github.event_name', 'github.event.pull_request.number', 'github.ref']) expect(group).toContain(part)
+    for (const part of ['github.event_name', 'github.event.pull_request.number', 'github.sha']) expect(group).toContain(part)
     expect(group).not.toContain('github.head_ref')
     const forkPull = (number: number) =>
       groupFor(group, { workflow: title, event_name: 'pull_request', head_ref: 'main', ref: `refs/pull/${number}/merge`, event: { pull_request: { number } } })
     expect(forkPull(1)).toBe(`${title}-pull_request-1`)
     expect(forkPull(2)).not.toBe(forkPull(1))
-    expect(groupFor(group, { workflow: title, event_name: 'push', event: {}, ref: 'refs/heads/main' })).toBe(`${title}-push-refs/heads/main`)
+    const push = (sha: string) => groupFor(group, { workflow: title, event_name: 'push', event: {}, ref: 'refs/heads/main', sha })
+    expect(push('first')).toBe(`${title}-push-first`)
+    expect(push('second')).not.toBe(push('first'))
   })
-  it.each(['ci', 'windows-client', 'ios-preview'] as const)('%s bounds every job so a hung runner fails', async name => {
+  it.each(['ci', 'windows-client', 'ios-preview', 'ci-matrix-schedule'] as const)('%s bounds every job so a hung runner fails', async name => {
     for (const [id, job] of Object.entries((await workflow(name)).jobs)) expect(job['timeout-minutes'], id).toBeGreaterThan(0)
   })
 })
@@ -73,8 +75,48 @@ describe('prerequisite validation', () => {
   })
   it('starts the browser, push, Gateway and cloudflared jobs only after it succeeds', async () => {
     const { jobs } = await ci()
-    for (const id of ['mobile-client-boot', 'push-packed-rc3', 'push-contract-platforms', 'gateway', 'cloudflared-macos']) expect(jobs[id]?.needs, id).toBe(contract)
-    for (const id of ['funnel-host', 'iroh-host', 'android', 'android-iroh-native']) expect(jobs[id]?.needs, id).toBeUndefined()
+    // The exact dependency list is asserted, not a subset: the required check
+    // still gates these lanes and the path selection joins it.
+    for (const id of ['mobile-client-boot', 'push-packed-rc3', 'push-contract-platforms', 'cloudflared-macos']) {
+      expect(jobs[id]?.needs, id).toEqual(['dsh-compatibility', 'select'])
+    }
+    expect(jobs.gateway?.needs, 'gateway').toBe(contract)
+    // The native hosts and the App lanes stay independent of the required
+    // check: they wait for the path selection only, and never for it.
+    for (const id of ['funnel-host', 'iroh-host', 'android', 'android-iroh-native']) {
+      const needs = jobs[id]?.needs
+      const list = needs === undefined ? [] : typeof needs === 'string' ? [needs] : [...needs]
+      expect(list, id).not.toContain(contract)
+      expect(list, id).toEqual(id === 'android' ? [] : ['select'])
+    }
+  })
+  it('reports the required status checks under the names branch protection matches', async () => {
+    const { jobs } = await ci()
+    // A required check is unconditional: a job that carries an `if` can be
+    // skipped, and a skipped required check never satisfies branch protection.
+    expect(jobs['dsh-compatibility']!.name).toBe('Current DSH frontend contract')
+    expect(jobs['dsh-compatibility']!.if).toBeUndefined()
+    expect(jobs['android']!.name).toBe('Android')
+    expect(jobs['android']!.if).toBeUndefined()
+    const gateway = jobs.gateway!
+    expect(gateway.name).toBe('Gateway (${{ matrix.os }}, Node ${{ matrix.node }})')
+    expect(gateway.if).toBeUndefined()
+    const { os, node } = gateway.strategy!.matrix as unknown as { os: readonly string[], node: readonly string[] }
+    expect(os.flatMap(osName => node.map(nodeName => `Gateway (${osName}, Node ${nodeName})`)).sort()).toEqual([
+      'Gateway (ubuntu-latest, Node 22.19.0)',
+      'Gateway (ubuntu-latest, Node 24.x)',
+      'Gateway (windows-latest, Node 22.19.0)',
+      'Gateway (windows-latest, Node 24.x)',
+    ])
+    // The path selection is a job of its own and reports under a name no
+    // required check uses.
+    expect(jobs.select!.name).toBe('CI path selection')
+    expect(jobs.select!.if).toBeUndefined()
+    expect(jobs.select!.needs).toBeUndefined()
+    const names = Object.values(jobs).map(job => job.name).filter((name): name is string => name !== undefined)
+    for (const required of ['Current DSH frontend contract', 'Android', 'Gateway (${{ matrix.os }}, Node ${{ matrix.node }})']) {
+      expect(names).toContain(required)
+    }
   })
 
   // Models the Ubuntu CI job under bash without `-e`, so the step itself must propagate failures.

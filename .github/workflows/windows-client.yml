@@ -11,13 +11,39 @@ permissions:
 concurrency:
   # `head_ref` is only a branch name, so two forks' `main` pull requests shared
   # one group and cancelled each other. A pull request is its number; a push is
-  # its full ref.
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  # its commit.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:
+  select:
+    # The Windows client is a separate product with its own project file, so it
+    # only builds when the changed paths touch it. A change set that cannot be
+    # classified builds it anyway.
+    name: Windows client path selection
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      needs-windows-client: ${{ steps.route.outputs['needs-windows-client'] }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The selection reads the merge base of a pull request, so it needs
+          # the full history. A shallow checkout cannot establish it.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24.x
+          package-manager-cache: false
+      - name: Classify the event and the changed paths
+        id: route
+        run: node scripts/ci-path-classifier.mjs
+
   windows-client:
     name: Windows client build and unit tests
+    needs: select
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs['needs-windows-client'] != 'false') }}
     timeout-minutes: 15
     runs-on: windows-latest
     steps:

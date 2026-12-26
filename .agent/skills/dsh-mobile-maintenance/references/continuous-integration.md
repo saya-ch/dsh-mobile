@@ -1,7 +1,8 @@
 # Continuous integration
 
-Use this reference when reading a check result, integrating a branch, editing a workflow, or shortening the version
-matrix. The commands live in [CONTRIBUTING](../../../../CONTRIBUTING.md#select-behavior-checks) and
+Use this reference when reading a check result, integrating a branch, editing a workflow, trimming the
+jobs a change does not need, or shortening the version matrix. The commands live in
+[CONTRIBUTING](../../../../CONTRIBUTING.md#select-behavior-checks) and
 [ci.yml](../../../../.github/workflows/ci.yml); this file is about what a check result proves.
 
 ## A green check describes one merge snapshot
@@ -118,3 +119,58 @@ version still proves it boots.
 
 The measurement is a few `gh api .../jobs` calls and the job timestamps; do it before editing the matrix, and state
 which of the two numbers a change is meant to move.
+
+## Trim the heavy jobs by changed path, not by a workflow filter
+
+A workflow level `paths:` filter is the wrong place to save runner minutes. It stops the whole workflow from
+starting, so a documentation only pull request reports no check at all: the required status checks are never
+created, and branch protection waits for a check that will never arrive. The required checks keep their names
+and stay unconditional — `tests/ci-reliability.test.ts` asserts the exact dependency lists of every lane and the
+six names branch protection matches — and only the optional heavy lanes decide for themselves.
+
+`scripts/ci-path-classifier.mjs` is that decision. It reads the event and the changed paths — the merge base of
+a pull request, both sides of a rename, the whole push of a push — and prints one flag per optional lane. Two
+rules matter more than the table itself: a path the table does not cover selects every lane, and a change set
+that cannot be established (a shallow checkout, a missing object, a broken diff, an event the script does not
+understand) selects every lane too. A lane is never skipped because the selection was uncertain.
+
+The selection reaches the lanes through the outputs of a `select` job, so a lane reads `needs.select.outputs[...]`.
+A lane the required check already gates keeps that dependency first; a lane that never depended on the required
+check keeps not depending on it and waits for the selection only. `ios-preview.yml` keeps its own selection
+(`apps/ios/scripts/select-preview-ci.mjs`) and its own `full` fallback: do not fold it into the general
+classifier.
+
+Use `!cancelled()` so a superseded run stops even when selection fails. Group pushes by commit so a later
+docs-only push cannot cancel checks for earlier source changes. A lane condition reads `!= 'false'`, not `== 'true'`. The path selection skips a lane only when it says so: a
+missing output has to run the lane, because the opposite would turn every optional check off at once. A lane
+can still be skipped by a failed prerequisite check: `dsh-compatibility` gates the browser boot, push and
+cloudflared lanes, so a skipped lane does not always mean that the changed paths did not reach it.
+
+The table has to know where the checks really run. The `scripts/check-*.mjs` scripts run inside the required
+Gateway check through `npm run verify` — except `scripts/check-packed-profile.mjs`, which `verify` does not
+contain: the browser boot matrix and the push lanes run it, and the Gateway only imports the module that calls
+it. `tests/ci-path-lane-scripts.test.ts` derives the lanes from the workflow files and asserts that every file
+a lane executes or reads selects that lane, unless a required lane runs the very same script. A file that a
+required lane merely reads is not covered by it: reading a file is not the contract of the lane that validates
+it.
+
+That assertion is the discipline, not a convenience. A classification table is a claim about where the checks
+live, and the claim rots as soon as a script moves, a lane is added, or a check is read by a job that never
+runs it. Three real checks were dropped by a table that looked right: the Windows sidecar pin originally ran only
+in the client lane, so changing the pin source skipped the comparison (now also in `verify`); the packed
+profile contract was not in `npm run verify` at all, so nothing required ran it; and two Android sources the
+plugin's own smoke tests read were not selected by the Android rule. Keep the invariant test: a new script that
+a lane runs has to select that lane, and a new lane has to say which paths it owns.
+
+The DSH runtime cache of the browser boot matrix restores the installed `@deepseek-ai/dsh` tree of one
+version. CI and the scheduled sweep save it only after all smokes pass. Manual dispatch checks the expected
+commit against the dispatch SHA before expanding the matrix. The install step always runs; a cache hit saves the downloads of that runtime, not the step itself.
+The packed Mobile bundle comes from this repository alone, so a hit cannot change the artifact. What a hit
+saves is not measured: compare the job durations with `gh api .../jobs` after the first real run before any
+number is claimed.
+
+The version matrix stays whole on a pull request and runs in full on a schedule.
+[ci-matrix-schedule.yml](../../../../.github/workflows/ci-matrix-schedule.yml) sweeps the same twelve versions
+on `main`, and `tests/ci-path-workflows.test.ts` asserts that the sweep and the pull request lane cover the
+same versions and the same steps. Shortening the matrix itself is a different decision: it belongs to the
+compatibility policy, not to a speed change.

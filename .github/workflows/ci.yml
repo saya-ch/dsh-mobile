@@ -10,11 +10,46 @@ permissions:
 
 concurrency:
   # `head_ref` is only a branch name, so two forks' `main` pull requests shared one
-  # group and cancelled each other. A pull request is its number; a push is its full ref.
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  # group and cancelled each other. A pull request is its number; a push is its commit.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:
+  select:
+    # Classify the changed paths so the optional heavy lanes do not queue for a
+    # runner on a change that cannot affect them. The required checks below
+    # never read this job: they stay unconditional, so a documentation change
+    # still reports every required status check and branch protection never
+    # waits for a check that was never created.
+    name: CI path selection
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      needs-client-matrix: ${{ steps.route.outputs['needs-client-matrix'] }}
+      needs-push: ${{ steps.route.outputs['needs-push'] }}
+      needs-windows-client: ${{ steps.route.outputs['needs-windows-client'] }}
+      needs-funnel-host: ${{ steps.route.outputs['needs-funnel-host'] }}
+      needs-iroh: ${{ steps.route.outputs['needs-iroh'] }}
+      needs-android-iroh-native: ${{ steps.route.outputs['needs-android-iroh-native'] }}
+      needs-ios-preview: ${{ steps.route.outputs['needs-ios-preview'] }}
+      needs-gateway: ${{ steps.route.outputs['needs-gateway'] }}
+      needs-android: ${{ steps.route.outputs['needs-android'] }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The selection reads the merge base of a pull request, so it needs
+          # the full history. A shallow checkout cannot establish it and the
+          # classifier would fall back to running every optional job.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24.x
+          package-manager-cache: false
+      - name: Classify the event and the changed paths
+        id: route
+        run: node scripts/ci-path-classifier.mjs
+
   dsh-compatibility:
     name: Current DSH frontend contract
     timeout-minutes: 10
@@ -46,7 +81,11 @@ jobs:
 
   mobile-client-boot:
     name: DSH Mobile browser boot (${{ matrix.dsh }})
-    needs: dsh-compatibility
+    needs: [dsh-compatibility, select]
+    # The matrix covers the packed plugin, so it runs when the change touches
+    # it. A selection that could not be established runs it anyway: an unknown
+    # change set is never a skip.
+    if: ${{ !cancelled() && needs.dsh-compatibility.result == 'success' && (needs.select.result != 'success' || needs.select.outputs['needs-client-matrix'] != 'false') }}
     timeout-minutes: 45
     runs-on: ubuntu-latest
     strategy:
@@ -63,12 +102,27 @@ jobs:
         run: npm install --global pnpm@10.10.0
       - run: npm ci
       - run: npm run build
+      # The DSH runtime is the host under test, not a build input: the packed
+      # Mobile bundle is built from this repository alone, so a cache hit
+      # cannot change the artifact. The key carries the DSH version, so one
+      # version never restores another version's tree.
+      - name: Restore the DSH runtime of this version
+        id: dsh-runtime-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/dsh-runtime
+          key: dsh-runtime-v2-${{ matrix.dsh }}-${{ hashFiles('package-lock.json') }}
       - name: Install DSH and pack the Mobile bundle
+        env:
+          # The version reaches the command as data. The matrix holds version
+          # numbers, and a version number carries no character a shell would
+          # read as anything but itself.
+          DSH_VERSION: ${{ matrix.dsh }}
         run: |
           mkdir -p "$RUNNER_TEMP/plugin-package"
           npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/plugin-package"
           mobile_version=$(node -p "require('./package.json').version")
-          npm install --prefix "$RUNNER_TEMP/dsh-runtime" --no-save --package-lock=false "@deepseek-ai/dsh@${{ matrix.dsh }}"
+          npm install --prefix "$RUNNER_TEMP/dsh-runtime" --no-save --package-lock=false "@deepseek-ai/dsh@$DSH_VERSION"
           echo "DSH_BOOT_SMOKE_BIN=$RUNNER_TEMP/dsh-runtime/node_modules/@deepseek-ai/dsh/lib/bin.js" >> "$GITHUB_ENV"
           echo "DSH_BOOT_SMOKE_MOBILE_TARBALL=$RUNNER_TEMP/plugin-package/dsh-mobile-$mobile_version.tgz" >> "$GITHUB_ENV"
       - run: npx playwright install --with-deps chromium --only-shell
@@ -298,6 +352,12 @@ jobs:
             exit 1
           fi
           node scripts/negative-control.mjs "$RUNNER_TEMP/companion-negative.log" "Packed bundle is missing embedded component dsh-mobile-question-fixes"
+      - name: Save the DSH runtime of this version
+        if: success() && steps.dsh-runtime-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/dsh-runtime
+          key: dsh-runtime-v2-${{ matrix.dsh }}-${{ hashFiles('package-lock.json') }}
       - name: Preserve module settings failure evidence
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -308,7 +368,9 @@ jobs:
 
   push-packed-rc3:
     name: Packed push lanes (DSH 0.2.1-rc.3)
-    needs: dsh-compatibility
+    needs: [dsh-compatibility, select]
+    # The packed push lanes cover the Web Push contract of the plugin.
+    if: ${{ !cancelled() && needs.dsh-compatibility.result == 'success' && (needs.select.result != 'success' || needs.select.outputs['needs-push'] != 'false') }}
     timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
@@ -344,7 +406,9 @@ jobs:
 
   push-contract-platforms:
     name: Push contract (${{ matrix.os }})
-    needs: dsh-compatibility
+    needs: [dsh-compatibility, select]
+    # The cross-platform push contract covers the Web Push transport.
+    if: ${{ !cancelled() && needs.dsh-compatibility.result == 'success' && (needs.select.result != 'success' || needs.select.outputs['needs-push'] != 'false') }}
     timeout-minutes: 15
     runs-on: ${{ matrix.os }}
     strategy:
@@ -474,6 +538,10 @@ jobs:
 
   funnel-host:
     name: Funnel host
+    needs: select
+    # The Go host is rebuilt from its own source tree. A selection that could
+    # not be established rebuilds it anyway.
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs['needs-funnel-host'] != 'false') }}
     timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
@@ -521,6 +589,10 @@ jobs:
 
   iroh-host:
     name: iroh host (${{ matrix.target }})
+    needs: select
+    # The Rust host is rebuilt from its own source tree. A selection that could
+    # not be established rebuilds it anyway.
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs['needs-iroh'] != 'false') }}
     timeout-minutes: 20
     runs-on: ${{ matrix.os }}
     strategy:
@@ -580,7 +652,9 @@ jobs:
 
   cloudflared-macos:
     name: macOS cloudflared component
-    needs: dsh-compatibility
+    needs: [dsh-compatibility, select]
+    # The macOS component lane covers the packed component of the plugin.
+    if: ${{ !cancelled() && needs.dsh-compatibility.result == 'success' && (needs.select.result != 'success' || needs.select.outputs['needs-client-matrix'] != 'false') }}
     timeout-minutes: 15
     runs-on: macos-latest
     steps:
@@ -624,6 +698,10 @@ jobs:
 
   android-iroh-native:
     name: Android iroh native lane
+    needs: select
+    # The native transport lane builds the vendored Rust transport for the App.
+    # A selection that could not be established builds it anyway.
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs['needs-android-iroh-native'] != 'false') }}
     timeout-minutes: 30
     runs-on: ubuntu-latest
     steps:
