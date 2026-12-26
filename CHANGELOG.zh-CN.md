@@ -73,4 +73,10 @@
 - Android 各语言移除 iroh 实验性措辞。
 - 保持既有 Android 包名、签名者与已保存配对，支持就地升级。
 
+## Android 0.8.10 - 2026-12-18
+
+- 可以在常驻通知中查看运行中的任务，也可以从手机桌面添加任务小组件；点按任务可打开对应配对电脑上的会话。
+- 通知能否以实况形式展示取决于 Android 版本和手机厂商。
+- 交互式 HTML 预览现在允许在内嵌框架中打开同源 Blob 文档。
+
 > 更早版本的更新记录请查看[英文完整版](/en/changelog/)或 [GitHub CHANGELOG.md](https://github.com/saya-ch/dsh-mobile/blob/main/CHANGELOG.md)。
