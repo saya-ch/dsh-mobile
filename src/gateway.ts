@@ -1835,6 +1835,7 @@ export class MobileAccessGateway {
     upstreamAuthLog?: (entry: UpstreamAuthEntry) => void,
     apiLatencyLog?: (entry: ApiLatencyEntry) => void,
     private readonly pushGateway?: PushGatewayService,
+    private readonly resolveIrohRelayUrls?: () => readonly string[],
   ) {
     this.authFailures = new AuthFailureRecorder(authFailureLog)
     this.httpFailures = new HttpFailureRecorder(httpFailureLog)
@@ -2426,6 +2427,12 @@ export class MobileAccessGateway {
       ? {} : { installationId: this.config.installationId }
   }
 
+  /** Expose the live iroh relay list only on the iroh gateway when the client explicitly opts in. */
+  private nativeResponseIrohRelay(request: IncomingMessage): { readonly irohRelay?: readonly string[] } {
+    if (this.resolveIrohRelayUrls === undefined || request.headers['x-dsh-mobile-iroh-relay'] !== '1') return {}
+    return { irohRelay: [...this.resolveIrohRelayUrls()] }
+  }
+
   private async handleNativePair(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const body = await readJsonObject(request, MAX_CONTROL_BODY_BYTES)
     if (typeof body.token !== 'string' || (body.label !== undefined && typeof body.label !== 'string')) {
@@ -2440,6 +2447,7 @@ export class MobileAccessGateway {
     sendJson(response, 201, {
       instanceId: this.nativeResponseInstanceId(result),
       ...this.nativeResponseInstallationIdentity(request),
+      ...this.nativeResponseIrohRelay(request),
       deviceId: result.deviceId,
       deviceToken: result.deviceToken,
       deviceExpiresAt: result.deviceExpiresAt,
@@ -2462,6 +2470,7 @@ export class MobileAccessGateway {
         sendJson(response, 200, {
           instanceId: this.nativeResponseInstanceId(result),
           ...this.nativeResponseInstallationIdentity(request),
+          ...this.nativeResponseIrohRelay(request),
           deviceId: result.deviceId,
           sessionToken: result.sessionToken,
           csrfToken: result.csrfToken,
@@ -2484,6 +2493,7 @@ export class MobileAccessGateway {
         sendJson(response, 200, {
           instanceId: this.nativeResponseInstanceId(result),
           ...this.nativeResponseInstallationIdentity(request),
+          ...this.nativeResponseIrohRelay(request),
           deviceId: result.deviceId,
           deviceExpiresAt: result.deviceExpiresAt,
         }, this.tlsEnabled)

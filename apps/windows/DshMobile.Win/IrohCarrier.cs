@@ -25,6 +25,18 @@ internal sealed class IrohCarrier : IDisposable
     /// <summary>Last stderr lines, used to translate sidecar failures into actionable hints.</summary>
     internal string Diagnostics { get { lock (_diagnosticsLock) return _diagnostics.ToString(); } }
 
+    /// <summary>True when the sidecar process has already exited or has no active handle.</summary>
+    internal bool HasExited
+    {
+        get
+        {
+            var process = _process;
+            if (process is null) return true;
+            try { return process.HasExited; }
+            catch (InvalidOperationException) { return true; }
+        }
+    }
+
     internal event Action<string>? Log;
     internal event Action<string>? Failed;
 

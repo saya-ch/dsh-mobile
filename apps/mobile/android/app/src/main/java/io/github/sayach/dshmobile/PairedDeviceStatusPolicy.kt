@@ -36,6 +36,11 @@ internal object PairedDeviceStatusPolicy {
             status = status,
             installationId = if (status == PairedDeviceStatus.REACHABLE) probe?.installationId ?: current.installationId else current.installationId,
             lastReachableAt = if (status == PairedDeviceStatus.REACHABLE) now else current.lastReachableAt,
+            iroh = if (status == PairedDeviceStatus.REACHABLE && current.iroh != null && probe?.irohRelayUrls != null) {
+                current.iroh.copy(relayUrls = probe.irohRelayUrls)
+            } else {
+                current.iroh
+            },
         )
     }
 

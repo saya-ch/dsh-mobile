@@ -5,6 +5,7 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 
@@ -28,6 +29,67 @@ class NativeAuthClientTest {
         }
         assertThrows(NativeAuthFailure::class.java) {
             parseSession(validPairResponse().put("installationId", "b".repeat(64)).put("instanceId", "b".repeat(64)), true)
+        }
+    }
+
+    @Test
+    fun optionalIrohRelayUrlsAreStrictAndBackwardsCompatible() {
+        val canonical = listOf("https://relay-a.example.com/", "https://relay-b.example.com:8443/")
+        val canonicalArray = JSONArray(canonical)
+
+        // Absent -> null (legacy server without relay sync capability).
+        assertNull(parseSession(validPairResponse(), true).irohRelayUrls)
+        assertNull(parseSession(validRenewResponse(), false).irohRelayUrls)
+        assertNull(parseProbe(validProbeResponse()).irohRelayUrls)
+
+        // Empty list -> valid emptyList() (default n0 relay mode).
+        assertEquals(emptyList<String>(), parseSession(validPairResponse().put("irohRelay", JSONArray()), true).irohRelayUrls)
+        assertEquals(emptyList<String>(), parseSession(validRenewResponse().put("irohRelay", JSONArray()), false).irohRelayUrls)
+        assertEquals(emptyList<String>(), parseProbe(validProbeResponse().put("irohRelay", JSONArray())).irohRelayUrls)
+
+        // Canonical list preserved verbatim.
+        assertEquals(canonical, parseSession(validPairResponse().put("irohRelay", canonicalArray), true).irohRelayUrls)
+        assertEquals(canonical, parseSession(validRenewResponse().put("irohRelay", canonicalArray), false).irohRelayUrls)
+        assertEquals(canonical, parseProbe(validProbeResponse().put("irohRelay", canonicalArray)).irohRelayUrls)
+
+        val tooMany = JSONArray((1..9).map { "https://r$it.example.com/" })
+        val oversized = JSONArray((1..8).map { "https://${"a".repeat(55)}-$it.example.com/" })
+        val invalidValues: List<Any> = listOf(
+            "https://relay.example.com/",
+            JSONObject.NULL,
+            42,
+            JSONObject(),
+            JSONArray().put(42),
+            JSONArray().put(JSONObject.NULL),
+            JSONArray().put("http://relay.example.com/"),
+            JSONArray().put("https://127.0.0.1/"),
+            JSONArray().put("https://[::1]/"),
+            JSONArray().put("https://relay.example.com"),
+            JSONArray().put("https://RELAY.example.com/"),
+            JSONArray().put("https://relay.example.com:443/"),
+            JSONArray().put("https://relay.example.com/").put("https://relay.example.com/"),
+            tooMany,
+            oversized,
+        )
+        invalidValues.forEach { bad ->
+            assertEquals(
+                NativeAuthFailureKind.INVALID_RESPONSE,
+                assertThrows("pair should reject $bad", NativeAuthFailure::class.java) {
+                    parseSession(validPairResponse().put("irohRelay", bad), true)
+                }.kind,
+            )
+            assertEquals(
+                NativeAuthFailureKind.INVALID_RESPONSE,
+                assertThrows("renew should reject $bad", NativeAuthFailure::class.java) {
+                    parseSession(validRenewResponse().put("irohRelay", bad), false)
+                }.kind,
+            )
+            assertEquals(
+                NativeAuthFailureKind.INVALID_RESPONSE,
+                assertThrows("probe should reject $bad", NativeAuthFailure::class.java) {
+                    parseProbe(validProbeResponse().put("irohRelay", bad))
+                }.kind,
+            )
         }
     }
 
@@ -190,6 +252,14 @@ class NativeAuthClientTest {
             origin,
             instanceId,
             requireDeviceCredential,
+            now,
+        )
+
+    private fun parseProbe(response: JSONObject): NativeProbe =
+        parseNativeProbeResponse(
+            ByteArrayInputStream(response.toString().toByteArray()),
+            origin,
+            instanceId,
             now,
         )
 

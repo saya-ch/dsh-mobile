@@ -2088,6 +2088,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       entry => { logger.info('upstream auth %s', JSON.stringify(entry)) },
       entry => { logger.warn('slow api %s', JSON.stringify(entry)) },
       pushGatewayFacade,
+      () => irohRelayStore.get().urls,
     )
     registerRemoteTaskProgress(candidate)
     try { await candidate.start() } catch (error) {

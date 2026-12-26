@@ -20,7 +20,7 @@ import type { IrohComponentManager } from './iroh-component.js'
 import { decodeIrohEvent, encodeIrohCommand, validateIrohProxyTarget, type IrohSidecarDevice, type IrohSidecarEvent } from './iroh-sidecar.js'
 import { DEFAULT_IROH_LOCAL_PORT, irohOrigin } from './iroh-origin.js'
 import { encodePairingDescriptor, MAX_PAIRING_LIFETIME_MS, type IrohPairingDescriptor } from './iroh-pairing.js'
-import { irohSidecarReportsRelayRecovery, irohSidecarSupportsRelay, parseIrohRelaySettings, type IrohRelayMode, type IrohRelaySettings } from './iroh-relay-config.js'
+import { irohSidecarReportsRelayRecovery, irohSidecarSupportsNetworkChange, irohSidecarSupportsRelay, irohSidecarSupportsRelayFallbackN0, parseIrohRelaySettings, type IrohRelayMode, type IrohRelaySettings } from './iroh-relay-config.js'
 import { settleRemoteResources, terminateRemoteProcess, type RemoteProviderController, type RemoteProviderStatus } from './remote.js'
 
 const READY_TIMEOUT_MS = 45_000
@@ -32,6 +32,8 @@ const DEVICES_TIMEOUT_MS = 15_000
 const TLS_CHECK_INTERVAL_MS = 12 * 60 * 60_000
 const DEFAULT_RESTART_BACKOFF_MS: readonly number[] = Object.freeze([5_000, 15_000, 30_000, 60_000, 60_000])
 const DEFAULT_HEALTHY_RESET_MS = 60_000
+const DEFAULT_WAKE_CHECK_INTERVAL_MS = 15_000
+const DEFAULT_WAKE_JUMP_THRESHOLD_MS = 25_000
 const MAX_LINE_BYTES = 16 * 1024
 /** Gateway pairing windows default to five minutes; the descriptor caps at ten. */
 const MAX_PAIRING_WINDOW_MS = 300_000
@@ -90,6 +92,12 @@ export interface IrohControllerOptions {
   readonly restartBackoffMs?: readonly number[]
   /** Duration a sidecar must stay ready before resetting restart backoff attempts. */
   readonly healthyResetMs?: number
+  /** Polling interval for detecting OS sleep/wake wall-clock jumps (`0` disables). */
+  readonly wakeCheckIntervalMs?: number
+  /** Extra wall-clock jump beyond `wakeCheckIntervalMs` treated as OS wake. */
+  readonly wakeJumpThresholdMs?: number
+  /** Clock function for OS sleep/wake detection (defaults to `Date.now`). */
+  readonly now?: () => number
 }
 
 /** Short-lived pairing material minted for one QR code. */
@@ -308,7 +316,9 @@ export class IrohController implements RemoteProviderController {
     readonly finish: (devices: readonly IrohSidecarDevice[] | 'exited' | undefined) => void
   } | undefined
   private tlsCheckTimer: ReturnType<typeof setTimeout> | undefined
+  private wakeCheckTimer: ReturnType<typeof setTimeout> | undefined
   private wasReady = false
+  private autoRecovering = false
   private restartAttempts = 0
   private restartTimer: ReturnType<typeof setTimeout> | undefined
   private healthyTimer: ReturnType<typeof setTimeout> | undefined
@@ -348,6 +358,7 @@ export class IrohController implements RemoteProviderController {
       await this.options.store.save({ version: 1, enabled })
       this.enabled = enabled
       this.restartAttempts = 0
+      this.autoRecovering = false
       if (!enabled) await this.stop()
       if (enabled) await this.start()
       else this.publish({ enabled: false, state: 'off' })
@@ -364,10 +375,17 @@ export class IrohController implements RemoteProviderController {
         this.enabled = true
       }
       this.restartAttempts = 0
+      this.autoRecovering = false
       await this.stop()
       await this.start()
     })
     return this.status()
+  }
+
+  /** Notify the live iroh transport of a network change or OS wake event. */
+  async notifyNetworkChange(): Promise<void> {
+    if (!this.initialized || this.disposed) return
+    await this.recoverFromNetworkOrWake(undefined, false)
   }
 
   /** Disable iroh without deleting its sidecar identity or companion files. */
@@ -377,6 +395,7 @@ export class IrohController implements RemoteProviderController {
       await this.options.store.save({ version: 1, enabled: false })
       this.enabled = false
       this.restartAttempts = 0
+      this.autoRecovering = false
       await this.stop()
       this.publish({ enabled: false, state: 'off' })
     })
@@ -474,6 +493,8 @@ export class IrohController implements RemoteProviderController {
   async clearTransportDevices(): Promise<void> {
     if (!this.initialized || this.disposed) throw new Error('iroh controller is unavailable')
     await this.enqueue(async () => {
+      this.restartAttempts = 0
+      this.autoRecovering = false
       this.clearRestartTimers()
       if (this.child !== undefined || this.identityChild !== undefined || this.gatewayValue !== undefined) {
         await this.stop()
@@ -487,7 +508,12 @@ export class IrohController implements RemoteProviderController {
     if (this.closeTask !== undefined) return this.closeTask
     this.disposed = true
     this.restartAttempts = 0
+    this.autoRecovering = false
     this.clearRestartTimers()
+    if (this.wakeCheckTimer !== undefined) {
+      clearTimeout(this.wakeCheckTimer)
+      this.wakeCheckTimer = undefined
+    }
     this.generation += 1
     const close = this.queue.then(() => this.stop(), () => this.stop())
     this.closeTask = close
@@ -560,9 +586,15 @@ export class IrohController implements RemoteProviderController {
   private scheduleRestart(generation: number): void {
     if (this.disposed || !this.enabled || this.generation !== generation + 1) return
     const backoff = this.options.restartBackoffMs ?? DEFAULT_RESTART_BACKOFF_MS
-    if (this.restartAttempts >= backoff.length) return
+    if (this.restartAttempts >= backoff.length) {
+      this.autoRecovering = false
+      return
+    }
     const delay = backoff[this.restartAttempts]
-    if (delay === undefined) return
+    if (delay === undefined) {
+      this.autoRecovering = false
+      return
+    }
     this.restartAttempts += 1
     if (this.restartTimer !== undefined) clearTimeout(this.restartTimer)
     const timer = setTimeout(() => {
@@ -570,12 +602,59 @@ export class IrohController implements RemoteProviderController {
       this.restartTimer = undefined
       void this.enqueue(async () => {
         if (this.disposed || !this.enabled) return
-        if (this.latest.state !== 'error' || this.latest.errorCode !== 'iroh_exited') return
+        if (this.latest.state !== 'error'
+          || (this.latest.errorCode !== 'iroh_exited' && this.latest.errorCode !== 'iroh_start_timeout')) return
         await this.start()
       }).catch(() => { /* Restart errors are surfaced via controller state. */ })
     }, delay)
     timer.unref?.()
     this.restartTimer = timer
+  }
+
+  private scheduleWakeCheck(generation: number): void {
+    const intervalMs = this.options.wakeCheckIntervalMs ?? DEFAULT_WAKE_CHECK_INTERVAL_MS
+    if (intervalMs <= 0) return
+    const now = this.options.now ?? Date.now
+    const lastWall = now()
+    const thresholdMs = this.options.wakeJumpThresholdMs ?? DEFAULT_WAKE_JUMP_THRESHOLD_MS
+    if (this.wakeCheckTimer !== undefined) clearTimeout(this.wakeCheckTimer)
+    const timer = setTimeout(() => {
+      if (this.wakeCheckTimer !== timer) return
+      this.wakeCheckTimer = undefined
+      if (generation !== this.generation || this.disposed || !this.enabled || this.latest.state !== 'ready') return
+      const elapsed = now() - lastWall
+      if (elapsed >= intervalMs + thresholdMs) {
+        void this.recoverFromNetworkOrWake(generation, true).catch(() => {
+          /* Recovery errors are surfaced via controller state. */
+        })
+      } else {
+        this.scheduleWakeCheck(generation)
+      }
+    }, intervalMs)
+    timer.unref?.()
+    this.wakeCheckTimer = timer
+  }
+
+  private async recoverFromNetworkOrWake(expectedGeneration?: number, rearmWake = false): Promise<void> {
+    await this.enqueue(async () => {
+      if (expectedGeneration !== undefined && expectedGeneration !== this.generation) return
+      if (this.disposed || !this.enabled || this.latest.state !== 'ready' || this.child === undefined) return
+      if (irohSidecarSupportsNetworkChange(this.sidecarVersion())) {
+        try {
+          this.child.stdin.write(encodeIrohCommand({ version: 1, type: 'network-change' }))
+        } catch {
+          /* Stream error handler owns child exit. */
+        }
+        if (rearmWake && this.generation === (expectedGeneration ?? this.generation) && this.latest.state === 'ready') {
+          this.scheduleWakeCheck(this.generation)
+        }
+      } else {
+        this.restartAttempts = 0
+        this.autoRecovering = false
+        await this.stop()
+        await this.start()
+      }
+    })
   }
 
   private scheduleTlsCheck(generation: number, endpointId: string, gateway: MobileAccessGateway, origin: string): void {
@@ -604,14 +683,21 @@ export class IrohController implements RemoteProviderController {
 
   private async failGeneration(generation: number, errorCode: string, origin?: string, diagnostic?: string): Promise<void> {
     if (generation !== this.generation) return
-    const shouldScheduleRestart = this.wasReady && errorCode === 'iroh_exited' && this.enabled && !this.disposed
+    const transient = errorCode === 'iroh_exited' || (this.autoRecovering && errorCode === 'iroh_start_timeout')
+    const shouldScheduleRestart = (this.wasReady || this.autoRecovering) && transient && this.enabled && !this.disposed
     this.wasReady = false
+    this.autoRecovering = shouldScheduleRestart
     this.generation += 1
     try {
       this.options.onFailure?.({ errorCode, ...(diagnostic === undefined ? {} : { diagnostic }) })
     } catch { /* Logging cannot own runtime state. */ }
     this.publish({ enabled: this.enabled, state: 'error', ...(origin === undefined ? {} : { origin }), errorCode })
-    await this.stopResources()
+    try {
+      await this.stopResources()
+    } catch (error) {
+      this.autoRecovering = false
+      throw error
+    }
     if (shouldScheduleRestart) this.scheduleRestart(generation)
   }
 
@@ -626,6 +712,10 @@ export class IrohController implements RemoteProviderController {
     if (this.tlsCheckTimer !== undefined) {
       clearTimeout(this.tlsCheckTimer)
       this.tlsCheckTimer = undefined
+    }
+    if (this.wakeCheckTimer !== undefined) {
+      clearTimeout(this.wakeCheckTimer)
+      this.wakeCheckTimer = undefined
     }
     if (this.healthyTimer !== undefined) {
       clearTimeout(this.healthyTimer)
@@ -740,6 +830,8 @@ export class IrohController implements RemoteProviderController {
     // sidecar that can report it is asked for it.
     const relayRecovery = relaySettings.urls.length > 0
       && irohSidecarReportsRelayRecovery(this.sidecarVersion())
+    const relayFallbackN0 = relaySettings.mode === 'official'
+      && irohSidecarSupportsRelayFallbackN0(this.sidecarVersion())
     const origin = irohOrigin(endpointId)
     this.publish({ enabled: true, state: 'starting', origin })
     let gateway: MobileAccessGateway
@@ -777,6 +869,7 @@ export class IrohController implements RemoteProviderController {
         '--proxy-target', `127.0.0.1:${gateway.address().port}`,
         ...relaySettings.urls.flatMap(url => ['--relay-url', url]),
         ...(relayRecovery ? ['--relay-recovery'] : []),
+        ...(relayFallbackN0 ? ['--relay-fallback-n0'] : []),
       ])
     } catch {
       await this.failGeneration(generation, 'iroh_launch_failed', origin)
@@ -834,10 +927,14 @@ export class IrohController implements RemoteProviderController {
       const healthyTimer = setTimeout(() => {
         if (this.healthyTimer !== healthyTimer) return
         this.healthyTimer = undefined
-        if (generation === this.generation && !this.disposed && this.enabled) this.restartAttempts = 0
+        if (generation === this.generation && !this.disposed && this.enabled) {
+          this.restartAttempts = 0
+          this.autoRecovering = false
+        }
       }, this.options.healthyResetMs ?? DEFAULT_HEALTHY_RESET_MS)
       healthyTimer.unref?.()
       this.healthyTimer = healthyTimer
+      this.scheduleWakeCheck(generation)
     } catch {
       await this.failGeneration(generation, 'iroh_start_failed', origin)
     }

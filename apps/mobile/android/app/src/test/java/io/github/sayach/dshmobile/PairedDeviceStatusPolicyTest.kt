@@ -2,6 +2,7 @@ package io.github.sayach.dshmobile
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -130,5 +131,62 @@ class PairedDeviceStatusPolicyTest {
         assertEquals(PairedDeviceStatus.REACHABLE, PairedDeviceStatusPolicy.applyProbe(
             requested, legacy, probe, null, 2_000L,
         ).status)
+    }
+
+    @Test
+    fun reachableProbeSyncsIrohRelayUrlsIncludingClearingToDefault() {
+        val initialRelays = listOf("https://old.example.com/")
+        val irohBinding = IrohDeviceBinding("d".repeat(64), 48443, initialRelays)
+        val irohRecord = requested.copy(origin = irohBinding.origin, iroh = irohBinding)
+        val irohProbe = probe.copy(origin = irohBinding.origin)
+
+        val updatedRelays = listOf("https://new-a.example.com/", "https://new-b.example.com:8443/")
+        val synced = PairedDeviceStatusPolicy.applyProbe(
+            irohRecord, irohRecord, irohProbe.copy(irohRelayUrls = updatedRelays), null, 2_000L,
+        )
+        assertEquals(PairedDeviceStatus.REACHABLE, synced.status)
+        assertEquals(updatedRelays, synced.iroh?.relayUrls)
+
+        val cleared = PairedDeviceStatusPolicy.applyProbe(
+            irohRecord, irohRecord, irohProbe.copy(irohRelayUrls = emptyList()), null, 2_000L,
+        )
+        assertEquals(PairedDeviceStatus.REACHABLE, cleared.status)
+        assertEquals(emptyList<String>(), cleared.iroh?.relayUrls)
+
+        val preserved = PairedDeviceStatusPolicy.applyProbe(
+            irohRecord, irohRecord, irohProbe.copy(irohRelayUrls = null), null, 2_000L,
+        )
+        assertEquals(PairedDeviceStatus.REACHABLE, preserved.status)
+        assertEquals(initialRelays, preserved.iroh?.relayUrls)
+    }
+
+    @Test
+    fun nonReachableOrNonIrohProbesLeaveIrohBindingUntouched() {
+        val initialRelays = listOf("https://old.example.com/")
+        val irohBinding = IrohDeviceBinding("d".repeat(64), 48443, initialRelays)
+        val irohRecord = requested.copy(origin = irohBinding.origin, iroh = irohBinding)
+        val irohProbe = probe.copy(origin = irohBinding.origin, irohRelayUrls = listOf("https://new.example.com/"))
+
+        val addressChanged = PairedDeviceStatusPolicy.applyProbe(
+            irohRecord, irohRecord, irohProbe.copy(deviceId = "c".repeat(32)), null, 2_000L,
+        )
+        assertEquals(PairedDeviceStatus.ADDRESS_CHANGED, addressChanged.status)
+        assertEquals(initialRelays, addressChanged.iroh?.relayUrls)
+
+        val revoked = irohRecord.copy(status = PairedDeviceStatus.REVOKED)
+        assertSame(revoked, PairedDeviceStatusPolicy.applyProbe(revoked, irohRecord, irohProbe, null, 2_000L))
+        assertEquals(initialRelays, revoked.iroh?.relayUrls)
+
+        val revokedByFailure = PairedDeviceStatusPolicy.applyProbe(
+            irohRecord, irohRecord, null, NativeAuthFailureKind.DEVICE_REVOKED, 2_000L,
+        )
+        assertEquals(PairedDeviceStatus.REVOKED, revokedByFailure.status)
+        assertEquals(initialRelays, revokedByFailure.iroh?.relayUrls)
+
+        val nonIroh = PairedDeviceStatusPolicy.applyProbe(
+            requested, requested, probe.copy(irohRelayUrls = listOf("https://new.example.com/")), null, 2_000L,
+        )
+        assertEquals(PairedDeviceStatus.REACHABLE, nonIroh.status)
+        assertNull(nonIroh.iroh)
     }
 }
