@@ -6,7 +6,7 @@ import { promisify } from 'node:util'
 
 const execute = promisify(execFile)
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const omittedTrees = new Set(['.git', '.gradle', 'node_modules', 'vendor', 'build', 'dist', 'lib'])
+const omittedTrees = new Set(['.git', '.gradle', 'node_modules', 'oh_modules', 'vendor', 'build', 'dist', 'lib'])
 
 /** List tracked and non-ignored new Markdown files, excluding generated trees.
  * @param {string} root Repository directory.

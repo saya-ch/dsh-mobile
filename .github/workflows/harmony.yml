@@ -7,12 +7,20 @@ on:
     paths:
       - 'apps/harmony/**'
       - 'scripts/build-harmony-linux.sh'
+      - 'scripts/check-harmony-project.mjs'
+      - 'apps/mobile/contract/url-policy-cases.json'
+      - 'src/client-platform.ts'
+      - 'tests/client-platform.test.ts'
       - 'tests/harmony-*.ts'
       - '.github/workflows/harmony.yml'
   pull_request:
     paths:
       - 'apps/harmony/**'
       - 'scripts/build-harmony-linux.sh'
+      - 'scripts/check-harmony-project.mjs'
+      - 'apps/mobile/contract/url-policy-cases.json'
+      - 'src/client-platform.ts'
+      - 'tests/client-platform.test.ts'
       - 'tests/harmony-*.ts'
       - '.github/workflows/harmony.yml'
 
@@ -61,10 +69,11 @@ jobs:
         env:
           HARMONY_CLI_URL: 'https://contentcenter-vali-drcn.dbankcdn.cn/pvt_2/DeveloperAlliance_package_901_9/94/v3/sk4rFo0CRtSyMJjSv3-o2g/commandline-tools-linux-x64-6.0.0.878.zip?HW-CC-KV=V1&HW-CC-Date=20261223T073401Z&HW-CC-Expire=315360000&HW-CC-Sign=2143A674F7EC79DCE8A3837B4140051EFC06202CACEC05B8FBAE8CB9D99DC443'
           HARMONY_CLI_DIR: ${{ runner.temp }}/dsh-harmony-cli
-        run: bash scripts/build-harmony-linux.sh
+        run: bash scripts/build-harmony-linux.sh --build-mode both
       - name: Run portable policy and project tests
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
+          npm run check:harmony-project
           npx vitest run tests/harmony-*.test.ts
       - name: Retain the unsigned development artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

@@ -11,7 +11,19 @@ import {
   removePendingCookieOriginList,
 } from '../security/GatewayPolicy'
 import { SerialQueue } from '../security/SerialQueue'
-import { decodeDevice, encodeDevices, PairedDevice } from './PairingModels'
+import {
+  copyDevice,
+  decodeDevice,
+  deviceKey,
+  DeviceStatus,
+  encodeDevices,
+  moveDeviceToTop,
+  moveDeviceUp,
+  PairedDevice,
+  renameDevice,
+  safeDocumentPath,
+  sameCredential,
+} from './PairingModels'
 
 const KEY_ALIAS: string = 'dsh_mobile_harmony_devices_v1'
 const STORE_KEY: string = 'encrypted_devices_v1'
@@ -124,6 +136,7 @@ export class DeviceStore {
       const payload: Object[] = JSON.parse(await this.decrypt(encrypted)) as Object[]
       if (!Array.isArray(payload) || payload.length > MAX_DEVICES) throw new DeviceStorageUnavailable()
       const devices: PairedDevice[] = []
+      const seenKeys: Set<string> = new Set<string>()
       for (const row of payload) {
         const device: PairedDevice | null = decodeDevice(row)
         // Expired pins stay readable for removal. Renewal checks validity and fingerprint
@@ -131,7 +144,9 @@ export class DeviceStore {
         if (device === null || (device.caPem.length > 0 && CertificateTrust.derFromPem(device.caPem) === null)) {
           throw new DeviceStorageUnavailable()
         }
-        if (devices.some((existing) => existing.instanceId === device.instanceId)) throw new DeviceStorageUnavailable()
+        const key: string = deviceKey(device)
+        if (seenKeys.has(key)) throw new DeviceStorageUnavailable()
+        seenKeys.add(key)
         devices.push(device)
       }
       return devices
@@ -143,6 +158,15 @@ export class DeviceStore {
 
   private async saveAllUnlocked(devices: PairedDevice[]): Promise<void> {
     if (devices.length > MAX_DEVICES) throw new DeviceStorageUnavailable()
+    const seenKeys: Set<string> = new Set<string>()
+    for (const device of devices) {
+      const key: string = deviceKey(device)
+      if (seenKeys.has(key)) throw new DeviceStorageUnavailable()
+      seenKeys.add(key)
+      if (device.caPem.length > 0 && CertificateTrust.derFromPem(device.caPem) === null) {
+        throw new DeviceStorageUnavailable()
+      }
+    }
     const serialized: string = encodeDevices(devices)
     const encrypted: string = await this.encrypt(serialized)
     if (encrypted.length > MAX_ENVELOPE_LENGTH) throw new DeviceStorageUnavailable()
@@ -214,20 +238,128 @@ export class DeviceStore {
     })
   }
 
+  async saveOrdered(devices: PairedDevice[]): Promise<void> {
+    return this.queue.run(async () => {
+      await this.saveAllUnlocked(devices)
+    })
+  }
+
+  async renameByKey(key: string, rawName: string): Promise<PairedDevice[] | null> {
+    return this.queue.run(async () => {
+      const current: PairedDevice[] = await this.loadUnlocked()
+      if (!current.some((row) => deviceKey(row) === key)) return null
+      const next: PairedDevice[] | null = renameDevice(current, key, rawName)
+      if (next === null) return null
+      await this.saveAllUnlocked(next)
+      return next
+    })
+  }
+
+  async moveUpByKey(key: string): Promise<PairedDevice[]> {
+    return this.queue.run(async () => {
+      const current: PairedDevice[] = await this.loadUnlocked()
+      const next: PairedDevice[] = moveDeviceUp(current, key)
+      if (next.some((row, index) => deviceKey(row) !== deviceKey(current[index]))) {
+        await this.saveAllUnlocked(next)
+      }
+      return next
+    })
+  }
+
+  async moveToTopByKey(key: string): Promise<PairedDevice[]> {
+    return this.queue.run(async () => {
+      const current: PairedDevice[] = await this.loadUnlocked()
+      const next: PairedDevice[] = moveDeviceToTop(current, key)
+      if (next.some((row, index) => deviceKey(row) !== deviceKey(current[index]))) {
+        await this.saveAllUnlocked(next)
+      }
+      return next
+    })
+  }
+
+  async insertIfAbsent(device: PairedDevice): Promise<boolean> {
+    return this.queue.run(async () => {
+      const current: PairedDevice[] = await this.loadUnlocked()
+      const targetKey: string = deviceKey(device)
+      if (current.some((row) => deviceKey(row) === targetKey)) return false
+      current.push(device)
+      await this.saveAllUnlocked(current)
+      return true
+    })
+  }
+
+  async updateStatusIfSameCredential(
+    device: PairedDevice,
+    status: DeviceStatus,
+    expiresAt: number | null,
+    installationId: string | null,
+  ): Promise<boolean> {
+    return this.queue.run(async () => {
+      const current: PairedDevice[] = await this.loadUnlocked()
+      const targetKey: string = deviceKey(device)
+      const index: number = current.findIndex((row) => deviceKey(row) === targetKey)
+      if (index < 0 || !sameCredential(current[index], device)) return false
+      const updated: PairedDevice = copyDevice(current[index])
+      updated.status = status
+      if (expiresAt !== null) updated.expiresAt = expiresAt
+      if (installationId !== null) updated.installationId = installationId
+      current[index] = updated
+      await this.saveAllUnlocked(current)
+      return true
+    })
+  }
+
+  async updateLastDocumentPath(device: PairedDevice, docPath: string): Promise<boolean> {
+    return this.queue.run(async () => {
+      const current: PairedDevice[] = await this.loadUnlocked()
+      const targetKey: string = deviceKey(device)
+      const index: number = current.findIndex((row) => deviceKey(row) === targetKey)
+      if (index < 0 || !sameCredential(current[index], device)) return false
+      const cleaned: string = safeDocumentPath(docPath)
+      if (current[index].lastDocumentPath === cleaned) return false
+      const updated: PairedDevice = copyDevice(current[index])
+      updated.lastDocumentPath = cleaned
+      current[index] = updated
+      await this.saveAllUnlocked(current)
+      return true
+    })
+  }
+
+  async updateAfterBridgeRenew(
+    device: PairedDevice,
+    installationId: string | null,
+    lastConnectedAt: number,
+  ): Promise<PairedDevice | null> {
+    return this.queue.run(async () => {
+      const current: PairedDevice[] = await this.loadUnlocked()
+      const targetKey: string = deviceKey(device)
+      const index: number = current.findIndex((row) => deviceKey(row) === targetKey)
+      if (index < 0 || !sameCredential(current[index], device)) return null
+      const updated: PairedDevice = copyDevice(current[index])
+      updated.installationId = installationId
+      updated.status = 'REACHABLE'
+      updated.lastConnectedAt = lastConnectedAt
+      current[index] = updated
+      await this.saveAllUnlocked(current)
+      return updated
+    })
+  }
+
   async upsert(device: PairedDevice): Promise<void> {
     return this.queue.run(async () => {
       const current: PairedDevice[] = await this.loadUnlocked()
-      const index: number = current.findIndex((row) => row.instanceId === device.instanceId)
+      const targetKey: string = deviceKey(device)
+      const index: number = current.findIndex((row) => deviceKey(row) === targetKey)
       if (index >= 0) current[index] = device
       else current.push(device)
       await this.saveAllUnlocked(current)
     })
   }
 
-  async remove(instanceId: string): Promise<void> {
+  async remove(key: string): Promise<void> {
     return this.queue.run(async () => {
       const current: PairedDevice[] = await this.loadUnlocked()
-      await this.saveAllUnlocked(current.filter((row) => row.instanceId !== instanceId))
+      await this.saveAllUnlocked(current.filter((row) => deviceKey(row) !== key))
     })
   }
 }

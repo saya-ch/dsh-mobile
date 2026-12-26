@@ -1,13 +1,16 @@
 import { rcp } from '@kit.RemoteCommunicationKit'
 import { util } from '@kit.ArkTS'
+import { USER_AGENT } from '../security/AppVersion'
 import {
   authFailureKind,
+  DiscoveredGateway,
   GatewayOrigin,
   isIpOrLocal,
   NativeSession,
-  PairingTarget,
-  parseNativeSession,
   normalizedDisplayName,
+  PairingTarget,
+  parseDiscoveryAnnouncement,
+  parseNativeSession,
   requiresPrivateCa,
 } from '../security/GatewayPolicy'
 import { CertificateTrust } from '../security/CertificateTrust'
@@ -75,10 +78,12 @@ export class GatewayClient {
   private async request(origin: GatewayOrigin, path: string, body: string | null, trust: CaTrust | null, bootstrap: boolean, generation: number): Promise<NativeResponse> {
     this.requireOwner(generation)
     if (path !== '/mobile-access/ca.cer' && path !== '/mobile-access/auth/native-pair' &&
-      path !== '/mobile-access/auth/native-renew' && path !== '/mobile-access/auth/native-probe') {
+      path !== '/mobile-access/auth/native-renew' && path !== '/mobile-access/auth/native-probe' &&
+      path !== '/mobile-access/discovery') {
       throw new GatewayError('INVALID_RESPONSE')
     }
     if (bootstrap && path !== '/mobile-access/ca.cer') throw new GatewayError('INVALID_RESPONSE')
+    if (path === '/mobile-access/discovery' && body !== null) throw new GatewayError('INVALID_RESPONSE')
     const maxBytes: number = bootstrap ? 16384 : 40960
     const collector: BoundedBodyCollector = new BoundedBodyCollector(maxBytes)
     let activeSession: rcp.Session | null = null
@@ -121,7 +126,7 @@ export class GatewayClient {
       'Origin': origin.serialized,
       'Sec-Fetch-Site': 'same-origin',
       'X-DSH-Mobile-Capabilities': 'installation-id',
-      'user-agent': 'DSHMobileHarmonyOS/0.1.0',
+      'user-agent': USER_AGENT,
     }
     if (body !== null) {
       headers['content-type'] = 'application/json'
@@ -200,6 +205,15 @@ export class GatewayClient {
     return response.bytes
   }
 
+  /** Probes system-trusted HTTPS discovery metadata without relaxing bootstrap CA rules. */
+  async probeDiscovery(origin: GatewayOrigin, generation: number): Promise<DiscoveredGateway | null> {
+    this.requireOwner(generation)
+    const response: NativeResponse = await this.request(origin, '/mobile-access/discovery', null, null, false, generation)
+    this.requireOwner(generation)
+    if (response.statusCode !== 200) return null
+    return parseDiscoveryAnnouncement(response.text, origin.host)
+  }
+
   async pair(target: PairingTarget, requestedName: string, savedCaPem: string, generation: number): Promise<PairResult> {
     this.requireOwner(generation)
     const der: Uint8Array | null = await this.fetchCa(target.origin, generation)
@@ -225,13 +239,17 @@ export class GatewayClient {
     const displayName: string = normalizedDisplayName(requestedName) ?? target.origin.host.substring(0, 32)
     return {
       device: new PairedDevice(target.instanceId, session.installationId, session.deviceId, displayName,
-        target.origin, session.deviceToken, session.deviceExpiresAt, caPem, '/', 'REACHABLE'),
+        target.origin, session.deviceToken, session.deviceExpiresAt, caPem, '/', 'REACHABLE',
+        target.mode, requiresPrivateCa(target), Date.now()),
       session,
     }
   }
 
   async renew(device: PairedDevice, generation: number): Promise<NativeSession> {
     this.requireOwner(generation)
+    if (device.requiresCa && device.caPem.length === 0) {
+      throw new GatewayError('TLS')
+    }
     if (device.caPem.length > 0 && !await CertificateTrust.validateStoredCa(device.caPem, device.instanceId, new Date())) {
       throw new GatewayError('TLS')
     }
@@ -246,6 +264,9 @@ export class GatewayClient {
 
   async probe(device: PairedDevice, generation: number): Promise<ProbeResult> {
     this.requireOwner(generation)
+    if (device.requiresCa && device.caPem.length === 0) {
+      throw new GatewayError('TLS')
+    }
     if (device.caPem.length > 0 && !await CertificateTrust.validateStoredCa(device.caPem, device.instanceId, new Date())) {
       throw new GatewayError('TLS')
     }

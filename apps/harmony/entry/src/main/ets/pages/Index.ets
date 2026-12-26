@@ -1,12 +1,119 @@
 import { common } from '@kit.AbilityKit'
 import { scanBarcode, scanCore } from '@kit.ScanKit'
+import { i18n } from '@kit.LocalizationKit'
+import { applyAppColorMode } from '../entryability/EntryAbility'
 import { GatewayClient, GatewayError } from '../model/GatewayClient'
 import { DeviceStorageUnavailable, DeviceStore } from '../model/DeviceStore'
-import { DeviceStatus, PairedDevice, copyDevice, deviceUsable, sameCredential } from '../model/PairingModels'
+import {
+  copyDevice,
+  deviceKey,
+  DeviceStatus,
+  deviceUsable,
+  PairedDevice,
+  safeDocumentPath,
+  sameCredential,
+  selectStartupDevice,
+} from '../model/PairingModels'
+import {
+  AppLanguage,
+  AppSettings,
+  clampDisplayScale,
+  DEFAULT_DISPLAY_SCALE,
+  defaultSettings,
+  languageToSystemTag,
+  ThemeMode,
+} from '../model/SettingsModels'
+import { SettingsStore } from '../model/SettingsStore'
 import { SessionCookies } from '../model/SessionCookies'
+import { LanDiscovery } from '../model/LanDiscovery'
+import { ClientLog } from '../model/ClientLog'
 import { GatewayWebPage } from '../view/GatewayWebPage'
-import { canAutoRenewSession, parsePairingTarget, PairingTarget, normalizeOrigin } from '../security/GatewayPolicy'
+import { HomeView } from '../view/HomeView'
+import { PairView } from '../view/PairView'
+import { SettingsView } from '../view/SettingsView'
+import {
+  canAutoRenewSession,
+  DiscoveredGateway,
+  GatewayOrigin,
+  normalizedDisplayName,
+  normalizeOrigin,
+  PairingTarget,
+  parsePairingTarget,
+} from '../security/GatewayPolicy'
 import { OperationGate } from '../security/OperationGate'
+
+const POLL_INTERVAL_MS: number = 15000
+const UNDO_TIMEOUT_MS: number = 5000
+
+@CustomDialog
+struct RenameDeviceDialog {
+  controller: CustomDialogController
+  initialName: string = ''
+  onConfirm: (name: string) => void = (_name: string) => {}
+  @State draftName: string = ''
+  @State invalid: boolean = false
+
+  aboutToAppear(): void {
+    this.draftName = this.initialName
+  }
+
+  build() {
+    Column({ space: 14 }) {
+      Text($r('app.string.rename_title'))
+        .fontSize(18)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.text_primary'))
+        .width('100%')
+      TextInput({ text: this.draftName, placeholder: $r('app.string.rename_placeholder') })
+        .height(44)
+        .maxLength(32)
+        .fontSize(14)
+        .fontColor($r('app.color.text_primary'))
+        .backgroundColor($r('app.color.surface_elevated'))
+        .borderRadius(10)
+        .onChange((value: string) => {
+          this.draftName = value
+          this.invalid = false
+        })
+      if (this.invalid) {
+        Text($r('app.string.rename_placeholder'))
+          .fontSize(12)
+          .fontColor($r('app.color.danger'))
+          .width('100%')
+      }
+      Row({ space: 10 }) {
+        Button($r('app.string.cancel'))
+          .layoutWeight(1)
+          .height(42)
+          .borderRadius(10)
+          .backgroundColor($r('app.color.surface_elevated'))
+          .fontColor($r('app.color.text_primary'))
+          .onClick(() => {
+            this.controller.close()
+          })
+        Button($r('app.string.save'))
+          .layoutWeight(1)
+          .height(42)
+          .borderRadius(10)
+          .backgroundColor($r('app.color.primary'))
+          .fontColor($r('app.color.on_primary'))
+          .onClick(() => {
+            const valid: string | null = normalizedDisplayName(this.draftName)
+            if (valid === null) {
+              this.invalid = true
+              return
+            }
+            this.onConfirm(valid)
+            this.controller.close()
+          })
+      }
+      .width('100%')
+    }
+    .padding(20)
+    .borderRadius(16)
+    .backgroundColor($r('app.color.surface'))
+  }
+}
 
 @Entry
 @Component
@@ -14,6 +121,9 @@ struct Index {
   @State devices: PairedDevice[] = []
   @State currentView: string = 'HOME'
   @State busy: boolean = false
+  @State refreshing: boolean = false
+  @State connectingName: string = ''
+  @State autoConnecting: boolean = false
   @State pairUrl: string = ''
   @State pairingName: string = ''
   @State errorKind: string = ''
@@ -21,12 +131,38 @@ struct Index {
   @State activeCaPem: string = ''
   @State activeInitialUrl: string = ''
   @State pendingCookieOrigins: string[] = []
+  @State discovered: DiscoveredGateway[] = []
+  @State discovering: boolean = false
+  @State hasScanned: boolean = false
+  @State undoDeviceName: string = ''
+  @State lastDeviceKey: string = ''
+  @State themeMode: ThemeMode = 'system'
+  @State appLanguage: AppLanguage = 'system'
+  @State displayScale: number = DEFAULT_DISPLAY_SCALE
+  @State autoConnectLast: boolean = true
+  @StorageProp('safeTopVp') safeTopVp: number = 0
+  @StorageProp('safeBottomVp') safeBottomVp: number = 0
+
   private activeDevice: PairedDevice | null = null
   private store: DeviceStore | null = null
+  private settingsStore: SettingsStore | null = null
+  private settings: AppSettings = defaultSettings()
   private readonly client: GatewayClient = new GatewayClient()
+  private readonly pollClient: GatewayClient = new GatewayClient()
+  private readonly renewClient: GatewayClient = new GatewayClient()
+  private readonly discovery: LanDiscovery = new LanDiscovery()
   private readonly gate: OperationGate = new OperationGate()
+  private readonly pollGate: OperationGate = new OperationGate()
+  private readonly renewGate: OperationGate = new OperationGate()
   private deviceListVersion: number = 0
   private lastAutoRenewAt: number = 0
+  private autoConnectAttempted: boolean = false
+  private pollTimer: number = -1
+  private undoTimer: number = -1
+  private undoSnapshot: PairedDevice | null = null
+  private webBackHandler: (() => boolean) | null = null
+  private activeRenewRequestId: string = ''
+  private renameDialogController: CustomDialogController | null = null
 
   private context(): common.UIAbilityContext {
     return this.getUIContext().getHostContext() as common.UIAbilityContext
@@ -34,17 +170,73 @@ struct Index {
 
   aboutToAppear(): void {
     try {
-      this.store = new DeviceStore(this.context())
-      this.loadDevices()
+      const ctx: common.UIAbilityContext = this.context()
+      this.settingsStore = new SettingsStore(ctx)
+      this.settings = SettingsStore.readSync(ctx)
+      this.applySettingsToState(this.settings)
+      this.store = new DeviceStore(ctx)
+      this.initializeDevices()
     } catch (_) {
       this.store = null
       this.errorKind = 'STORAGE'
     }
+    this.startPollTimer()
   }
 
   aboutToDisappear(): void {
+    this.stopPollTimer()
+    this.clearUndoTimer()
     this.gate.next()
+    this.pollGate.next()
+    this.renewGate.next()
     this.client.cancelAll()
+    this.pollClient.cancelAll()
+    this.renewClient.cancelAll()
+    this.discovery.cancel()
+  }
+
+  private applySettingsToState(next: AppSettings): void {
+    this.themeMode = next.theme
+    this.appLanguage = next.language
+    this.displayScale = next.displayScale
+    this.autoConnectLast = next.autoConnectLast
+    this.lastDeviceKey = next.lastDeviceKey
+  }
+
+  private async initializeDevices(): Promise<void> {
+    await this.loadDevices()
+    if (!this.autoConnectAttempted && this.autoConnectLast && this.currentView === 'HOME' && !this.busy) {
+      this.autoConnectAttempted = true
+      const target: PairedDevice | null = selectStartupDevice(this.devices, this.lastDeviceKey, Date.now())
+      if (target !== null) {
+        this.connect(target, true)
+      }
+    }
+  }
+
+  private startPollTimer(): void {
+    this.stopPollTimer()
+    this.pollTimer = setInterval(() => {
+      if (this.currentView === 'HOME' && !this.busy && !this.refreshing && this.devices.length > 0) {
+        this.pollReachabilityQuietly()
+      }
+    }, POLL_INTERVAL_MS)
+  }
+
+  private stopPollTimer(): void {
+    if (this.pollTimer >= 0) {
+      clearInterval(this.pollTimer)
+      this.pollTimer = -1
+    }
+  }
+
+  private clearUndoTimer(): void {
+    if (this.undoTimer >= 0) {
+      clearTimeout(this.undoTimer)
+      this.undoTimer = -1
+    }
+    this.undoSnapshot = null
+    this.undoDeviceName = ''
   }
 
   private async loadDevices(): Promise<void> {
@@ -63,6 +255,9 @@ struct Index {
   }
 
   private startWork(): number {
+    this.clearUndoTimer()
+    this.pollGate.next()
+    this.pollClient.cancelAll()
     const generation: number = this.gate.next()
     this.client.cancelAll()
     this.client.begin(generation)
@@ -72,9 +267,14 @@ struct Index {
   }
 
   private cancelWork(): void {
+    this.pollGate.next()
+    this.pollClient.cancelAll()
     this.gate.next()
     this.client.cancelAll()
     this.busy = false
+    this.refreshing = false
+    this.connectingName = ''
+    this.autoConnecting = false
   }
 
   private async pair(): Promise<void> {
@@ -89,7 +289,9 @@ struct Index {
       // Fail before spending the one-time token if saved credentials are unreadable.
       const latestRows: PairedDevice[] = await this.store.load()
       if (!this.gate.current(generation)) return
-      const savedCa: string = latestRows.find((row) => row.instanceId === target.instanceId)?.caPem ?? ''
+      const targetKey: string = target.mode + ':' + target.instanceId
+      const existing: PairedDevice | undefined = latestRows.find((row) => deviceKey(row) === targetKey)
+      const savedCa: string = existing !== undefined ? existing.caPem : ''
       const result = await this.client.pair(target, this.pairingName, savedCa, generation)
       if (!this.gate.current(generation) || this.store === null) return
       await this.store.upsert(result.device)
@@ -101,11 +303,13 @@ struct Index {
       } catch (_) {
         // Fresh aliases for this host are already installed; loadDevices reports storage faults.
       }
+      await this.recordLastConnectedKey(deviceKey(result.device))
       await this.loadDevices()
       if (!this.gate.current(generation)) return
       this.openWeb(result.device)
       this.pairUrl = ''
       this.pairingName = ''
+      ClientLog.info('pair', 'Paired gateway successfully')
     } catch (error) {
       if (this.gate.current(generation)) this.showFailure(error)
     } finally {
@@ -127,16 +331,53 @@ struct Index {
     }
   }
 
-  private async connect(device: PairedDevice): Promise<void> {
+  private async discoverLan(): Promise<void> {
+    if (this.discovering) return
+    this.discovering = true
+    this.hasScanned = true
+    try {
+      const found: DiscoveredGateway[] = await this.discovery.scan(2500)
+      this.discovered = found
+    } catch (_) {
+      this.discovered = []
+    } finally {
+      this.discovering = false
+    }
+  }
+
+  private handleUseManualOrigin(origin: GatewayOrigin): void {
+    this.pairUrl = origin.serialized + '/mobile-access/pair#'
+    try {
+      this.getUIContext().getPromptAction().showToast({
+        message: $r('app.string.discovered_hint'),
+        duration: 2800,
+      })
+    } catch (_) {
+      // Toast is best-effort feedback.
+    }
+  }
+
+  private async recordLastConnectedKey(key: string): Promise<void> {
+    this.lastDeviceKey = key
+    this.settings.lastDeviceKey = key
+    if (this.settingsStore !== null) {
+      await this.settingsStore.updateLastDeviceKey(key)
+    }
+  }
+
+  private async connect(device: PairedDevice, isAutoConnect: boolean = false): Promise<void> {
     if (!deviceUsable(device, Date.now())) {
       this.errorKind = 'DEVICE_EXPIRED'
       return
     }
     const generation: number = this.startWork()
+    this.connectingName = device.displayName
+    this.autoConnecting = isAutoConnect
     try {
       if (this.store === null) throw new GatewayError('STORAGE')
+      const targetKey: string = deviceKey(device)
       const latestRows: PairedDevice[] = await this.store.load()
-      const latest: PairedDevice | undefined = latestRows.find((row) => row.instanceId === device.instanceId)
+      const latest: PairedDevice | undefined = latestRows.find((row) => deviceKey(row) === targetKey)
       if (latest === undefined || !sameCredential(latest, device)) throw new GatewayError('INVALID_RESPONSE')
       if (!this.gate.current(generation)) return
       const session = await this.client.renew(device, generation)
@@ -145,6 +386,7 @@ struct Index {
       const connected: PairedDevice = copyDevice(device)
       connected.installationId = session.installationId
       connected.status = 'REACHABLE'
+      connected.lastConnectedAt = Date.now()
       await this.store.upsert(connected)
       if (!this.gate.current(generation)) return
       await SessionCookies.install(device.origin, session)
@@ -154,13 +396,19 @@ struct Index {
       } catch (_) {
         // Fresh aliases for this host are already installed; loadDevices reports storage faults.
       }
+      await this.recordLastConnectedKey(targetKey)
       await this.loadDevices()
       if (!this.gate.current(generation)) return
       this.openWeb(connected)
+      ClientLog.info('connect', 'Connected to gateway')
     } catch (error) {
       await this.showConnectionFailure(device, error, generation)
     } finally {
-      if (this.gate.current(generation)) this.busy = false
+      if (this.gate.current(generation)) {
+        this.busy = false
+        this.connectingName = ''
+        this.autoConnecting = false
+      }
     }
   }
 
@@ -172,12 +420,14 @@ struct Index {
         ? 'STORAGE'
         : 'NETWORK'
     this.errorKind = kind
+    ClientLog.warn('connect', 'Connection failed: ' + kind)
     let status: DeviceStatus | null = null
     if (kind === 'NETWORK' || kind === 'TIMEOUT' || kind === 'SERVER_UNAVAILABLE') status = 'UNREACHABLE'
     if (kind === 'DEVICE_REVOKED') status = 'REVOKED'
     if (kind === 'DEVICE_EXPIRED' || kind === 'PAIRING_EXPIRED') status = 'EXPIRED'
     if (status !== null && this.store !== null) {
-      const latest: PairedDevice | undefined = this.devices.find((row) => row.instanceId === device.instanceId)
+      const targetKey: string = deviceKey(device)
+      const latest: PairedDevice | undefined = this.devices.find((row) => deviceKey(row) === targetKey)
       if (latest !== undefined && sameCredential(latest, device)) {
         try {
           const updated: PairedDevice = copyDevice(device)
@@ -192,10 +442,15 @@ struct Index {
   }
 
   private showFailure(error: Object): void {
-    this.errorKind = error instanceof GatewayError ? error.kind : 'STORAGE'
+    const kind: string = error instanceof GatewayError ? error.kind : 'STORAGE'
+    this.errorKind = kind
+    ClientLog.warn('pair', 'Operation failed: ' + kind)
   }
 
   private openWeb(device: PairedDevice): void {
+    this.clearUndoTimer()
+    this.pollGate.next()
+    this.pollClient.cancelAll()
     this.activeDevice = device
     this.activeOrigin = device.origin.serialized
     this.activeCaPem = device.caPem
@@ -204,11 +459,17 @@ struct Index {
   }
 
   private showDevices(): void {
+    this.clearUndoTimer()
     this.cancelWork()
+    this.discovery.cancel()
+    this.discovering = false
+    this.renewGate.next()
+    this.renewClient.cancelAll()
     this.lastAutoRenewAt = 0
     this.currentView = 'HOME'
     this.activeDevice = null
     this.activeCaPem = ''
+    this.webBackHandler = null
     this.loadDevices()
   }
 
@@ -216,9 +477,12 @@ struct Index {
     if (kind === 'AUTH' && this.currentView !== 'WEB') return
     const expiringDevice: PairedDevice | null = this.activeDevice
     this.cancelWork()
+    this.renewGate.next()
+    this.renewClient.cancelAll()
     this.currentView = 'HOME'
     this.activeDevice = null
     this.activeCaPem = ''
+    this.webBackHandler = null
     const now: number = Date.now()
     if (kind === 'AUTH' && expiringDevice !== null && deviceUsable(expiringDevice, now) &&
       canAutoRenewSession(this.lastAutoRenewAt, now)) {
@@ -230,8 +494,147 @@ struct Index {
     this.loadDevices()
   }
 
+  private async handleBridgeRenewSession(
+    requestId: string,
+    isCurrent: () => boolean,
+    done: (ok: boolean, errorCode: string, errorMessage: string) => void,
+  ): Promise<void> {
+    const device: PairedDevice | null = this.activeDevice
+    if (device === null || this.store === null || !deviceUsable(device, Date.now())) {
+      done(false, 'unavailable', 'no active device session')
+      return
+    }
+    const generation: number = this.renewGate.next()
+    this.activeRenewRequestId = requestId
+    this.renewClient.cancelAll()
+    this.renewClient.begin(generation)
+    try {
+      const targetKey: string = deviceKey(device)
+      const latestRows: PairedDevice[] = await this.store.load()
+      if (!this.renewGate.current(generation) || !isCurrent()) {
+        done(false, 'cancelled', 'session renewal cancelled')
+        return
+      }
+      const latest: PairedDevice | undefined = latestRows.find((row) => deviceKey(row) === targetKey)
+      if (latest === undefined || !sameCredential(latest, device)) {
+        done(false, 'revoked', 'device pairing changed')
+        return
+      }
+      const session = await this.renewClient.renew(device, generation)
+      if (!this.renewGate.current(generation) || !isCurrent()) {
+        done(false, 'cancelled', 'session renewal cancelled')
+        return
+      }
+      if (session.deviceId !== device.deviceId) {
+        done(false, 'failed', 'unexpected device identity')
+        return
+      }
+      await SessionCookies.install(device.origin, session)
+      if (!this.renewGate.current(generation) || !isCurrent()) {
+        done(false, 'cancelled', 'session renewal cancelled')
+        return
+      }
+      const updated: PairedDevice | null = await this.store.updateAfterBridgeRenew(
+        device,
+        session.installationId,
+        Date.now(),
+      )
+      if (updated === null) {
+        done(false, 'revoked', 'device pairing changed')
+        return
+      }
+      if (this.activeDevice !== null && sameCredential(this.activeDevice, updated)) {
+        this.activeDevice = updated
+      }
+      done(true, '', '')
+    } catch (error) {
+      if (!this.renewGate.current(generation) || !isCurrent()) {
+        done(false, 'cancelled', 'session renewal cancelled')
+        return
+      }
+      const kind: string = error instanceof GatewayError ? error.kind : 'NETWORK'
+      done(false, kind === 'DEVICE_REVOKED' ? 'revoked' : 'failed', 'session renewal failed')
+      if (kind === 'DEVICE_REVOKED' || kind === 'DEVICE_EXPIRED' || kind === 'PAIRING_EXPIRED') {
+        this.webError(kind)
+      }
+    } finally {
+      if (this.activeRenewRequestId === requestId) {
+        this.activeRenewRequestId = ''
+      }
+    }
+  }
+
+  private handleBridgeCancelRenew(requestId: string): void {
+    if (this.activeRenewRequestId === requestId) {
+      this.activeRenewRequestId = ''
+      this.renewGate.next()
+      this.renewClient.cancelAll()
+    }
+  }
+
+  private async handleDocumentPathChange(path: string): Promise<void> {
+    const device: PairedDevice | null = this.activeDevice
+    if (device === null || this.store === null) return
+    const cleaned: string = safeDocumentPath(path)
+    if (device.lastDocumentPath === cleaned) return
+    try {
+      const updated: boolean = await this.store.updateLastDocumentPath(device, cleaned)
+      if (updated && this.activeDevice !== null && sameCredential(this.activeDevice, device)) {
+        const next: PairedDevice = copyDevice(this.activeDevice)
+        next.lastDocumentPath = cleaned
+        this.activeDevice = next
+      }
+    } catch (_) {
+      // Document path persistence is best-effort.
+    }
+  }
+
+  private async pollReachabilityQuietly(): Promise<void> {
+    if (this.store === null) return
+    const generation: number = this.pollGate.next()
+    this.pollClient.cancelAll()
+    this.pollClient.begin(generation)
+    const snapshot: PairedDevice[] = this.devices.slice()
+    let changed: boolean = false
+    for (const device of snapshot) {
+      if (!this.pollGate.current(generation) || this.currentView !== 'HOME' || this.busy) return
+      if (!deviceUsable(device, Date.now())) continue
+      try {
+        const probe = await this.pollClient.probe(device, generation)
+        if (!this.pollGate.current(generation)) return
+        if (device.status !== 'REACHABLE' || device.expiresAt !== probe.expiresAt || device.installationId !== probe.installationId) {
+          const updated: boolean = await this.store.updateStatusIfSameCredential(
+            device,
+            'REACHABLE',
+            probe.expiresAt,
+            probe.installationId,
+          )
+          if (updated) changed = true
+        }
+      } catch (error) {
+        if (!this.pollGate.current(generation)) return
+        const kind: string = error instanceof GatewayError ? error.kind : 'NETWORK'
+        let nextStatus: DeviceStatus = 'UNREACHABLE'
+        if (kind === 'DEVICE_REVOKED') nextStatus = 'REVOKED'
+        else if (kind === 'DEVICE_EXPIRED' || kind === 'PAIRING_EXPIRED') nextStatus = 'EXPIRED'
+        if (device.status !== nextStatus) {
+          try {
+            const updated: boolean = await this.store.updateStatusIfSameCredential(device, nextStatus, null, null)
+            if (updated) changed = true
+          } catch (_) {
+            // Keep quiet poll silent on transient storage errors.
+          }
+        }
+      }
+    }
+    if (changed && this.pollGate.current(generation) && this.currentView === 'HOME') {
+      await this.loadDevices()
+    }
+  }
+
   private async refresh(): Promise<void> {
     const generation: number = this.startWork()
+    this.refreshing = true
     const snapshot: PairedDevice[] = this.devices.slice()
     try {
       for (const device of snapshot) {
@@ -251,7 +654,62 @@ struct Index {
       }
       await this.loadDevices()
     } finally {
-      if (this.gate.current(generation)) this.busy = false
+      if (this.gate.current(generation)) {
+        this.busy = false
+        this.refreshing = false
+      }
+    }
+  }
+
+  private promptRename(device: PairedDevice): void {
+    this.renameDialogController = new CustomDialogController({
+      builder: RenameDeviceDialog({
+        initialName: device.displayName,
+        onConfirm: (newName: string) => {
+          this.applyRename(device, newName)
+        },
+      }),
+      autoCancel: true,
+      alignment: DialogAlignment.Center,
+    })
+    this.renameDialogController.open()
+  }
+
+  private async applyRename(device: PairedDevice, newName: string): Promise<void> {
+    if (this.store === null) return
+    this.pollGate.next()
+    this.pollClient.cancelAll()
+    try {
+      const next: PairedDevice[] | null = await this.store.renameByKey(deviceKey(device), newName)
+      if (next !== null) {
+        await this.loadDevices()
+      }
+    } catch (_) {
+      this.errorKind = 'STORAGE'
+    }
+  }
+
+  private async moveUp(device: PairedDevice): Promise<void> {
+    if (this.store === null) return
+    this.pollGate.next()
+    this.pollClient.cancelAll()
+    try {
+      await this.store.moveUpByKey(deviceKey(device))
+      await this.loadDevices()
+    } catch (_) {
+      this.errorKind = 'STORAGE'
+    }
+  }
+
+  private async moveToTop(device: PairedDevice): Promise<void> {
+    if (this.store === null) return
+    this.pollGate.next()
+    this.pollClient.cancelAll()
+    try {
+      await this.store.moveToTopByKey(deviceKey(device))
+      await this.loadDevices()
+    } catch (_) {
+      this.errorKind = 'STORAGE'
     }
   }
 
@@ -274,15 +732,19 @@ struct Index {
 
   private async remove(device: PairedDevice): Promise<void> {
     this.cancelWork()
+    this.renewGate.next()
+    this.renewClient.cancelAll()
     if (this.store === null) return
+    const targetKey: string = deviceKey(device)
+    const snapshot: PairedDevice = copyDevice(device)
     let storageError: boolean = false
     try {
-      await this.store.remove(device.instanceId)
+      await this.store.remove(targetKey)
     } catch (_) {
       storageError = true
       try {
         const remainingDevices: PairedDevice[] = await this.store.load()
-        if (remainingDevices.some((row) => row.instanceId === device.instanceId)) {
+        if (remainingDevices.some((row) => deviceKey(row) === targetKey)) {
           this.errorKind = 'STORAGE'
           return
         }
@@ -308,7 +770,7 @@ struct Index {
         }
       }
     }
-    if (this.activeDevice?.instanceId === device.instanceId) {
+    if (this.activeDevice?.instanceId === device.instanceId && this.activeDevice?.mode === device.mode) {
       this.activeDevice = null
       this.activeCaPem = ''
       this.currentView = 'HOME'
@@ -317,8 +779,34 @@ struct Index {
     if (cookieFailed && this.pendingCookieOrigins.indexOf(device.origin.serialized) < 0) {
       this.pendingCookieOrigins = this.pendingCookieOrigins.concat([device.origin.serialized])
     }
-    if (cookieFailed) this.errorKind = 'COOKIE_CLEANUP'
-    else if (storageError) this.errorKind = 'STORAGE'
+    if (cookieFailed) {
+      this.errorKind = 'COOKIE_CLEANUP'
+    } else if (storageError) {
+      this.errorKind = 'STORAGE'
+    } else {
+      // Cookie cleanup already ran; undo restores only the encrypted record.
+      this.clearUndoTimer()
+      this.undoSnapshot = snapshot
+      this.undoDeviceName = snapshot.displayName
+      this.undoTimer = setTimeout(() => {
+        this.clearUndoTimer()
+      }, UNDO_TIMEOUT_MS)
+    }
+  }
+
+  private async undoRemove(): Promise<void> {
+    if (this.busy) return
+    const snapshot: PairedDevice | null = this.undoSnapshot
+    this.clearUndoTimer()
+    if (snapshot === null || this.store === null) return
+    try {
+      const inserted: boolean = await this.store.insertIfAbsent(snapshot)
+      if (inserted) {
+        await this.loadDevices()
+      }
+    } catch (_) {
+      this.errorKind = 'STORAGE'
+    }
   }
 
   private async retryCookieCleanup(): Promise<void> {
@@ -365,7 +853,51 @@ struct Index {
     }
   }
 
+  private persistSettings(): void {
+    if (this.settingsStore !== null) {
+      this.settingsStore.save(this.settings)
+    }
+  }
+
+  private handleThemeChange(mode: ThemeMode): void {
+    this.themeMode = mode
+    this.settings.theme = mode
+    AppStorage.setOrCreate('themeMode', mode)
+    applyAppColorMode(this.context(), mode)
+    this.persistSettings()
+  }
+
+  private handleLanguageChange(language: AppLanguage): void {
+    this.appLanguage = language
+    this.settings.language = language
+    AppStorage.setOrCreate('appLanguage', language)
+    try {
+      i18n.System.setAppPreferredLanguage(languageToSystemTag(language))
+    } catch (_) {
+      ClientLog.warn('settings', 'Failed to apply preferred language')
+    }
+    this.persistSettings()
+  }
+
+  private handleDisplayScaleChange(scale: number): void {
+    const clamped: number = clampDisplayScale(scale)
+    this.displayScale = clamped
+    this.settings.displayScale = clamped
+    AppStorage.setOrCreate('displayScale', clamped)
+    this.persistSettings()
+  }
+
+  private handleAutoConnectChange(enabled: boolean): void {
+    this.autoConnectLast = enabled
+    this.settings.autoConnectLast = enabled
+    AppStorage.setOrCreate('autoConnectLast', enabled)
+    this.persistSettings()
+  }
+
   onBackPress(): boolean {
+    if (this.currentView === 'WEB' && this.webBackHandler !== null && this.webBackHandler()) {
+      return true
+    }
     if (this.currentView !== 'HOME') {
       this.showDevices()
       return true
@@ -393,120 +925,6 @@ struct Index {
     }
   }
 
-  private statusText(status: DeviceStatus): Resource {
-    if (status === 'REACHABLE') return $r('app.string.status_reachable')
-    if (status === 'REVOKED') return $r('app.string.error_revoked')
-    if (status === 'EXPIRED') return $r('app.string.error_expired')
-    if (status === 'UNREACHABLE') return $r('app.string.status_unreachable')
-    return $r('app.string.status_unknown')
-  }
-
-  @Builder
-  deviceCard(device: PairedDevice) {
-    Column({ space: 10 }) {
-      Row() {
-        Text(device.displayName)
-          .fontSize(19)
-          .fontWeight(FontWeight.Medium)
-          .layoutWeight(1)
-        Text(this.statusText(device.status))
-          .fontSize(12)
-          .fontColor($r('app.color.secondary'))
-      }
-      Text(device.origin.serialized)
-        .fontSize(13)
-        .fontColor($r('app.color.secondary'))
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-      Row({ space: 12 }) {
-        Button($r('app.string.connect'))
-          .layoutWeight(1)
-          .height(46)
-          .enabled(!this.busy && deviceUsable(device, Date.now()))
-          .onClick(() => this.connect(device))
-        Button($r('app.string.remove'))
-          .layoutWeight(1)
-          .height(46)
-          .fontColor($r('app.color.danger'))
-          .backgroundColor($r('app.color.surface'))
-          .enabled(!this.busy)
-          .onClick(() => this.confirmRemove(device))
-      }
-    }
-    .width('100%')
-    .alignItems(HorizontalAlign.Start)
-    .padding(18)
-    .borderRadius(16)
-    .backgroundColor($r('app.color.surface'))
-  }
-
-  @Builder
-  homePage() {
-    Column({ space: 20 }) {
-      Row() {
-        Column({ space: 5 }) {
-          Text($r('app.string.app_name')).fontSize(28).fontWeight(FontWeight.Bold)
-          Text($r('app.string.home_subtitle')).fontSize(14).fontColor($r('app.color.secondary'))
-        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-        Button($r('app.string.refresh'))
-          .enabled(!this.busy && this.devices.length > 0)
-          .onClick(() => this.refresh())
-      }
-      if (this.errorKind.length > 0) {
-        Text(this.errorText(this.errorKind))
-          .fontSize(14)
-          .fontColor($r('app.color.danger'))
-          .width('100%')
-      }
-      if (this.pendingCookieOrigins.length > 0) {
-        Button($r('app.string.retry_cookie_cleanup'))
-          .enabled(!this.busy)
-          .onClick(() => this.retryCookieCleanup())
-      }
-      if (this.devices.length === 0) {
-        Text($r('app.string.empty_devices')).fontSize(15).fontColor($r('app.color.secondary')).margin({ top: 48 })
-      }
-      ForEach(this.devices, (device: PairedDevice) => {
-        this.deviceCard(device)
-      }, (device: PairedDevice) => device.instanceId)
-      Button($r('app.string.add_computer'))
-        .height(50)
-        .width('100%')
-        .enabled(!this.busy)
-        .onClick(() => {
-          this.errorKind = ''
-          this.currentView = 'PAIR'
-        })
-      Text($r('app.string.remove_notice')).fontSize(12).fontColor($r('app.color.secondary'))
-    }
-    .width('100%')
-    .alignItems(HorizontalAlign.Start)
-  }
-
-  @Builder
-  pairPage() {
-    Column({ space: 18 }) {
-      Text($r('app.string.pair_title')).fontSize(28).fontWeight(FontWeight.Bold)
-      Text($r('app.string.pair_help')).fontSize(14).fontColor($r('app.color.secondary'))
-      TextArea({ text: this.pairUrl, placeholder: $r('app.string.pair_placeholder') })
-        .height(110)
-        .fontSize(13)
-        .onChange((value: string) => this.pairUrl = value)
-      TextInput({ text: this.pairingName, placeholder: $r('app.string.name_placeholder') })
-        .height(48)
-        .maxLength(32)
-        .onChange((value: string) => this.pairingName = value)
-      if (this.errorKind.length > 0) Text(this.errorText(this.errorKind)).fontColor($r('app.color.danger')).fontSize(14)
-      Button($r('app.string.pair_action')).height(50).width('100%').enabled(!this.busy).onClick(() => this.pair())
-      Button($r('app.string.scan_qr')).height(48).width('100%').enabled(!this.busy).onClick(() => this.scan())
-      Button($r('app.string.back')).height(46).width('100%').backgroundColor($r('app.color.surface')).fontColor($r('app.color.primary'))
-        .enabled(!this.busy)
-        .onClick(() => this.showDevices())
-    }
-    .width('100%')
-    .alignItems(HorizontalAlign.Start)
-  }
-
   build() {
     Stack() {
       if (this.currentView === 'WEB') {
@@ -514,16 +932,104 @@ struct Index {
           origin: this.activeOrigin,
           caPem: this.activeCaPem,
           initialUrl: this.activeInitialUrl,
+          displayScale: this.displayScale,
+          themeMode: this.themeMode,
           onClose: () => this.showDevices(),
           onError: (kind: string) => this.webError(kind),
+          onDocumentPathChange: (path: string) => {
+            this.handleDocumentPathChange(path)
+          },
+          onSetDisplayScale: (percent: number) => {
+            this.handleDisplayScaleChange(percent)
+          },
+          onRenewSession: (
+            requestId: string,
+            isCurrent: () => boolean,
+            done: (ok: boolean, errorCode: string, errorMessage: string) => void,
+          ) => {
+            this.handleBridgeRenewSession(requestId, isCurrent, done)
+          },
+          onCancelRenewSession: (requestId: string) => {
+            this.handleBridgeCancelRenew(requestId)
+          },
+          onDeviceRevoked: () => {
+            this.webError('DEVICE_REVOKED')
+          },
+          onRegisterBackHandler: (handler: (() => boolean) | null) => {
+            this.webBackHandler = handler
+          },
         })
       } else {
         Scroll() {
           Column() {
-            if (this.currentView === 'PAIR') this.pairPage()
-            else this.homePage()
+            if (this.currentView === 'PAIR') {
+              PairView({
+                pairUrl: $pairUrl,
+                pairingName: $pairingName,
+                busy: this.busy,
+                errorKind: this.errorKind,
+                discovering: this.discovering,
+                hasScanned: this.hasScanned,
+                discovered: $discovered,
+                onPair: () => this.pair(),
+                onScanQr: () => this.scan(),
+                onDiscoverLan: () => this.discoverLan(),
+                onUseManualOrigin: (origin: GatewayOrigin) => this.handleUseManualOrigin(origin),
+                onBack: () => this.showDevices(),
+                errorText: (kind: string): Resource => this.errorText(kind),
+              })
+            } else if (this.currentView === 'SETTINGS') {
+              SettingsView({
+                themeMode: this.themeMode,
+                appLanguage: this.appLanguage,
+                displayScale: this.displayScale,
+                autoConnectLast: this.autoConnectLast,
+                onThemeChange: (mode: ThemeMode) => this.handleThemeChange(mode),
+                onLanguageChange: (language: AppLanguage) => this.handleLanguageChange(language),
+                onDisplayScaleChange: (scale: number) => this.handleDisplayScaleChange(scale),
+                onAutoConnectChange: (enabled: boolean) => this.handleAutoConnectChange(enabled),
+                onBack: () => this.showDevices(),
+              })
+            } else {
+              HomeView({
+                devices: $devices,
+                busy: this.busy,
+                refreshing: this.refreshing,
+                connectingName: this.connectingName,
+                autoConnecting: this.autoConnecting,
+                errorKind: this.errorKind,
+                lastDeviceKey: this.lastDeviceKey,
+                pendingCookieCount: this.pendingCookieOrigins.length,
+                undoDeviceName: this.undoDeviceName,
+                onOpenSettings: () => {
+                  this.clearUndoTimer()
+                  this.errorKind = ''
+                  this.currentView = 'SETTINGS'
+                },
+                onRefresh: () => this.refresh(),
+                onAddComputer: () => {
+                  this.clearUndoTimer()
+                  this.errorKind = ''
+                  this.hasScanned = false
+                  this.currentView = 'PAIR'
+                },
+                onConnect: (device: PairedDevice) => this.connect(device),
+                onRename: (device: PairedDevice) => this.promptRename(device),
+                onMoveUp: (device: PairedDevice) => this.moveUp(device),
+                onMoveToTop: (device: PairedDevice) => this.moveToTop(device),
+                onRemove: (device: PairedDevice) => this.confirmRemove(device),
+                onRetryCookieCleanup: () => this.retryCookieCleanup(),
+                onUndoRemove: () => this.undoRemove(),
+                errorText: (kind: string): Resource => this.errorText(kind),
+              })
+            }
           }
-          .padding({ left: 20, right: 20, top: 24, bottom: 24 })
+          .padding({
+            left: 20,
+            right: 20,
+            top: Math.max(20, this.safeTopVp + 10),
+            bottom: Math.max(24, this.safeBottomVp + 14),
+          })
           .width('100%')
         }
         .width('100%')
@@ -531,12 +1037,26 @@ struct Index {
         .align(Alignment.TopStart)
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
-        if (this.busy) {
+
+        if (this.busy && !this.refreshing) {
           Column({ space: 16 }) {
             LoadingProgress().width(48).height(48).color($r('app.color.primary'))
-            Text($r('app.string.working')).fontSize(16)
-            Button($r('app.string.cancel')).onClick(() => this.cancelWork())
+            Text(this.connectingName.length > 0
+              ? (this.autoConnecting
+                ? $r('app.string.auto_connect_banner', this.connectingName)
+                : $r('app.string.connecting_to', this.connectingName))
+              : $r('app.string.working'))
+              .fontSize(15)
+              .fontColor($r('app.color.text_primary'))
+              .textAlign(TextAlign.Center)
+            Button($r('app.string.cancel'))
+              .backgroundColor($r('app.color.surface'))
+              .fontColor($r('app.color.primary'))
+              .border({ width: 1, color: $r('app.color.border') })
+              .borderRadius(10)
+              .onClick(() => this.cancelWork())
           }
+          .padding(24)
           .width('100%')
           .height('100%')
           .justifyContent(FlexAlign.Center)
