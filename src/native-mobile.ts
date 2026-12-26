@@ -1385,6 +1385,7 @@ export function bindComposerSoftEnter(editor: HTMLElement, context: () => Omit<S
   const onCompositionStart = (): void => { composing = true }
   const onCompositionEnd = (): void => { composing = false; composingUntil = performance.now() + 10 }
   const onKeyDown = (event: KeyboardEvent): void => {
+    if (event.key !== 'Enter') return
     if (!isSoftKeyboardEnterLineBreak(event, {
       ...context(),
       recentlyComposing: composing || editor.hasAttribute('data-composer-composing') || performance.now() < composingUntil,
@@ -1544,6 +1545,7 @@ export function bindBrowserComposerSoftEnter(
     ? window.matchMedia(BROWSER_TOUCH_PRIMARY_QUERY)
     : undefined
   const onKeyDown = (event: KeyboardEvent): void => {
+    if (event.key !== 'Enter') return
     const target = resolveBrowserComposerEditor(event.target)
     if (target === null) return
     if (!isBrowserTouchEnterLineBreak(event, {
@@ -2423,25 +2425,29 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
           composerTools.dataset.dshMobileComposerTools = 'true'
           syncMediaBinding(composerCard ?? null)
           syncComposerEnterNewline(composerCard ?? null)
-          const composerInput = composerCard?.querySelector<HTMLTextAreaElement>('textarea')
-          const composerEditor = composerCard?.querySelector<HTMLElement>('[contenteditable="true"],[contenteditable="plaintext-only"]')
-          const composerBusy = composerCard?.getAttribute('aria-busy') === 'true'
-            || composerInput?.disabled === true
-            || composerInput?.readOnly === true
-            || composerEditor?.getAttribute('aria-disabled') === 'true'
-          const attachmentBlocked = !canAcceptComposerDrop()
-          const mediaDisabled = conversation === null || currentSessionOrigin().sessionId === null || composerBusy || attachmentBlocked
-          const mediaTitle = composerBusy
-            ? label('Attendi il completamento della risposta', 'Wait for the response to finish', '请等待回复完成', '応答が完了するまでお待ちください', '응답이 완료될 때까지 기다려 주십시오', 'Esperar a que termine la respuesta', 'Attendre la fin de la réponse', 'Warten, bis die Antwort fertig ist')
-            : attachmentBlocked
-              ? label('Allegati immagine non disponibili', 'Image attachments are unavailable', '图片附件不可用', '画像の添付は利用できません', '이미지 첨부를 사용할 수 없습니다', 'Los archivos adjuntos de imagen no están disponibles', 'Les pièces jointes image ne sont pas disponibles', 'Bildanhänge sind nicht verfügbar')
-              : mediaDisabled
-                ? label('Apri prima una sessione', 'Open a session first', '请先打开会话', '先にセッションを開いてください', '먼저 세션을 열어 주십시오', 'Abrir primero una sesión', 'Ouvrir d’abord une session', 'Zuerst eine Sitzung öffnen')
-                : label('Scatta una foto e allegala', 'Take a photo and attach it', '拍照并附加到当前消息', '写真を撮影して添付', '사진을 촬영하여 첨부', 'Tomar una foto y adjuntarla', 'Prendre une photo et la joindre', 'Ein Foto aufnehmen und anhängen')
-          setCameraActionDisabled(mediaDisabled, mediaTitle)
           const commandMenu = composerCard?.querySelector<HTMLElement>('[data-trigger-menu]') ?? null
-          if (commandMenu !== null) placeCameraAction(commandMenu)
-          else { cameraButton.remove(); galleryButton.remove() }
+          if (commandMenu === null) {
+            cameraButton.remove()
+            galleryButton.remove()
+          } else {
+            const composerInput = composerCard?.querySelector<HTMLTextAreaElement>('textarea')
+            const composerEditor = composerCard?.querySelector<HTMLElement>('[contenteditable="true"],[contenteditable="plaintext-only"]')
+            const composerBusy = composerCard?.getAttribute('aria-busy') === 'true'
+              || composerInput?.disabled === true
+              || composerInput?.readOnly === true
+              || composerEditor?.getAttribute('aria-disabled') === 'true'
+            const attachmentBlocked = !canAcceptComposerDrop()
+            const mediaDisabled = conversation === null || currentSessionOrigin().sessionId === null || composerBusy || attachmentBlocked
+            const mediaTitle = composerBusy
+              ? label('Attendi il completamento della risposta', 'Wait for the response to finish', '请等待回复完成', '応答が完了するまでお待ちください', '응답이 완료될 때까지 기다려 주십시오', 'Esperar a que termine la respuesta', 'Attendre la fin de la réponse', 'Warten, bis die Antwort fertig ist')
+              : attachmentBlocked
+                ? label('Allegati immagine non disponibili', 'Image attachments are unavailable', '图片附件不可用', '画像の添付は利用できません', '이미지 첨부를 사용할 수 없습니다', 'Los archivos adjuntos de imagen no están disponibles', 'Les pièces jointes image ne sont pas disponibles', 'Bildanhänge sind nicht verfügbar')
+                : mediaDisabled
+                  ? label('Apri prima una sessione', 'Open a session first', '请先打开会话', '先にセッションを開いてください', '먼저 세션을 열어 주십시오', 'Abrir primero una sesión', 'Ouvrir d’abord une session', 'Zuerst eine Sitzung öffnen')
+                  : label('Scatta una foto e allegala', 'Take a photo and attach it', '拍照并附加到当前消息', '写真を撮影して添付', '사진을 촬영하여 첨부', 'Tomar una foto y adjuntarla', 'Prendre une photo et la joindre', 'Ein Foto aufnehmen und anhängen')
+            setCameraActionDisabled(mediaDisabled, mediaTitle)
+            placeCameraAction(commandMenu)
+          }
         } else syncComposerEnterNewline(null)
         if (composerTrailing !== undefined && composerTrailing !== composerTools) {
           composerTrailing.dataset.dshMobileComposerTrailing = 'true'

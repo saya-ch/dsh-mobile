@@ -14,7 +14,12 @@ try {
       await page.goto('https://gallery.test/')
       await page.evaluate(() => {
         window.drops = []
-        window.imageDropOwner = event => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy' }
+        window.dragovers = 0
+        window.imageDropOwner = event => { window.dragovers++; event.preventDefault(); event.dataTransfer.dropEffect = 'copy' }
+        window.frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+        window.menu = document.querySelector('[data-trigger-menu]')
+        window.closeMenu = () => { document.querySelector('#add').ariaExpanded = 'false'; window.menu.remove() }
+        window.openMenu = () => { document.querySelector('#add').ariaExpanded = 'true'; document.querySelector('#add').after(window.menu) }
         document.addEventListener('dragover', window.imageDropOwner)
         document.addEventListener('drop', event => { window.drops.push({ files: [...event.dataTransfer.files].map(file => file.name), items: [...event.dataTransfer.items].map(item => item.getAsFile().name) }) })
         window.__ModuleLoader__ = { load: ({ factory }) => { window.mobile = factory(name => { if (name === 'react') return {}; throw new Error(name) }) } }
@@ -34,7 +39,7 @@ try {
       assert.ok(await button.evaluate(element => { const rect = element.getBoundingClientRect(); return rect.height >= 40 && element.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)) }))
       // Observer passes retain the same nodes and do not repeatedly mutate their placement/classes.
       await page.evaluate(() => { window.galleryNode = document.querySelector('[data-dsh-mobile-media-action="gallery"]'); window.menuMutations = 0; window.menuObserver = new MutationObserver(records => { window.menuMutations += records.length }); window.menuObserver.observe(document.querySelector('[role="listbox"]'), { childList: true, subtree: true, attributes: true }); document.body.classList.add('gallery-observer-wake') })
-      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      await page.evaluate(() => window.frame())
       assert.equal(await page.evaluate(() => window.menuMutations), 0)
       await page.evaluate(() => { window.menuObserver.disconnect(); const menu = document.querySelector('[data-trigger-menu]'); menu.innerHTML = menu.innerHTML.replace(/<button[^>]*data-dsh-mobile-media-action[\s\S]*?<\/button>/g, ''); })
       await button.waitFor()
@@ -68,6 +73,25 @@ try {
         main.className = 'dshm-main'
       })
       await button.waitFor()
+      // A closed menu must detach both actions without probing the drop owner on every sync.
+      assert.equal(await page.evaluate(async () => {
+        window.dragovers = 0
+        window.closeMenu()
+        await window.frame()
+        for (let i = 0; i < 3; i++) { document.body.classList.toggle('wake'); await window.frame() }
+        return window.dragovers
+      }), 0)
+      assert.equal(await page.evaluate(() => window.menu.querySelectorAll('[data-dsh-mobile-media-action]').length), 0)
+      for (const busy of [true, false]) {
+        await page.evaluate(async value => {
+          window.closeMenu()
+          document.querySelector('[data-composer-card]').ariaBusy = String(value)
+          await window.frame()
+          window.openMenu()
+        }, busy)
+        await button.waitFor()
+        assert.deepEqual(await page.locator('[data-dsh-mobile-media-action]').evaluateAll(actions => actions.map(action => action.disabled)), [busy, busy])
+      }
       // Without a document dragover owner, image preflight cannot authorize
       // intake. A synthetic click must not bypass the disabled control guard.
       await page.evaluate(() => {
@@ -113,6 +137,23 @@ try {
       await selection.chooser.setFiles({ name: 'stale.png', mimeType: 'image/png', buffer: Buffer.from('image') })
       await page.waitForFunction(() => document.querySelectorAll('input[type="file"]').length === 0)
       assert.equal(await page.evaluate(() => window.drops.length), 1)
+      await page.waitForFunction(() => !document.querySelector('[data-dsh-mobile-media-action="gallery"]').disabled)
+      // Switching away and back while closed must still invalidate the outstanding request.
+      selection = await choose()
+      await page.evaluate(async () => {
+        window.closeMenu()
+        const session = document.querySelector('[data-conversation-session]')
+        for (const id of ['three', 'two']) {
+          session.dataset.conversationSession = id
+          session.classList.toggle('wake')
+          await window.frame()
+        }
+      })
+      await selection.chooser.setFiles({ name: 'stale-closed.png', mimeType: 'image/png', buffer: Buffer.from('image') })
+      await page.waitForFunction(() => document.querySelectorAll('input[type="file"]').length === 0)
+      assert.equal(await page.evaluate(() => window.drops.length), 1)
+      await page.evaluate(() => window.openMenu())
+      await button.waitFor()
       await page.waitForFunction(() => !document.querySelector('[data-dsh-mobile-media-action="gallery"]').disabled)
       // A picker-open rejection cleans up and unlocks a later explicit retry.
       await page.evaluate(() => { window.realInputClick = HTMLInputElement.prototype.click; HTMLInputElement.prototype.click = function () { throw new Error('owned picker rejection') } })
