@@ -216,7 +216,7 @@
   "bugs": {
     "url": "https://github.com/saya-ch/dsh-mobile/issues"
   },
-  "homepage": "https://github.com/saya-ch/dsh-mobile#readme",
+  "homepage": "https://dsh-mobile.saya.work/",
   "publishConfig": {
     "access": "public"
   },
