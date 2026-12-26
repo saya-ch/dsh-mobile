@@ -131,18 +131,22 @@ export function checkCatalogRequest(
  * @returns Whether the envelope is the shareable success variant for that id.
  */
 export function validateCatalogEnvelope(envelopeJson: string, expectedRpcId: string): boolean {
+  return parseCatalogEnvelope(envelopeJson, expectedRpcId) !== undefined
+}
+
+function parseCatalogEnvelope(envelopeJson: string, expectedRpcId: string): Record<string, unknown> | undefined {
   let parsed: unknown
   try {
     parsed = JSON.parse(envelopeJson)
   } catch {
-    return false
+    return undefined
   }
-  if (!isObject(parsed) || !hasExactKeys(parsed, RESPONSE_KEYS)) return false
-  if (parsed.type !== 'server-response') return false
-  if (parsed.rpcId !== expectedRpcId) return false
+  if (!isObject(parsed) || !hasExactKeys(parsed, RESPONSE_KEYS)) return undefined
+  if (parsed.type !== 'server-response') return undefined
+  if (parsed.rpcId !== expectedRpcId) return undefined
   const result = parsed.result
-  if (!isObject(result)) return false
-  return result.ok === true && 'value' in result
+  if (!isObject(result) || result.ok !== true || !('value' in result)) return undefined
+  return parsed
 }
 
 /**
@@ -153,14 +157,8 @@ export function validateCatalogEnvelope(envelopeJson: string, expectedRpcId: str
  * @returns The per-caller JSON body, or undefined when validation fails.
  */
 export function restampEnvelope(envelopeJson: string, expectedRpcId: string, liveRpcId: string): string | undefined {
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(envelopeJson)
-  } catch {
-    return undefined
-  }
-  if (!validateCatalogEnvelope(envelopeJson, expectedRpcId)) return undefined
-  const body = parsed as { type: string; rpcId: string; result: unknown }
+  const body = parseCatalogEnvelope(envelopeJson, expectedRpcId)
+  if (body === undefined) return undefined
   body.rpcId = liveRpcId
   return JSON.stringify(body)
 }
@@ -269,7 +267,6 @@ export class CatalogCache<TUpstreamSnapshot> {
     const outcome = await flight.promise
     if (!outcome.shareable) return { kind: 'passthrough' }
     if (!this.#isCurrent(generation)) return { kind: 'passthrough' }
-    if (!validateCatalogEnvelope(outcome.envelopeJson, outcome.upstreamRpcId)) return { kind: 'passthrough' }
     const body = restampEnvelope(outcome.envelopeJson, outcome.upstreamRpcId, input.rpcId)
     if (body === undefined) return { kind: 'passthrough' }
     return { kind: 'replay', body, generation, validUntil: this.#clock() + this.#limits.staleMs }

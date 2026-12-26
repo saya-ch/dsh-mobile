@@ -40,7 +40,7 @@ function cookie(headers: Record<string, string | string[] | undefined>, name: st
   return list.find(value => value.startsWith(`${name}=`))?.split(';', 1)[0] ?? ''
 }
 
-async function pairedExtensionGateway(service: MobileAccessService): Promise<{ port: number; headers: Record<string, string>; gateway: MobileAccessGateway; sessionToken: string }> {
+async function pairedExtensionGateway(service: MobileAccessService): Promise<{ port: number; headers: Record<string, string>; gateway: MobileAccessGateway; sessionToken: string; csrfToken: string }> {
   const upstream = createServer((_, response) => { response.end('ok') })
   const upstreamPort = await listen(upstream)
   cleanups.push(async () => { upstream.closeAllConnections(); await new Promise<void>(resolve => upstream.close(() => resolve())) })
@@ -63,11 +63,13 @@ async function pairedExtensionGateway(service: MobileAccessService): Promise<{ p
   })
   expect(paired.status).toBe(201)
   const sessionCookie = cookie(paired.headers, SESSION_COOKIE)
+  const { csrfToken } = JSON.parse(paired.body) as { csrfToken: string }
   return {
     port: gateway.address().port,
     headers: { ...baseHeaders, cookie: sessionCookie },
     gateway,
     sessionToken: sessionCookie.slice(sessionCookie.indexOf('=') + 1),
+    csrfToken,
   }
 }
 
@@ -123,6 +125,50 @@ async function openEventStream(port: number, headers: Record<string, string>, pa
 }
 
 describe('gateway extension namespace', () => {
+  async function actionResponse(run: () => unknown) {
+    const context = new Context(); cleanups.push(() => context.fiber.dispose())
+    const service = new MobileAccessService(context)
+    service.registerExtension({
+      schemaVersion: 1, id: 'example', name: 'Example', version: '1.0.0', actions: { value: { run } },
+    })
+    const { port, headers, csrfToken } = await pairedExtensionGateway(service)
+    return request(port, '/mobile-access/extensions/example/actions/value', {
+      method: 'POST', headers: { ...headers, [CSRF_HEADER]: csrfToken, 'content-type': 'application/json' }, body: '{}',
+    })
+  }
+
+  it('sends the exact UTF-8 action result it measured, with one newline', async () => {
+    let calls = 0
+    const response = await actionResponse(() => ({ toJSON: () => `你好${++calls}` }))
+    expect(response.status).toBe(200)
+    expect(response.body).toBe('"你好1"\n')
+    expect(calls).toBe(1)
+    expect(response.headers).toMatchObject({
+      'content-type': 'application/json; charset=utf-8', 'content-length': '10',
+      'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+    })
+  })
+
+  it('rejects non-serializable action results', async () => {
+    for (const value of [undefined, 1n]) {
+      const response = await actionResponse(() => value)
+      expect(response.status).toBe(500)
+      expect(JSON.parse(response.body)).toEqual({ error: 'extension_failed' })
+    }
+  })
+
+  it('caps action JSON at 4 MiB of UTF-8 before newline framing', async () => {
+    const limit = 4 * 1024 * 1024
+    const value = 'é'.repeat((limit - 2) / 2) // two bytes each, plus JSON quotes
+    const accepted = await actionResponse(() => value)
+    expect(accepted.status).toBe(200)
+    expect(accepted.headers['content-length']).toBe(String(limit + 1))
+    expect(Buffer.byteLength(accepted.body)).toBe(limit + 1)
+    const rejected = await actionResponse(() => `${value}x`)
+    expect(rejected.status).toBe(500)
+    expect(JSON.parse(rejected.body)).toEqual({ error: 'extension_result_too_large' })
+  })
+
   it.each([
     ['an invalid status', { status: 99 }, 'invalid_route_response'],
     ['an invalid content type', { contentType: 'invalid' }, 'invalid_route_response'],

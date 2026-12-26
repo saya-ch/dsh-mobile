@@ -3359,22 +3359,19 @@ export class MobileAccessGateway {
       try {
         const body = await readJsonObject(request, maximum)
         const result = await extensions.invoke(targetInfo.id, targetInfo.action, body, { signal: abort.signal, deviceId: authorization.deviceId }, generation)
+        // Send exactly the bytes we measured, including for stateful toJSON hooks.
+        let serialized: Buffer
         if (isPreparedJson(result)) {
-          // Worker mode: the extension result already crossed as worker-generated,
-          // size-checked JSON bytes. The gateway never serializes extension data;
-          // framing (guards, trailing newline) mirrors sendJson exactly.
-          if (result.bytes.byteLength > 4 * 1024 * 1024) throw new MobileExtensionError('extension_result_too_large', 'extension result is too large', 500)
-          if (!response.headersSent && !response.destroyed) {
-            const body = Buffer.concat([result.bytes, Buffer.from('\n')])
-            setSecurityHeaders(response, this.tlsEnabled)
-            response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': body.byteLength })
-            response.end(body)
-          }
+          serialized = result.bytes
         } else {
-          let serialized: Buffer
           try { serialized = Buffer.from(JSON.stringify(result)) } catch { throw new MobileExtensionError('extension_failed', 'extension action failed', 500) }
-          if (serialized.byteLength > 4 * 1024 * 1024) throw new MobileExtensionError('extension_result_too_large', 'extension result is too large', 500)
-          sendJson(response, 200, result, this.tlsEnabled)
+        }
+        if (serialized.byteLength > 4 * 1024 * 1024) throw new MobileExtensionError('extension_result_too_large', 'extension result is too large', 500)
+        if (!response.headersSent && !response.destroyed) {
+          setSecurityHeaders(response, this.tlsEnabled)
+          response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': serialized.byteLength + 1 })
+          response.write(serialized)
+          response.end('\n')
         }
       } finally {
         generationSignal?.removeEventListener('abort', onGenerationAbort)

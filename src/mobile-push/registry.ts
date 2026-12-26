@@ -1,6 +1,6 @@
 import { createECDH, createHash } from 'node:crypto'
 import { canonicalPushEndpoint, pushEndpointProvider } from './endpoint.js'
-import { MAX_PENDING_PER_SCOPE, MAX_REGISTRATIONS_PER_DEVICE, MAX_REGISTRATIONS_PER_SCOPE } from './contracts.js'
+import { MAX_PENDING_PER_SCOPE, MAX_REGISTRATIONS_PER_DEVICE, MAX_REGISTRATIONS_PER_SCOPE, sameKey, sameOwner } from './contracts.js'
 import { parsePushRetired } from './store.js'
 import type { PushConfig, PushEnrollment, PushEnrollmentResult, PushMutationGuard, PushOwner, PushPreferences, PushRecipientKey, PushRegistration, PushRetiredSubscription, PushSnapshot, PushSubscriptionData, VapidKeys } from './contracts.js'
 
@@ -12,9 +12,6 @@ export interface PushStore {
   saveRetired?(rows: readonly PushRetiredSubscription[]): Promise<void>
 }
 const empty = (): PushSnapshot => ({ version: 1, ownerGenerations: [], registrations: [], pending: [], receipts: [], references: [] })
-const idOfOwner = (owner: PushOwner) => JSON.stringify([owner.scopeId, owner.deviceId, owner.origin])
-const idOfKey = (key: PushRecipientKey) => JSON.stringify([key.scopeId, key.deviceId, key.origin, key.installationId])
-const sameOwner = (a: PushOwner, b: PushOwner) => idOfOwner(a) === idOfOwner(b)
 /** sha256 hex of the JSON [canonicalEndpoint, p256dh, auth]: the one definition config(), upsert() and settleRecipient() share. */
 function subscriptionFingerprint(subscription: PushSubscriptionData): string {
   return createHash('sha256').update(JSON.stringify([canonicalPushEndpoint(subscription.endpoint), subscription.keys.p256dh, subscription.keys.auth]), 'utf8').digest('hex')
@@ -150,7 +147,7 @@ export class PushRegistry {
   async config(owner: PushOwner, installationId: string): Promise<PushConfig> {
     this.assertReady()
     const key: PushRecipientKey = { ...owner, installationId }
-    const registration = this.state.registrations.find(row => idOfKey(row) === idOfKey(key))
+    const registration = this.state.registrations.find(row => sameKey(row, key))
     const subscription = registration?.subscription
     const isFcm = subscription !== undefined && pushEndpointProvider(subscription.endpoint) === 'fcm'
     const currentFingerprint = subscription && isFcm ? subscriptionFingerprint(subscription) : undefined
@@ -168,6 +165,7 @@ export class PushRegistry {
       preferences: clone(registration?.preferences ?? defaultPreferences),
     }
   }
+  hasPending(): boolean { this.assertReady(); return this.state.pending.length > 0 }
   /** Server-internal persistence snapshot; includes private VAPID material and is not a public config projection. */
   snapshot(): PushSnapshot { this.assertReady(); return clone(this.state) }
   /** Server-internal retired-subscription records for the authorization sweep; not a public config projection. */
@@ -200,7 +198,7 @@ export class PushRegistry {
       if (isFcm && this.retired.some(row => sameOwner(row, owner) && row.fingerprint === subscriptionFingerprint(normalizedSubscription))) throw new Error('push_subscription_retired')
       if (!this.state.keys || input.keyFingerprint !== this.state.keys.fingerprint) throw new Error('subscription VAPID key fingerprint conflict')
       const key: PushRecipientKey = { ...owner, installationId: input.installationId }
-      const current = this.state.registrations.find(reg => idOfKey(reg) === idOfKey(key))
+      const current = this.state.registrations.find(reg => sameKey(reg, key))
       const sameEndpoint = this.state.registrations.find(reg => canonicalPushEndpoint(reg.subscription.endpoint) === canonicalEndpoint)
       if (sameEndpoint && !sameOwner(sameEndpoint, owner)) throw new Error('subscription endpoint is already owned by another device (conflict)')
       if (isFcm && sameEndpoint && current && sameEndpoint.installationId !== current.installationId) throw new Error('subscription endpoint installation conflict')
@@ -218,63 +216,63 @@ export class PushRegistry {
       if (!current && this.state.registrations.filter(reg => sameOwner(reg, owner)).length >= MAX_REGISTRATIONS_PER_DEVICE) throw new Error('push registration limit reached for device')
       const generation = current ? current.generation + 1 : ownerGeneration + 1
       const registration: PushRegistration = { ...key, subscription: clone(normalizedSubscription), locale: input.locale, preferences: clone(input.preferences), generation, keyFingerprint: input.keyFingerprint, enabled: true, health: 'ready' }
-      let next: PushSnapshot = { ...this.state, registrations: [...this.state.registrations.filter(reg => idOfKey(reg) !== idOfKey(key)), registration] }
+      let next: PushSnapshot = { ...this.state, registrations: [...this.state.registrations.filter(reg => !sameKey(reg, key)), registration] }
       next = this.pruneExpired(next)
       if (next.pending.filter(intent => intent.key.scopeId === owner.scopeId).length > MAX_PENDING_PER_SCOPE) throw new Error('pending push limit reached for scope')
       await this.commit(next)
       // The enrollee's own record is spent: the Repair's Enable landed, or the browser presented a live subscription.
-      const retired = this.retired.filter(row => idOfKey(row) !== idOfKey(key))
+      const retired = this.retired.filter(row => !sameKey(row, key))
       if (retired.length !== this.retired.length) await this.saveRetiredRecords(retired)
       return { registration: clone(registration), mutationGeneration: generation }
     })
   }
   async preferences(key: PushRecipientKey, value: PushPreferences, guard: PushMutationGuard): Promise<PushRegistration> {
     return this.serialize(async () => {
-      this.assertReady(); const reg = this.state.registrations.find(row => idOfKey(row) === idOfKey(key))
+      this.assertReady(); const reg = this.state.registrations.find(row => sameKey(row, key))
       if (!reg || guard.ownerGeneration !== this.ownerGeneration(key) || guard.registrationGeneration !== reg.generation) throw new Error('stale push mutation generation')
       if (!value || !['question', 'plan', 'approval', 'response', 'goal', 'failure'].every(k => typeof value[k as keyof PushPreferences] === 'boolean')) throw new Error('invalid push preferences')
       const updated = { ...reg, preferences: clone(value), generation: reg.generation + 1 }
-      await this.commit({ ...this.state, registrations: this.state.registrations.map(row => idOfKey(row) === idOfKey(key) ? updated : row) })
+      await this.commit({ ...this.state, registrations: this.state.registrations.map(row => sameKey(row, key) ? updated : row) })
       return clone(updated)
     })
   }
   async disable(key: PushRecipientKey, ifGeneration?: number): Promise<void> {
     await this.serialize(async () => {
-      this.assertReady(); const reg = this.state.registrations.find(row => idOfKey(row) === idOfKey(key))
+      this.assertReady(); const reg = this.state.registrations.find(row => sameKey(row, key))
       if (ifGeneration !== undefined && reg?.generation !== ifGeneration) return
       let next = this.state
-      if (reg) next = { ...next, registrations: next.registrations.map(row => idOfKey(row) === idOfKey(key) ? { ...row, enabled: false, generation: row.generation + 1 } : row) }
+      if (reg) next = { ...next, registrations: next.registrations.map(row => sameKey(row, key) ? { ...row, enabled: false, generation: row.generation + 1 } : row) }
       next = this.putOwnerGeneration(next, key, this.ownerGeneration(key) + 1)
-      next = { ...next, pending: next.pending.filter(intent => idOfKey(intent.key) !== idOfKey(key)) }
+      next = { ...next, pending: next.pending.filter(intent => !sameKey(intent.key, key)) }
       await this.commit(next)
     })
   }
   async settleRecipient(key: PushRecipientKey, expectedGeneration: number, result: 'gone' | 'suspended'): Promise<void> {
     await this.serialize(async () => {
       this.assertReady()
-      const registration = this.state.registrations.find(row => idOfKey(row) === idOfKey(key))
+      const registration = this.state.registrations.find(row => sameKey(row, key))
       if (!registration || registration.generation !== expectedGeneration) return
       if (result === 'gone') {
         // Write-ahead: the record must outlive the row it describes, so the sidecar is saved first.
         // Apple rows are removed exactly as before: no record, no sidecar write.
         if (pushEndpointProvider(registration.subscription.endpoint) === 'fcm') {
           await this.saveRetiredRecords(boundRetired([
-            ...this.retired.filter(row => idOfKey(row) !== idOfKey(key)),
+            ...this.retired.filter(row => !sameKey(row, key)),
             { scopeId: key.scopeId, deviceId: key.deviceId, origin: key.origin, installationId: key.installationId, fingerprint: subscriptionFingerprint(registration.subscription), retiredAt: Date.now() },
           ]))
         }
         const withFloor = this.advanceOwnerGenerationFloor(this.state, [registration.generation])
         const next: PushSnapshot = {
           ...withFloor,
-          registrations: this.state.registrations.filter(row => idOfKey(row) !== idOfKey(key)),
-          pending: this.state.pending.filter(row => idOfKey(row.key) !== idOfKey(key)),
-          receipts: this.state.receipts.filter(row => idOfKey(row.key) !== idOfKey(key)),
-          references: this.state.references.filter(row => idOfKey(row.key) !== idOfKey(key)),
+          registrations: this.state.registrations.filter(row => !sameKey(row, key)),
+          pending: this.state.pending.filter(row => !sameKey(row.key, key)),
+          receipts: this.state.receipts.filter(row => !sameKey(row.key, key)),
+          references: this.state.references.filter(row => !sameKey(row.key, key)),
         }
         await this.commit(next)
       } else {
         const updated = { ...registration, health: 'suspended' as const, generation: registration.generation + 1 }
-        await this.commit({ ...this.state, registrations: this.state.registrations.map(row => idOfKey(row) === idOfKey(key) ? updated : row) })
+        await this.commit({ ...this.state, registrations: this.state.registrations.map(row => sameKey(row, key) ? updated : row) })
       }
     })
   }

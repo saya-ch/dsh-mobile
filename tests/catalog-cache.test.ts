@@ -104,7 +104,11 @@ describe('catalog envelope validation and restamping', () => {
   })
 
   it('restamps only the rpcId and preserves the result', () => {
-    const restamped = restampEnvelope(envelope('fill-1'), 'fill-1', 'caller-9')
+    const source = envelope('fill-1')
+    const parse = vi.spyOn(JSON, 'parse')
+    const restamped = restampEnvelope(source, 'fill-1', 'caller-9')
+    expect(parse.mock.calls.filter(([body]) => body === source)).toHaveLength(1)
+    parse.mockRestore()
     expect(restamped).toBeDefined()
     const parsed = JSON.parse(restamped as string) as { type: string; rpcId: string; result: unknown }
     expect(parsed.rpcId).toBe('caller-9')
@@ -231,8 +235,13 @@ describe('CatalogCache TTL and replay', () => {
     })
     const waiters = Array.from({ length: 5 }, (_, index) =>
       cache.serve({ method: 'session/modelCatalog', rpcId: `caller-${index}`, identityDigest: 'id-a', upstream: snapshot }))
+    const source = envelope('fill-1')
+    const parse = vi.spyOn(JSON, 'parse')
     gate.resolve()
     const settled = await Promise.all(waiters)
+    // One independent validation at retention, then one restamp per caller.
+    expect(parse.mock.calls.filter(([body]) => body === source)).toHaveLength(1 + waiters.length)
+    parse.mockRestore()
     expect(fills).toBe(1)
     for (const [index, result] of settled.entries()) {
       expect(result.kind, `waiter ${index}`).toBe('replay')

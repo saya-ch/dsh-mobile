@@ -100,8 +100,30 @@ async function clearImages(page, sessionId, names) {
   await expectAttachments(page, sessionId, [])
 }
 
-async function launchCamera(page) {
+async function launchCamera(page, { checkPreflight = false } = {}) {
   const count = await page.evaluate(() => window.__attachmentDeliveryFixture.pickers.length)
+  if (checkPreflight) {
+    const card = page.locator('[data-composer-card]').first()
+    const menu = card.locator('[data-trigger-menu]')
+    assert.equal(await menu.count(), 0, 'Expected no command menu before the first camera launch')
+    await page.evaluate(() => {
+      const fixture = window.__attachmentDeliveryFixture
+      fixture.preflights = { total: 0, open: 0 }
+      document.addEventListener('dragover', event => {
+        if (event.dataTransfer?.files?.[0]?.name !== 'dsh-mobile-preflight.png') return
+        fixture.preflights.total++
+        if (document.querySelector('[data-composer-card] [data-trigger-menu]')) fixture.preflights.open++
+      }, { capture: true, passive: true })
+    })
+    // Exercise the body observer on separate frames, not one coalesced mutation batch.
+    for (let i = 0; i < 4; i++) {
+      await card.evaluate(element => element.classList.toggle('attachment-smoke-idle'))
+      await frames(page)
+      assert.equal(await menu.count(), 0, 'Command menu appeared during idle composer mutations')
+    }
+    assert.equal(await page.evaluate(() => window.__attachmentDeliveryFixture.preflights.total), 0,
+      'Idle composer mutations dispatched attachment preflights without a command menu')
+  }
   await page.locator('[data-composer-card] button[aria-haspopup="listbox"]').first().click()
   const camera = page.getByRole('option', { name: 'Take photo', exact: true })
   await camera.waitFor({ state: 'visible', timeout: CLIENT_TIMEOUT_MS })
@@ -118,6 +140,9 @@ async function launchCamera(page) {
     })
     throw new Error(`Camera preflight did not become available: ${JSON.stringify(diagnostic)}`, { cause: error })
   }
+  // Clicking the action performs its own probe and would mask a missing menu preflight.
+  if (checkPreflight) assert(await page.evaluate(() => window.__attachmentDeliveryFixture.preflights.open > 0),
+    'Opening the command menu did not preflight attachment acceptance')
   await camera.click()
   await page.waitForFunction(previous => window.__attachmentDeliveryFixture.pickers.length === previous + 1, count)
   return count
@@ -236,7 +261,7 @@ try {
   await clearImages(page, sessionId, multiple)
   assert.deepEqual(pageErrors, [], 'Stock attachment control failed before testing the mobile handoff')
 
-  const firstCamera = await launchCamera(page)
+  const firstCamera = await launchCamera(page, { checkPreflight: !negative })
   await deliverCamera(page, firstCamera, ['browser-camera.png'])
   await frames(page)
   if (negative) {
