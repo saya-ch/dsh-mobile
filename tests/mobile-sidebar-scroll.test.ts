@@ -8,6 +8,7 @@ class FakePort {
   classList = ['test_list']
   dataset: Record<string, string> = {}
   rows: FakePort[] = []
+  keyedQueries = 0
   children: FakePort[] = []
   parent: FakePort | undefined
   closed = false
@@ -43,9 +44,11 @@ class FakePort {
     return null
   }
   querySelectorAll(selector: string): FakePort[] {
+    if (selector === '[data-row-key]') this.keyedQueries++
     return selector === '[data-row-key]' ? this.rows : this.children
   }
   querySelector(selector: string): FakePort | null {
+    if (selector === '[data-row-key]') this.keyedQueries++
     return selector.endsWith(' input') ? this.search ?? null
       : selector.includes('aria-selected') ? this.rows.find(row => row.selected) ?? null
       : selector === '[data-row-key]' ? this.rows[0] ?? null : null
@@ -122,6 +125,9 @@ describe('sidebar scroll memory', () => {
     memory.sync(); f.tick()
     expect(next.scrollTop).toBe(647)
     expect(f.root.scrollTop).toBe(45)
+    expect(f.frames.size).toBe(0)
+    f.list(); memory.sync(); f.tick(1)
+    expect(f.frames.size).toBe(1)
     memory.dispose()
     expect(f.frames.size).toBe(0)
     expect(f.listeners.size).toBe(0)
@@ -145,11 +151,37 @@ describe('sidebar scroll memory', () => {
     original.content.scrollTop = 180; f.event('scroll', original.content)
     f.root.closed = true; memory.sync()
     const next = mount(); f.root.scrollTop = 0; f.root.closed = false
+    for (const row of next.area.rows) row.y += 20
     memory.sync(); f.tick()
     expect(f.root.scrollTop).toBe(45)
     expect(next.navigation.scrollTop).toBe(72)
-    expect(next.area.scrollTop).toBe(647)
+    expect(next.area.scrollTop).toBe(667)
     expect(next.content.scrollTop).toBe(0)
+    const shellKeyedQueries = f.root.keyedQueries, navigationKeyedQueries = next.navigation.keyedQueries
+    expect(shellKeyedQueries).toBe(0)
+    expect(navigationKeyedQueries).toBe(0)
+    memory.dispose()
+  })
+
+  it('refines an empty row key captured at offset zero', () => {
+    const f = fixture(), port = f.list(), memory = installMobileSidebarScrollMemory()
+    memory.sync(); f.tick()
+    port.rows[32]!.dataset.rowKey = ''
+    port.scrollTop = 640; f.event('scroll', port)
+    const next = f.list(); next.rows[33]!.dataset.rowKey = ''
+    memory.sync(); f.tick()
+    expect(next.scrollTop).toBe(660)
+    memory.dispose()
+  })
+
+  it('restores without searching rows when none were visible at capture', () => {
+    const f = fixture(), port = f.list(), memory = installMobileSidebarScrollMemory()
+    memory.sync(); f.tick()
+    port.scrollTop = 1000; f.event('scroll', port) // Just past the last mounted row.
+    const next = f.list(true)
+    memory.sync(); f.tick()
+    expect(next.scrollTop).toBe(1000)
+    expect(next.keyedQueries).toBe(0)
     memory.dispose()
   })
 
