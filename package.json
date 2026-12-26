@@ -2,7 +2,7 @@
   "name": "dsh-mobile",
   "version": "0.9.20",
   "private": false,
-  "description": "DeepSeek Harness 移动端适配与安全访问插件，支持局域网、远程连接、Android App 和手机浏览器。",
+  "description": "dsh-mobile（saya-ch/dsh-mobile）：DeepSeek Harness 的开源远程访问插件与 Android App，支持局域网/7 种远程通道、iPhone/iPad PWA 网页推送与 Windows 客户端。",
   "icon": "assets/brand/plugin-icon.png",
   "type": "module",
   "workspaces": [
@@ -216,7 +216,7 @@
   "bugs": {
     "url": "https://github.com/saya-ch/dsh-mobile/issues"
   },
-  "homepage": "https://github.com/saya-ch/dsh-mobile#readme",
+  "homepage": "https://dsh-mobile.saya.work/",
   "publishConfig": {
     "access": "public"
   },
@@ -225,16 +225,26 @@
     "dsh",
     "dsh-plugin",
     "plugin",
+    "deepseek",
     "android",
-    "lan",
+    "ios",
+    "pwa",
+    "web-push",
+    "webview",
+    "mobile",
     "remote-access",
+    "reverse-proxy",
+    "self-hosted",
     "tailscale",
     "cpolar",
+    "cloudflared",
     "frp",
-    "self-hosted",
-    "reverse-proxy",
-    "mobile",
-    "https"
+    "iroh",
+    "ai-agent",
+    "coding-agent",
+    "lan",
+    "https",
+    "windows"
   ],
   "license": "Apache-2.0",
   "peerDependencies": {
@@ -323,5 +333,5 @@
     "lib": "lib",
     "test": "tests"
   },
-  "author": ""
+  "author": "saya-ch"
 }
