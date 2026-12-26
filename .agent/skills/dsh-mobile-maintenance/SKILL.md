@@ -28,6 +28,7 @@ Use [CONTRIBUTING.md](../../../CONTRIBUTING.md) for commands and [package.json](
 | Test isolation, asynchronous races, fixture teardown or flaky checks | [Test and fixture reliability](references/testing-and-fixtures.md) |
 | Reading a check result, integrating a behind branch, a dependency lock, a workflow edit or a shorter version matrix | [Continuous integration](references/continuous-integration.md) |
 | PR/issue integration, documentation, versioning, publication, or several writers on one tree | [Collaboration and releases](references/collaboration-and-releases.md) |
+| Public bilingual site entry, `/en/` paths or the CDN-driven docs catalog (`docs/SITE_INDEX.json`) | [Public bilingual site and docs catalog](references/collaboration-and-releases.md#public-bilingual-site-and-docs-catalog) |
 | Deleting stale worktrees or other on-disk cleanup | [Local workspace hygiene](references/local-workspace.md) |
 
 Read multiple references only when the change crosses those systems. Prefer existing repository scripts and test fixtures to rebuilding an alternative maintenance toolchain.
