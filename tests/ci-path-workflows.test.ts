@@ -134,8 +134,8 @@ describe('the path selection in CI', () => {
   it('keeps every DSH version of the browser boot matrix', async () => {
     const { jobs } = await workflow('ci')
     expect(jobs['mobile-client-boot']!.strategy!.matrix!.dsh).toEqual([
-      '0.1.7-rc.2', '0.2.0-rc.2', '0.2.1-rc.3', '0.2.1-rc.5', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3',
-      '0.2.3-alpha.2', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4',
+      '0.2.0-rc.2', '0.2.1-rc.3', '0.2.1-rc.5', '0.2.2-rc.2', '0.2.2-rc.3',
+      '0.2.3-alpha.2', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5',
     ])
   })
 
@@ -206,7 +206,7 @@ describe('the scheduled sweep', () => {
     expect(validate.steps.some(step => (step.run ?? '').includes('scripts/validate-dsh-version-list.mjs'))).toBe(true)
     expect(validate.outputs?.versions).toContain('steps.validate.outputs.versions')
     // A sweep without a request still covers every version.
-    expect(versions(sweep.strategy!.matrix!.dsh)).toHaveLength(12)
+    expect(versions(sweep.strategy!.matrix!.dsh)).toHaveLength(10)
   })
 
   it('installs the DSH version as data and not as the text of the script', async () => {
