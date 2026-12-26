@@ -230,6 +230,54 @@ afterEach(async () => {
 })
 
 describe('push delivery coordination', () => {
+  it('skips snapshots on idle session events but still kicks work from other sessions', async () => {
+    vi.useFakeTimers()
+    const { registry, store, registrations } = await makeRegistry()
+    const harness = realHostHarness({ values: eligibleOutcomeValues })
+    const host = createPushHost(harness.ctx)
+    const delivery = new PushDelivery({ host, registry, sender: senderDouble(async () => ({ kind: 'accepted' })) })
+    opened.push(async () => { await delivery.close(); await host.close(); await registry.close() })
+    delivery.attachOrigin({ ...owner('device-a'), authorizedDevices: async () => [{ id: 'device-a', expiresAt: Date.now() + 120_000 }] })
+    await delivery.start()
+    const snapshot = vi.spyOn(registry, 'snapshot')
+    harness.emitSessionEvent({ type: 'turn/start', data: { turn: 1 } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(snapshot).not.toHaveBeenCalled()
+    snapshot.mockRestore()
+
+    await seedIntent(registry, registrations[0]!, source('other', { sessionId: 'session-b', targetSessionId: 'session-b' }))
+    harness.emitSessionEvent({ type: 'turn/start', data: { turn: 2 } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.inspect().receipts).toMatchObject([{ sourceId: 'other' }])
+  })
+
+  it('drops the wake and deferrals on a session event after the last pending work is disabled', async () => {
+    vi.useFakeTimers()
+    const { registry, store, registrations } = await makeRegistry()
+    const harness = realHostHarness({ values: eligibleOutcomeValues })
+    const host = createPushHost(harness.ctx)
+    const delivery = new PushDelivery({ host, registry, sender: senderDouble(async () => ({ kind: 'accepted' })) })
+    opened.push(async () => { await delivery.close(); await host.close(); await registry.close() })
+    // Without an attached origin the due intent defers, but the earlier future wake still arms.
+    await seedIntent(registry, registrations[0]!, source('detached'))
+    await seedIntent(registry, registrations[0]!, source('future'), Date.now() + 5_000)
+    await delivery.start()
+    await vi.advanceTimersByTimeAsync(0)
+    const deferrals = vi.mocked(pruneOrphanedDeferrals).mock.lastCall![0]
+    expect(deferrals.size).toBe(1)
+    const timersWithWake = vi.getTimerCount()
+
+    await registry.disable(registrations[0]!)
+    expect(store.inspect().pending).toHaveLength(0)
+    const snapshot = vi.spyOn(registry, 'snapshot')
+    harness.emitSessionEvent({ type: 'turn/start', data: { turn: 1 } })
+    expect.soft(vi.getTimerCount()).toBe(timersWithWake - 1)
+    expect.soft(deferrals.size).toBe(0)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(snapshot).not.toHaveBeenCalled()
+    snapshot.mockRestore()
+  })
+
   it('keeps a consented queued recipient eligible when another device purges and rotates the control floor', async () => {
     const deviceIds = ['device-a', 'device-b', 'device-c', 'device-d', 'device-e']
     const { registry } = await makeRegistry(deviceIds)
@@ -1815,6 +1863,32 @@ describe('capacity-aware wake scheduling', () => {
       await delivery.close()
       wakes.restore()
     }
+  })
+
+  it('capacity: a session event kicks a queued Test before its wake with no durable work', async () => {
+    vi.useFakeTimers()
+    const { registry, store, registrations } = await makeRegistry(['a', 'b'])
+    const harness = realHostHarness({ values: eligibleOutcomeValues })
+    const host = createPushHost(harness.ctx)
+    const pool = capacitySender()
+    const delivery = new PushDelivery({ host, registry, sender: pool.sender })
+    opened.push(async () => { pool.releaseAll(); await delivery.close(); await host.close(); await registry.close() })
+    delivery.attachOrigin(capacityOrigin())
+    await delivery.start()
+    const wakes = spySchedulerWakes()
+    try {
+      const results = Promise.allSettled(registrations.map(registration => delivery.test(registration)))
+      await drainMicrotasks(() => pool.sendCount() === 1 && wakes.zeroDelayWakes() === 1)
+      expect(wakes.zeroDelayWakes()).toBe(1)
+      expect(pool.sendCount()).toBe(1)
+      expect(store.inspect().pending).toHaveLength(0)
+      // Neither a timer nor completion of the first Test can kick the second.
+      harness.emitSessionEvent({ type: 'turn/start', data: { turn: 1 } })
+      await drainMicrotasks(() => pool.sendCount() === 2)
+      expect(pool.entries[1]).toEqual({ device: 'b', kind: 'test' })
+      pool.releaseAll()
+      expect(await results).toEqual(registrations.map(() => ({ status: 'fulfilled', value: undefined })))
+    } finally { wakes.restore() }
   })
 
   it('capacity: a queued Test waits behind four held sends and starts before an ordinary queued intent', async () => {

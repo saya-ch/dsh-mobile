@@ -43,7 +43,7 @@ function validSource(value: unknown): boolean {
       && typeof value.custom.body === 'string' && value.custom.body.length > 0 && value.custom.body.length <= 200
       && !/[\u0000-\u001f\u007f]/u.test(value.custom.body)))
 }
-function scopedCounts(rows: readonly unknown[], scope: (row: unknown) => unknown, maximum = 1024): boolean {
+function scopedCounts<T>(rows: readonly T[], scope: (row: T) => unknown, maximum = 1024): boolean {
   const counts = new Map<unknown, number>()
   for (const row of rows) { const key = scope(row); const next = (counts.get(key) ?? 0) + 1; counts.set(key, next); if (next > maximum) return false }
   return true
@@ -79,7 +79,7 @@ export function parsePushSnapshot(value: unknown): PushSnapshot {
   const regKeys = validRegistrations.map(reg => JSON.stringify([reg.scopeId, reg.deviceId, reg.origin, reg.installationId]))
   const endpoints = validRegistrations.map(reg => canonicalPushEndpoint((reg.subscription as Record<string, unknown>).endpoint as string))
   if (new Set(ownerKeys).size !== owners.length || new Set(regKeys).size !== registrations.length || new Set(endpoints).size !== endpoints.length) throw new Error('push state contains duplicate ownership')
-  for (const reg of validRegistrations) if (validRegistrations.filter(other => other.scopeId === reg.scopeId && other.deviceId === reg.deviceId).length > 4) throw new Error('push state exceeds the per-device registration limit')
+  if (!scopedCounts(validRegistrations, reg => JSON.stringify([reg.scopeId, reg.deviceId]), MAX_REGISTRATIONS_PER_DEVICE)) throw new Error('push state exceeds the per-device registration limit')
   return structuredClone(value) as unknown as PushSnapshot
 }
 

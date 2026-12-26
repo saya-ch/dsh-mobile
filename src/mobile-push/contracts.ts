@@ -31,6 +31,12 @@ export interface PushSource {
 }
 export interface PushOwner { readonly scopeId: string; readonly deviceId: string; readonly origin: string }
 export interface PushRecipientKey extends PushOwner { readonly installationId: string }
+export function sameOwner(a: PushOwner, b: PushOwner): boolean {
+  return a.scopeId === b.scopeId && a.deviceId === b.deviceId && a.origin === b.origin
+}
+export function sameKey(a: PushRecipientKey, b: PushRecipientKey): boolean {
+  return sameOwner(a, b) && a.installationId === b.installationId
+}
 export interface PushSubscriptionData {
   readonly endpoint: string
   readonly keys: { readonly p256dh: string; readonly auth: string }
