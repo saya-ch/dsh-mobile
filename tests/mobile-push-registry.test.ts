@@ -48,6 +48,20 @@ describe('push registration ownership and consent', () => {
     await first.close()
   })
 
+  it('disables only the exact recipient and advances the generation only for its owner', async () => {
+    const key = { ...owner, installationId: 'install-a' }
+    const others = [{ ...key, scopeId: 'scope-b' }, { ...key, deviceId: 'device-b' }, { ...key, origin: 'https://other.example.test' }]
+    const registrations = [key, { ...key, installationId: 'install-b' }, ...others].map((row, i) =>
+      storedRegistration(row, row.installationId, 1, `${subscription.endpoint}-${i}`))
+    const service = registry(new MemoryPushStore(pushSnapshot({ registrations })))
+    await service.initialize()
+    await service.disable(key)
+    expect(await service.config(owner, 'install-a')).toMatchObject({ status: 'disabled', ownerGeneration: 1, registrationGeneration: 2 })
+    expect(await service.config(owner, 'install-b')).toMatchObject({ status: 'enabled', ownerGeneration: 1, registrationGeneration: 1 })
+    for (const other of others) expect(await service.config(other, 'install-a')).toMatchObject({ status: 'enabled', ownerGeneration: 0, registrationGeneration: 1 })
+    await service.close()
+  })
+
   it('rejects stale enrollment even when the subscription data is identical', async () => {
     const service = registry()
     await service.initialize()

@@ -4,6 +4,8 @@ import {
   MAX_ATTEMPTS,
   MAX_CONCURRENT_SENDS,
   MAX_PENDING_PER_SCOPE,
+  sameKey,
+  sameOwner,
   type PushCustomNotification,
   type PushCustomNotificationResult,
   type PushIntent,
@@ -50,9 +52,7 @@ export interface PushDeliveryOptions {
   readonly now?: () => number
 }
 
-function ownerId(value: PushOwner): string { return JSON.stringify([value.scopeId, value.deviceId, value.origin]) }
 function keyId(value: PushRecipientKey): string { return JSON.stringify([value.scopeId, value.deviceId, value.origin, value.installationId]) }
-function sameKey(a: PushRecipientKey, b: PushRecipientKey): boolean { return keyId(a) === keyId(b) }
 function isPreferenceEnabled(preferences: PushPreferences, category: PushSource['category']): boolean { return preferences[category] === true }
 function pendingHas(snapshot: PushSnapshot, intent: PushIntent): boolean { return snapshot.pending.some(item => item.id === intent.id && sameKey(item.key, intent.key)) }
 function recipientCurrent(snapshot: PushSnapshot, intent: PushIntent): boolean {
@@ -187,7 +187,7 @@ export class PushDelivery {
     if (this.#closed || !reference) return undefined
     let snapshot: PushSnapshot
     try { snapshot = this.#registry.snapshot() } catch { return undefined }
-    const row = snapshot.references.find(item => item.reference === reference && ownerId(item.key) === ownerId(owner) && item.expiresAt > this.#now())
+    const row = snapshot.references.find(item => item.reference === reference && sameOwner(item.key, owner) && item.expiresAt > this.#now())
     if (!row || row.source.expiresAt <= this.#now()) return undefined
     const origin = this.#originFor(row.key)
     if (!origin?.active || await this.#guardKey(row.key, row.source, origin, true) !== 'allowed') return undefined
@@ -204,9 +204,8 @@ export class PushDelivery {
     this.#unsubscribe?.()
     this.#unsubscribe = undefined
     if (this.#interval) clearInterval(this.#interval)
-    if (this.#wakeTimer) clearTimeout(this.#wakeTimer)
     this.#interval = undefined
-    this.#wakeTimer = undefined
+    this.#cancelWake()
     for (const work of this.#inFlight.values()) work.controller.abort()
     for (const item of this.#tests.splice(0)) item.reject(new Error('push_test_unavailable'))
     await Promise.allSettled([...this.#tasks])
@@ -253,7 +252,7 @@ export class PushDelivery {
           if (count >= MAX_PENDING_PER_SCOPE) continue
           pending.push({
             id: randomUUID(), key, source: structuredClone(source),
-            ownerGeneration: current.ownerGenerations.find(row => ownerId(row) === ownerId(key))?.generation ?? 0,
+            ownerGeneration: current.ownerGenerations.find(row => sameOwner(row, key))?.generation ?? 0,
             recipientGeneration: registration.generation,
             attempts: 0, nextAttemptAt: this.#now(),
           })
@@ -344,6 +343,12 @@ export class PushDelivery {
 
   async #reconcileSession(sessionId: string): Promise<void> {
     if (this.#closed) return
+    if (!this.#registry.hasPending()) {
+      this.#cancelWake()
+      if (this.#deferredUntil.size) this.#deferredUntil.clear()
+      if (this.#tests.length) this.#kick()
+      return
+    }
     let snapshot: PushSnapshot
     try { snapshot = this.#registry.snapshot() } catch { return }
     for (const intent of snapshot.pending) {
@@ -683,10 +688,14 @@ export class PushDelivery {
     return operation
   }
 
-  #scheduleWake(): void {
-    if (this.#closed) return
+  #cancelWake(): void {
     if (this.#wakeTimer) clearTimeout(this.#wakeTimer)
     this.#wakeTimer = undefined
+  }
+
+  #scheduleWake(): void {
+    if (this.#closed) return
+    this.#cancelWake()
     // A full pool cannot progress a wake; completion callbacks re-kick delivery as slots free.
     if (this.#active >= MAX_CONCURRENT_SENDS) return
     this.#pruneDeferred()

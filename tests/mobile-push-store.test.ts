@@ -7,7 +7,7 @@ import { execFileText } from '../src/exec-file.js'
 import { JsonPushStore, MemoryPushStore, parsePushSnapshot } from '../src/mobile-push/store.js'
 import { PushRegistry } from '../src/mobile-push/registry.js'
 import { createVapidKeys } from '../src/mobile-push/sender.js'
-import type { PushRetiredSubscription, PushSnapshot } from '../src/mobile-push/contracts.js'
+import type { PushRegistration, PushRetiredSubscription, PushSnapshot } from '../src/mobile-push/contracts.js'
 
 const roots: string[] = []
 afterEach(async () => { vi.restoreAllMocks(); for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }) })
@@ -162,6 +162,20 @@ describe('private push snapshot stores', () => {
     }
     const leaking = { ...empty, pending: [{ id: 'x', key: { scopeId: 's', deviceId: 'd', origin: 'https://x', installationId: 'i' }, source: { sourceId: 'x', sessionId: 's', targetSessionId: 's', category: 'question', createdAt: 1, expiresAt: 2, lifetime: 'live', question: 'private question text' }, ownerGeneration: 0, recipientGeneration: 0, attempts: 0, nextAttemptAt: 1 }] }
     await expect(new MemoryPushStore().save(leaking as unknown as PushSnapshot)).rejects.toThrow(/invalid records/u)
+  })
+
+  it('counts four registrations per scoped device across origins, including disabled rows, after checking duplicates', () => {
+    const row = (i: number, scopeId = 'a:b', deviceId = 'c'): PushRegistration => ({
+      scopeId, deviceId, origin: `https://${i}.example.test`, installationId: 'install',
+      subscription: { endpoint: `https://web.push.apple.com/topic/${i}`, keys: { p256dh: 'p', auth: 'a' } },
+      preferences: { question: true, plan: true, approval: true, response: true, goal: true, failure: true },
+      locale: 'en', generation: 1, keyFingerprint: 'fp', enabled: i !== 0, health: 'ready',
+    })
+    const four = [row(0), row(1), row(2), row(3)]
+    const registrations = [...four, row(4, 'a', 'b:c'), row(5, 'a'), row(6, 'a:b', 'd')]
+    expect(new MemoryPushStore({ ...empty, registrations }).inspect().registrations).toHaveLength(7)
+    expect(() => new MemoryPushStore({ ...empty, registrations: [...four, row(4)] })).toThrow(/per-device registration limit/u)
+    expect(() => new MemoryPushStore({ ...empty, registrations: [...four, row(0)] })).toThrow(/duplicate ownership/u)
   })
 
   it('rejects case and default-port aliases of an already-owned Apple endpoint', () => {

@@ -817,6 +817,15 @@ describe('composer soft-keyboard Enter', () => {
     }
   })
 
+  it('skips App Enter context on ordinary keydowns', () => {
+    const { editor } = fakeComposerEditor()
+    const context = vi.fn(eligibleContext)
+    const dispose = bindComposerSoftEnter(editor, context)
+    editor.dispatchEvent(new TestKeyboardEvent('keydown', { key: 'a', trusted: true }))
+    dispose()
+    expect(context).not.toHaveBeenCalled()
+  })
+
   it('lets stock key handling see no-session/menu Enter and translates only eligible Enter', () => {
     vi.stubGlobal('KeyboardEvent', TestKeyboardEvent)
     let context = eligibleContext()
@@ -995,7 +1004,7 @@ describe('browser composer touch Enter', () => {
     }
   })
 
-  it('reads native ownership on each keydown and removes its listener on disposal', () => {
+  it('reads native ownership only on Enter and removes its listener on disposal', () => {
     const nativeView: { dshMobileNative?: { postMessage: (message: string) => void } } = {}
     vi.stubGlobal('window', { matchMedia: () => ({ matches: true }) })
     const documentTarget = new EventTarget()
@@ -1006,24 +1015,27 @@ describe('browser composer touch Enter', () => {
       hasAttribute: () => false,
       closest: (selector: string) => selector === BROWSER_COMPOSER_EDITOR_QUERY ? editor : card,
     } as never
-    const dispose = bindBrowserComposerSoftEnter(documentTarget as Document, () => ({
+    const context = vi.fn(() => ({
       ...browserContext(), appBridge: nativeAppOwnsComposerEnter(nativeView),
     }))
-    const pressEnter = (): number => {
-      const event = new TestKeyboardEvent('keydown', { key: 'Enter', trusted: true })
+    const dispose = bindBrowserComposerSoftEnter(documentTarget as Document, context)
+    const press = (key: string): number => {
+      const event = new TestKeyboardEvent('keydown', { key, trusted: true })
       Object.defineProperty(event, 'target', { value: editor })
       const stopped = vi.spyOn(event, 'stopPropagation')
       documentTarget.dispatchEvent(event)
       return stopped.mock.calls.length
     }
     try {
-      expect(pressEnter()).toBe(1)
+      expect(press('a')).toBe(0)
+      expect(context).not.toHaveBeenCalled()
+      expect(press('Enter')).toBe(1)
       nativeView.dshMobileNative = { postMessage: vi.fn() }
-      expect(pressEnter()).toBe(0)
+      expect(press('Enter')).toBe(0)
       delete nativeView.dshMobileNative
-      expect(pressEnter()).toBe(1)
+      expect(press('Enter')).toBe(1)
       dispose()
-      expect(pressEnter()).toBe(0)
+      expect(press('Enter')).toBe(0)
     } finally {
       dispose()
     }
