@@ -107,11 +107,18 @@ try {
       assert.equal(await page.locator('input[type="file"]').count(), 0)
       assert.deepEqual(await page.evaluate(() => window.drops), [])
       await page.evaluate(() => {
-        HTMLInputElement.prototype.click = window.normalInputClick
         document.addEventListener('dragover', window.imageDropOwner)
         document.querySelector('[data-composer-card]').classList.remove('wake-no-drop-owner')
       })
       await page.waitForFunction(() => !document.querySelector('[data-dsh-mobile-media-action="gallery"]').disabled)
+      // The drop owner can disappear between the last render and the click.
+      await button.evaluate(element => {
+        document.removeEventListener('dragover', window.imageDropOwner)
+        element.click()
+        document.addEventListener('dragover', window.imageDropOwner)
+        HTMLInputElement.prototype.click = window.normalInputClick
+      })
+      assert.equal(await page.evaluate(() => window.blockedPickerOpens), 0)
       const choose = async () => {
         const pending = page.waitForEvent('filechooser')
         await button.click()
@@ -138,23 +145,33 @@ try {
       await page.waitForFunction(() => document.querySelectorAll('input[type="file"]').length === 0)
       assert.equal(await page.evaluate(() => window.drops.length), 1)
       await page.waitForFunction(() => !document.querySelector('[data-dsh-mobile-media-action="gallery"]').disabled)
-      // Switching away and back while closed must still invalidate the outstanding request.
-      selection = await choose()
-      await page.evaluate(async () => {
-        window.closeMenu()
-        const session = document.querySelector('[data-conversation-session]')
-        for (const id of ['three', 'two']) {
-          session.dataset.conversationSession = id
-          session.classList.toggle('wake')
+      // Settle the menu removal first: the session marker alone must invalidate
+      // the pending picker, even when both writes precede the next frame.
+      for (const timing of ['separate', 'synchronous']) {
+        selection = await choose()
+        await page.evaluate(async timing => {
+          window.closeMenu()
           await window.frame()
-        }
-      })
-      await selection.chooser.setFiles({ name: 'stale-closed.png', mimeType: 'image/png', buffer: Buffer.from('image') })
-      await page.waitForFunction(() => document.querySelectorAll('input[type="file"]').length === 0)
-      assert.equal(await page.evaluate(() => window.drops.length), 1)
-      await page.evaluate(() => window.openMenu())
-      await button.waitFor()
-      await page.waitForFunction(() => !document.querySelector('[data-dsh-mobile-media-action="gallery"]').disabled)
+          const session = document.querySelector('[data-conversation-session]')
+          session.dataset.conversationSession = 'three'
+          if (timing === 'separate') await window.frame()
+          session.dataset.conversationSession = 'two'
+        }, timing)
+        await selection.chooser.setFiles({ name: `stale-${timing}.png`, mimeType: 'image/png', buffer: Buffer.from('image') })
+        await page.waitForFunction(() => document.querySelectorAll('input[type="file"]').length === 0)
+        await page.evaluate(() => window.openMenu())
+        await button.waitFor()
+        await page.waitForFunction(() => !document.querySelector('[data-dsh-mobile-media-action="gallery"]').disabled)
+      }
+      assert.deepEqual(await page.evaluate(() => window.drops.slice(1)), [])
+      // With the menu open, changing only the marker must refresh availability.
+      for (const id of ['', 'two']) {
+        await page.evaluate(async id => {
+          document.querySelector('[data-conversation-session]').dataset.conversationSession = id
+          await window.frame()
+        }, id)
+        assert.equal(await button.isDisabled(), id === '')
+      }
       // A picker-open rejection cleans up and unlocks a later explicit retry.
       await page.evaluate(() => { window.realInputClick = HTMLInputElement.prototype.click; HTMLInputElement.prototype.click = function () { throw new Error('owned picker rejection') } })
       await button.click()
@@ -168,6 +185,77 @@ try {
       await page.waitForFunction(() => document.querySelectorAll('input[type="file"]').length === 0)
       assert.equal(await page.evaluate(() => window.drops.length), 1)
       await page.waitForFunction(() => !document.querySelector('[data-dsh-mobile-media-action="gallery"]').disabled)
+      // Intake must still have a drop owner at delivery, not just at click.
+      selection = await choose()
+      await page.evaluate(() => { document.removeEventListener('dragover', window.imageDropOwner) })
+      await selection.chooser.setFiles({ name: 'owner-gone.png', mimeType: 'image/png', buffer: Buffer.from('image') })
+      await page.waitForFunction(() => !document.querySelector('[data-dsh-mobile-media-action="gallery"]').hasAttribute('aria-busy'))
+      assert.equal(await page.evaluate(() => window.drops.length), 1)
+      await page.evaluate(() => {
+        document.addEventListener('dragover', window.imageDropOwner)
+        window.closeMenu()
+        window.openMenu()
+      })
+      await page.waitForFunction(() => !document.querySelector('[data-dsh-mobile-media-action="gallery"]').disabled)
+      // A fresh request survives same-value, shadowed and unrelated marker writes.
+      selection = await choose()
+      await page.evaluate(async () => {
+        window.closeMenu()
+        await window.frame()
+        const session = document.querySelector('[data-conversation-session]')
+        session.dataset.conversationSession = 'two'
+        session.dataset.dshMobileSession = 'shadowed'
+        document.querySelector('[data-conversation-scroll]').dataset.conversationSession = 'unrelated'
+        await window.frame()
+      })
+      await selection.chooser.setFiles({ name: 'retry.png', mimeType: 'image/png', buffer: Buffer.from('image') })
+      await page.evaluate(() => window.openMenu())
+      await button.waitFor()
+      await page.waitForFunction(() => !document.querySelector('[data-dsh-mobile-media-action="gallery"]').disabled)
+      assert.deepEqual(await page.evaluate(() => window.drops.slice(1)), [{ files: ['retry.png'], items: ['retry.png'] }])
+      // The empty inner marker masks the outer conversation, so the dedicated
+      // marker wins even when the two outer attributes contain the same id.
+      await page.evaluate(() => {
+        document.querySelector('section').dataset.dshMobileSession = 'two'
+        const mask = document.createElement('div')
+        mask.dataset.conversationSession = ''
+        const card = document.querySelector('[data-composer-card]')
+        card.before(mask)
+        mask.append(card)
+      })
+      const cameraPicker = page.waitForEvent('filechooser')
+      await page.locator('[data-dsh-mobile-media-action="camera"]').click()
+      const oldCamera = (await cameraPicker).element()
+      for (const [change, selector, marker] of [
+        ['dedicated', 'section', 'data-dsh-mobile-session'],
+        ['inner', '[data-conversation-session=""]', 'data-conversation-session'],
+        ['inserted', '[data-composer-card]', 'data-conversation-session'],
+        ['shadowed', 'section', 'data-conversation-session'],
+      ]) {
+        selection = await choose()
+        // A late cancellation must not tear down the newer Gallery guard.
+        if (change === 'dedicated') await oldCamera.evaluate(input => input.dispatchEvent(new Event('cancel')))
+        await page.evaluate(async ({ change, selector, marker, input }) => {
+          window.closeMenu()
+          // Settle input removal too, so chooser cleanup cannot queue a DOM
+          // observer microtask ahead of the result in the inserted-marker case.
+          if (change === 'inserted') input.remove()
+          await window.frame()
+          const target = document.querySelector(selector)
+          const previous = target.getAttribute(marker)
+          const files = [new File(['image'], `${change}.png`, { type: 'image/png' })]
+          Object.defineProperty(input, 'files', { value: files })
+          // Queue the result before mutating, without yielding to observers.
+          input.dispatchEvent(new Event('change'))
+          target.setAttribute(marker, 'three')
+          if (previous === null) target.removeAttribute(marker)
+          else target.setAttribute(marker, previous)
+        }, { change, selector, marker, input: selection.input })
+        await page.evaluate(() => window.openMenu())
+        await button.waitFor()
+        await page.waitForFunction(() => !document.querySelector('[data-dsh-mobile-media-action="gallery"]').disabled)
+      }
+      assert.deepEqual(await page.evaluate(() => window.drops.slice(2)), [{ files: ['shadowed.png'], items: ['shadowed.png'] }])
       selection = await choose()
       // Double taps while busy cannot create another hidden input.
       await button.evaluate(element => element.dispatchEvent(new MouseEvent('click', { bubbles: true })))
@@ -175,10 +263,10 @@ try {
       await page.evaluate(() => { window.lateInput = document.querySelector('input[type="file"]'); Object.defineProperty(window.lateInput, 'files', { value: [new File(['image'], 'after-dispose.png', { type: 'image/png' })] }); window.disposeMobile() })
       await page.waitForFunction(() => document.querySelectorAll('input[type="file"]').length === 0)
       await page.evaluate(() => { window.lateInput.dispatchEvent(new Event('change')) })
-      assert.equal(await page.evaluate(() => window.drops.length), 1)
+      assert.equal(await page.evaluate(() => window.drops.length), 3)
       assert.equal(await button.count(), 0)
       cases++
     } finally { await context.close() }
   }
-  console.log(`Gallery mounted-browser smoke passed (${cases} locales; stock Gallery absence, disabled intake without dragover owner, chooser MIME/capture, multiple file+item handoff, idempotence, rerender, cancellation, stale session, disposal). Controlled DSH-markup fixture; not physical Android or actual DSH draft persistence.`)
+  console.log(`Gallery mounted-browser smoke passed (${cases} locales; stock Gallery absence, drop owner at render/click/delivery, chooser MIME/capture, multiple file+item handoff, idempotence, rerender, cancellation, session round trips, retry, disposal). Controlled DSH-markup fixture; not physical Android or actual DSH draft persistence.`)
 } finally { await browser.close() }

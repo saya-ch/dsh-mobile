@@ -1927,6 +1927,17 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
     const selectedRow = document.querySelector<Element>('[role="treeitem"][aria-selected="true"]')
     return resolveComposerSessionOrigin(boundComposer, selectedRow, sessionRowToken)
   }
+  // A frame can miss A → B → A, including a nearer marker taking priority.
+  const invalidateSessionChanges = (records: MutationRecord[]): void => {
+    if (records.some(({ target, attributeName, oldValue }) => target instanceof Element && attributeName !== null && target.getAttribute(attributeName) !== oldValue)) {
+      mediaSessionObserver.disconnect()
+      mediaRequestGeneration += 1
+    }
+  }
+  const mediaSessionObserver = new MutationObserver(invalidateSessionChanges)
+  const finishMediaRequest = (context: MediaRequestContext): void => {
+    if (context.generation === mediaRequestGeneration) mediaSessionObserver.disconnect()
+  }
   // The origin-scoped App channel exists before its onLoaded adapter. Neither
   // presence proves a soft keyboard; native keyboard state remains authoritative.
   const disposeBrowserComposerSoftEnter = bindBrowserComposerSoftEnter(document, (editor, composerCard) => ({
@@ -1939,6 +1950,22 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
   }))
   const mediaRequestContext = (): MediaRequestContext => {
     const session = currentSessionOrigin()
+    // A new request supersedes the old one, including its queued mutations.
+    mediaSessionObserver.disconnect()
+    boundSessionRoot = session.sessionRoot
+    boundSessionId = session.sessionId
+    if (boundComposer !== null && boundSessionRoot?.contains(boundComposer)) {
+      // Match resolveComposerSessionOrigin: closest stops even on an empty
+      // attribute, and only a nonempty conversation id hides the dedicated id.
+      const conversation = boundComposer.closest('[data-conversation-session]')
+      let markers = ['data-conversation-session']
+      if (!conversation?.getAttribute('data-conversation-session')) markers.push('data-dsh-mobile-session')
+      for (let node: Element | null = boundComposer; node !== null && markers.length > 0; node = node.parentElement) {
+        const target = node
+        mediaSessionObserver.observe(target, { attributeFilter: markers, attributeOldValue: true })
+        markers = markers.filter(name => !target.hasAttribute(name))
+      }
+    }
     return {
       generation: ++mediaRequestGeneration,
       href: window.location.href,
@@ -1947,6 +1974,8 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
     }
   }
   const mediaRequestIsCurrent = (context: MediaRequestContext): boolean => {
+    if (context.generation !== mediaRequestGeneration) return false
+    invalidateSessionChanges(mediaSessionObserver.takeRecords())
     const session = currentSessionOrigin()
     const composer = boundComposer
     return isComposerMediaOriginCurrent(context, {
@@ -1968,7 +1997,7 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
       if (files !== undefined) deliverImages(files, context)
     }).catch((_error: unknown) => {
       if (mediaRequestIsCurrent(context)) showMediaToast(label('Impossibile aggiungere la foto', 'Could not attach the photo', '无法附加照片', '写真を添付できませんでした', '사진을 첨부할 수 없습니다', 'No se pudo adjuntar la foto', 'Impossible de joindre la photo', 'Das Foto konnte nicht angehängt werden'))
-    })
+    }).finally(() => finishMediaRequest(context))
   }
   const dismissCommandMenu = (): void => {
     const trigger = boundComposer?.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"][aria-expanded="true"]')
@@ -2062,7 +2091,7 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
       showMediaToast(code === 'payload_too_large'
         ? label('La foto supera il limite di 8 MiB', 'The photo exceeds the 8 MiB limit', '照片超过 8 MiB 限制', '写真が 8 MiB の上限を超えています', '사진이 8 MiB 제한을 초과합니다', 'La foto supera el límite de 8 MiB', 'La photo dépasse la limite de 8 MiB', 'Das Foto überschreitet das Limit von 8 MiB')
         : label('Impossibile aggiungere la foto', 'Could not attach the photo', '无法附加照片', '写真を添付できませんでした', '사진을 첨부할 수 없습니다', 'No se pudo adjuntar la foto', 'Impossible de joindre la photo', 'Das Foto konnte nicht angehängt werden'))
-    })
+    }).finally(() => finishMediaRequest(context))
   }
   const chooseGallery = (): void => {
     if (disposed || galleryBusy || galleryButton.disabled || boundComposer?.closest('.dshm-main') == null) return
@@ -2081,6 +2110,7 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
     }).catch((_error: unknown) => {
       if (mediaRequestIsCurrent(context)) showMediaToast(label('Impossibile aggiungere le immagini', 'Could not attach the images', '无法附加图片', '画像を添付できませんでした', '이미지를 첨부할 수 없습니다', 'No se pudieron adjuntar las imágenes', 'Impossible de joindre les images', 'Die Bilder konnten nicht angehängt werden'))
     }).finally(() => {
+      finishMediaRequest(context)
       galleryBusy = false
       galleryButton.removeAttribute('aria-busy')
       if (!disposed) schedule()
@@ -2325,6 +2355,7 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
     boundComposer = composer
     const session = currentSessionOrigin()
     if (composer === previousComposer && session.sessionRoot === boundSessionRoot && session.sessionId === boundSessionId) return
+    mediaSessionObserver.disconnect()
     boundSessionRoot = session.sessionRoot
     boundSessionId = session.sessionId
     mediaRequestGeneration += 1
@@ -2484,7 +2515,7 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
   const schedule = (): void => { if (scheduled === 0) scheduled = requestAnimationFrame(sync) }
   const observer = new MutationObserver(schedule)
   // React publishes the band after resize; read the committed marker.
-  observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'disabled', 'readonly', 'aria-busy', 'aria-selected', 'data-dsh-mobile-session', WIDE_LAYOUT_ATTRIBUTE] })
+  observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'disabled', 'readonly', 'aria-busy', 'aria-selected', 'data-conversation-session', 'data-dsh-mobile-session', WIDE_LAYOUT_ATTRIBUTE] })
   overlayQuery.addEventListener('change', schedule)
   backdrop.addEventListener('click', () => { if (sidebar?.dataset.open === 'true') toggle?.click() })
   sync()
@@ -2543,6 +2574,7 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
     mediaPickerAbortController.abort()
     disposeEnterBinding?.()
     disposeBrowserComposerSoftEnter()
+    mediaSessionObserver.disconnect()
     observer.disconnect()
     overlayQuery.removeEventListener('change', schedule)
     document.removeEventListener('click', onBranchClick, true)
