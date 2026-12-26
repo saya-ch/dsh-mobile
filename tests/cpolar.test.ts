@@ -451,12 +451,21 @@ describe('cpolar provider lifecycle', () => {
     }
   })
 
-  it('releases a live loopback gateway on provider exit, disable and disposal (#493)', async () => {
-    for (const action of ['exit', 'disable', 'dispose'] as const) {
-      const { child, controller, journal } = await fixture(startLoopbackGateway)
-      const ready = journal.waitFor(status => status.state === 'ready' || status.state === 'error')
-      child.writeOrigin('https://owned-fixture.r8.cpolar.cn')
-      expect((await ready).state).toBe('ready')
+  it.each(['exit', 'disable', 'dispose'] as const)(
+    'releases a live loopback gateway on provider %s (#493)', async action => {
+      let activeChild: FakeChild | undefined
+      const { controller, journal, diagnostics } = await fixture(startLoopbackGateway, {
+        onSpawn(child) {
+          // A port collision replaces the provider. Each child must announce its own origin.
+          activeChild = child
+          queueMicrotask(() => child.writeOrigin('https://owned-fixture.r8.cpolar.cn'))
+        },
+      })
+      const ready = await journal.waitFor(status => status.state === 'ready' || status.state === 'error' || status.state === 'unavailable')
+      expect(ready, diagnostics().join('\n')).toMatchObject({ state: 'ready' })
+      const child = activeChild
+      if (child === undefined) throw new Error('Expected an active cpolar provider')
+      expect(child.exitCode).toBeNull()
       const instance = controller.gateway()!
       const listener = captureGatewayListener(instance)
       expect(listener.port).toBe(instance.address().port)
@@ -474,8 +483,8 @@ describe('cpolar provider lifecycle', () => {
       expect(controller.gateway()).toBeUndefined()
       await assertListenerStopped(listener)
       await controller.close()
-    }
-  })
+    },
+  )
 
   it('rotates different origins in order on the same loopback port', async () => {
     const firstClose = deferred()

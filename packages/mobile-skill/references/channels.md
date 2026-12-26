@@ -17,13 +17,14 @@ Common state values: `off`, `unavailable` (switch on, prerequisites missing), `s
 | `listenPort` | integer 1024–65535 | Default 3443 |
 | `upstreamOrigin` | string | Compatibility snapshot only; the runtime follows the live DSH WebServer port |
 | `extraAllowedCidrs` | string[] | Additional trusted networks |
+| `extraAccessAddresses` | optional string[] | Up to 16 private IPv4, CGNAT or IPv6 ULA literals. These routed aliases add HTTPS authorities without changing the listening address or trusted networks. |
 | `loopbackTunnel` | boolean | Adds `127.0.0.1`/`::1` to the certificate SAN and accepted authorities |
 | `loopbackTunnelPort` | integer 1–65535 | Defaults to `listenPort` |
 | `tls` | object | Paths to the managed CA and leaf under `<state>/tls/` |
 
 ### What setup produces
 
-A private EC P-256 CA (5 years) and a leaf (397 days) whose SANs are the LAN address plus loopback when enabled. Two Windows firewall rules named exactly `DSH Mobile HTTPS` (TCP) and `DSH Mobile Discovery` (UDP), scoped to `LocalSubnet`. Non-Windows adds no rules at all.
+A private EC P-256 CA (5 years) and a leaf (397 days) whose SANs include the LAN address, configured routed aliases and loopback when enabled. Two Windows firewall rules named exactly `DSH Mobile HTTPS` (TCP) and `DSH Mobile Discovery` (UDP), scoped to `LocalSubnet`. Non-Windows adds no rules at all.
 
 ### Setup facts
 
@@ -37,7 +38,7 @@ Run through the profile: `dsh plugin --profile <profile> exec dsh-mobile setup`.
 - The CLI does **not** reject the reserved ports 3080/3443/3444.
 - Firewall runs before `setup.json` is written: on failure the certificates remain on disk and the setup is not recorded.
 - **The first setup requires one DSH restart.** Until then the panel answers `lan_setup_restart_required`.
-- Address changes are followed automatically (2 s polling, re-signed leaf, gateway rebind), but the phone's saved origin becomes stale, so it must rediscover or re-pair.
+- Address changes are followed automatically (10 s baseline polling, backing off up to 4× on consecutive failures, re-signed leaf, gateway rebind), but the phone's saved origin becomes stale, so it must rediscover or re-pair.
 
 ### Device store
 
@@ -236,24 +237,26 @@ Save-time: `origin_settings_invalid`, `origin_public_origin_invalid`, `origin_li
 
 ## iroh
 
-The phone must run the full Android app; browsers cannot use it.
+The client must be the full Android app (`-iroh.apk`, `arm64-v8a` or `x86_64`) or the Windows client (Alpha preview, `win-x64`). Browsers, iOS/iPadOS, HarmonyOS, 32-bit Android and the compatibility APK cannot use iroh.
 
 ### Component
 
-`IROH_VERSION = 0.1.0-alpha.2`, four targets:
+`IROH_VERSION = 0.1.0-alpha.3`, four targets:
 
 | Target | Bytes | SHA-256 |
 |---|---|---|
-| `win32-x64` | 14,861,312 | `38d32e37e535ae5c7174008057326fe1afdb1859650871043f02622099fc6cfa` |
-| `linux-x64` | 24,451,352 | `be391dfba3f0f1323d4fe9989e56a0554ceaf74e00a44acdf4a3bfd163bdcab5` |
-| `darwin-x64` | 18,084,584 | `2420851d31239e8a4f875370debc774ac82a89567445d96a64e6725ee15bd596` |
-| `darwin-arm64` | 17,632,400 | `e6106f481f8a1c1e2cb9d83e6e0bc91aaca1ce6d468556d387fcdc394f36ad29` |
+| `win32-x64` | 15,151,616 | `86ce7750b8f7b952f2b2b7eecb7c613e9377a0e334da2df545ce9e0191df4a8b` |
+| `linux-x64` | 24,775,016 | `6eb8e39620d0186022477a41035d43593cb66620563357c3eaf4abd5e2c459a2` |
+| `darwin-x64` | 18,409,320 | `f9b452f7a0e9d032ed7c8c847644a440428bc65bfa8c12aacb984eb333a84b58` |
+| `darwin-arm64` | 17,959,312 | `c6a27e55a82069917593b29c86518383e4dfd1a2dc8d3631c6b45af187d403a2` |
 
 Downloaded from `https://unpkg.com/dsh-mobile-iroh@<version>/native/<file>`. Any other platform reports `irohPlatformUnsupported` (component state) / `iroh_platform_unsupported` (thrown code).
 
-**Installing is the only thing that downloads.** Starting a channel uses `ensureAvailable()` and never downloads; a component can also be reused from the companion `dsh-mobile-iroh` package if its native manifest validates.
+**Installing is the only thing that downloads.** Starting a channel uses `ensureAvailable()` and never downloads; a component can also be reused from the companion `dsh-mobile-iroh` package when its native manifest validates and its bytes match the pinned artifact. Otherwise `install()` downloads and verifies the pinned `0.1.0-alpha.3` binary, promotes it, and removes superseded sibling version directories and `.previous-*` backups on a best-effort basis.
 
-A damaged component reports `irohSidecarInvalid` / `iroh_sidecar_invalid` instead of downloading a replacement. `purge` deletes only the current version directory — it keeps the identity, the pairings, and any older version directory, which is never cleaned up automatically.
+A damaged component reports `irohSidecarInvalid` / `iroh_sidecar_invalid` instead of downloading a replacement. `purge()` deletes `<state>/components/iroh/` and `<state>/staging/iroh/` while keeping the identity, pairings and external companion packages.
+
+Component status reports `targetVersion`, `updateAvailable` and optional `previousVersion`: `updateAvailable` is `true` when an older verified companion copy is active (`installed: true`) or an older state version directory is present (`installed: false`, `previousVersion` set to the newest valid older non-symlink directory). Triggering `POST /remote/iroh/component/install` with `{confirm:true}` updates to the pinned version and automatically reconnects an already-enabled iroh channel; a reconnect error is logged separately so a promoted update is not misreported as an install failure.
 
 ### State
 
@@ -274,8 +277,10 @@ The relay choice is optional and `default` is preselected. Three modes, stored i
 - Every URL is an `https://` origin with a domain name and no path, credentials, query or fragment. A host that is an IP literal (`192.0.2.7`, `[2001:db8::1]`), an address shorthand (`2130706433`, `0177.0.0.1`) or a numeric last label (`relay.example.123`) is refused.
 - At most 8 URLs may be submitted. Duplicates are removed, and the remaining origins must total at most 512 UTF-8 bytes. The sidecar, the Android App and the Windows client apply the same limits.
 - The chosen relays join the n0 pool and race it by measured latency, so a configured relay is a candidate rather than a guarantee. n0 discovery stays enabled, so peers are still found by node ID.
-- Official and custom relays need a sidecar that understands `--relay-url` — `0.1.0-alpha.3` or newer. The pinned `0.1.0-alpha.2` sidecar does not, so with it the choice is refused with `iroh_relay_sidecar_required` instead of taking effect. `default` is unaffected.
+- DSH Mobile and custom relays need a sidecar that understands `--relay-url` — `0.1.0-alpha.3` or newer. The plugin now pins `0.1.0-alpha.3`; if an older installed sidecar is still present, the choice is refused with `iroh_relay_sidecar_required` instead of taking effect. `default` is unaffected.
 - When every configured relay stayed unreachable and a relay answers again, the sidecar sends one `relay-recovered` event and the panel clears the `iroh_relay_unreachable` hint; reconnecting or restarting the channel clears it as well, and a later outage can be reported again. The event is opt-in with `--relay-recovery`, which the plugin passes only when a relay is configured and the sidecar is `0.1.0-alpha.3` or newer, so an older plugin never receives an event type it does not know.
+- Authenticated `native-pair`, `native-renew`, and `native-probe` responses from the iroh gateway include an optional canonical `irohRelay` array when the client sends `X-DSH-Mobile-Iroh-Relay: 1` (leaving `X-DSH-Mobile-Capabilities: installation-id` unchanged), allowing paired Android and Windows clients to sync relay changes without re-pairing (works immediately on `0.1.0-alpha.3`).
+- Source-ready for a future `0.1.0-alpha.4` sidecar: the plugin sends `{"version":1,"type":"network-change"}` in-place on wake/network recovery instead of restarting (on `0.1.0-alpha.3` it performs a clean restart), and passes `--relay-fallback-n0` only for `mode: 'official'` (never `custom` or `default`) so connections stuck on the HK relay for 10 s migrate seamlessly over `dsh-mobile-iroh/1` (`Wire::RelayMigrate`) to a pure-n0 endpoint while older peers keep `dsh-mobile-iroh/0`.
 - A relay forwards only end-to-end encrypted traffic. It can see IP addresses, node IDs and traffic volume, never content.
 
 ### Pairing
@@ -290,6 +295,10 @@ The peer registry (`paired.json`) and the device store are separate authorizatio
 
 Component: `iroh_platform_unsupported`, `iroh_companion_missing`, `iroh_sidecar_invalid`, `iroh_artifact_invalid`, `iroh_download_failed`, `iroh_download_timeout`, `iroh_download_size_mismatch`, `iroh_download_hash_mismatch`, `iroh_download_http_<status>`, `iroh_download_redirect_*`, `iroh_component_cleanup_failed`.
 
-Runtime: `iroh_not_ready`, `iroh_pairing_failed`, `iroh_identity_timeout`, `iroh_identity_output_too_large`, `iroh_identity_failed`, `iroh_identity_invalid`, `iroh_data_directory_insecure`, `iroh_data_directory_invalid`, `iroh_launch_failed`, `iroh_start_timeout` (45 s), `iroh_start_failed`, `iroh_exited`, `iroh_cleanup_failed`, `gateway_start_failed` (hides the specific `iroh_tls_*` cause), `iroh_component_running` (HTTP 409), `iroh_relay_invalid` (a rejected relay configuration), `iroh_relay_unreachable` (the configured relay could not be reached; a degradation hint that leaves the channel usable unless the sidecar reports it as fatal, cleared when the sidecar reports `relay-recovered` or the channel reconnects), `iroh_relay_sidecar_required` (the chosen relay needs a newer sidecar than the installed one).
+Runtime: `iroh_not_ready`, `iroh_pairing_failed`, `iroh_identity_timeout`, `iroh_identity_output_too_large`, `iroh_identity_failed`, `iroh_identity_invalid`, `iroh_data_directory_insecure`, `iroh_data_directory_invalid`, `iroh_launch_failed`, `iroh_start_timeout` (45 s), `iroh_start_failed`, `iroh_exited`, `iroh_cleanup_failed`, `iroh_tls_renewal_failed` (automatic renewal of the 90-day leaf TLS certificate within 30 days of expiry without rotating the CA), `gateway_start_failed` (hides the specific `iroh_tls_*` cause), `iroh_component_running` (HTTP 409), `iroh_relay_invalid` (a rejected relay configuration), `iroh_relay_unreachable` (the configured relay could not be reached; a degradation hint that leaves the channel usable unless the sidecar reports it as fatal, cleared when the sidecar reports `relay-recovered` or the channel reconnects), `iroh_relay_sidecar_required` (the chosen relay needs a newer sidecar than the installed one).
+
+For transport peers, `iroh_device_id_invalid` means the controller received an ID other than 64 lowercase hex digits. The HTTP forget route rejects such IDs earlier with `400 bad_request`. `iroh_devices_failed` means the controller received no device list when listing or forgetting peers, for example after a sidecar error or a timeout.
+
+After reaching `ready`, an unexpected sidecar crash triggers bounded automatic restarts. The sidecar stores at most 32 transport-layer authorized peers and returns `device-limit` once full.
 
 `ready` means the sidecar connected and the loopback gateway is listening. It does **not** mean the phone can reach it.

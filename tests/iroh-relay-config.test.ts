@@ -6,7 +6,9 @@ import { parseGatewayConfig } from '../src/config.js'
 import {
   irohRelayConfiguration,
   irohSidecarReportsRelayRecovery,
+  irohSidecarSupportsNetworkChange,
   irohSidecarSupportsRelay,
+  irohSidecarSupportsRelayFallbackN0,
   JsonIrohRelayStore,
   normalizeIrohRelayUrl,
   OFFICIAL_IROH_RELAY_URL,
@@ -103,6 +105,20 @@ describe('iroh relay configuration', () => {
     expect(irohSidecarReportsRelayRecovery('0.1.0-alpha.2')).toBe(false)
     expect(irohSidecarReportsRelayRecovery('0.0.9')).toBe(false)
     expect(irohSidecarReportsRelayRecovery('')).toBe(false)
+  })
+
+  it('enables in-place network-change only from 0.1.0-alpha.4 onward', () => {
+    expect(irohSidecarSupportsNetworkChange('')).toBe(false)
+    expect(irohSidecarSupportsNetworkChange('0.1.0-alpha.3')).toBe(false)
+    expect(irohSidecarSupportsNetworkChange('0.1.0-alpha.4')).toBe(true)
+    expect(irohSidecarSupportsNetworkChange('0.1.0')).toBe(true)
+  })
+
+  it('enables --relay-fallback-n0 only from 0.1.0-alpha.4 onward', () => {
+    expect(irohSidecarSupportsRelayFallbackN0('')).toBe(false)
+    expect(irohSidecarSupportsRelayFallbackN0('0.1.0-alpha.3')).toBe(false)
+    expect(irohSidecarSupportsRelayFallbackN0('0.1.0-alpha.4')).toBe(true)
+    expect(irohSidecarSupportsRelayFallbackN0('0.1.0')).toBe(true)
   })
 
   it('rejects non-https, paths, credentials, queries, fragments and empty or oversized lists', () => {

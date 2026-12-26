@@ -2,12 +2,35 @@
 
 Notable changes are recorded here. GitHub Releases provide the downloadable packages and generated commit notes.
 
-## Unreleased
+## Windows 0.1.7-alpha - 2026-12-26
+
+### Windows client (prerelease, `windows-v*` track)
+
+- Fix four UI issues reported in [#575](https://github.com/saya-ch/dsh-mobile/issues/575) ([#582](https://github.com/saya-ch/dsh-mobile/pull/582), thanks [@bvbhu](https://github.com/bvbhu)):
+  - Add 10 DIP bottom spacing between the authorizing `ProgressPanel` and device cards (`Margin="0,16,0,10"`).
+  - Show focus rings only for keyboard navigation modality via `InputModality` and `FocusCues.KeyboardCues` across custom templates (`App.xaml`), main-window controls (`MethodChoice`, `MethodTab`, `QuietAction`), and `RenameDialog`, avoiding lingering blue focus rings after mouse clicks.
+  - Make `UpdateResultText` a read-only selectable `TextBox` (`SelectableMessage`) so failure messages containing the GitHub releases URL can be selected and copied.
+  - Introduce `CardSurface` to separate `DropShadowEffect` onto a text-free background layer, keeping ClearType text crisp on device cards, Settings group cards, the `LangPicker` popup, `ToolTip`, and `RenameDialog`.
+- Follow-up polish ([#587](https://github.com/saya-ch/dsh-mobile/pull/587)):
+  - Bind `SelectableMessage` `CaretBrush` to `Foreground` and set `SelectionBrush` to `AccentBrush` for Dark/Light theme legibility.
+  - Place sibling shadow `Border` elements behind opaque bordered content surfaces and set `RenderOptions.ClearTypeHint="Enabled"` on `LangPicker`'s `PART_Popup`, `ToolTip`, and `RenameDialog`.
+  - Switch `SetUpdateText` to `SetResourceReference(Control.ForegroundProperty, ...)` for live theme switching, forward `UpdateResultText` mouse-wheel events to the parent container, and add an explicit themed `Copy` `ContextMenu` bound to `PlacementTarget`.
+  - Make `_showKeyboardCues` `volatile`, exclude non-navigation keys (`Key.None`, `Key.Snapshot`, lock keys, volume/media keys, `Key.ImeProcessed`) from `IsNavigationKey`, and hook `PreviewTouchDown`, `PreviewStylusDown`, and one-time `ContextMenu` class handlers.
+  - Keep `ButtonContrastTests` test windows hidden (`AllowsTransparency = true`, `Opacity = 0`, `ShowInTaskbar = false`) and add 13 `IsNavigationKey` exclusion test cases.
+
+## 0.9.20 - 2026-12-25
 
 ### Plugin
 
+- Move **iOS App push (APNs)** into a new **Settings** subpage beside **Diagnostics** and **Device** in the Mobile access dialog, and add a status pill badge to the `iroh` channel card (`P2P` → `Installed` → `Ready`).
+- Group plugin-added rows under **Settings → General** into a dedicated **Mobile access** section on DSH hosts that support `settings.general.group` (falling back to flat rows on older hosts), removing duplicate row dividers.
+- Fix **Reading mode** so the collapsed composer is a slim `40px` bar instead of the full multi-row composer, collapses only on upward scrolling away from the bottom (not downward), tracks scroller identity across DOM swaps, and expands cleanly on tap without activating newly revealed buttons.
+- Fix the **Statistics bar** on mobile by preserving pinned `compact`-mode tooltips when tapped and hiding desktop width handles below `768px` so they cannot push activity pills off-screen.
+- Pin the published `dsh-mobile-iroh@0.1.0-alpha.3` sidecar across all four targets (`win32-x64`, `linux-x64`, `darwin-x64`, `darwin-arm64`), enabling `--relay-url` and `--relay-recovery` support on the default component.
+- Surface an explicit **Update official component** button (both in the iroh component section and inline under the Relay requirement note) whenever an older sidecar is detected—including previously downloaded version directories or older verified companion copies—and reconnect an already-enabled iroh channel automatically after an update succeeds.
+- Avoid premature Agent Team completion alerts on Android, iOS (APNs) and Web Push. When DSH can report team activity, Mobile waits for teammates to finish and only announces the latest lead response. Android live progress also waits before marking the task complete. Thanks [@chintoleung](https://github.com/chintoleung) for [#581](https://github.com/saya-ch/dsh-mobile/pull/581).
 - Retry a component download once when the response body ends before the pinned length, and name the received and expected sizes in the failure detail so an interrupted transfer is distinguishable from a wrong-length response.
-- Add an optional iroh relay selector under **Mobile access → iroh → Relay**: Default (n0), Official relay (Hong Kong, `https://relay.saya.work/`), or a validated custom https relay list (up to 8, deduplicated, domain names only, and small enough to fit the pairing descriptor). Default remains n0 and off unless chosen. The selected relays join the candidate pool and compete with the n0 relays by latency. The panel reports direct vs relay path and relay hostname, and relay failures use distinguishable error codes. Pairing descriptors carry an optional `relay` field; legacy descriptors and clients remain compatible. The relay options need sidecar 0.1.0-alpha.3 or newer: while the pinned component is older the panel disables them and the API answers `iroh_relay_sidecar_required`; Default (n0) is unaffected.
+- Add an optional iroh relay selector under **Mobile access → iroh → Relay**: Default (n0), Official relay (Hong Kong, `https://relay.saya.work/`), or a validated custom https relay list (up to 8, deduplicated, domain names only, and small enough to fit the pairing descriptor). Default remains n0 and off unless chosen. The selected relays join the candidate pool and compete with the n0 relays by latency. The panel reports direct vs relay path and relay hostname, and relay failures use distinguishable error codes. Pairing descriptors carry an optional `relay` field; legacy descriptors and clients remain compatible. The relay options need sidecar 0.1.0-alpha.3 or newer: if an older installed component below 0.1.0-alpha.3 is present, the panel disables them and the API answers `iroh_relay_sidecar_required`; Default (n0) is unaffected.
 - Remove the experimental label and badge from the iroh channel across the panel, documentation and tests.
 - Resolve the Windows PowerShell path when the environment exposes only uppercase `SYSTEMROOT`/`WINDIR` keys, such as in a worker thread.
 - **Windows private state no longer spawns `icacls` for every read.** Each state write applies an explicit ACL
@@ -37,27 +60,35 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
   re-enabling stops it before persisting the switch so a failed stop remains retryable.
 - Release the push delivery entry when its origin is unbound, so an inactive origin does not keep its registrations
   alive.
-- Keep the iroh sidecar's stderr drained to prevent pipe stalls (with defensive stdout draining) for the child's lifetime, and report stream failures as an unexpected sidecar exit even while startup or pairing waits are pending ([#568](https://github.com/saya-ch/dsh-mobile/issues/568)).
+- Keep the iroh sidecar's stderr drained to prevent pipe stalls (with defensive stdout draining) for the child's lifetime, and report stream failures as an unexpected sidecar exit even while startup or pairing waits are pending. Reported by [@cuteeeeeeeee](https://github.com/cuteeeeeeeee) in [#568](https://github.com/saya-ch/dsh-mobile/issues/568).
 - Record refused iroh cleanup failures as `iroh_cleanup_failed` in channel status when a startup or pairing wait ends the sidecar instead of leaving status at a plain exit, and reject a pairing wait ending on sidecar exit or stream error immediately without holding the provider coordinator queue during teardown ([#569](https://github.com/saya-ch/dsh-mobile/pull/569)).
 - Expose transport-layer authorized iroh peer list and removal routes (`GET /api/mobile-access/remote/iroh/devices`, `POST /api/mobile-access/remote/iroh/devices/forget`), update `POST /api/mobile-access/remote/reset` to clear both `remote/devices.json` and sidecar `paired.json` while preserving `identity.key`, and surface the 32-peer limit (`device-limit`).
-- Harden iroh lifecycle and relay monitoring with bounded automatic restarts after an unexpected post-`ready` crash, 90-day leaf TLS certificate auto-renewal (within 30 days of expiry without rotating the CA), and adaptive Fake-IP-aware relay probing (60 s steady state, 5 s during active outages). Sidecar `0.1.0-alpha.3` (needed for `--relay-url` / `--relay-recovery`) is not yet published or pinned here; Default (n0) remains active with the pinned `0.1.0-alpha.2`.
+- Harden iroh lifecycle and relay monitoring with bounded automatic restarts after an unexpected post-`ready` crash, 90-day leaf TLS certificate auto-renewal (within 30 days of expiry without rotating the CA), and adaptive Fake-IP-aware relay probing (60 s steady state, 5 s during active outages). Sidecar `0.1.0-alpha.3` (needed for `--relay-url` / `--relay-recovery`) is now published and pinned here.
 - Allow proxied GUI documents to read same-origin `blob:` URLs (`connect-src 'self' blob:`) while keeping gateway-owned documents strictly `'self'`, and capture same-origin `blob:` `<a download>` links in the Android App WebView through the existing `files.save` bridge. Reported by [@leonchang35](https://github.com/leonchang35) in [#571](https://github.com/saya-ch/dsh-mobile/issues/571).
 - Reuse an existing host table scroll container (such as DSH's `.tableScroll` / `.md-table-wide` wrapper or any single-child horizontal scroller) instead of wrapping Markdown tables in a nested `data-dsh-mobile-table-scroll` element, keeping cell touch-swiping chained to the real scroller when coexisting with skins such as Claude Style. Reported by [@NekogamiJam](https://github.com/NekogamiJam) in [#577](https://github.com/saya-ch/dsh-mobile/issues/577).
-
-### Android
-
-- Carry optional iroh relay URLs through pairing descriptors and saved device bindings into the native transport; the descriptor relays join the candidate pool with the n0 relays. A descriptor relay list is bounded like the other ends: at most 8 https domain names, small enough to fit the descriptor. (The next Android release, `0.8.15`, has not been published yet.)
-- Report iroh failures by their actual cause instead of one generic code, with distinct messages for relay unreachable, invalid relay URL, pairing failed, timeout, port unavailable, no address, and unavailable.
-
-### Windows
-
-- Carry optional iroh relay URLs from pairing descriptors into saved devices and the `phone-sim` sidecar arguments; a saved relay against a sidecar that predates `--relay-url` fails with a clear "update the iroh component" error instead of an unknown-argument failure. A saved relay list is bounded like the other ends, and an inherited `DSH_IROH_RELAY_URL` no longer chooses a relay behind the user's back. (`phone-sim` does not expose `PeerPath` reporting or relay outage probing; sidecar `0.1.0-alpha.3` is not yet published.)
-- Respect `DSH_HOME` when reusing the DSH Mobile plugin's installed iroh sidecar copy (falling back to `%USERPROFILE%\.dsh`).
-- Allow same-origin `blob:https://` downloads and preserve the suggested filename from WebView2 instead of falling back to the raw object URL identifier. Reported by [@leonchang35](https://github.com/leonchang35) in [#571](https://github.com/saya-ch/dsh-mobile/issues/571).
+- Add private routed access address support (RFC1918/CGNAT/ULA non-loopback aliases with exact-Origin protection). Thanks [@cui-2017](https://github.com/cui-2017) for [#573](https://github.com/saya-ch/dsh-mobile/pull/573).
+- Add an experimental, source-only HarmonyOS API 20 HTTPS shell preview under `apps/harmony/` (no published package). Thanks [@RuyNol](https://github.com/RuyNol) for [#574](https://github.com/saya-ch/dsh-mobile/pull/574).
 
 ### Documentation
 
 - Align iroh platform/client support matrices (explicitly listing unsupported clients and Android features excluded on iroh), note the optional HK relay's best-effort/no-SLA terms, update Clash/fake-ip examples from iroh 0.x `relay.iroh.network` to iroh 1.0 `*.relay.n0.iroh.link`, standardize binary size figures across ZH/EN docs, fix a garbled sentence in `apps/windows/README.md`, and document `%LOCALAPPDATA%\DshMobile\data` fallback in `apps/windows/README.en.md`.
+
+## Windows 0.1.6-alpha - 2026-12-25
+
+- Carry optional iroh relay URLs from pairing descriptors into saved devices and the `phone-sim` sidecar arguments; a saved relay against a sidecar that predates `--relay-url` fails with a clear "update the iroh component" error instead of an unknown-argument failure. A saved relay list is bounded like the other ends, and an inherited `DSH_IROH_RELAY_URL` no longer chooses a relay behind the user's back. (`phone-sim` does not expose `PeerPath` reporting or relay outage probing; sidecar `0.1.0-alpha.3` is now pinned in `SidecarProvisioner.cs` and `sidecar/manifest.json`.)
+- Respect `DSH_HOME` when reusing the DSH Mobile plugin's installed iroh sidecar copy (falling back to `%USERPROFILE%\.dsh`).
+- Allow same-origin `blob:https://` downloads and preserve the suggested filename from WebView2 instead of falling back to the raw object URL identifier. Reported by [@leonchang35](https://github.com/leonchang35) in [#571](https://github.com/saya-ch/dsh-mobile/issues/571).
+- Show iroh sidecar download progress and add in-place reconnect; clear dead iroh sessions, retry interrupted downloads, and tighten diagnosis.
+- Remove experimental iroh wording.
+
+## Android 0.8.15 - 2026-12-25
+
+- Carry optional iroh relay URLs through pairing descriptors and saved device bindings into the native transport; the descriptor relays join the candidate pool with the n0 relays. A descriptor relay list is bounded like the other ends: at most 8 https domain names, small enough to fit the descriptor.
+- Report iroh failures by their actual cause instead of one generic code, with distinct messages for relay unreachable, invalid relay URL, pairing failed, timeout, port unavailable, no address, and unavailable.
+- Harden iroh timeouts, downloads, recovery, error categorization, and device caching; check iroh status on resume and summarize pasted pairing info; surface `device-limit`, harden relay probing, and export `network_change` in native transport.
+- Capture same-origin `blob:` `<a download>` links in the Android WebView through the existing `files.save` bridge. Reported by [@leonchang35](https://github.com/leonchang35) in [#571](https://github.com/saya-ch/dsh-mobile/issues/571).
+- Drop experimental iroh wording across Android locales.
+- Keep the existing Android package identity, established signer and stored pairings; upgrade in place.
 
 ## 0.9.19 - 2026-12-22
 

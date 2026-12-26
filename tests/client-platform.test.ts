@@ -16,6 +16,12 @@ describe('describing the client that paired', () => {
     expect(describeClient(userAgent)).toBe('Android · Chrome')
   })
 
+  it('names HarmonyOS clients ahead of Android and Linux tokens', () => {
+    expect(describeClient('DSHMobileHarmonyOS/0.1.0-alpha.1')).toBe('HarmonyOS')
+    expect(describeClient('Mozilla/5.0 (Linux; HarmonyOS 5.0; ArkWeb) Chrome/114.0.0.0 Mobile Safari/537.36')).toBe('HarmonyOS · Chrome')
+    expect(describeClient('Mozilla/5.0 (Phone; OpenHarmony 5.0; Android 12) AppleWebKit/537.36 Chrome/114.0.0.0 Mobile Safari/537.36')).toBe('HarmonyOS · Chrome')
+  })
+
   it('names Edge rather than the Chrome it also contains', () => {
     const userAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
       + ' (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Edg/120.0.0.0'

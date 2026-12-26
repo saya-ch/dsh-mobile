@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Net.NetworkInformation;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
@@ -15,6 +16,7 @@ using System.Windows.Media.Animation;
 using System.Windows.Interop;
 using DshMobile.Win.Resources;
 using Microsoft.Web.WebView2.Core;
+using Microsoft.Win32;
 
 namespace DshMobile.Win;
 
@@ -57,6 +59,10 @@ public partial class MainWindow : Window
     private CoreWebView2? _core;
     private bool _certificateHandlerAttached;
     private CancellationTokenSource? _connectCts;
+    private CancellationTokenSource? _autoReconnectCts;
+    private CancellationTokenSource? _resumeDebounceCts;
+    private CancellationTokenSource? _resumeProbeCts;
+    private bool _pendingPowerResume;
     private string _irohDiagnostics = string.Empty;
     private bool _busy;
     private bool _userCancelled;
@@ -79,6 +85,9 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        // In-template focus rings are gated on input modality so pointer clicks
+        // never leave a ring while Tab/arrow navigation still shows one.
+        InputModality.Attach(this);
         FitToScreen();
         // A portable folder under Program Files is readable but refuses new files, and
         // Directory.CreateDirectory throws for it. The client still works for this run,
@@ -110,8 +119,15 @@ public partial class MainWindow : Window
             await InitializeWebViewAsync();
             await AutoConnectOnLaunchAsync();
         };
+        SystemEvents.PowerModeChanged += OnPowerModeChanged;
+        NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
         Closed += (_, _) =>
         {
+            SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+            NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
+            CancelResumeDebounce();
+            CancelResumeProbe();
+            CancelAutoReconnect();
             _updateCts?.Cancel();
             DisconnectCore();
             _trayIcon?.Dispose();
@@ -374,9 +390,25 @@ public partial class MainWindow : Window
     {
         UpdateResultText.Visibility = Visibility.Visible;
         UpdateResultText.Text = text;
-        UpdateResultText.Foreground = error
-            ? (Brush)FindResource("ErrorBrush")
-            : (Brush)FindResource("SecondaryTextBrush");
+        UpdateResultText.SetResourceReference(
+            System.Windows.Controls.Control.ForegroundProperty,
+            error ? "ErrorBrush" : "SecondaryTextBrush");
+    }
+
+    /// <summary>
+    /// Forward mouse-wheel events from the read-only UpdateResultText TextBox so its
+    /// internal PART_ContentHost ScrollViewer does not swallow scrolling on SettingsScroll.
+    /// </summary>
+    private void UpdateResultText_PreviewMouseWheel(object sender, System.Windows.Input.MouseWheelEventArgs e)
+    {
+        if (e.Handled || sender is not FrameworkElement element || element.Parent is not UIElement parent) return;
+        e.Handled = true;
+        var forwarded = new System.Windows.Input.MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta)
+        {
+            RoutedEvent = UIElement.MouseWheelEvent,
+            Source = sender,
+        };
+        parent.RaiseEvent(forwarded);
     }
 
     /// <summary>Show or hide the progress row (bar, byte counter and 取消).</summary>
@@ -925,6 +957,7 @@ public partial class MainWindow : Window
     /// </summary>
     private async Task ConnectToAsync(SavedDevice device, string? pairingCode, string? gatewayToken)
     {
+        CancelAutoReconnect();
         var isIroh = device.Channel == "iroh";
         // Returning to the device list keeps the live session. Reconnecting to the
         // same host should just reveal the page, not start a second sidecar on 25443.
@@ -989,56 +1022,7 @@ public partial class MainWindow : Window
                 SetProgress(Strings.Connect_ConnectingIroh);
                 var carrier = await StartCarrierWithRetryAsync(sidecarPath, device, pairingCode, ct);
                 _carrier = carrier;
-                carrier.Failed += reason =>
-                {
-                    Log(reason);
-                    try
-                    {
-                        Dispatcher.BeginInvoke(new Action(() =>
-                        {
-                            if (!ReferenceEquals(_carrier, carrier)) return;
-                            var notify = _settings.BackgroundNotifications;
-                            // Keep the tray icon visible until the balloon has been raised.
-                            StopTaskWatcher(keepTrayIcon: notify);
-                            _carrier = null;
-                            _current = null;
-                            _interruptedDevice = device;
-                            carrier.Dispose();
-                            // The progress line lives on the connect page, which is
-                            // hidden while the user is reading the page. The bar stays
-                            // visible, so the disconnect has to show up there too.
-                            BrowserTitle.Text = string.Format(Strings.Connect_InterruptedTitle, device.Name);
-                            Title = "DeepSeek Harness — " + Strings.Connect_Interrupted;
-                            if (!_busy)
-                            {
-                                if (WebView.Visibility == Visibility.Visible)
-                                    ReconnectButton.Visibility = Visibility.Visible;
-                                SetBusyButtons(false);
-                            }
-                            else
-                            {
-                                if (ConnectPage.Visibility == Visibility.Visible)
-                                    SetProgress(Strings.Connect_Interrupted);
-                                if (WebView.Visibility == Visibility.Visible)
-                                {
-                                    ReconnectButton.Visibility = Visibility.Visible;
-                                    ReconnectButton.IsEnabled = false;
-                                }
-                                if (_connectCts is not null)
-                                {
-                                    // Abort any in-flight connect step immediately instead of
-                                    // waiting out the remaining timeout after the sidecar died.
-                                    try { _connectCts.Cancel(); }
-                                    catch (ObjectDisposedException) { }
-                                }
-                            }
-                            if (ConnectPage.Visibility == Visibility.Visible) RefreshDeviceList();
-                            if (notify)
-                                ShowTrayBalloon(Strings.Connect_Interrupted, reason, System.Windows.Forms.ToolTipIcon.Warning);
-                        }));
-                    }
-                    catch { /* window closed */ }
-                };
+                AttachCarrierFailureHandler(carrier, device);
                 Log("iroh transport ready: " + carrier.ProxyOrigin);
                 session = await AuthorizeAsync(device, pairingCode, gatewayToken);
             }
@@ -1130,6 +1114,448 @@ public partial class MainWindow : Window
         }
     }
 
+    private void SyncIrohRelayUrls(SavedDevice device, string[]? relayUrls)
+    {
+        if (device.Channel != "iroh" || relayUrls is null) return;
+        string[] normalized;
+        try
+        {
+            normalized = PairingDescriptor.NormalizeRelayUrls(relayUrls);
+        }
+        catch (Exception error)
+        {
+            Log("ignored invalid irohRelay update: " + error.Message);
+            return;
+        }
+        var changed = _store.UpdateRelayUrls(device.EndpointId, normalized, Log);
+        device.RelayUrls = [.. normalized];
+        if (_current?.EndpointId == device.EndpointId)
+            _current.RelayUrls = [.. normalized];
+        if (changed)
+            Log($"synced iroh relay list ({normalized.Length} URL(s)) for {device.ShortId}");
+    }
+
+    private void AttachCarrierFailureHandler(IrohCarrier carrier, SavedDevice device)
+    {
+        carrier.Failed += reason =>
+        {
+            var diag = carrier.Diagnostics;
+            Log(reason);
+            try
+            {
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (!ReferenceEquals(_carrier, carrier)) return;
+                    var wasBrowserVisible = WebView.Visibility == Visibility.Visible;
+                    var notify = _settings.BackgroundNotifications;
+                    // Keep the tray icon visible until the balloon has been raised.
+                    StopTaskWatcher(keepTrayIcon: notify);
+                    _carrier = null;
+                    _current = null;
+                    _interruptedDevice = device;
+                    carrier.Dispose();
+                    var resolved = _store.All.FirstOrDefault(d => d.EndpointId == device.EndpointId) ?? device;
+                    var revoked = IrohRecoveryPolicy.IsRevokedCarrierDiagnostic(diag);
+                    if (!_busy && IrohRecoveryPolicy.ShouldAutoReconnectAfterDrop(
+                            isIroh: true,
+                            userCancelled: false,
+                            isRevoked: revoked,
+                            hasUsableCredential: resolved.CanReconnect && resolved.GetDeviceToken() is not null,
+                            browserVisible: wasBrowserVisible))
+                    {
+                        _ = AutoReconnectIrohAsync(resolved);
+                        return;
+                    }
+                    // The progress line lives on the connect page, which is
+                    // hidden while the user is reading the page. The bar stays
+                    // visible, so the disconnect has to show up there too.
+                    BrowserTitle.Text = string.Format(Strings.Connect_InterruptedTitle, device.Name);
+                    Title = "DeepSeek Harness — " + Strings.Connect_Interrupted;
+                    if (!_busy)
+                    {
+                        if (WebView.Visibility == Visibility.Visible)
+                            ReconnectButton.Visibility = Visibility.Visible;
+                        SetBusyButtons(false);
+                    }
+                    else
+                    {
+                        if (ConnectPage.Visibility == Visibility.Visible)
+                            SetProgress(Strings.Connect_Interrupted);
+                        if (WebView.Visibility == Visibility.Visible)
+                        {
+                            ReconnectButton.Visibility = Visibility.Visible;
+                            ReconnectButton.IsEnabled = false;
+                        }
+                        if (_connectCts is not null)
+                        {
+                            // Abort any in-flight connect step immediately instead of
+                            // waiting out the remaining timeout after the sidecar died.
+                            try { _connectCts.Cancel(); }
+                            catch (ObjectDisposedException) { }
+                        }
+                    }
+                    if (ConnectPage.Visibility == Visibility.Visible) RefreshDeviceList();
+                    if (notify)
+                        ShowTrayBalloon(Strings.Connect_Interrupted, reason, System.Windows.Forms.ToolTipIcon.Warning);
+                }));
+            }
+            catch { /* window closed */ }
+        };
+    }
+
+    private void CancelAutoReconnect()
+    {
+        var cts = _autoReconnectCts;
+        _autoReconnectCts = null;
+        if (cts is null) return;
+        try { cts.Cancel(); }
+        catch (ObjectDisposedException) { }
+        try { cts.Dispose(); }
+        catch (ObjectDisposedException) { }
+    }
+
+    private void CancelResumeDebounce()
+    {
+        var cts = _resumeDebounceCts;
+        _resumeDebounceCts = null;
+        _pendingPowerResume = false;
+        if (cts is null) return;
+        try { cts.Cancel(); }
+        catch (ObjectDisposedException) { }
+        try { cts.Dispose(); }
+        catch (ObjectDisposedException) { }
+    }
+
+    private void CancelResumeProbe()
+    {
+        var cts = _resumeProbeCts;
+        _resumeProbeCts = null;
+        if (cts is null) return;
+        try { cts.Cancel(); }
+        catch (ObjectDisposedException) { }
+        try { cts.Dispose(); }
+        catch (ObjectDisposedException) { }
+    }
+
+    private async Task AutoReconnectIrohAsync(SavedDevice device)
+    {
+        CancelAutoReconnect();
+        var cts = new CancellationTokenSource();
+        _autoReconnectCts = cts;
+        var token = cts.Token;
+        string? lastError = null;
+        try
+        {
+            var delays = IrohRecoveryPolicy.AutoReconnectDelays;
+            for (var attempt = 1; attempt <= delays.Length; attempt++)
+            {
+                if (token.IsCancellationRequested || !ReferenceEquals(_autoReconnectCts, cts) ||
+                    _busy || WebView.Visibility != Visibility.Visible)
+                    return;
+
+                BrowserTitle.Text = string.Format(Strings.Connect_Retrying, attempt, delays.Length);
+                ReconnectButton.Visibility = Visibility.Collapsed;
+
+                await Task.Delay(delays[attempt - 1], token);
+
+                if (token.IsCancellationRequested || !ReferenceEquals(_autoReconnectCts, cts) ||
+                    _busy || WebView.Visibility != Visibility.Visible)
+                    return;
+
+                var latest = _store.All.FirstOrDefault(d => d.EndpointId == device.EndpointId);
+                if (latest is null || !latest.CanReconnect) break;
+                var deviceToken = latest.GetDeviceToken();
+                if (deviceToken is null) break;
+
+                IrohCarrier? carrier = null;
+                IrohCarrier? committedCarrier = null;
+                var committed = false;
+                try
+                {
+                    using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    attemptCts.CancelAfter(TimeSpan.FromSeconds(60));
+                    var sidecarPath = await SidecarProvisioner.EnsureAsync(DataRoot, Log, attemptCts.Token);
+                    carrier = new IrohCarrier(sidecarPath);
+                    carrier.Log += Log;
+                    await carrier.StartAsync(latest, null, IdentityDir, attemptCts.Token);
+                    var session = await GatewayAuth.RenewAsync(latest, deviceToken, attemptCts.Token);
+                    SyncIrohRelayUrls(latest, session.IrohRelayUrls);
+                    if (!await VerifyPinnedOriginAsync(latest, attemptCts.Token, Log))
+                        throw new InvalidOperationException(Strings.Connect_PinnedCertVerifyFailed);
+
+                    if (!ReferenceEquals(_autoReconnectCts, cts) || token.IsCancellationRequested ||
+                        _busy || WebView.Visibility != Visibility.Visible)
+                    {
+                        carrier.Dispose();
+                        carrier = null;
+                        return;
+                    }
+                    if (_core is null)
+                    {
+                        lastError = "WebView2 unavailable";
+                        carrier.Dispose();
+                        carrier = null;
+                        break;
+                    }
+
+                    committedCarrier = carrier;
+                    _carrier = carrier;
+                    _current = latest;
+                    _interruptedDevice = null;
+                    committed = true;
+                    carrier = null;
+                    AttachCarrierFailureHandler(committedCarrier, latest);
+                    if (committedCarrier.HasExited)
+                        throw new IOException("iroh sidecar exited before session activation");
+                    InstallCookies(session);
+                    await ClearCachedCertificateDecisionsAsync();
+                    if (!ReferenceEquals(_autoReconnectCts, cts) || token.IsCancellationRequested ||
+                        !ReferenceEquals(_carrier, committedCarrier) || _current != latest)
+                        return;
+                    ShowBrowserPage(latest);
+                    _core?.Reload();
+                    committed = false;
+                    try
+                    {
+                        MarkConnected(latest);
+                        StartTaskWatcher(latest, session);
+                    }
+                    catch (Exception postError)
+                    {
+                        Log($"iroh post-reconnect bookkeeping failed: {postError.Message}");
+                    }
+                    Log($"iroh auto-reconnected on attempt {attempt}/{delays.Length} for {latest.ShortId}");
+                    return;
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    if (committed && ReferenceEquals(_carrier, committedCarrier))
+                    {
+                        StopTaskWatcher();
+                        _carrier = null;
+                        _current = null;
+                        if (WebView.Visibility == Visibility.Visible)
+                            _interruptedDevice = latest;
+                        committedCarrier?.Dispose();
+                    }
+                    carrier?.Dispose();
+                    return;
+                }
+                catch (Exception error)
+                {
+                    lastError = error.Message;
+                    var diag = (committed ? committedCarrier?.Diagnostics : carrier?.Diagnostics) ?? string.Empty;
+                    if (committed && ReferenceEquals(_carrier, committedCarrier))
+                    {
+                        StopTaskWatcher();
+                        _carrier = null;
+                        _current = null;
+                        _interruptedDevice = latest;
+                        committedCarrier?.Dispose();
+                    }
+                    carrier?.Dispose();
+                    Log($"iroh auto-reconnect attempt {attempt}/{delays.Length} failed: {error.Message}");
+                    if (IrohRecoveryPolicy.IsRevokedCarrierDiagnostic(diag) ||
+                        IrohRecoveryPolicy.IsTerminalAuthFailure(error, latest))
+                        break;
+                }
+            }
+
+            if (ReferenceEquals(_autoReconnectCts, cts) && !token.IsCancellationRequested)
+            {
+                _interruptedDevice = device;
+                BrowserTitle.Text = string.Format(Strings.Connect_InterruptedTitle, device.Name);
+                Title = "DeepSeek Harness — " + Strings.Connect_Interrupted;
+                if (WebView.Visibility == Visibility.Visible)
+                    ReconnectButton.Visibility = Visibility.Visible;
+                SetBusyButtons(false);
+                if (_settings.BackgroundNotifications)
+                    ShowTrayBalloon(
+                        Strings.Connect_Interrupted,
+                        lastError ?? Strings.Connect_Interrupted,
+                        System.Windows.Forms.ToolTipIcon.Warning);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // Superseded or cancelled by user/disconnect.
+        }
+        finally
+        {
+            if (ReferenceEquals(_autoReconnectCts, cts))
+            {
+                _autoReconnectCts = null;
+                cts.Dispose();
+            }
+        }
+    }
+
+    private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode != PowerModes.Resume) return;
+        try
+        {
+            Dispatcher.BeginInvoke(new Action(() => ScheduleNetworkOrResumeCheck(isPowerResume: true)));
+        }
+        catch { /* window closed */ }
+    }
+
+    private void OnNetworkAddressChanged(object? sender, EventArgs e)
+    {
+        try
+        {
+            Dispatcher.BeginInvoke(new Action(() => ScheduleNetworkOrResumeCheck(isPowerResume: false)));
+        }
+        catch { /* window closed */ }
+    }
+
+    private void ScheduleNetworkOrResumeCheck(bool isPowerResume)
+    {
+        var effectivePowerResume = isPowerResume || _pendingPowerResume;
+        CancelResumeDebounce();
+        _pendingPowerResume = effectivePowerResume;
+        var cts = new CancellationTokenSource();
+        _resumeDebounceCts = cts;
+        var token = cts.Token;
+        _ = RunDebouncedResumeCheckAsync(cts, token, effectivePowerResume);
+    }
+
+    private async Task RunDebouncedResumeCheckAsync(
+        CancellationTokenSource cts, CancellationToken token, bool isPowerResume)
+    {
+        try
+        {
+            await Task.Delay(IrohRecoveryPolicy.NetworkResumeDebounce, token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        if (!ReferenceEquals(_resumeDebounceCts, cts) || token.IsCancellationRequested)
+            return;
+        _resumeDebounceCts = null;
+        _pendingPowerResume = false;
+        cts.Dispose();
+
+        if (WebView.Visibility != Visibility.Visible || _busy || _autoReconnectCts is not null)
+            return;
+
+        if (_carrier is null && _interruptedDevice is { Channel: "iroh" } interrupted)
+        {
+            var resolved = _store.All.FirstOrDefault(d => d.EndpointId == interrupted.EndpointId) ?? interrupted;
+            if (resolved.CanReconnect && resolved.GetDeviceToken() is not null)
+            {
+                Log($"network/resume event triggered iroh reconnect for {resolved.ShortId}");
+                _ = AutoReconnectIrohAsync(resolved);
+            }
+            return;
+        }
+
+        if (isPowerResume && _carrier is { } liveCarrier && _current is { Channel: "iroh" } liveDevice)
+        {
+            var deviceToken = liveDevice.GetDeviceToken();
+            if (deviceToken is null) return;
+            await ProbeLiveIrohAfterResumeAsync(liveCarrier, liveDevice, deviceToken);
+        }
+    }
+
+    private async Task ProbeLiveIrohAfterResumeAsync(
+        IrohCarrier liveCarrier, SavedDevice liveDevice, string deviceToken)
+    {
+        CancelResumeProbe();
+        var cts = new CancellationTokenSource();
+        _resumeProbeCts = cts;
+        var token = cts.Token;
+        try
+        {
+            var result = await Task.Run(async () =>
+            {
+                using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+                probeCts.CancelAfter(IrohRecoveryPolicy.ResumeHealthProbeTimeout);
+                return await GatewayAuth.ProbeDetailsAsync(liveDevice, deviceToken, probeCts.Token)
+                    .ConfigureAwait(false);
+            });
+            if (token.IsCancellationRequested || !ReferenceEquals(_resumeProbeCts, cts) ||
+                !ReferenceEquals(_carrier, liveCarrier))
+                return;
+            SyncIrohRelayUrls(liveDevice, result.IrohRelayUrls);
+            Log($"post-resume iroh health probe succeeded for {liveDevice.ShortId}");
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // Cancelled by Back, Disconnect, window close, or a newer probe.
+        }
+        catch (GatewayAuth.ProbeUnsupportedException)
+        {
+            if (token.IsCancellationRequested || !ReferenceEquals(_resumeProbeCts, cts) ||
+                !ReferenceEquals(_carrier, liveCarrier))
+                return;
+            Log($"post-resume iroh health probe unsupported by gateway for {liveDevice.ShortId}");
+        }
+        catch (GatewayAuth.ProbeRejectedException error)
+        {
+            if (token.IsCancellationRequested || !ReferenceEquals(_resumeProbeCts, cts) ||
+                !ReferenceEquals(_carrier, liveCarrier))
+                return;
+            Log("post-resume iroh health probe rejected: " + error.Message);
+            var notify = _settings.BackgroundNotifications;
+            StopTaskWatcher(keepTrayIcon: notify);
+            _carrier = null;
+            _current = null;
+            _interruptedDevice = liveDevice;
+            liveCarrier.Dispose();
+            if (WebView.Visibility == Visibility.Visible)
+            {
+                BrowserTitle.Text = string.Format(Strings.Connect_InterruptedTitle, liveDevice.Name);
+                Title = "DeepSeek Harness — " + Strings.Connect_Interrupted;
+                ReconnectButton.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                RefreshDeviceList();
+            }
+            SetBusyButtons(false);
+            if (notify)
+                ShowTrayBalloon(Strings.Connect_Interrupted, error.Message, System.Windows.Forms.ToolTipIcon.Warning);
+        }
+        catch (Exception error)
+        {
+            if (token.IsCancellationRequested || !ReferenceEquals(_resumeProbeCts, cts) ||
+                !ReferenceEquals(_carrier, liveCarrier) || _busy || _autoReconnectCts is not null ||
+                WebView.Visibility != Visibility.Visible)
+                return;
+            Log($"post-resume iroh health probe failed ({error.Message}); triggering auto-reconnect");
+            var notify = _settings.BackgroundNotifications;
+            StopTaskWatcher(keepTrayIcon: notify);
+            _carrier = null;
+            _current = null;
+            _interruptedDevice = liveDevice;
+            liveCarrier.Dispose();
+            var resolved = _store.All.FirstOrDefault(d => d.EndpointId == liveDevice.EndpointId) ?? liveDevice;
+            if (resolved.CanReconnect && resolved.GetDeviceToken() is not null)
+            {
+                _ = AutoReconnectIrohAsync(resolved);
+            }
+            else
+            {
+                BrowserTitle.Text = string.Format(Strings.Connect_InterruptedTitle, liveDevice.Name);
+                Title = "DeepSeek Harness — " + Strings.Connect_Interrupted;
+                ReconnectButton.Visibility = Visibility.Visible;
+                SetBusyButtons(false);
+                if (notify)
+                    ShowTrayBalloon(Strings.Connect_Interrupted, error.Message, System.Windows.Forms.ToolTipIcon.Warning);
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_resumeProbeCts, cts))
+            {
+                _resumeProbeCts = null;
+                cts.Dispose();
+            }
+        }
+    }
+
     /// <summary>Shared Gateway auth for both transports; saves the device credential on pairing.</summary>
     private async Task<NativeSession> AuthorizeAsync(SavedDevice device, string? pairingCode, string? gatewayToken)
     {
@@ -1142,12 +1568,14 @@ public partial class MainWindow : Window
             device.DeviceExpiresAt = session.DeviceExpiresAt;
             device.SetDeviceToken(session.DeviceToken);
             _store.Upsert(device, Log);
+            SyncIrohRelayUrls(device, session.IrohRelayUrls);
             Log("saved paired device (deviceToken sealed with DPAPI)");
             return session;
         }
         var token = device.GetDeviceToken()
             ?? throw new InvalidOperationException(Strings.Connect_CredentialUnavailable);
         var renewed = await GatewayAuth.RenewAsync(device, token, _connectCts!.Token);
+        SyncIrohRelayUrls(device, renewed.IrohRelayUrls);
         Log("session renewed without a QR code");
         return renewed;
     }
@@ -1231,6 +1659,7 @@ public partial class MainWindow : Window
     private async Task<IrohCarrier> StartCarrierWithRetryAsync(
         string sidecarPath, SavedDevice device, string? pairingCode, CancellationToken ct)
     {
+        var totalAttempts = IrohRecoveryPolicy.ConnectRetryDelays.Length + 1;
         for (var attempt = 1; ; attempt++)
         {
             var carrier = new IrohCarrier(sidecarPath);
@@ -1243,23 +1672,17 @@ public partial class MainWindow : Window
             catch (Exception error)
             {
                 _irohDiagnostics = carrier.Diagnostics;
-                var transient = attempt < MaxConnectAttempts
+                var transient = attempt <= IrohRecoveryPolicy.ConnectRetryDelays.Length
                     && !ct.IsCancellationRequested
-                    && IsTransientDiscoveryFailure(_irohDiagnostics, error);
+                    && IrohRecoveryPolicy.IsTransientConnectFailure(_irohDiagnostics, error);
                 carrier.Dispose();
                 if (!transient) throw;
-                Log($"iroh attempt {attempt}/{MaxConnectAttempts} failed ({error.Message}); retrying with a fresh Endpoint");
-                SetProgress(string.Format(Strings.Connect_Retrying, attempt + 1, MaxConnectAttempts));
+                var delay = IrohRecoveryPolicy.ConnectRetryDelays[attempt - 1];
+                Log($"iroh attempt {attempt}/{totalAttempts} failed ({error.Message}); retrying in {delay.TotalMilliseconds:0}ms with a fresh Endpoint");
+                SetProgress(string.Format(Strings.Connect_Retrying, attempt + 1, totalAttempts));
+                await Task.Delay(delay, ct);
             }
         }
-    }
-
-    private static bool IsTransientDiscoveryFailure(string diagnostics, Exception error)
-    {
-        if (error is not IOException) return false;
-        if (diagnostics.Contains("pair", StringComparison.OrdinalIgnoreCase)) return false;
-        return diagnostics.Contains("host connection timed out", StringComparison.OrdinalIgnoreCase)
-            || diagnostics.Contains("No addressing information available", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -1361,11 +1784,18 @@ public partial class MainWindow : Window
     }
 
 
-    private void Back_Click(object sender, RoutedEventArgs e) => ShowConnectPage();
+    private void Back_Click(object sender, RoutedEventArgs e)
+    {
+        CancelResumeProbe();
+        CancelAutoReconnect();
+        if (_current is null && _watcher is null) StopTaskWatcher();
+        ShowConnectPage();
+    }
 
     private async void Reconnect_Click(object sender, RoutedEventArgs e)
     {
         if (_busy || _interruptedDevice is null) return;
+        CancelAutoReconnect();
         var target = _interruptedDevice;
         var resolved = _store.All.FirstOrDefault(d => d.EndpointId == target.EndpointId) ?? target;
         ShowConnectPage();
@@ -1624,6 +2054,9 @@ public partial class MainWindow : Window
 
     private void DisconnectCore()
     {
+        CancelResumeDebounce();
+        CancelResumeProbe();
+        CancelAutoReconnect();
         _connectCts?.Cancel();
         _connectCts?.Dispose();
         _connectCts = null;
@@ -1689,6 +2122,7 @@ public partial class MainWindow : Window
         var renewed = await GatewayAuth.RenewAsync(current, token, ct);
         Dispatcher.Invoke(() =>
         {
+            SyncIrohRelayUrls(current, renewed.IrohRelayUrls);
             if (_core is not null) InstallCookies(renewed);
         });
         return renewed;

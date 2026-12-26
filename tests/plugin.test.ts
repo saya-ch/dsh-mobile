@@ -2454,6 +2454,68 @@ describe('stock DSH lifecycle', () => {
     }
   })
 
+  it('reconnects an enabled iroh channel after a component update changes the sidecar version', async () => {
+    const mounted = await mount()
+    let currentVersion = '0.1.0-alpha.2'
+    const statusSpy = vi.spyOn(iroh.IrohComponentManager.prototype, 'status').mockImplementation(() => ({
+      supported: true, installed: true, version: currentVersion, targetVersion: '0.1.0-alpha.3',
+      updateAvailable: currentVersion !== '0.1.0-alpha.3',
+      downloadBytes: 0, installedBytes: 0, sourceUrl: '', releasePage: '', storagePath: '',
+    }))
+    const installSpy = vi.spyOn(iroh.IrohComponentManager.prototype, 'install').mockImplementation(async () => {
+      currentVersion = '0.1.0-alpha.3'
+      return {
+        supported: true, installed: true, version: currentVersion, targetVersion: '0.1.0-alpha.3',
+        updateAvailable: false,
+        downloadBytes: 0, installedBytes: 0, sourceUrl: '', releasePage: '', storagePath: '',
+      }
+    })
+    const reconnect = vi.spyOn(IrohController.prototype, 'reconnect').mockResolvedValue(undefined as never)
+    try {
+      expect((await invoke(mounted.route, 'POST', '/api/mobile-access/remote/provider', JSON.stringify({ provider: 'iroh' }))).status).toBe(200)
+      expect((await invoke(mounted.route, 'POST', '/api/mobile-access/remote/control', JSON.stringify({ running: true, provider: 'iroh' }))).status).toBe(200)
+      const updated = await invoke(mounted.route, 'POST', '/api/mobile-access/remote/iroh/component/install', JSON.stringify({ confirm: true }))
+      expect(updated.status).toBe(200)
+      expect(installSpy).toHaveBeenCalledTimes(1)
+      expect(reconnect).toHaveBeenCalledTimes(1)
+    } finally {
+      statusSpy.mockRestore()
+      installSpy.mockRestore()
+      reconnect.mockRestore()
+    }
+  })
+
+  it('still returns 200 after a component update when reconnecting the running iroh channel throws', async () => {
+    const mounted = await mount()
+    let currentVersion = '0.1.0-alpha.2'
+    const statusSpy = vi.spyOn(iroh.IrohComponentManager.prototype, 'status').mockImplementation(() => ({
+      supported: true, installed: true, version: currentVersion, targetVersion: '0.1.0-alpha.3',
+      updateAvailable: currentVersion !== '0.1.0-alpha.3',
+      downloadBytes: 0, installedBytes: 0, sourceUrl: '', releasePage: '', storagePath: '',
+    }))
+    const installSpy = vi.spyOn(iroh.IrohComponentManager.prototype, 'install').mockImplementation(async () => {
+      currentVersion = '0.1.0-alpha.3'
+      return {
+        supported: true, installed: true, version: currentVersion, targetVersion: '0.1.0-alpha.3',
+        updateAvailable: false,
+        downloadBytes: 0, installedBytes: 0, sourceUrl: '', releasePage: '', storagePath: '',
+      }
+    })
+    const reconnect = vi.spyOn(IrohController.prototype, 'reconnect').mockRejectedValue(new Error('iroh controller is unavailable'))
+    try {
+      expect((await invoke(mounted.route, 'POST', '/api/mobile-access/remote/provider', JSON.stringify({ provider: 'iroh' }))).status).toBe(200)
+      expect((await invoke(mounted.route, 'POST', '/api/mobile-access/remote/control', JSON.stringify({ running: true, provider: 'iroh' }))).status).toBe(200)
+      const updated = await invoke(mounted.route, 'POST', '/api/mobile-access/remote/iroh/component/install', JSON.stringify({ confirm: true }))
+      expect(updated.status).toBe(200)
+      expect(JSON.parse(updated.body).providers.iroh.component.version).toBe('0.1.0-alpha.3')
+      expect(reconnect).toHaveBeenCalledTimes(1)
+    } finally {
+      statusSpy.mockRestore()
+      installSpy.mockRestore()
+      reconnect.mockRestore()
+    }
+  })
+
   it('keeps the stored iroh relay choice when the state file cannot be written', async () => {
     const componentStatus = vi.spyOn(iroh.IrohComponentManager.prototype, 'status').mockReturnValue({
       supported: true, installed: true, version: '0.1.0-alpha.3',

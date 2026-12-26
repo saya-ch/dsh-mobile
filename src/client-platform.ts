@@ -16,6 +16,7 @@
 const PLATFORMS: readonly (readonly [RegExp, string])[] = Object.freeze([
   [/iPhone/u, 'iPhone'],
   [/iPad/u, 'iPad'],
+  [/DSHMobileHarmonyOS\/|HarmonyOS|OpenHarmony/u, 'HarmonyOS'],
   [/Android/u, 'Android'],
   [/Windows NT/u, 'Windows'],
   [/Macintosh|Mac OS X/u, 'Mac'],

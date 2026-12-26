@@ -16,12 +16,12 @@ afterEach(async () => {
   }
 })
 
-async function fixtureCompanion(): Promise<string> {
+async function fixtureCompanion(version = '0.1.0-alpha.3'): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), prefix))
   roots.push(root)
   const binary = Buffer.alloc(128, 7)
   await mkdir(join(root, 'native'), { recursive: true })
-  await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'dsh-mobile-iroh', version: '0.1.0-alpha.2' }))
+  await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'dsh-mobile-iroh', version }))
   // The manifest must inventory every published target; a partial one is an invalid
   // manifest, not a companion with a platform gap.
   const files: Record<string, string> = {
@@ -40,7 +40,7 @@ async function fixtureCompanion(): Promise<string> {
   }
   await writeFile(join(root, 'native', 'manifest.json'), JSON.stringify({
     schemaVersion: 1,
-    packageVersion: '0.1.0-alpha.2',
+    packageVersion: version,
     artifacts,
   }))
   return root
@@ -111,23 +111,23 @@ describe('iroh component manager', () => {
     await expect(manager.purge()).resolves.toMatchObject({ installed: false })
   })
   it('pins exactly the published sidecar releases', () => {
-    expect(IROH_VERSION).toBe('0.1.0-alpha.2')
+    expect(IROH_VERSION).toBe('0.1.0-alpha.3')
     expect(Object.keys(IROH_COMPONENT_RELEASES).sort()).toEqual(['darwin-arm64', 'darwin-x64', 'linux-x64', 'win32-x64'])
     for (const [target, release] of Object.entries(IROH_COMPONENT_RELEASES)) {
       const [platform, arch] = target.split('-')
       expect(release.platform).toBe(platform)
       expect(release.arch).toBe(arch)
       expect(release.version).toBe(IROH_VERSION)
-      expect(release.downloadUrl.startsWith('https://unpkg.com/dsh-mobile-iroh@0.1.0-alpha.2/native/')).toBe(true)
+      expect(release.downloadUrl.startsWith('https://unpkg.com/dsh-mobile-iroh@0.1.0-alpha.3/native/')).toBe(true)
       expect(release.downloadBytes).toBeGreaterThan(1_000_000)
       expect(release.downloadBytes).toBe(release.executableBytes)
       expect(release.downloadSha256).toMatch(/^[a-f0-9]{64}$/)
       expect(release.executableSha256).toBe(release.downloadSha256)
     }
     expect(IROH_COMPONENT_RELEASES['win32-x64']!.executableName).toBe('dsh-mobile-iroh-host-win32-x64.exe')
-    expect(IROH_COMPONENT_RELEASES['win32-x64']!.downloadBytes).toBe(14861312)
+    expect(IROH_COMPONENT_RELEASES['win32-x64']!.downloadBytes).toBe(15151616)
     expect(IROH_COMPONENT_RELEASES['linux-x64']!.executableName).toBe('dsh-mobile-iroh-host-linux-x64')
-    expect(IROH_COMPONENT_RELEASES['linux-x64']!.downloadBytes).toBe(24451352)
+    expect(IROH_COMPONENT_RELEASES['linux-x64']!.downloadBytes).toBe(24775016)
   })
 
   it('reports unsupported platforms closed', async () => {
@@ -185,7 +185,7 @@ describe('iroh component manager', () => {
     const binary = Buffer.alloc(128, 7)
     const sha256 = createHash('sha256').update(binary).digest('hex')
     const { artifact } = fixtureArtifact({
-      version: '0.1.0-alpha.2',
+      version: '0.1.0-alpha.3',
       downloadBytes: binary.length,
       downloadSha256: sha256,
       executableBytes: binary.length,
@@ -202,7 +202,7 @@ describe('iroh component manager', () => {
       fetchArtifact,
     })
     await manager.initialize()
-    expect(manager.status()).toMatchObject({ installed: true, version: '0.1.0-alpha.2' })
+    expect(manager.status()).toMatchObject({ installed: true, version: '0.1.0-alpha.3' })
     expect(manager.executable).toContain('dsh-mobile-iroh-host-win32-x64.exe')
     const installed = await manager.install()
     expect(installed).toMatchObject({ installed: true })
@@ -374,7 +374,73 @@ describe('iroh component manager', () => {
     })
     const installed = await manager.install()
     expect(fetchArtifact).toHaveBeenCalledTimes(1)
-    expect(installed).toMatchObject({ installed: true, version: '9.9.9-fixture' })
+    expect(installed).toMatchObject({ installed: true, version: '9.9.9-fixture', targetVersion: '9.9.9-fixture', updateAvailable: false })
     expect(await readFile(manager.executable!)).toEqual(bytes)
+  })
+
+  it('reports updateAvailable when an older verified companion copy is active and clears it after install', async () => {
+    const companionRoot = await fixtureCompanion('0.1.0-alpha.2')
+    const { artifact, bytes } = fixtureArtifact({ version: '0.1.0-alpha.3' })
+    const fetchArtifact = vi.fn(async () => bytes)
+    const manager = new IrohComponentManager({
+      stateDirectory: await fixtureState(),
+      platform: 'win32',
+      arch: 'x64',
+      locateCompanionRoots: () => [companionRoot],
+      artifact,
+      fetchArtifact,
+    })
+    await manager.initialize()
+    expect(manager.status()).toMatchObject({
+      installed: true,
+      version: '0.1.0-alpha.2',
+      targetVersion: '0.1.0-alpha.3',
+      updateAvailable: true,
+    })
+    const updated = await manager.install()
+    expect(fetchArtifact).toHaveBeenCalledTimes(1)
+    expect(updated).toMatchObject({
+      installed: true,
+      version: '0.1.0-alpha.3',
+      targetVersion: '0.1.0-alpha.3',
+      updateAvailable: false,
+    })
+  })
+
+  it('surfaces the newest older state version as previousVersion while ignoring symlinks and backups', async () => {
+    const stateDirectory = await fixtureState()
+    const external = await fixtureState()
+    const { artifact } = fixtureArtifact({ version: '0.1.0-alpha.3' })
+    const oldDir = join(stateDirectory, 'components', 'iroh', '0.1.0-alpha.2')
+    const backupDir = join(stateDirectory, 'components', 'iroh', '.previous-xyz')
+    const linkedDir = join(stateDirectory, 'components', 'iroh', '0.1.0-alpha.2-linked')
+    const junctionDir = join(stateDirectory, 'components', 'iroh', '0.1.0-alpha.2-junction')
+    const externalDir = await fixtureState()
+    await mkdir(oldDir, { recursive: true })
+    await writeFile(join(oldDir, artifact.executableName), 'old-alpha2')
+    await mkdir(backupDir, { recursive: true })
+    await writeFile(join(backupDir, artifact.executableName), 'backup')
+    if (process.platform !== 'win32') {
+      await writeFile(join(external, artifact.executableName), 'external')
+      await mkdir(linkedDir, { recursive: true })
+      await symlink(join(external, artifact.executableName), join(linkedDir, artifact.executableName), 'file')
+    }
+    await writeFile(join(externalDir, artifact.executableName), 'external-dir-payload')
+    await symlink(externalDir, junctionDir, process.platform === 'win32' ? 'junction' : 'dir')
+    const manager = new IrohComponentManager({
+      stateDirectory,
+      platform: 'win32',
+      arch: 'x64',
+      locateCompanionRoots: () => [],
+      artifact,
+    })
+    await manager.initialize()
+    expect(manager.status()).toMatchObject({
+      installed: false,
+      version: '',
+      previousVersion: '0.1.0-alpha.2',
+      targetVersion: '0.1.0-alpha.3',
+      updateAvailable: true,
+    })
   })
 })

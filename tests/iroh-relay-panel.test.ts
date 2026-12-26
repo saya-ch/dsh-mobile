@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apply } from '../src/client.js'
+import { MOBILE_CONTROL_MESSAGES } from '../src/client-messages.js'
 
 // The relay controls of the control panel are only reachable through the
 // mounted client, so the panel is driven through a small fake DOM, the same
@@ -550,5 +551,104 @@ describe('iroh relay controls of the control panel', () => {
     provider = 'tailscale'
     doc.querySelector('.dsh-mobile-control__provider-choices')!.click()
     await vi.waitFor(() => expect(note.hidden).toBe(true))
+  })
+
+  it('shows Update buttons for an outdated sidecar, posts install confirm, and re-enables relays afterwards', async () => {
+    let updated = false
+    let installCalls = 0
+    let installBody = ''
+    const makeState = () => ({
+      provider: 'iroh',
+      running: false,
+      state: 'off',
+      origin: '',
+      providers: {
+        iroh: {
+          running: false,
+          state: 'off',
+          path: null,
+          component: {
+            installed: true,
+            supported: true,
+            version: updated ? '0.1.0-alpha.3' : '0.1.0-alpha.2',
+            targetVersion: '0.1.0-alpha.3',
+            updateAvailable: !updated,
+            downloadBytes: 15151616,
+          },
+          configuration: {
+            mode: 'default',
+            urls: [],
+            relaySupported: updated,
+            maxUrls: 8,
+            officialUrl: 'https://relay.saya.work/',
+            sidecarVersion: updated ? '0.1.0-alpha.3' : '0.1.0-alpha.2',
+            minSidecarVersion: '0.1.0-alpha.3',
+          },
+        },
+      },
+    })
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const path = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url
+      if (path.endsWith('/api/mobile-access/remote/control')) {
+        return Response.json(makeState())
+      }
+      if (path.endsWith('/api/mobile-access/remote/iroh/component/install')) {
+        installCalls += 1
+        installBody = String(init?.body ?? '')
+        updated = true
+        return Response.json(makeState())
+      }
+      return Response.json({})
+    })
+
+    const { doc } = mountClientSurface(fetchMock as unknown as typeof fetch)
+    remoteViewTab(doc).click()
+
+    const workspace = doc.querySelector('.dsh-mobile-control__remote-workspace')!
+    const relaySection = doc.querySelector('.dsh-mobile-control__iroh-relay')!
+    const relayOptions = relaySection.querySelectorAll('option')
+    const findButtons = () => {
+      const inline = relaySection.querySelectorAll('button').find(button => button.textContent.includes('Update official component'))
+      const main = workspace.querySelectorAll('button').find(button => button !== inline && button.textContent.includes('Update official component'))
+      return { inline, main }
+    }
+
+    await vi.waitFor(() => {
+      const { inline, main } = findButtons()
+      expect(main).toBeDefined()
+      expect(inline).toBeDefined()
+      expect(main!.hidden).toBe(false)
+      expect(inline!.hidden).toBe(false)
+      expect(main!.textContent).toMatch(/·\s*\d+(?:\.\d+)?\s*MB/u)
+      expect(inline!.textContent).toMatch(/·\s*\d+(?:\.\d+)?\s*MB/u)
+      expect(relayOptions.find(option => option.value === 'official')!.disabled).toBe(true)
+      expect(relayOptions.find(option => option.value === 'custom')!.disabled).toBe(true)
+    })
+
+    const { inline: inlineUpdate, main: mainUpdate } = findButtons()
+    inlineUpdate!.click()
+    await vi.waitFor(() => expect(installCalls).toBe(1))
+    expect(JSON.parse(installBody)).toEqual({ confirm: true })
+    await vi.waitFor(() => {
+      expect(mainUpdate!.hidden).toBe(true)
+      expect(inlineUpdate!.hidden).toBe(true)
+      expect(relayOptions.find(option => option.value === 'official')!.disabled).toBe(false)
+      expect(relayOptions.find(option => option.value === 'custom')!.disabled).toBe(false)
+    })
+  })
+
+  it('distinguishes DSH Mobile relay from iroh / n0 default across all eight locales', () => {
+    for (const [locale, messages] of Object.entries(MOBILE_CONTROL_MESSAGES)) {
+      expect(messages.irohRelayOfficial, locale).toContain('DSH Mobile')
+      expect(messages.irohRelayOfficial, locale).not.toMatch(/\bofficial\b|官方|公式|공식|ufficiale|oficial|officiel|offiziell/iu)
+      expect(messages.irohRelayDefault, locale).toMatch(/iroh/i)
+      expect(messages.irohRelayDefault, locale).toMatch(/n0/i)
+      expect(messages.irohRelaySidecarRequired, locale).toContain('DSH Mobile')
+      expect(messages.irohRelaySidecarRequired, locale).not.toMatch(/\bofficial\b|官方|公式|공식|ufficiale|oficial|officiel|offiziell/iu)
+      expect(messages.irohRelayUnreachable, locale).toMatch(/iroh/i)
+      expect(messages.irohRelayUnreachable, locale).toMatch(/n0/i)
+      expect(messages.irohPhaseNote, locale).toMatch(/iroh/i)
+      expect(messages.irohPhaseNote, locale).toMatch(/n0/i)
+    }
   })
 })

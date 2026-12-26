@@ -4,7 +4,7 @@
 
 本文说明 Windows 客户端的内部结构，便于维护者审阅与后续对齐。功能、构建命令、系统要求与发布状态见 [README.md](README.md)。
 
-> 状态：本客户端已合入 `main`，并作为预发布发布在 `windows-v*` 轨道（当前为 `0.1.5-alpha`）；维护者真机验收仍未完成。支持范围见 README「系统要求」，alpha 预览与真机验收状态见「下载」下方的 alpha 预览说明。
+> 状态：本客户端已合入 `main`，并作为预发布发布在 `windows-v*` 轨道（当前为 `0.1.7-alpha`）；维护者真机验收仍未完成。支持范围见 README「系统要求」，alpha 预览与真机验收状态见「下载」下方的 alpha 预览说明。
 
 ## 组件职责
 
@@ -57,7 +57,7 @@
 - Wire：带 code 走 `Pair`，不带 code 走 `Hello`（已配对设备免扫码重连）。
 - sidecar 使用 `presets::N0`（发现 + 中继）；本地回环只转发**原始 TLS 字节**，TLS 终点仍在远端 Gateway。
 - 客户端连 `127.0.0.1:<LocalPort>`，SNI 用远端 `Hostname`，叶子证书按固定 CA 校验。
-- **sidecar 不进仓库**：pin 的权威值在 `src/iroh-component.ts` 的 `IROH_COMPONENT_RELEASES['win32-x64']`；`SidecarProvisioner` 硬编码同值，`sidecar/manifest.json` 只是镜像，三处由 `scripts/check-windows-sidecar-pin.mjs` 在 `windows-client.yml` 中机器校验（升级上游 pin 时需同步）。`SidecarProvisioner` 首次使用时按固定 URL 下载、按字节数 + SHA-256 校验，或复用 DSH Mobile 插件已校验的副本（仅默认 `~/.dsh` 布局）；损坏缓存删除重取；`IrohCarrier.StartAsync` 在启动进程前再校验一次，哈希不符拒绝启动。许可文本在仓库 `sidecar/` 下；`dotnet publish` 本身不复制它们，由发布流程复制到发布包的 `licenses/`。
+- **sidecar 不进仓库**：pin 的权威值在 `src/iroh-component.ts` 的 `IROH_COMPONENT_RELEASES['win32-x64']`；`SidecarProvisioner` 硬编码同值，`sidecar/manifest.json` 只是镜像，三处由 `scripts/check-windows-sidecar-pin.mjs` 在 `windows-client.yml` 中机器校验（升级上游 pin 时需同步）。`SidecarProvisioner` 首次使用时按固定 URL 下载、按字节数 + SHA-256 校验，或复用 DSH Mobile 插件已校验的副本（按已扎根的 `DSH_HOME` 查找，未设置时回退 `~/.dsh` 下的 `mobile-access\components\iroh\`）；损坏缓存删除重取；`IrohCarrier.StartAsync` 在启动进程前再校验一次，哈希不符拒绝启动。许可文本在仓库 `sidecar/` 下；`dotnet publish` 本身不复制它们，由发布流程复制到发布包的 `licenses/`。
 
 ### 局域网 / 远程（直连）
 
@@ -95,7 +95,7 @@
 | --- | --- |
 | `NavigationStarting` | 仅允许已配对网关的**精确 origin**（含端口）与 `about:blank`；其他一律取消，https 外链交给系统浏览器 |
 | `NewWindowRequested` | 阻止弹窗；https 外链交给系统浏览器 |
-| `DownloadStarting` | 仅配对网关同源允许，经保存对话框落盘；非网关地址一律取消并提示 |
+| `DownloadStarting` | 仅配对网关同源（含同源单段 `blob:https://` 并保留 WebView2 建议文件名）允许，经保存对话框落盘；非网关地址与跨源/多段 `blob:` 一律取消并提示 |
 | `PermissionRequested` | 仅配对网关页面的麦克风允许（走电脑端语音）；摄像头与其他权限一律 `Deny` |
 | `ProcessFailed` | 浏览器进程退出提示重连；渲染/frame 进程崩溃自动 `Reload` 并提示 |
 
@@ -106,6 +106,7 @@
 - **真机验收未完成**：iroh / 局域网 / 远程三通道与五类 WebView2 策略尚未在维护者的 Windows 机器上完整走查，本文描述的是设计与已入库的自动检查。
 - **更新流程无签名**：安装包未做代码签名，首次运行会触发 SmartScreen。
 - **更新链从未端到端跑通**：下载、`.sha256` 校验、启动安装程序和重新打开这条链路只有单元测试与发布选择逻辑的回放，没有在真实 Windows 上完整跑过一次；更新单测刻意不启动真实安装程序。
+- **iroh `phone-sim` 能力差异**：当前通过 `phone-sim` 运行 sidecar，尚不支持 `PeerPath` 路径报告与中继故障探测。
 - 安装程序是 **per-user**（`PrivilegesRequired=lowest`，`{autopf}` 解析到 `%LocalAppData%\Programs`），不提权、不弹 UAC、不用 `runas`；`UsePreviousAppDir=yes` 让已装在用户目录的旧版原地升级。数据目录写不进去时由 `AppDataPaths` 回退到 `%LOCALAPPDATA%\DshMobile\data` 并迁移旧数据，不靠提权解决。静默安装结束后 `[Run]` 段重新打开客户端，升级不需要用户手动找图标。
 
 ## 界面语言

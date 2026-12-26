@@ -1,0 +1,17 @@
+{
+  "color": [
+    { "name": "background", "value": "#0D1117" },
+    { "name": "surface", "value": "#161B22" },
+    { "name": "surface_elevated", "value": "#21262D" },
+    { "name": "border", "value": "#30363D" },
+    { "name": "text_primary", "value": "#F0F6FC" },
+    { "name": "secondary", "value": "#9BA3B0" },
+    { "name": "primary", "value": "#5E84FF" },
+    { "name": "on_primary", "value": "#FFFFFF" },
+    { "name": "success", "value": "#3FB950" },
+    { "name": "warning", "value": "#D29922" },
+    { "name": "danger", "value": "#F85149" },
+    { "name": "scrim", "value": "#E60D1117" },
+    { "name": "badge_bg", "value": "#1F2A44" }
+  ]
+}

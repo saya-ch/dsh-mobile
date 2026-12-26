@@ -899,17 +899,19 @@ body:has(.dshm-shell) :is(input,textarea,[contenteditable=true],[contenteditable
 .dshm-main[data-dsh-panel="1"] [data-slot="main"]>:not([data-dsh-adapt="off"]) :is(button,[role="button"],select,input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=hidden]):not([type=color]):not([type=file]):not([type=image])):not([role="switch"],[role="checkbox"],[role="radio"],[role="slider"],button[class*="_cardOpen"],[data-dsh-adapt="off"],[data-dsh-adapt="off"] *){min-width:44px!important;min-height:44px!important}
 .dshm-main[data-dsh-panel="1"] [data-slot="main"]>:not([data-dsh-adapt="off"]) :is(button,[role="button"],a):not([data-dsh-adapt="off"],[data-dsh-adapt="off"] *){touch-action:manipulation}
 }
-/* Reading mode (issue #194): after scrolling down a long conversation the
-   composer editor collapses so the reading area is unobstructed. The card stays
-   and keeps the upstream Send/Stop row; its generated label is the way back, and
-   the text comes from --dshm-composer-restore-label so nothing is injected into
-   the React-managed card. Opt-in, off by default. */
-[data-dsh-mobile-composer-collapsed="true"] [data-composer-card] :is([contenteditable="true"],[contenteditable="plaintext-only"],[contenteditable=""],textarea){display:none!important}
+/* Reading mode (issue #194): while the reader is up in the history the composer
+   collapses to one slim bar so the reading area is unobstructed. Only the editor
+   scrollport and the toolbar row are hidden (DSH keeps owning them and the draft);
+   the generated label is the way back, and its text comes from
+   --dshm-composer-restore-label so nothing is injected into the React-managed card.
+   A running reply, a draft or an attachment never collapse the composer, so Stop,
+   Send and the draft are never hidden. Opt-in, off by default. */
+[data-dsh-mobile-composer-collapsed="true"] [data-composer-card]>:is([data-input-scroll],[data-dsh-mobile-composer-row],[class*="_row"]){display:none!important}
 [data-dsh-mobile-composer-collapsed="true"] [data-composer-card]{
-  padding-top:6px!important;padding-bottom:6px!important;min-height:0!important;cursor:pointer}
+  gap:0!important;padding-top:0!important;padding-bottom:0!important;min-height:0!important;cursor:pointer}
 [data-dsh-mobile-composer-collapsed="true"] [data-composer-card]::before{
   content:var(--dshm-composer-restore-label, "");display:flex;align-items:center;
-  justify-content:center;min-height:44px;font-size:13px;opacity:.75;pointer-events:none}
+  justify-content:center;box-sizing:border-box;min-height:40px;font-size:13px;opacity:.75;pointer-events:none}
 `
 
 function MobileAppFrame(props: MobileRootProps & {
@@ -1018,10 +1020,11 @@ function MobileAppFrame(props: MobileRootProps & {
     if (activeSessionId === undefined) return
     return prefetchTracker.current!.schedulePrefetch(activeSessionId, (path, init) => fetch(path, init))
   }, [activeSessionId, prefetchEnabled])
-  // Reading mode (issue #194): while the user scrolls down a long conversation,
-  // collapse the composer editor so the reading area is unobstructed; tapping the
-  // collapsed card, focusing the composer, opening the keyboard, scrolling back up,
-  // having a draft, or a running reply expands it again. Opt-in, off by default
+  // Reading mode (issue #194): while the reader scrolls up into history away
+  // from the bottom, collapse the composer to a slim bar so the reading area is
+  // unobstructed; returning near the bottom, tapping the collapsed card, focusing
+  // inside the composer, opening the keyboard, having a draft/attachment, or a
+  // running reply expands it again. Opt-in, off by default
   // (see COMPOSER_COLLAPSE_DEFAULTS). The composer and its draft stay owned by DSH;
   // this only toggles presentation.
   //

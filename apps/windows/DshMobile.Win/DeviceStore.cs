@@ -354,6 +354,23 @@ internal sealed class DeviceStore
         }
     }
 
+    /// <summary>
+    /// Update persisted relay URLs for an existing iroh device. Returns true when
+    /// the stored list actually changed and was written to disk.
+    /// </summary>
+    internal bool UpdateRelayUrls(string endpointId, string[] relayUrls, Action<string> log)
+    {
+        var normalized = PairingDescriptor.NormalizeRelayUrls(relayUrls);
+        lock (_gate)
+        {
+            var device = _items.FirstOrDefault(d => d.EndpointId == endpointId && d.Channel == "iroh");
+            if (device is null || device.RelayUrls.SequenceEqual(normalized)) return false;
+            device.RelayUrls = normalized;
+            Save(log);
+            return true;
+        }
+    }
+
     private void Save(Action<string> log)
     {
         try

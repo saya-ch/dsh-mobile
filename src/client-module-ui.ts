@@ -236,6 +236,7 @@ export async function requestClientModuleView(scope: 'computer' | 'device', sign
 
 export const CLIENT_MODULE_STYLES = `
 .dsh-module-row{display:flex;align-items:center;gap:8px;padding:16px 0;border-bottom:.5px solid var(--dsw-alias-border-l2)}
+[data-slot="dsh-mobile.settings.general.item"]>[data-slot-item]>.dsh-module-row,[data-slot="dsh-mobile.settings.general.item"]>.dsh-module-row{border-bottom:0}
 .dsh-module-rowText{flex:1;min-width:0}.dsh-module-title{font-size:14px;line-height:22px;color:var(--dsw-alias-label-primary)}
 .dsh-module-description{margin-top:4px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
 .dsh-module-button{min-height:48px;padding:0 14px;border:0;border-radius:24px;background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-primary);font:inherit;font-size:14px;cursor:pointer}
@@ -270,6 +271,9 @@ export const CLIENT_MODULE_STYLES = `
 
 interface OpenClientModuleDialog { readonly dispose: () => void; readonly requestClose: () => void }
 const openDialogs = new Set<OpenClientModuleDialog>()
+
+/** Whether any client-module modal dialog is currently open on top of underlying surfaces. */
+export function hasOpenClientModuleDialog(): boolean { return openDialogs.size > 0 }
 
 /** Cancel pending dialogs when the owning plugin generation is disposed. */
 export function disposeClientModuleDialogs(): void { for (const dialog of [...openDialogs]) dialog.dispose() }
@@ -502,10 +506,48 @@ export function openClientModuleSettings(scope: 'computer' | 'device', locale: M
   window.addEventListener('keydown', onEscape, true)
   dialog.addEventListener('cancel', event => { event.preventDefault(); requestClose() })
   dialog.addEventListener('close', dispose, { once: true }); close.addEventListener('click', requestClose)
-  document.body.append(dialog); dialog.showModal(); runRequest()
+  document.body.append(dialog)
+  try { dialog.showModal() } catch (error) { dispose(); throw error }
+  runRequest()
 }
 
-/** Settings row used on mobile pages and on the computer's General settings.
+/** Build a DOM settings card for the desktop Mobile Access Settings subpage.
+ * @param doc - Owning document used to create elements.
+ * @param scope - Selection scope (`computer` on desktop control, `device` on mobile).
+ * @param locale - Active display language.
+ * @returns A self-contained card element opening the module-selection dialog.
+ */
+export function createClientModuleSettingsCard(
+  doc: Document,
+  scope: 'computer' | 'device',
+  locale: MobileControlLocale,
+): HTMLElement {
+  const copy = CLIENT_MODULE_COPY[locale]
+  const section = doc.createElement('section')
+  section.className = 'dsh-mobile-control__settings-card dsh-module-row'
+  section.lang = locale
+  section.setAttribute('aria-label', copy.title)
+  const text = doc.createElement('div')
+  text.className = 'dsh-module-rowText'
+  const title = doc.createElement('div')
+  title.className = 'dsh-module-title'
+  title.textContent = copy.title
+  const description = doc.createElement('div')
+  description.className = 'dsh-module-description'
+  description.textContent = copy[scope]
+  text.append(title, description)
+  const manage = doc.createElement('button')
+  manage.type = 'button'
+  manage.className = 'dsh-module-button dsh-mobile-control__secondary'
+  manage.textContent = copy.open
+  manage.addEventListener('click', () => {
+    openClientModuleSettings(scope, locale, manage)
+  })
+  section.append(text, manage)
+  return section
+}
+
+/** Settings row used on mobile pages in DSH General settings.
  * @param props - Selection scope and current locale.
  * @returns A native-style General settings row.
  */

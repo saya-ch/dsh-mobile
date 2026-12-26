@@ -4,7 +4,33 @@ GitHub 的 [Contributors 图表](https://github.com/saya-ch/dsh-mobile/graphs/co
 
 GitHub's Contributors graph counts commits on the default branch; issue reports and PR proposals cannot be manually added to it. This page credits community members by how they contributed. The repository maintainer and automated dependency updates remain visible in GitHub's history.
 
-## 未发布 / Unreleased
+## Windows 0.1.7-alpha 贡献 / Contributions in Windows 0.1.7-alpha
+
+感谢 [@bvbhu](https://github.com/bvbhu) 在 [#582](https://github.com/saya-ch/dsh-mobile/pull/582) 修复 [#575](https://github.com/saya-ch/dsh-mobile/issues/575) 中的 4 项 Windows 客户端界面问题（进度卡片间距、仅键盘模态显示焦点环、可选中复制的更新状态提示，以及分离阴影层以保持 ClearType 文字清晰）。
+
+Thanks [@bvbhu](https://github.com/bvbhu) for fixing the four Windows client UI issues from [#575](https://github.com/saya-ch/dsh-mobile/issues/575) in [#582](https://github.com/saya-ch/dsh-mobile/pull/582) (progress-panel spacing, keyboard-only focus rings, selectable update status text, and separating drop shadows to preserve ClearType text rendering).
+
+## 0.9.20 贡献 / Contributions in 0.9.20
+
+感谢 [@chintoleung](https://github.com/chintoleung) 在 [#581](https://github.com/saya-ch/dsh-mobile/pull/581) 抑制 Agent Team 中间回复造成的提前完工通知，并让 Android 实时任务进度等待子代理完成。
+
+Thanks [@chintoleung](https://github.com/chintoleung) for suppressing premature Agent Team completion notifications and waiting for teammates in Android live task progress in [#581](https://github.com/saya-ch/dsh-mobile/pull/581).
+
+感谢 [@NekogamiJam](https://github.com/NekogamiJam) 在 [#577](https://github.com/saya-ch/dsh-mobile/issues/577) 报告与 Claude Style 共存时 Markdown 宽表格从单元格横滑失效的问题。
+
+Thanks [@NekogamiJam](https://github.com/NekogamiJam) for reporting in [#577](https://github.com/saya-ch/dsh-mobile/issues/577) that horizontal touch-swiping from cells of wide Markdown tables stopped working when coexisting with Claude Style.
+
+感谢 [@cui-2017](https://github.com/cui-2017) 在 [#573](https://github.com/saya-ch/dsh-mobile/pull/573) 贡献私有路由访问地址支持（保留精确 Origin 防护）。
+
+Thanks [@cui-2017](https://github.com/cui-2017) for contributing private routed access address support with exact-Origin protection in [#573](https://github.com/saya-ch/dsh-mobile/pull/573).
+
+感谢 [@RuyNol](https://github.com/RuyNol) 在 [#574](https://github.com/saya-ch/dsh-mobile/pull/574) 贡献实验性鸿蒙 API 20 HTTPS 壳源码预览。
+
+Thanks [@RuyNol](https://github.com/RuyNol) for contributing the experimental HarmonyOS API 20 HTTPS shell source preview in [#574](https://github.com/saya-ch/dsh-mobile/pull/574).
+
+感谢 [@cuteeeeeeeee](https://github.com/cuteeeeeeeee) 在 [#568](https://github.com/saya-ch/dsh-mobile/issues/568) 报告 iroh sidecar 因 stdio 管道未持续排空而写满卡死的问题。
+
+Thanks [@cuteeeeeeeee](https://github.com/cuteeeeeeeee) for reporting in [#568](https://github.com/saya-ch/dsh-mobile/issues/568) that the iroh sidecar stalled once its undrained stdio pipes filled up.
 
 感谢 [@leonchang35](https://github.com/leonchang35) 在 [#571](https://github.com/saya-ch/dsh-mobile/issues/571) 报告聊天文件 `blob:` 下载在 Android App 中无响应、在 Windows 客户端中丢失文件名的问题。
 

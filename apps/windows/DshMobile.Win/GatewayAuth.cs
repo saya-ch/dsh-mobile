@@ -18,7 +18,10 @@ internal sealed record NativeSession(
     long SessionExpiresAt,
     string DeviceId = "",
     string DeviceToken = "",
-    long DeviceExpiresAt = 0);
+    long DeviceExpiresAt = 0,
+    string[]? IrohRelayUrls = null);
+
+internal sealed record ProbeResult(string InstanceId, string[]? IrohRelayUrls = null);
 
 /// <summary>
 /// Completes the second, independent authorization layer over the TLS carrier.
@@ -182,6 +185,7 @@ internal static class GatewayAuth
                    $"Origin: {device.Origin}\r\n" +
                    "Sec-Fetch-Site: same-origin\r\n" +
                    "X-DSH-Mobile-Capabilities: installation-id\r\n" +
+                   "X-DSH-Mobile-Iroh-Relay: 1\r\n" +
                    "Accept: application/json\r\n" +
                    $"Content-Length: {body.Length}\r\n" +
                    "Connection: close\r\n\r\n";
@@ -221,6 +225,10 @@ internal static class GatewayAuth
     /// gateway that predates the endpoint; the caller may fall back to discovery.
     /// </remarks>
     internal static async Task<string> ProbeAsync(
+        SavedDevice device, string deviceToken, CancellationToken ct) =>
+        (await ProbeDetailsAsync(device, deviceToken, ct).ConfigureAwait(false)).InstanceId;
+
+    internal static async Task<ProbeResult> ProbeDetailsAsync(
         SavedDevice device, string deviceToken, CancellationToken ct)
     {
         var raw = await PostForResponseAsync(
@@ -228,7 +236,7 @@ internal static class GatewayAuth
             JsonSerializer.Serialize(new { deviceToken }),
             TimeSpan.FromSeconds(15), ct).ConfigureAwait(false);
 
-        return ParseProbeResponse(raw);
+        return ParseProbeResponseDetails(raw);
     }
 
     /// <summary>
@@ -240,7 +248,10 @@ internal static class GatewayAuth
     /// (see the gateway's native-probe tests). 404 is not something the current gateway sends;
     /// it means the endpoint predates this client.
     /// </remarks>
-    internal static string ParseProbeResponse(byte[] raw)
+    internal static string ParseProbeResponse(byte[] raw) =>
+        ParseProbeResponseDetails(raw).InstanceId;
+
+    internal static ProbeResult ParseProbeResponseDetails(byte[] raw)
     {
         var text = Encoding.UTF8.GetString(raw);
         var split = text.IndexOf("\r\n\r\n", StringComparison.Ordinal);
@@ -264,7 +275,35 @@ internal static class GatewayAuth
             || !root.TryGetProperty("instanceId", out var instanceId)
             || instanceId.ValueKind != JsonValueKind.String)
             throw new InvalidOperationException("invalid probe response");
-        return instanceId.GetString() ?? string.Empty;
+        return new ProbeResult(instanceId.GetString() ?? string.Empty, ParseOptionalIrohRelay(root));
+    }
+
+    private static string[]? ParseOptionalIrohRelay(JsonElement root)
+    {
+        if (!root.TryGetProperty("irohRelay", out var element)) return null;
+        if (element.ValueKind != JsonValueKind.Array || element.GetArrayLength() > PairingDescriptor.MaxRelayUrls)
+            throw new InvalidOperationException("invalid irohRelay field");
+        var raw = new string[element.GetArrayLength()];
+        var index = 0;
+        foreach (var item in element.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.String)
+                throw new InvalidOperationException("invalid irohRelay field");
+            var value = item.GetString() ?? throw new InvalidOperationException("invalid irohRelay field");
+            raw[index++] = value;
+        }
+        string[] normalized;
+        try
+        {
+            normalized = PairingDescriptor.NormalizeRelayUrls(raw);
+        }
+        catch (FormatException ex)
+        {
+            throw new InvalidOperationException("invalid irohRelay field", ex);
+        }
+        if (!raw.SequenceEqual(normalized))
+            throw new InvalidOperationException("invalid irohRelay field");
+        return normalized;
     }
 
     /// <summary>The iroh loopback proxy forwards raw TLS bytes; connect to 127.0.0.1 only.</summary>
@@ -464,9 +503,9 @@ internal static class GatewayAuth
 
     /// <summary>
     /// Matches parseNativeSessionResponse in NativeAuthClient.kt: exact field set,
-    /// optional installationId, and device credentials required only for native-pair.
+    /// optional installationId and irohRelay, and device credentials required only for native-pair.
     /// </summary>
-    private static NativeSession ParseSession(string payload, string expectedInstanceId, bool requireDeviceCredential)
+    internal static NativeSession ParseSession(string payload, string expectedInstanceId, bool requireDeviceCredential)
     {
         using var doc = JsonDocument.Parse(payload);
         var root = doc.RootElement;
@@ -477,7 +516,7 @@ internal static class GatewayAuth
         };
         if (requireDeviceCredential) { required.Add("deviceToken"); required.Add("deviceExpiresAt"); }
         var names = root.EnumerateObject().Select(p => p.Name)
-            .Where(n => n != "installationId").OrderBy(n => n).ToArray();
+            .Where(n => n is not ("installationId" or "irohRelay")).OrderBy(n => n).ToArray();
         if (!names.SequenceEqual(required.OrderBy(n => n)))
             throw new InvalidOperationException("unexpected auth response fields");
         if (root.GetProperty("instanceId").GetString() != expectedInstanceId)
@@ -491,14 +530,16 @@ internal static class GatewayAuth
         var expires = root.GetProperty("sessionExpiresAt").GetInt64();
         if (expires <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
             throw new InvalidOperationException("auth session already expired");
+        var relays = ParseOptionalIrohRelay(root);
         if (!requireDeviceCredential)
-            return new NativeSession(Str("sessionToken"), Str("csrfToken"), expires, Str("deviceId"));
+            return new NativeSession(Str("sessionToken"), Str("csrfToken"), expires, Str("deviceId"),
+                IrohRelayUrls: relays);
 
         var deviceExpires = root.GetProperty("deviceExpiresAt").GetInt64();
         if (deviceExpires <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
             throw new InvalidOperationException("device credential already expired");
         return new NativeSession(Str("sessionToken"), Str("csrfToken"), expires,
-            Str("deviceId"), Str("deviceToken"), deviceExpires);
+            Str("deviceId"), Str("deviceToken"), deviceExpires, relays);
     }
 
     private static string Trim(string value) => value.Length <= 200 ? value : value[..200];

@@ -1292,11 +1292,6 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     }).get?.('sessionProjections')
     return projections?.stateOf?.(session, 'title')
   }
-  const disposeTaskEvents = watchTaskCompletions(ctx, {
-    onTaskCompleted: event => taskEventHub.broadcast(event),
-    readSessionTitle,
-    log(event, fields) { logger.info('task event=%s fields=%o', event, fields) },
-  })
   // Live progress rides the same hub: the phone and its widget read one bounded
   // snapshot instead of inferring state from the rendered page. Only structural
   // metadata and the bounded title leave the Host (see task-progress.ts).
@@ -1304,14 +1299,18 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     readSessionTitle,
     log(event, fields) { logger.info('task progress event=%s fields=%o', event, fields) },
   })
+  const disposeTaskEvents = watchTaskCompletions(ctx, {
+    progress: taskProgress,
+    onTaskCompleted: event => taskEventHub.broadcast(event),
+    readSessionTitle,
+    log(event, fields) { logger.info('task event=%s fields=%o', event, fields) },
+  })
   const disposeTaskProgress = (() => {
     const unsubscribe = taskProgress.subscribe(snapshot => taskEventHub.broadcastProgress(snapshot))
-    const disposeListener = ctx.on('session/event', (session, event) => taskProgress.observe(session, event))
     // Publish the initial (possibly empty) view so a gateway started later can
     // replay it instead of waiting for the first change.
     taskEventHub.broadcastProgress(taskProgress.snapshot())
     return () => {
-      disposeListener()
       unsubscribe()
       taskProgress.dispose()
     }
@@ -2089,6 +2088,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       entry => { logger.info('upstream auth %s', JSON.stringify(entry)) },
       entry => { logger.warn('slow api %s', JSON.stringify(entry)) },
       pushGatewayFacade,
+      () => irohRelayStore.get().urls,
     )
     registerRemoteTaskProgress(candidate)
     try { await candidate.start() } catch (error) {
@@ -3013,17 +3013,34 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
           if (body.confirm !== true) throw new HttpError(400, 'bad_request')
           logger.info('iroh component install started')
           const tracker = installTracker('iroh')
+          let shouldReconnect = false
           try {
-            await remoteProviders.mutate(async () => irohComponent.install({
-              signal: tracker.begin(),
-              onProgress: (received, total, attempt) => { tracker.reportProgress(received, total, attempt) },
-            }))
+            await remoteProviders.mutate(async () => {
+              const previousExecutable = irohComponent.executable
+              const previousVersion = irohComponent.status().version
+              await irohComponent.install({
+                signal: tracker.begin(),
+                onProgress: (received, total, attempt) => { tracker.reportProgress(received, total, attempt) },
+              })
+              shouldReconnect = remoteControllers.iroh.status().enabled
+                && (irohComponent.executable !== previousExecutable || irohComponent.status().version !== previousVersion)
+            })
             logger.info('iroh component install completed')
           } catch (error) {
             logger.error('iroh component install failed: %s', failureText(error))
             throw error
           } finally {
             tracker.finish()
+          }
+          if (shouldReconnect) {
+            try {
+              await remoteProviders.mutate(async () => {
+                if (remoteControllers.iroh.status().enabled) await remoteControllers.iroh.reconnect()
+              })
+            } catch (error) {
+              // The new sidecar is already verified and promoted; do not report a failed install.
+              logger.warn('iroh reconnect after component update failed: %s', failureText(error))
+            }
           }
           sendJson(response, 200, remotePayload(), false)
           return

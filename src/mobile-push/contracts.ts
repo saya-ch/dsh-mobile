@@ -161,6 +161,11 @@ export interface PublicSessionObservation {
 }
 export interface PublicEventContext {
   on(event: string, listener: (...args: any[]) => unknown, options?: boolean | { readonly prepend?: boolean; readonly global?: boolean }): (() => void) | void
+  /**
+   * Optional public service lookup. Absent on runtimes that predate it, and optional in the
+   * structural type, so a context built without it still satisfies `ContextLike`.
+   */
+  get?: (name: string) => unknown
   userQuestions?: Record<string, unknown>
   approval?: Record<string, unknown>
   sessionProjections?: {
@@ -177,6 +182,17 @@ export interface PublicEventContext {
     roots?: () => PublicAgentLike[]
     isOwnedBy?: (id: string, owner: PublicAgentLike) => boolean
   }
+}
+/**
+ * The optional public subagent runtime (`ctx.get('subagents')`). Both methods accept only the
+ * exact live Agent from the registry. `rootOf` is synchronous and throws when the caller has no
+ * active runtime owner; `waitForTreeWork` is async, so the same fault rejects its Promise instead
+ * of throwing. It resolves once every progressing descendant has settled; its boolean reports
+ * whether work was joined, never whether the root may notify.
+ */
+export interface PublicSubagentsLike {
+  readonly rootOf?: (agent: PublicAgentLike) => PublicAgentLike
+  readonly waitForTreeWork?: (root: PublicAgentLike) => Promise<boolean>
 }
 /** Public structural context keeps the adapter optional on older DSH runtimes. */
 export type ContextLike = PublicEventContext

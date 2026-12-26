@@ -4,7 +4,7 @@
 
 This document describes the Windows client internals for maintainers and follow-up work. Features, build commands, requirements and release status are in [README.en.md](README.en.md).
 
-> Status: the client is merged into `main` and published as a prerelease on the `windows-v*` track (currently `0.1.5-alpha`); maintainer acceptance on real Windows hardware is still incomplete. The support envelope is under "Requirements" in the README, and the alpha-preview note under "Download" carries the acceptance status.
+> Status: the client is merged into `main` and published as a prerelease on the `windows-v*` track (currently `0.1.7-alpha`); maintainer acceptance on real Windows hardware is still incomplete. The support envelope is under "Requirements" in the README, and the alpha-preview note under "Download" carries the acceptance status.
 
 ## Component responsibilities
 
@@ -57,7 +57,7 @@ client ──SslStream──▶ 127.0.0.1:<LocalPort> ──sidecar──▶ QUI
 - Wire: with a code the sidecar sends `Pair`; without one it sends `Hello` (reconnect for an already-paired device without a pairing window).
 - The sidecar uses `presets::N0` (discovery + relay); the loopback listener forwards **raw TLS bytes**, and TLS still terminates at the remote Gateway.
 - The client connects to `127.0.0.1:<LocalPort>`, uses the remote `Hostname` as SNI, and validates the leaf against the pinned CA.
-- **The sidecar is not committed**: the authoritative pin is `IROH_COMPONENT_RELEASES['win32-x64']` in `src/iroh-component.ts`; `SidecarProvisioner` hardcodes the same values and `sidecar/manifest.json` mirrors them, and `scripts/check-windows-sidecar-pin.mjs` machine-checks all three in `windows-client.yml` (update all three when the upstream pin moves). On first use `SidecarProvisioner` downloads from the pinned URL, verifies byte count + SHA-256, or reuses the copy installed by the DSH Mobile plugin (default `~/.dsh` layout only). A corrupt cache is deleted and re-fetched, and `IrohCarrier.StartAsync` re-verifies before every process start, refusing to launch on a hash mismatch. License texts live under `sidecar/` in the repository; `dotnet publish` does not copy them, and the release workflow copies them into the package's `licenses/`.
+- **The sidecar is not committed**: the authoritative pin is `IROH_COMPONENT_RELEASES['win32-x64']` in `src/iroh-component.ts`; `SidecarProvisioner` hardcodes the same values and `sidecar/manifest.json` mirrors them, and `scripts/check-windows-sidecar-pin.mjs` machine-checks all three in `windows-client.yml` (update all three when the upstream pin moves). On first use `SidecarProvisioner` downloads from the pinned URL, verifies byte count + SHA-256, or reuses the copy installed by the DSH Mobile plugin (checking rooted `DSH_HOME` first, falling back to `~/.dsh\mobile-access\components\iroh\`). A corrupt cache is deleted and re-fetched, and `IrohCarrier.StartAsync` re-verifies before every process start, refusing to launch on a hash mismatch. License texts live under `sidecar/` in the repository; `dotnet publish` does not copy them, and the release workflow copies them into the package's `licenses/`.
 
 ### LAN / remote (direct)
 
@@ -91,7 +91,7 @@ Mirrors Android's `SecureWebViewClient` / `GatewayUrlPolicy` / `MainActivity` an
 | --- | --- |
 | `NavigationStarting` | Only the exact paired-gateway origin (including port) and `about:blank` are allowed; anything else is cancelled, and external https links open in the system browser |
 | `NewWindowRequested` | Pop-ups are blocked; external https links open in the system browser |
-| `DownloadStarting` | Same-origin downloads from the paired gateway go through a save dialog; off-gateway addresses stay cancelled with a notice |
+| `DownloadStarting` | Same-origin downloads from the paired gateway (including single-segment same-origin `blob:https://`, preserving the WebView2 suggested filename) go through a save dialog; off-gateway addresses and cross-origin/multi-segment `blob:` URLs stay cancelled with a notice |
 | `PermissionRequested` | Only the microphone on paired-gateway pages is allowed (the computer's voice path); the camera and everything else stay `Deny` |
 | `ProcessFailed` | Browser process exit shows a reconnect notice; renderer/frame crashes reload and notify |
 
@@ -100,7 +100,10 @@ Notices are shown at most once per category per session, so permission/download 
 ## Known gaps
 
 - **Real-hardware acceptance is incomplete**: the iroh, LAN and remote channels and the five WebView2 policies have not been walked through on the maintainer's Windows machine; this document describes the design and the checks that are in the repository.
-- **The update path is unsigned**: the installer has no code signature, so the first run triggers SmartScreen. It is per-user (`PrivilegesRequired=lowest`, `{autopf}` resolves to `%LocalAppData%\Programs`) and the client raises it through the shell with `runas`, so an install under a protected directory can be written after the UAC prompt; `UsePreviousAppDir=yes` upgrades an existing per-user install in place. After a silent install the `[Run]` entry relaunches the client with `runasoriginaluser`, so an upgrade no longer needs the user to find the icon again.
+- **The update path is unsigned**: the installer has no code signature, so the first run triggers SmartScreen.
+- **The update chain has not been run end to end**: downloading, checking `.sha256`, starting the installer and reopening are covered only by unit tests and selection replay; update unit tests deliberately do not launch a real installer.
+- **iroh `phone-sim` parity**: running the sidecar through `phone-sim` does not yet expose `PeerPath` reporting or relay outage probing.
+- The installer is **per-user** (`PrivilegesRequired=lowest`, `{autopf}` resolves to `%LocalAppData%\Programs`), with no elevation, no UAC prompt, and no `runas`; `UsePreviousAppDir=yes` upgrades an existing per-user install in place. When the data folder is not writable, `AppDataPaths` falls back to `%LOCALAPPDATA%\DshMobile\data` and migrates existing data instead of elevating. After a silent install the `[Run]` entry relaunches the client with `runasoriginaluser`, so an upgrade no longer needs the user to find the icon again.
 
 ## Interface languages
 

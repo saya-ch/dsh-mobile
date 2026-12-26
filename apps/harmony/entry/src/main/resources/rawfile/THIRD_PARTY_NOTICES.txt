@@ -1,0 +1,24 @@
+DSH Mobile HarmonyOS Client — Third-Party Notices
+=================================================
+
+License
+-------
+The DSH Mobile HarmonyOS client is licensed under the Apache License, Version 2.0.
+See the repository LICENSE file for the full license text.
+
+Third-Party Dependencies
+------------------------
+This HarmonyOS entry module declares zero third-party OHPM runtime or build dependencies:
+  - dependencies: {}
+  - devDependencies: {}
+
+Platform SDK
+------------
+This client relies solely on official HarmonyOS SDK kits provided by the operating
+system and DevEco Command Line Tools (API 20).
+
+Full Repository Notices
+-----------------------
+For complete third-party notices covering the broader DSH Mobile repository (including
+the plugin and other clients), see THIRD_PARTY_NOTICES.md and LICENSE in the repository
+root.

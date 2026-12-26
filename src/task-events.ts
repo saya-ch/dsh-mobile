@@ -1,10 +1,9 @@
 /**
  * Host-side task-completion fan-out for phone notifications.
  *
- * The exact moment a run ends is known only on the Host (the phone page can
- * merely infer it from UI state), so this module watches the public
- * `session/event` bus for completed root turns and hands them to a hub that
- * fans out to every live mobile gateway.
+ * A completed root turn can be an intermediate team handoff. Consult the
+ * optional subagent runtime before publishing success to either Android path:
+ * both the task event and the progress snapshot can trigger a notification.
  *
  * Phones still render the final notification locally, but the event carries an
  * optional, already-bounded title/body derived from the Session title and the
@@ -13,7 +12,9 @@
  * fields are absent, so older Apps that ignore the new fields keep working.
  */
 
-import type { TaskProgressSnapshot } from './task-progress.js'
+import type { TaskProgressSnapshot, TaskProgressTracker } from './task-progress.js'
+import { OUTCOME_TTL_MS } from './mobile-push/contracts.js'
+import { createTeamWaiter, queuesNewTurn } from './team-work.js'
 import { boundedSensitiveText } from './sensitive-text.js'
 
 /** A completed root turn worth announcing on paired phones. */
@@ -44,10 +45,13 @@ export interface TaskTurnEvent {
 
 /** Structural slice of the Host context this module needs (keeps tests cordis-free). */
 export interface TaskEventContext {
+  get?: (name: string) => unknown
   on(event: 'session/event', handler: (session: TaskEventSession, event: TaskTurnEvent) => void): () => void
 }
 
 export interface TaskEventWatcherOptions {
+  /** Feed the same completion decision to Android's independent progress renderer. */
+  readonly progress?: Pick<TaskProgressTracker, 'observe' | 'settleTeamTurn'>
   /** Trailing debounce per session that merges turn-boundary bursts. */
   readonly debounceMs?: number
   readonly onTaskCompleted: (event: TaskCompletionEvent) => void
@@ -69,8 +73,8 @@ export const TASK_ANNOUNCEMENT_LIMITS = Object.freeze({
   body: 200,
 } as const)
 
-/** Bounded number of Sessions whose pending assistant line is retained. */
-const MAX_PENDING_TEXT = 128
+/** Bound the notification watcher's per-session history, independent of active timers. */
+const MAX_TRACKED_SESSIONS = 128
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -78,18 +82,17 @@ function record(value: unknown): Record<string, unknown> | undefined {
     : undefined
 }
 
-function turnNumber(value: unknown): number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0
+function turnNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
 }
 
-function turnData(value: unknown): { turn: number; completed: boolean } {
-  const data = record(value)
-  if (data === undefined) return { turn: 0, completed: false }
-  const reason = data.reason as { readonly kind?: unknown } | string | null | undefined
-  const completed = typeof reason === 'string'
-    ? reason === 'completed'
-    : reason !== null && typeof reason === 'object' && (reason as { readonly kind?: unknown }).kind === 'completed'
-  return { turn: turnNumber(data.turn), completed }
+function remember<T>(entries: Map<string, T>, id: string, value: T): void {
+  entries.delete(id)
+  entries.set(id, value)
+  if (entries.size > MAX_TRACKED_SESSIONS) {
+    const oldest = entries.keys().next()
+    if (!oldest.done) entries.delete(oldest.value)
+  }
 }
 
 /**
@@ -157,65 +160,122 @@ function sessionTitle(
  */
 export function watchTaskCompletions(ctx: TaskEventContext, options: TaskEventWatcherOptions): () => void {
   const debounceMs = options.debounceMs ?? TASK_EVENT_DEBOUNCE_MS
-  const pending = new Map<string, ReturnType<typeof setTimeout>>()
-  const cancelPending = (sessionId: string): void => {
-    const timer = pending.get(sessionId)
-    if (timer !== undefined) clearTimeout(timer)
+  type Pending = {
+    event: TaskCompletionEvent
+    expiresAt: number
+    timer: ReturnType<typeof setTimeout>
+    awaiting: Promise<void> | undefined
+    debounced: boolean
+  }
+  const pending = new Map<string, Pending>()
+  const settleProgress = ({ sessionId, turn }: TaskCompletionEvent, state: 'completed' | 'idle'): void => {
+    // A failed widget update must not drop the independent completion stream.
+    try { options.progress?.settleTeamTurn(sessionId, turn, state) } catch { /* best effort */ }
+  }
+  const observeProgress = (session: TaskEventSession, event: TaskTurnEvent, deferSuccess?: boolean): void => {
+    // A failed widget update must not drop the independent completion stream or escape onto the Host bus.
+    try { options.progress?.observe(session, event, deferSuccess) } catch { /* best effort */ }
+  }
+  const cancelPending = (sessionId: string, settle = true): void => {
+    const item = pending.get(sessionId)
+    if (!item) return
+    clearTimeout(item.timer)
     pending.delete(sessionId)
+    if (settle && item.awaiting) settleProgress(item.event, 'idle')
   }
-  /** First non-empty assistant line of the latest turn per root Session. */
-  const assistantLines = new Map<string, { turn: number; line: string }>()
-  const rememberLine = (sessionId: string, turn: number, line: string): void => {
-    if (assistantLines.size >= MAX_PENDING_TEXT && !assistantLines.has(sessionId)) {
-      const oldest = assistantLines.keys().next()
-      if (!oldest.done) assistantLines.delete(oldest.value)
-    }
-    const existing = assistantLines.get(sessionId)
-    if (existing === undefined || existing.turn !== turn) assistantLines.set(sessionId, { turn, line })
+  const announce = (item: Pending): void => {
+    const { sessionId, turn } = item.event
+    // Progress subscribers can start another turn synchronously. Timers may
+    // also fire long after a wait settled if the host went to sleep.
+    if (pending.get(sessionId) !== item) return
+    clearTimeout(item.timer)
+    pending.delete(sessionId)
+    if (Date.now() >= item.expiresAt) return
+    try { options.onTaskCompleted(item.event) } catch { return }
+    try { options.log?.('task-completed-announced', { sessionId, turn }) } catch { /* diagnostics only */ }
   }
+  const waitForTeam = createTeamWaiter(ctx, (id, token) => {
+    const item = pending.get(id)
+    if (item?.awaiting !== token) return
+    if (Date.now() >= item.expiresAt) return cancelPending(id)
+    item.awaiting = undefined
+    settleProgress(item.event, 'completed')
+    if (item.debounced) announce(item)
+  })
+  // Remember the first assistant line only until the turn closes. Keep a bounded
+  // turn marker afterwards so a delayed or duplicate end cannot alert again.
+  type TurnMark = { turn: number | undefined; ended: boolean; line?: string }
+  const turnMarks = new Map<string, TurnMark>()
   const disposeListener = ctx.on('session/event', (session, event) => {
-    if (session.header?.parentSession !== undefined && session.header?.parentSession !== null) return
+    if (session.header?.parentSession != null) {
+      observeProgress(session, event)
+      return
+    }
     const sessionId = String(session.id)
+    // A delayed event of an older turn can neither clobber nor re-announce the latest one.
+    const data = record(event.data)
+    const numbered = turnNumber(data?.turn)
+    const seen = turnMarks.get(sessionId)
+    const previous = seen?.turn ?? pending.get(sessionId)?.event.turn
+    if (numbered !== undefined && previous !== undefined && numbered < previous) return
+    const known = numbered ?? previous
+    const turn = known ?? 0
     if (event.type === 'turn/start') {
-      cancelPending(sessionId)
-      assistantLines.delete(sessionId)
+      // A retry supersedes the old attempt without publishing a transient idle state.
+      cancelPending(sessionId, false)
+    } else if (queuesNewTurn(event)) cancelPending(sessionId)
+    // This turn is already closed even though Android still shows its team as
+    // running. Late tool or text events cannot reopen it or supply a new preview.
+    const held = pending.get(sessionId)
+    if (held && event.type !== 'turn/end') {
+      if (turn <= held.event.turn) return
+      const activatesWork = event.type === 'step/start' || event.type === 'assistant/message'
+        || event.type === 'tool/call' || event.type === 'tool/result'
+      cancelPending(sessionId, !activatesWork) // A later turn is already visible even if its start was missed.
+    }
+    if (event.type !== 'turn/end') {
+      const mark = event.type === 'turn/start' || !seen || seen.turn !== known ? { turn: known, ended: false } : seen
+      if (event.type === 'assistant/message' && !mark.ended && mark.line === undefined) {
+        const line = firstNonEmptyLine(assistantMessageText(event))
+        if (line !== undefined) mark.line = line
+      }
+      if (mark !== seen) remember(turnMarks, sessionId, mark)
+      observeProgress(session, event)
       return
     }
-    if (event.type === 'assistant/message') {
-      const turn = turnNumber(record(event.data)?.turn)
-      const line = firstNonEmptyLine(assistantMessageText(event))
-      if (line !== undefined) rememberLine(sessionId, turn, line)
-      return
-    }
-    if (event.type !== 'turn/end') return
-    const { turn, completed } = turnData(event.data)
-    if (!completed) {
-      cancelPending(sessionId)
-      assistantLines.delete(sessionId)
-      return
-    }
-    const pendingLine = assistantLines.get(sessionId)
+    const completed = data?.reason === 'completed' || record(data?.reason)?.kind === 'completed'
+    // Don't deduplicate two unknown legacy turns as if they were both turn zero.
+    if (completed && (held?.event.turn === turn || (seen?.ended && seen.turn === turn))) return
+    remember(turnMarks, sessionId, { turn: known, ended: true })
+    cancelPending(sessionId, false)
+    // Without any known turn there is nothing to hold: announce like an ordinary completion.
+    const awaiting = completed && known !== undefined ? waitForTeam(sessionId) : undefined
+    observeProgress(session, event, awaiting !== undefined)
+    if (!completed) return
     const announcement = taskAnnouncementText(
       sessionTitle(options.readSessionTitle, session),
-      pendingLine?.turn === turn ? pendingLine.line : undefined,
+      seen?.turn === known ? seen?.line : undefined,
     )
-    assistantLines.delete(sessionId)
-    cancelPending(sessionId)
-    pending.set(sessionId, setTimeout(() => {
-      pending.delete(sessionId)
-      options.log?.('task-completed-announced', { sessionId, turn })
-      options.onTaskCompleted(Object.freeze({
-        sessionId,
-        turn,
-        ...(announcement === undefined ? {} : announcement),
-      }))
-    }, debounceMs))
+    const item: Pending = {
+      event: Object.freeze({ sessionId, turn, ...announcement }),
+      expiresAt: Date.now() + OUTCOME_TTL_MS,
+      awaiting,
+      debounced: false,
+      timer: setTimeout(() => {
+        item.debounced = true
+        if (!item.awaiting) return announce(item)
+        // Do not retain bounded lock-screen text indefinitely if the team never settles.
+        item.timer = setTimeout(() => cancelPending(sessionId), Math.max(0, item.expiresAt - Date.now()))
+        item.timer.unref?.()
+      }, debounceMs),
+    }
+    pending.set(sessionId, item)
   })
   return () => {
     disposeListener()
-    for (const timer of pending.values()) clearTimeout(timer)
+    for (const item of pending.values()) clearTimeout(item.timer)
     pending.clear()
-    assistantLines.clear()
+    turnMarks.clear()
   }
 }
 

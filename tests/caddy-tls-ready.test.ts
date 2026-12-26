@@ -27,9 +27,17 @@ async function serverFixture({ hold = false, reset = false }: { hold?: boolean; 
   const context = createSecureContext({ key: certificate.private, cert: certificate.cert })
   const entered = deferred<void>(); const secondEntered = deferred<void>(); const rejected = deferred<void>()
   const sockets = new Set<Socket>(); const socketClosures: Promise<void>[] = []
+  let currentSocket: Socket | undefined
+  let cancelledSocket: Socket | undefined
+  const socketErrors: Error[] = []
   let ready = false; let attempts = 0; let applicationBytes = 0
   const callbacks: (() => void)[] = []
   const server = createServer(socket => {
+    currentSocket = socket
+    // A cancelled probe may reset the server socket while an alert is in flight.
+    socket.on('error', (error: NodeJS.ErrnoException) => {
+      if (socket !== cancelledSocket || error.code !== 'ECONNRESET') socketErrors.push(error)
+    })
     attempts++
     if (attempts === 2) secondEntered.resolve()
     if (ready) {
@@ -39,6 +47,7 @@ async function serverFixture({ hold = false, reset = false }: { hold?: boolean; 
       return
     }
     socket.once('data', () => {
+      if (socket === cancelledSocket) return
       entered.resolve()
       const pending = (): void => {
         // A Go GetCertificate failure sends fatal alert 80, not Node's SNI-callback TCP reset.
@@ -55,15 +64,19 @@ async function serverFixture({ hold = false, reset = false }: { hold?: boolean; 
     socketClosures.push(new Promise<void>(resolve => { socket.once('close', () => { sockets.delete(socket); resolve() }) }))
   })
   cleanups.push(async () => {
-    for (const callback of callbacks.splice(0)) callback()
+    callbacks.length = 0
+    const serverClosed = new Promise<void>((resolve, reject) => {
+      server.close(error => error ? reject(error) : resolve())
+    })
     for (const socket of sockets) socket.destroy()
-    await Promise.all(socketClosures)
-    await new Promise<void>((resolve, reject) => { server.close(error => error ? reject(error) : resolve()) })
+    await Promise.all([serverClosed, ...socketClosures])
+    if (socketErrors.length) throw new AggregateError(socketErrors, 'Unexpected TLS fixture socket errors')
   })
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve) })
   const address = server.address()
   if (address === null || typeof address === 'string') throw new Error('Missing TLS fixture listener')
   return { port: address.port, entered: entered.promise, secondEntered: secondEntered.promise, rejected: rejected.promise,
+    cancel: () => { cancelledSocket = currentSocket; callbacks.length = 0 },
     ready: () => { ready = true }, release: () => { for (const callback of callbacks.splice(0)) callback() },
     attempts: () => attempts, applicationBytes: () => applicationBytes,
     closed: async () => { await Promise.all(socketClosures); expect(sockets.size).toBe(0) } }
@@ -129,9 +142,9 @@ describe('Caddy fixture TLS readiness', () => {
     const abort = new AbortController(); const reason = new Error('fixture_cancelled')
     const result = waitForCaddyTls(options(fixture.port, abort.signal)).catch((error: unknown) => error)
     await fixture.entered
+    fixture.cancel()
     abort.abort(reason)
     expect(await result).toBe(reason)
-    fixture.release()
     await fixture.closed()
     expect(fixture.attempts()).toBe(1)
     expect(fixture.applicationBytes()).toBe(0)
@@ -152,7 +165,9 @@ describe('Caddy fixture TLS readiness', () => {
     try {
       await Promise.race([fixture.entered, waiting.then(() => { throw new Error('Readiness completed before the first connection') })])
       await Promise.race([fixture.secondEntered, waiting.then(() => { throw new Error('Readiness completed before the second connection') })])
-      deadline.single(); deadline.fire()
+      deadline.single()
+      fixture.cancel()
+      deadline.fire()
       await expect(waiting).rejects.toThrow('caddy_tls_ready_timeout')
       deadline.single()
       expect(fixture.attempts()).toBeGreaterThan(1)
@@ -175,10 +190,11 @@ describe('Caddy fixture TLS readiness', () => {
     cleanups.push(dispose)
     try {
       await Promise.race([fixture.entered, waiting.then(() => { throw new Error('Readiness completed before its held handshake') })])
-      deadline.single(); deadline.fire()
+      deadline.single()
+      fixture.cancel()
+      deadline.fire()
       await expect(waiting).rejects.toThrow('caddy_tls_ready_timeout')
       deadline.single()
-      fixture.release()
       await fixture.closed()
       expect(fixture.attempts()).toBe(1)
       expect(fixture.applicationBytes()).toBe(0)

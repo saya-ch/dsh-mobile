@@ -25,6 +25,18 @@ internal sealed class IrohCarrier : IDisposable
     /// <summary>Last stderr lines, used to translate sidecar failures into actionable hints.</summary>
     internal string Diagnostics { get { lock (_diagnosticsLock) return _diagnostics.ToString(); } }
 
+    /// <summary>True when the sidecar process has already exited or has no active handle.</summary>
+    internal bool HasExited
+    {
+        get
+        {
+            var process = _process;
+            if (process is null) return true;
+            try { return process.HasExited; }
+            catch (InvalidOperationException) { return true; }
+        }
+    }
+
     internal event Action<string>? Log;
     internal event Action<string>? Failed;
 
@@ -163,7 +175,7 @@ internal sealed class IrohCarrier : IDisposable
         if (!SidecarProvisioner.Verify(_exePath))
             throw new InvalidOperationException("iroh sidecar failed SHA-256 pin verification; refusing to launch");
         var psi = BuildStartInfo(_exePath);
-        // The pinned sidecar predates --relay-url: passing the flag to it would
+        // A sidecar older than 0.1.0-alpha.3 predates --relay-url: passing the flag to it would
         // fail with an unknown-argument error instead of a usable diagnosis.
         if ((device.RelayUrls ?? []).Length > 0 && !SidecarSupportsRelay)
         {

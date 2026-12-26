@@ -46,6 +46,7 @@ export type IrohSidecarCommand =
   | { readonly version: 1; readonly type: 'pairing-begin' }
   | { readonly version: 1; readonly type: 'device-list' }
   | { readonly version: 1; readonly type: 'device-forget'; readonly id: string }
+  | { readonly version: 1; readonly type: 'network-change' }
   | { readonly version: 1; readonly type: 'shutdown' }
 
 /** Strict parent-to-sidecar v1 command encoder. */
@@ -53,7 +54,7 @@ export function encodeIrohCommand(message: IrohSidecarCommand): string {
   if (message?.version !== 1) throw new Error('invalid sidecar command version')
   const fields = message.type === 'device-forget' ? ['version', 'type', 'id'] as const : ['version', 'type'] as const
   if (!hasExactFields(message, fields)
-    || !['pairing-begin', 'device-list', 'device-forget', 'shutdown'].includes(message.type)
+    || !['pairing-begin', 'device-list', 'device-forget', 'network-change', 'shutdown'].includes(message.type)
     || (message.type === 'device-forget' && !isEndpointId((message as { id: unknown }).id))) {
     throw new Error('invalid sidecar command')
   }

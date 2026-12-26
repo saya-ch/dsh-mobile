@@ -23,6 +23,60 @@ export interface PairingTarget {
   mode: AccessMode
 }
 
+export interface ConnectionInput {
+  origin: GatewayOrigin
+  initialUrl: string
+  pairTarget: PairingTarget | null
+}
+
+export interface DiscoveredGateway {
+  deviceName: string
+  origin: GatewayOrigin
+  instanceId: string
+}
+
+interface Ipv4Range {
+  network: number
+  prefix: number
+}
+
+export const DISCOVERY_QUERY: string = 'DSH_MOBILE_DISCOVER_V1'
+export const DISCOVERY_PROTOCOL: number = 1
+export const DISCOVERY_DEFAULT_PORT: number = 3443
+export const MAX_DOWNLOAD_BYTES: number = 256 * 1024 * 1024
+export const STALE_DOWNLOAD_AGE_MS: number = 24 * 60 * 60 * 1000
+
+const CPOLAR_SUFFIXES: string[] = ['.cpolar.cn', '.cpolar.io', '.cpolar.top', '.cpolar.com']
+const CLOUDFLARED_SUFFIXES: string[] = ['.trycloudflare.com']
+const SUPPORTED_REMOTE_SUFFIXES: string[] = ['.ts.net', '.cpolar.cn', '.cpolar.io', '.cpolar.top', '.cpolar.com', '.trycloudflare.com']
+const DISCOVERY_KEYS: string[] = ['deviceName', 'instanceId', 'origin', 'port', 'protocol']
+const DISCOVERY_UNSAFE_NAME_CHARS: RegExp = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/
+const DOWNLOAD_MIME_TYPE: RegExp = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+*-]+$/
+const DOWNLOAD_CONTROL_CHARS: RegExp = /[\u0000-\u001f\u007f]/g
+const DOWNLOAD_SEPARATORS: RegExp = /[\\/]+/g
+const MAX_DOWNLOAD_FILENAME_CHARS: number = 120
+
+const NON_ROUTABLE_RANGES: Ipv4Range[] = [
+  { network: 0x00000000, prefix: 8 },
+  { network: 0x0a000000, prefix: 8 },
+  { network: 0x64400000, prefix: 10 },
+  { network: 0x7f000000, prefix: 8 },
+  { network: 0xa9fe0000, prefix: 16 },
+  { network: 0xac100000, prefix: 12 },
+  { network: 0xc0000000, prefix: 24 },
+  { network: 0xc0000200, prefix: 24 },
+  { network: 0xc01fc400, prefix: 24 },
+  { network: 0xc034c100, prefix: 24 },
+  { network: 0xc0586300, prefix: 24 },
+  { network: 0xc0a80000, prefix: 16 },
+  { network: 0xc0af3000, prefix: 24 },
+  { network: 0xc6120000, prefix: 15 },
+  { network: 0xc6336400, prefix: 24 },
+  { network: 0xcb007100, prefix: 24 },
+  { network: 0xe0000000, prefix: 4 },
+  { network: 0xf0000000, prefix: 4 },
+]
+
 export interface NativeSession {
   instanceId: string
   deviceId: string
@@ -310,7 +364,288 @@ export function parsePairingTarget(raw: string): PairingTarget | null {
   const instanceId: string = legacy !== null ? legacy[1] : keyed![2]
   const token: string = legacy !== null ? legacy[2] : keyed![3]
   const requiresCa: boolean = keyed !== null && keyed[1] === '2'
-  return { origin, instanceId, token, requiresCa, mode: isIpOrLocal(origin.host) ? 'LAN' : 'REMOTE' }
+  return { origin, instanceId, token, requiresCa, mode: isRemoteCandidate(origin.host) ? 'REMOTE' : 'LAN' }
+}
+
+/** Accept a literal IPv4 as remote only when globally routable (IANA special-purpose excluded). */
+export function isPublicIpv4(host: string): boolean {
+  if (!IPV4.test(host)) return false
+  const parts: string[] = host.split('.')
+  if (parts.length !== 4) return false
+  const octets: number[] = []
+  for (const part of parts) {
+    const num: number = Number(part)
+    if (!Number.isInteger(num) || num < 0 || num > 255) return false
+    octets.push(num)
+  }
+  const value: number = (((octets[0] * 256 + octets[1]) * 256 + octets[2]) * 256 + octets[3]) >>> 0
+  for (const range of NON_ROUTABLE_RANGES) {
+    const mask: number = range.prefix === 0 ? 0 : ((0xffffffff << (32 - range.prefix)) >>> 0)
+    if (((value & mask) >>> 0) === range.network) return false
+  }
+  return true
+}
+
+export function isSupportedRemoteHost(host: string): boolean {
+  const normalized: string = host.toLowerCase()
+  return SUPPORTED_REMOTE_SUFFIXES.some((suffix: string) => normalized.endsWith(suffix))
+}
+
+export function isCpolarHost(host: string): boolean {
+  const normalized: string = host.toLowerCase()
+  return CPOLAR_SUFFIXES.some((suffix: string) => normalized.endsWith(suffix))
+}
+
+export function needsTailscaleVpnNotice(host: string): boolean {
+  return host.toLowerCase().endsWith('.ts.net')
+}
+
+export function isRemoteCandidate(host: string): boolean {
+  const normalized: string = host.toLowerCase().replace(/\.+$/, '')
+  if (isSupportedRemoteHost(normalized)) return true
+  if (isPublicIpv4(normalized)) return true
+  if (
+    normalized.length === 0 ||
+    normalized.includes(':') ||
+    normalized === 'localhost' ||
+    normalized.endsWith('.local') ||
+    normalized.endsWith('.lan') ||
+    normalized.endsWith('.home') ||
+    normalized.endsWith('.internal') ||
+    normalized.endsWith('.localhost')
+  ) {
+    return false
+  }
+  const labels: string[] = normalized.split('.')
+  if (labels.length < 2 || labels.every((label: string) => /^[0-9]+$/.test(label))) return false
+  return labels.every((label: string) => DNS_LABEL.test(label))
+}
+
+export function isAllowedForMode(mode: AccessMode, host: string): boolean {
+  return mode === 'REMOTE' ? isRemoteCandidate(host) : !isRemoteCandidate(host)
+}
+
+export function parseManualOriginInput(raw: string): GatewayOrigin | null {
+  return normalizeOrigin(raw)
+}
+
+/**
+ * Parses a manual connection URL: a plain HTTPS origin, `/mobile-access/pair`,
+ * or a validated pairing link with `#key=...` or `#instance=...&token=...`.
+ */
+export function parseConnectionInput(raw: string): ConnectionInput | null {
+  const value: string = raw.trim()
+  if (value.length === 0 || value.length > 4096 || INVALID_URL.test(value) || value.includes('@')) return null
+  const origin: GatewayOrigin | null = parseOriginWithSchemes(value, ['https'])
+  if (origin === null) return null
+  const schemeAt: number = value.toLowerCase().indexOf('://') + 3
+  const pathAt: number = value.indexOf('/', schemeAt)
+  const queryAt: number = value.indexOf('?', schemeAt)
+  const hashAt: number = value.indexOf('#', schemeAt)
+  if (queryAt >= 0) return null
+  if (pathAt < 0) {
+    if (hashAt >= 0) return null
+    return { origin, initialUrl: origin.serialized, pairTarget: null }
+  }
+  const path: string = value.substring(pathAt, hashAt < 0 ? value.length : hashAt)
+  if (path === '/') {
+    if (hashAt >= 0) return null
+    return { origin, initialUrl: origin.serialized, pairTarget: null }
+  }
+  if (path !== PAIR_PATH) return null
+  if (hashAt < 0) {
+    return { origin, initialUrl: origin.serialized + PAIR_PATH, pairTarget: null }
+  }
+  const pairTarget: PairingTarget | null = parsePairingTarget(value)
+  if (pairTarget === null) return null
+  const fragment: string = value.substring(hashAt + 1)
+  return {
+    origin: pairTarget.origin,
+    initialUrl: pairTarget.origin.serialized + PAIR_PATH + '#' + fragment,
+    pairTarget,
+  }
+}
+
+/** Validates a LAN discovery announcement matching LanDiscovery.kt parseAnnouncement. */
+export function parseDiscoveryAnnouncement(raw: string, remoteAddress: string | null): DiscoveredGateway | null {
+  if (typeof raw !== 'string' || raw.length === 0 || raw.length > 2048) return null
+  let parsed: Object
+  try {
+    parsed = JSON.parse(raw) as Object
+  } catch (_) {
+    return null
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+  const body: Record<string, Object> = parsed as Record<string, Object>
+  const keys: string[] = Object.keys(body).sort()
+  if (keys.length !== DISCOVERY_KEYS.length || keys.some((key: string, index: number) => key !== DISCOVERY_KEYS[index])) {
+    return null
+  }
+  if (typeof body.protocol !== 'number' || body.protocol !== DISCOVERY_PROTOCOL) return null
+  if (typeof body.instanceId !== 'string' || !INSTANCE_ID.test(body.instanceId)) return null
+  if (typeof body.deviceName !== 'string' || body.deviceName.trim().length === 0 || body.deviceName.length > 63 ||
+    DISCOVERY_UNSAFE_NAME_CHARS.test(body.deviceName)) {
+    return null
+  }
+  if (typeof body.origin !== 'string' || typeof body.port !== 'number') return null
+  const origin: GatewayOrigin | null = normalizeOrigin(body.origin)
+  if (origin === null || body.port !== origin.port) return null
+  if (remoteAddress !== null && origin.host !== remoteAddress) return null
+  return {
+    deviceName: body.deviceName,
+    origin,
+    instanceId: body.instanceId,
+  }
+}
+
+export function sanitizeDownloadFilename(raw: string): string {
+  let cleaned: string = raw.replace(DOWNLOAD_CONTROL_CHARS, '').replace(DOWNLOAD_SEPARATORS, '')
+  while (cleaned.includes('..')) {
+    cleaned = cleaned.replace('..', '')
+  }
+  cleaned = cleaned.replace(/^[. ]+/, '').replace(/[. ]+$/, '')
+  if (cleaned.length === 0) return 'download'
+  if (cleaned.length > MAX_DOWNLOAD_FILENAME_CHARS) {
+    const dotIndex: number = cleaned.lastIndexOf('.')
+    if (dotIndex > 0 && cleaned.length - dotIndex <= 16) {
+      const ext: string = cleaned.substring(dotIndex)
+      const stemLimit: number = MAX_DOWNLOAD_FILENAME_CHARS - ext.length
+      const stem: string = stemLimit > 0 ? cleaned.substring(0, stemLimit).replace(/[. ]+$/, '') : ''
+      cleaned = stem.length > 0 ? stem + ext : cleaned.substring(0, MAX_DOWNLOAD_FILENAME_CHARS)
+    } else {
+      cleaned = cleaned.substring(0, MAX_DOWNLOAD_FILENAME_CHARS).replace(/[. ]+$/, '')
+    }
+  }
+  return cleaned.length > 0 ? cleaned : 'download'
+}
+
+export function downloadFilenameFromContentDisposition(header: string | null): string | null {
+  if (header === null || typeof header !== 'string') return null
+  const trimmed: string = header.trim()
+  if (trimmed.length === 0) return null
+  const extMatch: RegExpMatchArray | null = trimmed.match(/;\s*filename\*\s*=\s*([^;]+)/i)
+  if (extMatch !== null) {
+    const rawValue: string = extMatch[1].trim().replace(/^"(.*)"$/, '$1')
+    const quoteEnd: number = rawValue.indexOf("''")
+    const encoded: string = quoteEnd >= 0
+      ? rawValue.substring(quoteEnd + 2)
+      : rawValue.replace(/^[A-Za-z0-9_-]+'[^']*'/, '')
+    try {
+      const decoded: string = decodeURIComponent(encoded).trim()
+      if (decoded.length > 0) return sanitizeDownloadFilename(decoded)
+    } catch (_) {
+      // Fall through to plain filename parameter when filename* is malformed.
+    }
+  }
+  const plainMatch: RegExpMatchArray | null = trimmed.match(/;\s*filename\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;\s]+))/i)
+  if (plainMatch !== null) {
+    const candidate: string = (plainMatch[1] !== undefined ? plainMatch[1].replace(/\\(.)/g, '$1') : plainMatch[2]).trim()
+    if (candidate.length > 0) return sanitizeDownloadFilename(candidate)
+  }
+  return null
+}
+
+export function workspaceDownloadFilename(url: string): string | null {
+  if (urlPathname(url) !== '/api/file') return null
+  const schemeEnd: number = url.toLowerCase().indexOf('://')
+  if (schemeEnd < 0) return null
+  const queryAt: number = url.indexOf('?', schemeEnd + 3)
+  if (queryAt < 0) return null
+  const hashAt: number = url.indexOf('#', queryAt)
+  const query: string = url.substring(queryAt + 1, hashAt < 0 ? url.length : hashAt)
+  const pairs: string[] = query.split('&')
+  for (const pair of pairs) {
+    const eqAt: number = pair.indexOf('=')
+    const key: string = eqAt >= 0 ? pair.substring(0, eqAt) : pair
+    if (key !== 'path') continue
+    const rawValue: string = eqAt >= 0 ? pair.substring(eqAt + 1) : ''
+    try {
+      const decoded: string = decodeURIComponent(rawValue.replace(/\+/g, '%20')).replace(/\\/g, '/')
+      const slashAt: number = decoded.lastIndexOf('/')
+      const base: string = slashAt >= 0 ? decoded.substring(slashAt + 1) : decoded
+      if (base.length > 0 && base !== '.' && base !== '..') return base
+    } catch (_) {
+      return null
+    }
+    return null
+  }
+  return null
+}
+
+export function resolveDownloadFilename(url: string, contentDisposition: string | null): string {
+  const fromHeader: string | null = downloadFilenameFromContentDisposition(contentDisposition)
+  if (fromHeader !== null) return fromHeader
+  const fromWorkspace: string | null = workspaceDownloadFilename(url)
+  if (fromWorkspace !== null) return sanitizeDownloadFilename(fromWorkspace)
+  const pathname: string = urlPathname(url)
+  const slashAt: number = pathname.lastIndexOf('/')
+  const rawBase: string = slashAt >= 0 ? pathname.substring(slashAt + 1) : pathname
+  try {
+    const decoded: string = decodeURIComponent(rawBase)
+    if (decoded.trim().length > 0) return sanitizeDownloadFilename(decoded)
+  } catch (_) {
+    if (rawBase.trim().length > 0) return sanitizeDownloadFilename(rawBase)
+  }
+  return 'download'
+}
+
+function normalizedMimeType(raw: string | null): string | null {
+  if (raw === null || typeof raw !== 'string') return null
+  const semiAt: number = raw.indexOf(';')
+  const value: string = (semiAt >= 0 ? raw.substring(0, semiAt) : raw).trim().toLowerCase()
+  return DOWNLOAD_MIME_TYPE.test(value) ? value : null
+}
+
+function mimeTypeFromExtension(ext: string): string | null {
+  switch (ext) {
+    case 'pdf': return 'application/pdf'
+    case 'txt': return 'text/plain'
+    case 'log': return 'text/plain'
+    case 'md': return 'text/markdown'
+    case 'json': return 'application/json'
+    case 'csv': return 'text/csv'
+    case 'xml': return 'application/xml'
+    case 'html': return 'text/html'
+    case 'htm': return 'text/html'
+    case 'css': return 'text/css'
+    case 'js': return 'application/javascript'
+    case 'ts': return 'text/typescript'
+    case 'yaml': return 'application/yaml'
+    case 'yml': return 'application/yaml'
+    case 'png': return 'image/png'
+    case 'jpg': return 'image/jpeg'
+    case 'jpeg': return 'image/jpeg'
+    case 'gif': return 'image/gif'
+    case 'webp': return 'image/webp'
+    case 'svg': return 'image/svg+xml'
+    case 'mp3': return 'audio/mpeg'
+    case 'wav': return 'audio/wav'
+    case 'mp4': return 'video/mp4'
+    case 'webm': return 'video/webm'
+    case 'zip': return 'application/zip'
+    case 'tar': return 'application/x-tar'
+    case 'gz': return 'application/gzip'
+    case 'hap': return 'application/octet-stream'
+    case 'apk': return 'application/vnd.android.package-archive'
+    case 'doc': return 'application/msword'
+    case 'docx': return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    case 'xls': return 'application/vnd.ms-excel'
+    case 'xlsx': return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    case 'ppt': return 'application/vnd.ms-powerpoint'
+    case 'pptx': return 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+    case 'wasm': return 'application/wasm'
+    case 'bin': return 'application/octet-stream'
+    default: return null
+  }
+}
+
+export function resolveDownloadMimeType(filename: string, reportedMime: string | null): string {
+  const reported: string = normalizedMimeType(reportedMime) ?? 'application/octet-stream'
+  if (reported !== 'application/octet-stream') return reported
+  const dotAt: number = filename.lastIndexOf('.')
+  if (dotAt < 0 || dotAt === filename.length - 1) return reported
+  const ext: string = filename.substring(dotAt + 1).toLowerCase()
+  return normalizedMimeType(mimeTypeFromExtension(ext)) ?? reported
 }
 
 export function isIpOrLocal(host: string): boolean {

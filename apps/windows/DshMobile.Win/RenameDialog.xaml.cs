@@ -11,6 +11,7 @@ public partial class RenameDialog : Window
     internal RenameDialog(string currentName)
     {
         InitializeComponent();
+        InputModality.Attach(this);
         NameBox.Text = currentName;
         NameBox.SelectAll();
         Loaded += (_, _) => NameBox.Focus();
