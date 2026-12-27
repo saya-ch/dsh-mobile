@@ -244,4 +244,41 @@ class NativeSessionCookieInstallerTest {
         assertEquals(2, failures)
         assertEquals(1, completions)
     }
+
+    @Test fun aDeferredFlushKeepsTheHostSlotAndSuppressesAWithdrawnCompletion() {
+        var pending: ((Throwable?) -> Unit)? = null
+        var current = true
+        var completed = 0
+        var failures = 0
+        val writes = ArrayDeque<(Boolean) -> Unit>()
+        val installer = NativeSessionCookieInstaller<String, String>(
+            write = { _, _, done -> writes.addLast(done) },
+            flush = {},
+            runFlush = { _, finished -> pending = finished },
+        )
+        installer.install("computer", listOf("session=one"), { current }, { failures++ }) { completed++ }
+        writes.removeFirst()(true)
+        assertTrue("Nothing completes before the flush reaches disk", pending != null)
+        assertEquals(0, completed)
+        installer.install("computer", listOf("session=two"), { true }, { failures++ }) { completed += 10 }
+        assertTrue("The next batch waits for the slot", writes.isEmpty())
+        current = false
+        pending!!(null)
+        assertEquals("A withdrawn owner is not completed", 0, completed % 10)
+        assertEquals(0, failures)
+        assertEquals("The queued batch starts after the flush", 1, writes.size)
+    }
+
+    @Test fun aDeferredFlushFailureEndsTheOwnerOnce() {
+        var pending: ((Throwable?) -> Unit)? = null
+        var failures = 0
+        val installer = NativeSessionCookieInstaller<String, String>(
+            write = { _, _, done -> done(true) },
+            flush = {},
+            runFlush = { _, finished -> pending = finished },
+        )
+        installer.install("computer", listOf("session=one"), { true }, { failures++ }) { throw AssertionError("completed") }
+        pending!!(IllegalStateException("Owned flush failure"))
+        assertEquals(1, failures)
+    }
 }

@@ -574,7 +574,7 @@ class MainActivity : Activity() {
         nativeBridge?.updateKeyboardState(NativeKeyboardState(false, false))
         // A floating window must keep drawing the page; only a real background pause stops it.
         if (!pictureInPictureRequested && !isInPictureInPictureMode) webView?.onPause()
-        CookieManager.getInstance().flush()
+        (application as MobileApplication).flushCookiesAsync()
         super.onPause()
     }
 
@@ -1141,7 +1141,7 @@ class MainActivity : Activity() {
                     if (!document.loadHooksHandled) {
                         displayScale?.onDocumentReady()
                         retryUrl = document.origin.serialized
-                        CookieManager.getInstance().flush()
+                        (application as MobileApplication).flushCookiesAsync()
                         nativeBridge?.injectPage()
                         bootAssetCache?.let(::logBootAssetMetrics)
                         document.loadHooksHandled = true
@@ -1637,8 +1637,9 @@ class MainActivity : Activity() {
         WebView.clearClientCertPreferences(null)
         preferences.edit().clear().apply()
         CookieManager.getInstance().removeAllCookies {
-            CookieManager.getInstance().flush()
-            if (!isFinishing && !isDestroyed) runOnUiThread { showConnectionCenter() }
+            (application as MobileApplication).flushCookiesAsync {
+                if (!isFinishing && !isDestroyed) showConnectionCenter()
+            }
         }
     }
 
@@ -5439,7 +5440,7 @@ class MainActivity : Activity() {
                         inspectNotificationDocument(browser, it, browser.url.orEmpty())
                     }
                     retryUrl = origin.serialized
-                    CookieManager.getInstance().flush()
+                    (application as MobileApplication).flushCookiesAsync()
                     nativeBridge?.injectPage()
                     secureWebViewClient?.currentDocumentGeneration?.let(::inspectVisibleContent)
                     bootAssetCache?.let(::logBootAssetMetrics)

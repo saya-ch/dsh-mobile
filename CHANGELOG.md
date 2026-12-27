@@ -2,6 +2,12 @@
 
 Notable changes are recorded here. GitHub Releases provide the downloadable packages and generated commit notes.
 
+## Unreleased
+
+### Android
+
+- Flush the WebView cookie store on a background thread instead of the UI thread, so pausing the Activity, finishing a page load or installing a session cannot block input while the platform writes to disk. A session install still holds its host slot until the flush finishes, and a withdrawn Activity is not completed. This addresses a foreground ANR report whose stack names no App frame, so it is a plausible cause rather than a confirmed one.
+
 ## Windows 0.1.7-alpha - 2026-12-26
 
 ### Windows client (prerelease, `windows-v*` track)
