@@ -20,6 +20,7 @@ import { installMobileFontPreference, MobileFontSizeRow } from './mobile-font.js
 import { COMPOSER_COLLAPSE_SETTINGS_ORDER, ComposerCollapseSettings } from './composer-collapse-settings.js'
 import { installMobileStatsDisclosure, MobileStatsToggle, MOBILE_STATS_COLLAPSED_ATTRIBUTE } from './mobile-stats-disclosure.js'
 import { STATS_TOGGLE_SETTINGS_ORDER, StatsToggleSettings } from './stats-toggle-settings.js'
+import { BACK_OPENS_DRAWER_SETTINGS_ORDER, BackOpensDrawerSettings } from './back-opens-drawer-settings.js'
 import { readStatsToggleEnabled, statsToggleAvailable, subscribeStatsToggleEnabled, syncStatsFeature } from './stats-toggle.js'
 import { MobileDisplayScaleRow } from './mobile-display-scale.js'
 import { installMobileGeneralSettingsGroup, registerMobileGeneralSetting } from './mobile-general-settings.js'
@@ -62,6 +63,7 @@ export type { MobileConnectionState } from './client-recovery.js'
 // the layout bundle reads it; publishing both sides keeps the cross-bundle
 // contract driveable from the shipped bundles in the browser fixture.
 export { readComposerCollapseEnabled, writeComposerCollapseEnabled } from './composer-collapse.js'
+export { readBackOpensDrawerEnabled, writeBackOpensDrawerEnabled } from './back-opens-drawer.js'
 
 export { DIAGNOSTIC_REASON_MESSAGES, DIAGNOSTIC_NETWORK_MESSAGES, DIAGNOSTIC_SCOPE_MESSAGES, LOCALIZED_DIAGNOSTIC_COPY, MOBILE_CONTROL_MESSAGES } from './client-messages.js'
 export type { MessageKey, MobileControlLocale } from './client-messages.js'
@@ -7340,6 +7342,9 @@ export function apply(ctx: ClientContext): void {
           id: 'dsh-mobile-stats-toggle', order: STATS_TOGGLE_SETTINGS_ORDER,
         }, () => createElement(StatsToggleSettings, { locale: selectedMobileControlLocale() }), ctx)
         : () => undefined
+      const removeBackOpensDrawerRow = registerMobileGeneralSetting(ctx.slots, {
+        id: 'dsh-mobile-back-opens-drawer', order: BACK_OPENS_DRAWER_SETTINGS_ORDER,
+      }, () => createElement(BackOpensDrawerSettings, { locale: selectedMobileControlLocale() }), ctx)
       const removeDisplayScale = registerMobileGeneralSetting(ctx.slots, {
         id: 'dsh-mobile-display-scale', order: 12,
       }, () => createElement(MobileDisplayScaleRow, { locale: selectedMobileControlLocale() }), ctx)
@@ -7361,6 +7366,7 @@ export function apply(ctx: ClientContext): void {
         removeSwitchComputer()
         removeDisplayScale()
         removeComposerCollapse()
+        removeBackOpensDrawerRow()
         removeStatsToggleRow()
         removeFontSetting()
       }

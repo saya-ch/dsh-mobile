@@ -15,6 +15,11 @@ import {
   sessionPrefetchConfigFrom,
   subscribeSessionPrefetchEnabled,
 } from './session-prefetch.js'
+import {
+  BackDrawerController,
+  readBackOpensDrawerEnabled,
+  subscribeBackOpensDrawerEnabled,
+} from './back-opens-drawer.js'
 
 export { MOBILE_LAYOUT_MESSAGES } from './mobile-layout-messages.js'
 export type { MobileLayoutLanguage } from './mobile-layout-messages.js'
@@ -617,6 +622,10 @@ class MobileLayoutController {
 
   closeDetails(): void {
     this.update({ detailsOpen: false, rightbarTrack: false, rightbarFullscreen: false })
+  }
+
+  openSidebar(): void {
+    this.update({ sidebarOpen: true })
   }
 
   closeSidebar(): void {
@@ -1389,18 +1398,38 @@ export function apply(ctx: MobileClientContext): void {
       // the optional service at gesture time rather than caching it at boot.
       requestDetailsClose,
     }))
+    const backDrawer = new BackDrawerController()
+    let lastSidebarOpen = controller.getSnapshot().sidebarOpen
+    const unsubscribeBackDrawerPref = subscribeBackOpensDrawerEnabled(enabled => {
+      if (!enabled) backDrawer.reset()
+    })
+    const unsubscribeBackDrawerLayout = controller.subscribe(() => {
+      const nextSidebarOpen = controller.getSnapshot().sidebarOpen
+      if ((nextSidebarOpen && !lastSidebarOpen) || viewportIsWide()) backDrawer.reset()
+      lastSidebarOpen = nextSidebarOpen
+    })
     const onNativeBack = (event: Event): void => {
       if (!event.cancelable || event.defaultPrevented) return
       const state = controller.getSnapshot()
-      if (state.detailsOpen) {
+      const narrow = !viewportIsWide()
+      const action = backDrawer.decide({
+        detailsOpen: state.detailsOpen,
+        drawerOpen: narrow && state.sidebarOpen,
+        mainPanelOpen: state.panelInfo.activePanelId !== null,
+        canOpenDrawer: narrow,
+      }, readBackOpensDrawerEnabled())
+      if (action === 'close-details') {
         event.preventDefault()
         requestDetailsClose()
-      } else if (!viewportIsWide() && state.sidebarOpen) {
+      } else if (action === 'close-drawer') {
         event.preventDefault()
         controller.closeSidebar()
-      } else if (state.panelInfo.activePanelId !== null) {
+      } else if (action === 'close-main-panel') {
         event.preventDefault()
         controller.selectPanel(null)
+      } else if (action === 'open-drawer') {
+        event.preventDefault()
+        controller.openSidebar()
       }
     }
     window.addEventListener('dsh-mobile:native-back', onNativeBack)
@@ -1412,6 +1441,9 @@ export function apply(ctx: MobileClientContext): void {
     retainMainPanels()
     return () => {
       window.removeEventListener('dsh-mobile:native-back', onNativeBack)
+      unsubscribeBackDrawerLayout()
+      unsubscribeBackDrawerPref()
+      backDrawer.reset()
       controller.dispose()
       disposePanels()
       disposeRoot()

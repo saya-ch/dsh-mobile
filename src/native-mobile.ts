@@ -17,6 +17,7 @@ import { pickBrowserFiles } from './browser-file-picker.js'
 import { installMobileSidebarScrollMemory } from './mobile-sidebar-scroll.js'
 import { WIDE_LAYOUT_ATTRIBUTE } from './mobile-layout-attributes.js'
 import { createPathCopyToast, installMobilePathCopy, PATH_COPY_TOUCH_QUERY } from './mobile-path-copy.js'
+import { BackDrawerController, readBackOpensDrawerEnabled, subscribeBackOpensDrawerEnabled } from './back-opens-drawer.js'
 
 export const NATIVE_MOBILE_OVERLAY_QUERY = '(max-width:768px)'
 const DEDICATED_SIDEBAR_SCOPE = `:where(.dshm-shell[${WIDE_LAYOUT_ATTRIBUTE}=\"0\"])`
@@ -1308,37 +1309,59 @@ interface StockMobileBackLayers {
   readonly detailsOpen: boolean
   readonly drawerOpen: boolean
   readonly mainPanelOpen: boolean
+  readonly canOpenDrawer?: boolean
 }
 
 interface StockMobileBackActions {
   closeDetails(): void
   closeDrawer(): void
   closeMainPanel(): void
+  openDrawer?(): void
 }
 
-/** Let the stock page close one visible layer before Android navigates its WebView. */
+interface StockMobileBackOptions {
+  readonly controller?: BackDrawerController
+  readonly isEnabled?: () => boolean
+}
+
+/** Let the stock page close one visible layer (or opt in to opening the drawer) before Android navigates its WebView. */
 export function installStockMobileBack(
   view: Window,
   current: () => StockMobileBackLayers | null,
   actions: StockMobileBackActions,
+  options: StockMobileBackOptions = {},
 ): () => void {
+  const controller = options.controller ?? new BackDrawerController()
+  const isEnabled = options.isEnabled ?? (() => readBackOpensDrawerEnabled())
   const onBack = (event: Event): void => {
     if (!event.cancelable || event.defaultPrevented) return
     const layers = current()
     if (layers === null) return
-    if (layers.detailsOpen) {
+    const action = controller.decide({
+      detailsOpen: layers.detailsOpen,
+      drawerOpen: layers.drawerOpen,
+      mainPanelOpen: layers.mainPanelOpen,
+      canOpenDrawer: layers.canOpenDrawer === true && typeof actions.openDrawer === 'function',
+    }, isEnabled())
+    if (action === 'close-details') {
       event.preventDefault()
       actions.closeDetails()
-    } else if (layers.drawerOpen) {
+    } else if (action === 'close-drawer') {
       event.preventDefault()
       actions.closeDrawer()
-    } else if (layers.mainPanelOpen) {
+    } else if (action === 'close-main-panel') {
       event.preventDefault()
       actions.closeMainPanel()
+    } else if (action === 'open-drawer') {
+      event.preventDefault()
+      actions.openDrawer?.()
     }
   }
   view.addEventListener('dsh-mobile:native-back', onBack)
-  return () => { view.removeEventListener('dsh-mobile:native-back', onBack) }
+  return () => {
+    view.removeEventListener('dsh-mobile:native-back', onBack)
+    controller.reset()
+  }
 }
 
 interface StockLayoutBackControl {
@@ -2365,6 +2388,17 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
     mediaRequestGeneration += 1
   }
 
+  const backDrawer = new BackDrawerController()
+  let lastDrawerOpen = false
+  const unsubscribeBackDrawerPref = subscribeBackOpensDrawerEnabled(enabled => {
+    if (!enabled) backDrawer.reset()
+  })
+  const syncBackDrawerState = (): void => {
+    const drawerOpen = overlayQuery.matches && sidebarRoot?.isConnected === true && !classToken(sidebarRoot, '_collapsed')
+    if ((drawerOpen && !lastDrawerOpen) || !overlayQuery.matches) backDrawer.reset()
+    lastDrawerOpen = drawerOpen
+  }
+
   const sync = (): void => {
     scheduled = 0
     const dedicatedCenter = document.querySelector<HTMLElement>('.dshm-main') ?? undefined
@@ -2498,13 +2532,13 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
       }
     }
     if (handle !== undefined) handle.dataset.dshMobileHandle = 'true'
-    if (sidebar === undefined) { sidebarScrollMemory.sync(); return }
+    if (sidebar === undefined) { syncBackDrawerState(); sidebarScrollMemory.sync(); return }
     sidebar.dataset.dshMobileSidebar = 'true'
     toggle = firstByClassSuffix(sidebar, '_toggle') as HTMLButtonElement | undefined
     let candidate = toggle?.parentElement
     while (candidate !== undefined && candidate !== null && candidate !== sidebar && !classToken(candidate, '_root')) candidate = candidate.parentElement
     sidebarRoot = candidate !== sidebar && candidate !== null ? candidate : undefined
-    if (sidebarRoot === undefined) return
+    if (sidebarRoot === undefined) { syncBackDrawerState(); return }
     sidebarRoot.dataset.dshMobileSidebarRoot = 'true'
     for (const brand of sidebarRoot.querySelectorAll<HTMLElement>('[class*="_fallbackBrandName"]')) {
       if (brand.textContent?.trim() === 'DSH Local Build') brand.textContent = 'DeepSeek Harness'
@@ -2514,6 +2548,7 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
     // class describes its fade animation, not the drawer's logical state.
     if (frame !== undefined) sidebar.dataset.open = String(!classToken(sidebarRoot, '_collapsed'))
     backdrop.hidden = frame === undefined || !drawerScrimVisible(classToken(sidebarRoot, '_collapsed'), overlayQuery.matches)
+    syncBackDrawerState()
     sidebarScrollMemory.sync()
   }
   const schedule = (): void => { if (scheduled === 0) scheduled = requestAnimationFrame(sync) }
@@ -2531,6 +2566,8 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
         && lastColumn !== '0px' && lastColumn !== '0',
       drawerOpen: overlayQuery.matches && sidebarRoot?.isConnected === true
         && toggle?.isConnected === true && !classToken(sidebarRoot, '_collapsed'),
+      canOpenDrawer: overlayQuery.matches && sidebarRoot?.isConnected === true
+        && toggle?.isConnected === true && classToken(sidebarRoot, '_collapsed'),
       mainPanelOpen: stockMainPanelOpen(backServices.getLayout()),
     }
   }, {
@@ -2546,11 +2583,12 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
       layout.closeRightbar()
     },
     closeDrawer: () => { toggle?.click() },
+    openDrawer: () => { toggle?.click() },
     closeMainPanel: () => {
       const layout = stockLayoutBackControl(backServices.getLayout())
       if (typeof layout?.selectPanel === 'function') layout.selectPanel(null)
     },
-  })
+  }, { controller: backDrawer })
   const disposeTaskWatcher = installTaskCompletionWatcher({
     // Current gateways announce exact root turn completion. The DOM watcher
     // remains only for explicit pending-input cards, avoiding false completion
@@ -2571,6 +2609,7 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
   return () => {
     disposed = true
     stopStockBack()
+    unsubscribeBackDrawerPref()
     sidebarScrollMemory.dispose()
     menu.dispose(); nativeHandoff.dispose(); disposeNativeBlobDownload(); nativeSave.dispose(); disposePathCopy(); sharedToast.dispose()
     disposeTaskWatcher()

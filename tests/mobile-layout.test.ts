@@ -30,6 +30,10 @@ import {
   resolveMobileLayoutLanguage,
   resolveMobileRightbarLayout,
 } from '../src/mobile-layout.js'
+import {
+  resetBackOpensDrawerEnabled,
+  writeBackOpensDrawerEnabled,
+} from '../src/back-opens-drawer.js'
 
 // The dedicated frame is client-only. Let the static render read the real
 // client snapshot for hooks that do not provide an SSR snapshot.
@@ -1508,6 +1512,124 @@ describe('dedicated mobile layout boot', () => {
       if (layout?.getSnapshot().sidebarOpen) layout.toggleSidebar()
       dispose()
       restore()
+    }
+  })
+
+  it('opens the sidebar on Back when opted in and preserves the 1500ms exit window', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1000)
+    const viewport = { wide: false }
+    const restore = stubClientGlobals(viewport)
+    const bus = new EventTarget()
+    const storageMap = new Map<string, string>()
+    const globals = globalThis as Record<string, unknown>
+    const previous = new Map<string, PropertyDescriptor | undefined>()
+    const defineGlobal = (key: string, value: unknown): void => {
+      previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key))
+      Object.defineProperty(globalThis, key, { value, configurable: true, writable: true })
+    }
+    defineGlobal('addEventListener', bus.addEventListener.bind(bus))
+    defineGlobal('removeEventListener', bus.removeEventListener.bind(bus))
+    defineGlobal('dispatchEvent', bus.dispatchEvent.bind(bus))
+    defineGlobal('localStorage', {
+      getItem: (key: string) => storageMap.get(key) ?? null,
+      setItem: (key: string, value: string) => { storageMap.set(key, value) },
+    })
+    const cleanups: Array<() => void> = []
+    let layout: {
+      getSnapshot: () => { sidebarOpen: boolean; detailsOpen: boolean; panelInfo: { activePanelId: string | null } }
+      closeRightbar: () => void
+      selectPanel: (id: string | null) => void
+      toggleSidebar: () => void
+    } | undefined
+    const dispose = (): void => {
+      for (const cleanup of cleanups.reverse()) cleanup()
+      cleanups.length = 0
+    }
+    const back = (): Event => {
+      const event = new Event('dsh-mobile:native-back', { cancelable: true })
+      window.dispatchEvent(event)
+      return event
+    }
+    try {
+      applyMobileLayout({
+        effect: (effect: () => void | (() => void)) => {
+          const cleanup = effect()
+          if (typeof cleanup === 'function') cleanups.push(cleanup)
+        },
+        get: () => ({ isExpanded: () => true, toggleExpanded: vi.fn() }),
+        on: () => () => {},
+        reflect: { provide: (name: string, value: unknown) => {
+          if (name === 'layout') layout = value as typeof layout
+          return () => {}
+        } },
+        slots: {
+          register: () => () => {},
+          entries: (name: string) => name === 'main' ? [{ options: { key: 'alpha' } }] : [],
+          subscribe: () => () => {},
+        },
+        theme: { getTheme: () => ({ active: { colorScheme: 'light' as const, tokens: {} } }) },
+      } as never)
+      const controller = layout
+      expect(controller).toBeDefined()
+      controller?.closeRightbar()
+      controller?.selectPanel(null)
+      if (controller?.getSnapshot().sidebarOpen) controller.toggleSidebar()
+
+      // Disabled by default: Back passes through.
+      expect(back().defaultPrevented).toBe(false)
+      expect(controller?.getSnapshot().sidebarOpen).toBe(false)
+
+      // Enabled: Back opens the sidebar; closing with Back arms the 1500ms exit window.
+      writeBackOpensDrawerEnabled(true)
+      expect(back().defaultPrevented).toBe(true)
+      expect(controller?.getSnapshot().sidebarOpen).toBe(true)
+      expect(back().defaultPrevented).toBe(true)
+      expect(controller?.getSnapshot().sidebarOpen).toBe(false)
+
+      // Second Back within 1500ms passes through unclaimed.
+      vi.advanceTimersByTime(1000)
+      expect(back().defaultPrevented).toBe(false)
+      expect(controller?.getSnapshot().sidebarOpen).toBe(false)
+
+      // After the window expires, Back opens the sidebar again.
+      vi.advanceTimersByTime(600)
+      expect(back().defaultPrevented).toBe(true)
+      expect(controller?.getSnapshot().sidebarOpen).toBe(true)
+
+      // Reopening the sidebar manually clears any armed exit window.
+      expect(back().defaultPrevented).toBe(true)
+      expect(controller?.getSnapshot().sidebarOpen).toBe(false)
+      controller?.toggleSidebar()
+      controller?.toggleSidebar()
+      vi.advanceTimersByTime(500)
+      expect(back().defaultPrevented).toBe(true)
+      expect(controller?.getSnapshot().sidebarOpen).toBe(true)
+
+      // Wide viewport leaves Back unclaimed.
+      controller?.toggleSidebar()
+      viewport.wide = true
+      expect(back().defaultPrevented).toBe(false)
+      expect(controller?.getSnapshot().sidebarOpen).toBe(false)
+
+      // Toggling the setting off restores pass-through immediately.
+      viewport.wide = false
+      writeBackOpensDrawerEnabled(false)
+      expect(back().defaultPrevented).toBe(false)
+    } finally {
+      viewport.wide = false
+      writeBackOpensDrawerEnabled(false)
+      resetBackOpensDrawerEnabled()
+      layout?.selectPanel(null)
+      layout?.closeRightbar()
+      if (layout?.getSnapshot().sidebarOpen) layout.toggleSidebar()
+      dispose()
+      for (const [key, descriptor] of previous) {
+        if (descriptor === undefined) delete globals[key]
+        else Object.defineProperty(globalThis, key, descriptor)
+      }
+      restore()
+      vi.useRealTimers()
     }
   })
 
