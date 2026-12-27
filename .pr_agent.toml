@@ -1,0 +1,44 @@
+# Qodo code review configuration for dsh-mobile.
+#
+# The review rules live in REVIEW.md: every Qodo review agent (issue detection,
+# compliance, skills, specification and persona analysis) uses the repository's
+# REVIEW.md instructions when it generates findings, and enable_review_md is
+# enabled by default on SaaS deployments. REVIEW.md is therefore the single
+# source of the conventions for Qodo, and SOURCERY.md is the single source for
+# Sourcery, which does not read REVIEW.md. The two files carry the same set of
+# conventions, so change them together.
+
+[github_app]
+# Only /agentic_review: /agentic_describe publishes or rewrites the PR description,
+# and under single-maintainer review a machine-written description can bury the
+# human-written context.
+pr_commands = ["/agentic_review"]
+
+[review_agent]
+comments_location_policy = "both"
+inline_comments_severity_threshold = 2
+enable_review_md = true
+enable_incremental_review = true
+publish_in_progress_comment = false
+demand_self_review = false
+approve_pr_on_self_review = false
+enable_cross_repo_agent = false
+# Both stay empty: the rules live in REVIEW.md, which every review agent reads.
+issues_user_guidelines = ""
+compliance_user_guidelines = ""
+
+[review_agent_ux]
+finding_overflow_count = 3
+show_daily_tips = false
+show_comment_footer = false
+show_dividers = false
+expand_prompt = true
+
+[qodo_describe_agent]
+# Only used when /agentic_describe is run manually: pr_commands above does not
+# trigger it, so the PR description stays under human control.
+publish_mode = "comment"
+include_risk_analysis = true
+extra_instructions = """
+This repository ships three products on independent release tracks (plugin v*, Android android-v*, Windows windows-v*). State which track a change affects. The plugin is a standalone community plugin for DeepSeek Harness: it owns a phone-facing HTTPS listener and WebSocket mux channels, ships an Android app and a portable Windows client, and treats DSH upstream source as read-only.
+"""
