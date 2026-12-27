@@ -54,8 +54,10 @@ What the gates already cover:
 **The real gap** — `npm run check:mobile-skill` verifies the version statements, the
 release targets and the documentation links in `packages/mobile-skill`. It does **not**
 compare the key sets of `packages/mobile-skill/locale/en.json` and
-`packages/mobile-skill/locale/zh.json`: that is the one real gap. When both locale
-files change, compare the key sets by hand.
+`packages/mobile-skill/locale/zh.json`: that is the one real gap. Flag a diff that
+adds, removes or renames a key in either file; when it does, compare the final key
+sets of the two files. A change to a translated value alone does not require the other
+language file to change.
 
 ## 2. Bilingual counterpart links
 
@@ -140,12 +142,16 @@ today, because the current sidecar has none.
 ## 6. Public repository hygiene
 
 Public files in this repository must not carry the publishing details of the public
-site: its hosting project name, its hostname, a deployment id, an account id, a path
-inside the hosting environment (a maintainer's local working directory or a server
-path), or the hosting flow's own build-tool file name. Those describe how the site is
-published, not this repository's source layout.
+site: the hosting project's name, the hosting platform's generated hostname for it, a
+deployment id, an account id, a path inside the hosting environment (a maintainer's
+local working directory or a server path), or the hosting flow's own build-tool file
+name. Those describe how the site is published, not this repository's source layout.
 
 Naming this repository's own source files, scripts and configuration paths — a
 lockfile, a check script, a source module, a resource directory — is correct and
 required, because these are the repository's public contents and the review criteria
 have to refer to them.
+
+The public site address itself — the site's own public https:// address and its
+routes — is public content, and a change that adds or keeps such an address is
+correct and must not be flagged.
