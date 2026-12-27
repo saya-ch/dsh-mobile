@@ -71,6 +71,8 @@ export interface DiagnosticSnapshot {
     readonly state: string
     readonly origin?: string
     readonly errorCode?: string
+    /** Fresh FRP executable inspection, only used to refine a config verification failure. */
+    readonly componentErrorCode?: string
     readonly relayDiagnostic?: string
   }
 }
@@ -721,7 +723,10 @@ export async function collectConnectionDiagnostics(
       { provider: snapshot.remote.provider },
     ))
   } else {
-    const controllerCode = snapshot.remote.errorCode ?? snapshot.remote.state
+    const componentCode = snapshot.remote.componentErrorCode
+    const controllerCode = snapshot.remote.provider === 'frp' && snapshot.remote.errorCode === 'frp_config_verify_failed'
+      && (componentCode === 'frp_component_launch_failed' || componentCode === 'frp_component_verify_failed')
+      ? componentCode : snapshot.remote.errorCode ?? snapshot.remote.state
     checks.push(check(
       'remote',
       'error',

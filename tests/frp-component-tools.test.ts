@@ -61,6 +61,7 @@ describe('FRP installer subprocess failures', () => {
     expect(read).toHaveBeenCalledOnce()
     expect(close).toHaveBeenCalledOnce()
     expect(tools.execFile.mock.calls.at(-1)?.[1][0]).toBe(stage === 'extract' ? '-xf' : '-tf')
+    expect(tools.execFile.mock.calls.at(-1)?.[2]).toMatchObject({ timeout: 120_000 })
   })
 
   it('distinguishes an unavailable tar from a rejected archive without probing a file', async () => {
@@ -80,6 +81,14 @@ describe('FRP installer subprocess failures', () => {
       message: 'frp_component_launch_failed', cause: { message: 'frp_component_launch_failed (frpc version, UNKNOWN)' },
     })
     expect(tools.execFile.mock.calls[0]?.[1]).toEqual(['--version'])
+    expect(tools.execFile.mock.calls[0]?.[2]).toMatchObject({ timeout: 5_000 })
+  })
+
+  it('bounds version inspection with the subprocess timeout and retains its safe failure', async () => {
+    const { inspect } = await fixture()
+    reply(Object.assign(new Error('private frpc command timed out'), { killed: true, signal: 'SIGTERM' }))
+    await expect(inspect()).rejects.toMatchObject({ message: 'frp_component_verify_failed' })
+    expect(tools.execFile.mock.calls[0]?.[2]).toMatchObject({ timeout: 5_000 })
   })
 
   it('distinguishes a rejected version command from a process that never launched', async () => {

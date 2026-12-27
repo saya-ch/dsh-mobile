@@ -174,6 +174,62 @@ describe('managed FRP component', () => {
     expect(manager.status()).toMatchObject({ supported: true, installed: false, installedBytes: 0 })
   })
 
+  it('serializes fresh observations with each other and removal without returning later mutable state', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-mobile-frp-refresh-'))
+    temporaryDirectories.push(directory)
+    let release!: () => void
+    const blocked = new Promise<void>(resolve => { release = resolve })
+    let entered!: () => void
+    const started = new Promise<void>(resolve => { entered = resolve })
+    const inspect = vi.fn(async () => {
+      if (inspect.mock.calls.length === 1) { entered(); await blocked; throw new Error('frp_component_launch_failed') }
+      return '0.70.1'
+    })
+    const manager = new FrpComponentManager({ stateDirectory: directory, platform: 'win32', arch: 'x64', inspectExecutable: inspect })
+    await mkdir(dirname(manager.executable), { recursive: true })
+    await writeFile(manager.executable, 'fake-frpc')
+    const first = manager.refreshStatus()
+    await started
+    const second = manager.refreshStatus()
+    const purge = manager.purge()
+    expect(inspect).toHaveBeenCalledTimes(1)
+    release()
+    const failed = await first
+    const recovered = await second
+    await purge
+    expect(failed).toMatchObject({ installed: false, errorCode: 'frp_component_launch_failed' })
+    expect(Object.isFrozen(failed)).toBe(true)
+    expect(recovered).toMatchObject({ installed: true })
+    expect(recovered.errorCode).toBeUndefined()
+    expect(manager.status()).toMatchObject({ installed: false })
+    expect(inspect).toHaveBeenCalledTimes(2)
+  })
+
+  it('queues installation behind a fresh inspection of an already installed executable', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-mobile-frp-refresh-install-'))
+    temporaryDirectories.push(directory)
+    let release!: () => void
+    const blocked = new Promise<void>(resolve => { release = resolve })
+    let entered!: () => void
+    const started = new Promise<void>(resolve => { entered = resolve })
+    const fetchArtifact = vi.fn(async () => new Uint8Array())
+    const manager = new FrpComponentManager({
+      stateDirectory: directory, platform: 'win32', arch: 'x64', fetchArtifact,
+      inspectExecutable: async () => { entered(); await blocked; return '0.70.1' },
+    })
+    await mkdir(dirname(manager.executable), { recursive: true })
+    await writeFile(manager.executable, 'fake-frpc')
+    const refresh = manager.refreshStatus()
+    await started
+    const install = manager.install()
+    const rejected = expect(install).rejects.toThrow('frp_download_size_mismatch')
+    expect(fetchArtifact).not.toHaveBeenCalled()
+    release()
+    expect(await refresh).toMatchObject({ installed: true })
+    await rejected
+    expect(fetchArtifact).toHaveBeenCalledTimes(1)
+  })
+
   it('reports unsupported targets without downloading', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'dsh-mobile-frp-component-'))
     temporaryDirectories.push(directory)

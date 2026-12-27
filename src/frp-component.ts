@@ -129,11 +129,11 @@ function sha256(bytes: Uint8Array): string {
   return createHash('sha256').update(bytes).digest('hex')
 }
 
-async function runCapture(file: string, args: readonly string[]): Promise<string> {
+async function runCapture(file: string, args: readonly string[], timeoutMs = 120_000): Promise<string> {
   return new Promise<string>((resolveRun, reject) => {
     execFile(file, [...args], {
       windowsHide: true,
-      timeout: 120_000,
+      timeout: timeoutMs,
       maxBuffer: MAX_ARCHIVE_LIST_BYTES,
       encoding: 'utf8',
     }, (error, stdout) => {
@@ -279,7 +279,9 @@ async function defaultFetchArtifact(
 
 async function defaultInspectExecutable(executable: string): Promise<string> {
   try {
-    return (await runCapture(executable, ['--version'])).trim()
+    // Version inspection also runs in the desktop diagnostics request; execFile owns
+    // the deadline and child termination, unlike a race that leaves frpc running.
+    return (await runCapture(executable, ['--version'], 5_000)).trim()
   } catch (error) {
     const result = commandResult(error)
     const code = ['UNKNOWN', 'ENOENT', 'EACCES', 'EPERM', 'ENOEXEC'].includes(result)
@@ -331,26 +333,33 @@ export class FrpComponentManager {
 
   /** Inspect the managed executable without relying on global FRP installations. */
   async initialize(): Promise<void> {
-    this.installed = false
-    this.installedBytes = 0
-    this.errorCode = undefined
-    try {
-      await assertManagedParents(this.stateDirectory, this.executable, 'frp')
-      this.installed = await regularFile(this.executable)
-      this.installedBytes = this.installed ? (await stat(this.executable)).size : 0
-      if (this.installed) {
-        const version = await this.inspectExecutable(this.executable)
-        if (version !== FRP_VERSION) throw new Error('frp_component_version_mismatch')
-      }
-    } catch (error) {
+    await this.refreshStatus()
+  }
+
+  /** Serialize fresh executable evidence with installation and removal, returning that observation. */
+  refreshStatus(): Promise<FrpComponentStatus> {
+    return this.enqueue(async () => {
       this.installed = false
       this.installedBytes = 0
-      // Keep a launch or verification failure distinct: the files are intact, so reinstalling
-      // is not the remedy for a blocked or unstartable executable.
-      const code = error instanceof Error ? error.message : ''
-      this.errorCode = code === 'frp_component_launch_failed' || code === 'frp_component_verify_failed'
-        ? code : 'frp_component_invalid'
-    }
+      this.errorCode = undefined
+      try {
+        await assertManagedParents(this.stateDirectory, this.executable, 'frp')
+        this.installed = await regularFile(this.executable)
+        this.installedBytes = this.installed ? (await stat(this.executable)).size : 0
+        if (this.installed) {
+          const version = await this.inspectExecutable(this.executable)
+          if (version !== FRP_VERSION) throw new Error('frp_component_version_mismatch')
+        }
+      } catch (error) {
+        this.installed = false
+        this.installedBytes = 0
+        // Keep a launch or verification failure distinct: the files are intact, so reinstalling
+        // is not the remedy for a blocked or unstartable executable.
+        const code = error instanceof Error ? error.message : ''
+        this.errorCode = code === 'frp_component_launch_failed' || code === 'frp_component_verify_failed'
+          ? code : 'frp_component_invalid'
+      }
+    })
   }
 
   /** Return component metadata without exposing configuration or credentials. */
@@ -457,8 +466,12 @@ export class FrpComponentManager {
   }
 
   private enqueue(operation: () => Promise<void>): Promise<FrpComponentStatus> {
-    const task = this.queue.then(operation, operation)
+    const observe = async (): Promise<FrpComponentStatus> => {
+      await operation()
+      return this.status()
+    }
+    const task = this.queue.then(observe, observe)
     this.queue = task.then(() => undefined, () => undefined)
-    return task.then(() => this.status())
+    return task
   }
 }
