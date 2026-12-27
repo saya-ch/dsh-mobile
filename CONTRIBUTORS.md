@@ -4,6 +4,16 @@ GitHub 的 [Contributors 图表](https://github.com/saya-ch/dsh-mobile/graphs/co
 
 GitHub's Contributors graph counts commits on the default branch; issue reports and PR proposals cannot be manually added to it. This page credits community members by how they contributed. The repository maintainer and automated dependency updates remain visible in GitHub's history.
 
+## 0.9.21 贡献 / Contributions in 0.9.21
+
+感谢 [@chintoleung](https://github.com/chintoleung) 在 [#589](https://github.com/saya-ch/dsh-mobile/pull/589) 和 [#592](https://github.com/saya-ch/dsh-mobile/pull/592) 优化输入、推送、网关和会话更新，并避免跨会话插入图片。
+
+Thanks [@chintoleung](https://github.com/chintoleung) for optimizing input, push, gateway and session updates and preventing cross-session image insertion in [#589](https://github.com/saya-ch/dsh-mobile/pull/589) and [#592](https://github.com/saya-ch/dsh-mobile/pull/592).
+
+感谢 [@xiajiajun516](https://github.com/xiajiajun516) 在 [#598](https://github.com/saya-ch/dsh-mobile/issues/598) 提议为备份工具声明移动端定制文件范围。
+
+Thanks [@xiajiajun516](https://github.com/xiajiajun516) for proposing a declared scope for mobile customization backups in [#598](https://github.com/saya-ch/dsh-mobile/issues/598).
+
 ## Windows 0.1.7-alpha 贡献 / Contributions in Windows 0.1.7-alpha
 
 感谢 [@bvbhu](https://github.com/bvbhu) 在 [#582](https://github.com/saya-ch/dsh-mobile/pull/582) 修复 [#575](https://github.com/saya-ch/dsh-mobile/issues/575) 中的 4 项 Windows 客户端界面问题（进度卡片间距、仅键盘模态显示焦点环、可选中复制的更新状态提示，以及分离阴影层以保持 ClearType 文字清晰）。

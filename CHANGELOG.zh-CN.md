@@ -2,6 +2,20 @@
 
 本页为近期版本的中文要点；完整历史更新记录请查看[英文版](/en/changelog/)或 [GitHub 原文](https://github.com/saya-ch/dsh-mobile/blob/main/CHANGELOG.md)。GitHub Releases 提供可下载安装包与自动生成的提交说明。
 
+## 0.9.21 - 2026-12-27
+
+### 插件
+
+- 将电脑端的「移动页面模块 → 管理」移入「移动访问 → 设置」；手机端的设备级覆盖仍位于「设置 → 常规」。将可选中继明确命名为「DSH Mobile 中继（香港）」，该服务尽力提供、无在线率 SLA（[#588](https://github.com/saya-ch/dsh-mobile/pull/588)）。
+- 减少不必要的输入栏与拖放检查、空闲推送快照复制、重复网关目录解析和操作结果序列化；活动会话标记变化后丢弃过期的图片选择结果（[#589](https://github.com/saya-ch/dsh-mobile/pull/589)）。
+- 缩小实时页面外壳类名搜索范围，避免重复查找已知的主视图归属、等待卡片与侧栏行（[#592](https://github.com/saya-ch/dsh-mobile/pull/592)）。
+- 加固 iroh 有界恢复：连续伴随组件退出或启动超时仍在重试预算内恢复，清理失败或非瞬态错误立即停止。宿主睡眠/唤醒或网络变化通知会干净重启当前固定的 `0.1.0-alpha.3` 组件，保留身份与配对（[#590](https://github.com/saya-ch/dsh-mobile/pull/590)）。
+- 仅在新版客户端请求且通过认证的 iroh 原生配对、续期与探测响应中返回规范化中继列表，使 Android 与 Windows 客户端无需重新配对即可更新已保存中继；空列表表示默认（iroh / n0），兼容旧客户端与旧网关（[#590](https://github.com/saya-ch/dsh-mobile/pull/590)）。
+- 插件与 Windows 客户端继续使用 `0.1.0-alpha.3`。宿主原地处理网络变化、跨平台睡眠检测、传输层撤销报告和从香港中继迁移到 n0 需要后续 `0.1.0-alpha.4` 组件支持。迁移还需要更新原生客户端。
+- 为兼容的第三方 `dsh.dataDirs` v2 备份工具声明范围有限、需主动选择的定制文件。默认不选择配对、推送密钥与运行状态，也不涵盖任意扩展依赖或自定义路径。恢复到受监视目录后，扩展 Host 可能在启动或下一次扫描时自动执行，复制文件前须审查导入代码（[#602](https://github.com/saya-ch/dsh-mobile/pull/602)）。
+- Windows 上将已校验的 iroh 版本目录移入安装位置遇到瞬态 EPERM 或 EBUSY 时重试；提升失败则恢复原目录，恢复也失败时保留备份。组件日志最多记录五条底层错误消息，每条限 300 个字符（[#599](https://github.com/saya-ch/dsh-mobile/pull/599)）。
+- TLS 证书或密钥读取被拒时保留原始权限错误。仅监听端口的 `listen` 调用失败时显示端口指引。FRP 无法启动或版本检查失败时，提示检查执行权限和系统安全日志。配置校验失败后，插件串行复查当前 FRP 状态，`frpc --version` 的超时为 5 秒（[#600](https://github.com/saya-ch/dsh-mobile/pull/600)）。
+
 ## Windows 0.1.7-alpha - 2026-12-26
 
 ### Windows 客户端（预发布，`windows-v*` 通道）

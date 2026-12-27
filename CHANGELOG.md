@@ -2,18 +2,20 @@
 
 Notable changes are recorded here. GitHub Releases provide the downloadable packages and generated commit notes.
 
-## Unreleased
+## 0.9.21 - 2026-12-27
 
 ### Plugin
 
-- Declare a narrow, opt-in customization file scope for compatible third-party `dsh.dataDirs` v2 backup tools. Pairings, push keys and runtime state are not selected; arbitrary extension dependencies and custom paths are outside the default scope.
-- Retry iroh sidecar installation on transient Windows EPERM or EBUSY errors when moving the verified version directory into place. Restore the previous directory if promotion fails and keep its backup if restoration also fails.
-- Report a TLS certificate or key that cannot be read as a file permission error, instead of explaining it as a port-binding refusal. Only a failed `listen` call receives the port guidance.
-- Keep an FRP component that cannot be launched or fails its version check distinct from a damaged install. The diagnostic now points to execution permissions and system security logs, not to repeated reinstalling.
-
-### Android
-
-- Flush the WebView cookie store on a background thread instead of the UI thread, so pausing the Activity, finishing a page load or installing a session cannot block input while the platform writes to disk. A session install still holds its host slot until the flush finishes, and a withdrawn Activity is not completed. This addresses a foreground ANR report whose stack names no App frame, so it is a plausible cause rather than a confirmed one.
+- Move computer-wide **Mobile page modules → Manage** into **Mobile access → Settings**; the phone's per-device override remains under **Settings → General**. Clarify the optional relay's name as **DSH Mobile relay (Hong Kong)**, a best-effort service with no uptime SLA ([#588](https://github.com/saya-ch/dsh-mobile/pull/588)).
+- Reduce unnecessary composer/drop checks, idle push snapshot copies, repeated gateway catalog parsing and action-result serialization. Reject image-picker results after the active session marker changes ([#589](https://github.com/saya-ch/dsh-mobile/pull/589)).
+- Narrow live-shell class searches and avoid repeated main-view ownership, waiting-card and sidebar-row lookups where the result is already known ([#592](https://github.com/saya-ch/dsh-mobile/pull/592)).
+- Harden bounded iroh recovery across consecutive sidecar exits and startup timeouts, stopping on cleanup or non-transient failures. Host sleep/wake or network-change notification cleanly restarts the pinned `0.1.0-alpha.3` component while preserving identity and pairings ([#590](https://github.com/saya-ch/dsh-mobile/pull/590)).
+- Return canonical relay lists only in authenticated iroh native pairing, renewal and probe responses when an updated client requests them, allowing Android and Windows clients to refresh stored relays without re-pairing. An empty list selects Default (iroh / n0); older clients and gateways remain compatible ([#590](https://github.com/saya-ch/dsh-mobile/pull/590)).
+- The plugin and Windows client use `0.1.0-alpha.3`. In-place network changes, cross-platform sleep detection, transport revocation reporting and migration from the Hong Kong relay to n0 require the future `0.1.0-alpha.4` host component. Migration also requires updated native clients.
+- Declare a narrow, opt-in customization file scope for compatible third-party `dsh.dataDirs` v2 backup tools. Pairings, push keys and runtime state are not selected; arbitrary extension dependencies and custom paths are outside the default scope. Restored extension Hosts can execute automatically on startup or the next scan, so review imported code before copying files into the watched directory ([#602](https://github.com/saya-ch/dsh-mobile/pull/602)).
+- Retry iroh sidecar installation on transient Windows EPERM or EBUSY errors when moving the verified version directory into place. Restore the previous directory if promotion fails and keep its backup if restoration also fails. Component logs now include up to five underlying error messages, each limited to 300 characters. ([#599](https://github.com/saya-ch/dsh-mobile/pull/599)).
+- Preserve the original permission error when access to a TLS certificate or key is denied. Only a failed `listen` call receives port guidance ([#600](https://github.com/saya-ch/dsh-mobile/pull/600)).
+- Distinguish FRP launch and version-check failures from a damaged install. Check execution permissions and system security logs. After a configuration check fails, the plugin checks FRP status in sequence with other component operations. The `frpc --version` command has a five-second timeout ([#600](https://github.com/saya-ch/dsh-mobile/pull/600)).
 
 ## Windows 0.1.7-alpha - 2026-12-26
 
