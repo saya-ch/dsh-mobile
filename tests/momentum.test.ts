@@ -197,6 +197,23 @@ it('excludes jumps, repairs, malformed requests and other origins', () => {
   expect(check({ method: 'POST', body: 'bad' })).toBeNull()
   expect(check({ ...request(), method: 'GET' })).toBeNull()
 })
+it('recognizes the history page on either the deprecated or the current endpoint', () => {
+  // DSH 0.3.0-rc.3 deprecated session/page and added session/events; DSH
+  // 0.4.0-alpha.1 removed session/page. The mitigation has to hold on both.
+  const init: RequestInit = {
+    method: 'POST',
+    body: JSON.stringify({
+      payload: { args: { request: { address: { sessionId: 'A' }, beforeSeq: 21, turnWindow: { minMessages: 50 } } } },
+    }),
+  }
+  expect(isChatPage('api/session/page', init, 'https://example.org/')).toBe('A')
+  expect(isChatPage('api/session/events', init, 'https://example.org/')).toBe('A')
+  expect(isChatPage('https://example.org/api/session/events', init, 'https://example.org/')).toBe('A')
+  // An unrelated endpoint never becomes a page, and a page on another origin does not.
+  expect(isChatPage('api/session/prompt', init, 'https://example.org/')).toBeNull()
+  expect(isChatPage('api/session/event', init, 'https://example.org/')).toBeNull()
+  expect(isChatPage('https://other.org/api/session/events', init, 'https://example.org/')).toBeNull()
+})
 it('limits mitigation to iOS WebKit that advertises anchoring', () => {
   expect(affectedWebKit('iPhone AppleWebKit', 5, true)).toBe(true)
   expect(affectedWebKit('Macintosh AppleWebKit', 5, true)).toBe(true)
