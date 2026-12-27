@@ -5,7 +5,7 @@ description: Maintain the DSH Mobile Windows x64 WPF and WebView2 client. Invest
 
 # Windows desktop client
 
-**Keep this skill current.** When verified behavior, architecture or a durable requirement changes a maintenance decision, update the owning guidance alongside the authorized change. For a read-only review, report the finding. Link the source or test, replace superseded advice and keep one-off results out of the skill. See [maintenance guidance](../dsh-mobile-maintenance/references/collaboration-and-releases.md#maintain-the-guidance).
+**Keep this skill current.** Follow the [shared update rules](../dsh-mobile-maintenance/SKILL.md#keep-this-skill-useful) when an authorized change affects this guidance.
 
 Read the [shared maintenance rules](../dsh-mobile-maintenance/SKILL.md) once per task. Select the relevant section of the [Windows client guide](../dsh-mobile-maintenance/references/windows-client.md).
 

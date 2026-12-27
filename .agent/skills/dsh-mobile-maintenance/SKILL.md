@@ -9,7 +9,7 @@ description: >-
 
 # DSH Mobile maintenance
 
-**Keep this skill current.** When verified behavior, architecture or a durable requirement changes a maintenance decision, update the owning guidance alongside the authorized change. For a read-only review, report the finding. Link the source or test, replace superseded advice and keep one-off results out of the skill. See [maintenance guidance](references/collaboration-and-releases.md#maintain-the-guidance).
+**Keep this skill current.** Apply the [shared update rules](#keep-this-skill-useful) to every maintenance task.
 
 Deliver a scoped, tested change that preserves existing users, contributor history and the separation between DSH, the plugin, and the Android App. The repository root contains `package.json`, `cordis.patch.yml`, `src/`, `apps/mobile/` and `apps/windows/`; resolve paths from that root, not from a previous maintainer's computer.
 
@@ -73,7 +73,7 @@ Hand off with the outcome, affected client/Host/App, relevant checks, limitation
 
 ## Keep this skill useful
 
-Update the entry for routing changes and the owning reference for specialist decisions. Run `npm run check:docs` and exercise matching and nonmatching cases after a skill change.
+For a read-only review, report the finding. When verified behavior, architecture or a durable requirement changes a maintenance decision, update the owning guidance alongside the authorized change. Update the entry for routing changes and the owning reference for specialist decisions. Run `npm run check:docs` and exercise matching and nonmatching cases after a skill change.
 
 When a demonstrated failure teaches a reusable lesson, [update the relevant reference](references/collaboration-and-releases.md#maintain-the-guidance) with the symptom, owning implementation and evidence that distinguishes it from similar failures. When architecture changes, replace or remove the obsolete guidance in the same task. Prefer a link to an existing guide over copying its commands or policy.
 
