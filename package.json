@@ -109,6 +109,61 @@
     "native/iroh-host/LICENSE.dsh-tether"
   ],
   "dsh": {
+    "dataDirsVersion": 2,
+    "dataDirs": [
+      {
+        "id": "mobile-customizations",
+        "root": "dshHome",
+        "path": "mobile-access",
+        "role": "config",
+        "label": {
+          "it": "Personalizzazioni Mobile",
+          "en": "Mobile customizations",
+          "zh": "移动端自定义文件",
+          "ja": "Mobile のカスタマイズ",
+          "ko": "Mobile 사용자 지정",
+          "es": "Personalizaciones Mobile",
+          "fr": "Personnalisations Mobile",
+          "de": "Mobile-Anpassungen"
+        },
+        "include": [
+          "mobile.css",
+          "mobile.js",
+          "extensions/*/extension.json",
+          "extensions/*/host.mjs",
+          "extensions/*/mobile.js",
+          "extensions/*/mobile.css",
+          "extensions/*/assets/**"
+        ],
+        "exclude": [
+          "devices.json",
+          "setup.json",
+          "control.json",
+          "installation-id",
+          "client-modules.json",
+          "websocket-paths.json",
+          "mobile-push",
+          "remote",
+          "tls",
+          "iroh-tls",
+          "components",
+          "staging",
+          "logs",
+          "state",
+          "caddy",
+          "*credential*",
+          "*secret*",
+          "*token*",
+          "*.key",
+          "*.pem",
+          "*.p8",
+          "*.p12",
+          "*.lock",
+          "*.tmp*",
+          "*.log"
+        ]
+      }
+    ],
     "bundle": {
       "patch": "./cordis.patch.yml"
     },

@@ -2,6 +2,12 @@
 
 Notable changes are recorded here. GitHub Releases provide the downloadable packages and generated commit notes.
 
+## Unreleased
+
+### Plugin
+
+- Declare a narrow, opt-in customization file scope for compatible third-party `dsh.dataDirs` v2 backup tools. Pairings, push keys and runtime state are not selected; arbitrary extension dependencies and custom paths are outside the default scope.
+
 ## Windows 0.1.7-alpha - 2026-12-26
 
 ### Windows client (prerelease, `windows-v*` track)
