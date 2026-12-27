@@ -2,6 +2,13 @@
 
 Notable changes are recorded here. GitHub Releases provide the downloadable packages and generated commit notes.
 
+## Unreleased
+
+### Plugin
+
+- Report a TLS certificate or key that cannot be read as a file permission error, instead of explaining it as a port-binding refusal. Only a failed `listen` call receives the port guidance.
+- Keep an FRP component that cannot be launched or fails its version check distinct from a damaged install. The diagnostic now points to execution permissions and system security logs, not to repeated reinstalling.
+
 ## Windows 0.1.7-alpha - 2026-12-26
 
 ### Windows client (prerelease, `windows-v*` track)

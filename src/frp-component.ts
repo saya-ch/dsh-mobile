@@ -342,10 +342,14 @@ export class FrpComponentManager {
         const version = await this.inspectExecutable(this.executable)
         if (version !== FRP_VERSION) throw new Error('frp_component_version_mismatch')
       }
-    } catch (_error) {
+    } catch (error) {
       this.installed = false
       this.installedBytes = 0
-      this.errorCode = 'frp_component_invalid'
+      // Keep a launch or verification failure distinct: the files are intact, so reinstalling
+      // is not the remedy for a blocked or unstartable executable.
+      const code = error instanceof Error ? error.message : ''
+      this.errorCode = code === 'frp_component_launch_failed' || code === 'frp_component_verify_failed'
+        ? code : 'frp_component_invalid'
     }
   }
 

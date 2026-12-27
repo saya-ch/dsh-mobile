@@ -194,4 +194,21 @@ describe('managed FRP component', () => {
       '../frpc.exe',
     ], 'frpc.exe')).toThrow('frp_archive_path_invalid')
   })
+
+  it.each([
+    ['frp_component_launch_failed', 'frp_component_launch_failed'],
+    ['frp_component_verify_failed', 'frp_component_verify_failed'],
+    ['frp_component_version_mismatch', 'frp_component_invalid'],
+  ])('keeps %s distinct from a damaged install', async (failure, expected) => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-mobile-frp-component-'))
+    temporaryDirectories.push(directory)
+    const manager = new FrpComponentManager({
+      stateDirectory: directory, platform: 'win32', arch: 'x64',
+      inspectExecutable: async () => { throw new Error(failure) },
+    })
+    await mkdir(dirname(manager.executable), { recursive: true })
+    await writeFile(manager.executable, 'fake-frpc')
+    await manager.initialize()
+    expect(manager.status()).toMatchObject({ installed: false, errorCode: expected })
+  })
 })

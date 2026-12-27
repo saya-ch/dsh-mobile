@@ -22,6 +22,7 @@ import { MobileAccessGatewayController } from '../src/control.js'
 import { assertPortReleased, startWithOccupiedDiscoveryPort, type OccupiedDiscovery } from './helpers/loopback-lifecycle.js'
 import {
   bindFailureHint,
+  startFailureHint,
   explainBindFailure,
   MobileAccessGateway,
   splitMobileBootBatch,
@@ -3861,6 +3862,14 @@ describe('a refused bind explains itself without duplicating the failure', () =>
       expect(hint).toContain('Change network')
       expect(hint).not.toMatch(/set a different listenPort|set a listenPort/u)
     }
+  })
+
+  it('does not explain a certificate read denial as a port problem', () => {
+    const read = Object.assign(new Error("EACCES: permission denied, open 'server-cert.pem'"), { code: 'EACCES', syscall: 'open' })
+    const listen = Object.assign(new Error('listen EACCES'), { code: 'EACCES', syscall: 'listen' })
+    expect(startFailureHint(read, '127.0.0.1:3443')).toBeUndefined()
+    expect(startFailureHint(listen, '127.0.0.1:3443')).toBe(bindFailureHint('EACCES', '127.0.0.1:3443'))
+    expect(startFailureHint('listen failed', '127.0.0.1:3443')).toBeUndefined()
   })
 
   it('explains EPERM the way it explains EACCES', () => {
