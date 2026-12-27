@@ -24,7 +24,13 @@ enable_cross_repo_agent = false
 # The review rules live in REVIEW.md, which Qodo reads. Repeating them here
 # would only create a second copy to keep in step with the first.
 issues_user_guidelines = ""
-compliance_user_guidelines = ""
+# The repository-hygiene rule is kept here as well: it is the one rule that has
+# to hold for every file the service reads, including files the review criteria
+# never mention. Its wording matches the hygiene section of REVIEW.md and
+# SOURCERY.md; change all three together.
+compliance_user_guidelines = """
+- Public files in this repository must not carry the publishing details of the public site: its hosting project name, its hostname, a deployment id, an account id, a path inside the hosting environment (a maintainer's local working directory or a server path), or the hosting flow's own build-tool file name. Those describe how the site is published, not this repository's source layout. Naming this repository's own source files, scripts and configuration paths (a lockfile, a check script, a source module) is correct and required. Flag an added occurrence of a hosting or deployment detail.
+"""
 
 [review_agent_ux]
 finding_overflow_count = 3
@@ -34,6 +40,8 @@ show_dividers = false
 expand_prompt = true
 
 [qodo_describe_agent]
+# Only used when /agentic_describe is run manually: pr_commands above does not
+# trigger it, so the PR description stays under human control.
 publish_mode = "comment"
 include_risk_analysis = true
 extra_instructions = """

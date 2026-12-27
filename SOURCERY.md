@@ -151,11 +151,11 @@ today, because the current sidecar has none.
 
 ## 6. Public repository hygiene
 
-Public files must not carry the publishing details of the public site: its hosting
-project name, its hostname, a deployment id, an account id, a path inside the
-hosting environment (a maintainer's local working directory or a server path), or the
-hosting flow's own build-tool file name. Those describe how the site is published, not
-this repository's source layout.
+Public files in this repository must not carry the publishing details of the public
+site: its hosting project name, its hostname, a deployment id, an account id, a path
+inside the hosting environment (a maintainer's local working directory or a server
+path), or the hosting flow's own build-tool file name. Those describe how the site is
+published, not this repository's source layout.
 
 Naming this repository's own source files, scripts and configuration paths — a
 lockfile, a check script, a source module, a resource directory — is correct and
