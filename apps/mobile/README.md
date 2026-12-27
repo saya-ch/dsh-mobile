@@ -4,14 +4,14 @@
 
 DeepSeek Harness is the display name of this community-maintained Android WebView app. It opens the plugin's authenticated HTTPS page rather than bundling another DSH frontend. The app and mobile browsers receive the same DSH features and computer-side mobile customizations.
 
-The current stable app is **0.8.15** (build 108). The plugin and the app update separately, and **a plugin update usually does not require reinstalling the app**. The full change history is in [CHANGELOG.md](../../CHANGELOG.md).
+The current stable app is **0.8.16** (build 109). The plugin and the app update separately, and **a plugin update usually does not require reinstalling the app**. The full change history is in [CHANGELOG.md](../../CHANGELOG.md).
 
 This APK supports Android 10 or later. iPhone and iPad use the [Safari Home Screen web app and optional Web Push](../../docs/WEB_PUSH.en.md), not this Android package; no native iOS app is distributed.
 
 ## Install and pair
 
 1. Install and enable the plugin using the [project quick start](../../README.en.md#quick-start). Complete LAN setup from the command line or the computer's **Mobile Access** panel.
-2. Install from [GitHub Releases](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.15). **The compatibility build is fine for normal use**; you only need the full `-iroh.apk` when the computer side has the iroh channel enabled — see the [iroh guide](../../docs/IROH.en.md) for setting that channel up. Either build installs over the old one and keeps your pairings — **do not uninstall the old app or clear its data**, that loses them.
+2. Install from [GitHub Releases](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.16). **The compatibility build is fine for normal use**; you only need the full `-iroh.apk` when the computer side has the iroh channel enabled — see the [iroh guide](../../docs/IROH.en.md) for setting that channel up. Either build installs over the old one and keeps your pairings — **do not uninstall the old app or clear its data**, that loses them.
 3. On the computer, generate a pairing key/link under **Mobile Access → Local network**, or configure a remote provider and generate a pairing QR code in its panel. In the app, choose the matching connection mode and scan or paste the link.
 4. Name the computer. The app stores each LAN or remote pairing as its own record. The phone does not need a cpolar, Cloudflare or Tailscale app.
 
@@ -154,9 +154,11 @@ Current-source Debug builds use package `io.github.sayach.dshmobile.debug` with 
 
 The debug build number is the checked-in `debugBuildNumber = 9` in [app/build.gradle.kts](android/app/build.gradle.kts). Increment it for each subsequent Debug build (`10` produces `0.8.16-debug.10`); rebuilding without changing this value keeps the same number. This counter does not change the release version or `versionCode`.
 
-The verified stable release is [Android 0.8.15](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.15), build 108. The compatibility and full APKs each have a matching `.sha256` asset. Both public downloads retain the established release signer and package `io.github.sayach.dshmobile`. Earlier release history belongs in [CHANGELOG](../../CHANGELOG.md).
+The verified stable release is [Android 0.8.16](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.16), build 109. The compatibility and full APKs each have a matching `.sha256` asset. Both public downloads retain the established release signer and package `io.github.sayach.dshmobile`. Earlier release history belongs in [CHANGELOG](../../CHANGELOG.md).
 
 ## Acceptance and known limits
+
+- Both public 0.8.16 APKs match their SHA-256 files and the established V2 signing certificate (`f46bbee7…`). The compatibility APK (`36c83829…`, 3,256,676 bytes) contains no JNI libraries. The full APK (`ae9bc46d…`, 31,599,775 bytes) contains the arm64-v8a and x86_64 iroh libraries. Both APKs passed CI signature and release DEX verification. No on-device launch or instrumentation run was performed on the published 0.8.16 release APKs; the changes are covered by JVM/Rust unit tests and the signed release build.
 
 - Both public 0.8.15 APKs match their SHA-256 files and the established V2 signing certificate (`f46bbee7…`). The compatibility APK (`dd64923f…`, 3,254,468 bytes) contains no JNI libraries. The full APK (`08bdb6e5…`, 31,484,159 bytes) contains the arm64-v8a and x86_64 iroh libraries. Both APKs passed CI signature and release DEX verification. No on-device launch or instrumentation run was performed on the published 0.8.15 release APKs; the changes are covered by JVM/Rust unit tests and the signed release build.
 
