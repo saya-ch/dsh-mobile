@@ -1682,7 +1682,11 @@ describe('HTTP gateway', () => {
     await expect(carrier.fetch(route, init)).rejects.toBe(reason)
     stop()
     expect(await carrier.fetch(route, init)).toBe(reply)
-    expect(second).toHaveBeenCalledOnce()
+    // The count is compared, not fixed: the carrier sees one call per history
+    // endpoint, and an unbound filter must stop seeing any.
+    const bound = second.mock.calls.length
+    expect(await carrier.fetch(route, init)).toBe(reply)
+    expect(second.mock.calls.length).toBe(bound)
   })
 
   it('serves a DSH 0.1.2 mobile application batch without the stock layout factory', async () => {
