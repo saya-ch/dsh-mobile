@@ -121,7 +121,7 @@ describe('independent plugin and Android release workflows', () => {
     expect(boot.strategy!.matrix.dsh).toContain('0.3.0-rc.3')
     expect(boot.strategy!.matrix.dsh).toContain('0.3.0-rc.4')
     expect(boot.strategy!.matrix.dsh).toContain('0.3.0-rc.5')
-    expect(boot.strategy!.matrix.dsh).toContain('0.2.0-rc.2')
+    expect(boot.strategy!.matrix.dsh).toContain('0.4.0-rc.1')
     expect(boot.strategy!.matrix.dsh).not.toContain('0.2.2-alpha.2')
     const installation = boot.steps.find(step => step.name === 'Install DSH and pack the Mobile bundle')!
     // The version reaches the command as data, not as text of the script.

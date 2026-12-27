@@ -43,7 +43,11 @@ const stat = { bytes: 3, version: 'v2', absolutePath: '/other/報告.xlsx' }
 const file = { sessionId: 'other', path: '報告.xlsx' }
 function transport(meta = stat, content = new Uint8Array([0, 255, 9]), patch = {}) {
   return vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-    const request = JSON.parse(String(init?.body)); expect(request.payload.args).toEqual({workspaceFileScopeId:'other', path:'報告.xlsx',options:{}})
+    const request = JSON.parse(String(init?.body))
+    // The Host takes the target in `location` (DSH 0.4) or in `path` (DSH 0.3).
+    const args = request.payload.args
+    expect(args.workspaceFileScopeId).toBe('other'); expect(args.options).toEqual({})
+    expect(args.location ?? args.path).toEqual({path:'報告.xlsx'})
     const form = new FormData(); form.set('bytes-0', new Blob([content])); form.set('metadata', JSON.stringify({type:'server-response',rpcId:request.rpcId,attachments:[{part:'bytes-0',codec:'bytes',path:['data']}],result:{ok:true,value:{...meta, offset:0,eof:true,data:null,...patch}}})); return new Response(form)
   })
 }
@@ -51,6 +55,15 @@ const signal = () => new AbortController().signal
 it('decodes only the addressed session file, preserving absolute paths and escaped delimiters', () => {
   expect(parseViewerAddress('dsh-resource://file/session/B//dir/a%23%3F.xlsx?q')).toEqual({sessionId:'B',path:'/dir/a#?.xlsx'})
   for(const address of ['dsh-resource://file/absolute/foo','dsh-resource://file/session/A/','dsh-resource://file/session/A/%FF']) expect(parseViewerAddress(address)).toBeUndefined()
+})
+it('reads the execution host an address names, and leaves a local file without one', () => {
+  // DSH 0.4.0-alpha.2 added `?host=<hostId>` to the address grammar.
+  expect(parseViewerAddress('dsh-resource://file/session/B//dir/a.txt?host=h2')).toEqual({sessionId:'B',path:'/dir/a.txt',hostId:'h2'})
+  expect(parseViewerAddress('dsh-resource://file/session/B//dir/a.txt?host=h2&x=1')).toEqual({sessionId:'B',path:'/dir/a.txt',hostId:'h2'})
+  expect(parseViewerAddress('dsh-resource://file/session/B//dir/a.txt?host=h%202')).toEqual({sessionId:'B',path:'/dir/a.txt',hostId:'h 2'})
+  expect(parseViewerAddress('dsh-resource://file/session/B//dir/a.txt?host=')).toEqual({sessionId:'B',path:'/dir/a.txt'})
+  expect(parseViewerAddress('dsh-resource://file/session/B//dir/a.txt?other=1')).toEqual({sessionId:'B',path:'/dir/a.txt'})
+  expect(parseViewerAddress('dsh-resource://file/session/B//dir/a.txt#frag')).toEqual({sessionId:'B',path:'/dir/a.txt'})
 })
 describe('bounded complete file',()=>{
   it('shares the current original XLSX bytes, never the rendered preview',async()=>{

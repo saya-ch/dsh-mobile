@@ -12,6 +12,10 @@ import {
   pairMobilePage, dismissOnboarding, CLIENT_TIMEOUT_MS, sanitized,
 } from './mobile-boot-fixture.mjs'
 
+// DSH 0.3.0-rc.3 deprecated session/page and added session/events; DSH
+// 0.4.0-alpha.1 removed session/page and kept only session/events. The
+// history page travels on either endpoint, so both spellings are accepted.
+const HISTORY_PAGE_PATHS = ['/api/session/page', '/api/session/events']
 const repository = fileURLToPath(new URL('..', import.meta.url))
 const mobileRoot = process.env.DSH_BOOT_SMOKE_MOBILE_ROOT === undefined ? repository : resolve(process.env.DSH_BOOT_SMOKE_MOBILE_ROOT)
 const dshBin = process.env.DSH_BOOT_SMOKE_BIN ?? fileURLToPath(new URL('../node_modules/@deepseek-ai/dsh/lib/bin.js', import.meta.url))
@@ -195,7 +199,8 @@ async function verifyNativePaging(phone, native) {
   }
   const autoClicks = () => phone.evaluate(() => window.historyAutoClicks)
   const assertNativeRequests = label => assert(pageRequests.length > 0
-    && pageRequests.every(request => request.method === 'POST' && request.url === '/api/session/page' && request.ordinary),
+    && pageRequests.every(request => request.method === 'POST'
+      && HISTORY_PAGE_PATHS.includes(request.url) && request.ordinary),
   `${label}: unexpected history transport: ${JSON.stringify(pageRequests)}`)
   if (compact) {
     // Folded tool calls keep each native page short: a short swipe starts a native
@@ -359,12 +364,12 @@ async function run() {
   assert.equal(await phone.locator('[data-conversation-scroll]').getByText(turnText(compact ? 37 : 100), { exact: true }).count(), 0,
     'opening tail unexpectedly included the first older page')
 
-  // Hold the actual session/page HTTP response. The route never fabricates a
+  // Hold the actual history page HTTP response. The route never fabricates a
   // page: after the gesture and busy-state observations it forwards to DSH.
   const pageRequests = []
   const firstPageGate = new Promise(resolveGate => { releaseFirstPage = resolveGate })
   const firstPageRequested = new Promise(resolveRequest => { markFirstPageRequest = resolveRequest })
-  await phone.route('**/api/session/page', async route => {
+  await phone.route(/\/api\/session\/(?:page|events)$/, async route => {
     const request = route.request()
     const page = request.postDataJSON()?.payload?.args?.request
     const ordinary = page?.address?.sessionId === ownedSession.sessionId && Number.isSafeInteger(page.beforeSeq)
@@ -429,7 +434,7 @@ async function run() {
     await waitForPageRequests(previousRequests + 1, `${fingers}-finger drag settle`)
   }
 
-  const firstResponse = phone.waitForResponse(response => new URL(response.url()).pathname === '/api/session/page', { timeout: CLIENT_TIMEOUT_MS })
+  const firstResponse = phone.waitForResponse(response => HISTORY_PAGE_PATHS.includes(new URL(response.url()).pathname), { timeout: CLIENT_TIMEOUT_MS })
   void firstResponse.catch(() => {})
   await dragOlder(1, 0)
   await phone.waitForFunction(() => document.querySelector('[data-dsh-mobile-history-loader] button')?.disabled === true,
@@ -599,7 +604,7 @@ async function run() {
   const keyboardBefore = await scrollMetrics(phone)
   const [, secondResponse] = await Promise.all([
     phone.keyboard.press('Enter'),
-    phone.waitForResponse(response => new URL(response.url()).pathname === '/api/session/page', { timeout: CLIENT_TIMEOUT_MS }),
+    phone.waitForResponse(response => HISTORY_PAGE_PATHS.includes(new URL(response.url()).pathname), { timeout: CLIENT_TIMEOUT_MS }),
   ])
   const secondResult = await secondResponse.json()
   assert.equal(secondResult.result?.ok, true, `keyboard history page rejected: ${sanitized(JSON.stringify(secondResult))}`)
@@ -616,7 +621,7 @@ async function run() {
 
   const [, thirdResponse] = await Promise.all([
     loaderButton.click(),
-    phone.waitForResponse(response => new URL(response.url()).pathname === '/api/session/page', { timeout: CLIENT_TIMEOUT_MS }),
+    phone.waitForResponse(response => HISTORY_PAGE_PATHS.includes(new URL(response.url()).pathname), { timeout: CLIENT_TIMEOUT_MS }),
   ])
   const thirdResult = await thirdResponse.json()
   assert.equal(thirdResult.result?.ok, true, `pointer history page rejected: ${sanitized(JSON.stringify(thirdResult))}`)
@@ -625,7 +630,7 @@ async function run() {
     turnText(1), { timeout: CLIENT_TIMEOUT_MS })
   await loader.waitFor({ state: 'detached', timeout: CLIENT_TIMEOUT_MS })
   assert.equal(pageRequests.length, 3, 'keyboard and pointer fallback did not make exactly one request each')
-  assert(pageRequests.every(request => request.method === 'POST' && request.url === '/api/session/page'),
+  assert(pageRequests.every(request => request.method === 'POST' && HISTORY_PAGE_PATHS.includes(request.url)),
     `unexpected history transport: ${JSON.stringify(pageRequests)}`)
   assert.equal(promptRequests, 0, 'history smoke attempted a model prompt')
   const summary = { seededTurns, noInputRequests, pageRequests: pageRequests.length,

@@ -9,6 +9,20 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 - Retry transient initial connection failures after `1.5s / 3s`. Add bounded automatic reconnection after eligible mid-session iroh drops (`2s / 5s / 10s`), plus a debounced health probe on OS resume or network address changes. User cancellation, revocation and terminal credential errors stop retries; the client remains an Alpha preview ([#590](https://github.com/saya-ch/dsh-mobile/pull/590)).
 - Refresh stored iroh relay lists from authenticated native pairing, renewal and probe responses without re-pairing, including a return to Default (iroh / n0). These client recovery and relay-sync changes work with the pinned `0.1.0-alpha.3` sidecar and do not require the future `0.1.0-alpha.4` migration features ([#590](https://github.com/saya-ch/dsh-mobile/pull/590)).
 
+## Windows 0.1.8-alpha - 2026-12-27
+
+### Windows client (prerelease, `windows-v*` track)
+
+- Retry transient iroh transport startup failures after `1.5s / 3s`. Retry eligible mid-session drops after `2s / 5s / 10s`. OS resume probes an active iroh session. Resume and network address changes can trigger reconnection for an interrupted session. User cancellation, revocation and terminal credential errors stop retries; the client remains an Alpha preview ([#590](https://github.com/saya-ch/dsh-mobile/pull/590)).
+- Refresh stored iroh relay lists from authenticated native pairing, renewal and live session probes after resume without re-pairing, including a return to Default (iroh / n0). These client recovery and relay-sync changes work with the pinned `0.1.0-alpha.3` sidecar and do not require the future `0.1.0-alpha.4` migration features ([#590](https://github.com/saya-ch/dsh-mobile/pull/590)).
+
+## Android 0.8.16 - 2026-12-27
+
+### Android
+
+- Update saved iroh relay lists from authenticated native pairing, renewal and successful probe responses, including an empty list for Default (iroh / n0), without requiring a new pairing ([#590](https://github.com/saya-ch/dsh-mobile/pull/590)).
+- Flush WebView cookies in the background to reduce the risk of blocking input when pausing an Activity, finishing a page load or installing a session. Session installs for the same host wait for the write to finish. When clearing site data, a new navigation or a Back action cancels the old recovery redirect ([#601](https://github.com/saya-ch/dsh-mobile/pull/601)).
+
 ## 0.9.21 - 2026-12-27
 
 ### Plugin
