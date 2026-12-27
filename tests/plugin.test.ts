@@ -1390,6 +1390,59 @@ describe('stock DSH lifecycle', () => {
     expect(entry).toHaveBeenCalledExactlyOnceWith(upstreamOrigin, expect.any(Array))
   })
 
+  it.each([
+    ['frp_component_launch_failed', 'frp_component_launch_failed'],
+    ['frp_component_verify_failed', 'frp_component_verify_failed'],
+    [undefined, 'frp_config_verify_failed'],
+    ['frp_component_invalid', 'frp_config_verify_failed'],
+  ])('refreshes FRP executable diagnostics for config verification failure (%s)', async (freshCode, expectedCode) => {
+    const mounted = await mount()
+    await invoke(mounted.route, 'POST', '/api/mobile-access/remote/provider', JSON.stringify({ provider: 'frp' }))
+    vi.spyOn(FrpController.prototype, 'status').mockReturnValue({ enabled: true, state: 'error', errorCode: 'frp_config_verify_failed' })
+    const status = frp.FrpComponentManager.prototype.status
+    // The startup observation is stale; only the result of this request's inspection counts.
+    let componentCode: string | undefined = 'frp_component_launch_failed'
+    vi.spyOn(frp.FrpComponentManager.prototype, 'status').mockImplementation(function (this: frp.FrpComponentManager) {
+      const { errorCode: _staleCode, ...metadata } = status.call(this)
+      return { ...metadata, ...(componentCode === undefined ? {} : { errorCode: componentCode }) }
+    })
+    const inspect = vi.spyOn(frp.FrpComponentManager.prototype, 'refreshStatus').mockImplementation(async function (this: frp.FrpComponentManager) { componentCode = freshCode; return this.status() })
+    const response = await invoke(mounted.route, 'GET', '/api/mobile-access/diagnostics')
+    expect(response.status).toBe(200)
+    expect(inspect).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(response.body).checks).toContainEqual(expect.objectContaining({
+      id: 'remote', reason: 'remote-controller-error', facts: { provider: 'frp', controllerCode: expectedCode },
+      ...(freshCode === 'frp_component_launch_failed' ? { action: expect.stringContaining('不要反复重装') } : {}),
+      ...(freshCode === 'frp_component_verify_failed' ? { action: expect.stringContaining('官方固定版本') } : {}),
+    }))
+  })
+
+  it.each(['frp_server_unreachable', 'frp_cleanup_failed'])('does not inspect a component over the actionable controller error %s', async errorCode => {
+    const mounted = await mount()
+    await invoke(mounted.route, 'POST', '/api/mobile-access/remote/provider', JSON.stringify({ provider: 'frp' }))
+    vi.spyOn(FrpController.prototype, 'status').mockReturnValue({ enabled: true, state: 'error', errorCode })
+    const inspect = vi.spyOn(frp.FrpComponentManager.prototype, 'refreshStatus')
+    const response = await invoke(mounted.route, 'GET', '/api/mobile-access/diagnostics')
+    expect(inspect).not.toHaveBeenCalled()
+    expect(JSON.parse(response.body).checks).toContainEqual(expect.objectContaining({ id: 'remote', facts: { provider: 'frp', controllerCode: errorCode } }))
+  })
+
+  it('preserves a controller failure that changes during FRP component inspection', async () => {
+    const mounted = await mount()
+    await invoke(mounted.route, 'POST', '/api/mobile-access/remote/provider', JSON.stringify({ provider: 'frp' }))
+    const controllerStatus = vi.spyOn(FrpController.prototype, 'status').mockReturnValue({ enabled: true, state: 'error', errorCode: 'frp_config_verify_failed' })
+    const status = frp.FrpComponentManager.prototype.status
+    vi.spyOn(frp.FrpComponentManager.prototype, 'status').mockImplementation(function (this: frp.FrpComponentManager) {
+      return { ...status.call(this), errorCode: 'frp_component_launch_failed' }
+    })
+    vi.spyOn(frp.FrpComponentManager.prototype, 'refreshStatus').mockImplementation(async function (this: frp.FrpComponentManager) {
+      controllerStatus.mockReturnValue({ enabled: true, state: 'error', errorCode: 'frp_cleanup_failed' })
+      return this.status()
+    })
+    const response = await invoke(mounted.route, 'GET', '/api/mobile-access/diagnostics')
+    expect(JSON.parse(response.body).checks).toContainEqual(expect.objectContaining({ id: 'remote', facts: { provider: 'frp', controllerCode: 'frp_cleanup_failed' } }))
+  })
+
   it('reports a live third-party remote boot conflict through the desktop diagnostic route', async () => {
     const mounted = await mount(false, 3080, {}, undefined, [
       { kind: 'script', text: '(function(){w["__DSH_REMOTE_CHANNEL_BOOT__"]=seat})();' },

@@ -71,6 +71,8 @@ export interface DiagnosticSnapshot {
     readonly state: string
     readonly origin?: string
     readonly errorCode?: string
+    /** Fresh FRP executable inspection, only used to refine a config verification failure. */
+    readonly componentErrorCode?: string
     readonly relayDiagnostic?: string
   }
 }
@@ -149,6 +151,8 @@ const REMOTE_ERROR_GUIDANCE: Readonly<Record<string, string>> = Object.freeze({
   origin_gateway_start_failed: '检查 HTTP 后端监听地址和端口后重新连接。',
   frp_component_missing: '先安装 FRP 官方组件。',
   frp_component_invalid: '彻底清理 FRP 组件后重新安装。',
+  frp_component_launch_failed: '系统阻止或无法启动 frpc：检查执行权限和系统安全日志，不要反复重装。',
+  frp_component_verify_failed: 'frpc 版本检查未通过：确认已安装的是官方固定版本后再重新安装。',
   frp_config_missing: '先保存自建 FRP 连接配置。',
   frp_config_verify_failed: '检查服务器地址、端口、Token 和公开域名。',
   frp_vhost_publicly_reachable: '将 frps 的 HTTP vhost 监听限制到 127.0.0.1。',
@@ -719,7 +723,10 @@ export async function collectConnectionDiagnostics(
       { provider: snapshot.remote.provider },
     ))
   } else {
-    const controllerCode = snapshot.remote.errorCode ?? snapshot.remote.state
+    const componentCode = snapshot.remote.componentErrorCode
+    const controllerCode = snapshot.remote.provider === 'frp' && snapshot.remote.errorCode === 'frp_config_verify_failed'
+      && (componentCode === 'frp_component_launch_failed' || componentCode === 'frp_component_verify_failed')
+      ? componentCode : snapshot.remote.errorCode ?? snapshot.remote.state
     checks.push(check(
       'remote',
       'error',

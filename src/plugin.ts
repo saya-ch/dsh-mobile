@@ -2399,7 +2399,17 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       try { interfaceName = selectLanNetwork(undefined, loaded.setup.networkInterface).name }
       catch { networkError = 'network_interface_unavailable' }
     }
-    const remote = remoteController().status()
+    let remote = remoteController().status()
+    let componentErrorCode: string | undefined
+    if (remoteProviders.selected === 'frp' && remote.state === 'error' && remote.errorCode === 'frp_config_verify_failed') {
+      // Runtime config verification also fails when frpc cannot run. Inspect now rather
+      // than borrowing a possibly stale component error from startup or installation.
+      const freshComponent = await frpComponent.refreshStatus()
+      remote = remoteController().status()
+      if (remoteProviders.selected === 'frp' && remote.state === 'error' && remote.errorCode === 'frp_config_verify_failed') {
+        componentErrorCode = freshComponent.errorCode
+      }
+    }
     const frpOrigin = remote.origin
     const frpSettings = remoteProviders.selected === 'frp' ? frpConfig.settings() : undefined
     const frpGateway = remoteControllers.frp.gateway()
@@ -2441,6 +2451,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
         state: remote.state,
         ...(remote.origin === undefined ? {} : { origin: remote.origin }),
         ...(remote.errorCode === undefined ? {} : { errorCode: remote.errorCode }),
+        ...(componentErrorCode === undefined ? {} : { componentErrorCode }),
         ...(('relayDiagnostic' in remote && typeof remote.relayDiagnostic === 'string') ? { relayDiagnostic: remote.relayDiagnostic } : {}),
       },
     }, pinnedFrpProbe === undefined ? {} : { remote: pinnedFrpProbe }) as unknown as Record<string, unknown>
