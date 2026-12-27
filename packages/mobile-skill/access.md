@@ -225,6 +225,7 @@ Users describe symptoms and wishes, not channels. Match the request, then read o
 
 ## Further detail
 
+- Public bilingual documentation: [Chinese site](https://dsh-mobile.saya.work/), [English user guide](https://dsh-mobile.saya.work/en/guide/), and [documentation index](https://dsh-mobile.saya.work/docs/) (English under `/en/docs/`)
 - Channel fields, states and every error code: [channels.md](references/channels.md)
 - Every management route, its body and its errors: [management-api.md](references/management-api.md)
 - Pairing internals, device store and cookie attributes: [pairing.md](references/pairing.md)
