@@ -6,7 +6,7 @@
  */
 import { parseJsonText } from './json-file.js'
 import { createHash } from 'node:crypto'
-import { chmod, lstat, mkdtemp, readFile, readdir, rename, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises'
 import { basename, isAbsolute, join, resolve } from 'node:path'
 import { downloadPinnedArtifact, COMPONENT_TOTAL_BUDGET_MS } from './component-download.js'
 import { assertIrohParents, ensureIrohDirectory, removeIrohTree, renameIrohPath } from './iroh-files.js'
@@ -402,6 +402,7 @@ export class IrohComponentManager {
     const staged = join(staging, artifact.executableName)
     const backup = join(this.componentRoot, `.previous-${Date.now().toString(36)}`)
     let movedPrevious = false
+    let restoreFailed = false
     try {
       await writeFile(staged, bytes, { flag: 'wx', mode: 0o700 })
       await chmod(staged, 0o700)
@@ -418,13 +419,27 @@ export class IrohComponentManager {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
       }
       try {
-        await rename(staged, this.executablePath)
+        // Antivirus scanners can briefly hold the staged executable on Windows;
+        // renameIrohPath retries EPERM/EBUSY and re-checks parents on every attempt.
+        await renameIrohPath(this.stateDirectory, staged, this.executablePath)
       } catch (error) {
         if (movedPrevious) {
           try {
+            // `ensureIrohDirectory` recreated an empty storage directory above.
+            // Windows cannot rename a directory over an existing one, so remove
+            // it before restoring the previous version.
+            await removeIrohTree(this.stateDirectory, this.componentStorage)
             await renameIrohPath(this.stateDirectory, backup, this.componentStorage)
             movedPrevious = false
-          } catch { /* keep both failures */ }
+          } catch (restoreError) {
+            // Keep the backup for recovery: the cleanup below must not delete
+            // the only copy of the previous install.
+            restoreFailed = true
+            const reason = restoreError instanceof Error ? restoreError.message : String(restoreError)
+            process.emitWarning(`iroh previous component remains at ${backup}; automatic rollback failed: ${reason}`, {
+              code: 'DSH_MOBILE_COMPONENT_CLEANUP_FAILED',
+            })
+          }
         }
         throw error
       }
@@ -452,7 +467,7 @@ export class IrohComponentManager {
       // removal can fail. Throwing from `finally` would replace a successful
       // install (or the original failure) with a bare EPERM; warn and leave the
       // leftover for a later purge instead.
-      const leftovers = movedPrevious ? [staging, backup] : [staging]
+      const leftovers = movedPrevious && !restoreFailed ? [staging, backup] : [staging]
       for (const path of leftovers) {
         try {
           await removeIrohTree(this.stateDirectory, path)

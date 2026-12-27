@@ -2,6 +2,12 @@
 
 Notable changes are recorded here. GitHub Releases provide the downloadable packages and generated commit notes.
 
+## Unreleased
+
+### Plugin
+
+- Retry the final iroh sidecar executable promotion on Windows on transient EPERM/EBUSY contention, matching the other managed component paths. When the retries are exhausted, restore the previous version directory; if restoration also fails, keep its backup for recovery.
+
 ## Windows 0.1.7-alpha - 2026-12-26
 
 ### Windows client (prerelease, `windows-v*` track)
