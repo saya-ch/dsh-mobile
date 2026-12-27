@@ -6,6 +6,8 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ### Plugin
 
+- Declare a narrow, opt-in customization file scope for compatible third-party `dsh.dataDirs` v2 backup tools. Pairings, push keys and runtime state are not selected; arbitrary extension dependencies and custom paths are outside the default scope.
+- Retry iroh sidecar installation on transient Windows EPERM or EBUSY errors when moving the verified version directory into place. Restore the previous directory if promotion fails and keep its backup if restoration also fails.
 - Report a TLS certificate or key that cannot be read as a file permission error, instead of explaining it as a port-binding refusal. Only a failed `listen` call receives the port guidance.
 - Keep an FRP component that cannot be launched or fails its version check distinct from a damaged install. The diagnostic now points to execution permissions and system security logs, not to repeated reinstalling.
 
