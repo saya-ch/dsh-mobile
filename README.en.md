@@ -28,13 +28,13 @@
   <a href="#compatibility">Compatibility</a> ·
   <a href="docs/README.md">Documentation</a> ·
   <a href="#contributors">Contributors</a> ·
-  <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.20">Release notes</a> ·
+  <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.21">Release notes</a> ·
   <a href="README.md">简体中文</a>
 </p>
 
 > DSH Mobile is a DeepSeek Harness community plugin. The native app currently ships for Android; there is also a **Windows client (alpha preview)** for Windows 10 1809+ / 11 x64: [download the installer](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.8-alpha/dsh-mobile-windows-v0.1.8-alpha-win-x64-setup.exe) · [guide](https://github.com/saya-ch/dsh-mobile/blob/main/apps/windows/README.en.md). **Using an iPhone or iPad?** Use Safari or [add DSH Mobile to your Home Screen as a web app (PWA)](<#iphone-and-ipad-home-screen-web-app-pwa>)—no native iOS download is needed. The optional [iPhone shell](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.en.md) and [HarmonyOS client](https://github.com/saya-ch/dsh-mobile/blob/main/apps/harmony/README.md) (API 20+) are source previews, not downloads.
 >
-> **Current stable release: 0.9.20**. iroh is out of preview with the DSH Mobile Hong Kong relay and custom relays, a channel status badge and one-click updates to component 0.1.0-alpha.3. APNs has its own Settings page, and General groups Mobile access options together. Reading mode, the statistics bar and horizontal scrolling on wide tables are improved. This release supports same-origin `blob:` downloads and private routed addresses, waits for Agent Team members before sending completion alerts, and reduces repeated Host reads and Windows ACL checks. See [CHANGELOG.md](CHANGELOG.md) for the full changelog.
+> **Current stable release: 0.9.21**. Manage mobile page modules under Mobile access → Settings on the computer. This release improves session updates, synchronizes iroh relay lists with paired clients, retries Windows component installation and clarifies TLS and FRP errors. Compatible backup tools can include selected customization files. See [CHANGELOG.md](CHANGELOG.md) for the full changelog.
 >
 > **Not sure which remote channel to pick?** See the [channel selection guide](https://github.com/saya-ch/dsh-mobile/discussions/479) — from "configure nothing" to "I already have a domain and a reverse proxy", with the recommendation, the cost and the platform limits for each.
 
