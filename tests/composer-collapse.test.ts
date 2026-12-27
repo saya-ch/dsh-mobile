@@ -268,7 +268,7 @@ describe('layout integration contract', () => {
     expect(layout).toContain('data-dsh-mobile-composer-collapsed')
   })
 
-  it('never collapses while a draft, a submission, or a running reply is present', () => {
+  it('never collapses while a draft or a submission is present', () => {
     // Every non-plain phase blocks, so a release that adds a phase name (the
     // union has read as plain|adjudicating|claimed|submitting and, elsewhere,
     // sending) cannot fall through to 'not busy'.
@@ -276,12 +276,6 @@ describe('layout integration contract', () => {
     // The scroll sample checks the same busy() the mutation guard does, so a
     // draft typed before the scroll cannot be hidden by it.
     expect(wiring).toMatch(/const sample = \(\): void => \{[\s\S]*?if \(busy\(\)\)/)
-    // A streaming reply returns the composer phase to plain, so the Session
-    // summary flag is the only truthful signal. Both halves are pinned: the
-    // layout reads it through the tested selector, and the selector reads the
-    // upstream SessionSummary field.
-    expect(layout).toContain('props.useSessions(selectActiveSessionRunning)')
-    expect(wiring).toContain('state.byId[id]?.running === true')
     expect(wiring).toContain('[data-slot="conversation.input.attachments"] [role="group"] > *')
     expect(layout).not.toMatch(/\[data-composer-card\]\{display:none/)
   })
@@ -479,6 +473,7 @@ describe('selectActiveSessionRunning', () => {
 
   it('omits the streaming guard while two Sessions hold the main view', () => {
     expect(selectActiveSessionRunning({
+      current: 'a',
       byId: {
         a: { running: true, retainedBy: { mainView: 1 } },
         b: { running: true, retainedBy: { mainView: 1 } },

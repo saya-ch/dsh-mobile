@@ -131,7 +131,8 @@ export function installMobileSidebarScrollMemory(): { sync: () => void; dispose:
         } else if (port.querySelector(keyedRows) !== null) pending.delete(port)
         continue
       }
-      const anchor = [...port.querySelectorAll<HTMLElement>(keyedRows)].find(row => row.dataset.rowKey === snapshot.anchor)
+      const anchor = snapshot.anchor === undefined || snapshot.offset === undefined ? undefined
+        : [...port.querySelectorAll<HTMLElement>(keyedRows)].find(row => row.dataset.rowKey === snapshot.anchor)
       const anchorTop = anchor === undefined ? undefined
         : port.scrollTop + anchor.getBoundingClientRect().top - port.getBoundingClientRect().top
       const target = sidebarRestoreTop(snapshot, anchorTop)
