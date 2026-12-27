@@ -1696,6 +1696,13 @@ export function bindFailureHint(
   return undefined
 }
 
+/** Explain a start failure only when the listen call itself failed, never a certificate read. */
+export function startFailureHint(error: unknown, address: string): string | undefined {
+  if (!(error instanceof Error)) return undefined
+  const failure = error as NodeJS.ErrnoException
+  return failure.syscall === 'listen' ? bindFailureHint(failure.code, address) : undefined
+}
+
 /**
  * Attach a readable explanation to the failure that caused it.
  *
@@ -2021,7 +2028,9 @@ export class MobileAccessGateway {
       // The code has to survive the explanation: callers read it to tell a taken port
       // from an unreachable address, and it is what makes their own error codes
       // specific rather than generic.
-      const hint = bindFailureHint(code, address)
+      // Only a failed listen is a bind failure. A permission error while reading the
+      // certificate or key (`open`) must not be explained as a port problem.
+      const hint = startFailureHint(error, address)
       if (hint !== undefined) throw explainBindFailure(error, hint, code)
       throw error
     }

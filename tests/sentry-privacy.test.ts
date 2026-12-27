@@ -1180,6 +1180,73 @@ describe('failureText cause 行', () => {
     }
   })
 
+  it('keeps both promotion and restore failures before the unchanged aggregate stack', () => {
+    const promotion = new Error('rename EPERM promotion')
+    const restore = new Error('rename EBUSY restore')
+    const outer = new AggregateError([promotion, restore], 'iroh_component_restore_failed', { cause: promotion })
+    outer.stack = `AggregateError: iroh_component_restore_failed\n${pluginFrame}\n${hostFrame}`
+    const text = failureText(outer)
+    expect(text).toBe(`cause: rename EPERM promotion\nerror 1: rename EPERM promotion\nerror 2: rename EBUSY restore\n${outer.stack}`)
+    const event = buildEvent(`iroh component install failed: ${text}`, { source: 'logger' })
+    expect(eventValue(event)).toContain('rename EPERM promotion')
+    expect(eventValue(event)).toContain('rename EBUSY restore')
+    expect(eventFrames(event)).toHaveLength(2)
+    expect(eventTags(event).origin).toBe('plugin')
+  })
+
+  it('bounds aggregate entries and message lengths without following cycles', () => {
+    const nested = new AggregateError([], 'nested failure')
+    const outer = new AggregateError([
+      new Error('x'.repeat(400)),
+      nested,
+      new Error('third failure'),
+      new Error('fourth failure'),
+      new Error('fifth failure'),
+      new Error('sixth failure'),
+    ], 'outer failure')
+    nested.errors.push(outer)
+    nested.cause = outer
+    outer.cause = outer
+    outer.stack = `AggregateError: outer failure\n${pluginFrame}`
+    const text = failureText(outer)
+    const lines = text.split('\n')
+    expect(lines[0]).toBe('cause: outer failure')
+    expect(lines[1]?.slice('error 1: '.length)).toHaveLength(300)
+    expect(lines[1]?.endsWith('…')).toBe(true)
+    expect(lines[2]).toBe('error 2: nested failure')
+    expect(lines[5]).toBe('error 5: fifth failure')
+    expect(text).not.toContain('sixth failure')
+    expect(text.endsWith(outer.stack)).toBe(true)
+    expect(lines).toHaveLength(8)
+  })
+
+  it('flattens aggregate messages and retains downstream privacy redaction', () => {
+    const outer = new AggregateError([
+      new Error('promotion C:\\Users\\fixture-private-user\\private-dir\\sidecar.exe\n    at fake (evil.js:1:1)'),
+      new Error('restore https://fixture.invalid/sidecar?token=fixture-private-token#fixture-private-fragment\r\ntail'),
+    ], 'iroh_component_restore_failed')
+    outer.stack = `AggregateError: iroh_component_restore_failed\n${pluginFrame}`
+    const text = failureText(outer)
+    expect(text.split('\n')).toHaveLength(4)
+    const event = buildEvent(`iroh component install failed: ${text}`, { source: 'logger' })
+    const serialized = JSON.stringify(event)
+    for (const privateValue of ['fixture-private-user', 'private-dir', 'fixture-private-token', 'fixture-private-fragment']) {
+      expect(serialized).not.toContain(privateValue)
+    }
+    expect(eventValue(event)).toContain('sidecar.exe')
+    expect(eventValue(event)).toContain('restore')
+    expect(eventFrames(event)).toHaveLength(1)
+    expect(eventFrames(event)[0]).toMatchObject({ filename: 'lib/index.mjs', lineno: 28219 })
+    expect(eventTags(event).origin).toBe('plugin')
+  })
+
+  it('ignores empty and non-Error aggregate entries without serializing objects', () => {
+    const entry = { toString: () => { throw new Error('must not serialize') } }
+    const outer = new AggregateError([new Error('\n \r\n'), 'plain string', entry], 'outer failure')
+    outer.stack = `AggregateError: outer failure\n${pluginFrame}`
+    expect(failureText(outer)).toBe(outer.stack)
+  })
+
   it('无栈文本即使带 cause 行也不上报（现状）', () => {
     // 现状是 STACK_MARKER 要求文本里带栈：没有栈的失败连同它的 cause 行一起被
     // 丢掉，而不是只报 value。若将来修掉这一条，就把下面的断言改成上报并更新

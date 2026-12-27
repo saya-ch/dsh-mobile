@@ -6,10 +6,11 @@
  */
 import { parseJsonText } from './json-file.js'
 import { createHash } from 'node:crypto'
-import { chmod, lstat, mkdtemp, readFile, readdir, rename, writeFile } from 'node:fs/promises'
-import { basename, isAbsolute, join, resolve } from 'node:path'
+import { chmod, lstat, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises'
+import { isAbsolute, join, resolve } from 'node:path'
 import { downloadPinnedArtifact, COMPONENT_TOTAL_BUDGET_MS } from './component-download.js'
-import { assertIrohParents, ensureIrohDirectory, removeIrohTree, renameIrohPath } from './iroh-files.js'
+import { replaceManagedDirectory } from './managed-files.js'
+import { assertIrohParents, ensureIrohDirectory, removeIrohTree } from './iroh-files.js'
 import { resolveIrohSidecarAt } from './iroh-manifest.js'
 import { compareIrohVersions } from './iroh-relay-config.js'
 
@@ -400,71 +401,44 @@ export class IrohComponentManager {
     await ensureIrohDirectory(this.stateDirectory, this.componentRoot)
     const staging = await mkdtemp(join(this.stagingRoot, 'install-'))
     const staged = join(staging, artifact.executableName)
-    const backup = join(this.componentRoot, `.previous-${Date.now().toString(36)}`)
-    let movedPrevious = false
+    let leftover: string | undefined
+    const remove = async (path: string): Promise<void> => {
+      try {
+        await removeIrohTree(this.stateDirectory, path)
+      } catch (error) {
+        leftover = path
+        const reason = error instanceof Error ? error.message : String(error)
+        const label = path === staging ? 'staging directory' : 'previous component'
+        process.emitWarning(`iroh ${label} remains at ${path}; cleanup failed: ${reason}`, {
+          code: 'DSH_MOBILE_COMPONENT_CLEANUP_FAILED',
+        })
+      }
+    }
     try {
       await writeFile(staged, bytes, { flag: 'wx', mode: 0o700 })
       await chmod(staged, 0o700)
       if (digestBytes(await readFile(staged)) !== artifact.executableSha256) throw new Error('iroh_download_hash_mismatch')
-      await ensureIrohDirectory(this.stateDirectory, this.componentStorage)
-      try {
-        // Move the previous install aside only when one exists, then
-        // recreate the storage directory: rename needs its parent present.
-        await lstat(this.executablePath)
-        await renameIrohPath(this.stateDirectory, this.componentStorage, backup)
-        movedPrevious = true
-        await ensureIrohDirectory(this.stateDirectory, this.componentStorage)
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-      }
-      try {
-        await rename(staged, this.executablePath)
-      } catch (error) {
-        if (movedPrevious) {
-          try {
-            await renameIrohPath(this.stateDirectory, backup, this.componentStorage)
-            movedPrevious = false
-          } catch { /* keep both failures */ }
-        }
-        throw error
-      }
-      this.publishInstalled(artifact, this.executablePath, artifact.version, 'state')
-      // Best-effort removal of superseded sibling version directories and
-      // orphaned `.previous-*` backups from prior interrupted installs so
-      // upgrades do not keep 15–25 MB per old release on disk. The current
-      // attempt's `backup` is handled in `finally` below.
-      try {
-        const currentBackup = basename(backup)
-        for (const entry of await readdir(this.componentRoot)) {
-          if (entry === artifact.version || entry === currentBackup) continue
-          try {
-            await removeIrohTree(this.stateDirectory, join(this.componentRoot, entry))
-          } catch (error) {
-            const reason = error instanceof Error ? error.message : String(error)
-            process.emitWarning(`iroh previous version directory remains at ${join(this.componentRoot, entry)}; cleanup failed: ${reason}`, {
-              code: 'DSH_MOBILE_COMPONENT_CLEANUP_FAILED',
-            })
-          }
-        }
-      } catch { /* Listing failure cannot undo an already-verified promotion. */ }
-    } finally {
-      // Antivirus that blocks the staged binary can also hold its directory, so
-      // removal can fail. Throwing from `finally` would replace a successful
-      // install (or the original failure) with a bare EPERM; warn and leave the
-      // leftover for a later purge instead.
-      const leftovers = movedPrevious ? [staging, backup] : [staging]
-      for (const path of leftovers) {
+    } catch (error) {
+      await remove(staging)
+      throw error
+    }
+    await replaceManagedDirectory(this.stateDirectory, this.componentStorage, staging, 'iroh', { remove })
+    this.publishInstalled(artifact, this.executablePath, artifact.version, 'state')
+    // Leave a backup that failed cleanup for a later purge instead of retrying it here.
+    try {
+      for (const entry of await readdir(this.componentRoot)) {
+        const path = join(this.componentRoot, entry)
+        if (entry === artifact.version || path === leftover) continue
         try {
           await removeIrohTree(this.stateDirectory, path)
         } catch (error) {
           const reason = error instanceof Error ? error.message : String(error)
-          const label = path === staging ? 'staging directory' : 'previous component'
-          process.emitWarning(`iroh ${label} remains at ${path}; cleanup failed: ${reason}`, {
+          process.emitWarning(`iroh previous version directory remains at ${path}; cleanup failed: ${reason}`, {
             code: 'DSH_MOBILE_COMPONENT_CLEANUP_FAILED',
           })
         }
       }
-    }
+    } catch { /* Listing failure cannot undo an already-verified promotion. */ }
   }
 
   /** Remove the installed sidecar component from the plugin private directory. */

@@ -4,6 +4,13 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ## Unreleased
 
+### Plugin
+
+- Declare a narrow, opt-in customization file scope for compatible third-party `dsh.dataDirs` v2 backup tools. Pairings, push keys and runtime state are not selected; arbitrary extension dependencies and custom paths are outside the default scope.
+- Retry iroh sidecar installation on transient Windows EPERM or EBUSY errors when moving the verified version directory into place. Restore the previous directory if promotion fails and keep its backup if restoration also fails.
+- Report a TLS certificate or key that cannot be read as a file permission error, instead of explaining it as a port-binding refusal. Only a failed `listen` call receives the port guidance.
+- Keep an FRP component that cannot be launched or fails its version check distinct from a damaged install. The diagnostic now points to execution permissions and system security logs, not to repeated reinstalling.
+
 ### Android
 
 - Flush the WebView cookie store on a background thread instead of the UI thread, so pausing the Activity, finishing a page load or installing a session cannot block input while the platform writes to disk. A session install still holds its host slot until the flush finishes, and a withdrawn Activity is not completed. This addresses a foreground ANR report whose stack names no App frame, so it is a plausible cause rather than a confirmed one.

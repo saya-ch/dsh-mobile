@@ -155,6 +155,20 @@ describe('connection diagnostics', () => {
     }
   })
 
+  it.each([
+    ['frp', 'frp_config_verify_failed', 'frp_component_launch_failed', 'frp_component_launch_failed'],
+    ['frp', 'frp_config_verify_failed', 'frp_component_verify_failed', 'frp_component_verify_failed'],
+    ['frp', 'frp_config_verify_failed', 'frp_component_invalid', 'frp_config_verify_failed'],
+    ['frp', 'frp_cleanup_failed', 'frp_component_launch_failed', 'frp_cleanup_failed'],
+    ['cpolar', 'frp_config_verify_failed', 'frp_component_launch_failed', 'frp_config_verify_failed'],
+  ] as const)('refines only FRP verification failures with actionable component evidence (%s, %s, %s)', async (provider, errorCode, componentErrorCode, expectedCode) => {
+    const result = await collectConnectionDiagnostics({
+      ...healthy,
+      remote: { provider, running: true, state: 'error', errorCode, componentErrorCode },
+    }, { firewall: async () => ({ state: 'ready' }), remote: async () => ({ state: 'not-applicable' }) })
+    expect(result.checks).toContainEqual(expect.objectContaining({ id: 'remote', facts: { provider, controllerCode: expectedCode } }))
+  })
+
   it('turns missing firewall rules and provider errors into shortest recovery actions', async () => {
     const result = await collectConnectionDiagnostics({
       ...healthy,

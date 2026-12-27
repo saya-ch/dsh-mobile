@@ -181,23 +181,31 @@ const unavailablePushPreferences = Object.freeze({ question: true, plan: true, a
  * stack the intact inner frames still decide, so the tag does not move. Newline-separated,
  * the stack stays intact and the cause is still the first thing a reader sees.
  *
- * Only the direct cause is read; a cause of the cause stays inside its own text and is
- * not unfolded here.
+ * Only the direct cause and the first five direct AggregateError entries are read;
+ * nested causes and aggregates are not traversed, even when they contain cycles.
+ * Aggregate entries use Error messages only, never their stacks or arbitrary objects.
  *
- * The cause message is sanitised to a single line before it is prepended: line breaks
- * become spaces, the result is trimmed, overlong text is cut to 300 characters with an
- * ellipsis, and a cause that sanitises to nothing adds no line at all. That keeps a
- * hostile or empty cause from reshaping the stack below it or splitting the grouping
- * key the value feeds.
+ * Each detail message is sanitised to a single line before it is prepended: line
+ * breaks become spaces, the result is trimmed, overlong text is cut to 300 characters
+ * with an ellipsis, and an empty message adds no line. This preserves the intact
+ * outer stack and leaves privacy redaction to the existing downstream scrubber.
  */
 export function failureText(error: unknown): string {
   const text = error instanceof Error ? error.stack ?? error.message : String(error)
-  const cause = error instanceof Error && error.cause instanceof Error ? error.cause : undefined
-  if (cause === undefined) return text
-  const firstLine = cause.message.replace(/[\r\n]+/gu, ' ').trim()
-  if (firstLine === '') return text
-  const causeLine = firstLine.length > 300 ? `${firstLine.slice(0, 299)}…` : firstLine
-  return `cause: ${causeLine}\n${text}`
+  const details: string[] = []
+  const appendMessage = (label: string, detail: Error): void => {
+    const firstLine = detail.message.replace(/[\r\n]+/gu, ' ').trim()
+    if (firstLine === '') return
+    const message = firstLine.length > 300 ? `${firstLine.slice(0, 299)}…` : firstLine
+    details.push(`${label}: ${message}`)
+  }
+  if (error instanceof Error && error.cause instanceof Error) appendMessage('cause', error.cause)
+  if (error instanceof AggregateError) {
+    for (const [index, entry] of error.errors.slice(0, 5).entries()) {
+      if (entry instanceof Error) appendMessage(`error ${index + 1}`, entry)
+    }
+  }
+  return details.length > 0 ? `${details.join('\n')}\n${text}` : text
 }
 
 function unavailablePushConfig(installationId: string): PushConfig {
@@ -2391,7 +2399,17 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       try { interfaceName = selectLanNetwork(undefined, loaded.setup.networkInterface).name }
       catch { networkError = 'network_interface_unavailable' }
     }
-    const remote = remoteController().status()
+    let remote = remoteController().status()
+    let componentErrorCode: string | undefined
+    if (remoteProviders.selected === 'frp' && remote.state === 'error' && remote.errorCode === 'frp_config_verify_failed') {
+      // Runtime config verification also fails when frpc cannot run. Inspect now rather
+      // than borrowing a possibly stale component error from startup or installation.
+      const freshComponent = await frpComponent.refreshStatus()
+      remote = remoteController().status()
+      if (remoteProviders.selected === 'frp' && remote.state === 'error' && remote.errorCode === 'frp_config_verify_failed') {
+        componentErrorCode = freshComponent.errorCode
+      }
+    }
     const frpOrigin = remote.origin
     const frpSettings = remoteProviders.selected === 'frp' ? frpConfig.settings() : undefined
     const frpGateway = remoteControllers.frp.gateway()
@@ -2433,6 +2451,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
         state: remote.state,
         ...(remote.origin === undefined ? {} : { origin: remote.origin }),
         ...(remote.errorCode === undefined ? {} : { errorCode: remote.errorCode }),
+        ...(componentErrorCode === undefined ? {} : { componentErrorCode }),
         ...(('relayDiagnostic' in remote && typeof remote.relayDiagnostic === 'string') ? { relayDiagnostic: remote.relayDiagnostic } : {}),
       },
     }, pinnedFrpProbe === undefined ? {} : { remote: pinnedFrpProbe }) as unknown as Record<string, unknown>
