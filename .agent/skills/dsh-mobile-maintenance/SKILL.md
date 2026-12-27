@@ -73,7 +73,7 @@ Hand off with the outcome, affected client/Host/App, relevant checks, limitation
 
 ## Keep this skill useful
 
-For a read-only review, report the finding. When verified behavior, architecture or a durable requirement changes a maintenance decision, update the owning guidance alongside the authorized change. Update the entry for routing changes and the owning reference for specialist decisions. Run `npm run check:docs` and exercise matching and nonmatching cases after a skill change. `npm run check:mobile-skill` covers the bundled access skill, not this one.
+For a read-only review, report the finding. When verified behavior, architecture or a durable requirement changes a maintenance decision, update the owning guidance alongside the authorized change. Update the entry for routing changes and the owning reference for specialist decisions. Run `npm run check:docs` and exercise matching and nonmatching cases after a skill change. `npm run check:mobile-skill` covers the bundled access skill, not this one; the bundled skill describes a live contract and must not fall behind the code it describes.
 
 When a demonstrated failure teaches a reusable lesson, [update the relevant reference](references/collaboration-and-releases.md#maintain-the-guidance) with the symptom, owning implementation and evidence that distinguishes it from similar failures. When architecture changes, replace or remove the obsolete guidance in the same task. Prefer a link to an existing guide over copying its commands or policy.
 

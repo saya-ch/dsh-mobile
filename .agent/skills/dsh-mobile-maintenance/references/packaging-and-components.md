@@ -91,6 +91,28 @@ For the subpath shape:
 
 The patch `id` is independent of the specifier, so activation keys, configuration and bookmarks survive a change of either. Before converting a row, check whether the component declares `dsh.client`; the packed browser-boot smoke is the gate that catches a wrong choice, so run it rather than only opening the panel.
 
+## The bundled access skill is a live contract, not documentation
+
+`packages/mobile-skill` is shipped to the agent as the DSH Mobile access contract. It states the component
+versions, the Windows client version, the Android floor, the channel list, the management API shapes and the
+pairing and diagnostic procedures. It goes stale in two ways, and both are user-visible:
+
+- A number it states moves on another track. The Windows client version comes from the client project file, the
+  Android floor from the plugin source and the component versions from the component constants. `npm run
+  check:mobile-skill` compares exactly those, so a stale number there is a build failure rather than a silent
+  drift.
+- A shape it describes changes upstream. A renamed or re-signatured RPC, a moved endpoint or a removed route
+  leaves the agent following a contract that no longer answers, and the user sees a failed file view or a
+  silently ignored optimization instead of a diagnostic.
+
+The plugin version is deliberately not one of those numbers: a client can be behind the plugin and still work,
+so the skill must not present the plugin version as the client version.
+
+When an upstream version changes an RPC signature, an endpoint or a configuration shape, update the bundled skill
+in the same change, before the release that ships the new call. Do not leave the old shape in place and do not
+claim compatibility for an upstream version the plugin has not been checked against: the current support window
+is the rolling upstream policy, and a version outside it is unsupported until the matrix covers it.
+
 ## A component download can fail in the antivirus
 
 A Defender signature update can start flagging an official component binary. The name is not stable — this has
