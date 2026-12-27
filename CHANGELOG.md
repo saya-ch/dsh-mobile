@@ -2,6 +2,13 @@
 
 Notable changes are recorded here. GitHub Releases provide the downloadable packages and generated commit notes.
 
+## Unreleased
+
+### Windows client (prerelease, `windows-v*` track)
+
+- Retry transient initial connection failures after `1.5s / 3s`. Add bounded automatic reconnection after eligible mid-session iroh drops (`2s / 5s / 10s`), plus a debounced health probe on OS resume or network address changes. User cancellation, revocation and terminal credential errors stop retries; the client remains an Alpha preview ([#590](https://github.com/saya-ch/dsh-mobile/pull/590)).
+- Refresh stored iroh relay lists from authenticated native pairing, renewal and probe responses without re-pairing, including a return to Default (iroh / n0). These client recovery and relay-sync changes work with the pinned `0.1.0-alpha.3` sidecar and do not require the future `0.1.0-alpha.4` migration features ([#590](https://github.com/saya-ch/dsh-mobile/pull/590)).
+
 ## 0.9.21 - 2026-12-27
 
 ### Plugin
@@ -16,6 +23,13 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 - Retry iroh sidecar installation on transient Windows EPERM or EBUSY errors when moving the verified version directory into place. Restore the previous directory if promotion fails and keep its backup if restoration also fails. Component logs now include up to five underlying error messages, each limited to 300 characters. ([#599](https://github.com/saya-ch/dsh-mobile/pull/599)).
 - Preserve the original permission error when access to a TLS certificate or key is denied. Only a failed `listen` call receives port guidance ([#600](https://github.com/saya-ch/dsh-mobile/pull/600)).
 - Distinguish FRP launch and version-check failures from a damaged install. Check execution permissions and system security logs. After a configuration check fails, the plugin checks FRP status in sequence with other component operations. The `frpc --version` command has a five-second timeout ([#600](https://github.com/saya-ch/dsh-mobile/pull/600)).
+
+## Android 0.8.16 - 2026-12-27
+
+### Android
+
+- Update saved iroh relay lists from authenticated native pairing, renewal and successful probe responses, including an empty list for Default (iroh / n0), without requiring a new pairing ([#590](https://github.com/saya-ch/dsh-mobile/pull/590)).
+- Flush WebView cookies in the background to reduce the risk of blocking input when pausing an Activity, finishing a page load or installing a session. Session installs for the same host wait for the write to finish. When clearing site data, a new navigation or a Back action cancels the old recovery redirect ([#601](https://github.com/saya-ch/dsh-mobile/pull/601)).
 
 ## Windows 0.1.7-alpha - 2026-12-26
 

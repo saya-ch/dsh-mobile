@@ -2,6 +2,13 @@
 
 本页为近期版本的中文要点；完整历史更新记录请查看[英文版](/en/changelog/)或 [GitHub 原文](https://github.com/saya-ch/dsh-mobile/blob/main/CHANGELOG.md)。GitHub Releases 提供可下载安装包与自动生成的提交说明。
 
+## Unreleased
+
+### Windows 客户端（预发布，`windows-v*` 通道）
+
+- 首次连接遇到暂时性错误时按 `1.5s / 3s` 重试。对符合条件的会话中 iroh 断线增加有界自动重连（`2s / 5s / 10s`），并在系统唤醒或网络地址变化后执行防抖健康探测。用户取消、撤销与终止性凭据错误会停止重试；客户端仍为 Alpha 预览（[#590](https://github.com/saya-ch/dsh-mobile/pull/590)）。
+- 从已认证的原生配对、续期与探测响应同步已保存 iroh 中继列表，支持切回默认（iroh / n0），无需重新配对。上述客户端恢复与中继同步可用于当前固定的 `0.1.0-alpha.3` 伴随组件，不依赖未来 `0.1.0-alpha.4` 的迁移功能（[#590](https://github.com/saya-ch/dsh-mobile/pull/590)）。
+
 ## 0.9.21 - 2026-12-27
 
 ### 插件
@@ -15,6 +22,13 @@
 - 为兼容的第三方 `dsh.dataDirs` v2 备份工具声明范围有限、需主动选择的定制文件。默认不选择配对、推送密钥与运行状态，也不涵盖任意扩展依赖或自定义路径。恢复到受监视目录后，扩展 Host 可能在启动或下一次扫描时自动执行，复制文件前须审查导入代码（[#602](https://github.com/saya-ch/dsh-mobile/pull/602)）。
 - Windows 上将已校验的 iroh 版本目录移入安装位置遇到瞬态 EPERM 或 EBUSY 时重试；提升失败则恢复原目录，恢复也失败时保留备份。组件日志最多记录五条底层错误消息，每条限 300 个字符（[#599](https://github.com/saya-ch/dsh-mobile/pull/599)）。
 - TLS 证书或密钥读取被拒时保留原始权限错误。仅监听端口的 `listen` 调用失败时显示端口指引。FRP 无法启动或版本检查失败时，提示检查执行权限和系统安全日志。配置校验失败后，插件串行复查当前 FRP 状态，`frpc --version` 的超时为 5 秒（[#600](https://github.com/saya-ch/dsh-mobile/pull/600)）。
+
+## Android 0.8.16 - 2026-12-27
+
+### Android
+
+- 从已认证的原生配对、续期与成功探测响应更新已保存的 iroh 中继列表，包括以空列表切回默认（iroh / n0），无需重新配对（[#590](https://github.com/saya-ch/dsh-mobile/pull/590)）。
+- 在后台线程将 WebView Cookie 写入磁盘，减少暂停 Activity、页面加载完毕或安装会话时主线程阻塞的风险。同一主机的会话安装仍按顺序等待写入完成。清理站点数据期间若用户已导航到新页面或按下返回键，旧的恢复回调不会再跳转（[#601](https://github.com/saya-ch/dsh-mobile/pull/601)）。
 
 ## Windows 0.1.7-alpha - 2026-12-26
 
