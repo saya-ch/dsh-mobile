@@ -17,17 +17,12 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 - Preserve the original permission error when access to a TLS certificate or key is denied. Only a failed `listen` call receives port guidance ([#600](https://github.com/saya-ch/dsh-mobile/pull/600)).
 - Distinguish FRP launch and version-check failures from a damaged install. Check execution permissions and system security logs. After a configuration check fails, the plugin checks FRP status in sequence with other component operations. The `frpc --version` command has a five-second timeout ([#600](https://github.com/saya-ch/dsh-mobile/pull/600)).
 
-### Windows client (prerelease, `windows-v*` track)
-
-- Retry transient initial connection failures after `1.5s / 3s`. Add bounded automatic reconnection after eligible mid-session iroh drops (`2s / 5s / 10s`), plus a debounced health probe on OS resume or network address changes. User cancellation, revocation and terminal credential errors stop retries; the client remains an Alpha preview ([#590](https://github.com/saya-ch/dsh-mobile/pull/590)).
-- Refresh stored iroh relay lists from authenticated native pairing, renewal and probe responses without re-pairing, including a return to Default (iroh / n0). These client recovery and relay-sync changes work with the pinned `0.1.0-alpha.3` sidecar and do not require the future `0.1.0-alpha.4` migration features ([#590](https://github.com/saya-ch/dsh-mobile/pull/590)).
-
 ## Windows 0.1.8-alpha - 2026-12-27
 
 ### Windows client (prerelease, `windows-v*` track)
 
-- Retry transient initial connection failures after `1.5s / 3s`. Add bounded automatic reconnection after eligible mid-session iroh drops (`2s / 5s / 10s`), plus a debounced health probe on OS resume or network address changes. User cancellation, revocation and terminal credential errors stop retries; the client remains an Alpha preview ([#590](https://github.com/saya-ch/dsh-mobile/pull/590)).
-- Refresh stored iroh relay lists from authenticated native pairing, renewal and probe responses without re-pairing, including a return to Default (iroh / n0). These client recovery and relay-sync changes work with the pinned `0.1.0-alpha.3` sidecar and do not require the future `0.1.0-alpha.4` migration features ([#590](https://github.com/saya-ch/dsh-mobile/pull/590)).
+- Retry transient iroh transport startup failures after `1.5s / 3s`. Retry eligible mid-session drops after `2s / 5s / 10s`. OS resume probes an active iroh session. Resume and network address changes can trigger reconnection for an interrupted session. User cancellation, revocation and terminal credential errors stop retries; the client remains an Alpha preview ([#590](https://github.com/saya-ch/dsh-mobile/pull/590)).
+- Refresh stored iroh relay lists from authenticated native pairing, renewal and live session probes after resume without re-pairing, including a return to Default (iroh / n0). These client recovery and relay-sync changes work with the pinned `0.1.0-alpha.3` sidecar and do not require the future `0.1.0-alpha.4` migration features ([#590](https://github.com/saya-ch/dsh-mobile/pull/590)).
 
 ## Android 0.8.16 - 2026-12-27
 
