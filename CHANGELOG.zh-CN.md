@@ -2,6 +2,13 @@
 
 本页为近期版本的中文要点；完整历史更新记录请查看[英文版](/en/changelog/)或 [GitHub 原文](https://github.com/saya-ch/dsh-mobile/blob/main/CHANGELOG.md)。GitHub Releases 提供可下载安装包与自动生成的提交说明。
 
+## Windows 0.1.8-alpha - 2026-12-27
+
+### Windows 客户端（预发布，`windows-v*` 通道）
+
+- 首次连接遇到暂时性错误时按 `1.5s / 3s` 重试。对符合条件的会话中 iroh 断线增加有界自动重连（`2s / 5s / 10s`），并在系统唤醒或网络地址变化后执行防抖健康探测。用户取消、撤销与终止性凭据错误会停止重试；客户端仍为 Alpha 预览（[#590](https://github.com/saya-ch/dsh-mobile/pull/590)）。
+- 从已认证的原生配对、续期与探测响应同步已保存 iroh 中继列表，支持切回默认（iroh / n0），无需重新配对。上述客户端恢复与中继同步可用于当前固定的 `0.1.0-alpha.3` 伴随组件，不依赖未来 `0.1.0-alpha.4` 的迁移功能（[#590](https://github.com/saya-ch/dsh-mobile/pull/590)）。
+
 ## Windows 0.1.7-alpha - 2026-12-26
 
 ### Windows 客户端（预发布，`windows-v*` 通道）

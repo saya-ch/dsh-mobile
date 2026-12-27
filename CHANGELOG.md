@@ -15,6 +15,13 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 - Flush the WebView cookie store on a background thread instead of the UI thread, so pausing the Activity, finishing a page load or installing a session cannot block input while the platform writes to disk. A session install still holds its host slot until the flush finishes, and a withdrawn Activity is not completed. This addresses a foreground ANR report whose stack names no App frame, so it is a plausible cause rather than a confirmed one.
 
+## Windows 0.1.8-alpha - 2026-12-27
+
+### Windows client (prerelease, `windows-v*` track)
+
+- Retry transient initial connection failures after `1.5s / 3s`. Add bounded automatic reconnection after eligible mid-session iroh drops (`2s / 5s / 10s`), plus a debounced health probe on OS resume or network address changes. User cancellation, revocation and terminal credential errors stop retries; the client remains an Alpha preview ([#590](https://github.com/saya-ch/dsh-mobile/pull/590)).
+- Refresh stored iroh relay lists from authenticated native pairing, renewal and probe responses without re-pairing, including a return to Default (iroh / n0). These client recovery and relay-sync changes work with the pinned `0.1.0-alpha.3` sidecar and do not require the future `0.1.0-alpha.4` migration features ([#590](https://github.com/saya-ch/dsh-mobile/pull/590)).
+
 ## Windows 0.1.7-alpha - 2026-12-26
 
 ### Windows client (prerelease, `windows-v*` track)
