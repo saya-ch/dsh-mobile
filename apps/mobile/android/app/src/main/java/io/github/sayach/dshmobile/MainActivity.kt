@@ -574,7 +574,7 @@ class MainActivity : Activity() {
         nativeBridge?.updateKeyboardState(NativeKeyboardState(false, false))
         // A floating window must keep drawing the page; only a real background pause stops it.
         if (!pictureInPictureRequested && !isInPictureInPictureMode) webView?.onPause()
-        CookieManager.getInstance().flush()
+        (application as MobileApplication).flushCookiesAsync()
         super.onPause()
     }
 
@@ -657,6 +657,7 @@ class MainActivity : Activity() {
 
     private fun handleNativeBack(browser: WebView?) {
         if (browser?.canGoBack() == true) {
+            invalidateRestoreAttempts()
             cancelWebFileChooser()
             browser.goBack()
         } else if (setupBackAction != null) {
@@ -1141,7 +1142,7 @@ class MainActivity : Activity() {
                     if (!document.loadHooksHandled) {
                         displayScale?.onDocumentReady()
                         retryUrl = document.origin.serialized
-                        CookieManager.getInstance().flush()
+                        (application as MobileApplication).flushCookiesAsync()
                         nativeBridge?.injectPage()
                         bootAssetCache?.let(::logBootAssetMetrics)
                         document.loadHooksHandled = true
@@ -1621,6 +1622,13 @@ class MainActivity : Activity() {
                 remoteCredentialStore.clear()
                 pairedDeviceStore.clear()
             } == null) return
+        // Clearing is asynchronous: a newer form, connection or document owns navigation instead.
+        val generation = restoreGeneration
+        val browser = webView
+        val documentGeneration = secureWebViewClient?.currentDocumentGeneration
+        fun ownsClearSiteData(): Boolean = !isFinishing && !isDestroyed &&
+            restoreAttemptGate.isCurrent(generation) && webView === browser &&
+            secureWebViewClient?.currentDocumentGeneration == documentGeneration
         taskProgressSessionReuse.clear()
         webView?.apply {
             stopLoading()
@@ -1636,10 +1644,12 @@ class MainActivity : Activity() {
         }
         WebView.clearClientCertPreferences(null)
         preferences.edit().clear().apply()
-        CookieManager.getInstance().removeAllCookies {
-            CookieManager.getInstance().flush()
-            if (!isFinishing && !isDestroyed) runOnUiThread { showConnectionCenter() }
-        }
+        val completion = SiteDataClearCompletion(
+            isCurrent = ::ownsClearSiteData,
+            flush = { finished -> (application as MobileApplication).flushCookiesAsync { finished() } },
+            complete = { showConnectionCenter() },
+        )
+        CookieManager.getInstance().removeAllCookies { completion.removed() }
     }
 
     /**
@@ -5439,7 +5449,7 @@ class MainActivity : Activity() {
                         inspectNotificationDocument(browser, it, browser.url.orEmpty())
                     }
                     retryUrl = origin.serialized
-                    CookieManager.getInstance().flush()
+                    (application as MobileApplication).flushCookiesAsync()
                     nativeBridge?.injectPage()
                     secureWebViewClient?.currentDocumentGeneration?.let(::inspectVisibleContent)
                     bootAssetCache?.let(::logBootAssetMetrics)

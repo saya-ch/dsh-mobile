@@ -10,6 +10,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class NativeSessionCookieInstaller<K : Any, C : Any>(
     private val write: (K, C, (Boolean) -> Unit) -> Unit,
     private val flush: () -> Unit,
+    /**
+     * Runs [flush] and reports its outcome on the UI thread. The default is synchronous; the Application
+     * supplies a background runner because the platform flush blocks on disk I/O.
+     */
+    private val runFlush: (flush: () -> Unit, finished: (Throwable?) -> Unit) -> Unit = { action, finished ->
+        finished(try { action(); null } catch (error: Exception) { error })
+    },
 ) {
     private class Work<K, C>(
         val key: K,
@@ -52,13 +59,24 @@ internal class NativeSessionCookieInstaller<K : Any, C : Any>(
             work.started = true
         }
         if (index == work.cookies.size) {
+            // The host slot stays held until the flush reaches disk, so a later batch cannot interleave.
+            val settled = AtomicBoolean(false)
+            val finished: (Throwable?) -> Unit = { failure ->
+                if (settled.compareAndSet(false, true)) {
+                    try {
+                        if (failure != null) throw failure
+                        if (work.isCurrent()) work.complete()
+                    } catch (_: Exception) {
+                        if (work.isCurrent()) work.onFailure()
+                    } finally {
+                        release(work)
+                    }
+                }
+            }
             try {
-                flush()
-                if (work.isCurrent()) work.complete()
-            } catch (_: Exception) {
-                if (work.isCurrent()) work.onFailure()
-            } finally {
-                release(work)
+                runFlush(flush, finished)
+            } catch (error: Exception) {
+                finished(error)
             }
             return
         }
