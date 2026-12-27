@@ -60,15 +60,23 @@ internal class NativeSessionCookieInstaller<K : Any, C : Any>(
         }
         if (index == work.cookies.size) {
             // The host slot stays held until the flush reaches disk, so a later batch cannot interleave.
-            runFlush(flush) { failure ->
-                try {
-                    if (failure != null) throw failure
-                    if (work.isCurrent()) work.complete()
-                } catch (_: Exception) {
-                    if (work.isCurrent()) work.onFailure()
-                } finally {
-                    release(work)
+            val settled = AtomicBoolean(false)
+            val finished: (Throwable?) -> Unit = { failure ->
+                if (settled.compareAndSet(false, true)) {
+                    try {
+                        if (failure != null) throw failure
+                        if (work.isCurrent()) work.complete()
+                    } catch (_: Exception) {
+                        if (work.isCurrent()) work.onFailure()
+                    } finally {
+                        release(work)
+                    }
                 }
+            }
+            try {
+                runFlush(flush, finished)
+            } catch (error: Exception) {
+                finished(error)
             }
             return
         }

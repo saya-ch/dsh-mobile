@@ -657,6 +657,7 @@ class MainActivity : Activity() {
 
     private fun handleNativeBack(browser: WebView?) {
         if (browser?.canGoBack() == true) {
+            invalidateRestoreAttempts()
             cancelWebFileChooser()
             browser.goBack()
         } else if (setupBackAction != null) {
@@ -1621,6 +1622,13 @@ class MainActivity : Activity() {
                 remoteCredentialStore.clear()
                 pairedDeviceStore.clear()
             } == null) return
+        // Clearing is asynchronous: a newer form, connection or document owns navigation instead.
+        val generation = restoreGeneration
+        val browser = webView
+        val documentGeneration = secureWebViewClient?.currentDocumentGeneration
+        fun ownsClearSiteData(): Boolean = !isFinishing && !isDestroyed &&
+            restoreAttemptGate.isCurrent(generation) && webView === browser &&
+            secureWebViewClient?.currentDocumentGeneration == documentGeneration
         taskProgressSessionReuse.clear()
         webView?.apply {
             stopLoading()
@@ -1636,11 +1644,12 @@ class MainActivity : Activity() {
         }
         WebView.clearClientCertPreferences(null)
         preferences.edit().clear().apply()
-        CookieManager.getInstance().removeAllCookies {
-            (application as MobileApplication).flushCookiesAsync {
-                if (!isFinishing && !isDestroyed) showConnectionCenter()
-            }
-        }
+        val completion = SiteDataClearCompletion(
+            isCurrent = ::ownsClearSiteData,
+            flush = { finished -> (application as MobileApplication).flushCookiesAsync { finished() } },
+            complete = { showConnectionCenter() },
+        )
+        CookieManager.getInstance().removeAllCookies { completion.removed() }
     }
 
     /**

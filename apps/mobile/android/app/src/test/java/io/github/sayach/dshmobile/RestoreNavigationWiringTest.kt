@@ -87,6 +87,29 @@ class RestoreNavigationWiringTest {
         }
     }
 
+    @Test
+    fun clearingSiteDataFencesBothAsynchronousCallbacksAgainstNewNavigation() {
+        val clear = methodBody(activitySource(), "clearSiteData")
+        val capture = clear.indexOf("val generation = restoreGeneration")
+        val remove = clear.indexOf("CookieManager.getInstance().removeAllCookies")
+        assertTrue("Capture ownership before starting cookie removal", capture >= 0 && capture < remove)
+        val owner = clear.substringAfter("fun ownsClearSiteData()").substringBefore("taskProgressSessionReuse.clear()")
+        assertTrue(owner.contains("!isFinishing && !isDestroyed"))
+        assertTrue(owner.contains("restoreAttemptGate.isCurrent(generation)"))
+        assertTrue(owner.contains("webView === browser"))
+        assertTrue(owner.contains("secureWebViewClient?.currentDocumentGeneration == documentGeneration"))
+        assertTrue(clear.contains("val completion = SiteDataClearCompletion("))
+        assertTrue(clear.contains("isCurrent = ::ownsClearSiteData"))
+        assertTrue(clear.contains("flush = { finished -> (application as MobileApplication).flushCookiesAsync { finished() } }"))
+        assertTrue(clear.contains("complete = { showConnectionCenter() }"))
+        assertTrue(clear.contains("CookieManager.getInstance().removeAllCookies { completion.removed() }"))
+        assertTrue(methodBody(activitySource(), "showDeviceList").contains("invalidateRestoreAttempts()"))
+        val back = methodBody(activitySource(), "handleNativeBack")
+        assertTrue("Back claims navigation before the platform's delayed document callback",
+            back.indexOf("invalidateRestoreAttempts()") >= 0 &&
+                back.indexOf("invalidateRestoreAttempts()") < back.indexOf("browser.goBack()"))
+    }
+
     private fun methodBody(source: String, name: String): String {
         val declaration = "private fun $name("
         assertTrue("Missing owning Activity method $name", source.contains(declaration))

@@ -269,6 +269,82 @@ class NativeSessionCookieInstallerTest {
         assertEquals("The queued batch starts after the flush", 1, writes.size)
     }
 
+    @Test fun aThrowingFlushRunnerReleasesItsSlotAndRejectsItsLateCompletion() {
+        var late: ((Throwable?) -> Unit)? = null
+        var throwRunner = true
+        var failures = 0
+        var completions = 0
+        val installer = NativeSessionCookieInstaller<String, String>(
+            write = { _, _, done -> done(true) },
+            flush = {},
+            runFlush = { _, finished ->
+                if (throwRunner) {
+                    late = finished
+                    throw IllegalStateException("Owned runner submission failure")
+                } else finished(null)
+            },
+        )
+        installer.install("computer", listOf("session=one"), { true }, { failures++ }) { completions++ }
+        assertEquals(1, failures)
+        throwRunner = false
+        installer.install("computer", listOf("session=two"), { true }, { failures++ }) { completions += 10 }
+        assertEquals("Submission failure must release the host slot", 10, completions)
+        late!!(null)
+        late!!(IllegalStateException("Late runner failure"))
+        assertEquals(1, failures)
+        assertEquals(10, completions)
+    }
+
+    @Test fun duplicateFlushCompletionCannotRedeliverOrReleaseASuccessor() {
+        for (failure in listOf<Throwable?>(null, IllegalStateException("Owned flush failure"))) {
+            val pending = ArrayDeque<(Throwable?) -> Unit>()
+            val writes = ArrayDeque<(Boolean) -> Unit>()
+            var failures = 0
+            var completions = 0
+            val installer = NativeSessionCookieInstaller<String, String>(
+                write = { _, _, done -> writes.addLast(done) },
+                flush = {},
+                runFlush = { _, finished -> pending.addLast(finished) },
+            )
+            installer.install("computer", listOf("session=one"), { true }, { failures++ }) { completions++ }
+            installer.install("computer", listOf("session=two"), { true }, { failures++ }) { completions += 10 }
+            writes.removeFirst()(true)
+            val first = pending.removeFirst()
+            first(failure)
+            assertEquals(if (failure == null) 1 else 0, completions)
+            assertEquals(if (failure == null) 0 else 1, failures)
+            writes.removeFirst()(true)
+            first(null)
+            first(IllegalStateException("Duplicate failure"))
+            installer.install("computer", listOf("session=three"), { true }, { failures++ }) { completions += 100 }
+            assertTrue("Duplicate completion must not release the successor flush slot", writes.isEmpty())
+            pending.removeFirst()(null)
+            assertEquals(1, writes.size)
+            writes.removeFirst()(true)
+            pending.removeFirst()(null)
+            assertEquals(if (failure == null) 111 else 110, completions)
+            assertEquals(if (failure == null) 0 else 1, failures)
+        }
+    }
+
+    @Test fun aFlushRunnerThrowingAfterCompletionCannotReportFailureTwice() {
+        var failures = 0
+        var completions = 0
+        val installer = NativeSessionCookieInstaller<String, String>(
+            write = { _, _, done -> done(true) },
+            flush = {},
+            runFlush = { _, finished ->
+                finished(null)
+                throw IllegalStateException("Runner threw after reporting success")
+            },
+        )
+        repeat(2) {
+            installer.install("computer", listOf("session=value"), { true }, { failures++ }) { completions++ }
+        }
+        assertEquals(2, completions)
+        assertEquals(0, failures)
+    }
+
     @Test fun aDeferredFlushFailureEndsTheOwnerOnce() {
         var pending: ((Throwable?) -> Unit)? = null
         var failures = 0
