@@ -169,6 +169,8 @@ lockfile, a check script, a source module, a resource directory — is correct a
 required, because these are the repository's public contents and the review criteria
 have to refer to them.
 
-The public site address itself — the site's own public https:// address and its
-routes — is public content, and a change that adds or keeps such an address is
-correct and must not be flagged.
+The public addresses this project publishes — the documentation site's public https://
+address and its routes, and the operator-run relay address — are public content; a
+change that adds or keeps such an address is correct and must not be flagged. The
+authentication-protected web console address is not a public link and must not be
+written as an outward link.
