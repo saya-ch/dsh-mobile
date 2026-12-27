@@ -100,6 +100,8 @@ type MarkerSessions = {
   readonly byId: Readonly<Record<string, {
     readonly blank?: boolean
     readonly id?: string
+    readonly title?: string
+    readonly running?: boolean
     readonly retainedBy?: Readonly<Record<string, number>>
   }>>
 }
@@ -109,8 +111,11 @@ function renderSessionMarkers(snapshots: readonly MarkerSessions[]): (string | u
   return renderSessionRoot(snapshots).map(root => root.marker)
 }
 
-/** What one rendered Mobile root exposes: its marker and the seats it asked for. */
-type RenderedSessionRoot = { readonly marker: string | undefined; readonly seats: readonly string[] }
+type RenderedSessionRoot = {
+  readonly marker: string | undefined
+  readonly seats: readonly string[]
+  readonly select: (state: MarkerSessions) => unknown
+}
 
 /**
  * Render the registered Mobile root and report both the published marker and the slots the
@@ -148,16 +153,20 @@ function renderSessionRoot(snapshots: readonly MarkerSessions[]): RenderedSessio
     if (Layout === undefined) throw new Error('Mobile layout did not register its root')
     return snapshots.map(state => {
       const seats: string[] = []
+      let select!: RenderedSessionRoot['select']
       const markup = renderToStaticMarkup(createElement(Layout, {
         renderSlot: (name: string) => {
           seats.push(name)
           return null
         },
-        useSessions: selector => selector(state),
+        useSessions: selector => {
+          select = selector
+          return selector(state)
+        },
       })) as string
       const main = /<main\b[^>]*>/u.exec(markup)?.[0]
       if (main === undefined) throw new Error('Mobile layout did not render its main element')
-      return { marker: /\bdata-dsh-mobile-session="([^"]*)"/u.exec(main)?.[1], seats }
+      return { marker: /\bdata-dsh-mobile-session="([^"]*)"/u.exec(main)?.[1], seats, select }
     })
   } finally {
     for (const cleanup of cleanups.reverse()) cleanup()
@@ -205,6 +214,48 @@ describe('dedicated mobile layout session marker', () => {
 })
 
 describe('dedicated mobile layout active Session', () => {
+  it('scans the catalog once per registered-root evaluation', () => {
+    let enumerations = 0
+    const byId = new Proxy({ a: retainedSession('a', { mainView: 1 }), b: retainedSession('b', {}) }, {
+      ownKeys(target) {
+        enumerations++
+        return Reflect.ownKeys(target)
+      },
+    })
+    expect(renderSessionRoot([{ byId }])[0]?.marker).toBe('a')
+    expect(enumerations).toBe(1)
+  })
+
+  it('keeps title and running for a blank owner but never falls back during a handoff', () => {
+    const { select } = renderSessionRoot([{ byId: {} }])[0]!
+    const a = { ...retainedSession('a', { mainView: 1 }, true), title: 'New', running: true }
+    const b = retainedSession('b', { mainView: 1 })
+    expect(select({ byId: { a } })).toStrictEqual({ activeId: undefined, title: 'New', running: true })
+    expect(select({ current: 'a', byId: { a, b } })).toStrictEqual({ activeId: undefined, title: undefined, running: false })
+    expect(select({ current: 'b', byId: { b: { blank: false } } })).toStrictEqual({ activeId: 'b', title: undefined, running: false })
+  })
+
+  it('follows owner switches and same-owner edits, reusing only unchanged projections', () => {
+    const { select } = renderSessionRoot([{ byId: {} }])[0]!
+    const a = { ...retainedSession('a', { mainView: 1 }), title: 'First' }
+    const b = { ...a, id: 'b' }
+    const snapshot = { byId: { a } }
+    const first = { activeId: 'a', title: 'First', running: false }
+    expect(select(snapshot)).toEqual(first)
+    expect(select({ byId: { b } })).toEqual({ activeId: 'b', title: 'First', running: false })
+    const returned = select(snapshot)
+    expect(returned).toEqual(first)
+    a.title = 'Edited'
+    expect(select(snapshot)).toEqual({ activeId: 'a', title: 'Edited', running: false })
+    a.running = true
+    const previous = select(snapshot)
+    expect(previous).toEqual({ activeId: 'a', title: 'Edited', running: true })
+    expect(returned).toEqual(first)
+    renderSessionRoot([{ byId: { b } }]) // Another root must not evict this selection.
+    const unrelatedEdit = { byId: { a: { ...a }, b: retainedSession('b', {}) } }
+    expect(select(unrelatedEdit)).toBe(previous)
+  })
+
   // DSH dropped the `current` field in 0.1.6-alpha.2, so every reader that still asked for
   // it found no Session on all supported releases: the details seat was never requested and
   // prefetch and reading mode stayed off.
@@ -1201,11 +1252,6 @@ describe('dedicated mobile layout boot', () => {
 
   it('projects the current session title into the browser tab like the stock layout', () => {
     const source = readFileSync(new URL('../src/mobile-layout.ts', import.meta.url), 'utf8')
-    // The stock layout reads the main-view owner, not the field DSH removed in
-    // 0.1.6-alpha.2, so the title follows the Session the user is looking at.
-    expect(source).toContain('const id = selectMainViewSessionId(session)')
-    expect(source).toContain('session.byId[id]?.title')
-    expect(source).not.toContain('session.byId[session.current]?.title')
     expect(source).toContain('document.title = `${sessionTitle} — ${productTitle}`')
     expect(source).toContain('return () => { document.title = productTitle }')
   })

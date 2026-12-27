@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import {
   backgroundNotificationsWillPost,
   decodeTaskNotificationNavigate,
   fireTaskNotifyEvent,
   hasPendingInputQuestion,
+  installTaskCompletionWatcher,
   isDeviceRevokedPayload,
   observeTaskActivity,
   parseTaskNotifyPayload,
@@ -474,6 +475,78 @@ describe('task completion tracker', () => {
   it.each(['session-a', '会话／🐋', '\ud800'])('retains the original SHA-256 tag for %j', sessionId => {
     const digest = createHash('sha256').update(JSON.stringify(sessionId), 'utf8').digest('hex').slice(0, 32)
     expect(taskCompletionTag(sessionId, 42)).toBe(`dsh-task-done-${digest}-42`)
+  })
+})
+
+describe('task completion watcher', () => {
+  function watch(querySelector: (selector: string) => unknown, completionFallback = false) {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
+    vi.stubGlobal('window', globalThis)
+    vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: true, title: 'Demo', querySelector }))
+    let change: (() => void) | undefined
+    vi.stubGlobal('MutationObserver', class {
+      constructor(private callback: (records: Pick<MutationRecord, 'type'>[]) => void) {}
+      observe() { change = () => this.callback([{ type: 'characterData' }]) }
+      disconnect() { change = undefined }
+    })
+    const label = vi.fn(format)
+    const dispose = installTaskCompletionWatcher({ label, completionFallback })
+    onTestFinished(dispose)
+    return { change: () => change?.(), label, dispose }
+  }
+
+  it('uses one first-card lookup per watcher evaluation', () => {
+    let cardQueries = 0
+    const { change } = watch(selector => {
+      if (selector.includes('[data-question-key]')) cardQueries++
+      return null
+    })
+    cardQueries = 0 // Exclude the initial evaluation.
+    for (let i = 0; i < 10; i++) change()
+    expect(cardQueries).toBe(10)
+  })
+
+  it('stops mutation, visibility and backstop lookups on disposal', () => {
+    const query = vi.fn(() => null)
+    const { change, dispose } = watch(query)
+    query.mockClear()
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(query).toHaveBeenCalledTimes(1)
+    vi.advanceTimersByTime(15_000)
+    expect(query).toHaveBeenCalledTimes(2)
+    dispose()
+    change()
+    document.dispatchEvent(new Event('visibilitychange'))
+    vi.advanceTimersByTime(15_000)
+    expect(query).toHaveBeenCalledTimes(2)
+  })
+
+  it('announces hidden legacy completion at the grace deadline without another mutation', () => {
+    let busy = true
+    const composer = { getAttribute: () => String(busy), querySelector: () => null }
+    const { change, label } = watch(selector => selector === '[data-composer-card]' ? composer : null, true)
+    busy = false
+    change()
+    vi.advanceTimersByTime(9_999)
+    expect(label).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(label).toHaveBeenCalledExactlyOnceWith('done', 'Demo')
+  })
+
+  it('suppresses legacy completion through the grace deadline while a keyless card waits', () => {
+    let busy = true
+    let pending = true
+    const composer = { getAttribute: () => String(busy), querySelector: () => null }
+    const { change, label } = watch(selector => selector === '[data-composer-card]'
+      ? composer : pending ? { getAttribute: () => '' } : null, true)
+    busy = false
+    change()
+    vi.advanceTimersByTime(10_000)
+    expect(label).not.toHaveBeenCalled()
+    pending = false
+    change()
+    expect(label).toHaveBeenCalledExactlyOnceWith('done', 'Demo')
   })
 })
 

@@ -233,20 +233,24 @@ export function readSessionLabel(title: unknown): string {
   return title.normalize('NFC').replace(/[\u0000-\u001f\u007f]+/gu, ' ').trim().slice(0, 80)
 }
 
+function readPendingCard(root: ParentNode): Element | null {
+  if (typeof root.querySelector !== 'function') return null
+  return root.querySelector('[data-question-key],[data-plan-review-key]')
+}
+
 /** Whether the document currently shows a card that waits for user input. */
-export function hasPendingInputQuestion(root: ParentNode): boolean {  if (typeof root.querySelector !== 'function') return false
-  return root.querySelector('[data-question-key],[data-plan-review-key]') !== null
+export function hasPendingInputQuestion(root: ParentNode): boolean {
+  return readPendingCard(root) !== null
 }
 
 /** Stable key of the waiting input card, when the DOM exposes one. */
 export function pendingInputQuestionKey(root: ParentNode): string | undefined {
-  if (typeof root.querySelector !== 'function') return undefined
-  const card = root.querySelector('[data-question-key],[data-plan-review-key]') as {
-    getAttribute?: (name: string) => string | null
-  } | null
-  const getAttribute = card?.getAttribute
-  if (typeof getAttribute !== 'function') return undefined
-  const key = getAttribute.call(card, 'data-question-key') ?? getAttribute.call(card, 'data-plan-review-key')
+  return pendingCardKey(readPendingCard(root))
+}
+
+function pendingCardKey(card: Element | null): string | undefined {
+  if (typeof card?.getAttribute !== 'function') return undefined
+  const key = card.getAttribute('data-question-key') ?? card.getAttribute('data-plan-review-key')
   if (key === null || key === '') return undefined
   return key
 }
@@ -457,10 +461,11 @@ export function installTaskCompletionWatcher(options: TaskWatcherLabels): () => 
   }
   const evaluateNow = (): void => {
     const busy = completionFallback && readComposerBusyState(document)
+    const card = readPendingCard(document)
     const event = tracker.evaluate({
       pageHidden: document.hidden,
-      pendingQuestion: hasPendingInputQuestion(document),
-      questionKey: pendingInputQuestionKey(document),
+      pendingQuestion: card !== null,
+      questionKey: pendingCardKey(card),
       sessionLabel: readSessionLabel(document.title),
       composerBusy: busy,
     })

@@ -386,16 +386,16 @@ describe('native mobile presentation', () => {
   })
 
   it('keeps unrelated feature frames from suppressing the dedicated mobile layout', () => {
-    const unrelatedFrame = fakeElement(['QuestionComposer_a1_frame'], {
-      descendants: [fakeElement(['QuestionComposer_a1_body'])],
-    })
     const sidebar = fakeElement(['AppFrame_b2_sidebarCol'])
     const center = fakeElement(['AppFrame_b2_centerCol'])
+    const unrelatedFrame = fakeElement(['QuestionComposer_a1_frame'], { descendants: [center] })
     const stockFrame = fakeElement(['AppFrame_b2_frame'], { descendants: [sidebar, center] })
     const dedicatedCenter = fakeElement(['dshm-main'])
     const root = fakeRoot([unrelatedFrame, stockFrame])
+    const queries = vi.spyOn(root, 'querySelectorAll')
 
     expect(resolveNativeMobileFrame(root, dedicatedCenter)).toBeUndefined()
+    expect(queries).not.toHaveBeenCalled()
     expect(resolveNativeMobileFrame(root, undefined)).toBe(stockFrame)
   })
 
