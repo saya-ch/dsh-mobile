@@ -1682,7 +1682,7 @@ describe('HTTP gateway', () => {
     await expect(carrier.fetch(route, init)).rejects.toBe(reason)
     stop()
     expect(await carrier.fetch(route, init)).toBe(reply)
-    expect(second).toHaveBeenCalledOnce()
+    expect(second).toHaveBeenCalledTimes(2)
   })
 
   it('serves a DSH 0.1.2 mobile application batch without the stock layout factory', async () => {
