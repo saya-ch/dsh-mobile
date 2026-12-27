@@ -317,7 +317,7 @@ Funnel 的运行组件把公开监听生命周期绑定到父进程和受限控�
 
 `/mobile` 把需求交给 DSH 对话中的 agent，由它直接修改本机 `$DSH_HOME/mobile-access/` 下的文件，已配对的移动页面会自动检查并应用。改动分两类：界面和交互在 `mobile.css`/`mobile.js`；需要电脑能力时用 `extensions/` 下的扩展，其 `host.mjs` 以本机用户权限在电脑上运行。不修改 DeepSeek Harness 源码。
 
-`package.json` 使用第三方 [dsh.dataDirs v2 协议](https://github.com/xiajiajun516/dsh-data-dirs/blob/main/SPECIFICATION.zh-CN.md)声明默认 `$DSH_HOME/mobile-access` 下可迁移的自定义文件。兼容工具仅应收集 `mobile.css`、`mobile.js`，以及 `extensions/<id>/` 下的 `extension.json`、`host.mjs`、`mobile.js`、`mobile.css` 与 `assets/`。使用文件白名单，不收配对、推送、证书、远程配置、日志或运行状态；声明本身不会执行备份。用户仍需在兼容工具中明确选择导出并检查内容：代码与资源可能含硬编码秘密。扩展的其他依赖、任意状态文件、设备级界面偏好和自定义路径不在默认范围内，需另行审核迁移。恢复 Host 代码会在启用扩展时执行，请仅恢复可信来源。不要用忽略 `include` 或不支持 v2 的工具导出此目录。
+`package.json` 使用第三方 [dsh.dataDirs v2 协议](https://github.com/xiajiajun516/dsh-data-dirs/blob/main/SPECIFICATION.zh-CN.md)声明默认 `$DSH_HOME/mobile-access` 下可迁移的自定义文件。兼容工具仅应收集 `mobile.css`、`mobile.js`，以及 `extensions/<id>/` 下的 `extension.json`、`host.mjs`、`mobile.js`、`mobile.css` 与 `assets/`。使用文件白名单，不收配对、推送、证书、远程配置、日志或运行状态；声明本身不会执行备份。用户仍需在兼容工具中明确选择导出并检查内容：代码与资源可能含硬编码秘密。扩展的其他依赖、任意状态文件、设备级界面偏好和自定义路径不在默认范围内，需另行审核迁移。恢复到受监视目录后，Host 可能在插件启动或下一次扫描时自动执行，请在复制文件前完成审核，仅恢复可信来源。不要用忽略 `include` 或不支持 v2 的工具导出此目录。
 
 定制需要从 **移动访问的配对入口**进入。直接打开普通 DSH 网页或调整浏览器为手机视口，不等于完成移动配对；文件存在也不代表当前页面已加载。若扩展接口返回 `401`，先核对入口与配对状态，不要开放匿名访问或公开 Cookie、Token。
 
