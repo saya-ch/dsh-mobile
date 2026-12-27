@@ -7,6 +7,7 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 ### Plugin
 
 - Declare a narrow, opt-in customization file scope for compatible third-party `dsh.dataDirs` v2 backup tools. Pairings, push keys and runtime state are not selected; arbitrary extension dependencies and custom paths are outside the default scope.
+- Retry iroh sidecar installation on transient Windows EPERM or EBUSY errors when moving the verified version directory into place. Restore the previous directory if promotion fails and keep its backup if restoration also fails.
 
 ## Windows 0.1.7-alpha - 2026-12-26
 
