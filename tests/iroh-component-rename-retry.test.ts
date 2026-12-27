@@ -7,7 +7,7 @@ import { IrohComponentManager, type IrohArtifact } from '../src/iroh-component.j
 
 const fault = vi.hoisted(() => ({
   destination: '',
-  restoreDestination: '',
+  versionDirectory: '',
   /** -1 fails every attempt, 0 disables injection, positive counts the injected failures. */
   remaining: 0,
   code: 'EBUSY',
@@ -25,13 +25,13 @@ vi.mock('node:fs/promises', async importOriginal => {
   return {
     ...actual,
     rename: async (source: string, destination: string): Promise<void> => {
-      if (destination === fault.destination && fault.remaining !== 0) {
+      if (destination === fault.versionDirectory && basename(source).startsWith('install-') && fault.remaining !== 0) {
         if (fault.remaining > 0) fault.remaining -= 1
         const error = Object.assign(new Error('injected promotion contention'), { code: fault.code })
         fault.errors.push(error)
         throw error
       }
-      if (destination === fault.restoreDestination && fault.restoreError !== undefined) {
+      if (destination === fault.versionDirectory && fault.restoreError !== undefined) {
         throw fault.restoreError
       }
       await actual.rename(source, destination)
@@ -44,7 +44,7 @@ const nativeTimeout = globalThis.setTimeout
 
 beforeEach(() => {
   fault.destination = ''
-  fault.restoreDestination = ''
+  fault.versionDirectory = ''
   fault.remaining = 0
   fault.code = 'EBUSY'
   fault.errors = []
@@ -95,7 +95,7 @@ async function fixture(): Promise<IrohComponentManager> {
   const { artifact, bytes } = fixtureArtifact()
   const versionDirectory = join(root, 'components', 'iroh', artifact.version)
   fault.destination = join(versionDirectory, artifact.executableName)
-  fault.restoreDestination = versionDirectory
+  fault.versionDirectory = versionDirectory
   return new IrohComponentManager({
     stateDirectory: root,
     platform: 'win32',
@@ -114,7 +114,7 @@ async function fixtureWithPreviousVersion(): Promise<IrohComponentManager> {
 }
 
 describe('iroh component promotion contention', () => {
-  it.each(['EPERM', 'EBUSY'])('retries transient Windows %s on the final executable rename', async code => {
+  it.each(['EPERM', 'EBUSY'])('retries transient Windows %s on the version directory rename', async code => {
     const manager = await fixture()
     fault.code = code
     fault.remaining = 2
@@ -154,12 +154,14 @@ describe('iroh component promotion contention', () => {
     fault.remaining = -1
     fault.restoreError = Object.assign(new Error('injected restore failure'), { code: 'EACCES' })
     const failure = await manager.install().catch(error => error)
-    expect(failure).toBe(fault.errors[0])
+    expect(failure).toBeInstanceOf(AggregateError)
+    expect(failure.errors[0]).toBe(fault.errors[0])
+    expect(failure.errors[1]).toBe(fault.restoreError)
     const componentRoot = dirname(dirname(fault.destination))
     const entries = await readdir(componentRoot)
     expect(entries).toHaveLength(1)
     const backup = entries[0] ?? ''
-    expect(backup).toMatch(/^\.previous-[a-z0-9]+$/)
+    expect(backup).toMatch(/^\.9\.9\.9-fixture\.previous-[a-f0-9]{24}$/)
     expect(await readFile(join(componentRoot, backup, basename(fault.destination)), 'utf8')).toBe('previous executable')
     expect(manager.status().installed).toBe(false)
   })
