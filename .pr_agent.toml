@@ -1,0 +1,51 @@
+# Qodo code review configuration for dsh-mobile.
+# The conventions here mirror REVIEW.md and SOURCERY.md; keep all three in sync.
+
+[github_app]
+# Only /agentic_review: /agentic_describe publishes or rewrites the PR description,
+# and under single-maintainer review a machine-written description can bury the
+# human-written context.
+pr_commands = ["/agentic_review"]
+
+[review_agent]
+comments_location_policy = "both"
+inline_comments_severity_threshold = 2
+enable_review_md = true
+enable_incremental_review = true
+publish_in_progress_comment = false
+demand_self_review = false
+approve_pr_on_self_review = false
+enable_cross_repo_agent = false
+issues_user_guidelines = """
+Repository-specific conventions for this codebase:
+- Every user-visible string lives in 8 locale dictionaries and all must change together. The Android App keeps the default locale in apps/mobile/android/app/src/main/res/values/strings.xml plus seven satellites (values-de, values-es, values-fr, values-it, values-ja, values-ko, values-zh-rCN); the Windows client keeps the neutral set apps/windows/DshMobile.Win/Resources/Strings.resx in Chinese with no Strings.zh.resx by design, plus seven satellites (Strings.en, de, es, fr, it, ja, ko). Flag a new or changed user-visible string that is not present in all 8 sets. Do not flag the absent Chinese Windows satellite as a missing translation.
+- The plugin control copy in src/client-messages.ts is typed: MessageKey = keyof typeof messagesEn and every locale table satisfies MessageTable = Record<MessageKey, string>, so the compiler already guarantees key parity across the 8 locales. Do not report a missing key there. Flag instead a translation that is still the English text, or a %1$s-style position or format token that does not match the English source.
+- packages/mobile-skill/locale/ holds only en.json and zh.json with only meta keys, by design. Do not report this directory as six missing translations.
+- The Android release gate (npm run check:mobile-release) runs a dedicated AAPT2 escape check (npm run check:android-strings) that already scans every values*/strings.xml for a bare apostrophe, and it verifies that every non-default locale defines the same resource set and the same format tokens as the default locale. A bare apostrophe must be written with a backslash before it or as the &apos; entity, and a change that adds or modifies a locale string must keep these checks passing. Do not propose adding another scan for unescaped apostrophes: that check already exists.
+- npm run check:mobile-skill only verifies the channels.md target list and does not compare the keys of packages/mobile-skill/locale/en.json and packages/mobile-skill/locale/zh.json. Flag a change that adds a key to only one of those two files.
+- A link pointing at the other language of the same document must be an absolute site route, for example /en/changelog/, /guide/ or /en/docs/trusted-networks/. Never write the relative .md form (CHANGELOG.md) for such a counterpart: the relative form resolves against the repository rather than the site, so on the published site it renders as a link to the source file and the reader leaves the site, while the documentation check resolves it in-repository. Use the relative form only for links that are not counterparts: other documents, assets, scripts and source files. Flag a change that rewrites a counterpart link into the relative .md form, and flag a newly added counterpart link written in the relative form.
+- The plugin version (v*), the Android version (android-v*) and the Windows version (windows-v*) are independent release tracks and must never be advanced together. Flag a change that advances more than one of them.
+- DSH upstream source and installed frontend artifacts are read-only: never patch them to implement a Mobile fix. Flag any change that patches upstream source or a built frontend artifact.
+- The Rust workspace root is native/, not the repository root, and cargo commands run from native/. Flag a change that appears to assume otherwise.
+"""
+compliance_user_guidelines = """
+Repository-specific conventions for this codebase:
+- Do not add AI or tool attribution of any kind (for example "Generated with", "Co-Authored-By: an assistant", a robot emoji). Flag any added attribution line.
+- Public files in this repository must not carry the site's hosting project name, its hostname, a deployment id, an account id, internal paths, or build-tool file names. Flag any added occurrence.
+- Rust crate versions are fixed by native/Cargo.lock (iroh, iroh-base, iroh-dns and iroh-relay are all 1.3.0). The published sidecar artifacts the plugin downloads are a separate pin set, checked by npm run check:iroh-pins against src/iroh-component.ts and src/iroh-manifest.ts, and that check does not look at Rust crate versions. Do not conflate the two.
+- The relay semantics are two-stage, so neither stage may be stated as an absolute rule. The current sidecar is 0.1.0-alpha.3, where the selected relay and n0 sit in the same pool and race by measured round-trip time, with no priority and no fallback between them. From 0.1.0-alpha.4, in mode 'official' the plugin additionally passes --relay-fallback-n0, the official relay hole-punches only, and a connection through it that has not upgraded to a direct path within 10 seconds migrates seamlessly back to n0; custom mode keeps the same-pool race and does not fall back automatically. Do not flag new code for mentioning an n0 fallback, and do not assert that a fallback exists today.
+"""
+
+[review_agent_ux]
+finding_overflow_count = 3
+show_daily_tips = false
+show_comment_footer = false
+show_dividers = false
+expand_prompt = true
+
+[qodo_describe_agent]
+publish_mode = "comment"
+include_risk_analysis = true
+extra_instructions = """
+This repository ships three products on independent release tracks (plugin v*, Android android-v*, Windows windows-v*). State which track a change affects. The plugin is a standalone community plugin for DeepSeek Harness: it owns a phone-facing HTTPS listener and WebSocket mux channels, ships an Android app and a portable Windows client, and treats DSH upstream source as read-only.
+"""
