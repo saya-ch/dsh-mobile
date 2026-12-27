@@ -1,7 +1,8 @@
 # Review conventions
 
 The repository-specific criteria for judging a change, read by the Qodo code review
-service alongside `.pr_agent.toml`.
+service alongside `.pr_agent.toml`. `SOURCERY.md` carries the same conventions for
+Sourcery, which does not read this file; keep the two in step.
 
 These are criteria, not a workflow. `AGENTS.md` owns the maintainer process and the
 standing project policy; where the two differ, `AGENTS.md` governs. Process
@@ -50,10 +51,11 @@ What the gates already cover:
   `values-it` need `one` and `other`; `values-ja`, `values-ko` and `values-zh-rCN` need
   `other`).
 
-**The real gap** — `npm run check:mobile-skill` verifies only the target list in
-`channels.md`. It does **not** compare the keys of
-`packages/mobile-skill/locale/en.json` and `packages/mobile-skill/locale/zh.json`. When
-both files change, compare the key sets by hand.
+**The real gap** — `npm run check:mobile-skill` verifies the version statements, the
+release targets and the documentation links in `packages/mobile-skill`. It does **not**
+compare the key sets of `packages/mobile-skill/locale/en.json` and
+`packages/mobile-skill/locale/zh.json`: that is the one real gap. When both locale
+files change, compare the key sets by hand.
 
 ## 2. Bilingual counterpart links
 
@@ -97,9 +99,13 @@ Flag any change that patches upstream source or a built frontend artifact.
 
 ## 5. Rust workspace and relay semantics
 
-The Rust workspace root is `native/` (`native/Cargo.toml`), not the repository root, and
-cargo commands run from `native/`. Its members are `iroh-host`, `iroh-core` and
-`iroh-android-transport`.
+The Rust workspace root is `native/` (`native/Cargo.toml`), not the repository root.
+Cargo commands run **from the repository root** with an explicit
+`--manifest-path native/Cargo.toml` — the supported flow recorded in
+`native/iroh-host/README.md` — and running them from inside `native/` is equally
+valid. **Do not report either invocation as a violation.**
+
+The workspace members are `iroh-host`, `iroh-core` and `iroh-android-transport`.
 
 Two distinct pins — do not conflate them:
 
@@ -110,7 +116,10 @@ Two distinct pins — do not conflate them:
   `npm run check:iroh-pins` (`scripts/check-iroh-component-pins.mjs`), which compares
   the byte counts and SHA-256 values in `src/iroh-component.ts` and the target table in
   `src/iroh-manifest.ts` against the published tarball. It does not look at Rust crate
-  versions.
+  versions. **A change that touches the bundled sidecar version or its byte/SHA-256
+  fingerprints in `src/iroh-component.ts` must keep `npm run check:iroh-pins` passing,
+  and that check must be run for such a change** — the fingerprints describe bytes
+  that are already published.
 
 Relay semantics are two-stage, so neither stage may be stated as an absolute rule:
 
@@ -127,3 +136,16 @@ Relay semantics are two-stage, so neither stage may be stated as an absolute rul
 A review must therefore not reject new code for mentioning an n0 fallback — it exists
 for the official relay from `0.1.0-alpha.4` — and must not assert that a fallback exists
 today, because the current sidecar has none.
+
+## 6. Public repository hygiene
+
+Public files must not carry the publishing details of the public site: its hosting
+project name, its hostname, a deployment id, an account id, a path inside the
+hosting environment (a maintainer's local working directory or a server path), or the
+hosting flow's own build-tool file name. Those describe how the site is published, not
+this repository's source layout.
+
+Naming this repository's own source files, scripts and configuration paths — a
+lockfile, a check script, a source module, a resource directory — is correct and
+required, because these are the repository's public contents and the review criteria
+have to refer to them.
