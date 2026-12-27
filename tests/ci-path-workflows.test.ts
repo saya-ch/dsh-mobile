@@ -134,8 +134,8 @@ describe('the path selection in CI', () => {
   it('keeps every DSH version of the browser boot matrix', async () => {
     const { jobs } = await workflow('ci')
     expect(jobs['mobile-client-boot']!.strategy!.matrix!.dsh).toEqual([
-      '0.2.0-rc.2', '0.2.1-rc.3', '0.2.1-rc.5', '0.2.2-rc.2', '0.2.2-rc.3',
-      '0.2.3-alpha.2', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5',
+      '0.2.1-rc.3', '0.2.1-rc.5', '0.2.2-rc.2', '0.2.2-rc.3',
+      '0.2.3-alpha.2', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5', '0.4.0-rc.1',
     ])
   })
 
