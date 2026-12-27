@@ -1,26 +1,60 @@
+import { workspaceFileArgs, type WorkspaceFileShape } from './workspace-files-shape.js'
+
 /** Original-file handoff for the paired browser; never uses the active Session or the path label for reads. */
-export interface ViewerFile { readonly sessionId: string; readonly path: string }
+export interface ViewerFile { readonly sessionId: string; readonly path: string; readonly hostId?: string }
 export interface ViewerStat { readonly bytes?: number | undefined; readonly absolutePath: string; readonly version: string }
 export type ViewerStatReader = (file: ViewerFile, signal: AbortSignal) => Promise<ViewerStat>
 export const VIEWER_FILE_LIMIT = 8 * 1024 * 1024
 
-/** Only the documented Session-file scope; don't let URL normalization rewrite path segments. */
+/**
+ * Only the documented Session-file scope; don't let URL normalization rewrite path segments.
+ *
+ * DSH 0.4.0-alpha.2 added an optional `?host=<hostId>` query to the address
+ * grammar, naming the execution host that owns the file. The path ends at the
+ * query, and the host id is read from it: a Session on a non-local execution
+ * host addresses its files this way, and reading one as a local file would ask
+ * the Host for a path it does not own.
+ */
 export function parseViewerAddress(address: string): ViewerFile | undefined {
   const parts = /^dsh-resource:\/\/file\/session\/([^/?#]+)\/([^?#]+)/u.exec(address)
   if (!parts?.[1] || !parts[2]) return undefined
-  try { return { sessionId: decodeURIComponent(parts[1]), path: decodeURIComponent(parts[2]) } } catch { return undefined }
+  const hostId = hostQueryOf(address)
+  try {
+    return {
+      sessionId: decodeURIComponent(parts[1]),
+      path: decodeURIComponent(parts[2]),
+      ...(hostId === undefined ? {} : { hostId }),
+    }
+  } catch { return undefined }
+}
+
+/** The execution host an address names, or `undefined` for the local filesystem. */
+function hostQueryOf(address: string): string | undefined {
+  const start = address.indexOf('?')
+  if (start === -1) return undefined
+  const end = address.indexOf('#', start)
+  const query = address.slice(start + 1, end === -1 ? undefined : end)
+  for (const part of query.split('&')) {
+    if (!part.startsWith('host=')) continue
+    try {
+      const decoded = decodeURIComponent(part.slice('host='.length))
+      if (decoded.length > 0) return decoded
+    } catch { return undefined }
+  }
+  return undefined
 }
 const mime: Record<string, string> = { xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', pdf: 'application/pdf', md: 'text/markdown', txt: 'text/plain', csv: 'text/csv', json: 'application/json', zip: 'application/zip', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', mp4: 'video/mp4', mp3: 'audio/mpeg' }
 
 /** Use the existing authenticated complete-read RPC (never ranges). Bound the decoded wire
  * body BEFORE multipart parsing: a file may have grown since stat, and the Host cap is separate. */
-export async function readViewerFile(file: ViewerFile, signal: AbortSignal, stat: ViewerStatReader, send: typeof fetch): Promise<File> {
+export async function readViewerFile(file: ViewerFile, signal: AbortSignal, stat: ViewerStatReader, send: typeof fetch, shape: WorkspaceFileShape = 'location'): Promise<File> {
   const before = await stat(file, signal)
   signal.throwIfAborted()
   const size = before.bytes
   if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0 || size > VIEWER_FILE_LIMIT || !before.version || !before.absolutePath) throw Error('size')
   const rpcId = crypto.randomUUID(), method = 'workspaceFiles/readBytes'
-  const response = await send(`/api/${method}`, { method: 'POST', credentials: 'same-origin', redirect: 'error', signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId, method, payload: { args: { workspaceFileScopeId: file.sessionId, path: file.path, options: {} } } }) })
+  const args = workspaceFileArgs(file.sessionId, file.path, file.hostId, shape)
+  const response = await send(`/api/${method}`, { method: 'POST', credentials: 'same-origin', redirect: 'error', signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId, method, payload: { args } }) })
   const limit = size + 64 * 1024 // room for the RPC metadata and multipart framing only
   if (!response.ok || !response.body || !response.headers.get('content-type')?.startsWith('multipart/form-data;') || Number(response.headers.get('content-length')) > limit) {
     await response.body?.cancel(); throw Error('read')

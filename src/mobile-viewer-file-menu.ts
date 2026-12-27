@@ -1,12 +1,15 @@
 import { browserHandoff, parseViewerAddress, readViewerFile, type ShareStage, type ViewerStat } from './mobile-viewer-file-share.js'
 import type { ViewerNativeSendResult } from './mobile-viewer-native-share.js'
 import type { ViewerNativeSaveResult } from './mobile-viewer-native-save.js'
+import { WORKSPACE_FILES_STAT_ENDPOINT, workspaceFileShapeOf, type WorkspaceFilesDescriptor, type WorkspaceFileShape, type WorkspaceLocation } from './workspace-files-shape.js'
 
 interface Source<T> { getSnapshot(): T; subscribe(fn: () => void): () => void }
 interface Target { navigationRevision?: number; occurrence?: { signal: AbortSignal; navigation: Source<{ address: string; revision: number }> } }
 export interface ViewerServices {
   sidebarRight: { focusedTarget(node: Element): Target | undefined; isTargetCurrent(target: Target): boolean; mounted: Source<unknown> }
-  remote: { workspaceFiles: { stat(session: string, path: string, signal: AbortSignal): Promise<{ ok: boolean; value?: ViewerStat }> } }
+  remote: { workspaceFiles: { stat(session: string, path: string | WorkspaceLocation, signal: AbortSignal): Promise<{ ok: boolean; value?: ViewerStat; error?: { code?: string } }> } }
+  /** The mounted Remote descriptors, which name the wire shape this host takes. */
+  typert?: { readonly remotes?: { get(endpoint: string): WorkspaceFilesDescriptor | undefined } }
   connection: { state: Source<string | undefined> }
 }
 /** Menu row labels. `save` stays optional so a caller that predates the save channel keeps its
@@ -66,6 +69,28 @@ function positionMenu(dialog: HTMLDialogElement, owner: Element) {
   dialog.style.transform = placement.mode === 'sheet' ? 'translateY(-100%)' : ''
 }
 
+/**
+ * Stat one file in the shape the host's mounted endpoint accepts.
+ *
+ * The shape comes from the endpoint's own descriptor, so a host that names
+ * `location` receives a `WorkspaceLocation` and a host that names `path`
+ * receives the bare path string. An unknown shape is refused rather than
+ * guessed: sending the wrong one fails with a message about the wire shape
+ * and says nothing about the file.
+ */
+export async function statWorkspaceFile(
+  stat: (session: string, path: string | WorkspaceLocation, signal: AbortSignal) => Promise<{ ok: boolean; value?: ViewerStat; error?: { code?: string } }>,
+  session: string,
+  path: string,
+  hostId: string | undefined,
+  signal: AbortSignal,
+  shape: WorkspaceFileShape | undefined,
+): Promise<{ ok: boolean; value?: ViewerStat; error?: { code?: string } }> {
+  if (shape === undefined) return { ok: false, error: { code: 'workspace-file/shape-unknown' } }
+  const target = shape === 'location' ? (hostId === undefined ? { path } : { hostId, path }) : path
+  return stat(session, target, signal)
+}
+
 /** Install nothing in the header. The existing delegated handler asks this menu to take ownership. */
 export function viewerMenu(getServices: () => ViewerServices | undefined, labels: ViewerMenuLabels, native?: ViewerNativeHandoff, save?: ViewerNativeSave) {
   let retire: (() => void) | undefined
@@ -104,11 +129,14 @@ export function viewerMenu(getServices: () => ViewerServices | undefined, labels
       const saveRow = save !== undefined && saveLabel !== undefined && save.enabled() === true ? button(saveLabel) : undefined
       status.setAttribute('role', 'status'); choices.append(status); dialog.append(choices)
       const lifetime = new AbortController(), { signal } = lifetime
+      // The host's accepted Workspace Files shape, read from the mounted
+      // endpoint's descriptor rather than guessed from a version number.
+      const shape = workspaceFileShapeOf(ctx.typert?.remotes?.get(WORKSPACE_FILES_STAT_ENDPOINT))
       const readFile = (s: AbortSignal) => readViewerFile(file, s, async (address, abort) => {
-        const result = await ctx.remote.workspaceFiles.stat(address.sessionId, address.path, abort)
+        const result = await statWorkspaceFile(ctx.remote.workspaceFiles.stat.bind(ctx.remote.workspaceFiles), address.sessionId, address.path, address.hostId, abort, shape)
         if (!result.ok || !result.value || !current()) throw Error('read')
         return result.value
-      }, window.fetch.bind(window))
+      }, window.fetch.bind(window), shape ?? 'location')
       // One transfer owns both rows until it settles, so a second gesture cannot start another.
       const show = (stage: ShareStage) => {
         const busy = stage === 'reading' || stage === 'sharing'

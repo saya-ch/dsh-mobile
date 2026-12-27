@@ -89,7 +89,7 @@ interface ClientContext {
   get(name: string): unknown
   /** Public Cordis child lifecycle; optional so minimal harness contexts without the navigation feature stay valid. */
   inject?(services: readonly MobilePushNavigationService[], callback: (context: ClientNavigationContext) => (() => void) | undefined): { dispose(): unknown }
-  inject?(services: readonly ['sidebarRight', 'remote', 'remote.workspaceFiles', 'connection'], callback: (context: ViewerServices) => (() => void)): { dispose(): unknown }
+  inject?(services: readonly ['sidebarRight', 'remote', 'remote.workspaceFiles', 'typert', 'connection'], callback: (context: ViewerServices) => (() => void)): { dispose(): unknown }
   slots: {
     inject(key: string, callback: () => (() => void)): () => void
     register<Props>(options: {
@@ -7366,7 +7366,7 @@ export function apply(ctx: ClientContext): void {
       }
       let viewerServices: ViewerServices | undefined
       const viewerFiber = window.__DSH_MOBILE_FRONTEND__ === 'dedicated' && gatewayCustomization
-        ? ctx.inject?.(['sidebarRight', 'remote', 'remote.workspaceFiles', 'connection'] as const, services => {
+        ? ctx.inject?.(['sidebarRight', 'remote', 'remote.workspaceFiles', 'typert', 'connection'] as const, services => {
           viewerServices = services
           return () => { if (viewerServices === services) viewerServices = undefined }
         }) : undefined
