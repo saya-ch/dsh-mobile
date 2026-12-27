@@ -4,13 +4,20 @@ export function affectedWebKit(ua: string, touches: number, anchoring: boolean):
   return anchoring && /AppleWebKit/.test(ua) && (/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && touches > 1))
 }
 
+/** The history endpoints that carry a Session page. DSH 0.3.0-rc.3 deprecated
+ * `session/page` and added `session/events`; DSH 0.4.0-alpha.1 removed `session/page`
+ * and kept only `session/events`. Both are recognized so the mitigation works on
+ * either host, and an unknown path is never treated as a page. */
+const HISTORY_PAGE_PATHS = ['/api/session/page', '/api/session/events'] as const
+
 /** Only ordinary backward pages on the current DSH RPC wire shape. Fail open
  * for gap repairs, navigation (200 messages), other origins and unknown versions. */
 export function isChatPage(input: RequestInfo | URL, init: RequestInit | undefined, base: string): string | null {
-  if (init?.method !== 'POST' || typeof input !== 'string' || !input.endsWith('/session/page') || typeof init.body !== 'string') return null
+  if (init?.method !== 'POST' || typeof input !== 'string' || typeof init.body !== 'string') return null
   try {
     const url = new URL(input, base)
-    if (url.origin !== new URL(base).origin || url.pathname !== '/api/session/page') return null
+    if (url.origin !== new URL(base).origin) return null
+    if (!(HISTORY_PAGE_PATHS as readonly string[]).includes(url.pathname)) return null
     const request = JSON.parse(init.body)?.payload?.args?.request
     const id = request?.address?.sessionId
     return typeof id === 'string' && Number.isSafeInteger(request.beforeSeq) && request.beforeSeq >= 0

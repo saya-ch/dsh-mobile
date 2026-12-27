@@ -37,6 +37,7 @@ Apply these routes to DSH Mobile and its integration with DSH. For DSH core work
 | Reading a check result, integrating a behind branch, a dependency lock, a workflow edit or a shorter version matrix | [testing-ci](../dsh-mobile-testing-ci/SKILL.md) | [Continuous integration](references/continuous-integration.md) |
 | PR/issue integration, documentation, versioning, publication, or several writers on one tree | [collaboration-release](../dsh-mobile-collaboration-release/SKILL.md) | [Collaboration and releases](references/collaboration-and-releases.md) |
 | Public bilingual site entry, `/en/` paths or the CDN-driven docs catalog (`docs/SITE_INDEX.json`) | [collaboration-release](../dsh-mobile-collaboration-release/SKILL.md) | [Public bilingual site and docs catalog](references/collaboration-and-releases.md#public-bilingual-site-and-docs-catalog) |
+| The bundled access skill for the agent: a management route, channel field, pairing format, descriptor or diagnostic changes | [plugin](../dsh-mobile-plugin/SKILL.md) | [The bundled access skill is a live contract](references/packaging-and-components.md#the-bundled-access-skill-is-a-live-contract-not-documentation) |
 | Deleting stale worktrees or other on-disk cleanup | Shared | [Local workspace hygiene](references/local-workspace.md) |
 
 For source previews, start with the [HarmonyOS guide](../../../apps/harmony/README.md) or [iOS shell guide](../../../docs/IOS_SHELL.md). Use the [CI route](../dsh-mobile-testing-ci/SKILL.md) for their build and test jobs.

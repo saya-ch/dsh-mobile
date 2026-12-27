@@ -1673,6 +1673,10 @@ describe('HTTP gateway', () => {
     expect(await carrier.fetch(route, init)).toBe(filtered)
     expect(second).toHaveBeenCalledWith(route, init, reply)
     expect(await carrier.fetch('api/session/prompt', init)).toBe(reply)
+    // DSH 0.4.0-alpha.1 removed session/page and kept only session/events, so the
+    // carrier has to intercept both spellings of the history page.
+    expect(await carrier.fetch('api/session/events', init)).toBe(filtered)
+    expect(second).toHaveBeenCalledWith('api/session/events', init, reply)
     const reason = new Error('cancelled')
     send.mockRejectedValueOnce(reason)
     await expect(carrier.fetch(route, init)).rejects.toBe(reason)

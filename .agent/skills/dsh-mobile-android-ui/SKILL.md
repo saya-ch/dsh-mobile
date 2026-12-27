@@ -10,7 +10,7 @@ description: Debug DSH Mobile Android startup, builds, APK installs, ADB regress
 Read the [shared maintenance rules](../dsh-mobile-maintenance/SKILL.md) once per task. Choose the reference for the affected surface.
 
 - For APK builds, startup crashes, native palettes, permissions, notifications or device checks, read [Android and ADB](../dsh-mobile-maintenance/references/android-and-adb.md). Identify the device and installed build before testing. Preserve pairings and the established signer.
-- For page extension Workers or the mobile page in a browser or WebView, read [mobile presentation](../dsh-mobile-maintenance/references/mobile-presentation.md). Reproduce at the reported viewport and measure the rendered controls. Check keyboard focus and scrolling through the interaction.
+- For page extension Workers or the mobile page in a browser or WebView, read [mobile presentation](../dsh-mobile-maintenance/references/mobile-presentation.md#layout-theming-and-page-behaviour). Reproduce at the reported viewport and measure the rendered controls. Check keyboard focus and scrolling through the interaction.
 - When the keyboard covers the composer only in the App, consult both guides. Compare native window insets with the page viewport before choosing where to fix it.
 
 Report browser and physical device observations separately. Follow [independent versions](../dsh-mobile-maintenance/references/collaboration-and-releases.md#independent-versions) for App release preparation.
