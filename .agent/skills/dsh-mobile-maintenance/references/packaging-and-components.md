@@ -108,8 +108,21 @@ pairing and diagnostic procedures. It goes stale in two ways, and both are user-
 The plugin version is deliberately not one of those numbers: a client can be behind the plugin and still work,
 so the skill must not present the plugin version as the client version.
 
+Each fact has one owning file. `access.md` is the entry and the summary; the four references under
+`references/` are the single source for detail. A fact stated twice is not updated until both places are.
+
+| Changed surface | Owning file | Section |
+| --- | --- | --- |
+| Route path, request body, response shape, error code | `references/management-api.md` | Reading state, Channels and switching, Per-channel configuration, Pairing, Error shape |
+| Channel field, config file, state and error codes | `references/channels.md` | the channel's own section |
+| Pairing code, device store, cookie, descriptor fields | `references/pairing.md` | Pairing codes, Device store, Cookies, The iroh descriptor |
+| Log line, diagnostic check and reason | `references/diagnostics.md` | Log file, Connection diagnostics, Diagnosing from evidence |
+| Component version and platform targets | `references/channels.md` | each Component section, gated by `check:mobile-skill` |
+| Client versions, floors and the entry summary | `access.md` | Other clients and version floors, gated by `check:mobile-skill` |
+
 When an upstream version changes an RPC signature, an endpoint or a configuration shape, update the bundled skill
-in the same change, before the release that ships the new call. Do not leave the old shape in place and do not
+in the same change, before the release that ships the new call: change the owning reference first, then the summary line in
+`access.md`, then the "Where to start" row if the entry point moved. Do not leave the old shape in place and do not
 claim compatibility for an upstream version the plugin has not been checked against: the current support window
 is the rolling upstream policy, and a version outside it is unsupported until the matrix covers it.
 

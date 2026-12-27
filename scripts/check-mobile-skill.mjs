@@ -94,16 +94,31 @@ if (!access.includes(androidFloor)) {
 }
 
 // A link that resolves nowhere is worse than no link: the agent cannot follow it.
+// A link may carry an anchor, so the target is split before it is resolved and the
+// fragment is checked against the heading it names: `references/channels.md#iroh`
+// names a file that exists even when the heading it points at does not.
 const skillFiles = ['packages/mobile-skill/access.md',
   ...['channels', 'management-api', 'pairing', 'diagnostics'].map(name => `packages/mobile-skill/references/${name}.md`)]
 for (const file of skillFiles) {
   const body = read(file)
-  for (const [, target] of body.matchAll(/\]\((?<t>[^)#][^)]*\.md)\)/gu)) {
+  for (const [, target, fragment] of body.matchAll(/\]\(([^)#\s]+\.md)(#[^)\s]+)?\)/gu)) {
     const resolved = resolve(root, dirname(file), target)
+    let content
     try {
-      readFileSync(resolved)
+      content = readFileSync(resolved, 'utf8')
     } catch {
       failures.push(`${file}: link ${target} does not resolve`)
+      continue
+    }
+    if (fragment === undefined) continue
+    const headings = new Set()
+    for (const [, title] of content.matchAll(/^#{1,6}\s+(.+?)\s*$/gmu)) {
+      headings.add(title.replace(/[!?`*]/gu, '').trim().toLowerCase()
+        .replace(/[^\p{L}\p{M}\p{N}_\s-]/gu, '').replace(/\s+/gu, '-'))
+    }
+    const anchor = fragment.slice(1)
+    if (!headings.has(anchor)) {
+      failures.push(`${file}: link ${target}${fragment} names no heading in ${target}`)
     }
   }
 }
