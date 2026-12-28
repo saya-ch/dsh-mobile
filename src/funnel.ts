@@ -286,7 +286,6 @@ export class FunnelController implements RemoteProviderController {
   close(): Promise<void> {
     if (this.closeTask !== undefined) return this.closeTask
     this.disposed = true
-    ++this.generation
     const task = this.enqueue(() => this.stop())
     this.closeTask = task.catch((error: unknown) => {
       this.closeTask = undefined
