@@ -158,17 +158,23 @@ export class FunnelController implements RemoteProviderController {
 
   /** Restore the remote switch without coupling it to LAN availability. */
   async initialize(initialState?: MobileAccessControlState): Promise<void> {
-    try { await this.assertStateParents() } catch (_error) {
-      this.enabled = false
+    await this.enqueue(async () => {
+      if (this.disposed) return
+      try { await this.assertStateParents() } catch (_error) {
+        if (this.disposed) return
+        this.enabled = false
+        this.initialized = true
+        this.publish({ enabled: false, state: 'unavailable', errorCode: 'funnel_state_invalid' })
+        return
+      }
+      if (this.disposed) return
+      const state = initialState ?? await this.options.store.load()
+      if (this.disposed) return
+      this.enabled = state.enabled
       this.initialized = true
-      this.publish({ enabled: false, state: 'unavailable', errorCode: 'funnel_state_invalid' })
-      return
-    }
-    const state = initialState ?? await this.options.store.load()
-    this.enabled = state.enabled
-    this.initialized = true
-    if (this.enabled) await this.start()
-    else this.publish({ enabled: false, state: 'off' })
+      if (this.enabled) await this.start()
+      else this.publish({ enabled: false, state: 'off' })
+    })
   }
 
   /** Return the currently attached authenticated remote gateway. */
@@ -310,12 +316,15 @@ export class FunnelController implements RemoteProviderController {
   }
 
   private async start(): Promise<void> {
+    if (this.disposed) return
     const generation = ++this.generation
     let entry
     try { entry = await lstat(this.options.executable) } catch {
+      if (this.disposed || generation !== this.generation) return
       this.publish({ enabled: true, state: 'unavailable', errorCode: 'component_missing' })
       return
     }
+    if (this.disposed || generation !== this.generation) return
     if (!entry.isFile() || entry.isSymbolicLink()) {
       this.publish({ enabled: true, state: 'unavailable', errorCode: 'component_invalid' })
       return
@@ -324,12 +333,15 @@ export class FunnelController implements RemoteProviderController {
       await this.assertStateParents()
       await ensureManagedDirectory(this.ownedRoot, this.options.stateDirectory, 'funnel')
     } catch (_error) {
+      if (this.disposed || generation !== this.generation) return
       this.publish({ enabled: true, state: 'unavailable', errorCode: 'funnel_state_invalid' })
       return
     }
+    if (this.disposed || generation !== this.generation) return
     this.buffer = ''
     this.publish({ enabled: true, state: 'starting' })
     await ensureExecutable(this.options.executable)
+    if (this.disposed || generation !== this.generation) return
     let child: ChildProcessWithoutNullStreams
     try {
       child = (this.options.spawnProcess ?? spawn)(this.options.executable, [
@@ -397,7 +409,7 @@ export class FunnelController implements RemoteProviderController {
   }
 
   private async handleEvent(generation: number, event: FunnelEvent): Promise<void> {
-    if (generation !== this.generation || !this.enabled) return
+    if (generation !== this.generation || !this.enabled || this.disposed) return
     this.clearStartTimer()
     if (event.type === 'login') {
       this.publish({ enabled: true, state: 'needs-login', loginUrl: event.url! })
@@ -418,7 +430,7 @@ export class FunnelController implements RemoteProviderController {
         await this.failGeneration(generation, 'gateway_start_failed')
         return
       }
-      if (generation !== this.generation || !this.enabled) {
+      if (generation !== this.generation || !this.enabled || this.disposed) {
         await gateway.close()
         return
       }

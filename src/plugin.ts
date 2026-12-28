@@ -319,6 +319,124 @@ export function upstreamAuthenticatedUrl(ctx: Context, upstreamOrigin: URL): str
   return undefined
 }
 
+export const ADMIN_STARTUP_WAIT_TIMEOUT_MS = 15_000
+export const PUSH_CONFIG_STARTUP_WAIT_TIMEOUT_MS = 5_000
+
+/** Wait for an optional startup service with a bounded timeout and removable waiter. */
+export function awaitOptionalReadiness<T>(
+  waiters: Set<(value: T | undefined) => void>,
+  timeoutMs: number,
+): Promise<T | undefined> {
+  return new Promise<T | undefined>(resolve => {
+    let settled = false
+    const finish = (value: T | undefined): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      waiters.delete(finish)
+      resolve(value)
+    }
+    const timer = setTimeout(() => finish(undefined), timeoutMs)
+    timer.unref?.()
+    waiters.add(finish)
+  })
+}
+
+/** One-shot readiness gate for startup-dependent local admin route handlers. */
+export interface StartupGate {
+  readonly state: () => 'pending' | 'resolved' | 'rejected'
+  readonly rejection: () => unknown
+  readonly subscribe: (listener: (error?: unknown) => void) => () => void
+  readonly resolve: () => void
+  readonly reject: (error: unknown) => void
+}
+
+/** Create a one-shot startup gate with removable waiters so hung startup cannot retain request closures. */
+export function createStartupGate(): StartupGate {
+  let current: 'pending' | 'resolved' | 'rejected' = 'pending'
+  let reason: unknown
+  const waiters = new Set<(error?: unknown) => void>()
+  const flush = (error?: unknown): void => {
+    const pending = [...waiters]
+    waiters.clear()
+    for (const listener of pending) listener(error)
+  }
+  return {
+    state: () => current,
+    rejection: () => reason,
+    subscribe: (listener: (error?: unknown) => void) => {
+      if (current === 'resolved') {
+        queueMicrotask(() => listener())
+        return () => undefined
+      }
+      if (current === 'rejected') {
+        queueMicrotask(() => listener(reason))
+        return () => undefined
+      }
+      waiters.add(listener)
+      return () => { waiters.delete(listener) }
+    },
+    resolve: () => {
+      if (current !== 'pending') return
+      current = 'resolved'
+      flush()
+    },
+    reject: (error: unknown) => {
+      if (current !== 'pending') return
+      current = 'rejected'
+      reason = error
+      flush(error)
+    },
+  }
+}
+
+/** Minimal response event surface observed while waiting on a startup gate. */
+export interface StartupGateResponse {
+  readonly destroyed: boolean
+  readonly writableEnded: boolean
+  once(event: 'close', listener: () => void): unknown
+  removeListener(event: 'close', listener: () => void): unknown
+}
+
+/** Wait for a startup gate while bounding the wait to request disconnect, peer abort, and timeout. */
+export async function awaitStartupGate(
+  gate: StartupGate,
+  response: StartupGateResponse,
+  peerSignal?: AbortSignal,
+  timeoutMs = ADMIN_STARTUP_WAIT_TIMEOUT_MS,
+): Promise<void> {
+  const status = gate.state()
+  if (status === 'resolved') return
+  if (status === 'rejected') {
+    const error = gate.rejection()
+    throw error instanceof HttpError ? error : new HttpError(503, 'unavailable')
+  }
+  if (peerSignal?.aborted === true || response.destroyed || response.writableEnded) {
+    throw new HttpError(503, 'unavailable')
+  }
+  await new Promise<void>((resolve, reject) => {
+    let settled = false
+    let unsubscribe = (): void => undefined
+    const onAbort = (): void => { finish(new HttpError(503, 'unavailable')) }
+    const onClose = (): void => { finish(new HttpError(503, 'unavailable')) }
+    const timer = setTimeout(() => { finish(new HttpError(503, 'unavailable')) }, timeoutMs)
+    timer.unref?.()
+    const finish = (error?: unknown): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      unsubscribe()
+      response.removeListener('close', onClose)
+      peerSignal?.removeEventListener('abort', onAbort)
+      if (error === undefined) resolve()
+      else reject(error instanceof HttpError ? error : new HttpError(503, 'unavailable'))
+    }
+    response.once('close', onClose)
+    peerSignal?.addEventListener('abort', onAbort, { once: true })
+    unsubscribe = gate.subscribe(finish)
+  })
+}
+
 function installedDshVersion(): string {
   try {
     const manifest = createRequire(import.meta.url)('@deepseek-ai/dsh-host-webserver/package.json') as unknown
@@ -1330,6 +1448,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
   let pushGatewayService: PushGatewayCoordinator | undefined
   let pushRuntimeReady: Promise<PushGatewayCoordinator | undefined> | undefined
   let resolvePushRuntimeReady: ((service: PushGatewayCoordinator | undefined) => void) | undefined
+  const pushRuntimeReadinessWaiters = new Set<(service: PushGatewayCoordinator | undefined) => void>()
   interface PendingApnsCandidate {
     readonly delivery: ApnsDelivery
     closePromise?: Promise<void>
@@ -1417,6 +1536,11 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     resolvePushRuntimeReady = undefined
     pushRuntimeReady = undefined
     resolve?.(service)
+    if (pushRuntimeReadinessWaiters.size > 0) {
+      const waiters = [...pushRuntimeReadinessWaiters]
+      pushRuntimeReadinessWaiters.clear()
+      for (const notify of waiters) notify(service)
+    }
   }
   const setPushGatewayService = (service: PushGatewayCoordinator | undefined): void => {
     for (const attachment of pushOriginAttachments.values()) {
@@ -1520,8 +1644,12 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     logger,
     onRecovered: scheduleApnsRecovery,
   })
-  const currentPushGatewayService = async (): Promise<PushGatewayCoordinator | undefined> => {
-    const service = pushGatewayService ?? (pushRuntimeReady === undefined ? undefined : await pushRuntimeReady)
+  const currentPushGatewayService = async (timeoutMs?: number): Promise<PushGatewayCoordinator | undefined> => {
+    if (pushGatewayService !== undefined) return pushGatewayService
+    if (pushRuntimeReady === undefined) return undefined
+    const service = timeoutMs === undefined
+      ? await pushRuntimeReady
+      : await awaitOptionalReadiness(pushRuntimeReadinessWaiters, timeoutMs)
     return pushGatewayService ?? service
   }
   const requiredPushGatewayService = async (): Promise<PushGatewayCoordinator> => {
@@ -1601,7 +1729,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       await service.reset()
     },
     async config(owner, installationId) {
-      const service = await currentPushGatewayService()
+      const service = await currentPushGatewayService(PUSH_CONFIG_STARTUP_WAIT_TIMEOUT_MS)
       return service === undefined ? unavailablePushConfig(installationId) : service.config(owner, installationId)
     },
     async enroll(owner, input) { return (await requiredPushGatewayService()).enroll(owner, input) },
@@ -1658,7 +1786,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       return service.resolve(owner, reference, () => waitForApnsStartupTap(service, owner, reference))
     },
     async apnsConfig(owner, installationId) {
-      const service = await currentPushGatewayService()
+      const service = await currentPushGatewayService(PUSH_CONFIG_STARTUP_WAIT_TIMEOUT_MS)
       if (service === undefined || service.apnsConfig === undefined) {
         return { available: false, configured: false, ownerGeneration: 0 }
       }
@@ -2457,6 +2585,10 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     }, pinnedFrpProbe === undefined ? {} : { remote: pinnedFrpProbe }) as unknown as Record<string, unknown>
   }
 
+  const apnsAdminGate = createStartupGate()
+  const lanAdminGate = createStartupGate()
+  const remoteAdminGate = createStartupGate()
+  const startupCompleteGate = createStartupGate()
   const legacyAdminAdmission = typeof connection?.requestRejection === 'function'
   const adminRoute: WebRoute & { readonly auth: 'required' } = {
     kind: 'prefix',
@@ -2509,6 +2641,43 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
         }
         if (adminClosing) throw new HttpError(503, 'unavailable')
         if (target.search !== '') throw new HttpError(400, 'bad_request')
+        const releaseReadRoute = request.method === 'GET' && (
+          target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/release`
+          || target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/release/update/progress`
+        )
+        const releaseUpdateRoute = target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/release/update`
+        // Setup-file config routes read/write managed setup state via mutateLan /
+        // lanConfigurationWork without requiring lanController.initialize() to
+        // finish, so saving settings while LAN startup is in flight must not deadlock.
+        const lanConfigFileRoute = target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/lan/access-addresses`
+          || target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/lan/trusted-networks`
+          || target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/lan/loopback-tunnel`
+          || target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/lan/networks`
+        // Shared WebSocket policy store is loaded before route registration and shared
+        // by LAN and remote gateways, so remote startup must not block tightening it.
+        const webSocketPathsRoute = target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/remote/websocket-paths`
+          || target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/remote/websocket-paths/blocked`
+        const clientModulesRoute = target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/client-modules`
+        if (pushApns) {
+          await awaitStartupGate(apnsAdminGate, response, peer?.signal)
+        } else if (releaseUpdateRoute) {
+          await awaitStartupGate(startupCompleteGate, response, peer?.signal)
+        } else if (clientModulesRoute) {
+          await awaitStartupGate(lanAdminGate, response, peer?.signal)
+          if (lanGateway === undefined) {
+            await awaitStartupGate(remoteAdminGate, response, peer?.signal)
+          }
+        } else if (
+          !webSocketPathsRoute && (
+            target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/diagnostics`
+            || target.decodedPathname.startsWith(`${LOCAL_ADMIN_PREFIX}/remote/`)
+          )
+        ) {
+          await awaitStartupGate(remoteAdminGate, response, peer?.signal)
+        } else if (!pushReset && !releaseReadRoute && !lanConfigFileRoute && !webSocketPathsRoute) {
+          await awaitStartupGate(lanAdminGate, response, peer?.signal)
+        }
+        if (adminClosing) throw new HttpError(503, 'unavailable')
         if (pushApns) {
           if (request.method === 'GET') {
             sendJson(response, 200, await apnsOwner.status(true), false)
@@ -2695,31 +2864,33 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
         if (request.method === 'POST' && target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/lan/setup`) {
           const body = await readJsonObject(request, 4096)
           if (loaded.kind !== 'unconfigured') throw new HttpError(409, 'lan_setup_already_configured')
-          if (preparedLanSetup !== undefined) {
+          const alreadyPrepared = await mutateLan(async () => {
+            if (preparedLanSetup !== undefined) return true
+            if (body.confirm !== true || typeof body.address !== 'string') throw new HttpError(400, 'bad_request')
+            const network = availableLanNetworks().find(candidate => candidate.address === body.address)
+            if (network === undefined) throw new HttpError(409, 'lan_setup_network_unavailable')
+            try {
+              preparedLanSetup = await prepareManagedLanSetup({
+                setupFile: loaded.setupFile,
+                controlFile: lanControlFile,
+                network,
+                listenPort: 3443,
+                dshPort: ctx.webServer.port,
+                configureFirewall: body.configureFirewall !== false,
+              })
+            } catch (error) {
+              // `stack` never contains `cause`, and the actionable detail lives on
+              // the message; log both so a failure stays diagnosable.
+              logger.error('managed LAN setup failed: %s', error instanceof Error
+                ? `${error.message}\n${error.stack ?? ''}`
+                : String(error))
+              throw new HttpError(409, 'lan_setup_failed')
+            }
+            return false
+          })
+          if (alreadyPrepared || preparedLanSetup !== undefined) {
             sendJson(response, 200, await lanSetupPayload(), false)
-            return
           }
-          if (body.confirm !== true || typeof body.address !== 'string') throw new HttpError(400, 'bad_request')
-          const network = availableLanNetworks().find(candidate => candidate.address === body.address)
-          if (network === undefined) throw new HttpError(409, 'lan_setup_network_unavailable')
-          try {
-            preparedLanSetup = await prepareManagedLanSetup({
-              setupFile: loaded.setupFile,
-              controlFile: lanControlFile,
-              network,
-              listenPort: 3443,
-              dshPort: ctx.webServer.port,
-              configureFirewall: body.configureFirewall !== false,
-            })
-          } catch (error) {
-            // `stack` never contains `cause`, and the actionable detail lives on
-            // the message; log both so a failure stays diagnosable.
-            logger.error('managed LAN setup failed: %s', error instanceof Error
-              ? `${error.message}\n${error.stack ?? ''}`
-              : String(error))
-            throw new HttpError(409, 'lan_setup_failed')
-          }
-          sendJson(response, 200, await lanSetupPayload(), false)
           return
         }
         if (request.method === 'GET' && target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/lan/networks`) {
@@ -3343,21 +3514,57 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     },
   }
 
-  await ctx.effect(async () => {
-    await apnsOwner.initialize()
-    const unregister = ctx.webServer.register(adminRoute)
-    const stopAdmin = (): void => {
-      adminClosing = true
-      const generation = activePushRuntimeGeneration
-      if (generation !== undefined) settleApnsStartupWaiters(generation)
-      const pendingCandidate = generation?.pendingApnsCandidate
-      if (pendingCandidate !== undefined) {
-        void closePendingApnsCandidate(pendingCandidate).catch(() => {
-          logger.warn('APNs push delivery cleanup failed; Web Push and Mobile access remain active')
-        })
-      }
-      unregister()
+  let adminDisposed = false
+  let unregisterAdmin: (() => void) | undefined
+  let stopDisposeWatch: (() => void) | undefined
+  let onAdminStop: (() => void) | undefined
+  const stopAdmin = (): void => {
+    if (adminDisposed) return
+    adminDisposed = true
+    adminClosing = true
+    stopDisposeWatch?.()
+    stopDisposeWatch = undefined
+    const unavailable = new HttpError(503, 'unavailable')
+    apnsAdminGate.reject(unavailable)
+    lanAdminGate.reject(unavailable)
+    remoteAdminGate.reject(unavailable)
+    startupCompleteGate.reject(unavailable)
+    settlePushRuntimeReadiness(undefined)
+    const generation = activePushRuntimeGeneration
+    if (generation !== undefined) settleApnsStartupWaiters(generation)
+    const pendingCandidate = generation?.pendingApnsCandidate
+    if (pendingCandidate !== undefined) {
+      void closePendingApnsCandidate(pendingCandidate).catch(() => {
+        logger.warn('APNs push delivery cleanup failed; Web Push and Mobile access remain active')
+      })
     }
+    unregisterAdmin?.()
+    onAdminStop?.()
+  }
+  // Register the admin route synchronously before awaiting startup work so DSH's
+  // WebServer does not answer 404 while initializing. Also watch Cordis's synchronous
+  // disposal event because Cordis defers effect disposers until an in-flight async
+  // effect finishes; this unregisters immediately and wakes waiting requests with 503.
+  ctx.effect(() => {
+    unregisterAdmin = ctx.webServer.register(adminRoute)
+    try {
+      const onInternalPlugin = (target: unknown): void => {
+        if (target === ctx.fiber && (ctx.fiber as { readonly uid?: number | null } | undefined)?.uid === null) {
+          stopAdmin()
+        }
+      }
+      if (typeof ctx.on === 'function') {
+        stopDisposeWatch = (ctx as unknown as {
+          on(event: string, listener: (target: unknown) => void, options?: { readonly global?: boolean }): () => void
+        }).on('internal/plugin', onInternalPlugin, { global: true })
+      }
+    } catch (error) {
+      stopAdmin()
+      throw error
+    }
+    return stopAdmin
+  }, 'dsh-mobile: local admin route')
+  await ctx.effect(async () => {
     const drainRemoteWork = async (): Promise<void> => {
       const draining = remoteProviders.close()
       for (const tracker of componentInstallProgress.values()) tracker.cancel()
@@ -3367,71 +3574,163 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
         () => draining,
       ])
     }
-    const disposeMobileCommand = ctx.commands.register({
-      name: 'mobile',
-      description: '定制手机界面或添加电脑能力',
-      input: { hint: '<要做什么>' },
-      handler: async ({ agent, rawInput }) => {
-        const task = rawInput.trim()
-        if (task === '') return { kind: 'error', text: '请带上需求，例如：/mobile 把手机端改成深色主题' }
-        // Collect the current customization state so the guide does not
-        // overwrite earlier /mobile work blindly.
-        const hostStates = new Map(mobileAccess.hostStatus().hosts.map(host => [host.id, host]))
-        const state: MobileGuideState = {
-          directory: stateDirectory,
-          hasCustomCss: await existsRegularFile(template.customCssFile),
-          hasCustomJs: await existsRegularFile(template.customScriptFile),
-          extensions: mobileAccess.manifest().map(entry => {
-            const host = hostStates.get(entry.id)
-            return { id: entry.id, name: entry.name, version: entry.version,
-              ...(host === undefined ? {} : { executionMode: host.mode, executionState: host.state }) }
-          }),
-          failedExtensionCount: mobileAccess.status().failed,
-        }
-        const guide = buildMobileGuide(state)
-        // A plugin-source message renders as a collapsed context-injection row
-        // (label "dsh-mobile", one-line notice summary) instead of a user bubble,
-        // while steering still wakes the agent with the full guide as input.
-        agent.steer(createUserMessage({
-          content: [{ type: 'text', text: `${guide}\n\n用户需求：${task}` }],
-          source: {
-            kind: 'plugin:dsh-mobile',
-            form: 'notice',
-            summary: boundContextSummary(`/mobile ${task}`),
-          },
-        }))
-        return { kind: 'success', text: '已把需求交给 DSH 处理，改动会在手机端几秒内生效。' }
-      },
-    })
+    let disposeMobileCommand: (() => void) | undefined
     let disposePushRuntimeInjection: (() => void | Promise<void>) | undefined
+    const takeMobileCommandDispose = (): (() => void) | undefined => {
+      const dispose = disposeMobileCommand
+      disposeMobileCommand = undefined
+      return dispose
+    }
+    const takePushRuntimeInjectionDispose = (): (() => void | Promise<void>) | undefined => {
+      const dispose = disposePushRuntimeInjection
+      disposePushRuntimeInjection = undefined
+      return dispose
+    }
+    let closePublishedPromise: Promise<void> | undefined
+    const closePublishedResources = (): Promise<void> => {
+      closePublishedPromise ??= settleCleanupSteps([
+        drainRemoteWork,
+        () => releaseManager.dispose(),
+        () => lanConfigurationWork,
+        () => takeMobileCommandDispose()?.(),
+        disposeTaskEvents,
+        disposeTaskProgress,
+        async () => {
+          const results = await Promise.allSettled(Object.values(remoteControllers).map(controller => controller.close()))
+          const failures = results.filter(result => result.status === 'rejected').map(result => result.reason as unknown)
+          if (failures.length > 0) throw new AggregateError(failures, 'remote provider cleanup failed')
+        },
+        () => lanController.close(),
+        () => takePushRuntimeInjectionDispose()?.(),
+        () => mobileAccess.stopLocal(),
+      ])
+      return closePublishedPromise
+    }
+    onAdminStop = () => {
+      void closePublishedResources().catch(() => undefined)
+    }
+    let cleanupPromise: Promise<void> | undefined
+    const cleanupAll = (): Promise<void> => {
+      cleanupPromise ??= settleCleanupSteps([
+        stopAdmin,
+        () => closePublishedResources(),
+        () => takeMobileCommandDispose()?.(),
+        async () => {
+          const results = await Promise.allSettled(Object.values(remoteControllers).map(controller => controller.close()))
+          const failures = results.filter(result => result.status === 'rejected').map(result => result.reason as unknown)
+          if (failures.length > 0) throw new AggregateError(failures, 'remote provider cleanup failed')
+        },
+        () => lanController.close(),
+        () => takePushRuntimeInjectionDispose()?.(),
+        () => apnsRecoveryPromise,
+        closePushRuntime,
+        () => apnsOwner.close(),
+        () => mobileAccess.stopLocal(),
+        unregisterBuiltin,
+      ])
+      return cleanupPromise
+    }
     try {
+      if (adminDisposed) {
+        await cleanupAll()
+        return () => undefined
+      }
       const pushHostPresent = pushHostServices.every(service => ctx.get(service) !== undefined)
       if (pushHostPresent) beginPushRuntimeReadiness()
-      const pushRuntimeFiber = ctx.inject(pushHostServices, pushContext => {
-        const generation = startPushRuntimeGeneration(pushContext as unknown as ContextLike)
-        return () => closePushRuntimeGeneration(generation)
+      const apnsAndPushStartup = async (): Promise<void> => {
+        await apnsOwner.initialize()
+        if (adminDisposed) return
+        apnsAdminGate.resolve()
+        const pushRuntimeFiber = ctx.inject(pushHostServices, pushContext => {
+          const generation = startPushRuntimeGeneration(pushContext as unknown as ContextLike)
+          return () => closePushRuntimeGeneration(generation)
+        })
+        disposePushRuntimeInjection = () => pushRuntimeFiber.dispose()
+        if (pushHostPresent) {
+          await pushRuntimeFiber.await()
+          const generation = activePushRuntimeGeneration
+          if (generation !== undefined) await generation.ready
+        }
+      }
+      const lanAndRemoteStartup = async (): Promise<void> => {
+        await mobileAccess.startLocal(template.extensionsDir, ctx, { hostExecution: template.hostExecution })
+        if (adminDisposed) return
+        disposeMobileCommand = ctx.commands.register({
+          name: 'mobile',
+          description: '定制手机界面或添加电脑能力',
+          input: { hint: '<要做什么>' },
+          handler: async ({ agent, rawInput }) => {
+            const task = rawInput.trim()
+            if (task === '') return { kind: 'error', text: '请带上需求，例如：/mobile 把手机端改成深色主题' }
+            // Collect the current customization state so the guide does not
+            // overwrite earlier /mobile work blindly.
+            const hostStates = new Map(mobileAccess.hostStatus().hosts.map(host => [host.id, host]))
+            const state: MobileGuideState = {
+              directory: stateDirectory,
+              hasCustomCss: await existsRegularFile(template.customCssFile),
+              hasCustomJs: await existsRegularFile(template.customScriptFile),
+              extensions: mobileAccess.manifest().map(entry => {
+                const host = hostStates.get(entry.id)
+                return { id: entry.id, name: entry.name, version: entry.version,
+                  ...(host === undefined ? {} : { executionMode: host.mode, executionState: host.state }) }
+              }),
+              failedExtensionCount: mobileAccess.status().failed,
+            }
+            const guide = buildMobileGuide(state)
+            // A plugin-source message renders as a collapsed context-injection row
+            // (label "dsh-mobile", one-line notice summary) instead of a user bubble,
+            // while steering still wakes the agent with the full guide as input.
+            agent.steer(createUserMessage({
+              content: [{ type: 'text', text: `${guide}\n\n用户需求：${task}` }],
+              source: {
+                kind: 'plugin:dsh-mobile',
+                form: 'notice',
+                summary: boundContextSummary(`/mobile ${task}`),
+              },
+            }))
+            return { kind: 'success', text: '已把需求交给 DSH 处理，改动会在手机端几秒内生效。' }
+          },
+        })
+        await lanController.initialize()
+        if (adminDisposed) return
+        lanAdminGate.resolve()
+        const stores: Record<RemoteProvider, JsonMobileAccessControlStore> = {
+          tailscale: tailscaleStore,
+          cpolar: cpolarStore,
+          cloudflared: cloudflaredStore,
+          frp: frpStore,
+          origin: originStore,
+          iroh: irohStore,
+        }
+        const prepared = await prepareDisabledRemoteProviders(remoteProviders.selected, stores)
+        for (const provider of REMOTE_PROVIDERS) {
+          if (adminDisposed) return
+          if (provider === remoteProviders.selected) await remoteControllers[provider].initialize()
+          else await remoteControllers[provider].initialize(prepared.get(provider))
+        }
+        if (adminDisposed) return
+        remoteAdminGate.resolve()
+      }
+      const apnsStartup = apnsAndPushStartup()
+      const lanRemoteStartup = lanAndRemoteStartup()
+      void apnsStartup.catch(() => undefined)
+      void lanRemoteStartup.catch(() => undefined)
+      let firstError: unknown
+      let hasFirstError = false
+      const watchLane = (lane: Promise<void>): Promise<void> => lane.catch(error => {
+        if (!hasFirstError) {
+          hasFirstError = true
+          firstError = error
+        }
+        stopAdmin()
       })
-      disposePushRuntimeInjection = () => pushRuntimeFiber.dispose()
-      if (pushHostPresent) {
-        await pushRuntimeFiber.await()
-        const generation = activePushRuntimeGeneration
-        if (generation !== undefined) await generation.ready
+      await Promise.all([watchLane(apnsStartup), watchLane(lanRemoteStartup)])
+      if (hasFirstError) throw firstError
+      if (adminDisposed) {
+        await cleanupAll()
+        return () => undefined
       }
-      await mobileAccess.startLocal(template.extensionsDir, ctx, { hostExecution: template.hostExecution })
-      await lanController.initialize()
-      const stores: Record<RemoteProvider, JsonMobileAccessControlStore> = {
-        tailscale: tailscaleStore,
-        cpolar: cpolarStore,
-        cloudflared: cloudflaredStore,
-        frp: frpStore,
-        origin: originStore,
-        iroh: irohStore,
-      }
-      const prepared = await prepareDisabledRemoteProviders(remoteProviders.selected, stores)
-      for (const provider of REMOTE_PROVIDERS) {
-        if (provider === remoteProviders.selected) await remoteControllers[provider].initialize()
-        else await remoteControllers[provider].initialize(prepared.get(provider))
-      }
+      startupCompleteGate.resolve()
       // Broadcast discovery degrades silently when its UDP port cannot be bound, which
       // otherwise leaves "the phone cannot find this computer" with no visible cause.
       const lanDiscovery = lanGateway?.discoveryStatus()
@@ -3463,54 +3762,12 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       }
     } catch (error) {
       try {
-        await settleCleanupSteps([
-          stopAdmin,
-          drainRemoteWork,
-          () => releaseManager.dispose(),
-          () => lanConfigurationWork,
-          disposeMobileCommand,
-          disposeTaskEvents,
-          disposeTaskProgress,
-          async () => {
-            const results = await Promise.allSettled(Object.values(remoteControllers).map(controller => controller.close()))
-            const failures = results.filter(result => result.status === 'rejected').map(result => result.reason as unknown)
-            if (failures.length > 0) throw new AggregateError(failures, 'remote provider cleanup failed')
-          },
-          () => lanController.close(),
-          () => disposePushRuntimeInjection?.(),
-          () => apnsRecoveryPromise,
-          closePushRuntime,
-          () => apnsOwner.close(),
-          () => mobileAccess.stopLocal(),
-          unregisterBuiltin,
-        ])
+        await cleanupAll()
       } catch (cleanupError) {
         throw new AggregateError([error, cleanupError], 'DSH Mobile initialization and cleanup failed')
       }
       throw error
     }
-    return async () => {
-      await settleCleanupSteps([
-        stopAdmin,
-        drainRemoteWork,
-        () => releaseManager.dispose(),
-        () => lanConfigurationWork,
-        disposeMobileCommand,
-        disposeTaskEvents,
-        disposeTaskProgress,
-        async () => {
-          const results = await Promise.allSettled(Object.values(remoteControllers).map(controller => controller.close()))
-          const failures = results.filter(result => result.status === 'rejected').map(result => result.reason as unknown)
-          if (failures.length > 0) throw new AggregateError(failures, 'remote provider cleanup failed')
-        },
-        () => lanController.close(),
-        () => disposePushRuntimeInjection?.(),
-        () => apnsRecoveryPromise,
-        closePushRuntime,
-        () => apnsOwner.close(),
-        () => mobileAccess.stopLocal(),
-        unregisterBuiltin,
-      ])
-    }
+    return cleanupAll
   }, 'dsh-mobile: independent LAN and selectable remote providers with /mobile command')
 }

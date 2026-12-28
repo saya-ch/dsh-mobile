@@ -239,11 +239,15 @@ export class CloudflaredController implements RemoteProviderController {
 
   /** Restore the remembered cloudflared switch independently from LAN and other providers. */
   async initialize(initialState?: MobileAccessControlState): Promise<void> {
-    const state = initialState ?? await this.options.store.load()
-    this.enabled = state.enabled
-    this.initialized = true
-    if (this.enabled) await this.start()
-    else this.publish({ enabled: false, state: 'off' })
+    await this.enqueue(async () => {
+      if (this.disposed) return
+      const state = initialState ?? await this.options.store.load()
+      if (this.disposed) return
+      this.enabled = state.enabled
+      this.initialized = true
+      if (this.enabled) await this.start()
+      else this.publish({ enabled: false, state: 'off' })
+    })
   }
 
   /** Return the active cloudflared-backed DSH gateway. */
@@ -334,13 +338,17 @@ export class CloudflaredController implements RemoteProviderController {
   }
 
   private async start(): Promise<void> {
+    if (this.disposed) return
     if (this.child !== undefined || this.gatewayValue !== undefined) await this.stop()
+    if (this.disposed) return
     const generation = ++this.generation
     let executableEntry
     try { executableEntry = await lstat(this.options.executable) } catch {
+      if (this.disposed || generation !== this.generation) return
       this.publish({ enabled: true, state: 'unavailable', errorCode: 'cloudflared_component_missing' })
       return
     }
+    if (this.disposed || generation !== this.generation) return
     if (!executableEntry.isFile() || executableEntry.isSymbolicLink()) {
       this.publish({ enabled: true, state: 'unavailable', errorCode: 'cloudflared_component_invalid' })
       return
@@ -355,6 +363,7 @@ export class CloudflaredController implements RemoteProviderController {
     try {
       reservation = await reserveLoopbackPort(named?.port)
     } catch (error) {
+      if (this.disposed || generation !== this.generation) return
       // A bind conflict is the user's to resolve; anything else is an internal
       // reservation failure and must not be reported as a busy port.
       const conflict = (error as NodeJS.ErrnoException | undefined)?.code === 'EADDRINUSE'
@@ -365,6 +374,10 @@ export class CloudflaredController implements RemoteProviderController {
           ? (named === undefined ? 'cloudflared_port_unavailable' : 'cloudflared_tunnel_port_unavailable')
           : 'cloudflared_port_reservation_failed',
       })
+      return
+    }
+    if (this.disposed || generation !== this.generation) {
+      await reservation.release()
       return
     }
     this.reservation = reservation
@@ -413,6 +426,7 @@ export class CloudflaredController implements RemoteProviderController {
       : ['tunnel', '--no-autoupdate', 'run']
     const environment = cloudflaredEnvironment(process.env)
     if (named !== undefined) environment.TUNNEL_TOKEN = named.token
+    if (this.disposed || generation !== this.generation) return
     let child: ChildProcessWithoutNullStreams
     try {
       child = (this.options.spawnProcess ?? spawnCloudflaredProcess)(

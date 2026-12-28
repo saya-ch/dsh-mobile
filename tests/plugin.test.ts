@@ -3,7 +3,7 @@ import type { WebRoute, WebServer } from '@deepseek-ai/dsh-host-webserver'
 import type { CommandDefinition } from '@deepseek-ai/dsh-commands'
 import { createHash, X509Certificate } from 'node:crypto'
 import { generateKeyPairSync, verify as verifySignature } from 'node:crypto'
-import { once } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import { createTestTlsChain } from './tls-fixtures.js'
 import { createServer, request as requestHttp, type IncomingHttpHeaders, type IncomingMessage } from 'node:http'
 import { connect as connectHttp2, createServer as createHttp2Server, type ServerHttp2Session, type ServerHttp2Stream } from 'node:http2'
@@ -16,13 +16,13 @@ import { dirname, join } from 'node:path'
 import { generate } from 'selfsigned'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Config, parseGatewayConfig, type PluginConfig } from '../src/config.js'
-import { JsonMobileAccessControlStore } from '../src/control.js'
+import { JsonMobileAccessControlStore, MobileAccessGatewayController } from '../src/control.js'
 import { parseCidr, RequestTrustPolicy } from '../src/network.js'
 import * as network from '../src/network.js'
 import * as managedSetup from '../src/managed-setup.js'
 import * as lanRebind from '../src/lan-rebind.js'
 import { MobileAccessReconfigurationError } from '../src/control.js'
-import { ApnsOwnerManager, apply, frpIngressGatewayConfig, inject, originGatewayConfig, remoteChannelDiagnostic, remoteGatewayConfig, resolveTrustedStateDirectory, settleCleanupSteps, upstreamAuthenticatedUrl } from '../src/plugin.js'
+import { ApnsOwnerManager, apply, awaitOptionalReadiness, awaitStartupGate, createStartupGate, frpIngressGatewayConfig, inject, originGatewayConfig, remoteChannelDiagnostic, remoteGatewayConfig, resolveTrustedStateDirectory, settleCleanupSteps, upstreamAuthenticatedUrl } from '../src/plugin.js'
 import { parseOriginSettings } from '../src/origin-proxy-config.js'
 import { parseFrpSettings } from '../src/frp-config.js'
 import { ensureFrpIngressCertificate } from '../src/frp-ingress.js'
@@ -147,6 +147,9 @@ async function mount(
   authenticationUrl?: (base: string) => string,
   getOrigin?: (this: { readonly port: number }) => string,
   beforePushObservation?: (sessionId: string) => Promise<void>,
+  onRouteRegistered?: (route: WebRoute) => void,
+  onRouteUnregistered?: () => void,
+  onContextCreated?: (context: Context) => void,
 ): Promise<{
   context: Context; route: WebRoute; command: CommandDefinition; upstreamBase: string | undefined; directory: string;
   pushProjectionDisposer: (() => void) | undefined; pushProjectionRegistered: Promise<void>;
@@ -162,13 +165,20 @@ async function mount(
   let pushProjectionDisposer: (() => void) | undefined
   const context = new Context()
   contexts.push(context)
+  onContextCreated?.(context)
   context.provide('webServer', {
     port: webServerPort,
     ...(getOrigin === undefined ? {} : { getOrigin }),
     collectIndexInjections: () => indexInjections,
     register(candidate: WebRoute) {
       route = candidate
-      return () => { if (route === candidate) route = undefined }
+      onRouteRegistered?.(candidate)
+      return () => {
+        if (route === candidate) {
+          route = undefined
+          onRouteUnregistered?.()
+        }
+      }
     },
   } as WebServer)
   context.provide('commands', {
@@ -5599,4 +5609,355 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     expect(afterDisk.pending.map(row => row.id)).toEqual(['pending-reconcile-1'])
     await mounted.context.fiber.dispose()
   }, APNS_WIN_TEST_TIMEOUT_MS)
+})
+
+describe('LAN control route registration while APNs initialization is pending', () => {
+  it('registers the admin route immediately, decouples LAN/remote from APNs, and keeps shared websocket paths ungated', async () => {
+    let releaseApns!: () => void
+    const apnsHeld = new Promise<void>(resolve => { releaseApns = resolve })
+    let releaseLan!: () => void
+    const lanHeld = new Promise<void>(resolve => { releaseLan = resolve })
+    let releaseRemote!: () => void
+    const remoteHeld = new Promise<void>(resolve => { releaseRemote = resolve })
+    const initializeApnsOriginal = ApnsOwnerManager.prototype.initialize
+    const initializeApnsSpy = vi.spyOn(ApnsOwnerManager.prototype, 'initialize')
+      .mockImplementation(async function (this: ApnsOwnerManager) {
+        await apnsHeld
+        return initializeApnsOriginal.call(this)
+      })
+    const initializeLanOriginal = MobileAccessGatewayController.prototype.initialize
+    const initializeLanSpy = vi.spyOn(MobileAccessGatewayController.prototype, 'initialize')
+      .mockImplementation(async function (this: MobileAccessGatewayController) {
+        await lanHeld
+        return initializeLanOriginal.call(this)
+      })
+    const initializeFunnelOriginal = FunnelController.prototype.initialize
+    const initializeFunnelSpy = vi.spyOn(FunnelController.prototype, 'initialize')
+      .mockImplementation(async function (this: FunnelController, initialState) {
+        await remoteHeld
+        return initializeFunnelOriginal.call(this, initialState)
+      })
+    const statusOriginal = ApnsOwnerManager.prototype.status
+    const statusSpy = vi.spyOn(ApnsOwnerManager.prototype, 'status')
+      .mockImplementation(async function (this: ApnsOwnerManager, includeEditRevision = false) {
+        return statusOriginal.call(this, includeEditRevision)
+      })
+    const wait = { timeout: APNS_WIN_WAIT_TIMEOUT_MS }
+    try {
+      let observedRoute: WebRoute | undefined
+      let gatedEntered = 0
+      const mountedPromise = mount(false, 3080, {}, 'admitted-peer', [], false, false, false, false, false,
+        undefined, undefined, undefined, route => {
+          observedRoute = route
+          const originalHandler = route.handler
+          route.handler = async (...args) => {
+            const [request] = args
+            const pathname = new URL(request.url ?? '/', 'http://x').pathname
+            if (pathname === '/api/mobile-access/push/apns'
+              || pathname === '/api/mobile-access/lan/control'
+              || pathname === '/api/mobile-access/remote/provider') {
+              gatedEntered += 1
+            }
+            return originalHandler.call(route, ...args)
+          }
+        })
+      mountedPromise.catch(() => {})
+      await vi.waitFor(() => {
+        expect(initializeApnsSpy).toHaveBeenCalledTimes(1)
+        expect(initializeLanSpy).toHaveBeenCalledTimes(1)
+      }, wait)
+      // The route must be registered while startup initialization is still held;
+      // otherwise DSH WebServer answers 404 and this assertion fails.
+      expect(observedRoute).toBeDefined()
+      const route = observedRoute!
+      const owner = { principal: { kind: 'owner' }, signal: new AbortController().signal }
+
+      // Unauthenticated requests fail immediately with 401 instead of blocking on startup.
+      const unauth = await invoke(route, 'GET', '/api/mobile-access/push/apns', '', '127.0.0.1', {}, '127.0.0.1')
+      expect(unauth.status).toBe(401)
+
+      // Pre-loaded shared WebSocket policy remains readable while APNs, LAN, and remote are all held.
+      const wsPathsRes = await invoke(route, 'GET', '/api/mobile-access/remote/websocket-paths', '', '127.0.0.1', {}, '127.0.0.1', owner)
+      expect(wsPathsRes.status).toBe(200)
+      expect(Array.isArray(JSON.parse(wsPathsRes.body).paths)).toBe(true)
+
+      const apns = invoke(route, 'GET', '/api/mobile-access/push/apns', '', '127.0.0.1', {}, '127.0.0.1', owner)
+      const control = invoke(route, 'GET', '/api/mobile-access/lan/control', '', '127.0.0.1', {}, '127.0.0.1', owner)
+      const provider = invoke(
+        route,
+        'POST',
+        '/api/mobile-access/remote/provider',
+        JSON.stringify({ provider: 'frp' }),
+        '127.0.0.1',
+        undefined,
+        '127.0.0.1',
+        owner,
+      )
+      let apnsSettled = false
+      let controlSettled = false
+      let providerSettled = false
+      void apns.then(() => { apnsSettled = true }, () => { apnsSettled = true })
+      void control.then(() => { controlSettled = true }, () => { controlSettled = true })
+      void provider.then(() => { providerSettled = true }, () => { providerSettled = true })
+      // gatedEntered === 4 accounts for the unauth APNs request plus the 3 gated requests.
+      await vi.waitFor(() => expect(gatedEntered).toBeGreaterThanOrEqual(4), wait)
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(apnsSettled).toBe(false)
+      expect(controlSettled).toBe(false)
+      expect(providerSettled).toBe(false)
+      expect(statusSpy).not.toHaveBeenCalled()
+
+      // Release LAN only while APNs and remote stay held: LAN responds 200 immediately.
+      releaseLan()
+      const controlRes = await control
+      expect(controlRes.status).toBe(200)
+      expect(JSON.parse(controlRes.body)).toEqual({ running: false, rebindSupported: false })
+      await vi.waitFor(() => {
+        expect(initializeFunnelSpy).toHaveBeenCalledTimes(1)
+      }, wait)
+      expect(apnsSettled).toBe(false)
+      expect(providerSettled).toBe(false)
+
+      // Release remote while APNs stays held: provider selection succeeds with 200.
+      releaseRemote()
+      const providerRes = await provider
+      expect(providerRes.status).toBe(200)
+      expect(JSON.parse(providerRes.body).provider).toBe('frp')
+      expect(apnsSettled).toBe(false)
+
+      // Release APNs: APNs answers with 200.
+      releaseApns()
+      expect((await apns).status).toBe(200)
+      expect(statusSpy).toHaveBeenCalledTimes(1)
+
+      const mounted = await mountedPromise
+      await mounted.context.fiber.dispose()
+      await new Promise<void>(resolve => setImmediate(resolve))
+    } finally {
+      releaseApns()
+      releaseLan()
+      releaseRemote()
+    }
+  }, APNS_WIN_TEST_TIMEOUT_MS)
+
+  it('unregisters the route and wakes waiting requests with 503 when APNs initialization rejects', async () => {
+    let rejectInitialization!: (error: Error) => void
+    const initFailure = new Promise<void>((_resolve, reject) => { rejectInitialization = reject })
+    const initializeSpy = vi.spyOn(ApnsOwnerManager.prototype, 'initialize')
+      .mockImplementation(async () => { await initFailure })
+    const wait = { timeout: APNS_WIN_WAIT_TIMEOUT_MS }
+    try {
+      let observedRoute: WebRoute | undefined
+      let unregistered = false
+      let entered = 0
+      const mountedPromise = mount(false, 3080, {}, 'admitted-peer', [], false, false, false, false, false,
+        undefined, undefined, undefined,
+        route => {
+          observedRoute = route
+          const originalHandler = route.handler
+          route.handler = async (...args) => {
+            const [request] = args
+            const pathname = new URL(request.url ?? '/', 'http://x').pathname
+            if (pathname === '/api/mobile-access/push/apns'
+              || pathname === '/api/mobile-access/release/update') {
+              entered += 1
+            }
+            return originalHandler.call(route, ...args)
+          }
+        },
+        () => { unregistered = true },
+      )
+      mountedPromise.catch(() => {})
+      await vi.waitFor(() => {
+        expect(initializeSpy).toHaveBeenCalledTimes(1)
+      }, wait)
+      expect(observedRoute).toBeDefined()
+      const route = observedRoute!
+      const owner = { principal: { kind: 'owner' }, signal: new AbortController().signal }
+      const apns = invoke(route, 'GET', '/api/mobile-access/push/apns', '', '127.0.0.1', {}, '127.0.0.1', owner)
+      const update = invoke(route, 'POST', '/api/mobile-access/release/update', '{}', '127.0.0.1', undefined, '127.0.0.1', owner)
+      let apnsSettled = false
+      let updateSettled = false
+      void apns.then(() => { apnsSettled = true }, () => { apnsSettled = true })
+      void update.then(() => { updateSettled = true }, () => { updateSettled = true })
+      await vi.waitFor(() => expect(entered).toBeGreaterThanOrEqual(2), wait)
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(apnsSettled).toBe(false)
+      expect(updateSettled).toBe(false)
+
+      rejectInitialization(new Error('apns init boom'))
+      await expect(mountedPromise).rejects.toThrow('apns init boom')
+      expect(unregistered).toBe(true)
+      const [apnsRes, updateRes] = await Promise.all([apns, update])
+      expect(apnsRes.status).toBe(503)
+      expect(JSON.parse(apnsRes.body)).toEqual({ error: 'unavailable' })
+      expect(updateRes.status).toBe(503)
+      expect(JSON.parse(updateRes.body)).toEqual({ error: 'unavailable' })
+    } finally {
+      rejectInitialization(new Error('cleanup'))
+    }
+  }, APNS_WIN_TEST_TIMEOUT_MS)
+
+  it('unregisters immediately and wakes waiting requests with 503 when disposed during pending startup', async () => {
+    let releaseApns!: () => void
+    const apnsHeld = new Promise<void>(resolve => { releaseApns = resolve })
+    let releaseLan!: () => void
+    const lanHeld = new Promise<void>(resolve => { releaseLan = resolve })
+    const initializeApnsOriginal = ApnsOwnerManager.prototype.initialize
+    const initializeApnsSpy = vi.spyOn(ApnsOwnerManager.prototype, 'initialize')
+      .mockImplementation(async function (this: ApnsOwnerManager) {
+        await apnsHeld
+        return initializeApnsOriginal.call(this)
+      })
+    const initializeLanOriginal = MobileAccessGatewayController.prototype.initialize
+    const initializeLanSpy = vi.spyOn(MobileAccessGatewayController.prototype, 'initialize')
+      .mockImplementation(async function (this: MobileAccessGatewayController) {
+        await lanHeld
+        return initializeLanOriginal.call(this)
+      })
+    const initializeFunnelSpy = vi.spyOn(FunnelController.prototype, 'initialize')
+    const wait = { timeout: APNS_WIN_WAIT_TIMEOUT_MS }
+    try {
+      let observedRoute: WebRoute | undefined
+      let observedContext: Context | undefined
+      let unregistered = false
+      let entered = 0
+      const mountedPromise = mount(false, 3080, {}, 'admitted-peer', [], false, false, false, false, false,
+        undefined, undefined, undefined,
+        route => {
+          observedRoute = route
+          const originalHandler = route.handler
+          route.handler = async (...args) => {
+            const [request] = args
+            const pathname = new URL(request.url ?? '/', 'http://x').pathname
+            if (pathname === '/api/mobile-access/push/apns'
+              || pathname === '/api/mobile-access/lan/control') {
+              entered += 1
+            }
+            return originalHandler.call(route, ...args)
+          }
+        },
+        () => { unregistered = true },
+        context => { observedContext = context },
+      )
+      mountedPromise.catch(() => {})
+      await vi.waitFor(() => {
+        expect(initializeApnsSpy).toHaveBeenCalledTimes(1)
+        expect(initializeLanSpy).toHaveBeenCalledTimes(1)
+      }, wait)
+      expect(observedRoute).toBeDefined()
+      expect(observedContext).toBeDefined()
+      const route = observedRoute!
+      const owner = { principal: { kind: 'owner' }, signal: new AbortController().signal }
+      const apns = invoke(route, 'GET', '/api/mobile-access/push/apns', '', '127.0.0.1', {}, '127.0.0.1', owner)
+      const control = invoke(route, 'GET', '/api/mobile-access/lan/control', '', '127.0.0.1', {}, '127.0.0.1', owner)
+      let apnsSettled = false
+      let controlSettled = false
+      void apns.then(() => { apnsSettled = true }, () => { apnsSettled = true })
+      void control.then(() => { controlSettled = true }, () => { controlSettled = true })
+      await vi.waitFor(() => expect(entered).toBeGreaterThanOrEqual(2), wait)
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(apnsSettled).toBe(false)
+      expect(controlSettled).toBe(false)
+
+      const disposePromise = observedContext!.fiber.dispose()
+      await vi.waitFor(() => {
+        expect(unregistered).toBe(true)
+      }, wait)
+      const [apnsRes, controlRes] = await Promise.all([apns, control])
+      expect(apnsRes.status).toBe(503)
+      expect(JSON.parse(apnsRes.body)).toEqual({ error: 'unavailable' })
+      expect(controlRes.status).toBe(503)
+      expect(JSON.parse(controlRes.body)).toEqual({ error: 'unavailable' })
+
+      releaseApns()
+      releaseLan()
+      await disposePromise
+      await mountedPromise.catch(() => {})
+      expect(initializeFunnelSpy).not.toHaveBeenCalled()
+    } finally {
+      releaseApns()
+      releaseLan()
+    }
+  }, APNS_WIN_TEST_TIMEOUT_MS)
+
+  it('bounds awaitStartupGate on response close, peer abort, and timeout, and skips resolved gates', async () => {
+    const resolved = createStartupGate()
+    resolved.resolve()
+    const resolvedRes = Object.assign(new EventEmitter(), { destroyed: false, writableEnded: false })
+    await expect(awaitStartupGate(resolved, resolvedRes)).resolves.toBeUndefined()
+    expect(resolvedRes.listenerCount('close')).toBe(0)
+
+    const closeGate = createStartupGate()
+    const closeRes = Object.assign(new EventEmitter(), { destroyed: false, writableEnded: false })
+    const closeWait = awaitStartupGate(closeGate, closeRes, undefined, 5_000)
+    closeRes.emit('close')
+    await expect(closeWait).rejects.toMatchObject({ status: 503, code: 'unavailable' })
+    expect(closeRes.listenerCount('close')).toBe(0)
+
+    const abortGate = createStartupGate()
+    const abortRes = Object.assign(new EventEmitter(), { destroyed: false, writableEnded: false })
+    const controller = new AbortController()
+    const abortWait = awaitStartupGate(abortGate, abortRes, controller.signal, 5_000)
+    controller.abort()
+    await expect(abortWait).rejects.toMatchObject({ status: 503, code: 'unavailable' })
+    expect(abortRes.listenerCount('close')).toBe(0)
+
+    const timeoutGate = createStartupGate()
+    const timeoutRes = Object.assign(new EventEmitter(), { destroyed: false, writableEnded: false })
+    await expect(awaitStartupGate(timeoutGate, timeoutRes, undefined, 30))
+      .rejects.toMatchObject({ status: 503, code: 'unavailable' })
+    expect(timeoutRes.listenerCount('close')).toBe(0)
+
+    const rejectedGate = createStartupGate()
+    rejectedGate.reject(new Error('boom'))
+    const rejectedRes = Object.assign(new EventEmitter(), { destroyed: false, writableEnded: false })
+    await expect(awaitStartupGate(rejectedGate, rejectedRes, undefined, 5_000))
+      .rejects.toMatchObject({ status: 503, code: 'unavailable' })
+    expect(rejectedRes.listenerCount('close')).toBe(0)
+  })
+
+  it('closes an already-started LAN controller immediately when remote initialization fails while APNs is still pending', async () => {
+    let releaseApns!: () => void
+    const apnsHeld = new Promise<void>(resolve => { releaseApns = resolve })
+    const initializeApnsSpy = vi.spyOn(ApnsOwnerManager.prototype, 'initialize')
+      .mockImplementation(async () => { await apnsHeld })
+    const initializeFunnelSpy = vi.spyOn(FunnelController.prototype, 'initialize')
+      .mockRejectedValue(new Error('funnel init boom'))
+    const closeLanSpy = vi.spyOn(MobileAccessGatewayController.prototype, 'close')
+    const wait = { timeout: APNS_WIN_WAIT_TIMEOUT_MS }
+    try {
+      let unregistered = false
+      const mountedPromise = mount(false, 3080, {}, 'admitted-peer', [], false, false, false, false, false,
+        undefined, undefined, undefined,
+        undefined,
+        () => { unregistered = true },
+      )
+      mountedPromise.catch(() => {})
+      await vi.waitFor(() => {
+        expect(initializeApnsSpy).toHaveBeenCalledTimes(1)
+        expect(initializeFunnelSpy).toHaveBeenCalledTimes(1)
+        expect(unregistered).toBe(true)
+        expect(closeLanSpy).toHaveBeenCalledTimes(1)
+      }, wait)
+
+      releaseApns()
+      await expect(mountedPromise).rejects.toThrow('funnel init boom')
+    } finally {
+      releaseApns()
+    }
+  }, APNS_WIN_TEST_TIMEOUT_MS)
+
+  it('bounds awaitOptionalReadiness on timeout and removes settled waiters', async () => {
+    const timeoutWaiters = new Set<(value: string | undefined) => void>()
+    await expect(awaitOptionalReadiness(timeoutWaiters, 30)).resolves.toBeUndefined()
+    expect(timeoutWaiters.size).toBe(0)
+
+    const readyWaiters = new Set<(value: string | undefined) => void>()
+    const pending = awaitOptionalReadiness(readyWaiters, 5_000)
+    expect(readyWaiters.size).toBe(1)
+    for (const notify of [...readyWaiters]) notify('ready')
+    await expect(pending).resolves.toBe('ready')
+    expect(readyWaiters.size).toBe(0)
+  })
 })
