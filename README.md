@@ -28,13 +28,13 @@
   <a href="#兼容性">兼容性</a> ·
   <a href="docs/README.md">文档</a> ·
   <a href="#贡献者">贡献者</a> ·
-  <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.21">更新记录</a> ·
+  <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.22">更新记录</a> ·
   <a href="README.en.md">English</a>
 </p>
 
 > DSH Mobile 是 DeepSeek Harness 社区插件，原生 App 目前正式支持 Android；另有 **Windows 客户端（alpha 预览）**，支持 Windows 10 1809+ / 11 x64：[下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.8-alpha/dsh-mobile-windows-v0.1.8-alpha-win-x64-setup.exe) · [使用说明](https://github.com/saya-ch/dsh-mobile/blob/main/apps/windows/README.md)。**使用 iPhone 或 iPad？** 可以用 Safari 访问，或[添加到主屏幕作为 Web App（PWA）使用](<#iphone-与-ipad主屏幕-web-apppwa>)，无需下载原生 iOS App。另有可选的 [iPhone 外壳](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md) 与 [HarmonyOS 客户端](https://github.com/saya-ch/dsh-mobile/blob/main/apps/harmony/README.zh-CN.md)（API 20+），仅提供源码预览，不提供安装包。
 >
-> **当前正式版本：0.9.21**。电脑端的移动页面模块管理移至「移动访问 → 设置」。改善会话切换和页面更新性能，支持已配对客户端同步 iroh 中继列表，修复 Windows 组件安装重试及 TLS、FRP 故障提示。兼容的备份工具可选择备份移动端定制文件。完整更新记录见 [CHANGELOG.md](CHANGELOG.md)。
+> **当前正式版本：0.9.22**。适配 DSH 0.4 的文件预览、分享和历史滚动，补齐移动端工作区目录选择入口。Android App 可在通用设置中开启「返回键呼出会话列表」，默认关闭。完整更新记录见 [CHANGELOG.md](CHANGELOG.md)。
 >
 > **不知道选哪个远程通道？** 看[按场景的通道选择指南](https://github.com/saya-ch/dsh-mobile/discussions/479)——从「什么都不想配」到「有域名和反向代理」，各档的推荐、代价和平台限制都在里面。
 
