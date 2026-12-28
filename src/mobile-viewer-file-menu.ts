@@ -99,10 +99,21 @@ export function createViewerServices(
   }
 }
 
-/** The part of the Session list this menu reads to find a Session's working directory. */
+/** The Session service reads needed to resolve a relative viewer address. */
 export interface ViewerSessionList {
+  binding?(id: string): {
+    readonly session: {
+      workingDirectory?(): string | undefined
+      readonly projections?: {
+        faceOf(key: 'workingDirectory'): { getSnapshot(): unknown }
+      }
+    }
+  } | undefined
   readonly list?: {
     getSnapshot(): {
+      readonly projectionsBySession?: Readonly<Record<string, {
+        readonly values: { readonly workingDirectory?: unknown }
+      }>>
       readonly byId?: Readonly<Record<string, {
         readonly cwd?: string
         readonly projectionValues?: { readonly workingDirectory?: unknown }
@@ -114,15 +125,22 @@ export interface ViewerSessionList {
 /**
  * The Session's current working directory.
  *
- * A Session can be moved inside DSH; the working-directory projection holds
- * the last Host move, and the Session row's own `cwd` is the original project.
- * Read the projection first so a relative address path is joined to the
- * directory the host actually resolves it against. Read lazily because the
- * Session service may mount after the viewer fiber does.
+ * A move can leave the list row pointing at a different file with the same name.
+ * Borrow the retained Session at read time, then check the shared projection
+ * for unopened Sessions before falling back to the row and its original cwd.
  */
 export function sessionWorkingDirectory(sessions: ViewerSessionList | undefined, sessionId: string): string | undefined {
   try {
-    const row = sessions?.list?.getSnapshot()?.byId?.[sessionId]
+    const session = sessions?.binding?.(sessionId)?.session
+    // DSH 0.3 exposes the live projection face directly.
+    const live = session?.workingDirectory?.() ?? session?.projections?.faceOf('workingDirectory').getSnapshot()
+    if (typeof live === 'string' && live !== '') return live
+
+    const snapshot = sessions?.list?.getSnapshot()
+    const shared = snapshot?.projectionsBySession?.[sessionId]?.values.workingDirectory
+    if (typeof shared === 'string' && shared !== '') return shared
+
+    const row = snapshot?.byId?.[sessionId]
     const projected = row?.projectionValues?.workingDirectory
     return typeof projected === 'string' && projected !== '' ? projected : row?.cwd
   } catch {

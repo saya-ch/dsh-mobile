@@ -45,7 +45,15 @@ function fixture(ctx, parse, address) {
   }
   function workingDirectory(sessionId) {
     try {
-      const row = ctx.sessions?.list?.getSnapshot()?.byId?.[sessionId]
+      const session = ctx.sessions?.binding?.(sessionId)?.session
+      const live = session?.workingDirectory?.() ?? session?.projections?.faceOf('workingDirectory').getSnapshot()
+      if (typeof live === 'string' && live !== '') return live
+
+      const snapshot = ctx.sessions?.list?.getSnapshot()
+      const shared = snapshot?.projectionsBySession?.[sessionId]?.values.workingDirectory
+      if (typeof shared === 'string' && shared !== '') return shared
+
+      const row = snapshot?.byId?.[sessionId]
       const projected = row?.projectionValues?.workingDirectory
       return typeof projected === 'string' && projected !== '' ? projected : row?.cwd
     } catch { return undefined }
@@ -56,13 +64,17 @@ function fixture(ctx, parse, address) {
     const separator = /^[A-Za-z]:[/\\]/.test(cwd) && cwd.includes('\\') ? '\\' : '/'
     return `${cwd.replace(/[/\\]+$/, '')}${separator}${path.replace(/^(?:\.?[/\\])+/, '')}`
   }
+  function viewerAddress(id, path) {
+    const target = shapeOf() === 'location' ? resolvePath(workingDirectory(id), path) : path
+    return address(id, target)
+  }
   document.addEventListener('click', click, true)
   window.__identityProbe = {
     openSession: id => ctx.uiWorkspace.openSession(id), mounted: () => sidebar.mounted.getSnapshot(),
-    open: (id, path, options) => sidebar.openResource(address(id, path), options),
+    open: (id, path, options) => sidebar.openResource(viewerAddress(id, path), options),
     capture: () => last && ({ taps, host: last.target.host, containing: last.target.sessionId, file: last.file, current: current(last) }),
     hide: () => sidebar.hide(last.target.tabId), close: () => sidebar.close(last.target.tabId),
-    replace: (id, path) => sidebar.openResource(address(id, path), { paneId: last.target.paneId, replaceTab: last.target.tabId }),
+    replace: (id, path) => sidebar.openResource(viewerAddress(id, path), { paneId: last.target.paneId, replaceTab: last.target.tabId }),
     shape: () => shapeOf(),
     async read() {
       const held = last
@@ -203,9 +215,13 @@ async function run(root, home, dsh, browser) {
     const before=reads
     await label(host).tap(); const got=await phone.evaluate(()=>window.__identityProbe.capture())
     assert(got,'No bound target after actual filename tap'); assert.equal(got.taps,++taps); assert.equal(got.current,true); assert.equal(got.host,host)
-    assert.equal(got.containing,ids[0]); assert.equal(got.file.sessionId,ids[i]); assert.equal(got.file.path,filename); assert.equal(reads,before,'Capture initiated a byte read')
+    assert.equal(got.containing,ids[0]); assert.equal(got.file.sessionId,ids[i]); assert.equal(got.file.path,shape === 'location' ? absoluteFile(i, filename).replace(/\\/g, '/') : filename); assert.equal(reads,before,'Capture initiated a byte read')
   }
   await open(0,'sidebar'); await open(1,'float')
+  for (const [i, scope] of [[0, '[data-dockkit-pane]'], [1, '[data-dockkit-float]']]) {
+    const content = phone.locator(`${scope} [data-textpreview-content]`).filter({ hasText: texts[i].trim() })
+    await content.waitFor({ state: 'visible', timeout: 10_000 })
+  }
   for (const [i,host] of [[0,'dock'],[1,'float']]) {
     await capture(i,host); const before=reads; const result=await phone.evaluate(()=>window.__identityProbe.read())
     assert.deepEqual(result,{mayShare:true,text:texts[i]}); assert.equal(reads,before+1); console.log(`PASS ${host}: trusted filename tap, no capture read, exact session and bytes`)

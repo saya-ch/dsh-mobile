@@ -130,6 +130,12 @@ For skin conflicts, inspect the attached images as well as the installed package
 
 Keep implementation changes within the plugin; the read-only rule for DSH source and installed artifacts is owned by the [cross-layer decisions](../SKILL.md#cross-layer-decisions). Prefer an existing optional capability or version-independent feature detection to a brittle version allowlist. When the documented DSH seam cannot provide the requested behavior, explain the limitation and retain an isolated upstream reproduction rather than patching private implementation or bundles.
 
+### Check viewer identity across Host generations
+
+Keep the dotted `remote.workspaceFiles` injection while older Cordis versions are supported. Cordis 4.2.1 resolves only the dotted name and 4.3.0 normalizes it to `remote:workspaceFiles`. A missing injection can leave the menu inactive without a startup error. Recheck both registries before changing the key. Run the [packed viewer smoke](../../../../scripts/smoke-viewer-identity.mjs) on both shapes and check the preview body, the filename menu and the bytes sent to Share.
+
+For a relative local file, read the live Session directory first, then the shared list projection, the row projection and finally `cwd`. A moved Session can leave a same-named file in the original directory. Reject malformed host IDs and ignore query-like text after a fragment. See the [directory precedence tests](../../../../tests/workspace-files-shape.test.ts) and [address tests](../../../../tests/mobile-viewer-file-share.test.ts).
+
 ## Client props and the host's React version
 
 Plugin client code renders into DSH's React tree, and `react` is an optional peer dependency: the installed major belongs to the host, not to this repository. A prop whose DOM effect differs between React 18 and 19 must be written in the form both accept.

@@ -145,7 +145,30 @@ describe('the Session working directory', () => {
     expect(typeof built.remote.workspaceFiles.stat).toBe('function')
   })
 
-  it('prefers the live working-directory projection over the original cwd', () => {
+  it('prefers a retained Session, then the shared projection, over stale list rows', () => {
+    const list = {
+      getSnapshot: () => ({
+        projectionsBySession: { s1: { values: { workingDirectory: '/shared' } } },
+        byId: { s1: { cwd: '/original', projectionValues: { workingDirectory: '/old' } } },
+      }),
+    }
+    const binding = (id: string) => id === 's1' ? { session: { workingDirectory: () => '/live' } } : undefined
+    expect(sessionWorkingDirectory({ binding, list }, 's1')).toBe('/live')
+    expect(sessionWorkingDirectory({ list }, 's1')).toBe('/shared')
+    expect(sessionWorkingDirectory({ binding, list }, 'missing')).toBeUndefined()
+  })
+
+  it('reads the retained projection face on hosts without workingDirectory()', () => {
+    const faceOf = vi.fn(() => ({ getSnapshot: () => '/live' }))
+    const sessions = {
+      binding: () => ({ session: { projections: { faceOf } } }),
+      list: { getSnapshot: () => ({ byId: { s1: { cwd: '/old' } } }) },
+    }
+    expect(sessionWorkingDirectory(sessions, 's1')).toBe('/live')
+    expect(faceOf).toHaveBeenCalledWith('workingDirectory')
+  })
+
+  it('prefers the summary projection over the original cwd', () => {
     // Moving a Session inside DSH changes where the Host resolves a relative path.
     const sessions = {
       list: {
@@ -173,7 +196,7 @@ describe('the Session working directory', () => {
 describe('the viewer menu sends the file in the host declared shape', () => {
   function mountMenu(options: {
     readonly descriptor?: { parameters?: readonly { wire?: string }[] }
-    readonly workingDirectory?: string
+    readonly workingDirectory?: (sessionId: string) => string | undefined
     readonly send?: typeof fetch
     readonly stat: (session: string, target: string | { path: string; hostId?: string }, signal: AbortSignal) => Promise<{ ok: boolean; value?: { bytes?: number; absolutePath: string; version: string }; error?: { code?: string } }>
   }) {
@@ -272,7 +295,7 @@ describe('the viewer menu sends the file in the host declared shape', () => {
       },
       remote: { workspaceFiles: { stat: options.stat } },
       typert: options.descriptor === undefined ? undefined : { remotes: { get: (endpoint: string) => endpoint === 'workspaceFiles/stat' ? options.descriptor : undefined } },
-      workingDirectory: () => options.workingDirectory,
+      workingDirectory: options.workingDirectory,
       connection: { state: { getSnapshot: () => 'connected', subscribe: () => () => {} } },
     }
     const sent: File[] = []
@@ -298,16 +321,21 @@ describe('the viewer menu sends the file in the host declared shape', () => {
     })
   }
 
-  it('joins a relative address path to the working directory before stat', async () => {
+  it('uses the live directory for stat and readBytes when an old directory contains the same filename', async () => {
+    const sessions = {
+      binding: () => ({ session: { workingDirectory: () => '/work' } }),
+      list: { getSnapshot: () => ({ byId: { s1: { cwd: '/old' } } }) },
+    }
     const calls: unknown[][] = []
     const send = bytesResponse('/work/notes/report.md')
     const mounted = mountMenu({
       descriptor: { parameters: [{ wire: 'workspaceFileScopeId' }, { wire: 'location' }] },
-      workingDirectory: '/work',
+      workingDirectory: id => sessionWorkingDirectory(sessions, id),
       send: send as unknown as typeof fetch,
       stat: async (session, target) => {
         calls.push([session, target])
-        return { ok: true, value: { bytes: 3, absolutePath: '/work/notes/report.md', version: 'v1' } }
+        const absolutePath = typeof target === 'string' ? target : target.path
+        return { ok: true, value: { bytes: 3, absolutePath, version: 'v1' } }
       },
     })
     vi.stubGlobal('crypto', { randomUUID: () => 'rpc-1' })
@@ -325,7 +353,7 @@ describe('the viewer menu sends the file in the host declared shape', () => {
     const send = bytesResponse('/work/notes/report.md')
     const mounted = mountMenu({
       descriptor: { parameters: [{ wire: 'workspaceFileScopeId' }, { wire: 'path' }] },
-      workingDirectory: '/work',
+      workingDirectory: () => '/work',
       send: send as unknown as typeof fetch,
       stat: async (session, target) => {
         calls.push([session, target])
@@ -346,7 +374,7 @@ describe('the viewer menu sends the file in the host declared shape', () => {
     const stat = vi.fn(async () => ({ ok: true, value: { bytes: 3, absolutePath: '/work/notes/report.md', version: 'v1' } }))
     const mounted = mountMenu({
       descriptor: { parameters: [{ wire: 'workspaceFileScopeId' }] },
-      workingDirectory: '/work',
+      workingDirectory: () => '/work',
       stat,
     })
     vi.stubGlobal('crypto', { randomUUID: () => 'rpc-1' })

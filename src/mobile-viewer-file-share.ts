@@ -18,8 +18,8 @@ export const VIEWER_FILE_LIMIT = 8 * 1024 * 1024
 export function parseViewerAddress(address: string): ViewerFile | undefined {
   const parts = /^dsh-resource:\/\/file\/session\/([^/?#]+)\/([^?#]+)/u.exec(address)
   if (!parts?.[1] || !parts[2]) return undefined
-  const hostId = hostQueryOf(address)
   try {
+    const hostId = hostQueryOf(address)
     return {
       sessionId: decodeURIComponent(parts[1]),
       path: decodeURIComponent(parts[2]),
@@ -30,16 +30,15 @@ export function parseViewerAddress(address: string): ViewerFile | undefined {
 
 /** The execution host an address names, or `undefined` for the local filesystem. */
 function hostQueryOf(address: string): string | undefined {
-  const start = address.indexOf('?')
-  if (start === -1) return undefined
+  const start = address.search(/[?#]/u)
+  if (start === -1 || address[start] !== '?') return undefined
   const end = address.indexOf('#', start)
   const query = address.slice(start + 1, end === -1 ? undefined : end)
   for (const part of query.split('&')) {
     if (!part.startsWith('host=')) continue
-    try {
-      const decoded = decodeURIComponent(part.slice('host='.length))
-      if (decoded.length > 0) return decoded
-    } catch { return undefined }
+    // A malformed host must reject the address, never fall back to the local machine.
+    const decoded = decodeURIComponent(part.slice('host='.length))
+    return decoded || undefined
   }
   return undefined
 }
