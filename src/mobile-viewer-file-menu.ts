@@ -185,6 +185,8 @@ export async function statWorkspaceFile(
   shape: WorkspaceFileShape | undefined,
 ): Promise<{ ok: boolean; value?: ViewerStat; error?: { code?: string } }> {
   if (shape === undefined) return { ok: false, error: { code: 'workspace-file/shape-unknown' } }
+  // A path-only endpoint cannot identify a remote machine. Never read its local namesake.
+  if (shape === 'path' && hostId !== undefined) return { ok: false, error: { code: 'workspace-file/host-unsupported' } }
   const target = shape === 'location' ? (hostId === undefined ? { path } : { hostId, path }) : path
   return stat(session, target, signal)
 }

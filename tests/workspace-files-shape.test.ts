@@ -95,6 +95,13 @@ describe('the stat call speaks the shape the host declared', () => {
     expect(calls).toEqual([['s1', '/a/b']])
   })
 
+  it('refuses a remote address when the endpoint can only read a local path', async () => {
+    const stat = async () => { throw new Error('must not read a local namesake') }
+    const result = await statWorkspaceFile(stat, 's1', '/a/b', 'h2', new AbortController().signal, 'path')
+    expect(result.ok).toBe(false)
+    expect(result.error?.code).toBe('workspace-file/host-unsupported')
+  })
+
   it('refuses an unknown shape instead of guessing one', async () => {
     const stat = async () => { throw new Error('must not be called') }
     const result = await statWorkspaceFile(stat, 's1', '/a/b', undefined, new AbortController().signal, undefined)
