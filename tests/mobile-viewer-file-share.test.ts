@@ -65,6 +65,8 @@ it('reads the execution host an address names, and leaves a local file without o
   expect(parseViewerAddress('dsh-resource://file/session/B//dir/a.txt?host=h%202')).toEqual({sessionId:'B',path:'/dir/a.txt',hostId:'h 2'})
   expect(parseViewerAddress('dsh-resource://file/session/B//dir/a.txt?host=')).toEqual({sessionId:'B',path:'/dir/a.txt'})
   expect(parseViewerAddress('dsh-resource://file/session/B//dir/a.txt?host=%FF')).toBeUndefined()
+  expect(parseViewerAddress('dsh-resource://file/session/B//dir/a.txt?host=&host=h2')).toBeUndefined()
+  expect(parseViewerAddress('dsh-resource://file/session/B//dir/a.txt?host=h1&host=h2')).toBeUndefined()
   expect(parseViewerAddress('dsh-resource://file/session/B//dir/a.txt#frag?host=h2')).toEqual({sessionId:'B',path:'/dir/a.txt'})
   expect(parseViewerAddress('dsh-resource://file/session/B//dir/a.txt?host=h2#frag')).toEqual({sessionId:'B',path:'/dir/a.txt',hostId:'h2'})
   expect(parseViewerAddress('dsh-resource://file/session/B//dir/a.txt?other=1')).toEqual({sessionId:'B',path:'/dir/a.txt'})

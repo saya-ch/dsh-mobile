@@ -1,7 +1,7 @@
 import { browserHandoff, parseViewerAddress, readViewerFile, type ShareStage, type ViewerFile, type ViewerStat } from './mobile-viewer-file-share.js'
 import type { ViewerNativeSendResult } from './mobile-viewer-native-share.js'
 import type { ViewerNativeSaveResult } from './mobile-viewer-native-save.js'
-import { WORKSPACE_FILES_STAT_ENDPOINT, resolveWorkspacePath, workspaceFileShapeOf, type WorkspaceFilesDescriptor, type WorkspaceFileShape, type WorkspaceLocation } from './workspace-files-shape.js'
+import { WORKSPACE_FILES_STAT_ENDPOINT, isAbsoluteWorkspacePath, resolveWorkspacePath, workspaceFileShapeOf, type WorkspaceFilesDescriptor, type WorkspaceFileShape, type WorkspaceLocation } from './workspace-files-shape.js'
 
 interface Source<T> { getSnapshot(): T; subscribe(fn: () => void): () => void }
 interface Target { navigationRevision?: number; occurrence?: { signal: AbortSignal; navigation: Source<{ address: string; revision: number }> } }
@@ -187,6 +187,9 @@ export async function statWorkspaceFile(
   if (shape === undefined) return { ok: false, error: { code: 'workspace-file/shape-unknown' } }
   // A path-only endpoint cannot identify a remote machine. Never read its local namesake.
   if (shape === 'path' && hostId !== undefined) return { ok: false, error: { code: 'workspace-file/host-unsupported' } }
+  if (shape === 'location' && !isAbsoluteWorkspacePath(path)) {
+    return { ok: false, error: { code: 'workspace-file/absolute-path-required' } }
+  }
   const target = shape === 'location' ? (hostId === undefined ? { path } : { hostId, path }) : path
   return stat(session, target, signal)
 }

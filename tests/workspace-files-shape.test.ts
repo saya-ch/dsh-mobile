@@ -42,6 +42,12 @@ describe('the Workspace Files wire shape', () => {
       .toEqual({ workspaceFileScopeId: 's1', path: '/a/b.txt', options: {} })
   })
 
+  it('keeps the target and scope even if the options wrapper has extra fields', () => {
+    const extra = { options: {}, workspaceFileScopeId: 'other', path: '/other', location: { path: '/other' } }
+    expect(workspaceFileArgs('s1', '/a/b', 'h2', 'location', extra))
+      .toEqual({ workspaceFileScopeId: 's1', location: { path: '/a/b', hostId: 'h2' }, options: {} })
+  })
+
   it('names the execution host only when the address does', () => {
     expect(workspaceLocation('/a/b.txt', undefined)).toEqual({ path: '/a/b.txt' })
     expect(workspaceLocation('/a/b.txt', 'h2')).toEqual({ hostId: 'h2', path: '/a/b.txt' })
@@ -93,6 +99,13 @@ describe('the stat call speaks the shape the host declared', () => {
     }
     await statWorkspaceFile(stat, 's1', '/a/b', undefined, new AbortController().signal, 'path')
     expect(calls).toEqual([['s1', '/a/b']])
+  })
+
+  it('does not send a relative location when the session directory is unavailable', async () => {
+    const stat = async () => { throw new Error('must not send a relative location') }
+    const result = await statWorkspaceFile(stat, 's1', 'notes/a.txt', undefined, new AbortController().signal, 'location')
+    expect(result.ok).toBe(false)
+    expect(result.error?.code).toBe('workspace-file/absolute-path-required')
   })
 
   it('refuses a remote address when the endpoint can only read a local path', async () => {

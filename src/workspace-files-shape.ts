@@ -68,12 +68,12 @@ export function workspaceFileArgs(
   path: string,
   hostId: string | undefined,
   shape: WorkspaceFileShape,
-  options?: Record<string, unknown>,
+  options?: { readonly options: Record<string, unknown> },
 ): Record<string, unknown> {
   const scope = { workspaceFileScopeId: sessionId }
   const target = shape === 'location' ? workspaceLocation(path, hostId) : path
   const field = shape === 'location' ? LOCATION_WIRE : 'path'
-  return options === undefined ? { ...scope, [field]: target } : { ...scope, [field]: target, ...options }
+  return options === undefined ? { ...scope, [field]: target } : { ...scope, [field]: target, options: options.options }
 }
 
 /** The `WorkspaceLocation` one file address names. */

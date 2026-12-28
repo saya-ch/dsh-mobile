@@ -34,13 +34,11 @@ function hostQueryOf(address: string): string | undefined {
   if (start === -1 || address[start] !== '?') return undefined
   const end = address.indexOf('#', start)
   const query = address.slice(start + 1, end === -1 ? undefined : end)
-  for (const part of query.split('&')) {
-    if (!part.startsWith('host=')) continue
-    // A malformed host must reject the address, never fall back to the local machine.
-    const decoded = decodeURIComponent(part.slice('host='.length))
-    return decoded || undefined
-  }
-  return undefined
+  // A duplicate or malformed host must never fall back to a local namesake.
+  const hosts = query.split('&').filter(part => part.startsWith('host='))
+  if (hosts.length > 1) throw new Error('ambiguous file host')
+  const host = hosts[0]
+  return host === undefined ? undefined : decodeURIComponent(host.slice('host='.length)) || undefined
 }
 const mime: Record<string, string> = { xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', pdf: 'application/pdf', md: 'text/markdown', txt: 'text/plain', csv: 'text/csv', json: 'application/json', zip: 'application/zip', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', mp4: 'video/mp4', mp3: 'audio/mpeg' }
 
