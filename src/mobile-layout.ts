@@ -17,6 +17,7 @@ import {
 } from './session-prefetch.js'
 import {
   BackDrawerController,
+  attachNativeBackResetGuard,
   readBackOpensDrawerEnabled,
   subscribeBackOpensDrawerEnabled,
 } from './back-opens-drawer.js'
@@ -1408,7 +1409,13 @@ export function apply(ctx: MobileClientContext): void {
       if ((nextSidebarOpen && !lastSidebarOpen) || viewportIsWide()) backDrawer.reset()
       lastSidebarOpen = nextSidebarOpen
     })
+    const onViewportResize = (): void => {
+      if (viewportIsWide()) backDrawer.reset()
+    }
+    window.addEventListener('resize', onViewportResize)
+    const backGuard = attachNativeBackResetGuard(window, () => { backDrawer.reset() })
     const onNativeBack = (event: Event): void => {
+      backGuard.enterBubble(event)
       if (!event.cancelable || event.defaultPrevented) return
       const state = controller.getSnapshot()
       const narrow = !viewportIsWide()
@@ -1441,6 +1448,8 @@ export function apply(ctx: MobileClientContext): void {
     retainMainPanels()
     return () => {
       window.removeEventListener('dsh-mobile:native-back', onNativeBack)
+      window.removeEventListener('resize', onViewportResize)
+      backGuard.dispose()
       unsubscribeBackDrawerLayout()
       unsubscribeBackDrawerPref()
       backDrawer.reset()

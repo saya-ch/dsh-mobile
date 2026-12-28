@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { stockOwnsMobileDrawer, tryAutoLoadEarlier } from '../src/native-mobile.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { activeSessionForSoftEnter, BROWSER_COMPOSER_EDITOR_QUERY, bindBrowserComposerSoftEnter, bindComposerSoftEnter, bindHistoryAutoLoadGate, composerIsLandingHero, createDocumentCompositionGuard, createHeaderStripPanController, createHistoryAutoLoadGate, createSwitchComputerHold, dispatchComposerImageDrop, drawerScrimVisible, HISTORY_INTENT_LISTENER_OPTIONS, HISTORY_SCROLL_QUIET_MS, installNativeMobileSurface, installStockMobileBack, isBrowserTouchEnterLineBreak, isComposerMediaOriginCurrent, isSoftKeyboardEnterLineBreak, markNativeMobileSettings, measureHeaderStripOverflow, mediaActionClassName, nativeAppOwnsComposerEnter, NATIVE_MOBILE_OVERLAY_QUERY, NATIVE_MOBILE_STYLES, NATIVE_MOBILE_TOGGLE_QUERY, preflightComposerImageDrop, resolveBrowserComposerEditor, resolveComposerSessionOrigin, resolveHistoryGateIdentity, resolveNativeMobileFrame, resolveNativeMobileLanguage, shouldAutoLoadEarlier, stockMainPanelOpen, syncHistoryLoaderLabel, SWITCH_COMPUTER_CLICK_SUPPRESSION_MS, SWITCH_COMPUTER_LONG_PRESS_MS, SWITCH_COMPUTER_MOVE_TOLERANCE_PX, SWITCH_COMPUTER_NATIVE_ACTION } from '../src/native-mobile.js'
-import { BackDrawerController } from '../src/back-opens-drawer.js'
+import { BackDrawerController, notifyNativeBackConsumed } from '../src/back-opens-drawer.js'
 
 interface FakeElementOptions {
   readonly children?: readonly HTMLElement[]
@@ -300,6 +300,32 @@ describe('native mobile presentation', () => {
     layers.canOpenDrawer = false
     expect(back().defaultPrevented).toBe(false)
     expect(openDrawer).toHaveBeenCalledTimes(3)
+
+    // Capture-phase overlay dismissal within 1.5s clears the exit window.
+    layers.drawerOpen = true
+    layers.canOpenDrawer = false
+    expect(back().defaultPrevented).toBe(true)
+    expect(closeDrawer).toHaveBeenCalledTimes(3)
+    const overlayCapture = (event: Event): void => {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+    }
+    view.addEventListener('dsh-mobile:native-back', overlayCapture, { capture: true })
+    time = 4700
+    expect(back().defaultPrevented).toBe(true)
+    view.removeEventListener('dsh-mobile:native-back', overlayCapture, { capture: true })
+    time = 4900
+    expect(back().defaultPrevented).toBe(true)
+    expect(openDrawer).toHaveBeenCalledTimes(4)
+
+    // Earlier capture-phase notification also clears the exit window.
+    expect(back().defaultPrevented).toBe(true)
+    expect(closeDrawer).toHaveBeenCalledTimes(4)
+    time = 5100
+    notifyNativeBackConsumed(view)
+    time = 5300
+    expect(back().defaultPrevented).toBe(true)
+    expect(openDrawer).toHaveBeenCalledTimes(5)
     stop()
   })
 

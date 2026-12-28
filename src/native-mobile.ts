@@ -17,7 +17,7 @@ import { pickBrowserFiles } from './browser-file-picker.js'
 import { installMobileSidebarScrollMemory } from './mobile-sidebar-scroll.js'
 import { WIDE_LAYOUT_ATTRIBUTE } from './mobile-layout-attributes.js'
 import { createPathCopyToast, installMobilePathCopy, PATH_COPY_TOUCH_QUERY } from './mobile-path-copy.js'
-import { BackDrawerController, readBackOpensDrawerEnabled, subscribeBackOpensDrawerEnabled } from './back-opens-drawer.js'
+import { BackDrawerController, attachNativeBackResetGuard, readBackOpensDrawerEnabled, subscribeBackOpensDrawerEnabled } from './back-opens-drawer.js'
 
 export const NATIVE_MOBILE_OVERLAY_QUERY = '(max-width:768px)'
 const DEDICATED_SIDEBAR_SCOPE = `:where(.dshm-shell[${WIDE_LAYOUT_ATTRIBUTE}=\"0\"])`
@@ -1333,7 +1333,9 @@ export function installStockMobileBack(
 ): () => void {
   const controller = options.controller ?? new BackDrawerController()
   const isEnabled = options.isEnabled ?? (() => readBackOpensDrawerEnabled())
+  const backGuard = attachNativeBackResetGuard(view, () => { controller.reset() })
   const onBack = (event: Event): void => {
+    backGuard.enterBubble(event)
     if (!event.cancelable || event.defaultPrevented) return
     const layers = current()
     if (layers === null) return
@@ -1360,6 +1362,7 @@ export function installStockMobileBack(
   view.addEventListener('dsh-mobile:native-back', onBack)
   return () => {
     view.removeEventListener('dsh-mobile:native-back', onBack)
+    backGuard.dispose()
     controller.reset()
   }
 }

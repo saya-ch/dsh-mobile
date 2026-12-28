@@ -17,11 +17,14 @@ vi.mock('react', async importOriginal => {
   }
 })
 import {
+  BACK_CONSUMED_EVENT,
   BACK_DRAWER_EXIT_WINDOW_MS,
   BACK_OPENS_DRAWER_EVENT,
   BACK_OPENS_DRAWER_STORAGE_KEY,
   BackDrawerController,
+  attachNativeBackResetGuard,
   isAndroidNativeApp,
+  notifyNativeBackConsumed,
   readBackOpensDrawerEnabled,
   resetBackOpensDrawerEnabled,
   subscribeBackOpensDrawerEnabled,
@@ -157,6 +160,116 @@ describe('back-opens-drawer opt-in persistence', () => {
     expect(layoutBundle.readBackOpensDrawerEnabled()).toBe(false)
     expect(seen).toEqual([true, false])
     off()
+  })
+
+  it('shares the blocked-storage fallback across separate module instances', async () => {
+    installBrowserGlobals(() => { throw new Error('blocked storage') })
+    vi.resetModules()
+    const clientBundle = await import('../src/back-opens-drawer.js')
+    vi.resetModules()
+    const layoutBundle = await import('../src/back-opens-drawer.js')
+
+    expect(layoutBundle.readBackOpensDrawerEnabled()).toBe(false)
+    clientBundle.writeBackOpensDrawerEnabled(true)
+    expect(clientBundle.readBackOpensDrawerEnabled()).toBe(true)
+    expect(layoutBundle.readBackOpensDrawerEnabled()).toBe(true)
+
+    const seen: boolean[] = []
+    const off = layoutBundle.subscribeBackOpensDrawerEnabled(enabled => { seen.push(enabled) })
+    clientBundle.writeBackOpensDrawerEnabled(false)
+    expect(layoutBundle.readBackOpensDrawerEnabled()).toBe(false)
+    expect(seen).toEqual([false])
+    off()
+  })
+
+  it('prefers the failed-write fallback over a stale stored value until writes or storage events succeed', () => {
+    const map = new Map<string, string>([[BACK_OPENS_DRAWER_STORAGE_KEY, 'true']])
+    let failWrites = true
+    const storage = {
+      getItem: (key: string) => map.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        if (failWrites) throw new Error('quota exceeded')
+        map.set(key, value)
+      },
+    }
+    const { bus, FakeStorageEvent } = installBrowserGlobals(storage)
+    const seen: boolean[] = []
+    const off = subscribeBackOpensDrawerEnabled(enabled => { seen.push(enabled) })
+
+    expect(readBackOpensDrawerEnabled()).toBe(true)
+    writeBackOpensDrawerEnabled(false)
+    expect(readBackOpensDrawerEnabled()).toBe(false)
+    expect(seen).toEqual([false])
+
+    // An external storage update supersedes the failed-write fallback.
+    bus.dispatchEvent(new FakeStorageEvent('storage', { key: BACK_OPENS_DRAWER_STORAGE_KEY }))
+    expect(readBackOpensDrawerEnabled()).toBe(true)
+    expect(seen).toEqual([false, true])
+
+    // A later successful write clears the fallback and persists the new value.
+    writeBackOpensDrawerEnabled(false)
+    expect(readBackOpensDrawerEnabled()).toBe(false)
+    failWrites = false
+    writeBackOpensDrawerEnabled(false)
+    expect(map.get(BACK_OPENS_DRAWER_STORAGE_KEY)).toBe('false')
+    expect(readBackOpensDrawerEnabled()).toBe(false)
+    off()
+  })
+})
+
+describe('attachNativeBackResetGuard', () => {
+  it('resets on capture-phase consumption both synchronously and after a microtask', async () => {
+    const view = new EventTarget()
+    const reset = vi.fn()
+    const guard = attachNativeBackResetGuard(view, reset)
+    const consumeCapture = (event: Event): void => {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+    }
+    view.addEventListener('dsh-mobile:native-back', consumeCapture, { capture: true })
+
+    // Synchronous reset when the next Back arrives in the same tick.
+    view.dispatchEvent(new Event('dsh-mobile:native-back', { cancelable: true }))
+    expect(reset).toHaveBeenCalledTimes(0)
+    view.dispatchEvent(new Event('dsh-mobile:native-back', { cancelable: true }))
+    expect(reset).toHaveBeenCalledTimes(1)
+
+    // Microtask flush resets even without a second Back event.
+    await Promise.resolve()
+    expect(reset).toHaveBeenCalledTimes(2)
+
+    view.removeEventListener('dsh-mobile:native-back', consumeCapture, { capture: true })
+    guard.dispose()
+  })
+
+  it('resets synchronously on notifyNativeBackConsumed and ignores self-consumption in bubble phase', async () => {
+    const view = new EventTarget()
+    const reset = vi.fn()
+    const guard = attachNativeBackResetGuard(view, reset)
+    const onConsumed = vi.fn()
+    view.addEventListener(BACK_CONSUMED_EVENT, onConsumed)
+
+    const onBubble = (event: Event): void => {
+      guard.enterBubble(event)
+      event.preventDefault()
+    }
+    view.addEventListener('dsh-mobile:native-back', onBubble)
+
+    // Self-consumption in bubble phase must NOT reset the newly armed window.
+    view.dispatchEvent(new Event('dsh-mobile:native-back', { cancelable: true }))
+    await Promise.resolve()
+    expect(reset).not.toHaveBeenCalled()
+
+    // Explicit notification from an earlier capture listener resets synchronously.
+    notifyNativeBackConsumed(view)
+    expect(onConsumed).toHaveBeenCalledTimes(1)
+    expect(reset).toHaveBeenCalledTimes(1)
+
+    view.removeEventListener('dsh-mobile:native-back', onBubble)
+    view.removeEventListener(BACK_CONSUMED_EVENT, onConsumed)
+    guard.dispose()
+    notifyNativeBackConsumed(view)
+    expect(reset).toHaveBeenCalledTimes(1)
   })
 })
 

@@ -1612,6 +1612,42 @@ describe('dedicated mobile layout boot', () => {
       expect(back().defaultPrevented).toBe(false)
       expect(controller?.getSnapshot().sidebarOpen).toBe(false)
 
+      // Viewport resize round-trip (narrow -> wide -> narrow) within 1.5s without controller updates clears the exit window.
+      viewport.wide = false
+      window.dispatchEvent(new Event('resize'))
+      expect(back().defaultPrevented).toBe(true)
+      expect(controller?.getSnapshot().sidebarOpen).toBe(true)
+      expect(back().defaultPrevented).toBe(true)
+      expect(controller?.getSnapshot().sidebarOpen).toBe(false)
+      vi.advanceTimersByTime(300)
+      viewport.wide = true
+      window.dispatchEvent(new Event('resize'))
+      vi.advanceTimersByTime(200)
+      viewport.wide = false
+      window.dispatchEvent(new Event('resize'))
+      expect(back().defaultPrevented).toBe(true)
+      expect(controller?.getSnapshot().sidebarOpen).toBe(true)
+
+      // Higher-priority capture-phase overlay dismissal clears the armed exit window.
+      expect(back().defaultPrevented).toBe(true)
+      expect(controller?.getSnapshot().sidebarOpen).toBe(false)
+      vi.advanceTimersByTime(200)
+      const overlayCapture = (event: Event): void => {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+      }
+      window.addEventListener('dsh-mobile:native-back', overlayCapture, { capture: true })
+      const overlayBack = back()
+      expect(overlayBack.defaultPrevented).toBe(true)
+      expect(controller?.getSnapshot().sidebarOpen).toBe(false)
+      window.removeEventListener('dsh-mobile:native-back', overlayCapture, { capture: true })
+      vi.advanceTimersByTime(200)
+      expect(back().defaultPrevented).toBe(true)
+      expect(controller?.getSnapshot().sidebarOpen).toBe(true)
+
+      // Reset cleanly before checking toggle-off pass-through.
+      controller?.toggleSidebar()
+
       // Toggling the setting off restores pass-through immediately.
       viewport.wide = false
       writeBackOpensDrawerEnabled(false)

@@ -21,6 +21,7 @@ import { COMPOSER_COLLAPSE_SETTINGS_ORDER, ComposerCollapseSettings } from './co
 import { installMobileStatsDisclosure, MobileStatsToggle, MOBILE_STATS_COLLAPSED_ATTRIBUTE } from './mobile-stats-disclosure.js'
 import { STATS_TOGGLE_SETTINGS_ORDER, StatsToggleSettings } from './stats-toggle-settings.js'
 import { BACK_OPENS_DRAWER_SETTINGS_ORDER, BackOpensDrawerSettings } from './back-opens-drawer-settings.js'
+import { notifyNativeBackConsumed } from './back-opens-drawer.js'
 import { readStatsToggleEnabled, statsToggleAvailable, subscribeStatsToggleEnabled, syncStatsFeature } from './stats-toggle.js'
 import { MobileDisplayScaleRow } from './mobile-display-scale.js'
 import { installMobileGeneralSettingsGroup, registerMobileGeneralSetting } from './mobile-general-settings.js'
@@ -166,7 +167,7 @@ function visibleBackLayer(view: Window, element: HTMLElement): boolean {
 export function installMobileNativeBack(view: Window, page: Document, blocked: () => void): () => void {
   const onBack = (event: Event): void => {
     if (!event.cancelable || event.defaultPrevented) return
-    const claim = (): void => { event.preventDefault(); event.stopImmediatePropagation() }
+    const claim = (): void => { event.preventDefault(); event.stopImmediatePropagation(); notifyNativeBackConsumed(view) }
     if (closeClientModuleDialog()) { claim(); return }
     const viewerMenu = [...page.querySelectorAll<HTMLDialogElement>('dialog.dsh-mobile-viewer-file-menu[open]')].filter(element => visibleBackLayer(view, element)).at(-1)
     if (viewerMenu !== undefined) {

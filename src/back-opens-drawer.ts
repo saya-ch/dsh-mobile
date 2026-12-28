@@ -11,21 +11,42 @@
 
 export const BACK_OPENS_DRAWER_STORAGE_KEY = 'dsh-mobile.back-opens-drawer.enabled'
 export const BACK_OPENS_DRAWER_EVENT = 'dsh-mobile:back-opens-drawer-change'
+export const BACK_CONSUMED_EVENT = 'dsh-mobile:native-back-consumed'
 export const BACK_DRAWER_EXIT_WINDOW_MS = 1500
 
-/** In-memory fallback used only when storage throws or is unavailable. */
-let unpersistedEnabled: boolean | undefined
+/**
+ * Page-shared fallback slot used when `localStorage` is unavailable or a write
+ * fails. Kept on `globalThis` via `Symbol.for` so the settings bundle
+ * (`lib/client.js`) and the layout bundle (`lib/mobile-layout.js`) agree even
+ * though tsdown emits them as separate CJS modules.
+ */
+const UNPERSISTED_GLOBAL_KEY = Symbol.for('dsh-mobile.back-opens-drawer.unpersisted')
+
+function readUnpersisted(): boolean | undefined {
+  const value = (globalThis as Record<PropertyKey, unknown>)[UNPERSISTED_GLOBAL_KEY]
+  return typeof value === 'boolean' ? value : undefined
+}
+
+function writeUnpersisted(value: boolean | undefined): void {
+  const holder = globalThis as Record<PropertyKey, unknown>
+  if (value === undefined) delete holder[UNPERSISTED_GLOBAL_KEY]
+  else holder[UNPERSISTED_GLOBAL_KEY] = value
+}
 
 /** Read the persisted opt-in. Defaults to off; unreadable storage keeps it off. */
 export function readBackOpensDrawerEnabled(storage?: Pick<Storage, 'getItem'> | null): boolean {
+  if (storage === undefined) {
+    const fallback = readUnpersisted()
+    if (fallback !== undefined) return fallback
+  }
   try {
     // Resolved inside try: a restricted WebView can throw from the getter itself.
     const resolved = storage === undefined ? globalThis.localStorage : storage
     const stored = resolved?.getItem(BACK_OPENS_DRAWER_STORAGE_KEY) ?? null
     if (stored !== null) return stored === 'true'
-    return storage === undefined ? unpersistedEnabled ?? false : false
+    return false
   } catch {
-    return storage === undefined ? unpersistedEnabled ?? false : false
+    return storage === undefined ? readUnpersisted() ?? false : false
   }
 }
 
@@ -35,10 +56,10 @@ export function writeBackOpensDrawerEnabled(enabled: boolean, storage?: Pick<Sto
     const resolved = storage === undefined ? globalThis.localStorage : storage
     if (resolved === null) throw new Error('storage unavailable')
     resolved.setItem(BACK_OPENS_DRAWER_STORAGE_KEY, String(enabled))
-    if (storage === undefined) unpersistedEnabled = undefined
+    if (storage === undefined) writeUnpersisted(undefined)
   } catch {
-    // Keep the in-page value aligned with the broadcast event when storage refuses writes.
-    if (storage === undefined) unpersistedEnabled = enabled
+    // Keep the page-shared value aligned with the broadcast event when storage refuses writes.
+    if (storage === undefined) writeUnpersisted(enabled)
   }
   try {
     globalThis.dispatchEvent?.(new CustomEvent(BACK_OPENS_DRAWER_EVENT, { detail: { enabled } }))
@@ -54,6 +75,7 @@ export function writeBackOpensDrawerEnabled(enabled: boolean, storage?: Pick<Sto
 export function subscribeBackOpensDrawerEnabled(listener: (enabled: boolean) => void): () => void {
   const onStorage = (event: StorageEvent): void => {
     if (event.key !== null && event.key !== BACK_OPENS_DRAWER_STORAGE_KEY) return
+    writeUnpersisted(undefined)
     listener(readBackOpensDrawerEnabled())
   }
   const onCustom = (event: Event): void => {
@@ -70,7 +92,71 @@ export function subscribeBackOpensDrawerEnabled(listener: (enabled: boolean) => 
 
 /** Reset the in-memory blocked-storage fallback (test seam). */
 export function resetBackOpensDrawerEnabled(): void {
-  unpersistedEnabled = undefined
+  writeUnpersisted(undefined)
+}
+
+/**
+ * Signal that a higher-priority capture-phase Back handler consumed the event
+ * (and may have stopped propagation before the layout Back listener ran).
+ */
+export function notifyNativeBackConsumed(target?: Pick<EventTarget, 'dispatchEvent'> | null): void {
+  try {
+    const resolved = target === undefined ? globalThis : target
+    resolved?.dispatchEvent?.(new Event(BACK_CONSUMED_EVENT))
+  } catch {
+    /* Event dispatch may be unavailable in minimal test environments. */
+  }
+}
+
+export interface NativeBackGuard {
+  /** Mark that this event reached the layout's bubble-phase Back handler. */
+  enterBubble(event: Event): void
+  dispose(): void
+}
+
+/**
+ * Reset an armed drawer-close exit window whenever a higher-priority Back
+ * handler consumes `dsh-mobile:native-back` (whether via `notifyNativeBackConsumed`
+ * or via `preventDefault()` + `stopImmediatePropagation()` in capture phase).
+ */
+export function attachNativeBackResetGuard(
+  view: Pick<EventTarget, 'addEventListener' | 'removeEventListener'>,
+  onHigherPriorityConsumed: () => void,
+): NativeBackGuard {
+  let pendingEvent: Event | null = null
+  const flushPending = (): void => {
+    const previous = pendingEvent
+    pendingEvent = null
+    if (previous !== null && previous.defaultPrevented) onHigherPriorityConsumed()
+  }
+  const onCapture = (event: Event): void => {
+    flushPending()
+    if (!event.cancelable) return
+    if (event.defaultPrevented) {
+      onHigherPriorityConsumed()
+      return
+    }
+    pendingEvent = event
+    queueMicrotask(flushPending)
+  }
+  const onConsumed = (): void => {
+    pendingEvent = null
+    onHigherPriorityConsumed()
+  }
+  view.addEventListener('dsh-mobile:native-back', onCapture, { capture: true })
+  view.addEventListener(BACK_CONSUMED_EVENT, onConsumed)
+  return {
+    enterBubble(event: Event): void {
+      if (pendingEvent === event) pendingEvent = null
+      else flushPending()
+      if (event.cancelable && event.defaultPrevented) onHigherPriorityConsumed()
+    },
+    dispose(): void {
+      pendingEvent = null
+      view.removeEventListener('dsh-mobile:native-back', onCapture, { capture: true })
+      view.removeEventListener(BACK_CONSUMED_EVENT, onConsumed)
+    },
+  }
 }
 
 export interface AndroidNativeAppView {
