@@ -437,7 +437,7 @@ function openDirectoryDialog(doc: Document, getProps: () => DirectoryFlowProps, 
   return { setHostBusy: value => { browser.setHostBusy(value) }, dispose }
 }
 
-/** Register two public directory flows and drain their read work before removing styles. */
+/** Register each available directory flow and drain its read work before removing styles. */
 export function installMobileDirectoryPicker(ctx: DirectoryPickerSlots, doc: Document): () => Promise<void> {
   const style = doc.createElement('style'); style.dataset.plugin = 'dsh-mobile-directory-picker'; style.textContent = STYLES; doc.head.append(style)
   const owners = new Set<DirectoryDialogOwner>()
@@ -471,20 +471,33 @@ export function installMobileDirectoryPicker(ctx: DirectoryPickerSlots, doc: Doc
     useEffect(() => { owner.current?.setHostBusy(props.busy === true) }, [props.busy])
     return null
   }
-  let remove: () => void
+  // Each slot has its own declaration lifetime. Hosts before 0.4 do not declare the Edit workspace slot.
+  const removers: Array<() => void> = []
+  const removeFlows = (failures: unknown[]): void => {
+    for (const remove of removers.splice(0).reverse()) {
+      try { remove() } catch (error) { failures.push(error) }
+    }
+  }
   try {
-    remove = ctx.slots.inject('sidebar.workspaces.directoryFlow', () => ctx.slots.inject('conversation.hero.workspace.directoryFlow', () => {
-      const removeSidebar = ctx.slots.register<DirectoryFlowProps>({ name: 'sidebar.workspaces.directoryFlow', id: 'dsh-mobile-directory-picker', priority: -1 }, MobileDirectoryFlow)
-      let removeHero: () => void
-      try { removeHero = ctx.slots.register<DirectoryFlowProps>({ name: 'conversation.hero.workspace.directoryFlow', id: 'dsh-mobile-directory-picker', priority: -1 }, MobileDirectoryFlow) }
-      catch (error) { removeSidebar(); throw error }
-      return () => { removeHero(); removeSidebar() }
-    }))
-  } catch (error) { style.remove(); throw error }
+    for (const name of [
+      'sidebar.workspaces.directoryFlow', 'conversation.hero.workspace.directoryFlow',
+      'workspace.picker.directoryFlow', 'workspace.dialogs.directoryFlow',
+    ]) {
+      removers.push(ctx.slots.inject(name, () => ctx.slots.register<DirectoryFlowProps>(
+        { name, id: 'dsh-mobile-directory-picker', priority: -1 }, MobileDirectoryFlow,
+      )))
+    }
+  } catch (error) {
+    disposed = true
+    removeFlows(cleanupFailures)
+    style.remove()
+    if (cleanupFailures.length) throw new AggregateError([error, ...cleanupFailures], 'Mobile directory picker setup failed')
+    throw error
+  }
   return async () => {
     disposed = true
     const failures: unknown[] = []
-    try { remove() } catch (error) { failures.push(error) }
+    removeFlows(failures)
     for (const owner of [...owners]) {
       try { retire(owner) } catch (error) { failures.push(error) }
     }
