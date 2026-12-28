@@ -2496,6 +2496,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
           pushApns ? { loopbackOnly: true } : undefined,
         )
         if (pushApns) {
+          await apnsAdminReady
           if (legacyAdminAdmission) {
             const rejection = legacyAdminRejection()
             if (rejection !== undefined) {
@@ -3343,10 +3344,25 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     },
   }
 
+  let resolveApnsAdminReady!: () => void
+  let rejectApnsAdminReady!: (error: unknown) => void
+  const apnsAdminReady = new Promise<void>((resolve, reject) => {
+    resolveApnsAdminReady = resolve
+    rejectApnsAdminReady = reject
+  })
+  // Swallow a startup rejection until an APNs route actually awaits it; the
+  // effect still propagates the same error to plugin activation.
+  apnsAdminReady.catch(() => undefined)
   await ctx.effect(async () => {
-    await apnsOwner.initialize()
+    // Register the admin route before awaiting APNs initialization. DSH's WebServer
+    // answers 404 for any path not yet claimed, so awaiting startup work here makes
+    // the desktop panel's first GET /api/mobile-access/lan/control fail before the
+    // plugin is ready to answer it. APNs routes await the same initialization.
     const unregister = ctx.webServer.register(adminRoute)
+    let adminDisposed = false
     const stopAdmin = (): void => {
+      if (adminDisposed) return
+      adminDisposed = true
       adminClosing = true
       const generation = activePushRuntimeGeneration
       if (generation !== undefined) settleApnsStartupWaiters(generation)
@@ -3358,6 +3374,15 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       }
       unregister()
     }
+    try {
+      await apnsOwner.initialize()
+    } catch (error) {
+      stopAdmin()
+      rejectApnsAdminReady(error)
+      throw error
+    }
+    if (adminDisposed) return () => undefined
+    resolveApnsAdminReady()
     const drainRemoteWork = async (): Promise<void> => {
       const draining = remoteProviders.close()
       for (const tracker of componentInstallProgress.values()) tracker.cancel()

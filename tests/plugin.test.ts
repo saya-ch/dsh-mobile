@@ -147,6 +147,7 @@ async function mount(
   authenticationUrl?: (base: string) => string,
   getOrigin?: (this: { readonly port: number }) => string,
   beforePushObservation?: (sessionId: string) => Promise<void>,
+  onRouteRegistered?: (route: WebRoute) => void,
 ): Promise<{
   context: Context; route: WebRoute; command: CommandDefinition; upstreamBase: string | undefined; directory: string;
   pushProjectionDisposer: (() => void) | undefined; pushProjectionRegistered: Promise<void>;
@@ -168,6 +169,7 @@ async function mount(
     collectIndexInjections: () => indexInjections,
     register(candidate: WebRoute) {
       route = candidate
+      onRouteRegistered?.(candidate)
       return () => { if (route === candidate) route = undefined }
     },
   } as WebServer)
@@ -5598,5 +5600,68 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
     const afterDisk = JSON.parse(await readFile(stateFile, 'utf8')) as { pending: Array<{ id: string }> }
     expect(afterDisk.pending.map(row => row.id)).toEqual(['pending-reconcile-1'])
     await mounted.context.fiber.dispose()
+  }, APNS_WIN_TEST_TIMEOUT_MS)
+})
+
+describe('LAN control route registration while APNs initialization is pending', () => {
+  it('answers GET /api/mobile-access/lan/control before APNs initialization settles', async () => {
+    let releaseInitialization!: () => void
+    const initializationHeld = new Promise<void>(resolve => { releaseInitialization = resolve })
+    const initializeOriginal = ApnsOwnerManager.prototype.initialize
+    const initializeSpy = vi.spyOn(ApnsOwnerManager.prototype, 'initialize')
+      .mockImplementation(async function (this: ApnsOwnerManager) {
+        await initializationHeld
+        return initializeOriginal.call(this)
+      })
+    const statusOriginal = ApnsOwnerManager.prototype.status
+    const statusSpy = vi.spyOn(ApnsOwnerManager.prototype, 'status')
+      .mockImplementation(async function (this: ApnsOwnerManager, includeEditRevision = false) {
+        await initializationHeld
+        return statusOriginal.call(this, includeEditRevision)
+      })
+    try {
+      let observedRoute: WebRoute | undefined
+      let apnsHandlerEntries = 0
+      const mountedPromise = mount(false, 3080, {}, 'admitted-peer', [], false, false, false, false, false,
+        undefined, undefined, undefined, route => {
+          observedRoute = route
+          const originalHandler = route.handler
+          route.handler = async (...args) => {
+            const [request] = args
+            if (new URL(request.url ?? '/', 'http://x').pathname === '/api/mobile-access/push/apns') apnsHandlerEntries += 1
+            return originalHandler.call(route, ...args)
+          }
+        })
+      mountedPromise.catch(() => {})
+      await vi.waitFor(() => {
+        expect(initializeSpy).toHaveBeenCalledTimes(1)
+      })
+      // The route must be registered while APNs initialization is still held;
+      // otherwise DSH WebServer answers 404 and this assertion fails.
+      expect(observedRoute).toBeDefined()
+      const route = observedRoute!
+      const owner = { principal: { kind: 'owner' }, signal: new AbortController().signal }
+      const control = await invoke(route, 'GET', '/api/mobile-access/lan/control', '', '127.0.0.1', {}, '127.0.0.1', owner)
+      expect(control.status).toBe(200)
+      expect(JSON.parse(control.body)).toEqual({ running: false, rebindSupported: false })
+
+      // APNs administration waits for initialization before its status handler runs.
+      const apns = invoke(route, 'GET', '/api/mobile-access/push/apns', '', '127.0.0.1', {}, '127.0.0.1', owner)
+      let apnsSettled = false
+      void apns.then(() => { apnsSettled = true }, () => { apnsSettled = true })
+      await vi.waitFor(() => expect(apnsHandlerEntries).toBe(1))
+      expect(apnsSettled).toBe(false)
+      expect(statusSpy).not.toHaveBeenCalled()
+      expect(initializeSpy).toHaveBeenCalledTimes(1)
+
+      releaseInitialization()
+      expect((await apns).status).toBe(200)
+      expect(statusSpy).toHaveBeenCalledTimes(1)
+      const mounted = await mountedPromise
+      await mounted.context.fiber.dispose()
+      await new Promise<void>(resolve => setImmediate(resolve))
+    } finally {
+      releaseInitialization()
+    }
   }, APNS_WIN_TEST_TIMEOUT_MS)
 })
