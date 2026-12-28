@@ -37,6 +37,25 @@ function fixture(ctx, parse, address) {
     return sidebar.isTargetCurrent(target) && owner.isConnected && owner.checkVisibility()
       && owner.getClientRects().length > 0 && sidebar.focusedTarget(owner)?.occurrence === target.occurrence
   }
+  // Read the wire shape from the mounted endpoint descriptor (DSH 0.3: `path`, DSH 0.4: `location`).
+  function shapeOf() {
+    const descriptor = ctx.typert?.remotes?.get('workspaceFiles/readBytes') ?? ctx.typert?.remotes?.get('workspaceFiles/stat')
+    const wires = new Set((descriptor?.parameters ?? []).map(parameter => parameter.wire))
+    return wires.has('location') ? 'location' : wires.has('path') ? 'path' : undefined
+  }
+  function workingDirectory(sessionId) {
+    try {
+      const row = ctx.sessions?.list?.getSnapshot()?.byId?.[sessionId]
+      const projected = row?.projectionValues?.workingDirectory
+      return typeof projected === 'string' && projected !== '' ? projected : row?.cwd
+    } catch { return undefined }
+  }
+  function resolvePath(cwd, path) {
+    if (path.startsWith('/') || path.startsWith('\\\\') || /^[A-Za-z]:[/\\]/.test(path)) return path
+    if (cwd === undefined || cwd === '') return path
+    const separator = /^[A-Za-z]:[/\\]/.test(cwd) && cwd.includes('\\') ? '\\' : '/'
+    return `${cwd.replace(/[/\\]+$/, '')}${separator}${path.replace(/^(?:\.?[/\\])+/, '')}`
+  }
   document.addEventListener('click', click, true)
   window.__identityProbe = {
     openSession: id => ctx.uiWorkspace.openSession(id), mounted: () => sidebar.mounted.getSnapshot(),
@@ -44,10 +63,19 @@ function fixture(ctx, parse, address) {
     capture: () => last && ({ taps, host: last.target.host, containing: last.target.sessionId, file: last.file, current: current(last) }),
     hide: () => sidebar.hide(last.target.tabId), close: () => sidebar.close(last.target.tabId),
     replace: (id, path) => sidebar.openResource(address(id, path), { paneId: last.target.paneId, replaceTab: last.target.tabId }),
+    shape: () => shapeOf(),
     async read() {
       const held = last
       if (!held || !current(held)) throw Error('Attempted to read a stale capture')
-      const result = await ctx.remote.workspaceFiles.readBytes(held.file.sessionId, held.file.path, {})
+      const shape = shapeOf()
+      if (shape === undefined) throw Error('Workspace Files wire shape is unknown')
+      const path = shape === 'location' && held.file.hostId === undefined
+        ? resolvePath(workingDirectory(held.file.sessionId), held.file.path)
+        : held.file.path
+      const target = shape === 'location'
+        ? (held.file.hostId === undefined ? { path } : { hostId: held.file.hostId, path })
+        : path
+      const result = await ctx.remote.workspaceFiles.readBytes(held.file.sessionId, target, {})
       if (!result.ok) throw Error('Fixture file read failed: ' + JSON.stringify(result.error))
       // A positive result stands for the call site at which a sheet could launch.
       // Returning a denied result after a real reply tests the late-completion race.
@@ -61,7 +89,7 @@ async function addProbe(root, home) {
   const dir = join(root, name)
   await mkdir(dir)
   const input = join(dir, 'entry.js')
-  await writeFile(input, `import {parseFileAddress, sessionFileAddress} from ${JSON.stringify(helper)}; window.__ModuleLoader__.load({id:${JSON.stringify(name)},factory:()=>({inject:['sidebarRight','uiWorkspace','remote','remote.workspaceFiles'],apply(ctx){ctx.effect(()=>(${fixture})(ctx,parseFileAddress,sessionFileAddress))}})});`)
+  await writeFile(input, `import {parseFileAddress, sessionFileAddress} from ${JSON.stringify(helper)}; window.__ModuleLoader__.load({id:${JSON.stringify(name)},factory:()=>({inject:['sidebarRight','uiWorkspace','remote','remote.workspaceFiles','sessions','typert'],apply(ctx){ctx.effect(()=>(${fixture})(ctx,parseFileAddress,sessionFileAddress))}})});`)
   const bundle = await rolldown({ input }); try { await bundle.write({ file: join(dir, 'client.js'), format: 'iife' }) } finally { await bundle.close() }
   await writeFile(join(dir, 'package.json'), JSON.stringify({ name, version:'1.0.0', type:'module', main:'./index.js', exports:{'.':'./index.js','./client':'./client.js','./package.json':'./package.json'}, dsh:{bundle:{patch:'./cordis.patch.yml'},client:{platform:'web',inject:['@deepseek-ai/dsh-client-ui-workspace','@deepseek-ai/dsh-client-ui-sidebar-right'],immediately:true}} }))
   await writeFile(join(dir, 'index.js'), 'export function apply() {}\n')
@@ -151,6 +179,12 @@ async function run(root, home, dsh, browser) {
     addEventListener('unhandledrejection', e => window.__unhandledRejections.push(String(e.reason)))
   })
   await phone.waitForFunction(()=>!!window.__identityProbe)
+  const shape = await phone.evaluate(() => window.__identityProbe.shape())
+  assert(shape === 'location' || shape === 'path', `Unexpected Workspace Files wire shape: ${shape}`)
+  const absoluteFile = (i, relative) => join(root, `workspace-${i}`, ...relative.split('/'))
+  const expectedReadBytes = (sessionId, absolutePath) => shape === 'location'
+    ? { workspaceFileScopeId: sessionId, location: { path: absolutePath }, options: {} }
+    : { workspaceFileScopeId: sessionId, path: absolutePath, options: {} }
   const select = async id => { await phone.evaluate(id=>window.__identityProbe.openSession(id),id); await phone.waitForFunction(id=>window.__identityProbe.mounted()===id,id) }
   await select(ids[0])
   const label = host => phone.locator(`${host==='float'?'[data-dockkit-float]':'[data-dockkit-pane]'} [data-textpreview-path]:visible`).last()
@@ -348,7 +382,7 @@ async function run(root, home, dsh, browser) {
   assert.equal(reads,before+1)
   assert.equal(statCalls, statBeforeSlowShare + 1, 'Share should perform one stat preflight')
   assert.equal(textReadCalls, textBeforeSlowShare, 'Share must not issue workspaceFiles/read')
-  assert.deepEqual(readBytesPayloads.at(-1), { workspaceFileScopeId: ids[1], path: filename, options: {} })
+  assert.deepEqual(readBytesPayloads.at(-1), expectedReadBytes(ids[1], absoluteFile(1, filename)))
 
   // Fast read (userActivation.isActive === true) shares in one tap + duplicate click while reading is ignored.
   await phone.evaluate(() => { window.menuEvidence.active = true; window.menuEvidence.shareGate = null })
@@ -402,7 +436,7 @@ async function run(root, home, dsh, browser) {
       await phone.keyboard.press('Escape'); await dialog.waitFor({state:'detached'})
     }
     const longTitle = await label('dock').getAttribute('title')
-    assert(longTitle && longTitle.includes(longNestedPath), `Expected full long path in title, got ${longTitle}`)
+    assert(longTitle && longTitle.replace(/\\/g, '/').includes(longNestedPath), `Expected full long path in title, got ${longTitle}`)
     await label('dock').tap(); await dialog.getByRole('button',{name:'Copy Path',exact:true}).tap()
     await dialog.waitFor({state:'detached'})
     assert.equal(await phone.evaluate(() => window.menuEvidence.copies.at(-1)), longTitle, 'Long nested path was truncated on copy')
@@ -410,7 +444,7 @@ async function run(root, home, dsh, browser) {
     await label('dock').tap(); await dialog.getByRole('button',{name:'Share File…',exact:true}).tap()
     await dialog.getByRole('button',{name:'Ready to share — tap to share'}).tap({timeout:8000}); await dialog.waitFor({state:'detached'})
     assert.deepEqual(await phone.evaluate(()=>window.menuEvidence.shares.at(-1)),[longNestedBase,longNestedBinary])
-    assert.deepEqual(readBytesPayloads.at(-1), { workspaceFileScopeId: ids[0], path: longNestedPath, options: {} })
+    assert.deepEqual(readBytesPayloads.at(-1), expectedReadBytes(ids[0], absoluteFile(0, longNestedPath)))
   } finally {
     await phone.evaluate(() => { document.documentElement.style.fontSize = '' })
   }

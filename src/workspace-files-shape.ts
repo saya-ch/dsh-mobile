@@ -52,16 +52,28 @@ export function workspaceFileShapeOf(descriptor: WorkspaceFilesDescriptor | unde
   return undefined
 }
 
-/** The `workspaceFiles` args one shape expects, for the RPCs the plugin calls. */
+/**
+ * The `workspaceFiles` args one shape expects, for the RPCs the plugin calls.
+ *
+ * Every Workspace Files RPC takes the Session scope and the target, and the
+ * byte read additionally takes an options object. The scope and the options
+ * are the same on both shapes; only the target field differs.
+ *
+ * The options are the caller's to add: `stat` declares no options parameter,
+ * so a call that carried one would be refused by the Host for naming a field
+ * the endpoint does not have.
+ */
 export function workspaceFileArgs(
   sessionId: string,
   path: string,
   hostId: string | undefined,
   shape: WorkspaceFileShape,
+  options?: Record<string, unknown>,
 ): Record<string, unknown> {
-  return shape === 'location'
-    ? { workspaceFileScopeId: sessionId, location: workspaceLocation(path, hostId), options: {} }
-    : { workspaceFileScopeId: sessionId, path, options: {} }
+  const scope = { workspaceFileScopeId: sessionId }
+  const target = shape === 'location' ? workspaceLocation(path, hostId) : path
+  const field = shape === 'location' ? LOCATION_WIRE : 'path'
+  return options === undefined ? { ...scope, [field]: target } : { ...scope, [field]: target, ...options }
 }
 
 /** The `WorkspaceLocation` one file address names. */

@@ -53,7 +53,11 @@ export async function readViewerFile(file: ViewerFile, signal: AbortSignal, stat
   const size = before.bytes
   if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0 || size > VIEWER_FILE_LIMIT || !before.version || !before.absolutePath) throw Error('size')
   const rpcId = crypto.randomUUID(), method = 'workspaceFiles/readBytes'
-  const args = workspaceFileArgs(file.sessionId, file.path, file.hostId, shape)
+  // Read the exact file the stat just verified: `absolutePath` is already
+  // resolved on the Host and is an absolute path in both wire shapes, while
+  // the address may still be workspace-relative. DSH 0.4 refuses a relative
+  // path outright, and the stat's own answer is the path it verified.
+  const args = workspaceFileArgs(file.sessionId, before.absolutePath, file.hostId, shape, { options: {} })
   const response = await send(`/api/${method}`, { method: 'POST', credentials: 'same-origin', redirect: 'error', signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId, method, payload: { args } }) })
   const limit = size + 64 * 1024 // room for the RPC metadata and multipart framing only
   if (!response.ok || !response.body || !response.headers.get('content-type')?.startsWith('multipart/form-data;') || Number(response.headers.get('content-length')) > limit) {
