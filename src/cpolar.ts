@@ -171,11 +171,15 @@ export class CpolarController implements RemoteProviderController {
 
   /** Restore the remembered cpolar switch independently from LAN and Funnel state. */
   async initialize(initialState?: MobileAccessControlState): Promise<void> {
-    const state = initialState ?? await this.options.store.load()
-    this.enabled = state.enabled
-    this.initialized = true
-    if (this.enabled) await this.start()
-    else this.publish({ enabled: false, state: 'off' })
+    await this.enqueue(async () => {
+      if (this.disposed) return
+      const state = initialState ?? await this.options.store.load()
+      if (this.disposed) return
+      this.enabled = state.enabled
+      this.initialized = true
+      if (this.enabled) await this.start()
+      else this.publish({ enabled: false, state: 'off' })
+    })
   }
 
   /** Return the active cpolar-backed DSH gateway. */
@@ -266,23 +270,29 @@ export class CpolarController implements RemoteProviderController {
   }
 
   private async start(canRetryHandoff = true): Promise<void> {
+    if (this.disposed) return
     if (this.child !== undefined || this.gatewayValue !== undefined) await this.stop()
+    if (this.disposed) return
     const generation = ++this.generation
     this.canRetryHandoff = canRetryHandoff
     let executableEntry
     try { executableEntry = await lstat(this.options.executable) } catch {
+      if (this.disposed || generation !== this.generation) return
       this.publish({ enabled: true, state: 'unavailable', errorCode: 'cpolar_component_missing' })
       return
     }
+    if (this.disposed || generation !== this.generation) return
     if (!executableEntry.isFile() || executableEntry.isSymbolicLink()) {
       this.publish({ enabled: true, state: 'unavailable', errorCode: 'cpolar_component_invalid' })
       return
     }
     let configEntry
     try { configEntry = await lstat(this.options.configFile) } catch {
+      if (this.disposed || generation !== this.generation) return
       this.publish({ enabled: true, state: 'unavailable', errorCode: 'cpolar_config_missing' })
       return
     }
+    if (this.disposed || generation !== this.generation) return
     if (!configEntry.isFile() || configEntry.isSymbolicLink()) {
       this.publish({ enabled: true, state: 'unavailable', errorCode: 'cpolar_config_invalid' })
       return
@@ -290,7 +300,12 @@ export class CpolarController implements RemoteProviderController {
 
     let reservation: PortReservation
     try { reservation = await reserveLoopbackPort() } catch {
+      if (this.disposed || generation !== this.generation) return
       this.publish({ enabled: true, state: 'error', errorCode: 'cpolar_port_unavailable' })
+      return
+    }
+    if (this.disposed || generation !== this.generation) {
+      await reservation.release()
       return
     }
     this.reservation = reservation

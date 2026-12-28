@@ -2657,14 +2657,19 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
         // by LAN and remote gateways, so remote startup must not block tightening it.
         const webSocketPathsRoute = target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/remote/websocket-paths`
           || target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/remote/websocket-paths/blocked`
+        const clientModulesRoute = target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/client-modules`
         if (pushApns) {
           await awaitStartupGate(apnsAdminGate, response, peer?.signal)
         } else if (releaseUpdateRoute) {
           await awaitStartupGate(startupCompleteGate, response, peer?.signal)
+        } else if (clientModulesRoute) {
+          await awaitStartupGate(lanAdminGate, response, peer?.signal)
+          if (lanGateway === undefined) {
+            await awaitStartupGate(remoteAdminGate, response, peer?.signal)
+          }
         } else if (
           !webSocketPathsRoute && (
-            target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/client-modules`
-            || target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/diagnostics`
+            target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/diagnostics`
             || target.decodedPathname.startsWith(`${LOCAL_ADMIN_PREFIX}/remote/`)
           )
         ) {

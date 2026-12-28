@@ -379,11 +379,15 @@ export class FrpController implements RemoteProviderController {
 
   /** Restore the remembered FRP switch without changing LAN or other providers. */
   async initialize(initialState?: MobileAccessControlState): Promise<void> {
-    const state = initialState ?? await this.options.store.load()
-    this.enabled = state.enabled
-    this.initialized = true
-    if (this.enabled) await this.start()
-    else this.publish({ enabled: false, state: 'off' })
+    await this.enqueue(async () => {
+      if (this.disposed) return
+      const state = initialState ?? await this.options.store.load()
+      if (this.disposed) return
+      this.enabled = state.enabled
+      this.initialized = true
+      if (this.enabled) await this.start()
+      else this.publish({ enabled: false, state: 'off' })
+    })
   }
 
   /** Return the active FRP-backed DSH gateway. */
@@ -474,13 +478,17 @@ export class FrpController implements RemoteProviderController {
   }
 
   private async start(): Promise<void> {
+    if (this.disposed) return
     if (this.child !== undefined || this.gatewayValue !== undefined) await this.stop()
+    if (this.disposed) return
     const generation = ++this.generation
     let executableEntry
     try { executableEntry = await lstat(this.options.executable) } catch {
+      if (this.disposed || generation !== this.generation) return
       this.publish({ enabled: true, state: 'unavailable', errorCode: 'frp_component_missing' })
       return
     }
+    if (this.disposed || generation !== this.generation) return
     if (!executableEntry.isFile() || executableEntry.isSymbolicLink()) {
       this.publish({ enabled: true, state: 'unavailable', errorCode: 'frp_component_invalid' })
       return
@@ -525,7 +533,7 @@ export class FrpController implements RemoteProviderController {
       this.publish({ enabled: true, state: 'error', origin: entryOrigin, errorCode: code })
       return
     }
-    if (generation !== this.generation || !this.enabled) {
+    if (generation !== this.generation || !this.enabled || this.disposed) {
       await gateway.close()
       return
     }
@@ -538,7 +546,7 @@ export class FrpController implements RemoteProviderController {
       await this.failGeneration(generation, 'frp_config_verify_failed')
       return
     }
-    if (generation !== this.generation || !this.enabled) return
+    if (generation !== this.generation || !this.enabled || this.disposed) return
     let child: ChildProcessWithoutNullStreams
     try { child = (this.options.launchClient ?? defaultLaunchClient)(this.options.executable, configFile) } catch {
       await this.failGeneration(generation, 'frp_launch_failed')
