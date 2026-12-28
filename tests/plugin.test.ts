@@ -5612,7 +5612,7 @@ describe('APNs loopback-only key administration and plugin lifecycle', () => {
 })
 
 describe('LAN control route registration while APNs initialization is pending', () => {
-  it('registers the admin route immediately, rejects unauth promptly, and gates APNs, LAN, and remote until initialized', async () => {
+  it('registers the admin route immediately, decouples LAN/remote from APNs, and keeps shared websocket paths ungated', async () => {
     let releaseApns!: () => void
     const apnsHeld = new Promise<void>(resolve => { releaseApns = resolve })
     let releaseLan!: () => void
@@ -5645,20 +5645,26 @@ describe('LAN control route registration while APNs initialization is pending', 
     const wait = { timeout: APNS_WIN_WAIT_TIMEOUT_MS }
     try {
       let observedRoute: WebRoute | undefined
-      let apnsHandlerEntries = 0
+      let gatedEntered = 0
       const mountedPromise = mount(false, 3080, {}, 'admitted-peer', [], false, false, false, false, false,
         undefined, undefined, undefined, route => {
           observedRoute = route
           const originalHandler = route.handler
           route.handler = async (...args) => {
             const [request] = args
-            if (new URL(request.url ?? '/', 'http://x').pathname === '/api/mobile-access/push/apns') apnsHandlerEntries += 1
+            const pathname = new URL(request.url ?? '/', 'http://x').pathname
+            if (pathname === '/api/mobile-access/push/apns'
+              || pathname === '/api/mobile-access/lan/control'
+              || pathname === '/api/mobile-access/remote/provider') {
+              gatedEntered += 1
+            }
             return originalHandler.call(route, ...args)
           }
         })
       mountedPromise.catch(() => {})
       await vi.waitFor(() => {
         expect(initializeApnsSpy).toHaveBeenCalledTimes(1)
+        expect(initializeLanSpy).toHaveBeenCalledTimes(1)
       }, wait)
       // The route must be registered while startup initialization is still held;
       // otherwise DSH WebServer answers 404 and this assertion fails.
@@ -5669,6 +5675,11 @@ describe('LAN control route registration while APNs initialization is pending', 
       // Unauthenticated requests fail immediately with 401 instead of blocking on startup.
       const unauth = await invoke(route, 'GET', '/api/mobile-access/push/apns', '', '127.0.0.1', {}, '127.0.0.1')
       expect(unauth.status).toBe(401)
+
+      // Pre-loaded shared WebSocket policy remains readable while APNs, LAN, and remote are all held.
+      const wsPathsRes = await invoke(route, 'GET', '/api/mobile-access/remote/websocket-paths', '', '127.0.0.1', {}, '127.0.0.1', owner)
+      expect(wsPathsRes.status).toBe(200)
+      expect(Array.isArray(JSON.parse(wsPathsRes.body).paths)).toBe(true)
 
       const apns = invoke(route, 'GET', '/api/mobile-access/push/apns', '', '127.0.0.1', {}, '127.0.0.1', owner)
       const control = invoke(route, 'GET', '/api/mobile-access/lan/control', '', '127.0.0.1', {}, '127.0.0.1', owner)
@@ -5688,23 +5699,15 @@ describe('LAN control route registration while APNs initialization is pending', 
       void apns.then(() => { apnsSettled = true }, () => { apnsSettled = true })
       void control.then(() => { controlSettled = true }, () => { controlSettled = true })
       void provider.then(() => { providerSettled = true }, () => { providerSettled = true })
-      await vi.waitFor(() => expect(apnsHandlerEntries).toBeGreaterThanOrEqual(2), wait)
+      // gatedEntered === 4 accounts for the unauth APNs request plus the 3 gated requests.
+      await vi.waitFor(() => expect(gatedEntered).toBeGreaterThanOrEqual(4), wait)
+      await new Promise<void>(resolve => setImmediate(resolve))
       expect(apnsSettled).toBe(false)
       expect(controlSettled).toBe(false)
       expect(providerSettled).toBe(false)
       expect(statusSpy).not.toHaveBeenCalled()
 
-      // Release APNs: APNs answers immediately while LAN and remote remain gated.
-      releaseApns()
-      expect((await apns).status).toBe(200)
-      expect(statusSpy).toHaveBeenCalledTimes(1)
-      await vi.waitFor(() => {
-        expect(initializeLanSpy).toHaveBeenCalledTimes(1)
-      }, wait)
-      expect(controlSettled).toBe(false)
-      expect(providerSettled).toBe(false)
-
-      // Release LAN while remote stays held: LAN responds 200, remote remains gated.
+      // Release LAN only while APNs and remote stay held: LAN responds 200 immediately.
       releaseLan()
       const controlRes = await control
       expect(controlRes.status).toBe(200)
@@ -5712,13 +5715,20 @@ describe('LAN control route registration while APNs initialization is pending', 
       await vi.waitFor(() => {
         expect(initializeFunnelSpy).toHaveBeenCalledTimes(1)
       }, wait)
+      expect(apnsSettled).toBe(false)
       expect(providerSettled).toBe(false)
 
-      // Release remote controllers: provider selection succeeds with 200.
+      // Release remote while APNs stays held: provider selection succeeds with 200.
       releaseRemote()
       const providerRes = await provider
       expect(providerRes.status).toBe(200)
       expect(JSON.parse(providerRes.body).provider).toBe('frp')
+      expect(apnsSettled).toBe(false)
+
+      // Release APNs: APNs answers with 200.
+      releaseApns()
+      expect((await apns).status).toBe(200)
+      expect(statusSpy).toHaveBeenCalledTimes(1)
 
       const mounted = await mountedPromise
       await mounted.context.fiber.dispose()
@@ -5739,9 +5749,22 @@ describe('LAN control route registration while APNs initialization is pending', 
     try {
       let observedRoute: WebRoute | undefined
       let unregistered = false
+      let entered = 0
       const mountedPromise = mount(false, 3080, {}, 'admitted-peer', [], false, false, false, false, false,
         undefined, undefined, undefined,
-        route => { observedRoute = route },
+        route => {
+          observedRoute = route
+          const originalHandler = route.handler
+          route.handler = async (...args) => {
+            const [request] = args
+            const pathname = new URL(request.url ?? '/', 'http://x').pathname
+            if (pathname === '/api/mobile-access/push/apns'
+              || pathname === '/api/mobile-access/release/update') {
+              entered += 1
+            }
+            return originalHandler.call(route, ...args)
+          }
+        },
         () => { unregistered = true },
       )
       mountedPromise.catch(() => {})
@@ -5752,16 +5775,24 @@ describe('LAN control route registration while APNs initialization is pending', 
       const route = observedRoute!
       const owner = { principal: { kind: 'owner' }, signal: new AbortController().signal }
       const apns = invoke(route, 'GET', '/api/mobile-access/push/apns', '', '127.0.0.1', {}, '127.0.0.1', owner)
-      const control = invoke(route, 'GET', '/api/mobile-access/lan/control', '', '127.0.0.1', {}, '127.0.0.1', owner)
+      const update = invoke(route, 'POST', '/api/mobile-access/release/update', '{}', '127.0.0.1', undefined, '127.0.0.1', owner)
+      let apnsSettled = false
+      let updateSettled = false
+      void apns.then(() => { apnsSettled = true }, () => { apnsSettled = true })
+      void update.then(() => { updateSettled = true }, () => { updateSettled = true })
+      await vi.waitFor(() => expect(entered).toBeGreaterThanOrEqual(2), wait)
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(apnsSettled).toBe(false)
+      expect(updateSettled).toBe(false)
 
       rejectInitialization(new Error('apns init boom'))
       await expect(mountedPromise).rejects.toThrow('apns init boom')
       expect(unregistered).toBe(true)
-      const [apnsRes, controlRes] = await Promise.all([apns, control])
+      const [apnsRes, updateRes] = await Promise.all([apns, update])
       expect(apnsRes.status).toBe(503)
       expect(JSON.parse(apnsRes.body)).toEqual({ error: 'unavailable' })
-      expect(controlRes.status).toBe(503)
-      expect(JSON.parse(controlRes.body)).toEqual({ error: 'unavailable' })
+      expect(updateRes.status).toBe(503)
+      expect(JSON.parse(updateRes.body)).toEqual({ error: 'unavailable' })
     } finally {
       rejectInitialization(new Error('cleanup'))
     }
@@ -5770,27 +5801,49 @@ describe('LAN control route registration while APNs initialization is pending', 
   it('unregisters immediately and wakes waiting requests with 503 when disposed during pending startup', async () => {
     let releaseApns!: () => void
     const apnsHeld = new Promise<void>(resolve => { releaseApns = resolve })
+    let releaseLan!: () => void
+    const lanHeld = new Promise<void>(resolve => { releaseLan = resolve })
     const initializeApnsOriginal = ApnsOwnerManager.prototype.initialize
     const initializeApnsSpy = vi.spyOn(ApnsOwnerManager.prototype, 'initialize')
       .mockImplementation(async function (this: ApnsOwnerManager) {
         await apnsHeld
         return initializeApnsOriginal.call(this)
       })
+    const initializeLanOriginal = MobileAccessGatewayController.prototype.initialize
     const initializeLanSpy = vi.spyOn(MobileAccessGatewayController.prototype, 'initialize')
+      .mockImplementation(async function (this: MobileAccessGatewayController) {
+        await lanHeld
+        return initializeLanOriginal.call(this)
+      })
+    const initializeFunnelSpy = vi.spyOn(FunnelController.prototype, 'initialize')
     const wait = { timeout: APNS_WIN_WAIT_TIMEOUT_MS }
     try {
       let observedRoute: WebRoute | undefined
       let observedContext: Context | undefined
       let unregistered = false
+      let entered = 0
       const mountedPromise = mount(false, 3080, {}, 'admitted-peer', [], false, false, false, false, false,
         undefined, undefined, undefined,
-        route => { observedRoute = route },
+        route => {
+          observedRoute = route
+          const originalHandler = route.handler
+          route.handler = async (...args) => {
+            const [request] = args
+            const pathname = new URL(request.url ?? '/', 'http://x').pathname
+            if (pathname === '/api/mobile-access/push/apns'
+              || pathname === '/api/mobile-access/lan/control') {
+              entered += 1
+            }
+            return originalHandler.call(route, ...args)
+          }
+        },
         () => { unregistered = true },
         context => { observedContext = context },
       )
       mountedPromise.catch(() => {})
       await vi.waitFor(() => {
         expect(initializeApnsSpy).toHaveBeenCalledTimes(1)
+        expect(initializeLanSpy).toHaveBeenCalledTimes(1)
       }, wait)
       expect(observedRoute).toBeDefined()
       expect(observedContext).toBeDefined()
@@ -5798,6 +5851,14 @@ describe('LAN control route registration while APNs initialization is pending', 
       const owner = { principal: { kind: 'owner' }, signal: new AbortController().signal }
       const apns = invoke(route, 'GET', '/api/mobile-access/push/apns', '', '127.0.0.1', {}, '127.0.0.1', owner)
       const control = invoke(route, 'GET', '/api/mobile-access/lan/control', '', '127.0.0.1', {}, '127.0.0.1', owner)
+      let apnsSettled = false
+      let controlSettled = false
+      void apns.then(() => { apnsSettled = true }, () => { apnsSettled = true })
+      void control.then(() => { controlSettled = true }, () => { controlSettled = true })
+      await vi.waitFor(() => expect(entered).toBeGreaterThanOrEqual(2), wait)
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(apnsSettled).toBe(false)
+      expect(controlSettled).toBe(false)
 
       const disposePromise = observedContext!.fiber.dispose()
       await vi.waitFor(() => {
@@ -5810,11 +5871,13 @@ describe('LAN control route registration while APNs initialization is pending', 
       expect(JSON.parse(controlRes.body)).toEqual({ error: 'unavailable' })
 
       releaseApns()
+      releaseLan()
       await disposePromise
       await mountedPromise.catch(() => {})
-      expect(initializeLanSpy).not.toHaveBeenCalled()
+      expect(initializeFunnelSpy).not.toHaveBeenCalled()
     } finally {
       releaseApns()
+      releaseLan()
     }
   }, APNS_WIN_TEST_TIMEOUT_MS)
 
