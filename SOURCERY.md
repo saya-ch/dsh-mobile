@@ -64,13 +64,7 @@ Gate behavior, so a review does not propose checks that already exist:
   resources are complete (`values-de`, `values-es`, `values-fr`, `values-it` need
   `one` and `other`; `values-ja`, `values-ko`, `values-zh-rCN` need `other`).
 
-**The real gap** — `npm run check:mobile-skill` verifies the version statements, the
-release targets and the documentation links in `packages/mobile-skill`. It does **not**
-compare the key sets of `packages/mobile-skill/locale/en.json` and
-`packages/mobile-skill/locale/zh.json`: that is the one real gap. Flag a diff that
-adds, removes or renames a key in either file; when it does, compare the final key
-sets of the two files. A change to a translated value alone does not require the other
-language file to change.
+**What `check:mobile-skill` now covers** — `npm run check:mobile-skill` verifies the version statements, release targets, documentation links, and recursive key-set parity between `packages/mobile-skill/locale/en.json` and `packages/mobile-skill/locale/zh.json`. Reviewers still need to check translation quality, format tokens, and whether a changed value should be updated in the other language file.
 
 ## 2. Bilingual counterpart links
 
@@ -88,7 +82,7 @@ published site it renders as a link to the source file and the reader leaves the
 `npm run check:docs` in turn resolves a relative target inside the repository. The two
 interpretations disagree, and the site's own language switch uses the route form. The
 rule comes from the Documentation section of
-[collaboration-and-releases.md](.agent/skills/dsh-mobile-maintenance/references/collaboration-and-releases.md).
+[collaboration-and-releases.md](.agents/skills/dsh-mobile-maintenance/references/collaboration-and-releases.md).
 
 The relative form stays correct for links that are not counterparts: other documents,
 assets, scripts and source files.

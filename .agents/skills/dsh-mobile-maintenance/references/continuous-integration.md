@@ -136,9 +136,10 @@ understand) selects every lane too. A lane is never skipped because the selectio
 
 The selection reaches the lanes through the outputs of a `select` job, so a lane reads `needs.select.outputs[...]`.
 A lane the required check already gates keeps that dependency first; a lane that never depended on the required
-check keeps not depending on it and waits for the selection only. `ios-preview.yml` keeps its own selection
-(`apps/ios/scripts/select-preview-ci.mjs`) and its own `full` fallback: do not fold it into the general
-classifier.
+check keeps not depending on it and waits for the selection only. Two standalone workflows keep their own path
+selection outside the general classifier: `ios-preview.yml` keeps `apps/ios/scripts/select-preview-ci.mjs` and its
+own `full` fallback, and `harmony.yml` keeps its workflow-level `paths:` filter (it builds an unsigned preview HAP
+and owns no required branch-protection status check). Do not fold either into the general classifier.
 
 Use `!cancelled()` so a superseded run stops even when selection fails. Group pushes by commit so a later
 docs-only push cannot cancel checks for earlier source changes. A lane condition reads `!= 'false'`, not `== 'true'`. The path selection skips a lane only when it says so: a

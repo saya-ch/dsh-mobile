@@ -19,6 +19,7 @@ const PROVIDER_NAME = 'dsh-mobile'
 const SKILL_NAME = 'dsh-mobile-access'
 
 const SKILL_BODY_URL = new URL('./access.md', import.meta.url)
+const SKILL_BODY_PATH = fileURLToPath(SKILL_BODY_URL)
 const RESOURCE_BASE = {
   kind: 'directory',
   path: fileURLToPath(new URL('./', import.meta.url)),
@@ -33,10 +34,11 @@ const BUNDLED_SKILL_RANK = 600
 
 const CANDIDATE = {
   name: SKILL_NAME,
-  description: 'Inspect, configure and troubleshoot DSH Mobile phone access: local network, Tailscale Funnel, cpolar, cloudflared, self-hosted FRP, an own reverse proxy and iroh; pairing; and reading dsh-mobile.log. Use when a phone cannot reach DSH, when a channel must be enabled or switched, or when the user asks which channel to use.',
+  description: 'Inspect, configure and troubleshoot DSH Mobile phone access and the Windows desktop client: local network, Tailscale Funnel, cpolar, cloudflared, self-hosted FRP, an own reverse proxy and iroh; pairing; Web Push and iOS APNs notifications; and reading dsh-mobile.log. Use when a phone cannot reach DSH, when a channel must be enabled or switched, or when the user asks which channel to use.',
   invocation: { modelInvocable: true, userInvocable: true },
   provider: PROVIDER_NAME,
   source: 'bundled',
+  path: SKILL_BODY_PATH,
   resourceBase: RESOURCE_BASE,
   rank: BUNDLED_SKILL_RANK,
   locator: SKILL_BODY_URL,
@@ -45,15 +47,16 @@ const CANDIDATE = {
 const provider = {
   name: PROVIDER_NAME,
   list: () => Promise.resolve([CANDIDATE]),
-  async get() {
+  async get(_candidate, options) {
     return {
       name: CANDIDATE.name,
       description: CANDIDATE.description,
       invocation: CANDIDATE.invocation,
       provider: CANDIDATE.provider,
       source: CANDIDATE.source,
+      path: SKILL_BODY_PATH,
       resourceBase: RESOURCE_BASE,
-      content: await readFile(SKILL_BODY_URL, 'utf8'),
+      content: await readFile(SKILL_BODY_URL, { encoding: 'utf8', signal: options?.signal }),
     }
   },
 }

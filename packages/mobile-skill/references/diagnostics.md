@@ -29,7 +29,7 @@ Four mutually exclusive shapes, plus an optional `suppressed` count:
 
 `{kind: 'authorize'|'csrf', status, method, path, sessionCookie, csrfHeader, csrfCookies, origin?, site?, device?, suppressed?}`
 
-`path` is a **category** (`/`, `/api/*`, `/plugins/*`, `/assets/*`, `/mobile-access/*`), never the raw path. `device` is the first 8 characters of an authorized device id.
+`path` is either one of the 12 exact allowlisted paths in `src/auth-failure-log.ts` — `/`, `/index.html`, `/api/session/prompt`, `/api/events.mux`, `/api/events.host`, `/api/remote.mux`, `/mobile-access/compat.js`, `/mobile-access/mobile-layout.js`, `/mobile-access/custom.js`, `/mobile-access/custom.css`, `/mobile-access/client-modules`, `/mobile-access/events` — or a fixed category prefix: `/api/*`, `/plugins/*`, `/assets/*`, `/mobile-access/extensions/*`, `/mobile-access/*`, or `/*`. Revisioned compatibility bundles matching `/mobile-access/compat-<64hex>.js` normalize to `/mobile-access/compat.js`. Raw request paths and query strings are never logged. `device` is the first 8 characters of an authorized device id.
 
 ## `upstream auth`
 
@@ -74,19 +74,54 @@ Every class keeps a 30-second window per kind, recording the first occurrence im
 | `remote` | Per-channel readiness, or the controller error with `facts.controllerCode` |
 | `phone-network` | Always `unknown` — the computer cannot measure it |
 
-Remote health probing only runs for a running, ready, non-`origin`, non-`iroh` channel with an `origin`, by requesting `<origin>/mobile-access/health` (6 s budget). If a direct attempt fails and a proxy is configured, it retries through the proxy.
+Remote health probing runs for a running, ready, non-`origin`, non-`iroh` channel with an `origin`, by requesting `<origin>/mobile-access/health` (6 s budget). If a direct attempt fails and a proxy is configured, it retries through the proxy.
 
-### Reasons worth knowing
+**Self-signed FRP exception:** when `frp` is running in `self-signed` ingress mode, diagnostics replaces the standard health probe with a pinned probe to `<origin>/mobile-access/discovery` (5.5 s timeout), pinned to the local ingress CA (`readFrpIngressTrustAnchor`), with no proxy retry (`src/plugin.ts:2415-2435`).
 
-`remote-tailnet-shadowed` — the computer resolves the Funnel name to a tailnet address, so a failure here does not prove the public route is broken. Try from outside the tailnet.
+When `frp` reports `errorCode === 'frp_config_verify_failed'`, diagnostics refreshes the component status and refines `facts.controllerCode` to `frp_component_launch_failed` or `frp_component_verify_failed` when the executable inspection fails (`src/diagnostics.ts:728-731`).
 
-`remote-fake-ip` / `dns-fake-ip` — DNS returns a proxy fake-IP, so reachability results are not trustworthy.
+### Diagnostic reasons (all 38 `DiagnosticReason` literals)
 
-`remote-controller-error` — carries the channel's `errorCode`; look it up in the channel reference.
-
-`remote-rate-limited`, `remote-needs-login`, `remote-connecting`, `remote-unreachable`, `remote-probe-timeout`, `remote-tls-failed`, `remote-http-failed`, `remote-dns-failed`.
-
-LAN reasons: `lan-setup-required`, `network-unavailable`, `network-interface`, `network-fixed`, `lan-ready`, `lan-off`, `firewall-ready`, `firewall-missing`, `firewall-unknown`, `firewall-inactive`.
+| Reason | Meaning |
+|---|---|
+| `versions-current` | Versions check reporting plugin, DSH and minimum Android app version |
+| `lan-setup-required` | Managed LAN setup has not been completed yet |
+| `network-unavailable` | The saved LAN network interface is currently unavailable |
+| `network-interface` | LAN is following the named OS interface |
+| `network-fixed` | LAN uses a fixed network configuration |
+| `lan-ready` | The LAN gateway listener is up on the computer (phone reachability unverified) |
+| `lan-off` | The LAN gateway is currently turned off |
+| `firewall-ready` | Both Windows LAN firewall rules are present and enabled |
+| `firewall-missing` | One or both Windows LAN firewall rules are missing or disabled |
+| `firewall-unknown` | The plugin was not permitted to read Windows firewall state |
+| `firewall-inactive` | LAN is off, so Windows firewall rules were not checked |
+| `remote-off` | The selected remote channel is turned off |
+| `remote-ready` | The computer-side egress probe reached the remote endpoint |
+| `remote-origin-ready` | `origin` private HTTP backend is up; public HTTPS/WebSocket unverified |
+| `remote-iroh-ready` | `iroh` sidecar and loopback TLS gateway are ready; phone reachability unverified |
+| `remote-iroh-relay-unreachable` | `iroh` is ready, but the configured relay is unreachable (degradation hint) |
+| `remote-rate-limited` | The remote endpoint returned HTTP 429 during the probe |
+| `remote-fake-ip` | System DNS returned a proxy fake-IP and the probe failed (not proof of public outage) |
+| `remote-unreachable` | Remote probe failed without a more specific stage |
+| `remote-needs-login` | Tailscale Funnel is waiting for browser login |
+| `remote-connecting` | The remote channel is starting or connecting |
+| `remote-controller-error` | Remote channel failed; see `facts.controllerCode` (includes FRP component refinement) |
+| `remote-service-ready` | The remote provider reports its local service is ready |
+| `remote-tailnet-shadowed` | Funnel DNS resolves to a tailnet address, which Funnel-only rejects locally |
+| `dns-public` | System DNS classified the remote host as a public IP |
+| `dns-tailnet` | System DNS classified the remote host as a tailnet IP |
+| `dns-fake-ip` | System DNS classified the remote host as a proxy fake-IP range |
+| `dns-private` | System DNS classified the remote host as a private/LAN IP |
+| `dns-mixed` | System DNS returned addresses spanning multiple classifications |
+| `dns-unknown` | System DNS classification could not be determined |
+| `remote-dns-failed` | Remote probe failed during DNS resolution |
+| `remote-connect-failed` | Remote probe failed establishing the TCP connection |
+| `remote-tls-failed` | Remote probe failed during TLS handshake or certificate verification |
+| `remote-probe-timeout` | Remote probe exceeded its time budget |
+| `remote-http-failed` | Remote probe received a non-2xx HTTP status |
+| `competing-remote-channel` | Another plugin injects `__DSH_REMOTE_CHANNEL_BOOT__` |
+| `plugin-inspection-unavailable` | Active page script injection could not be inspected |
+| `phone-network-unknown` | Always emitted — the computer cannot verify the phone network |
 
 ## Diagnosing from evidence
 

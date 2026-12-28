@@ -1,11 +1,12 @@
 # Management API
 
-All local management routes live under `/api/mobile-access`. Two requirements apply to every call:
+All local management routes live under `/api/mobile-access`. Three requirements apply:
 
 1. **Base URL** from `$DSH_WEB_URL` (the DSH port changes by launch, so never hard-code one).
-2. **`Origin` header equal to that same URL.** Without it the gateway answers `403 {"error":"forbidden"}` before validating the body. With a wrong origin the same 403 appears, so a 403 means the header, not the payload.
+2. **Desktop authentication**: `adminRoute` in `src/plugin.ts` registers `/api/mobile-access` with `auth: 'required'`. On DSH 0.3+/0.4+ (`!legacyAdminAdmission`), the WebServer demands an owner principal (`peer.principal.kind === 'owner'`, e.g. from `dsh-host-authentication-token` or an authenticated browser session). An unauthenticated `curl` from an agent shell returns `401 {"error":"admin_authentication_required"}`. Only legacy DSH hosts with loopback admission accept unauthenticated loopback calls.
+3. **`Origin` header equal to `$DSH_WEB_URL` on both `POST` and `DELETE`.** Without it or with a wrong origin, the gateway answers `403 {"error":"forbidden"}` before validating the body, so a `403` means the header, not the payload.
 
-`Content-Type: application/json` is required on POST. Body caps differ by route — 4096 or 8192 for configuration, 16384 for pairing and device routes, 1024 for the push reset — and an oversized body is rejected.
+`Content-Type: application/json` is required on `POST`. Body caps differ by route: `4096` or `8192` bytes for configuration, `/remote/iroh/devices/forget`, `/remote/iroh/pairing/begin`, and most mutations; `16384` bytes (`16 * 1024`) for `/push/apns` and the delegated gateway `/lan/*` and `/remote/*` pairing/device routes (`MAX_CONTROL_BODY_BYTES`); `1024` bytes for `/push/reset`; and `template.maxBodyBytes` for `/client-modules`. Oversized bodies return `413 payload_too_large`; non-JSON `Content-Type` returns `415 unsupported_media_type`.
 
 A successful configuration call answers `200` with the whole remote payload (`providers`, per-channel state and `configuration`), so the response already confirms the effect. Pairing routes answer `201`, and LAN routes answer with the LAN payload rather than the remote one.
 
@@ -15,10 +16,24 @@ A successful configuration call answers `200` with the whole remote payload (`pr
 |---|---|
 | `GET /remote/control` | Every channel's switch, runtime state and configuration metadata |
 | `GET /diagnostics` | The full connection diagnostic with `checks`, `report` and `coverage` |
+| `GET /release` | Plugin update metadata: `installedVersion`, `latestVersion`, `updateAvailable` |
+| `GET /release/update/progress` | Live progress while a plugin update request is running |
+| `POST /release/update` | **Do not call.** Runs a package-manager update inside the user's profile |
+| `GET /extensions/hosts` | Extension host status and health |
+| `POST /extensions/recover` | `{id, confirm:true}` — recover one extension host |
+| `GET /client-modules`, `POST /client-modules` | Read or update excluded mobile client modules (`{excludedClientModules, revision?}`, `{reset:true}`, or `{measure:true}`; body cap `maxBodyBytes`; `409` on conflict) |
 | `GET /remote/frp/self-check` | FRP entry details: certificate, CA fingerprint, reachability, component |
-| `POST /remote/frp/attach-plan` | Attach-mode checklist with the token masked. **POST only** — a GET falls through to the generic `/remote/*` handler and answers 404 |
-| `GET /lan/control` | `running`, `rebindSupported`, plus `origin`, `pendingOrigin`, `extensions` and `recoveryRequired` when they apply. `configured` and `restartRequired` appear only while the installation is still unconfigured |
+| `POST /remote/frp/attach-plan` | Attach-mode checklist with the token masked. **POST only** — a GET falls through to the `/remote/*` gateway handler and answers `409 gateway_stopped` when the remote gateway is stopped, or `404` when it is running |
+| `GET /remote/websocket-paths` | Allowed third-party WebSocket upgrade paths |
+| `GET /remote/websocket-paths/blocked` | Blocked WebSocket upgrade paths observed by the gateway |
+| `POST /remote/websocket-paths` | `{"paths":[…]}` — replace allowed third-party WebSocket upgrade paths |
+| `POST /remote/macos-file-access/open-settings` | Open macOS Full Disk Access settings on the host (`404` when not applicable) |
+| `GET /control`, `GET /lan/control` | `running`, `rebindSupported`, plus `origin`, `pendingOrigin`, `extensions` and `recoveryRequired` when they apply. `configured` and `restartRequired` appear only while the installation is still unconfigured |
+| `GET /lan/setup` | Current managed LAN setup status |
 | `GET /lan/networks` | Candidate LAN interfaces with the recommended one |
+| `GET /lan/trusted-networks` | Saved `extraAllowedCidrs` and `restartRequired` |
+| `GET /lan/loopback-tunnel` | Saved loopback tunnel flag/port and `restartRequired` |
+| `GET /lan/access-addresses` | Saved `extraAccessAddresses` and `restartRequired` |
 | `GET /lan/status`, `GET /remote/status` | Gateway host/port/origin, pairing window state, device count, live connection counts, discovery status |
 | `GET /lan/devices`, `GET /remote/devices` | Paired devices (never the credentials) |
 
@@ -27,7 +42,7 @@ A successful configuration call answers `200` with the whole remote payload (`pr
 | Route | Body | Effect |
 |---|---|---|
 | `POST /remote/provider` | `{"provider":"tailscale"\|"cpolar"\|"cloudflared"\|"frp"\|"origin"\|"iroh"}` | Select the channel; disables the others |
-| `POST /remote/control` | `{"running":true\|false,"provider"?:…}` | Turn the selected (or named) channel on or off |
+| `POST /remote/control` | `{"running":true\|false,"provider"?:…}` | Turn the currently selected channel on or off. `provider` is a **concurrency guard**, not a switcher: if it does not match the selected channel, the route answers `409 remote_provider_changed` |
 | `POST /remote/reconnect` | `{}` | Restart the channel, keeping its identity and pairings |
 | `POST /remote/reset` | `{"confirm":true}` | Turn off and delete `remote/devices.json` plus `remote/iroh/sidecar/paired.json` (preserving `identity.key`) — **every remote pairing is lost** |
 
@@ -37,7 +52,7 @@ A successful configuration call answers `200` with the whole remote payload (`pr
 
 | Route | Body |
 |---|---|
-| `POST /remote/frp/configure` | `{serverAddress, serverPort, token, publicOrigin, mode?, entryTls?, vhostHttpPort?, publicPort?, user?}` |
+| `POST /remote/frp/configure` | `{serverAddress, serverPort, token, publicOrigin, mode?, entryTls?, vhostHttpPort?, publicPort?, user?, tcpMux?}` |
 | `POST /remote/frp/component/install` | `{confirm:true}` |
 | `POST /remote/frp/component/purge` | `{confirm:true}` — also deletes the configuration and the self-signed certificates |
 | `POST /remote/frp/vps/host-keys` | `{serverAddress, sshUser, sshPort, sshKeyPath?}` |
@@ -45,7 +60,7 @@ A successful configuration call answers `200` with the whole remote payload (`pr
 | `POST /remote/frp/vps/uninstall-script` | `{serverAddress?, serverPort?, certName?}` |
 | `POST /remote/frp/vps/uninstall` | `{confirm:true, …ssh parameters, hostFingerprints, certName?}` |
 
-`configure` **replaces** the whole record; only the token has reuse semantics. `serverAddress`, `serverPort`, `token` and `publicOrigin` are required on every call — omitting one is rejected, not carried over. An empty `token` reuses the stored one only when the address and port are unchanged; otherwise it is `frp_token_invalid`. Omitting `mode` or `entryTls` does not keep the saved value: they resolve to the `deploy` and `public-ip-cert` defaults, so a saved attach or self-signed configuration silently changes shape while the request still answers 200. Read the current settings first and resend every field you mean to keep. Merging is the opposite behaviour and belongs to `attach-plan` and `vps/deploy`, which do fill blanks from the saved record. Errors: `frp_settings_invalid`, `frp_server_address_invalid`, `frp_server_port_invalid`, `frp_token_invalid`, `frp_public_origin_invalid`, `frp_attach_mode_requires_vhost_port`, `frp_self_signed_requires_public_ipv4`, `frp_user_invalid`, `frp_config_missing`.
+`configure` **replaces** the whole record; only the token has reuse semantics. `serverAddress`, `serverPort`, `token` and `publicOrigin` are required on every call — omitting one is rejected, not carried over. An empty `token` reuses the stored one only when the address and port are unchanged; otherwise it is `frp_token_invalid`. Omitting `mode` or `entryTls` does not keep the saved value: they resolve to the `deploy` and `public-ip-cert` defaults, so a saved attach or self-signed configuration silently changes shape while the request still answers 200. Read the current settings first and resend every field you mean to keep. Merging is the opposite behaviour and belongs to `attach-plan` and `vps/deploy`, which do fill blanks from the saved record. HTTP `400` errors: `frp_server_address_invalid`, `frp_server_port_invalid`, `frp_token_invalid`, `frp_public_origin_invalid`, `frp_settings_invalid`. All other `frp_*` errors map to HTTP `409` (`src/plugin.ts:360-375`): `frp_attach_mode_requires_vhost_port`, `frp_self_signed_requires_public_ipv4`, `frp_user_invalid`, `frp_tcp_mux_invalid`, `frp_entry_tls_invalid`, `frp_config_missing`, `frp_attach_cert_unknown`, `frp_vhost_publicly_reachable`, `frp_vhost_probe_failed`.
 
 **SSH host keys must be confirmed by the user.** Call `host-keys`, show the fingerprints, and submit them only after the user has matched them against their provider. Never invent `hostFingerprints` to skip that check.
 
@@ -58,7 +73,7 @@ A successful configuration call answers `200` with the whole remote payload (`pr
 | `POST /remote/cloudflared/component/install` | `{confirm:true}` |
 | `POST /remote/cloudflared/component/purge` | `{confirm:true}` — keeps `tunnel.json` |
 
-`{"mode":"quick","connect":true}` returns to quick mode. An empty `token` always keeps the stored one. Errors: `cloudflared_tunnel_token_invalid`, `_hostname_invalid`, `_port_invalid`, `_port_reserved`, `_settings_invalid`, `_config_missing`.
+`{"mode":"quick","connect":true}` returns to quick mode. Empty or omitted `token`, `hostname`, or `port` preserve the stored value when staying in `named` mode. All `cloudflared_*` errors return HTTP `409` (not `400`): `cloudflared_tunnel_token_invalid`, `cloudflared_tunnel_hostname_invalid`, `cloudflared_tunnel_port_invalid`, `cloudflared_tunnel_port_reserved`, `cloudflared_tunnel_settings_invalid`, `cloudflared_tunnel_config_missing`, `cloudflared_tunnel_target_invalid`.
 
 ### cpolar
 
@@ -81,7 +96,7 @@ The correct order is install, then configure, then `POST /remote/control {"runni
 | `POST /remote/iroh/devices/forget` | `{"id":"<64 hex>"}` — remove one peer from `paired.json` and disconnect its live session; requires iroh selected and `state === 'ready'` |
 | `POST /remote/iroh/relay` | `{mode:"default"\|"official"\|"custom", urls?}` — `default` and `official` need no `urls`; `custom` needs one to eight `https://` origins |
 
-Component install progress and cancellation are shared across downloadable providers via `GET /remote/components/progress` and `POST /remote/components/cancel`.
+Component install progress and cancellation are shared across `cpolar`, `cloudflared`, `frp`, and `iroh` (excludes Caddy): `GET /remote/components/progress` returns `{components:{<name>:{active,phase,received,total}}}` and `POST /remote/components/cancel` takes `{"component":"cpolar"|"cloudflared"|"frp"|"iroh"}`.
 
 Under `providers.iroh.component`, the status payload reports: `supported`, `installed`, `version`, `targetVersion`, `updateAvailable`, optional `previousVersion` (newest valid older non-symlink directory under `<state>/components/iroh/` when `installed` is `false`), `downloadBytes`, `installedBytes`, `sourceUrl`, `releasePage`, `storagePath`, and optional `errorCode`.
 
@@ -97,25 +112,26 @@ The relay body replaces the whole choice: `default` sends no relay arguments, `o
 | `POST /remote/origin/purge` | `{confirm:true}` — keeps paired devices |
 | `POST /remote/origin/mode` | `{"mode":"external"\|"managed"}` |
 | `POST /remote/caddy/settings` | `{settings:{publicOrigin, dnsProvider:"tencentcloud", listenPort}, secretId?, secretKey?, connect?}` |
-| `POST /remote/caddy/component/install` / `purge` | `{confirm:true}` |
+| `POST /remote/caddy/component/install` | `{confirm:true}` |
+| `POST /remote/caddy/component/purge` | `{confirm:true}` — switches `origin` back to `external`, purges the Caddy component and deletes its saved config and credentials |
 
-Empty `secretId` and `secretKey` together keep the stored credentials. Note that Caddy configuration and install errors reach the API as `500 internal_error`; the real `caddy_*` code is only in the log.
+Empty `secretId` and `secretKey` together keep the stored credentials. `mapAdminError` maps all `caddy_*` errors to HTTP `409` with the real `caddy_*` error code (not `500 internal_error`).
 
 ## Push administration
 
 | Route | Body | Notes |
 |---|---|---|
-| `GET /push/apns` | — | **Strictly loopback-only**; returns APNs configuration status (digest/metadata only, never the `.p8` key) |
-| `POST /push/apns` | APNs config update + optional `editRevision` | **Strictly loopback-only**, requires `Origin` header; write-only `.p8` key is never echoed back; configured in the panel under **Mobile access → Settings** (alongside Diagnostics and Device) |
-| `DELETE /push/apns` | — (optional `editRevision` header) | **Strictly loopback-only**, requires `Origin` header; removes saved APNs configuration |
-| `POST /push/reset` | `{"confirm":"reset-web-push"}` | Destructive **loopback-only** Web Push key reset; never call unless explicitly requested by the user |
+| `GET /push/apns` | — | **Strictly loopback-only**; returns `ApnsAdminEditStatus` metadata (`configured`, `teamId?`, `keyId?`, `bundleId?`, `environment?`, `hasPrivateKey`, `editRevision?`) — no `digest` and never the `.p8` key |
+| `POST /push/apns` | APNs config update + optional `editRevision` (cap `16384` bytes) | **Strictly loopback-only**, requires `Origin` header; write-only `.p8` key is never echoed back; configured in the panel under **Mobile access → Settings** (alongside Diagnostics and Device) |
+| `DELETE /push/apns` | — (optional `x-dsh-mobile-apns-edit-revision` header) | **Strictly loopback-only**, requires `Origin` header; removes saved APNs configuration |
+| `POST /push/reset` | `{"confirm":"reset-web-push"}` (cap `1024` bytes) | Destructive **loopback-only** Web Push key reset; never call unless explicitly requested by the user |
 
 ## Local network
 
 | Route | Body |
 |---|---|
 | `POST /lan/setup` | `{confirm:true, address, configureFirewall?}` — only while unconfigured; needs one DSH restart afterwards |
-| `POST /lan/control` | `{"running":true\|false}` |
+| `POST /lan/control`, `POST /control` | `{"running":true\|false}` |
 | `POST /lan/rebind` | `{"networkInterface":"<name>"}` — reissues the certificate and restarts the listener |
 | `POST /lan/trusted-networks` | `{"extraAllowedCidrs":[…]}` |
 | `POST /lan/loopback-tunnel` | `{"enabled":true\|false,"port"?:…}` |
@@ -160,6 +176,23 @@ JS
 node /tmp/qr-pair.mjs '<pairUrl>' ./pair-qr.png
 ```
 
+On Windows PowerShell:
+
+```powershell
+$script = Join-Path ([IO.Path]::GetTempPath()) 'qr-pair.mjs'
+@'
+import { createRequire } from 'node:module'
+import { statSync } from 'node:fs'
+import { join } from 'node:path'
+const pluginRequire = createRequire(join(process.env.DSH_PROFILE_DIR, 'node_modules', 'dsh-mobile', 'index.mjs'))
+const qrcode = pluginRequire('qrcode')
+const [url, out] = process.argv.slice(2)
+await qrcode.toFile(out, url, { type: 'png', width: 360, margin: 2 })
+console.log(`wrote ${out} (${statSync(out).size} bytes)`)
+'@ | Set-Content -Path $script -Encoding UTF8
+node $script '<pairUrl>' (Join-Path ([IO.Path]::GetTempPath()) 'pair-qr.png')
+```
+
 Then embed it with `![Pairing QR](<absolute path>)`. Resolving through the plugin entry is what makes this work from any working directory. If the module cannot be resolved, fall back to writing `qrSvg` to a `.svg` file and embedding that — DSH renders both.
 
 Give the **complete** `pairUrl` as text too, every character including the token. Never truncate it, elide the middle, or replace the secret with `…`; the user needs to copy or open it. A browser opens it after accepting the certificate warning once. Android app users paste `appKey`. For iroh, give the descriptor JSON as text — it is the single unit the full app consumes.
@@ -174,9 +207,14 @@ Failures answer `{"error":"<code>"}` with a status that says what went wrong:
 
 | Status | Meaning |
 |---|---|
-| 400 | The body failed validation; `error` names the field problem |
-| 403 | Missing or wrong `Origin` header — the body was never examined |
+| 400 | The body failed validation or query string was present; `error` names the field problem |
+| 401 | Missing desktop authentication (`admin_authentication_required`) on DSH 0.3+/0.4+ |
+| 403 | Missing or wrong `Origin` header (`forbidden`) — the body was never examined |
 | 404 | Unknown route, or no pairing window is open |
-| 409 | The operation conflicts with current state (channel running, already configured, wrong selection, relay the installed sidecar cannot carry) |
+| 405 | Wrong HTTP method (`method_not_allowed`) |
+| 409 | The operation conflicts with current state (channel running, already configured, wrong selection, `remote_provider_changed`, `gateway_stopped`, `caddy_*`, `cloudflared_*`, most `frp_*`, most `iroh_*`) |
+| 413 | Request body exceeded the route's cap (`payload_too_large`) |
+| 415 | Missing or non-JSON `Content-Type` on `POST` (`unsupported_media_type`) |
 | 429 | Too many pairing attempts |
-| 500 | `internal_error`; the specific cause is in `<state>/logs/dsh-mobile.log` |
+| 500 | `internal_error` (or `plugin_update_failed`); the specific cause is in `<state>/logs/dsh-mobile.log` |
+| 503 | Service unavailable (`unavailable`, `push_unavailable`, `apns_admin_unavailable`) |

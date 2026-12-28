@@ -20,7 +20,7 @@ export async function listDocumentationFiles(root, candidates) {
     name.toLowerCase().endsWith('.md') && !name.split('/').some(segment => omittedTrees.has(segment))))].sort()
 }
 
-function decodeEntities(text) {
+export function decodeEntities(text) {
   return text.replace(/&(?:amp|quot|apos|lt|gt|#\d+|#x[\da-f]+);/giu, value => {
     const names = { '&amp;': '&', '&quot;': '"', '&apos;': "'", '&lt;': '<', '&gt;': '>' }
     const named = names[value.toLowerCase()]
@@ -30,56 +30,134 @@ function decodeEntities(text) {
   })
 }
 
-function headingSlug(text) {
+export function stripFrontmatter(source) {
+  const normalized = source.replaceAll('\r\n', '\n')
+  if (!normalized.startsWith('---\n')) return normalized
+  const lines = normalized.split('\n')
+  let closingIdx = -1
+  for (let index = 1; index < lines.length; index++) {
+    if (/^---[ \t]*$/u.test(lines[index])) {
+      closingIdx = index
+      break
+    }
+  }
+  if (closingIdx === -1) return normalized
+  for (let index = 0; index <= closingIdx; index++) lines[index] = ''
+  return lines.join('\n')
+}
+
+export function headingSlug(text) {
   return decodeEntities(text.replace(/!?\[([^\]]+)\]\([^)]*\)/gu, '$1').replace(/<[^>]+>/gu, '').replaceAll('`', ''))
     .trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}_\-\s]/gu, '').replace(/\s/gu, '-')
 }
 
-function withoutInlineCode(line) {
-  return line.replace(/(`+)([\s\S]*?)\1(?!`)/gu, match => match.replace(/[^\n]/gu, ' '))
+export function withoutInlineCode(text) {
+  // Scope inline-code spans within each paragraph so one stray backtick cannot
+  // swallow links in later paragraphs.
+  return text.split(/(\n[ \t]*\n)/gu).map((chunk, index) =>
+    index % 2 === 1 ? chunk : chunk.replace(/(`+)([\s\S]*?)\1(?!`)/gu, match => match.replace(/[^\n]/gu, ' ')),
+  ).join('')
 }
 
-function visibleMarkdown(source, file, errors) {
-  const lines = source.replaceAll('\r\n', '\n')
-    .replace(/<!--[\s\S]*?-->/gu, match => match.replace(/[^\n]/gu, ' ')).split('\n')
+function stripInlineCodeOnLine(line) {
+  return line.replace(/(`+)([^`\n]*(?:`(?!\1)[^`\n]*)*)\1(?!`)/gu, match => ' '.repeat(match.length))
+}
+
+export function visibleMarkdown(source, file = '', errors = []) {
+  const lines = stripFrontmatter(source.replaceAll('\r\n', '\n')).split('\n')
   let fence
+  let inComment = false
   const visible = lines.map((line, index) => {
-    const marker = /^ {0,3}(?:>\s*)?(`{3,}|~{3,})(.*)$/u.exec(line)
     if (fence !== undefined) {
+      const marker = /^ {0,3}(?:>\s*)?(`{3,}|~{3,})(.*)$/u.exec(line)
       if (marker?.[1]?.[0] === fence.character && marker[1].length >= fence.length && marker[2]?.trim() === '') fence = undefined
       return ''
     }
-    if (marker !== null && (marker[1]?.[0] !== '`' || !marker[2]?.includes('`'))) {
-      fence = { character: marker[1][0], length: marker[1].length, line: index + 1 }
-      return ''
+    if (!inComment) {
+      const marker = /^ {0,3}(?:>\s*)?(`{3,}|~{3,})(.*)$/u.exec(line)
+      if (marker !== null && (marker[1]?.[0] !== '`' || !marker[2]?.includes('`'))) {
+        fence = { character: marker[1][0], length: marker[1].length, line: index + 1 }
+        return ''
+      }
     }
-    return line
+    // Strip HTML comments while respecting inline code spans on the same line,
+    // so `` `<!--` `` never opens a real comment and `<!-- ``` -->` never opens a fence.
+    const masked = stripInlineCodeOnLine(line)
+    const chars = [...line]
+    let pos = 0
+    while (pos < line.length) {
+      if (inComment) {
+        const end = masked.indexOf('-->', pos)
+        if (end < 0) {
+          for (let i = pos; i < line.length; i++) chars[i] = ' '
+          break
+        }
+        for (let i = pos; i < end + 3; i++) chars[i] = ' '
+        inComment = false
+        pos = end + 3
+      } else {
+        const start = masked.indexOf('<!--', pos)
+        if (start < 0) break
+        const end = masked.indexOf('-->', start + 4)
+        if (end < 0) {
+          for (let i = start; i < line.length; i++) chars[i] = ' '
+          inComment = true
+          break
+        }
+        for (let i = start; i < end + 3; i++) chars[i] = ' '
+        pos = end + 3
+      }
+    }
+    return chars.join('')
   }).join('\n')
   if (fence !== undefined) errors.push({ file, line: fence.line, message: 'Unclosed fenced code block' })
   return visible
 }
 
-function inspectMarkdown(source, file, errors) {
-  const visible = visibleMarkdown(source, file, errors)
+export function collectHeadingAnchors(visible) {
   const anchors = new Set()
-  const links = []
-  const openTags = []
-  const lines = visible.split('\n')
-  const prose = withoutInlineCode(visible)
-  const proseLines = prose.split('\n')
-  const lineNumber = offset => prose.slice(0, offset).split('\n').length
+  const headings = []
   const usedHeadings = new Set()
+  const lines = visible.split('\n')
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index]
-    const heading = /^ {0,3}#{1,6}\s+(.+?)\s*#*\s*$/u.exec(line)?.[1]
-      ?? (index + 1 < lines.length && /^ {0,3}(?:=+|-+)\s*$/u.test(lines[index + 1]) && line.trim() !== '' ? line : undefined)
-    if (heading !== undefined) {
-      const base = headingSlug(heading)
+    const atx = /^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/u.exec(line)
+    let level
+    let text
+    let consumedNext = false
+    if (atx !== null) {
+      level = atx[1].length
+      text = atx[2]
+    } else if (index + 1 < lines.length && line.trim() !== '') {
+      const setext = /^ {0,3}(=+|-+)\s*$/u.exec(lines[index + 1])
+      if (setext !== null) {
+        level = setext[1][0] === '=' ? 1 : 2
+        text = line
+        consumedNext = true
+      }
+    }
+    if (level !== undefined && text !== undefined) {
+      const base = headingSlug(text)
       let slug = base
       for (let number = 1; usedHeadings.has(slug); number++) slug = `${base}-${number}`
       usedHeadings.add(slug)
       anchors.add(slug)
+      headings.push({ level, text, slug, line: index + 1 })
+      if (consumedNext) index++
     }
+  }
+  return { anchors, headings }
+}
+
+function inspectMarkdown(source, file, errors) {
+  const visible = visibleMarkdown(source, file, errors)
+  const { anchors } = collectHeadingAnchors(visible)
+  const links = []
+  const openTags = []
+  const prose = withoutInlineCode(visible)
+  const proseLines = prose.split('\n')
+  const lineNumber = offset => prose.slice(0, offset).split('\n').length
+  for (let index = 0; index < proseLines.length; index++) {
     const definition = /^ {0,3}\[(?!\^)[^\]]+\]:\s*(<[^>]+>|\S+)/u.exec(proseLines[index])
     if (definition !== null) links.push({ target: definition[1].replace(/^<|>$/gu, ''), line: index + 1 })
   }
@@ -138,10 +216,11 @@ function routeKey(path) {
 
 /** Build the accepted site routes for one repository tree.
  * @param {string} root Repository directory.
- * @returns {Promise<Set<string>>} Canonical routes; absent or empty index yields the static layer only.
+ * @param {Array<{file: string, line: number, message: string}>} errors Collector for missing index targets.
+ * @returns {Promise<Map<string, { file?: string }>>} Canonical routes; absent or empty index yields the static layer only.
  */
-async function siteRoutesOf(root) {
-  const routes = new Set(staticSiteRoutes.map(routeKey))
+async function siteRoutesOf(root, errors) {
+  const routes = new Map(staticSiteRoutes.map(url => [routeKey(url), {}]))
   let index
   try {
     index = JSON.parse(await readFile(resolve(root, 'docs', 'SITE_INDEX.json'), 'utf8'))
@@ -150,13 +229,35 @@ async function siteRoutesOf(root) {
     if (error.code === 'ENOENT') return routes
     throw new Error(`Cannot read docs/SITE_INDEX.json: ${error.code ?? error.message}`)
   }
+  async function verifyIndexedFile(filePath) {
+    const resolved = resolve(root, filePath)
+    if (!inside(root, resolved)) {
+      errors.push({ file: 'docs/SITE_INDEX.json', line: 1, message: `SITE_INDEX path missing: ${filePath}` })
+      return undefined
+    }
+    try {
+      const info = await stat(resolved)
+      if (!info.isFile()) {
+        errors.push({ file: 'docs/SITE_INDEX.json', line: 1, message: `SITE_INDEX path missing: ${filePath}` })
+        return undefined
+      }
+      return filePath
+    } catch {
+      errors.push({ file: 'docs/SITE_INDEX.json', line: 1, message: `SITE_INDEX path missing: ${filePath}` })
+      return undefined
+    }
+  }
   // The generator writes bare urls such as `/changelog/`; the `/en/` prefix is added when the
   // bilingual site renders the English tree, so the English form has to be derived here rather
-  // than expected inside the index.
+  // than expected inside the index. An explicit `en_path: null` marks a Chinese-only page.
   for (const entry of index?.docs ?? []) {
+    const verifiedPath = typeof entry?.path === 'string' ? await verifyIndexedFile(entry.path) : undefined
+    const verifiedEnPath = typeof entry?.en_path === 'string' ? await verifyIndexedFile(entry.en_path) : undefined
     if (typeof entry?.url !== 'string' || !entry.url.startsWith('/') || entry.url.startsWith('//')) continue
-    routes.add(routeKey(entry.url))
-    routes.add(routeKey(`/en${entry.url}`))
+    routes.set(routeKey(entry.url), verifiedPath !== undefined ? { file: verifiedPath } : {})
+    if (entry.en_path !== null) {
+      routes.set(routeKey(`/en${entry.url}`), verifiedEnPath !== undefined ? { file: verifiedEnPath } : {})
+    }
   }
   return routes
 }
@@ -184,7 +285,7 @@ function inside(root, path) {
 export async function validateDocumentation(root, files) {
   const errors = []
   const documents = new Map()
-  const siteRoutes = await siteRoutesOf(root)
+  const siteRoutes = await siteRoutesOf(root, errors)
   async function document(file) {
     if (!documents.has(file)) {
       const source = await readFile(resolve(root, file), 'utf8')
@@ -210,7 +311,18 @@ export async function validateDocumentation(root, files) {
         path = decodeURIComponent((separator < 0 ? target : target.slice(0, separator)).split('?')[0])
         fragment = separator < 0 ? '' : decodeURIComponent(target.slice(separator + 1))
       } catch { errors.push({ file, line: link.line, message: `Invalid local URL encoding: ${link.target}` }); continue }
-      if (path.startsWith('/') && !path.startsWith('//') && siteRoutes.has(routeKey(path))) continue
+      if (path.startsWith('/') && !path.startsWith('//') && siteRoutes.has(routeKey(path))) {
+        if (fragment === '') continue
+        const routeEntry = siteRoutes.get(routeKey(path))
+        if (typeof routeEntry?.file === 'string' && extname(routeEntry.file).toLowerCase() === '.md') {
+          const destination = relative(root, resolve(root, routeEntry.file)).replaceAll('\\', '/')
+          try {
+            const destinationDocument = await document(destination)
+            if (!destinationDocument.anchors.has(fragment)) errors.push({ file, line: link.line, message: `Missing local fragment: ${link.target}` })
+          } catch (error) { errors.push({ file, line: link.line, message: `Cannot read local target: ${link.target} (${error.code ?? error.message})` }) }
+        }
+        continue
+      }
       const absolute = path === '' ? resolve(root, file) : path.startsWith('/') ? resolve(root, `.${path}`) : resolve(root, dirname(file), path)
       if (!inside(root, absolute)) { errors.push({ file, line: link.line, message: `Local target is outside the repository: ${link.target}` }); continue }
       let info

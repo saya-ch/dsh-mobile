@@ -1,10 +1,10 @@
 # Local workspace hygiene
 
-Use this reference before deleting anything on disk to reclaim space — stale git worktrees, copied build output, old runtime directories. The repository is an npm workspace with `packages/question-fixes` linked and a large `node_modules`; a careless delete here damages the main checkout, not just the thing you meant to remove.
-
-The rule that matters most: **never delete a directory inside this tree with a mirror/recursive copy tool.** `robocopy <empty> <target> /MIR` and equivalents follow directory junctions and symlinks, and an npm workspace tree is full of them. On Windows a known failure is `git worktree remove` aborting with `Filename too long` and the workaround being `robocopy /MIR` — that traversal reached the **main** checkout and removed its `node_modules/` and the `packages/question-fixes/` source. The same risk applies to any tool that recurses without excluding reparse points.
+Use this reference before deleting anything on disk to reclaim space — stale git worktrees, copied build output, old runtime directories. The repository is an npm workspace linking `packages/question-fixes`, `packages/mobile-graph-follower` and `packages/mobile-skill`, alongside a large `node_modules`; a careless delete here damages the main checkout, not just the thing you meant to remove.
 
 ## Remove a worktree safely
+
+**Never delete a directory inside this tree with a mirror/recursive copy tool.** `robocopy <empty> <target> /MIR` and equivalents follow directory junctions and symlinks, and an npm workspace tree is full of them. On Windows a known failure is `git worktree remove` aborting with `Filename too long` and the workaround being `robocopy /MIR` — that traversal reached the **main** checkout and removed its `node_modules/` and the `packages/question-fixes/` source. The same risk applies to any tool that recurses without excluding reparse points.
 
 1. Resolve and check the absolute target first: it must be the worktree directory, not the repository root, and not the main worktree. Print it and read it before acting.
 2. Use `git worktree remove --force <path>`. If it fails on path length, delete the *leaf* contents through `git`/`Remove-Item` on that resolved path, or use `robocopy <empty> <target> /MIR /XJ` (the `/XJ` excludes junctions) — never without `/XJ`.

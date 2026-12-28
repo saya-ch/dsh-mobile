@@ -168,6 +168,110 @@ describe('documentation checks', () => {
       .toEqual(['Invalid local URL encoding: bad%zz.md', 'Local target is outside the repository: ../outside.md'])
   })
 
+  it('strips YAML frontmatter without creating a Setext heading and keeps exact line numbers', async () => {
+    const mdHelpers: {
+      stripFrontmatter: (source: string) => string
+      visibleMarkdown: (source: string, file?: string, errors?: Finding[]) => string
+      collectHeadingAnchors: (visible: string) => { anchors: Set<string>; headings: Array<{ level: number; text: string; slug: string; line: number }> }
+    } = await import(checkerUrl.href)
+    const source = '---\nname: example-skill\ndescription: A skill description.\n---\n\n# Real Title\n\n[Broken](missing.md)\n'
+    const visible = mdHelpers.visibleMarkdown(source, 'SKILL.md', [])
+    const { headings, anchors } = mdHelpers.collectHeadingAnchors(visible)
+    expect(headings).toEqual([{ level: 1, text: 'Real Title', slug: 'real-title', line: 6 }])
+    expect(anchors.has('description-a-skill-description')).toBe(false)
+    const root = await fixture({ 'SKILL.md': source })
+    expect(await checker.validateDocumentation(root, ['SKILL.md']))
+      .toEqual([{ file: 'SKILL.md', line: 8, message: 'Missing local target: missing.md' }])
+  })
+
+  it('does not let an unclosed HTML comment inside a fenced block swallow prose links after it', async () => {
+    const root = await fixture({
+      'README.md': '# Title\n\n```html\n<!-- unclosed comment inside fence\n```\n\n[Broken](missing.md)\n',
+    })
+    expect(await checker.validateDocumentation(root, ['README.md']))
+      .toEqual([{ file: 'README.md', line: 7, message: 'Missing local target: missing.md' }])
+  })
+
+  it('rejects /en/<url>/ when SITE_INDEX marks en_path as null while accepting bare <url>/', async () => {
+    const root = await fixture({
+      'docs/SITE_INDEX.json': JSON.stringify({
+        docs: [
+          { url: '/docs/zh-only/', path: 'docs/ZH_ONLY.md', en_path: null },
+        ],
+      }),
+      'docs/ZH_ONLY.md': '# 仅中文\n',
+      'README.md': '[ZH](/docs/zh-only/) [EN](/en/docs/zh-only/)\n',
+    })
+    expect(await checker.validateDocumentation(root, ['README.md', 'docs/ZH_ONLY.md']))
+      .toEqual([{ file: 'README.md', line: 1, message: 'Missing local target: /en/docs/zh-only/' }])
+  })
+
+  it('reports missing disk files referenced by SITE_INDEX path or en_path', async () => {
+    const root = await fixture({
+      'docs/SITE_INDEX.json': JSON.stringify({
+        docs: [
+          { url: '/docs/sample/', path: 'docs/MISSING_ZH.md', en_path: 'docs/MISSING_EN.md' },
+        ],
+      }),
+      'README.md': '# Ok\n',
+    })
+    expect(await checker.validateDocumentation(root, ['README.md'])).toEqual([
+      { file: 'docs/SITE_INDEX.json', line: 1, message: 'SITE_INDEX path missing: docs/MISSING_ZH.md' },
+      { file: 'docs/SITE_INDEX.json', line: 1, message: 'SITE_INDEX path missing: docs/MISSING_EN.md' },
+    ])
+  })
+
+  it('validates fragments on known site routes against their backing Markdown file', async () => {
+    const root = await fixture({
+      'docs/SITE_INDEX.json': JSON.stringify({
+        docs: [
+          { url: '/docs/sample/', path: 'docs/SAMPLE.md', en_path: 'docs/SAMPLE.en.md' },
+        ],
+      }),
+      'docs/SAMPLE.md': '# 样本\n\n## 安装步骤\n',
+      'docs/SAMPLE.en.md': '# Sample\n\n## Install steps\n',
+      'README.md': '[Good ZH](/docs/sample/#安装步骤) [Good EN](/en/docs/sample/#install-steps) [Bad ZH](/docs/sample/#nope) [Bad EN](/en/docs/sample/#missing)\n',
+    })
+    expect(await checker.validateDocumentation(root, ['README.md', 'docs/SAMPLE.md', 'docs/SAMPLE.en.md'])).toEqual([
+      { file: 'README.md', line: 1, message: 'Missing local fragment: /docs/sample/#nope' },
+      { file: 'README.md', line: 1, message: 'Missing local fragment: /en/docs/sample/#missing' },
+    ])
+  })
+
+  it('does not let inline-code <!--, cross-paragraph stray backticks, or fenced markers inside comments hide broken links', async () => {
+    const root = await fixture({
+      'README.md': [
+        '# Actual',
+        '',
+        'Use `<!--` for comments.',
+        '',
+        '[BrokenAfterInlineComment](missing-1.md)',
+        '',
+        '<!-- end -->',
+        '',
+        'Stray ` backtick here.',
+        '',
+        '[BrokenNextParagraph](missing-2.md)',
+        '',
+        'Another ` backtick here.',
+        '',
+        '<!--',
+        '```md',
+        '-->',
+        '[BrokenAfterCommentedFence](missing-3.md)',
+        '```',
+        '```',
+        '',
+      ].join('\n'),
+    })
+    const findings = await checker.validateDocumentation(root, ['README.md'])
+    expect(findings.map(f => f.message)).toEqual([
+      'Missing local target: missing-1.md',
+      'Missing local target: missing-2.md',
+      'Missing local target: missing-3.md',
+    ])
+  })
+
   it('uses the same CLI entry path for passing and rejected documents', async () => {
     const root = await fixture({ 'README.md': '# Good\n\n[Section](#good)\n' })
     const run = () => spawnSync(process.execPath, [fileURLToPath(checkerUrl), '--root', root, '--files', 'README.md'],

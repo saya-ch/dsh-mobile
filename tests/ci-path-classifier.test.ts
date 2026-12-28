@@ -42,6 +42,7 @@ describe('path classification', () => {
     expect(selected(['docs/README.md'])).toEqual([])
     expect(selected(['README.md'])).toEqual([])
     expect(selected(['CHANGELOG.md', '.agent/skills/dsh-mobile-maintenance/SKILL.md'])).toEqual([])
+    expect(selected(['.agents/skills/dsh-mobile-maintenance/SKILL.md'])).toEqual([])
     expect(selected(['LICENSE'])).toEqual([])
     expect(selectedOnMain(['docs/README.md'])).toEqual([])
   })

@@ -110,7 +110,7 @@ Without a reserved subdomain, cpolar assigns the address; the plugin learns it f
 
 `cpolar_component_missing`, `cpolar_component_invalid`, `cpolar_config_missing`, `cpolar_config_invalid`, `cpolar_port_unavailable` (note: `state: 'error'`, not `unavailable`), `cpolar_launch_failed`, `cpolar_start_timeout` (45 s), `cpolar_stopped`, `cpolar_exited`, `cpolar_invalid_output`, `cpolar_invalid_origin`, `gateway_start_failed`.
 
-Install/configure: `cpolar_component_unsupported`, `cpolar_download_failed`, `cpolar_download_timeout`, `cpolar_download_size_mismatch`, `cpolar_download_http_<status>`, `cpolar_download_redirect_*`, `cpolar_download_hash_mismatch`, `cpolar_extract_failed`, `cpolar_executable_missing`, `cpolar_executable_hash_mismatch`, `cpolar_storage_failed`, `cpolar_authtoken_invalid` (HTTP 400).
+Install/configure: `cpolar_component_unsupported`, `cpolar_download_failed`, `cpolar_download_timeout`, `cpolar_download_cancelled`, `cpolar_download_size_mismatch`, `cpolar_download_http_<status>`, `cpolar_download_redirect_missing`, `cpolar_download_redirect_invalid`, `cpolar_download_redirect_rejected`, `cpolar_download_hash_mismatch`, `cpolar_extract_failed`, `cpolar_executable_missing`, `cpolar_executable_hash_mismatch`, `cpolar_storage_failed`, `cpolar_authtoken_invalid` (HTTP 400).
 
 ---
 
@@ -141,9 +141,11 @@ Pinned `2026.10.7`, five platforms (`win32-x64`, `linux-x64`, `linux-arm64`, `da
 
 `cloudflared_component_missing`, `cloudflared_component_invalid`, `cloudflared_port_unavailable`, `cloudflared_tunnel_port_unavailable`, `cloudflared_port_reservation_failed`, `cloudflared_launch_failed`, `cloudflared_stopped`, `cloudflared_exited`, `cloudflared_start_timeout` (60 s quick, up to 300 s named), `cloudflared_invalid_output`, `cloudflared_invalid_origin`, `gateway_start_failed`.
 
-Configuration codes (they appear in `providers.cloudflared.configuration.errorCode`, not the controller state): `cloudflared_tunnel_config_invalid`, `cloudflared_tunnel_target_invalid`, `cloudflared_tunnel_token_invalid`, `cloudflared_tunnel_hostname_invalid`, `cloudflared_tunnel_port_invalid`, `cloudflared_tunnel_port_reserved`, `cloudflared_tunnel_settings_invalid`, `cloudflared_tunnel_config_missing`.
+Component install/archive: `cloudflared_component_unsupported`, `cloudflared_download_cancelled`, `cloudflared_download_timeout`, `cloudflared_download_size_mismatch`, `cloudflared_download_hash_mismatch`, `cloudflared_executable_hash_mismatch`, `cloudflared_archive_path_invalid`, `cloudflared_archive_entries_invalid`, `cloudflared_archive_executable_ambiguous`, `cloudflared_archive_executable_missing`, `cloudflared_archive_executable_invalid`.
 
-Installing an empty token keeps the stored one; FRP does not behave that way.
+Configuration codes: `providers.cloudflared.configuration.errorCode` only emits `cloudflared_tunnel_config_invalid` (from `CloudflaredTunnelStore.initialize()`). The specific validation codes are returned on `POST /remote/cloudflared/tunnel` as HTTP `409` (not `400`): `cloudflared_tunnel_target_invalid`, `cloudflared_tunnel_token_invalid`, `cloudflared_tunnel_hostname_invalid`, `cloudflared_tunnel_port_invalid`, `cloudflared_tunnel_port_reserved`, `cloudflared_tunnel_settings_invalid`, `cloudflared_tunnel_config_missing`.
+
+An empty or omitted `token`, `hostname`, or `port` in `mergeSavedCloudflaredTunnelSettings` all preserve the stored value (when staying in `named` mode); FRP does not behave that way.
 
 ---
 
@@ -171,6 +173,7 @@ Hard rules: `self-signed` requires `attach`; `attach` + `public-ip-cert` require
 | `vhostHttpPort` | attach+public | Default 7080; must be the real value |
 | `publicPort` | no | Default 33080; not 3080/3443/3444 |
 | `user` | no | Optional frps user |
+| `tcpMux` | no | Optional boolean (`transport.tcpMux` in `frpc.toml`). In the panel, `default` drops the saved switch, `on` sets `true`, `off` sets `false`. Must match the server when attaching to an frps with `transport.tcpMux = false` |
 
 The proxy name is derived from the installation id (`dsh-mobile-<12 hex>`), not configurable.
 
@@ -184,15 +187,15 @@ Only `http` and `tcp` proxy types are generated. **There is no protocol selector
 
 ### Components
 
-frpc pinned `0.70.1` for six platforms including `win32-arm64`. Verified by download size and SHA-256, then `frpc --version`.
+frpc pinned `0.70.1` for six platforms: `win32-x64`, `win32-arm64`, `linux-x64`, `linux-arm64`, `darwin-x64`, and `darwin-arm64`. Verified by download size and SHA-256, then `frpc --version`.
 
 ### Error codes
 
-Controller state: `frp_component_missing`, `frp_component_invalid`, `frp_vhost_publicly_reachable` (a safety gate — the plugin refuses to start when the plaintext vhost port answers from the internet), `frp_vhost_probe_failed`, `gateway_start_failed`, `frp_attach_cert_unknown`, `frp_ingress_*`, `frp_config_verify_failed`, `frp_launch_failed`, `frp_proxy_name_in_use`, `frp_remote_port_in_use`, `frp_proxy_start_failed`, `frp_discovery_mismatch`, `frp_discovery_invalid`, `frp_start_timeout` (45 s), `frp_stopped`, `frp_exited`, `frp_ingress_renewal_failed`.
+Controller state: `frp_component_missing`, `frp_component_invalid`, `frp_component_launch_failed`, `frp_component_verify_failed`, `frp_config_missing`, `frp_entry_tls_invalid`, `frp_vhost_publicly_reachable` (a safety gate — the plugin refuses to start when the plaintext vhost port answers from the internet), `frp_vhost_probe_failed`, `gateway_start_failed`, `frp_attach_cert_unknown`, `frp_ingress_ca_invalid`, `frp_ingress_check_interval_invalid`, `frp_config_verify_failed`, `frp_launch_failed`, `frp_login_failed`, `frp_proxy_name_in_use`, `frp_remote_port_in_use`, `frp_proxy_start_failed`, `frp_discovery_mismatch`, `frp_discovery_invalid`, `frp_discovery_aborted`, `frp_discovery_timeout`, `frp_discovery_request_failed`, `frp_start_timeout` (45 s), `frp_stopped`, `frp_exited`, `frp_ingress_renewal_failed`.
 
-`frp_config_missing` and `frp_entry_tls_invalid` are **save-time** failures, not controller states: the first comes from `mergeSavedFrpSettings` when the required fields are absent, the second from `parseFrpSettings` when the mode and entry-certificate combination is impossible. Both reach the API as `409` because of the `frp_*` mapping, so do not go looking for them in `state`.
+`frp_config_missing` **is** published in controller `state: 'unavailable'` when no settings are saved (`src/frp.ts:490`), and caught `frp_*` errors thrown during gateway creation (including `frp_entry_tls_invalid`) **are** published in controller `state: 'error'` (`src/frp.ts:520-525`). Diagnostics additionally refines `frp_config_verify_failed` to `frp_component_launch_failed` or `frp_component_verify_failed` via a fresh component inspection.
 
-Configuration codes live in `providers.frp.configuration.errorCode`: `frp_config_invalid`, plus save-time `frp_settings_invalid`, `frp_server_address_invalid`, `frp_server_port_invalid`, `frp_token_invalid`, `frp_public_origin_invalid`, `frp_attach_mode_requires_vhost_port`, `frp_self_signed_requires_public_ipv4`, `frp_user_invalid`.
+Configuration codes live in `providers.frp.configuration.errorCode`: `frp_config_invalid`, plus save-time `frp_settings_invalid`, `frp_server_address_invalid`, `frp_server_port_invalid`, `frp_token_invalid`, `frp_public_origin_invalid`, `frp_attach_mode_requires_vhost_port`, `frp_self_signed_requires_public_ipv4`, `frp_user_invalid`, `frp_tcp_mux_invalid`.
 
 ### Loopback tunnel (not an FRP channel)
 
@@ -215,21 +218,23 @@ It is **not** a tunnel. The plugin runs a private, fully authenticated HTTP back
 | `listenPort` | 1024–65535; not 3443 or 3080; default 3444 |
 | `allowedCidrs` | Up to 16; must fall inside loopback/RFC1918/ULA; a non-loopback listen host needs at least one non-loopback CIDR |
 
-`upstream.json` selects `{"version":1,"mode":"external"|"managed"}`. A corrupt `upstream.json` fails plugin activation; a corrupt `settings.json` only degrades to `origin_config_invalid`.
+`upstream.json` selects `{"version":1,"mode":"external"|"managed"}`. Corrupt JSON in `upstream.json` is quarantined to `upstream.json.corrupt-<12hex>`, emits the warning code `DSH_MOBILE_ORIGIN_MODE_CORRUPT`, and falls back to `{"version":1,"mode":"external"}` (`src/managed-origin.ts:53-73`); a corrupt `settings.json` only degrades to `origin_config_invalid`.
 
 ### Managed Caddy mode
 
 An `origin` upstream mode, not another channel. Requires a domain, **Tencent Cloud DNSPod credentials** (only `tencentcloud` is supported), a free local HTTPS port (1024–65535, not 3080/3443/3444; default 8443), and real public HTTPS ingress. DNS-01 proves domain control only — it does **not** solve CGNAT or a network without inbound access. Readiness is only reported after a public HTTPS probe returns this instance's `instanceId`.
 
-The Caddy component exists for `win32-x64` and `linux-x64` only.
+Pinned Caddy `2.11.7` with DNS plugin `v0.4.3`. The Caddy component exists for `win32-x64` and `linux-x64` only.
 
-Configuration and install errors from Caddy surface through the management API as **HTTP 500 `internal_error`** (a mapping gap); the real `caddy_*` code is only in the log and component state.
+`mapAdminError` (`src/plugin.ts:381`) maps all `caddy_*` errors to HTTP `409` with the real `caddy_*` error code (not `500 internal_error`).
 
 ### Error codes
 
 Controller: `origin_config_missing`, `origin_config_invalid`, `origin_listen_port_in_use`, `origin_listen_address_unavailable`, `origin_gateway_start_failed`.
 
-Caddy: `caddy_config_missing`, `caddy_component_unavailable`, `caddy_credentials_missing`, `caddy_config_validation_failed`, `caddy_launch_failed`, `caddy_exited`, `caddy_start_timeout` (120 s), `caddy_start_cancelled`, `caddy_public_identity_invalid`, `caddy_backend_port_in_use`, `caddy_start_failed`, `caddy_cleanup_failed`.
+Caddy runtime: `caddy_config_missing`, `caddy_component_unavailable`, `caddy_credentials_missing`, `caddy_config_validation_failed`, `caddy_launch_failed`, `caddy_exited`, `caddy_start_timeout` (120 s), `caddy_start_cancelled`, `caddy_public_identity_invalid`, `caddy_backend_port_in_use`, `caddy_start_failed`, `caddy_cleanup_failed`.
+
+Caddy config/component: `caddy_artifact_invalid`, `caddy_component_invalid`, `caddy_download_timeout`, `caddy_download_failed`, `caddy_download_size_mismatch`, `caddy_download_hash_mismatch`, `caddy_executable_hash_mismatch`, `caddy_path_invalid`, `caddy_component_rollback_failed`, `caddy_component_cleanup_failed`, `caddy_component_closed`, `caddy_executable_version_mismatch`, `caddy_executable_modules_mismatch`, `caddy_config_invalid`, `caddy_dns_provider_invalid`, `caddy_settings_invalid`, `caddy_listen_port_invalid`, `caddy_listen_port_reserved`, `caddy_domain_required`, `caddy_credentials_invalid`, `caddy_backend_port_invalid`.
 
 Save-time: `origin_settings_invalid`, `origin_public_origin_invalid`, `origin_listen_host_invalid`, `origin_listen_port_invalid`, `origin_listen_port_reserved`, `origin_allowed_cidrs_invalid`, `origin_mode_invalid`.
 
@@ -293,9 +298,9 @@ The peer registry (`paired.json`) and the device store are separate authorizatio
 
 ### Error codes
 
-Component: `iroh_platform_unsupported`, `iroh_companion_missing`, `iroh_sidecar_invalid`, `iroh_artifact_invalid`, `iroh_download_failed`, `iroh_download_timeout`, `iroh_download_size_mismatch`, `iroh_download_hash_mismatch`, `iroh_download_http_<status>`, `iroh_download_redirect_*`, `iroh_component_cleanup_failed`.
+Component: `iroh_platform_unsupported`, `iroh_companion_missing`, `iroh_sidecar_invalid`, `iroh_artifact_invalid`, `iroh_download_failed`, `iroh_download_timeout`, `iroh_download_cancelled`, `iroh_download_size_mismatch`, `iroh_download_hash_mismatch`, `iroh_download_http_<status>`, `iroh_download_redirect_missing`, `iroh_download_redirect_invalid`, `iroh_download_redirect_rejected`, `iroh_component_cleanup_failed`, `iroh_path_invalid`, `iroh_native_platform_unsupported`, `iroh_native_hash_mismatch`, `iroh_native_file_changed`, `iroh_native_file_invalid`, `iroh_native_manifest_invalid`, `iroh_native_not_executable`.
 
-Runtime: `iroh_not_ready`, `iroh_pairing_failed`, `iroh_identity_timeout`, `iroh_identity_output_too_large`, `iroh_identity_failed`, `iroh_identity_invalid`, `iroh_data_directory_insecure`, `iroh_data_directory_invalid`, `iroh_launch_failed`, `iroh_start_timeout` (45 s), `iroh_start_failed`, `iroh_exited`, `iroh_cleanup_failed`, `iroh_tls_renewal_failed` (automatic renewal of the 90-day leaf TLS certificate within 30 days of expiry without rotating the CA), `gateway_start_failed` (hides the specific `iroh_tls_*` cause), `iroh_component_running` (HTTP 409), `iroh_relay_invalid` (a rejected relay configuration), `iroh_relay_unreachable` (the configured relay could not be reached; a degradation hint that leaves the channel usable unless the sidecar reports it as fatal, cleared when the sidecar reports `relay-recovered` or the channel reconnects), `iroh_relay_sidecar_required` (the chosen relay needs a newer sidecar than the installed one).
+Runtime: `iroh_not_ready`, `iroh_pairing_failed`, `iroh_identity_timeout`, `iroh_identity_output_too_large`, `iroh_identity_failed`, `iroh_identity_invalid`, `iroh_identity_cleanup_failed`, `iroh_data_directory_insecure`, `iroh_data_directory_invalid`, `iroh_launch_failed`, `iroh_start_timeout` (45 s), `iroh_start_failed`, `iroh_exited`, `iroh_cleanup_failed`, `iroh_tls_renewal_failed` (automatic renewal of the 90-day leaf TLS certificate within 30 days of expiry without rotating the CA), `gateway_start_failed` (hides the specific `iroh_tls_*` cause), `iroh_component_running` (HTTP 409), `iroh_relay_invalid` (a rejected relay configuration), `iroh_relay_unreachable` (the configured relay could not be reached; a degradation hint that leaves the channel usable unless the sidecar reports it as fatal, cleared when the sidecar reports `relay-recovered` or the channel reconnects), `iroh_relay_sidecar_required` (the chosen relay needs a newer sidecar than the installed one).
 
 For transport peers, `iroh_device_id_invalid` means the controller received an ID other than 64 lowercase hex digits. The HTTP forget route rejects such IDs earlier with `400 bad_request`. `iroh_devices_failed` means the controller received no device list when listing or forgetting peers, for example after a sidecar error or a timeout.
 

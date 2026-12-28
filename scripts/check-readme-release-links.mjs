@@ -57,7 +57,7 @@ const EXCLUDED_DIRECTORIES = new Set([
 /** Every Markdown document the project maintains, build output and caches excluded. */
 function collectDocuments(directory = root, found = []) {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
-    if (entry.name.startsWith('.') && entry.name !== '.agent') continue
+    if (entry.name.startsWith('.') && entry.name !== '.agents') continue
     const path = join(directory, entry.name)
     if (entry.isDirectory()) {
       if (EXCLUDED_DIRECTORIES.has(entry.name)) continue

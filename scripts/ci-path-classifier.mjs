@@ -148,6 +148,7 @@ const RULES = [
   [/^docs\/MOBILE_PLUGIN_BASELINE\.en\.md$/u, [CLIENT_MATRIX]],
   [/^docs(?:\/|$)/u, []],
   [/^\.agent(?:\/|$)/u, []],
+  [/^\.agents(?:\/|$)/u, []],
   [/^[^/]+\.md$/u, []],
   [/^\.gitignore$/u, []],
   [/^codecov\.yml$/u, []],

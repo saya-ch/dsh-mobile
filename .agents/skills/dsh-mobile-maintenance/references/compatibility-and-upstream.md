@@ -2,8 +2,9 @@
 
 The plugin runs inside a DSH the user installed, and both sides move independently. Start from the implementation that
 is actually loaded, then decide whether the observed behavior is the plugin's, upstream's or a client's. Packaging and
-distribution - artifact layout, install paths, bundled binaries, the deploy and attach tiers - belong to
-[Packaging and components](packaging-and-components.md).
+distribution — artifact layout, install paths, bundled binaries, the deploy and attach tiers — belong to
+[Packaging and components](packaging-and-components.md). Error propagation, child-process stderr encoding and `dsh.dataDirs`
+belong to [Runtime and connectivity](runtime-and-connectivity.md#error-propagation-child-process-encoding-and-data-directories).
 
 ## Identify the loaded implementation
 
@@ -29,65 +30,6 @@ Identify the missing feature's owner before deciding that the App needs updating
 
 For failed plugin imports, capture the actual entry/batch mapping, the first failed script's HTTP status and content type, and execution or module-registration errors. HTTP 200 does not establish that a script executed or registered; many dependent failures can repeat one underlying resource failure. Use the [boot diagnostics helper](../../../../scripts/mobile-boot-diagnostics.mjs) and [existing behavior-check guidance](../../../../CONTRIBUTING.md#select-behavior-checks) for redacted evidence and negative-control acceptance, including evidence and cleanup failures.
 
-## Wrapping an error can erase the code a caller reads
-
-A message improvement that rethrows `new Error('explained', { cause: error })` silently drops the
-error's own `code`. `origin-proxy.ts` reads `error.code` to tell a taken port (`EADDRINUSE`) from an
-unreachable address (`EADDRNOTAVAIL`) from anything else, and it maps each to its own precise
-`errorCode`. Wrapping without carrying `code` over collapsed all three into
-`origin_gateway_start_failed` — the panel lost the distinction, and only the plugin suite noticed.
-
-Before replacing an error with a friendlier one, find what reads its fields: `code`, `errno`, `name`,
-`status` and any custom property are all contracts. Carry the ones the consumer uses onto the
-replacement, or attach the original and let the consumer read it from `cause` — but then change the
-consumer too. The [gateway](../../../../src/gateway.ts), the [origin proxy](../../../../src/origin-proxy.ts)
-and the [plugin regressions](../../../../tests/plugin.test.ts) own this boundary.
-
-A report of an errno name with no address and no remedy is also a report that cannot be acted on:
-`EADDRINUSE` alone does not say which port, whether another instance holds it, or that the port is
-configurable. Say the address, the likely cause and the setting that moves it.
-
-## A shared error identity is not proof of one cause
-
-`InvalidOperationException,Microsoft.PowerShell.Commands.StartProcessCommand` looks
-like the signature of a declined elevation prompt. It is the identity every
-`Start-Process` failure carries: an elevation refused by policy, a `-FilePath` that
-does not exist and a wait timeout all report it, all with exit code 1. A rule built
-on it classified real failures as the user's decision, and the consequence
-compounded — the message said "declined", which the report filter drops by design,
-and the logger recorded `error.stack`, which never contains `cause`. A firewall left
-unconfigured disappeared from both the log and the report.
-
-Before treating a failure as a decision, ask what else produces that identity. Where
-it cannot be narrowed, report the ambiguity: `mayBeRefusedElevation` in
-[the Windows LAN setup](../../../../src/lan-setup.ts) says the prompt may have been
-declined *or* refused by policy, and stays reportable, while only the cancellation
-exit codes are treated as a decision. Prefer the noise of an ambiguous report to the
-silence of a swallowed failure.
-
-Two smaller rules follow from the same failure. A message that grew a suffix breaks
-`===` matching on the old literal — match the code, not the line. And a cancellation
-phrase borrowed from the platform (`this operation was aborted` is `AbortSignal`'s
-default reason) describes a timeout as well; a message naming its own timeout has to
-stay reportable. Both are covered in [the sentry filter tests](../../../../tests/sentry-privacy.test.ts).
-
-## A child process's stderr is not UTF-8 unless it says so
-
-PowerShell writes console output in the system code page, while Node decodes the bytes as UTF-8. On a
-Simplified Chinese Windows (code page 936) every message arrives as replacement characters, which is
-unreadable in a report and impossible to match on. Set `[Console]::OutputEncoding` to UTF-8 at the
-start of the command; it is a no-op on a UTF-8 host and must be guarded so a host without a console
-cannot fail the command over it.
-
-The same mismatch makes a text-based rule useless: a declined elevation prompt arrives with its wording
-in the system code page, so recognising it by wording works on one machine and not the next. Prefer
-what localisation does not change — the cancellation exit codes, or the error id on the last line
-(`FullyQualifiedErrorId`), which is an ASCII identifier in every locale. The [Windows LAN setup](../../../../src/lan-setup.ts)
-and its [tests](../../../../tests/lan-setup.test.ts) own both shapes.
-
-A development machine with the Windows UTF-8 option enabled cannot reproduce this. Say so rather than
-claiming the failure was verified.
-
 ## Adapt to upstream behavior
 
 Check both the package graph and the runtime service when the renderer gains an injection.
@@ -106,7 +48,14 @@ establish that a message went to a copy.
 
 Inspect the official release/channel and the exact source or published packages corresponding to it. An npm `latest`, an alpha tag and a source branch may name different releases. Do not upgrade a dirty user checkout with an unconditional pull or replace a running Desktop profile as a diagnostic shortcut.
 
-A Remote RPC can change its argument shape between releases, and the change is visible in the mounted descriptor rather than in a version number. The Client mounts every Remote contribution into its own Typert registry, so the descriptor of a mounted endpoint names the wire fields that endpoint accepts: `path` before DSH 0.4, `location` (`{ path, hostId? }`) from 0.4.0-alpha.2 on, which also makes an absolute path mandatory. Read that field instead of branching on a version, and refuse a descriptor that names neither shape rather than guessing. Two rules follow. The Host rejects args that name a field the endpoint does not have, so an options object belongs only to the RPC that declares one - `readBytes` takes `options`, `stat` does not. And a relative path is a second, independent failure: a host that requires an absolute path refuses it before it ever reaches the file, so a relative address path has to be joined to the Session's working directory, the same base the host itself uses when it builds the address. The [wire shape module](../../../../src/workspace-files-shape.ts), the [viewer menu](../../../../src/mobile-viewer-file-menu.ts) and [their tests](../../../../tests/workspace-files-shape.test.ts) own this behavior; the [boot smoke](../../../../scripts/smoke-dsh-mobile-boot.mjs) reads the shape from the Host under test, and the [viewer identity smoke](../../../../scripts/smoke-viewer-identity.mjs) exercises the packed viewer menu in either shape.
+A Remote RPC can change its argument shape between releases, and the change is visible in the mounted descriptor rather than in a version number. The Client mounts every Remote contribution into its own Typert registry, so the descriptor of a mounted endpoint names the wire fields that endpoint accepts: `path` before DSH 0.4, `location` (`{ path, hostId? }`) from 0.4.0-alpha.2 on, which also makes an absolute path mandatory. Read that field instead of branching on a version, and refuse a descriptor that names neither shape rather than guessing. Two rules follow. The Host rejects args that name a field the endpoint does not have, so an options object belongs only to the RPC that declares one — `readBytes` takes `options`, `stat` does not. And a relative path is a second, independent failure: a host that requires an absolute path refuses it before it ever reaches the file, so a relative address path has to be joined to the Session's working directory, the same base the host itself uses when it builds the address. The [wire shape module](../../../../src/workspace-files-shape.ts), the [viewer menu](../../../../src/mobile-viewer-file-menu.ts) and [their tests](../../../../tests/workspace-files-shape.test.ts) own this behavior; the [boot smoke](../../../../scripts/smoke-dsh-mobile-boot.mjs) probes live `workspaceFiles/stat` RPCs (rather than reading a Typert descriptor file) to detect the shape from the Host under test, and the [viewer identity smoke](../../../../scripts/smoke-viewer-identity.mjs) is a manual-only check (not run in CI) that exercises the packed viewer menu in either shape.
+
+In `0.9.22`, enforce these verified invariants across viewer/history paths:
+
+- Reject `hostId` on the legacy `path` shape with `workspace-file/host-unsupported` ([mobile-viewer-file-menu.ts](../../../../src/mobile-viewer-file-menu.ts)).
+- Reject duplicate `host=` query parameters in viewer addresses instead of falling back to a local namesake ([mobile-viewer-file-share.ts](../../../../src/mobile-viewer-file-share.ts)).
+- Return `workspace-file/absolute-path-required` when a `location`-shape host receives a relative path that cannot be resolved against a session working directory.
+- Treat `/api/session/events` alongside `/api/session/page` as a history-page SSE transport endpoint ([history-momentum.ts](../../../../src/history-momentum.ts)).
 
 When an existing installation passes but a fresh install or CI fails at the same DSH version, compare the resolved Cordis, Loader, include and application-boot packages. Semver ranges can admit a changed dependency while the application version stays fixed. Reproduce the affected public operation in an isolated official DSH profile without Mobile and retain an older dependency graph as a separate control. A confirmed upstream failure is not permission to patch installed bundles or global hooks, silently pin older dependencies, or skip the failing compatibility lane. The [packed settings smoke](../../../../scripts/smoke-mobile-settings.mjs) records settings RPC failures separately from HTTP status; a successful HTTP response does not establish that the settings write succeeded.
 

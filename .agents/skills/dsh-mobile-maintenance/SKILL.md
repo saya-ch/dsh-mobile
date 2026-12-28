@@ -5,13 +5,14 @@ description: >-
   plugin, Android App and portable Windows client. Check authorization, product boundaries,
   source and runtime evidence. Route compatibility, connectivity, UI, testing and CI tasks
   to specialists. Check workspace hygiene before cleanup. DSH core has its own workflow.
+  用于 DSH Mobile 插件、Android App 与 Windows 客户端的维护、审查、排查、独立发版与工作区清理总入口。
 ---
 
 # DSH Mobile maintenance
 
 **Keep this skill current.** Apply the [shared update rules](#keep-this-skill-useful) to every maintenance task.
 
-Deliver a scoped, tested change that preserves existing users, contributor history and the separation between DSH, the plugin, and the Android App. The repository root contains `package.json`, `cordis.patch.yml`, `src/`, `apps/mobile/` and `apps/windows/`; resolve paths from that root, not from a previous maintainer's computer.
+Deliver a scoped, tested change that preserves existing users, contributor history and the separation between DSH, the plugin, and the Android App. The repository root contains `package.json`, `cordis.patch.yml`, `src/`, `apps/mobile/`, `apps/windows/`, `apps/ios/` and `apps/harmony/`; resolve paths from that root, not from a previous maintainer's computer.
 
 ## Establish the real starting point
 
@@ -19,7 +20,7 @@ Read Git status, current branch and relevant diffs before changing files. Determ
 
 For runtime/device claims, identify both the checked-out source and the relevant running artifact: DSH version/channel, loaded plugin path/version, active profile/process owner, or Android package/versionCode/signer/WebView as needed. Collect the facts that distinguish the actual failure; a repository-only edit does not require surveying every live device or profile. A build, npm install, open webpage or QR code alone does not identify the loaded plugin. Read current remote metadata when the task concerns new PRs, issues or upstream releases.
 
-Use [CONTRIBUTING.md](../../../CONTRIBUTING.md) for commands and [package.json](../../../package.json), workflows and the relevant source/tests for current facts. Do not turn a past version, local path, temporary workaround or old test result into a permanent requirement.
+Use [CONTRIBUTING.md](../../../CONTRIBUTING.md) for commands, [REVIEW.md](../../../REVIEW.md) (and [SOURCERY.md](../../../SOURCERY.md)) for review criteria, and [package.json](../../../package.json), workflows and the relevant source/tests for current facts. Do not turn a past version, local path, temporary workaround or old test result into a permanent requirement.
 
 ## Choose the relevant maintenance route
 
@@ -29,18 +30,22 @@ Apply these routes to DSH Mobile and its integration with DSH. For DSH core work
 | --- | --- | --- |
 | DSH upgrade, hot reload or HMR, plugin startup failure, an upstream behavior change or client discovery | [plugin](../dsh-mobile-plugin/SKILL.md) | [Compatibility and upstream](references/compatibility-and-upstream.md) |
 | Plugin installation, npm packaging, bundled binaries, components or the deploy and attach tiers | [plugin](../dsh-mobile-plugin/SKILL.md) | [Packaging and components](references/packaging-and-components.md) |
+| DSH desktop Mobile Access panel (`src/client.ts`), pairing forms or control actions | [plugin](../dsh-mobile-plugin/SKILL.md) / [connectivity](../dsh-mobile-connectivity/SKILL.md) | [Compatibility and upstream](references/compatibility-and-upstream.md), [Configuration stores](references/runtime-and-connectivity.md#configuration-stores-hold-their-file-in-memory) |
 | Reconnection, remote providers, upstream auth, or a configuration change that did not take effect | [connectivity](../dsh-mobile-connectivity/SKILL.md) | [Runtime and connectivity](references/runtime-and-connectivity.md) |
+| Web Push, iOS APNs (`src/mobile-push/`), two-stage iroh relays, error propagation or `dsh.dataDirs` | [connectivity](../dsh-mobile-connectivity/SKILL.md) | [Web Push, APNs and relays](references/runtime-and-connectivity.md#web-push-apns-and-two-stage-iroh-relays), [Errors and dataDirs](references/runtime-and-connectivity.md#error-propagation-child-process-encoding-and-data-directories) |
 | Mobile layout, viewport band, drawer, composer, theme, typography, older WebViews or page extension Workers | [android-ui](../dsh-mobile-android-ui/SKILL.md) | [Mobile presentation](references/mobile-presentation.md) |
-| Android startup, APK installation, build, ADB, device debugging, palette or another native surface | [android-ui](../dsh-mobile-android-ui/SKILL.md) | [Android App and device work](references/android-and-adb.md) |
-| Windows client startup, installation, layout, desktop UI review, its settings or packaging | [windows](../dsh-mobile-windows/SKILL.md) | [Windows desktop client](references/windows-client.md) |
+| Android startup, APK installation, build, ADB, device debugging, native palette or another native surface | [android-ui](../dsh-mobile-android-ui/SKILL.md) | [Android App and device work](references/android-and-adb.md), [palette and WebView lifecycle](references/android-and-adb.md#webview-lifecycle-file-chooser-palette-and-back) |
+| Windows WPF client (`apps/windows/`) startup, installation, layout, desktop UI review, its settings or packaging | [windows](../dsh-mobile-windows/SKILL.md) | [Windows desktop client](references/windows-client.md) |
 | Test isolation, asynchronous races, fixture teardown or flaky checks | [testing-ci](../dsh-mobile-testing-ci/SKILL.md) | [Test and fixture reliability](references/testing-and-fixtures.md) |
 | Reading a check result, integrating a behind branch, a dependency lock, a workflow edit or a shorter version matrix | [testing-ci](../dsh-mobile-testing-ci/SKILL.md) | [Continuous integration](references/continuous-integration.md) |
-| PR/issue integration, documentation, versioning, publication, or several writers on one tree | [collaboration-release](../dsh-mobile-collaboration-release/SKILL.md) | [Collaboration and releases](references/collaboration-and-releases.md) |
+| PR/issue integration, documentation, `REVIEW.md` / `SOURCERY.md` criteria, versioning, publication, or several writers on one tree | [collaboration-release](../dsh-mobile-collaboration-release/SKILL.md) | [Collaboration and releases](references/collaboration-and-releases.md), [Documentation](references/collaboration-and-releases.md#documentation) |
 | Public bilingual site entry, `/en/` paths or the CDN-driven docs catalog (`docs/SITE_INDEX.json`) | [collaboration-release](../dsh-mobile-collaboration-release/SKILL.md) | [Public bilingual site and docs catalog](references/collaboration-and-releases.md#public-bilingual-site-and-docs-catalog) |
 | The bundled access skill for the agent: a management route, channel field, pairing format, descriptor or diagnostic changes | [plugin](../dsh-mobile-plugin/SKILL.md) | [The bundled access skill is a live contract](references/packaging-and-components.md#the-bundled-access-skill-is-a-live-contract-not-documentation) |
-| Deleting stale worktrees or other on-disk cleanup | Shared | [Local workspace hygiene](references/local-workspace.md) |
+| Deleting stale worktrees or other on-disk cleanup | Shared | [Remove a worktree safely](references/local-workspace.md#remove-a-worktree-safely), [recover from a junction-traversal delete](references/local-workspace.md#recover-from-a-junction-traversal-delete), [size accounting](references/local-workspace.md#size-accounting), [keep accurate](references/local-workspace.md#keep-this-reference-accurate) |
 
-For source previews, start with the [HarmonyOS guide](../../../apps/harmony/README.md) or [iOS shell guide](../../../docs/IOS_SHELL.md). Use the [CI route](../dsh-mobile-testing-ci/SKILL.md) for their build and test jobs.
+Note the distinction between the **DSH desktop Mobile Access panel** (`src/client.ts`, owned by [plugin](../dsh-mobile-plugin/SKILL.md) and [connectivity](../dsh-mobile-connectivity/SKILL.md)) and the **Windows WPF client** (`apps/windows/`, owned by [windows](../dsh-mobile-windows/SKILL.md)).
+
+For source previews, start with the [HarmonyOS guide](../../../apps/harmony/README.md) (`npm run check:harmony-project`) or [iOS shell guide](../../../docs/IOS_SHELL.en.md) (`npm run check:ios-preview-entitlements`). Use the [CI route](../dsh-mobile-testing-ci/SKILL.md) for their build and test jobs.
 
 Before removing a worktree, check its owner, active processes, uncommitted and untracked files, and unmerged commits. Follow the workspace guide for safe removal.
 
@@ -58,7 +63,7 @@ This skill has no required external-skill dependency; its references and reposit
 - Optional frontend modules can be excluded as whole modules, subject to required/dependency checks. This is not arbitrary per-widget hiding or a promise to adapt every third-party plugin combination.
 - Trace behavior to its actual consumer. Saved preferences, CSS variables and visible controls do not prove a feature affects a canvas, editor or native API. Withdraw a nonworking control rather than claiming support or introducing a speculative service patch.
 - The plugin, the Android App and the Windows client are separate products sharing one page. Shared web UI reaches the client through the same authenticated page, but the client's version, settings store and desktop design values are its own: Android dp values, the App version and the plugin version do not define its presentation, and advancing one track never requires advancing another.
-- Keep product text locale-owned: every user-visible string lives in a per-language dictionary, and all eight (it, en, zh, ja, ko, es, fr, de) must be updated together. A language that exists in one dictionary but not another falls back silently to English, so the gate — not the reviewer — has to be the thing that notices; `check-mobile-release` now compares every Android `values-*` against the default locale for exactly that reason. The Android app and the Windows client each own a separate interface-language setting (follow system, or one of the eight) with its own gate — `InterfaceLanguageCoverageTest` and `LocalizationTests` — while plugin copy follows the DSH locale first and falls back to the browser language (`selectMobileControlLocale` in `src/client.ts`). Developer instructions do not need to become user-facing UI.
+- Keep product text locale-owned across all eight shipped languages (`it`, `en`, `zh`, `ja`, `ko`, `es`, `fr`, `de`); see [REVIEW.md](../../../REVIEW.md#1-localization) for the exact dictionary shapes and gates. Plugin copy is split across `src/client-messages.ts` (type-checked `satisfies MessageTable`), `src/mobile-layout-messages.ts`, and `src/back-opens-drawer-settings.ts`, plus `dsh.dataDirs[0].label` in `package.json`. Android uses `values/strings.xml` + 7 satellites checked by `check:mobile-release` and `InterfaceLanguageCoverageTest`. Windows `apps/windows/DshMobile.Win/Resources/Strings.resx` is neutral **Chinese** (there is deliberately no `Strings.zh.resx`, so missing keys fall back to Chinese, not English), with 7 satellites (`Strings.en`..`Strings.ko`) and sampled-key checks in `LocalizationTests`. The bundled access skill (`packages/mobile-skill/locale/{en,zh}.json`) is a 2-language exception checked for recursive key-set parity by `npm run check:mobile-skill`. Preview shells keep their own localization: iOS uses `apps/ios/DSHMobilePreview/Localizable.xcstrings`, and HarmonyOS is validated by `npm run check:harmony-project`. Developer instructions do not need to become user-facing UI.
 
 ## Match evidence to the claim
 
@@ -70,11 +75,11 @@ Use actual npm tarballs for published loading paths and the real DSH loader/clie
 
 For UI, measure visibility, hit targets, overflow, focus and state retention. A selector assertion or synthetic stylesheet alone is insufficient. For long-running operations, inspect cancellation and late results; a timeout does not stop synchronous code or roll back completed effects.
 
-Hand off with the outcome, affected client/Host/App, relevant checks, limitations and publication state. Do not claim no bugs, full device coverage, cross-platform CI, voice recognition, certificate renewal or public-route readiness without the corresponding evidence. A device check is usually reachable even when the phone and the gateway are on different networks — [loopback forwarding](references/android-and-adb.md#android-and-adb) closes that gap — so "the device could not reach it" is a reason to say the check was not made, not a reason to imply it passed.
+Hand off with the outcome, affected client/Host/App, relevant checks, limitations and publication state. Do not claim no bugs, full device coverage, cross-platform CI, voice recognition, certificate renewal or public-route readiness without the corresponding evidence. A device check is usually reachable even when the phone and the gateway are on different networks — [loopback forwarding](references/android-and-adb.md#device-debugging-and-loopback-adb) closes that gap — so "the device could not reach it" is a reason to say the check was not made, not a reason to imply it passed.
 
 ## Keep this skill useful
 
-For a read-only review, report the finding. When verified behavior, architecture or a durable requirement changes a maintenance decision, update the owning guidance alongside the authorized change. Update the entry for routing changes and the owning reference for specialist decisions. Run `npm run check:docs` and exercise matching and nonmatching cases after a skill change. `npm run check:mobile-skill` covers the bundled access skill, not this one; the bundled skill describes a live contract and must not fall behind the code it describes.
+For a read-only review, report the finding. When verified behavior, architecture or a durable requirement changes a maintenance decision, update the owning guidance alongside the authorized change. Update the entry for routing changes and the owning reference for specialist decisions. Run `npm run check:docs` and `npm run check:maintenance-skill-routing` after a maintenance skill change, and run `npm run check:mobile-skill` when `packages/mobile-skill/` or any contract fact it mirrors changes. Exercise matching and nonmatching cases for substantial routing or gate changes.
 
 When a demonstrated failure teaches a reusable lesson, [update the relevant reference](references/collaboration-and-releases.md#maintain-the-guidance) with the symptom, owning implementation and evidence that distinguishes it from similar failures. When architecture changes, replace or remove the obsolete guidance in the same task. Prefer a link to an existing guide over copying its commands or policy.
 

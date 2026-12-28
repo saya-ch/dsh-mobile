@@ -22,13 +22,13 @@ Credit code authors and issue reporters by actual participation in `CONTRIBUTORS
 
 ## Documentation
 
-`README.md` and `README.en.md` describe the current user experience and working download links. Keep the opening concise; full historical updates belong in `CHANGELOG.md`. The App manuals, provider guides, module-management guide, `SECURITY.md`, third-party notices and `CONTRIBUTING.md` each own their subject. Avoid copying the same changing fact into many files.
+`README.md` and `README.en.md` describe the current user experience and working download links. Keep the opening concise; full historical updates belong in `CHANGELOG.md` and `CHANGELOG.zh-CN.md`. The App manuals, provider guides, module-management guide, `SECURITY.md`, third-party notices, `CONTRIBUTING.md`, `REVIEW.md` and `SOURCERY.md` each own their subject. Keep `REVIEW.md` and `SOURCERY.md` in sync whenever a repository review criterion changes. Avoid copying the same changing fact into many files.
 
 Check the implemented behavior before writing an instruction: does the entry exist, which App capability is required, does saving require restart or page reopening, and is this a native function or a community-plugin example? Captions should describe the image simply. Do not imply that phone and tablet are different Apps or that a compatible community sidebar is a native feature.
 
 Maintain paired English/Chinese guides together and product dictionaries for their supported locales. Use actual relative asset paths and compare against current original screenshots. Remove obsolete QR examples when replaced; do not silently rewrite historical release evidence. Run the documentation check described in [CONTRIBUTING](../../../../CONTRIBUTING.md#local-setup-and-baseline), but also inspect facts and rendered structure: link validation does not prove prose, HTML grouping, captions or image layout.
 
-A document that points at the other language of the same document — the Chinese page at its English version, the English page at its Chinese version — writes that target as an absolute site route: `/en/changelog/`, `/guide/`, `/en/docs/trusted-networks/`. A route names the counterpart's published page: the site builds its own language switch the same way, and the reader reaches the translated page instead of the repository's copy of the file. Use the route whenever you write or change that link.
+A document that points at the other language of the same document — the Chinese page at its English version, the English page at its Chinese version — writes that target as an absolute site route: `/en/changelog/`, `/guide/`, `/en/docs/trusted-networks/`. This rule applies to all **new and edited** counterpart links (untouched older docs may still carry relative `.md` links until revised). A route names the counterpart's published page: the site builds its own language switch the same way, and the reader reaches the translated page instead of the repository's copy of the file. Use the route whenever you write or change that link.
 
 The relative `.md` form (`CHANGELOG.md`, `CADDY_MANAGED.en.md`) is not used for it. It depends on the same-directory relation, and the documentation check resolves a relative target against the repository rather than the site: [check-docs.mjs](../../../../scripts/check-docs.mjs) lists the Markdown sources with `git ls-files` and resolves the target relative to the directory of the file that carries the link, so a moved file or a changed directory layout reports it missing (`Missing local target: missing.md`, exit code 1). The site turns that relative form into an in-site route only when the counterpart is registered in the published documentation catalog; an unregistered counterpart stays a link to the source file on GitHub and the reader leaves the site. The site's own language switch points at `/en/docs/caddy-managed/` for the Caddy guide, so a document that names the counterpart's route links it the way the site does. Keep the relative form for links that are not the counterpart — other documents, and repository files such as assets, scripts and source files.
 
@@ -61,14 +61,14 @@ When adding, removing or renaming repo docs, keep `docs/SITE_INDEX.json` in sync
 
 ## Independent versions
 
-Four public tracks ship independently, and each is identified by its own tag:
+Three independent **product** release tracks ship on their own tags (`v*`, `android-v*`, `windows-v*`), alongside optional **component** releases (`caddy-component-*` and the companion `iroh` binary release):
 
 | Track | Tag | Artifact |
 | --- | --- | --- |
 | plugin | `v<version>` | npm package and GitHub release |
 | Android App | `android-v<version>` | signed APK (plus its compatibility build) and the release descriptor |
 | Windows client | `windows-v<version>` | portable win-x64 zip and Inno Setup `setup.exe`, each with its own SHA-256, published as a prerelease; the post-publication check asserts exactly those four assets |
-| optional Caddy component | fixed component tag | non-latest component distribution |
+| optional Caddy / iroh components | `caddy-component-*` / companion `iroh` release | non-latest component distributions |
 
 Do not advance one track because another changed: plugin web UI or gateway work does not require an App or client version, and a native App change does not move the client's `<Version>`. Native App changes require an App version and a monotonically increasing versionCode; the embedded component version belongs to the plugin artifact, not the App. The Windows client's version lives in [DshMobile.Win.csproj](../../../../apps/windows/DshMobile.Win/DshMobile.Win.csproj) and is independent of `package.json`, the Android version and the iroh component pin.
 
@@ -128,6 +128,6 @@ Update the skill when a demonstrated failure, changed architecture or durable us
 - Check the entrypoint and relevant references first. Strengthen the existing owner or replace obsolete guidance rather than append a competing rule.
 - Put reusable decisions in the relevant reference; keep shared scope and routing in `SKILL.md`. Mechanically enforced behavior belongs in source/tests or a gate; current versions, open tasks, candidate hashes and one-off results belong in release or local evidence records.
 - Describe the applicable condition, decision and observable acceptance, with links to the owning code/tests. Preserve the reason a tempting alternative fails, without copying the conversation or making a particular implementation the only permitted solution. One unsafe cache design does not forbid all API caching; slow optional probes do not make cached in-memory metadata require a new request.
-- Validate changed links and instructions using the current repository checks. For a substantial or error-prone change, try a small realistic maintenance case without supplying the intended answer; include a case where the rule should not apply. Evaluate the resulting scope, decisions and evidence, not whether the Agent repeats the new wording.
+- Validate changed links and instructions using `npm run check:docs` and `npm run check:maintenance-skill-routing` (and `npm run check:mobile-skill` when `packages/mobile-skill/` changes). For a substantial or error-prone change, try a small realistic maintenance case without supplying the intended answer; include a case where the rule should not apply. Evaluate the resulting scope, decisions and evidence, not whether the Agent repeats the new wording.
 
 Remove superseded workarounds and keep ordinary maintenance flexible. Fixed ordering is justified for fragile publication, signing, installation and teardown operations, not every small edit. Maintaining guidance does not authorize a push, release, account change or unrelated configuration edit.

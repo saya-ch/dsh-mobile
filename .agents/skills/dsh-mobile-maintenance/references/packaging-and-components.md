@@ -120,6 +120,17 @@ Each fact has one owning file. `access.md` is the entry and the summary; the fou
 | Component version and platform targets | `references/channels.md` | each Component section, gated by `check:mobile-skill` |
 | Client versions, floors and the entry summary | `access.md` | Other clients and version floors, gated by `check:mobile-skill` |
 
+`npm run check:mobile-skill` enforces:
+
+- Per-section component versions and bidirectional platform targets for all 6 components (including Caddy and Funnel).
+- `access.md` client versions and floors (including the Windows client version from `DshMobile.Win.csproj` and `MINIMUM_ANDROID_APP_VERSION` from `src/version.ts`).
+- Recursive key-set parity between `packages/mobile-skill/locale/en.json` and `packages/mobile-skill/locale/zh.json`, plus matching `package.json` exports for every locale file.
+- The `packages/mobile-skill/index.mjs` `path` and description contract.
+- Dynamic reachability of every reference file under `packages/mobile-skill/references/`.
+- `LOCAL_ADMIN_PREFIX` route sync, `DiagnosticReason` sync and `REMOTE_ERROR_GUIDANCE` sync against the owning TypeScript modules.
+
+When packaging or changing `dsh.dataDirs` in `package.json`, keep credentials, pairing stores and TLS/remote state in `exclude`; see [Runtime and connectivity](runtime-and-connectivity.md#error-propagation-child-process-encoding-and-data-directories). For the Windows client sidecar pin alignment across plugin, client and manifest, run `node scripts/check-windows-sidecar-pin.mjs`.
+
 When an upstream version changes an RPC signature, an endpoint or a configuration shape, update the bundled skill
 in the same change, before the release that ships the new call: change the owning reference first, then the summary line in
 `access.md`, then the "Where to start" row if the entry point moved. Do not leave the old shape in place and do not
@@ -148,7 +159,13 @@ Check permissions, system logs, tool availability and disk space as appropriate.
 the person following the guide. When writing a path into user-facing instructions, trace it from the production
 construction site, not from the test that reproduced the failure.
 
-The related maintenance lesson: **purging a component is destructive and may not be reversible on the spot.** `POST /remote/<channel>/component/purge` deletes the binary and, for FRP, the configuration and the self-signed certificates too. Purging to clear test configuration cost an installed component that could not be reinstalled until the antivirus exclusion was added. Clear test state with a narrower operation where one exists, and confirm the environment can reinstall before removing a working component.
+The related maintenance lesson: **purging a component is destructive and may not be reversible on the spot.** `POST /api/mobile-access/remote/<channel>/component/purge` deletes the binary and, for FRP, the configuration and the self-signed certificates too. Purging to clear test configuration cost an installed component that could not be reinstalled until the antivirus exclusion was added. Clear test state with a narrower operation where one exists, and confirm the environment can reinstall before removing a working component.
+
+## Windows MSI and CAB extraction
+
+An MSI administrative install (`msiexec /a`) is not ordinary archive extraction: it can execute installer actions and create protected child ACLs that the calling account cannot read or remove. For portable components, keep extraction in the caller-owned staging directory through read-only database/CAB access, not elevation, ownership takeover or global ACL changes. [The Windows cpolar reader](../../../../src/windows-msi-extract.ts) never starts installer actions; [native fixture checks](../../../../tests/cpolar-readonly-msi.test.ts) and `smoke:cpolar-component` verify the resulting executable and cleanup without running it. Stage-specific errors must retain safe exit/timeout details without raw commands, paths or output.
+
+Read the pinned ZIP through Unicode-aware .NET paths into a single new MSI file, not a general archive destination. Bound entry count, declared and actual copied bytes, reject links/unsafe entry names, and close all streams. CAB extraction uses the Unicode `SetupIterateCabinetW` callback to select one verified member in a fresh directory; reject continuation, duplicate matches, incorrect sizes and callback errors. Windows system tar/expand commands and ANSI path handling differ; native smoke must keep Unicode staging paths rather than substituting ASCII to pass. Fixed PowerShell scripts use environment data and named streams, never the automatic `$input` variable, which can wait for subprocess stdin.
 
 ## The deploy tier, measured on a real host
 

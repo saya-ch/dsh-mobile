@@ -50,6 +50,7 @@ mobile-access/
     ├── origin/                control.json + config/settings.json + upstream.json
     ├── iroh/                  control.json + relay.json + sidecar/ (identity, peers, TLS)
     ├── iroh-identity.json     {"version":1,"endpointId","caFingerprint"}
+    ├── ingress-identity.json  pinned self-signed FRP ingress CA fingerprint (outside ingress/)
     └── ingress/               self-signed FRP entry CA and leaf
 ```
 
@@ -64,7 +65,7 @@ Every file here is owned by the plugin. Do not hand-edit, move or delete one to 
 | `cpolar` | cpolar account; Authtoken from `dashboard.cpolar.com/auth`; optional reserved subdomain | panel + `<state>/state/cpolar/cpolar.yml` | cpolar 3.3.18 |
 | `cloudflared` | Nothing for a quick tunnel; for a named tunnel: Cloudflare account, connector token, a hostname in that account, and the route pointing at `http://127.0.0.1:<port>` | `<state>/remote/cloudflared/tunnel.json` | cloudflared 2026.10.7 |
 | `frp` | A public VPS running frps (or an existing frps to attach to), plus a domain or public IPv4 | `<state>/remote/frp/config/settings.json` | frpc 0.70.1 |
-| `origin` | Their own reverse proxy terminating public HTTPS, plus reachable public ingress | `<state>/remote/origin/config/settings.json` | nothing (or Caddy, if managed mode) |
+| `origin` | Their own reverse proxy terminating public HTTPS, plus reachable public ingress | `<state>/remote/origin/config/settings.json` | nothing (or Caddy 2.11.7 with DNS plugin v0.4.3, if managed mode) |
 | `iroh` | The full Android app or Windows client (Alpha preview); clicking **Install / Update official component** in the panel | `<state>/remote/iroh/control.json`, plus `relay.json` for the relay choice | iroh host 0.1.0-alpha.3 |
 
 **Never perform an account step for the user.** Signing in to Tailscale, pasting a cpolar Authtoken, creating a Cloudflare tunnel and confirming an SSH host key all authorize access to their machine. Explain the step and let them do it.
@@ -85,9 +86,9 @@ State the trade-off instead of choosing silently: a remote channel puts the desk
 
 ## The iroh relay choice
 
-The iroh channel can use relays other than the stock n0 ones. The choice is optional: `default` keeps the n0 relays, `official` is the operator-run relay at `https://relay.saya.work/`, and `custom` takes your own `https://` origins. A chosen relay joins the n0 pool and races it by measured latency — it is a candidate, not a guarantee — and node discovery still runs through the n0 discovery services.
+The iroh channel can use relays other than the stock n0 ones: `default` (stock n0 relays), `official` (`https://relay.saya.work/`) or `custom` (your own `https://` origins). Chosen relays join the n0 pool and race it by measured latency; node discovery still uses n0.
 
-The choice lives in `<state>/remote/iroh/relay.json` (`{"version":1,"mode":"<default|official|custom>","urls":[...]}`). The plugin owns that file: **read it, change it through the management API.** Hand-editing it changes nothing, because the plugin holds the value in memory.
+The choice lives in `<state>/remote/iroh/relay.json` (`{"version":1,"mode":"<default|official|custom>","urls":[...]}`). **Read it from disk; change it through the management API** (hand-editing changes nothing because the plugin holds it in memory):
 
 ```bash
 # switch the iroh channel to the DSH Mobile relay (mode: official)
@@ -97,9 +98,9 @@ curl -s -X POST "$DSH_WEB_URL/api/mobile-access/remote/iroh/relay" \
   -d '{"mode":"official"}'
 ```
 
-A rejected body answers `400 iroh_relay_invalid`. A relay that cannot be reached reports `iroh_relay_unreachable`, and that is a **degradation hint, not a channel failure**: the configured relays share the candidate pool with the n0 relays, so the channel usually keeps working and the sidecar keeps running, and the panel names the unreachable relay instead of reporting a broken transport. Only a sidecar that reports the relay failure as fatal ends the channel, with the same code. When a relay answers again the sidecar sends one `relay-recovered` event and the panel clears the hint; reconnecting or restarting the channel clears it as well, and a later outage can be reported again. The recovery event is opt-in with `--relay-recovery`, which the plugin passes only when a relay is configured and the sidecar is `0.1.0-alpha.3` or newer, so an older plugin never receives an event type it does not know and keeps the hint until it reconnects. DSH Mobile and custom relays need a sidecar that understands `--relay-url`, which is `0.1.0-alpha.3` or newer. The plugin now pins `0.1.0-alpha.3`; if an older sidecar is still installed, the write is refused up front with `409 iroh_relay_sidecar_required` and the channel refuses to start with the same code instead of using the relay. `default` keeps working with older sidecars. When `providers.iroh.component.updateAvailable` is `true`, the panel displays an explicit **Update official component** button (both in the iroh component section and inline under the Relay note), and updating an already-enabled channel reconnects automatically; never install or update components without the user's explicit request.
+Non-default relays require sidecar `0.1.0-alpha.3` or newer (older sidecars refuse with `409 iroh_relay_sidecar_required`). An unreachable configured relay is a degradation hint (`iroh_relay_unreachable`), not a channel failure, and clears on `relay-recovered` or reconnect. When `providers.iroh.component.updateAvailable` is `true`, let the user click **Update official component** in the panel — never install or update components without their explicit request.
 
-The modes, the accepted URL shape and what a relay changes for pairing: [channels.md](references/channels.md#iroh).
+Full relay modes, accepted URL rules, recovery events and pairing effects: [channels.md](references/channels.md#iroh).
 
 ## Writing configuration
 
@@ -107,16 +108,16 @@ Read state from files. **Change it through the local management API.**
 
 The plugin holds configuration in memory: it reads each settings file once when the plugin activates and only updates that copy when a management route writes it. Editing `<state>/remote/.../settings.json` directly therefore changes nothing — the panel keeps showing the previous value, and the channel keeps using it.
 
-Every local management route needs two things:
+`adminRoute` in `src/plugin.ts` registers `/api/mobile-access` with `auth: 'required'`. On DSH 0.3+/0.4+ (`!legacyAdminAdmission`), the DSH WebServer requires desktop authentication (`peer.principal.kind === 'owner'`, e.g. via `dsh-host-authentication-token` or an authenticated browser session). Because `$DSH_WEB_URL` in an agent shell carries no authentication token, an unauthenticated `curl "$DSH_WEB_URL/api/mobile-access/..."` returns HTTP `401` (`admin_authentication_required`) on DSH 0.3+/0.4+. Only legacy DSH hosts with loopback admission accept unauthenticated loopback calls. In addition, both `POST` and `DELETE` require an `Origin` header equal to `$DSH_WEB_URL` — without it the gateway answers `403 forbidden` before validating the body.
 
-- the base URL, available as `$DSH_WEB_URL` in the agent shell;
-- an `Origin` header equal to that same URL. Without it the gateway answers `403 forbidden` before it validates anything.
+- **From an agent shell without desktop auth:** inspect config/state files under `<state>`, read `<state>/logs/dsh-mobile.log`, and run CLI commands (`dsh-mobile setup`, etc.).
+- **Changing settings or reading live runtime state:** use the DSH UI panel, an authenticated browser session holding desktop auth, or (only on legacy DSH hosts with loopback admission) curl with `$DSH_WEB_URL` and `Origin: $DSH_WEB_URL`.
 
 ```bash
-# read the current state of every channel
+# read the current state of every channel (requires desktop auth on DSH 0.3+/0.4+)
 curl -s "$DSH_WEB_URL/api/mobile-access/remote/control" -H "Origin: $DSH_WEB_URL"
 
-# write FRP configuration
+# write FRP configuration (POST and DELETE both require Origin: $DSH_WEB_URL)
 curl -s -X POST "$DSH_WEB_URL/api/mobile-access/remote/frp/configure" \
   -H "Content-Type: application/json" \
   -H "Origin: $DSH_WEB_URL" \
@@ -149,7 +150,7 @@ Read files under `<state>` (all are JSON unless noted):
 - Components: `components/<name>/<version>/`.
 - Log: `logs/dsh-mobile.log`, one JSON object per line: `{"timestamp","level","logger":"dsh-mobile","message"}`.
 
-Runtime state (`state`, `origin`, `errorCode`, `loginUrl`, `setupUrl`) is **in memory only** — it is not on disk, so the management API is the only way to read it. That API is callable from the agent shell: the gateway admits a loopback peer, a POST additionally needs the `Origin` header described above, and DSH desktop authentication is only demanded for a non-loopback peer. Files answer "what is configured"; the API answers "what is running".
+Runtime state (`state`, `origin`, `errorCode`, `loginUrl`, `setupUrl`) is **in memory only** — it is not on disk, so the management API is the only way to read it. On DSH 0.3+/0.4+, that route requires desktop authentication (`auth: 'required'`, owner principal) — a bare `curl` from an agent shell without a desktop auth token gets `401`, so ask the user to read/copy it from the panel (or use an authenticated browser session). Only legacy DSH hosts with loopback admission accept unauthenticated loopback calls. Both `POST` and `DELETE` additionally require `Origin: $DSH_WEB_URL`. Files answer "what is configured"; the API answers "what is running".
 
 ## Reading the log
 
@@ -182,7 +183,7 @@ The phone can receive notifications for questions, plans, approvals, responses, 
 - **Android Chrome candidate:** in a regular tab of stable Google Chrome on Android, use **Prepare browser → Enable**. No Home Screen installation is needed. The host needs outbound HTTPS to `fcm.googleapis.com` and Chrome needs Google's push infrastructure. Physical Chrome delivery and taps remain unverified. Other Chromium browsers, embedded WebViews and ordinary iOS Safari tabs do not qualify. Android App task notifications and iOS Web Push are unchanged.
 - Preferences and consent belong to the paired browser installation on its origin. Use **Repair** if the settings offer it after a subscription mismatch, or **Disable** to stop new Host sends while keeping the browser subscription. Disable Chrome before a downgrade when possible: older builds cannot deliver FCM; do not reset all push state or remove pairings as a downgrade workaround.
 
-Routes under `/mobile-access/push/`: `config`, `subscription`, `preferences`, `disable`, `test`, `resolve`. Permission and enrollment follow the user's explicit gesture in DSH General settings, not page load. A test accepted by the provider is not a physical delivery receipt.
+Routes under `/mobile-access/push/`: `config`, `subscription`, `preferences`, `disable`, `test`, `resolve`. Device-side APNs routes live under `/mobile-access/push/apns/`: `config`, `enroll`, `token`, `preferences`, `disable`, `test`. Permission and enrollment follow the user's explicit gesture in DSH General settings, not page load. A test accepted by the provider is not a physical delivery receipt.
 
 - **iOS App push (APNs):** configured under **Mobile access → Settings** (alongside Diagnostics and Device) through the strictly loopback-only `/api/mobile-access/push/apns` route; the `.p8` key is write-only and never echoed back.
 - **Agent Team response deferral:** when DSH exposes the optional `subagents` runtime, ordinary lead responses on Web Push, iOS APNs and Android task notifications/progress wait for teammates to settle within the 30-minute outcome expiry so only the latest lead turn notifies.
@@ -198,6 +199,8 @@ The phone is not the only front end, and their versions are independent of the p
 | Android app, iroh | **0.7.0+**, full app (**0.8.15+** for `relay` descriptors) | The compatibility APK and mobile browsers cannot use iroh at all; `default` (n0) keeps working on 0.7.0+ |
 | Windows desktop client | own `windows-v*` track, currently 0.1.8-alpha | A WebView2 shell opening the same authenticated page and pairing link; Windows 10 1809+/11 x64 (Evergreen WebView2). Also supports iroh via `phone-sim` (including `--relay-url` with sidecar `0.1.0-alpha.3`, without `PeerPath` reporting or relay outage probing) |
 | iOS / iPadOS | Safari, PWA | Add to Home Screen is required for Web Push |
+| iOS preview app | source preview, no public release track | Native APNs notifications configured via `/api/mobile-access/push/apns` |
+| HarmonyOS preview client | unreleased source preview, no release track | No iroh support |
 | Any browser | current | Works for LAN, Funnel, cpolar, cloudflared, frp and origin; **not** iroh |
 
 Never equate the plugin version with a client version: a client can be behind the plugin and still work, and the plugin's release does not advance the Windows or Android version. When a user reports "version mismatch", ask which product they mean.
@@ -209,16 +212,16 @@ Users describe symptoms and wishes, not channels. Match the request, then read o
 | The user says | Start with | Then |
 |---|---|---|
 | "My phone can't connect" | `GET /remote/control` for `state` and `errorCode`, and the log | The channel section in [channels.md](references/channels.md); check LAN vs remote first — they fail independently |
-| "Read the diagnosis for me" | `GET /diagnostics`, its `checks` and `report` | [diagnostics.md](references/diagnostics.md) for what each reason means and what the computer cannot measure |
-| "Help me set up remote access" | [Choosing a channel](#choosing-a-channel) | Write the configuration through the API, then pair |
-| "Pair my new phone" | Ask whether the phone is at hand **first** | Open a window, put the QR in the reply, give the complete `pairUrl` |
+| "Read the diagnosis for me" | `GET /diagnostics`, its `checks` and `report` | [diagnostics.md](references/diagnostics.md#connection-diagnostics) for what each reason means and what the computer cannot measure |
+| "Help me set up remote access" | [Choosing a channel](#choosing-a-channel) | Write the configuration through the API ([management-api.md](references/management-api.md#per-channel-configuration)), then pair |
+| "Pair my new phone" | Ask whether the phone is at hand **first** | Open a window ([management-api.md](references/management-api.md#pairing)), put the QR in the reply, give the complete `pairUrl` ([pairing.md](references/pairing.md#pairing-codes)) |
 | "Which channel should I use?" | [Choosing a channel](#choosing-a-channel) | State the trade-off instead of picking silently |
-| "Turn remote access on/off" | `POST /remote/control` | The switch is persisted; readiness is a separate question |
+| "Turn remote access on/off" | `POST /remote/control` | The switch is persisted; readiness is a separate question ([management-api.md](references/management-api.md#channels-and-switching)) |
 | "Use a different relay for iroh" | `POST /remote/iroh/relay` | The relay is a channel setting, not a pairing one; the accepted URL shape is in [channels.md](references/channels.md#iroh) |
 | "Update the iroh sidecar / DSH Mobile relay is disabled" | `GET /remote/control` (`providers.iroh.component`) | Check `updateAvailable`, `version`, `targetVersion` and `previousVersion`; let the user click **Update official component** or explicitly confirm `POST /remote/iroh/component/install` (`{confirm:true}`) |
-| "I lost my phone, cut it off" | `GET /remote/devices` to find it, then `POST /remote/devices/revoke` | Revoking deletes the record and drops its live connections immediately |
+| "I lost my phone, cut it off" | `GET /remote/devices` to find it, then `POST /remote/devices/revoke` | Revoking deletes the record and drops its live connections immediately ([pairing.md](references/pairing.md#revoking)) |
 | "My phone gets no notifications" | [Web Push](#web-push-notifications) | Stable HTTPS, Apple Home Screen vs. Android Chrome candidate vs. independent App task reminders |
-| "Some third-party plugin doesn't work on the phone" | `GET /remote/websocket-paths` and `GET /remote/websocket-paths/blocked` | Allow the exact path with `POST /remote/websocket-paths` |
+| "Some third-party plugin doesn't work on the phone" | `GET /remote/websocket-paths` and `GET /remote/websocket-paths/blocked` | Allow the exact path with `POST /remote/websocket-paths` ([management-api.md](references/management-api.md#per-channel-configuration)) |
 | "The page looks broken on the phone" | Try the page with `?frontend=stock` appended | If that fixes it, the mobile boot rewrite is involved, not the channel |
 | "How do I update the plugin?" | `GET /release` reports `installedVersion`, `latestVersion`, `updateAvailable` | Let the user run the update; never call `/release/update` yourself |
 | "Is my app too old?" | [Other clients](#other-clients-and-version-floors) | Plugin and client versions are independent tracks |
