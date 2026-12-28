@@ -31,6 +31,7 @@ import {
   resolveMobileRightbarLayout,
 } from '../src/mobile-layout.js'
 import {
+  notifyNativeBackConsumed,
   resetBackOpensDrawerEnabled,
   writeBackOpensDrawerEnabled,
 } from '../src/back-opens-drawer.js'
@@ -1551,6 +1552,19 @@ describe('dedicated mobile layout boot', () => {
       window.dispatchEvent(event)
       return event
     }
+    // At-target EventTarget listeners run in registration order rather than
+    // true DOM capture-before-bubble order, so register the higher-priority
+    // overlay listener before applyMobileLayout to simulate a pre-layout consumer.
+    let earlierOverlayMode: 'off' | 'prevent' | 'stop-and-notify' = 'off'
+    const earlierOverlay = (event: Event): void => {
+      if (earlierOverlayMode === 'off') return
+      event.preventDefault()
+      if (earlierOverlayMode === 'stop-and-notify') {
+        event.stopImmediatePropagation()
+        notifyNativeBackConsumed(window)
+      }
+    }
+    window.addEventListener('dsh-mobile:native-back', earlierOverlay)
     try {
       applyMobileLayout({
         effect: (effect: () => void | (() => void)) => {
@@ -1628,19 +1642,26 @@ describe('dedicated mobile layout boot', () => {
       expect(back().defaultPrevented).toBe(true)
       expect(controller?.getSnapshot().sidebarOpen).toBe(true)
 
-      // Higher-priority capture-phase overlay dismissal clears the armed exit window.
+      // Higher-priority overlay consuming Back within 1.5s clears the exit window.
       expect(back().defaultPrevented).toBe(true)
       expect(controller?.getSnapshot().sidebarOpen).toBe(false)
       vi.advanceTimersByTime(200)
-      const overlayCapture = (event: Event): void => {
-        event.preventDefault()
-        event.stopImmediatePropagation()
-      }
-      window.addEventListener('dsh-mobile:native-back', overlayCapture, { capture: true })
-      const overlayBack = back()
-      expect(overlayBack.defaultPrevented).toBe(true)
+      earlierOverlayMode = 'prevent'
+      expect(back().defaultPrevented).toBe(true)
       expect(controller?.getSnapshot().sidebarOpen).toBe(false)
-      window.removeEventListener('dsh-mobile:native-back', overlayCapture, { capture: true })
+      earlierOverlayMode = 'off'
+      vi.advanceTimersByTime(200)
+      expect(back().defaultPrevented).toBe(true)
+      expect(controller?.getSnapshot().sidebarOpen).toBe(true)
+
+      // Stopped propagation with notifyNativeBackConsumed also clears the exit window.
+      expect(back().defaultPrevented).toBe(true)
+      expect(controller?.getSnapshot().sidebarOpen).toBe(false)
+      vi.advanceTimersByTime(200)
+      earlierOverlayMode = 'stop-and-notify'
+      expect(back().defaultPrevented).toBe(true)
+      expect(controller?.getSnapshot().sidebarOpen).toBe(false)
+      earlierOverlayMode = 'off'
       vi.advanceTimersByTime(200)
       expect(back().defaultPrevented).toBe(true)
       expect(controller?.getSnapshot().sidebarOpen).toBe(true)
@@ -1653,6 +1674,7 @@ describe('dedicated mobile layout boot', () => {
       writeBackOpensDrawerEnabled(false)
       expect(back().defaultPrevented).toBe(false)
     } finally {
+      window.removeEventListener('dsh-mobile:native-back', earlierOverlay)
       viewport.wide = false
       writeBackOpensDrawerEnabled(false)
       resetBackOpensDrawerEnabled()

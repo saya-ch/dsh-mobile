@@ -258,6 +258,19 @@ describe('native mobile presentation', () => {
     const layers = { detailsOpen: false, drawerOpen: false, mainPanelOpen: false, canOpenDrawer: true }
     const openDrawer = vi.fn(() => { layers.drawerOpen = true; layers.canOpenDrawer = false })
     const closeDrawer = vi.fn(() => { layers.drawerOpen = false; layers.canOpenDrawer = true })
+    // At-target EventTarget listeners run in registration order rather than
+    // true DOM capture-before-bubble order, so register before installStockMobileBack
+    // to model a higher-priority Back consumer.
+    let earlierOverlayMode: 'off' | 'prevent' | 'stop-and-notify' = 'off'
+    const earlierOverlay = (event: Event): void => {
+      if (earlierOverlayMode === 'off') return
+      event.preventDefault()
+      if (earlierOverlayMode === 'stop-and-notify') {
+        event.stopImmediatePropagation()
+        notifyNativeBackConsumed(view)
+      }
+    }
+    view.addEventListener('dsh-mobile:native-back', earlierOverlay)
     const stop = installStockMobileBack(
       view as never,
       () => layers,
@@ -301,31 +314,32 @@ describe('native mobile presentation', () => {
     expect(back().defaultPrevented).toBe(false)
     expect(openDrawer).toHaveBeenCalledTimes(3)
 
-    // Capture-phase overlay dismissal within 1.5s clears the exit window.
+    // Higher-priority overlay consuming Back within 1.5s clears the exit window.
     layers.drawerOpen = true
     layers.canOpenDrawer = false
     expect(back().defaultPrevented).toBe(true)
     expect(closeDrawer).toHaveBeenCalledTimes(3)
-    const overlayCapture = (event: Event): void => {
-      event.preventDefault()
-      event.stopImmediatePropagation()
-    }
-    view.addEventListener('dsh-mobile:native-back', overlayCapture, { capture: true })
     time = 4700
+    earlierOverlayMode = 'prevent'
     expect(back().defaultPrevented).toBe(true)
-    view.removeEventListener('dsh-mobile:native-back', overlayCapture, { capture: true })
+    expect(openDrawer).toHaveBeenCalledTimes(3)
+    earlierOverlayMode = 'off'
     time = 4900
     expect(back().defaultPrevented).toBe(true)
     expect(openDrawer).toHaveBeenCalledTimes(4)
 
-    // Earlier capture-phase notification also clears the exit window.
+    // Stopped propagation with notifyNativeBackConsumed also clears the exit window.
     expect(back().defaultPrevented).toBe(true)
     expect(closeDrawer).toHaveBeenCalledTimes(4)
     time = 5100
-    notifyNativeBackConsumed(view)
+    earlierOverlayMode = 'stop-and-notify'
+    expect(back().defaultPrevented).toBe(true)
+    expect(openDrawer).toHaveBeenCalledTimes(4)
+    earlierOverlayMode = 'off'
     time = 5300
     expect(back().defaultPrevented).toBe(true)
     expect(openDrawer).toHaveBeenCalledTimes(5)
+    view.removeEventListener('dsh-mobile:native-back', earlierOverlay)
     stop()
   })
 
