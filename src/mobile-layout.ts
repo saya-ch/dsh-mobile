@@ -18,6 +18,7 @@ import {
 import {
   BackDrawerController,
   attachNativeBackResetGuard,
+  isAndroidNativeApp,
   readBackOpensDrawerEnabled,
   subscribeBackOpensDrawerEnabled,
 } from './back-opens-drawer.js'
@@ -1424,7 +1425,7 @@ export function apply(ctx: MobileClientContext): void {
         drawerOpen: narrow && state.sidebarOpen,
         mainPanelOpen: state.panelInfo.activePanelId !== null,
         canOpenDrawer: narrow,
-      }, readBackOpensDrawerEnabled())
+      }, isAndroidNativeApp(window) && readBackOpensDrawerEnabled())
       if (action === 'close-details') {
         event.preventDefault()
         requestDetailsClose()

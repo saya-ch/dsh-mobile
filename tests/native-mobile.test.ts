@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { stockOwnsMobileDrawer, tryAutoLoadEarlier } from '../src/native-mobile.js'
+import { stockDrawerState, stockOwnsMobileDrawer, tryAutoLoadEarlier } from '../src/native-mobile.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { activeSessionForSoftEnter, BROWSER_COMPOSER_EDITOR_QUERY, bindBrowserComposerSoftEnter, bindComposerSoftEnter, bindHistoryAutoLoadGate, composerIsLandingHero, createDocumentCompositionGuard, createHeaderStripPanController, createHistoryAutoLoadGate, createSwitchComputerHold, dispatchComposerImageDrop, drawerScrimVisible, HISTORY_INTENT_LISTENER_OPTIONS, HISTORY_SCROLL_QUIET_MS, installNativeMobileSurface, installStockMobileBack, isBrowserTouchEnterLineBreak, isComposerMediaOriginCurrent, isSoftKeyboardEnterLineBreak, markNativeMobileSettings, measureHeaderStripOverflow, mediaActionClassName, nativeAppOwnsComposerEnter, NATIVE_MOBILE_OVERLAY_QUERY, NATIVE_MOBILE_STYLES, NATIVE_MOBILE_TOGGLE_QUERY, preflightComposerImageDrop, resolveBrowserComposerEditor, resolveComposerSessionOrigin, resolveHistoryGateIdentity, resolveNativeMobileFrame, resolveNativeMobileLanguage, shouldAutoLoadEarlier, stockMainPanelOpen, syncHistoryLoaderLabel, SWITCH_COMPUTER_CLICK_SUPPRESSION_MS, SWITCH_COMPUTER_LONG_PRESS_MS, SWITCH_COMPUTER_MOVE_TOLERANCE_PX, SWITCH_COMPUTER_NATIVE_ACTION } from '../src/native-mobile.js'
 import { BackDrawerController, notifyNativeBackConsumed } from '../src/back-opens-drawer.js'
@@ -251,8 +251,67 @@ describe('native mobile presentation', () => {
     stop()
   })
 
+  it('uses the live stock toggle and the frame marker during the collapse animation', () => {
+    const view = Object.assign(new EventTarget(), { __DSH_MOBILE_NATIVE__: {}, navigator: { userAgent: 'Android' } })
+    let width = 768
+    let collapsed = false
+    let upstream = false
+    let ariaDisabled = false
+    const frame = {
+      isConnected: true,
+      contains: () => true,
+      querySelector: () => upstream ? {} : null,
+      hasAttribute: (key: string) => key === 'data-sidebar-collapsed' && collapsed,
+    }
+    const root = { isConnected: true, contains: () => true, classList: ['sidebar_root'] }
+    const toggle = {
+      isConnected: true,
+      disabled: false,
+      matches: () => false,
+      getAttribute: (key: string) => key === 'aria-disabled' && ariaDisabled ? 'true' : null,
+    }
+    const current = () => stockDrawerState(width <= 768, frame as never, root as never, toggle as never)
+    const closeDrawer = vi.fn(() => { collapsed = true })
+    const openDrawer = vi.fn(() => { collapsed = false })
+    const stop = installStockMobileBack(view as never, () => {
+      const state = current()
+      return { detailsOpen: false, drawerOpen: state === 'open', canOpenDrawer: state === 'closed', mainPanelOpen: false }
+    }, { closeDetails: vi.fn(), closeDrawer, openDrawer, closeMainPanel: vi.fn() }, { isEnabled: () => true })
+    const back = () => !view.dispatchEvent(new Event('dsh-mobile:native-back', { cancelable: true }))
+    try {
+      expect(back()).toBe(true)
+      expect(current()).toBe('closed')
+      expect(back()).toBe(false)
+      expect(closeDrawer).toHaveBeenCalledOnce()
+      width = 769
+      expect(back()).toBe(false)
+      width = 768
+      upstream = true
+      expect(back()).toBe(false)
+      upstream = false
+      toggle.disabled = true
+      expect(back()).toBe(false)
+      toggle.disabled = false
+      ariaDisabled = true
+      expect(back()).toBe(false)
+      ariaDisabled = false
+      expect(back()).toBe(true)
+      expect(openDrawer).toHaveBeenCalledOnce()
+      toggle.disabled = true
+      expect(back()).toBe(false)
+      expect(closeDrawer).toHaveBeenCalledOnce()
+      toggle.disabled = false
+      root.classList.push('sidebar_collapsed')
+      expect(current()).toBe('closed')
+      frame.isConnected = false
+      expect(current()).toBeNull()
+    } finally {
+      stop()
+    }
+  })
+
   it('opens the stock drawer on Back when opted in and preserves the 1500ms double-back exit window', () => {
-    const view = new EventTarget()
+    const view = Object.assign(new EventTarget(), { __DSH_MOBILE_NATIVE__: {}, navigator: { userAgent: 'OpenHarmony' } })
     let time = 0
     let enabled = false
     const layers = { detailsOpen: false, drawerOpen: false, mainPanelOpen: false, canOpenDrawer: true }
@@ -287,8 +346,11 @@ describe('native mobile presentation', () => {
     expect(back().defaultPrevented).toBe(false)
     expect(openDrawer).not.toHaveBeenCalled()
 
-    // Opted in opens the drawer on Back when nothing is open.
+    // A saved opt-in on another native host must still pass through.
     enabled = true
+    expect(back().defaultPrevented).toBe(false)
+    expect(openDrawer).not.toHaveBeenCalled()
+    view.navigator.userAgent = 'Android'
     expect(back().defaultPrevented).toBe(true)
     expect(openDrawer).toHaveBeenCalledTimes(1)
 

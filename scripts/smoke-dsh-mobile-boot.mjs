@@ -584,6 +584,26 @@ async function inspectBrowser(baseUrl, logs, directoryRoot) {
 }
 
 /**
+ * The Workspace Files wire shape of the host under test.
+ *
+ * DSH 0.4.0-alpha.2 changed the six `workspaceFiles` RPCs to take a
+ * `WorkspaceLocation` (`{ path, hostId? }`) instead of a bare path string, and
+ * made an absolute path mandatory. DSH 0.3 and earlier take the string. The
+ * shape is read from the host rather than guessed from a version number: the
+ * probe is made in the newer shape, and the Host's own refusal names the field
+ * the endpoint expects. An absolute path is used, because a relative one is
+ * refused for a second, unrelated reason.
+ */
+async function workspaceFileShape(phone, sessionId, absolutePath, logs) {
+  const probe = await mobileRpc(phone, 'workspaceFiles/stat', { workspaceFileScopeId: sessionId, location: { path: absolutePath } })
+  const code = probe.body?.result?.error?.code
+  // The Host refused the field the newer shape names, so it takes the old one.
+  if (code === 'gateway/arguments-invalid') return 'path'
+  if (probe.body?.result?.ok === true) return 'location'
+  throw new Error(`Mobile gateway could not read the Workspace Files wire shape: ${sanitized(JSON.stringify(probe))}\n${logs()}`)
+}
+
+/**
  * Prove one real workspace file can be stat'd, read as text and read as bytes
  * through the paired mobile origin. A preview that cannot reach the Host fails
  * somewhere on this chain, so the read is the smallest honest end-to-end check.
@@ -602,7 +622,17 @@ async function verifyMobileFilePreview(phone, directoryRoot, logs) {
   }
   const sessionId = created.body.result.value.sessionId
 
-  const stat = await mobileRpc(phone, 'workspaceFiles/stat', { workspaceFileScopeId: sessionId, path: PREVIEW_TEXT_FILE })
+  // The Host's wire shape is read from the Host, and an absolute path is used
+  // throughout: DSH 0.4 refuses a relative one for a reason of its own, which
+  // would hide the shape the check is about.
+  const textPath = join(directoryRoot, PREVIEW_TEXT_FILE)
+  const binaryPath = join(directoryRoot, PREVIEW_BINARY_FILE)
+  const shape = await workspaceFileShape(phone, sessionId, textPath, logs)
+  const target = (path, extra) => shape === 'location'
+    ? { workspaceFileScopeId: sessionId, location: { path }, ...extra }
+    : { workspaceFileScopeId: sessionId, path, ...extra }
+
+  const stat = await mobileRpc(phone, 'workspaceFiles/stat', target(textPath))
   const statValue = stat.body?.result?.value
   if (stat.status !== 200 || stat.body?.result?.ok !== true || typeof statValue?.absolutePath !== 'string'
     || typeof statValue.version !== 'string' || statValue.bytes !== PREVIEW_TEXT_BYTES.length) {
@@ -612,18 +642,14 @@ async function verifyMobileFilePreview(phone, directoryRoot, logs) {
     throw new Error(`workspaceFiles/stat resolved an unexpected path: ${sanitized(JSON.stringify(statValue))}`)
   }
 
-  const read = await mobileRpc(phone, 'workspaceFiles/read', {
-    workspaceFileScopeId: sessionId, path: PREVIEW_TEXT_FILE, range: {},
-  })
+  const read = await mobileRpc(phone, 'workspaceFiles/read', target(textPath, { range: {} }))
   const readValue = read.body?.result?.value
   if (read.status !== 200 || read.body?.result?.ok !== true
     || readValue?.text?.trimEnd() !== PREVIEW_TEXT_BYTES.trimEnd() || readValue.offset !== 1 || readValue.eof !== true || readValue.lines !== 1) {
     throw new Error(`Mobile gateway workspaceFiles/read did not return the real file text: ${sanitized(JSON.stringify(read))}\n${logs()}`)
   }
 
-  const bytes = await mobileRpc(phone, 'workspaceFiles/readBytes', {
-    workspaceFileScopeId: sessionId, path: PREVIEW_BINARY_FILE, options: {},
-  }, { expectMultipart: true })
+  const bytes = await mobileRpc(phone, 'workspaceFiles/readBytes', target(binaryPath, { options: {} }), { expectMultipart: true })
   if (bytes.status !== 200 || bytes.envelopeType !== 'server-response'
     || !bytes.contentType.startsWith('multipart/form-data')
     || bytes.attachmentCount !== 1 || bytes.codec !== 'bytes' || bytes.partIsBlob !== true
@@ -634,9 +660,7 @@ async function verifyMobileFilePreview(phone, directoryRoot, logs) {
 
   // The Host failure has to travel back as an RPC error, not as a gateway 5xx:
   // that separation is what tells a missing file apart from a broken preview.
-  const missing = await mobileRpc(phone, 'workspaceFiles/read', {
-    workspaceFileScopeId: sessionId, path: 'preview-smoke-missing.md', range: {},
-  })
+  const missing = await mobileRpc(phone, 'workspaceFiles/read', target(join(directoryRoot, 'preview-smoke-missing.md'), { range: {} }))
   if (missing.status !== 200 || missing.body?.result?.ok !== false
     || missing.body.result.error?.code !== 'workspace-file/not-found') {
     throw new Error(`Mobile gateway did not report a Host not-found for a missing preview file: ${sanitized(JSON.stringify(missing))}\n${logs()}`)
@@ -647,7 +671,7 @@ async function verifyMobileFilePreview(phone, directoryRoot, logs) {
     throw new Error(`Mobile boot graph dropped the document preview module: ${sanitized(JSON.stringify(plan?.entries?.map(row => row.id) ?? []))}`)
   }
 
-  console.log(`Mobile gateway preview read real text and ${String(PREVIEW_BINARY_BYTES.length)} binary bytes over POST /api/workspaceFiles/{stat,read,readBytes} (csrf=${String(read.csrfCookie)}, transportOwnsHost=${String(read.transportOwnsHost)})`)
+  console.log(`Mobile gateway preview read real text and ${String(PREVIEW_BINARY_BYTES.length)} binary bytes over POST /api/workspaceFiles/{stat,read,readBytes} in the ${shape} wire shape (csrf=${String(read.csrfCookie)}, transportOwnsHost=${String(read.transportOwnsHost)})`)
 }
 
 async function main() {

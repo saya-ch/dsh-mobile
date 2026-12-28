@@ -1594,8 +1594,12 @@ describe('dedicated mobile layout boot', () => {
       expect(back().defaultPrevented).toBe(false)
       expect(controller?.getSnapshot().sidebarOpen).toBe(false)
 
-      // Enabled: Back opens the sidebar; closing with Back arms the 1500ms exit window.
+      // A saved preference must not intercept Back on another host.
       writeBackOpensDrawerEnabled(true)
+      expect(back().defaultPrevented).toBe(false)
+      expect(controller?.getSnapshot().sidebarOpen).toBe(false)
+      Object.assign(window, { __DSH_MOBILE_NATIVE__: {}, navigator: { userAgent: 'Android' } })
+      // Enabled: Back opens the sidebar; closing with Back arms the 1500ms exit window.
       expect(back().defaultPrevented).toBe(true)
       expect(controller?.getSnapshot().sidebarOpen).toBe(true)
       expect(back().defaultPrevented).toBe(true)

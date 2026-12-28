@@ -1,7 +1,7 @@
-import { browserHandoff, parseViewerAddress, readViewerFile, type ShareStage, type ViewerStat } from './mobile-viewer-file-share.js'
+import { browserHandoff, parseViewerAddress, readViewerFile, type ShareStage, type ViewerFile, type ViewerStat } from './mobile-viewer-file-share.js'
 import type { ViewerNativeSendResult } from './mobile-viewer-native-share.js'
 import type { ViewerNativeSaveResult } from './mobile-viewer-native-save.js'
-import { WORKSPACE_FILES_STAT_ENDPOINT, workspaceFileShapeOf, type WorkspaceFilesDescriptor, type WorkspaceFileShape, type WorkspaceLocation } from './workspace-files-shape.js'
+import { WORKSPACE_FILES_STAT_ENDPOINT, isAbsoluteWorkspacePath, resolveWorkspacePath, workspaceFileShapeOf, type WorkspaceFilesDescriptor, type WorkspaceFileShape, type WorkspaceLocation } from './workspace-files-shape.js'
 
 interface Source<T> { getSnapshot(): T; subscribe(fn: () => void): () => void }
 interface Target { navigationRevision?: number; occurrence?: { signal: AbortSignal; navigation: Source<{ address: string; revision: number }> } }
@@ -9,7 +9,9 @@ export interface ViewerServices {
   sidebarRight: { focusedTarget(node: Element): Target | undefined; isTargetCurrent(target: Target): boolean; mounted: Source<unknown> }
   remote: { workspaceFiles: { stat(session: string, path: string | WorkspaceLocation, signal: AbortSignal): Promise<{ ok: boolean; value?: ViewerStat; error?: { code?: string } }> } }
   /** The mounted Remote descriptors, which name the wire shape this host takes. */
-  typert?: { readonly remotes?: { get(endpoint: string): WorkspaceFilesDescriptor | undefined } }
+  typert?: { readonly remotes?: { get(endpoint: string): WorkspaceFilesDescriptor | undefined } } | undefined
+  /** The Session's working directory, used to absolutize a workspace-relative address path (DSH 0.4 requires one). */
+  workingDirectory?: ((sessionId: string) => string | undefined) | undefined
   connection: { state: Source<string | undefined> }
 }
 /** Menu row labels. `save` stays optional so a caller that predates the save channel keeps its
@@ -70,6 +72,102 @@ function positionMenu(dialog: HTMLDialogElement, owner: Element) {
 }
 
 /**
+ * The subset of injected services the viewer menu reads.
+ *
+ * The injected context is a Cordis proxy: spreading it copies only its own
+ * properties (just `fiber`) and loses every service resolved through the
+ * proxy's get trap, so the reader is copied field by field.
+ */
+export interface ViewerServiceContext {
+  readonly sidebarRight: ViewerServices['sidebarRight']
+  readonly remote: ViewerServices['remote']
+  readonly typert?: ViewerServices['typert']
+  readonly connection: ViewerServices['connection']
+}
+
+/** Build the viewer menu services from an injected Cordis context. */
+export function createViewerServices(
+  services: ViewerServiceContext,
+  workingDirectory?: (sessionId: string) => string | undefined,
+): ViewerServices {
+  return {
+    sidebarRight: services.sidebarRight,
+    remote: services.remote,
+    typert: services.typert,
+    connection: services.connection,
+    workingDirectory,
+  }
+}
+
+/** The Session service reads needed to resolve a relative viewer address. */
+export interface ViewerSessionList {
+  binding?(id: string): {
+    readonly session: {
+      workingDirectory?(): string | undefined
+      readonly projections?: {
+        faceOf(key: 'workingDirectory'): { getSnapshot(): unknown }
+      }
+    }
+  } | undefined
+  readonly list?: {
+    getSnapshot(): {
+      readonly projectionsBySession?: Readonly<Record<string, {
+        readonly values: { readonly workingDirectory?: unknown }
+      }>>
+      readonly byId?: Readonly<Record<string, {
+        readonly cwd?: string
+        readonly projectionValues?: { readonly workingDirectory?: unknown }
+      }>>
+    }
+  }
+}
+
+/**
+ * The Session's current working directory.
+ *
+ * A move can leave the list row pointing at a different file with the same name.
+ * Borrow the retained Session at read time, then check the shared projection
+ * for unopened Sessions before falling back to the row and its original cwd.
+ */
+export function sessionWorkingDirectory(sessions: ViewerSessionList | undefined, sessionId: string): string | undefined {
+  try {
+    const session = sessions?.binding?.(sessionId)?.session
+    // DSH 0.3 exposes the live projection face directly.
+    const live = session?.workingDirectory?.() ?? session?.projections?.faceOf('workingDirectory').getSnapshot()
+    if (typeof live === 'string' && live !== '') return live
+
+    const snapshot = sessions?.list?.getSnapshot()
+    const shared = snapshot?.projectionsBySession?.[sessionId]?.values.workingDirectory
+    if (typeof shared === 'string' && shared !== '') return shared
+
+    const row = snapshot?.byId?.[sessionId]
+    const projected = row?.projectionValues?.workingDirectory
+    return typeof projected === 'string' && projected !== '' ? projected : row?.cwd
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The path one file is addressed by, in the spelling the host reads it.
+ *
+ * DSH 0.4 requires an absolute location path, and the Host refuses a
+ * relative one before it ever reaches the file. A Session-relative address
+ * path is therefore joined to the Session's working directory, the same base
+ * DSH itself uses when it builds the address. A file on another execution
+ * host already carries that host's absolute path, so it is left as it is, and
+ * a host that takes the bare path is left with the address as it stands.
+ */
+export function viewerFilePath(
+  shape: WorkspaceFileShape | undefined,
+  workingDirectory: string | undefined,
+  file: ViewerFile,
+): string {
+  if (shape !== 'location' || file.hostId !== undefined) return file.path
+  return resolveWorkspacePath(workingDirectory, file.path)
+}
+
+/**
  * Stat one file in the shape the host's mounted endpoint accepts.
  *
  * The shape comes from the endpoint's own descriptor, so a host that names
@@ -87,6 +185,11 @@ export async function statWorkspaceFile(
   shape: WorkspaceFileShape | undefined,
 ): Promise<{ ok: boolean; value?: ViewerStat; error?: { code?: string } }> {
   if (shape === undefined) return { ok: false, error: { code: 'workspace-file/shape-unknown' } }
+  // A path-only endpoint cannot identify a remote machine. Never read its local namesake.
+  if (shape === 'path' && hostId !== undefined) return { ok: false, error: { code: 'workspace-file/host-unsupported' } }
+  if (shape === 'location' && !isAbsoluteWorkspacePath(path)) {
+    return { ok: false, error: { code: 'workspace-file/absolute-path-required' } }
+  }
   const target = shape === 'location' ? (hostId === undefined ? { path } : { hostId, path }) : path
   return stat(session, target, signal)
 }
@@ -132,8 +235,9 @@ export function viewerMenu(getServices: () => ViewerServices | undefined, labels
       // The host's accepted Workspace Files shape, read from the mounted
       // endpoint's descriptor rather than guessed from a version number.
       const shape = workspaceFileShapeOf(ctx.typert?.remotes?.get(WORKSPACE_FILES_STAT_ENDPOINT))
-      const readFile = (s: AbortSignal) => readViewerFile(file, s, async (address, abort) => {
-        const result = await statWorkspaceFile(ctx.remote.workspaceFiles.stat.bind(ctx.remote.workspaceFiles), address.sessionId, address.path, address.hostId, abort, shape)
+      const readFile = (s: AbortSignal) => readViewerFile(file, s, async (target, abort) => {
+        const path = viewerFilePath(shape, ctx.workingDirectory?.(target.sessionId), target)
+        const result = await statWorkspaceFile(ctx.remote.workspaceFiles.stat.bind(ctx.remote.workspaceFiles), target.sessionId, path, target.hostId, abort, shape)
         if (!result.ok || !result.value || !current()) throw Error('read')
         return result.value
       }, window.fetch.bind(window), shape ?? 'location')

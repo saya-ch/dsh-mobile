@@ -1,5 +1,6 @@
 import { createElement, useSyncExternalStore } from 'react'
 import {
+  STOCK_DRAWER_OWNER_EVENT,
   isBackOpensDrawerSupported,
   readBackOpensDrawerEnabled,
   subscribeBackOpensDrawerEnabled,
@@ -19,49 +20,49 @@ export const BACK_OPENS_DRAWER_SETTINGS_ORDER = 17
 export const BACK_OPENS_DRAWER_COPY = {
   en: {
     title: 'Back button opens session list',
-    desc: 'In the Android App, pressing Back when no panel is open opens the session drawer instead of leaving the app. Pressing Back while the drawer is open closes it; pressing Back again within 1.5 seconds leaves the app.',
+    desc: 'On narrow screens, press Back to open the session drawer when no panel is open. Press Back to close it, then press again within 1.5 seconds for the usual Android Back action.',
     on: 'On',
     off: 'Off',
   },
   zh: {
     title: '返回键呼出会话列表',
-    desc: '在 Android App 中，无面板展开时按返回键会打开会话抽屉而不是退出应用。抽屉展开时按返回键会将其关闭，1.5 秒内再次按返回键则退出应用。',
+    desc: '窄屏下没有面板展开时，按返回键打开会话抽屉。按返回键关闭抽屉后，1.5 秒内再按一次会执行 Android 默认返回操作。',
     on: '已开启',
     off: '已关闭',
   },
   it: {
     title: 'Il tasto Indietro apre l’elenco delle sessioni',
-    desc: 'Nell’app Android, premere Indietro senza pannelli aperti apre il cassetto delle sessioni invece di uscire dall’app. Con il cassetto aperto lo chiude; premendo di nuovo Indietro entro 1,5 secondi si esce dall’app.',
+    desc: 'Sugli schermi stretti, premi Indietro per aprire il cassetto delle sessioni quando non ci sono pannelli aperti. Premi Indietro per chiuderlo e di nuovo entro 1,5 secondi per eseguire l’azione predefinita di Android.',
     on: 'Attivo',
     off: 'Disattivo',
   },
   ja: {
     title: '戻るボタンでセッション一覧を開く',
-    desc: 'Android アプリでパネルが開いていないときに戻るを押すと、アプリを離れずにセッションドロワーを開きます。ドロワーが開いているときに押すと閉じ、1.5 秒以内にもう一度押すとアプリを離れます。',
+    desc: '画面幅が狭く、パネルが開いていないときに戻るを押すと、セッションドロワーが開きます。戻るで閉じた後、1.5 秒以内にもう一度押すと Android 標準の戻る操作になります。',
     on: 'オン',
     off: 'オフ',
   },
   ko: {
     title: '뒤로 버튼으로 세션 목록 열기',
-    desc: 'Android 앱에서 열린 패널이 없을 때 뒤로 가기를 누르면 앱을 나가는 대신 세션 서랍을 엽니다. 서랍이 열린 상태에서 누르면 닫히고, 1.5초 안에 다시 누르면 앱을 나갑니다.',
+    desc: '좁은 화면에서 열린 패널이 없을 때 뒤로 가기를 누르면 세션 서랍이 열립니다. 뒤로 가기로 서랍을 닫은 후 1.5초 안에 다시 누르면 Android의 기본 뒤로 가기 동작이 실행됩니다.',
     on: '켜짐',
     off: '꺼짐',
   },
   es: {
     title: 'El botón Atrás abre la lista de sesiones',
-    desc: 'En la app de Android, pulsar Atrás sin paneles abiertos abre el cajón de sesiones en lugar de salir de la app. Si el cajón está abierto, lo cierra; si vuelves a pulsar Atrás en 1,5 segundos, sales de la app.',
+    desc: 'En pantallas estrechas, pulsa Atrás para abrir el cajón de sesiones cuando no haya paneles abiertos. Pulsa Atrás para cerrarlo y vuelve a pulsar en menos de 1,5 segundos para usar la acción habitual de Android.',
     on: 'Activado',
     off: 'Desactivado',
   },
   fr: {
     title: 'Le bouton Retour ouvre la liste des sessions',
-    desc: 'Dans l’application Android, appuyer sur Retour lorsqu’aucun panneau n’est ouvert ouvre le tiroir des sessions au lieu de quitter l’application. S’il est ouvert, Retour le ferme ; un second appui dans les 1,5 seconde quitte l’application.',
+    desc: 'Sur un écran étroit, appuyez sur Retour pour ouvrir le tiroir des sessions si aucun panneau n’est ouvert. Appuyez sur Retour pour le fermer, puis à nouveau dans les 1,5 seconde pour effectuer l’action habituelle d’Android.',
     on: 'Activé',
     off: 'Désactivé',
   },
   de: {
     title: 'Zurück-Taste öffnet Sitzungsliste',
-    desc: 'In der Android-App öffnet Zurück die Sitzungsschublade, wenn kein Bereich geöffnet ist, statt die App zu verlassen. Ist die Schublade offen, schließt Zurück sie; erneutes Drücken innerhalb von 1,5 Sekunden verlässt die App.',
+    desc: 'Auf schmalen Bildschirmen öffnet Zurück die Sitzungsschublade, wenn kein Bereich geöffnet ist. Schließe sie mit Zurück und drücke innerhalb von 1,5 Sekunden erneut, um die übliche Android-Aktion auszuführen.',
     on: 'Ein',
     off: 'Aus',
   },
@@ -79,14 +80,17 @@ export interface BackOpensDrawerSettingsProps {
 }
 
 function defaultIsSupported(): boolean {
-  return typeof window !== 'undefined'
-    && isBackOpensDrawerSupported(window, typeof document === 'undefined' ? null : document)
+  return typeof window !== 'undefined' && isBackOpensDrawerSupported(window)
 }
 
 function defaultSubscribeSupported(listener: () => void): () => void {
   if (typeof window === 'undefined') return () => {}
   window.addEventListener('dsh-mobile-native-ready', listener)
-  return () => { window.removeEventListener('dsh-mobile-native-ready', listener) }
+  window.addEventListener(STOCK_DRAWER_OWNER_EVENT, listener)
+  return () => {
+    window.removeEventListener('dsh-mobile-native-ready', listener)
+    window.removeEventListener(STOCK_DRAWER_OWNER_EVENT, listener)
+  }
 }
 
 /** Android-App-only settings row; toggling it only persists the flag. */

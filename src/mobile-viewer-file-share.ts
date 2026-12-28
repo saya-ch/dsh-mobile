@@ -18,8 +18,8 @@ export const VIEWER_FILE_LIMIT = 8 * 1024 * 1024
 export function parseViewerAddress(address: string): ViewerFile | undefined {
   const parts = /^dsh-resource:\/\/file\/session\/([^/?#]+)\/([^?#]+)/u.exec(address)
   if (!parts?.[1] || !parts[2]) return undefined
-  const hostId = hostQueryOf(address)
   try {
+    const hostId = hostQueryOf(address)
     return {
       sessionId: decodeURIComponent(parts[1]),
       path: decodeURIComponent(parts[2]),
@@ -30,18 +30,15 @@ export function parseViewerAddress(address: string): ViewerFile | undefined {
 
 /** The execution host an address names, or `undefined` for the local filesystem. */
 function hostQueryOf(address: string): string | undefined {
-  const start = address.indexOf('?')
-  if (start === -1) return undefined
+  const start = address.search(/[?#]/u)
+  if (start === -1 || address[start] !== '?') return undefined
   const end = address.indexOf('#', start)
   const query = address.slice(start + 1, end === -1 ? undefined : end)
-  for (const part of query.split('&')) {
-    if (!part.startsWith('host=')) continue
-    try {
-      const decoded = decodeURIComponent(part.slice('host='.length))
-      if (decoded.length > 0) return decoded
-    } catch { return undefined }
-  }
-  return undefined
+  // A duplicate or malformed host must never fall back to a local namesake.
+  const hosts = query.split('&').filter(part => part.startsWith('host='))
+  if (hosts.length > 1) throw new Error('ambiguous file host')
+  const host = hosts[0]
+  return host === undefined ? undefined : decodeURIComponent(host.slice('host='.length)) || undefined
 }
 const mime: Record<string, string> = { xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', pdf: 'application/pdf', md: 'text/markdown', txt: 'text/plain', csv: 'text/csv', json: 'application/json', zip: 'application/zip', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', mp4: 'video/mp4', mp3: 'audio/mpeg' }
 
@@ -53,7 +50,11 @@ export async function readViewerFile(file: ViewerFile, signal: AbortSignal, stat
   const size = before.bytes
   if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0 || size > VIEWER_FILE_LIMIT || !before.version || !before.absolutePath) throw Error('size')
   const rpcId = crypto.randomUUID(), method = 'workspaceFiles/readBytes'
-  const args = workspaceFileArgs(file.sessionId, file.path, file.hostId, shape)
+  // Read the exact file the stat just verified: `absolutePath` is already
+  // resolved on the Host and is an absolute path in both wire shapes, while
+  // the address may still be workspace-relative. DSH 0.4 refuses a relative
+  // path outright, and the stat's own answer is the path it verified.
+  const args = workspaceFileArgs(file.sessionId, before.absolutePath, file.hostId, shape, { options: {} })
   const response = await send(`/api/${method}`, { method: 'POST', credentials: 'same-origin', redirect: 'error', signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId, method, payload: { args } }) })
   const limit = size + 64 * 1024 // room for the RPC metadata and multipart framing only
   if (!response.ok || !response.body || !response.headers.get('content-type')?.startsWith('multipart/form-data;') || Number(response.headers.get('content-length')) > limit) {

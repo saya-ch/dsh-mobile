@@ -1,4 +1,4 @@
-import type { ViewerServices } from './mobile-viewer-file-menu.js'
+import { createViewerServices, sessionWorkingDirectory, type ViewerServices, type ViewerSessionList } from './mobile-viewer-file-menu.js'
 import { createElement, type ReactElement, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import {
   DIAGNOSTIC_REASON_MESSAGES,
@@ -7374,8 +7374,17 @@ export function apply(ctx: ClientContext): void {
       let viewerServices: ViewerServices | undefined
       const viewerFiber = window.__DSH_MOBILE_FRONTEND__ === 'dedicated' && gatewayCustomization
         ? ctx.inject?.(['sidebarRight', 'remote', 'remote.workspaceFiles', 'typert', 'connection'] as const, services => {
-          viewerServices = services
-          return () => { if (viewerServices === services) viewerServices = undefined }
+          // DSH 0.4 requires an absolute location path, so a workspace-relative
+          // address path is joined to the Session's working directory. The
+          // Session service is read at call time, because the Session
+          // controller may mount after this fiber does.
+          const workingDirectory = (sessionId: string): string | undefined =>
+            sessionWorkingDirectory(ctx.get('sessions') as ViewerSessionList | undefined, sessionId)
+          // Read each service through the Cordis context proxy: spreading the
+          // proxy itself copies only its own properties and loses the services.
+          const sidebarRight = services.sidebarRight
+          viewerServices = createViewerServices(services, workingDirectory)
+          return () => { if (viewerServices?.sidebarRight === sidebarRight) viewerServices = undefined }
         }) : undefined
       const removeSurface = installDshLanguageBoundSurface(() => installNativeMobileSurface({
         getLayout: () => ctx.get('layout'),

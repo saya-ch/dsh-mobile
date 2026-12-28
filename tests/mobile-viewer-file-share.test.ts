@@ -41,13 +41,15 @@ describe('viewer menu placement', () => {
 
 const stat = { bytes: 3, version: 'v2', absolutePath: '/other/報告.xlsx' }
 const file = { sessionId: 'other', path: '報告.xlsx' }
-function transport(meta = stat, content = new Uint8Array([0, 255, 9]), patch = {}) {
+function transport(meta = stat, content = new Uint8Array([0, 255, 9]), patch = {}, shape: 'location' | 'path' = 'location') {
   return vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
     const request = JSON.parse(String(init?.body))
     // The Host takes the target in `location` (DSH 0.4) or in `path` (DSH 0.3).
+    // The byte read uses the absolute path stat just resolved.
     const args = request.payload.args
     expect(args.workspaceFileScopeId).toBe('other'); expect(args.options).toEqual({})
-    expect(args.location ?? args.path).toEqual({path:'報告.xlsx'})
+    if (shape === 'location') expect(args).toEqual({ workspaceFileScopeId: 'other', location: { path: stat.absolutePath }, options: {} })
+    else expect(args).toEqual({ workspaceFileScopeId: 'other', path: stat.absolutePath, options: {} })
     const form = new FormData(); form.set('bytes-0', new Blob([content])); form.set('metadata', JSON.stringify({type:'server-response',rpcId:request.rpcId,attachments:[{part:'bytes-0',codec:'bytes',path:['data']}],result:{ok:true,value:{...meta, offset:0,eof:true,data:null,...patch}}})); return new Response(form)
   })
 }
@@ -62,12 +64,21 @@ it('reads the execution host an address names, and leaves a local file without o
   expect(parseViewerAddress('dsh-resource://file/session/B//dir/a.txt?host=h2&x=1')).toEqual({sessionId:'B',path:'/dir/a.txt',hostId:'h2'})
   expect(parseViewerAddress('dsh-resource://file/session/B//dir/a.txt?host=h%202')).toEqual({sessionId:'B',path:'/dir/a.txt',hostId:'h 2'})
   expect(parseViewerAddress('dsh-resource://file/session/B//dir/a.txt?host=')).toEqual({sessionId:'B',path:'/dir/a.txt'})
+  expect(parseViewerAddress('dsh-resource://file/session/B//dir/a.txt?host=%FF')).toBeUndefined()
+  expect(parseViewerAddress('dsh-resource://file/session/B//dir/a.txt?host=&host=h2')).toBeUndefined()
+  expect(parseViewerAddress('dsh-resource://file/session/B//dir/a.txt?host=h1&host=h2')).toBeUndefined()
+  expect(parseViewerAddress('dsh-resource://file/session/B//dir/a.txt#frag?host=h2')).toEqual({sessionId:'B',path:'/dir/a.txt'})
+  expect(parseViewerAddress('dsh-resource://file/session/B//dir/a.txt?host=h2#frag')).toEqual({sessionId:'B',path:'/dir/a.txt',hostId:'h2'})
   expect(parseViewerAddress('dsh-resource://file/session/B//dir/a.txt?other=1')).toEqual({sessionId:'B',path:'/dir/a.txt'})
   expect(parseViewerAddress('dsh-resource://file/session/B//dir/a.txt#frag')).toEqual({sessionId:'B',path:'/dir/a.txt'})
 })
 describe('bounded complete file',()=>{
   it('shares the current original XLSX bytes, never the rendered preview',async()=>{
     const f=await readViewerFile(file,signal(),async()=>stat,transport()); expect(f.name).toBe('報告.xlsx'); expect(f.type).toContain('spreadsheet'); expect([...new Uint8Array(await f.arrayBuffer())]).toEqual([0,255,9])
+  })
+  it.each(['location', 'path'] as const)('speaks the %s wire shape in readBytes',async shape=>{
+    const f=await readViewerFile(file,signal(),async()=>stat,transport(stat, new Uint8Array([0, 255, 9]), {}, shape),shape)
+    expect(f.size).toBe(3)
   })
   it('accepts a verified empty file',async()=>{const s={...stat,bytes:0}; expect((await readViewerFile(file,signal(),async()=>s,transport(s,new Uint8Array()))).size).toBe(0)})
   it.each([undefined,-1,8*1024*1024+1])('refuses size %s without a byte request',async bytes=>{const fetcher=transport(); await expect(readViewerFile(file,signal(),async()=>({...stat,bytes}),fetcher)).rejects.toThrow(); expect(fetcher).not.toHaveBeenCalled()})

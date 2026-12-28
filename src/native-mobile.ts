@@ -17,7 +17,7 @@ import { pickBrowserFiles } from './browser-file-picker.js'
 import { installMobileSidebarScrollMemory } from './mobile-sidebar-scroll.js'
 import { WIDE_LAYOUT_ATTRIBUTE } from './mobile-layout-attributes.js'
 import { createPathCopyToast, installMobilePathCopy, PATH_COPY_TOUCH_QUERY } from './mobile-path-copy.js'
-import { BackDrawerController, attachNativeBackResetGuard, readBackOpensDrawerEnabled, subscribeBackOpensDrawerEnabled } from './back-opens-drawer.js'
+import { BackDrawerController, attachNativeBackResetGuard, isAndroidNativeApp, readBackOpensDrawerEnabled, registerStockDrawerOwner, subscribeBackOpensDrawerEnabled } from './back-opens-drawer.js'
 
 export const NATIVE_MOBILE_OVERLAY_QUERY = '(max-width:768px)'
 const DEDICATED_SIDEBAR_SCOPE = `:where(.dshm-shell[${WIDE_LAYOUT_ATTRIBUTE}=\"0\"])`
@@ -1305,6 +1305,21 @@ export function drawerScrimVisible(sidebarCollapsed: boolean, overlayActive: boo
   return !sidebarCollapsed && overlayActive
 }
 
+/** Only the mounted overlay's working toggle can consume Back. The frame
+ * commits its collapsed marker before the sidebar's fade finishes. Older
+ * frames without that marker still expose the collapsed class. */
+export function stockDrawerState(
+  overlay: boolean,
+  frame: HTMLElement | undefined,
+  root: HTMLElement | undefined,
+  toggle: HTMLButtonElement | undefined,
+): 'open' | 'closed' | null {
+  if (!overlay || !frame?.isConnected || !root?.isConnected || !toggle?.isConnected
+    || !frame.contains(root) || !root.contains(toggle) || stockOwnsMobileDrawer(frame)
+    || toggle.disabled || toggle.matches(':disabled') || toggle.getAttribute('aria-disabled') === 'true') return null
+  return frame.hasAttribute('data-sidebar-collapsed') || classToken(root, '_collapsed') ? 'closed' : 'open'
+}
+
 interface StockMobileBackLayers {
   readonly detailsOpen: boolean
   readonly drawerOpen: boolean
@@ -1338,13 +1353,13 @@ export function installStockMobileBack(
     backGuard.enterBubble(event)
     if (!event.cancelable || event.defaultPrevented) return
     const layers = current()
-    if (layers === null) return
+    if (layers === null) { controller.reset(); return }
     const action = controller.decide({
       detailsOpen: layers.detailsOpen,
       drawerOpen: layers.drawerOpen,
       mainPanelOpen: layers.mainPanelOpen,
       canOpenDrawer: layers.canOpenDrawer === true && typeof actions.openDrawer === 'function',
-    }, isEnabled())
+    }, isAndroidNativeApp(view) && isEnabled())
     if (action === 'close-details') {
       event.preventDefault()
       actions.closeDetails()
@@ -2396,9 +2411,14 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
   const unsubscribeBackDrawerPref = subscribeBackOpensDrawerEnabled(enabled => {
     if (!enabled) backDrawer.reset()
   })
+  const stockOwner = registerStockDrawerOwner(window)
+  const currentDrawer = (): ReturnType<typeof stockDrawerState> =>
+    stockDrawerState(overlayQuery.matches, frame, sidebarRoot, toggle)
   const syncBackDrawerState = (): void => {
-    const drawerOpen = overlayQuery.matches && sidebarRoot?.isConnected === true && !classToken(sidebarRoot, '_collapsed')
-    if ((drawerOpen && !lastDrawerOpen) || !overlayQuery.matches) backDrawer.reset()
+    const drawer = currentDrawer()
+    stockOwner.update(drawer !== null)
+    const drawerOpen = drawer === 'open'
+    if ((drawerOpen && !lastDrawerOpen) || drawer === null) backDrawer.reset()
     lastDrawerOpen = drawerOpen
   }
 
@@ -2431,6 +2451,7 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
     const handle = frame === undefined || nativeDrawer ? undefined : firstByClassSuffix(frame, '_handle')
     markNativeMobileSettings(document)
     if (center === undefined) {
+      syncBackDrawerState()
       syncPanHeader(undefined)
       syncComposerEnterNewline(null)
       bindHistoryScroller(undefined, null)
@@ -2557,20 +2578,19 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
   const schedule = (): void => { if (scheduled === 0) scheduled = requestAnimationFrame(sync) }
   const observer = new MutationObserver(schedule)
   // React publishes the band after resize; read the committed marker.
-  observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'disabled', 'readonly', 'aria-busy', 'aria-selected', 'data-conversation-session', 'data-dsh-mobile-session', WIDE_LAYOUT_ATTRIBUTE] })
+  observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'disabled', 'readonly', 'aria-busy', 'aria-selected', 'aria-disabled', 'data-sidebar-opener', 'data-sidebar-collapsed', 'data-conversation-session', 'data-dsh-mobile-session', WIDE_LAYOUT_ATTRIBUTE] })
   overlayQuery.addEventListener('change', schedule)
   backdrop.addEventListener('click', () => { if (sidebar?.dataset.open === 'true') toggle?.click() })
   sync()
   const stopStockBack = installStockMobileBack(window, () => {
     if (frame?.isConnected !== true) return null
+    const drawer = currentDrawer()
     const lastColumn = frame.style.gridTemplateColumns.trim().split(/\s+/).at(-1)
     return {
       detailsOpen: overlayQuery.matches && lastColumn !== undefined && lastColumn !== ''
         && lastColumn !== '0px' && lastColumn !== '0',
-      drawerOpen: overlayQuery.matches && sidebarRoot?.isConnected === true
-        && toggle?.isConnected === true && !classToken(sidebarRoot, '_collapsed'),
-      canOpenDrawer: overlayQuery.matches && sidebarRoot?.isConnected === true
-        && toggle?.isConnected === true && classToken(sidebarRoot, '_collapsed'),
+      drawerOpen: drawer === 'open',
+      canOpenDrawer: drawer === 'closed',
       mainPanelOpen: stockMainPanelOpen(backServices.getLayout()),
     }
   }, {
@@ -2612,6 +2632,7 @@ export function installNativeMobileSurface(backServices: NativeMobileBackService
   return () => {
     disposed = true
     stopStockBack()
+    stockOwner.dispose()
     unsubscribeBackDrawerPref()
     sidebarScrollMemory.dispose()
     menu.dispose(); nativeHandoff.dispose(); disposeNativeBlobDownload(); nativeSave.dispose(); disposePathCopy(); sharedToast.dispose()

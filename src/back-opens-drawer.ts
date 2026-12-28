@@ -184,19 +184,28 @@ export interface BackOpensDrawerHostView extends AndroidNativeAppView {
   readonly __DSH_MOBILE_FRONTEND__?: string
 }
 
-/**
- * Whether the current Android App page has a mobile-owned drawer that Back can
- * open. Dedicated Mobile pages always own their drawer; on stock DSH pages,
- * modern upstream layouts exposing `[data-sidebar-opener]` own their own drawer
- * and `native-mobile.ts` yields it, so the switch stays hidden there.
- */
-export function isBackOpensDrawerSupported(
-  view: BackOpensDrawerHostView,
-  page?: Pick<ParentNode, 'querySelector'> | null,
-): boolean {
-  if (!isAndroidNativeApp(view)) return false
-  if (view.__DSH_MOBILE_FRONTEND__ === 'dedicated') return true
-  return page?.querySelector?.('[data-sidebar-opener]') == null
+// The settings and layout bundles can load in either order. Keep the stock
+// adapter's ownership on the page, including when the settings row mounts late.
+const STOCK_DRAWER_OWNER = Symbol.for('dsh-mobile.back-opens-drawer.stock-owner')
+export const STOCK_DRAWER_OWNER_EVENT = 'dsh-mobile:stock-drawer-owner-change'
+type StockDrawerHost = BackOpensDrawerHostView & { [STOCK_DRAWER_OWNER]?: object }
+
+export function registerStockDrawerOwner(view: Window): { update(owned: boolean): void; dispose(): void } {
+  const host: StockDrawerHost = view
+  const owner = {}
+  const update = (owned: boolean): void => {
+    if (owned === (host[STOCK_DRAWER_OWNER] === owner)) return
+    if (owned) host[STOCK_DRAWER_OWNER] = owner
+    else delete host[STOCK_DRAWER_OWNER]
+    view.dispatchEvent(new Event(STOCK_DRAWER_OWNER_EVENT))
+  }
+  return { update, dispose: () => { update(false) } }
+}
+
+export function isBackOpensDrawerSupported(view: BackOpensDrawerHostView): boolean {
+  const host: StockDrawerHost = view
+  return isAndroidNativeApp(view)
+    && (view.__DSH_MOBILE_FRONTEND__ === 'dedicated' || host[STOCK_DRAWER_OWNER] !== undefined)
 }
 
 export type NativeBackAction =
