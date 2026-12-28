@@ -138,6 +138,54 @@ class ConnectionRestorePolicyTest {
         )
     }
 
+    @Test
+    fun skipsLanOriginRediscoveryForLoopbackTunnelOrigins() {
+        val loopbackOrigins = listOf(
+            "https://127.0.0.1:3443",
+            "https://127.0.0.2:6000",
+            "https://[::1]:3443",
+            "https://[0:0:0:0:0:0:0:1]:3443",
+            "https://localhost:3443",
+        )
+        loopbackOrigins.forEach { raw ->
+            assertFalse(
+                "expected LAN rediscovery disabled for $raw",
+                ConnectionRestorePolicy.shouldAttemptLanRediscovery(
+                    allowOriginRediscovery = true,
+                    mode = AccessMode.LAN,
+                    origin = GatewayOrigin.parse(raw)!!,
+                    disposition = RestoreFailureDisposition.RETRY_TRANSIENT,
+                ),
+            )
+        }
+
+        val lanOrigin = GatewayOrigin.parse("https://192.168.1.20:3443")!!
+        assertTrue(ConnectionRestorePolicy.shouldAttemptLanRediscovery(
+            allowOriginRediscovery = true,
+            mode = AccessMode.LAN,
+            origin = lanOrigin,
+            disposition = RestoreFailureDisposition.RETRY_TRANSIENT,
+        ))
+        assertFalse(ConnectionRestorePolicy.shouldAttemptLanRediscovery(
+            allowOriginRediscovery = false,
+            mode = AccessMode.LAN,
+            origin = lanOrigin,
+            disposition = RestoreFailureDisposition.RETRY_TRANSIENT,
+        ))
+        assertFalse(ConnectionRestorePolicy.shouldAttemptLanRediscovery(
+            allowOriginRediscovery = true,
+            mode = AccessMode.REMOTE,
+            origin = lanOrigin,
+            disposition = RestoreFailureDisposition.RETRY_TRANSIENT,
+        ))
+        assertFalse(ConnectionRestorePolicy.shouldAttemptLanRediscovery(
+            allowOriginRediscovery = true,
+            mode = AccessMode.LAN,
+            origin = lanOrigin,
+            disposition = RestoreFailureDisposition.REQUIRE_USER_ACTION,
+        ))
+    }
+
     private fun credential(instanceCharacter: String, expiresAt: Long) = DeviceCredential(
         instanceId = instanceCharacter.repeat(64),
         deviceToken = "A".repeat(43),

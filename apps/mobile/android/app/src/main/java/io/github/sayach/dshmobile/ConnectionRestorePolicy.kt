@@ -70,6 +70,24 @@ internal object ConnectionRestorePolicy {
             NativeAuthFailureKind.DEVICE_EXPIRED,
         )
 
+    /** Loopback tunnel origins (`127.0.0.1` / `::1` / `localhost`) intentionally stay off LAN rediscovery. */
+    fun shouldAttemptLanRediscovery(
+        allowOriginRediscovery: Boolean,
+        mode: AccessMode,
+        origin: GatewayOrigin,
+        disposition: RestoreFailureDisposition,
+    ): Boolean = allowOriginRediscovery
+        && mode == AccessMode.LAN
+        && disposition == RestoreFailureDisposition.RETRY_TRANSIENT
+        && !isLoopbackHost(origin.host)
+
+    private fun isLoopbackHost(host: String): Boolean {
+        if (host == "localhost" || host == "::1") return true
+        val isNumericLiteral = host.contains(':') || host.all { it in '0'..'9' || it == '.' }
+        if (!isNumericLiteral) return false
+        return runCatching { java.net.InetAddress.getByName(host).isLoopbackAddress }.getOrDefault(false)
+    }
+
     fun failureDisposition(
         failure: Throwable?,
         instanceMismatch: Boolean,

@@ -5035,7 +5035,7 @@ class MainActivity : Activity() {
             var session = renew(selectedOrigin)
             var disposition = ConnectionRestorePolicy.failureDisposition(lastFailure, instanceMismatch)
             if (generation != restoreGeneration) return@restore
-            if (session == null && allowOriginRediscovery && mode == AccessMode.LAN && disposition == RestoreFailureDisposition.RETRY_TRANSIENT) {
+            if (session == null && ConnectionRestorePolicy.shouldAttemptLanRediscovery(allowOriginRediscovery, mode, selectedOrigin, disposition)) {
                 val found = runCatching { LanDiscovery.scan(this, cancellation = attempt.cancellation) }.getOrDefault(emptyList())
                     .singleOrNull { it.instanceId == credential.instanceId }
                 if (generation != restoreGeneration) return@restore
