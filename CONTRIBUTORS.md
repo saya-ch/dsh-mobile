@@ -4,6 +4,16 @@ GitHub 的 [Contributors 图表](https://github.com/saya-ch/dsh-mobile/graphs/co
 
 GitHub's Contributors graph counts commits on the default branch; issue reports and PR proposals cannot be manually added to it. This page credits community members by how they contributed. The repository maintainer and automated dependency updates remain visible in GitHub's history.
 
+## 0.9.22 贡献 / Contributions in 0.9.22
+
+感谢 [@cui-2017](https://github.com/cui-2017) 在 [#612](https://github.com/saya-ch/dsh-mobile/pull/612) 补齐移动端工作区目录选择入口，感谢 [@snailium](https://github.com/snailium) 在 [#613](https://github.com/saya-ch/dsh-mobile/pull/613) 增加 Android 返回键打开会话抽屉的选项。
+
+Thanks to [@cui-2017](https://github.com/cui-2017) for covering the mobile workspace directory flows in [#612](https://github.com/saya-ch/dsh-mobile/pull/612) and [@snailium](https://github.com/snailium) for the optional Android Back gesture in [#613](https://github.com/saya-ch/dsh-mobile/pull/613).
+
+感谢 [@LUgABeEEE](https://github.com/LUgABeEEE) 在 [#608](https://github.com/saya-ch/dsh-mobile/issues/608) 报告 DSH 0.4 文件与历史接口变化，感谢 [@snailium](https://github.com/snailium) 在 [#614](https://github.com/saya-ch/dsh-mobile/issues/614) 查明旧版服务键的兼容风险。
+
+Thanks to [@LUgABeEEE](https://github.com/LUgABeEEE) for reporting the DSH 0.4 file and history API changes in [#608](https://github.com/saya-ch/dsh-mobile/issues/608) and [@snailium](https://github.com/snailium) for identifying the service-key compatibility risk in [#614](https://github.com/saya-ch/dsh-mobile/issues/614).
+
 ## 0.9.21 贡献 / Contributions in 0.9.21
 
 感谢 [@chintoleung](https://github.com/chintoleung) 在 [#589](https://github.com/saya-ch/dsh-mobile/pull/589) 和 [#592](https://github.com/saya-ch/dsh-mobile/pull/592) 优化输入、推送、网关和会话更新，并避免跨会话插入图片。

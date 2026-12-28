@@ -4,6 +4,12 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ## Unreleased
 
+### Mobile plugin
+
+- Restore file preview and sharing on DSH 0.4. The viewer reads the Host's file argument format, resolves relative paths against the current Session directory and rejects malformed remote Host IDs. The older service key still works across supported Hosts. History scrolling now recognizes both Session history endpoints ([#608](https://github.com/saya-ch/dsh-mobile/issues/608), [#614](https://github.com/saya-ch/dsh-mobile/issues/614)).
+- Provide a mobile folder chooser in the workspace picker and Edit workspace when DSH uses a native desktop picker. Each available entry works independently, including on older Hosts ([#612](https://github.com/saya-ch/dsh-mobile/pull/612)).
+- In the Android App, enable **Back button opens session list** in General settings to open the drawer with Back on narrow screens. The option is off by default. After closing the drawer with Back, press Back again within 1.5 seconds to use Android's usual navigation. The switch appears only where Mobile controls the drawer ([#613](https://github.com/saya-ch/dsh-mobile/pull/613)).
+
 ### Windows client (prerelease, `windows-v*` track)
 
 - Retry transient initial connection failures after `1.5s / 3s`. Add bounded automatic reconnection after eligible mid-session iroh drops (`2s / 5s / 10s`), plus a debounced health probe on OS resume or network address changes. User cancellation, revocation and terminal credential errors stop retries; the client remains an Alpha preview ([#590](https://github.com/saya-ch/dsh-mobile/pull/590)).
