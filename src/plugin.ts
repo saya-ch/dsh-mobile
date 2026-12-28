@@ -2612,6 +2612,13 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
         const releaseRoute = target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/release`
           || target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/release/update/progress`
           || target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/release/update`
+        // Setup-file config routes read/write managed setup state via mutateLan /
+        // lanConfigurationWork without requiring lanController.initialize() to
+        // finish, so saving settings while LAN startup is in flight must not deadlock.
+        const lanConfigFileRoute = target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/lan/access-addresses`
+          || target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/lan/trusted-networks`
+          || target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/lan/loopback-tunnel`
+          || target.decodedPathname === `${LOCAL_ADMIN_PREFIX}/lan/networks`
         if (pushApns) {
           await awaitStartupGate(apnsAdminGate, response, peer?.signal)
         } else if (
@@ -2620,7 +2627,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
           || target.decodedPathname.startsWith(`${LOCAL_ADMIN_PREFIX}/remote/`)
         ) {
           await awaitStartupGate(remoteAdminGate, response, peer?.signal)
-        } else if (!pushReset && !releaseRoute) {
+        } else if (!pushReset && !releaseRoute && !lanConfigFileRoute) {
           await awaitStartupGate(lanAdminGate, response, peer?.signal)
         }
         if (adminClosing) throw new HttpError(503, 'unavailable')
