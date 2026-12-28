@@ -24,6 +24,7 @@ import {
   BackDrawerController,
   attachNativeBackResetGuard,
   isAndroidNativeApp,
+  isBackOpensDrawerSupported,
   notifyNativeBackConsumed,
   readBackOpensDrawerEnabled,
   resetBackOpensDrawerEnabled,
@@ -292,6 +293,17 @@ describe('isAndroidNativeApp', () => {
     expect(isAndroidNativeApp({ __DSH_MOBILE_NATIVE__: {}, navigator: { userAgent: '' } })).toBe(false)
     expect(isAndroidNativeApp({ __DSH_MOBILE_NATIVE__: {} })).toBe(false)
   })
+
+  it('hides the setting on stock pages where upstream DSH owns the drawer', () => {
+    const stockWithUpstreamDrawer = { querySelector: (selector: string) => selector === '[data-sidebar-opener]' ? ({} as Element) : null }
+    const stockLegacy = { querySelector: () => null }
+    const androidView = { __DSH_MOBILE_NATIVE__: {}, navigator: { userAgent: androidUa } }
+
+    expect(isBackOpensDrawerSupported({ ...androidView, __DSH_MOBILE_FRONTEND__: 'dedicated' }, stockWithUpstreamDrawer)).toBe(true)
+    expect(isBackOpensDrawerSupported(androidView, stockLegacy)).toBe(true)
+    expect(isBackOpensDrawerSupported(androidView, stockWithUpstreamDrawer)).toBe(false)
+    expect(isBackOpensDrawerSupported({ navigator: { userAgent: androidUa } }, stockLegacy)).toBe(false)
+  })
 })
 
 describe('BackDrawerController', () => {
@@ -437,7 +449,7 @@ describe('BackOpensDrawerSettings', () => {
     expect(client).toContain("id: 'dsh-mobile-back-opens-drawer', order: BACK_OPENS_DRAWER_SETTINGS_ORDER")
     expect(client).toContain('removeBackOpensDrawerRow()')
     expect(settings).toContain('dsh-mobile-native-ready')
-    expect(settings).toContain('isAndroidNativeApp')
+    expect(settings).toContain('isBackOpensDrawerSupported')
     expect(layout).toContain('BackDrawerController')
     expect(layout).toContain('readBackOpensDrawerEnabled')
     expect(layout).toContain('subscribeBackOpensDrawerEnabled')

@@ -1606,8 +1606,14 @@ describe('dedicated mobile layout boot', () => {
       expect(back().defaultPrevented).toBe(false)
       expect(controller?.getSnapshot().sidebarOpen).toBe(false)
 
-      // After the window expires, Back opens the sidebar again.
-      vi.advanceTimersByTime(600)
+      // Independently verify timeout expiry at the layout layer: arm the window
+      // by closing the sidebar with Back, advance a full 1500ms without an
+      // intermediate Back press, and confirm Back opens the sidebar again.
+      expect(back().defaultPrevented).toBe(true)
+      expect(controller?.getSnapshot().sidebarOpen).toBe(true)
+      expect(back().defaultPrevented).toBe(true)
+      expect(controller?.getSnapshot().sidebarOpen).toBe(false)
+      vi.advanceTimersByTime(1500)
       expect(back().defaultPrevented).toBe(true)
       expect(controller?.getSnapshot().sidebarOpen).toBe(true)
 

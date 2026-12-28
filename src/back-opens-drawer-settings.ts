@@ -1,6 +1,6 @@
 import { createElement, useSyncExternalStore } from 'react'
 import {
-  isAndroidNativeApp,
+  isBackOpensDrawerSupported,
   readBackOpensDrawerEnabled,
   subscribeBackOpensDrawerEnabled,
   writeBackOpensDrawerEnabled,
@@ -79,7 +79,8 @@ export interface BackOpensDrawerSettingsProps {
 }
 
 function defaultIsSupported(): boolean {
-  return typeof window !== 'undefined' && isAndroidNativeApp(window)
+  return typeof window !== 'undefined'
+    && isBackOpensDrawerSupported(window, typeof document === 'undefined' ? null : document)
 }
 
 function defaultSubscribeSupported(listener: () => void): () => void {

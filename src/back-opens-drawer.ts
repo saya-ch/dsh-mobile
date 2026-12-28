@@ -180,6 +180,25 @@ export function isAndroidNativeApp(view: AndroidNativeAppView): boolean {
   return hasNativeBridge && /\bAndroid\b/i.test(view.navigator?.userAgent ?? '')
 }
 
+export interface BackOpensDrawerHostView extends AndroidNativeAppView {
+  readonly __DSH_MOBILE_FRONTEND__?: string
+}
+
+/**
+ * Whether the current Android App page has a mobile-owned drawer that Back can
+ * open. Dedicated Mobile pages always own their drawer; on stock DSH pages,
+ * modern upstream layouts exposing `[data-sidebar-opener]` own their own drawer
+ * and `native-mobile.ts` yields it, so the switch stays hidden there.
+ */
+export function isBackOpensDrawerSupported(
+  view: BackOpensDrawerHostView,
+  page?: Pick<ParentNode, 'querySelector'> | null,
+): boolean {
+  if (!isAndroidNativeApp(view)) return false
+  if (view.__DSH_MOBILE_FRONTEND__ === 'dedicated') return true
+  return page?.querySelector?.('[data-sidebar-opener]') == null
+}
+
 export type NativeBackAction =
   | 'close-details'
   | 'close-drawer'
