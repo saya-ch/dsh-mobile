@@ -293,7 +293,7 @@ export function upstreamAuthenticatedUrl(ctx: Context, upstreamOrigin: URL): str
   emit.call(ctx, webServer, 'webserver/entry-url', upstreamOrigin.origin, entries)
   // A remote channel (cpolar/FRP/own reverse proxy) advertises its public origin in this event
   // while the gateway still authenticates the loopback WebServer. Strict origin equality drops the
-  // only token-bearing entry and fails every route with upstream_unavailable/invalid-target.
+  // only token-bearing entry and fails every route with upstream_unavailable/target-unavailable.
   // Keep an exact match first for compatibility, then rebuild a token published by a non-loopback
   // entry (remote channel / paired LAN) only for a loopback upstream: the gateway authenticates the
   // loopback WebServer, so a token minted for another loopback service must not be replayed here.
