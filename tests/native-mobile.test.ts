@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { stockOwnsMobileDrawer, tryAutoLoadEarlier } from '../src/native-mobile.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { activeSessionForSoftEnter, BROWSER_COMPOSER_EDITOR_QUERY, bindBrowserComposerSoftEnter, bindComposerSoftEnter, bindHistoryAutoLoadGate, composerIsLandingHero, createDocumentCompositionGuard, createHeaderStripPanController, createHistoryAutoLoadGate, createSwitchComputerHold, dispatchComposerImageDrop, drawerScrimVisible, HISTORY_INTENT_LISTENER_OPTIONS, HISTORY_SCROLL_QUIET_MS, installNativeMobileSurface, installStockMobileBack, isBrowserTouchEnterLineBreak, isComposerMediaOriginCurrent, isSoftKeyboardEnterLineBreak, markNativeMobileSettings, measureHeaderStripOverflow, mediaActionClassName, nativeAppOwnsComposerEnter, NATIVE_MOBILE_OVERLAY_QUERY, NATIVE_MOBILE_STYLES, NATIVE_MOBILE_TOGGLE_QUERY, preflightComposerImageDrop, resolveBrowserComposerEditor, resolveComposerSessionOrigin, resolveHistoryGateIdentity, resolveNativeMobileFrame, resolveNativeMobileLanguage, shouldAutoLoadEarlier, stockMainPanelOpen, syncHistoryLoaderLabel, SWITCH_COMPUTER_CLICK_SUPPRESSION_MS, SWITCH_COMPUTER_LONG_PRESS_MS, SWITCH_COMPUTER_MOVE_TOLERANCE_PX, SWITCH_COMPUTER_NATIVE_ACTION } from '../src/native-mobile.js'
+import { BackDrawerController, notifyNativeBackConsumed } from '../src/back-opens-drawer.js'
 
 interface FakeElementOptions {
   readonly children?: readonly HTMLElement[]
@@ -247,6 +248,98 @@ describe('native mobile presentation', () => {
     expect(back().defaultPrevented).toBe(true)
     expect(closeMainPanel).toHaveBeenCalledOnce()
     expect(back().defaultPrevented).toBe(false)
+    stop()
+  })
+
+  it('opens the stock drawer on Back when opted in and preserves the 1500ms double-back exit window', () => {
+    const view = new EventTarget()
+    let time = 0
+    let enabled = false
+    const layers = { detailsOpen: false, drawerOpen: false, mainPanelOpen: false, canOpenDrawer: true }
+    const openDrawer = vi.fn(() => { layers.drawerOpen = true; layers.canOpenDrawer = false })
+    const closeDrawer = vi.fn(() => { layers.drawerOpen = false; layers.canOpenDrawer = true })
+    // At-target EventTarget listeners run in registration order rather than
+    // true DOM capture-before-bubble order, so register before installStockMobileBack
+    // to model a higher-priority Back consumer.
+    let earlierOverlayMode: 'off' | 'prevent' | 'stop-and-notify' = 'off'
+    const earlierOverlay = (event: Event): void => {
+      if (earlierOverlayMode === 'off') return
+      event.preventDefault()
+      if (earlierOverlayMode === 'stop-and-notify') {
+        event.stopImmediatePropagation()
+        notifyNativeBackConsumed(view)
+      }
+    }
+    view.addEventListener('dsh-mobile:native-back', earlierOverlay)
+    const stop = installStockMobileBack(
+      view as never,
+      () => layers,
+      { closeDetails: vi.fn(), closeDrawer, openDrawer, closeMainPanel: vi.fn() },
+      { controller: new BackDrawerController({ now: () => time }), isEnabled: () => enabled },
+    )
+    const back = (): Event => {
+      const event = new Event('dsh-mobile:native-back', { cancelable: true })
+      view.dispatchEvent(event)
+      return event
+    }
+
+    // Default off keeps pass-through behavior.
+    expect(back().defaultPrevented).toBe(false)
+    expect(openDrawer).not.toHaveBeenCalled()
+
+    // Opted in opens the drawer on Back when nothing is open.
+    enabled = true
+    expect(back().defaultPrevented).toBe(true)
+    expect(openDrawer).toHaveBeenCalledTimes(1)
+
+    // Back closes the drawer and arms the 1500ms exit window.
+    expect(back().defaultPrevented).toBe(true)
+    expect(closeDrawer).toHaveBeenCalledTimes(1)
+    time = 1000
+    expect(back().defaultPrevented).toBe(false)
+
+    // After 1500ms, Back opens the drawer again.
+    time = 3000
+    expect(back().defaultPrevented).toBe(true)
+    expect(openDrawer).toHaveBeenCalledTimes(2)
+    expect(back().defaultPrevented).toBe(true)
+    expect(closeDrawer).toHaveBeenCalledTimes(2)
+    time = 4500
+    expect(back().defaultPrevented).toBe(true)
+    expect(openDrawer).toHaveBeenCalledTimes(3)
+
+    // Wide/non-overlay viewports cannot open the drawer.
+    layers.drawerOpen = false
+    layers.canOpenDrawer = false
+    expect(back().defaultPrevented).toBe(false)
+    expect(openDrawer).toHaveBeenCalledTimes(3)
+
+    // Higher-priority overlay consuming Back within 1.5s clears the exit window.
+    layers.drawerOpen = true
+    layers.canOpenDrawer = false
+    expect(back().defaultPrevented).toBe(true)
+    expect(closeDrawer).toHaveBeenCalledTimes(3)
+    time = 4700
+    earlierOverlayMode = 'prevent'
+    expect(back().defaultPrevented).toBe(true)
+    expect(openDrawer).toHaveBeenCalledTimes(3)
+    earlierOverlayMode = 'off'
+    time = 4900
+    expect(back().defaultPrevented).toBe(true)
+    expect(openDrawer).toHaveBeenCalledTimes(4)
+
+    // Stopped propagation with notifyNativeBackConsumed also clears the exit window.
+    expect(back().defaultPrevented).toBe(true)
+    expect(closeDrawer).toHaveBeenCalledTimes(4)
+    time = 5100
+    earlierOverlayMode = 'stop-and-notify'
+    expect(back().defaultPrevented).toBe(true)
+    expect(openDrawer).toHaveBeenCalledTimes(4)
+    earlierOverlayMode = 'off'
+    time = 5300
+    expect(back().defaultPrevented).toBe(true)
+    expect(openDrawer).toHaveBeenCalledTimes(5)
+    view.removeEventListener('dsh-mobile:native-back', earlierOverlay)
     stop()
   })
 
