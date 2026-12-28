@@ -18,6 +18,8 @@ vi.mock('react', async importOriginal => {
 })
 import {
   BACK_CONSUMED_EVENT,
+  STOCK_DRAWER_OWNER_EVENT,
+  registerStockDrawerOwner,
   BACK_DRAWER_EXIT_WINDOW_MS,
   BACK_OPENS_DRAWER_EVENT,
   BACK_OPENS_DRAWER_STORAGE_KEY,
@@ -294,15 +296,21 @@ describe('isAndroidNativeApp', () => {
     expect(isAndroidNativeApp({ __DSH_MOBILE_NATIVE__: {} })).toBe(false)
   })
 
-  it('hides the setting on stock pages where upstream DSH owns the drawer', () => {
-    const stockWithUpstreamDrawer = { querySelector: (selector: string) => selector === '[data-sidebar-opener]' ? ({} as Element) : null }
-    const stockLegacy = { querySelector: () => null }
-    const androidView = { __DSH_MOBILE_NATIVE__: {}, navigator: { userAgent: androidUa } }
-
-    expect(isBackOpensDrawerSupported({ ...androidView, __DSH_MOBILE_FRONTEND__: 'dedicated' }, stockWithUpstreamDrawer)).toBe(true)
-    expect(isBackOpensDrawerSupported(androidView, stockLegacy)).toBe(true)
-    expect(isBackOpensDrawerSupported(androidView, stockWithUpstreamDrawer)).toBe(false)
-    expect(isBackOpensDrawerSupported({ navigator: { userAgent: androidUa } }, stockLegacy)).toBe(false)
+  it('tracks stock ownership across mount, rotation, upstream takeover and disposal', () => {
+    const view = Object.assign(new EventTarget(), { __DSH_MOBILE_NATIVE__: {}, navigator: { userAgent: androidUa } })
+    const owner = registerStockDrawerOwner(view as never)
+    const changes: boolean[] = []
+    view.addEventListener(STOCK_DRAWER_OWNER_EVENT, () => { changes.push(isBackOpensDrawerSupported(view)) })
+    expect(isBackOpensDrawerSupported(view)).toBe(false)
+    owner.update(true)
+    owner.update(true)
+    expect(isBackOpensDrawerSupported(view)).toBe(true)
+    expect(isBackOpensDrawerSupported({ navigator: view.navigator })).toBe(false)
+    owner.update(false)
+    owner.update(true)
+    owner.dispose()
+    expect(changes).toEqual([true, false, true, false])
+    expect(isBackOpensDrawerSupported({ ...view, __DSH_MOBILE_FRONTEND__: 'dedicated' })).toBe(true)
   })
 })
 
