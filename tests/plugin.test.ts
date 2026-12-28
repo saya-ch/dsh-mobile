@@ -22,7 +22,7 @@ import * as network from '../src/network.js'
 import * as managedSetup from '../src/managed-setup.js'
 import * as lanRebind from '../src/lan-rebind.js'
 import { MobileAccessReconfigurationError } from '../src/control.js'
-import { ApnsOwnerManager, apply, awaitStartupGate, createStartupGate, frpIngressGatewayConfig, inject, originGatewayConfig, remoteChannelDiagnostic, remoteGatewayConfig, resolveTrustedStateDirectory, settleCleanupSteps, upstreamAuthenticatedUrl } from '../src/plugin.js'
+import { ApnsOwnerManager, apply, awaitOptionalReadiness, awaitStartupGate, createStartupGate, frpIngressGatewayConfig, inject, originGatewayConfig, remoteChannelDiagnostic, remoteGatewayConfig, resolveTrustedStateDirectory, settleCleanupSteps, upstreamAuthenticatedUrl } from '../src/plugin.js'
 import { parseOriginSettings } from '../src/origin-proxy-config.js'
 import { parseFrpSettings } from '../src/frp-config.js'
 import { ensureFrpIngressCertificate } from '../src/frp-ingress.js'
@@ -5915,5 +5915,49 @@ describe('LAN control route registration while APNs initialization is pending', 
     await expect(awaitStartupGate(rejectedGate, rejectedRes, undefined, 5_000))
       .rejects.toMatchObject({ status: 503, code: 'unavailable' })
     expect(rejectedRes.listenerCount('close')).toBe(0)
+  })
+
+  it('closes an already-started LAN controller immediately when remote initialization fails while APNs is still pending', async () => {
+    let releaseApns!: () => void
+    const apnsHeld = new Promise<void>(resolve => { releaseApns = resolve })
+    const initializeApnsSpy = vi.spyOn(ApnsOwnerManager.prototype, 'initialize')
+      .mockImplementation(async () => { await apnsHeld })
+    const initializeFunnelSpy = vi.spyOn(FunnelController.prototype, 'initialize')
+      .mockRejectedValue(new Error('funnel init boom'))
+    const closeLanSpy = vi.spyOn(MobileAccessGatewayController.prototype, 'close')
+    const wait = { timeout: APNS_WIN_WAIT_TIMEOUT_MS }
+    try {
+      let unregistered = false
+      const mountedPromise = mount(false, 3080, {}, 'admitted-peer', [], false, false, false, false, false,
+        undefined, undefined, undefined,
+        undefined,
+        () => { unregistered = true },
+      )
+      mountedPromise.catch(() => {})
+      await vi.waitFor(() => {
+        expect(initializeApnsSpy).toHaveBeenCalledTimes(1)
+        expect(initializeFunnelSpy).toHaveBeenCalledTimes(1)
+        expect(unregistered).toBe(true)
+        expect(closeLanSpy).toHaveBeenCalledTimes(1)
+      }, wait)
+
+      releaseApns()
+      await expect(mountedPromise).rejects.toThrow('funnel init boom')
+    } finally {
+      releaseApns()
+    }
+  }, APNS_WIN_TEST_TIMEOUT_MS)
+
+  it('bounds awaitOptionalReadiness on timeout and removes settled waiters', async () => {
+    const timeoutWaiters = new Set<(value: string | undefined) => void>()
+    await expect(awaitOptionalReadiness(timeoutWaiters, 30)).resolves.toBeUndefined()
+    expect(timeoutWaiters.size).toBe(0)
+
+    const readyWaiters = new Set<(value: string | undefined) => void>()
+    const pending = awaitOptionalReadiness(readyWaiters, 5_000)
+    expect(readyWaiters.size).toBe(1)
+    for (const notify of [...readyWaiters]) notify('ready')
+    await expect(pending).resolves.toBe('ready')
+    expect(readyWaiters.size).toBe(0)
   })
 })

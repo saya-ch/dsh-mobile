@@ -320,6 +320,27 @@ export function upstreamAuthenticatedUrl(ctx: Context, upstreamOrigin: URL): str
 }
 
 export const ADMIN_STARTUP_WAIT_TIMEOUT_MS = 15_000
+export const PUSH_CONFIG_STARTUP_WAIT_TIMEOUT_MS = 5_000
+
+/** Wait for an optional startup service with a bounded timeout and removable waiter. */
+export function awaitOptionalReadiness<T>(
+  waiters: Set<(value: T | undefined) => void>,
+  timeoutMs: number,
+): Promise<T | undefined> {
+  return new Promise<T | undefined>(resolve => {
+    let settled = false
+    const finish = (value: T | undefined): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      waiters.delete(finish)
+      resolve(value)
+    }
+    const timer = setTimeout(() => finish(undefined), timeoutMs)
+    timer.unref?.()
+    waiters.add(finish)
+  })
+}
 
 /** One-shot readiness gate for startup-dependent local admin route handlers. */
 export interface StartupGate {
@@ -1427,6 +1448,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
   let pushGatewayService: PushGatewayCoordinator | undefined
   let pushRuntimeReady: Promise<PushGatewayCoordinator | undefined> | undefined
   let resolvePushRuntimeReady: ((service: PushGatewayCoordinator | undefined) => void) | undefined
+  const pushRuntimeReadinessWaiters = new Set<(service: PushGatewayCoordinator | undefined) => void>()
   interface PendingApnsCandidate {
     readonly delivery: ApnsDelivery
     closePromise?: Promise<void>
@@ -1514,6 +1536,11 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     resolvePushRuntimeReady = undefined
     pushRuntimeReady = undefined
     resolve?.(service)
+    if (pushRuntimeReadinessWaiters.size > 0) {
+      const waiters = [...pushRuntimeReadinessWaiters]
+      pushRuntimeReadinessWaiters.clear()
+      for (const notify of waiters) notify(service)
+    }
   }
   const setPushGatewayService = (service: PushGatewayCoordinator | undefined): void => {
     for (const attachment of pushOriginAttachments.values()) {
@@ -1617,8 +1644,12 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     logger,
     onRecovered: scheduleApnsRecovery,
   })
-  const currentPushGatewayService = async (): Promise<PushGatewayCoordinator | undefined> => {
-    const service = pushGatewayService ?? (pushRuntimeReady === undefined ? undefined : await pushRuntimeReady)
+  const currentPushGatewayService = async (timeoutMs?: number): Promise<PushGatewayCoordinator | undefined> => {
+    if (pushGatewayService !== undefined) return pushGatewayService
+    if (pushRuntimeReady === undefined) return undefined
+    const service = timeoutMs === undefined
+      ? await pushRuntimeReady
+      : await awaitOptionalReadiness(pushRuntimeReadinessWaiters, timeoutMs)
     return pushGatewayService ?? service
   }
   const requiredPushGatewayService = async (): Promise<PushGatewayCoordinator> => {
@@ -1698,7 +1729,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       await service.reset()
     },
     async config(owner, installationId) {
-      const service = await currentPushGatewayService()
+      const service = await currentPushGatewayService(PUSH_CONFIG_STARTUP_WAIT_TIMEOUT_MS)
       return service === undefined ? unavailablePushConfig(installationId) : service.config(owner, installationId)
     },
     async enroll(owner, input) { return (await requiredPushGatewayService()).enroll(owner, input) },
@@ -1755,7 +1786,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       return service.resolve(owner, reference, () => waitForApnsStartupTap(service, owner, reference))
     },
     async apnsConfig(owner, installationId) {
-      const service = await currentPushGatewayService()
+      const service = await currentPushGatewayService(PUSH_CONFIG_STARTUP_WAIT_TIMEOUT_MS)
       if (service === undefined || service.apnsConfig === undefined) {
         return { available: false, configured: false, ownerGeneration: 0 }
       }
@@ -3481,6 +3512,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
   let adminDisposed = false
   let unregisterAdmin: (() => void) | undefined
   let stopDisposeWatch: (() => void) | undefined
+  let onAdminStop: (() => void) | undefined
   const stopAdmin = (): void => {
     if (adminDisposed) return
     adminDisposed = true
@@ -3492,6 +3524,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     lanAdminGate.reject(unavailable)
     remoteAdminGate.reject(unavailable)
     startupCompleteGate.reject(unavailable)
+    settlePushRuntimeReadiness(undefined)
     const generation = activePushRuntimeGeneration
     if (generation !== undefined) settleApnsStartupWaiters(generation)
     const pendingCandidate = generation?.pendingApnsCandidate
@@ -3501,6 +3534,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       })
     }
     unregisterAdmin?.()
+    onAdminStop?.()
   }
   // Register the admin route synchronously before awaiting startup work so DSH's
   // WebServer does not answer 404 while initializing. Also watch Cordis's synchronous
@@ -3537,14 +3571,23 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
     }
     let disposeMobileCommand: (() => void) | undefined
     let disposePushRuntimeInjection: (() => void | Promise<void>) | undefined
-    let cleanupPromise: Promise<void> | undefined
-    const cleanupAll = (): Promise<void> => {
-      cleanupPromise ??= settleCleanupSteps([
-        stopAdmin,
+    const takeMobileCommandDispose = (): (() => void) | undefined => {
+      const dispose = disposeMobileCommand
+      disposeMobileCommand = undefined
+      return dispose
+    }
+    const takePushRuntimeInjectionDispose = (): (() => void | Promise<void>) | undefined => {
+      const dispose = disposePushRuntimeInjection
+      disposePushRuntimeInjection = undefined
+      return dispose
+    }
+    let closePublishedPromise: Promise<void> | undefined
+    const closePublishedResources = (): Promise<void> => {
+      closePublishedPromise ??= settleCleanupSteps([
         drainRemoteWork,
         () => releaseManager.dispose(),
         () => lanConfigurationWork,
-        () => disposeMobileCommand?.(),
+        () => takeMobileCommandDispose()?.(),
         disposeTaskEvents,
         disposeTaskProgress,
         async () => {
@@ -3553,7 +3596,27 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
           if (failures.length > 0) throw new AggregateError(failures, 'remote provider cleanup failed')
         },
         () => lanController.close(),
-        () => disposePushRuntimeInjection?.(),
+        () => takePushRuntimeInjectionDispose()?.(),
+        () => mobileAccess.stopLocal(),
+      ])
+      return closePublishedPromise
+    }
+    onAdminStop = () => {
+      void closePublishedResources().catch(() => undefined)
+    }
+    let cleanupPromise: Promise<void> | undefined
+    const cleanupAll = (): Promise<void> => {
+      cleanupPromise ??= settleCleanupSteps([
+        stopAdmin,
+        () => closePublishedResources(),
+        () => takeMobileCommandDispose()?.(),
+        async () => {
+          const results = await Promise.allSettled(Object.values(remoteControllers).map(controller => controller.close()))
+          const failures = results.filter(result => result.status === 'rejected').map(result => result.reason as unknown)
+          if (failures.length > 0) throw new AggregateError(failures, 'remote provider cleanup failed')
+        },
+        () => lanController.close(),
+        () => takePushRuntimeInjectionDispose()?.(),
         () => apnsRecoveryPromise,
         closePushRuntime,
         () => apnsOwner.close(),
@@ -3563,6 +3626,10 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       return cleanupPromise
     }
     try {
+      if (adminDisposed) {
+        await cleanupAll()
+        return () => undefined
+      }
       const pushHostPresent = pushHostServices.every(service => ctx.get(service) !== undefined)
       if (pushHostPresent) beginPushRuntimeReadiness()
       const apnsAndPushStartup = async (): Promise<void> => {
