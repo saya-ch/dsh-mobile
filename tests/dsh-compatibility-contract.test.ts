@@ -185,6 +185,45 @@ describe('DSH source compatibility gate', () => {
   })
 
   it.each([
+    ['a line comment', "// export const inject = ['remote', 'remote:settings'];"],
+    ['a block comment', "/*\nexport const inject = ['remote', 'remote.settings'];\n*/"],
+    ['a quoted string', `const example = "export const inject = ['remote', 'remote:settings'];"`],
+    ['a multiline template', "const example = `\nexport const inject = ['remote', 'remote.settings'];\n`"],
+    ['a nested template', "const example = `${`\nexport const inject = ['remote', 'remote:settings'];\n`}`"],
+  ])('does not count a settings inject example in %s as a declaration', async (_label, example) => {
+    const sources = hostSettingsFixture('0.4.1-alpha.1')
+    const path = 'packages/client/ui-settings/src/client/index.ts'
+    sources[path] = `${example}\n${sources[path]!.replace("'remote.settings'", "'remote:other'")}`
+    const result = await check(sources)
+    expect(result.status).toBe(1)
+    expect(result.output).toContain('settings Remote trust contract changed')
+  })
+
+  it.each(['.slice(0, 1)', '\n  .slice(0, 1)'])('rejects a settings injection array modified by %j', async suffix => {
+    const sources = hostSettingsFixture('0.4.1-alpha.1', 'remote:settings')
+    const path = 'packages/client/ui-settings/src/client/index.ts'
+    sources[path] = sources[path]!.replace("'remote:settings']", `'remote:settings']${suffix}`)
+    const result = await check(sources)
+    expect(result.status).toBe(1)
+    expect(result.output).toContain('settings Remote trust contract changed')
+  })
+
+  it('checks a settings export without executing the upstream module', async () => {
+    const sources = hostSettingsFixture('0.4.1-alpha.1', 'remote:settings')
+    const path = 'packages/client/ui-settings/src/client/index.ts'
+    sources[path] = [
+      "import type { Context } from './not-present.ts'",
+      "import './not-present.js'",
+      "const example = `export const inject = ['remote', 'remote.settings'];`",
+      sources[path],
+      "throw new Error('upstream must not execute')",
+    ].join('\n')
+    const result = await check(sources)
+    expect(result.status).toBe(0)
+    expect(result.output).toContain('DSH compatibility ok: 0.4.1-alpha.1 (renderer-v2)')
+  })
+
+  it.each([
     ['replaces mirror wiring with a constant', 'packages/client/ui-settings/src/client/index.ts', 'const mirror = new SettingsDescribeMirror(ctx)', "const persistence = 'host'", 'settings trust contract changed'],
     ['skips Host reads', 'packages/client/ui-settings/src/client/settings-mirror.ts', 'this.ctx.remote.settings.describe()', 'Promise.resolve({ namespaces: [] })', 'settings Host read contract changed'],
     ['skips Host writes', 'packages/client/ui-settings/src/client/config-form.ts', 'this.ctx.remote.settings.mutate(this.spec.namespace, ownedOps, revision)', 'Promise.resolve({ ok: true })', 'settings Host write contract changed'],

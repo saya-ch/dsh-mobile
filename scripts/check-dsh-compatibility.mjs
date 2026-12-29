@@ -1,4 +1,6 @@
+import { spawnSync } from 'node:child_process'
 import { readdir, readFile } from 'node:fs/promises'
+import { stripTypeScriptTypes } from 'node:module'
 import { resolve } from 'node:path'
 
 const arguments_ = process.argv.slice(2)
@@ -43,6 +45,26 @@ async function sourceFilesUnder(relativeDirectory) {
     }
   }
   return files
+}
+
+function hasSettingsRemoteInject(source) {
+  const declaration = /(\bexport\s+const\s+)inject(\s*=\s*\[\s*'remote'\s*,\s*'remote[.:]settings'\s*\])/gu
+  // The supported literal ends here, not at the end of a larger expression on this or the next line.
+  const terminator = /^(?:\s|\/\/[^\r\n]*|\/\*[\s\S]*?\*\/)*(?:;|\b(?:export|import|const|let|function|class)\b|$)/u
+  let binding = '__dshMobileSettingsInject'
+  while (source.includes(binding)) binding += '_'
+  const renamed = source.replace(declaration, (match, prefix, initializer, offset) =>
+    terminator.test(source.slice(offset + match.length)) ? `${prefix}${binding}${initializer}` : match)
+  if (renamed === source) return false
+
+  // Only a real top-level declaration creates the renamed binding. V8 resolves
+  // this alias at syntax-check time, without loading imports or executing code.
+  const input = stripTypeScriptTypes(`${renamed}\nexport { ${binding} as ${binding}Probe }\n`)
+  const check = spawnSync(process.execPath, ['--check', '--input-type=module'], {
+    input, stdio: ['pipe', 'ignore', 'ignore'], timeout: 2_000,
+  })
+  if (check.error) throw check.error
+  return check.status === 0
 }
 
 const root = await json('package.json')
@@ -264,8 +286,7 @@ if (directSettingsTrust && !remoteSettingsTrust && !hostSettingsMirror) {
   const rendererSource = await text('packages/client/ui-renderer/src/client/index.ts')
   const remotesSource = await text('packages/api/remotes/src/client/index.ts')
   const gatewaySource = await text('packages/api/gateway/src/client/index.ts')
-  if (!settingsSource.includes("export const inject = ['remote', 'remote.settings']")
-    && !settingsSource.includes("export const inject = ['remote', 'remote:settings']")) {
+  if (!hasSettingsRemoteInject(settingsSource)) {
     throw new Error('DSH settings Remote trust contract changed: missing remote.settings or remote:settings injection')
   }
   for (const [source, label, declarations] of [
