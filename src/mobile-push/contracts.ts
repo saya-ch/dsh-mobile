@@ -159,6 +159,7 @@ export interface PublicProjectionDefinition<State = unknown, Wire = unknown> {
 export interface PublicProjectionSnapshot {
   readonly asOfSeq: number
   readonly values: Record<string, unknown>
+  readonly meta?: Readonly<Partial<Record<string, { readonly error: boolean }>>>
 }
 export interface PublicSessionObservation {
   readonly source: 'live' | 'prepared'

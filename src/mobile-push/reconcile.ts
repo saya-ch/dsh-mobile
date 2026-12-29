@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { ContextLike, PublicAgentLike, PublicProjectionDefinition, PublicSessionObservation, PushSource } from './contracts.js'
+import type { ContextLike, PublicAgentLike, PublicProjectionDefinition, PublicProjectionSnapshot, PublicSessionObservation, PushSource } from './contracts.js'
 
 export type PushReconcileResult = 'eligible' | 'stale' | 'unverifiable'
 
@@ -106,9 +106,9 @@ export const mobilePushLifecycleProjectionDefinition = {
   stateVersion: 1,
 } satisfies PublicProjectionDefinition<MobilePushLifecycleState, MobilePushLifecycleState>
 
-function projectionValues(ctx: ContextLike, agent: PublicAgentLike): Record<string, unknown> | undefined {
+function projectionSnapshot(ctx: ContextLike, agent: PublicAgentLike): PublicProjectionSnapshot | undefined {
   try {
-    return ctx.sessionProjections?.snapshot?.(agent.session ?? agent)?.values
+    return ctx.sessionProjections?.snapshot?.(agent.session ?? agent)
   } catch {
     return undefined
   }
@@ -130,20 +130,39 @@ function inboxContains(values: Record<string, unknown>, predicate: (message: unk
   return queues.some(queue => queue.some(predicate))
 }
 
+function isAnsweredQuestionReply(source: unknown): source is { kind: 'user-question-reply'; outcome: 'answered'; callId?: unknown } {
+  return isRecord(source) && source.kind === 'user-question-reply' && source.outcome === 'answered'
+}
+
+function admittingContains(value: unknown, predicate: (message: unknown) => boolean): boolean | undefined {
+  // Require both arrays, but settlement records are not pending reply evidence.
+  if (!isRecord(value) || !Array.isArray(value.admitting) || !Array.isArray(value.settled)) return undefined
+  if (!value.admitting.every(message => {
+    if (!isRecord(message) || typeof message.id !== 'string') return false
+    const source = message.source
+    return !isAnsweredQuestionReply(source) || (typeof source.callId === 'string' && source.callId.length > 0)
+  })) return undefined
+  return value.admitting.some(predicate)
+}
+
 function lifecycle(values: Record<string, unknown>): MobilePushLifecycleState | undefined {
   const parsed = mobilePushLifecycleSchema.safeParse(values[MOBILE_PUSH_LIFECYCLE_KEY])
   return parsed.success ? parsed.data : undefined
 }
 
-function verifyQuestion(source: PushSource, values: Record<string, unknown>, agent?: PublicAgentLike): PushReconcileResult {
+function verifyQuestion(source: PushSource, { values, meta }: PublicProjectionSnapshot, agent?: PublicAgentLike): PushReconcileResult {
   const callId = source.callId
   if (typeof callId !== 'string' || !callId) return 'unverifiable'
-  const replyQueued = inboxContains(values, message => {
-    const source = isRecord(message) && isRecord(message.source) ? message.source : undefined
-    return source?.kind === 'user-question-reply' && source.callId === callId && source.outcome === 'answered'
-  }, agent)
-  if (replyQueued === undefined) return 'unverifiable'
+  const isAnswer = (message: unknown): boolean => isRecord(message)
+    && isAnsweredQuestionReply(message.source) && message.source.callId === callId
+  // A failed fold can still serve the last prefix it accepted, not current evidence.
+  const replyQueued = meta?.inbox?.error ? undefined : inboxContains(values, isAnswer, agent)
   if (replyQueued) return 'stale'
+  // A reply may have left the queue but not yet reached the Session log as a user message.
+  const replyAdmitting = meta?.admitting?.error ? undefined
+    : 'admitting' in values ? admittingContains(values.admitting, isAnswer) : false
+  if (replyAdmitting) return 'stale'
+  if (replyQueued === undefined || meta?.userQuestions?.error) return 'unverifiable'
   const view = isRecord(values.userQuestions) ? values.userQuestions : undefined
   const activeItems = Array.isArray(view?.active) ? view.active as unknown[] : undefined
   const settledItems = Array.isArray(view?.settled) ? view.settled as unknown[] : undefined
@@ -151,6 +170,7 @@ function verifyQuestion(source: PushSource, values: Record<string, unknown>, age
   const active = activeItems.find((item): item is Record<string, unknown> => isRecord(item) && item.callId === callId)
   if (active) {
     if (active.state !== 'open' && active.state !== 'continued') return 'stale'
+    if (replyAdmitting === undefined || meta?.[MOBILE_PUSH_LIFECYCLE_KEY]?.error) return 'unverifiable'
     const state = lifecycle(values)
     const turn = safeNumber(source.turn)
     if (turn === undefined || !state) return 'unverifiable'
@@ -240,15 +260,15 @@ export class PushReconciler {
     if (source.category === 'question' && !source.callId) return 'unverifiable'
     const agent = this.#ctx.agents?.get?.(source.sessionId)
     if (agent) {
-      const values = projectionValues(this.#ctx, agent)
-      return values ? this.#verify(source, values, agent) : 'unverifiable'
+      const snapshot = projectionSnapshot(this.#ctx, agent)
+      return snapshot?.values ? this.#verify(source, snapshot, agent) : 'unverifiable'
     }
     let observation: PublicSessionObservation | undefined
     let result: PushReconcileResult = 'unverifiable'
     try {
       observation = await this.#ctx.sessionQuery?.observeSession?.(source.sessionId, { projectionMode: 'all' })
-      const values = observation?.projections?.values
-      if (values) result = this.#verify(source, values, undefined)
+      const snapshot = observation?.projections
+      if (snapshot?.values) result = this.#verify(source, snapshot, undefined)
     } catch (error: unknown) {
       result = isRecord(error) && error.code === 'SESSION_QUERY_SESSION_NOT_FOUND' ? 'stale' : 'unverifiable'
     } finally {
@@ -257,10 +277,10 @@ export class PushReconciler {
     return source.expiresAt <= Date.now() ? 'stale' : result
   }
 
-  #verify(source: PushSource, values: Record<string, unknown>, agent?: PublicAgentLike): PushReconcileResult {
+  #verify(source: PushSource, snapshot: PublicProjectionSnapshot, agent?: PublicAgentLike): PushReconcileResult {
     if (source.expiresAt <= Date.now()) return 'stale'
-    if (source.category === 'question') return verifyQuestion(source, values, agent)
-    if (source.category === 'goal') return verifyGoal(source, values)
-    return verifyOutcome(source, values, agent)
+    if (source.category === 'question') return verifyQuestion(source, snapshot, agent)
+    if (source.category === 'goal') return verifyGoal(source, snapshot.values)
+    return verifyOutcome(source, snapshot.values, agent)
   }
 }
