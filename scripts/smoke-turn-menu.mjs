@@ -854,13 +854,19 @@ try {
       await page.keyboard.press('Home')
       await input.evaluate(field => field.remove())
     } else if (caseName === 'late-row') {
-      // The first delayed poll sees a row, but the render deadline is already past.
-      await fixtureCall('releaseManual', 30)
-      const before = await page.locator('[data-conversation-scroll]').evaluate(port => port.scrollTop)
-      await fixtureCall('addRow', 's1', 3)
-      await page.clock.fastForward(3100)
-      const after = await page.locator('[data-conversation-scroll]').evaluate(port => port.scrollTop)
-      check(caseName, 'a delayed poll cannot land after the render deadline', before === after, JSON.stringify({ before, after }))
+      // Freeze virtual time before releasing the load so the 50ms poll cannot
+      // run before fastForward(3100) advances past the render deadline.
+      await page.clock.pauseAt(await page.evaluate(() => Date.now()))
+      try {
+        await fixtureCall('releaseManual', 30)
+        const before = await page.locator('[data-conversation-scroll]').evaluate(port => port.scrollTop)
+        await fixtureCall('addRow', 's1', 3)
+        await page.clock.fastForward(3100)
+        const after = await page.locator('[data-conversation-scroll]').evaluate(port => port.scrollTop)
+        check(caseName, 'a delayed poll cannot land after the render deadline', before === after, JSON.stringify({ before, after }))
+      } finally {
+        await page.clock.resume()
+      }
       continue
     } else {
       // Advance beyond the 15-second load deadline before delivering the row.
