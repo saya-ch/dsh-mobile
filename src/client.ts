@@ -23,6 +23,9 @@ import { STATS_TOGGLE_SETTINGS_ORDER, StatsToggleSettings } from './stats-toggle
 import { BACK_OPENS_DRAWER_SETTINGS_ORDER, BackOpensDrawerSettings } from './back-opens-drawer-settings.js'
 import { notifyNativeBackConsumed } from './back-opens-drawer.js'
 import { readStatsToggleEnabled, statsToggleAvailable, subscribeStatsToggleEnabled, syncStatsFeature } from './stats-toggle.js'
+import { readTurnMenuEnabled, subscribeTurnMenuEnabled, syncTurnMenuFeature } from './turn-menu.js'
+import { TURN_MENU_SETTINGS_ORDER, TurnMenuSettings } from './turn-menu-settings.js'
+import { SessionTurnMenu } from './session-turn-menu.js'
 import { MobileDisplayScaleRow } from './mobile-display-scale.js'
 import { installMobileGeneralSettingsGroup, registerMobileGeneralSetting } from './mobile-general-settings.js'
 import { MobileNativeSettingsActionController, type MobileNativeSettingsAction } from './mobile-native-settings-action.js'
@@ -7331,6 +7334,30 @@ export function apply(ctx: ClientContext): void {
         const unsubscribe = subscribeStatsToggleEnabled(sync)
         return () => { unsubscribe(); removeInstalled() }
       })()
+      // Opt-in: with the setting off, no slot component is registered and the tab
+      // bar keeps its stock DOM and click behavior. With it on, the header component
+      // renders a hidden marker and installs the decoration and menu controller.
+      const removeTurnMenu = ((): (() => void) => {
+        if (!dedicatedStats) return () => undefined
+        let removeInstalled = (): void => undefined
+        const sync = (enabled: boolean): void => {
+          removeInstalled()
+          removeInstalled = syncTurnMenuFeature(
+            { dedicatedPage: dedicatedStats, enabled },
+            () => ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
+              name: 'conversation.session.header.actions', id: 'dsh-mobile-turn-menu', order: 1,
+            }, (props: { sessionId?: unknown; useProjection?: unknown }) => createElement(SessionTurnMenu, {
+              sessionId: props.sessionId,
+              useProjection: props.useProjection,
+              context: ctx,
+              getLocale: () => selectedMobileControlLocale(),
+            }))),
+          )
+        }
+        sync(readTurnMenuEnabled())
+        const unsubscribe = subscribeTurnMenuEnabled(sync)
+        return () => { unsubscribe(); removeInstalled() }
+      })()
       const removeFontSetting = ctx.slots.inject('settings.general.item', () => ctx.slots.register({
         name: 'settings.general.item', id: 'font-size', order: 11, priority: -1,
       }, () => createElement(MobileFontSizeRow, { preference: localFont.preference, locale: selectedMobileControlLocale() })))
@@ -7346,6 +7373,12 @@ export function apply(ctx: ClientContext): void {
       const removeBackOpensDrawerRow = registerMobileGeneralSetting(ctx.slots, {
         id: 'dsh-mobile-back-opens-drawer', order: BACK_OPENS_DRAWER_SETTINGS_ORDER,
       }, () => createElement(BackOpensDrawerSettings, { locale: selectedMobileControlLocale() }), ctx)
+      // Only a dedicated page has the session header tab bar this setting decorates.
+      const removeTurnMenuRow = dedicatedStats
+        ? registerMobileGeneralSetting(ctx.slots, {
+          id: 'dsh-mobile-turn-menu-setting', order: TURN_MENU_SETTINGS_ORDER,
+        }, () => createElement(TurnMenuSettings, { locale: selectedMobileControlLocale() }), ctx)
+        : () => undefined
       const removeDisplayScale = registerMobileGeneralSetting(ctx.slots, {
         id: 'dsh-mobile-display-scale', order: 12,
       }, () => createElement(MobileDisplayScaleRow, { locale: selectedMobileControlLocale() }), ctx)
@@ -7369,6 +7402,7 @@ export function apply(ctx: ClientContext): void {
         removeComposerCollapse()
         removeBackOpensDrawerRow()
         removeStatsToggleRow()
+        removeTurnMenuRow()
         removeFontSetting()
       }
       let viewerServices: ViewerServices | undefined
@@ -7408,7 +7442,7 @@ export function apply(ctx: ClientContext): void {
         // (smoke:voice-session asserts a cancelled call must not).
         const removal = removeDirectoryPicker()
         try {
-          disposeClientModuleDialogs(); removeModuleSettings(); removeStatsToggle(); removeSettingsAction(); removeCustom(); removeSurface(); viewerFiber?.dispose(); removeVoiceSession(); removeDraftTransfer(); localFont.dispose(); style.remove()
+          disposeClientModuleDialogs(); removeModuleSettings(); removeTurnMenu(); removeStatsToggle(); removeSettingsAction(); removeCustom(); removeSurface(); viewerFiber?.dispose(); removeVoiceSession(); removeDraftTransfer(); localFont.dispose(); style.remove()
         } finally { await removal }
       }
     }
