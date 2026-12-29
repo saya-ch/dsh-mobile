@@ -12,19 +12,30 @@ import {
 } from '../src/mobile-general-settings.js'
 
 function createFakeSlots(declaredInitially: readonly string[]) {
+  type Injection = { cb: () => () => void; cleanup?: (() => void) | undefined }
   const declared = new Set(declaredInitially)
   const registered = new Map<string, { options: MobileSettingsSlotRegisterOptions; component: (props: unknown) => unknown }>()
-  const injectCallbacks = new Map<string, Set<{ cb: () => () => void; cleanup?: (() => void) | undefined }>>()
+  const injectCallbacks = new Map<string, Set<Injection>>()
   const calls: string[] = []
+
+  // Like SlotRegistry, retire a failed setup; unreturned registrations still need cleanup.
+  function activate(entry: Injection, callbacks: Set<Injection>): void {
+    try {
+      entry.cleanup = entry.cb()
+    } catch (error) {
+      callbacks.delete(entry)
+      throw error
+    }
+  }
 
   const slots: MobileSettingsSlots = {
     inject(key, callback) {
       calls.push(`inject:${key}`)
-      const entry: { cb: () => () => void; cleanup?: (() => void) | undefined } = { cb: callback }
+      const entry: Injection = { cb: callback }
       let set = injectCallbacks.get(key)
       if (set === undefined) { set = new Set(); injectCallbacks.set(key, set) }
       set.add(entry)
-      if (declared.has(key)) entry.cleanup = callback()
+      if (declared.has(key)) activate(entry, set)
       return () => {
         set?.delete(entry)
         entry.cleanup?.()
@@ -51,8 +62,10 @@ function createFakeSlots(declaredInitially: readonly string[]) {
   function declare(key: string): void {
     if (declared.has(key)) return
     declared.add(key)
-    for (const entry of [...(injectCallbacks.get(key) ?? [])]) {
-      if (entry.cleanup === undefined) entry.cleanup = entry.cb()
+    const callbacks = injectCallbacks.get(key)
+    if (callbacks === undefined) return
+    for (const entry of [...callbacks]) {
+      if (entry.cleanup === undefined) activate(entry, callbacks)
     }
   }
 
@@ -127,6 +140,58 @@ describe('mobile general settings group', () => {
     expect(host.registered.has(`${LEGACY_GENERAL_SETTINGS_ITEM_SLOT}:dsh-mobile-display-scale`)).toBe(true)
 
     disposeRow()
+    expect(host.registered.size).toBe(0)
+  })
+
+  it('does not adopt a row whose initial registration threw', () => {
+    const host = createFakeSlots([LEGACY_GENERAL_SETTINGS_ITEM_SLOT])
+    const owner = { fiber: { isLive: true } }
+    const disposeGroup = installMobileGeneralSettingsGroup(host.slots, () => 'Mobile access', owner)
+    const error = new Error('legacy row registration failed')
+    const register = host.slots.register
+    host.slots.register = () => { throw error }
+
+    expect(() => registerMobileGeneralSetting(host.slots, { id: 'failed-row', order: 12 }, () => null, owner)).toThrow(error)
+    host.slots.register = register
+    host.declare(MOBILE_SETTINGS_GROUP_SLOT)
+    expect([...host.registered.keys()]).toEqual([`${MOBILE_SETTINGS_GROUP_SLOT}:${MOBILE_SETTINGS_GROUP_ID}`])
+
+    disposeGroup()
+    expect(host.registered.size).toBe(0)
+  })
+
+  it.each([false, true])('keeps legacy rows mounted on failed late adoption (rollback disposer throws: %s)', (throwOnRollback) => {
+    const host = createFakeSlots([LEGACY_GENERAL_SETTINGS_ITEM_SLOT])
+    const owner = { fiber: { isLive: true } }
+    const disposeGroup = installMobileGeneralSettingsGroup(host.slots, () => 'Mobile access', owner)
+    const first = registerMobileGeneralSetting(host.slots, { id: 'first', order: 11 }, () => null, owner)
+    const second = registerMobileGeneralSetting(host.slots, { id: 'second', order: 12 }, () => null, owner)
+    const error = new Error('second grouped row registration failed')
+    const register = host.slots.register
+    host.slots.register = (options, component) => {
+      if (options.name === MOBILE_SETTINGS_ITEM_SLOT && options.id === 'second') throw error
+      const dispose = register(options, component)
+      if (!throwOnRollback || options.name !== MOBILE_SETTINGS_ITEM_SLOT) return dispose
+      return () => {
+        dispose()
+        throw new Error('staged row cleanup failed')
+      }
+    }
+
+    expect(() => host.declare(MOBILE_SETTINGS_GROUP_SLOT)).toThrow(error)
+    const third = registerMobileGeneralSetting(host.slots, { id: 'third', order: 13 }, () => null, owner)
+    const legacyKeys = ['first', 'second', 'third'].map((id) => `${LEGACY_GENERAL_SETTINGS_ITEM_SLOT}:${id}`)
+    expect([...host.registered.keys()]).toEqual(legacyKeys)
+    for (const key of legacyKeys) {
+      expect(host.calls.filter((call) => call === `register:${key}`)).toHaveLength(1)
+      expect(host.calls).not.toContain(`dispose:${key}`)
+    }
+    expect(host.calls).toContain(`dispose:${MOBILE_SETTINGS_ITEM_SLOT}:first`)
+
+    disposeGroup()
+    first()
+    second()
+    third()
     expect(host.registered.size).toBe(0)
   })
 

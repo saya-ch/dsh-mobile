@@ -56,6 +56,18 @@ function registryFor(owner: object): MobileGeneralSettingsRegistry {
   return registry
 }
 
+function injectEntry(
+  slots: MobileSettingsSlots,
+  entry: MobileGeneralSettingEntry,
+  targetSlot: string,
+): () => void {
+  return slots.inject(targetSlot, () => slots.register({
+    name: targetSlot,
+    id: entry.id,
+    order: entry.order,
+  }, entry.component))
+}
+
 function mountEntry(
   slots: MobileSettingsSlots,
   entry: MobileGeneralSettingEntry,
@@ -65,11 +77,7 @@ function mountEntry(
   entry.disposeActive?.()
   entry.disposeActive = undefined
   try {
-    entry.disposeActive = slots.inject(targetSlot, () => slots.register({
-      name: targetSlot,
-      id: entry.id,
-      order: entry.order,
-    }, entry.component))
+    entry.disposeActive = injectEntry(slots, entry, targetSlot)
   } catch (error) {
     // During fallback the owner may start unloading before registration reaches Cordis.
     if (mode !== 'fallback') throw error
@@ -116,9 +124,28 @@ export function installMobileGeneralSettingsGroup(
         [MOBILE_SETTINGS_ITEM_SLOT]: { kind: 'list', scope: 'root' },
       },
     }, MobileGeneralSettingsGroup)
+    // Keep legacy rows until every grouped registration succeeds. Since this callback
+    // has not returned its cleanup yet, explicitly retire any staged registrations on failure.
+    const stagedRows = new Map<MobileGeneralSettingEntry, () => void>()
+    try {
+      for (const entry of registry.entries) {
+        stagedRows.set(entry, injectEntry(slots, entry, MOBILE_SETTINGS_ITEM_SLOT))
+      }
+    } catch (error) {
+      for (const dispose of [removeGroup, ...stagedRows.values()].reverse()) {
+        try { dispose() } catch { /* Continue rollback; preserve the original registration failure. */ }
+      }
+      throw error
+    }
     registry.grouped = true
-    for (const entry of registry.entries) {
-      mountEntry(slots, entry, MOBILE_SETTINGS_ITEM_SLOT)
+    for (const [entry, dispose] of stagedRows) {
+      if (!registry.entries.has(entry)) {
+        dispose()
+        continue
+      }
+      const disposeLegacy = entry.disposeActive
+      entry.disposeActive = dispose
+      disposeLegacy?.()
     }
     const teardown = (): void => {
       if (registry.grouped) {
@@ -166,7 +193,12 @@ export function registerMobileGeneralSetting(
   }
   registry.entries.add(entry)
   const targetSlot = registry.grouped ? MOBILE_SETTINGS_ITEM_SLOT : LEGACY_GENERAL_SETTINGS_ITEM_SLOT
-  mountEntry(slots, entry, targetSlot)
+  try {
+    mountEntry(slots, entry, targetSlot)
+  } catch (error) {
+    registry.entries.delete(entry)
+    throw error
+  }
   let disposed = false
   return () => {
     if (disposed) return
