@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { ContextLike, PushSource } from '../src/mobile-push/contracts.js'
+import type { ContextLike, PublicProjectionSnapshot, PushSource } from '../src/mobile-push/contracts.js'
+import type { PushReconcileResult } from '../src/mobile-push/reconcile.js'
 import {
   MOBILE_PUSH_LIFECYCLE_KEY,
   PushReconciler,
@@ -13,6 +14,14 @@ function lifecycleState(latestTurn = 1) {
     state = mobilePushLifecycleProjectionDefinition.apply(state, { type: 'turn/end', data: { turn, reason: { kind: 'completed' } } })
   }
   return state
+}
+
+interface AdmissionCase {
+  label: string
+  overrides: Record<string, unknown>
+  category?: 'question' | 'response'
+  meta?: PublicProjectionSnapshot['meta']
+  expected: PushReconcileResult
 }
 
 describe('public push reconciliation', () => {
@@ -102,10 +111,26 @@ describe('public push reconciliation', () => {
       content: [{ type: 'text', text: 'answer' }],
     }
     const inbox = { 'next-turn': [], 'next-step': [] }
+    const queued = { ...inbox, 'next-step': [reply] }
     const admitting = { admitting: [reply], settled: [] }
+    const emptyAdmission = { admitting: [], settled: [] }
+    const settledQuestion = { active: [], settled: [{ callId, answers: [] }] }
     const admittingWithSource = (source: Record<string, unknown>) => ({ admitting: [{ ...reply, source }], settled: [] })
+    const failed = { seq: 6, stateVersion: 1, registered: true, error: true }
+    // A live snapshot serves the last accepted prefix for the failed key. The cold API rejects it instead.
+    const failedLiveCases: AdmissionCase[] = [
+      { label: 'does not retire a question from a failed admission prefix containing its reply', overrides: { admitting }, meta: { admitting: failed }, expected: 'unverifiable' },
+      { label: 'does not deliver a question from an empty failed admission prefix', overrides: { admitting: emptyAdmission }, meta: { admitting: failed }, expected: 'unverifiable' },
+      { label: 'preserves a confirmed queued reply when admission failed', overrides: { inbox: queued, admitting: emptyAdmission }, meta: { admitting: failed }, expected: 'stale' },
+      { label: 'does not retire a question from a failed inbox prefix containing its reply', overrides: { inbox: queued }, meta: { inbox: failed }, expected: 'unverifiable' },
+      { label: 'uses a verified admitting reply when inbox failed', overrides: { admitting }, meta: { inbox: failed }, expected: 'stale' },
+      { label: 'does not trust a failed question fold to settle the question', overrides: { userQuestions: settledQuestion }, meta: { userQuestions: failed }, expected: 'unverifiable' },
+      { label: 'does not trust a failed lifecycle fold to prove freshness', overrides: {}, meta: { [MOBILE_PUSH_LIFECYCLE_KEY]: failed }, expected: 'unverifiable' },
+      { label: 'ignores an unrelated failed fold for question eligibility', overrides: { admitting: emptyAdmission }, meta: { unrelated: failed }, expected: 'eligible' },
+      { label: 'leaves response eligibility unchanged by a failed admission fold', overrides: { admitting }, meta: { admitting: failed }, category: 'response', expected: 'eligible' },
+    ]
 
-    it.each([
+    const cases: AdmissionCase[] = [
       { label: 'suppresses an exact answer after it leaves the queue', overrides: { admitting }, expected: 'stale' },
       { label: 'ignores an unrelated answer', overrides: { admitting: admittingWithSource({ ...reply.source, callId: 'other' }) }, expected: 'eligible' },
       { label: 'does not match a call ID prefix', overrides: { admitting: admittingWithSource({ ...reply.source, callId: `${callId}-more` }) }, expected: 'eligible' },
@@ -120,32 +145,48 @@ describe('public push reconciliation', () => {
         label: 'still suppresses a question settled by a committed answer',
         overrides: {
           admitting: { admitting: [], settled: [{ id: reply.id, outcome: 'committed', seq: 7 }] },
-          userQuestions: { active: [], settled: [{ callId, answers: [] }] },
+          userQuestions: settledQuestion,
         },
         expected: 'stale',
       },
       { label: 'retains old Host behavior without an admission projection', overrides: {}, expected: 'eligible' },
-      { label: 'ignores a malformed admission envelope', overrides: { admitting: [reply] }, expected: 'eligible' },
-      { label: 'ignores a non-array admitting field', overrides: { admitting: { admitting: reply, settled: [] } }, expected: 'eligible' },
+      { label: 'defers on a malformed admission envelope', overrides: { admitting: [reply] }, expected: 'unverifiable' },
+      { label: 'defers on a non-array admitting field', overrides: { admitting: { admitting: reply, settled: [] } }, expected: 'unverifiable' },
       {
-        label: 'ignores malformed admitting entries',
+        label: 'defers on malformed admitting entries',
         overrides: { admitting: { admitting: [null, { source: null }, { ...reply, source: { ...reply.source, callId: [callId] } }], settled: [] } },
+        expected: 'unverifiable',
+      },
+      { label: 'does not recognize an exact reply with no message id', overrides: { admitting: { admitting: [{ source: reply.source }], settled: [] } }, expected: 'unverifiable' },
+      { label: 'does not recognize a reply in an incomplete envelope', overrides: { admitting: { admitting: [reply] } }, expected: 'unverifiable' },
+      { label: 'defers on malformed settlements', overrides: { admitting: { admitting: [], settled: [reply] } }, expected: 'unverifiable' },
+      {
+        label: 'never reads settlements as pending messages',
+        overrides: { admitting: { admitting: [], settled: [{ ...reply, outcome: 'canceled', seq: 7 }] } },
         expected: 'eligible',
       },
-      { label: 'never reads the settlement list as pending messages', overrides: { admitting: { admitting: [], settled: [reply] } }, expected: 'eligible' },
-      { label: 'still suppresses a queued answer with malformed admission', overrides: { inbox: { ...inbox, 'next-step': [reply] }, admitting: { admitting: reply, settled: [] } }, expected: 'stale' },
+      { label: 'still suppresses a queued answer with malformed admission', overrides: { inbox: queued, admitting: { admitting: reply, settled: [] } }, expected: 'stale' },
+      { label: 'still suppresses a verified settled question with malformed admission', overrides: { userQuestions: settledQuestion, admitting: [reply] }, expected: 'stale' },
       { label: 'remains unverifiable without queue evidence on an old Host', overrides: { inbox: undefined }, expected: 'unverifiable' },
-      { label: 'does not substitute empty admission for queue evidence', overrides: { inbox: undefined, admitting: { admitting: [], settled: [] } }, expected: 'unverifiable' },
+      { label: 'does not substitute empty admission for queue evidence', overrides: { inbox: undefined, admitting: emptyAdmission }, expected: 'unverifiable' },
+      { label: 'does not substitute a nonmatching admission for queue evidence', overrides: { inbox: undefined, admitting: admittingWithSource({ ...reply.source, callId: 'other' }) }, expected: 'unverifiable' },
       { label: 'does not substitute malformed admission for queue evidence', overrides: { inbox: undefined, admitting: { admitting: reply, settled: [] } }, expected: 'unverifiable' },
-      { label: 'requires queue evidence even when admission contains an exact answer', overrides: { inbox: undefined, admitting }, expected: 'unverifiable' },
-      { label: 'does not treat admission as newer work for a response', overrides: { admitting }, category: 'response' as const, expected: 'eligible' },
-    ])('$label', async ({ overrides, category = 'question' as const, expected }) => {
-      const projections = { asOfSeq: 8, values: {
-        userQuestions: { active: [{ callId, state: 'continued', questions: [{ id: 'q1', question: 'Continue?' }] }], settled: [] },
-        inbox,
-        [MOBILE_PUSH_LIFECYCLE_KEY]: lifecycleState(),
-        ...overrides,
-      } }
+      { label: 'suppresses an exact admitted answer without queue evidence', overrides: { inbox: undefined, admitting }, expected: 'stale' },
+      { label: 'does not treat admission as newer work for a response', overrides: { admitting }, category: 'response', expected: 'eligible' },
+      ...(path === 'live snapshot' ? failedLiveCases : []),
+    ]
+
+    it.each(cases)('$label', async ({ overrides, category = 'question', expected, meta }) => {
+      const projections = {
+        asOfSeq: 8,
+        values: {
+          userQuestions: { active: [{ callId, state: 'continued', questions: [{ id: 'q1', question: 'Continue?' }] }], settled: [] },
+          inbox,
+          [MOBILE_PUSH_LIFECYCLE_KEY]: lifecycleState(),
+          ...overrides,
+        },
+        ...(meta ? { meta, error: new Error('projection fold stopped') } : {}),
+      }
       let disposals = 0
       const ctx: ContextLike = path === 'live snapshot' ? {
         on: () => undefined,
