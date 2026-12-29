@@ -1604,6 +1604,65 @@ describe('ApnsDelivery', () => {
     await expect(delivery.resolve(owner('device-a'), replacementRef)).resolves.toEqual({ sessionId: 'session-a', interaction: 'current' })
   }, WIN_TEST_TIMEOUT_MS)
 
+  it.each([true, false])('honors pending question removal during APNs preflight (answered: %s)', async answered => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    const config = makeConfig()
+    const { registry } = await makeTempRegistry()
+    await enrollDevice(registry, config)
+    const { sender: actualSender, requests } = await makeLoopbackSender()
+    const callId = 'admitted-in-preflight'
+    const eligibleValues = {
+      ...emptyInbox,
+      userQuestions: { active: [{ callId, state: 'open' }], settled: [] },
+      mobilePushLifecycle: { latestTurn: 1, openTurn: 1, lastTurnEnd: null, latestGoalChange: null },
+    }
+    const harness = realHostHarness({ values: eligibleValues })
+    harness.setLive(true)
+    const host = createPushHost(harness.ctx)
+    const authorizationEntered = deferred()
+    const releaseAuthorization = deferred()
+    const settled = deferred<ApnsSendResult>()
+    let held = false
+    const sender = senderDouble(async input => {
+      const result = await actualSender.send(input)
+      settled.resolve(result)
+      return result
+    })
+    const delivery = new ApnsDelivery({ host, registry, sender, config: () => ({ value: config, epoch: 1 }) })
+    cleanups.push(async () => { releaseAuthorization.resolve(); await delivery.close(); await host.close() })
+    delivery.attachOrigin({ ...owner(), authorizedDevices: async () => {
+      if (!held && registry.snapshot().references.length === 1) {
+        held = true
+        authorizationEntered.resolve()
+        await releaseAuthorization.promise
+      }
+      return [{ id: 'device-a', expiresAt: Date.now() + 60_000 }]
+    } })
+    await delivery.start()
+    delivery.observe(makeSource(`request:session-a:question:${callId}`, { category: 'question', lifetime: 'live', callId }))
+    await waitForGate(authorizationEntered.promise)
+    expect(registry.snapshot().pending).toHaveLength(1)
+    expect(requests).toHaveLength(0)
+
+    if (answered) {
+      harness.setValues({ ...eligibleValues, admitting: { admitting: [{
+        id: 'answer-1', role: 'user', content: [{ type: 'text', text: 'yes' }],
+        source: { kind: 'user-question-reply', outcome: 'answered', callId },
+      }], settled: [] } })
+      harness.emitSessionEvent({ type: 'agent/inbox/spliced', data: { target: 'next-step', start: 0, removedCount: 1, inserted: [] } })
+      await waitForCondition(() => expect(registry.snapshot()).toMatchObject({ pending: [], references: [] }))
+    }
+
+    releaseAuthorization.resolve()
+    await expect(settled.promise).resolves.toMatchObject({ kind: answered ? 'cancelled' : 'accepted' })
+    expect(requests).toHaveLength(answered ? 0 : 1)
+    if (!answered) await waitForCondition(() => expect(registry.snapshot().receipts).toHaveLength(1))
+    await delivery.close()
+    expect(registry.snapshot().pending).toHaveLength(0)
+    expect(registry.snapshot().references).toHaveLength(answered ? 0 : 1)
+    expect(registry.snapshot().receipts).toHaveLength(answered ? 0 : 1)
+  }, WIN_TEST_TIMEOUT_MS)
+
   it('guards right before send and inside queued settlement when token refreshes or epoch bumps', async () => {
     let config = makeConfig({ keyId: 'KEY0000001' })
     let epoch = 1

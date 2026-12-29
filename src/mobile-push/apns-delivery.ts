@@ -750,6 +750,8 @@ export class ApnsDelivery {
         beforeRequest: async signal => {
           if (signal.aborted || controller.signal.aborted) return false
           requestGuard = await this.#guard(intent, attempt, () => { requestInterrupted = true })
+          // Session reconciliation may have removed this intent while authorization was pending.
+          if (requestGuard === 'allowed' && !pendingHas(this.#registry.snapshot(), intent)) requestGuard = 'denied'
           return requestGuard === 'allowed'
         },
       })

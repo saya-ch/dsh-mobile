@@ -461,6 +461,69 @@ describe('push delivery coordination', () => {
     expect(registrations[0]?.deviceId).toBe(deviceId)
   })
 
+  it.each([true, false])('honors pending question removal during Web Push preflight (answered: %s)', async answered => {
+    const { registry, store } = await makeRegistry()
+    const harness = realHostHarness({ values: eligibleQuestionValues })
+    const host = createPushHost(harness.ctx)
+    const authorizationEntered = deferred()
+    const releaseAuthorization = deferred()
+    const settled = deferred<PushSendResult>()
+    let held = false
+    let requests = 0
+    const actualSender = new PushSender({
+      resolve: async () => [{ address: '8.8.8.8', family: 4 }],
+      request: () => {
+        requests++
+        const request = new EventEmitter()
+        const end = () => queueMicrotask(() => {
+          const response = Object.assign(Readable.from([]), { statusCode: 201, headers: {} })
+          request.emit('response', response)
+        })
+        return Object.assign(request, { end, destroy: () => {} }) as unknown as ClientRequest
+      },
+    })
+    const sender = senderDouble(async input => {
+      const result = await actualSender.send(input)
+      settled.resolve(result)
+      return result
+    })
+    const delivery = new PushDelivery({ host, registry, sender })
+    opened.push(async () => { releaseAuthorization.resolve(); await delivery.close(); await host.close(); await registry.close() })
+    delivery.attachOrigin({ ...owner('device-a'), authorizedDevices: async () => {
+      // The sender's preflight, unlike initial authorization, sees the persisted tap reference.
+      if (!held && registry.snapshot().references.length === 1) {
+        held = true
+        authorizationEntered.resolve()
+        await releaseAuthorization.promise
+      }
+      return [{ id: 'device-a', expiresAt: Date.now() + 60_000 }]
+    } })
+    await delivery.start()
+    const callId = 'durable-question-call'
+    delivery.observe(source(`request:session-a:question:${callId}`, { category: 'question', lifetime: 'live', callId }))
+    await authorizationEntered.promise
+    expect(store.inspect().pending).toHaveLength(1)
+    expect(requests).toBe(0)
+
+    if (answered) {
+      harness.setValues({ ...eligibleQuestionValues, admitting: { admitting: [{
+        id: 'answer-1', role: 'user', content: [{ type: 'text', text: 'yes' }],
+        source: { kind: 'user-question-reply', outcome: 'answered', callId },
+      }], settled: [] } })
+      harness.emitSessionEvent({ type: 'agent/inbox/spliced', data: { target: 'next-step', start: 0, removedCount: 1, inserted: [] } })
+      await vi.waitFor(() => expect(store.inspect()).toMatchObject({ pending: [], references: [] }))
+    }
+
+    releaseAuthorization.resolve()
+    await expect(settled.promise).resolves.toMatchObject({ kind: answered ? 'cancelled' : 'accepted' })
+    expect(requests).toBe(answered ? 0 : 1)
+    if (!answered) await vi.waitFor(() => expect(store.inspect().receipts).toHaveLength(1))
+    await delivery.close()
+    expect(store.inspect().pending).toHaveLength(0)
+    expect(store.inspect().references).toHaveLength(answered ? 0 : 1)
+    expect(store.inspect().receipts).toHaveLength(answered ? 0 : 1)
+  })
+
   it.each(['persistent authorization', 'recipient disable', 'expiry', 'origin replacement', 'key reset'])('denies a held pre-request guard after %s changes', async change => {
     let currentNow = Date.now()
     const { registry, store, registrations } = await makeRegistry()

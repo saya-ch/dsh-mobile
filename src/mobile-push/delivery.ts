@@ -438,7 +438,11 @@ export class PushDelivery {
     try {
       result = await this.#sender.send({
         registration, payload, ttlSeconds: Math.min(remaining, 1_800), subject: origin.origin, keys, signal: controller.signal,
-        beforeRequest: async signal => signal.aborted || controller.signal.aborted ? false : await this.#guard(intent, origin) === 'allowed',
+        beforeRequest: async signal => {
+          if (signal.aborted || controller.signal.aborted || await this.#guard(intent, origin) !== 'allowed') return false
+          // Session reconciliation may have removed this intent while authorization was pending.
+          return pendingHas(this.#registry.snapshot(), intent)
+        },
       })
     } catch {
       result = { kind: 'retry' }
