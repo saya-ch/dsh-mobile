@@ -1604,10 +1604,11 @@ describe('ApnsDelivery', () => {
     await expect(delivery.resolve(owner('device-a'), replacementRef)).resolves.toEqual({ sessionId: 'session-a', interaction: 'current' })
   }, WIN_TEST_TIMEOUT_MS)
 
-  it.each(['committed answer', 'held removal', 'unrelated answer', 'authorization revoked after unrelated answer', 'no change'] as const)('checks a question during APNs preflight: %s', async scenario => {
+  it.each(['committed answer', 'held removal', 'unrelated answer', 'authorization revoked after unrelated answer', 'change during both passes', 'no change'] as const)('checks a question during APNs preflight: %s', async scenario => {
     const answered = scenario === 'committed answer' || scenario === 'held removal'
     const revoked = scenario === 'authorization revoked after unrelated answer'
-    const shouldSend = !answered && !revoked
+    const changesTwice = scenario === 'change during both passes'
+    const shouldSend = !answered && !revoked && !changesTwice
     vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
     const config = makeConfig()
     const { registry } = await makeTempRegistry()
@@ -1628,14 +1629,19 @@ describe('ApnsDelivery', () => {
     const releaseRemoval = deferred()
     const settled = deferred<ApnsSendResult>()
     let held = false
+    let checkingRequest = false
+    let preflightReads = 0
+    const emitChange = () => harness.emitSessionEvent({ type: 'agent/inbox/spliced', data: { target: 'next-step', start: 0, removedCount: 1, inserted: [] } })
     const sender = senderDouble(async input => {
-      const result = await actualSender.send(input)
+      checkingRequest = true
+      const result = await actualSender.send(input).finally(() => { checkingRequest = false })
       settled.resolve(result)
       return result
     })
     const delivery = new ApnsDelivery({ host, registry, sender, config: () => ({ value: config, epoch: 1 }) })
     cleanups.push(async () => { releaseAuthorization.resolve(); releaseRemoval.resolve(); await delivery.close(); await host.close() })
     delivery.attachOrigin({ ...owner(), authorizedDevices: async () => {
+      if (checkingRequest && ++preflightReads === 2 && changesTwice) emitChange()
       if (!held && registry.snapshot().references.length === 1) {
         held = true
         authorizationEntered.resolve()
@@ -1662,7 +1668,7 @@ describe('ApnsDelivery', () => {
         id: 'answer-1', role: 'user', content: [{ type: 'text', text: 'yes' }],
         source: { kind: 'user-question-reply', outcome: 'answered', callId: answered ? callId : 'other-question' },
       }], settled: [] } })
-      harness.emitSessionEvent({ type: 'agent/inbox/spliced', data: { target: 'next-step', start: 0, removedCount: 1, inserted: [] } })
+      emitChange()
       if (scenario === 'held removal') {
         await waitForGate(removalEntered.promise)
         expect(registry.snapshot().pending).toHaveLength(1)
@@ -1673,6 +1679,14 @@ describe('ApnsDelivery', () => {
     await expect(settled.promise).resolves.toMatchObject({ kind: shouldSend ? 'accepted' : 'cancelled' })
     expect(requests).toHaveLength(shouldSend ? 1 : 0)
     releaseRemoval.resolve()
+    if (changesTwice) {
+      expect(preflightReads).toBe(2)
+      await waitForCondition(() => expect(registry.snapshot().references).toHaveLength(0))
+      await delivery.close()
+      expect(registry.snapshot().pending.map(row => row.attempts)).toEqual([0])
+      expect(registry.snapshot().receipts).toEqual([])
+      return
+    }
     await waitForCondition(() => {
       expect(registry.snapshot().pending).toHaveLength(0)
       expect(registry.snapshot().receipts).toHaveLength(shouldSend ? 1 : 0)

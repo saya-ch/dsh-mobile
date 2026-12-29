@@ -461,10 +461,12 @@ describe('push delivery coordination', () => {
     expect(registrations[0]?.deviceId).toBe(deviceId)
   })
 
-  it.each(['committed answer', 'held removal', 'unrelated answer', 'authorization revoked after unrelated answer', 'no change'] as const)('checks a question during Web Push preflight: %s', async scenario => {
+  it.each(['committed answer', 'held removal', 'unrelated answer', 'authorization revoked after unrelated answer', 'change during both passes', 'no change'] as const)('checks a question during Web Push preflight: %s', async scenario => {
     const answered = scenario === 'committed answer' || scenario === 'held removal'
     const revoked = scenario === 'authorization revoked after unrelated answer'
-    const shouldSend = !answered && !revoked
+    const changesTwice = scenario === 'change during both passes'
+    const shouldSend = !answered && !revoked && !changesTwice
+    if (changesTwice) vi.useFakeTimers()
     const { registry, store } = await makeRegistry()
     const harness = realHostHarness({ values: eligibleQuestionValues })
     const host = createPushHost(harness.ctx)
@@ -475,6 +477,9 @@ describe('push delivery coordination', () => {
     const settled = deferred<PushSendResult>()
     let held = false
     let requests = 0
+    let checkingRequest = false
+    let preflightReads = 0
+    const emitChange = () => harness.emitSessionEvent({ type: 'agent/inbox/spliced', data: { target: 'next-step', start: 0, removedCount: 1, inserted: [] } })
     const actualSender = new PushSender({
       resolve: async () => [{ address: '8.8.8.8', family: 4 }],
       request: () => {
@@ -488,13 +493,15 @@ describe('push delivery coordination', () => {
       },
     })
     const sender = senderDouble(async input => {
-      const result = await actualSender.send(input)
+      checkingRequest = true
+      const result = await actualSender.send(input).finally(() => { checkingRequest = false })
       settled.resolve(result)
       return result
     })
     const delivery = new PushDelivery({ host, registry, sender })
     opened.push(async () => { releaseAuthorization.resolve(); releaseRemoval.resolve(); await delivery.close(); await host.close(); await registry.close() })
     delivery.attachOrigin({ ...owner('device-a'), authorizedDevices: async () => {
+      if (checkingRequest && ++preflightReads === 2 && changesTwice) emitChange()
       // The sender's preflight, unlike initial authorization, sees the persisted tap reference.
       if (!held && registry.snapshot().references.length === 1) {
         held = true
@@ -504,6 +511,7 @@ describe('push delivery coordination', () => {
       return [{ id: 'device-a', expiresAt: Date.now() + 60_000 }]
     } })
     await delivery.start()
+    const idleTimers = changesTwice ? vi.getTimerCount() : 0
     const callId = 'durable-question-call'
     delivery.observe(source(`request:session-a:question:${callId}`, { category: 'question', lifetime: 'live', callId }))
     await authorizationEntered.promise
@@ -524,7 +532,7 @@ describe('push delivery coordination', () => {
         id: 'answer-1', role: 'user', content: [{ type: 'text', text: 'yes' }],
         source: { kind: 'user-question-reply', outcome: 'answered', callId: answered ? callId : 'other-question' },
       }], settled: [] } })
-      harness.emitSessionEvent({ type: 'agent/inbox/spliced', data: { target: 'next-step', start: 0, removedCount: 1, inserted: [] } })
+      emitChange()
       if (scenario === 'held removal') {
         await removalEntered.promise
         expect(registry.snapshot().pending).toHaveLength(1)
@@ -535,6 +543,14 @@ describe('push delivery coordination', () => {
     await expect(settled.promise).resolves.toMatchObject({ kind: shouldSend ? 'accepted' : 'cancelled' })
     expect(requests).toBe(shouldSend ? 1 : 0)
     releaseRemoval.resolve()
+    if (changesTwice) {
+      expect(preflightReads).toBe(2)
+      await drainMicrotasks(() => vi.getTimerCount() === idleTimers + 1)
+      await delivery.close()
+      expect(store.inspect().pending.map(row => row.attempts)).toEqual([0])
+      expect(store.inspect().receipts).toEqual([])
+      return
+    }
     await vi.waitFor(() => {
       expect(store.inspect().pending).toHaveLength(0)
       expect(store.inspect().receipts).toHaveLength(shouldSend ? 1 : 0)
