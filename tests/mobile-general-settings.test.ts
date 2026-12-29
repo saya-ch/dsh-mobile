@@ -143,6 +143,43 @@ describe('mobile general settings group', () => {
     expect(host.registered.size).toBe(0)
   })
 
+  it.each([false, true])('adopts a row added during legacy retirement (rollback: %s)', (rollback) => {
+    const host = createFakeSlots([LEGACY_GENERAL_SETTINGS_ITEM_SLOT])
+    const owner = { fiber: { isLive: true } }
+    const disposeGroup = installMobileGeneralSettingsGroup(host.slots, () => 'Mobile access', owner)
+    const error = new Error('legacy slot removal listener failed')
+    const register = host.slots.register
+    let disposeLate: (() => void) | undefined
+    host.slots.register = (options, component) => {
+      const dispose = register(options, component)
+      if (options.name !== LEGACY_GENERAL_SETTINGS_ITEM_SLOT || options.id !== 'first' || disposeLate) return dispose
+      return () => {
+        dispose()
+        disposeLate = registerMobileGeneralSetting(host.slots, { id: 'late', order: 12 }, () => null, owner)
+        if (rollback) throw error
+      }
+    }
+    const first = registerMobileGeneralSetting(host.slots, { id: 'first', order: 11 }, () => null, owner)
+
+    const activate = () => host.declare(MOBILE_SETTINGS_GROUP_SLOT)
+    if (rollback) expect(activate).toThrow(error)
+    else activate()
+
+    const target = rollback ? LEGACY_GENERAL_SETTINGS_ITEM_SLOT : MOBILE_SETTINGS_ITEM_SLOT
+    const other = rollback ? MOBILE_SETTINGS_ITEM_SLOT : LEGACY_GENERAL_SETTINGS_ITEM_SLOT
+    for (const id of ['first', 'late']) {
+      expect(host.registered.has(`${target}:${id}`), `${id} should be in ${target}`).toBe(true)
+      expect(host.registered.has(`${other}:${id}`), `${id} should not be in ${other}`).toBe(false)
+      expect(host.calls.filter((call) => call === `register:${MOBILE_SETTINGS_ITEM_SLOT}:${id}`)).toHaveLength(1)
+    }
+    expect(host.calls.filter((call) => call === `register:${LEGACY_GENERAL_SETTINGS_ITEM_SLOT}:late`)).toHaveLength(rollback ? 1 : 0)
+
+    disposeGroup()
+    first()
+    disposeLate?.()
+    expect(host.registered.size).toBe(0)
+  })
+
   it('does not adopt a row whose initial registration threw', () => {
     const host = createFakeSlots([LEGACY_GENERAL_SETTINGS_ITEM_SLOT])
     const owner = { fiber: { isLive: true } }
@@ -219,6 +256,9 @@ describe('mobile general settings group', () => {
 
     expect(() => host.declare(MOBILE_SETTINGS_GROUP_SLOT)).toThrow(error)
     expect(groupedRowsAtFailure).toEqual([`${MOBILE_SETTINGS_ITEM_SLOT}:first`, `${MOBILE_SETTINGS_ITEM_SLOT}:second`])
+    for (const id of ['first', 'second']) {
+      expect(host.calls.filter((call) => call === `register:${MOBILE_SETTINGS_ITEM_SLOT}:${id}`)).toHaveLength(1)
+    }
     const third = registerMobileGeneralSetting(host.slots, { id: 'third', order: 13 }, () => null, owner)
     expect([...host.registered.keys()].sort()).toEqual(['first', 'second', 'third'].map((id) => `${LEGACY_GENERAL_SETTINGS_ITEM_SLOT}:${id}`))
     expect(host.calls.filter((call) => call === `dispose:${LEGACY_GENERAL_SETTINGS_ITEM_SLOT}:first`)).toHaveLength(1)

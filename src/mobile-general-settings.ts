@@ -127,28 +127,41 @@ export function installMobileGeneralSettingsGroup(
     // Keep legacy rows until every grouped registration succeeds. Own the staged effects
     // until the callback can return teardown, including if legacy retirement throws.
     const stagedRows = new Map<MobileGeneralSettingEntry, () => void>()
-    const retiredRows: MobileGeneralSettingEntry[] = []
+    const restoreLegacy: MobileGeneralSettingEntry[] = []
     try {
       for (const entry of registry.entries) {
         stagedRows.set(entry, injectEntry(slots, entry, MOBILE_SETTINGS_ITEM_SLOT))
       }
+      // Retiring legacy rows notifies listeners synchronously. Route any new rows
+      // from those listeners to the group, and include them in rollback if needed.
+      registry.grouped = true
       for (const [entry, dispose] of stagedRows) {
         if (!registry.entries.has(entry)) {
+          // The slot disposer is one-shot even if a removal listener throws.
           stagedRows.delete(entry)
           dispose()
           continue
         }
         const disposeLegacy = entry.disposeActive
         entry.disposeActive = dispose
-        retiredRows.push(entry)
+        // Ordinary slot disposal unregisters before notifying listeners that may throw.
+        restoreLegacy.push(entry)
         disposeLegacy?.()
       }
     } catch (error) {
-      for (const entry of retiredRows) entry.disposeActive = undefined
+      if (registry.grouped) {
+        registry.grouped = false
+        for (const entry of registry.entries) {
+          if (stagedRows.has(entry) || entry.disposeActive === undefined) continue
+          stagedRows.set(entry, entry.disposeActive)
+          restoreLegacy.push(entry)
+        }
+      }
+      for (const entry of restoreLegacy) entry.disposeActive = undefined
       for (const dispose of [removeGroup, ...stagedRows.values()].reverse()) {
         try { dispose() } catch { /* Continue rollback; preserve the original activation failure. */ }
       }
-      for (const entry of retiredRows) {
+      for (const entry of restoreLegacy) {
         if (owner.fiber?.isLive === false) break
         if (!registry.entries.has(entry)) continue
         try {
@@ -161,7 +174,6 @@ export function installMobileGeneralSettingsGroup(
       }
       throw error
     }
-    registry.grouped = true
     const teardown = (): void => {
       if (registry.grouped) {
         registry.grouped = false
