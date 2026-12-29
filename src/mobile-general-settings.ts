@@ -153,7 +153,11 @@ export function installMobileGeneralSettingsGroup(
         if (!registry.entries.has(entry)) continue
         try {
           mountEntry(slots, entry, LEGACY_GENERAL_SETTINGS_ITEM_SLOT, 'fallback')
-        } catch { /* A failed restoration must not mask the original activation failure. */ }
+        } catch {
+          try {
+            console.warn('[DSH Mobile] Failed to restore a legacy General Settings row during rollback')
+          } catch { /* Diagnostics must not interrupt rollback or mask the activation failure. */ }
+        }
       }
       throw error
     }
@@ -193,7 +197,7 @@ export function registerMobileGeneralSetting(
   slots: MobileSettingsSlots,
   metadata: MobileGeneralSettingMetadata,
   component: () => unknown,
-  owner: object,
+  owner: MobileSettingsOwner,
 ): () => void {
   const registry = registryFor(owner)
   const entry: MobileGeneralSettingEntry = {

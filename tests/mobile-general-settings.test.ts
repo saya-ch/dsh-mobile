@@ -231,6 +231,78 @@ describe('mobile general settings group', () => {
     expect(host.registered.size).toBe(0)
   })
 
+  it('warns without exception details when restoration fails and continues rollback', () => {
+    const host = createFakeSlots([LEGACY_GENERAL_SETTINGS_ITEM_SLOT])
+    const owner = { fiber: { isLive: true } }
+    const disposeGroup = installMobileGeneralSettingsGroup(host.slots, () => 'Mobile access', owner)
+    const retirementError = new Error('private retirement details')
+    const restorationError = new Error('private restoration details')
+    const register = host.slots.register
+    let restoring = false
+    host.slots.register = (options, component) => {
+      if (options.name !== LEGACY_GENERAL_SETTINGS_ITEM_SLOT) return register(options, component)
+      if (restoring && options.id === 'first') throw restorationError
+      const dispose = register(options, component)
+      if (restoring || options.id !== 'second') return dispose
+      return () => {
+        dispose()
+        restoring = true
+        throw retirementError
+      }
+    }
+    const first = registerMobileGeneralSetting(host.slots, { id: 'first', order: 11 }, () => null, owner)
+    const second = registerMobileGeneralSetting(host.slots, { id: 'second', order: 12 }, () => null, owner)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    try {
+      let thrown: unknown
+      try { host.declare(MOBILE_SETTINGS_GROUP_SLOT) } catch (error) { thrown = error }
+      expect(thrown).toBe(retirementError)
+      expect([...host.registered.keys()]).toEqual([`${LEGACY_GENERAL_SETTINGS_ITEM_SLOT}:second`])
+      expect(warn.mock.calls).toEqual([['[DSH Mobile] Failed to restore a legacy General Settings row during rollback']])
+    } finally {
+      warn.mockRestore()
+    }
+
+    disposeGroup()
+    first()
+    second()
+    expect(host.registered.size).toBe(0)
+  })
+
+  it('removes all staged rows without attempting fallback when retirement makes the owner non-live', () => {
+    const host = createFakeSlots([LEGACY_GENERAL_SETTINGS_ITEM_SLOT])
+    const owner = { fiber: { isLive: true } }
+    const disposeGroup = installMobileGeneralSettingsGroup(host.slots, () => 'Mobile access', owner)
+    const retirementError = new Error('legacy slot removal listener failed')
+    const register = host.slots.register
+    host.slots.register = (options, component) => {
+      const dispose = register(options, component)
+      if (options.name !== LEGACY_GENERAL_SETTINGS_ITEM_SLOT || options.id !== 'second') return dispose
+      return () => {
+        dispose()
+        owner.fiber.isLive = false
+        throw retirementError
+      }
+    }
+    const first = registerMobileGeneralSetting(host.slots, { id: 'first', order: 11 }, () => null, owner)
+    const second = registerMobileGeneralSetting(host.slots, { id: 'second', order: 12 }, () => null, owner)
+    const callsBeforeActivation = host.calls.length
+
+    let thrown: unknown
+    try { host.declare(MOBILE_SETTINGS_GROUP_SLOT) } catch (error) { thrown = error }
+    expect(thrown).toBe(retirementError)
+    const activationCalls = host.calls.slice(callsBeforeActivation)
+    expect(activationCalls).toContain(`register:${MOBILE_SETTINGS_ITEM_SLOT}:first`)
+    expect(activationCalls).toContain(`register:${MOBILE_SETTINGS_ITEM_SLOT}:second`)
+    expect(activationCalls).not.toContain(`inject:${LEGACY_GENERAL_SETTINGS_ITEM_SLOT}`)
+    expect(host.registered.size).toBe(0)
+
+    disposeGroup()
+    first()
+    second()
+  })
+
   it('shares group state across distinct slots proxy wrappers when given the same owner', () => {
     const host = createFakeSlots([MOBILE_SETTINGS_GROUP_SLOT, LEGACY_GENERAL_SETTINGS_ITEM_SLOT])
     const owner = {}
