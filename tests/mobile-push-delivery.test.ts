@@ -461,12 +461,17 @@ describe('push delivery coordination', () => {
     expect(registrations[0]?.deviceId).toBe(deviceId)
   })
 
-  it.each([true, false])('honors pending question removal during Web Push preflight (answered: %s)', async answered => {
+  it.each(['committed answer', 'held removal', 'unrelated answer', 'authorization revoked after unrelated answer', 'no change'] as const)('checks a question during Web Push preflight: %s', async scenario => {
+    const answered = scenario === 'committed answer' || scenario === 'held removal'
+    const revoked = scenario === 'authorization revoked after unrelated answer'
+    const shouldSend = !answered && !revoked
     const { registry, store } = await makeRegistry()
     const harness = realHostHarness({ values: eligibleQuestionValues })
     const host = createPushHost(harness.ctx)
     const authorizationEntered = deferred()
     const releaseAuthorization = deferred()
+    const removalEntered = deferred()
+    const releaseRemoval = deferred()
     const settled = deferred<PushSendResult>()
     let held = false
     let requests = 0
@@ -488,14 +493,14 @@ describe('push delivery coordination', () => {
       return result
     })
     const delivery = new PushDelivery({ host, registry, sender })
-    opened.push(async () => { releaseAuthorization.resolve(); await delivery.close(); await host.close(); await registry.close() })
+    opened.push(async () => { releaseAuthorization.resolve(); releaseRemoval.resolve(); await delivery.close(); await host.close(); await registry.close() })
     delivery.attachOrigin({ ...owner('device-a'), authorizedDevices: async () => {
       // The sender's preflight, unlike initial authorization, sees the persisted tap reference.
       if (!held && registry.snapshot().references.length === 1) {
         held = true
         authorizationEntered.resolve()
         await releaseAuthorization.promise
-      }
+      } else if (held && revoked) return []
       return [{ id: 'device-a', expiresAt: Date.now() + 60_000 }]
     } })
     await delivery.start()
@@ -505,23 +510,39 @@ describe('push delivery coordination', () => {
     expect(store.inspect().pending).toHaveLength(1)
     expect(requests).toBe(0)
 
-    if (answered) {
+    if (scenario !== 'no change') {
+      if (scenario === 'held removal') {
+        const save = store.save.bind(store)
+        vi.spyOn(store, 'save').mockImplementationOnce(async next => {
+          expect(next.pending).toEqual([])
+          removalEntered.resolve()
+          await releaseRemoval.promise
+          await save(next)
+        })
+      }
       harness.setValues({ ...eligibleQuestionValues, admitting: { admitting: [{
         id: 'answer-1', role: 'user', content: [{ type: 'text', text: 'yes' }],
-        source: { kind: 'user-question-reply', outcome: 'answered', callId },
+        source: { kind: 'user-question-reply', outcome: 'answered', callId: answered ? callId : 'other-question' },
       }], settled: [] } })
       harness.emitSessionEvent({ type: 'agent/inbox/spliced', data: { target: 'next-step', start: 0, removedCount: 1, inserted: [] } })
-      await vi.waitFor(() => expect(store.inspect()).toMatchObject({ pending: [], references: [] }))
+      if (scenario === 'held removal') {
+        await removalEntered.promise
+        expect(registry.snapshot().pending).toHaveLength(1)
+      } else if (answered) await vi.waitFor(() => expect(store.inspect()).toMatchObject({ pending: [], references: [] }))
     }
 
     releaseAuthorization.resolve()
-    await expect(settled.promise).resolves.toMatchObject({ kind: answered ? 'cancelled' : 'accepted' })
-    expect(requests).toBe(answered ? 0 : 1)
-    if (!answered) await vi.waitFor(() => expect(store.inspect().receipts).toHaveLength(1))
+    await expect(settled.promise).resolves.toMatchObject({ kind: shouldSend ? 'accepted' : 'cancelled' })
+    expect(requests).toBe(shouldSend ? 1 : 0)
+    releaseRemoval.resolve()
+    await vi.waitFor(() => {
+      expect(store.inspect().pending).toHaveLength(0)
+      expect(store.inspect().receipts).toHaveLength(shouldSend ? 1 : 0)
+    })
     await delivery.close()
     expect(store.inspect().pending).toHaveLength(0)
-    expect(store.inspect().references).toHaveLength(answered ? 0 : 1)
-    expect(store.inspect().receipts).toHaveLength(answered ? 0 : 1)
+    expect(store.inspect().references).toHaveLength(shouldSend ? 1 : 0)
+    expect(store.inspect().receipts).toHaveLength(shouldSend ? 1 : 0)
   })
 
   it.each(['persistent authorization', 'recipient disable', 'expiry', 'origin replacement', 'key reset'])('denies a held pre-request guard after %s changes', async change => {

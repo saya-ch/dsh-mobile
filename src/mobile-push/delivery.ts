@@ -21,9 +21,9 @@ import {
   type VapidKeys,
 } from './contracts.js'
 import {
-  boundedSnapshot, createCustomPushSource, guardDeliveryIntent, sourceId,
+  boundedSnapshot, createCustomPushSource, guardDeliveryIntent, invalidateQuestionPreflights, pendingRequestGuard, questionPreflight, sourceId,
   MAX_RECEIPTS_PER_SCOPE, MAX_REFERENCES_PER_SCOPE, MAX_TEST_QUEUE, RETRY_BACKOFF_MS, TEST_RATE_LIMIT_MS,
-  type DeliveryGuard,
+  type DeliveryGuard, type PreflightResult, type QuestionPreflight,
 } from './delivery-core.js'
 import { buildDeclarativePayload } from './payload.js'
 import type { PushRegistry } from './registry.js'
@@ -70,7 +70,7 @@ export class PushDelivery {
   readonly #sender: PushSender
   readonly #now: () => number
   readonly #origins = new Map<string, Origin>()
-  readonly #inFlight = new Map<string, { controller: AbortController; key: PushRecipientKey; origin: Origin }>()
+  readonly #inFlight = new Map<string, { controller: AbortController; key: PushRecipientKey; origin: Origin; question?: QuestionPreflight | undefined }>()
   readonly #inFlightIds = new Set<string>()
   readonly #tasks = new Set<Promise<void>>()
   readonly #tests: Array<Extract<Work, { kind: 'test' }>> = []
@@ -343,6 +343,7 @@ export class PushDelivery {
 
   async #reconcileSession(sessionId: string): Promise<void> {
     if (this.#closed) return
+    invalidateQuestionPreflights(this.#inFlight.values(), sessionId)
     if (!this.#registry.hasPending()) {
       this.#cancelWake()
       if (this.#deferredUntil.size) this.#deferredUntil.clear()
@@ -423,7 +424,8 @@ export class PushDelivery {
     if (!setup) return
     const { registration, keys, reference } = setup
     const controller = new AbortController()
-    this.#inFlight.set(intent.id, { controller, key: intent.key, origin })
+    const question = questionPreflight(intent.source)
+    this.#inFlight.set(intent.id, { controller, key: intent.key, origin, question })
     if (this.#closed) controller.abort()
     const remaining = Math.floor((intent.source.expiresAt - this.#now()) / 1000)
     if (remaining < 1) { await this.#removeIntent(intent); return }
@@ -435,14 +437,17 @@ export class PushDelivery {
       intent.source.custom,
     )
     let result: PushSendResult
+    let requestGuard: PreflightResult | undefined
     try {
       result = await this.#sender.send({
         registration, payload, ttlSeconds: Math.min(remaining, 1_800), subject: origin.origin, keys, signal: controller.signal,
-        beforeRequest: async signal => {
-          if (signal.aborted || controller.signal.aborted || await this.#guard(intent, origin) !== 'allowed') return false
-          // Session reconciliation may have removed this intent while authorization was pending.
-          return pendingHas(this.#registry.snapshot(), intent)
-        },
+        beforeRequest: pendingRequestGuard({
+          question,
+          attemptSignal: controller.signal,
+          check: () => this.#guard(intent, origin),
+          isPending: () => pendingHas(this.#registry.snapshot(), intent),
+          onResult: result => { requestGuard = result },
+        }),
       })
     } catch {
       result = { kind: 'retry' }
@@ -454,7 +459,7 @@ export class PushDelivery {
     if (result.kind === 'cancelled') {
       const current = await this.#guard(intent, origin)
       if (current === 'denied') await this.#denyOrDefer(intent, origin)
-      else if (current === 'unverifiable') this.#defer(intent)
+      else if (current === 'unverifiable' || requestGuard === 'source-changed') this.#defer(intent)
       // Still-allowed cancellation is an admission-budget miss, not new permission: bounded retry accounting applies.
       else await this.#settleIntent(intent, { kind: 'retry' })
       return
