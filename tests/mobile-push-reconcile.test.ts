@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ContextLike, PublicProjectionSnapshot, PushSource } from '../src/mobile-push/contracts.js'
+import type { ContextLike, PublicInboxLike, PublicProjectionSnapshot, PushSource } from '../src/mobile-push/contracts.js'
 import type { PushReconcileResult } from '../src/mobile-push/reconcile.js'
 import {
   MOBILE_PUSH_LIFECYCLE_KEY,
@@ -25,7 +25,7 @@ interface AdmissionCase {
 }
 
 describe('public push reconciliation', () => {
-  it('treats a matching reply in the live inbox as stale even when its projection snapshot is empty', async () => {
+  describe('live inbox evidence', () => {
     const callId = 'call-1'
     const sessionId = 'session-1'
     const queuedReply = {
@@ -34,35 +34,49 @@ describe('public push reconciliation', () => {
       source: { kind: 'user-question-reply', callId, outcome: 'answered' },
       content: [{ type: 'text', text: 'answer' }],
     }
-    const agent = {
-      id: sessionId,
-      session: { id: sessionId },
-      inbox: { nextTurn: [queuedReply], nextStep: [] },
-    }
-    const ctx: ContextLike = {
-      on: () => undefined,
-      agents: { get: id => id === sessionId ? agent : undefined },
-      sessionProjections: {
-        snapshot: () => ({ asOfSeq: 0, values: {
-          userQuestions: { active: [{ callId, state: 'continued' }], settled: [] },
-          inbox: { 'next-turn': [], 'next-step': [] },
-          [MOBILE_PUSH_LIFECYCLE_KEY]: lifecycleState(),
-        } }),
-      },
-    }
-    const source: PushSource = {
-      sourceId: `request:${sessionId}:question:${callId}`,
-      sessionId,
-      targetSessionId: sessionId,
-      category: 'question',
-      createdAt: Date.now(),
-      expiresAt: Date.now() + 60_000,
-      lifetime: 'live',
-      turn: 1,
-      callId,
-    }
+    const emptyInbox = { nextTurn: [], nextStep: [] }
+    const failedFold = { seq: 6, stateVersion: 1, registered: true, error: true }
+    function stopped(): never { throw new Error('inbox fold stopped') }
+    const stoppedInbox = { get nextTurn() { return stopped() }, get nextStep() { return stopped() } }
+    const cases: { label: string; inbox: PublicInboxLike; replyAdmitting?: boolean; projectionFailed?: boolean; expected: PushReconcileResult }[] = [
+      { label: 'retires an answer in the live inbox when the projected queues are empty', inbox: { ...emptyInbox, nextTurn: [queuedReply] }, expected: 'stale' },
+      { label: 'retires an exact live next-turn answer despite a failed inbox prefix', inbox: { ...emptyInbox, nextTurn: [queuedReply] }, projectionFailed: true, expected: 'stale' },
+      { label: 'retires an exact live next-step answer even if the other lane throws', inbox: { get nextTurn() { return stopped() }, nextStep: [queuedReply] }, projectionFailed: true, expected: 'stale' },
+      { label: 'does not prove freshness from empty live lanes after an inbox fold failure', inbox: emptyInbox, projectionFailed: true, expected: 'unverifiable' },
+      { label: 'retains an admitting answer when both live queue getters throw', inbox: stoppedInbox, projectionFailed: true, replyAdmitting: true, expected: 'stale' },
+      { label: 'defers without positive evidence when both live queue getters throw', inbox: stoppedInbox, projectionFailed: true, expected: 'unverifiable' },
+      { label: 'uses healthy projected queues even if the live queue getters throw', inbox: stoppedInbox, expected: 'eligible' },
+      { label: 'uses an admitting answer when the live getters fail without a queue projection error', inbox: stoppedInbox, replyAdmitting: true, expected: 'stale' },
+    ]
 
-    await expect(new PushReconciler(ctx).reconcile(source, 'unverifiable')).resolves.toBe('stale')
+    it.each(cases)('$label', async ({ inbox, replyAdmitting, projectionFailed, expected }) => {
+      const agent = { id: sessionId, session: { id: sessionId }, inbox }
+      const ctx: ContextLike = {
+        on: () => undefined,
+        agents: { get: id => id === sessionId ? agent : undefined },
+        sessionProjections: {
+          snapshot: () => ({ asOfSeq: 8, values: {
+            userQuestions: { active: [{ callId, state: 'continued' }], settled: [] },
+            inbox: { 'next-turn': [], 'next-step': [] },
+            admitting: { admitting: replyAdmitting ? [queuedReply] : [], settled: [] },
+            [MOBILE_PUSH_LIFECYCLE_KEY]: lifecycleState(),
+          }, ...(projectionFailed ? { meta: { inbox: failedFold }, error: new Error('inbox fold stopped') } : {}) }),
+        },
+      }
+      const source: PushSource = {
+        sourceId: `request:${sessionId}:question:${callId}`,
+        sessionId,
+        targetSessionId: sessionId,
+        category: 'question',
+        createdAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+        lifetime: 'live',
+        turn: 1,
+        callId,
+      }
+
+      await expect(new PushReconciler(ctx).reconcile(source, 'unverifiable')).resolves.toBe(expected)
+    })
   })
 
   it('keeps a current continued question eligible after later turns but rejects a future source turn', async () => {
@@ -154,6 +168,9 @@ describe('public push reconciliation', () => {
       { label: 'defers on a non-array admitting field', overrides: { admitting: { admitting: reply, settled: [] } }, expected: 'unverifiable' },
       { label: 'defers on a non-array settled field', overrides: { admitting: { admitting: [reply], settled: {} } }, expected: 'unverifiable' },
       { label: 'defers on a null admitting entry', overrides: { admitting: { admitting: [null], settled: [] } }, expected: 'unverifiable' },
+      { label: 'defers on an id-only admitting entry', overrides: { admitting: { admitting: [{ id: reply.id }], settled: [] } }, expected: 'unverifiable' },
+      { label: 'defers when an admitting source has no kind', overrides: { admitting: admittingWithSource({}) }, expected: 'unverifiable' },
+      { label: 'ignores a valid new producer kind', overrides: { admitting: admittingWithSource({ kind: 'future-producer' }) }, expected: 'eligible' },
       { label: 'defers on an admitted answer with an array call ID', overrides: { admitting: admittingWithSource({ ...reply.source, callId: [callId] }) }, expected: 'unverifiable' },
       { label: 'defers on an admitted answer with an empty call ID', overrides: { admitting: admittingWithSource({ ...reply.source, callId: '' }) }, expected: 'unverifiable' },
       {
@@ -225,6 +242,65 @@ describe('public push reconciliation', () => {
 
       expect(await reconciler.reconcile(source, 'unverifiable')).toBe(expected)
       if (path === 'cold observation') expect(disposals).toBe(1)
+    })
+  })
+
+  describe('failed projection metadata for goals and outcomes', () => {
+    const sessionId = 'session-1'
+    const goal = { id: 'goal-1', revision: 2, objective: 'Finish work', phase: 'complete', maxGoalRounds: 2 }
+    const goalView = { goal, roundsStarted: 1, createdAt: 1, updatedAt: 2 }
+    const complete = mobilePushLifecycleProjectionDefinition.apply(lifecycleState(), { type: 'goal/change', data: { operation: 'complete', goal } })
+    const activeGoal = { ...goal, phase: 'active' }
+    const active = mobilePushLifecycleProjectionDefinition.apply(lifecycleState(), { type: 'goal/change', data: { operation: 'edit', goal: activeGoal } })
+    const failure = mobilePushLifecycleProjectionDefinition.apply(lifecycleState(), { type: 'turn/end', data: { turn: 1, reason: { kind: 'error' } } })
+    const queued = { id: 'new-input', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'new input' }] }
+    const cases: [string, 'goal' | 'response' | 'failure', string, Record<string, unknown>, PushReconcileResult][] = [
+      ['defers delivery from a failed goal that looks complete', 'goal', 'goal', {}, 'unverifiable'],
+      ['does not retire a goal from a failed goal view that looks clear', 'goal', 'goal', { goal: null }, 'unverifiable'],
+      ['defers delivery from a failed goal lifecycle', 'goal', MOBILE_PUSH_LIFECYCLE_KEY, {}, 'unverifiable'],
+      ['retains a clear goal retirement despite a failed lifecycle', 'goal', MOBILE_PUSH_LIFECYCLE_KEY, { goal: null }, 'stale'],
+      ['ignores the inbox failure for a completed goal', 'goal', 'inbox', {}, 'eligible'],
+      ['does not prove response freshness from a failed empty inbox', 'response', 'inbox', {}, 'unverifiable'],
+      ['does not retire a response from a failed inbox with newer input', 'response', 'inbox', { inbox: { 'next-turn': [queued], 'next-step': [] } }, 'unverifiable'],
+      ['does not prove a response from a failed completed lifecycle', 'response', MOBILE_PUSH_LIFECYCLE_KEY, {}, 'unverifiable'],
+      ['does not retire an older response from a failed lifecycle', 'response', MOBILE_PUSH_LIFECYCLE_KEY, { [MOBILE_PUSH_LIFECYCLE_KEY]: lifecycleState(2) }, 'unverifiable'],
+      ['retires a response from healthy queued input despite a failed lifecycle', 'response', MOBILE_PUSH_LIFECYCLE_KEY, { inbox: { 'next-turn': [queued], 'next-step': [] } }, 'stale'],
+      ['does not prove a response from a failed goal view that looks clear', 'response', 'goal', { goal: null, [MOBILE_PUSH_LIFECYCLE_KEY]: active }, 'unverifiable'],
+      ['does not retire a response from a failed goal view that looks active', 'response', 'goal', { goal: { ...goalView, goal: activeGoal }, [MOBILE_PUSH_LIFECYCLE_KEY]: active }, 'unverifiable'],
+      ['retires a response from a verified same-turn completion despite a failed goal view', 'response', 'goal', { [MOBILE_PUSH_LIFECYCLE_KEY]: complete }, 'stale'],
+      ['ignores a failed goal when the response has no same-turn goal change', 'response', 'goal', {}, 'eligible'],
+      ['ignores a failed goal when verifying a failure', 'failure', 'goal', { [MOBILE_PUSH_LIFECYCLE_KEY]: failure }, 'eligible'],
+    ]
+
+    it.each(cases)('%s', async (_label, category, failedKey, overrides, expected) => {
+      const ctx: ContextLike = {
+        on: () => undefined,
+        agents: { get: id => id === sessionId ? { id, session: { id } } : undefined },
+        sessionProjections: { snapshot: () => ({
+          asOfSeq: 8,
+          values: {
+            inbox: { 'next-turn': [], 'next-step': [] },
+            goal: goalView,
+            [MOBILE_PUSH_LIFECYCLE_KEY]: category === 'goal' ? complete : lifecycleState(),
+            ...overrides,
+          },
+          meta: { [failedKey]: { seq: 6, stateVersion: 1, registered: true, error: true } },
+          error: new Error('projection fold stopped'),
+        }) },
+      }
+      const source: PushSource = {
+        sourceId: `${category}:${sessionId}:1`,
+        sessionId,
+        targetSessionId: sessionId,
+        category,
+        createdAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+        lifetime: 'committed',
+        turn: 1,
+        ...(category === 'goal' ? { goal: { id: goal.id, revision: goal.revision } } : {}),
+      }
+
+      await expect(new PushReconciler(ctx).reconcile(source, 'unverifiable')).resolves.toBe(expected)
     })
   })
 })

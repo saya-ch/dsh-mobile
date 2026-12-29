@@ -123,6 +123,8 @@ For DSH backup/sync declarations, `dsh.dataDirs` in [package.json](../../../../p
 
 Push delivery lives under `src/mobile-push/` and supports both Web Push (VAPID/Declarative Web Push and Android Chrome Web Push) and direct iOS APNs. APNs administration (`${LOCAL_ADMIN_PREFIX}/push/apns`, handled in [src/plugin.ts](../../../../src/plugin.ts) and [src/mobile-push/apns-admin-ui.ts](../../../../src/mobile-push/apns-admin-ui.ts)) enforces `loopbackOnly: true` alongside desktop owner authentication (`auth: 'required'`) so remote/NAS admin requests cannot manage `.p8` signing keys or team/bundle credentials. See [WEB_PUSH.en.md](../../../../docs/WEB_PUSH.en.md) for subscription, delivery and lifecycle boundaries, and keep Agent Team response deferral separate from ordinary terminal outcomes so passive notification observers do not emit premature completion alerts before team work settles.
 
+For queued questions and persisted notification freshness, see [passive request observers and persisted-source checks](compatibility-and-upstream.md#passive-request-observers-and-persisted-source-checks) for split inbox admission and failed projection handling.
+
 Iroh relay semantics are two-stage, matching [REVIEW.md](../../../../REVIEW.md#5-rust-workspace-and-relay-semantics):
 
 - The current pinned sidecar is `0.1.0-alpha.3` (`IROH_VERSION` in [src/iroh-component.ts](../../../../src/iroh-component.ts)): the selected relay and n0 sit in the same candidate pool and race by measured round-trip time, with no priority and no automatic fallback between them.
