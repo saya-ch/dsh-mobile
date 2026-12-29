@@ -138,12 +138,16 @@ function lifecycle(values: Record<string, unknown>): MobilePushLifecycleState | 
 function verifyQuestion(source: PushSource, values: Record<string, unknown>, agent?: PublicAgentLike): PushReconcileResult {
   const callId = source.callId
   if (typeof callId !== 'string' || !callId) return 'unverifiable'
-  const replyQueued = inboxContains(values, message => {
-    const source = isRecord(message) && isRecord(message.source) ? message.source : undefined
-    return source?.kind === 'user-question-reply' && source.callId === callId && source.outcome === 'answered'
-  }, agent)
+  const isAnswer = (message: unknown): boolean => {
+    const reply = isRecord(message) && isRecord(message.source) ? message.source : undefined
+    return reply?.kind === 'user-question-reply' && reply.callId === callId && reply.outcome === 'answered'
+  }
+  const replyQueued = inboxContains(values, isAnswer, agent)
   if (replyQueued === undefined) return 'unverifiable'
   if (replyQueued) return 'stale'
+  // A reply may have left the queue but not yet reached the Session log as a user message.
+  const admitting = isRecord(values.admitting) ? values.admitting.admitting : undefined
+  if (Array.isArray(admitting) && admitting.some(isAnswer)) return 'stale'
   const view = isRecord(values.userQuestions) ? values.userQuestions : undefined
   const activeItems = Array.isArray(view?.active) ? view.active as unknown[] : undefined
   const settledItems = Array.isArray(view?.settled) ? view.settled as unknown[] : undefined

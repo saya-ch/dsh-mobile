@@ -91,4 +91,89 @@ describe('public push reconciliation', () => {
     await expect(reconciler.reconcile({ ...source, turn: 3 }, 'unverifiable')).resolves.toBe('unverifiable')
     expect(disposals).toBe(2)
   })
+
+  describe.each(['live snapshot', 'cold observation'] as const)('%s question admission', path => {
+    const callId = 'call-1'
+    const sessionId = 'session-1'
+    const reply = {
+      id: 'reply-1',
+      role: 'user',
+      source: { kind: 'user-question-reply', callId, outcome: 'answered' },
+      content: [{ type: 'text', text: 'answer' }],
+    }
+    const inbox = { 'next-turn': [], 'next-step': [] }
+    const admitting = { admitting: [reply], settled: [] }
+    const admittingWithSource = (source: Record<string, unknown>) => ({ admitting: [{ ...reply, source }], settled: [] })
+
+    it.each([
+      { label: 'suppresses an exact answer after it leaves the queue', overrides: { admitting }, expected: 'stale' },
+      { label: 'ignores an unrelated answer', overrides: { admitting: admittingWithSource({ ...reply.source, callId: 'other' }) }, expected: 'eligible' },
+      { label: 'does not match a call ID prefix', overrides: { admitting: admittingWithSource({ ...reply.source, callId: `${callId}-more` }) }, expected: 'eligible' },
+      { label: 'ignores ordinary input with the same call ID', overrides: { admitting: admittingWithSource({ ...reply.source, kind: 'user' }) }, expected: 'eligible' },
+      { label: 'ignores a reply without an answered outcome', overrides: { admitting: admittingWithSource({ kind: 'user-question-reply', callId }) }, expected: 'eligible' },
+      {
+        label: 'leaves a question eligible when admission was canceled',
+        overrides: { admitting: { admitting: [], settled: [{ id: reply.id, outcome: 'canceled', seq: 7 }] } },
+        expected: 'eligible',
+      },
+      {
+        label: 'still suppresses a question settled by a committed answer',
+        overrides: {
+          admitting: { admitting: [], settled: [{ id: reply.id, outcome: 'committed', seq: 7 }] },
+          userQuestions: { active: [], settled: [{ callId, answers: [] }] },
+        },
+        expected: 'stale',
+      },
+      { label: 'retains old Host behavior without an admission projection', overrides: {}, expected: 'eligible' },
+      { label: 'ignores a malformed admission envelope', overrides: { admitting: [reply] }, expected: 'eligible' },
+      { label: 'ignores a non-array admitting field', overrides: { admitting: { admitting: reply, settled: [] } }, expected: 'eligible' },
+      {
+        label: 'ignores malformed admitting entries',
+        overrides: { admitting: { admitting: [null, { source: null }, { ...reply, source: { ...reply.source, callId: [callId] } }], settled: [] } },
+        expected: 'eligible',
+      },
+      { label: 'never reads the settlement list as pending messages', overrides: { admitting: { admitting: [], settled: [reply] } }, expected: 'eligible' },
+      { label: 'still suppresses a queued answer with malformed admission', overrides: { inbox: { ...inbox, 'next-step': [reply] }, admitting: { admitting: reply, settled: [] } }, expected: 'stale' },
+      { label: 'remains unverifiable without queue evidence on an old Host', overrides: { inbox: undefined }, expected: 'unverifiable' },
+      { label: 'does not substitute empty admission for queue evidence', overrides: { inbox: undefined, admitting: { admitting: [], settled: [] } }, expected: 'unverifiable' },
+      { label: 'does not substitute malformed admission for queue evidence', overrides: { inbox: undefined, admitting: { admitting: reply, settled: [] } }, expected: 'unverifiable' },
+      { label: 'requires queue evidence even when admission contains an exact answer', overrides: { inbox: undefined, admitting }, expected: 'unverifiable' },
+      { label: 'does not treat admission as newer work for a response', overrides: { admitting }, category: 'response' as const, expected: 'eligible' },
+    ])('$label', async ({ overrides, category = 'question' as const, expected }) => {
+      const projections = { asOfSeq: 8, values: {
+        userQuestions: { active: [{ callId, state: 'continued', questions: [{ id: 'q1', question: 'Continue?' }] }], settled: [] },
+        inbox,
+        [MOBILE_PUSH_LIFECYCLE_KEY]: lifecycleState(),
+        ...overrides,
+      } }
+      let disposals = 0
+      const ctx: ContextLike = path === 'live snapshot' ? {
+        on: () => undefined,
+        agents: { get: id => id === sessionId ? { id, session: { id } } : undefined },
+        sessionProjections: { snapshot: () => projections },
+      } : {
+        on: () => undefined,
+        sessionQuery: { observeSession: async () => ({
+          source: 'prepared',
+          projections,
+          [Symbol.dispose]: () => { disposals++ },
+        }) },
+      }
+      const source: PushSource = {
+        sourceId: category === 'question' ? `request:${sessionId}:question:${callId}` : `response:${sessionId}:1:`,
+        sessionId,
+        targetSessionId: sessionId,
+        category,
+        createdAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+        lifetime: category === 'question' ? 'live' : 'committed',
+        turn: 1,
+        ...(category === 'question' ? { callId } : {}),
+      }
+      const reconciler = new PushReconciler(ctx)
+
+      expect(await reconciler.reconcile(source, 'unverifiable')).toBe(expected)
+      if (path === 'cold observation') expect(disposals).toBe(1)
+    })
+  })
 })
