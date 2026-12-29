@@ -24,6 +24,7 @@ function memStorage(seed: Record<string, string> = {}) {
   return {
     getItem: (key: string) => map.get(key) ?? null,
     setItem: (key: string, value: string) => { map.set(key, value) },
+    clear: () => { map.clear() },
   }
 }
 
@@ -49,9 +50,13 @@ function installBrowserGlobals(storage: ReturnType<typeof memStorage>) {
   define('localStorage', storage)
   class FakeStorageEvent extends Event {
     readonly key: string | null
-    constructor(type: string, init: { key?: string | null } = {}) {
+    readonly storageArea: ReturnType<typeof memStorage>
+    readonly newValue: string | null
+    constructor(type: string, init: { key?: string | null; storageArea?: ReturnType<typeof memStorage>; newValue?: string } = {}) {
       super(type)
       this.key = init.key ?? null
+      this.storageArea = init.storageArea ?? storage
+      this.newValue = init.newValue ?? null
     }
   }
   define('StorageEvent', FakeStorageEvent)
@@ -108,6 +113,49 @@ describe('turn menu preference', () => {
     installBrowserGlobals(storage)
     writeTurnMenuEnabled(false)
     expect(readTurnMenuEnabled()).toBe(false)
+  })
+
+  it('keeps a refused choice until a relevant localStorage update or clear', () => {
+    const storage = memStorage({ [TURN_MENU_STORAGE_KEY]: 'false' })
+    const { FakeStorageEvent } = installBrowserGlobals(storage)
+    const sessionStorage = memStorage()
+    const write = storage.setItem
+    storage.setItem = () => { throw new Error('quota') }
+    const listener = vi.fn()
+    const unsubscribe = subscribeTurnMenuEnabled(listener)
+    writeTurnMenuEnabled(false)
+    globalThis.dispatchEvent(new FakeStorageEvent('storage', { key: 'unrelated' }))
+    globalThis.dispatchEvent(new FakeStorageEvent('storage', { key: TURN_MENU_STORAGE_KEY, storageArea: sessionStorage }))
+    globalThis.dispatchEvent(new FakeStorageEvent('storage', { storageArea: sessionStorage }))
+    expect(readTurnMenuEnabled()).toBe(false)
+    expect(listener.mock.calls).toEqual([[false]])
+
+    // The stored value can change again before the queued event runs.
+    write(TURN_MENU_STORAGE_KEY, 'true')
+    globalThis.dispatchEvent(new FakeStorageEvent('storage', { key: TURN_MENU_STORAGE_KEY, newValue: 'false' }))
+    expect(readTurnMenuEnabled()).toBe(true)
+    writeTurnMenuEnabled(true)
+    storage.clear()
+    globalThis.dispatchEvent(new FakeStorageEvent('storage'))
+    expect(readTurnMenuEnabled()).toBe(false)
+    expect(listener.mock.calls).toEqual([[false], [true], [true], [false]])
+    unsubscribe()
+  })
+
+  it('uses the event value when localStorage rejects reads', () => {
+    const storage = memStorage()
+    const { FakeStorageEvent } = installBrowserGlobals(storage)
+    storage.getItem = () => { throw new Error('denied') }
+    storage.setItem = () => { throw new Error('quota') }
+    const listener = vi.fn()
+    const unsubscribe = subscribeTurnMenuEnabled(listener)
+    writeTurnMenuEnabled(false)
+    globalThis.dispatchEvent(new FakeStorageEvent('storage', { key: TURN_MENU_STORAGE_KEY, newValue: 'true' }))
+    expect(readTurnMenuEnabled()).toBe(true)
+    globalThis.dispatchEvent(new FakeStorageEvent('storage'))
+    expect(readTurnMenuEnabled()).toBe(false)
+    expect(listener.mock.calls).toEqual([[false], [true], [false]])
+    unsubscribe()
   })
 
   it('notifies a listener on a same-page write', () => {
@@ -200,6 +248,11 @@ describe('turn outline normalization', () => {
     expect(normalizeTurnOutline({})).toEqual([])
   })
 
+  it('accepts zero as the first sequence number', () => {
+    const first = { turn: 1, seq: 0, prompt: 'first', response: '' }
+    expect(normalizeTurnOutline([first])).toEqual([first])
+  })
+
   it('changes the update key when content changes', () => {
     const a = normalizeTurnOutline([{ turn: 1, seq: 1, prompt: 'a', response: '' }])
     const b = normalizeTurnOutline([{ turn: 1, seq: 1, prompt: 'a', response: 'now' }])
@@ -232,7 +285,18 @@ describe('menu placement and turn geometry', () => {
     const tiny = turnMenuGeometry({ left: 0, right: 20, bottom: 560 }, { width: 240, height: 600 })
     expect(tiny.width).toBe(224)
     expect(tiny.left).toBe(8)
-    expect(tiny.maxHeight).toBe(28)
+    expect(tiny.top).toBe(8)
+    expect(tiny.maxHeight).toBe(320)
+  })
+
+  it('uses the visual viewport offsets for both gutters', () => {
+    const viewport = { left: 40, top: 100, width: 240, height: 600 }
+    expect(turnMenuGeometry({ left: 0, right: 20, bottom: 660 }, viewport)).toEqual({
+      left: 48, top: 108, width: 224, maxHeight: 320,
+    })
+    expect(turnMenuGeometry({ left: 160, right: 220, bottom: 176 }, viewport)).toEqual({
+      left: 48, top: 180, width: 224, maxHeight: 320,
+    })
   })
 
   it('aligns a row near the top offset and clamps to the scroll range', () => {
@@ -266,9 +330,11 @@ describe('menu placement and turn geometry', () => {
 
 function timerWindow() {
   let nextId = 1
+  let now = 0
   const timers = new Map<number, () => void>()
   return {
     win: {
+      performance: { now: () => now },
       setTimeout(handler: () => void): number {
         const id = nextId++
         timers.set(id, handler)
@@ -276,6 +342,7 @@ function timerWindow() {
       },
       clearTimeout(id: number): void { timers.delete(id) },
     } as unknown as Window,
+    advance(ms: number): void { now += ms },
     fire(): void {
       const callbacks = [...timers.values()]
       timers.clear()
@@ -292,6 +359,16 @@ describe('bounded turn loading', () => {
       .resolves.toBe(true)
     expect(cancel).toBeNull()
   })
+
+  it.each([[14999, true], [15000, false], [15001, false]] as const)(
+    'checks the deadline at %i ms even when the timeout callback is delayed',
+    async (elapsed, expected) => {
+      const clock = timerWindow()
+      const pending = loadThroughWithTimeout({ loadThrough: async () => {} }, 0, clock.win, () => {})
+      clock.advance(elapsed)
+      await expect(pending).resolves.toBe(expected)
+    },
+  )
 
   it('reports failure for rejection, timeout and synchronous throw', async () => {
     const rejected = timerWindow()

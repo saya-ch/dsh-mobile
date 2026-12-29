@@ -7357,9 +7357,10 @@ export function apply(ctx: ClientContext): void {
             { dedicatedPage: dedicatedStats, enabled },
             () => ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
               name: 'conversation.session.header.actions', id: 'dsh-mobile-turn-menu', order: 1,
-            }, (props: { sessionId?: unknown; useProjection?: unknown }) => createElement(SessionTurnMenu, {
+            }, (props: { sessionId?: unknown; useProjection?: unknown; useConversation?: unknown }) => createElement(SessionTurnMenu, {
               sessionId: props.sessionId,
               useProjection: props.useProjection,
+              useConversation: props.useConversation,
               context: ctx,
               getLocale: () => selectedMobileControlLocale(),
             }))),

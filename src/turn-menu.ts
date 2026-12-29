@@ -3,9 +3,9 @@
  *
  * The turn menu adds a decorative arrow, a menu and new click behaviour to the
  * session tab bar. Those are preferences, not improvements every reader wants, so
- * the feature is opt-in: the setting defaults to off and nothing is registered —
- * no slot component, no arrow, no style, no listener — until someone turns it on.
- * With it off the tab bar keeps its stock DOM and behavior exactly.
+ * the feature is opt-in. The settings row stays subscribed while the option is off.
+ * The session header registers the menu only when enabled, leaving the tab bar's
+ * stock DOM and behavior intact while disabled.
  *
  * The settings row and the session header live in separate bundles, so the value
  * is persisted and broadcast here rather than held in a shared singleton — the same
@@ -17,8 +17,7 @@ export const TURN_MENU_STORAGE_KEY = 'dsh-mobile.turn-menu.enabled'
 const TURN_MENU_EVENT = 'dsh-mobile:turn-menu'
 
 /**
- * Remembered without storage so a page whose storage is unavailable still honours
- * the choice for as long as it lives, instead of resetting under the reader.
+ * Keep a refused choice until a successful write or a relevant localStorage event.
  */
 let unpersistedEnabled: boolean | undefined
 
@@ -26,7 +25,7 @@ let unpersistedEnabled: boolean | undefined
 export function readTurnMenuEnabled(storage?: Pick<Storage, 'getItem'> | null): boolean {
   // A refused write keeps its choice in memory. The page must not fall back to
   // an older stored value, because the settings row and the installed feature
-  // would then disagree until a later write succeeds.
+  // would then disagree until the next update.
   if (storage === undefined && unpersistedEnabled !== undefined) return unpersistedEnabled
   try {
     // Resolved inside the try: a restricted WebView can throw from the getter.
@@ -60,8 +59,8 @@ export function writeTurnMenuEnabled(enabled: boolean, storage?: Pick<Storage, '
 /**
  * Watch the opt-in from both the settings row and another tab.
  *
- * The same-page event carries the new value; the cross-tab `storage` event does not,
- * so it re-reads. A null key means storage was cleared wholesale.
+ * Re-read localStorage on cross-tab updates because a newer write may already
+ * have landed. A null key means storage was cleared wholesale.
  */
 export function subscribeTurnMenuEnabled(
   listener: (enabled: boolean) => void,
@@ -73,7 +72,24 @@ export function subscribeTurnMenuEnabled(
   }
   const onStorage = (event: StorageEvent): void => {
     if (event.key !== null && event.key !== TURN_MENU_STORAGE_KEY) return
-    listener(readTurnMenuEnabled(storage))
+    let area: Pick<Storage, 'getItem'> | null
+    try {
+      area = storage === undefined ? globalThis.localStorage : storage
+    } catch {
+      // Without access to localStorage we cannot identify the event's source.
+      return
+    }
+    if (!area || event.storageArea !== area) return
+
+    let enabled: boolean
+    try {
+      enabled = area.getItem(TURN_MENU_STORAGE_KEY) === 'true'
+      if (storage === undefined) unpersistedEnabled = undefined
+    } catch {
+      enabled = event.newValue === 'true'
+      if (storage === undefined) unpersistedEnabled = enabled
+    }
+    listener(enabled)
   }
   globalThis.addEventListener?.(TURN_MENU_EVENT, onLocal)
   globalThis.addEventListener?.('storage', onStorage)

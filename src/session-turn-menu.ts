@@ -1,4 +1,4 @@
-import { createElement, useEffect, useRef, type ReactElement } from 'react'
+import { createElement, useLayoutEffect, useRef, type ReactElement } from 'react'
 import type { MobileControlLocale } from './client-messages.js'
 import { turnMenuCopy, type TurnMenuCopy } from './turn-menu-settings.js'
 
@@ -30,6 +30,8 @@ const TURN_READING_OFFSET = 24
 const TURN_RENDER_TIMEOUT_MS = 3000
 const TURN_LOAD_TIMEOUT_MS = 15000
 const TURN_MENU_MAX_HEIGHT = 320
+// Allow the sticky heading, borders and a full two-line response item.
+const MIN_MENU_SPACE = 140
 // The arrow is an absolutely positioned decoration inside the tab. Its rotated
 // bounding box must stay inside the tab so it never crowds the next tab or the
 // More button, and it never participates in layout.
@@ -78,20 +80,25 @@ export interface TurnMenuGeometry {
  */
 export function turnMenuGeometry(
   anchor: { readonly left: number; readonly right: number; readonly bottom: number },
-  viewport: { readonly width: number; readonly height: number },
+  viewport: { readonly width: number; readonly height: number; readonly left?: number; readonly top?: number },
   options: { readonly gutter?: number; readonly gap?: number; readonly preferredWidth?: number; readonly maxHeight?: number } = {},
 ): TurnMenuGeometry {
   const gutter = options.gutter ?? 8
   const gap = options.gap ?? 4
   const preferredWidth = options.preferredWidth ?? 320
   const heightCap = options.maxHeight ?? TURN_MENU_MAX_HEIGHT
+  const minLeft = (viewport.left ?? 0) + gutter
+  const minTop = (viewport.top ?? 0) + gutter
+  const bottom = minTop + Math.max(0, viewport.height - gutter * 2)
   const available = Math.max(0, viewport.width - gutter * 2)
   const width = Math.min(preferredWidth, available)
-  const maxLeft = Math.max(gutter, viewport.width - gutter - width)
-  const left = Math.min(Math.max(anchor.left, gutter), maxLeft)
-  const top = Math.min(Math.max(anchor.bottom + gap, 0), Math.max(0, viewport.height))
-  const remaining = Math.max(0, viewport.height - top - gutter)
-  const maxHeight = Math.min(heightCap, remaining)
+  const maxLeft = minLeft + available - width
+  const left = Math.min(Math.max(anchor.left, minLeft), maxLeft)
+  const below = Math.max(minTop, anchor.bottom + gap)
+  // A sticky heading alone would cover every item. Use the visible area when
+  // the keyboard or zoom leaves less than a heading and one row below the tab.
+  const top = bottom - below < MIN_MENU_SPACE ? minTop : below
+  const maxHeight = Math.min(heightCap, bottom - top)
   return { left, top, width, maxHeight }
 }
 
@@ -195,9 +202,11 @@ interface TurnRow {
  * Outermost `[data-chat-turn]` rows of the chat flow. Nested rows belong to the
  * same turn and would skew the reading-line choice.
  */
-function readTurnRows(scrollport: HTMLElement): TurnRow[] {
+function readTurnRows(scrollport: HTMLElement, target?: number): TurnRow[] {
   const rows: TurnRow[] = []
-  const nodes = scrollport.querySelectorAll<HTMLElement>('[data-chat-turn]')
+  // Polling for a single target must not measure and sort the entire chat every 50ms.
+  const selector = target === undefined ? '[data-chat-turn]' : `[data-chat-turn="${target}"]`
+  const nodes = scrollport.querySelectorAll<HTMLElement>(selector)
   for (const node of nodes) {
     const parent = node.parentElement
     const ancestor = parent === null ? null : parent.closest<HTMLElement>('[data-chat-turn]')
@@ -213,10 +222,7 @@ function readTurnRows(scrollport: HTMLElement): TurnRow[] {
 }
 
 function findTurnRow(scrollport: HTMLElement, turn: number): TurnRow | null {
-  for (const row of readTurnRows(scrollport)) {
-    if (row.turn === turn) return row
-  }
-  return null
+  return readTurnRows(scrollport, turn)[0] ?? null
 }
 
 /** Page to a turn using DSH's own loader and then land on its rendered row. */
@@ -236,6 +242,7 @@ export function loadThroughWithTimeout(
       register(null)
       resolve(loaded)
     }
+    const started = win.performance.now()
     register(() => { finish(false) })
     timer = win.setTimeout(() => { finish(false) }, TURN_LOAD_TIMEOUT_MS)
     let pending: Promise<void>
@@ -245,7 +252,7 @@ export function loadThroughWithTimeout(
       finish(false)
       return
     }
-    pending.then(() => { finish(true) }, () => { finish(false) })
+    pending.then(() => { finish(win.performance.now() - started < TURN_LOAD_TIMEOUT_MS) }, () => { finish(false) })
   })
 }
 
@@ -290,6 +297,8 @@ export interface SessionTurnMenuController {
 
 /** Styles for the decoration and menu, installed only while the controller lives. */
 export const TURN_MENU_STYLES = `
+/* Borrow 4px of the tab's 5px leading padding without clipping its label. */
+[role="tab"] > span:has(+ [data-dsh-mobile-turn-menu-arrow]){position:relative;left:-4px;}
 [data-dsh-mobile-turn-menu-arrow]{position:absolute;display:block;box-sizing:border-box;width:${ARROW_SIZE}px;height:${ARROW_SIZE}px;margin:0;padding:0;border:0;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;pointer-events:none;opacity:.7;transform:translateY(-50%) rotate(45deg);transition:transform 120ms ease,opacity 120ms ease;}
 [data-dsh-mobile-turn-menu-arrow][data-open="true"]{opacity:1;transform:translateY(-50%) rotate(-135deg);}
 @media (prefers-reduced-motion:reduce){[data-dsh-mobile-turn-menu-arrow]{transition:none;}}
@@ -345,7 +354,8 @@ export function installSessionTurnMenu(options: InstallSessionTurnMenuOptions): 
   let open = false
   let chatActive = false
   let currentIndex = -1
-  let navigationToken = 0
+  let pendingTurn: Pick<TurnOutlineEntry, 'turn' | 'seq'> | null = null
+  let touchOrigin: Touch | undefined
   let cancelWait: (() => void) | null = null
   let cancelLoad: (() => void) | null = null
 
@@ -384,12 +394,13 @@ export function installSessionTurnMenu(options: InstallSessionTurnMenuOptions): 
     return chatTab !== null && chatTab.getAttribute('aria-selected') === 'true'
   }
 
-  function currentOutlineHas(entry: TurnOutlineEntry): boolean {
+  function currentOutlineHas(entry: Pick<TurnOutlineEntry, 'turn' | 'seq'>): boolean {
     return outline.some(candidate => candidate.turn === entry.turn && candidate.seq === entry.seq)
   }
 
   function cancelPendingNavigation(): void {
-    navigationToken += 1
+    pendingTurn = null
+    touchOrigin = undefined
     cancelWait?.()
     cancelLoad?.()
     cancelWait = null
@@ -452,7 +463,7 @@ export function installSessionTurnMenu(options: InstallSessionTurnMenuOptions): 
     if (chatTab === null || arrow === null || !chatTab.isConnected) return
     const tabRect = chatTab.getBoundingClientRect()
     if (tabRect.width <= 0 || tabRect.height <= 0) return
-    const textRect = measureTabText(chatTab)
+    const textRect = arrow.previousElementSibling?.getBoundingClientRect() ?? measureTabText(chatTab)
     let left: number
     let top: number
     if (textRect !== null) {
@@ -492,9 +503,9 @@ export function installSessionTurnMenu(options: InstallSessionTurnMenuOptions): 
 
   function ensureArrow(): void {
     if (chatTab === null) return
-    ensureTabContainingBlock()
     if (arrow !== null && arrow.parentElement === chatTab && arrow.isConnected) return
     clearArrow()
+    ensureTabContainingBlock()
     const decoration = doc.createElement('span')
     decoration.setAttribute('data-dsh-mobile-turn-menu-arrow', '')
     decoration.setAttribute('aria-hidden', 'true')
@@ -602,13 +613,18 @@ export function installSessionTurnMenu(options: InstallSessionTurnMenuOptions): 
   function positionMenu(): void {
     if (menu === null || chatTab === null) return
     const anchor = chatTab.getBoundingClientRect()
+    const visual = win.visualViewport
     const geometry = turnMenuGeometry(
       { left: anchor.left, right: anchor.right, bottom: anchor.bottom },
-      { width: win.innerWidth, height: win.innerHeight },
+      {
+        left: visual?.offsetLeft ?? 0, top: visual?.offsetTop ?? 0,
+        width: visual?.width ?? win.innerWidth, height: visual?.height ?? win.innerHeight,
+      },
     )
     menu.style.left = `${Math.round(geometry.left * 100) / 100}px`
     menu.style.top = `${Math.round(geometry.top * 100) / 100}px`
     menu.style.width = `${Math.round(geometry.width * 100) / 100}px`
+    if (menuHead !== null) menuHead.style.position = geometry.maxHeight < MIN_MENU_SPACE ? 'static' : ''
     menu.style.maxHeight = `${Math.max(0, Math.round(geometry.maxHeight * 100) / 100)}px`
   }
 
@@ -656,7 +672,7 @@ export function installSessionTurnMenu(options: InstallSessionTurnMenuOptions): 
     })
   }
 
-  function waitForTurnRow(targetSession: string, turn: number, token: number): Promise<{ port: HTMLElement; row: TurnRow } | null> {
+  function waitForTurnRow(targetSession: string, entry: Pick<TurnOutlineEntry, 'turn' | 'seq'>): Promise<{ port: HTMLElement; row: TurnRow } | null> {
     return new Promise((resolve) => {
       let settled = false
       let timer: number | undefined
@@ -672,21 +688,18 @@ export function installSessionTurnMenu(options: InstallSessionTurnMenuOptions): 
       cancelWait = cancel
       const check = (): void => {
         if (settled) return
-        if (disposed || token !== navigationToken || !marker.isConnected || !isChatActive()) {
+        if (disposed || pendingTurn !== entry || !marker.isConnected || !isChatActive()
+          || win.performance.now() - started >= TURN_RENDER_TIMEOUT_MS) {
           finish(null)
           return
         }
         const port = findConversationScrollport(doc, targetSession)
         if (port !== null) {
-          const row = findTurnRow(port, turn)
+          const row = findTurnRow(port, entry.turn)
           if (row !== null) {
             finish({ port, row })
             return
           }
-        }
-        if (win.performance.now() - started >= TURN_RENDER_TIMEOUT_MS) {
-          finish(null)
-          return
         }
         timer = win.setTimeout(check, 50)
       }
@@ -695,31 +708,32 @@ export function installSessionTurnMenu(options: InstallSessionTurnMenuOptions): 
   }
 
   async function selectTurn(entry: TurnOutlineEntry): Promise<void> {
-    cancelWait?.()
-    cancelLoad?.()
-    const token = ++navigationToken
+    cancelPendingNavigation()
     const targetSession = sessionId
     closeMenu(false)
     if (chatTab !== null && chatTab.isConnected) chatTab.focus({ preventScroll: true })
     if (disposed) return
     const existingPort = findConversationScrollport(doc, targetSession)
-    if (existingPort === null) return
-    const existingRow = findTurnRow(existingPort, entry.turn)
-    if (existingRow !== null) {
+    const existingRow = existingPort === null ? null : findTurnRow(existingPort, entry.turn)
+    if (existingPort !== null && existingRow !== null) {
       scrollPortToRow(existingPort, existingRow)
       return
     }
     const binding = readSessionBinding(context, targetSession)
     const face = binding?.session
     if (face === undefined || face === null || typeof face.loadThrough !== 'function') return
-    const loaded = await loadThroughWithTimeout(face, entry.seq, win, (cancel) => { cancelLoad = cancel })
-    if (!loaded) return
-    if (disposed || token !== navigationToken || !marker.isConnected) return
-    if (!isChatActive() || !currentOutlineHas(entry)) return
-    const found = await waitForTurnRow(targetSession, entry.turn, token)
-    if (found === null || disposed || token !== navigationToken) return
-    if (!currentOutlineHas(entry)) return
-    scrollPortToRow(found.port, found.row)
+    // A selection owns both waits. Once invalidated it cannot be revived by
+    // a later projection that happens to contain the same turn and sequence.
+    const request = { turn: entry.turn, seq: entry.seq }
+    pendingTurn = request
+    try {
+      const loaded = await loadThroughWithTimeout(face, entry.seq, win, cancel => { cancelLoad = cancel })
+      if (!loaded || pendingTurn !== request || !marker.isConnected || !isChatActive()) return
+      const found = await waitForTurnRow(targetSession, request)
+      if (found !== null && pendingTurn === request) scrollPortToRow(found.port, found.row)
+    } finally {
+      if (pendingTurn === request) pendingTurn = null
+    }
   }
 
   function onMenuClick(event: Event): void {
@@ -748,7 +762,36 @@ export function installSessionTurnMenu(options: InstallSessionTurnMenuOptions): 
     else openMenu()
   }
 
+  function onReadingInput(event: Event): void {
+    if (pendingTurn === null || !(event.target instanceof Element)) return
+    const target = event.target
+    if (target.closest('[data-composer-seat], [data-composer-card], input, textarea, select, [contenteditable], [role="textbox"]')) return
+    if (event instanceof WheelEvent && Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return
+    if (event.type === 'touchstart' || event.type === 'touchmove') {
+      const touches = (event as TouchEvent).touches
+      const touch = touches.length === 1 ? touches[0] : undefined
+      if (event.type === 'touchstart') {
+        touchOrigin = touch
+        return
+      }
+      if (!touch || !touchOrigin || touch.identifier !== touchOrigin.identifier
+        || Math.abs(touch.clientY - touchOrigin.clientY) <= Math.abs(touch.clientX - touchOrigin.clientX)) return
+    }
+    if (event instanceof KeyboardEvent) {
+      if (event.key === ' ' && target.closest('button, a, [role="button"], [role="tab"], [role="menuitem"]')) return
+      if (target === doc.body || target === chatTab) {
+        cancelPendingNavigation()
+        return
+      }
+    }
+    if (findConversationScrollport(doc, sessionId)?.contains(target)) cancelPendingNavigation()
+  }
+
   function onKeyDown(event: KeyboardEvent): void {
+    if (pendingTurn !== null && !event.isComposing
+      && ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) {
+      onReadingInput(event)
+    }
     if (!open || menu === null) return
     if (event.isComposing) return
     const key = event.key
@@ -849,6 +892,9 @@ export function installSessionTurnMenu(options: InstallSessionTurnMenuOptions): 
   }
 
   doc.addEventListener('pointerdown', onPointerDown, true)
+  doc.addEventListener('wheel', onReadingInput, { capture: true, passive: true })
+  doc.addEventListener('touchstart', onReadingInput, { capture: true, passive: true })
+  doc.addEventListener('touchmove', onReadingInput, { capture: true, passive: true })
   doc.addEventListener('keydown', onKeyDown, true)
   doc.addEventListener('scroll', onScroll, { capture: true, passive: true })
   win.addEventListener('resize', onViewportChange)
@@ -864,6 +910,7 @@ export function installSessionTurnMenu(options: InstallSessionTurnMenuOptions): 
       const nextKey = turnOutlineKey(next)
       const changed = nextKey !== outlineKey
       outline = next
+      if (pendingTurn !== null && !currentOutlineHas(pendingTurn)) cancelPendingNavigation()
       outlineKey = nextKey
       refresh()
       if (changed && open) closeMenu(false)
@@ -896,6 +943,9 @@ export function installSessionTurnMenu(options: InstallSessionTurnMenuOptions): 
       menuTitle = null
       itemButtons = []
       doc.removeEventListener('pointerdown', onPointerDown, true)
+      doc.removeEventListener('wheel', onReadingInput, true)
+      doc.removeEventListener('touchstart', onReadingInput, true)
+      doc.removeEventListener('touchmove', onReadingInput, true)
       doc.removeEventListener('keydown', onKeyDown, true)
       doc.removeEventListener('scroll', onScroll, true)
       win.removeEventListener('resize', onViewportChange)
@@ -912,6 +962,7 @@ export interface SessionTurnMenuSlotProps {
   readonly sessionId?: unknown
   /** Generic projection hook supplied by the public session slot props. */
   readonly useProjection?: unknown
+  readonly useConversation?: unknown
 }
 
 export interface SessionTurnMenuProps extends SessionTurnMenuSlotProps {
@@ -929,13 +980,18 @@ export interface SessionTurnMenuProps extends SessionTurnMenuSlotProps {
 export function SessionTurnMenu({
   sessionId,
   useProjection,
+  useConversation,
   context,
   getLocale,
 }: SessionTurnMenuProps): ReactElement {
   const markerRef = useRef<HTMLSpanElement | null>(null)
   const readProjection = typeof useProjection === 'function' ? useProjection as (key: string) => unknown : null
   const projection = readProjection === null ? undefined : readProjection('turnOutline')
-  const outline = normalizeTurnOutline(projection)
+  // DSH excludes the whole-log projection when inherited history is folded.
+  // The projection alone cannot distinguish inherited turns from local turns.
+  const inheritedFolded = typeof useConversation === 'function'
+    && useConversation((snapshot: { inheritedHistoryFolded?: boolean }) => snapshot.inheritedHistoryFolded === true)
+  const outline = inheritedFolded ? [] : normalizeTurnOutline(projection)
   const key = turnOutlineKey(outline)
   const latestOutline = useRef(outline)
   latestOutline.current = outline
@@ -943,7 +999,7 @@ export function SessionTurnMenu({
   latestLocale.current = getLocale
   const controllerRef = useRef<SessionTurnMenuController | null>(null)
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const marker = markerRef.current
     if (marker === null || typeof sessionId !== 'string' || sessionId === '') return undefined
     const controller = installSessionTurnMenu({
@@ -960,7 +1016,7 @@ export function SessionTurnMenu({
     }
   }, [sessionId, context])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     controllerRef.current?.setOutline(latestOutline.current)
   }, [key])
 

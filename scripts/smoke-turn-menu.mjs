@@ -164,7 +164,7 @@ let currentOutline: OutlineEntry[] = []
 let currentSessionId = 's1'
 let currentLocale = 'zh'
 
-function render(options: { sessionId?: string; outline?: OutlineEntry[]; locale?: string }): Promise<number> {
+function render(options: { sessionId?: string; outline?: OutlineEntry[]; locale?: string; folded?: boolean }): Promise<number> {
   currentSessionId = options.sessionId ?? currentSessionId
   currentOutline = options.outline ?? currentOutline
   currentLocale = options.locale ?? currentLocale
@@ -173,6 +173,8 @@ function render(options: { sessionId?: string; outline?: OutlineEntry[]; locale?
   rootElement!.render(createElement(SessionTurnMenu, {
     sessionId: currentSessionId,
     useProjection: () => outline,
+    useConversation: (selector: (state: { inheritedHistoryFolded: boolean }) => unknown) =>
+      selector({ inheritedHistoryFolded: options.folded ?? false }),
     context,
     getLocale: () => locale as 'zh',
   }))
@@ -803,6 +805,81 @@ try {
     check(caseName, 'streaming changes keep a jump whose target remains in the outline', streamingReleased === true && state.menu.hidden === true && scrollTop > 136, JSON.stringify({ released: streamingReleased, hidden: state.menu.hidden, scrollTop }))
   }
 
+  // A restored target must not revive an earlier jump.
+  for (const caseName of ['restored-target', 'folded-history', 'reading', 'editing', 'horizontal-touch', 'vertical-touch', 'load-timeout', 'late-row']) {
+    if (caseName === 'load-timeout') await page.clock.install()
+    await fixtureCall('reset')
+    await fixtureCall('addSession', 's1', [1, 2, 4, 5, 6, 7, 8])
+    const three = sampleOutline.slice(0, 3)
+    await fixtureCall('render', { sessionId: 's1', outline: three })
+    await fixtureCall('setBehavior', 'manual')
+    await openMenu()
+    await page.click('[data-dsh-mobile-turn-menu-item][data-turn="3"]')
+    await page.waitForFunction(() => window.__turnMenuFixture.hasPending(30), undefined, { timeout: 2000 })
+    if (caseName === 'restored-target') {
+      await fixtureCall('render', { outline: three.slice(0, 2) })
+      await fixtureCall('render', { outline: three })
+    } else if (caseName === 'folded-history') {
+      await openMenu()
+      await fixtureCall('render', { folded: true })
+      const folded = await probe()
+      check(caseName, 'folding removes the menu affordance', folded.arrowCount === 0 && folded.tabs[0].haspopup === null && await menuHidden(), JSON.stringify(folded.tabs[0]))
+      await fixtureCall('render', { folded: false })
+      if (await menuHidden()) await page.click('[data-fixture-view="chat"]')
+      await fixtureCall('painted')
+      const restored = await probe()
+      check(caseName, 'unfolding restores all turns', restored.menu?.hidden === false && restored.menu.items.length === 3, JSON.stringify(restored.menu))
+      await page.keyboard.press('Escape')
+    } else if (caseName === 'reading') {
+      await page.hover('[data-conversation-scroll]')
+      await page.mouse.wheel(0, 80)
+      await page.waitForFunction(() => document.querySelector('[data-conversation-scroll]').scrollTop > 0)
+    } else if (caseName === 'horizontal-touch' || caseName === 'vertical-touch') {
+      await page.locator('[data-conversation-scroll]').evaluate((port, vertical) => {
+        const send = (type, clientX, clientY) => {
+          const touch = new Touch({ target: port, identifier: 1, clientX, clientY })
+          port.dispatchEvent(new TouchEvent(type, { bubbles: true, touches: [touch], changedTouches: [touch] }))
+        }
+        send('touchstart', 100, 100)
+        send('touchmove', vertical ? 99 : 50, vertical ? 50 : 99)
+      }, caseName === 'vertical-touch')
+    } else if (caseName === 'editing') {
+      const input = await page.locator('[data-conversation-scroll]').evaluateHandle(port => {
+        const field = document.createElement('textarea')
+        port.append(field)
+        field.focus({ preventScroll: true })
+        return field
+      })
+      await page.keyboard.press('Space')
+      await page.keyboard.press('Home')
+      await input.evaluate(field => field.remove())
+    } else if (caseName === 'late-row') {
+      // The first delayed poll sees a row, but the render deadline is already past.
+      await fixtureCall('releaseManual', 30)
+      const before = await page.locator('[data-conversation-scroll]').evaluate(port => port.scrollTop)
+      await fixtureCall('addRow', 's1', 3)
+      await page.clock.fastForward(3100)
+      const after = await page.locator('[data-conversation-scroll]').evaluate(port => port.scrollTop)
+      check(caseName, 'a delayed poll cannot land after the render deadline', before === after, JSON.stringify({ before, after }))
+      continue
+    } else {
+      // Advance beyond the 15-second load deadline before delivering the row.
+      await page.clock.fastForward(16_000)
+    }
+    const scrollTop = () => page.evaluate(() => document.querySelector('[data-conversation-scroll]').scrollTop)
+    const before = await scrollTop()
+    const released = await fixtureCall('releaseManual', 30, 3)
+    await fixtureCall('painted')
+    const after = await scrollTop()
+    if (caseName === 'editing' || caseName === 'horizontal-touch') {
+      const offset = await page.locator('[data-chat-turn="3"]').evaluate(row =>
+        row.getBoundingClientRect().top - row.closest('[data-conversation-scroll]').getBoundingClientRect().top)
+      check(caseName, 'non-reading input preserves the pending jump', released && Math.abs(offset - 24) < 1, JSON.stringify({ released, before, after, offset }))
+    } else {
+      check(caseName, 'late load preserves the reading position', released && before === after, JSON.stringify({ released, before, after }))
+    }
+  }
+
   // 10. Locale comes from the resolved reader locale and English copy is used.
   {
     const caseName = 'locale'
@@ -846,6 +923,54 @@ try {
       await page.waitForTimeout(30)
     }
   }
+
+  const label = page.locator('[data-fixture-view="chat"] ._tabLabel')
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 844 })
+    for (const text of ['对话', 'チャット', 'Discussion']) {
+      await reset()
+      await label.evaluate((element, value) => { element.textContent = value }, text)
+      const base = (await probe()).tabs[0]
+      const before = await label.evaluate(el => ({ width: el.clientWidth, content: el.scrollWidth }))
+      await fixtureCall('render', { sessionId: 's1', outline: sampleOutline })
+      const chat = (await probe()).tabs[0]
+      const after = await label.evaluate(el => ({ width: el.clientWidth, content: el.scrollWidth }))
+      check(`label-${width}-${text}`, 'arrow clears the label without shrinking its text or changing tab width',
+        chat.arrow && chat.labelRight <= chat.arrow.left + 0.5 && chat.arrow.right <= chat.right + 0.5 &&
+          Math.abs(chat.width - base.width) < 0.5 && after.width === before.width && after.content === before.content,
+        JSON.stringify({ before, after, base, chat }))
+    }
+  }
+
+  const tabBottom = await page.locator('[data-fixture-view="chat"]').evaluate(tab => tab.getBoundingClientRect().bottom)
+  await page.setViewportSize({ width: 390, height: Math.round(tabBottom + 4 + 8 + 125) })
+  await fixtureCall('painted')
+  await page.locator('[data-conversation-scroll]').evaluate(port => { port.scrollTop = 300 })
+  await fixtureCall('painted')
+  await openMenu()
+  const visible = await page.evaluate(() => {
+    const head = document.querySelector('[data-dsh-mobile-turn-menu-head]').getBoundingClientRect()
+    const item = document.querySelector('[data-dsh-mobile-turn-menu-item][aria-current="true"]').getBoundingClientRect()
+    return { headBottom: head.bottom, itemTop: item.top, itemBottom: item.bottom, height: innerHeight }
+  })
+  check('short-viewport', 'the heading does not cover the focused turn',
+    visible.itemTop >= visible.headBottom - 0.5 && visible.itemBottom <= visible.height, JSON.stringify(visible))
+  await page.keyboard.press('Escape')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await fixtureCall('painted')
+
+  const cdp = await context.newCDPSession(page)
+  await cdp.send('Emulation.setPageScaleFactor', { pageScaleFactor: 2 })
+  await fixtureCall('painted')
+  await openMenu()
+  const { rect } = (await probe()).menu
+  const viewport = await page.evaluate(() => {
+    const { offsetLeft, offsetTop, width, height, scale } = window.visualViewport
+    return { offsetLeft, offsetTop, width, height, scale }
+  })
+  check('zoom', 'menu fits the visual viewport', viewport.scale === 2 && rect.left >= viewport.offsetLeft && rect.top >= viewport.offsetTop &&
+    rect.right <= viewport.offsetLeft + viewport.width + 0.5 && rect.bottom <= viewport.offsetTop + viewport.height + 0.5,
+    JSON.stringify({ viewport, rect }))
 
   check('page', 'no uncaught page errors', pageErrors.length === 0, pageErrors.join(' | '))
 } finally {
