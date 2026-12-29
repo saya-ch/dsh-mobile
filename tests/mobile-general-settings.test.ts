@@ -39,6 +39,7 @@ function createFakeSlots(declaredInitially: readonly string[]) {
         for (const child of Object.keys(options.children)) declare(child)
       }
       return () => {
+        calls.push(`dispose:${slotKey}`)
         registered.delete(slotKey)
         if (options.children !== undefined) {
           for (const child of Object.keys(options.children)) undeclare(child)
@@ -110,7 +111,7 @@ describe('mobile general settings group', () => {
 
   it('migrates fallback items into the group on late activation with zero duplicates and restores on group teardown', () => {
     const host = createFakeSlots([LEGACY_GENERAL_SETTINGS_ITEM_SLOT])
-    const owner = {}
+    const owner = { fiber: {} }
     const disposeRow = registerMobileGeneralSetting(host.slots, { id: 'dsh-mobile-display-scale', order: 12 }, () => 'scale', owner)
     expect(host.registered.has(`${LEGACY_GENERAL_SETTINGS_ITEM_SLOT}:dsh-mobile-display-scale`)).toBe(true)
 
@@ -145,21 +146,88 @@ describe('mobile general settings group', () => {
     expect(host.registered.size).toBe(0)
   })
 
-  it('ignores INACTIVE_EFFECT when group teardown runs during plugin unload', () => {
+  it('restores the legacy row exactly once when the group slot is withdrawn from a live owner', () => {
     const host = createFakeSlots([MOBILE_SETTINGS_GROUP_SLOT, LEGACY_GENERAL_SETTINGS_ITEM_SLOT])
-    const owner = {}
+    const owner = { fiber: { isLive: true } }
     const disposeGroup = installMobileGeneralSettingsGroup(host.slots, () => '移动访问', owner)
-    registerMobileGeneralSetting(host.slots, { id: 'dsh-mobile-display-scale', order: 12 }, () => 'scale', owner)
+    const row = { id: 'dsh-mobile-display-scale', order: 12 }
+    const disposeRow = registerMobileGeneralSetting(host.slots, row, () => 'scale', owner)
+    const groupedKey = `${MOBILE_SETTINGS_ITEM_SLOT}:${row.id}`
+    const legacyKey = `${LEGACY_GENERAL_SETTINGS_ITEM_SLOT}:${row.id}`
 
+    host.undeclare(MOBILE_SETTINGS_GROUP_SLOT)
+    disposeGroup()
+    disposeGroup()
+    expect([...host.registered.keys()]).toEqual([legacyKey])
+    expect(host.calls.filter((call) => call === `register:${legacyKey}`)).toHaveLength(1)
+
+    disposeRow()
+    disposeRow()
+    expect(host.registered.size).toBe(0)
+    expect(host.calls.filter((call) => call === `dispose:${groupedKey}`)).toHaveLength(1)
+    expect(host.calls.filter((call) => call === `dispose:${legacyKey}`)).toHaveLength(1)
+  })
+
+  it('does not attempt to remount an active row when group teardown runs on a non-live owner', () => {
+    const host = createFakeSlots([MOBILE_SETTINGS_GROUP_SLOT, LEGACY_GENERAL_SETTINGS_ITEM_SLOT])
+    const owner = { fiber: { isLive: true } }
+    const disposeGroup = installMobileGeneralSettingsGroup(host.slots, () => '移动访问', owner)
+    const row = { id: 'dsh-mobile-display-scale', order: 12 }
+    const disposeRow = registerMobileGeneralSetting(host.slots, row, () => 'scale', owner)
+    const groupedKey = `${MOBILE_SETTINGS_ITEM_SLOT}:${row.id}`
+    expect(host.registered.has(groupedKey)).toBe(true)
+
+    owner.fiber.isLive = false
+    disposeGroup()
+    disposeGroup()
+    disposeRow()
+    disposeRow()
+    const fallbackAttempts = host.calls.filter((call) => call === `inject:${LEGACY_GENERAL_SETTINGS_ITEM_SLOT}`).length
+    expect(fallbackAttempts).toBe(0)
+    expect(host.registered.size).toBe(0)
+    expect(host.calls.filter((call) => call === `dispose:${groupedKey}`)).toHaveLength(1)
+  })
+
+  it.each(['INACTIVE_EFFECT', 'NOT_LIVE'])('ignores %s during a fallback registration race', (code) => {
+    const host = createFakeSlots([MOBILE_SETTINGS_GROUP_SLOT, LEGACY_GENERAL_SETTINGS_ITEM_SLOT])
+    const owner = { fiber: { isLive: true } }
+    const disposeGroup = installMobileGeneralSettingsGroup(host.slots, () => '移动访问', owner)
+    const disposeRow = registerMobileGeneralSetting(host.slots, { id: 'dsh-mobile-display-scale', order: 12 }, () => 'scale', owner)
     const originalInject = host.slots.inject
     host.slots.inject = (key, callback) => {
       if (key === LEGACY_GENERAL_SETTINGS_ITEM_SLOT) {
-        throw Object.assign(new Error('inactive effect'), { code: 'INACTIVE_EFFECT' })
+        owner.fiber.isLive = false
+        throw Object.assign(new Error(code), { code })
       }
       return originalInject(key, callback)
     }
 
-    expect(() => disposeGroup()).not.toThrow()
+    expect(disposeGroup).not.toThrow()
+    expect(owner.fiber.isLive).toBe(false)
+    disposeRow()
     expect(host.registered.size).toBe(0)
+  })
+
+  it('propagates unrelated fallback registration failures', () => {
+    const host = createFakeSlots([MOBILE_SETTINGS_GROUP_SLOT, LEGACY_GENERAL_SETTINGS_ITEM_SLOT])
+    const owner = { fiber: { isLive: true } }
+    const disposeGroup = installMobileGeneralSettingsGroup(host.slots, () => '移动访问', owner)
+    const disposeRow = registerMobileGeneralSetting(host.slots, { id: 'dsh-mobile-display-scale', order: 12 }, () => 'scale', owner)
+    const error = Object.assign(new Error('invalid slot registration'), { code: 'INVALID_REGISTRATION' })
+    host.slots.inject = () => { throw error }
+
+    expect(disposeGroup).toThrow(error)
+    expect(disposeGroup).not.toThrow()
+    disposeRow()
+    expect(host.registered.size).toBe(0)
+  })
+
+  it.each(['INACTIVE_EFFECT', 'NOT_LIVE'])('propagates %s on normal row activation', (code) => {
+    const host = createFakeSlots([LEGACY_GENERAL_SETTINGS_ITEM_SLOT])
+    const owner = {}
+    const error = Object.assign(new Error(code), { code })
+    host.slots.inject = () => { throw error }
+
+    expect(() => registerMobileGeneralSetting(host.slots, { id: 'dsh-mobile-display-scale', order: 12 }, () => 'scale', owner)).toThrow(error)
   })
 })

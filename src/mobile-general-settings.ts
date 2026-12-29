@@ -40,6 +40,10 @@ interface MobileGeneralSettingsRegistry {
   readonly entries: Set<MobileGeneralSettingEntry>
 }
 
+type MobileSettingsOwner = object & {
+  readonly fiber?: { readonly isLive?: boolean }
+}
+
 // Keyed on a stable owner object (never on `ctx.slots`, which Cordis wraps in a fresh Proxy per read).
 const registries = new WeakMap<object, MobileGeneralSettingsRegistry>()
 
@@ -56,19 +60,21 @@ function mountEntry(
   slots: MobileSettingsSlots,
   entry: MobileGeneralSettingEntry,
   targetSlot: string,
+  mode: 'activation' | 'fallback' = 'activation',
 ): void {
   entry.disposeActive?.()
   entry.disposeActive = undefined
   try {
-    const dispose = slots.inject(targetSlot, () => slots.register({
+    entry.disposeActive = slots.inject(targetSlot, () => slots.register({
       name: targetSlot,
       id: entry.id,
       order: entry.order,
     }, entry.component))
-    entry.disposeActive = dispose
   } catch (error) {
-    // Cordis raises INACTIVE_EFFECT if a fallback remount runs during plugin unload.
-    if ((error as { code?: unknown } | null)?.code !== 'INACTIVE_EFFECT') throw error
+    // During fallback the owner may start unloading before registration reaches Cordis.
+    if (mode !== 'fallback') throw error
+    const code = (error as { code?: unknown } | null)?.code
+    if (code !== 'INACTIVE_EFFECT' && code !== 'NOT_LIVE') throw error
   }
 }
 
@@ -88,14 +94,16 @@ function MobileGeneralSettingsGroup({ renderSlot }: GroupRenderProps): unknown {
 export function installMobileGeneralSettingsGroup(
   slots: MobileSettingsSlots,
   getLabel: () => string,
-  owner: object,
+  owner: MobileSettingsOwner,
 ): () => void {
   const registry = registryFor(owner)
   let disposed = false
   let disposeGroupBody: (() => void) | undefined
   const remountFallback = (): void => {
     for (const entry of registry.entries) {
-      mountEntry(slots, entry, LEGACY_GENERAL_SETTINGS_ITEM_SLOT)
+      // Live slot withdrawal still needs the fallback, including on older Cordis without isLive.
+      if (owner.fiber?.isLive === false) return
+      mountEntry(slots, entry, LEGACY_GENERAL_SETTINGS_ITEM_SLOT, 'fallback')
     }
   }
   const disposeInject = slots.inject(MOBILE_SETTINGS_GROUP_SLOT, () => {
