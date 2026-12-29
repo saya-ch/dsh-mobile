@@ -14,6 +14,8 @@ const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup() })
 
 const layoutId = '@deepseek-ai/dsh-client-ui-layout'
+const preview = '@deepseek-ai/dsh-client-ui-sidebar-documentpreview'
+const viewer = '@deepseek-ai/dsh-client-ui-code-viewer'
 const core = ['@deepseek-ai/dsh-client-locale', ...['renderer', 'session', 'theme'].map(name => `@deepseek-ai/dsh-client-ui-${name}`)]
 const path = '/mobile-access/client-modules'
 
@@ -119,6 +121,16 @@ async function fixture(defaults: readonly string[] = [], legacy = false, upstrea
     overridePlugins: (handler: (request: IncomingMessage, response: ServerResponse) => void) => { pluginOverride = handler },
     latestRequest: () => latestRequest,
   }
+}
+
+async function previewFixture() {
+  const setup = await fixture()
+  setup.graph().entries.push(
+    { id: preview, url: '/plugins/documentpreview.js?rev=v1234', rev: 'v1234', inject: [] },
+    { id: viewer, url: '/plugins/code-viewer.js?rev=v1234', rev: 'v1234', inject: [] },
+  )
+  setup.graph().batches![1]!.entries.push(preview, viewer)
+  return setup
 }
 
 function boot(body: string): { entries: Array<{ id: string }>; batches: Array<{ url: string; entries: string[] }> } {
@@ -288,6 +300,73 @@ describe('authenticated client module selection', () => {
     expect((await setup.request(path, setup.first, { excludedClientModules: ['base', 'dependent'] })).status).toBe(200)
   })
 
+  it('lists the installed code viewer as a dependency of document preview', async () => {
+    const setup = await previewFixture()
+    const { entries } = await setup.view(setup.first)
+    const row = entries.find(entry => entry.id === preview)!
+    expect(row.dependencies).toEqual([viewer])
+    expect(row.required).toBe(false)
+    expect(entries.find(entry => entry.id === viewer)?.required).toBe(false)
+  })
+
+  it('rejects removing the code viewer alone without changing the saved device selection', async () => {
+    const setup = await previewFixture()
+    expect((await setup.request(path, setup.first, { excludedClientModules: ['feature'] })).status).toBe(200)
+    const before = await setup.preferences.read(setup.first.deviceId)
+    const reject = await setup.request(path, setup.first, { excludedClientModules: [viewer] })
+    expect(reject.status).toBe(409)
+    expect(JSON.parse(reject.body)).toMatchObject({
+      error: 'excluded_client_modules_invalid', detail: expect.stringContaining(`${preview} still depends on excluded module ${viewer}`),
+    })
+    expect(await setup.preferences.read(setup.first.deviceId)).toEqual(before)
+  })
+
+  it('serves the mobile page without either module after a valid joint exclusion', async () => {
+    const setup = await previewFixture()
+    const excludedClientModules = [viewer, preview]
+    expect((await setup.request(path, setup.first, { excludedClientModules })).status).toBe(200)
+    expect(await setup.preferences.read(setup.first.deviceId)).toMatchObject({ source: 'device', excludedClientModules })
+    const page = await setup.request('/', setup.first, undefined, { accept: 'text/html' })
+    expect(page.status).toBe(200)
+    const graph = boot(page.body)
+    expect(graph.entries.map(entry => entry.id)).not.toContain(viewer)
+    expect(graph.entries.map(entry => entry.id)).not.toContain(preview)
+    expect(graph.batches.flatMap(batch => batch.entries)).not.toContain(viewer)
+    expect(graph.batches.flatMap(batch => batch.entries)).not.toContain(preview)
+  })
+
+  it('rejects joint exclusion when a retained module still depends on document preview', async () => {
+    const setup = await previewFixture()
+    const id = '@deepseek-ai/dsh-client-ui-open-in-app'
+    setup.graph().entries.push({ id, url: '/plugins/open-in-app.js?rev=v1234', rev: 'v1234', inject: [preview] })
+    setup.graph().batches![1]!.entries.push(id)
+    const reject = await setup.request(path, setup.first, { excludedClientModules: [viewer, preview] })
+    expect(reject.status).toBe(409)
+    expect(JSON.parse(reject.body).detail).toContain(`${id} still depends on excluded module ${preview}`)
+    expect((await setup.request(path, setup.first, { excludedClientModules: [viewer, preview, id] })).status).toBe(200)
+  })
+
+  it('does not add a catalog dependency or prevent saving when the viewer is not installed', async () => {
+    const setup = await previewFixture()
+    const graph = setup.graph()
+    graph.entries = graph.entries.filter(entry => entry.id !== viewer)
+    graph.batches![1]!.entries = graph.batches![1]!.entries.filter(id => id !== viewer)
+    const row = (await setup.view(setup.first)).entries.find(entry => entry.id === preview)!
+    expect(row.dependencies).toEqual([])
+    expect((await setup.request(path, setup.first, { excludedClientModules: ['feature'] })).status).toBe(200)
+    const page = await setup.request('/', setup.first, undefined, { accept: 'text/html' })
+    expect(page.status).toBe(200)
+    expect(boot(page.body).entries.map(entry => entry.id)).toContain(preview)
+  })
+
+  it.each(['inject', 'external'] as const)('deduplicates a viewer dependency already declared in %s', async field => {
+    const setup = await previewFixture()
+    const entry = setup.graph().entries.find(candidate => candidate.id === preview)!
+    Object.assign(entry, { [field]: [`${viewer}/client`] })
+    const row = (await setup.view(setup.first)).entries.find(candidate => candidate.id === preview)!
+    expect(row.dependencies).toEqual([viewer])
+  })
+
   it('fetches the current graph again before saving rather than accepting a selection from an older description', async () => {
     const setup = await fixture()
     await setup.view(setup.first)
@@ -383,6 +462,36 @@ describe('authenticated client module selection', () => {
     const otherPage = await setup.request('/', setup.second, undefined, { accept: 'text/html' })
     expect(otherPage.status).toBe(200)
     expect(otherPage.body).toContain('id="load-all-modules"')
+  })
+
+  it('offers explicit device recovery for a saved viewer-only exclusion without rewriting it', async () => {
+    const setup = await previewFixture()
+    const installed = setup.graph()
+    const withoutPreview = structuredClone(installed)
+    withoutPreview.entries = withoutPreview.entries.filter(entry => entry.id !== preview)
+    withoutPreview.batches![1]!.entries = withoutPreview.batches![1]!.entries.filter(id => id !== preview)
+    setup.replaceGraph(withoutPreview)
+    expect((await setup.request(path, setup.first, { excludedClientModules: [viewer] })).status).toBe(200)
+    expect((await setup.request(path, setup.second, { excludedClientModules: ['feature'] })).status).toBe(200)
+    const before = await setup.preferences.read(setup.first.deviceId)
+    const otherBefore = await setup.preferences.read(setup.second.deviceId)
+    const computerBefore = await setup.preferences.read()
+    setup.replaceGraph(installed)
+
+    const recovery = await setup.request('/', setup.first, undefined, { accept: 'text/html' })
+    expect(recovery.status).toBe(200)
+    expect(recovery.headers['cache-control']).toBe('no-store')
+    expect(recovery.body).toContain('id="load-all-modules"')
+    expect(recovery.body).not.toContain('__DSH_BOOT__')
+    expect(await setup.preferences.read(setup.first.deviceId)).toEqual(before)
+
+    expect((await setup.request(path, setup.first, { excludedClientModules: [] })).status).toBe(200)
+    expect(await setup.preferences.read(setup.first.deviceId)).toMatchObject({ source: 'device', excludedClientModules: [] })
+    expect(await setup.preferences.read(setup.second.deviceId)).toEqual(otherBefore)
+    expect(await setup.preferences.read()).toEqual(computerBefore)
+    const reopened = await setup.request('/', setup.first, undefined, { accept: 'text/html' })
+    expect(reopened.status).toBe(200)
+    expect(boot(reopened.body).entries.map(entry => entry.id)).toEqual(expect.arrayContaining([preview, viewer]))
   })
 
   it('does not reflect a stale device module id into the owned recovery document', async () => {
