@@ -47,14 +47,31 @@ async function sourceFilesUnder(relativeDirectory) {
   return files
 }
 
+function endsSettingsInject(source, offset) {
+  // Consume trivia one piece at a time, so a terminator cannot backtrack into
+  // a line comment or skip past the first closing delimiter of a block comment.
+  const whitespaceOrLineComment = /(?:\s+|\/\/[^\r\n\u2028\u2029]*)/uy
+  for (;;) {
+    whitespaceOrLineComment.lastIndex = offset
+    if (whitespaceOrLineComment.test(source)) {
+      offset = whitespaceOrLineComment.lastIndex
+    } else if (source.startsWith('/*', offset)) {
+      const end = source.indexOf('*/', offset + 2)
+      if (end === -1) return false
+      offset = end + 2
+    } else {
+      // The supported literal ends here, not at the end of a larger expression.
+      return /^(?:;|\b(?:export|import|const|let|function|class)\b|$)/u.test(source.slice(offset))
+    }
+  }
+}
+
 function hasSettingsRemoteInject(source) {
   const declaration = /(\bexport\s+const\s+)inject(\s*=\s*\[\s*'remote'\s*,\s*'remote[.:]settings'\s*\])/gu
-  // The supported literal ends here, not at the end of a larger expression on this or the next line.
-  const terminator = /^(?:\s|\/\/[^\r\n]*|\/\*[\s\S]*?\*\/)*(?:;|\b(?:export|import|const|let|function|class)\b|$)/u
   let binding = '__dshMobileSettingsInject'
   while (source.includes(binding)) binding += '_'
   const renamed = source.replace(declaration, (match, prefix, initializer, offset) =>
-    terminator.test(source.slice(offset + match.length)) ? `${prefix}${binding}${initializer}` : match)
+    endsSettingsInject(source, offset + match.length) ? `${prefix}${binding}${initializer}` : match)
   if (renamed === source) return false
 
   // Only a real top-level declaration creates the renamed binding. V8 resolves

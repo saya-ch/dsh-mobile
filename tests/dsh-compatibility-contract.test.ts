@@ -199,13 +199,37 @@ describe('DSH source compatibility gate', () => {
     expect(result.output).toContain('settings Remote trust contract changed')
   })
 
-  it.each(['.slice(0, 1)', '\n  .slice(0, 1)'])('rejects a settings injection array modified by %j', async suffix => {
+  it.each([
+    '.slice(0, 1)',
+    '\n  .slice(0, 1)',
+    ' // migration;\n.slice(0, 1)',
+    ' // migration;\r\n.slice(0, 1)',
+    ' // migration;\r.slice(0, 1)',
+    ' // migration;\u2028.slice(0, 1)',
+    ' // migration;\u2029.slice(0, 1)',
+    ' /* first */.slice(0, 1) /* second */;',
+  ])('rejects a settings injection array modified by %j', async suffix => {
     const sources = hostSettingsFixture('0.4.1-alpha.1', 'remote:settings')
     const path = 'packages/client/ui-settings/src/client/index.ts'
     sources[path] = sources[path]!.replace("'remote:settings']", `'remote:settings']${suffix}`)
     const result = await check(sources)
     expect(result.status).toBe(1)
     expect(result.output).toContain('settings Remote trust contract changed')
+  })
+
+  it.each([
+    ' // migration;',
+    ' // separated by a line separator\u2028;',
+    ' // separated by a paragraph separator\u2029;',
+    ' /* first */ /* second */;',
+    ' /* block before line */ // migration;\n /* block after line */',
+  ])('accepts a standalone settings injection array with trailing trivia %j', async suffix => {
+    const sources = hostSettingsFixture('0.4.1-alpha.1', 'remote:settings')
+    const path = 'packages/client/ui-settings/src/client/index.ts'
+    sources[path] = sources[path]!.replace("'remote:settings']", `'remote:settings']${suffix}`)
+    const result = await check(sources)
+    expect(result.status).toBe(0)
+    expect(result.output).toContain('DSH compatibility ok: 0.4.1-alpha.1 (renderer-v2)')
   })
 
   it('checks a settings export without executing the upstream module', async () => {
