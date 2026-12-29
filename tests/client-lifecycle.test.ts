@@ -1524,6 +1524,39 @@ describe('mobile native Back before layout navigation', () => {
     stop()
   })
 
+  it('routes Back to the open turn menu through its own Escape handler', () => {
+    vi.stubGlobal('KeyboardEvent', BackKeyboardEvent)
+    const view = new BackWindow()
+    const page = new BackDocument()
+    const menu = new BackNode(); menu.setAttribute('role', 'menu'); menu.setAttribute('data-dsh-mobile-turn-menu', '')
+    const item = new BackNode('BUTTON'); item.setAttribute('role', 'menuitem'); menu.append(item); page.body.append(menu)
+    page.activeElement = item
+    const escape = vi.fn((event: Event) => {
+      expect((event as KeyboardEvent).key).toBe('Escape')
+      expect((event as KeyboardEvent).code).toBe('Escape')
+      event.preventDefault()
+      menu.remove()
+    })
+    item.addEventListener('keydown', escape)
+    const blocked = vi.fn()
+    const stop = installMobileNativeBack(view as never, page as never, blocked)
+    try {
+      const event = backEvent()
+      view.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(true)
+      expect(escape).toHaveBeenCalledOnce()
+      expect(menu.isConnected).toBe(false)
+      expect(blocked).not.toHaveBeenCalled()
+
+      const unhandled = new BackNode(); unhandled.setAttribute('role', 'menu'); unhandled.setAttribute('data-dsh-mobile-turn-menu', '')
+      page.body.append(unhandled); page.activeElement = unhandled
+      const unhandledBack = backEvent()
+      view.dispatchEvent(unhandledBack)
+      expect(unhandledBack.defaultPrevented).toBe(true)
+      expect(blocked).toHaveBeenCalledOnce()
+    } finally { stop() }
+  })
+
   it('closes the owned model root through Escape without activating an option or outside pointer handler', () => {
     const view = new BackWindow()
     const { page, trigger, popup, action } = composerModelBackFixture()
