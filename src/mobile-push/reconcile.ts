@@ -130,11 +130,18 @@ function inboxContains(values: Record<string, unknown>, predicate: (message: unk
   return queues.some(queue => queue.some(predicate))
 }
 
+function isAnsweredQuestionReply(source: unknown): source is { kind: 'user-question-reply'; outcome: 'answered'; callId?: unknown } {
+  return isRecord(source) && source.kind === 'user-question-reply' && source.outcome === 'answered'
+}
+
 function admittingContains(value: unknown, predicate: (message: unknown) => boolean): boolean | undefined {
+  // Require both arrays, but settlement records are not pending reply evidence.
   if (!isRecord(value) || !Array.isArray(value.admitting) || !Array.isArray(value.settled)) return undefined
-  if (!value.admitting.every(message => isRecord(message) && typeof message.id === 'string')) return undefined
-  if (!value.settled.every(entry => isRecord(entry) && typeof entry.id === 'string' && typeof entry.seq === 'number'
-    && (entry.outcome === 'committed' || entry.outcome === 'canceled'))) return undefined
+  if (!value.admitting.every(message => {
+    if (!isRecord(message) || typeof message.id !== 'string') return false
+    const source = message.source
+    return !isAnsweredQuestionReply(source) || (typeof source.callId === 'string' && source.callId.length > 0)
+  })) return undefined
   return value.admitting.some(predicate)
 }
 
@@ -146,10 +153,8 @@ function lifecycle(values: Record<string, unknown>): MobilePushLifecycleState | 
 function verifyQuestion(source: PushSource, { values, meta }: PublicProjectionSnapshot, agent?: PublicAgentLike): PushReconcileResult {
   const callId = source.callId
   if (typeof callId !== 'string' || !callId) return 'unverifiable'
-  const isAnswer = (message: unknown): boolean => {
-    const reply = isRecord(message) && isRecord(message.source) ? message.source : undefined
-    return reply?.kind === 'user-question-reply' && reply.callId === callId && reply.outcome === 'answered'
-  }
+  const isAnswer = (message: unknown): boolean => isRecord(message)
+    && isAnsweredQuestionReply(message.source) && message.source.callId === callId
   // A failed fold can still serve the last prefix it accepted, not current evidence.
   const replyQueued = meta?.inbox?.error ? undefined : inboxContains(values, isAnswer, agent)
   if (replyQueued) return 'stale'
