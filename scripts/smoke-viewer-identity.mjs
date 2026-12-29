@@ -1,6 +1,6 @@
 // Packed-profile browser-journey smoke: real stock document viewers, packed Mobile client, and production viewer file menu (browser share path; native Android handoff is verified separately).
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, unlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -89,9 +89,11 @@ function fixture(ctx, parse, address) {
         : path
       const result = await ctx.remote.workspaceFiles.readBytes(held.file.sessionId, target, {})
       if (!result.ok) throw Error('Fixture file read failed: ' + JSON.stringify(result.error))
+      const { data } = result.value
+      const text = data instanceof Blob ? await data.text() : new TextDecoder().decode(data)
       // A positive result stands for the call site at which a sheet could launch.
-      // Returning a denied result after a real reply tests the late-completion race.
-      return { mayShare: current(held), text: new TextDecoder().decode(result.value.data) }
+      // Check after the real reply and any asynchronous decoding.
+      return { mayShare: current(held), text }
     },
   }
   return () => { document.removeEventListener('click', click, true); delete window.__identityProbe }
@@ -574,10 +576,13 @@ async function run(root, home, dsh, browser) {
   console.log('PASS long Unicode binary name: exact original bytes at 320px with a fresh-tap share')
   console.log('PASS production filename menu: 320/360px, larger text, long paths, fast+slow share, errors, isolation')
 }
-const root=await mkdtemp(join(tmpdir(),prefix)); let browser,dsh
+const tempRoot=await mkdtemp(join(tmpdir(),prefix)); let browser,dsh
 try {
+  // The Host resolves workspace paths; compare against the same canonical root.
+  // Keep the lexical root for the cleanup helper's owned-parent check.
+  const root = await realpath(tempRoot)
   const home=await createMobileProfile(root,{tarball:await packBundle(repo,root),dshBin:bin}); await addProbe(root,home)
   dsh=launchDsh(root,home,bin); browser=await chromium.launch(); console.log('Packed client; headless Chromium',browser.version()); await run(root,home,dsh,browser)
 } catch(e){throw Error(sanitized(String(e.stack??e)))} finally {
-  try {await browser?.close()} finally {try {if(dsh){const r=await dsh.close();assert(!r.forced&&(r.code===0||r.signal==='SIGTERM'),'Unclean DSH shutdown')}} finally {await removeTemporaryRoot(root,prefix)}}
+  try {await browser?.close()} finally {try {if(dsh){const r=await dsh.close();assert(!r.forced&&(r.code===0||r.signal==='SIGTERM'),'Unclean DSH shutdown')}} finally {await removeTemporaryRoot(tempRoot,prefix)}}
 }

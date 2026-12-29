@@ -264,8 +264,11 @@ if (directSettingsTrust && !remoteSettingsTrust && !hostSettingsMirror) {
   const rendererSource = await text('packages/client/ui-renderer/src/client/index.ts')
   const remotesSource = await text('packages/api/remotes/src/client/index.ts')
   const gatewaySource = await text('packages/api/gateway/src/client/index.ts')
+  if (!settingsSource.includes("export const inject = ['remote', 'remote.settings']")
+    && !settingsSource.includes("export const inject = ['remote', 'remote:settings']")) {
+    throw new Error('DSH settings Remote trust contract changed: missing remote.settings or remote:settings injection')
+  }
   for (const [source, label, declarations] of [
-    [settingsSource, 'settings Remote trust', ["export const inject = ['remote', 'remote.settings']"]],
     [rendererSource, 'UI renderer trust ordering', [
       usesModules ? "export const inject: string[] = ['modules']" : 'export const inject: string[] = []',
       'new SlotRegistry(ctx)',

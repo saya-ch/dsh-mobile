@@ -88,10 +88,10 @@ function sourceFixture(version = '0.1.2-alpha.2', architecture: 'renderer-v2' | 
   return sources
 }
 
-function hostSettingsFixture(version = '0.2.1-alpha.3'): Record<string, string> {
+function hostSettingsFixture(version = '0.2.1-alpha.3', serviceKey = 'remote.settings'): Record<string, string> {
   const sources = sourceFixture(version)
   sources['packages/client/ui-settings/src/client/index.ts'] = [
-    "export const inject = ['remote', 'remote.settings']",
+    `export const inject = ['remote', '${serviceKey}']`,
     'const mirror = new SettingsDescribeMirror(ctx)',
     'new ConfigForms(ctx, { mirror, schema })',
   ].join('\n')
@@ -170,6 +170,18 @@ describe('DSH source compatibility gate', () => {
     const result = await check(hostSettingsFixture(version))
     expect(result.status).toBe(0)
     expect(result.output).toContain(`DSH compatibility ok: ${version} (renderer-v2)`)
+  })
+
+  it('accepts the colon-scoped settings Remote dependency', async () => {
+    const result = await check(hostSettingsFixture('0.4.1-alpha.1', 'remote:settings'))
+    expect(result.status).toBe(0)
+    expect(result.output).toContain('DSH compatibility ok: 0.4.1-alpha.1 (renderer-v2)')
+  })
+
+  it('rejects an unrelated colon-scoped Remote dependency', async () => {
+    const result = await check(hostSettingsFixture('0.4.1-alpha.1', 'remote:other'))
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain('settings Remote trust contract changed')
   })
 
   it.each([
