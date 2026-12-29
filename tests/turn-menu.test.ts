@@ -10,6 +10,7 @@ import {
 } from '../src/turn-menu.js'
 import {
   currentTurnIndexFor,
+  loadThroughWithTimeout,
   moveTurnMenuIndex,
   normalizeTurnOutline,
   turnAtReadingLine,
@@ -91,6 +92,22 @@ describe('turn menu preference', () => {
     Object.defineProperty(globalThis, 'localStorage', { get() { throw new Error('denied') }, configurable: true })
     writeTurnMenuEnabled(true)
     expect(readTurnMenuEnabled()).toBe(true)
+  })
+
+  it('keeps a refused on over an older stored off', () => {
+    const storage = memStorage({ [TURN_MENU_STORAGE_KEY]: 'false' })
+    storage.setItem = () => { throw new Error('quota') }
+    installBrowserGlobals(storage)
+    writeTurnMenuEnabled(true)
+    expect(readTurnMenuEnabled()).toBe(true)
+  })
+
+  it('keeps a refused off over an older stored on', () => {
+    const storage = memStorage({ [TURN_MENU_STORAGE_KEY]: 'true' })
+    storage.setItem = () => { throw new Error('quota') }
+    installBrowserGlobals(storage)
+    writeTurnMenuEnabled(false)
+    expect(readTurnMenuEnabled()).toBe(false)
   })
 
   it('notifies a listener on a same-page write', () => {
@@ -244,5 +261,66 @@ describe('menu placement and turn geometry', () => {
     expect(currentTurnIndexFor(outline, 9)).toBe(2)
     expect(currentTurnIndexFor(outline, null)).toBe(2)
     expect(currentTurnIndexFor([], 1)).toBe(-1)
+  })
+})
+
+function timerWindow() {
+  let nextId = 1
+  const timers = new Map<number, () => void>()
+  return {
+    win: {
+      setTimeout(handler: () => void): number {
+        const id = nextId++
+        timers.set(id, handler)
+        return id
+      },
+      clearTimeout(id: number): void { timers.delete(id) },
+    } as unknown as Window,
+    fire(): void {
+      const callbacks = [...timers.values()]
+      timers.clear()
+      for (const callback of callbacks) callback()
+    },
+  }
+}
+
+describe('bounded turn loading', () => {
+  it('reports success only after loadThrough fulfills', async () => {
+    let cancel: (() => void) | null = null
+    const { win } = timerWindow()
+    await expect(loadThroughWithTimeout({ loadThrough: async () => {} }, 10, win, value => { cancel = value }))
+      .resolves.toBe(true)
+    expect(cancel).toBeNull()
+  })
+
+  it('reports failure for rejection, timeout and synchronous throw', async () => {
+    const rejected = timerWindow()
+    await expect(loadThroughWithTimeout(
+      { loadThrough: () => Promise.reject(new Error('load failed')) }, 10, rejected.win, () => {},
+    )).resolves.toBe(false)
+
+    const timedOut = timerWindow()
+    const pending = loadThroughWithTimeout(
+      { loadThrough: () => new Promise<void>(() => {}) }, 10, timedOut.win, () => {},
+    )
+    timedOut.fire()
+    await expect(pending).resolves.toBe(false)
+
+    const thrown = timerWindow()
+    await expect(loadThroughWithTimeout(
+      { loadThrough: () => { throw new Error('sync failure') } }, 10, thrown.win, () => {},
+    )).resolves.toBe(false)
+  })
+
+  it('reports failure when navigation is cancelled', async () => {
+    const control: { cancel: (() => void) | null; resolve: (() => void) | undefined } = { cancel: null, resolve: undefined }
+    const { win } = timerWindow()
+    const pending = loadThroughWithTimeout(
+      { loadThrough: () => new Promise<void>(resolve => { control.resolve = resolve }) },
+      10, win, value => { control.cancel = value },
+    )
+    control.cancel?.()
+    control.resolve?.()
+    await expect(pending).resolves.toBe(false)
   })
 })

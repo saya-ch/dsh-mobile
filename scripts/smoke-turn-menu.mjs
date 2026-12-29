@@ -128,6 +128,15 @@ const sessions = {
           loadCalls.push({ sessionId: id, seq })
           const behavior = fixtureState.behavior
           if (behavior === 'reject') return Promise.reject(new Error('fixture load failure'))
+          if (behavior === 'reject-partial') {
+            return new Promise<void>((_resolve, reject) => {
+              setTimeout(() => {
+                const turn = fixtureState.seqToTurn[String(seq)] ?? 0
+                if (turn > 0) addRow(id, turn)
+                reject(new Error('fixture load failure after a partial row'))
+              }, 40)
+            })
+          }
           if (behavior === 'never') return new Promise<void>(() => {})
           if (behavior === 'resolve-empty') return new Promise<void>(resolve => { setTimeout(resolve, 30) })
           if (behavior === 'manual') {
@@ -660,6 +669,21 @@ try {
     state = await probe()
     check(caseName, 'menu reopens after a rejected load', state.menu.hidden === false && state.menu.items.length === 12, JSON.stringify({ hidden: state.menu.hidden, items: state.menu.items.length }))
     await page.keyboard.press('Escape')
+    await page.waitForFunction(() => document.querySelector('[data-dsh-mobile-turn-menu]')?.hidden === true)
+
+    // A rejected load that still inserted its target row must not be treated as success.
+    await fixtureCall('planLoad', 110, 11)
+    await fixtureCall('setBehavior', 'reject-partial')
+    await openMenu()
+    await page.click('[data-dsh-mobile-turn-menu-item][data-turn="11"]')
+    await page.waitForTimeout(180)
+    state = await probe()
+    scrollAfter = await page.evaluate(() => document.querySelector('[data-conversation-session="s1"] [data-conversation-scroll]').scrollTop)
+    const partialCalls = await page.evaluate(() => [...window.__turnMenuFixture.loadCalls])
+    check(caseName, 'a row appearing after a rejected load does not move the conversation', partialCalls[partialCalls.length - 1].seq === 110 && state.menu.hidden === true && Math.abs(scrollAfter - scrollBefore) < 1, JSON.stringify({ partialCalls, scrollAfter, scrollBefore, hidden: state.menu.hidden }))
+    await openMenu()
+    await page.keyboard.press('Escape')
+    await page.waitForFunction(() => document.querySelector('[data-dsh-mobile-turn-menu]')?.hidden === true)
 
     // The loader resolves but a row never appears: the bounded wait gives up quietly.
     await fixtureCall('setBehavior', 'resolve-empty')
@@ -703,6 +727,80 @@ try {
     check(caseName, 'new session menu opens with its own current turn', s2State.menu.hidden === false && s2State.menu.items.length === 2 && s2State.menu.items.filter(item => item.current === 'true').map(item => item.turn).join(',') === '2', JSON.stringify(s2State.menu.items))
     await page.keyboard.press('Escape')
     await page.waitForFunction(() => document.querySelector('[data-dsh-mobile-turn-menu]')?.hidden === true)
+  }
+
+  // 9b. Leaving Chat and returning before loading completes invalidates the old jump.
+  {
+    const caseName = 'stale-view-switch'
+    await fixtureCall('reset')
+    await fixtureCall('addSession', 's1', [1, 2, 4, 5, 6, 7, 8, 9, 10])
+    await page.evaluate(() => { document.querySelector('[data-conversation-session="s1"] [data-conversation-scroll]').scrollTop = 136 })
+    const many = outline(Array.from({ length: 12 }, (_, index) => {
+      const turn = index + 1
+      return [turn, turn * 10, `第 ${turn} 条合成提问`, `第 ${turn} 条合成回答`]
+    }))
+    await fixtureCall('render', { sessionId: 's1', outline: many, locale: 'zh' })
+    await fixtureCall('setBehavior', 'manual')
+    await openMenu()
+    await page.click('[data-dsh-mobile-turn-menu-item][data-turn="11"]')
+    await page.waitForFunction(() => window.__turnMenuFixture.hasPending(110), undefined, { timeout: 2000 })
+    await page.click('[data-fixture-view="preview"]')
+    await page.waitForFunction(() => document.querySelector('[data-fixture-view="preview"]')?.getAttribute('aria-selected') === 'true')
+    await page.click('[data-fixture-view="chat"]')
+    await page.waitForFunction(() => document.querySelector('[data-fixture-view="chat"]')?.getAttribute('aria-selected') === 'true')
+    await page.waitForTimeout(60)
+    const released = await fixtureCall('releaseManual', 110, 11)
+    await page.waitForTimeout(200)
+    const state = await probe()
+    const scrollTop = await page.evaluate(() => document.querySelector('[data-conversation-session="s1"] [data-conversation-scroll]').scrollTop)
+    check(caseName, 'returning to Chat does not revive the earlier jump', released === true && state.menu.hidden === true && Math.abs(scrollTop - 136) < 1, JSON.stringify({ released, hidden: state.menu.hidden, scrollTop }))
+  }
+
+  // 9c. Removing the target turn from the outline drops the pending jump, while
+  // streaming text changes to a turn that remains in the outline do not.
+  {
+    const caseName = 'stale-outline'
+    await fixtureCall('reset')
+    await fixtureCall('addSession', 's1', [1, 2, 4, 5, 6, 7, 8, 9, 10])
+    await page.evaluate(() => { document.querySelector('[data-conversation-session="s1"] [data-conversation-scroll]').scrollTop = 136 })
+    const many = outline(Array.from({ length: 12 }, (_, index) => {
+      const turn = index + 1
+      return [turn, turn * 10, `第 ${turn} 条合成提问`, `第 ${turn} 条合成回答`]
+    }))
+    await fixtureCall('render', { sessionId: 's1', outline: many, locale: 'zh' })
+    await fixtureCall('setBehavior', 'manual')
+    await openMenu()
+    await page.click('[data-dsh-mobile-turn-menu-item][data-turn="12"]')
+    await page.waitForFunction(() => window.__turnMenuFixture.hasPending(120), undefined, { timeout: 2000 })
+    const withoutLast = outline(Array.from({ length: 11 }, (_, index) => {
+      const turn = index + 1
+      return [turn, turn * 10, `第 ${turn} 条合成提问`, `第 ${turn} 条合成回答`]
+    }))
+    await fixtureCall('render', { sessionId: 's1', outline: withoutLast, locale: 'zh' })
+    const released = await fixtureCall('releaseManual', 120, 12)
+    await page.waitForTimeout(200)
+    let state = await probe()
+    let scrollTop = await page.evaluate(() => document.querySelector('[data-conversation-session="s1"] [data-conversation-scroll]').scrollTop)
+    check(caseName, 'a target removed from the outline no longer scrolls when it later renders', released === true && state.menu.hidden === true && Math.abs(scrollTop - 136) < 1, JSON.stringify({ released, hidden: state.menu.hidden, scrollTop }))
+
+    await fixtureCall('reset')
+    await fixtureCall('addSession', 's1', [1, 2, 4, 5, 6, 7, 8, 9, 10])
+    await page.evaluate(() => { document.querySelector('[data-conversation-session="s1"] [data-conversation-scroll]').scrollTop = 136 })
+    await fixtureCall('render', { sessionId: 's1', outline: many, locale: 'zh' })
+    await fixtureCall('setBehavior', 'manual')
+    await openMenu()
+    await page.click('[data-dsh-mobile-turn-menu-item][data-turn="11"]')
+    await page.waitForFunction(() => window.__turnMenuFixture.hasPending(110), undefined, { timeout: 2000 })
+    const streaming = outline(Array.from({ length: 12 }, (_, index) => {
+      const turn = index + 1
+      return [turn, turn * 10, turn === 1 ? '第 1 条合成提问（流式更新）' : `第 ${turn} 条合成提问`, turn === 1 ? '仍在生成' : `第 ${turn} 条合成回答`]
+    }))
+    await fixtureCall('render', { sessionId: 's1', outline: streaming, locale: 'zh' })
+    const streamingReleased = await fixtureCall('releaseManual', 110, 11)
+    await page.waitForTimeout(200)
+    state = await probe()
+    scrollTop = await page.evaluate(() => document.querySelector('[data-conversation-session="s1"] [data-conversation-scroll]').scrollTop)
+    check(caseName, 'streaming changes keep a jump whose target remains in the outline', streamingReleased === true && state.menu.hidden === true && scrollTop > 136, JSON.stringify({ released: streamingReleased, hidden: state.menu.hidden, scrollTop }))
   }
 
   // 10. Locale comes from the resolved reader locale and English copy is used.

@@ -220,32 +220,32 @@ function findTurnRow(scrollport: HTMLElement, turn: number): TurnRow | null {
 }
 
 /** Page to a turn using DSH's own loader and then land on its rendered row. */
-function loadThroughWithTimeout(
+export function loadThroughWithTimeout(
   face: { loadThrough(seq: number): Promise<void> },
   seq: number,
   win: Window,
   register: (cancel: (() => void) | null) => void,
-): Promise<void> {
-  return new Promise<void>((resolve) => {
+): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
     let settled = false
     let timer: number | undefined
-    const finish = (): void => {
+    const finish = (loaded: boolean): void => {
       if (settled) return
       settled = true
       if (timer !== undefined) win.clearTimeout(timer)
       register(null)
-      resolve()
+      resolve(loaded)
     }
-    register(finish)
-    timer = win.setTimeout(finish, TURN_LOAD_TIMEOUT_MS)
+    register(() => { finish(false) })
+    timer = win.setTimeout(() => { finish(false) }, TURN_LOAD_TIMEOUT_MS)
     let pending: Promise<void>
     try {
       pending = Promise.resolve(face.loadThrough(seq))
     } catch {
-      finish()
+      finish(false)
       return
     }
-    pending.then(finish, finish)
+    pending.then(() => { finish(true) }, () => { finish(false) })
   })
 }
 
@@ -343,6 +343,7 @@ export function installSessionTurnMenu(options: InstallSessionTurnMenuOptions): 
   let menuTitle: HTMLElement | null = null
   let itemButtons: HTMLButtonElement[] = []
   let open = false
+  let chatActive = false
   let currentIndex = -1
   let navigationToken = 0
   let cancelWait: (() => void) | null = null
@@ -381,6 +382,18 @@ export function installSessionTurnMenu(options: InstallSessionTurnMenuOptions): 
 
   function isChatActive(): boolean {
     return chatTab !== null && chatTab.getAttribute('aria-selected') === 'true'
+  }
+
+  function currentOutlineHas(entry: TurnOutlineEntry): boolean {
+    return outline.some(candidate => candidate.turn === entry.turn && candidate.seq === entry.seq)
+  }
+
+  function cancelPendingNavigation(): void {
+    navigationToken += 1
+    cancelWait?.()
+    cancelLoad?.()
+    cancelWait = null
+    cancelLoad = null
   }
 
   function setArrowOpen(value: boolean): void {
@@ -699,11 +712,13 @@ export function installSessionTurnMenu(options: InstallSessionTurnMenuOptions): 
     const binding = readSessionBinding(context, targetSession)
     const face = binding?.session
     if (face === undefined || face === null || typeof face.loadThrough !== 'function') return
-    await loadThroughWithTimeout(face, entry.seq, win, (cancel) => { cancelLoad = cancel })
+    const loaded = await loadThroughWithTimeout(face, entry.seq, win, (cancel) => { cancelLoad = cancel })
+    if (!loaded) return
     if (disposed || token !== navigationToken || !marker.isConnected) return
-    if (!isChatActive()) return
+    if (!isChatActive() || !currentOutlineHas(entry)) return
     const found = await waitForTurnRow(targetSession, entry.turn, token)
     if (found === null || disposed || token !== navigationToken) return
+    if (!currentOutlineHas(entry)) return
     scrollPortToRow(found.port, found.row)
   }
 
@@ -818,6 +833,9 @@ export function installSessionTurnMenu(options: InstallSessionTurnMenuOptions): 
       if (chatTab !== null) resizeObserver?.observe(chatTab)
     }
     const usable = header !== null && tablist !== null && tablist.isConnected && chatTab !== null && chatTab.isConnected && outline.length >= 2
+    const active = usable && isChatActive()
+    if (chatActive && !active) cancelPendingNavigation()
+    chatActive = active
     if (!usable) {
       clearArrow()
       clearTabAttributes(chatTab)
@@ -826,7 +844,7 @@ export function installSessionTurnMenu(options: InstallSessionTurnMenuOptions): 
     }
     ensureArrow()
     positionArrow()
-    if (!isChatActive() && open) closeMenu(false)
+    if (!active && open) closeMenu(false)
     syncTabAttributes()
   }
 
@@ -853,11 +871,7 @@ export function installSessionTurnMenu(options: InstallSessionTurnMenuOptions): 
     dispose(): void {
       if (disposed) return
       disposed = true
-      navigationToken += 1
-      cancelWait?.()
-      cancelLoad?.()
-      cancelWait = null
-      cancelLoad = null
+      cancelPendingNavigation()
       if (open) closeMenu(false)
       if (menu !== null && menu.contains(doc.activeElement) && chatTab !== null && chatTab.isConnected) {
         chatTab.focus({ preventScroll: true })

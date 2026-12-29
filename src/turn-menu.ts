@@ -24,12 +24,16 @@ let unpersistedEnabled: boolean | undefined
 
 /** Read the opt-in; off unless someone turned it on. */
 export function readTurnMenuEnabled(storage?: Pick<Storage, 'getItem'> | null): boolean {
+  // A refused write keeps its choice in memory. The page must not fall back to
+  // an older stored value, because the settings row and the installed feature
+  // would then disagree until a later write succeeds.
+  if (storage === undefined && unpersistedEnabled !== undefined) return unpersistedEnabled
   try {
     // Resolved inside the try: a restricted WebView can throw from the getter.
     const resolved = storage === undefined ? globalThis.localStorage : storage
     const stored = resolved?.getItem(TURN_MENU_STORAGE_KEY) ?? null
     if (stored !== null) return stored === 'true'
-    return storage === undefined ? unpersistedEnabled ?? false : false
+    return false
   } catch {
     return storage === undefined ? unpersistedEnabled ?? false : false
   }

@@ -214,6 +214,17 @@ export function installMobileNativeBack(view: Window, page: Document, blocked: (
       if (!escape.defaultPrevented) blocked()
       return
     }
+    if (top.getAttribute('data-dsh-mobile-turn-menu') !== null) {
+      // The turn-menu controller already closes on Escape. Reuse that path so
+      // Android Back dismisses this menu instead of reporting it as blocked.
+      if (layers.some(layer => layer !== top && !top.contains(layer))) { blocked(); return }
+      const focused = page.activeElement
+      const target = focused !== null && top.contains(focused) ? focused : top
+      const escape = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true })
+      target.dispatchEvent(escape)
+      if (!escape.defaultPrevented) blocked()
+      return
+    }
     if (top.getAttribute('data-shortcut-modal') === 'sidebar' && top.closest('[data-sidebar-drawer]') !== null) {
       // The DSH drawer owns its focus, mask and dismissal. Route to its
       // existing keyboard handler instead of guessing a close button.
