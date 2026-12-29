@@ -195,6 +195,42 @@ describe('mobile general settings group', () => {
     expect(host.registered.size).toBe(0)
   })
 
+  it('rolls back both staged rows when retiring the first legacy row throws', () => {
+    const host = createFakeSlots([LEGACY_GENERAL_SETTINGS_ITEM_SLOT])
+    const owner = { fiber: { isLive: true } }
+    const disposeGroup = installMobileGeneralSettingsGroup(host.slots, () => 'Mobile access', owner)
+    const error = new Error('legacy slot removal listener failed')
+    const register = host.slots.register
+    let groupedRowsAtFailure: string[] = []
+    let failOnce = true
+    host.slots.register = (options, component) => {
+      const dispose = register(options, component)
+      if (options.name !== LEGACY_GENERAL_SETTINGS_ITEM_SLOT || options.id !== 'first') return dispose
+      return () => {
+        dispose()
+        if (!failOnce) return
+        failOnce = false
+        groupedRowsAtFailure = [...host.registered.keys()].filter((key) => key.startsWith(`${MOBILE_SETTINGS_ITEM_SLOT}:`))
+        throw error
+      }
+    }
+    const first = registerMobileGeneralSetting(host.slots, { id: 'first', order: 11 }, () => null, owner)
+    const second = registerMobileGeneralSetting(host.slots, { id: 'second', order: 12 }, () => null, owner)
+
+    expect(() => host.declare(MOBILE_SETTINGS_GROUP_SLOT)).toThrow(error)
+    expect(groupedRowsAtFailure).toEqual([`${MOBILE_SETTINGS_ITEM_SLOT}:first`, `${MOBILE_SETTINGS_ITEM_SLOT}:second`])
+    const third = registerMobileGeneralSetting(host.slots, { id: 'third', order: 13 }, () => null, owner)
+    expect([...host.registered.keys()].sort()).toEqual(['first', 'second', 'third'].map((id) => `${LEGACY_GENERAL_SETTINGS_ITEM_SLOT}:${id}`))
+    expect(host.calls.filter((call) => call === `dispose:${LEGACY_GENERAL_SETTINGS_ITEM_SLOT}:first`)).toHaveLength(1)
+    expect(host.calls).not.toContain(`dispose:${LEGACY_GENERAL_SETTINGS_ITEM_SLOT}:second`)
+
+    disposeGroup()
+    first()
+    second()
+    third()
+    expect(host.registered.size).toBe(0)
+  })
+
   it('shares group state across distinct slots proxy wrappers when given the same owner', () => {
     const host = createFakeSlots([MOBILE_SETTINGS_GROUP_SLOT, LEGACY_GENERAL_SETTINGS_ITEM_SLOT])
     const owner = {}

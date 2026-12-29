@@ -124,29 +124,40 @@ export function installMobileGeneralSettingsGroup(
         [MOBILE_SETTINGS_ITEM_SLOT]: { kind: 'list', scope: 'root' },
       },
     }, MobileGeneralSettingsGroup)
-    // Keep legacy rows until every grouped registration succeeds. Since this callback
-    // has not returned its cleanup yet, explicitly retire any staged registrations on failure.
+    // Keep legacy rows until every grouped registration succeeds. Own the staged effects
+    // until the callback can return teardown, including if legacy retirement throws.
     const stagedRows = new Map<MobileGeneralSettingEntry, () => void>()
+    const retiredRows: MobileGeneralSettingEntry[] = []
     try {
       for (const entry of registry.entries) {
         stagedRows.set(entry, injectEntry(slots, entry, MOBILE_SETTINGS_ITEM_SLOT))
       }
+      for (const [entry, dispose] of stagedRows) {
+        if (!registry.entries.has(entry)) {
+          stagedRows.delete(entry)
+          dispose()
+          continue
+        }
+        const disposeLegacy = entry.disposeActive
+        entry.disposeActive = dispose
+        retiredRows.push(entry)
+        disposeLegacy?.()
+      }
     } catch (error) {
+      for (const entry of retiredRows) entry.disposeActive = undefined
       for (const dispose of [removeGroup, ...stagedRows.values()].reverse()) {
-        try { dispose() } catch { /* Continue rollback; preserve the original registration failure. */ }
+        try { dispose() } catch { /* Continue rollback; preserve the original activation failure. */ }
+      }
+      for (const entry of retiredRows) {
+        if (owner.fiber?.isLive === false) break
+        if (!registry.entries.has(entry)) continue
+        try {
+          mountEntry(slots, entry, LEGACY_GENERAL_SETTINGS_ITEM_SLOT, 'fallback')
+        } catch { /* A failed restoration must not mask the original activation failure. */ }
       }
       throw error
     }
     registry.grouped = true
-    for (const [entry, dispose] of stagedRows) {
-      if (!registry.entries.has(entry)) {
-        dispose()
-        continue
-      }
-      const disposeLegacy = entry.disposeActive
-      entry.disposeActive = dispose
-      disposeLegacy?.()
-    }
     const teardown = (): void => {
       if (registry.grouped) {
         registry.grouped = false
