@@ -242,4 +242,17 @@ describe('independent plugin and Android release workflows', () => {
     const publication = release.jobs['github-release']!.steps.map(step => step.run ?? '').join('\n')
     expect(publication).toContain('legacy update link serves the compatibility APK')
   })
+
+  it('publishes non-hyphenated Windows tags as stable releases without overriding latest', async () => {
+    const win = await workflow('windows-release')
+    const steps = win.jobs.windows!.steps
+    const create = steps.find(step => step.name === 'Create GitHub release')!.run!
+    expect(create).toContain("$isPrerelease = $version -match '-'")
+    expect(create).toContain("if ($isPrerelease) { '--prerelease' } else { '--prerelease=false' }")
+    expect(create).toContain('--latest=false')
+    expect(create).not.toContain('has not been accepted on real Windows hardware')
+    const confirm = steps.find(step => step.name === 'Confirm the published release')!.run!
+    expect(confirm).toContain("$isPrerelease = $version -match '-'")
+    expect(confirm).toContain('[bool]$release.isPrerelease -ne $isPrerelease')
+  })
 })
