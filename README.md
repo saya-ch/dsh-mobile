@@ -259,7 +259,7 @@ Windows 上也可以用 DSH Mobile：[Windows 客户端](https://github.com/saya
 
 | 连接方式 | 需要准备 | 地址特点与注意事项 | 维护者使用参考 |
 | --- | --- | --- | --- |
-| iroh | Windows/Linux/macOS（x64 / macOS arm64）电脑组件，配合 Android 0.7.0+ 完整版（`-iroh.apk`）或 Windows Alpha 客户端 | 无需域名、端口映射或隧道账号；加密直连、中继兜底（默认 iroh / n0，可选 DSH Mobile 香港中继或自定义中继，需 sidecar `0.1.0-alpha.3+`）；[使用与 VPN 排障](docs/IROH.md) | 不支持 iPhone/iPad、HarmonyOS、浏览器及兼容版/32 位 Android；需在两端实际网络验证 |
+| iroh | Windows/Linux/macOS（x64 / macOS arm64）电脑组件，配合 Android 0.7.0+ 完整版（`-iroh.apk`）或 Windows 客户端 | 无需域名、端口映射或隧道账号；加密直连、中继兜底（默认 iroh / n0，可选 DSH Mobile 香港中继或自定义中继，需 sidecar `0.1.0-alpha.3+`）；[使用与 VPN 排障](docs/IROH.md) | 不支持 iPhone/iPad、HarmonyOS、浏览器及兼容版/32 位 Android；需在两端实际网络验证 |
 | cpolar | cpolar 账号与 Authtoken | 免费临时地址可能变化 | 免费方案有带宽与连接数限制，具体以官方套餐为准 |
 | cloudflared 快速隧道 | 无需账号或域名 | 临时随机地址；不支持 SSE，[即时通知存在限制](docs/CLOUDFLARE_TUNNEL.md#快速隧道的功能限制)；[官方仅定位为开发测试用途](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) | 长期使用中经常断连，原因尚未确认；只作临时或测试选择 |
 | cloudflared 命名隧道 | Cloudflare 账号与域名 | 固定域名；[配置指南](docs/CLOUDFLARE_TUNNEL.md) | 已长期使用的通道中最稳定；有账号和域名可优先尝试 |
@@ -465,6 +465,7 @@ excludedClientModules:
 | [iPhone 外壳（源码预览）](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md) | 在 Xcode 中构建 **DSH Mobile**（`apps/ios`，scheme 为 `DSHMobilePreview`） | 不提供安装包，真机签名需付费 Apple 开发者计划团队。原生 APNs 可选：已在开发签名构建上验证 Sandbox 投递与点击；Production、TestFlight 与 App Store 构建未验证。项目与指南不随 npm 包发布 |
 | 手机浏览器 | 日常或跨平台访问 | 打开“移动访问”卡片显示的 HTTPS 地址；局域网私有证书可能需要手动确认，公开远程证书不应出现警告。绕过证书警告不等于满足网页推送条件 |
 | [Windows 客户端](https://github.com/saya-ch/dsh-mobile/blob/main/apps/windows/README.md) | 在 Windows 电脑上访问 | [下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.8-alpha/dsh-mobile-windows-v0.1.8-alpha-win-x64-setup.exe)；WebView2 外壳，配对时固定电脑证书。支持局域网、远程与 iroh 三种入口，与手机使用同一套配对链接 |
+| [HarmonyOS 客户端（源码预览）](https://github.com/saya-ch/dsh-mobile/blob/main/apps/harmony/README.zh-CN.md) | 鸿蒙 6.0.0（API 20+）自行构建（`apps/harmony`） | 社区预览工程，不提供签名安装包，未在物理鸿蒙硬件验收；支持局域网与远程 HTTPS 配对及固定私有 CA，不含 iroh、后台任务服务与语音权限 |
 
 Android App 只是 Kotlin WebView 薄壳，不内置另一份网页；手机浏览器访问的是同一页面。开发者可在已认证移动地址后追加 `?frontend=stock` 诊断启动与布局行为；该入口跳过专用移动启动改写和模块选择，但仍可能加载客户端移动适配及已认证定制，并非不含插件的对照页。部分 API 操作可能被拒绝，不能代替正常移动入口。详见[皮肤与移动布局](docs/SKIN_COMPATIBILITY.md)。
 
