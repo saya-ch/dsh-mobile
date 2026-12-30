@@ -435,6 +435,8 @@ export async function relayProbeThroughProxy(target: URL, proxy: URL, budgetMs =
       agent: false,
     })
     hopRequest.once('connect', (response: IncomingMessage, socket: Socket) => {
+      // CONNECT detaches the HTTP error handler before handing us the socket.
+      socket.once('error', (error: Error) => { finish({ error }) })
       if (settled) { socket.destroy(); return }
       rawSocket = socket
       if (response.statusCode !== 200) {
