@@ -37,10 +37,17 @@ internal data class GatewayOrigin private constructor(
             return fromUri(uri)
         }
 
+        internal fun isValidAuthority(uri: URI): Boolean {
+            if (uri.rawUserInfo != null) return false
+            canonicalHost(uri.host ?: return false) ?: return false
+            val explicitPort = uri.port
+            return explicitPort == -1 || explicitPort in 1..65535
+        }
+
         private fun fromUri(uri: URI): GatewayOrigin? {
+            if (!isValidAuthority(uri)) return null
             val canonicalHost = canonicalHost(uri.host ?: return null) ?: return null
             val explicitPort = uri.port
-            if (explicitPort != -1 && explicitPort !in 1..65535) return null
             return GatewayOrigin(canonicalHost, if (explicitPort == -1) HTTPS_PORT else explicitPort)
         }
 
@@ -149,6 +156,29 @@ internal object GatewayUrlPolicy {
         return GatewayOrigin.fromCandidate(candidate) != null
     }
 
+    /** Returns whether an external `http:` or `https:` URL may be opened in a system browser. */
+    fun isExternalWebUrl(rawCandidate: String): Boolean {
+        val candidate = parseCandidate(rawCandidate) ?: return false
+        if (!candidate.isAbsolute || candidate.isOpaque) return false
+        val scheme = candidate.scheme?.lowercase() ?: return false
+        return scheme in EXTERNAL_WEB_SCHEMES && GatewayOrigin.isValidAuthority(candidate)
+    }
+
+    /** Returns whether a `mailto:` or `tel:` link may be handed to a system app. */
+    fun isExternalAppLink(rawCandidate: String): Boolean {
+        val candidate = parseCandidate(rawCandidate) ?: return false
+        if (!candidate.isAbsolute || !candidate.isOpaque) return false
+        val scheme = candidate.scheme?.lowercase() ?: return false
+        if (scheme !in EXTERNAL_APP_SCHEMES) return false
+        val rawTarget = candidate.rawSchemeSpecificPart ?: return false
+        if (rawTarget.isBlank() || rawTarget.length > MAX_EXTERNAL_APP_LINK_CHARS) return false
+        if (ENCODED_CONTROL_PATTERN.containsMatchIn(rawTarget)) return false
+        val decoded = candidate.schemeSpecificPart ?: return false
+        if (decoded.isBlank() || decoded.any { it.isISOControl() }) return false
+        if (scheme == "mailto" && decoded.substringBefore('?').isBlank()) return false
+        return candidate.toString().none { it.isISOControl() }
+    }
+
     /** Extracts the fingerprint-bound key from the plugin's fixed Android pairing URL. */
     fun pairingKey(rawValue: String): PairingKey? {
         val connection = GatewayConnection.parse(rawValue) ?: return null
@@ -174,8 +204,58 @@ internal object GatewayUrlPolicy {
             GatewayOrigin.fromCandidate(candidate) == origin
     }
 
+    /**
+     * Returns a same-origin download URL with any harmless `#fragment` stripped, or `null`
+     * when the target is not an allowed same-origin HTTP download.
+     */
+    fun stripFragmentForSameOriginDownload(origin: GatewayOrigin, rawCandidate: String): String? {
+        if (isAllowedDownload(origin, rawCandidate)) return rawCandidate
+        if (!rawCandidate.contains('#')) return null
+        val base = rawCandidate.substringBefore('#')
+        return base.takeIf { isAllowedDownload(origin, it) }
+    }
+
+    /** Formats an external URL for display inside a native confirmation dialog. */
+    fun formatExternalTargetForPrompt(rawUrl: String): String {
+        val cleaned = buildString(rawUrl.length) {
+            for (ch in rawUrl.trim()) {
+                when {
+                    ch == '\r' || ch == '\n' || ch == '\t' -> append(' ')
+                    ch.isISOControl() || Character.getType(ch) == Character.FORMAT.toInt() -> Unit
+                    else -> append(ch)
+                }
+            }
+        }.replace(Regex(" {2,}"), " ").trim()
+        val uri = parseCandidate(rawUrl)
+        val prioritized = if (uri != null && isExternalWebUrl(rawUrl)) {
+            val port = if (uri.port == -1) "" else ":${uri.port}"
+            val host = uri.host ?: ""
+            val originPrefix = "${uri.scheme?.lowercase()}://$host$port"
+            val rest = cleaned.removePrefix(originPrefix)
+            if (cleaned.startsWith(originPrefix, ignoreCase = true) && cleaned.length > MAX_PROMPT_TARGET_CHARS) {
+                val budget = (MAX_PROMPT_TARGET_CHARS - originPrefix.length - 1).coerceAtLeast(0)
+                if (budget == 0) originPrefix.take(MAX_PROMPT_TARGET_CHARS - 1) + "…"
+                else originPrefix + rest.take(budget) + "…"
+            } else {
+                cleaned
+            }
+        } else {
+            cleaned
+        }
+        return if (prioritized.length <= MAX_PROMPT_TARGET_CHARS) {
+            prioritized
+        } else {
+            prioritized.take(MAX_PROMPT_TARGET_CHARS - 1) + "…"
+        }
+    }
+
     private fun parseCandidate(rawValue: String): URI? = runCatching { URI(rawValue) }.getOrNull()
 
     private val PINNED_SCHEMES = setOf("https", "wss")
+    private val EXTERNAL_WEB_SCHEMES = setOf("https", "http")
+    private val EXTERNAL_APP_SCHEMES = setOf("mailto", "tel")
+    private val ENCODED_CONTROL_PATTERN = Regex("%(?:0[0-9a-fA-F]|1[0-9a-fA-F]|7[fF])")
     private const val DEFAULT_HTTPS_PORT = 443
+    private const val MAX_EXTERNAL_APP_LINK_CHARS = 2_048
+    private const val MAX_PROMPT_TARGET_CHARS = 160
 }

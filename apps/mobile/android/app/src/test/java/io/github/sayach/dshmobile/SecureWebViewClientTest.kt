@@ -3,6 +3,7 @@ package io.github.sayach.dshmobile
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -128,6 +129,134 @@ class SecureWebViewClientTest {
         assertTrue(GatewayUrlPolicy.isSameOrigin(origin, "https://65.49.214.186:33080/mobile-access/pair"))
         assertFalse(GatewayUrlPolicy.isSameOrigin(origin, "https://65.49.214.186/"))
         assertFalse(GatewayUrlPolicy.isSameOrigin(origin, "https://65.49.214.186:443/"))
+    }
+
+    @Test
+    fun mainFrameNavigationAllowsSameOriginAndDelegatesSafeExternalLinks() {
+        val origin = GatewayOrigin.parse("https://trusted.example:3443")!!
+
+        assertEquals(
+            MainFrameNavigationDecision.ALLOW_IN_WEBVIEW,
+            decideMainFrameNavigation(origin, "https://trusted.example:3443/session/1", hasGesture = false),
+        )
+        assertEquals(
+            MainFrameNavigationDecision.OPEN_EXTERNAL_DIRECTLY,
+            decideMainFrameNavigation(origin, "https://example.org/docs", hasGesture = true),
+        )
+        assertEquals(
+            MainFrameNavigationDecision.OPEN_EXTERNAL_DIRECTLY,
+            decideMainFrameNavigation(origin, "http://192.168.1.5:8080/preview", hasGesture = true),
+        )
+        assertEquals(
+            MainFrameNavigationDecision.OPEN_EXTERNAL_DIRECTLY,
+            decideMainFrameNavigation(origin, "mailto:dev@example.com", hasGesture = true),
+        )
+        assertEquals(
+            MainFrameNavigationDecision.OPEN_EXTERNAL_DIRECTLY,
+            decideMainFrameNavigation(origin, "tel:+1234567890", hasGesture = true),
+        )
+        assertEquals(
+            MainFrameNavigationDecision.CONFIRM_EXTERNAL,
+            decideMainFrameNavigation(origin, "https://example.org/docs", hasGesture = false),
+        )
+        assertEquals(
+            MainFrameNavigationDecision.CONFIRM_EXTERNAL,
+            decideMainFrameNavigation(origin, "http://localhost:3000/app", hasGesture = false),
+        )
+        assertEquals(
+            MainFrameNavigationDecision.CONFIRM_EXTERNAL,
+            decideMainFrameNavigation(origin, "mailto:dev@example.com", hasGesture = false),
+        )
+        assertEquals(
+            MainFrameNavigationDecision.CONFIRM_EXTERNAL,
+            decideMainFrameNavigation(origin, "https://example.org/docs", hasGesture = true, isRedirect = true),
+        )
+        assertEquals(
+            MainFrameNavigationDecision.CONFIRM_EXTERNAL,
+            decideMainFrameNavigation(origin, "http://example.org/docs", hasGesture = true, isRedirect = true),
+        )
+        assertEquals(
+            MainFrameNavigationDecision.CONFIRM_EXTERNAL,
+            decideMainFrameNavigation(origin, "mailto:dev@example.com", hasGesture = true, isRedirect = true),
+        )
+    }
+
+    @Test
+    fun mainFrameNavigationBlocksDangerousOrCredentialedUrls() {
+        val origin = GatewayOrigin.parse("https://trusted.example:3443")!!
+        for (blocked in listOf(
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "content://com.android.contacts/contacts",
+            "intent://example.org/#Intent;scheme=https;end",
+            "https://user:pass@example.org/",
+            "http://user@example.org/",
+            "mailto:",
+            "mailto:%20",
+            "mailto:?subject=hi",
+            "mailto://host/path",
+            "mailto:a@b.com%0d%0acc:evil@b.com",
+            "tel:   ",
+            "tel:%20",
+            "tel://12345",
+            "mailto:a@b.com\r\ncc:evil@b.com",
+            "data:text/html,<script>alert(1)</script>",
+            "blob:https://trusted.example:3443/abc",
+        )) {
+            assertEquals(
+                "Expected BLOCK for $blocked",
+                MainFrameNavigationDecision.BLOCK,
+                decideMainFrameNavigation(origin, blocked, hasGesture = true),
+            )
+            assertEquals(
+                "Expected BLOCK without gesture for $blocked",
+                MainFrameNavigationDecision.BLOCK,
+                decideMainFrameNavigation(origin, blocked, hasGesture = false),
+            )
+        }
+    }
+
+    @Test
+    fun externalTargetPromptFormattingRemovesControlsBidiAndPreservesOrigin() {
+        assertEquals(
+            "https://example.org/a b",
+            GatewayUrlPolicy.formatExternalTargetForPrompt("  https://example.org/a\r\n\tb\u0007\u202E\u200B  "),
+        )
+        val longUrl = "https://example.org:8443/" + "x".repeat(200)
+        val formatted = GatewayUrlPolicy.formatExternalTargetForPrompt(longUrl)
+        assertEquals(160, formatted.length)
+        assertTrue(formatted.startsWith("https://example.org:8443/"))
+        assertTrue(formatted.endsWith("…"))
+    }
+
+    @Test
+    fun stripFragmentAcceptsSameOriginDownloadFragmentsOnlyWhenBaseIsAllowed() {
+        val origin = GatewayOrigin.parse("https://trusted.example:3443")!!
+        assertEquals(
+            "https://trusted.example:3443/api/file?path=report.pdf",
+            GatewayUrlPolicy.stripFragmentForSameOriginDownload(
+                origin,
+                "https://trusted.example:3443/api/file?path=report.pdf#page=2",
+            ),
+        )
+        assertNull(
+            GatewayUrlPolicy.stripFragmentForSameOriginDownload(
+                origin,
+                "https://trusted.example:3443/mobile-access/auth/renew#x",
+            ),
+        )
+        assertNull(
+            GatewayUrlPolicy.stripFragmentForSameOriginDownload(
+                origin,
+                "https://trusted.example:3443/api/../mobile-access/login#x",
+            ),
+        )
+        assertNull(
+            GatewayUrlPolicy.stripFragmentForSameOriginDownload(
+                origin,
+                "https://other.example/file.pdf#x",
+            ),
+        )
     }
 
     private fun leaf(der: ByteArray): java.security.cert.X509Certificate = TestCertificates.certificate(der)

@@ -255,6 +255,8 @@ class MainActivity : Activity() {
     private val fileChooserTransitions = WebFileChooserTransitions<androidx.webkit.Navigation>()
     private var pendingDownload: PendingDownload? = null
     private var failureDialog: AlertDialog? = null
+    private var externalPromptDialog: AlertDialog? = null
+    private var lastExternalPromptAtMs: Long = 0L
     private var retryUrl: String? = null
     private var pendingScan: (() -> Unit)? = null
     private var nearbyPermissionLimited = false
@@ -589,6 +591,8 @@ class MainActivity : Activity() {
         invalidateRestoreAttempts()
         invalidatePairingAttempts()
         failureDialog?.dismiss()
+        externalPromptDialog?.dismiss()
+        externalPromptDialog = null
         retryUrl = null
         destroyWebView(isChangingConfigurations)
         if (!isChangingConfigurations) {
@@ -5412,6 +5416,9 @@ class MainActivity : Activity() {
             openExternal = { uri ->
                 if (ownsBrowser()) openExternal(uri)
             },
+            onConfirmExternal = { uri ->
+                if (ownsBrowser()) confirmExternalNavigation(uri)
+            },
             onBlocked = {
                 if (ownsBrowser()) toastError(R.string.blocked_navigation)
             },
@@ -5541,6 +5548,14 @@ class MainActivity : Activity() {
             bridge.onSetDisplayScale = { percent ->
                 displayScale.set(percent)
                 preferences.edit().putInt("web_page_scale_percent", percent).apply()
+            }
+            bridge.onBlobDownloadFailed = {
+                if (ownsBrowser()) toastError(R.string.download_failed)
+            }
+            bridge.onExternalSaveResult = { success ->
+                if (ownsBrowser()) {
+                    if (success) toast(R.string.download_complete) else toastError(R.string.download_failed)
+                }
             }
             bridge.install()
             deferredBridgeResult?.let { result ->
@@ -5780,35 +5795,77 @@ class MainActivity : Activity() {
         contentDisposition: String?,
         mimeType: String?,
     ) {
-        if (!GatewayUrlPolicy.isAllowedDownload(origin, url)) {
-            toastError(R.string.download_blocked)
-            return
-        }
-        val filename = sanitizeFilename(downloadFilename(url, contentDisposition))
-        val safeMime = downloadMimeType(filename, mimeType) { extension ->
-            MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
-        }
-        pendingDownload = PendingDownload(
-            origin = origin.serialized,
-            url = url,
-            userAgent = userAgent?.take(1_024),
-            mimeType = safeMime,
-            filename = filename,
-            caCertificate = caCertificate?.copyOf(),
-        )
-        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = safeMime
-            putExtra(Intent.EXTRA_TITLE, pendingDownload?.filename)
-        }
-        try {
-            startActivityForResult(
-                Intent.createChooser(intent, getString(R.string.choose_download_destination)),
-                DOWNLOAD_DESTINATION_REQUEST,
-            )
-        } catch (_: ActivityNotFoundException) {
-            pendingDownload = null
-            toastError(R.string.download_failed)
+        when (classifyDownload(origin, url)) {
+            DownloadDisposition.SAME_ORIGIN_HTTP -> {
+                val safeUrl = GatewayUrlPolicy.stripFragmentForSameOriginDownload(origin, url)
+                    ?: run {
+                        toastError(R.string.download_blocked)
+                        return
+                    }
+                val filename = sanitizeFilename(downloadFilename(safeUrl, contentDisposition))
+                val safeMime = downloadMimeType(filename, mimeType) { extension ->
+                    MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+                }
+                pendingDownload = PendingDownload(
+                    origin = origin.serialized,
+                    url = safeUrl,
+                    userAgent = userAgent?.take(1_024),
+                    mimeType = safeMime,
+                    filename = filename,
+                    caCertificate = caCertificate?.copyOf(),
+                )
+                val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = safeMime
+                    putExtra(Intent.EXTRA_TITLE, pendingDownload?.filename)
+                }
+                try {
+                    startActivityForResult(
+                        Intent.createChooser(intent, getString(R.string.choose_download_destination)),
+                        DOWNLOAD_DESTINATION_REQUEST,
+                    )
+                } catch (_: ActivityNotFoundException) {
+                    pendingDownload = null
+                    toastError(R.string.download_failed)
+                }
+            }
+            DownloadDisposition.SAME_ORIGIN_BLOB -> {
+                val filename = sanitizeFilename(
+                    defaultDownloadFilename(mimeType, contentDisposition) {
+                        MimeTypeMap.getSingleton().getExtensionFromMimeType(it)
+                    },
+                )
+                nativeBridge?.saveSameOriginBlob(url, filename, mimeType)
+                    ?: toastError(R.string.download_failed)
+            }
+            DownloadDisposition.DATA_URL -> {
+                val dispatched = runCatching {
+                    ioExecutor.execute {
+                        val decoded = decodeDataUrlDownload(url, ViewerShareStore.MAX_FILE_BYTES)
+                        runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
+                            if (decoded == null) {
+                                toastError(R.string.download_failed)
+                                return@runOnUiThread
+                            }
+                            val filename = sanitizeFilename(
+                                defaultDownloadFilename(decoded.mimeType, contentDisposition) {
+                                    MimeTypeMap.getSingleton().getExtensionFromMimeType(it)
+                                },
+                            )
+                            val started = nativeBridge?.saveStagedBytes(filename, decoded.mimeType, decoded.bytes) == true
+                            if (!started) toastError(R.string.download_failed)
+                        }
+                    }
+                }.isSuccess
+                if (!dispatched) toastError(R.string.download_failed)
+            }
+            DownloadDisposition.CONFIRM_EXTERNAL_BROWSER -> {
+                confirmExternalDownload(Uri.parse(url))
+            }
+            DownloadDisposition.BLOCK -> {
+                toastError(R.string.download_blocked)
+            }
         }
     }
 
@@ -5864,6 +5921,56 @@ class MainActivity : Activity() {
             startActivity(intent)
         } catch (_: ActivityNotFoundException) {
             toastError(R.string.no_browser)
+        } catch (_: SecurityException) {
+            toastError(R.string.no_browser)
+        }
+    }
+
+    private fun confirmExternalNavigation(uri: Uri) {
+        showExternalPrompt(
+            titleRes = R.string.confirm_external_navigation_title,
+            message = getString(
+                R.string.confirm_external_navigation_message,
+                GatewayUrlPolicy.formatExternalTargetForPrompt(uri.toString()),
+            ),
+            uri = uri,
+        )
+    }
+
+    private fun confirmExternalDownload(uri: Uri) {
+        showExternalPrompt(
+            titleRes = R.string.confirm_external_download_title,
+            message = getString(
+                R.string.confirm_external_download_message,
+                GatewayUrlPolicy.formatExternalTargetForPrompt(uri.toString()),
+            ),
+            uri = uri,
+        )
+    }
+
+    private fun showExternalPrompt(titleRes: Int, message: String, uri: Uri) {
+        if (isFinishing || isDestroyed) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (externalPromptDialog?.isShowing == true && now - lastExternalPromptAtMs < 400L) return
+        lastExternalPromptAtMs = now
+        externalPromptDialog?.dismiss()
+        try {
+            externalPromptDialog = AlertDialog.Builder(this)
+                .setTitle(titleRes)
+                .setMessage(message)
+                .setPositiveButton(R.string.open_in_browser) { _, _ ->
+                    if (!isFinishing && !isDestroyed) openExternal(uri)
+                }
+                .setNegativeButton(R.string.cancel, null)
+                .create()
+                .also { dialog ->
+                    dialog.setOnDismissListener {
+                        if (externalPromptDialog === dialog) externalPromptDialog = null
+                    }
+                    dialog.show()
+                }
+        } catch (_: android.view.WindowManager.BadTokenException) {
+            externalPromptDialog = null
         }
     }
 
@@ -5927,6 +6034,8 @@ class MainActivity : Activity() {
     }
 
     private fun destroyWebView(changingConfigurations: Boolean = false, rendererGone: Boolean = false) {
+        externalPromptDialog?.dismiss()
+        externalPromptDialog = null
         discardNotificationDocument()
         displayScale = null
         stopIrohStatusMonitor()
@@ -6226,6 +6335,7 @@ class MainActivity : Activity() {
             .replace(UNSAFE_FILENAME, "_")
             .trim(' ', '.')
             .take(128)
+        if (sanitized == ViewerSaveStore.PENDING_MARKER) return "${sanitized}-file"
         return sanitized.ifEmpty { "dsh-download" }
     }
 

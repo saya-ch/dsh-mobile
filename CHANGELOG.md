@@ -4,6 +4,11 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ## Unreleased
 
+### Android App (`android-v*` track)
+
+- Relax external navigation and download blocking while keeping the WebView itself strictly same-origin. User-tapped `http://`, `https://`, `mailto:`, and `tel:` links open in the system browser or app; non-gesture navigations, redirects, and external links tapped inside subframes show a confirmation dialog displaying the destination instead of blocking outright.
+- Support same-origin downloads with `#fragment`, same-origin `blob:` exports (via the native `files.save.*` bridge), and bounded `data:` URL downloads, while offering a confirmation dialog to open external file URLs in the system browser. Restricted gateway auth paths, path traversal, and dangerous schemes remain blocked.
+
 ### Windows client (`windows-v*` track)
 
 - Retry transient initial connection failures after `1.5s / 3s`. Add bounded automatic reconnection after eligible mid-session iroh drops (`2s / 5s / 10s`), plus a debounced health probe on OS resume or network address changes. User cancellation, revocation and terminal credential errors stop retries ([#590](https://github.com/saya-ch/dsh-mobile/pull/590)).

@@ -86,6 +86,8 @@ internal class NativeBridge(
         val requestId: String?,
         val transfer: ViewerShareStore.Transfer?,
         val pending: ViewerSaveStore.Pending,
+        val activityToken: String? = null,
+        val notifyDownloadResult: Boolean = false,
     )
 
     private data class TimedOutOperation(
@@ -141,7 +143,8 @@ internal class NativeBridge(
         { java.util.UUID.randomUUID().toString() },
     )
     private val viewerSaveTransfers = HashMap<String, ViewerShareStore.Transfer>()
-    private var saveInFlight: SaveInFlight? = null
+    private val pendingBlobTokens = HashSet<String>()
+    @Volatile private var saveInFlight: SaveInFlight? = null
     @Volatile private var installed = false
     private val available: Boolean get() = installed && activeOwner()
     @Volatile private var documentGeneration = 0
@@ -193,6 +196,12 @@ internal class NativeBridge(
 
     /** Apply a validated page scale to the current paired WebView without navigation. */
     var onSetDisplayScale: ((percent: Int) -> Unit)? = null
+
+    /** Notifies the shell when a same-origin `blob:` export save fails on the page side. */
+    var onBlobDownloadFailed: (() -> Unit)? = null
+
+    /** Notifies the shell when a native-initiated `data:` save completes or fails. */
+    var onExternalSaveResult: ((success: Boolean) -> Unit)? = null
 
     /**
      * Mint a fresh session from the stored device credential.
@@ -365,6 +374,9 @@ internal class NativeBridge(
         onDeviceRevoked = null
         onRenewSession = null
         onCancelRenewSession = null
+        onBlobDownloadFailed = null
+        onExternalSaveResult = null
+        synchronized(requestLock) { pendingBlobTokens.clear() }
 
         val temporaryResources = synchronized(requestLock) {
             cancelActivityTimeoutLocked()
@@ -661,6 +673,13 @@ internal class NativeBridge(
                     activity.runOnUiThread { if (available) onPageBackgroundColor?.invoke(color) }
                 }
             }
+            "files.save.blob_error" -> {
+                val token = message.optString("token")
+                val accepted = synchronized(requestLock) { token.isNotEmpty() && pendingBlobTokens.remove(token) }
+                if (accepted) {
+                    activity.runOnUiThread { if (available) onBlobDownloadFailed?.invoke() }
+                }
+            }
         }
     }
 
@@ -915,7 +934,7 @@ internal class NativeBridge(
         }
         // Refuse before staging bytes: a bridge already running another picker would otherwise
         // leave a finished file behind with nobody left to consume it.
-        val busy = synchronized(requestLock) { activityRequestId != null || processingTarget != null }
+        val busy = synchronized(requestLock) { activityRequestId != null || processingTarget != null || saveInFlight != null }
         if (busy) {
             discardViewerSave(transfer)
             finishPending(requestId, errorJson("busy", "another native interaction is active", requestId))
@@ -985,7 +1004,18 @@ internal class NativeBridge(
     }
 
     private fun discardSaveInFlight(inFlight: SaveInFlight) {
-        if (saveInFlight === inFlight) saveInFlight = null
+        synchronized(requestLock) {
+            if (saveInFlight === inFlight) saveInFlight = null
+            val token = inFlight.activityToken
+            if (token != null && activityRequestId == token) {
+                activityRequestId = null
+                if (activityDeadlineRequestId == token) {
+                    cancelActivityTimeoutLocked()
+                    activityDeadlineRequestId = null
+                    activityDeadlineMillis = null
+                }
+            }
+        }
         inFlight.transfer?.let { forgetViewerSaveTransfer(it.id) }
         viewerSaveStore.release(inFlight.transfer)
     }
@@ -1015,11 +1045,213 @@ internal class NativeBridge(
         }
     }
 
+    /**
+     * Stages already-decoded bytes (such as an RFC 2397 `data:` URL download) off the UI thread
+     * and opens `ACTION_CREATE_DOCUMENT` through the existing `ViewerSaveStore` pipeline while
+     * holding a synthetic activity slot and timeout so concurrent pickers cannot collide.
+     */
+    fun saveStagedBytes(
+        suggestedFilename: String,
+        reportedMimeType: String?,
+        bytes: ByteArray,
+    ): Boolean {
+        if (!available || preservingForConfiguration) return false
+        if (bytes.size.toLong() > ViewerShareStore.MAX_FILE_BYTES) return false
+        val activityToken = java.util.UUID.randomUUID().toString()
+        val reserved = synchronized(requestLock) {
+            if (activityRequestId != null || processingTarget != null || saveInFlight != null) {
+                false
+            } else {
+                activityRequestId = activityToken
+                scheduleActivityTimeoutLocked(
+                    activityToken,
+                    NativeBridgePolicy.resolveActivityDeadline(0L, System.currentTimeMillis()),
+                )
+                true
+            }
+        }
+        if (!reserved) return false
+        val releaseReservation = {
+            synchronized(requestLock) {
+                if (activityRequestId == activityToken) {
+                    activityRequestId = null
+                    if (activityDeadlineRequestId == activityToken) {
+                        cancelActivityTimeoutLocked()
+                        activityDeadlineRequestId = null
+                        activityDeadlineMillis = null
+                    }
+                }
+            }
+        }
+        val displayName = safeDisplayName(suggestedFilename)
+        val safeMime = downloadMimeType(displayName, reportedMimeType) { extension ->
+            MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+        }
+        val dispatched = runCatching {
+            ioExecutor.execute {
+                val opened = viewerSaveStore.begin(displayName, safeMime, bytes.size.toLong(), null)
+                val transfer = when (opened) {
+                    is ViewerShareStore.BeginResult.Opened -> opened.transfer
+                    is ViewerShareStore.BeginResult.Rejected -> {
+                        activity.runOnUiThread {
+                            releaseReservation()
+                            if (available) onExternalSaveResult?.invoke(false)
+                        }
+                        return@execute
+                    }
+                }
+                synchronized(requestLock) { viewerSaveTransfers[transfer.id] = transfer }
+                var offset = 0
+                while (offset < bytes.size) {
+                    val end = minOf(offset + ViewerShareStore.MAX_CHUNK_BYTES, bytes.size)
+                    val chunk = bytes.copyOfRange(offset, end)
+                    if (transfer.append(offset.toLong(), chunk) !is ViewerShareStore.AppendResult.Ok) {
+                        discardViewerSave(transfer)
+                        activity.runOnUiThread {
+                            releaseReservation()
+                            if (available) onExternalSaveResult?.invoke(false)
+                        }
+                        return@execute
+                    }
+                    offset = end
+                }
+                val staged = transfer.finish()
+                if (staged !is ViewerShareStore.FinishResult.Staged) {
+                    forgetViewerSaveTransfer(transfer.id)
+                    activity.runOnUiThread {
+                        releaseReservation()
+                        if (available) onExternalSaveResult?.invoke(false)
+                    }
+                    return@execute
+                }
+                val pendingSave = viewerSaveStore.markPending(transfer, staged.file)
+                if (pendingSave == null) {
+                    forgetViewerSaveTransfer(transfer.id)
+                    activity.runOnUiThread {
+                        releaseReservation()
+                        if (available) onExternalSaveResult?.invoke(false)
+                    }
+                    return@execute
+                }
+                val inFlight = SaveInFlight(
+                    requestId = null,
+                    transfer = transfer,
+                    pending = pendingSave,
+                    activityToken = activityToken,
+                    notifyDownloadResult = true,
+                )
+                activity.runOnUiThread {
+                    val stillReserved = synchronized(requestLock) {
+                        if (!available || preservingForConfiguration || activityRequestId != activityToken) {
+                            false
+                        } else {
+                            saveInFlight = inFlight
+                            true
+                        }
+                    }
+                    if (!stillReserved) {
+                        discardSaveInFlight(inFlight)
+                        releaseReservation()
+                        return@runOnUiThread
+                    }
+                    launchSaveDestination(inFlight)
+                    if (saveInFlight !== inFlight && available) onExternalSaveResult?.invoke(false)
+                }
+            }
+        }.isSuccess
+        if (!dispatched) releaseReservation()
+        return dispatched
+    }
+
+    /**
+     * Reads a same-origin `blob:` URL inside the paired WebView and streams it into
+     * `ACTION_CREATE_DOCUMENT` via the existing `files.save.*` WebMessage protocol.
+     */
+    fun saveSameOriginBlob(
+        blobUrl: String,
+        suggestedFilename: String,
+        reportedMimeType: String?,
+    ) {
+        if (!available || preservingForConfiguration ||
+            !GatewayUrlPolicy.isSameOriginBlob(origin, blobUrl) ||
+            !GatewayUrlPolicy.isSameOrigin(origin, webView.url ?: "")
+        ) {
+            activity.runOnUiThread { if (available) onBlobDownloadFailed?.invoke() }
+            return
+        }
+        val token = java.util.UUID.randomUUID().toString()
+        synchronized(requestLock) {
+            if (pendingBlobTokens.size >= MAX_PENDING) {
+                activity.runOnUiThread { if (available) onBlobDownloadFailed?.invoke() }
+                return
+            }
+            pendingBlobTokens.add(token)
+        }
+        val sanitizedMime = reportedMimeType?.substringBefore(';')?.trim()?.lowercase()
+            ?.takeIf { Regex("^[a-z0-9!#$&^_.+-]{1,96}/[a-z0-9!#$&^_.+-]{1,96}$").matches(it) }
+            .orEmpty()
+        val quotedUrl = JSONObject.quote(blobUrl)
+        val quotedName = JSONObject.quote(safeDisplayName(suggestedFilename))
+        val quotedMime = JSONObject.quote(sanitizedMime)
+        val quotedToken = JSONObject.quote(token)
+        val maxBytes = ViewerShareStore.MAX_FILE_BYTES
+        val chunkSize = ViewerShareStore.MAX_CHUNK_BYTES
+        val script = """
+            (async () => {
+              const fail = () => {
+                try {
+                  const bridge = window.$JS_OBJECT_NAME;
+                  if (bridge && typeof bridge.postMessage === 'function') {
+                    bridge.postMessage(JSON.stringify({ version: 1, event: 'files.save.blob_error', token: $quotedToken }));
+                  }
+                } catch (_) {}
+              };
+              const native = window.__DSH_MOBILE_NATIVE__;
+              if (!native || typeof native.invoke !== 'function') { fail(); return; }
+              let transferId = null;
+              try {
+                const res = await fetch($quotedUrl);
+                if (!res.ok) throw new Error('blob fetch failed');
+                const blob = await res.blob();
+                if (blob.size > $maxBytes) throw new Error('blob too large');
+                const mimePattern = /^[a-z0-9!#${'$'}&^_.+-]{1,96}\/[a-z0-9!#${'$'}&^_.+-]{1,96}${'$'}/;
+                const rawMime = ($quotedMime || blob.type || '').split(';')[0].trim().toLowerCase();
+                const mime = mimePattern.test(rawMime) ? rawMime : 'application/octet-stream';
+                const opened = await native.invoke('files.save.begin', { name: $quotedName, mime, bytes: blob.size });
+                transferId = opened && opened.id;
+                if (!transferId) throw new Error('begin failed');
+                const bytes = new Uint8Array(await blob.arrayBuffer());
+                const step = $chunkSize;
+                for (let offset = 0; offset < bytes.length; offset += step) {
+                  const slice = bytes.subarray(offset, Math.min(offset + step, bytes.length));
+                  let binary = '';
+                  for (let i = 0; i < slice.length; i += 0x8000) {
+                    binary += String.fromCharCode.apply(null, slice.subarray(i, Math.min(i + 0x8000, slice.length)));
+                  }
+                  await native.invoke('files.save.append', { id: transferId, offset, data: btoa(binary) });
+                }
+                const finishing = transferId;
+                transferId = null;
+                await native.invoke('files.save.finish', { id: finishing });
+              } catch (err) {
+                if (transferId) {
+                  try { await native.invoke('files.save.cancel', { id: transferId }); } catch (_) {}
+                }
+                if (!(err && err.code === 'cancelled')) fail();
+              }
+            })();
+        """.trimIndent()
+        webView.evaluateJavascript(script, null)
+    }
+
     /** Main thread: the destination holds the bytes, so staging and its reservation go away. */
     private fun settleSave(inFlight: SaveInFlight, failure: Throwable?) {
         val requestId = inFlight.requestId
         discardSaveInFlight(inFlight)
-        if (requestId == null) return
+        if (requestId == null) {
+            if (inFlight.notifyDownloadResult && available) onExternalSaveResult?.invoke(failure == null)
+            return
+        }
         finishPending(
             requestId,
             if (failure == null) successJson(requestId, JSONObject().put("ok", true))
@@ -1049,7 +1281,7 @@ internal class NativeBridge(
 
     /** The destination picker outlived its deadline, so its staged bytes cannot be written. */
     private fun discardExpiredSave(requestId: String) {
-        val inFlight = saveInFlight?.takeIf { it.requestId == requestId } ?: return
+        val inFlight = saveInFlight?.takeIf { it.requestId == requestId || it.activityToken == requestId } ?: return
         discardSaveInFlight(inFlight)
     }
 

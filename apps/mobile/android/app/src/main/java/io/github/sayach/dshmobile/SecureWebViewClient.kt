@@ -63,6 +63,27 @@ internal fun webViewLoadTimeoutMs(host: String): Long = when {
     else -> 15_000L
 }
 
+/** Main-frame navigation disposition keeping the WebView itself strictly same-origin. */
+internal enum class MainFrameNavigationDecision {
+    ALLOW_IN_WEBVIEW,
+    OPEN_EXTERNAL_DIRECTLY,
+    CONFIRM_EXTERNAL,
+    BLOCK,
+}
+
+internal fun decideMainFrameNavigation(
+    origin: GatewayOrigin,
+    candidate: String,
+    hasGesture: Boolean,
+    isRedirect: Boolean = false,
+): MainFrameNavigationDecision = when {
+    GatewayUrlPolicy.isSameOrigin(origin, candidate) -> MainFrameNavigationDecision.ALLOW_IN_WEBVIEW
+    GatewayUrlPolicy.isExternalWebUrl(candidate) || GatewayUrlPolicy.isExternalAppLink(candidate) ->
+        if (hasGesture && !isRedirect) MainFrameNavigationDecision.OPEN_EXTERNAL_DIRECTLY
+        else MainFrameNavigationDecision.CONFIRM_EXTERNAL
+    else -> MainFrameNavigationDecision.BLOCK
+}
+
 /** Subframes may load only same-origin documents or same-origin Blob preview documents. */
 internal fun shouldBlockSubframeNavigation(origin: GatewayOrigin, candidate: String): Boolean =
     !GatewayUrlPolicy.isSameOrigin(origin, candidate) && !GatewayUrlPolicy.isSameOriginBlob(origin, candidate)
@@ -82,6 +103,7 @@ internal class SecureWebViewClient(
     private val onDocumentCommitVisible: (url: String, documentGeneration: Int) -> Unit = { _, _ -> },
     private val connectionDeadlineActive: () -> Boolean = { false },
     private val bootAssets: BootAssetResponder? = null,
+    private val onConfirmExternal: (Uri) -> Unit = { onBlocked() },
 ) : WebViewClient() {
     private val handler = Handler(Looper.getMainLooper())
     private val document = WebViewDocumentState(origin)
@@ -105,20 +127,36 @@ internal class SecureWebViewClient(
 
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
         val candidate = request.url.toString()
-        if (!request.isForMainFrame) return shouldBlockSubframeNavigation(origin, candidate)
-        if (GatewayUrlPolicy.isSameOrigin(origin, candidate)) {
-            val currentUrl = view.url.orEmpty()
-            val fragmentOnly = sameMainDocumentUrl(origin, currentUrl, candidate) &&
-                Uri.parse(currentUrl).encodedFragment != request.url.encodedFragment
-            if (!fragmentOnly) onBeforeTopLevelNavigation()
-            return false
+        if (!request.isForMainFrame) {
+            if (!shouldBlockSubframeNavigation(origin, candidate)) return false
+            if (request.hasGesture() &&
+                (GatewayUrlPolicy.isExternalWebUrl(candidate) || GatewayUrlPolicy.isExternalAppLink(candidate))
+            ) {
+                onConfirmExternal(request.url)
+            }
+            return true
         }
-        if (request.hasGesture() && GatewayUrlPolicy.isExternalHttps(candidate)) {
-            openExternal(request.url)
-        } else {
-            onBlocked()
+        return when (decideMainFrameNavigation(origin, candidate, request.hasGesture(), request.isRedirect)) {
+            MainFrameNavigationDecision.ALLOW_IN_WEBVIEW -> {
+                val currentUrl = view.url.orEmpty()
+                val fragmentOnly = sameMainDocumentUrl(origin, currentUrl, candidate) &&
+                    Uri.parse(currentUrl).encodedFragment != request.url.encodedFragment
+                if (!fragmentOnly) onBeforeTopLevelNavigation()
+                false
+            }
+            MainFrameNavigationDecision.OPEN_EXTERNAL_DIRECTLY -> {
+                openExternal(request.url)
+                true
+            }
+            MainFrameNavigationDecision.CONFIRM_EXTERNAL -> {
+                onConfirmExternal(request.url)
+                true
+            }
+            MainFrameNavigationDecision.BLOCK -> {
+                onBlocked()
+                true
+            }
         }
-        return true
     }
 
     override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
@@ -129,7 +167,11 @@ internal class SecureWebViewClient(
         if (url != "about:blank" && !GatewayUrlPolicy.isSameOrigin(origin, url)) {
             clearTimeout()
             view.stopLoading()
-            onBlocked()
+            if (GatewayUrlPolicy.isExternalWebUrl(url)) {
+                onConfirmExternal(Uri.parse(url))
+            } else {
+                onBlocked()
+            }
             return
         }
         if (GatewayUrlPolicy.isSameOrigin(origin, url)) armTimeout(view, url)
