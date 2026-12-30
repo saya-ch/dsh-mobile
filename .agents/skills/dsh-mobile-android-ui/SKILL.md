@@ -28,7 +28,7 @@ Read the [shared maintenance rules](../dsh-mobile-maintenance/SKILL.md) once per
 - [Upstream DOM hooks, slots and scoping](../dsh-mobile-maintenance/references/mobile-presentation.md#upstream-dom-hooks-slots-and-scoping): direct-child selectors, session header predicates, plan-review cards and slot metric comparisons.
 - [Session tabs, composer, typography and attachments](../dsh-mobile-maintenance/references/mobile-presentation.md#session-tabs-composer-typography-and-attachments): tab text budgets, old-engine boot feedback, local typography, Lexical Enter limits and file/draft attachments.
 - [Android Back, media playback and client modules](../dsh-mobile-maintenance/references/mobile-presentation.md#android-back-media-playback-and-client-modules): Back-to-drawer opt-in (`src/back-opens-drawer.ts`), Blob/CSP media checks and client module exclusions.
-- [Custom assets and page extension Workers](../dsh-mobile-maintenance/references/mobile-presentation.md#custom-assets-and-page-extension-workers): Gateway asset ownership, Worker memory/time budgets and notification digests.
+- [Custom assets and page extension Workers](../dsh-mobile-maintenance/references/mobile-presentation.md#custom-assets-and-page-extension-workers): Gateway asset ownership, Worker memory/time budgets, notification digests and keeping `src/mobile-guide.ts` (the `/mobile` customization contract) aligned.
 
 When the keyboard covers the composer only in the App, consult both references. Compare native window insets with the page viewport before choosing where to fix it.
 
