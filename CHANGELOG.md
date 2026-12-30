@@ -4,6 +4,13 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ## Unreleased
 
+### Windows client (`windows-v*` track)
+
+- Retry transient initial connection failures after `1.5s / 3s`. Add bounded automatic reconnection after eligible mid-session iroh drops (`2s / 5s / 10s`), plus a debounced health probe on OS resume or network address changes. User cancellation, revocation and terminal credential errors stop retries ([#590](https://github.com/saya-ch/dsh-mobile/pull/590)).
+- Refresh stored iroh relay lists from authenticated native pairing, renewal and probe responses without re-pairing, including a return to Default (iroh / n0). These client recovery and relay-sync changes work with the pinned `0.1.0-alpha.3` sidecar and do not require the future `0.1.0-alpha.4` migration features ([#590](https://github.com/saya-ch/dsh-mobile/pull/590)).
+
+## 0.9.23 - 2026-12-30
+
 ### Mobile plugin
 
 - Add DSH `0.4.0-rc.2` to the 10-version rolling support window (retiring `0.3.0-rc.3`). Avoid remounting General settings rows during Cordis plugin unload, tolerate `NOT_LIVE` alongside `INACTIVE_EFFECT` only on fallback remounts, and roll back staged grouped rows safely if late activation fails ([#620](https://github.com/saya-ch/dsh-mobile/issues/620), [#621](https://github.com/saya-ch/dsh-mobile/pull/621)).
@@ -11,11 +18,6 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 - Add an opt-in **Chat tab turn menu** in General settings (off by default) with folded-history awareness and scroll/edit-safe cancellation ([#617](https://github.com/saya-ch/dsh-mobile/issues/617), [#619](https://github.com/saya-ch/dsh-mobile/pull/619)).
 - Suppress answered questions in Web Push and APNs when replies are in inbox admission, isolate failed projection snapshots from stale values, and run a bounded preflight recheck on session changes and removed intents before provider submission ([#623](https://github.com/saya-ch/dsh-mobile/pull/623), [#624](https://github.com/saya-ch/dsh-mobile/pull/624)).
 - Decouple local admin route registration and LAN startup from APNs initialization, close published gateways immediately on startup failure, preserve Funnel terminal errors queued before close, and serialize remote controller initialization with close ([#616](https://github.com/saya-ch/dsh-mobile/pull/616)).
-
-### Windows client (prerelease, `windows-v*` track)
-
-- Retry transient initial connection failures after `1.5s / 3s`. Add bounded automatic reconnection after eligible mid-session iroh drops (`2s / 5s / 10s`), plus a debounced health probe on OS resume or network address changes. User cancellation, revocation and terminal credential errors stop retries; the client remains an Alpha preview ([#590](https://github.com/saya-ch/dsh-mobile/pull/590)).
-- Refresh stored iroh relay lists from authenticated native pairing, renewal and probe responses without re-pairing, including a return to Default (iroh / n0). These client recovery and relay-sync changes work with the pinned `0.1.0-alpha.3` sidecar and do not require the future `0.1.0-alpha.4` migration features ([#590](https://github.com/saya-ch/dsh-mobile/pull/590)).
 
 ## 0.9.22 - 2026-12-28
 

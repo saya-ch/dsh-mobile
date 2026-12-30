@@ -4,6 +4,13 @@
 
 ## Unreleased
 
+### Windows 客户端（`windows-v*` 通道）
+
+- 首次连接遇到暂时性错误时按 `1.5s / 3s` 重试。对符合条件的会话中 iroh 断线增加有界自动重连（`2s / 5s / 10s`），并在系统唤醒或网络地址变化后执行防抖健康探测。用户取消、撤销与终止性凭据错误会停止重试（[#590](https://github.com/saya-ch/dsh-mobile/pull/590)）。
+- 从已认证的原生配对、续期与探测响应同步已保存 iroh 中继列表，支持切回默认（iroh / n0），无需重新配对。上述客户端恢复与中继同步可用于当前固定的 `0.1.0-alpha.3` 伴随组件，不依赖未来 `0.1.0-alpha.4` 的迁移功能（[#590](https://github.com/saya-ch/dsh-mobile/pull/590)）。
+
+## 0.9.23 - 2026-12-30
+
 ### 移动访问插件
 
 - 将 DSH `0.4.0-rc.2` 纳入 10 版本滚动支持窗口（退役 `0.3.0-rc.3`）。避免插件卸载期间将常规设置行回退挂载到旧插槽，仅在回退路径兼容 `INACTIVE_EFFECT` 与 `NOT_LIVE`，并在延迟分组激活失败时安全回滚暂存行（[#620](https://github.com/saya-ch/dsh-mobile/issues/620)、[#621](https://github.com/saya-ch/dsh-mobile/pull/621)）。
@@ -11,11 +18,6 @@
 - 通用设置新增默认关闭的「对话标签：按轮次跳转」菜单，支持折叠历史感知以及滚动/编辑安全取消（[#617](https://github.com/saya-ch/dsh-mobile/issues/617)、[#619](https://github.com/saya-ch/dsh-mobile/pull/619)）。
 - 修复已回答问题的 Web Push 与 APNs 通知抑制：识别收件箱准入中的答复、隔离失败投影的旧值，并在提交推送前对会话变更与已移除意图做有界预检（[#623](https://github.com/saya-ch/dsh-mobile/pull/623)、[#624](https://github.com/saya-ch/dsh-mobile/pull/624)）。
 - 将本地管理路由注册与局域网启动同 APNs 初始化解耦，启动失败时立即关闭已发布网关，保留 Funnel 关闭前排队的终端错误，并串行化远程控制器初始化与关闭（[#616](https://github.com/saya-ch/dsh-mobile/pull/616)）。
-
-### Windows 客户端（预发布，`windows-v*` 通道）
-
-- 首次连接遇到暂时性错误时按 `1.5s / 3s` 重试。对符合条件的会话中 iroh 断线增加有界自动重连（`2s / 5s / 10s`），并在系统唤醒或网络地址变化后执行防抖健康探测。用户取消、撤销与终止性凭据错误会停止重试；客户端仍为 Alpha 预览（[#590](https://github.com/saya-ch/dsh-mobile/pull/590)）。
-- 从已认证的原生配对、续期与探测响应同步已保存 iroh 中继列表，支持切回默认（iroh / n0），无需重新配对。上述客户端恢复与中继同步可用于当前固定的 `0.1.0-alpha.3` 伴随组件，不依赖未来 `0.1.0-alpha.4` 的迁移功能（[#590](https://github.com/saya-ch/dsh-mobile/pull/590)）。
 
 ## 0.9.22 - 2026-12-28
 
