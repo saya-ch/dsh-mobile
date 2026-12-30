@@ -10,7 +10,7 @@ A Windows client for DSH Mobile. It connects through the authenticated HTTPS pag
 
 ## Download
 
-**[Download the installer](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.9/dsh-mobile-windows-v0.1.9-win-x64-setup.exe)** · [SHA-256 checksum](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.9/dsh-mobile-windows-v0.1.9-win-x64-setup.exe.sha256) · [all releases](https://github.com/saya-ch/dsh-mobile/releases)
+**[Download the installer](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.10/dsh-mobile-windows-v0.1.10-win-x64-setup.exe)** · [SHA-256 checksum](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.10/dsh-mobile-windows-v0.1.10-win-x64-setup.exe.sha256) · [all releases](https://github.com/saya-ch/dsh-mobile/releases)
 
 Run it, **choose the install location** in the wizard (the default is `%LocalAppData%\Programs\DshMobile`; no administrator rights needed), then launch from the Start Menu. You can also tick the desktop shortcut.
 
@@ -23,7 +23,7 @@ The device token in `data\devices.json` is sealed with the current Windows accou
 <details>
 <summary>Need the portable build (no registry writes, folder you can carry)?</summary>
 
-[Download the portable zip](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.9/dsh-mobile-windows-v0.1.9-win-x64.zip)  · [checksum](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.9/dsh-mobile-windows-v0.1.9-win-x64.zip.sha256)
+[Download the portable zip](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.10/dsh-mobile-windows-v0.1.10-win-x64.zip)  · [checksum](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.10/dsh-mobile-windows-v0.1.10-win-x64.zip.sha256)
 
 Unzip into any writable folder and run `DshMobile.Win.exe`. Nothing is installed and nothing is written to the registry; the whole folder can be carried on a stick, with `data\` sitting beside the program.
 
@@ -33,7 +33,7 @@ Same contents as the installer, just without the Start Menu shortcut and the uni
 
 To verify a download, compare `Get-FileHash <file> -Algorithm SHA256` with the checksum file.
 
-> **Independent release**: currently `0.1.9`, published on its own `windows-v*` track separately from the plugin and not part of the npm package. Attach `data\client.log` when reporting an issue.
+> **Independent release**: currently `0.1.10`, published on its own `windows-v*` track separately from the plugin and not part of the npm package. Attach `data\client.log` when reporting an issue.
 
 ## Requirements
 

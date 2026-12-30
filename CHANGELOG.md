@@ -4,6 +4,13 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ## Unreleased
 
+## Windows 0.1.10 - 2026-12-30
+
+### Windows client (`windows-v*` track)
+
+- Bind background event renewal and queued UI notifications to the owning watcher lifetime and device (`WatcherSessionBinding`) so replaced sessions cannot process stale events or report cancellation as revocation, and order startup fallback by most recent pairing time without changing display order.
+- Complete the update-check flow: paginate the GitHub Releases API via validated `Link: rel="next"` headers (`per_page=100`), skip prereleases by default on stable builds, enforce HTTPS/origin validation on asset and release page URLs, stream-bound `.sha256` downloads to 4096 bytes, report HTTP 429 and malformed payloads distinctly, clean up stale temp download folders, and run one silent startup check with a subtle Settings rail dot indicator (localized in all 8 languages).
+
 ## Android 0.8.18 - 2026-12-30
 
 ### Android App (`android-v*` track)

@@ -197,7 +197,7 @@ The phone is not the only front end, and their versions are independent of the p
 |---|---|---|
 | Android app | minimum **0.2.2** | The gateway publishes it through `GET /mobile-access/metadata` and the diagnostic `versions` check only prints it — the computer cannot observe the installed App version, so the user has to report that |
 | Android app, iroh | **0.7.0+**, full app (**0.8.15+** for `relay` descriptors) | The compatibility APK and mobile browsers cannot use iroh at all; `default` (n0) keeps working on 0.7.0+ |
-| Windows desktop client | own `windows-v*` track, currently 0.1.9 | A WebView2 shell opening the same authenticated page and pairing link; Windows 10 1809+/11 x64 (Evergreen WebView2). Also supports iroh via `phone-sim` (including `--relay-url` with sidecar `0.1.0-alpha.3`, without `PeerPath` reporting or relay outage probing) |
+| Windows desktop client | own `windows-v*` track, currently 0.1.10 | A WebView2 shell opening the same authenticated page and pairing link; Windows 10 1809+/11 x64 (Evergreen WebView2). Also supports iroh via `phone-sim` (including `--relay-url` with sidecar `0.1.0-alpha.3`, without `PeerPath` reporting or relay outage probing) |
 | iOS / iPadOS | Safari, PWA | Add to Home Screen is required for Web Push |
 | iOS preview app | source preview, no public release track | Native APNs notifications configured via `/api/mobile-access/push/apns` |
 | HarmonyOS preview client | unreleased source preview, no release track | No iroh support |
