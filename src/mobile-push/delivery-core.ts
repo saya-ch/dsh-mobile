@@ -47,6 +47,47 @@ export function createCustomPushSource(input: PushCustomNotification, now: numbe
 
 export type DeliveryGuard = 'allowed' | 'denied' | 'unverifiable'
 
+export interface QuestionPreflight {
+  readonly sessionId: string
+  revision: number
+}
+
+export function questionPreflight(source: PushSource): QuestionPreflight | undefined {
+  return source.category === 'question' && source.custom === undefined ? { sessionId: source.sessionId, revision: 0 } : undefined
+}
+
+/** Mark active attempts before any asynchronous reconciliation or registry write. */
+export function invalidateQuestionPreflights(work: Iterable<{ question?: QuestionPreflight | undefined }>, sessionId: string): void {
+  for (const { question } of work) if (question?.sessionId === sessionId) question.revision++
+}
+
+export type PreflightResult = DeliveryGuard | 'source-changed'
+
+/** The sender's final callback: one full guard retry if the question changed during authorization. */
+export function pendingRequestGuard(checks: {
+  question: QuestionPreflight | undefined
+  attemptSignal: AbortSignal
+  check: () => Promise<DeliveryGuard>
+  isPending: () => boolean
+  onResult: (result: PreflightResult) => void
+}): (signal: AbortSignal) => Promise<boolean> {
+  return async signal => {
+    const finish = (result: PreflightResult) => {
+      checks.onResult(result)
+      return result === 'allowed'
+    }
+    for (let pass = 0; pass < 2; pass++) {
+      if (signal.aborted || checks.attemptSignal.aborted) return false
+      const revision = checks.question?.revision
+      const result = await checks.check()
+      if (result !== 'allowed') return finish(result)
+      if (!checks.isPending()) return finish('denied')
+      if (revision === checks.question?.revision) return finish('allowed')
+    }
+    return finish('source-changed')
+  }
+}
+
 /** An allowed read only authorizes the same live, usable recipient across both async checks. */
 export async function guardDeliveryIntent(checks: {
   isCurrent: () => boolean

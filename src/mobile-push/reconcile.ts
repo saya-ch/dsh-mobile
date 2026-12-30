@@ -114,20 +114,28 @@ function projectionSnapshot(ctx: ContextLike, agent: PublicAgentLike): PublicPro
   }
 }
 
-function queueArrays(values: Record<string, unknown>, agent?: PublicAgentLike): readonly unknown[][] | undefined {
-  const queues: unknown[][] = []
-  const inbox = isRecord(values.inbox) ? values.inbox : undefined
-  const projected = [inbox?.['next-turn'], inbox?.['next-step']]
-  if (projected.every(Array.isArray)) queues.push(...projected as unknown[][])
-  const live = [agent?.inbox?.nextTurn, agent?.inbox?.nextStep]
-  if (live.every(Array.isArray)) queues.push(...live as unknown[][])
-  return queues.length > 0 ? queues : undefined
+function liveInboxLane(agent: PublicAgentLike | undefined, lane: 'nextTurn' | 'nextStep'): readonly unknown[] | undefined {
+  try {
+    const queue = agent?.inbox?.[lane]
+    return Array.isArray(queue) ? queue : undefined
+  } catch {
+    // Host queue getters can throw when their underlying projection has stopped.
+    return undefined
+  }
 }
 
-function inboxContains(values: Record<string, unknown>, predicate: (message: unknown) => boolean, agent?: PublicAgentLike): boolean | undefined {
-  const queues = queueArrays(values, agent)
-  if (!queues) return undefined
-  return queues.some(queue => queue.some(predicate))
+function inboxContains({ values, meta }: PublicProjectionSnapshot, predicate: (message: unknown) => boolean, agent?: PublicAgentLike): boolean | undefined {
+  const inboxFailed = meta?.inbox?.error
+  // Failed projections can serve an old prefix. A readable live match still counts, but not an empty live read.
+  const inbox = !inboxFailed && isRecord(values.inbox) ? values.inbox : undefined
+  const projected = [inbox?.['next-turn'], inbox?.['next-step']]
+  const completeProjection = projected.every(Array.isArray)
+  if (completeProjection && projected.some(queue => queue.some(predicate))) return true
+  const liveTurn = liveInboxLane(agent, 'nextTurn')
+  if (liveTurn?.some(predicate)) return true
+  const liveStep = liveInboxLane(agent, 'nextStep')
+  if (liveStep?.some(predicate)) return true
+  return !inboxFailed && (completeProjection || (liveTurn && liveStep)) ? false : undefined
 }
 
 function isAnsweredQuestionReply(source: unknown): source is { kind: 'user-question-reply'; outcome: 'answered'; callId?: unknown } {
@@ -140,23 +148,25 @@ function admittingContains(value: unknown, predicate: (message: unknown) => bool
   if (!value.admitting.every(message => {
     if (!isRecord(message) || typeof message.id !== 'string') return false
     const source = message.source
+    if (!isRecord(source) || typeof source.kind !== 'string' || !source.kind) return false
     return !isAnsweredQuestionReply(source) || (typeof source.callId === 'string' && source.callId.length > 0)
   })) return undefined
   return value.admitting.some(predicate)
 }
 
-function lifecycle(values: Record<string, unknown>): MobilePushLifecycleState | undefined {
+function lifecycle({ values, meta }: PublicProjectionSnapshot): MobilePushLifecycleState | undefined {
+  if (meta?.[MOBILE_PUSH_LIFECYCLE_KEY]?.error) return undefined
   const parsed = mobilePushLifecycleSchema.safeParse(values[MOBILE_PUSH_LIFECYCLE_KEY])
   return parsed.success ? parsed.data : undefined
 }
 
-function verifyQuestion(source: PushSource, { values, meta }: PublicProjectionSnapshot, agent?: PublicAgentLike): PushReconcileResult {
+function verifyQuestion(source: PushSource, snapshot: PublicProjectionSnapshot, agent?: PublicAgentLike): PushReconcileResult {
+  const { values, meta } = snapshot
   const callId = source.callId
   if (typeof callId !== 'string' || !callId) return 'unverifiable'
   const isAnswer = (message: unknown): boolean => isRecord(message)
     && isAnsweredQuestionReply(message.source) && message.source.callId === callId
-  // A failed fold can still serve the last prefix it accepted, not current evidence.
-  const replyQueued = meta?.inbox?.error ? undefined : inboxContains(values, isAnswer, agent)
+  const replyQueued = inboxContains(snapshot, isAnswer, agent)
   if (replyQueued) return 'stale'
   // A reply may have left the queue but not yet reached the Session log as a user message.
   const replyAdmitting = meta?.admitting?.error ? undefined
@@ -170,8 +180,8 @@ function verifyQuestion(source: PushSource, { values, meta }: PublicProjectionSn
   const active = activeItems.find((item): item is Record<string, unknown> => isRecord(item) && item.callId === callId)
   if (active) {
     if (active.state !== 'open' && active.state !== 'continued') return 'stale'
-    if (replyAdmitting === undefined || meta?.[MOBILE_PUSH_LIFECYCLE_KEY]?.error) return 'unverifiable'
-    const state = lifecycle(values)
+    if (replyAdmitting === undefined) return 'unverifiable'
+    const state = lifecycle(snapshot)
     const turn = safeNumber(source.turn)
     if (turn === undefined || !state) return 'unverifiable'
     if (state.latestTurn < turn) return 'unverifiable'
@@ -180,25 +190,28 @@ function verifyQuestion(source: PushSource, { values, meta }: PublicProjectionSn
   return settledItems.some(item => isRecord(item) && item.callId === callId) ? 'stale' : 'unverifiable'
 }
 
-function verifyOutcome(source: PushSource, values: Record<string, unknown>, agent?: PublicAgentLike): PushReconcileResult {
+function verifyOutcome(source: PushSource, snapshot: PublicProjectionSnapshot, agent?: PublicAgentLike): PushReconcileResult {
   const turn = safeNumber(source.turn)
   if (turn === undefined) return 'unverifiable'
-  const queuedInput = inboxContains(values, message => message !== undefined && message !== null, agent)
+  const queuedInput = inboxContains(snapshot, message => message !== undefined && message !== null, agent)
   if (queuedInput === undefined) return 'unverifiable'
   if (queuedInput) return 'stale'
-  const state = lifecycle(values)
+  const state = lifecycle(snapshot)
   if (!state) return 'unverifiable'
   if (state.latestTurn > turn) return 'stale'
   if (state.latestTurn < turn) return 'unverifiable'
   const ended = state.lastTurnEnd
   if (!ended || ended.turn !== turn) return 'unverifiable'
   const cause = state.latestGoalChange
-  const goalEnvelope = isRecord(values.goal) ? values.goal : undefined
-  const currentGoal = isRecord(goalEnvelope?.goal) ? goalEnvelope.goal : undefined
   if (source.category === 'response') {
     if (ended.reason !== 'completed') return 'stale'
-    if (cause?.turn === turn && (cause.operation === 'complete' || cause.operation === 'block')) return 'stale'
-    if (currentGoal?.phase === 'active' && cause?.turn === turn) return 'stale'
+    if (cause?.turn === turn) {
+      if (cause.operation === 'complete' || cause.operation === 'block') return 'stale'
+      if (snapshot.meta?.goal?.error) return 'unverifiable'
+      const goalEnvelope = isRecord(snapshot.values.goal) ? snapshot.values.goal : undefined
+      const currentGoal = isRecord(goalEnvelope?.goal) ? goalEnvelope.goal : undefined
+      if (currentGoal?.phase === 'active') return 'stale'
+    }
     return 'eligible'
   }
   if (source.category === 'failure') {
@@ -209,16 +222,17 @@ function verifyOutcome(source: PushSource, values: Record<string, unknown>, agen
   return 'unverifiable'
 }
 
-function verifyGoal(source: PushSource, values: Record<string, unknown>): PushReconcileResult {
+function verifyGoal(source: PushSource, snapshot: PublicProjectionSnapshot): PushReconcileResult {
+  const { values, meta } = snapshot
   const identity = source.goal
-  if (!identity) return 'unverifiable'
+  if (!identity || meta?.goal?.error) return 'unverifiable'
   const goalEnvelope = isRecord(values.goal) ? values.goal : undefined
   const goalView = isRecord(goalEnvelope?.goal) ? goalEnvelope.goal : undefined
   if (!goalView) return values.goal === null ? 'stale' : 'unverifiable'
   if (goalView.id !== identity.id || goalView.revision !== identity.revision) return 'stale'
   const phase = goalView.phase
   if (phase !== 'complete' && phase !== 'blocked') return 'stale'
-  const state = lifecycle(values)
+  const state = lifecycle(snapshot)
   if (!state) return 'unverifiable'
   const cause = state.latestGoalChange
   if (!cause) return 'unverifiable'
@@ -280,7 +294,7 @@ export class PushReconciler {
   #verify(source: PushSource, snapshot: PublicProjectionSnapshot, agent?: PublicAgentLike): PushReconcileResult {
     if (source.expiresAt <= Date.now()) return 'stale'
     if (source.category === 'question') return verifyQuestion(source, snapshot, agent)
-    if (source.category === 'goal') return verifyGoal(source, snapshot.values)
-    return verifyOutcome(source, snapshot.values, agent)
+    if (source.category === 'goal') return verifyGoal(source, snapshot)
+    return verifyOutcome(source, snapshot, agent)
   }
 }

@@ -23,12 +23,17 @@ import {
   boundedSnapshot,
   createCustomPushSource,
   guardDeliveryIntent,
+  invalidateQuestionPreflights,
+  pendingRequestGuard,
+  questionPreflight,
   MAX_RECEIPTS_PER_SCOPE,
   MAX_REFERENCES_PER_SCOPE,
   MAX_TEST_QUEUE,
   RETRY_BACKOFF_MS,
   TEST_RATE_LIMIT_MS,
   type DeliveryGuard,
+  type PreflightResult,
+  type QuestionPreflight,
 } from './delivery-core.js'
 import type { PushGatewayOriginBinding } from './gateway.js'
 import { isPushInstallationId } from './installation-id.js'
@@ -73,6 +78,7 @@ interface InFlightWork {
   readonly controller: AbortController
   readonly key: PushRecipientKey
   readonly origin: Origin
+  readonly question?: QuestionPreflight | undefined
   readonly configEpoch: number
   readonly configFingerprint: string
   readonly bundleId: string
@@ -569,6 +575,7 @@ export class ApnsDelivery {
 
   async #reconcileSession(sessionId: string): Promise<void> {
     if (this.#closed) return
+    invalidateQuestionPreflights(this.#inFlight.values(), sessionId)
     let snapshot: ApnsSnapshot
     try { snapshot = this.#registry.snapshot() } catch { return }
     for (const intent of snapshot.pending) {
@@ -713,10 +720,12 @@ export class ApnsDelivery {
     }
 
     const controller = new AbortController()
+    const question = questionPreflight(intent.source)
     this.#inFlight.set(intent.id, {
       controller,
       key: intent.key,
       origin,
+      question,
       configEpoch: attempt.configEpoch,
       configFingerprint: attempt.configFingerprint,
       bundleId: attempt.bundleId,
@@ -727,7 +736,7 @@ export class ApnsDelivery {
 
     const recipient = normalizedRecipient(setup.registration.installationId)
     let requestInterrupted = false
-    let requestGuard: DeliveryGuard | undefined
+    let requestGuard: PreflightResult | undefined
     let result: ApnsSendResult
     try {
       result = await this.#sender.send({
@@ -747,11 +756,13 @@ export class ApnsDelivery {
           this.#rotationRetention.issued.add(intent.id)
           this.#rotationRetention.unsent.delete(intent.id)
         },
-        beforeRequest: async signal => {
-          if (signal.aborted || controller.signal.aborted) return false
-          requestGuard = await this.#guard(intent, attempt, () => { requestInterrupted = true })
-          return requestGuard === 'allowed'
-        },
+        beforeRequest: pendingRequestGuard({
+          question,
+          attemptSignal: controller.signal,
+          check: () => this.#guard(intent, attempt, () => { requestInterrupted = true }),
+          isPending: () => pendingHas(this.#registry.snapshot(), intent),
+          onResult: result => { requestGuard = result },
+        }),
       })
     } catch {
       result = { kind: 'retry' }
@@ -814,7 +825,7 @@ export class ApnsDelivery {
     if (cancelled) {
       if (current === 'denied' || (current === 'unverifiable' && this.#isAttemptConfigInvalidated(attempt))) {
         await this.#removeIntent(intent, attempt.reference)
-      } else if (current === 'unverifiable') {
+      } else if (current === 'unverifiable' || requestGuard === 'source-changed') {
         await this.#removeReference(attempt.reference).catch(() => undefined)
         this.#defer(intent)
       } else {
