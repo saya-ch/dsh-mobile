@@ -54,8 +54,27 @@ internal object TaskNotificationPublisher {
             .setContentIntent(openApp)
             .setAutoCancel(true)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .build()
-        manager.notify(tag, NativeBridgePolicy.TASK_NOTIFICATION_ID, notification)
+            .build().apply { extras.putString(TaskSessionNavigation.EXTRA_DEVICE_KEY, deviceKey) }
+        cancelLegacyRecord(manager, tag, deviceKey)
+        manager.notify(BackgroundTaskNotification.scopedTag(tag, deviceKey), NativeBridgePolicy.TASK_NOTIFICATION_ID, notification)
+    }
+
+    /**
+     * Retire an unscoped pre-upgrade record only when `notification.extras` explicitly carries
+     * a matching [TaskSessionNavigation.EXTRA_DEVICE_KEY]. Older releases stored the device key
+     * only inside the opaque PendingIntent, so records without that extra are left untouched
+     * rather than guessing their owner.
+     */
+    internal fun cancelLegacyRecord(manager: NotificationManager, tag: String, deviceKey: String?) {
+        if (deviceKey.isNullOrEmpty()) return
+        runCatching {
+            val legacy = manager.activeNotifications.firstOrNull {
+                it.tag == tag && it.id == NativeBridgePolicy.TASK_NOTIFICATION_ID
+            } ?: return@runCatching
+            if (legacy.notification.extras.getString(TaskSessionNavigation.EXTRA_DEVICE_KEY) == deviceKey) {
+                manager.cancel(tag, NativeBridgePolicy.TASK_NOTIFICATION_ID)
+            }
+        }
     }
 
     /** Both completion publishers must retain the same per-task navigation target and source computer. */

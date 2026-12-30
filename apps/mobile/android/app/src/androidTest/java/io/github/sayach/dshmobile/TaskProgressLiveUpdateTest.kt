@@ -41,7 +41,8 @@ class TaskProgressLiveUpdateTest {
         assumeTrue("the registered service must not own this manager fixture", !BackgroundNotificationService.isHosting())
         backup = stored.associateWith { context.getSharedPreferences(it, Context.MODE_PRIVATE).all.toMap() }
         onMain { TaskProgressLiveUpdate.setAppRunning(context, false) }
-        if (Build.VERSION.SDK_INT >= 33) {
+        if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED) {
             instrumentation.uiAutomation.grantRuntimePermission(
                 context.packageName, android.Manifest.permission.POST_NOTIFICATIONS,
             )
@@ -359,7 +360,7 @@ class TaskProgressLiveUpdateTest {
             synchronized(queryLock) {
                 decision(true, expired = true)
                 onMain { TaskProgressLiveUpdate.update(context) }
-                assertTrue(pending())
+                await("eligibility query to start", timeoutMs = 5_000) { pending() }
                 assertIslandUnchanged(focused, 400)
                 // The delayed query reuses this just-completed fresh approval on acquiring its lock.
                 decision(true)
@@ -369,7 +370,7 @@ class TaskProgressLiveUpdateTest {
             synchronized(queryLock) {
                 decision(true, expired = true)
                 onMain { TaskProgressLiveUpdate.update(context) }
-                assertTrue(pending())
+                await("eligibility query to start", timeoutMs = 5_000) { pending() }
                 assertTrue(store.save(snapshot("running")))
                 onMain { TaskProgressLiveUpdate.update(context) }
                 awaitIsland(1, 0)
@@ -388,7 +389,7 @@ class TaskProgressLiveUpdateTest {
             synchronized(queryLock) {
                 decision(true, expired = true)
                 onMain { TaskProgressLiveUpdate.update(context) }
-                assertTrue(pending())
+                await("eligibility query to start", timeoutMs = 5_000) { pending() }
                 assertIslandUnchanged(requireNotNull(changed), 400)
                 decision(false)
             }
@@ -544,13 +545,24 @@ class TaskProgressLiveUpdateTest {
         return value
     }
 
-    /** Bounded wait for the off-main OEM eligibility callback; a timeout fails the test. */
-    private fun waitResolved() {
-        val deadline = SystemClock.elapsedRealtime() + 5_000
-        while (pending() && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(25)
-        assertFalse("eligibility callback has finished", pending())
-        instrumentation.waitForIdleSync()
+    // Main can be idle while a device read is still in flight. Observe the queue on its owner thread.
+    private fun waitRendered(includeEligibility: Boolean = false) {
+        val queue = TaskProgressLiveUpdate::class.java.getDeclaredField("renderQueue")
+            .apply { isAccessible = true }.get(TaskProgressLiveUpdate)
+        val busy = queue.javaClass.getDeclaredField("busy").apply { isAccessible = true }
+        val eligibility = TaskProgressLiveUpdate::class.java.getDeclaredField("eligibilityPending")
+            .apply { isAccessible = true }
+        await("island render to finish", timeoutMs = 5_000) {
+            var finished = false
+            onMain {
+                finished = !busy.getBoolean(queue) && TaskProgressLiveUpdate.completionIdle() &&
+                    (!includeEligibility || !eligibility.getBoolean(TaskProgressLiveUpdate))
+            }
+            finished
+        }
     }
+
+    private fun waitResolved() = waitRendered(includeEligibility = true)
 
     private fun awaitIsland(active: Int, completed: Int, waiting: Int = 0): Notification {
         val resources = LocalePreference.resources(context)
@@ -588,6 +600,7 @@ class TaskProgressLiveUpdateTest {
     }
 
     private fun assertNoIsland() {
+        waitRendered()
         awaitRecords { records -> records.none { it.tag == null && it.id == 7101 } }
         instrumentation.waitForIdleSync()
         assertFalse(manager.activeNotifications.any { it.tag == null && it.id == 7101 })
@@ -599,10 +612,7 @@ class TaskProgressLiveUpdateTest {
         onMain { TaskProgressLiveUpdate.setAppRunning(context, true) }
         awaitIsland(0, 0)
         assertNull("idle launch does not fabricate a task snapshot", store.load())
-        val eligibilityDeadline = SystemClock.elapsedRealtime() + 5_000
-        while (XiaomiFocusNotification.cachedEligibility() == null && SystemClock.elapsedRealtime() < eligibilityDeadline)
-            SystemClock.sleep(25)
-        instrumentation.waitForIdleSync()
+        waitResolved()
         val idle = islandRecord()
         assertTrue(store.save(JSONObject().put("version", 1).put("generatedAt", nextSnapshotTime())
             .put("tasks", JSONArray()).toString()))
@@ -779,6 +789,7 @@ class TaskProgressLiveUpdateTest {
             manager.cancel(tag, NativeBridgePolicy.TASK_NOTIFICATION_ID)
             awaitRecords { records -> records.none { it.tag == tag } }
             onMain { TaskProgressLiveUpdate.update(context) }
+            waitRendered()
             assertFalse(manager.activeNotifications.any { it.tag == tag })
 
             // This is a genuinely newer retry of the same turn, not a delayed copy.
@@ -805,6 +816,7 @@ class TaskProgressLiveUpdateTest {
             val retryStartedAt = nextSnapshotTime()
             assertTrue(store.save(snapshot("running", retryStartedAt, retryStartedAt)))
             onMain { TaskProgressLiveUpdate.update(context) }
+            waitRendered()
             assertTrue("a running retry must not withdraw the unread record",
                 manager.activeNotifications.any { it.tag == tag && it.id == NativeBridgePolicy.TASK_NOTIFICATION_ID })
         } finally {
@@ -836,6 +848,7 @@ class TaskProgressLiveUpdateTest {
             awaitRecords { records -> records.none { it.tag == tag } }
             assertTrue(store.save(snapshot("completed", updatedAt = nextSnapshotTime(), startedAt = retryStartedAt)))
             onMain { TaskProgressLiveUpdate.update(context) }
+            waitRendered()
             assertFalse("the same attempt must not be reposted",
                 manager.activeNotifications.any { it.tag == tag })
         } finally {
@@ -853,14 +866,9 @@ class TaskProgressLiveUpdateTest {
             try {
                 store.clear()
                 onMain { TaskProgressLiveUpdate.cancelAll(context) }
-                assertTrue(store.save(snapshot("completed", sessionId = session, turn = 43)))
-                onMain { TaskProgressLiveUpdate.update(context) }
-                awaitRecords { records -> records.any { it.tag == tag } }
-                // An older version wrote only this state; the attempt marker did not exist.
+                // Seed only the fields an older version wrote, without any current per-turn ledger.
                 context.getSharedPreferences("dsh_mobile_island", Context.MODE_PRIVATE).edit()
-                    .putString("completion_state", legacy).remove("completion_attempt").commit()
-                manager.cancel(tag, NativeBridgePolicy.TASK_NOTIFICATION_ID)
-                awaitRecords { records -> records.none { it.tag == tag } }
+                    .putString("completion", tag).putString("completion_state", legacy).commit()
 
                 val retryStartedAt = nextSnapshotTime()
                 assertTrue(store.save(snapshot("running", retryStartedAt, retryStartedAt, session, 43)))

@@ -11,9 +11,8 @@ internal class TaskCompletionReadStore(context: Context) {
 
     private fun activeDeviceKey(): String = BackgroundNotificationService.activeDevice(app)?.key.orEmpty()
 
-    fun summary(progress: WidgetProgress?): WidgetSummary {
+    fun summary(progress: WidgetProgress?, deviceKey: String = activeDeviceKey()): WidgetSummary {
         val summary = TaskProgressWidgetModel.summary(progress)
-        val deviceKey = activeDeviceKey()
         val receipts = synchronized(WRITE_LOCK) { loadReceipts() }
         return summary.copy(completed = progress?.tasks.orEmpty().count { task ->
             isSuccessfulRoot(task) && receiptToken(task, deviceKey) !in receipts

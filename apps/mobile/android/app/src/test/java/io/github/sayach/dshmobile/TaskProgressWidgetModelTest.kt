@@ -9,6 +9,28 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TaskProgressWidgetModelTest {
+    @Test
+    fun currentRootOutcomeSupersedesQueuedCorrectionEvenInTheSameMillisecond() {
+        val failed = WidgetTask("session", null, "Task", WidgetTaskState.FAILED, null, 4, 0, 100, 200)
+        val cancelled = failed.copy(state = WidgetTaskState.CANCELLED)
+        val done = failed.copy(state = WidgetTaskState.DONE)
+        assertTrue(TaskProgressWidgetModel.supersedesCompletion(cancelled, failed))
+        assertTrue(TaskProgressWidgetModel.supersedesCompletion(failed, cancelled))
+        assertTrue(TaskProgressWidgetModel.supersedesCompletion(failed, done))
+        assertTrue(TaskProgressWidgetModel.supersedesCompletion(done.copy(startedAt = 200), failed))
+        assertTrue(TaskProgressWidgetModel.supersedesCompletion(
+            failed.copy(state = WidgetTaskState.RUNNING, startedAt = 200), failed))
+        assertFalse(TaskProgressWidgetModel.supersedesCompletion(
+            failed.copy(state = WidgetTaskState.RUNNING), failed))
+        assertFalse(TaskProgressWidgetModel.supersedesCompletion(
+            failed.copy(state = WidgetTaskState.IDLE), failed))
+        assertFalse(TaskProgressWidgetModel.supersedesCompletion(
+            cancelled.copy(startedAt = 50), failed))
+        assertFalse(TaskProgressWidgetModel.supersedesCompletion(cancelled.copy(turn = 5), failed))
+        assertFalse(TaskProgressWidgetModel.supersedesCompletion(cancelled.copy(parentSessionId = "parent"), failed))
+        assertFalse(TaskProgressWidgetModel.supersedesCompletion(failed, failed))
+    }
+
     private fun task(
         sessionId: String = "session-1",
         parentSessionId: String? = null,

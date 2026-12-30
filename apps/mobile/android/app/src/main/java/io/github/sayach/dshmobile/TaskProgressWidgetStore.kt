@@ -17,20 +17,22 @@ internal class TaskProgressWidgetStore(context: Context) {
      * was cleared for the *same* pairing; the generation can, because [clear] advances it
      * under the same lock every write takes.
      */
-    data class Source(val device: PairedDeviceRecord?, val generation: Long)
+    data class Source(val device: PairedDeviceRecord?, val generation: Long, val sequence: Long)
 
     /** Capture the request's authority before its network read. */
     fun capture(): Source = synchronized(WRITE_LOCK) {
-        Source(BackgroundNotificationService.activeDevice(app), generation)
+        Source(BackgroundNotificationService.activeDevice(app), generation, publishSequence.get())
     }
 
     /** Capture for a caller that already holds the exact record it is about to use. */
     fun capture(device: PairedDeviceRecord): Source = synchronized(WRITE_LOCK) {
-        Source(device, generation)
+        Source(device, generation, publishSequence.get())
     }
 
     /** Whether a captured request still belongs to the current copy generation. */
     fun isCurrent(source: Source): Boolean = synchronized(WRITE_LOCK) { source.generation == generation }
+    /** Lock-free publication fence: clear invalidates prepared terminal events too. */
+    fun isGenerationCurrent(source: Source): Boolean = source.generation == generation
 
     /**
      * A response is accepted only for its still-selected credential, the copy generation it
@@ -38,7 +40,7 @@ internal class TaskProgressWidgetStore(context: Context) {
      * callers that have no request identity (widget redraws and tests).
      */
     fun save(payload: String, savedAt: Long = System.currentTimeMillis(), source: Source? = null): Boolean {
-        val (merged, sequence) = synchronized(WRITE_LOCK) {
+        val (merged, sequence, acceptedSource) = synchronized(WRITE_LOCK) {
             val incoming = TaskProgressWidgetModel.parse(payload) ?: return false
             val selected = selected()
             if (!DeviceBindingPolicy.authorizes(source?.device, selected)) return false
@@ -52,18 +54,24 @@ internal class TaskProgressWidgetStore(context: Context) {
             // apply updates the in-memory map synchronously; persistence happens off the render thread.
             preferences.edit().putString(KEY_SNAPSHOT, merged).putLong(KEY_SAVED_AT, savedAt)
                 .putString(KEY_DEVICE, deviceKey).apply()
-            merged to publishSequence.incrementAndGet()
+            // Serialize retry-edge recording under WRITE_LOCK (island prefs only, never device prefs)
+            // so concurrent saves and clears cannot drop or rewind completion_retry markers.
+            TaskProgressLiveUpdate.recordRetryAttempt(app, TaskProgressWidgetModel.parse(merged), selected?.key)
+            val sequence = publishSequence.incrementAndGet()
+            Triple(merged, sequence, Source(selected, generation, sequence))
         }
         // Outside the store lock: the notification update reads device preferences,
         // and holding the lock across that read deadlocks against a worker that
         // writes those preferences while holding the same lock.
-        publish(sequence) { TaskProgressLiveUpdate.onContentChanged(app, TaskProgressWidgetModel.parse(merged)) }
+        val parsed = TaskProgressWidgetModel.parse(merged)
+        publish(sequence) { TaskProgressLiveUpdate.onContentChanged(app, parsed, acceptedSource.device?.key) }
+        TaskProgressLiveUpdate.onAcceptedProgress(app, TaskProgressWidgetModel.parse(merged), acceptedSource)
         return true
     }
 
     /** A completion announcement settles only the selected computer's matching cached root turn. */
     fun complete(sessionId: String, turn: Int, source: Source? = null): Boolean {
-        val (updated, sequence) = synchronized(WRITE_LOCK) {
+        val (updated, sequence, acceptedSource) = synchronized(WRITE_LOCK) {
             val selected = selected()
             if (!DeviceBindingPolicy.authorizes(source?.device, selected)) return false
             if (source != null && source.generation != generation) return false
@@ -71,9 +79,11 @@ internal class TaskProgressWidgetStore(context: Context) {
             val payload = preferences.getString(KEY_SNAPSHOT, null) ?: return false
             val updated = TaskProgressTerminalReconciler.complete(payload, sessionId, turn) ?: return false
             preferences.edit().putString(KEY_SNAPSHOT, updated).apply()
-            updated to publishSequence.incrementAndGet()
+            val sequence = publishSequence.incrementAndGet()
+            Triple(updated, sequence, Source(selected, generation, sequence))
         }
-        publish(sequence) { TaskProgressLiveUpdate.onContentChanged(app, TaskProgressWidgetModel.parse(updated)) }
+        publish(sequence) { TaskProgressLiveUpdate.onContentChanged(app, TaskProgressWidgetModel.parse(updated), acceptedSource.device?.key) }
+        TaskProgressLiveUpdate.onAcceptedProgress(app, TaskProgressWidgetModel.parse(updated), acceptedSource)
         return true
     }
 
@@ -84,13 +94,14 @@ internal class TaskProgressWidgetStore(context: Context) {
             if (preferences.contains(KEY_DEVICE)) preferences.getString(KEY_DEVICE, "") else null,
             selected,
         )
-    data class Snapshot(val progress: WidgetProgress, val deviceKey: String)
+    data class Snapshot(val progress: WidgetProgress, val deviceKey: String, val source: Source)
 
     /** Read content and provenance together before a later notification callback can switch computers. */
     fun loadSnapshot(): Snapshot? = synchronized(WRITE_LOCK) {
-        if (!matchesDevice()) return@synchronized null
+        val selected = selected()
+        if (!matchesDevice(selected)) return@synchronized null
         val progress = TaskProgressWidgetModel.parse(preferences.getString(KEY_SNAPSHOT, null)) ?: return@synchronized null
-        Snapshot(progress, preferences.getString(KEY_DEVICE, "").orEmpty())
+        Snapshot(progress, preferences.getString(KEY_DEVICE, "").orEmpty(), Source(selected, generation, publishSequence.get()))
     }
 
     fun load(): WidgetProgress? = loadSnapshot()?.progress
@@ -102,13 +113,14 @@ internal class TaskProgressWidgetStore(context: Context) {
         preferences.unregisterOnSharedPreferenceChangeListener(listener)
     }
     fun clear() {
-        val sequence = synchronized(WRITE_LOCK) {
+        val (sequence, deviceKey) = synchronized(WRITE_LOCK) {
             // Any response captured before this point must not refill the copy.
             generation++
+            val deviceKey = preferences.getString(KEY_DEVICE, null) ?: selected()?.key
             preferences.edit().remove(KEY_SNAPSHOT).remove(KEY_SAVED_AT).remove(KEY_DEVICE).apply()
-            publishSequence.incrementAndGet()
+            publishSequence.incrementAndGet() to deviceKey
         }
-        publish(sequence) { TaskProgressLiveUpdate.onContentChanged(app, null) }
+        publish(sequence) { TaskProgressLiveUpdate.onContentChanged(app, null, deviceKey) }
     }
 
     /**
@@ -135,7 +147,7 @@ internal class TaskProgressWidgetStore(context: Context) {
         /** The newest sequence already published to the notification layer. */
         private var publishedSequence = 0L
         /** Advanced by every [clear]; guarded by [WRITE_LOCK]. */
-        private var generation = 0L
+        @Volatile private var generation = 0L
         private const val PREFERENCES = "dsh_mobile_task_progress_widget"
         const val KEY_SNAPSHOT = "snapshot"
         private const val KEY_SAVED_AT = "savedAt"

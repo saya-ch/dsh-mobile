@@ -210,6 +210,7 @@ class MainActivity : Activity() {
     private val deviceStatusHandler = Handler(Looper.getMainLooper())
     private val backUiHandler = Handler(Looper.getMainLooper())
     private var webView: WebView? = null
+    private var pageStatusColor: Int? = null
     private var displayScale: NativeDisplayScale? = null
     private var secureWebViewClient: SecureWebViewClient? = null
     private var nativeBridge: NativeBridge? = null
@@ -942,7 +943,7 @@ class MainActivity : Activity() {
         connectionWaitingView = compact
         connectionCancelButton = cancel
         attachConnectionWaitingView()
-        applyStatusBarIconContrast(window, preferences.getInt(PREFERENCE_WEB_CHROME_COLOR, getColor(R.color.app_background)))
+        applyPageChromeContrast()
     }
 
     /** A replacement document cannot inherit the outgoing document's visible-commit confirmation. */
@@ -1046,8 +1047,13 @@ class MainActivity : Activity() {
         connectionFullWaitingView = null
         connectionFullCancelButton = null
         connectionPageVisible = false
-        applyStatusBarIconContrast(window, if (webView == null) getColor(R.color.app_background)
-            else preferences.getInt(PREFERENCE_WEB_CHROME_COLOR, getColor(R.color.app_background)))
+        applyPageChromeContrast()
+    }
+
+    private fun applyPageChromeContrast() {
+        val base = if (webView == null) getColor(R.color.app_background)
+            else preferences.getInt(PREFERENCE_WEB_CHROME_COLOR, getColor(R.color.app_background))
+        applyStatusBarIconContrast(window, base, pageStatusColor ?: base)
     }
 
     private fun finishConnectionAttempt(attempt: ConnectionAttemptController.Attempt? = pendingConnection) {
@@ -5325,11 +5331,10 @@ class MainActivity : Activity() {
             setBackgroundColor(getColor(R.color.app_background))
         }
         val initialChromeColor = preferences.getInt(PREFERENCE_WEB_CHROME_COLOR, getColor(R.color.app_background))
+        pageStatusColor = null
         root.setBackgroundColor(initialChromeColor)
         applyStatusBarIconContrast(window, initialChromeColor)
-        val statusBarBackdrop = View(this).apply {
-            setBackgroundColor(initialChromeColor)
-        }
+        val statusBarBackdrop = StatusBarBackdrop(this).apply { update(initialChromeColor, null) }
         window.isNavigationBarContrastEnforced = false
         val browser = stagedBrowser?.browser ?: WebView(this)
         (browser.parent as? ViewGroup)?.removeView(browser)
@@ -5439,6 +5444,9 @@ class MainActivity : Activity() {
                     cancelPendingWebBack()
                     pendingAudioPermission = null
                     if (audioCaptureGrantedBrowser === browser) audioCaptureGrantedBrowser = null
+                    pageStatusColor = null
+                    statusBarBackdrop.update(preferences.getInt(PREFERENCE_WEB_CHROME_COLOR, initialChromeColor), null)
+                    if (connectionWaitingView == null || connectionPageVisible) applyPageChromeContrast()
                     nativeBridge?.onTopLevelNavigation(it)
                 }
             },
@@ -5519,11 +5527,16 @@ class MainActivity : Activity() {
         nativeBridge = (stagedBrowser?.bridge ?: NativeBridge(
             this, browser, origin, bridgeState, sourceDeviceKey = browserDeviceKey,
         )).also { bridge ->
-            bridge.onPageBackgroundColor = { color ->
+            bridge.onPageBackgroundColor = { color, drawer ->
                 root.setBackgroundColor(color)
-                statusBarBackdrop.setBackgroundColor(color)
-                if (connectionWaitingView == null || connectionPageVisible) applyStatusBarIconContrast(window, color)
-                preferences.edit().putInt(PREFERENCE_WEB_CHROME_COLOR, color).apply()
+                statusBarBackdrop.update(color, drawer)
+                pageStatusColor = drawer?.let { if (it.fraction >= 0.5f) it.color else it.scrimColor }
+                if (connectionWaitingView == null || connectionPageVisible) {
+                    applyStatusBarIconContrast(window, color, pageStatusColor ?: color)
+                }
+                if (preferences.getInt(PREFERENCE_WEB_CHROME_COLOR, 0) != color) {
+                    preferences.edit().putInt(PREFERENCE_WEB_CHROME_COLOR, color).apply()
+                }
             }
             bridge.onDeviceRevoked = ::handleDeviceRevoked
             bridge.onRenewSession = { requestId, isCurrent, done ->
@@ -5588,6 +5601,7 @@ class MainActivity : Activity() {
                 browserLayout.bottomMargin = safeArea.bottom
                 browser.layoutParams = browserLayout
             }
+            statusBarBackdrop.setHorizontalInsets(safeArea.left, safeArea.right)
             val backdropLayout = statusBarBackdrop.layoutParams as FrameLayout.LayoutParams
             if (backdropLayout.height != safeArea.top) {
                 backdropLayout.height = safeArea.top
@@ -6068,6 +6082,7 @@ class MainActivity : Activity() {
             destroy()
         }
         webView = null
+        pageStatusColor = null
         loadingConnectionAttempt = null
         loadingDocumentGeneration = null
         recoveryStoppedBrowser = null

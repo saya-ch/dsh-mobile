@@ -120,7 +120,7 @@ class BackgroundLiveProgressTest {
         assertEquals(0, TaskProgressWidgetModel.summary(after).waiting)
         assertTrue("completion reminders retain their independently opted-in stream", BackgroundNotificationService.isHosting())
         fixture.pushCompletion("background-live-session-1", 1)
-        val completionTag = BackgroundTaskNotification.tag("background-live-session-1", 1)
+        val completionTag = BackgroundTaskNotification.scopedTag(BackgroundTaskNotification.tag("background-live-session-1", 1), fixture.deviceRecord().key)
         await("Home still receives the independently opted-in completion reminder") {
             manager.activeNotifications.any { it.tag == completionTag &&
                 it.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() == "Task finished" }
@@ -132,7 +132,7 @@ class BackgroundLiveProgressTest {
     fun delayedSuccessDoesNotOverwriteAFailedBackgroundNotification() = withHostedFixture { fixture, store ->
         awaitConnected(fixture)
         fixture.pushSnapshot(snapshot("failed"))
-        val tag = BackgroundTaskNotification.tag("background-live-session-1", 1)
+        val tag = BackgroundTaskNotification.scopedTag(BackgroundTaskNotification.tag("background-live-session-1", 1), fixture.deviceRecord().key)
         fun title() = manager.activeNotifications.singleOrNull { it.tag == tag }
             ?.notification?.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()
         await("failed notification from task-progress") { title() == "Task failed" }
@@ -146,7 +146,8 @@ class BackgroundLiveProgressTest {
     fun appSessionKeepsIslandAndAutomaticUpdatesAtHomeUntilActualExit() {
         assumeTrue("use the isolated debug package", context.packageName.endsWith(".debug"))
         assumeTrue("no service owns the session fixture", !BackgroundNotificationService.isHosting())
-        if (Build.VERSION.SDK_INT >= 33) {
+        if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED) {
             instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
         }
         val names = listOf(BACKGROUND_PREFERENCES, TASK_PROGRESS_PREFERENCES, ISLAND_PREFERENCES,
@@ -295,7 +296,9 @@ class BackgroundLiveProgressTest {
         assumeTrue("use the isolated debug package", context.packageName.endsWith(".debug"))
         assumeTrue("a prior test already hosts the registered service", !BackgroundNotificationService.isHosting())
         assumeTrue("clean stale foreground record before this fixture", manager.activeNotifications.none { it.id == FOREGROUND_ID })
-        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        if (context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        }
         assumeTrue("enable Android Live Updates on the isolated AVD", manager.canPostPromotedNotifications())
 
         val preferenceNames = listOf(

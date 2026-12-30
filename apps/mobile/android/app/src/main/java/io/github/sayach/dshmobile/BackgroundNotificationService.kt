@@ -41,6 +41,11 @@ internal class BackgroundNotificationService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
     // The stream worker blocks in readLine(); permission checks need a separate worker.
     private val progressRenderer = Executors.newSingleThreadExecutor()
+    private val foregroundQueue = TaskProgressLiveUpdateQueue(
+        progressRenderer,
+        { mainHandler.post(it) },
+        onError = { Log.w(LOG_TAG, "foreground notification preparation failed", it) },
+    )
     private val renderPending = AtomicBoolean(false)
     private val renderProgress = Runnable {
         renderPending.set(false)
@@ -101,8 +106,7 @@ internal class BackgroundNotificationService : Service() {
         }
         preferences().edit().putString(KEY_DEVICE, key).apply()
         bindingGeneration++
-        if (intent == null) TaskProgressForegroundSync.restoreAfterServiceRestart(this, key)
-        val foreground = runCatching { startForeground(FOREGROUND_ID, foregroundNotification()) }
+        val foreground = runCatching { startForeground(FOREGROUND_ID, quietServiceNotification()) }
         if (foreground.isFailure) {
             // A background-start restriction lands here. The opt-in stays so the next launch
             // retries; `lastError` carries the stage the way a revoked device does (#442).
@@ -112,6 +116,7 @@ internal class BackgroundNotificationService : Service() {
         }
         hosting = true
         activeService = this
+        if (intent == null) TaskProgressForegroundSync.restoreAfterServiceRestart(this, key)
         TaskProgressLiveUpdate.cancelIsland(this)
         TaskProgressForegroundSync.refresh(this)
         val alreadyRunning = running.getAndSet(true)
@@ -130,6 +135,7 @@ internal class BackgroundNotificationService : Service() {
         running.set(false)
         streamedRecord = null
         progressStore.removeChangeListener(progressListener)
+        foregroundQueue.cancel()
         progressRenderer.shutdownNow()
         mainHandler.removeCallbacksAndMessages(null)
         renderPending.set(false)
@@ -273,6 +279,8 @@ internal class BackgroundNotificationService : Service() {
                 break
             }
         }
+        running.set(false)
+        mainHandler.post { foregroundQueue.cancel() }
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -326,29 +334,53 @@ internal class BackgroundNotificationService : Service() {
             mainHandler.postDelayed(pendingForegroundRefresh, remaining)
             return
         }
-        runCatching {
-            // An FGS-owned notification is updated by starting the foreground
-            // again; a plain notify() with the same id is ignored on this ROM.
-            // Unknown eligibility retains only identical content. Real changes publish an
-            // AOSP fallback immediately; suppressed islands keep the mandatory quiet record.
-            val manager = getSystemService(NotificationManager::class.java)
-            val focusEligible = if (TaskProgressLiveUpdate.shouldShow(this, progressStore.load()))
-                TaskProgressLiveUpdate.focusEligibility(this) else false
-            val notification = foregroundNotification(focusEligible ?: false)
-            if (focusEligible == null && manager != null &&
-                NotificationRenderIdentity.matchesBaseActive(manager, FOREGROUND_ID, notification)) return
-            if (manager != null && NotificationRenderIdentity.matchesActive(manager, FOREGROUND_ID, notification)) return
-            Log.i(
-                LOG_TAG,
-                "posting fg: vis=${notification.visibility} " +
-                    "colorized=${notification.extras?.getBoolean("android.colorized")} " +
-                    "promoted=${notification.extras?.getBoolean("android.requestPromotedOngoing")}",
-            )
-            startForeground(FOREGROUND_ID, notification)
-            lastForegroundPostedAt = android.os.SystemClock.elapsedRealtime()
-        }.onFailure {
-            recordFailure("foreground:update-failed")
-            Log.i(LOG_TAG, "fg update failed: ${it.javaClass.simpleName}: ${it.message}")
+        val generation = bindingGeneration
+        foregroundQueue.submit {
+            val prepared = TaskProgressLiveUpdate.prepareForeground(applicationContext)
+            Runnable {
+                if (!running.get() || !hosting || generation != bindingGeneration) return@Runnable
+                if (prepared.inputs != TaskProgressLiveUpdate.currentRenderInputs(applicationContext) ||
+                    prepared.usable != prepared.device?.isUsable()
+                ) {
+                    refreshForegroundNotification()
+                    return@Runnable
+                }
+                runCatching {
+                    // An FGS-owned notification is updated by starting the foreground
+                    // again; a plain notify() with the same id is ignored on this ROM.
+                    // Unknown eligibility retains only identical content. Real changes publish an
+                    // AOSP fallback immediately; suppressed islands keep the mandatory quiet record.
+                    val manager = getSystemService(NotificationManager::class.java)
+                    val shouldShow = !prepared.mismatch && prepared.device?.iroh == null &&
+                        TaskProgressLiveUpdate.shouldShowPrepared(this, prepared.active, prepared.fingerprint)
+                    val focusEligible = if (shouldShow) TaskProgressLiveUpdate.focusEligibility(this) else false
+                    val rendered = if (shouldShow) {
+                        val connected = preferences().getBoolean(KEY_CONNECTED, false)
+                        TaskProgressLiveUpdate.renderIsland(
+                            this, CHANNEL_ID, connected, focusEligible ?: false,
+                            prepared.summary, prepared.recent, prepared.tokenFingerprint,
+                        )
+                    } else null
+                    val notification = rendered?.notification ?: quietServiceNotification()
+                    if (focusEligible == null && manager != null &&
+                        NotificationRenderIdentity.matchesBaseActive(manager, FOREGROUND_ID, notification)) return@Runnable
+                    if (manager != null && NotificationRenderIdentity.matchesActive(manager, FOREGROUND_ID, notification)) return@Runnable
+                    if (rendered != null) {
+                        TaskProgressLiveUpdate.commitDeleteToken(this, rendered.tokenFingerprint, rendered.deleteToken)
+                    }
+                    Log.i(
+                        LOG_TAG,
+                        "posting fg: vis=${notification.visibility} " +
+                            "colorized=${notification.extras?.getBoolean("android.colorized")} " +
+                            "promoted=${notification.extras?.getBoolean("android.requestPromotedOngoing")}",
+                    )
+                    startForeground(FOREGROUND_ID, notification)
+                    lastForegroundPostedAt = android.os.SystemClock.elapsedRealtime()
+                }.onFailure {
+                    recordFailure("foreground:update-failed")
+                    Log.i(LOG_TAG, "fg update failed: ${it.javaClass.simpleName}: ${it.message}")
+                }
+            }
         }
     }
 
@@ -412,6 +444,7 @@ internal class BackgroundNotificationService : Service() {
             val data = StringBuilder()
             while (running.get()) {
                 val line = reader.readLine() ?: return
+                if (!running.get()) return
                 when {
                     line.isBlank() -> {
                         if (event == "task-notify" && data.isNotEmpty()) notifyTask(data.toString(), record, source)
@@ -445,9 +478,14 @@ internal class BackgroundNotificationService : Service() {
         }
     }
 
+    private fun canDeliverTask(record: PairedDeviceRecord, source: TaskProgressWidgetStore.Source): Boolean {
+        if (!running.get() || !isEnabled(this) || !ownsBinding(record) || !progressStore.isCurrent(source)) return false
+        val selected = activeDevice(this) ?: return false
+        return record.sameCredential(selected) && selected.isUsable()
+    }
+
     private fun notifyTask(payload: String, record: PairedDeviceRecord, source: TaskProgressWidgetStore.Source) {
-        val selected = activeDevice(this)
-        if (selected == null || !record.sameCredential(selected) || !selected.isUsable()) return
+        if (!canDeliverTask(record, source)) return
         try {
             val event = JSONObject(payload)
             val sessionId = event.optString("sessionId", "").trim()
@@ -459,16 +497,18 @@ internal class BackgroundNotificationService : Service() {
             }
             // Completion delivery can precede (or outlive) the progress stream.
             // Join by identity even when alerts are disabled; never settle another turn.
+            if (!canDeliverTask(record, source)) return
             progressStore.complete(sessionId, turn, source = source)
             // The service is the only delivery decision-maker: it posts for every announced event and
             // the record key collapses a repeated Session+turn into one notification. The page yields
             // while the App reports `enabled && connected && canPost`; when a record cannot appear the
             // service says so instead of letting the page yield into silence.
             if (!TaskNotificationPublisher.canPost(this)) {
-                recordFailure("notify:blocked")
+                if (running.get() && ownsBinding(record)) recordFailure("notify:blocked")
                 return
             }
             val navigate = sessionRoute(sessionId)
+            if (!canDeliverTask(record, source)) return
             TaskNotificationPublisher.post(
                 this,
                 BackgroundTaskNotification.title(
@@ -483,13 +523,13 @@ internal class BackgroundNotificationService : Service() {
                 navigate,
                 record.key,
             )
-            markEventDelivered(record.key)
+            if (running.get() && ownsBinding(record)) markEventDelivered(record.key)
         } catch (_: Exception) {
             // The stream can still be connected while the notification channel or payload is
             // unusable; keep that distinction visible instead of dropping the event silently.
             // Only the failure stage is logged: never the event text, Session id or credential.
             Log.w(LOG_TAG, "background task notification could not be delivered")
-            recordFailure("notify:failed")
+            if (running.get() && ownsBinding(record)) recordFailure("notify:failed")
         }
     }
 
@@ -503,9 +543,7 @@ internal class BackgroundNotificationService : Service() {
     private val localeResources: Resources
         get() = LocalePreference.resources(this)
 
-    private fun foregroundNotification(
-        focusEligible: Boolean = XiaomiFocusNotification.cachedEligibility() ?: false,
-    ): android.app.Notification {
+    private fun quietServiceNotification(): android.app.Notification {
         val prefs = preferences()
         val connected = prefs.getBoolean(KEY_CONNECTED, false)
         val failed = prefs.getString(KEY_LAST_ERROR, null) != null
@@ -534,12 +572,6 @@ internal class BackgroundNotificationService : Service() {
             .setShowWhen(false)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-        // Share the foreground-service record while it is running, so polling
-        // and streaming do not create separate ongoing task notifications.
-        val progress = TaskProgressWidgetStore(this).load()
-        if (TaskProgressLiveUpdate.shouldShow(this, progress)) {
-            return TaskProgressLiveUpdate.islandNotification(this, progress, CHANNEL_ID, connected, focusEligible)
-        }
         // Android still requires the service record. Turning off or swiping the island
         // removes promotion, not the independently opted-in background delivery.
         return NotificationRenderIdentity.mark(

@@ -30,8 +30,8 @@ internal object BackgroundTaskNotification {
      * Android keys a notification record by (tag, id) and [TaskNotificationPublisher] always posts
      * with [NativeBridgePolicy.TASK_NOTIFICATION_ID], so two events for the same Session and turn
      * write the same record (a replacement), while another turn stays a separate record. The digest
-     * is the same SHA-256-of-the-quoted-Session-id form the 0.7.4 service used, so an upgrade does
-     * not change the key of a record already dismissed or still shown.
+     * is the same SHA-256-of-the-quoted-Session-id form the page uses. Native publishers add
+     * the producing computer via [scopedTag] before posting the record.
      */
     fun tag(sessionId: String, turn: Int): String {
         // org.json escapes '/' and JSON.stringify does not; the page digests the
@@ -42,6 +42,14 @@ internal object BackgroundTaskNotification {
             .take(16)
             .joinToString("") { "%02x".format(it) }
         return TAG_PREFIX + digest + "-" + turn.coerceAtLeast(0)
+    }
+
+    /** Android's (tag,id) key must include the producing computer, not only its Session. */
+    fun scopedTag(tag: String, deviceKey: String?): String {
+        if (deviceKey.isNullOrEmpty()) return tag
+        val digest = MessageDigest.getInstance("SHA-256").digest(deviceKey.toByteArray(Charsets.UTF_8))
+            .take(16).joinToString("") { "%02x".format(it) }
+        return "$tag-device-$digest"
     }
 
     /**

@@ -170,7 +170,7 @@ internal class NativeBridge(
     var onScrollDirection: ((direction: String) -> Unit)? = null
 
     /** Opaque DSH base background reported after theme resolution. */
-    var onPageBackgroundColor: ((color: Int) -> Unit)? = null
+    var onPageBackgroundColor: ((color: Int, drawer: StatusBarDrawer?) -> Unit)? = null
 
     /** Called when the authenticated Host revokes this device's credential. */
     var onDeviceRevoked: (() -> Unit)? = null
@@ -670,7 +670,21 @@ internal class NativeBridge(
                 val blue = message.optInt("blue", -1)
                 if (red in 0..255 && green in 0..255 && blue in 0..255) {
                     val color = Color.rgb(red, green, blue)
-                    activity.runOnUiThread { if (available) onPageBackgroundColor?.invoke(color) }
+                    val fraction = message.optDouble("drawerFraction", 0.0).toFloat()
+                    val leftFraction = message.optDouble("drawerLeftFraction", 0.0)
+                        .takeIf { it.isFinite() }?.toFloat()?.coerceIn(0f, 1f) ?: 0f
+                    val drawer = if (fraction > 0f && fraction <= 1f) {
+                        StatusBarDrawer(
+                            message.optInt("drawerColor", color) or 0xff000000.toInt(),
+                            fraction,
+                            message.optInt("scrimColor", color) or 0xff000000.toInt(),
+                            leftFraction,
+                        )
+                    } else null
+                    val generation = documentGeneration
+                    activity.runOnUiThread {
+                        if (available && generation == documentGeneration) onPageBackgroundColor?.invoke(color, drawer)
+                    }
                 }
             }
             "files.save.blob_error" -> {
@@ -1817,15 +1831,27 @@ internal class NativeBridge(
           let lastChromeColor = '';
           const postEvent = message => { try { bridge.postMessage(JSON.stringify(Object.assign({ version: 1 }, message))); } catch (_) {} };
           postEvent({ event: 'keyboard.subscribe' });
-          const parseChromeColor = value => {
-            if (!value || !document.documentElement) return null;
-            const probe = document.createElement('span');
-            probe.style.position = 'fixed'; probe.style.visibility = 'hidden'; probe.style.pointerEvents = 'none'; probe.style.color = value.trim();
-            document.documentElement.appendChild(probe);
-            const resolved = getComputedStyle(probe).color; probe.remove();
-            const match = resolved.match(/^rgba?\(\s*(\d+(?:\.\d+)?)\D+(\d+(?:\.\d+)?)\D+(\d+(?:\.\d+)?)(?:\D+(\d+(?:\.\d+)?))?\s*\)$/i);
+          const chromeColorCache = new Map();
+          const rgbPattern = /^rgba?\(\s*(\d+(?:\.\d+)?)\D+(\d+(?:\.\d+)?)\D+(\d+(?:\.\d+)?)(?:\D+(\d+(?:\.\d+)?))?\s*\)$/i;
+          const parseRgb = text => {
+            const match = text.match(rgbPattern);
             if (!match || (match[4] !== undefined && Number(match[4]) === 0)) return null;
             return [Number(match[1]), Number(match[2]), Number(match[3])].map(channel => Math.max(0, Math.min(255, Math.round(channel))));
+          };
+          const parseChromeColor = value => {
+            if (!value || !document.documentElement) return null;
+            const trimmed = value.trim();
+            if (!trimmed) return null;
+            if (chromeColorCache.has(trimmed)) return chromeColorCache.get(trimmed);
+            const direct = parseRgb(trimmed);
+            if (direct) { chromeColorCache.set(trimmed, direct); return direct; }
+            const probe = document.createElement('span');
+            probe.style.position = 'fixed'; probe.style.visibility = 'hidden'; probe.style.pointerEvents = 'none'; probe.style.color = trimmed;
+            document.documentElement.appendChild(probe);
+            const resolved = getComputedStyle(probe).color; probe.remove();
+            const parsed = parseRgb(resolved);
+            chromeColorCache.set(trimmed, parsed);
+            return parsed;
           };
           const resolveChromeColor = () => {
             const rootStyle = getComputedStyle(document.documentElement);
@@ -1833,17 +1859,63 @@ internal class NativeBridge(
             for (const candidate of candidates) { const color = parseChromeColor(candidate); if (color) return color; }
             return [255, 255, 255];
           };
+          const packedColor = rgb => (rgb[0] << 16) | (rgb[1] << 8) | rgb[2];
+          const drawerSelector = '.dshm-shell, .dshm-drawer, .dshm-scrim, [data-dsh-mobile-sidebar], .dsh-native-mobile-backdrop';
+          const drawerSurface = base => {
+            if (!window.innerWidth) return {};
+            const shell = document.querySelector('.dshm-shell');
+            if (shell && shell.getAttribute('data-dshm-wide') !== '0') return {};
+            const scope = shell || document;
+            const sidebar = scope.querySelector('[data-dsh-mobile-sidebar][data-open="true"] [data-dsh-mobile-sidebar-root]');
+            const drawer = sidebar || (shell ? shell.querySelector('.dshm-drawer[data-open="true"]') : null);
+            if (!drawer) return {};
+            const rect = drawer.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) return {};
+            const style = getComputedStyle(drawer);
+            const layer = style.getPropertyValue('--dsw-alias-bg-layer-1');
+            const color = (style.backgroundImage !== 'none' && parseChromeColor(layer)) || parseChromeColor(style.backgroundColor) || base;
+            const scrim = document.querySelector('.dsh-native-mobile-backdrop:not([hidden])') || (shell ? shell.querySelector('.dshm-scrim[data-open="true"]') : null);
+            const tint = scrim && getComputedStyle(scrim).backgroundColor.match(/[\d.]+/g);
+            const alpha = tint ? (tint.length === 4 ? Number(tint[3]) : tint.length === 3 ? 1 : 0) : 0;
+            const shaded = base.map((value, index) => alpha ? Math.round(value * (1 - alpha) + Number(tint[index]) * alpha) : value);
+            const leftFraction = Math.max(0, Math.min(1, rect.left / window.innerWidth));
+            const rightFraction = Math.max(0, Math.min(1, rect.right / window.innerWidth));
+            const drawerFraction = rightFraction - leftFraction;
+            if (drawerFraction <= 0) return {};
+            return { drawerFraction, drawerLeftFraction: leftFraction, drawerColor: packedColor(color), scrimColor: packedColor(shaded) };
+          };
           const syncChromeColor = () => {
-            chromeFrame = 0; const color = resolveChromeColor(); const key = color.join(',');
-            if (key === lastChromeColor) return; lastChromeColor = key;
-            postEvent({ event: 'page.background', red: color[0], green: color[1], blue: color[2] });
+            chromeFrame = 0;
+            const color = resolveChromeColor();
+            const event = { event: 'page.background', red: color[0], green: color[1], blue: color[2], ...drawerSurface(color) };
+            const key = JSON.stringify(event);
+            if (key === lastChromeColor) return;
+            lastChromeColor = key;
+            postEvent(event);
           };
           const scheduleChromeSync = () => { if (!chromeFrame) chromeFrame = requestAnimationFrame(syncChromeColor); };
-          const chromeObserver = new MutationObserver(scheduleChromeSync);
+          const scheduleThemeSync = () => { chromeColorCache.clear(); scheduleChromeSync(); };
+          const chromeObserver = new MutationObserver(scheduleThemeSync);
           chromeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
           if (document.body) chromeObserver.observe(document.body, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
+          const nodeAffectsDrawer = node => !!(node && node.nodeType === 1 && (node.matches(drawerSelector) || node.querySelector(drawerSelector)));
+          const drawerObserver = new MutationObserver(mutations => {
+            for (const mutation of mutations) {
+              if (mutation.type === 'attributes') {
+                if (mutation.target && mutation.target.nodeType === 1 && mutation.target.matches(drawerSelector)) {
+                  scheduleChromeSync();
+                  return;
+                }
+              } else if (mutation.type === 'childList') {
+                for (const node of mutation.addedNodes) { if (nodeAffectsDrawer(node)) { scheduleChromeSync(); return; } }
+                for (const node of mutation.removedNodes) { if (nodeAffectsDrawer(node)) { scheduleChromeSync(); return; } }
+              }
+            }
+          });
+          drawerObserver.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-open', 'data-dshm-wide', 'data-right-modal', 'hidden'] });
+          window.addEventListener('resize', scheduleChromeSync);
           const colorScheme = matchMedia('(prefers-color-scheme: dark)');
-          if (typeof colorScheme.addEventListener === 'function') colorScheme.addEventListener('change', scheduleChromeSync); else if (typeof colorScheme.addListener === 'function') colorScheme.addListener(scheduleChromeSync);
+          if (typeof colorScheme.addEventListener === 'function') colorScheme.addEventListener('change', scheduleThemeSync); else if (typeof colorScheme.addListener === 'function') colorScheme.addListener(scheduleThemeSync);
 
           const previousScrollSync = window.__DSH_MOBILE_SCROLL_SYNC__;
           if (previousScrollSync && typeof previousScrollSync.dispose === 'function') previousScrollSync.dispose();
@@ -1859,7 +1931,7 @@ internal class NativeBridge(
           };
           document.addEventListener('scroll', onPageScroll, { passive: true, capture: true });
           window.__DSH_MOBILE_SCROLL_SYNC__ = { dispose: () => document.removeEventListener('scroll', onPageScroll, { capture: true }) };
-          window.__DSH_MOBILE_CHROME_SYNC__ = { dispose: () => { chromeObserver.disconnect(); if (chromeFrame) cancelAnimationFrame(chromeFrame); if (typeof colorScheme.removeEventListener === 'function') colorScheme.removeEventListener('change', scheduleChromeSync); else if (typeof colorScheme.removeListener === 'function') colorScheme.removeListener(scheduleChromeSync); } };
+          window.__DSH_MOBILE_CHROME_SYNC__ = { dispose: () => { drawerObserver.disconnect(); window.removeEventListener('resize', scheduleChromeSync); chromeObserver.disconnect(); if (chromeFrame) cancelAnimationFrame(chromeFrame); if (typeof colorScheme.removeEventListener === 'function') colorScheme.removeEventListener('change', scheduleThemeSync); else if (typeof colorScheme.removeListener === 'function') colorScheme.removeListener(scheduleThemeSync); } };
           scheduleChromeSync();
         })();
     """.trimIndent().replace("$JS_OBJECT_NAME", JS_OBJECT_NAME)

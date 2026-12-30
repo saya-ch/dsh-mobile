@@ -78,7 +78,8 @@ class TaskNotificationSourceTest {
             .getSharedPreferences(LocalePreference.PREFERENCES_NAME, Context.MODE_PRIVATE).getString("last_device_key", null))
         assertEquals("the enabled background binding independently selects A", deviceA.key,
             BackgroundNotificationService.activeDevice(context)?.key)
-        if (Build.VERSION.SDK_INT >= 33) {
+        if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED) {
             instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
         }
         TaskNotificationPublisher.ensureChannel(context, manager)
@@ -115,6 +116,35 @@ class TaskNotificationSourceTest {
     }
 
     @Test
+    fun dismissedLegacyCompletionDoesNotReturnUnderTheScopedTag() {
+        val session = "legacy-dismissed-$nonce"
+        val base = BackgroundTaskNotification.tag(session, 42)
+        val scoped = BackgroundTaskNotification.scopedTag(base, deviceA.key)
+        ownedTags += scoped
+        val prefs = context.getSharedPreferences("dsh_mobile_island", Context.MODE_PRIVATE)
+        assertTrue(prefs.edit().putString("completion", base).putString("completion_state", "DONE:100")
+            .putLong("completion_attempt", 100L).commit())
+        val store = TaskProgressWidgetStore(context)
+        val task = WidgetTask(session, null, "Legacy", WidgetTaskState.DONE, null, 42, 0, 100L, 200L)
+        val source = store.capture(deviceA)
+        val epoch = TaskProgressLiveUpdate.currentCompletionGeneration()
+        val other = task.copy(sessionId = "unrelated-$nonce", startedAt = 250L, updatedAt = 300L)
+        ownedTags += BackgroundTaskNotification.scopedTag(BackgroundTaskNotification.tag(other.sessionId, 42), deviceA.key)
+        val unrelated = TaskProgressLiveUpdate.prepareCompletions(context, WidgetProgress(300L, listOf(other)), source, epoch)
+        instrumentation.runOnMainSync { unrelated.run() }
+        assertEquals(base, prefs.getString("legacy_completion", null))
+        val replay = TaskProgressLiveUpdate.prepareCompletions(context, WidgetProgress(200L, listOf(task)), source, epoch)
+        instrumentation.runOnMainSync { replay.run() }
+        assertFalse(prefs.contains("completion_state:$scoped"))
+        assertFalse(manager.activeNotifications.any { it.tag == scoped })
+        val retry = task.copy(startedAt = 300L, updatedAt = 400L)
+        val publish = TaskProgressLiveUpdate.prepareCompletions(context, WidgetProgress(400L, listOf(retry)), source, epoch)
+        instrumentation.runOnMainSync { publish.run() }
+        assertEquals("DONE:300", prefs.getString("completion_state:$scoped", null))
+        publishedPendingIntent(base)
+    }
+
+    @Test
     fun bridgeCompletionUsesCapturedBWhileBackgroundIsBoundToA() {
         withBridge(deviceB.key) { bridge ->
             val first = tag("bridge-b")
@@ -132,7 +162,7 @@ class TaskNotificationSourceTest {
     fun actualBackgroundCompletionKeepsExplicitAEvenWhenLastSelectionIsB() {
         val sessionId = "background-source-$nonce"
         val notificationTag = BackgroundTaskNotification.tag(sessionId, 7)
-        ownedTags += notificationTag
+        ownedTags += BackgroundTaskNotification.scopedTag(notificationTag, deviceA.key)
         // Attach only a Context; never start the service or its renewal/SSE loop.
         val service = BackgroundNotificationService()
         val worker = executor(service, "worker")
@@ -140,14 +170,65 @@ class TaskNotificationSourceTest {
         try {
             ContextWrapper::class.java.getDeclaredMethod("attachBaseContext", Context::class.java)
                 .apply { isAccessible = true }.invoke(service, context)
+            BackgroundNotificationService::class.java.getDeclaredField("running")
+                .apply { isAccessible = true }
+                .let { (it.get(service) as java.util.concurrent.atomic.AtomicBoolean).set(true) }
             val payload = JSONObject().put("sessionId", sessionId).put("turn", 7)
                 .put("title", "Background source A").put("body", "Owned fixture completion").toString()
-            BackgroundNotificationService::class.java.getDeclaredMethod("notifyTask", String::class.java, String::class.java)
-                .apply { isAccessible = true }.invoke(service, payload, deviceA.key)
+            val source = TaskProgressWidgetStore(context).capture(deviceA)
+            BackgroundNotificationService::class.java.getDeclaredMethod("notifyTask", String::class.java,
+                PairedDeviceRecord::class.java, TaskProgressWidgetStore.Source::class.java)
+                .apply { isAccessible = true }.invoke(service, payload, deviceA, source)
             assertRoute(dispatchPublished(notificationTag), deviceA.key,
                 BackgroundNotificationService.sessionRoute(sessionId))
             assertEquals("the completion does not change last selection", deviceB.key, context
                 .getSharedPreferences(LocalePreference.PREFERENCES_NAME, Context.MODE_PRIVATE).getString("last_device_key", null))
+        } finally {
+            worker.shutdownNow()
+            renderer.shutdownNow()
+            assertTrue(worker.awaitTermination(5, TimeUnit.SECONDS))
+            assertTrue(renderer.awaitTermination(5, TimeUnit.SECONDS))
+        }
+    }
+
+    @Test
+    fun stoppedOrRevokedBackgroundServiceRefusesDeliveryAndPreservesTimeoutError() {
+        val sessionId = "background-stopped-$nonce"
+        val notificationTag = BackgroundTaskNotification.tag(sessionId, 8)
+        val scoped = BackgroundTaskNotification.scopedTag(notificationTag, deviceA.key)
+        ownedTags += scoped
+        val bgPrefs = context.getSharedPreferences("dsh_mobile_background_notifications", Context.MODE_PRIVATE)
+        assertTrue(bgPrefs.edit().putString("lastError", "service:timeout").commit())
+        val service = BackgroundNotificationService()
+        val worker = executor(service, "worker")
+        val renderer = executor(service, "progressRenderer")
+        try {
+            ContextWrapper::class.java.getDeclaredMethod("attachBaseContext", Context::class.java)
+                .apply { isAccessible = true }.invoke(service, context)
+            val notify = BackgroundNotificationService::class.java.getDeclaredMethod(
+                "notifyTask", String::class.java, PairedDeviceRecord::class.java, TaskProgressWidgetStore.Source::class.java,
+            ).apply { isAccessible = true }
+            val runningField = BackgroundNotificationService::class.java.getDeclaredField("running")
+                .apply { isAccessible = true }
+            val payload = JSONObject().put("sessionId", sessionId).put("turn", 8)
+                .put("title", "Stopped fixture").put("body", "Should not post").toString()
+            val source = TaskProgressWidgetStore(context).capture(deviceA)
+
+            // Service stopped (e.g. after onTimeout) with opt-in still enabled.
+            (runningField.get(service) as java.util.concurrent.atomic.AtomicBoolean).set(false)
+            notify.invoke(service, payload, deviceA, source)
+            assertFalse("stopped service must not post notification",
+                manager.activeNotifications.any { it.tag == scoped })
+            assertEquals("service:timeout", bgPrefs.getString("lastError", null))
+
+            // Service running, but the credential was revoked after capture.
+            (runningField.get(service) as java.util.concurrent.atomic.AtomicBoolean).set(true)
+            val revoked = deviceA.copy(status = PairedDeviceStatus.REVOKED)
+            PairedDeviceStore(context).upsert(revoked)
+            notify.invoke(service, payload, deviceA, source)
+            assertFalse("revoked device must not post notification",
+                manager.activeNotifications.any { it.tag == scoped })
+            assertEquals("service:timeout", bgPrefs.getString("lastError", null))
         } finally {
             worker.shutdownNow()
             renderer.shutdownNow()
@@ -163,6 +244,7 @@ class TaskNotificationSourceTest {
         val pendingA = publishedPendingIntent(sharedTag, "Source A")
         post(sharedTag, deviceB.key, title = "Source B")
         val pendingB = publishedPendingIntent(sharedTag, "Source B")
+        assertEquals(pendingA, publishedPendingIntent(sharedTag, "Source A"))
         assertNotEquals("extras alone cannot distinguish PendingIntents", pendingA, pendingB)
         // Re-read A after B was created: FLAG_UPDATE_CURRENT must not have changed its extras.
         val launchA = dispatch(pendingA)
@@ -249,10 +331,12 @@ class TaskNotificationSourceTest {
     private fun tag(label: String) = BackgroundTaskNotification.tag("$nonce:$label", 1).also { ownedTags += it }
 
     private fun post(notificationTag: String, key: String?, navigate: String = route, title: String = "Source fixture") {
+        ownedTags += BackgroundTaskNotification.scopedTag(notificationTag, key)
         TaskNotificationPublisher.post(context, title, "Owned fixture completion", notificationTag, navigate, deviceKey = key)
     }
 
     private fun postBridge(bridge: NativeBridge, notificationTag: String) {
+        ownedTags += BackgroundTaskNotification.scopedTag(notificationTag, deviceB.key)
         instrumentation.runOnMainSync {
             NativeBridge::class.java.getDeclaredMethod("postTaskNotification", String::class.java, String::class.java,
                 String::class.java, String::class.java, String::class.java).apply { isAccessible = true }
@@ -292,10 +376,11 @@ class TaskNotificationSourceTest {
         .apply { isAccessible = true }.get(owner) as ExecutorService
 
     private fun publishedPendingIntent(notificationTag: String, title: String? = null): PendingIntent {
+        val tags = ownedTags.filter { it == notificationTag || it.startsWith("$notificationTag-device-") }
         var result: PendingIntent? = null
         await("published notification $notificationTag") {
             val record = manager.activeNotifications.singleOrNull {
-                it.tag == notificationTag && it.id == NativeBridgePolicy.TASK_NOTIFICATION_ID &&
+                it.tag in tags && it.id == NativeBridgePolicy.TASK_NOTIFICATION_ID &&
                     (title == null || it.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() == title)
             }
             result = record?.notification?.contentIntent

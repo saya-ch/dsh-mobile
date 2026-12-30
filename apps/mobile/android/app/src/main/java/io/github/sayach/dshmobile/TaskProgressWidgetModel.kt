@@ -41,6 +41,15 @@ internal data class WidgetSummary(
 )
 
 internal object TaskProgressWidgetModel {
+    /** A later snapshot can correct the outcome without advancing the task's clock. */
+    fun supersedesCompletion(current: WidgetTask, queued: WidgetTask): Boolean {
+        if (current.parentSessionId != null || current.sessionId != queued.sessionId || current.turn != queued.turn) return false
+        if (current.startedAt != queued.startedAt) return current.startedAt > queued.startedAt
+        return current.state != queued.state && current.state in setOf(
+            WidgetTaskState.DONE, WidgetTaskState.FAILED, WidgetTaskState.CANCELLED,
+        )
+    }
+
     /** Rows the 4x2 card can show without shrinking text below a readable size. */
     const val MAX_ROWS = 3
     /** Parse every session the Host API can return so aggregate counts stay accurate. */

@@ -20,6 +20,17 @@ class BackgroundTaskNotificationTest {
     private val fallbackBody = "Your DSH task finished"
 
     @Test
+    fun sameSessionAndTurnOnTwoComputersUseDifferentAndroidRecords() {
+        val tag = BackgroundTaskNotification.tag("copied-session", 42)
+        assertNotEquals(BackgroundTaskNotification.scopedTag(tag, "lan:computer-a"),
+            BackgroundTaskNotification.scopedTag(tag, "lan:computer-b"))
+        assertEquals(tag, BackgroundTaskNotification.scopedTag(tag, null))
+        assertEquals(tag, BackgroundTaskNotification.scopedTag(tag, ""))
+        assertEquals(BackgroundTaskNotification.scopedTag(tag, "lan:computer-a"),
+            BackgroundTaskNotification.scopedTag(BackgroundTaskNotification.tag("copied-session", 42), "lan:computer-a"))
+    }
+
+    @Test
     fun titleAndBodyPreferWellFormedEventText() {
         assertEquals("Fix login flow", BackgroundTaskNotification.title("Fix login flow", fallbackTitle))
         assertEquals(

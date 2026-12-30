@@ -47,6 +47,19 @@ internal object TaskProgressLiveUpdate {
     private const val KEY_POSTED_CONTENT = "posted_content"
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile private var appRunning = false
+    private val renderQueue = TaskProgressLiveUpdateQueue(
+        Executors.newSingleThreadExecutor(),
+        { mainHandler.post(it) },
+        onError = { Log.w(LOG_TAG, "island preparation failed", it) },
+    )
+    private val completionQueue = TaskProgressLiveUpdateQueue(
+        Executors.newSingleThreadExecutor(), { mainHandler.post(it) },
+        onError = { Log.w(LOG_TAG, "completion preparation failed", it) }, retainAll = true,
+    )
+    @Volatile private var completionGeneration = 0L
+    // Only main accesses this map. Store sequences are process-local and must never be persisted.
+    private val publishedCompletions = mutableMapOf<String, Long>()
+    private var islandGeneration = 0L
     private val eligibilityWorker = Executors.newSingleThreadExecutor()
     private var eligibilityPending = false
 
@@ -96,6 +109,7 @@ internal object TaskProgressLiveUpdate {
 
     fun setAppRunning(context: Context, running: Boolean) {
         appRunning = running
+        if (!running) cancelIsland(context)
         rememberAppSession(context)
         update(context)
         BackgroundNotificationService.requestIslandRefresh()
@@ -184,30 +198,52 @@ internal object TaskProgressLiveUpdate {
         )
     }
 
-    /** Observe every accepted store transition before render coalescing can hide B in A → B → A. */
-    fun onContentChanged(context: Context, progress: WidgetProgress?) {
+    /** Record active retry edges before latest-value publish coalescing can drop a RUNNING frame. */
+    internal fun recordRetryAttempt(context: Context, progress: WidgetProgress?, deviceKey: String?) {
         val prefs = preferences(context)
-        val fingerprint = contentFingerprint(context, progress)
-        val tokenFingerprint = notificationFingerprint(context, progress)
+        val completion = prefs.getString(KEY_COMPLETION, null)
+        val legacy = prefs.getString("legacy_completion", null)
+        val pending = mutableListOf<Pair<String, Long>>()
+        for (task in progress?.tasks.orEmpty()) {
+            if (task.parentSessionId != null || task.state !in setOf(WidgetTaskState.RUNNING, WidgetTaskState.WAITING)) continue
+            val base = BackgroundTaskNotification.tag(task.sessionId, task.turn)
+            val key = BackgroundTaskNotification.scopedTag(base, deviceKey)
+            val hasPerKey = prefs.contains("completion_state:$key")
+            val recorded = hasPerKey || key == completion || base == legacy || base == completion
+            if (!recorded) continue
+            val observed = when {
+                hasPerKey -> prefs.getLong("completion_attempt:$key", -1L)
+                key == completion || base == completion -> prefs.getLong(KEY_COMPLETION_ATTEMPT, -1L)
+                else -> prefs.getLong("legacy_completion_attempt", -1L)
+            }
+            val existing = prefs.getLong("completion_retry:$key", -1L)
+            if ((observed < 0L || task.startedAt > observed) && task.startedAt > existing) {
+                pending.add(key to task.startedAt)
+            }
+        }
+        if (pending.isEmpty()) return
+        prefs.edit().apply {
+            pending.forEach { (key, startedAt) -> putLong("completion_retry:$key", startedAt) }
+        }.apply()
+    }
+
+    /** Observe every accepted store transition before render coalescing can hide B in A → B → A. */
+    fun onContentChanged(
+        context: Context,
+        progress: WidgetProgress?,
+        deviceKey: String? = BackgroundNotificationService.activeDevice(context)?.key,
+    ) {
+        val prefs = preferences(context)
+        val fingerprint = TaskIslandPolicy.fingerprint(progress, deviceKey)
+        val tokenFingerprint = TaskIslandPolicy.notificationFingerprint(progress, deviceKey)
         val posted = prefs.getString(KEY_POSTED_CONTENT, null)
         val tokenGenerationChanged = posted != null && posted != tokenFingerprint
         val previous = prefs.getString(KEY_OBSERVED, null) ?: prefs.getString(KEY_POSTED_CONTENT, null)
         prefs.edit().putString(KEY_OBSERVED, fingerprint).apply {
             if (tokenGenerationChanged) remove(KEY_POSTED_TOKEN).remove(KEY_POSTED_CONTENT)
-            if (previous != fingerprint) {
-                remove(KEY_DISMISSED)
-                // A running retry of the recorded turn is a new attempt. Remember it so a
-                // legacy bare outcome (or a missing state) from the previous attempt cannot
-                // suppress the retry's notification; the unread system record stays.
-                val completion = prefs.getString(KEY_COMPLETION, null)
-                val retried = progress?.tasks.orEmpty().firstOrNull {
-                    completion != null && it.parentSessionId == null &&
-                        (it.state == WidgetTaskState.RUNNING || it.state == WidgetTaskState.WAITING) &&
-                        BackgroundTaskNotification.tag(it.sessionId, it.turn) == completion
-                }
-                if (retried != null) putLong(KEY_COMPLETION_ATTEMPT, retried.startedAt)
-            }
+            if (previous != fingerprint) remove(KEY_DISMISSED)
         }.apply()
+        if (previous != fingerprint) recordRetryAttempt(context, progress, deviceKey)
     }
 
     fun isDismissed(context: Context, progress: WidgetProgress?): Boolean =
@@ -227,15 +263,20 @@ internal object TaskProgressLiveUpdate {
         BackgroundNotificationService.requestIslandRefresh()
     }
 
-    private fun deleteIntent(context: Context, progress: WidgetProgress?): PendingIntent {
-        val fingerprint = notificationFingerprint(context, progress)
+    private fun selectDeleteToken(context: Context, fingerprint: String): String {
         val prefs = preferences(context)
-        val token = prefs.getString(KEY_POSTED_TOKEN, null)
+        return prefs.getString(KEY_POSTED_TOKEN, null)
             .takeIf { prefs.getString(KEY_POSTED_CONTENT, null) == fingerprint && hasActiveIslandRecord(context) }
             ?: UUID.randomUUID().toString()
+    }
+
+    internal fun commitDeleteToken(context: Context, fingerprint: String, token: String) {
         preferences(context).edit().putString(KEY_POSTED_CONTENT, fingerprint)
             .putString(KEY_POSTED_TOKEN, token).apply()
-        return PendingIntent.getBroadcast(
+    }
+
+    private fun deleteIntentForToken(context: Context, fingerprint: String, token: String): PendingIntent =
+        PendingIntent.getBroadcast(
             context, ISLAND_ID,
             Intent(context, TaskIslandDismissReceiver::class.java).apply {
                 action = TaskIslandDismissReceiver.ACTION_DISMISSED
@@ -245,6 +286,11 @@ internal object TaskProgressLiveUpdate {
             },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+
+    private fun deleteIntent(context: Context, fingerprint: String): PendingIntent {
+        val token = selectDeleteToken(context, fingerprint)
+        commitDeleteToken(context, fingerprint, token)
+        return deleteIntentForToken(context, fingerprint, token)
     }
     /** Create the silent channel; the old one is removed so settings shows one row. */
     fun ensureChannel(context: Context, manager: NotificationManager) {
@@ -398,55 +444,237 @@ internal object TaskProgressLiveUpdate {
         report("not-ongoing", card { })
     }
 
-    /** Main-thread serialization prevents a slow poll from publishing after a switch-off or swipe. */
+    /** Only publication, including delete-token and completion dedupe writes, runs on main. */
     fun update(context: Context) {
         val app = context.applicationContext
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mainHandler.post { update(app) }
             return
         }
-        val manager = app.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        // Task Island relies on the HTTPS background-events stream, which iroh does not support.
-        if (BackgroundNotificationService.activeDevice(app)?.iroh != null) {
-            manager.cancel(ISLAND_ID)
-            return
+        val completionEpoch = completionGeneration
+        completionQueue.submit {
+            val store = TaskProgressWidgetStore(app)
+            val snapshot = store.loadSnapshot() ?: return@submit Runnable { }
+            prepareCompletions(app, snapshot.progress, snapshot.source, completionEpoch)
         }
+        val generation = islandGeneration
+        renderQueue.submit {
+            try {
+                prepareUpdate(app, generation)
+            } catch (failure: Exception) {
+                Log.w(LOG_TAG, "island preparation failed", failure)
+                Runnable { }
+            }
+        }
+    }
+
+    internal data class RenderedIsland(
+        val notification: Notification,
+        val tokenFingerprint: String,
+        val deleteToken: String,
+    )
+
+    internal data class PreparedForeground(
+        val inputs: List<Any?>,
+        val device: PairedDeviceRecord?,
+        val usable: Boolean?,
+        val active: Int,
+        val summary: WidgetSummary,
+        val recent: List<WidgetTask>,
+        val fingerprint: String,
+        val tokenFingerprint: String,
+        val mismatch: Boolean,
+    )
+
+    internal fun currentRenderInputs(app: Context): List<Any?> = renderInputs(app)
+
+    internal fun shouldShowPrepared(app: Context, active: Int, fingerprint: String): Boolean =
+        TaskIslandPolicy.shouldShow(
+            isEnabled(app), appRunning, active, fingerprint, preferences(app).getString(KEY_DISMISSED, null),
+        )
+
+    internal fun prepareForeground(app: Context): PreparedForeground {
+        val inputs = renderInputs(app)
+        val device = BackgroundNotificationService.activeDevice(app)
+        val usable = device?.isUsable()
         val snapshot = TaskProgressWidgetStore(app).loadSnapshot()
         val progress = snapshot?.progress
-        val summary = TaskProgressWidgetModel.summary(progress)
+        val key = device?.key
+        val summary = TaskCompletionReadStore(app).summary(progress, key.orEmpty())
+        val fingerprint = TaskIslandPolicy.fingerprint(progress, key)
+        val tokenFingerprint = TaskIslandPolicy.notificationFingerprint(progress, key)
+        val recent = TaskProgressWidgetModel.recentTasks(progress, 4)
+        val mismatch = snapshot != null && snapshot.deviceKey != key.orEmpty()
+        return PreparedForeground(
+            inputs = inputs,
+            device = device,
+            usable = usable,
+            active = summary.waiting + summary.running,
+            summary = summary,
+            recent = recent,
+            fingerprint = fingerprint,
+            tokenFingerprint = tokenFingerprint,
+            mismatch = mismatch,
+        )
+    }
+
+    // Compare the in-memory inputs without taking the credential or widget store locks on main.
+    // A re-pair can change the encrypted record while retaining the same selected device key.
+    private fun renderInputs(app: Context): List<Any?> {
+        val devices = app.getSharedPreferences("dsh_mobile_devices_v1", Context.MODE_PRIVATE)
+        val service = app.getSharedPreferences("dsh_mobile_background_notifications", Context.MODE_PRIVATE)
+        val locale = app.getSharedPreferences(LocalePreference.PREFERENCES_NAME, Context.MODE_PRIVATE)
+        val widget = app.getSharedPreferences("dsh_mobile_task_progress_widget", Context.MODE_PRIVATE)
+        return listOf(
+            devices.getString("payload", null), devices.getString("iv", null),
+            service.getBoolean("enabled", false), service.getString("device", null),
+            locale.getString("last_device_key", null), widget.getString("device", null),
+            widget.getString(TaskProgressWidgetStore.KEY_SNAPSHOT, null),
+            widget.getString(TaskCompletionReadStore.KEY_READ_RECEIPTS, null),
+        )
+    }
+
+    private fun prepareUpdate(app: Context, generation: Long): Runnable {
+        val inputs = renderInputs(app)
+        val device = BackgroundNotificationService.activeDevice(app)
+        val usable = device?.isUsable()
+        val snapshot = TaskProgressWidgetStore(app).loadSnapshot()
+        val progress = snapshot?.progress
+        val key = device?.key
+        val summary = TaskCompletionReadStore(app).summary(progress, key.orEmpty())
+        val fingerprint = TaskIslandPolicy.fingerprint(progress, key)
+        val tokenFingerprint = TaskIslandPolicy.notificationFingerprint(progress, key)
+        val recent = TaskProgressWidgetModel.recentTasks(progress, 4)
         val active = summary.waiting + summary.running
-        ensureChannel(app, manager)
-        // A completion record is not this renderer's to withdraw: it is shared with the
-        // page and the background service, and a new running task must not cancel an
-        // unread reminder (or a record the service has since replaced). Only the user's
-        // dismissal, a newer completion and an explicit teardown remove it.
-        if (active == 0) postCompletion(app, manager, progress, snapshot?.deviceKey)
-        if (BackgroundNotificationService.isHosting() || !shouldShow(app, progress)) {
-            manager.cancel(ISLAND_ID)
-        } else {
-            val focusEligible = focusEligibility(app)
-            if (focusEligible == null) {
-                val candidate = islandNotification(app, progress, CHANNEL_ID, TaskProgressForegroundSync.isConnected(), false)
-                if (NotificationRenderIdentity.matchesBaseActive(manager, ISLAND_ID, candidate)) return
+
+        return Runnable {
+            if (inputs != renderInputs(app) || usable != device?.isUsable()) {
+                // A device change, a new snapshot or a read receipt can precede its listener.
+                if (generation == islandGeneration) update(app)
+                return@Runnable
             }
-            // New content and OS removal must not wait for an unavailable provider.
-            postIsland(app, manager, progress, focusEligible ?: false)
+            val manager = app.getSystemService(NotificationManager::class.java) ?: return@Runnable
+            // Two independent device reads can disagree even with unchanged preferences.
+            // Do not retry indefinitely on a persistent storage failure or show another device's titles.
+            if (snapshot != null && snapshot.deviceKey != key.orEmpty()) {
+                manager.cancel(ISLAND_ID)
+                return@Runnable
+            }
+            if (device?.iroh != null) {
+                manager.cancel(ISLAND_ID)
+                return@Runnable
+            }
+            ensureChannel(app, manager)
+            if (generation != islandGeneration) return@Runnable
+            fun shouldDisplay(): Boolean = !BackgroundNotificationService.isHosting() && TaskIslandPolicy.shouldShow(
+                isEnabled(app), appRunning, active, fingerprint, preferences(app).getString(KEY_DISMISSED, null),
+            )
+            if (!shouldDisplay()) {
+                manager.cancel(ISLAND_ID)
+                return@Runnable
+            }
+            val focusEligible = focusEligibility(app)
+            val rendered = renderIsland(
+                app, CHANNEL_ID, TaskProgressForegroundSync.isConnected(), focusEligible ?: false,
+                summary, recent, tokenFingerprint,
+            )
+            if (focusEligible == null && NotificationRenderIdentity.matchesBaseActive(manager, ISLAND_ID, rendered.notification)) {
+                return@Runnable
+            }
+            if (!NotificationRenderIdentity.matchesActive(manager, ISLAND_ID, rendered.notification)) {
+                commitDeleteToken(app, rendered.tokenFingerprint, rendered.deleteToken)
+                manager.notify(ISLAND_ID, rendered.notification)
+            }
+            if (!shouldDisplay()) manager.cancel(ISLAND_ID)
+        }
+    }
+
+    /** Accepted terminal transitions are events, never latest-value island decoration. */
+    internal fun onAcceptedProgress(context: Context, progress: WidgetProgress?, source: TaskProgressWidgetStore.Source) {
+        if (progress?.tasks.orEmpty().none { it.parentSessionId == null && it.state in setOf(
+                WidgetTaskState.DONE, WidgetTaskState.FAILED, WidgetTaskState.CANCELLED,
+            ) }) return
+        val app = context.applicationContext
+        val epoch = completionGeneration
+        val submit = Runnable { completionQueue.submit { prepareCompletions(app, progress, source, epoch) } }
+        if (Looper.myLooper() == Looper.getMainLooper()) submit.run() else mainHandler.post(submit)
+    }
+
+    internal fun completionIdle(): Boolean = completionQueue.isIdle()
+    internal fun currentCompletionGeneration(): Long = completionGeneration
+
+    internal fun prepareCompletions(
+        app: Context, progress: WidgetProgress?, source: TaskProgressWidgetStore.Source, epoch: Long,
+    ): Runnable {
+        val inputs = renderInputs(app)
+        val store = TaskProgressWidgetStore(app)
+        val selected = BackgroundNotificationService.activeDevice(app)
+        if (source.device == null && selected != null) return Runnable { }
+        if (!store.isCurrent(source) || !DeviceBindingPolicy.authorizes(source.device, selected) || selected?.iroh != null) return Runnable { }
+        val current = store.load()
+        val receipts = TaskCompletionReadStore(app)
+        val completed = progress?.tasks.orEmpty().filter { task ->
+            task.parentSessionId == null && task.state in setOf(WidgetTaskState.DONE, WidgetTaskState.FAILED, WidgetTaskState.CANCELLED) &&
+                !(task.state == WidgetTaskState.DONE && receipts.isRead(task, selected?.key.orEmpty())) &&
+                current?.tasks.orEmpty().none { TaskProgressWidgetModel.supersedesCompletion(it, task) }
+        }.sortedBy { it.updatedAt }
+        return Runnable {
+            // Revalidate on a worker if preferences changed while this event was prepared.
+            // A later snapshot alone must not discard a terminal of an earlier turn.
+            if (epoch != completionGeneration) return@Runnable
+            if (inputs != renderInputs(app)) {
+                onAcceptedProgress(app, progress, source)
+                return@Runnable
+            }
+            if (!store.isGenerationCurrent(source)) return@Runnable
+            if (selected != null && !selected.isUsable()) return@Runnable
+            val manager = app.getSystemService(NotificationManager::class.java) ?: return@Runnable
+            completed.forEach {
+                runCatching { postCompletion(app, manager, it, selected?.key, source.sequence) }
+                    .onFailure { failure -> Log.w(LOG_TAG, "completion publication failed", failure) }
+            }
         }
     }
 
     /** Drop only the ongoing island; the completion record stays until the user clears it. */
     fun cancelIsland(context: Context) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { cancelIsland(context.applicationContext) }
+            return
+        }
+        islandGeneration++
         (context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.cancel(ISLAND_ID)
     }
 
     /** Cancel both records when the device is unpaired or the stream is stopped. */
     fun cancelAll(context: Context, forget: Boolean = true) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { cancelAll(context.applicationContext, forget) }
+            return
+        }
+        islandGeneration++
+        completionGeneration++
+        renderQueue.cancel()
+        completionQueue.cancel()
+        publishedCompletions.clear()
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
         manager?.cancel(ISLAND_ID)
         preferences(context).getString(KEY_COMPLETION, null)?.let { tag ->
             manager?.cancel(tag, NativeBridgePolicy.TASK_NOTIFICATION_ID)
         }
-        if (forget) preferences(context).edit().remove(KEY_COMPLETION).remove(KEY_COMPLETION_STATE).apply()
+        preferences(context).getString("legacy_completion", null)?.let { tag ->
+            manager?.cancel(tag, NativeBridgePolicy.TASK_NOTIFICATION_ID)
+        }
+        preferences(context).all.keys.filter { it.startsWith("completion_state:") }.forEach {
+            manager?.cancel(it.removePrefix("completion_state:"), NativeBridgePolicy.TASK_NOTIFICATION_ID)
+        }
+        if (forget) preferences(context).edit().apply {
+            remove(KEY_COMPLETION).remove(KEY_COMPLETION_STATE).remove(KEY_COMPLETION_ATTEMPT).remove("completion_updated_at")
+            remove("legacy_completion").remove("legacy_completion_state").remove("legacy_completion_attempt")
+            preferences(context).all.keys.filter { it.startsWith("completion_state:") || it.startsWith("completion_attempt:") ||
+                it.startsWith("completion_updated_at:") || it.startsWith("completion_retry:") }
+                .forEach { remove(it) }
+        }.apply()
     }
 
     /** The same standard template is used by polling and by the foreground-service owner. */
@@ -454,8 +682,31 @@ internal object TaskProgressLiveUpdate {
         context: Context, progress: WidgetProgress?, channel: String, connected: Boolean = true,
         focusEligible: Boolean = XiaomiFocusNotification.supports(context),
     ): Notification {
+        val rendered = renderIsland(
+            context, channel, connected, focusEligible,
+            TaskCompletionReadStore(context).summary(progress), TaskProgressWidgetModel.recentTasks(progress, 4),
+            notificationFingerprint(context, progress),
+        )
+        commitDeleteToken(context, rendered.tokenFingerprint, rendered.deleteToken)
+        return rendered.notification
+    }
+
+    internal fun renderIsland(
+        context: Context, channel: String, connected: Boolean, focusEligible: Boolean,
+        summary: WidgetSummary, recent: List<WidgetTask>, tokenFingerprint: String,
+    ): RenderedIsland {
+        val token = selectDeleteToken(context, tokenFingerprint)
+        val notification = buildIslandNotification(
+            context, channel, connected, focusEligible, summary, recent, tokenFingerprint, token,
+        )
+        return RenderedIsland(notification, tokenFingerprint, token)
+    }
+
+    private fun buildIslandNotification(
+        context: Context, channel: String, connected: Boolean, focusEligible: Boolean,
+        summary: WidgetSummary, recent: List<WidgetTask>, tokenFingerprint: String, deleteToken: String,
+    ): Notification {
         val resources = LocalePreference.resources(context)
-        val summary = TaskCompletionReadStore(context).summary(progress)
         val counts = resources.getString(R.string.live_update_counts, summary.running + summary.waiting, summary.completed)
         val title = when {
             summary.failed > 0 && summary.waiting > 0 -> resources.getString(
@@ -472,7 +723,6 @@ internal object TaskProgressLiveUpdate {
         val status = if (summary.failed > 0)
             resources.getString(R.string.widget_task_counts_failed, summary.failed) + " · " + counts else counts
         val detail = if (connected) status else "$status · " + resources.getString(R.string.widget_task_status_disconnected)
-        val recent = TaskProgressWidgetModel.recentTasks(progress, 4)
         // One line per task: state glyph, two spaces, task name.
         val lines = recent.map { task -> stateGlyph(task.state) + "  " + task.title }
             .ifEmpty { listOf(resources.getString(R.string.live_update_empty)) }
@@ -493,7 +743,7 @@ internal object TaskProgressLiveUpdate {
             .setShowWhen(false)
             .setColor(ContextCompat.getColor(context, R.color.app_accent))
             .setContentIntent(openApp(context, ISLAND_ID))
-            .setDeleteIntent(deleteIntent(context, progress))
+            .setDeleteIntent(deleteIntentForToken(context, tokenFingerprint, deleteToken))
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(redacted)
@@ -508,53 +758,83 @@ internal object TaskProgressLiveUpdate {
         )
     }
 
-    private fun postIsland(
-        context: Context, manager: NotificationManager, progress: WidgetProgress?, focusEligible: Boolean,
+    /** Keep one record per computer and turn. Only a new attempt or corrected outcome may replace it. */
+    private fun postCompletion(
+        context: Context, manager: NotificationManager, recent: WidgetTask, deviceKey: String?, sequence: Long,
     ) {
-        if (!shouldShow(context, progress)) return
-        val notification = islandNotification(context, progress, CHANNEL_ID, TaskProgressForegroundSync.isConnected(), focusEligible)
-        if (!NotificationRenderIdentity.matchesActive(manager, ISLAND_ID, notification)) {
-            manager.notify(ISLAND_ID, notification)
-        }
-        // A service may claim the record during a worker result; retain one ongoing owner.
-        if (BackgroundNotificationService.isHosting() || !shouldShow(context, progress)) manager.cancel(ISLAND_ID)
-    }
-
-    /**
-     * One completion record, kept until the user dismisses it.
-     *
-     * The record is keyed by the latest settled Session and turn, with its
-     * terminal state tracked separately. A dismissal stays dismissed on the
-     * next poll, while a corrected outcome can replace the same record.
-     */
-    private fun postCompletion(context: Context, manager: NotificationManager, progress: WidgetProgress?, deviceKey: String?) {
-        val recent = progress?.tasks.orEmpty()
-            .filter { it.parentSessionId == null }
-            .filter { it.state == WidgetTaskState.DONE || it.state == WidgetTaskState.FAILED || it.state == WidgetTaskState.CANCELLED }
-            .maxByOrNull { it.updatedAt }
-            ?: return
         // Exactly the key the per-turn task notification uses: the persistent
         // completion record then replaces it rather than appearing beside it.
-        val key = BackgroundTaskNotification.tag(recent.sessionId, recent.turn)
+        val baseKey = BackgroundTaskNotification.tag(recent.sessionId, recent.turn)
+        val key = BackgroundTaskNotification.scopedTag(baseKey, deviceKey)
         val prefs = preferences(context)
-        if (prefs.getString(KEY_COMPLETION, null) == key) {
+        if (sequence < (publishedCompletions[key] ?: -1L)) return
+        val latestKey = prefs.getString(KEY_COMPLETION, null)
+        // Preserve the single unscoped pre-upgrade marker before another turn replaces it.
+        if (latestKey != null && latestKey != key && !latestKey.contains("-device-") &&
+            !prefs.contains("completion_state:$latestKey") && !prefs.contains("legacy_completion")) {
+            prefs.edit().putString("legacy_completion", latestKey)
+                .putString("legacy_completion_state", prefs.getString(KEY_COMPLETION_STATE, null))
+                .putLong("legacy_completion_attempt", prefs.getLong(KEY_COMPLETION_ATTEMPT, -1L)).apply()
+        }
+        val hasPerKey = prefs.contains("completion_state:$key")
+        val recorded = hasPerKey || latestKey == key
+        val retry = prefs.getLong("completion_retry:$key", -1L) == recent.startedAt
+        // Legacy ownership is unknown. Only suppress a matching outcome and attempt, never an older device's clock.
+        if (!retry && !recorded && prefs.getString("legacy_completion", null) == baseKey) {
+            val attempt = prefs.getLong("legacy_completion_attempt", -1L)
+            val state = prefs.getString("legacy_completion_state", null)
+            if ((attempt < 0 || attempt == recent.startedAt) &&
+                (state == completionToken(recent) || state == recent.state.name ||
+                    (state == null && recent.state == WidgetTaskState.DONE))) {
+                publishedCompletions[key] = sequence
+                return
+            }
+        }
+        if (recorded) {
             // The attempt last observed for this record: a late snapshot of an earlier
             // attempt must not replace it, and a legacy bare state belongs to the earlier one.
-            val observed = prefs.getLong(KEY_COMPLETION_ATTEMPT, -1L)
+            val observed = if (hasPerKey) prefs.getLong("completion_attempt:$key", -1L)
+                else prefs.getLong(KEY_COMPLETION_ATTEMPT, -1L)
+            val retryAllowed = retry && (observed < 0L || recent.startedAt > observed)
+            // Do not let an earlier terminal copy undo a newer correction of this attempt.
+            if (recent.startedAt == observed && recent.updatedAt < prefs.getLong("completion_updated_at:$key", -1L)) {
+                publishedCompletions[key] = sequence
+                return
+            }
             // Only an older attempt is stale. A newer terminal attempt may arrive without
             // its RUNNING snapshot (a stream gap), and must still be published.
-            if (observed >= 0L && recent.startedAt < observed) return
+            if (observed >= 0L && recent.startedAt < observed) {
+                publishedCompletions[key] = sequence
+                return
+            }
             // An equal start/update pair is the model's fallback, not an attempt identity:
             // a repeated snapshot of the same closed turn must stay dismissed.
             val newer = observed >= 0L && recent.startedAt > observed && recent.startedAt != recent.updatedAt
-            val previous = prefs.getString(KEY_COMPLETION_STATE, null)
+            val previous = if (hasPerKey) prefs.getString("completion_state:$key", null)
+                else prefs.getString(KEY_COMPLETION_STATE, null)
+            // Keep a settled failure or cancellation when a same-millisecond DONE replays after the task left cache.
+            if (recent.startedAt == observed && recent.updatedAt == prefs.getLong("completion_updated_at:$key", -1L) &&
+                recent.state == WidgetTaskState.DONE &&
+                (previous?.startsWith("FAILED") == true || previous?.startsWith("CANCELLED") == true)) {
+                publishedCompletions[key] = sequence
+                return
+            }
             val token = completionToken(recent)
-            if (!newer && previous == token) return
-            if (!newer && observed < 0L) {
+            if (!retryAllowed && !newer && previous == token) {
+                publishedCompletions[key] = sequence
+                return
+            }
+            if (!retryAllowed && !newer && observed < 0L) {
                 // An older version stored only the outcome, or nothing. Keep the same
                 // attempt dismissed, but let a corrected outcome replace its text.
-                if (previous != null && !previous.contains(':') && previous == recent.state.name) return
-                if (previous == null && recent.state == WidgetTaskState.DONE) return
+                if (previous != null && !previous.contains(':') && previous == recent.state.name) {
+                    publishedCompletions[key] = sequence
+                    return
+                }
+                if (previous == null && recent.state == WidgetTaskState.DONE) {
+                    publishedCompletions[key] = sequence
+                    return
+                }
             }
         }
         val title = when (recent.state) {
@@ -569,8 +849,8 @@ internal object TaskProgressLiveUpdate {
         // the island channel. A blocked channel makes notify() a silent no-op, and
         // saving the dedupe keys then would suppress the record forever after it is
         // restored.
-        if (!TaskNotificationPublisher.canPost(context)) return
         TaskNotificationPublisher.ensureChannel(context, manager)
+        if (!TaskNotificationPublisher.canPost(context)) return
         val notification = NotificationCompat.Builder(context, NativeBridgePolicy.TASK_NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_task_notification)
             .setContentTitle(resources.getString(title))
@@ -582,21 +862,33 @@ internal object TaskProgressLiveUpdate {
             .setWhen(recent.updatedAt)
             .setColor(ContextCompat.getColor(context, R.color.app_accent))
             .setContentIntent(TaskNotificationPublisher.contentIntent(
-                context, key, BackgroundNotificationService.sessionRoute(recent.sessionId), deviceKey,
+                context, baseKey, BackgroundNotificationService.sessionRoute(recent.sessionId), deviceKey,
             ))
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .build()
+        notification.extras.putString(TaskSessionNavigation.EXTRA_DEVICE_KEY, deviceKey)
+        TaskNotificationPublisher.cancelLegacyRecord(manager, baseKey, deviceKey)
         manager.notify(key, NativeBridgePolicy.TASK_NOTIFICATION_ID, notification)
-        // The previous turn's record uses another tag; replace it instead of
-        // leaving a stale notification beside the new one.
-        val previousKey = prefs.getString(KEY_COMPLETION, null)
-        if (previousKey != null && previousKey != key) {
-            manager.cancel(previousKey, NativeBridgePolicy.TASK_NOTIFICATION_ID)
-        }
-        prefs.edit().putString(KEY_COMPLETION, key)
-            .putString(KEY_COMPLETION_STATE, completionToken(recent))
-            .putLong(KEY_COMPLETION_ATTEMPT, recent.startedAt).apply()
+        publishedCompletions[key] = sequence
+        // Per-turn reminders remain independent: a late A must not withdraw a newer B.
+        // Keep the legacy latest marker consistent when this event is at least as recent or owns it.
+        prefs.edit().apply {
+            val latestUpdatedAt = prefs.getLong("completion_updated_at", -1L)
+            if (recent.updatedAt >= latestUpdatedAt || latestKey == key) {
+                putString(KEY_COMPLETION, key)
+                putString(KEY_COMPLETION_STATE, completionToken(recent))
+                putLong(KEY_COMPLETION_ATTEMPT, recent.startedAt)
+                putLong("completion_updated_at", maxOf(recent.updatedAt, latestUpdatedAt))
+            }
+            if (deviceKey.isNullOrEmpty() && prefs.getString("legacy_completion", null) == baseKey) {
+                remove("legacy_completion").remove("legacy_completion_state").remove("legacy_completion_attempt")
+            }
+            remove("completion_retry:$key")
+            putLong("completion_updated_at:$key", recent.updatedAt)
+            putString("completion_state:$key", completionToken(recent))
+            putLong("completion_attempt:$key", recent.startedAt)
+        }.apply()
         Log.i(LOG_TAG, "completion posted for a settled task")
     }
 
