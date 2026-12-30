@@ -4,10 +4,11 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ## Unreleased
 
+## Windows 0.1.9 - 2026-12-30
+
 ### Windows client (`windows-v*` track)
 
-- Retry transient initial connection failures after `1.5s / 3s`. Add bounded automatic reconnection after eligible mid-session iroh drops (`2s / 5s / 10s`), plus a debounced health probe on OS resume or network address changes. User cancellation, revocation and terminal credential errors stop retries ([#590](https://github.com/saya-ch/dsh-mobile/pull/590)).
-- Refresh stored iroh relay lists from authenticated native pairing, renewal and probe responses without re-pairing, including a return to Default (iroh / n0). These client recovery and relay-sync changes work with the pinned `0.1.0-alpha.3` sidecar and do not require the future `0.1.0-alpha.4` migration features ([#590](https://github.com/saya-ch/dsh-mobile/pull/590)).
+- Graduate the standalone Windows x64 client from alpha preview to its first stable non-prerelease publication (`windows-v0.1.9`) with portable zip, Inno Setup installer, and SHA-256 checksums, while keeping `--latest=false` so the plugin track remains the repository's latest release.
 
 ## Android 0.8.17 - 2026-12-30
 
