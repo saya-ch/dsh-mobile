@@ -131,6 +131,7 @@ ${sidebarFlowStyles(DEDICATED_SIDEBAR_SCOPE)}
    Follow their committed band instead of the stock shell's width breakpoint. */
 :where(.dshm-shell[${WIDE_LAYOUT_ATTRIBUTE}="0"]) [data-dsh-mobile-sidebar] { position:fixed !important; z-index:240 !important; inset:0 auto 0 0 !important; width:0 !important; overflow:visible !important; }
 :where(.dshm-shell[${WIDE_LAYOUT_ATTRIBUTE}="0"]) [data-dsh-mobile-sidebar-root] { position:fixed !important; z-index:241 !important; inset:max(env(safe-area-inset-top),0px) auto 0 0 !important; height:auto !important; font-size:var(--dsh-content-font-size,14px) !important; }
+${DEDICATED_SIDEBAR_SCOPE} [data-dsh-mobile-sidebar-root] :is([role="treeitem"], [class*="_sessionRow"]) { font-size:inherit !important; }
 :where(.dshm-shell[${WIDE_LAYOUT_ATTRIBUTE}="0"]) [data-dsh-mobile-sidebar][data-open="true"] [data-dsh-mobile-sidebar-root] { width:min(88vw,340px) !important; padding-top:0 !important; box-shadow:18px 0 46px rgb(15 23 42 / 18%); }
 :where(.dshm-shell[${WIDE_LAYOUT_ATTRIBUTE}="0"]) [data-dsh-mobile-sidebar][data-open="true"]:not(:has([data-dsh-mobile-settings])) [data-dsh-mobile-sidebar-root] { overflow-y:auto !important; overscroll-behavior-y:contain; }
 :where(.dshm-shell[${WIDE_LAYOUT_ATTRIBUTE}="0"]) [data-dsh-mobile-sidebar][data-open="true"]:not(:has([data-dsh-mobile-settings])) [data-dsh-mobile-sidebar-root] > [class*="_regionArea"],

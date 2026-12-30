@@ -4,9 +4,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ensureManagedCa, issueServerCertificate } from '../src/managed-setup.js'
+import { restrictPrivateFile } from '../src/private-file.js'
 
 const fault = vi.hoisted(() => ({
   destination: '',
+  openFlag: '',
   remaining: 0,
   codes: [] as string[],
   cleanupFailure: false,
@@ -24,6 +26,17 @@ vi.mock('node:fs/promises', async () => {
   const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
   return {
     ...actual,
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const [path, flag] = args
+      if (fault.remaining !== 0 && flag === fault.openFlag && String(path).includes('.server-key.pem.')) {
+        const code = fault.codes.shift() ?? 'EPERM'
+        if (fault.remaining > 0) fault.remaining -= 1
+        fault.attempts += 1
+        if (code === 'EEXIST') await actual.writeFile(path, 'another owner', { flag: 'wx' })
+        throw Object.assign(new Error('injected key open failure'), { code })
+      }
+      return actual.open(...args)
+    },
     rename: async (source: string, destination: string): Promise<void> => {
       if (fault.remaining !== 0 && destination === fault.destination) {
         const code = fault.codes.shift() ?? 'EPERM'
@@ -46,11 +59,13 @@ vi.mock('node:fs/promises', async () => {
 const roots: string[] = []
 afterEach(async () => {
   fault.destination = ''
+  fault.openFlag = ''
   fault.remaining = 0
   fault.codes = []
   fault.attempts = 0
   fault.cleanupFailure = false
   fault.wait.mockClear()
+  vi.mocked(restrictPrivateFile).mockReset()
   vi.unstubAllGlobals()
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
 })
@@ -115,6 +130,93 @@ describe('managed server certificate publication', () => {
     await issueServerCertificate(files, { commonName: 'retry', ipAddresses: ['1.2.3.4'] }, files)
     const certificate = new X509Certificate(await readFile(files.certFile))
     expect(certificate.checkPrivateKey(createPrivateKey(await readFile(files.keyFile)))).toBe(true)
+  })
+
+  it.each(['wx', 'r+'])('retries transient Windows key staging failures opening with %s', async flag => {
+    vi.stubGlobal('process', { ...process, platform: 'win32' })
+    const { root, files } = await fixture()
+    fault.openFlag = flag
+    fault.remaining = 2
+    fault.codes = ['EPERM', 'EBUSY']
+
+    await issueServerCertificate(files, { commonName: 'initial', ipAddresses: ['1.2.3.4'] }, files)
+
+    expect(fault.attempts).toBe(2)
+    expect(fault.wait.mock.calls.map(call => call[0])).toEqual([50, 100])
+    const certificate = new X509Certificate(await readFile(files.certFile))
+    expect(certificate.checkPrivateKey(createPrivateKey(await readFile(files.keyFile)))).toBe(true)
+    expect((await readdir(root)).filter(name => name.endsWith('.tmp'))).toEqual([])
+  })
+
+  it.each(['wx', 'r+'])('preserves the old pair after eight failed Windows key opens with %s', async flag => {
+    vi.stubGlobal('process', { ...process, platform: 'win32' })
+    const { root, files } = await fixture()
+    await issueServerCertificate(files, { commonName: 'original', ipAddresses: ['1.2.3.4'] }, files)
+    const oldCert = await readFile(files.certFile)
+    const oldKey = await readFile(files.keyFile)
+    fault.openFlag = flag
+    fault.remaining = -1
+
+    await expect(issueServerCertificate(files, { commonName: 'replacement', ipAddresses: ['8.8.8.8'] }, files))
+      .rejects.toMatchObject({ code: 'EPERM' })
+
+    expect(fault.attempts).toBe(8)
+    expect(fault.wait.mock.calls.map(call => call[0])).toEqual([50, 100, 200, 400, 400, 400, 400])
+    expect(await readFile(files.certFile)).toEqual(oldCert)
+    expect(await readFile(files.keyFile)).toEqual(oldKey)
+    expect((await readdir(root)).filter(name => name.endsWith('.tmp'))).toEqual([])
+  })
+
+  it('refuses to publish a staged key that gained content before reopening', async () => {
+    const { root, files } = await fixture()
+    vi.mocked(restrictPrivateFile).mockImplementation(async path => {
+      if (path.includes('.server-key.pem.')) {
+        const { writeFile } = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+        await writeFile(path, 'unexpected bytes')
+      }
+    })
+    await expect(issueServerCertificate(files, { commonName: 'initial', ipAddresses: ['1.2.3.4'] }, files))
+      .rejects.toThrow('managed private temporary file is not empty')
+    expect(await readdir(root)).not.toContain('server-key.pem')
+    expect(await readdir(root)).not.toContain('server.pem')
+    expect((await readdir(root)).filter(name => name.endsWith('.tmp'))).toEqual([])
+  })
+
+  it('keeps key material out of the file when restriction fails and reports cleanup failure too', async () => {
+    const { root, files } = await fixture()
+    const restrictionError = new Error('injected restriction failure')
+    let stagedKey = ''
+    vi.mocked(restrictPrivateFile).mockImplementation(async path => {
+      if (!path.includes('.server-key.pem.')) return
+      stagedKey = path
+      expect(await readFile(path, 'utf8')).toBe('')
+      throw restrictionError
+    })
+    fault.cleanupFailure = true
+
+    const failure = await issueServerCertificate(files, { commonName: 'initial', ipAddresses: ['1.2.3.4'] }, files)
+      .catch((error: unknown) => error)
+    expect(failure).toBeInstanceOf(AggregateError)
+    expect((failure as AggregateError).errors).toEqual([restrictionError, new Error('injected temporary cleanup failure')])
+    expect(await readFile(stagedKey, 'utf8')).toBe('')
+    expect(await readdir(root)).not.toContain('server.pem')
+    expect(await readdir(root)).not.toContain('server-key.pem')
+  })
+
+  it('leaves a colliding temporary key untouched when exclusive creation fails', async () => {
+    vi.stubGlobal('process', { ...process, platform: 'win32' })
+    const { root, files } = await fixture()
+    fault.openFlag = 'wx'
+    fault.remaining = 1
+    fault.codes = ['EEXIST']
+
+    await expect(issueServerCertificate(files, { commonName: 'initial', ipAddresses: ['1.2.3.4'] }, files))
+      .rejects.toMatchObject({ code: 'EEXIST' })
+
+    expect(fault.wait).not.toHaveBeenCalled()
+    const temporary = (await readdir(root)).filter(name => name.endsWith('.tmp'))
+    expect(temporary).toHaveLength(1)
+    expect(await readFile(join(root, temporary[0]!), 'utf8')).toBe('another owner')
   })
 
   it('retries transient Windows certificate promotion contention and then installs the new pair', async () => {

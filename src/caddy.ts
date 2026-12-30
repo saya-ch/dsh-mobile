@@ -66,6 +66,7 @@ export class CaddyController implements RemoteProviderController {
   private gatewayValue: MobileAccessGateway | undefined
   private generation = 0
   private startupAbort: AbortController | undefined
+  private startRequest = 0
   private latest: CaddyStatus = Object.freeze({ enabled: false, state: 'off' })
   private queue: Promise<void> = Promise.resolve()
   private closeTask: Promise<void> | undefined
@@ -85,29 +86,31 @@ export class CaddyController implements RemoteProviderController {
   gateway(): MobileAccessGateway | undefined { return this.latest.state === 'ready' ? this.gatewayValue : undefined }
   status(): CaddyStatus { return this.latest }
   /** Cancel a readiness attempt before its owning coordinator waits for queued teardown. */
-  cancelPendingStart(): void { this.startupAbort?.abort() }
+  cancelPendingStart(): void { ++this.startRequest; this.startupAbort?.abort() }
 
   setEnabled(enabled: boolean): Promise<CaddyStatus> {
-    if (!enabled) this.startupAbort?.abort()
+    if (!enabled) this.cancelPendingStart()
+    const request = this.startRequest
     return this.enqueue(async () => {
       this.assertAvailable()
       if (this.enabled === enabled && (!enabled || this.latest.state === 'ready')) return
       if (!enabled) await this.stop()
       await this.options.store.save({ version: 1, enabled })
       this.enabled = enabled
-      if (enabled) await this.start()
-      else this.publish({ enabled: false, state: 'off' })
+      if (enabled && request === this.startRequest) await this.start(request)
+      else if (!enabled) this.publish({ enabled: false, state: 'off' })
     }).then(() => this.status())
   }
 
   reconnect(): Promise<CaddyStatus> {
-    this.startupAbort?.abort()
+    this.cancelPendingStart()
+    const request = this.startRequest
     return this.enqueue(async () => {
       this.assertAvailable()
       await this.stop()
       await this.options.store.save({ version: 1, enabled: true })
       this.enabled = true
-      await this.start()
+      if (request === this.startRequest) await this.start(request)
     }).then(() => this.status())
   }
 
@@ -132,8 +135,9 @@ export class CaddyController implements RemoteProviderController {
     try { this.options.onStatus?.(this.latest) } catch { /* Observers do not own process lifecycle. */ }
   }
 
-  private async start(): Promise<void> {
+  private async start(request = this.startRequest): Promise<void> {
     if (this.child !== undefined || this.gatewayValue !== undefined) await this.stop()
+    if (request !== this.startRequest || this.disposed) return
     const generation = ++this.generation
     const startup = new AbortController()
     this.startupAbort = startup

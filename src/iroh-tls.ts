@@ -126,6 +126,13 @@ export async function ensureIrohTls(
   await assertManagedParents(ownedRoot, stateFile, 'iroh_tls')
   const paths = irohTlsPaths(stateFile, ownedRoot)
   const identity = await readIrohIdentity(paths.statusFile)
+  const [caCertExists, caKeyExists] = await Promise.all([
+    regularFileExists(paths.caCertFile),
+    regularFileExists(paths.caKeyFile),
+  ])
+  // A missing half of a persisted CA pair cannot be repaired safely: doing so
+  // would replace the surviving material and silently change the identity.
+  if (caCertExists !== caKeyExists) throw new Error('iroh_tls_ca_invalid')
   const ca = await ensureManagedCa({
     mode: 'managed',
     caCertFile: paths.caCertFile,

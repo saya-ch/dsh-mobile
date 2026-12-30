@@ -13,6 +13,8 @@ import type { IrohRelaySettings } from '../src/iroh-relay-config.js'
 import { irohOrigin } from '../src/iroh-origin.js'
 import { ensureIrohTls } from '../src/iroh-tls.js'
 import { decodePairingDescriptor } from '../src/iroh-pairing.js'
+import { RemoteProviderCoordinator } from '../src/remote.js'
+import { ManagedOriginController, createVolatileRemoteControlStore } from '../src/managed-origin.js'
 
 const ENDPOINT = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
 const sidecarPipeFixture = fileURLToPath(new URL('./fixtures/iroh-sidecar-pipe.mjs', import.meta.url))
@@ -488,9 +490,31 @@ describe('iroh controller', () => {
     expect(controller.status().state).toBe('ready')
     const child = children[0]
     expect(child).toBeDefined()
-    const pairing = controller.beginPairing()
-    queueMicrotask(() => child?.stdout.emit('data', Buffer.from(`${JSON.stringify({ version: 1, type: 'pairing', code: '482916', expires_in_sec: 300 })}\n`)))
-    const result = await pairing
+    const store = createVolatileRemoteControlStore()
+    const inactive = {
+      initialize: async () => {}, gateway: () => undefined, status: () => ({ enabled: false, state: 'off' }),
+      setEnabled: async () => ({ enabled: false, state: 'off' }), reconnect: async () => ({ enabled: false, state: 'off' }),
+      reset: async () => ({ enabled: false, state: 'off' }), close: async () => {},
+    }
+    const origin = new ManagedOriginController({
+      store, external: inactive, managed: inactive,
+      modeStore: { load: async () => ({ version: 1, mode: 'external' }), save: async () => {} },
+    })
+    await origin.initialize()
+    const providers = new RemoteProviderCoordinator('iroh', {
+      iroh: controller, origin, tailscale: inactive, cpolar: inactive, cloudflared: inactive, frp: inactive,
+    }, { save: async () => {} })
+    const save = vi.spyOn(store, 'save').mockRejectedValue(new Error('injected write failure'))
+    const begin = () => providers.mutateSelectedAfterCleanup('iroh', async () => {
+      const pairing = controller.beginPairing()
+      queueMicrotask(() => child?.stdout.emit('data', Buffer.from(`${JSON.stringify({ version: 1, type: 'pairing', code: '482916', expires_in_sec: 300 })}\n`)))
+      return pairing
+    })
+    await expect(begin()).rejects.toThrow()
+    expect(child?.stdin.written.join('')).not.toContain('pairing-begin')
+    expect(gateway.access.openPairing).not.toHaveBeenCalled()
+    save.mockRestore()
+    const result = await begin()
     expect(result.code).toBe('482916')
     expect(result.descriptor.endpointId).toBe(ENDPOINT)
     expect(result.descriptor.gatewayToken).toBe(gatewayToken)

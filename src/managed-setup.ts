@@ -6,12 +6,12 @@ import {
   randomBytes,
 } from 'node:crypto'
 import { execFileText as execFile } from './exec-file.js'
-import { lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, rm } from 'node:fs/promises'
 import { networkInterfaces, type NetworkInterfaceInfo } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { generate } from 'selfsigned'
 import { restrictPrivateFile } from './private-file.js'
-import { renamePrivateFileWithRetry } from './durable-state.js'
+import { openPrivateTemporary, renamePrivateFileWithRetry } from './durable-state.js'
 import { isIP } from './ip.js'
 import { formatHostname, isPrivateNetworkAddress, parseCidr } from './network.js'
 
@@ -506,13 +506,27 @@ async function stagePrivateFile(file: string, contents: string | Uint8Array): Pr
   const directory = dirname(file)
   await mkdir(directory, { recursive: true, mode: 0o700 })
   const temporary = join(directory, `.${basename(file)}.${randomBytes(12).toString('hex')}.tmp`)
+  const created = await openPrivateTemporary(temporary, 'wx')
   try {
-    await writeFile(temporary, '', { mode: 0o600, flag: 'wx' })
+    // Apply the ACL before writing any key material. Reopen without creating a missing file.
+    await created.close()
     await restrictPrivateFile(temporary)
-    await writeFile(temporary, contents)
+    const handle = await openPrivateTemporary(temporary, 'r+')
+    try {
+      // r+ does not truncate. Never publish bytes left by an unexpected writer.
+      if ((await handle.stat()).size !== 0) throw new Error('managed private temporary file is not empty')
+      await handle.writeFile(contents)
+      await handle.sync()
+    } finally {
+      await handle.close()
+    }
     return temporary
   } catch (error) {
-    await rm(temporary, { force: true })
+    try {
+      await rm(temporary, { force: true })
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], 'managed private file staging and cleanup failed')
+    }
     throw error
   }
 }

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, open, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>()
-  return { ...actual, rename: mocks.rename }
+  return { ...actual, open: vi.fn(actual.open), rename: mocks.rename }
 })
 
 vi.mock('node:timers/promises', async (importOriginal) => {
@@ -22,6 +22,7 @@ vi.mock('node:timers/promises', async (importOriginal) => {
 const directories: string[] = []
 
 beforeEach(() => {
+  vi.mocked(open).mockReset()
   mocks.rename.mockReset()
   mocks.wait.mockReset().mockResolvedValue(undefined)
 })
@@ -45,6 +46,107 @@ async function actualRename(source: string, destination: string): Promise<void> 
   const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
   await actual.rename(source, destination)
 }
+
+describe('opening the temporary private state file', () => {
+  it('retries creation and reopening independently before publishing the new content', async () => {
+    usePlatform('win32')
+    const { directory, file } = await target()
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+    const failures = { wx: ['EPERM', 'EBUSY'], 'r+': ['EBUSY', 'EPERM'] }
+    vi.mocked(open).mockImplementation(async (path, flags, mode) => {
+      if (path !== directory && (flags === 'wx' || flags === 'r+')) {
+        const code = failures[flags].shift()
+        if (code !== undefined) throw Object.assign(new Error(`open ${code}`), { code })
+      }
+      return actual.open(path, flags, mode)
+    })
+    mocks.rename.mockImplementation(actualRename)
+    const restrict = vi.fn(async () => undefined)
+
+    await writePrivateStateDurably(file, '{"new":true}\n', restrict)
+
+    expect(mocks.wait.mock.calls.map(call => call[0])).toEqual([50, 100, 50, 100])
+    expect(restrict).toHaveBeenCalledTimes(1)
+    expect(mocks.rename).toHaveBeenCalledTimes(1)
+    expect(await readFile(file, 'utf8')).toBe('{"new":true}\n')
+    expect(await readdir(directory)).toEqual(['state.json'])
+  })
+
+  it.each(['win32', 'linux'] as const)('preserves the old file when open keeps failing on %s', async (platform) => {
+    usePlatform(platform)
+    const { directory, file } = await target()
+    await writeFile(file, '{"old":true}\n')
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+    for (const stage of ['wx', 'r+']) {
+      const errors: Error[] = []
+      mocks.wait.mockClear()
+      vi.mocked(open).mockImplementation(async (path, flags, mode) => {
+        if (flags !== stage) return actual.open(path, flags, mode)
+        const failure = Object.assign(new Error(`open ${stage} ${errors.length}`), { code: 'EPERM' })
+        errors.push(failure)
+        throw failure
+      })
+
+      const rejection: unknown = await writePrivateStateDurably(file, '{"new":true}\n', async () => undefined)
+        .then(() => undefined, (error: unknown) => error)
+
+      expect(errors).toHaveLength(platform === 'win32' ? 8 : 1)
+      expect(rejection).toBe(errors[0])
+      expect(mocks.wait.mock.calls.map(call => call[0])).toEqual(platform === 'win32' ? [50, 100, 200, 400, 400, 400, 400] : [])
+      expect(mocks.rename).not.toHaveBeenCalled()
+      expect(await readFile(file, 'utf8')).toBe('{"old":true}\n')
+      expect(await readdir(directory)).toEqual(['state.json'])
+    }
+  })
+
+  it('does not replay a partial write or publish it after a Windows write failure', async () => {
+    usePlatform('win32')
+    const { directory, file } = await target()
+    await writeFile(file, 'old')
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+    const failure = Object.assign(new Error('partial write'), { code: 'EPERM' })
+    const write = vi.fn()
+    const close = vi.fn()
+    vi.mocked(open).mockImplementationOnce(async (path, flags, mode) => {
+      const handle = await actual.open(path, flags, mode)
+      const originalClose = handle.close.bind(handle)
+      handle.close = async () => { close(); await originalClose() }
+      handle.writeFile = async () => {
+        write()
+        await handle.write('partial')
+        throw failure
+      }
+      return handle
+    })
+
+    await expect(writePrivateStateDurably(file, 'new', async () => undefined)).rejects.toBe(failure)
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(mocks.wait).not.toHaveBeenCalled()
+    expect(mocks.rename).not.toHaveBeenCalled()
+    expect(await readFile(file, 'utf8')).toBe('old')
+    expect(await readdir(directory)).toEqual(['state.json'])
+  })
+
+  it('leaves an existing temporary file intact when exclusive creation fails', async () => {
+    usePlatform('win32')
+    const { file } = await target()
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+    let temporary = ''
+    vi.mocked(open).mockImplementationOnce(async (path, flags, mode) => {
+      temporary = String(path)
+      await writeFile(path, 'another writer', { flag: 'wx' })
+      return actual.open(path, flags, mode)
+    })
+
+    await expect(writePrivateStateDurably(file, '{"new":true}\n', async () => undefined)).rejects.toMatchObject({ code: 'EEXIST' })
+
+    expect(mocks.wait).not.toHaveBeenCalled()
+    expect(mocks.rename).not.toHaveBeenCalled()
+    expect(open).toHaveBeenCalledWith(temporary, 'wx', 0o600)
+    expect(await readFile(temporary, 'utf8')).toBe('another writer')
+  })
+})
 
 describe('durable private state writes under Windows rename contention', () => {
   it('retries transient EPERM/EBUSY contention and then publishes the new content', async () => {

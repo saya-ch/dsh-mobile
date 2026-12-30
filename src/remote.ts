@@ -140,6 +140,18 @@ export class RemoteProviderCoordinator {
     })
   }
 
+  /** Settle inactive providers before an irreversible selected-provider operation.
+   * No cleanup writes follow it: a failure must not hide a completed pairing window.
+   */
+  mutateSelectedAfterCleanup<T>(provider: RemoteProvider, operation: (controller: RemoteProviderController) => Promise<T>): Promise<T> {
+    return this.enqueue(async () => {
+      if (provider !== this.selectedValue) throw new RemoteProviderChangedError()
+      const failure = aggregateErrors(await this.disableInactive(), 'remote provider cleanup failed')
+      if (failure !== undefined) throw failure
+      return operation(this.controller())
+    }, false)
+  }
+
   /** Disable the previous provider, persist the new selection, and retain rollback on write failure. */
   select(provider: RemoteProvider): Promise<void> {
     return this.enqueue(async () => {
@@ -167,11 +179,11 @@ export class RemoteProviderCoordinator {
     return this.closeTask
   }
 
-  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
+  private enqueue<T>(operation: () => Promise<T>, enforce = true): Promise<T> {
     if (this.closing) return Promise.reject(new Error('remote_provider_closed'))
     const run = (): Promise<T> => this.closing
       ? Promise.reject(new Error('remote_provider_closed'))
-      : this.runAndEnforce(operation)
+      : enforce ? this.runAndEnforce(operation) : operation()
     const task = this.queue.then(
       run,
       run,
@@ -184,12 +196,7 @@ export class RemoteProviderCoordinator {
     let value: T | undefined
     let operationError: unknown
     try { value = await operation() } catch (error) { operationError = error }
-    const results = await Promise.allSettled(
-      REMOTE_PROVIDERS
-        .filter(provider => provider !== this.selectedValue)
-        .map(provider => this.controllers[provider].setEnabled(false)),
-    )
-    const errors = results.filter(result => result.status === 'rejected').map(result => result.reason as unknown)
+    const errors = await this.disableInactive()
     if (operationError instanceof RemoteProviderChangedError) {
       // Activation never ran. Keep the conflict primary and retain any cleanup failures for diagnosis.
       if (errors.length > 0) operationError.cause = new AggregateError(errors, 'remote provider cleanup failed')
@@ -199,6 +206,13 @@ export class RemoteProviderCoordinator {
     const failure = aggregateErrors(errors, 'remote provider operation failed')
     if (failure !== undefined) throw failure
     return value as T
+  }
+
+  private async disableInactive(): Promise<unknown[]> {
+    const results = await Promise.allSettled(REMOTE_PROVIDERS
+      .filter(provider => provider !== this.selectedValue)
+      .map(async provider => this.controllers[provider].setEnabled(false)))
+    return results.filter(result => result.status === 'rejected').map(result => result.reason as unknown)
   }
 }
 

@@ -93,6 +93,8 @@ export class ManagedOriginController implements RemoteProviderController {
   private enabled = false
   private initialized = false
   private disposed = false
+  private modeRequest = 0
+  private activationDeferred = false
   private queue: Promise<void> = Promise.resolve()
   private closeTask: Promise<void> | undefined
 
@@ -116,50 +118,81 @@ export class ManagedOriginController implements RemoteProviderController {
     })
   }
 
-  selectMode(mode: OriginUpstreamMode): Promise<ManagedOriginStatus> {
-    if (mode !== this.selected) this.options.managed.cancelPendingStart?.()
-    return this.enqueue(async () => {
+  selectMode(
+    mode: OriginUpstreamMode,
+    schedule: (operation: () => Promise<void>) => Promise<void> = operation => operation(),
+  ): Promise<ManagedOriginStatus> {
+    if (mode !== 'external' && mode !== 'managed') return Promise.reject(new Error('origin_mode_invalid'))
+    try { this.assertAvailable() } catch (error) { return Promise.reject(error) }
+    const request = ++this.modeRequest
+    // Admit valid intent before an outer provider queue can block behind the public probe.
+    // A same-mode external request also supersedes a managed switch not yet started.
+    if (mode === 'external') {
+      if (this.enabled && this.selected === 'managed') this.activationDeferred = true
+      this.options.managed.cancelPendingStart?.()
+    }
+    return schedule(() => this.enqueue(async () => {
       this.assertAvailable()
-      if (mode !== 'external' && mode !== 'managed') throw new Error('origin_mode_invalid')
-      if (mode === this.selected) return
+      if (mode === this.selected) {
+        if (this.enabled && this.activationDeferred && request === this.modeRequest) {
+          await this.controller().setEnabled(true)
+          if (request === this.modeRequest) this.activationDeferred = false
+        }
+        return
+      }
       const previous = this.controller()
       await previous.setEnabled(false)
+      this.activationDeferred = this.enabled
       try { await this.options.modeStore.save({ version: 1, mode }) } catch (error) {
-        if (this.enabled && !this.disposed) await previous.setEnabled(true)
+        if (this.enabled && !this.disposed && request === this.modeRequest) {
+          await previous.setEnabled(true)
+          if (request === this.modeRequest) this.activationDeferred = false
+        }
         throw error
       }
       this.selected = mode
-      if (this.enabled && !this.disposed) {
-        try { await this.controller().setEnabled(true) } catch (error) {
+      if (this.enabled && !this.disposed && request === this.modeRequest) {
+        try {
+          await this.controller().setEnabled(true)
+          if (request === this.modeRequest) this.activationDeferred = false
+        } catch (error) {
           await this.stopBoth()
           throw error
         }
       }
-    }).then(() => this.status())
+    })).then(() => this.status())
   }
 
   setEnabled(enabled: boolean): Promise<ManagedOriginStatus> {
+    const request = this.modeRequest
     if (!enabled) this.options.managed.cancelPendingStart?.()
     return this.enqueue(async () => {
       this.assertAvailable()
       await this.options.store.save({ version: 1, enabled })
       if (!enabled) await this.stopBoth()
       this.enabled = enabled
-      if (enabled && !this.disposed) {
-        try { await this.controller().setEnabled(true) } catch (error) { await this.stopBoth(); throw error }
-      }
+      if (enabled && !this.disposed && request === this.modeRequest) {
+        try {
+          await this.controller().setEnabled(true)
+          if (request === this.modeRequest) this.activationDeferred = false
+        } catch (error) { await this.stopBoth(); throw error }
+      } else if (enabled) this.activationDeferred = true
     }).then(() => this.status())
   }
   reconnect(): Promise<ManagedOriginStatus> {
+    const request = this.modeRequest
     this.options.managed.cancelPendingStart?.()
     return this.enqueue(async () => {
       this.assertAvailable()
       await this.options.store.save({ version: 1, enabled: true })
       await this.stopBoth()
       this.enabled = true
-      if (!this.disposed) {
-        try { await this.controller().reconnect() } catch (error) { await this.stopBoth(); throw error }
-      }
+      if (!this.disposed && request === this.modeRequest) {
+        try {
+          await this.controller().reconnect()
+          if (request === this.modeRequest) this.activationDeferred = false
+        } catch (error) { await this.stopBoth(); throw error }
+      } else this.activationDeferred = true
     }).then(() => this.status())
   }
   reset(): Promise<ManagedOriginStatus> { return this.setEnabled(false) }

@@ -186,6 +186,37 @@ describe('remote provider selection', () => {
     expect(controllers.cpolar.enabled).toBe(false)
   })
 
+  it('settles every inactive cleanup before opening a selected-provider window and permits retry', async () => {
+    const controllers = { tailscale: new FakeRemoteController(), cpolar: new FakeRemoteController(), cloudflared: new FakeRemoteController(), frp: new FakeRemoteController(), origin: new FakeRemoteController(), iroh: new FakeRemoteController() }
+    const coordinator = new RemoteProviderCoordinator('iroh', controllers, { save: async () => {} })
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const failure = new Error('write failed')
+    vi.spyOn(controllers.origin, 'setEnabled').mockRejectedValueOnce(failure)
+    vi.spyOn(controllers.frp, 'setEnabled').mockImplementationOnce(async enabled => {
+      entered.resolve(); await release.promise
+      return controllers.frp.status()
+    })
+    const open = vi.fn(async () => 'window')
+    let settled = false
+    const failed = coordinator.mutateSelectedAfterCleanup('iroh', open).catch(error => error).finally(() => { settled = true })
+    try {
+      await entered.promise
+      expect(settled).toBe(false)
+      expect(open).not.toHaveBeenCalled()
+    } finally { release.resolve() }
+    expect(await failed).toBe(failure)
+    await expect(coordinator.mutateSelectedAfterCleanup('iroh', open)).resolves.toBe('window')
+    expect(open).toHaveBeenCalledOnce()
+    expect(controllers.origin.changes).toEqual([false])
+    expect(controllers.tailscale.changes).toEqual([false, false])
+    await coordinator.select('origin')
+    await expect(coordinator.mutateSelectedAfterCleanup('iroh', open)).rejects.toThrow('remote_provider_changed')
+    expect(open).toHaveBeenCalledOnce()
+    await coordinator.close()
+    await expect(coordinator.mutateSelectedAfterCleanup('origin', open)).rejects.toThrow('remote_provider_closed')
+  })
+
   it('restores the single-provider invariant even when a mutation fails', async () => {
     const controllers = {
       tailscale: new FakeRemoteController(),

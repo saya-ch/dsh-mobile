@@ -62,6 +62,27 @@ describe('iroh TLS identity', () => {
     expect(renewed.caFingerprint).toBe(first.caFingerprint)
   })
 
+  it.each([
+    ['CA key', 'caKeyFile', 'caCertFile'],
+    ['CA certificate', 'caCertFile', 'caKeyFile'],
+  ] as const)('preserves the persisted identity when the %s is missing', async (_label, missingPath, survivingPath) => {
+    const { root, stateFile } = await fixtureRoot()
+    const first = await ensureIrohTls(ENDPOINT, stateFile, root)
+    const paths = irohTlsPaths(stateFile, root)
+    const survivingBytes = await readFile(paths[survivingPath])
+    const statusBytes = await readFile(paths.statusFile)
+    const identity = JSON.parse(statusBytes.toString('utf8')) as { endpointId: string; caFingerprint: string }
+
+    await rm(paths[missingPath])
+    await expect(ensureIrohTls(ENDPOINT, stateFile, root)).rejects.toThrow('iroh_tls_ca_invalid')
+
+    expect(await readFile(paths[survivingPath])).toEqual(survivingBytes)
+    expect(await readFile(paths.statusFile)).toEqual(statusBytes)
+    expect(identity.caFingerprint).toBe(first.caFingerprint)
+    expect(identity.caFingerprint).toBe(first.ca.fingerprint256.replaceAll(':', '').toLowerCase())
+    expect(identity.endpointId).toBe(ENDPOINT)
+  })
+
   it('fails closed on corrupt or foreign material', async () => {
     const { root, stateFile } = await fixtureRoot()
     await ensureIrohTls(ENDPOINT, stateFile, root)

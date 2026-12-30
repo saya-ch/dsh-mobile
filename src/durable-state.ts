@@ -14,44 +14,41 @@
  * written when a device pairs or is revoked and when the runtime preference changes, so that is not a hot
  * path.
  */
-import { open, rename, rm, writeFile } from 'node:fs/promises'
+import { open, rename, rm } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { setTimeout as wait } from 'node:timers/promises'
 
-/** Total attempts for a Windows rename held up by a scanner or indexer. */
-const WINDOWS_RENAME_ATTEMPTS = 8
+/** Total attempts for a Windows file operation held up by a scanner or indexer. */
+const WINDOWS_FILE_ATTEMPTS = 8
 /** First retry delay; doubles per attempt up to the cap below. */
-const WINDOWS_RENAME_RETRY_BASE_MS = 50
-/** Longest wait between two rename attempts. */
-const WINDOWS_RENAME_RETRY_MAX_MS = 400
+const WINDOWS_FILE_RETRY_BASE_MS = 50
+/** Longest wait between two attempts. */
+const WINDOWS_FILE_RETRY_MAX_MS = 400
 
-/**
- * Rename a private temporary file into place, retrying transient Windows contention.
- *
- * Antivirus scanners and search indexers briefly hold a handle on the freshly
- * written file, so `rename` can fail with EPERM or EBUSY even though the file is
- * ours. On Windows only, retry a bounded number of times with exponential
- * backoff, matching `mutateManagedPath` in managed-files.ts: 50 ms doubling to
- * a 400 ms cap, eight attempts in total. Other platforms and other errors fail
- * immediately. If every attempt is refused, the first error is thrown, again
- * like `mutateManagedPath`: it is the one that explains why the rename started
- * failing rather than only how the final attempt looked.
- */
-export async function renamePrivateFileWithRetry(temporary: string, file: string): Promise<void> {
+/** Retry only transient Windows handle contention. Preserve the first error on exhaustion. */
+async function retryWindowsFileOperation<T>(operation: () => Promise<T>): Promise<T> {
   let original: unknown
   for (let attempt = 0; ; attempt++) {
     try {
-      await rename(temporary, file)
-      return
+      return await operation()
     } catch (error) {
       const code = error !== null && typeof error === 'object' ? (error as NodeJS.ErrnoException).code : undefined
       if (process.platform !== 'win32' || (code !== 'EPERM' && code !== 'EBUSY')) throw error
       if (attempt === 0) original = error
-      if (attempt === WINDOWS_RENAME_ATTEMPTS - 1) throw original
-      await wait(Math.min(WINDOWS_RENAME_RETRY_BASE_MS * 2 ** attempt, WINDOWS_RENAME_RETRY_MAX_MS))
+      if (attempt === WINDOWS_FILE_ATTEMPTS - 1) throw original
+      await wait(Math.min(WINDOWS_FILE_RETRY_BASE_MS * 2 ** attempt, WINDOWS_FILE_RETRY_MAX_MS))
     }
   }
+}
+
+/** Only retry opening a file. Replaying a partial write could corrupt private state. */
+export function openPrivateTemporary(file: string, flags: 'wx' | 'r+') {
+  return retryWindowsFileOperation(() => open(file, flags, 0o600))
+}
+
+export function renamePrivateFileWithRetry(temporary: string, file: string): Promise<void> {
+  return retryWindowsFileOperation(() => rename(temporary, file))
 }
 
 /**
@@ -108,12 +105,18 @@ export async function writePrivateStateDurably(
 ): Promise<{ readonly directorySynced: boolean }> {
   const directory = dirname(file)
   const temporary = join(directory, `.${basename(file)}.${randomBytes(12).toString('hex')}.tmp`)
+  // Only clean up a file we successfully created, even if the name collided.
+  const created = await openPrivateTemporary(temporary, 'wx')
   try {
-    await writeFile(temporary, contents, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
+    try {
+      await created.writeFile(contents)
+    } finally {
+      await created.close()
+    }
     await restrict(temporary)
     // Flush the data before the rename publishes it. Without this the rename can land while the content
     // is still cached, which is exactly the zero-filled file this guards against.
-    const handle = await open(temporary, 'r+')
+    const handle = await openPrivateTemporary(temporary, 'r+')
     try {
       await handle.sync()
     } finally {

@@ -1740,7 +1740,12 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
       await (await requiredPushGatewayService()).disable(owner, installationId, ifGeneration)
     },
     async logout(owner) {
-      await currentPushGatewayService()
+      await currentPushGatewayService(PUSH_CONFIG_STARTUP_WAIT_TIMEOUT_MS)
+      // A timed-out startup can still own the registry or block the APNs queue.
+      // Only use the no-Host fallback once initialization has actually settled.
+      if (pushRuntimeReady !== undefined || apnsAdminGate.state() === 'pending') {
+        throw new Error('push_unavailable')
+      }
       // Never retain a detached coordinator once teardown clears pushGatewayService;
       // fall through so plugin-owned APNs withdrawal still runs while Web Push fails closed.
       const service = pushGatewayService
@@ -3121,7 +3126,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
           if (body.mode !== 'external' && body.mode !== 'managed') throw new HttpError(400, 'bad_request')
           const mode = body.mode
           if (mode === 'managed' && !caddyComponent.status().installed) throw new HttpError(409, 'caddy_component_unavailable')
-          await remoteProviders.mutate(async () => { await originController.selectMode(mode) })
+          await originController.selectMode(mode, operation => remoteProviders.mutate(operation))
           sendJson(response, 200, remotePayload(), false)
           return
         }
@@ -3295,7 +3300,7 @@ async function activate(ctx: Context, config: PluginConfig): Promise<void> {
           logger.info('iroh pairing window requested')
           // The descriptor carries one-time secrets: log only the outcome,
           // never the code, token, or encoded payload.
-          const pairing = await remoteProviders.mutateSelected('iroh', async () => irohController.beginPairing())
+          const pairing = await remoteProviders.mutateSelectedAfterCleanup('iroh', async () => irohController.beginPairing())
             .catch((error: unknown) => {
               const code = error instanceof Error ? error.message : String(error)
               logger.error('iroh pairing failed: %s', code)

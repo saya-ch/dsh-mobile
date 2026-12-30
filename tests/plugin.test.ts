@@ -39,6 +39,8 @@ import * as cpolar from '../src/cpolar-component.js'
 import * as frp from '../src/frp-component.js'
 import * as iroh from '../src/iroh-component.js'
 import { IrohController } from '../src/iroh.js'
+import { CaddyController } from '../src/caddy.js'
+import { ManagedOriginController } from '../src/managed-origin.js'
 import { PluginReleaseManager } from '../src/release-update.js'
 import { RemoteProviderCoordinator } from '../src/remote.js'
 import { FunnelController, type FunnelControllerOptions } from '../src/funnel.js'
@@ -455,6 +457,22 @@ function responseString(body: Record<string, unknown>, field: string): string {
   const value = body[field]
   if (typeof value !== 'string') throw new Error(`Expected response field ${field}`)
   return value
+}
+
+async function pairForLogout(route: WebRoute) {
+  const control = await invoke(route, 'GET', '/api/mobile-access/lan/control')
+  const origin = responseString(JSON.parse(control.body) as Record<string, unknown>, 'origin')
+  const port = Number(new URL(origin).port)
+  const opened = await invoke(route, 'POST', '/api/mobile-access/lan/pairing/open', '{}')
+  const token = responseString(JSON.parse(opened.body) as Record<string, unknown>, 'token')
+  const paired = await mobileGatewayRequest(port, origin, '/mobile-access/auth/pair', { method: 'POST', body: { token } })
+  expect(paired.status).toBe(201)
+  const cookie = paired.headers['set-cookie']?.map(value => value.split(';', 1)[0] ?? '').join('; ')
+  if (cookie === undefined) throw new Error('Owned logout fixture did not receive pairing cookies')
+  const csrf = responseString(paired.body, 'csrfToken')
+  const logout = () => mobileGatewayRequest(port, origin, '/mobile-access/auth/logout', { method: 'POST', body: {}, cookie, csrf })
+  const config = () => mobileGatewayRequest(port, origin, '/mobile-access/push/config?installationId=11111111-1111-4111-8111-111111111111', { cookie })
+  return { origin, paired, logout, config }
 }
 
 async function nativePairFromRoute(
@@ -1583,6 +1601,67 @@ describe('stock DSH lifecycle', () => {
     }
   })
 
+  it('fails logout closed after 5s of pending Web Push startup and retries with the same session', async () => {
+    const mounted = await mount(true)
+    const { logout, config } = await pairForLogout(mounted.route)
+    const release = deferredSignal()
+    const originalInitialize = PushRegistry.prototype.initialize
+    const initialize = vi.spyOn(PushRegistry.prototype, 'initialize').mockImplementation(async function (this: PushRegistry) {
+      await release.promise
+      return originalInitialize.call(this)
+    })
+    const apnsLogout = vi.spyOn(ApnsOwnerManager.prototype, 'logout')
+    let pending: ReturnType<typeof logout> | undefined
+    try {
+      await mounted.installPushHostServices()
+      await vi.waitFor(() => expect(initialize).toHaveBeenCalledTimes(1), { timeout: APNS_WIN_WAIT_TIMEOUT_MS })
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        let settled = false
+        pending = logout().finally(() => { settled = true })
+        void pending.catch(() => undefined)
+        // Wait via real microtasks/setImmediate without calling vi.waitFor() (which schedules
+        // its own fake timer) or spying on globalThis.setTimeout (which afterEach would restore).
+        const baselineTimers = vi.getTimerCount()
+        const deadline = Date.now() + APNS_WIN_WAIT_TIMEOUT_MS
+        while (vi.getTimerCount() <= baselineTimers && !settled && Date.now() < deadline) {
+          await new Promise<void>(resolve => { setImmediate(resolve) })
+        }
+        expect(vi.getTimerCount()).toBeGreaterThan(baselineTimers)
+        expect(settled).toBe(false)
+        await vi.advanceTimersByTimeAsync(4_999)
+        expect(settled).toBe(false)
+        await vi.advanceTimersByTimeAsync(1)
+        const settledDeadline = Date.now() + APNS_WIN_WAIT_TIMEOUT_MS
+        while (!settled && Date.now() < settledDeadline) {
+          await new Promise<void>(resolve => { setImmediate(resolve) })
+        }
+        expect(settled).toBe(true)
+      } finally {
+        vi.clearAllTimers()
+        vi.useRealTimers()
+      }
+      const result = await pending
+      expect(result.status).toBe(503)
+      expect(result.body).toEqual({ error: 'push_unavailable' })
+      expect(result.headers['set-cookie']).toBeUndefined()
+      expect(initialize).toHaveBeenCalledTimes(1)
+      expect(apnsLogout).not.toHaveBeenCalled()
+
+      release.resolve()
+      expect(await config()).toMatchObject({ status: 200, body: { available: true } })
+      const retry = await logout()
+      expect(retry).toMatchObject({ status: 200, body: { loggedOut: true } })
+      expect(retry.headers['set-cookie']).toContainEqual(expect.stringContaining('Max-Age=0'))
+      expect((await config()).status).toBe(401)
+      expect(initialize).toHaveBeenCalledTimes(1)
+    } finally {
+      release.resolve()
+      await pending?.catch(() => undefined)
+      await mounted.context.fiber.dispose()
+    }
+  }, APNS_WIN_TEST_TIMEOUT_MS)
+
   it('drains push initialization before parent disposal and cannot resurrect the runtime', async () => {
     const mounted = await mount()
     let releaseRegistryInit!: () => void
@@ -1705,16 +1784,7 @@ describe('stock DSH lifecycle', () => {
 
   it.each([false, true])('checks saved push consent before logout without optional Host services (enabled=%s)', async enabled => {
     const mounted = await mount(true)
-    const control = await invoke(mounted.route, 'GET', '/api/mobile-access/lan/control')
-    const origin = responseString(JSON.parse(control.body) as Record<string, unknown>, 'origin')
-    const port = Number(new URL(origin).port)
-    const opened = await invoke(mounted.route, 'POST', '/api/mobile-access/lan/pairing/open', '{}')
-    const token = responseString(JSON.parse(opened.body) as Record<string, unknown>, 'token')
-    const paired = await mobileGatewayRequest(port, origin, '/mobile-access/auth/pair', { method: 'POST', body: { token } })
-    expect(paired.status).toBe(201)
-    const cookie = paired.headers['set-cookie']?.map(value => value.split(';', 1)[0] ?? '').join('; ')
-    if (cookie === undefined) throw new Error('Owned logout fixture did not receive pairing cookies')
-    const csrf = responseString(paired.body, 'csrfToken')
+    const { origin, paired, logout, config } = await pairForLogout(mounted.route)
     const keys = createVapidKeys()
     const fingerprint = vapidFingerprint(keys)
     const store = new JsonPushStore(join(mounted.directory, 'mobile-push', 'push-state.json'))
@@ -1728,12 +1798,12 @@ describe('stock DSH lifecycle', () => {
         generation: 1, keyFingerprint: fingerprint, enabled, health: 'ready',
       }],
     })
-    const result = await mobileGatewayRequest(port, origin, '/mobile-access/auth/logout', { method: 'POST', body: {}, cookie, csrf })
+    const result = await logout()
     expect(result.status).toBe(enabled ? 503 : 200)
     if (enabled) {
       expect(result.body).toEqual({ error: 'push_unavailable' })
       expect(result.headers['set-cookie']).toBeUndefined()
-      const stillAuthenticated = await mobileGatewayRequest(port, origin, '/mobile-access/push/config?installationId=11111111-1111-4111-8111-111111111111', { cookie })
+      const stillAuthenticated = await config()
       expect(stillAuthenticated.status).toBe(200)
     } else expect(result.body).toEqual({ loggedOut: true })
     expect((await store.load()).registrations[0]?.enabled).toBe(enabled)
@@ -2357,6 +2427,53 @@ describe('stock DSH lifecycle', () => {
     expect(JSON.parse(configured.body)).toMatchObject({ provider: 'cloudflared', running: true, state: 'unavailable', errorCode: 'cloudflared_component_missing' })
     expect((await invoke(mounted.route, 'POST', '/api/mobile-access/remote/control', JSON.stringify({ provider: 'cloudflared', running: false }))).status).toBe(200)
     expect(JSON.parse((await invoke(mounted.route, 'GET', '/api/mobile-access/remote/control')).body)).toMatchObject({ running: false })
+  })
+
+  it('cancels a managed probe before the external mode request reaches the provider queue', async () => {
+    const mounted = await mount()
+    const post = (path: string, body: object) => invoke(mounted.route, 'POST', `/api/mobile-access/remote/${path}`, JSON.stringify(body))
+    expect((await post('provider', { provider: 'origin' })).status).toBe(200)
+    expect((await post('control', { running: true })).status).toBe(200)
+    const status = CaddyComponentManager.prototype.status
+    vi.spyOn(CaddyComponentManager.prototype, 'status').mockImplementation(function (this: CaddyComponentManager) {
+      return { ...status.call(this), installed: true }
+    })
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const enable = CaddyController.prototype.setEnabled
+    vi.spyOn(CaddyController.prototype, 'setEnabled').mockImplementation(async function (this: CaddyController, enabled) {
+      if (enabled) {
+        entered.resolve()
+        await release.promise
+      }
+      return enable.call(this, enabled)
+    })
+    const cancel = vi.spyOn(CaddyController.prototype, 'cancelPendingStart').mockImplementation(() => release.resolve())
+    const switching = post('origin/mode', { mode: 'managed' })
+    let external: ReturnType<typeof post> | undefined
+    try {
+      await entered.promise
+      cancel.mockClear()
+      expect((await post('origin/mode', { mode: 'invalid' })).status).toBe(400)
+      expect(cancel).not.toHaveBeenCalled()
+      external = post('origin/mode', { mode: 'external' })
+      await vi.waitFor(() => expect(cancel).toHaveBeenCalled())
+      expect((await external).status).toBe(200)
+      expect(JSON.parse((await post('origin/mode', { mode: 'external' })).body).originMode).toBe('external')
+    } finally {
+      release.resolve()
+      await Promise.all([switching, external])
+    }
+  })
+
+  it('refuses to open an iroh window when disabling an inactive provider fails', async () => {
+    const mounted = await mount()
+    expect((await invoke(mounted.route, 'POST', '/api/mobile-access/remote/provider', '{"provider":"iroh"}')).status).toBe(200)
+    const begin = vi.spyOn(IrohController.prototype, 'beginPairing').mockRejectedValue(new Error('iroh_not_ready'))
+    vi.spyOn(ManagedOriginController.prototype, 'setEnabled').mockRejectedValueOnce(new Error('injected write failure'))
+    const response = await invoke(mounted.route, 'POST', '/api/mobile-access/remote/iroh/pairing/begin', '{}')
+    expect(response.status).toBe(409)
+    expect(begin).not.toHaveBeenCalled()
   })
 
   it('selects iroh and fails closed without a sidecar', async () => {
@@ -5737,6 +5854,37 @@ describe('LAN control route registration while APNs initialization is pending', 
       releaseApns()
       releaseLan()
       releaseRemote()
+    }
+  }, APNS_WIN_TEST_TIMEOUT_MS)
+
+  it('rejects no-Host logout before entering the pending APNs initialization queue', async () => {
+    const release = deferredSignal()
+    const originalInitialize = ApnsOwnerManager.prototype.initialize
+    const initialize = vi.spyOn(ApnsOwnerManager.prototype, 'initialize').mockImplementation(async function (this: ApnsOwnerManager) {
+      await release.promise
+      return originalInitialize.call(this)
+    })
+    const apnsLogout = vi.spyOn(ApnsOwnerManager.prototype, 'logout')
+    let route: WebRoute | undefined
+    const mounting = mount(true, 3080, {}, undefined, [], false, false, false, false, false,
+      undefined, undefined, undefined, registered => { route = registered })
+    void mounting.catch(() => undefined)
+    try {
+      await vi.waitFor(() => expect(initialize).toHaveBeenCalledTimes(1), { timeout: APNS_WIN_WAIT_TIMEOUT_MS })
+      if (route === undefined) throw new Error('Missing LAN route during APNs startup')
+      const { logout } = await pairForLogout(route)
+      const result = await logout()
+      expect(result.status).toBe(503)
+      expect(result.body).toEqual({ error: 'push_unavailable' })
+      expect(result.headers['set-cookie']).toBeUndefined()
+      expect(apnsLogout).not.toHaveBeenCalled()
+      release.resolve()
+      await mounting
+      expect(await logout()).toMatchObject({ status: 200, body: { loggedOut: true } })
+      expect(apnsLogout).toHaveBeenCalledTimes(1)
+    } finally {
+      release.resolve()
+      await mounting
     }
   }, APNS_WIN_TEST_TIMEOUT_MS)
 

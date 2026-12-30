@@ -35,6 +35,91 @@ class RecordingControlStore implements MobileAccessControlStore {
 }
 
 describe('origin upstream ownership', () => {
+  it('does not start a superseded managed intent queued before an external request', async () => {
+    const events: string[] = []
+    const store = createVolatileRemoteControlStore(); await store.save({ version: 1, enabled: true })
+    const managed = Object.assign(controller('managed', events), { cancelPendingStart: vi.fn() })
+    const wrapper = new ManagedOriginController({ store, external: controller('external', events), managed,
+      modeStore: { load: async () => ({ version: 1, mode: 'external' }), save: async () => {} } })
+    cleanups.push(() => wrapper.close()); await wrapper.initialize()
+    const starting = wrapper.selectMode('managed')
+    const switching = wrapper.selectMode('external')
+    await Promise.all([starting, switching])
+    expect(events).not.toContain('managed:true')
+    expect(wrapper.status()).toMatchObject({ mode: 'external', enabled: true, state: 'ready' })
+    expect(managed.cancelPendingStart).toHaveBeenCalledOnce()
+  })
+
+  it('restarts managed when an external intent cancels an already admitted managed probe', async () => {
+    const events: string[] = []
+    const entered = Promise.withResolvers<void>(); const release = Promise.withResolvers<void>()
+    const store = createVolatileRemoteControlStore(); await store.save({ version: 1, enabled: true })
+    const managed = Object.assign(controller('managed', events), { cancelPendingStart: () => release.resolve() })
+    const enable = managed.setEnabled
+    let starts = 0
+    managed.setEnabled = async value => {
+      if (value && ++starts === 1) { entered.resolve(); await release.promise; return { enabled: true, state: 'error' } }
+      return enable(value)
+    }
+    const wrapper = new ManagedOriginController({ store, external: controller('external', events), managed,
+      modeStore: { load: async () => ({ version: 1, mode: 'external' }), save: async () => {} } })
+    cleanups.push(() => wrapper.close()); await wrapper.initialize()
+    const starting = wrapper.selectMode('managed')
+    try {
+      await entered.promise
+      await Promise.all([wrapper.selectMode('external'), wrapper.selectMode('managed'), starting])
+      expect(starts).toBe(2)
+      expect(wrapper.status()).toMatchObject({ mode: 'managed', state: 'ready' })
+    } finally { release.resolve() }
+  })
+
+  it('retries managed after external disable fails to persist following cancellation', async () => {
+    const events: string[] = []
+    const store = createVolatileRemoteControlStore(); await store.save({ version: 1, enabled: true })
+    const managed = Object.assign(controller('managed', events), { cancelPendingStart: () => {} })
+    const wrapper = new ManagedOriginController({ store, external: controller('external', events), managed,
+      modeStore: { load: async () => ({ version: 1, mode: 'managed' }), save: async () => {} } })
+    cleanups.push(() => wrapper.close()); await wrapper.initialize()
+    const enable = managed.setEnabled
+    managed.setEnabled = vi.fn(async value => { if (!value) throw new Error('write failed'); return enable(value) })
+    await expect(wrapper.selectMode('external')).rejects.toThrow('write failed')
+    await wrapper.selectMode('managed')
+    expect(managed.setEnabled).toHaveBeenLastCalledWith(true)
+    expect(wrapper.status()).toMatchObject({ mode: 'managed', state: 'ready' })
+    managed.setEnabled = enable
+  })
+
+  it.each(['enable', 'reconnect'] as const)('does not start managed after external supersedes a pending wrapper %s write', async action => {
+    const events: string[] = []
+    const entered = Promise.withResolvers<void>(); const release = Promise.withResolvers<void>()
+    const store = createVolatileRemoteControlStore()
+    const wrapper = new ManagedOriginController({ store, external: controller('external', events), managed: controller('managed', events),
+      modeStore: { load: async () => ({ version: 1, mode: 'managed' }), save: async () => {} } })
+    cleanups.push(() => wrapper.close()); await wrapper.initialize()
+    const save = store.save
+    store.save = async state => { if (state.enabled) { entered.resolve(); await release.promise }; await save(state) }
+    const starting = action === 'enable' ? wrapper.setEnabled(true) : wrapper.reconnect()
+    let switching: ReturnType<typeof wrapper.selectMode> | undefined
+    try {
+      await entered.promise
+      switching = wrapper.selectMode('external')
+    } finally { release.resolve() }
+    await Promise.all([starting, switching])
+    expect(events).not.toContain('managed:true')
+    expect(events).not.toContain('managed:reconnect')
+    expect(wrapper.status()).toMatchObject({ mode: 'external', state: 'ready' })
+  })
+
+  it('preserves the latest managed intent after external intent supersedes an earlier start', async () => {
+    const events: string[] = []
+    const store = createVolatileRemoteControlStore(); await store.save({ version: 1, enabled: true })
+    const wrapper = new ManagedOriginController({ store, external: controller('external', events), managed: controller('managed', events),
+      modeStore: { load: async () => ({ version: 1, mode: 'external' }), save: async () => {} } })
+    cleanups.push(() => wrapper.close()); await wrapper.initialize()
+    await Promise.all([wrapper.selectMode('managed'), wrapper.selectMode('external'), wrapper.selectMode('managed')])
+    expect(events.filter(event => event === 'managed:true')).toHaveLength(1)
+    expect(wrapper.status()).toMatchObject({ mode: 'managed', enabled: true, state: 'ready' })
+  })
   it('defaults to external mode without writing existing settings or changing other providers', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-mobile-caddy-mode-')); cleanups.push(() => rm(root, { recursive: true, force: true }))
     const modeStore = new JsonOriginModeStore(join(root, 'upstream.json'))

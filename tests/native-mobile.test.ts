@@ -59,13 +59,13 @@ describe('native mobile presentation', () => {
   })
 
   it('scales the sidebar with the content-font preference instead of a fixed size', () => {
-    const [, overlay] = NATIVE_MOBILE_STYLES.split(`@media ${NATIVE_MOBILE_OVERLAY_QUERY}`)
-    // DSH's own sidebar CSS sets `font-size: 14px` on the root and every row inherits it,
-    // so the preference only reaches the sidebar if the root reads the variable. The 14px
-    // fallback keeps the stock rendering when no preference is stored.
+    const [dedicated, overlay] = NATIVE_MOBILE_STYLES.split(`@media ${NATIVE_MOBILE_OVERLAY_QUERY}`)
+    // The root reads the preference and falls back to the stock 14px size.
+    // Rows with their own font size must inherit it in both overlay layouts.
     expect(overlay).toContain('[data-dsh-mobile-sidebar-root] { position:fixed !important; z-index:241 !important; inset:max(env(safe-area-inset-top),0px) auto 0 0 !important; height:auto !important; transition:box-shadow 180ms ease !important; font-size:var(--dsh-content-font-size,14px) !important; }')
-    // Row titles set their own size, so they have to be pulled back to the inherited one.
-    expect(overlay).toContain('[data-dsh-mobile-sidebar-root] :is([role="treeitem"], [class*="_sessionRow"]) { font-size:inherit !important; }')
+    const rowSize = '[data-dsh-mobile-sidebar-root] :is([role="treeitem"], [class*="_sessionRow"]) { font-size:inherit !important; }'
+    expect(overlay).toContain(rowSize)
+    expect(dedicated).toContain(`:where(.dshm-shell[data-dshm-wide="0"]) ${rowSize}`)
     // The fixed size must not survive anywhere on the root rule.
     expect(overlay).not.toContain('[data-dsh-mobile-sidebar-root] { position:fixed !important; z-index:241 !important; inset:max(env(safe-area-inset-top),0px) auto 0 0 !important; height:auto !important; transition:box-shadow 180ms ease !important; }')
   })

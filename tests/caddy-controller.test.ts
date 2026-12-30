@@ -51,6 +51,24 @@ async function fixture(overrides: Partial<CaddyControllerOptions> = {}): Promise
 }
 
 describe('managed Caddy lifecycle', () => {
+  it('does not begin a probe after cancellation while the enable state write was pending', async () => {
+    const entered = deferred<void>(); const release = deferred<void>()
+    const store = createVolatileRemoteControlStore()
+    const save = store.save
+    store.save = async state => { if (state.enabled) { entered.resolve(); await release.promise }; await save(state) }
+    const probe = vi.fn(async () => true)
+    const setup = await fixture({ store, probeDiscovery: probe })
+    const starting = setup.controller.setEnabled(true)
+    try {
+      await entered.promise
+      setup.controller.cancelPendingStart()
+    } finally { release.resolve() }
+    await starting
+    expect(probe).not.toHaveBeenCalled()
+    await setup.controller.setEnabled(true)
+    expect(probe).toHaveBeenCalledOnce()
+    expect(setup.controller.status().state).toBe('ready')
+  })
   it('publishes ready only after a verified public discovery result and uses the actual private Gateway port', async () => {
     const entered = deferred<void>(); const result = deferred<boolean>()
     const setup = await fixture({ probeDiscovery: async () => { entered.resolve(); return result.promise } })
