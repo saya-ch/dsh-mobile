@@ -33,7 +33,7 @@
 
 下载后可以用 `Get-FileHash <文件> -Algorithm SHA256` 与校验文件比对。
 
-> **alpha 预览**：当前 `0.1.8-alpha`。它不随插件发布，也不在 npm 包里；插件与 Android App 仍是稳定面。还没有在真实 Windows 机器上完成三通道验收，遇到问题属预期内，请附 `data\client.log` 反馈。
+> **独立发布**：当前版本 `0.1.8-alpha`，在独立的 `windows-v*` 通道发布，不随插件发布，也不在 npm 包里。遇到问题反馈时请附 `data\client.log`。
 
 ## 系统要求
 
@@ -72,7 +72,7 @@
 
 ### 更新
 
-- **应用内更新**：设置页底部可以检查新的 `windows-v*` 预发布。若该版本提供安装包，按钮会变成「更新到 x.y.z」，点击后下载安装包（显示进度、可取消），用发布页的 `.sha256` 校验文件，通过后启动安装程序并退出；校验不通过会删除下载、绝不运行。安装程序固定装到当前目录，`data\` 里的配对、设置与日志都会保留，升级完成后重新打开客户端即可。只发布便携 zip 的旧版本会改为给出下载页链接。
+- **应用内更新**：设置页底部可以检查新的 `windows-v*` 版本。若该版本提供安装包，按钮会变成「更新到 x.y.z」，点击后下载安装包（显示进度、可取消），用发布页的 `.sha256` 校验文件，通过后启动安装程序并退出；校验不通过会删除下载、绝不运行。安装程序固定装到当前目录，`data\` 里的配对、设置与日志都会保留，升级完成后重新打开客户端即可。只发布便携 zip 的旧版本会改为给出下载页链接。
 
 ### 安全
 
@@ -140,7 +140,7 @@ apps/windows/
 
 ## 给维护者
 
-**版本与发布**：版本号写在 `DshMobile.Win.csproj` 的 `<Version>` 里，与插件版本、iroh 组件 pin 相互独立。发版时打 `windows-v<版本>` 标签，`.github/workflows/windows-release.yml` 会校验标签与项目版本一致，构建、跑单测、打包便携 zip 并用 Inno Setup 编译安装包，两者各附 SHA-256 后以预发布形式上传。
+**版本与发布**：版本号写在 `DshMobile.Win.csproj` 的 `<Version>` 里，与插件版本、iroh 组件 pin 相互独立。发版时打 `windows-v<版本>` 标签，`.github/workflows/windows-release.yml` 会校验标签与项目版本一致，构建、跑单测、打包便携 zip 并用 Inno Setup 编译安装包，两者各附 SHA-256 后上传到 GitHub Release（仅带 `-` 预发布后缀的标签标记为预发布，正式版标记为正式发布且不覆盖插件 `latest`）。
 
 **iroh 组件 pin 有三处**，`scripts/check-windows-sidecar-pin.mjs` 会断言一致：`src/iroh-component.ts` 里的 `IROH_COMPONENT_RELEASES['win32-x64']` 是权威值，`SidecarProvisioner.cs` 硬编码同值，`sidecar/manifest.json` 只是镜像。升级 pin 时三处必须一起改。
 

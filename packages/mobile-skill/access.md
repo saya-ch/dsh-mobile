@@ -66,7 +66,7 @@ Every file here is owned by the plugin. Do not hand-edit, move or delete one to 
 | `cloudflared` | Nothing for a quick tunnel; for a named tunnel: Cloudflare account, connector token, a hostname in that account, and the route pointing at `http://127.0.0.1:<port>` | `<state>/remote/cloudflared/tunnel.json` | cloudflared 2026.10.7 |
 | `frp` | A public VPS running frps (or an existing frps to attach to), plus a domain or public IPv4 | `<state>/remote/frp/config/settings.json` | frpc 0.70.1 |
 | `origin` | Their own reverse proxy terminating public HTTPS, plus reachable public ingress | `<state>/remote/origin/config/settings.json` | nothing (or Caddy 2.11.7 with DNS plugin v0.4.3, if managed mode) |
-| `iroh` | The full Android app or Windows client (Alpha preview); clicking **Install / Update official component** in the panel | `<state>/remote/iroh/control.json`, plus `relay.json` for the relay choice | iroh host 0.1.0-alpha.3 |
+| `iroh` | The full Android app or Windows client; clicking **Install / Update official component** in the panel | `<state>/remote/iroh/control.json`, plus `relay.json` for the relay choice | iroh host 0.1.0-alpha.3 |
 
 **Never perform an account step for the user.** Signing in to Tailscale, pasting a cpolar Authtoken, creating a Cloudflare tunnel and confirming an SSH host key all authorize access to their machine. Explain the step and let them do it.
 

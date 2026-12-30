@@ -33,7 +33,7 @@ Same contents as the installer, just without the Start Menu shortcut and the uni
 
 To verify a download, compare `Get-FileHash <file> -Algorithm SHA256` with the checksum file.
 
-> **Alpha preview**: currently `0.1.8-alpha`. It does not ship with the plugin and is not part of the npm package; the plugin and the Android app remain the stable surfaces. The three transports have not been accepted on real Windows hardware yet, so failures are expected; attach `data\client.log` when reporting one.
+> **Independent release**: currently `0.1.8-alpha`, published on its own `windows-v*` track separately from the plugin and not part of the npm package. Attach `data\client.log` when reporting an issue.
 
 ## Requirements
 
@@ -72,7 +72,7 @@ To verify a download, compare `Get-FileHash <file> -Algorithm SHA256` with the c
 
 ### Updates
 
-- **Update in place**: the bottom of the settings page checks for a newer `windows-v*` prerelease. When that release ships an installer, the button becomes "Update to x.y.z"; clicking it downloads the installer (with progress and a cancel button), verifies it against the published `.sha256` file, then starts the installer and exits. A mismatch deletes the download and never runs it. The installer is pinned to the current folder so pairings, settings and logs in `data\` stay; reopen the client when it finishes. A release that only ships the portable zip gets a link to the download page instead.
+- **Update in place**: the bottom of the settings page checks for a newer `windows-v*` release. When that release ships an installer, the button becomes "Update to x.y.z"; clicking it downloads the installer (with progress and a cancel button), verifies it against the published `.sha256` file, then starts the installer and exits. A mismatch deletes the download and never runs it. The installer is pinned to the current folder so pairings, settings and logs in `data\` stay; reopen the client when it finishes. A release that only ships the portable zip gets a link to the download page instead.
 
 ### Security
 
@@ -140,7 +140,7 @@ apps/windows/
 
 ## For maintainers
 
-**Version and release**: the version lives in `<Version>` in `DshMobile.Win.csproj` and is independent of the plugin version and the iroh component pin. To release, push a `windows-v<version>` tag; `.github/workflows/windows-release.yml` checks the tag against the project version, builds, runs the unit tests, packages the portable zip and compiles the installer with Inno Setup, each with its own SHA-256, and uploads them as a prerelease.
+**Version and release**: the version lives in `<Version>` in `DshMobile.Win.csproj` and is independent of the plugin version and the iroh component pin. To release, push a `windows-v<version>` tag; `.github/workflows/windows-release.yml` checks the tag against the project version, builds, runs the unit tests, packages the portable zip and compiles the installer with Inno Setup, each with its own SHA-256, and uploads them to GitHub Releases (only tags with a hyphenated prerelease suffix are marked prerelease; stable tags publish as non-prerelease with `--latest=false`).
 
 **The iroh component pin exists in three places** and `scripts/check-windows-sidecar-pin.mjs` asserts they agree: `IROH_COMPONENT_RELEASES['win32-x64']` in `src/iroh-component.ts` is authoritative, `SidecarProvisioner.cs` hardcodes the same value, and `sidecar/manifest.json` mirrors it. Changing the pin means changing all three.
 

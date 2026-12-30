@@ -85,8 +85,8 @@ const CLAIMS = [
   { pattern: /<b>Android App\s+([0-9][0-9A-Za-z.-]*)<\/b>/gu, expected: ANDROID_DESCRIPTOR.version, what: 'Android' },
   { pattern: /<b>Windows 客户端\s+([0-9][0-9A-Za-z.-]*)<\/b>/gu, expected: WINDOWS_VERSION, what: 'Windows client' },
   { pattern: /<b>Windows client\s+([0-9][0-9A-Za-z.-]*)<\/b>/gu, expected: WINDOWS_VERSION, what: 'Windows client' },
-  { pattern: /alpha 预览[^)）]*?当前\s*`([0-9][0-9A-Za-z.-]*)`/gu, expected: WINDOWS_VERSION, what: 'Windows client' },
-  { pattern: /alpha preview[^)）]*?currently\s*`([0-9][0-9A-Za-z.-]*)`/gu, expected: WINDOWS_VERSION, what: 'Windows client' },
+  { pattern: /(?:windows-v\*|独立发布)[^。.\n]*?当前(?:版本)?\s*`([0-9][0-9A-Za-z.-]*)`/gu, expected: WINDOWS_VERSION, what: 'Windows client' },
+  { pattern: /(?:windows-v\*|Independent release)[^.\n]*?currently\s*`([0-9][0-9A-Za-z.-]*)`/gu, expected: WINDOWS_VERSION, what: 'Windows client' },
 ]
 
 for (const document of documents) {

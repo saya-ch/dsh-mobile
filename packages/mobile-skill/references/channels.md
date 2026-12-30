@@ -242,7 +242,7 @@ Save-time: `origin_settings_invalid`, `origin_public_origin_invalid`, `origin_li
 
 ## iroh
 
-The client must be the full Android app (`-iroh.apk`, `arm64-v8a` or `x86_64`) or the Windows client (Alpha preview, `win-x64`). Browsers, iOS/iPadOS, HarmonyOS, 32-bit Android and the compatibility APK cannot use iroh.
+The client must be the full Android app (`-iroh.apk`, `arm64-v8a` or `x86_64`) or the Windows client (`win-x64`). Browsers, iOS/iPadOS, HarmonyOS, 32-bit Android and the compatibility APK cannot use iroh.
 
 ### Component
 

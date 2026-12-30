@@ -32,7 +32,7 @@
   <a href="README.en.md">English</a>
 </p>
 
-> DSH Mobile 是 DeepSeek Harness 社区插件，原生 App 目前正式支持 Android；另有 **Windows 客户端（alpha 预览）**，支持 Windows 10 1809+ / 11 x64：[下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.8-alpha/dsh-mobile-windows-v0.1.8-alpha-win-x64-setup.exe) · [使用说明](https://github.com/saya-ch/dsh-mobile/blob/main/apps/windows/README.md)。**使用 iPhone 或 iPad？** 可以用 Safari 访问，或[添加到主屏幕作为 Web App（PWA）使用](<#iphone-与-ipad主屏幕-web-apppwa>)，无需下载原生 iOS App。另有可选的 [iPhone 外壳](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md) 与 [HarmonyOS 客户端](https://github.com/saya-ch/dsh-mobile/blob/main/apps/harmony/README.zh-CN.md)（API 20+），仅提供源码预览，不提供安装包。
+> DSH Mobile 是 DeepSeek Harness 社区插件，原生 App 目前正式支持 Android；另有 **Windows 客户端**，支持 Windows 10 1809+ / 11 x64：[下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.8-alpha/dsh-mobile-windows-v0.1.8-alpha-win-x64-setup.exe) · [使用说明](https://github.com/saya-ch/dsh-mobile/blob/main/apps/windows/README.md)。**使用 iPhone 或 iPad？** 可以用 Safari 访问，或[添加到主屏幕作为 Web App（PWA）使用](<#iphone-与-ipad主屏幕-web-apppwa>)，无需下载原生 iOS App。另有可选的 [iPhone 外壳](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md) 与 [HarmonyOS 客户端](https://github.com/saya-ch/dsh-mobile/blob/main/apps/harmony/README.zh-CN.md)（API 20+），仅提供源码预览，不提供安装包。
 >
 > **当前正式版本：0.9.23**。适配 DSH 0.4.0-rc.2，修复文档预览模块依赖冲突、已回答问题推送抑制与网关启动清理，并在通用设置新增可选的「对话标签：按轮次跳转」菜单。完整更新记录见 [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md)。
 >
@@ -191,7 +191,7 @@ Android 用户可参考 [Android Chrome 网页推送候选功能设置](docs/WEB
 
 **原生推送与网页推送相互独立。** 请使用支持 APNs 的网关版本，在电脑本机的**移动访问 → 顶部「设置」子页 → iOS App 推送（APNs）**中配置匹配的 `.p8` 密钥，再在已配对 App 的 **DSH 设置 → 通用设置**中启用 **iPhone 推送通知**。电脑直接向 Apple 发送通知。已在开发签名构建上验证 Sandbox 投递以及热点击和冷点击；Production、TestFlight 与 App Store 构建仍未验证。如不想支付 Apple 开发者费用，请使用上方的主屏幕 Web App 与网页推送。
 
-### 其他平台：Windows 客户端（alpha 预览）
+### 其他平台：Windows 客户端
 
 Windows 上也可以用 DSH Mobile：[Windows 客户端](https://github.com/saya-ch/dsh-mobile/blob/main/apps/windows/README.md)是一个 WebView2 外壳，通过与 Android 相同的插件认证 HTTPS 页面连接电脑。
 
@@ -201,7 +201,7 @@ Windows 上也可以用 DSH Mobile：[Windows 客户端](https://github.com/saya
 
 <sub>需要不写注册表、整个文件夹能拷走的场景，可以改用[便携 zip](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.8-alpha/dsh-mobile-windows-v0.1.8-alpha-win-x64.zip)（[校验文件](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.8-alpha/dsh-mobile-windows-v0.1.8-alpha-win-x64.zip.sha256)）：解压到任意可写目录后运行 `DshMobile.Win.exe`。</sub>
 
-> 该客户端仍是 **alpha 预览**（当前 `0.1.8-alpha`），以预发布形式单独发布，不随插件发布，也不在 npm 包里；插件与 Android App 才是稳定面。它尚未在真实 Windows 机器上完成验收，遇到问题属预期内，反馈时请附 `data\client.log`。
+> 该客户端在独立的 `windows-v*` 通道发布（当前 `0.1.8-alpha`），不随插件发布，也不在 npm 包里。遇到问题反馈时请附 `data\client.log`。详见 [Windows 客户端说明](https://github.com/saya-ch/dsh-mobile/blob/main/apps/windows/README.md)。
 
 ## 连接教程
 
@@ -249,7 +249,7 @@ Windows 上也可以用 DSH Mobile：[Windows 客户端](https://github.com/saya
 
 适合手机离开电脑所在网络后使用。远程访问默认关闭，手机不需要另外安装 Tailscale、cpolar、cloudflared 或 FRP。
 
-**没有域名或公网入站，也可以尝试 iroh**：电脑安装固定版本的 iroh 组件，客户端支持 **Android App 0.7.0+ 完整版（`-iroh.apk`，仅 `arm64-v8a` / `x86_64`）** 与 **Windows 客户端（Alpha 预览，`win-x64`）**，即可通过加密直连、必要时中继连接电脑。电脑端支持 Windows x64、Linux x64 与 macOS x64/arm64（不支持 `linux-arm64` / `win32-arm64`）；iPhone/iPad（含 PWA 与 `apps/ios`）、HarmonyOS（含 `apps/harmony`）、所有手机/桌面浏览器、32 位 Android 与兼容版 `.apk` **不支持** iroh。中继默认使用 iroh / n0，也支持可选的 DSH Mobile 中继（香港，`https://relay.saya.work/`，单区域尽力而为、无 SLA）或自定义 `https://` 域名中继（均需 sidecar `0.1.0-alpha.3+`）。它不是保证连通的加速线路，VPN、代理和两端网络仍可能影响连接。详见 [iroh 使用与排障](docs/IROH.md)。
+**没有域名或公网入站，也可以尝试 iroh**：电脑安装固定版本的 iroh 组件，客户端支持 **Android App 0.7.0+ 完整版（`-iroh.apk`，仅 `arm64-v8a` / `x86_64`）** 与 **Windows 客户端（`win-x64`）**，即可通过加密直连、必要时中继连接电脑。电脑端支持 Windows x64、Linux x64 与 macOS x64/arm64（不支持 `linux-arm64` / `win32-arm64`）；iPhone/iPad（含 PWA 与 `apps/ios`）、HarmonyOS（含 `apps/harmony`）、所有手机/桌面浏览器、32 位 Android 与兼容版 `.apk` **不支持** iroh。中继默认使用 iroh / n0，也支持可选的 DSH Mobile 中继（香港，`https://relay.saya.work/`，单区域尽力而为、无 SLA）或自定义 `https://` 域名中继（均需 sidecar `0.1.0-alpha.3+`）。它不是保证连通的加速线路，VPN、代理和两端网络仍可能影响连接。详见 [iroh 使用与排障](docs/IROH.md)。
 
 远程服务可能受带宽和连接限额影响：[cpolar 免费方案](https://svip.cpolar.com/pricing) 当前为 1 Mbps，[Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel#requirements-and-limitations) 也存在不可配置的带宽限制，cloudflared 的 quick tunnel 由 Cloudflare 免费提供、地址随机且有限流。DSH Mobile 使用静态资源 gzip、WebSocket 长连接和顶部按需加载改善体验；会话的历史窗口与分页大小由 DSH 决定，插件无法提高服务商限额。
 
@@ -464,7 +464,7 @@ excludedClientModules:
 | iPhone/iPad Safari 或主屏幕 Web App（PWA） | iOS 日常访问与可选推送 | [用 Safari 配对并添加主屏幕图标](<#iphone-与-ipad主屏幕-web-apppwa>)，无需下载或安装原生 iOS App；具备能力的主屏幕 App 可开启[网页推送](docs/WEB_PUSH.md) |
 | [iPhone 外壳（源码预览）](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md) | 在 Xcode 中构建 **DSH Mobile**（`apps/ios`，scheme 为 `DSHMobilePreview`） | 不提供安装包，真机签名需付费 Apple 开发者计划团队。原生 APNs 可选：已在开发签名构建上验证 Sandbox 投递与点击；Production、TestFlight 与 App Store 构建未验证。项目与指南不随 npm 包发布 |
 | 手机浏览器 | 日常或跨平台访问 | 打开“移动访问”卡片显示的 HTTPS 地址；局域网私有证书可能需要手动确认，公开远程证书不应出现警告。绕过证书警告不等于满足网页推送条件 |
-| [Windows 客户端（alpha 预览）](https://github.com/saya-ch/dsh-mobile/blob/main/apps/windows/README.md) | 在 Windows 电脑上访问 | [下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.8-alpha/dsh-mobile-windows-v0.1.8-alpha-win-x64-setup.exe)；WebView2 外壳，配对时固定电脑证书。支持局域网、远程与 iroh 三种入口，与手机使用同一套配对链接。仍是预览版 |
+| [Windows 客户端](https://github.com/saya-ch/dsh-mobile/blob/main/apps/windows/README.md) | 在 Windows 电脑上访问 | [下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.8-alpha/dsh-mobile-windows-v0.1.8-alpha-win-x64-setup.exe)；WebView2 外壳，配对时固定电脑证书。支持局域网、远程与 iroh 三种入口，与手机使用同一套配对链接 |
 
 Android App 只是 Kotlin WebView 薄壳，不内置另一份网页；手机浏览器访问的是同一页面。开发者可在已认证移动地址后追加 `?frontend=stock` 诊断启动与布局行为；该入口跳过专用移动启动改写和模块选择，但仍可能加载客户端移动适配及已认证定制，并非不含插件的对照页。部分 API 操作可能被拒绝，不能代替正常移动入口。详见[皮肤与移动布局](docs/SKIN_COMPATIBILITY.md)。
 

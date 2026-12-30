@@ -10,7 +10,7 @@ iroh 用加密直连（打不通时走中继）代替公网域名和隧道账号
 - **电脑端（Host）**：支持 Windows x64（`win32-x64`）、Linux x64（`linux-x64`）、macOS x64（`darwin-x64`）与 macOS arm64（`darwin-arm64`）。**不支持** `linux-arm64` 与 `win32-arm64`。（注：目前本仓库 `iroh-host` CI 矩阵构建 `linux-x64`、`win32-x64` 与 `darwin-arm64`；`darwin-x64` 仍不在 CI 矩阵中。）
 - **客户端（支持）**：
   - Android 10+，安装含 iroh 的完整版 `-iroh.apk`（仅支持 `arm64-v8a` 与 `x86_64`）。两个 APK 使用相同包名和正式签名，只需安装一个。
-  - Windows 便携版/安装版客户端（Alpha 预览，`win-x64`）：详见 [Windows 客户端说明](https://github.com/saya-ch/dsh-mobile/blob/main/apps/windows/README.md)。当前 Windows 端通过 `phone-sim` 运行 sidecar，尚不支持 `PeerPath` 路径显示与中继故障探测。
+  - Windows 便携版/安装版客户端（`win-x64`）：详见 [Windows 客户端说明](https://github.com/saya-ch/dsh-mobile/blob/main/apps/windows/README.md)。当前 Windows 端通过 `phone-sim` 运行 sidecar，尚不支持 `PeerPath` 路径显示与中继故障探测。
 - **客户端（不支持）**：iOS / iPadOS（含 Safari PWA 与 [iPhone 源码预览](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md)）、HarmonyOS（含 `apps/harmony`）、全部手机与桌面浏览器、32 位 Android 以及普通兼容版 `.apk`（无原生库，仅保留原有 HTTPS 连接并供旧版自动更新使用）。
 - 点 **安装官方组件** 一次下好 sidecar：插件从固定的 `dsh-mobile-iroh 0.1.0-alpha.3` 发行版按平台下载（按 MiB 计：Windows x64 约 14.4 MiB、Linux x64 约 23.6 MiB、macOS x64 约 17.6 MiB、macOS arm64 约 17.1 MiB；安装或更新按钮按当前平台以一位小数显示约 14.4 / 23.6 / 17.6 / 17.1 MB，数值按 MiB 换算），校验 SHA-256 后放进插件私有目录；已装配套插件且副本校验通过时会直接复用，不再下载。Rust 源码随主仓在 `native/iroh-host`（公共 core 在 `native/iroh-core`）维护，`iroh-host` CI 目前覆盖 `win32-x64`、`linux-x64` 与 `darwin-arm64`。
 - DSH Mobile 保持启用；iroh 默认关闭。局域网独立运行，远程通道为单选，切换到 iroh 会停止之前的远程通道。
@@ -22,7 +22,7 @@ Android App 上 **iroh 暂不包含以下特性**：后台任务提醒、任务�
 1. 在 **移动访问** 选择 `iroh`。
 2. 点 **安装官方组件**（带下载大小）：首次下载并校验 sidecar，通过才算就绪；再次点击会复用已校验的副本。若本机已安装低于 `0.1.0-alpha.3` 的旧组件，主按钮会切换为 **更新官方组件**，中继提示下方也会提供同款内联更新按钮，就地更新后保留身份与配对。哈希不对、平台不支持都会直接给出原因，不会启动半截通道。注意只是点开通道开关不会触发下载。
 3. 打开远程开关：插件依次解析端点身份、签发端点专属网关证书（自有 CA，90 天叶子证书，剩余 30 天内自动续签且不轮换 CA）、起专用网关、拉起 sidecar 进程并等待 `ready`。`ready` 表示 sidecar 已连接且网关在回环监听。若 sidecar 在进入 `ready` 后意外崩溃，插件会按有界退避策略自动重启（重启过程中连续遭遇退出或启动超时仍会在退避预算内继续重试，清理失败或非瞬时错误则立即停止）；检测到电脑休眠唤醒或调用 `notifyNetworkChange()` 时，当前固定的 `0.1.0-alpha.3` sidecar 会触发一次干净重启，未来 `0.1.0-alpha.4` 及以上版本则会改走原地 `network-change` 命令通知端点重新绑定。
-4. 点 **生成 iroh 配对二维码**，用完整版 Android App 扫描，或复制配对信息粘贴到完整版 Android App 或 Windows 客户端（Alpha 预览）的 iroh 配对页。描述符绑定 sidecar 的 6 位码、网关的一次性 token 和固定 CA；再次生成会替换旧配对窗口，客户端通过 iroh 上的普通 pair 接口核销网关 token。sidecar 最多保存 32 个传输层已授权对端，超出上限时返回 `device-limit`。
+4. 点 **生成 iroh 配对二维码**，用完整版 Android App 扫描，或复制配对信息粘贴到完整版 Android App 或 Windows 客户端的 iroh 配对页。描述符绑定 sidecar 的 6 位码、网关的一次性 token 和固定 CA；再次生成会替换旧配对窗口，客户端通过 iroh 上的普通 pair 接口核销网关 token。sidecar 最多保存 32 个传输层已授权对端，超出上限时返回 `device-limit`。
 5. 关闭或切换通道会停止自有进程与网关，不删除已保存的配对。独立 App 的包名不同，其 Keystore 凭据不会自动迁移到本 App。
 
 未安装组件时不显示主操作按钮，通道卡片角标显示 **点对点**；安装后变为 **已安装**，通道就绪后变为 **已就绪**。安装后，开关、生成二维码和复制配对信息三个按钮保持同排。复制按钮在没有有效配对内容时置灰；从插件 0.8.3 起，已有有效配对内容但二维码图片未生成时，也可复制并粘贴到 App 的 iroh 配对页。重复复制不会重新生成配对码。
