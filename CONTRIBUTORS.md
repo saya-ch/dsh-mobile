@@ -4,6 +4,16 @@ GitHub 的 [Contributors 图表](https://github.com/saya-ch/dsh-mobile/graphs/co
 
 GitHub's Contributors graph counts commits on the default branch; issue reports and PR proposals cannot be manually added to it. This page credits community members by how they contributed. The repository maintainer and automated dependency updates remain visible in GitHub's history.
 
+## 0.9.23 贡献 / Contributions in 0.9.23
+
+感谢 [@owenzhao](https://github.com/owenzhao) 在 [#617](https://github.com/saya-ch/dsh-mobile/issues/617) 与 [#619](https://github.com/saya-ch/dsh-mobile/pull/619) 提议并实现默认关闭的对话标签按轮次跳转菜单，感谢 [@chintoleung](https://github.com/chintoleung) 在 [#621](https://github.com/saya-ch/dsh-mobile/pull/621)、[#622](https://github.com/saya-ch/dsh-mobile/pull/622)、[#623](https://github.com/saya-ch/dsh-mobile/pull/623) 和 [#624](https://github.com/saya-ch/dsh-mobile/pull/624) 修复常规设置卸载回滚、文档预览代码查看器依赖、已回答问题的推送准入与提交前预检。
+
+Thanks to [@owenzhao](https://github.com/owenzhao) for proposing and implementing the opt-in Chat tab turn menu in [#617](https://github.com/saya-ch/dsh-mobile/issues/617) and [#619](https://github.com/saya-ch/dsh-mobile/pull/619), and to [@chintoleung](https://github.com/chintoleung) for fixing General settings unload rollback, Document Preview's Code Viewer dependency, and answered-question push admission and preflight checks in [#621](https://github.com/saya-ch/dsh-mobile/pull/621), [#622](https://github.com/saya-ch/dsh-mobile/pull/622), [#623](https://github.com/saya-ch/dsh-mobile/pull/623) and [#624](https://github.com/saya-ch/dsh-mobile/pull/624).
+
+感谢 [@NekogamiJam](https://github.com/NekogamiJam) 在 [#620](https://github.com/saya-ch/dsh-mobile/issues/620) 前瞻报告 DSH 0.4.1-* 的 Cordis 错误码变化与潜在兼容风险。
+
+Thanks to [@NekogamiJam](https://github.com/NekogamiJam) for proactively reporting the Cordis error-code change and potential compatibility risks for DSH 0.4.1-* in [#620](https://github.com/saya-ch/dsh-mobile/issues/620).
+
 ## 0.9.22 贡献 / Contributions in 0.9.22
 
 感谢 [@cui-2017](https://github.com/cui-2017) 在 [#612](https://github.com/saya-ch/dsh-mobile/pull/612) 补齐移动端工作区目录选择入口，感谢 [@snailium](https://github.com/snailium) 在 [#613](https://github.com/saya-ch/dsh-mobile/pull/613) 增加 Android 返回键打开会话抽屉的选项。

@@ -135,7 +135,7 @@ describe('the path selection in CI', () => {
     const { jobs } = await workflow('ci')
     expect(jobs['mobile-client-boot']!.strategy!.matrix!.dsh).toEqual([
       '0.2.1-rc.3', '0.2.1-rc.5', '0.2.2-rc.2', '0.2.2-rc.3',
-      '0.2.3-alpha.2', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5', '0.4.0-rc.1',
+      '0.2.3-alpha.2', '0.3.0-rc.2', '0.3.0-rc.4', '0.3.0-rc.5', '0.4.0-rc.1', '0.4.0-rc.2',
     ])
   })
 
@@ -187,7 +187,34 @@ function versions(matrix: unknown): string[] {
   return JSON.parse(match[1]!) as string[]
 }
 
+/** Read the version selectors used by the browser smoke steps without evaluating workflow code. */
+function selectedVersions(condition: string): string[] {
+  const equality = [...condition.matchAll(/matrix\.dsh == '([^']+)'/gu)].map(match => match[1]!)
+  const lists = [...condition.matchAll(/fromJSON\('([^']+)'\)/gu)].flatMap(match => JSON.parse(match[1]!) as string[])
+  return [...new Set([...equality, ...lists])]
+}
+
 describe('the scheduled sweep', () => {
+  it.each(['ci', 'ci-matrix-schedule'])('%s keeps every smoke version selector inside the rolling window', async name => {
+    const { jobs } = await workflow(name)
+    const job = jobs[name === 'ci' ? 'mobile-client-boot' : 'scheduled-matrix']!
+    const window = versions(job.strategy!.matrix!.dsh)
+    expect(window).toHaveLength(10)
+    expect(new Set(window).size).toBe(10)
+    expect(window).not.toContain('0.3.0-rc.3')
+    expect(window).toContain('0.4.0-rc.1')
+    expect(window).toContain('0.4.0-rc.2')
+    const conditionalSmokes = job.steps.filter(step => isSmoke(step) && step.if?.includes('matrix.dsh'))
+    expect(conditionalSmokes.length).toBeGreaterThan(20)
+    for (const step of conditionalSmokes) {
+      const selected = selectedVersions(step.if!)
+      expect(selected.length, step.name ?? step.run).toBeGreaterThan(0)
+      for (const version of selected) expect(window, step.name ?? step.run).toContain(version)
+      // The current release gets every era-sampled check that its preceding rc gets.
+      if (selected.includes('0.4.0-rc.1')) expect(selected, step.name ?? step.run).toContain('0.4.0-rc.2')
+    }
+  })
+
   it('validates the requested DSH versions before the matrix is built', async () => {
     const scheduled = await workflow('ci-matrix-schedule')
     const validate = scheduled.jobs['validate-versions']!
