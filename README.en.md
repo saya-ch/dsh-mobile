@@ -28,13 +28,13 @@
   <a href="#compatibility">Compatibility</a> ·
   <a href="docs/README.md">Documentation</a> ·
   <a href="#contributors">Contributors</a> ·
-  <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.23">Release notes</a> ·
+  <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.24">Release notes</a> ·
   <a href="README.md">简体中文</a>
 </p>
 
 > DSH Mobile is a DeepSeek Harness community plugin. The native app currently ships for Android; there is also a **Windows client** for Windows 10 1809+ / 11 x64: [download the installer](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.9/dsh-mobile-windows-v0.1.9-win-x64-setup.exe) · [guide](https://github.com/saya-ch/dsh-mobile/blob/main/apps/windows/README.en.md). **Using an iPhone or iPad?** Use Safari or [add DSH Mobile to your Home Screen as a web app (PWA)](<#iphone-and-ipad-home-screen-web-app-pwa>)—no native iOS download is needed. The optional [iPhone shell](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.en.md) and [HarmonyOS client](https://github.com/saya-ch/dsh-mobile/blob/main/apps/harmony/README.md) (API 20+) are source previews, not downloads.
 >
-> **Current stable release: 0.9.23**. This release adds DSH 0.4.0-rc.2 support, fixes Document Preview dependency handling, answered-question push suppression and startup cleanup, and adds an opt-in Chat tab turn menu in General settings. See [CHANGELOG.md](CHANGELOG.md) for the full changelog.
+> **Current stable release: 0.9.24**. Hardens multi-channel switching, managed TLS staging, Windows temp-file contention, iroh CA integrity and logout races, and expands the `/mobile` customization guide. See [CHANGELOG.md](CHANGELOG.md) for the full changelog.
 >
 > **Not sure which remote channel to pick?** See the [channel selection guide](https://github.com/saya-ch/dsh-mobile/discussions/479) — from "configure nothing" to "I already have a domain and a reverse proxy", with the recommendation, the cost and the platform limits for each.
 

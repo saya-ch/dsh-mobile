@@ -28,13 +28,13 @@
   <a href="#兼容性">兼容性</a> ·
   <a href="docs/README.md">文档</a> ·
   <a href="#贡献者">贡献者</a> ·
-  <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.23">更新记录</a> ·
+  <a href="https://github.com/saya-ch/dsh-mobile/releases/tag/v0.9.24">更新记录</a> ·
   <a href="README.en.md">English</a>
 </p>
 
 > DSH Mobile 是 DeepSeek Harness 社区插件，原生 App 目前正式支持 Android；另有 **Windows 客户端**，支持 Windows 10 1809+ / 11 x64：[下载安装包](https://github.com/saya-ch/dsh-mobile/releases/download/windows-v0.1.9/dsh-mobile-windows-v0.1.9-win-x64-setup.exe) · [使用说明](https://github.com/saya-ch/dsh-mobile/blob/main/apps/windows/README.md)。**使用 iPhone 或 iPad？** 可以用 Safari 访问，或[添加到主屏幕作为 Web App（PWA）使用](<#iphone-与-ipad主屏幕-web-apppwa>)，无需下载原生 iOS App。另有可选的 [iPhone 外壳](https://github.com/saya-ch/dsh-mobile/blob/main/docs/IOS_SHELL.md) 与 [HarmonyOS 客户端](https://github.com/saya-ch/dsh-mobile/blob/main/apps/harmony/README.zh-CN.md)（API 20+），仅提供源码预览，不提供安装包。
 >
-> **当前正式版本：0.9.23**。适配 DSH 0.4.0-rc.2，修复文档预览模块依赖冲突、已回答问题推送抑制与网关启动清理，并在通用设置新增可选的「对话标签：按轮次跳转」菜单。完整更新记录见 [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md)。
+> **当前正式版本：0.9.24**。加固多通道切换／托管 TLS／Windows 临时文件／iroh CA 与登出并发边界，并扩充 `/mobile` 零上下文定制指南。完整更新记录见 [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md)。
 >
 > **不知道选哪个远程通道？** 看[按场景的通道选择指南](https://github.com/saya-ch/dsh-mobile/discussions/479)——从「什么都不想配」到「有域名和反向代理」，各档的推荐、代价和平台限制都在里面。
 

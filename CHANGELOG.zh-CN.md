@@ -4,6 +4,14 @@
 
 ## Unreleased
 
+## 0.9.24 - 2026-12-30
+
+### 移动访问插件
+
+- 在不可逆的 iroh 配对启动前，于协调器队列内先结清非活动远程通道的清理状态；将 managed → external 切换的取消意图提前围栏；仅对私有临时文件的 `open` 与 `rename` 重试 Windows 瞬态句柄占用（绝不重放部分写入）。
+- 托管 TLS 私钥临时文件在写入密钥前先限制 ACL 并通过 `r+` 写入；持久化 iroh CA 证书/私钥仅存一半时 fail-closed（`iroh_tls_ca_invalid`）；登出时区分推送运行时初始化中与已稳定无 Host（超时以 `push_unavailable` fail-closed）。
+- 扩充 `/mobile` 定制指南（`src/mobile-guide.ts`），补齐热更新生效与认证边界、移动 DOM／hook 约定、扩展与 Worker 约束以及附件验收规范，让零源码上下文的 agent 也能安全上手。
+
 ## Windows 0.1.9 - 2026-12-30
 
 ### Windows 客户端（`windows-v*` 通道）

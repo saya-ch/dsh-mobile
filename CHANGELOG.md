@@ -4,6 +4,14 @@ Notable changes are recorded here. GitHub Releases provide the downloadable pack
 
 ## Unreleased
 
+## 0.9.24 - 2026-12-30
+
+### Mobile plugin
+
+- Settle inactive remote-provider cleanup inside the coordinator queue before launching irreversible iroh pairing, fence superseded managed-to-external origin switches before waiting on the outer queue, and retry transient Windows file handle contention on private temporary `open` calls (never replaying partial writes).
+- Restrict managed TLS temporary key files before writing key material via `r+`, fail closed (`iroh_tls_ca_invalid`) when only one half of a persisted iroh CA pair exists, and distinguish pending push-runtime initialization from a settled missing Host during logout (failing closed with `push_unavailable` on timeout).
+- Expand the `/mobile` agent customization guide (`src/mobile-guide.ts`) with exact live reload/auth boundaries, mobile DOM/hook guidance, extension/Worker constraints, and attachment verification contracts.
+
 ## Windows 0.1.9 - 2026-12-30
 
 ### Windows client (`windows-v*` track)
