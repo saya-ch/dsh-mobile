@@ -4,14 +4,14 @@
 
 DeepSeek Harness 是这个社区维护的 Android WebView App 的显示名称。它直接打开插件提供的已认证 HTTPS 页面，不打包另一套 DSH 前端；App 与手机浏览器获得相同的 DSH 功能，以及电脑端配置的移动页面定制。
 
-当前正式 App 为 **0.8.16**；构建号为 109。插件和 App 各自更新，**升级插件一般不需要重装 App**。完整更新记录见 [CHANGELOG.zh-CN.md](../../CHANGELOG.zh-CN.md)。
+当前正式 App 为 **0.8.17**；构建号为 110。插件和 App 各自更新，**升级插件一般不需要重装 App**。完整更新记录见 [CHANGELOG.zh-CN.md](../../CHANGELOG.zh-CN.md)。
 
 此 APK 支持 Android 10 及以上系统。iPhone 和 iPad 使用 [Safari 主屏幕 Web App 与可选网页推送](../../docs/WEB_PUSH.md)，不安装 Android 包；本项目不分发原生 iOS App。
 
 ## 安装与配对
 
 1. 按[项目快速开始](../../README.md#快速开始)安装并启用插件。局域网配置可通过命令行或电脑端的 **移动访问** 面板完成。
-2. 从 [GitHub Releases](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.16) 下载安装。**平时用兼容版就行**；只有电脑端开了 iroh 通道，才需要完整版 `-iroh.apk`，通道配置见 [iroh 使用说明](../../docs/IROH.md)。两个包装哪个都可以直接覆盖旧版，配对会保留——**不要卸载旧版或清除数据**，那会丢配对。
+2. 从 [GitHub Releases](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.17) 下载安装。**平时用兼容版就行**；只有电脑端开了 iroh 通道，才需要完整版 `-iroh.apk`，通道配置见 [iroh 使用说明](../../docs/IROH.md)。两个包装哪个都可以直接覆盖旧版，配对会保留——**不要卸载旧版或清除数据**，那会丢配对。
 3. 在电脑 **移动访问 → 局域网访问** 中生成密钥／配对链接，或配置远程通道并在其面板生成配对二维码。在 App 选择对应方式，扫码或粘贴链接。
 4. 为电脑命名。每条局域网或远程配对单独保存；手机无需安装 cpolar、Cloudflare 或 Tailscale App。
 
@@ -151,13 +151,15 @@ Set-Location apps/mobile/android
 
 原生构建还会从固定提交的官方 Maven 归档引入与 `native/Cargo.lock` 匹配的 JVM TLS 校验组件。必须保留其 JNI／Proguard 规则，仅打包 `.so` 不足以完成接入。APK 验证会检查 Debug 和压缩后的 Release 是否保留所需 JVM 类和原生入口名称。
 
-当前源码的 Debug 构建使用包名 `io.github.sayach.dshmobile.debug` 与 `-debug.<数字>` 版本后缀，当前版本为 `0.8.16-debug.9`，可与正式 App 并存，存储和配对彼此独立。它不会升级或迁移旧版无后缀 Debug 应用；切换包名时应保留旧应用和数据，不要为此卸载或清除。Release 构建继续使用 `io.github.sayach.dshmobile` 与既定正式签名。
+当前源码的 Debug 构建使用包名 `io.github.sayach.dshmobile.debug` 与 `-debug.<数字>` 版本后缀，当前版本为 `0.8.17-debug.9`，可与正式 App 并存，存储和配对彼此独立。它不会升级或迁移旧版无后缀 Debug 应用；切换包名时应保留旧应用和数据，不要为此卸载或清除。Release 构建继续使用 `io.github.sayach.dshmobile` 与既定正式签名。
 
-Debug 构建序号来自 [app/build.gradle.kts](android/app/build.gradle.kts) 中已提交的 `debugBuildNumber = 9`。后续每个 Debug 构建都应手动递增此值（改为 `10` 即得到 `0.8.16-debug.10`）；不修改此值而重新构建，序号保持不变。该计数不改变正式版本或 `versionCode`。
+Debug 构建序号来自 [app/build.gradle.kts](android/app/build.gradle.kts) 中已提交的 `debugBuildNumber = 9`。后续每个 Debug 构建都应手动递增此值（改为 `10` 即得到 `0.8.17-debug.10`）；不修改此值而重新构建，序号保持不变。该计数不改变正式版本或 `versionCode`。
 
-已核验的正式版本为 [Android 0.8.16](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.16)，构建 109。兼容版与完整版分别附有对应的 `.sha256` 校验文件；两个公开下载均沿用正式发布签名及包名 `io.github.sayach.dshmobile`。旧版本历史集中在 [CHANGELOG](../../CHANGELOG.md)。
+已核验的正式版本为 [Android 0.8.17](https://github.com/saya-ch/dsh-mobile/releases/tag/android-v0.8.17)，构建 110。兼容版与完整版分别附有对应的 `.sha256` 校验文件；两个公开下载均沿用正式发布签名及包名 `io.github.sayach.dshmobile`。旧版本历史集中在 [CHANGELOG](../../CHANGELOG.md)。
 
 ## 验收与已知限制
+
+- App 0.8.17 的两份公开 APK 均与对应的 SHA-256 校验文件一致，并沿用既定 V2 正式签名证书（`f46bbee7…`）。兼容版（`c5aeb655…`，3,273,644 字节）不含 JNI 库。完整版（`d8b40b2a…`，31,620,419 字节）包含 arm64-v8a 和 x86_64 两种架构的 iroh 库。两份 APK 均通过 CI 签名与发布 DEX 校验。本次未在真机上对已发布的 0.8.17 正式 APK 进行启动或仪器测试；改动由 JVM／Rust 单元测试及签名发布构建作证。
 
 - App 0.8.16 的两份公开 APK 均与对应的 SHA-256 校验文件一致，并沿用既定 V2 正式签名证书（`f46bbee7…`）。兼容版（`36c83829…`，3,256,676 字节）不含 JNI 库。完整版（`ae9bc46d…`，31,599,775 字节）包含 arm64-v8a 和 x86_64 两种架构的 iroh 库。两份 APK 均通过 CI 签名与发布 DEX 校验。本次未在真机上对已发布的 0.8.16 正式 APK 进行启动或仪器测试；改动由 JVM／Rust 单元测试及签名发布构建作证。
 
